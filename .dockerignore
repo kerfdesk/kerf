@@ -1,0 +1,39 @@
+# What Dockerfile.headless does not send to the Docker daemon: build output, dependencies you
+# installed yourself, version control, and anything that holds a secret or a local setting. The
+# Dockerfile copies only the folders it names; this keeps the rest out of the build context too.
+
+# version control
+.git
+.gitignore
+.github
+
+# build output and installed dependencies
+**/target
+**/node_modules
+ui/dist
+ui/dist-sandbox
+website/dist
+out
+
+# secrets and local settings: never part of an image or its cache
+**/*.key
+**/*.token
+**/*.secret
+**/.env
+**/.env.*
+**/kerf.toml
+**/hl-edge.toml
+**/kerf-keys.vault
+**/kerf.log
+**/kerf.log.1
+**/kerf.lock
+**/kerf.network
+**/kerf-journal-*.jsonl
+**/kerf-standing-*.json
+recordings
+strict.log
+
+# parts of the tree the binary is not built from
+website
+docs
+examples

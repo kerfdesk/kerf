@@ -1,0 +1,9 @@
+# Only affects builds with the `x86_64-pc-windows-gnullvm` toolchain, which lets Windows users
+# build without the Visual Studio C++ Build Tools:
+#   * link with the LLD that ships inside the Rust toolchain (no external clang/gcc driver);
+#   * resolve the few system libraries that have no bundled import library (bcrypt, advapi32)
+#     directly against the DLLs in System32.
+# Every other toolchain ignores this section.
+[target.x86_64-pc-windows-gnullvm]
+linker = "rust-lld"
+rustflags = ["-Clinker-flavor=ld.lld", "-Clink-self-contained=yes", "-Clink-arg=-LC:/Windows/System32"]

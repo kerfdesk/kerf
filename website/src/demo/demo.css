@@ -1,0 +1,10 @@
+/* /demo is styled by the terminal's own stylesheet and design tokens, not by this site's. */
+@import "../../../ui/src/index.css";
+@config "../../tailwind.demo.config.js";
+
+/* What ui/src/chartView.ts adds to the page as an inline <style> (OVERLAY_STYLE, then CURSOR_STYLE): the ring around a
+   chased order's dot, the legend chips and scale bar that step aside under the tools opened over a small chart, and the
+   cursor of a held or grabbable chart line, which has to win over the library's own on every canvas. This site's
+   Content-Security-Policy forbids an inline <style>, and the sandbox has the element the chart looks for, so the chart
+   adds nothing: the two texts are here, whole (tests/demo.test.mjs reads both from chartView.ts and compares). */
+[data-chart-chasing] { position: absolute; width: 9px; height: 9px; margin: -4.5px 0 0 -4.5px; border-radius: 9999px; border: 1px solid #05070a; pointer-events: none; z-index: 1; animation: kerf-chasing 1.6s ease-out infinite; } @keyframes kerf-chasing { 0% { transform: scale(0.45); opacity: 0.95; } 70% { transform: scale(1.15); opacity: 0; } 100% { transform: scale(1.15); opacity: 0; } } @media (prefers-reduced-motion: reduce) { [data-chart-chasing] { animation: none; opacity: 0.6; } } [data-chart-box]:has([data-chart-tools-over]) [data-flow-note], [data-chart-box]:has([data-chart-tools-over]) [data-chart-scalebar-box] { visibility: hidden; } [data-chart-cursor="row-resize"] *, [data-chart-cursor="row-resize"] canvas { cursor: row-resize !important; } [data-chart-cursor="ns-resize"] *, [data-chart-cursor="ns-resize"] canvas { cursor: ns-resize !important; } [data-chart-cursor="pointer"] *, [data-chart-cursor="pointer"] canvas { cursor: pointer !important; } [data-chart-cursor="crosshair"] *, [data-chart-cursor="crosshair"] canvas { cursor: crosshair !important; } [data-chart-cursor="ew-resize"] *, [data-chart-cursor="ew-resize"] canvas { cursor: ew-resize !important; }

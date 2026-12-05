@@ -1,0 +1,638 @@
+//! FLATTEN ALL as an explicit two-step protocol.
+//!
+//! **Step 1.** CANCEL ALL at once (a new panic epoch, PAUSE BOTS when the automation API is on),
+//! then every position is closed with a reduce-only IOC whose price is bounded by the
+//! `Flatten Slippage Cap`: the touch at the first closing round moved by that many percent,
+//! never further - later rounds are measured from the same price and do not follow a thin book
+//! down. Two ways to bound
+//! it, the person's choice (`GET` / `POST /api/flatten/config`, kept in the `flatten` section of
+//! `kerf-prefs.json`):
+//! * `capped` (the default, 3 %): every closing round uses the same cap. A book too thin to close
+//!   the position inside the cap leaves a residual rather than selling through it.
+//! * `escalating`: 2 %, then 5 %, then 10 % - a round goes out only when the account, read again
+//!   after the round before it, still shows a position.
+//!
+//! **Step 2.** When the rounds are spent and the account, read over REST after the last of them,
+//! still shows a position, the desk says so and keeps saying so: a critical alert `RESIDUAL
+//! POSITION REMAINS` with the size, the rows in `state.flatten.residual`, and one request that
+//! closes it at the widest cap (`POST /api/flatten/force`, the page's FORCE FLATTEN (10% CAP)
+//! button). A position is never left open silently, and never sold beyond a cap nobody chose.
+//!
+//! **The spot legs of a carry.** A delta-neutral carry is long spot and short the perp. Closing
+//! the perp alone turns it into a naked long in the middle of the move FLATTEN ALL was pressed
+//! for. With `Unwind spot carry legs` on (the default; kept in the same prefs section, and the
+//! request may say otherwise) the spot leg of every ACTIVE Cash & Carry pair opened here goes with
+//! its perp: the pair sells its own, after the cancellation of the spot orders that hold its
+//! balance is confirmed. Off, only the perps are closed and the alert says the spot is now
+//! unhedged.
+//!
+//! Spot OUTSIDE such a pair is never sold, whatever the switch says (v1.2.0). Up to v1.1.4 the
+//! rounds sold, by a heuristic, the spot that "hedged" a perp short outside a pair - on a unified
+//! account that is the investor's own tokens beside a scalped short. The short is closed, the
+//! tokens stay, and the alert names them (`state.flatten.spot_plan.unhedged`, `spot_unhedged`
+//! in the answer).
+
+use super::*;
+
+const PREFS_SECTION: &str = "flatten";
+/// The cap of a new profile, in percent of the touch.
+pub const DEFAULT_CAP_PCT: f64 = 3.0;
+/// The cap of FORCE FLATTEN, and the widest a cap can be set.
+pub const FORCE_CAP_PCT: f64 = 10.0;
+/// The narrowest cap that can be set.
+pub const MIN_CAP_PCT: f64 = 0.1;
+/// The rounds of the escalating mode, in percent.
+pub const ESCALATION_PCT: [f64; 3] = [2.0, 5.0, 10.0];
+/// Closing rounds of the capped mode: the same cap twice (the second catches what the first
+/// missed while the book refilled), then the verdict.
+const CAPPED_ROUNDS: usize = 2;
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum FlattenMode {
+    Capped,
+    Escalating,
+}
+
+impl FlattenMode {
+    fn word(self) -> &'static str {
+        match self {
+            FlattenMode::Capped => "capped",
+            FlattenMode::Escalating => "escalating",
+        }
+    }
+}
+
+/// `POST /api/flatten/config`: either field may be left out.
+#[derive(Debug, Clone, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct FlattenConfig {
+    #[serde(default)]
+    pub mode: Option<FlattenMode>,
+    #[serde(default)]
+    pub slippage_cap_pct: Option<f64>,
+    /// `Unwind spot carry legs`: FLATTEN ALL sells the spot legs of a carry with the perps
+    #[serde(default)]
+    pub unwind_spot: Option<bool>,
+}
+
+/// `1 position` / `3 positions`.
+pub(super) fn positions_words(count: usize) -> String {
+    if count == 1 {
+        "1 position".to_string()
+    } else {
+        format!("{count} positions")
+    }
+}
+
+/// A position FLATTEN ALL could not close inside its cap.
+#[derive(Debug, Clone, Serialize)]
+pub(super) struct Residual {
+    pub coin: String,
+    pub szi: String,
+    pub usd: Option<f64>,
+    /// the account was read after the last closing round (false: the read kept failing and this
+    /// is the position as last seen)
+    pub confirmed: bool,
+    /// worth less than the exchange's minimum order ($10): `DUST (< $10)`, not a position at risk
+    pub dust: bool,
+    /// always false since v1.2.0: the run sells no spot of its own (a Cash & Carry pair sells
+    /// its own spot leg, and spot outside a pair is never sold); kept for the page's type
+    pub spot: bool,
+}
+
+pub(super) struct FlattenDesk {
+    pub(super) mode: FlattenMode,
+    pub(super) cap_pct: f64,
+    /// `Unwind spot carry legs`: what FLATTEN ALL does with the spot legs when the request does
+    /// not say
+    pub(super) unwind_spot: bool,
+    dir: Option<std::path::PathBuf>,
+    pub(super) residual: Vec<Residual>,
+    pub(super) residual_ms: Option<u64>,
+    /// the cap the residual survived, in percent
+    residual_cap_pct: f64,
+    /// how the last FLATTEN ALL / FORCE FLATTEN ended
+    pub(super) last: Option<Value>,
+    /// (v1.2.1) the dexes the last run could not read in time: a position there is unknown, not
+    /// closed. Emptied as they are read (`core_v121.rs`) and by the next press.
+    pub(super) unread_dexs: Vec<String>,
+    /// when that run gave up on them
+    pub(super) unread_ms: Option<u64>,
+}
+
+impl FlattenDesk {
+    pub(super) fn in_memory() -> FlattenDesk {
+        FlattenDesk {
+            mode: FlattenMode::Capped,
+            cap_pct: DEFAULT_CAP_PCT,
+            unwind_spot: true,
+            dir: None,
+            residual: Vec::new(),
+            residual_ms: None,
+            residual_cap_pct: DEFAULT_CAP_PCT,
+            last: None,
+            unread_dexs: Vec::new(),
+            unread_ms: None,
+        }
+    }
+
+    /// The desk of the config folder `dir`, with the person's last choice.
+    pub(super) fn open(dir: std::path::PathBuf) -> FlattenDesk {
+        let (sections, _) = crate::prefs::load(&dir);
+        let section = sections.get(PREFS_SECTION);
+        let mode = match section.and_then(|s| s.get("mode")).and_then(Value::as_str) {
+            Some("escalating") => FlattenMode::Escalating,
+            _ => FlattenMode::Capped,
+        };
+        let cap_pct = section
+            .and_then(|s| s.get("slippage_cap_pct"))
+            .and_then(Value::as_f64)
+            .filter(|cap| cap.is_finite())
+            .map_or(DEFAULT_CAP_PCT, |cap| cap.clamp(MIN_CAP_PCT, FORCE_CAP_PCT));
+        let unwind_spot = section
+            .and_then(|s| s.get("unwind_spot"))
+            .and_then(Value::as_bool)
+            .unwrap_or(true);
+        FlattenDesk {
+            mode,
+            cap_pct,
+            unwind_spot,
+            dir: Some(dir),
+            ..FlattenDesk::in_memory()
+        }
+    }
+
+    /// The caps of the closing rounds of a FLATTEN ALL pressed now, in bps of the touch.
+    pub(super) fn caps_bps(&self) -> Vec<f64> {
+        match self.mode {
+            FlattenMode::Capped => vec![self.cap_pct * 100.0; CAPPED_ROUNDS],
+            FlattenMode::Escalating => ESCALATION_PCT.iter().map(|pct| pct * 100.0).collect(),
+        }
+    }
+}
+
+/// One FLATTEN ALL (or FORCE FLATTEN) as the page shows it while it runs.
+pub(super) fn run_view(flatten: &Flatten, now: u64) -> Value {
+    json!({
+        "reason": flatten.reason,
+        "started_ms": flatten.started_ms,
+        "running_ms": now.saturating_sub(flatten.started_ms),
+        "rounds_sent": flatten.step,
+        "rounds": flatten.caps_bps.len(),
+        "caps_pct": flatten.caps_bps.iter().map(|bps| bps / 100.0).collect::<Vec<_>>(),
+        "flat_ms": flatten.flat_ms,
+    })
+}
+
+impl Core {
+    /// Whether `cmd` is an emergency close, which goes out WITHOUT the builder code from its first
+    /// attempt (`exec`): an order of a running FLATTEN ALL / FORCE FLATTEN (its own rounds, the
+    /// pairs it closes, the spot it sells), a guard's protective close, an exchange stop-loss.
+    /// Only what cannot add exposure loses the code (`emergency_without_builder` leaves anything
+    /// else as it is): opening orders and planned ones - a take-profit, a chase exit, a close
+    /// from the position's row - keep it, and fall back to a bare copy only when the exchange
+    /// refuses the code.
+    pub(super) fn emergency_close(&self, owner: Owner, cmd: &ExecCmd) -> bool {
+        match cmd {
+            ExecCmd::PlaceTrigger {
+                reduce_only: true,
+                tpsl: Tpsl::Sl,
+                ..
+            } => true,
+            ExecCmd::Place { .. } | ExecCmd::PlaceBatch { .. } => {
+                self.flatten.is_some() || matches!(owner, Owner::Guard)
+            }
+            _ => false,
+        }
+    }
+
+    /// The account's open positions as the desk knows them now.
+    pub(super) fn open_positions(&self) -> Vec<(String, Decimal)> {
+        let all: Vec<(String, Decimal)> = match self.exec_mode {
+            ExecMode::Paper => self
+                .paper
+                .positions()
+                .iter()
+                .map(|(coin, p)| (coin.clone(), p.szi))
+                .collect(),
+            ExecMode::Live => self
+                .live_positions
+                .iter()
+                .filter_map(|p| Decimal::from_str(&p.szi).ok().map(|s| (p.coin.clone(), s)))
+                .collect(),
+        };
+        all.into_iter().filter(|(_, szi)| !szi.is_zero()).collect()
+    }
+
+    /// `state.flatten`: the policy, the run in progress, how the last one ended, and what is left.
+    pub(super) fn flatten_view(&self, now: u64) -> Value {
+        json!({
+            "mode": self.flat.mode,
+            "slippage_cap_pct": self.flat.cap_pct,
+            "unwind_spot": self.flat.unwind_spot,
+            "caps_pct": self.flat.caps_bps().iter().map(|bps| bps / 100.0).collect::<Vec<_>>(),
+            "escalation_pct": ESCALATION_PCT,
+            "force_cap_pct": FORCE_CAP_PCT,
+            "min_cap_pct": MIN_CAP_PCT,
+            "default_cap_pct": DEFAULT_CAP_PCT,
+            "running": self.flatten.as_ref().map(|f| run_view(f, now)),
+            "last": self.flat.last,
+            "residual": self.flat.residual,
+            "residual_ms": self.flat.residual_ms,
+            "residual_cap_pct": self.flat.residual_cap_pct,
+            "unread_dexs": self.flat.unread_dexs,
+            "spot_plan": self.flatten_spot_plan(),
+        })
+    }
+
+    /// `state.flatten.spot_plan`: what FLATTEN ALL does about spot right now. `carry_legs`: the
+    /// spot legs of the Cash & Carry pairs this desk runs - the only spot it ever sells, and only
+    /// with `Unwind spot carry legs` on. `unhedged`: spot outside any pair that happens to hedge
+    /// an open perp short - never sold; closing the short leaves it without a hedge.
+    pub(super) fn flatten_spot_plan(&self) -> Value {
+        let leg = |coin: &str, sz: Decimal, pair: Option<u32>, perp: Option<&str>| {
+            let usd = self.mid_of(coin).map(|mid| to_f64(sz) * mid);
+            json!({
+                "coin": self.display_name(coin),
+                "sz": px::wire(sz),
+                "usd": usd,
+                "pair_id": pair,
+                "perp": perp,
+            })
+        };
+        let carry_legs: Vec<Value> = self
+            .pairs
+            .iter()
+            .filter(|(_, p)| p.config().kind == PairKind::Carry)
+            .filter(|(_, p)| {
+                !p.is_terminal() || (p.state() == PairState::Failed && p.holds_position())
+            })
+            .filter_map(|(id, p)| {
+                let cfg = p.config();
+                let sz = p.position_on(&cfg.leg_a);
+                (sz > Decimal::ZERO).then(|| leg(&cfg.leg_a, sz, Some(*id), Some(&cfg.leg_b)))
+            })
+            .collect();
+        let unhedged: Vec<Value> = self
+            .carry_spot_outside_pairs()
+            .into_iter()
+            .map(|(coin, sz)| {
+                let perp = self.universe.get(&coin).and_then(|m| m.carry_perp.clone());
+                leg(&coin, sz, None, perp.as_deref())
+            })
+            .collect();
+        json!({ "carry_legs": carry_legs, "unhedged": unhedged })
+    }
+
+    /// `GET` / `POST /api/flatten/config`: the policy as it stands; a change is kept and applies
+    /// to the next FLATTEN ALL (a run in progress keeps the caps it started with).
+    pub(super) fn flatten_api(&mut self, change: Option<FlattenConfig>) -> Result<Value, String> {
+        let now = now_ms();
+        if let Some(change) = change {
+            let mode = change.mode.unwrap_or(self.flat.mode);
+            let cap = match change.slippage_cap_pct {
+                Some(cap) if !cap.is_finite() || !(MIN_CAP_PCT..=FORCE_CAP_PCT).contains(&cap) => {
+                    return Err(format!(
+                        "the Flatten Slippage Cap is {MIN_CAP_PCT}-{FORCE_CAP_PCT} % of the touch"
+                    ));
+                }
+                Some(cap) => (cap * 100.0).round() / 100.0,
+                None => self.flat.cap_pct,
+            };
+            let unwind = change.unwind_spot.unwrap_or(self.flat.unwind_spot);
+            if mode != self.flat.mode || cap != self.flat.cap_pct || unwind != self.flat.unwind_spot
+            {
+                if let Some(dir) = self.flat.dir.clone() {
+                    crate::prefs::save(
+                        &dir,
+                        PREFS_SECTION,
+                        json!({ "v": 1, "mode": mode.word(), "slippage_cap_pct": cap, "unwind_spot": unwind }),
+                    )
+                    .map_err(|e| format!("the choice could not be saved: {e}"))?;
+                }
+                let policy = mode != self.flat.mode || cap != self.flat.cap_pct;
+                let spot_changed = unwind != self.flat.unwind_spot;
+                self.flat.mode = mode;
+                self.flat.cap_pct = cap;
+                self.flat.unwind_spot = unwind;
+                let mut text = match mode {
+                    FlattenMode::Capped => format!("FLATTEN ALL closes with IOC orders capped at {cap} % of the touch; what a thin book leaves is reported, never sold through the cap"),
+                    FlattenMode::Escalating => "FLATTEN ALL closes with IOC orders escalating 2 % -> 5 % -> 10 % of the touch".to_string(),
+                };
+                if spot_changed {
+                    let spot = if unwind {
+                        "FLATTEN ALL also sells the spot legs of a carry (capped IOC, no builder code)"
+                    } else {
+                        "FLATTEN ALL closes perps only: the spot leg of a carry stays in the wallet, unhedged"
+                    };
+                    text = if policy {
+                        format!("{text}; {spot}")
+                    } else {
+                        spot.to_string()
+                    };
+                }
+                self.log_exec(
+                    "manual",
+                    "flatten",
+                    "",
+                    text,
+                    "ok".into(),
+                    true,
+                    Timing::default(),
+                );
+                self.state_dirty = true;
+            }
+        }
+        Ok(self.flatten_view(now))
+    }
+
+    /// `POST /api/flatten/force` (FORCE FLATTEN (10% CAP)): closes every position still open with
+    /// reduce-only IOC orders at the widest cap. Only on the person's click, after a residual or
+    /// at any time: it adds no exposure.
+    pub(super) fn flatten_force(&mut self, now: u64) -> Result<Value, String> {
+        if self.flatten.is_some() {
+            return Err(
+                "FLATTEN ALL is still closing - FORCE FLATTEN is for what it leaves".into(),
+            );
+        }
+        let open = self.open_positions();
+        if open.is_empty() {
+            self.flat.residual.clear();
+            self.flat.residual_ms = None;
+            self.state_dirty = true;
+            return Err("no position is open: nothing to force".into());
+        }
+        if self.exec_mode == ExecMode::Live {
+            self.refresh_account();
+        }
+        self.flat.residual.clear();
+        self.flat.residual_ms = None;
+        self.flat.unread_dexs.clear();
+        self.flat.unread_ms = None;
+        self.flatten = Some(Flatten {
+            started_ms: now,
+            sweeps: vec![now],
+            held: HashSet::new(),
+            looked_ms: now,
+            closing: HashMap::new(),
+            unanswered: HashMap::new(),
+            caps_bps: vec![FORCE_CAP_PCT * 100.0; CAPPED_ROUNDS],
+            anchors: HashMap::new(),
+            step: 0,
+            reason: "FORCE FLATTEN",
+            first_done: true,
+            flat_ms: None,
+            dust: HashSet::new(),
+            unread_asked_ms: 0,
+            stale_from_ms: now,
+        });
+        self.alert(
+            AlertLevel::Critical,
+            "",
+            format!(
+                "FORCE FLATTEN: closing {} with reduce-only IOC orders capped at {FORCE_CAP_PCT} % of the touch",
+                positions_words(open.len())
+            ),
+        );
+        self.state_dirty = true;
+        // no spot is ever sold by FORCE FLATTEN: `spot_legs` stays for the page's type
+        Ok(json!({ "positions": open.len(), "spot_legs": 0, "cap_pct": FORCE_CAP_PCT }))
+    }
+
+    /// The price this run measures its caps from on `coin`: fixed at the first round (the touch
+    /// then), so a second round cannot follow a thin book down. `None`: no price is known yet.
+    pub(super) fn flatten_anchor(&mut self, coin: &str, is_buy: bool) -> Option<Decimal> {
+        if let Some(anchor) = self.flatten.as_ref().and_then(|f| f.anchors.get(coin)) {
+            return Some(*anchor);
+        }
+        let touch = self.ioc_touch(coin, is_buy).ok()?;
+        if let Some(flatten) = self.flatten.as_mut() {
+            flatten.anchors.insert(coin.to_string(), touch);
+        }
+        Some(touch)
+    }
+
+    /// The verdict of a run whose closing rounds are spent: what the account still holds.
+    pub(super) fn flatten_verdict(&mut self, left: Vec<(String, Decimal, bool)>, now: u64) {
+        let Some(flatten) = self.flatten.as_ref() else {
+            return;
+        };
+        let (reason, cap_pct) = (
+            flatten.reason,
+            flatten.caps_bps.last().copied().unwrap_or(0.0) / 100.0,
+        );
+        if left.is_empty() {
+            return;
+        }
+        let refused: HashSet<String> = flatten.dust.clone();
+        let rows: Vec<Residual> = left
+            .iter()
+            .map(|(coin, szi, confirmed)| {
+                let usd = self.mid_of(coin).map(|mid| (to_f64(*szi) * mid).abs());
+                Residual {
+                    coin: coin.clone(),
+                    szi: px::wire(*szi),
+                    usd,
+                    confirmed: *confirmed,
+                    dust: refused.contains(coin)
+                        || usd.is_some_and(|usd| usd < hl_engines::MIN_ORDER_NOTIONAL),
+                    spot: false,
+                }
+            })
+            .collect();
+        let list: Vec<String> = rows
+            .iter()
+            .map(|r| {
+                format!(
+                    "{} {}{}{}",
+                    self.display_name(&r.coin),
+                    r.szi,
+                    r.usd.map_or(String::new(), |usd| format!(" (${usd:.2})")),
+                    if r.confirmed {
+                        ""
+                    } else {
+                        ", as last seen: the account could not be read"
+                    }
+                )
+            })
+            .collect();
+        // Only dust is left: a status, not an alarm. Nothing more is sent for it - an order under
+        // the exchange's $10 minimum is refused however often it is asked for.
+        let only_dust = rows.iter().all(|r| r.dust);
+        let text = if only_dust {
+            format!(
+                "DUST (< $10) left after {reason}: {} - under Hyperliquid's $10 minimum order, so nothing more is sent for it. It carries no position risk worth an order; close it from the position's row (a 100 % close is taken below $10) or leave it",
+                list.join(", ")
+            )
+        } else {
+            format!(
+                "RESIDUAL POSITION REMAINS after {reason}: {} - the book did not take it within {cap_pct} % of the price at the press (the slippage cap). FORCE FLATTEN ({FORCE_CAP_PCT}% CAP) closes it now, or close it by hand",
+                list.join(", ")
+            )
+        };
+        self.log_exec(
+            "panic",
+            "flatten",
+            "",
+            text.clone(),
+            if only_dust { "dust" } else { "residual" }.into(),
+            only_dust,
+            Timing::default(),
+        );
+        self.alert(
+            if only_dust {
+                AlertLevel::Info
+            } else {
+                AlertLevel::Critical
+            },
+            "",
+            text,
+        );
+        self.flat.residual_ms = (!rows.is_empty()).then_some(now);
+        self.flat.residual = rows;
+        self.flat.residual_cap_pct = cap_pct;
+        self.state_dirty = true;
+    }
+
+    /// The spot that hedges a perp short outside the pairs: per spot market linked to a perp
+    /// (`carry_perp`), the tokens free in the wallet up to the size of that short, on the spot
+    /// market's lot. What a working pair holds on either leg is the pair's own to close and is
+    /// left out; a short hedged by two spot markets of one token is covered once.
+    ///
+    /// It is NOT sold by anything (v1.2.0): this spot is not a leg of a pair opened in KERF - an
+    /// investment held beside a scalped short looks exactly like it. FLATTEN ALL closes the short
+    /// and says, before and after, that this spot is left without a hedge.
+    pub(super) fn carry_spot_outside_pairs(&self) -> Vec<(String, Decimal)> {
+        // nothing is hedged without a short
+        if !self
+            .open_positions()
+            .iter()
+            .any(|(_, szi)| *szi < Decimal::ZERO)
+        {
+            return Vec::new();
+        }
+        let pairs_on = |coin: &str| -> Decimal {
+            self.pairs
+                .values()
+                .filter(|p| !p.is_terminal() || p.holds_position())
+                .map(|p| p.position_on(coin))
+                .sum()
+        };
+        let mut markets: Vec<(String, String, u32)> = self
+            .universe
+            .spot_markets()
+            .filter_map(|m| Some((m.coin.clone(), m.carry_perp.clone()?, m.sz_decimals)))
+            .collect();
+        markets.sort();
+        let mut short_left: HashMap<String, Decimal> = HashMap::new();
+        let mut out = Vec::new();
+        for (coin, perp, sz_decimals) in markets {
+            let short = *short_left.entry(perp.clone()).or_insert_with(|| {
+                let outside = self.position_of(&perp) - pairs_on(&perp);
+                (-outside).max(Decimal::ZERO)
+            });
+            if short.is_zero() {
+                continue;
+            }
+            // unknown balance: nothing is sold on a guess
+            let Some(free) = self.spot_free(&coin, None) else {
+                continue;
+            };
+            let own = (free - pairs_on(&coin).max(Decimal::ZERO)).max(Decimal::ZERO);
+            let hedge = px::round_sz(own.min(short), sz_decimals);
+            if hedge.is_zero() {
+                continue;
+            }
+            short_left.insert(perp, short - hedge);
+            out.push((coin, hedge));
+        }
+        out
+    }
+
+    /// A run ended (no sweep is due any more): what it did, for the log and `state.flatten.last`.
+    pub(super) fn flatten_finished(&mut self, flatten: Flatten, now: u64) {
+        let took_ms = now.saturating_sub(flatten.started_ms);
+        // (v1.2.1) a dex the run could not read is not "flat": its positions are unknown
+        let unread = !self.flat.unread_dexs.is_empty();
+        let clean = self.flat.residual.is_empty() && !unread;
+        self.flat.last = Some(json!({
+            "reason": flatten.reason,
+            "started_ms": flatten.started_ms,
+            "rounds_sent": flatten.step,
+            // one cap per round that went out: `caps_pct.len() == rounds_sent`
+            "caps_pct": flatten.caps_bps.iter().take(flatten.step).map(|bps| bps / 100.0).collect::<Vec<_>>(),
+            "flat_ms": flatten.flat_ms,
+            "took_ms": took_ms,
+            "unread_dexs": self.flat.unread_dexs,
+            "state": if clean {
+                "flat"
+            } else if self.flat.residual.is_empty() {
+                "unverified"
+            } else if self.flat.residual.iter().all(|r| r.dust) {
+                "dust"
+            } else {
+                "residual"
+            },
+            "residual": self.flat.residual.len(),
+        }));
+        if clean && flatten.step > 0 {
+            let text = match flatten.flat_ms {
+                Some(flat) => format!(
+                    "{}: no position is left ({} closing round(s), flat {flat} ms after the press)",
+                    flatten.reason, flatten.step
+                ),
+                None => format!(
+                    "{}: no position is left ({} closing round(s))",
+                    flatten.reason, flatten.step
+                ),
+            };
+            self.log_exec(
+                "panic",
+                "flatten",
+                "",
+                text,
+                "flat".into(),
+                true,
+                Timing::default(),
+            );
+        }
+        self.state_dirty = true;
+    }
+
+    /// Once a tick: a residual that is gone (closed by hand, by FORCE FLATTEN, by a stop) is no
+    /// longer shown, and a run notes the moment the account first showed no position.
+    pub(super) fn flatten_watch(&mut self, now: u64) {
+        if self.flat.residual.is_empty() && self.flatten.is_none() {
+            return;
+        }
+        let open = self.open_positions();
+        if let Some(flatten) = self.flatten.as_mut() {
+            if flatten.flat_ms.is_none() && flatten.step > 0 && open.is_empty() {
+                flatten.flat_ms = Some(now.saturating_sub(flatten.started_ms));
+                self.state_dirty = true;
+            }
+        }
+        if !self.flat.residual.is_empty() {
+            let before = self.flat.residual.len();
+            self.flat
+                .residual
+                .retain(|r| open.iter().any(|(coin, _)| *coin == r.coin));
+            if self.flat.residual.len() != before {
+                if self.flat.residual.is_empty() {
+                    self.flat.residual_ms = None;
+                    self.log_exec(
+                        "panic",
+                        "flatten",
+                        "",
+                        "the residual position is closed: nothing is left of FLATTEN ALL".into(),
+                        "flat".into(),
+                        true,
+                        Timing::default(),
+                    );
+                }
+                self.state_dirty = true;
+            }
+        }
+    }
+}

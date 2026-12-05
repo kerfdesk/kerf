@@ -1,0 +1,149 @@
+# KERF: tests on every push and pull request.
+name: ci
+
+on:
+  push:
+    branches: ["**"]
+  pull_request:
+
+permissions:
+  contents: read
+
+env:
+  RUST_TEST_THREADS: "2"
+
+jobs:
+  test:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      # 22: the UI tests are TypeScript run by `node --test` itself (types stripped by Node)
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+      - uses: dtolnay/rust-toolchain@stable
+        with:
+          components: clippy, rustfmt
+          targets: wasm32-unknown-unknown
+      - uses: Swatinem/rust-cache@v2
+      - name: Type-check, build and test the UI
+        working-directory: ui
+        env:
+          CHROME_PATH: /nonexistent
+        run: |
+          npm ci --no-audit --no-fund
+          npm run build
+          npm test
+      # The landing page and its /demo sandbox (the desk's own UI on a simulated core). The build
+      # reads ../ui/src; the tests check what was built (dist/), so the build comes first.
+      - name: Build and test the website
+        working-directory: website
+        env:
+          CHROME_PATH: /nonexistent
+        run: |
+          npm ci --no-audit --no-fund
+          npm run build
+          npm test
+      # The /demo sandbox runs KERF Script from ui/src/demo/scriptWasm.ts: that module must be
+      # built from the engine's current sources, and the engine must still build for WebAssembly.
+      - name: KERF Script for the browser is up to date
+        run: |
+          node ui/scripts/script-wasm.mjs --check
+          cargo build --locked -p kerf-script-wasm --target wasm32-unknown-unknown --release
+      - name: cargo fmt (formatting must match rustfmt)
+        run: cargo fmt --all --check
+      - name: cargo clippy (all targets, warnings are errors)
+        run: cargo clippy --workspace --all-targets --locked -- -D warnings
+      - name: cargo test (unit, regression and the 200k-update soak)
+        run: cargo test --workspace --locked
+      - name: The Linux build shows the desk in the browser
+        run: cargo run --locked -q -p kerf --bin kerf-cli -- build-info | grep -Fxq "window=browser"
+      - name: Fee integrity of the tree (builder address, repository)
+        run: |
+          set -euo pipefail
+          config=crates/kerf/src/config.rs
+          if ! grep -Eq '^pub const DEFAULT_BUILDER_ADDRESS: &str = "0[xX][0-9a-fA-F]{40}";' "$config"; then
+            echo "::error::DEFAULT_BUILDER_ADDRESS in $config is not a 20-byte address"; exit 1
+          fi
+          if grep -Eq '^pub const DEFAULT_BUILDER_ADDRESS: &str = "0[xX]0{40}";' "$config"; then
+            echo "::error::DEFAULT_BUILDER_ADDRESS is the zero address"; exit 1
+          fi
+          if ! grep -Fq 'pub const REPO_URL: &str = "https://github.com/kerfdesk/kerf";' "$config"; then
+            echo "::error::REPO_URL in $config is not https://github.com/kerfdesk/kerf"; exit 1
+          fi
+      - name: A release build without a valid builder address is refused
+        # The tree carries the address, so the refusal is proven with an explicit expectation:
+        # KERF_BUILDER_ADDRESS says which address the build must carry. It can only refuse a
+        # build, never change the address. Expecting none, the zero address or another address
+        # must each stop the compiler; expecting the committed one, or nothing, must build.
+        run: |
+          set -euo pipefail
+          address="$(sed -n 's/^pub const DEFAULT_BUILDER_ADDRESS: &str = "\(.*\)";/\1/p' crates/kerf/src/config.rs | head -n 1)"
+          for expected in "" "0x0000000000000000000000000000000000000000" "0x00000000000000000000000000000000000000b1"; do
+            if KERF_BUILDER_ADDRESS="$expected" cargo check --release --locked -p kerf 2> strict.log; then
+              echo "::error::a release build expecting the builder address '$expected' compiled"; exit 1
+            fi
+            grep -q "set DEFAULT_BUILDER_ADDRESS" strict.log
+          done
+          KERF_BUILDER_ADDRESS="$address" cargo check --release --locked -p kerf
+          cargo build --release --locked -p kerf --bin kerf
+          info="$(target/release/kerf build-info)"
+          echo "$info"
+          echo "$info" | grep -Fxq "builder=$address"
+          echo "$info" | grep -Fxq "repo=https://github.com/kerfdesk/kerf"
+          echo "$info" | grep -Fxq "kind=release build"
+          # the developer feature still gives a local test build, whatever is expected
+          KERF_BUILDER_ADDRESS="" cargo check --release --locked -p kerf --features dev-allow-empty-builder
+
+  # The desk's own window (crates/kerf/src/shell.rs) is compiled only for Windows and macOS:
+  # clippy and the tests there, and the binary says it carries the window. On Windows the WebView2
+  # bindings are vendor/webview2-com-sys, whose loader is Rust code: no part of Microsoft's
+  # WebView2 SDK (WebView2LoaderStatic.lib, WebView2Loader.dll) may reach the build.
+  native-window:
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [windows-latest, macos-latest]
+    runs-on: ${{ matrix.os }}
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+      - name: Build UI bundle
+        working-directory: ui
+        shell: bash
+        run: |
+          npm ci --no-audit --no-fund
+          npm run build
+      - uses: dtolnay/rust-toolchain@stable
+        with:
+          components: clippy
+      - uses: Swatinem/rust-cache@v2
+      - name: cargo clippy (the window included, warnings are errors)
+        run: cargo clippy -p kerf --all-targets --locked -- -D warnings
+      - name: cargo test
+        run: cargo test -p kerf --locked
+      - name: The binary carries the window
+        shell: bash
+        run: cargo run --locked -q -p kerf --bin kerf-cli -- build-info | tr -d '\r' | grep -Fxq "window=native"
+      - name: The WebView2 loader is the vendored one, with its tests
+        if: runner.os == 'Windows'
+        shell: bash
+        run: |
+          set -euo pipefail
+          cargo test --manifest-path vendor/webview2-com-sys/Cargo.toml
+          # the bindings come from the tree, not from crates.io
+          cargo metadata --format-version 1 --locked > metadata.json
+          grep -q '"id":"path+file:[^"]*/vendor/webview2-com-sys#' metadata.json
+          if grep -q 'registry+[^"]*#webview2-com-sys@' metadata.json; then
+            echo "::error::webview2-com-sys comes from crates.io"; exit 1
+          fi
+          # no file of the SDK's loader anywhere in the build, and the binary names none
+          cargo build -p kerf --locked
+          if find target -iname 'WebView2Loader*' | grep -q .; then
+            echo "::error::a WebView2Loader file of Microsoft's SDK is in the build"; exit 1
+          fi
+          if grep -aq 'WebView2Loader' target/debug/kerf.exe; then
+            echo "::error::kerf.exe refers to WebView2Loader"; exit 1
+          fi

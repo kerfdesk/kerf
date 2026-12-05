@@ -1,0 +1,51 @@
+{
+  "$comment": "A KERF extension module: data only, never code. Copy it into the extensions/ folder next to kerf.exe and press Setup -> Extensions & API -> Reload. Keys starting with $ are comments; see docs/extensions.md for every field.",
+  "kerf_extension": 1,
+  "id": "weekend-dislocation-alert",
+  "name": "Weekend dislocation alert",
+  "description": "HIP-3 markets trading more than 35 bps away from their oracle with over $2M of daily volume, plus crowded-OI squeezes.",
+
+  "radar_rules": [
+    {
+      "$comment": "Highlights the market in Edge Radar, raises an alert (with a sound) and publishes a radar_signal event on /api/ext/v1/stream. A market that keeps matching is signaled once, and again only after cooldown_s.",
+      "id": "hip3-dislocation",
+      "label": "HIP-3 |mark - oracle| > 35 bps",
+      "level": "warn",
+      "sound": true,
+      "cooldown_s": 600,
+      "when": [
+        { "field": "hip3", "op": "eq", "value": true },
+        { "field": "dislocation_bps", "op": "abs_gt", "value": 35 },
+        { "field": "volume_usd", "op": "gt", "value": 2000000 }
+      ]
+    },
+    {
+      "$comment": "Every condition must hold. oi_flag is \"CAP\" (open interest near the cap), \"OI STRESS\" or empty.",
+      "id": "crowded-squeeze",
+      "label": "Crowded OI with an extreme basis",
+      "level": "info",
+      "sound": false,
+      "cooldown_s": 1800,
+      "when": [
+        { "field": "oi_flag", "op": "in", "value": ["CAP", "OI STRESS"] },
+        { "field": "abs_dislocation_bps", "op": "gt", "value": 25 }
+      ]
+    }
+  ],
+
+  "presets": {
+    "$comment": "Presets for the preset lists of Pairs / Spread, Scaled Ladder and HIP-3 Guard, where they show up marked with ⊕.",
+    "pairs": [
+      { "name": "NVDA xyz / km", "leg_a": "xyz:NVDA", "leg_b": "km:NVDA", "long_spread": true, "usd_per_leg": 250, "beta": 1.0 }
+    ],
+    "ladders": [
+      { "name": "Weekend wick catcher", "is_buy": true, "orders": 8, "start_bps": 20, "end_bps": 250, "profile": "exponential", "skew": 3, "risk_usd": 40, "tp_bps": 30 }
+    ],
+    "guard_profiles": [
+      {
+        "name": "Weekend paranoid",
+        "config": { "oracle_warn_pct": 0.25, "oracle_trip_pct": 0.5, "depth_drop_pct": 40, "cross_deployer": true, "cross_deployer_trip_pct": 1.0, "recover_ms": 90000 }
+      }
+    ]
+  }
+}

@@ -1,0 +1,210 @@
+// Account-wide risk: the position status of the top bar (flat, or the net exposure of every open position), and the two emergency actions.
+
+import { useState, useSyncExternalStore } from "react";
+import { carryWarning, flattenAsked, flattenClosesText, flattenSpotAsk, flattenSpotNote, flattenTitle, unhedgedLine, type FlattenSpotAnswer } from "../carry";
+import { cx, fmtCompact, fmtUsd } from "../format";
+import { singleFlight } from "../order";
+import { createCell } from "../prefs";
+import { play } from "../sound";
+import { getSnapshot, post, useStore } from "../store";
+import { toast, toastError } from "../toast";
+import { useKeyTip } from "../hotkeyBindings";
+import { ActionButton, ConfirmButton } from "./ui";
+import { ConfirmModal } from "./header/Modal";
+
+/** "+$1,240" / "-$310"; compact from a million, so the status keeps its width. */
+function signedUsd(value: number): string {
+  if (Math.abs(value) < 0.5) return "$0";
+  const abs = Math.abs(value);
+  const text = abs >= 1e6 ? `$${fmtCompact(abs)}` : fmtUsd(abs, 0);
+  return `${value > 0 ? "+" : "−"}${text}`;
+}
+
+/**
+ * The position status of the middle island: `Flat` while nothing is open, else `Net +$1,240` (green long, red short). The long and short
+ * split, the gross and the number of positions are in the tooltip.
+ */
+export function PositionStatus(props: { className?: string }) {
+  const exposure = useStore((s) => s.state?.exposure);
+  if (!exposure) return null;
+  const net = exposure.net_usd;
+  const flat = exposure.positions === 0;
+  return (
+    <div
+      className={cx("flex shrink-0 items-baseline gap-1.5 whitespace-nowrap text-xs", props.className)}
+      title={`Open positions: ${exposure.positions} · gross $${fmtCompact(exposure.gross_usd)} · long $${fmtCompact(exposure.long_usd)} / short $${fmtCompact(exposure.short_usd)}`}
+      data-exposure
+      data-position-state={flat ? "flat" : "open"}
+    >
+      {flat ? (
+        <span className="font-semibold text-fg-dim">Flat</span>
+      ) : (
+        <>
+          <span className="text-fg-dim">Net</span>
+          <span className={cx("num font-bold", net > 0.5 ? "text-bid" : net < -0.5 ? "text-ask" : "text-fg-dim")}>{signedUsd(net)}</span>
+        </>
+      )}
+    </div>
+  );
+}
+
+const plural = (n: number, word: string) => `${n} ${word}${n === 1 ? "" : "s"}`;
+
+// The two kill switches are sent from several places (the header's buttons, Ctrl+Shift+X, the command
+// palette). Each goes out once at a time whoever asks, and the header's button shows the request
+// on its way wherever it came from.
+const busyListeners = new Set<() => void>();
+const busyChanged = () => busyListeners.forEach((listener) => listener());
+const subscribeBusy = (listener: () => void) => {
+  busyListeners.add(listener);
+  return () => busyListeners.delete(listener);
+};
+
+const sendCancelAll = singleFlight(() => post<{ engines: number; orders: number }>("/api/cancel-all"), busyChanged);
+const sendFlattenAll = singleFlight((body: { sell_spot?: boolean }) => post<{ engines: number; orders: number; pairs_closing: number } & FlattenSpotAnswer>("/api/flatten-all", body), busyChanged);
+
+/**
+ * CANCEL ALL, from wherever it is asked: one request at a time, and a toast with what it did or
+ * why it failed. Resolves either way: the caller has nothing left to report.
+ */
+export function cancelAll(): Promise<void> {
+  return sendCancelAll().then(
+    (result) => toast(`Cancel all: ${plural(result.engines, "engine")} stopped, ${plural(result.orders, "other order")} canceled`, "ok"),
+    (error) => toastError("Cancel all failed", error),
+  );
+}
+
+/**
+ * FLATTEN ALL: one request at a time. The request leaves first: the alarm's first start (it opens the audio device) can take a moment, and nothing may stand before this request.
+ * `body.sell_spot` absent: the core applies the saved default (Setup, Risk & Execution, Unwind spot carry legs).
+ */
+function flattenAll(body: { sell_spot?: boolean }): Promise<void> {
+  const first = !sendFlattenAll.busy();
+  const sent = sendFlattenAll(body);
+  if (first) play("alarm");
+  return sent.then((result) => {
+    toast(`Flatten all: ${plural(result.engines, "engine")} stopped, ${plural(result.orders, "order")} canceled, closing every position (reduce-only)${flattenSpotNote(body.sell_spot, result)}`, "ok");
+  });
+}
+
+/** FLATTEN ALL's confirmation, asked for from outside the header (the command palette). */
+const flattenAsk = createCell<boolean>(false);
+
+/** Opens FLATTEN ALL's confirmation: the command palette never sends it without one. */
+export function requestFlatten() {
+  flattenAsk.set(true);
+}
+
+/**
+ * FLATTEN ALL at once, with no confirmation: what the Ctrl+Shift+F key does when Instant Flatten is on in Setup (off by default;
+ * for a crash). It sends no choice about the spot: the core applies the saved default (Unwind spot carry legs, on unless switched off).
+ * The on-screen button and the palette still ask.
+ */
+export function flattenNow(): void {
+  flattenAll({}).catch((error) => toastError("Flatten all failed", error));
+}
+
+/** What the confirmation starts its checkbox with: the saved default (on when the core sends none). */
+const savedUnwind = (state: ReturnType<typeof getSnapshot>["state"]): boolean => state?.flatten?.unwind_spot ?? true;
+
+/** The red alert that stands in the dialog while the one checkbox is off: closing the perps alone would leave the carry's spot unhedged. Text only: the checkbox above is the one control. */
+function NakedSpotWarning(props: { legs: number | null }) {
+  return (
+    <div role="alert" className="rounded-ctl border-2 border-ask bg-ask/10 px-3 py-2.5" data-flatten-spot-warning>
+      {/* a safety alert, not a note: a heavy frame and words clearly bigger than the dialog's body text */}
+      <p className="text-[15px] font-bold leading-snug text-ask">{carryWarning(props.legs)}</p>
+    </div>
+  );
+}
+
+/**
+ * FLATTEN ALL's confirmation. The core says what it would do with spot (`state.flatten.spot_plan`): it sells only the spot legs of active
+ * Cash & Carry pairs opened in KERF, and never spot held outside a pair. So the dialog has exactly ONE checkbox, Unwind spot carry legs (N)
+ * (starting from the saved default), and only while there is a carry leg; while it is off, a text-only red alert says what stays unhedged.
+ * Spot outside a pair is an information line with no control. An older core sends no plan: the old detection decides and the one checkbox stays.
+ * Two short lines say what happens, the spot choice is one tidy row, Cancel is on the left of the red main button.
+ */
+function FlattenAllDialog(props: { positions: number; onClose: () => void }) {
+  const saved = useStore((s) => savedUnwind(s.state));
+  const plan = useStore((s) => s.state?.flatten?.spot_plan);
+  const pairs = useStore((s) => s.state?.pairs);
+  const spot = useStore((s) => s.state?.spot);
+  const ask = flattenSpotAsk(plan, pairs, spot);
+  const unhedged = unhedgedLine(ask.unhedged);
+  const [sellSpot, setSellSpot] = useState(saved);
+  return (
+    <ConfirmModal title="Flatten all" confirmLabel="Flatten all" danger onClose={props.onClose} onConfirm={() => flattenAll(ask.body(sellSpot))} dataAttr="data-flatten-dialog">
+      <div className="space-y-1" data-flatten-lines>
+        <p className="text-sm font-medium leading-snug text-fg">{flattenClosesText(props.positions)}</p>
+        <p className="text-xs leading-snug text-fg-dim">Engines stop and the Anti-Snipe Shield pauses until you resume it.</p>
+      </div>
+      {ask.checkbox && (
+        <label className="flex cursor-pointer items-start gap-3 rounded-ctl border border-line-strong bg-input px-3 py-2.5 text-fg">
+          <input type="checkbox" className="mt-0.5 h-4 w-4 shrink-0 accent-accent" checked={sellSpot} onChange={(event) => setSellSpot(event.target.checked)} data-flatten-unwind-spot />
+          <span className="min-w-0 text-xs font-medium">
+            Unwind spot carry legs{ask.legs !== null && <span data-flatten-legs> ({ask.legs})</span>}
+            <span className="mt-0.5 block font-normal text-fg-dim">{sellSpot ? "The spot leg is sold with a capped IOC order (no builder fee) and the perp short is bought back." : "Only the perps are closed: the spot stays in your wallet."}</span>
+          </span>
+        </label>
+      )}
+      {ask.checkbox && !sellSpot && <NakedSpotWarning legs={ask.legs} />}
+      {unhedged && (
+        <p className="rounded-ctl border border-line bg-ink-900 px-3 py-2 text-xs text-fg-dim" data-flatten-unhedged>
+          {unhedged}
+        </p>
+      )}
+    </ConfirmModal>
+  );
+}
+
+function FlattenAsked() {
+  const positions = useStore((s) => s.state?.exposure.positions) ?? 0;
+  return <FlattenAllDialog positions={positions} onClose={() => flattenAsk.set(false)} />;
+}
+
+/** The confirmation a command asks for; mounted once on every page that has a palette. It reads the desk only while it is open. */
+export function FlattenHost() {
+  return flattenAsk.use() ? <FlattenAsked /> : null;
+}
+
+/**
+ * CANCEL ALL (one click, Ctrl+Shift+X) and FLATTEN ALL (two clicks). The two never shorten, hide or move: they keep a width of their own
+ * (the question of the second click, "Confirm flatten?", is the longest word either of them says) so nothing around them shifts. Each button
+ * shows its request on its way before the core answers and takes no second press until it has. FLATTEN ALL is the red one. While the core has
+ * spot to say something about (a carry leg of a KERF pair, or spot outside a pair under an open perp short) FLATTEN ALL is never the plain
+ * two-click button: it opens an in-page dialog that says so (and asks whether the carry's spot legs are sold too).
+ */
+export function KillSwitches() {
+  const cancelKey = useKeyTip("cancel_all");
+  const positions = useStore((s) => s.state?.exposure.positions) ?? 0;
+  const asked = useStore((s) => flattenAsked(s.state?.flatten?.spot_plan, s.state?.pairs, s.state?.spot));
+  const canceling = useSyncExternalStore(subscribeBusy, sendCancelAll.busy);
+  const flattening = useSyncExternalStore(subscribeBusy, sendFlattenAll.busy);
+  const [asking, setAsking] = useState(false);
+  const title = flattenTitle(positions, " (click twice)");
+  return (
+    <div className="flex shrink-0 items-center gap-2" data-kill-switches>
+      <ActionButton className="btn-strong h-8 min-w-[104px] whitespace-nowrap px-3" title={`Cancel every resting order: engines stop quoting, positions stay${cancelKey}`} busy={canceling} busyLabel="Canceling..." onClick={cancelAll}>
+        Cancel all
+      </ActionButton>
+      {asked ? (
+        <button type="button" className="btn btn-sell h-8 min-w-[144px] whitespace-nowrap px-3" title={title} disabled={flattening} onClick={() => setAsking(true)}>
+          {flattening ? "Flattening..." : "Flatten all"}
+        </button>
+      ) : (
+        <ConfirmButton
+          className="btn-sell h-8 min-w-[144px] px-3"
+          confirmLabel="Confirm flatten?"
+          title={title}
+          busy={flattening}
+          busyLabel="Flattening..."
+          onError={(message) => message && toast(`Flatten all failed: ${message}`, "error")}
+          onConfirm={() => flattenAll({})}
+        >
+          Flatten all
+        </ConfirmButton>
+      )}
+      {asking && <FlattenAllDialog positions={positions} onClose={() => setAsking(false)} />}
+    </div>
+  );
+}

@@ -1,0 +1,879 @@
+@tailwind base;
+@tailwind components;
+@tailwind utilities;
+
+@layer base {
+  /* the design tokens as plain custom properties, for a style that is not a class (a canvas, an inline gradient): the same values as tailwind.config.js */
+  :root {
+    --bg-canvas: #05070a;
+    --bg-panel: #0b0f15;
+    --bg-elevated: #131a26;
+    --bg-input: #070a0f;
+    --line: #1e2836;
+    --line-strong: #2c394c;
+    --text-1: #f1f5f9;
+    --text-2: #b6c2d1;
+    --text-3: #8391a6;
+    --buy: #10b981;
+    --sell: #ef4444;
+    --sell-solid: #d63a3a;
+    --warn: #f5b544;
+    --accent: #38bdf8;
+  }
+  /* the density (Setup, Workspace): the heights of rows and headers that the page's own arithmetic also uses (src/density.ts holds the same numbers) */
+  :root,
+  :root[data-density="comfortable"] {
+    --row-ladder: 19px;
+    --row-tape: 16px;
+    --td-py: 4px;
+    --th-py: 6px;
+    --panel-hd-min: 32px;
+  }
+  :root[data-density="compact"] {
+    --row-ladder: 15px;
+    --row-tape: 13px;
+    --td-py: 2px;
+    --th-py: 4px;
+    --panel-hd-min: 26px;
+  }
+  html,
+  body,
+  #root {
+    height: 100%;
+  }
+  body {
+    @apply bg-ink-950 text-fg font-sans text-sm antialiased;
+    /* every number lines up in columns, in the UI font too */
+    font-feature-settings: "tnum" 1;
+    font-variant-numeric: tabular-nums;
+    overflow: hidden;
+  }
+  ::selection {
+    background: rgba(148, 163, 184, 0.3);
+  }
+  input,
+  select,
+  button {
+    font: inherit;
+    color: inherit;
+  }
+  /* one short transition, the same everywhere */
+  button,
+  a,
+  input,
+  select,
+  textarea,
+  [role="tab"] {
+    transition-property: color, background-color, border-color, box-shadow, opacity;
+    transition-duration: 120ms;
+    transition-timing-function: ease-out;
+  }
+  input::placeholder {
+    @apply text-fg-faint;
+  }
+  input[type="number"]::-webkit-inner-spin-button {
+    -webkit-appearance: none;
+  }
+  ::-webkit-scrollbar {
+    width: 8px;
+    height: 8px;
+  }
+  ::-webkit-scrollbar-thumb {
+    background: #1e2835;
+    border-radius: 4px;
+  }
+  ::-webkit-scrollbar-thumb:hover {
+    background: #2b384a;
+  }
+  ::-webkit-scrollbar-track {
+    background: transparent;
+  }
+  @media (prefers-reduced-motion: reduce) {
+    *,
+    *::before,
+    *::after {
+      transition-duration: 0ms !important;
+      animation-duration: 0ms !important;
+    }
+  }
+}
+
+@layer components {
+  /* A module of the desk: a surface card on the canvas, with a light header. */
+  .panel {
+    @apply rounded-card border border-line bg-ink-850;
+  }
+  .panel-hd {
+    @apply flex shrink-0 items-center gap-2 rounded-t-[5px] border-b border-line bg-ink-800 px-3;
+    min-height: var(--panel-hd-min, 32px);
+  }
+  .panel-title {
+    @apply whitespace-nowrap font-sans text-[11px] font-semibold uppercase tracking-[0.08em] text-fg;
+  }
+  .label {
+    @apply font-sans text-2xs font-medium uppercase tracking-[0.1em] text-fg-dim;
+  }
+  /* data (prices, sizes, bps, timers, tickers, PnL): monospace, tabular figures */
+  .num {
+    @apply font-mono tabular-nums;
+    font-variant-numeric: tabular-nums slashed-zero;
+  }
+  /* a field: the input surface, a step darker than its card, with the stronger border; the one that has the focus wears the accent ring */
+  .field {
+    @apply w-full rounded-ctl border border-line-strong bg-input px-2 py-1.5 font-mono text-sm text-fg-strong outline-none;
+  }
+  .field:hover {
+    @apply border-ink-600;
+  }
+  .field:focus {
+    @apply border-accent;
+    box-shadow: 0 0 0 2px rgba(56, 189, 248, 0.22);
+  }
+  /* a field made of several parts (an input with buttons in one frame): the frame wears the ring while anything inside it has the focus */
+  .field-box {
+    @apply flex w-full items-center rounded-ctl border border-line-strong bg-input;
+  }
+  .field-box:hover {
+    @apply border-ink-600;
+  }
+  .field-box:focus-within {
+    @apply border-accent;
+    box-shadow: 0 0 0 2px rgba(56, 189, 248, 0.22);
+  }
+  .btn {
+    @apply inline-flex select-none items-center justify-center gap-1.5 rounded-ctl border border-line bg-ink-800 px-3 py-1.5 font-sans text-xs font-semibold uppercase tracking-[0.06em] text-fg;
+  }
+  .btn:hover:not(:disabled) {
+    @apply border-ink-600 bg-ink-750;
+  }
+  .btn:active:not(:disabled) {
+    @apply border-ink-600 bg-ink-950;
+    transform: translateY(1px);
+  }
+  .btn:focus-visible,
+  .tab:focus-visible,
+  .seg:focus-visible {
+    @apply outline outline-1 outline-offset-1 outline-fg-faint;
+  }
+  .btn:disabled {
+    @apply cursor-not-allowed opacity-40;
+  }
+  /* the one primary action of a screen: the only lime button */
+  .btn-lime {
+    @apply border-lime bg-lime text-ink-950;
+  }
+  .btn-lime:hover:not(:disabled) {
+    @apply border-[#d8ff6e] bg-[#d8ff6e];
+  }
+  .btn-lime:active:not(:disabled) {
+    @apply border-[#a9d932] bg-[#a9d932];
+  }
+  /* an emphasized secondary action: graphite and white, never a color */
+  .btn-strong {
+    @apply border-ink-600 bg-ink-700 text-fg-strong;
+  }
+  .btn-strong:hover:not(:disabled) {
+    @apply border-[#475569] bg-[#273449];
+  }
+  /* the order ticket's one action: the solid colour of its side, never the lime. Buy is dark ink on emerald, Sell is white on red. */
+  .btn-buy {
+    @apply border-buy bg-buy text-buy-ink;
+  }
+  .btn-buy:hover:not(:disabled) {
+    @apply border-buy-hover bg-buy-hover;
+  }
+  .btn-buy:active:not(:disabled) {
+    @apply border-buy-press bg-buy-press;
+  }
+  .btn-sell {
+    @apply border-sell bg-sell text-sell-ink;
+  }
+  .btn-sell:hover:not(:disabled) {
+    @apply border-sell-hover bg-sell-hover;
+  }
+  .btn-sell:active:not(:disabled) {
+    @apply border-sell-press bg-sell-press;
+  }
+  /* market direction only */
+  .btn-bid {
+    @apply border-bid/70 bg-bid/15 text-bid;
+  }
+  /* the tinted destructive button: its label is the lighter red, which passes AA (5.4:1) on the tint over an elevated surface, where
+     the palette's own red reads at 4.0:1 */
+  .btn-ask {
+    @apply border-ask/70 bg-ask/15 text-ask-soft;
+  }
+  .btn-bid:hover:not(:disabled) {
+    @apply border-bid bg-bid/25;
+  }
+  .btn-ask:hover:not(:disabled) {
+    @apply border-ask bg-ask/25;
+  }
+  .btn-bid:active:not(:disabled) {
+    @apply bg-bid/30;
+  }
+  .btn-ask:active:not(:disabled) {
+    @apply bg-ask/30;
+  }
+  /* a field whose value would be refused: said next to it, never a silent click */
+  .field-bad,
+  .field-bad:focus,
+  .field-bad:hover {
+    @apply border-ask/70;
+  }
+  .btn-ghost {
+    @apply border-transparent bg-transparent text-fg-dim;
+  }
+  .btn-ghost:hover:not(:disabled) {
+    @apply border-transparent bg-ink-800 text-fg;
+  }
+  .chip {
+    @apply inline-flex items-center gap-1 rounded-[3px] border px-1.5 py-px font-sans text-2xs font-semibold uppercase tracking-[0.06em];
+  }
+  /*
+   * A switch, one look for every switch of the app (v1.2.0). ON: the knob at the right of a bright track in the KERF lime, the accent, with
+   * a dark knob. OFF: the knob at the left of a dark track, dim. The two tracks differ by more than 15:1, so the state reads at a glance and on
+   * a compressed video, and an ON can never be taken for an OFF. Never emerald or red: those carry market meaning only.
+   */
+  .sw-on {
+    @apply border-lime bg-lime;
+  }
+  .sw-off {
+    @apply border-ink-600 bg-ink-950;
+  }
+  .sw-knob-on {
+    @apply bg-ink-950;
+  }
+  .sw-knob-off {
+    @apply bg-fg-faint;
+  }
+  /* Neutral segmented control: graphite off, a light slate pill with white text on. */
+  .seg-group {
+    @apply inline-grid gap-0.5 rounded-ctl border border-line bg-ink-900 p-0.5;
+  }
+  /* the same capsule with equal columns, whatever the words in them: the ticket's Order type, side and size mode */
+  .seg-even {
+    grid-auto-flow: column;
+    grid-auto-columns: minmax(0, 1fr);
+  }
+  .seg {
+    @apply whitespace-nowrap rounded-[3px] border border-transparent px-2 py-1 font-sans text-2xs font-semibold uppercase tracking-[0.06em] text-fg-dim;
+  }
+  .seg:hover {
+    @apply text-fg;
+  }
+  .seg-on,
+  .seg-on:hover {
+    @apply border-[#3d4d66] bg-[#222f44] text-fg-strong;
+  }
+  /* the active segment of a primary selector (the ticket's Order type and size mode): the accent, so the choice reads at a glance */
+  .seg-accent.seg-on,
+  .seg-accent.seg-on:hover {
+    @apply border-accent/70 bg-accent/15 text-fg-strong;
+  }
+  /* secondary tabs (markets, bottom panel): white underline */
+  .tab {
+    @apply cursor-pointer select-none border-b-2 border-transparent px-3 py-2 font-sans text-xs font-semibold uppercase tracking-[0.08em] text-fg-dim;
+    transition: color 120ms ease-out, border-color 120ms ease-out;
+  }
+  .tab:hover {
+    @apply text-fg;
+  }
+  .tab-on,
+  .tab-on:hover {
+    @apply border-accent text-fg-strong;
+  }
+  /* the four main tabs: the active one carries the lime underline */
+  .tab-main-on,
+  .tab-main-on:hover {
+    @apply border-lime text-fg-strong;
+  }
+  .th {
+    @apply sticky top-0 z-10 whitespace-nowrap bg-ink-850 px-2 text-left font-sans text-2xs font-medium uppercase tracking-[0.1em] text-fg-faint;
+    padding-block: var(--th-py, 6px);
+  }
+  .td {
+    @apply whitespace-nowrap border-t border-line/60 px-2 font-mono text-xs;
+    padding-block: var(--td-py, 4px);
+  }
+  /* columns sized once (colgroup), so a changing digit count or sign never moves the layout */
+  .tbl-fixed {
+    @apply w-full table-fixed;
+  }
+  .tbl-fixed .th {
+    @apply whitespace-normal align-bottom leading-tight;
+  }
+  .tbl-fixed .td {
+    @apply overflow-hidden text-ellipsis;
+  }
+  /* the workspace: a tab of a panel's header, and the small buttons at its end */
+  .ws-tab {
+    @apply flex min-w-0 max-w-[220px] shrink cursor-grab select-none items-center gap-1 border-b-2 border-transparent px-2.5 font-sans text-[11px] font-semibold uppercase tracking-[0.08em] text-fg-dim;
+  }
+  .ws-tab:hover {
+    @apply text-fg;
+  }
+  .ws-tab-on,
+  .ws-tab-on:hover {
+    @apply border-accent text-fg-strong;
+  }
+  .ws-tab:focus-visible,
+  .ws-btn:focus-visible {
+    @apply outline outline-1 -outline-offset-1 outline-fg-faint;
+  }
+  .ws-btn {
+    @apply inline-flex h-5 w-5 shrink-0 items-center justify-center self-center rounded-ctl border border-transparent text-fg-dim;
+  }
+  .ws-btn:hover:not(:disabled) {
+    @apply border-ink-600 bg-ink-700 text-fg-strong;
+  }
+  .ws-btn[aria-pressed="true"] {
+    @apply bg-ink-700 text-fg-strong;
+  }
+  .ws-btn:disabled {
+    @apply cursor-not-allowed opacity-40;
+  }
+  /*
+   * The shared looks of v1.2.1. A dialog: a card over the dimmed page, a header with its name and a close button, a body, and a foot
+   * with Cancel on the left of the one main button. An empty state: centred, one line of what is not here and one of what to do next.
+   * A settings card: an elevated block with a name, a one-line description and its controls.
+   */
+  .modal-veil {
+    @apply fixed inset-0 flex items-start justify-center overflow-y-auto bg-black/70 px-4;
+  }
+  .modal {
+    @apply flex max-w-full flex-col rounded-card border border-line-strong bg-panel shadow-[0_24px_64px_rgba(0,0,0,0.65)];
+  }
+  .modal-hd {
+    @apply flex shrink-0 items-center gap-3 border-b border-line px-4 py-3;
+  }
+  .modal-title {
+    @apply min-w-0 truncate font-sans text-sm font-semibold uppercase tracking-[0.12em] text-fg-strong;
+  }
+  .modal-body {
+    @apply min-h-0 flex-1 px-4 py-4 text-xs leading-relaxed text-fg-dim;
+  }
+  .modal-ft {
+    @apply flex shrink-0 items-center justify-end gap-2 rounded-b-[5px] border-t border-line bg-ink-800/60 px-4 py-3;
+  }
+  .empty-state {
+    @apply flex h-full min-h-[88px] w-full flex-col items-center justify-center gap-1 px-6 py-5 text-center;
+  }
+  .empty-title {
+    @apply font-sans text-sm font-semibold text-fg;
+  }
+  .empty-hint {
+    @apply max-w-[52ch] font-sans text-xs leading-relaxed text-fg-dim;
+  }
+  .set-card {
+    @apply rounded-card border border-line-strong bg-elevated;
+  }
+  .set-card-hd {
+    @apply flex items-start gap-3 border-b border-line px-4 py-3;
+  }
+  .set-card-title {
+    @apply font-sans text-[13px] font-semibold leading-[18px] text-fg-strong;
+  }
+  .set-card-hint {
+    @apply mt-0.5 font-sans text-xs leading-[16px] text-fg-dim;
+  }
+  /* the stripe of a card or a banner that says what kind it is: accent (information), amber (caution), ask (danger), bid (all is well) */
+  .stripe-accent {
+    box-shadow: inset 3px 0 0 #38bdf8;
+  }
+  .stripe-amber {
+    box-shadow: inset 3px 0 0 #f5b544;
+  }
+  .stripe-ask {
+    box-shadow: inset 3px 0 0 #ef4444;
+  }
+  .stripe-bid {
+    box-shadow: inset 3px 0 0 #10b981;
+  }
+  /* a banner under the header that asks for attention: amber, with room for an icon, one sentence and one button */
+  .banner-warn {
+    @apply flex shrink-0 flex-wrap items-center justify-center gap-x-3 gap-y-1 border-b border-amber/60 bg-[#2a1f0a] px-3 py-1.5 font-sans text-xs font-medium text-[#ffd98a];
+  }
+  .btn-amber {
+    @apply border-amber bg-amber text-ink-950;
+  }
+  .btn-amber:hover:not(:disabled) {
+    @apply border-[#ffcf70] bg-[#ffcf70];
+  }
+}
+
+/* the tasks beside the chart, when their box scrolls: every scroll rests with a card at the top, so with the box fitted to whole cards none is cut */
+.task-box {
+  scroll-snap-type: y mandatory;
+  overscroll-behavior: contain;
+}
+.task-box > * {
+  scroll-snap-align: start;
+}
+
+/* a card that is the whole of a workspace panel has no frame of its own: the panel has one */
+[data-ws-body] > .panel,
+[data-ws-body] > [data-ws-solo] > .panel {
+  border-width: 0;
+  border-radius: 0;
+  background: transparent;
+}
+[data-ws-body] > .panel > .panel-hd:first-child,
+[data-ws-body] > [data-ws-solo] > .panel > .panel-hd:first-child {
+  border-radius: 0;
+}
+/* the panel's header says what the card is called: the card's own title is not said twice */
+[data-ws-body-kind="markets"] .panel-hd > .panel-title:first-child,
+[data-ws-body-kind="order"] [data-order-entry] > .panel > .panel-hd > .panel-title:first-child {
+  display: none;
+}
+/* a card of a scrolling form is whole or not there: the one that stands across the foot's edge (the order entry's Book impact) is not drawn
+   until it has scrolled wholly into the window, so no line of its digits is ever cut through (a browser without scroll-driven animations draws it as before) */
+@supports (animation-timeline: view()) {
+  [data-ticket-form] [data-book-impact] {
+    animation: ticket-edge-in steps(1, jump-end) both;
+    animation-timeline: view(block 0px 0px);
+    animation-range: entry 0% entry 100%;
+  }
+}
+@keyframes ticket-edge-in {
+  from {
+    visibility: hidden;
+  }
+  to {
+    visibility: visible;
+  }
+}
+/* a panel being dragged or a divider being moved: nothing is selected on the way, and the pointer says what is going on */
+body.ws-dragging {
+  cursor: grabbing;
+  user-select: none;
+}
+body.ws-resizing {
+  user-select: none;
+}
+body.ws-resizing-x {
+  cursor: col-resize;
+}
+body.ws-resizing-y {
+  cursor: row-resize;
+}
+
+/* ON-EXCHANGE / LOCAL: the word of the badge is drawn from its data-word, outside the text of the row */
+.placement-badge::after {
+  content: attr(data-word);
+}
+
+/* A task card (pair, ladder) too narrow for its two columns side by side (1080p at 150%) stacks
+   them, so the legs table is never drawn under the chart. */
+.task-card {
+  container-type: inline-size;
+}
+@container (max-width: 760px) {
+  .task-grid {
+    grid-template-columns: minmax(0, 1fr) !important;
+  }
+}
+
+/* a control of Setup that the search (or the palette) took the user to: a ring that fades */
+.setup-hit {
+  animation: setup-hit 1.8s ease-out;
+}
+@keyframes setup-hit {
+  0%,
+  45% {
+    box-shadow: 0 0 0 2px rgba(248, 250, 252, 0.9);
+  }
+  100% {
+    box-shadow: 0 0 0 2px rgba(248, 250, 252, 0);
+  }
+}
+@keyframes flash {
+  from {
+    background-color: rgba(248, 250, 252, 0.16);
+  }
+  to {
+    background-color: transparent;
+  }
+}
+.flash {
+  animation: flash 0.9s ease-out;
+}
+/* a book level whose size jumped: one soft pulse, then gone */
+@keyframes dom-flash {
+  from {
+    opacity: 1;
+  }
+  to {
+    opacity: 0;
+  }
+}
+.dom-flash {
+  animation: dom-flash 0.6s ease-out forwards;
+  pointer-events: none;
+}
+/* toasts fade in a few px below their place (the lane is at the top centre; the host keeps KEEPOUT_GAP clear of every zone, more than this moves) */
+@keyframes toast-in {
+  from {
+    opacity: 0;
+    transform: translateY(-4px);
+  }
+  to {
+    opacity: 1;
+    transform: translateY(0);
+  }
+}
+.toast-in {
+  animation: toast-in 160ms ease-out;
+}
+@keyframes pop-in {
+  from {
+    opacity: 0;
+    transform: translateY(-4px) scale(0.98);
+  }
+  to {
+    opacity: 1;
+    transform: translateY(0) scale(1);
+  }
+}
+.pop-in {
+  animation: pop-in 120ms ease-out;
+}
+/*
+ * The header decides what fits from its own width (container queries), not the screen's: at
+ * 1080p with Windows scaling 150 % the desk is 1280 px wide, at 125 % 1536 px, at 100 % 1920 px.
+ * Labels shorten and secondary items step back; the risk controls never leave the screen. The
+ * tiers are measured LIVE, with positions (Cascadia Mono / Segoe UI): the wordmark's subtitle
+ * shows from 2100 px, the agent wallet and the API budget from 1600, the net exposure from 1420.
+ * What still does not fit (a long account name, a wide state chip) is taken from the account,
+ * the agent, the API budget and the exposure, which shorten with an ellipsis.
+ */
+.hdr {
+  container-type: inline-size;
+  container-name: hdr;
+  /* a size container is its own stacking context: keep it (and the account menu and the Execution
+     Scorecard that drop out of it) above the panels below and above the toasts (z-40), under
+     dialogs (z-50+) */
+  position: relative;
+  z-index: 45;
+}
+.hdr-from-1600,
+.hdr-from-1700,
+.hdr-from-1800,
+.hdr-from-2100,
+.hdr-below-1420 {
+  display: none;
+}
+@container hdr (min-width: 1600px) {
+  .hdr-from-1600 {
+    display: block;
+  }
+}
+@container hdr (min-width: 1700px) {
+  .hdr-from-1700 {
+    display: inline-flex;
+  }
+}
+@container hdr (min-width: 1800px) {
+  .hdr-from-1800 {
+    display: inline;
+  }
+}
+@container hdr (min-width: 2100px) {
+  .hdr-from-2100 {
+    display: block;
+  }
+}
+@container hdr (max-width: 1599px) {
+  .hdr-to-1600 {
+    display: none !important;
+  }
+}
+@container hdr (max-width: 1419px) {
+  .hdr-to-1420 {
+    display: none !important;
+  }
+  .hdr-below-1420 {
+    display: inline;
+  }
+}
+@container hdr (max-width: 1249px) {
+  .hdr-to-1250 {
+    display: none !important;
+  }
+}
+/* the short form of a label that has its full form from 1700 px */
+@container hdr (min-width: 1700px) {
+  .hdr-below-1700 {
+    display: none !important;
+  }
+}
+/*
+ * What the tiers above leave over is measured (src/headerFit.ts): the header takes the first level
+ * at which nothing overflows and no readout is cut, and says so with the classes fit-1 .. fit-6 (each
+ * level adds to the ones before it). A part that steps back is `fit-gone-N`; a label with a short
+ * form is a `fit-long-N` and a `fit-short-N` side by side. Nothing that carries a value goes before
+ * its label has been shortened.
+ */
+.hdr .fit-short-1,
+.hdr .fit-short-2,
+.hdr .fit-short-3,
+.hdr .fit-short-4,
+.hdr .fit-short-5,
+.hdr .fit-short-6 {
+  display: none;
+}
+.hdr.fit-1 .fit-gone-1,
+.hdr.fit-2 .fit-gone-2,
+.hdr.fit-3 .fit-gone-3,
+.hdr.fit-4 .fit-gone-4,
+.hdr.fit-5 .fit-gone-5,
+.hdr.fit-6 .fit-gone-6,
+.hdr.fit-1 .fit-long-1,
+.hdr.fit-2 .fit-long-2,
+.hdr.fit-3 .fit-long-3,
+.hdr.fit-4 .fit-long-4,
+.hdr.fit-5 .fit-long-5,
+.hdr.fit-6 .fit-long-6 {
+  display: none !important;
+}
+.hdr.fit-1 .fit-short-1,
+.hdr.fit-2 .fit-short-2,
+.hdr.fit-3 .fit-short-3,
+.hdr.fit-4 .fit-short-4,
+.hdr.fit-5 .fit-short-5,
+.hdr.fit-6 .fit-short-6 {
+  display: inline;
+}
+/* the short form of a label that a tier already hides or shows by width: the level wins over the tier */
+.hdr.fit-1 .fit-show-1,
+.hdr.fit-2 .fit-show-2,
+.hdr.fit-3 .fit-show-3,
+.hdr.fit-4 .fit-show-4,
+.hdr.fit-5 .fit-show-5,
+.hdr.fit-6 .fit-show-6 {
+  display: inline !important;
+}
+.hdr.fit-4 {
+  column-gap: 6px;
+}
+/* the connection's box takes the room its words need, no more; the chips and the savings do not hold a width of their own */
+.hdr.fit-5 [data-ws] {
+  width: auto;
+  min-width: 92px;
+}
+.hdr.fit-5 .hdr-rate,
+.hdr.fit-5 .hdr-savings {
+  min-width: 0;
+}
+/* the account's name is cut on purpose to a width that shrinks with the bar */
+.hdr.fit-5 .hdr-name {
+  max-width: 120px;
+}
+.hdr.fit-6 .hdr-name {
+  max-width: 88px;
+}
+/* the least a bar can do: the chips lose their padding too */
+.hdr.fit-6 .chip {
+  padding-left: 4px;
+  padding-right: 4px;
+}
+/* frozen market data: the book stays readable but cannot be mistaken for live */
+.stale-veil {
+  background: repeating-linear-gradient(-45deg, rgba(255, 176, 32, 0.07) 0 8px, transparent 8px 16px), rgba(7, 10, 14, 0.55);
+}
+@keyframes pulse-dot {
+  0%,
+  100% {
+    opacity: 1;
+  }
+  50% {
+    opacity: 0.35;
+  }
+}
+.pulse {
+  animation: pulse-dot 1.2s ease-in-out infinite;
+}
+
+/* the scale bar of a chart steps aside while the name of a line is near it (the chart sets the mark) */
+[data-chart-bar-yield] [data-chart-scalebar] {
+  opacity: 0.22;
+  transition: opacity 120ms ease-out;
+}
+/* a menu opened on a chart covers it: the buttons and the card under it are not there to be pressed or read */
+body:has([data-chart-menu]) [data-chart-scalebar],
+body:has([data-chart-menu]) [data-chart-hint] {
+  visibility: hidden;
+}
+[data-chart-bar-yield] [data-chart-scalebar]:hover,
+[data-chart-bar-yield] [data-chart-scalebar]:focus-within {
+  opacity: 1;
+}
+
+/* the tag of an order a Smart Maker or a Chase Exit is moving (CHASING BID / ASK): a ring that fades each time the order lands on a new price */
+.chasing-tag {
+  animation: chasing-ring 0.8s ease-out;
+}
+@keyframes chasing-ring {
+  from {
+    box-shadow: 0 0 0 3px currentColor;
+  }
+  to {
+    box-shadow: 0 0 0 0 transparent;
+  }
+}
+/* the row of close buttons of the order book card: where the card is narrow, Chase Exit says Chase (its words are in its tooltip) */
+.close-slot {
+  container: close / inline-size;
+}
+@container close (max-width: 300px) {
+  .close-long {
+    display: none;
+  }
+}
+/* the small "copied" tick a price leaves beside the pointer while 1-click is locked */
+.copied-tick {
+  animation: copied-tick 0.9s ease-out forwards;
+}
+@keyframes copied-tick {
+  0% {
+    opacity: 0;
+    transform: translateY(3px);
+  }
+  15%,
+  70% {
+    opacity: 1;
+    transform: translateY(0);
+  }
+  100% {
+    opacity: 0;
+  }
+}
+/* a row of the X-Ray tape keeps Mirror, Fade and the other side of the order out of sight: they come in over the price (never over the
+   account: its wallet is a click away at all times) for a pointer that rests on the row (a wait, so one on its way to a click is not met by
+   a button) and at once for the keyboard; they leave a moment after the pointer does. The price (.xray-quiet) is hidden meanwhile */
+.xray-actions {
+  display: flex;
+  visibility: hidden;
+  container: xray-actions / inline-size;
+  transition: visibility 0s linear 200ms;
+}
+.xray-quiet {
+  transition: opacity 0s linear 200ms;
+}
+[data-xray-row]:hover .xray-actions {
+  visibility: visible;
+  transition-delay: 380ms;
+}
+[data-xray-row]:hover .xray-quiet {
+  opacity: 0;
+  transition-delay: 380ms;
+}
+.xray-actions:hover,
+[data-xray-row]:focus-within .xray-actions {
+  visibility: visible;
+  transition-delay: 0s;
+}
+[data-xray-row]:focus-within .xray-quiet {
+  opacity: 0;
+  transition-delay: 0s;
+}
+/* where the price's room is too narrow for the other side too, only the two buttons are shown (the whole address is in the tooltip) */
+@container xray-actions (max-width: 150px) {
+  .xray-vs {
+    display: none;
+  }
+}
+/* the four main tabs in a narrow strip (a 1280 px window): tighter, so the last one is whole with every count badge on */
+.main-tabs {
+  container: maintabs / inline-size;
+}
+@container maintabs (max-width: 640px) {
+  .main-tab {
+    padding-left: 8px;
+    padding-right: 8px;
+    letter-spacing: 0.05em;
+  }
+}
+
+/* Crash Mode (src/crashMode.ts sets data-crash on the page while it is on): nothing animates, every repaint counts */
+html[data-crash] .pulse,
+html[data-crash] .flash,
+html[data-crash] .pop-in,
+html[data-crash] .chasing-tag,
+html[data-crash] .setup-hit {
+  animation: none !important;
+}
+/* the transient flashes that fade out by themselves are not drawn at all */
+html[data-crash] .dom-flash,
+html[data-crash] .copied-tick {
+  display: none !important;
+}
+/* The classic page's chart card (MarketPulse `fill`) under a height at which the chart tools' wrapped rows (up to four of them in a column of
+   690 px) would eat the chart: MarketPulse sets data-dense, and the tools become ONE line that scrolls sideways. Every tool is still there,
+   one gesture away (a scrolled-to button is a click like any other); the candles keep the room. */
+[data-classic-chart][data-dense] [data-chart-tools] {
+  flex-wrap: nowrap;
+  padding-bottom: 0;
+}
+[data-classic-chart][data-dense] [data-chart-tools] > * {
+  flex-shrink: 0;
+  white-space: nowrap;
+}
+/* the line is the box that scrolls (MarketPulse.tsx puts the indicator chips at its head); its scrollbar is not drawn (it would take a row of the
+   chart's room): it scrolls by the wheel with Shift, a trackpad or a drag */
+[data-classic-chart][data-dense] [data-classic-tools-line] > [data-chart-tools] {
+  min-width: max-content;
+}
+
+/* a toast's close button: its cross is drawn here, not typed, so the card's text (what it reads aloud and what a copy takes) is the message alone */
+.toast-x::before {
+  content: "\00d7";
+}
+
+/* Red words on a red tint (a tag, an error line, a lock's countdown inside its tinted block): the lighter red, so small text passes AA
+   there too. Red on a plain panel keeps the palette's red (5:1). */
+.bg-ask\/10.text-ask,
+.bg-ask\/15.text-ask,
+.bg-ask\/20.text-ask,
+.bg-ask\/10 .text-ask,
+.bg-ask\/15 .text-ask,
+.bg-ask\/20 .text-ask {
+  color: #f87171;
+}
+
+/* The MARKETS head's count: a bare number next to its title, "20 markets" where a workspace panel's own bar carries the title. */
+.markets-count-word {
+  display: none;
+}
+[data-ws-body-kind="markets"] .markets-count-word {
+  display: inline;
+}
+
+/* A line that scrolls sideways (the classic chart card's tools in a short window): the side that has more of it fades out, so the
+   line never ends in half a word at the edge. `data-fade` says which sides have more. */
+.fade-x[data-fade="right"] {
+  -webkit-mask-image: linear-gradient(to right, #000 calc(100% - 36px), transparent);
+  mask-image: linear-gradient(to right, #000 calc(100% - 36px), transparent);
+}
+.fade-x[data-fade="left"] {
+  -webkit-mask-image: linear-gradient(to left, #000 calc(100% - 36px), transparent);
+  mask-image: linear-gradient(to left, #000 calc(100% - 36px), transparent);
+}
+.fade-x[data-fade="both"] {
+  -webkit-mask-image: linear-gradient(to right, transparent, #000 36px, #000 calc(100% - 36px), transparent);
+  mask-image: linear-gradient(to right, transparent, #000 36px, #000 calc(100% - 36px), transparent);
+}
+
+/* A short ORDER ENTRY (a 1280x720 page) drops the line that says what an order type is, as the Maker form does: the type's
+   tooltip says it. The Breakout form keeps its line: it says where the trigger rests. */
+[data-ticket-compact] [data-form-what] {
+  display: none;
+}
+
+/* v1.2.1: a banner over the classic page (view-only, FLATTEN ALL unverified, the Labs line) takes its 36 px from the bottom panel, not
+   from the ticket: at 1280x720 the page's row keeps the 376 px it has without a banner, so the size field stays on screen. Only while
+   the bottom panel has its usual height: Taller keeps what it asks for. The bottom panel never gets under 150 px (its own floor). */
+[data-classic-main]:has(> [data-bottom-panel="standard"]) > [data-classic-content] {
+  min-height: clamp(0px, calc(100vh - 344px), 376px);
+}

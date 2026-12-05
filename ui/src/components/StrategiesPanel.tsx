@@ -1,0 +1,263 @@
+// Strategies in the SCRIPTS tab: the dialog that starts one (market, modes, size and the three
+// limits it must have) and the list of those the desk runs, with their P&L, position, last bar and
+// actions, and the buttons that stop them.
+
+import { placementOfTask } from "../placement";
+import { PlacementBadge } from "./PlacementBadge";
+import { useEffect, useMemo, useState } from "react";
+import { intervalOptions } from "../keyTitles";
+import { cx, fmtClock, fmtSignedUsd } from "../format";
+import { activeChartCell, chartInfoCell, editorCell, loadStrategies, runTarget, sideCell, startStrategy, stopStrategy, strategiesCell } from "../scriptStore";
+import { ENTRY_MODES, EXIT_MODES, MAX_STRATEGIES, STATUS_LABEL, STRATEGY_SEMANTICS, emptyStrategyForm, formProblems, positionText, runningCount, sortStrategies, startBody, startWarning, statusTone, strategyProblem, type StrategyForm } from "../scriptStrategy";
+import type { ScriptOutput, StrategyView } from "../scriptTypes";
+import { useStore } from "../store";
+import { toast } from "../toast";
+import { MiniSeg } from "./ChartDock";
+import { ConfirmButton, EmptyState, ErrorLine, Field, Modal, NumberInput, Segmented } from "./ui";
+
+function StartDialog(props: { form: StrategyForm; onClose: () => void; source: string; inputs: Record<string, number> }) {
+  const [form, setForm] = useState(props.form);
+  const [busy, setBusy] = useState(false);
+  const [error, setError] = useState("");
+  const markets = useStore((s) => s.markets);
+  const live = useStore((s) => s.hello?.exec_mode === "live");
+  const sandbox = useStore((s) => s.hello?.sandbox === true);
+  const strategies = strategiesCell.use().items;
+  const options = useMemo(() => {
+    const list = [...markets].sort((a, b) => b.volume - a.volume).slice(0, 120);
+    if (form.coin && !list.some((market) => market.coin === form.coin)) {
+      const own = markets.find((market) => market.coin === form.coin);
+      if (own) list.push(own);
+    }
+    return list;
+  }, [markets, form.coin]);
+  // a field says what is wrong with it once it has been touched: an empty one only says what it needs
+  const [touched, setTouched] = useState<Record<string, boolean>>({});
+  const set = (patch: Partial<StrategyForm>) => {
+    setForm({ ...form, ...patch });
+    setTouched({ ...touched, ...Object.fromEntries(Object.keys(patch).map((key) => [key, true])) });
+  };
+  const all = formProblems(form, strategies);
+  const problems = Object.fromEntries(Object.entries(all).map(([key, value]) => [key, touched[key] || key === "coin" ? value : null])) as typeof all;
+  const problem = strategyProblem(form, strategies);
+
+  const start = async () => {
+    const body = startBody(form, props.source, props.inputs, strategies);
+    if (!body) return;
+    setBusy(true);
+    setError("");
+    try {
+      await startStrategy(body);
+      toast(`Strategy ${body.name} started on ${body.coin}`, "ok", "Strategies");
+      sideCell.set("strategies");
+      props.onClose();
+    } catch (e) {
+      setError((e as Error).message);
+      setBusy(false);
+    }
+  };
+
+  return (
+    <Modal
+      title="Run as strategy"
+      width={480}
+      busy={busy}
+      onClose={props.onClose}
+      data={{ "strategy-dialog": "" }}
+      footer={
+        <>
+          {problem && <span className="mr-auto truncate text-2xs text-fg-faint">{problem}</span>}
+          <button type="button" className="btn" disabled={busy} onClick={props.onClose}>
+            Cancel
+          </button>
+          <button type="button" className={cx("btn", live ? "btn-ask" : "btn-lime")} disabled={busy || problem !== null} onClick={() => void start()} data-strategy-start>
+            {live ? "Start: places real orders" : "Start strategy"}
+          </button>
+        </>
+      }
+    >
+      <div className="space-y-2.5">
+          <ul className="list-disc space-y-0.5 pl-4 text-2xs leading-relaxed text-fg-faint">
+            {STRATEGY_SEMANTICS.map((line) => (
+              <li key={line}>{line}</li>
+            ))}
+          </ul>
+          <div className="grid grid-cols-2 gap-x-3 gap-y-2">
+            <Field label="Name" error={problems.name}>
+              <input className="field py-1" value={form.name} maxLength={48} onChange={(event) => set({ name: event.target.value })} aria-label="Name of the strategy" />
+            </Field>
+            <Field label="Market" error={problems.coin}>
+              <select className="field py-1" value={form.coin} aria-label="Market of the strategy" onChange={(event) => set({ coin: event.target.value })}>
+                {options.map((market) => (
+                  <option key={market.coin} value={market.coin}>
+                    {market.name || market.coin}
+                  </option>
+                ))}
+              </select>
+            </Field>
+            <div>
+              <span className="label">Timeframe</span>
+              <div className="mt-1">
+                <MiniSeg value={form.interval} onChange={(interval) => set({ interval })} options={intervalOptions()} />
+              </div>
+            </div>
+            <Field label="Order size" hint="Empty: the script's order_usd." error={problems.orderUsd}>
+              <NumberInput value={form.orderUsd} onChange={(orderUsd) => set({ orderUsd })} suffix="$" placeholder="script's" invalid={problems.orderUsd !== null} />
+            </Field>
+            <div className="col-span-2 grid grid-cols-[3fr_2fr] gap-x-3">
+              <div>
+                <span className="label">Enter with</span>
+                <Segmented small className="mt-1" value={form.entry} onChange={(entry) => set({ entry })} options={ENTRY_MODES} />
+              </div>
+              <div>
+                <span className="label">Leave with</span>
+                <Segmented small className="mt-1" value={form.exit} onChange={(exit) => set({ exit })} options={EXIT_MODES} />
+              </div>
+            </div>
+          </div>
+          <div className="rounded-ctl border border-line bg-ink-900 p-2">
+            <div className="label pb-1">The three limits (all are needed)</div>
+            <div className="grid grid-cols-3 gap-2">
+              <Field label="Max notional" error={problems.maxNotional} title="the most it may hold, in USD (max_notional_usd: $10 to $1000000)">
+                <NumberInput value={form.maxNotional} onChange={(maxNotional) => set({ maxNotional })} suffix="$" placeholder="10 to 1000000" invalid={problems.maxNotional !== null} />
+              </Field>
+              <Field label="Trades / hour" error={problems.maxTrades} title="at most this many entries and exits in an hour (max_trades_per_hour: 1 to 60)">
+                <NumberInput value={form.maxTrades} onChange={(maxTrades) => set({ maxTrades })} step="1" placeholder="1 to 60" invalid={problems.maxTrades !== null} />
+              </Field>
+              <Field label="Kill at loss" error={problems.kill} title="when its P&L is this far below its best, it flattens and stops (kill_on_drawdown_usd: above $0)">
+                <NumberInput value={form.kill} onChange={(kill) => set({ kill })} suffix="$" placeholder="above 0" invalid={problems.kill !== null} />
+              </Field>
+            </div>
+          </div>
+          <p className={cx("text-xs leading-relaxed", live ? "font-semibold text-amber" : "text-fg-dim")} data-strategy-warning>
+            {live || !sandbox ? startWarning(live) : "This is the sandbox: the strategy trades on the simulated market with simulated fills. On the desk in LIVE mode it places real orders."}
+          </p>
+          <ErrorLine message={error} />
+        </div>
+    </Modal>
+  );
+}
+
+/** The editor's "Run as strategy..." button and its dialog. */
+export function StrategyStart(props: { disabled: boolean; source: string; output: ScriptOutput | null }) {
+  const [open, setOpen] = useState<StrategyForm | null>(null);
+  const editor = editorCell.use();
+  // a strategy trades one market: a chart that shows a spread has none to run it on
+  chartInfoCell.use();
+  activeChartCell.use();
+  const onSpread = runTarget().spread != null;
+  const noSignals = props.output?.ok && Object.values(props.output.signals).every((list) => list.length === 0);
+  return (
+    <>
+      <button
+        type="button"
+        className="btn px-1.5 py-0.5 text-2xs"
+        disabled={props.disabled || onSpread}
+        title={onSpread ? "A strategy trades one market: this chart shows a spread. Test the script on it with a backtest, or pick a chart of one market" : props.disabled ? "This script has no enter_long / enter_short / exit_long / exit_short: a strategy needs signals" : noSignals ? "The last run raised no signals yet; a strategy waits for them on every closed bar" : "Let the desk run this script on its own, with limits"}
+        onClick={() => {
+          const target = runTarget();
+          setOpen(emptyStrategyForm(editor.name || "Strategy", target.coin, target.interval));
+        }}
+      >
+        Run as strategy...
+      </button>
+      {open && <StartDialog form={open} source={props.source} inputs={editor.inputs} onClose={() => setOpen(null)} />}
+    </>
+  );
+}
+
+function ActionsLog(props: { strategy: StrategyView }) {
+  const [all, setAll] = useState(false);
+  const actions = [...props.strategy.actions].reverse();
+  const shown = all ? actions : actions.slice(0, 4);
+  if (actions.length === 0) return <div className="text-2xs text-fg-faint">No action yet. It acts on the next closed bar.</div>;
+  return (
+    <div className="space-y-0.5" data-strategy-actions>
+      {shown.map((action, i) => (
+        <div key={i} className="flex gap-1.5 text-2xs leading-tight">
+          <span className="num shrink-0 text-fg-faint">{fmtClock(action.t_ms)}</span>
+          <span className={cx("shrink-0", action.ok ? "text-fg" : "text-amber")}>{action.action}</span>
+          <span className="min-w-0 break-words text-fg-faint">{action.detail}</span>
+        </div>
+      ))}
+      {actions.length > 4 && (
+        <button type="button" className="text-2xs text-fg-faint hover:text-fg" onClick={() => setAll(!all)}>
+          {all ? "Fewer" : `${actions.length - 4} more`}
+        </button>
+      )}
+    </div>
+  );
+}
+
+function StrategyCard(props: { strategy: StrategyView }) {
+  const s = props.strategy;
+  const [error, setError] = useState("");
+  const tone = statusTone(s.status);
+  const entry = ENTRY_MODES.find((mode) => mode.value === s.entry)?.label ?? s.entry;
+  const exit = EXIT_MODES.find((mode) => mode.value === s.exit)?.label ?? s.exit;
+  return (
+    <div className="space-y-1 border-b border-line p-2" data-strategy={s.id} data-status={s.status}>
+      <div className="flex items-center gap-1.5">
+        <span className={cx("rounded-[3px] border px-1 text-[9px] font-bold leading-[14px] tracking-[0.1em]", tone === "run" ? "border-ink-600 bg-ink-700 text-fg-strong" : tone === "end" ? "border-line text-fg-faint" : "border-ask/60 bg-ask/15 text-ask")} data-strategy-status>
+          {STATUS_LABEL[s.status]}
+        </span>
+        <PlacementBadge info={placementOfTask("strategy")} compact />
+        <span className="min-w-0 flex-1 truncate text-xs text-fg" title={s.name}>
+          {s.name}
+        </span>
+        <span className={cx("num text-xs", s.pnl > 0 ? "text-bid" : s.pnl < 0 ? "text-ask" : "text-fg-dim")} title="Its P&L estimate: what its market's position made while it ran." data-strategy-pnl>
+          {fmtSignedUsd(s.pnl)}
+        </span>
+      </div>
+      <div className="num text-2xs text-fg-dim">
+        {s.coin} {s.interval} · {positionText(s.position)} · {entry} / {exit}
+      </div>
+      <div className="num text-2xs text-fg-faint">
+        limits ${s.limits.max_notional_usd} · {s.limits.max_trades_per_hour}/h · kill ${s.limits.kill_on_drawdown_usd} · {s.evaluations} evaluations · last bar {s.last_bar_ms > 0 ? fmtClock(s.last_bar_ms).slice(0, 5) : "—"}
+      </div>
+      {s.reason && <div className={cx("text-2xs", tone === "bad" ? "text-ask" : "text-amber")}>{s.reason}</div>}
+      <ActionsLog strategy={s} />
+      {s.status === "running" && (
+        <div className="flex items-center gap-1.5 pt-0.5">
+          <button
+            type="button"
+            className="btn px-1.5 py-0 text-2xs"
+            title="Stop evaluating. The position and its orders stay."
+            onClick={() =>
+              stopStrategy(s.id, false).then(
+                () => setError(""),
+                (e: Error) => setError(e.message),
+              )
+            }
+          >
+            Stop
+          </button>
+          <ConfirmButton className="px-1.5 py-0 text-2xs" confirmLabel="Flatten it?" title="Stop and close the position with a reduce-only order" onConfirm={() => stopStrategy(s.id, true)} onError={setError}>
+            Stop &amp; flatten
+          </ConfirmButton>
+        </div>
+      )}
+      <ErrorLine message={error} />
+    </div>
+  );
+}
+
+export function StrategiesPanel() {
+  const state = strategiesCell.use();
+  useEffect(() => {
+    void loadStrategies();
+  }, []);
+  const list = sortStrategies(state.items);
+  return (
+    <div data-strategies>
+      <div className="border-b border-line px-2 py-1 text-2xs text-fg-faint">
+        {runningCount(list)} of {MAX_STRATEGIES} running. Start one from the editor with "Run as strategy...". It needs the three limits. CANCEL ALL and FLATTEN ALL stop every strategy.
+      </div>
+      <ErrorLine message={state.error} />
+      {list.length === 0 && state.loaded && <EmptyState name="strategies" className="min-h-0 py-6" title="No strategies running" hint="Start one from the editor with Run as strategy." />}
+      {list.map((s) => (
+        <StrategyCard key={s.id} strategy={s} />
+      ))}
+    </div>
+  );
+}

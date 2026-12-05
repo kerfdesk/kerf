@@ -1,0 +1,381 @@
+@tailwind base;
+@tailwind components;
+@tailwind utilities;
+
+/* The same building blocks as the terminal (ui/src/index.css), on a page that scrolls. */
+
+@layer base {
+  html {
+    scroll-behavior: smooth;
+    /* anchors stop below the sticky header */
+    scroll-padding-top: 104px;
+    -webkit-text-size-adjust: 100%;
+  }
+  @media (min-width: 1024px) {
+    html {
+      scroll-padding-top: 72px;
+    }
+  }
+  body {
+    @apply bg-ink-950 font-sans text-[15px] leading-6 text-fg antialiased;
+    /* every number lines up in columns, in the UI font too */
+    font-feature-settings: "tnum" 1;
+    font-variant-numeric: tabular-nums;
+    overflow-x: hidden;
+  }
+  /* the lightbox is open: the page behind it does not scroll */
+  html.modal-open {
+    overflow: hidden;
+  }
+  ::selection {
+    background: rgba(148, 163, 184, 0.3);
+  }
+  /* code and numbers are shown character for character: no programming ligatures (-- -> >=) */
+  pre,
+  code,
+  .font-mono {
+    font-variant-ligatures: none;
+  }
+  input,
+  select,
+  button {
+    font: inherit;
+    color: inherit;
+  }
+  /* one short transition, the same everywhere */
+  button,
+  a,
+  input,
+  summary,
+  [role="tab"] {
+    transition-property: color, background-color, border-color, box-shadow, opacity;
+    transition-duration: 120ms;
+    transition-timing-function: ease-out;
+  }
+  a:focus-visible,
+  button:focus-visible,
+  summary:focus-visible,
+  input:focus-visible {
+    @apply outline outline-1 outline-offset-2 outline-fg-faint;
+  }
+  ::-webkit-scrollbar {
+    width: 8px;
+    height: 8px;
+  }
+  ::-webkit-scrollbar-thumb {
+    background: #1e2835;
+    border-radius: 4px;
+  }
+  ::-webkit-scrollbar-thumb:hover {
+    background: #2b384a;
+  }
+  ::-webkit-scrollbar-track {
+    background: transparent;
+  }
+  @media (prefers-reduced-motion: reduce) {
+    html {
+      scroll-behavior: auto;
+    }
+    *,
+    *::before,
+    *::after {
+      transition-duration: 0ms !important;
+      animation-duration: 0ms !important;
+    }
+  }
+}
+
+@layer components {
+  .page {
+    @apply mx-auto w-full max-w-page px-4 sm:px-6;
+  }
+  /* A module: a surface card on the canvas, with a light header. */
+  .panel {
+    /* min-w-0: a wide table or code block scrolls inside the card instead of stretching the grid */
+    @apply min-w-0 rounded-card border border-line bg-ink-850;
+  }
+  .panel-hd {
+    @apply flex min-h-[36px] shrink-0 items-center gap-2 rounded-t-[5px] border-b border-line bg-ink-800 px-3;
+  }
+  .panel-title {
+    @apply font-sans text-[11px] font-semibold uppercase tracking-[0.08em] text-fg;
+  }
+  .label {
+    @apply font-sans text-2xs font-medium uppercase tracking-[0.1em] text-fg-dim;
+  }
+  /* data (metrics, dollars, bps, file paths): monospace, tabular figures */
+  .num {
+    @apply font-mono tabular-nums;
+    font-variant-numeric: tabular-nums slashed-zero;
+    font-variant-ligatures: none;
+  }
+  .btn {
+    @apply inline-flex select-none items-center justify-center gap-1.5 whitespace-nowrap rounded-ctl border border-line bg-ink-800 px-3 py-1.5 font-sans text-xs font-semibold uppercase tracking-[0.06em] text-fg;
+  }
+  .btn:hover {
+    @apply border-ink-600 bg-ink-750;
+  }
+  .btn:active {
+    @apply border-ink-600 bg-ink-950;
+    transform: translateY(1px);
+  }
+  .btn-lg {
+    @apply px-5 py-3 text-[14px] sm:text-[13px];
+  }
+  /* the primary action: the only lime control on the page */
+  .btn-lime {
+    @apply border-lime bg-lime text-ink-950;
+  }
+  .btn-lime:hover {
+    @apply border-[#d8ff6e] bg-[#d8ff6e];
+  }
+  .btn-lime:active {
+    @apply border-[#a9d932] bg-[#a9d932];
+  }
+  /* an emphasized secondary action: graphite and white, never a color */
+  .btn-strong {
+    @apply border-ink-600 bg-ink-700 text-fg-strong;
+  }
+  .btn-strong:hover {
+    @apply border-[#475569] bg-[#273449];
+  }
+  .chip {
+    @apply inline-flex items-center gap-1 rounded-[3px] border border-ink-600 px-1.5 py-px font-sans text-2xs font-semibold uppercase tracking-[0.06em] text-fg-dim;
+  }
+  /* Neutral segmented control: graphite off, a light slate pill with white text on. */
+  .seg-group {
+    @apply grid gap-0.5 rounded-ctl border border-line bg-ink-900 p-0.5;
+  }
+  .seg {
+    @apply rounded-[3px] border border-transparent px-2 py-1.5 text-center font-sans text-xs font-semibold uppercase tracking-[0.06em] text-fg-dim;
+  }
+  .seg:hover {
+    @apply text-fg;
+  }
+  .seg-on,
+  .seg-on:hover {
+    @apply border-ink-600 bg-ink-700 text-fg-strong;
+  }
+  /* tabs of the terminal preview: a white underline (the lime underline belongs to the terminal) */
+  .tab {
+    @apply cursor-pointer select-none whitespace-nowrap border-b-2 border-transparent px-3 py-2.5 font-sans text-xs font-semibold uppercase tracking-[0.08em] text-fg-dim;
+  }
+  .tab:hover {
+    @apply text-fg;
+  }
+  .tab-on,
+  .tab-on:hover {
+    @apply border-fg-dim text-fg-strong;
+  }
+  .th {
+    @apply px-3 py-2 text-left align-bottom font-sans text-2xs font-medium uppercase leading-tight tracking-[0.1em] text-fg-faint;
+  }
+  .td {
+    @apply border-t border-line/60 px-3 py-2.5 align-top text-[13px] leading-5;
+  }
+  /* a link inside running text or a card: quiet, underlined on hover */
+  .link {
+    @apply text-fg underline decoration-ink-600 underline-offset-4;
+  }
+  .link:hover {
+    @apply text-fg-strong decoration-fg-faint;
+  }
+  /* a file path that links to the source */
+  .src-link {
+    @apply inline-flex max-w-full items-center gap-1.5 rounded-ctl border border-line bg-ink-900 px-2 py-1 font-mono text-xs text-fg-dim;
+    font-variant-ligatures: none;
+  }
+  .src-link:hover {
+    @apply border-ink-600 text-fg-strong;
+  }
+  .code {
+    @apply rounded-[3px] border border-line bg-ink-900 px-[3px] py-px font-mono text-[12px] text-fg;
+    font-variant-ligatures: none;
+  }
+  /* inline code in running text of the cards: a tint, no frame, 14 px on a phone */
+  .code-soft {
+    @apply rounded-[3px] bg-ink-700/50 px-1 py-px font-mono text-[14px] text-fg sm:text-[12.5px];
+    font-variant-ligatures: none;
+    overflow-wrap: anywhere;
+  }
+  .codeblock {
+    @apply overflow-x-auto rounded-ctl border border-line bg-ink-900 p-3 font-mono text-[12px] leading-[19px] text-fg-dim;
+    font-variant-ligatures: none;
+  }
+  /* a command or a block of JSON to copy (CodeBlock in components/ui.tsx): it scrolls sideways inside its own box, never the page */
+  .codebox {
+    @apply min-w-0 overflow-hidden rounded-ctl border border-line bg-ink-900;
+  }
+  .codebox-hd {
+    @apply flex items-center justify-between gap-2 border-b border-line bg-ink-800 py-1 pl-3 pr-1;
+  }
+  .codebox-copy {
+    @apply min-h-[32px] px-2.5 py-1 text-[14px] sm:text-xs;
+  }
+  .codebox-pre {
+    @apply m-0 overflow-x-auto whitespace-pre rounded-none border-0 bg-transparent px-2.5 py-2.5 text-[14px] leading-[21px] text-fg sm:text-[12px] sm:leading-5;
+  }
+  .eyebrow {
+    @apply font-mono text-xs uppercase tracking-[0.14em] text-fg-faint;
+    font-variant-ligatures: none;
+  }
+  .h2 {
+    @apply mt-2 text-[26px] font-semibold leading-tight tracking-[-0.01em] text-fg-strong sm:text-[32px];
+  }
+  .lede {
+    @apply mt-3 max-w-[720px] text-[15px] leading-6 text-fg-dim;
+  }
+  .screen {
+    @apply border-t border-line py-14 sm:py-20;
+  }
+}
+
+/* Range inputs: a graphite track and a white thumb. The filled part is an SVG rect drawn under the
+   input (see Range in Calculator.tsx), so no inline style is needed under the CSP. */
+.range {
+  -webkit-appearance: none;
+  appearance: none;
+  width: 100%;
+  height: 24px;
+  margin: 0;
+  background: transparent;
+  cursor: pointer;
+}
+.range::-webkit-slider-runnable-track {
+  height: 4px;
+  border-radius: 2px;
+  background: transparent;
+}
+.range::-moz-range-track {
+  height: 4px;
+  border-radius: 2px;
+  background: transparent;
+}
+.range::-webkit-slider-thumb {
+  -webkit-appearance: none;
+  appearance: none;
+  width: 16px;
+  height: 16px;
+  margin-top: -6px;
+  border-radius: 50%;
+  border: 2px solid #05070a;
+  background: #f1f5f9;
+  box-shadow: 0 0 0 1px #334155;
+}
+.range::-moz-range-thumb {
+  width: 12px;
+  height: 12px;
+  border-radius: 50%;
+  border: 2px solid #05070a;
+  background: #f1f5f9;
+  box-shadow: 0 0 0 1px #334155;
+}
+.range:hover::-webkit-slider-thumb {
+  background: #f8fafc;
+  box-shadow: 0 0 0 1px #94a3b8;
+}
+.range:focus-visible {
+  outline: none;
+}
+.range:focus-visible::-webkit-slider-thumb {
+  box-shadow: 0 0 0 2px #94a3b8;
+}
+.range:focus-visible::-moz-range-thumb {
+  box-shadow: 0 0 0 2px #94a3b8;
+}
+
+/* The lightbox is a native <dialog>: the browser traps focus in it and closes it on Esc. */
+dialog.lightbox {
+  max-width: none;
+  max-height: none;
+  width: 100vw;
+  height: 100vh;
+  height: 100dvh;
+  margin: 0;
+  padding: 0;
+  border: 0;
+  background: transparent;
+  color: inherit;
+  overflow: hidden;
+}
+dialog.lightbox::backdrop {
+  background: rgba(2, 4, 7, 0.96);
+}
+dialog.lightbox[open] {
+  animation: pop-in 120ms ease-out;
+}
+@keyframes pop-in {
+  from {
+    opacity: 0;
+    transform: scale(0.99);
+  }
+  to {
+    opacity: 1;
+    transform: scale(1);
+  }
+}
+
+/* The picture in the lightbox: a 1920x1080 screenshot with a 1px border. Fitted (the default) it
+   takes the smallest of three widths: the frame, its own pixels, and the width at which a 16:9
+   picture is as tall as the screen minus the bar, the caption and the padding (about 120px). So
+   it fits at any width and nothing scrolls. Zoomed it is shown at its own pixels and the frame
+   scrolls in both directions. The bar with Close is outside the frame, so it stays in reach. */
+.lightbox-frame {
+  flex: 0 1 auto;
+  min-height: 0;
+  width: 100%;
+  overflow: hidden;
+}
+.lightbox-frame.is-zoomed {
+  overflow: auto;
+  /* the end of the picture does not start scrolling the page behind the dialog */
+  overscroll-behavior: contain;
+}
+/* a frame that scrolls can take keyboard focus (arrow keys pan it): the same ring as a button */
+.lightbox-frame:focus-visible {
+  outline: 1px solid #94a3b8;
+  outline-offset: 2px;
+}
+.lightbox-img {
+  width: min(100%, 1922px, (100vh - 122px) * 16 / 9);
+  width: min(100%, 1922px, (100dvh - 122px) * 16 / 9);
+  /* the height follows from the width / height attributes, before the file has loaded too */
+  height: auto;
+  margin: 0 auto;
+  cursor: zoom-in;
+}
+.lightbox-img.is-zoomed {
+  width: 1922px;
+  max-width: none;
+  cursor: zoom-out;
+}
+/* A window in which the fitted picture already has its own pixels (1922px plus the padding wide,
+   16:9 of that plus the 122px tall) has nothing to zoom. */
+@media (min-width: 1962px) and (min-height: 1204px) {
+  .lightbox-zoom {
+    display: none;
+  }
+  .lightbox-img,
+  .lightbox-img.is-zoomed {
+    cursor: default;
+  }
+}
+
+/* <details>: our own marker. An open fold of a main card or a row of the list keeps a lighter edge. */
+details > summary {
+  list-style: none;
+  cursor: pointer;
+}
+details > summary::-webkit-details-marker {
+  display: none;
+}
+details > summary .caret {
+  display: inline-block;
+  transition: transform 120ms ease-out;
+}
+details[open] > summary .caret {
+  transform: rotate(90deg);
+}
+.feature-fold[open] {
+  border-color: #334155;
+}

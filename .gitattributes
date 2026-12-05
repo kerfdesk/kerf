@@ -1,0 +1,8 @@
+# Text files are stored and checked out with LF on every system, so a Windows checkout
+# (core.autocrlf) does not rewrite them: LICENSE stays byte for byte the FSF text, the shell
+# scripts keep working, and files embedded with include_str! are the same on every platform.
+* text=auto eol=lf
+
+*.png  binary
+*.ico  binary
+*.webp binary

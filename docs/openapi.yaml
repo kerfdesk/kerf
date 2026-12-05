@@ -1,0 +1,4603 @@
+openapi: 3.1.0
+info:
+  title: KERF Local Extensions & Automation API
+  version: 1.2.1
+  summary: Local REST and WebSocket API for programs on the same computer as KERF (schema kerf.ext.v1).
+  description: |
+    Lets a program on this computer (a signal bot, a TradingView bridge, a screener, a
+    notifier) read KERF's radar and desk state, start KERF's own engines and receive live
+    events. `kerf.exe` itself still connects to the two Hyperliquid API hosts and nothing
+    else: any other outbound call (Telegram, a tunnel, ...) is made by your script.
+
+    * Off by default: switch it on in *Setup -> Extensions & API*. While it is off, every
+      request answers `404 disabled`.
+    * Loopback only: served by the desk's own listener (`bind`, `127.0.0.1:8787` by default).
+    * Two tokens, both sent as `Authorization: Bearer <64 hex>` and never in a URL. The
+      Read-Only token (`kerf-ext-read.token`) may call every `GET` and open the stream; any
+      other method with it answers `403 insufficient_scope`. The Trade token
+      (`kerf-ext.token`, the token file of earlier versions) may do everything.
+    * Browsers are refused: a request carrying an `Origin` header or any `Sec-Fetch-*`
+      header answers `403 browser_refused`, whatever the token.
+    * Request buckets, shared by every caller: reads (every `GET`, the stream upgrade
+      included) 20 per second with bursts of 40; trading `POST`s 5 per second with bursts
+      of 10. Beyond them: `429 rate_limited` with `Retry-After` (seconds).
+    * Same path as a click: a task from a script runs through the same checks as the
+      button in the desk (certified fee path, rate guard, stale-data guard, HIP-3 Guard),
+      after the extension order cap (`max_order_usd`) and the optional list of markets
+      extensions may trade (`allowed_coins`).
+    * Logged: every request, allowed or refused (and why), appears in
+      *Setup -> API Activity Log* (the last 20). Name your script with the optional
+      `X-KERF-Source` header.
+
+    **A daemon.** `kerf run --headless --api` serves this API with no window and no click in
+    Setup. `--api` switches the API on for that run only (kerf.toml is not written, and the
+    page cannot switch it off); the tokens are made next to the config if they are not
+    there and stay mandatory; the start banner prints the address, the mode (PAPER or LIVE),
+    the network and where the token files are, never a token. `--mcp-server` does the same
+    for the MCP server. `kerf attach` opens a page on the running desk at any time
+    (`kerf attach --print` prints the sign-in link instead): its BOTS chip lists the tasks
+    programs started here, with PAUSE BOTS and FLATTEN ALL.
+
+    **Intents.** `POST /intents` is the coherent way to say what a bot wants:
+    `smart_maker`, `chase_exit`, `scaled_ladder` or `twap`, with a `client_id` that makes it
+    idempotent (like `signal_id`). Each one starts the desk's own engine and takes the path
+    of the button on the page: certified fee path with the account's VIP tier, rate guard,
+    stale-data guard, HIP-3 Guard, Tilt Guard, the extension cap, Allowed Markets, the $10
+    minimum. KERF owns nonces, exchange limits, WebSocket reconnects and the local book; the
+    bot states what it wants and reads what happened (`GET /intents/{id}`, the `intent`
+    topic of the stream). `POST /pause` is PAUSE BOTS.
+
+    A success is `{"ok": true, "data": ...}`; an error is always
+    `{"ok": false, "error": {"code", "message", "hint"}}` with an exact status code (see
+    `ErrorCode`). That includes a query string that does not parse (`400 bad_request`,
+    "invalid query string: ..."), `GET /stream` without the WebSocket upgrade headers
+    (`400 bad_request`, "this endpoint is a WebSocket: ..."), a wrong method on a known path
+    (`405 method_not_allowed`, see the `MethodNotAllowed` response) and any method on an
+    unknown path (`404 not_found`). Like every request, those pass the gate first: without a
+    valid token they answer `401`, and the Read-Only token gets `403 insufficient_scope` for
+    anything but `GET` and `HEAD`. A body larger than 2 MiB gets the envelope too
+    (`413 payload_too_large`). Only one answer comes from outside the API, in plain text:
+    a non-local `Host` or `Origin` header (for example `Origin: null`) gets
+    `403 KERF only accepts local requests` from the desk's local-only check, before the API
+    sees the request (so it is not in the Activity Log).
+
+    The body of a refused request is read before the answer (up to 64 KiB), so a `401`,
+    `403`, `404` or `429` always reaches the client instead of a connection reset. The
+    `Authorization` scheme is case-insensitive (`bearer` works); the token is not.
+
+    Fields may be added within `kerf.ext.v1`; a change that breaks clients gets a new prefix
+    (`/api/ext/v2`).
+  license:
+    name: Business Source License 1.1
+    identifier: BUSL-1.1
+servers:
+  - url: 'http://127.0.0.1:{port}/api/ext/v1'
+    description: The desk's loopback listener.
+    variables:
+      port:
+        default: '8787'
+        description: The port of the desk's bind setting in kerf.toml.
+security:
+  - readToken: []
+  - tradeToken: []
+tags:
+  - name: read
+    description: Read endpoints. Read-Only or Trade token.
+  - name: stream
+    description: The WebSocket event stream. Read-Only or Trade token.
+  - name: intents
+    description: What a bot wants done, as one of four intents, with its state, fills and fees; PAUSE BOTS and RESUME BOTS. Trade token to change anything, Read-Only to read.
+  - name: signals
+    description: One idempotent entry point for external strategies. Trade token.
+  - name: tasks
+    description: Start one of KERF's engines directly. Trade token.
+  - name: emergency
+    description: The desk's CANCEL ALL and FLATTEN ALL. Trade token.
+paths:
+  /capabilities:
+    get:
+      tags: [read]
+      operationId: getCapabilities
+      summary: Version, network, execution mode, your token's scope and the limits
+      description: |
+        Check `exec_mode` (`paper` or `live`) before you send anything that trades, and
+        `scope` to see which token you are holding.
+      x-kerf-bucket: read
+      parameters:
+        - $ref: '#/components/parameters/XKerfSource'
+      responses:
+        '200':
+          description: What this KERF offers.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/CapabilitiesResponse'
+              example:
+                ok: true
+                data:
+                  schema: kerf.ext.v1
+                  version: 1.2.1
+                  network: testnet
+                  exec_mode: paper
+                  scope: read
+                  modules:
+                    - weekend-dislocation-alert
+                  events: [fill, markout, toxic_retreat, guard_trip, radar_signal, funding_flip, alert, intent, bots]
+                  limits:
+                    max_order_usd: 5000.0
+                    allowed_coins: []
+                    read_per_s: 20.0
+                    read_burst: 40.0
+                    trade_per_s: 5.0
+                    trade_burst: 10.0
+                    max_streams: 16
+                    signal_ttl_s: 600
+                  heartbeat_ms: 15000
+                  base_url: 'http://127.0.0.1:8787/api/ext/v1'
+                  endpoints:
+                    - GET capabilities
+                    - GET radar
+                    - GET state
+                    - GET markets
+                    - GET scorecard
+                    - GET candles
+                    - WS stream
+                    - POST signals
+                    - POST tasks/maker
+                    - POST tasks/twap
+                    - POST tasks/ladder
+                    - POST tasks/pair
+                    - POST tasks/guard
+                    - POST intents
+                    - GET intents
+                    - GET intents/{id}
+                    - DELETE intents/{id}
+                    - POST pause
+                    - POST resume
+                    - POST emergency/cancel-all
+                    - POST emergency/flatten-all
+                  intents: [smart_maker, chase_exit, scaled_ladder, twap]
+                  paused: false
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '403':
+          $ref: '#/components/responses/BrowserRefused'
+        '404':
+          $ref: '#/components/responses/Disabled'
+        '429':
+          $ref: '#/components/responses/RateLimited'
+  /radar:
+    get:
+      tags: [read]
+      operationId: getRadar
+      summary: The live Edge Radar
+      description: |
+        The desk's Edge Radar right now: cross-deployer gaps (`arbs`), mark versus oracle
+        (`dislocations`), `funding` and `thin` books, up to 40 rows each, plus `rule_hits`
+        (the markets matching an extension module's radar rule right now).
+      x-kerf-bucket: read
+      parameters:
+        - name: class
+          in: query
+          required: false
+          description: Which markets to show (default all).
+          schema:
+            $ref: '#/components/schemas/RadarClass'
+        - name: min_volume_usd
+          in: query
+          required: false
+          description: Hide markets that traded less than this over 24 h, in USD (default 0; a negative value counts as 0).
+          schema:
+            type: number
+            minimum: 0
+          example: 250000
+        - $ref: '#/components/parameters/XKerfSource'
+      responses:
+        '200':
+          description: The radar snapshot.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/RadarResponse'
+              example:
+                ok: true
+                data:
+                  now: 1795341600123
+                  connected: true
+                  radar:
+                    filter:
+                      class: hip3
+                      min_volume_usd: 250000.0
+                    arbs: []
+                    dislocations:
+                      - coin: 'xyz:NVDA'
+                        hip3: true
+                        growth_mode: true
+                        mark: 141.62
+                        oracle: 141.1
+                        dislocation_bps: 36.85
+                        mid_dislocation_bps: 37.2
+                        funding_apr_pct: 10.95
+                        volume_usd: 48200000.0
+                        oi_usd: 31000000.0
+                        live: true
+                        age_ms: 640
+                        iso: true
+                        oi_flag: null
+                    funding: []
+                    thin: []
+                    stats:
+                      markets: 354
+                      with_ctx: 351
+                      live_ctx: 24
+                      with_bbo: 118
+                      groups: 25
+                      unit_mismatch_groups: 1
+                      newest_ctx_ms: 1795341599870
+                  rule_hits: []
+        '400':
+          $ref: '#/components/responses/MalformedQuery'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '403':
+          $ref: '#/components/responses/BrowserRefused'
+        '404':
+          $ref: '#/components/responses/Disabled'
+        '429':
+          $ref: '#/components/responses/RateLimited'
+  /state:
+    get:
+      tags: [read]
+      operationId: getState
+      summary: Positions, orders, running tasks, connection and account
+      description: |
+        The desk's state: positions and resting orders (paper or live, whichever is in
+        force), the session's Execution Scorecard, the running tasks, the HIP-3 Guard's profile
+        and weekend mode, the market-data connection, the markets whose data is stale, the rate
+        guard and the account.
+      x-kerf-bucket: read
+      parameters:
+        - $ref: '#/components/parameters/XKerfSource'
+      responses:
+        '200':
+          description: The desk's state.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/StateResponse'
+              example:
+                ok: true
+                data:
+                  network: testnet
+                  exec_mode: paper
+                  positions:
+                    - coin: BTC
+                      szi: '-0.00012'
+                      entry_px: 98512.0
+                      mark_px: 98490.5
+                      notional: 11.82
+                      upnl: 0.0026
+                      realized: -0.0018
+                  orders:
+                    - oid: 1000017
+                      coin: ETH
+                      is_buy: true
+                      px: '3120.5'
+                      sz: '0.008'
+                      orig_sz: '0.008'
+                      owner: 'engine#14'
+                      reduce_only: false
+                      t_ms: 1795341598000
+                  scorecard:
+                    fee_saved_usd: 1.84
+                    fee_saved_bps: 2.41
+                    impact_saved_usd: 3.1
+                    passive_usd: 7630.0
+                    retreats: 4
+                    verdicts: 4
+                    confirmed: 3
+                    confirmed_pct: 75.0
+                    shield_saved_usd: 1.25
+                    markout_5s_bps: 0.8
+                    markout_30s_bps: -1.2
+                    markout_5s_usd: 0.61
+                    markout_30s_usd: -0.92
+                    markouts_5s: 12
+                    markouts_30s: 11
+                    kerf_fee_usd: 0.41
+                    value_usd: 6.57
+                    net_usd: 6.16
+                    fills: 12
+                    volume_usd: 8210.5
+                    twap_saved_usd: 0.52
+                    twap_saved_bps: 4.3
+                    twap_usd: 1210.0
+                  tasks:
+                    smart_maker:
+                      - id: 14
+                        coin: ETH
+                    pairs: []
+                    ladders: []
+                    split: []
+                    passive_twap:
+                      - id: 18
+                        coin: BTC
+                        venues:
+                          - BTC
+                    guarded: []
+                  guard:
+                    profile: standard
+                    weekend_mode: auto
+                    weekend_start: Fri 20:45
+                    weekend_end: Sun 22:15
+                    weekend_strict: false
+                    next_change_ms: 1795812300000
+                  ws:
+                    connected: true
+                    rtt_ms: 38.5
+                    reconnects: 0
+                  stale: {}
+                  rate_guard:
+                    state: ok
+                    sent: 42
+                    denied: 0
+                    rate_limited: 0
+                    backoff_ms_left: 0
+                    tokens: 29.4
+                    budget_left: null
+                  orders_certified: 42
+                  account:
+                    mode: unified
+                    effective_mode: unified
+                    collateral_usd: 1250.4
+                    available_usd: 1180.2
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '403':
+          $ref: '#/components/responses/BrowserRefused'
+        '404':
+          $ref: '#/components/responses/Disabled'
+        '429':
+          $ref: '#/components/responses/RateLimited'
+  /markets:
+    get:
+      tags: [read]
+      operationId: getMarkets
+      summary: Tick and lot sizes, leverage, margin mode and fees of every market
+      description: |
+        Validator perps and HIP-3 markets by default; `type=spot` lists the spot pairs the desk
+        trades (`@107`, shown as `HYPE/USDC`) and `type=all` both. Without `type` the answer is
+        the same as in rc.5 (perps only), so existing scripts see no spot pairs.
+        Everything a bot needs to place orders correctly, from KERF's local cache (no
+        request of yours reaches Hyperliquid). `tick_size` is the price step at the current
+        price (Hyperliquid's tick depends on the price level), `lot_size` the size step,
+        `min_order_usd` the exchange's $10 minimum. Delisted markets are left out.
+      x-kerf-bucket: read
+      parameters:
+        - name: coin
+          in: query
+          required: false
+          description: One market, by its exact name (HIP-3 markets as dex:SYMBOL). An unknown name answers 404 unknown_market.
+          schema:
+            type: string
+          example: 'xyz:NVDA'
+        - name: class
+          in: query
+          required: false
+          description: Which markets to list (default all).
+          schema:
+            $ref: '#/components/schemas/RadarClass'
+        - name: type
+          in: query
+          required: false
+          description: '`perp` (the default: validator and HIP-3 perps, as before 1.0.0), `spot` (spot pairs only) or `all`. Any other value answers 400 bad_request.'
+          schema:
+            type: string
+            enum: [perp, spot, all]
+            default: perp
+          example: spot
+        - $ref: '#/components/parameters/XKerfSource'
+      responses:
+        '200':
+          description: The markets.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/MarketsResponse'
+              example:
+                ok: true
+                data:
+                  markets:
+                    - coin: BTC
+                      kind: perp
+                      name: BTC
+                      base: null
+                      quote: null
+                      carry_perp: null
+                      px_max_decimals: 6
+                      dex: ''
+                      hip3: false
+                      asset_id: 0
+                      sz_decimals: 5
+                      lot_size: '0.00001'
+                      tick_size: '1'
+                      min_order_usd: 10.0
+                      max_leverage: 40
+                      leverage:
+                        value: 10
+                        cross: true
+                        source: default
+                      growth_mode: false
+                      only_isolated: false
+                      iso_adl: false
+                      margin_mode: null
+                      oi_cap_usd: null
+                      open_interest: 31500.2
+                      fees_bps:
+                        taker: 4.5
+                        maker: 1.5
+                        builder: 0.5
+                      mark: 98500.0
+                      oracle: 98480.0
+                      mid: 98501.5
+                      funding_hourly: 0.0000125
+                      funding_apr_pct: 10.95
+                      volume_24h_usd: 2150000000.0
+                      live_book: true
+                      stale: null
+        '400':
+          $ref: '#/components/responses/MalformedQuery'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '403':
+          $ref: '#/components/responses/BrowserRefused'
+        '404':
+          $ref: '#/components/responses/DisabledOrUnknownMarket'
+        '429':
+          $ref: '#/components/responses/RateLimited'
+  /scorecard:
+    get:
+      tags: [read]
+      operationId: getScorecard
+      summary: The session's Execution Scorecard
+      description: |
+        What KERF's execution did this session, in dollars and bps, next to what KERF charged
+        for it (`kerf_fee_usd`, `net_usd`), plus the notional-weighted +5 s / +30 s markouts.
+        `twap_saved_usd`, `twap_saved_bps` and `twap_usd` compare the session's Passive TWAPs
+        with taking every slice at its start, which is what the exchange's own TWAP does.
+      x-kerf-bucket: read
+      parameters:
+        - $ref: '#/components/parameters/XKerfSource'
+      responses:
+        '200':
+          description: The scorecard.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ScorecardResponse'
+              example:
+                ok: true
+                data:
+                  network: testnet
+                  exec_mode: paper
+                  uptime_ms: 5400000
+                  fills_journal: 12
+                  scorecard:
+                    fee_saved_usd: 1.84
+                    fee_saved_bps: 2.41
+                    impact_saved_usd: 3.1
+                    passive_usd: 7630.0
+                    retreats: 4
+                    verdicts: 4
+                    confirmed: 3
+                    confirmed_pct: 75.0
+                    shield_saved_usd: 1.25
+                    markout_5s_bps: 0.8
+                    markout_30s_bps: -1.2
+                    markout_5s_usd: 0.61
+                    markout_30s_usd: -0.92
+                    markouts_5s: 12
+                    markouts_30s: 11
+                    kerf_fee_usd: 0.41
+                    value_usd: 6.57
+                    net_usd: 6.16
+                    fills: 12
+                    volume_usd: 8210.5
+                    twap_saved_usd: 0.52
+                    twap_saved_bps: 4.3
+                    twap_usd: 1210.0
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '403':
+          $ref: '#/components/responses/BrowserRefused'
+        '404':
+          $ref: '#/components/responses/Disabled'
+        '429':
+          $ref: '#/components/responses/RateLimited'
+  /candles:
+    get:
+      tags: [read]
+      operationId: getCandles
+      summary: OHLCV candles of one market
+      description: |
+        The newest `limit` candles (oldest first), straight from Hyperliquid: the desk's own
+        chart when it shows this market and interval (`source: live chart`), a fetch from
+        the last 15 s (`cache`), or one `candleSnapshot` request for the last 360 candles,
+        shared by everyone asking meanwhile (`candleSnapshot`). Scripts share the desk's
+        Hyperliquid budget: their uncached downloads get a burst of 10, then one every 5 s.
+        Past that the answer is an older copy (`cache (stale)`) or `429` with `Retry-After`.
+      x-kerf-bucket: read
+      parameters:
+        - name: coin
+          in: query
+          required: true
+          description: The market, by its exact name.
+          schema:
+            type: string
+          example: BTC
+        - name: interval
+          in: query
+          required: false
+          description: Candle interval (default 1m).
+          schema:
+            $ref: '#/components/schemas/Interval'
+        - name: limit
+          in: query
+          required: false
+          description: How many candles (default 200; larger values are clamped to 360, smaller to 1).
+          schema:
+            type: integer
+            minimum: 1
+            maximum: 360
+            default: 200
+        - $ref: '#/components/parameters/XKerfSource'
+      responses:
+        '200':
+          description: The candles.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/CandlesResponse'
+              example:
+                ok: true
+                data:
+                  coin: BTC
+                  interval: 5m
+                  source: candleSnapshot
+                  candles:
+                    - t: 1795341300000
+                      o: 98410.0
+                      h: 98522.0
+                      l: 98390.0
+                      c: 98500.0
+                      v: 41.2
+                      'n': 1873
+        '400':
+          $ref: '#/components/responses/BadQuery'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '403':
+          $ref: '#/components/responses/BrowserRefused'
+        '404':
+          $ref: '#/components/responses/DisabledOrUnknownMarket'
+        '409':
+          $ref: '#/components/responses/Refused'
+        '429':
+          $ref: '#/components/responses/RateLimited'
+  /stream:
+    get:
+      tags: [stream]
+      operationId: openStream
+      summary: Live events over a WebSocket
+      description: |
+        A WebSocket upgrade (RFC 6455) on the same port: `ws://127.0.0.1:8787/api/ext/v1/stream`.
+        Send the token in the `Authorization` header of the upgrade request (never in the
+        URL). The Read-Only token is enough. Errors before the upgrade (bad token, unknown
+        topic, too many connections) are ordinary JSON answers.
+
+        1. The first message is `hello` (`StreamHello`), with the network, the execution mode
+           and the topics this connection gets.
+        2. Then one text message per event, `{"type": <topic>, "t_ms", "data": {...}}`, for the
+           topics you asked for (default: all nine). See `StreamServerMessage`.
+        3. When KERF's engine restarts while the connection stays open (the network, the
+           execution mode or the account is switched in the desk), KERF sends
+           `{"type": "session", "t_ms", "data": {"network", "exec_mode"}}` (`StreamSession`):
+           a desk that was in paper mode may now be live.
+        4. Every 15 s (`heartbeat_ms`) KERF sends a WebSocket ping frame (payload `kerf`;
+           answer it with a pong frame carrying the same payload) and a JSON
+           `{"type": "heartbeat", "t_ms", "clients"}` message. Nothing for much longer than
+           15 s means the connection is dead: reconnect.
+        5. A client may send the text `ping` or `{"type": "ping"}` at any time; KERF answers
+           `{"type": "pong", "t_ms"}`. Other client messages are ignored; a client message
+           larger than 64 KiB closes that connection.
+        6. KERF never waits for a client: events pass through a ring of 1,024 messages. A
+           client that reads too slowly skips the oldest and is told so with
+           `{"type": "lagged", "skipped": N}` (N counts every skipped event, including those
+           of topics this connection filters out). At most one such note a second: N is the
+           total since the previous note. One that cannot take a message for 10 s is
+           disconnected.
+        7. A close frame from either side ends the session. At most 16 connections at once.
+           Rotating the token the stream was opened with, or switching the API off, closes it
+           at once with close code 1008.
+
+        `hello`, `session`, `heartbeat`, `pong` and `lagged` are control messages: they come
+        whatever `topics` says.
+      x-kerf-bucket: read
+      parameters:
+        - name: topics
+          in: query
+          required: false
+          description: Comma-separated subset of the nine topics (default all). An unknown topic answers 400 bad_request before the upgrade.
+          schema:
+            type: string
+          example: 'fill,markout'
+        - name: events
+          in: query
+          required: false
+          description: Older name of topics. When both are given, topics wins.
+          schema:
+            type: string
+        - name: Upgrade
+          in: header
+          required: true
+          schema:
+            type: string
+            const: websocket
+        - name: Connection
+          in: header
+          required: true
+          schema:
+            type: string
+            const: Upgrade
+        - name: Sec-WebSocket-Version
+          in: header
+          required: true
+          schema:
+            type: string
+            const: '13'
+        - name: Sec-WebSocket-Key
+          in: header
+          required: true
+          description: 16 random bytes, base64 (RFC 6455).
+          schema:
+            type: string
+        - $ref: '#/components/parameters/XKerfSource'
+      responses:
+        '101':
+          description: |
+            Switching Protocols: the WebSocket is open. Messages from KERF are
+            `StreamServerMessage`, messages KERF understands are `StreamClientMessage`.
+          headers:
+            Upgrade:
+              schema:
+                type: string
+                const: websocket
+            Connection:
+              schema:
+                type: string
+                const: upgrade
+            Sec-WebSocket-Accept:
+              description: base64(SHA-1(Sec-WebSocket-Key + 258EAFA5-E914-47DA-95CA-C5AB0DC85B11)), as RFC 6455 requires.
+              schema:
+                type: string
+          x-kerf-websocket:
+            server-messages:
+              $ref: '#/components/schemas/StreamServerMessage'
+            client-messages:
+              $ref: '#/components/schemas/StreamClientMessage'
+            heartbeat-ms: 15000
+            send-timeout-ms: 10000
+            ring-capacity: 1024
+            max-connections: 16
+            max-client-message-bytes: 65536
+        '400':
+          $ref: '#/components/responses/StreamBadRequest'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '403':
+          $ref: '#/components/responses/BrowserRefused'
+        '404':
+          $ref: '#/components/responses/Disabled'
+        '429':
+          $ref: '#/components/responses/StreamLimited'
+  /signals:
+    post:
+      tags: [signals]
+      operationId: postSignal
+      summary: One idempotent entry point for external strategies
+      description: |
+        Turns a signal into one of KERF's tasks, exactly once.
+
+        Idempotency: KERF remembers every accepted `signal_id` for 10 minutes (at most
+        4,096 ids, the oldest forgotten first). The same signal again starts nothing and
+        returns the first answer with `deduplicated: true` and `first_seen_ms`, so a retried
+        webhook never trades twice. The same `signal_id` with a different body answers
+        `409 signal_id_conflict`; a repeat while the first request is still running answers
+        `409 signal_in_progress`. A refused signal is forgotten at once, so the same
+        `signal_id` can be sent again once the problem is fixed. "The same signal" means the
+        same JSON content apart from `signal_id`: key order and whitespace do not matter,
+        but `12` and `12.0` are different values.
+
+        Checks, in this order: the JSON and its fields (`400`, unknown fields refused,
+        ladder `orders` outside 2-20 included); the idempotency book; the markets extensions
+        may trade (`403 coin_not_allowed`); the extension order cap (`403 extension_cap`),
+        answered at once when the size is known (`size_usd`; for `pair_open` both legs,
+        2 x `size_usd`) and otherwise after the risk sizing; then the desk itself, exactly as
+        for the same click (`404 unknown_market`; `409 refused` for stale data, the HIP-3
+        Guard's reduce-only mode, no position, the $10 minimum...; `429 rate_limited` from
+        the desk's rate guard). A market the desk does not follow yet is subscribed first and
+        given up to 5 s to deliver fresh data.
+
+        `passive_twap` starts a Passive TWAP: see `/tasks/twap` for what it does and for the
+        ranges of its fields. With `split: true` it is refused with `403 coin_not_allowed`
+        while `allowed_coins` is set (checked right after the market itself). A duration, a
+        slice interval or a spread limit outside its range is refused by the desk
+        (`409 refused`), like every other reason the desk has.
+
+        In the execution log the task appears with the owner `ext:<source>` (or `ext`) and
+        the label `· signal <signal_id>`.
+      x-kerf-bucket: trade
+      security:
+        - tradeToken: []
+      parameters:
+        - $ref: '#/components/parameters/XKerfSource'
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/Signal'
+            examples:
+              maker_buy:
+                summary: Smart Maker buy of $250 with an exchange stop 1.5% away and a take-profit 3% away
+                value:
+                  signal_id: 'tv-BTC-long-2026-11-22T10:00'
+                  action: maker_buy
+                  coin: BTC
+                  size_usd: 250
+                  sl_pct: 1.5
+                  tp_pct: 3
+                  source: tv-strategy
+              maker_sell_risk:
+                summary: Smart Maker sell sized so that its stop 2% away loses at most $20, fees included
+                value:
+                  signal_id: tv-ETH-short-42
+                  action: maker_sell
+                  coin: ETH
+                  max_risk_usd: 20
+                  sl_pct: 2
+                  source: tv-strategy
+              ladder:
+                summary: Six buy orders from 10 to 80 bps below the bid, $600 in total, front-loaded
+                value:
+                  signal_id: dip-SOL-7
+                  action: ladder
+                  coin: SOL
+                  side: buy
+                  size_usd: 600
+                  orders: 6
+                  start_bps: 10
+                  end_bps: 80
+                  profile: front_loaded
+                  sl_pct: 3
+              passive_twap:
+                summary: Buy $2,000 of BTC passively over 30 minutes, never above 99,000
+                value:
+                  signal_id: tv-BTC-twap-44
+                  action: passive_twap
+                  coin: BTC
+                  side: buy
+                  size_usd: 2000
+                  duration_min: 30
+                  price_guard: 99000
+                  source: tv-strategy
+              pair_open:
+                summary: Long leg A, short leg B, $500 per leg
+                value:
+                  signal_id: arb-NVDA-1
+                  action: pair_open
+                  coin: 'xyz:NVDA'
+                  leg_b: 'km:NVDA'
+                  direction: long
+                  size_usd: 500
+              close_half:
+                summary: Close half of the BTC position as a maker
+                value:
+                  signal_id: tv-BTC-exit-43
+                  action: close_position
+                  coin: BTC
+                  fraction: 0.5
+              cancel_all:
+                summary: CANCEL ALL (positions stay)
+                value:
+                  signal_id: 'panic-2026-11-22T10:05'
+                  action: cancel_all
+              flatten_all:
+                summary: FLATTEN ALL
+                value:
+                  signal_id: 'flat-2026-11-22T10:06'
+                  action: flatten_all
+                  source: risk-bot
+      responses:
+        '200':
+          description: Accepted (the first time) or the first answer again (a repeat within 10 minutes).
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/SignalResponse'
+              examples:
+                accepted:
+                  summary: Accepted, task 12 started
+                  value:
+                    ok: true
+                    data:
+                      signal_id: 'tv-BTC-long-2026-11-22T10:00'
+                      action: maker_buy
+                      status: accepted
+                      deduplicated: false
+                      received_ms: 1795341600123
+                      task_id: 12
+                      source: tv-strategy
+                      result:
+                        id: 12
+                deduplicated:
+                  summary: The same signal again within 10 minutes, nothing new started
+                  value:
+                    ok: true
+                    data:
+                      signal_id: 'tv-BTC-long-2026-11-22T10:00'
+                      action: maker_buy
+                      status: accepted
+                      deduplicated: true
+                      first_seen_ms: 1795341600123
+                      received_ms: 1795341600123
+                      task_id: 12
+                      source: tv-strategy
+                      result:
+                        id: 12
+                passive_twap:
+                  summary: A Passive TWAP started, 20 slices 90 s apart
+                  value:
+                    ok: true
+                    data:
+                      signal_id: tv-BTC-twap-44
+                      action: passive_twap
+                      status: accepted
+                      deduplicated: false
+                      received_ms: 1795341700200
+                      task_id: 18
+                      source: tv-strategy
+                      result:
+                        id: 18
+                        venues:
+                          - BTC
+                        slices: 20
+                        slice_interval_ms: 90000
+                cancel_all:
+                  summary: cancel_all has no task
+                  value:
+                    ok: true
+                    data:
+                      signal_id: 'panic-2026-11-22T10:05'
+                      action: cancel_all
+                      status: accepted
+                      deduplicated: false
+                      received_ms: 1795341900456
+                      task_id: null
+                      source: null
+                      result:
+                        engines: 2
+                        orders: 0
+        '400':
+          $ref: '#/components/responses/BadRequest'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '403':
+          $ref: '#/components/responses/ForbiddenTrade'
+        '404':
+          $ref: '#/components/responses/DisabledOrUnknownMarket'
+        '409':
+          $ref: '#/components/responses/SignalConflict'
+        '413':
+          $ref: '#/components/responses/PayloadTooLarge'
+        '429':
+          $ref: '#/components/responses/RateLimited'
+        '500':
+          $ref: '#/components/responses/Internal'
+  /tasks/maker:
+    post:
+      tags: [tasks]
+      operationId: startMakerTask
+      summary: Start a Smart Maker task
+      description: |
+        The desk's Smart Maker in USD: post-only, it follows the touch and works the order
+        until it is filled. Strict like `/signals`: an unknown field or an invalid `source`
+        answers `400`. The extension cap is checked against `usd` at once, before the market
+        warm-up. The `/tasks/*` endpoints are not idempotent: prefer `/signals` for anything a
+        webhook or a strategy may send twice.
+      x-kerf-bucket: trade
+      security:
+        - tradeToken: []
+      parameters:
+        - $ref: '#/components/parameters/XKerfSource'
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/MakerTask'
+            example:
+              coin: 'xyz:NVDA'
+              side: buy
+              usd: 250
+              offset_ticks: 0
+              slice_usd: 50
+              stealth: true
+              shield: true
+              exchange_stop:
+                stop_pct: 2.0
+              source: my-bot
+      responses:
+        '200':
+          description: The task started.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/TaskStartedResponse'
+              example:
+                ok: true
+                data:
+                  id: 15
+        '400':
+          $ref: '#/components/responses/BadRequest'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '403':
+          $ref: '#/components/responses/ForbiddenTrade'
+        '404':
+          $ref: '#/components/responses/DisabledOrUnknownMarket'
+        '409':
+          $ref: '#/components/responses/Refused'
+        '413':
+          $ref: '#/components/responses/PayloadTooLarge'
+        '429':
+          $ref: '#/components/responses/RateLimited'
+        '500':
+          $ref: '#/components/responses/Internal'
+  /tasks/twap:
+    post:
+      tags: [tasks]
+      operationId: startTwapTask
+      summary: Start a Passive TWAP
+      description: |
+        Works `usd` over `duration_min` in slices, as a maker. The duration is cut into equal
+        windows; at the start of each window one slice is released and quoted post-only, the
+        way a Smart Maker quotes. What a slice leaves unfilled is worked together with the
+        next slices. In `catch_up` mode, 80% into each window, what the schedule is behind by
+        is taken with IOC orders (up to three, each at most 10 bps through the touch), never
+        beyond `price_guard`. The task ends when the size is filled or when its time is up;
+        what is still unfilled then stays unfilled.
+
+        The total is fixed in contracts at the start (`usd` at the current mid), like a Smart
+        Maker and like the exchange's own TWAP: when the price moves, the dollars traded
+        differ from `usd`.
+
+        Slicing: `slice_interval_s` is the length of a window; left out, it is the duration
+        divided by 20, kept between 15 s and 5 min. There are at most 240 slices, and they
+        average at least $12.50 each so that none falls below the exchange's $10 minimum: a
+        small size gets fewer, longer windows. The answer says what was planned (`slices`,
+        `slice_interval_ms`). With `randomize` (on by default) the release times move by up
+        to +-20% of a window and the slice sizes by up to +-15%; the slices still add up to
+        the total exactly.
+
+        The clock runs only while a venue can work. Stale market data, the HIP-3 Guard, a
+        market beyond `price_guard` and a spread above `max_spread_bps` stop it, and the
+        releases with it. Nothing is released in a burst afterwards: the schedule ends later.
+
+        `split: true` splits the size across up to three listings of the same contract by
+        different HIP-3 deployers (prices within 2% of each other), with one budget for all of
+        them. It is refused with `403 coin_not_allowed` while `allowed_coins` is set, because
+        a split may trade other deployers' listings, which that list cannot name ahead of
+        time; and with `409 refused` when no other listing can take a share right now.
+
+        Strict like `/tasks/maker`: an unknown field or an invalid `source` answers `400`,
+        and so does a `usd`, `duration_min`, `slice_interval_s`, `price_guard` or
+        `max_spread_bps` that is not a positive number. `allowed_coins`, the split rule and
+        the extension cap (against `usd`) are checked at once, before the market warm-up.
+        What is outside a range is refused by the desk with `409 refused`: a duration
+        outside 1 minute to 24 hours, a slice interval below 5 s, `max_spread_bps` outside
+        0.1-1,000, a size below $10, an exchange stop that would trigger at once.
+
+        Not idempotent: use the `passive_twap` action of `/signals` for anything a webhook
+        or a strategy may send twice. No endpoint stops a single TWAP: stop it in the desk,
+        or stop everything with `/emergency/cancel-all`.
+      x-kerf-bucket: trade
+      security:
+        - tradeToken: []
+      parameters:
+        - $ref: '#/components/parameters/XKerfSource'
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/TwapTask'
+            examples:
+              minimal:
+                summary: Buy $2,000 of BTC over 30 minutes, post-only
+                value:
+                  coin: BTC
+                  side: buy
+                  usd: 2000
+                  duration_min: 30
+              guarded:
+                summary: Sell $5,000 over an hour with catch-up, a price floor, a spread limit and an exchange stop
+                value:
+                  coin: 'xyz:NVDA'
+                  side: sell
+                  usd: 5000
+                  duration_min: 60
+                  slice_interval_s: 120
+                  mode: catch_up
+                  price_guard: 141.0
+                  max_spread_bps: 8
+                  exchange_stop:
+                    stop_pct: 2.0
+                  source: my-bot
+      responses:
+        '200':
+          description: The TWAP started.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/TwapStartedResponse'
+              examples:
+                one_market:
+                  summary: 20 slices, one every 90 s
+                  value:
+                    ok: true
+                    data:
+                      id: 18
+                      venues:
+                        - BTC
+                      slices: 20
+                      slice_interval_ms: 90000
+                split:
+                  summary: Split across two deployers (only while allowed_coins is empty)
+                  value:
+                    ok: true
+                    data:
+                      id: 19
+                      venues:
+                        - 'xyz:NVDA'
+                        - 'io:NVDA'
+                      slices: 30
+                      slice_interval_ms: 120000
+        '400':
+          $ref: '#/components/responses/BadRequest'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '403':
+          $ref: '#/components/responses/ForbiddenTrade'
+        '404':
+          $ref: '#/components/responses/DisabledOrUnknownMarket'
+        '409':
+          $ref: '#/components/responses/Refused'
+        '413':
+          $ref: '#/components/responses/PayloadTooLarge'
+        '429':
+          $ref: '#/components/responses/RateLimited'
+        '500':
+          $ref: '#/components/responses/Internal'
+  /tasks/ladder:
+    post:
+      tags: [tasks]
+      operationId: startLadderTask
+      summary: Start a Scaled Ladder
+      description: |
+        The desk's ladder request, unchanged: a grid of post-only orders. Give `total_usd`,
+        or `risk_usd` with an `exchange_stop` (Max Risk: the grid whose loss at the stop,
+        every level filled and fees included, stays within `risk_usd`; `total_usd` is then
+        ignored). The extension cap applies to the grid's total, checked against `total_usd`
+        at once when there is no `risk_usd`. Lenient like the desk's own request: unknown
+        fields are ignored, so `/signals` (strict) is the recommended entry point. This
+        endpoint does not read a `source` field: name your script with `X-KERF-Source`
+        (Activity Log); the execution log shows `ext`.
+      x-kerf-bucket: trade
+      security:
+        - tradeToken: []
+      parameters:
+        - $ref: '#/components/parameters/XKerfSource'
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/LadderTask'
+            example:
+              coin: BTC
+              is_buy: true
+              total_usd: 600
+              orders: 6
+              start_bps: 10
+              end_bps: 80
+              profile: flat
+              tp_bps: 40
+      responses:
+        '200':
+          description: The ladder started.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/TaskStartedResponse'
+              example:
+                ok: true
+                data:
+                  id: 16
+        '400':
+          $ref: '#/components/responses/BadRequest'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '403':
+          $ref: '#/components/responses/ForbiddenTrade'
+        '404':
+          $ref: '#/components/responses/DisabledOrUnknownMarket'
+        '409':
+          $ref: '#/components/responses/Refused'
+        '413':
+          $ref: '#/components/responses/PayloadTooLarge'
+        '429':
+          $ref: '#/components/responses/RateLimited'
+        '500':
+          $ref: '#/components/responses/Internal'
+  /tasks/pair:
+    post:
+      tags: [tasks]
+      operationId: startPairTask
+      summary: Open a pair (spread) trade
+      description: |
+        The desk's pair request: leg A is worked passively, leg B is hedged as leg A fills.
+        The extension cap applies to both legs together, `usd_per_leg x (1 + beta)`, checked
+        at once. Like `/tasks/ladder` it is lenient (unknown fields are ignored; `/signals`
+        is the strict, recommended entry point) and does not read a `source` field.
+      x-kerf-bucket: trade
+      security:
+        - tradeToken: []
+      parameters:
+        - $ref: '#/components/parameters/XKerfSource'
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/PairTask'
+            example:
+              leg_a: 'xyz:NVDA'
+              leg_b: 'km:NVDA'
+              long_spread: true
+              usd_per_leg: 500
+              tp_pct: 0.4
+              sl_pct: 1.0
+              funding_guard:
+                min_net_apr_pct: 0
+                sustain_ms: 900000
+      responses:
+        '200':
+          description: The pair started.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/TaskStartedResponse'
+              example:
+                ok: true
+                data:
+                  id: 17
+        '400':
+          $ref: '#/components/responses/BadRequest'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '403':
+          $ref: '#/components/responses/ForbiddenTrade'
+        '404':
+          $ref: '#/components/responses/DisabledOrUnknownMarket'
+        '409':
+          $ref: '#/components/responses/Refused'
+        '413':
+          $ref: '#/components/responses/PayloadTooLarge'
+        '429':
+          $ref: '#/components/responses/RateLimited'
+        '500':
+          $ref: '#/components/responses/Internal'
+  /tasks/guard:
+    post:
+      tags: [tasks]
+      operationId: setGuardWatch
+      summary: Watch (or stop watching) a market with the HIP-3 Guard
+      description: |
+        Optionally switches the Guard to one of its built-in profiles first (your
+        auto-cancel and protective-mode switches are kept; the profile is saved to the
+        config). An unknown market answers `404 unknown_market` before any profile is applied
+        or saved. Not limited by `allowed_coins` or the extension cap. Unknown fields are
+        ignored. `weekend_strict` is the Guard's weekend mode `on`, with your own thresholds
+        kept underneath; `standard` and `scalp` become your own thresholds and end `on`. Under
+        the weekend mode `auto` inside its window, WEEKEND STRICT stays in force and the profile
+        is what comes back when the window ends (`GET /state` shows `guard`).
+      x-kerf-bucket: trade
+      security:
+        - tradeToken: []
+      parameters:
+        - $ref: '#/components/parameters/XKerfSource'
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/GuardTask'
+            example:
+              coin: 'xyz:NVDA'
+              'on': true
+              profile: weekend_strict
+      responses:
+        '200':
+          description: The markets the Guard watches now.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/GuardWatchResponse'
+              example:
+                ok: true
+                data:
+                  watched:
+                    - 'xyz:NVDA'
+        '400':
+          $ref: '#/components/responses/BadRequest'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '403':
+          $ref: '#/components/responses/ForbiddenCommand'
+        '404':
+          $ref: '#/components/responses/DisabledOrUnknownMarket'
+        '409':
+          $ref: '#/components/responses/Refused'
+        '413':
+          $ref: '#/components/responses/PayloadTooLarge'
+        '429':
+          $ref: '#/components/responses/RateLimited'
+  /intents:
+    post:
+      tags: [intents]
+      operationId: postIntent
+      summary: Say what a bot wants - a Smart Maker, a chase exit, a scaled ladder or a TWAP
+      description: |
+        One intent, one desk task, through the same path as the button on the page. The body
+        is a JSON object with `intent`, a `client_id` and the fields of that intent
+        (`IntentRequest`). A field that does not apply to the intent is refused with
+        `unsupported_parameter`, never ignored: a limit that is dropped silently is worse
+        than none.
+
+        | Field | smart_maker | chase_exit | scaled_ladder | twap |
+        | --- | --- | --- | --- | --- |
+        | `coin`, `side` | yes | `side` optional: it must be the way out of the position | yes | yes |
+        | `size_usd` or `size` | one of them | none (the whole position), `size_usd`, `size` or `fraction` | `size_usd` | one of them |
+        | `anti_snipe` (the Smart Maker's shield) | yes | no (always at its default) | no | yes |
+        | `max_slippage_bps` (how far an order may follow the touch) | yes | yes | no (the range bounds it) | yes |
+        | `reduce_only` | yes | always (`false` is refused) | no | no (use `chase_exit`) |
+        | `sl_pct`, `tp_pct` (exchange stop and take-profit; `tp_pct` needs `sl_pct`) | yes | no | yes (`tp_pct`: each fill's take-profit) | yes |
+        | `levels`, `range`, `distribution`, `skew` | no | no | yes | no |
+        | `duration_min`, `slices`, `randomize`, `price_guard`, `max_spread_bps` | no | no | no | yes |
+
+        `client_id` (1-128 visible ASCII characters) is the bot's own id for the intent. The
+        same `client_id` with the same body, within ten minutes of the intent ending (while it
+        works, always), is the task it started: `200` with `deduplicated: true` and the first
+        answer, never a second order. The same `client_id` with another body is
+        `409 client_id_conflict`. An intent the desk refused is forgotten: send it again.
+
+        While PAUSE BOTS holds the API every intent answers `409 bots_paused`, a chase exit
+        included (use `POST /emergency/flatten-all` to get out).
+
+        A refusal of a well-formed intent (anything after the checks of the body) is also
+        published as an `intent` event with `event: refused`, with the code and the reason.
+      x-kerf-bucket: trade
+      security:
+        - tradeToken: []
+      parameters:
+        - $ref: '#/components/parameters/XKerfSource'
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/IntentRequest'
+            examples:
+              smart_maker:
+                summary: A passive buy with the shield, a slippage limit and an exchange stop
+                value:
+                  intent: smart_maker
+                  client_id: grid-bot-btc-1
+                  coin: BTC
+                  side: buy
+                  size_usd: 250
+                  anti_snipe: true
+                  max_slippage_bps: 25
+                  sl_pct: 1.5
+                  tp_pct: 3
+              chase_exit:
+                summary: Close half of the position passively, reduce-only
+                value:
+                  intent: chase_exit
+                  client_id: trim-btc-1
+                  coin: BTC
+                  side: sell
+                  fraction: 0.5
+              scaled_ladder:
+                summary: Six levels from 10 to 80 bps under the best bid, front-loaded
+                value:
+                  intent: scaled_ladder
+                  client_id: dip-ladder-1
+                  coin: HYPE
+                  side: buy
+                  size_usd: 600
+                  levels: 6
+                  range: { start_bps: 10, end_bps: 80 }
+                  distribution: front_loaded
+                  sl_pct: 4
+              twap:
+                summary: Sell $3,000 over 30 minutes in 15 slices
+                value:
+                  intent: twap
+                  client_id: rebalance-eth-1
+                  coin: ETH
+                  side: sell
+                  size_usd: 3000
+                  duration_min: 30
+                  slices: 15
+                  anti_snipe: true
+      responses:
+        '200':
+          description: The intent is working (or it is the answer of the same intent sent before).
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/IntentResponse'
+              example:
+                ok: true
+                data:
+                  status: accepted
+                  deduplicated: false
+                  task_id: 12
+                  intent_id: int-3
+                  client_id: grid-bot-btc-1
+                  intent: smart_maker
+                  kind: smart_maker
+                  coin: BTC
+                  side: buy
+                  state: working
+                  phase: resting
+                  progress: 0
+                  size: '0.0062'
+                  size_usd: null
+                  filled_sz: '0'
+                  filled_usd: 0
+                  avg_px: null
+                  fees: { total_usd: 0, exchange_usd: 0, builder_usd: 0, fills: 0, maker_fills: 0 }
+                  exits: { fills: 0, sz: 0, avg_px: null }
+                  reduce_only: false
+                  reason: ''
+                  label: 'Smart Maker BUY $250.00 BTC · intent grid-bot-btc-1'
+                  source: null
+                  started_ms: 1795800000000
+                  finished_ms: null
+                  last_words:
+                    - { t_ms: 1795800000010, kind: place, text: 'resting at the best bid' }
+        '400':
+          description: |
+            `400 bad_request` (malformed JSON, a missing or invalid field, an unknown field),
+            `400 unknown_intent`, or `400 unsupported_parameter` (a field that does not apply
+            to this intent). `message` names the field.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorResponse'
+              example:
+                ok: false
+                error:
+                  code: unsupported_parameter
+                  message: 'max_slippage_bps does not apply to scaled_ladder: its levels are limit orders at fixed prices, the range bounds them'
+                  hint: 'e.g. {"intent": "smart_maker", "client_id": "bot-42", "coin": "BTC", "side": "buy", "size_usd": 250, "anti_snipe": true, "max_slippage_bps": 25, "sl_pct": 1.5}'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '403':
+          $ref: '#/components/responses/ForbiddenTrade'
+        '404':
+          $ref: '#/components/responses/DisabledOrUnknownMarket'
+        '409':
+          description: |
+            `409 refused` (the desk refused it as it would refuse the click: stale data, the
+            HIP-3 Guard, Tilt Guard, no position, the $10 minimum), `409 client_id_conflict`
+            (the id was used for another body), or `409 bots_paused` (PAUSE BOTS holds the API).
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorResponse'
+              example:
+                ok: false
+                error:
+                  code: bots_paused
+                  message: PAUSE BOTS holds the automation API, no new intent starts until RESUME BOTS
+                  hint: POST /api/ext/v1/resume (or RESUME BOTS on the desk's page) lets new intents in again; cancels, closes and FLATTEN ALL are never held
+        '429':
+          $ref: '#/components/responses/RateLimited'
+    get:
+      tags: [intents]
+      operationId: listIntents
+      summary: The intents of this session, newest first
+      description: |
+        Every intent still kept: the ones working, and the ones that ended within the last ten
+        minutes. Tasks that did not come as intents (`/signals`, `/tasks/*`) are in
+        `GET /state` under `bots.tasks`.
+      x-kerf-bucket: read
+      parameters:
+        - $ref: '#/components/parameters/XKerfSource'
+      responses:
+        '200':
+          description: The intents.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/IntentListResponse'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '404':
+          $ref: '#/components/responses/Disabled'
+        '429':
+          $ref: '#/components/responses/RateLimited'
+  /intents/{id}:
+    parameters:
+      - name: id
+        in: path
+        required: true
+        description: The `intent_id` KERF returned (`int-3`), or the bot's own `client_id`.
+        schema:
+          type: string
+    get:
+      tags: [intents]
+      operationId: getIntent
+      summary: State, filled size, average price, fees and the engine's last words
+      description: |
+        `state` is `working`, `paused` (PAUSE BOTS or the stale-data guard holds it),
+        `done`, `canceled` or `failed`. `reason` is the engine's own, in words;
+        `last_words` are its last events. An intent that ended stays readable for ten
+        minutes. Poll it gently (the read bucket) or take the `intent` events from the stream.
+      x-kerf-bucket: read
+      parameters:
+        - $ref: '#/components/parameters/XKerfSource'
+      responses:
+        '200':
+          description: The intent.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/IntentResponse'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '404':
+          description: '`404 intent_not_found` (no intent with that id or `client_id`; finished ones are kept for ten minutes), or `404 disabled`.'
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorResponse'
+              example:
+                ok: false
+                error:
+                  code: intent_not_found
+                  message: no intent with that id or client_id (finished ones are kept for ten minutes)
+                  hint: GET /api/ext/v1/intents lists the intents of this session
+        '429':
+          $ref: '#/components/responses/RateLimited'
+    delete:
+      tags: [intents]
+      operationId: cancelIntent
+      summary: Cancel an intent
+      description: |
+        The task stops quoting and its resting orders are canceled; a position it built and
+        its exchange stop stay. Asking again is the same answer (`cancel_requested: false`).
+        The state turns `canceled` within a moment: read it, or wait for the `done` event.
+        Trade token. A pair is not an intent and is closed from the desk.
+      x-kerf-bucket: trade
+      security:
+        - tradeToken: []
+      parameters:
+        - $ref: '#/components/parameters/XKerfSource'
+      responses:
+        '200':
+          description: The intent, with `cancel_requested`.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/IntentResponse'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '403':
+          $ref: '#/components/responses/ForbiddenCommand'
+        '404':
+          description: '`404 intent_not_found`, or `404 disabled`.'
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorResponse'
+        '429':
+          $ref: '#/components/responses/RateLimited'
+  /pause:
+    post:
+      tags: [intents]
+      operationId: pauseBots
+      summary: PAUSE BOTS
+      description: |
+        The tasks the API started stop quoting and pull their resting orders (a Smart Maker, a
+        TWAP, a pair; a scaled ladder cannot be put back, so its entries are pulled for good and
+        its take-profits keep working). Positions and exchange stops stay. Until `/resume`, every
+        new intent, signal that opens something and task is refused with `409 bots_paused`;
+        cancels, closes, `cancel_all` and `flatten_all` are never held. The hold is not undone by
+        the stale-data guard or the HIP-3 Guard getting a market back. The page's PAUSE BOTS
+        button is the same. It shows as `bots.paused` in `GET /state`, `paused` in
+        `GET /capabilities` and as a `bots` event. No body; pausing twice is one pause.
+      x-kerf-bucket: trade
+      security:
+        - tradeToken: []
+      parameters:
+        - $ref: '#/components/parameters/XKerfSource'
+      responses:
+        '200':
+          description: The hold is on.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/PauseResponse'
+              example:
+                ok: true
+                data: { paused: true, held: 3, pulled_ladders: 1 }
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '403':
+          $ref: '#/components/responses/ForbiddenCommand'
+        '404':
+          $ref: '#/components/responses/Disabled'
+        '429':
+          $ref: '#/components/responses/RateLimited'
+  /resume:
+    post:
+      tags: [intents]
+      operationId: resumeBots
+      summary: RESUME BOTS
+      description: |
+        The held tasks quote again (unless their market's data is stale: then when it is
+        live) and the API takes new intents. No body.
+      x-kerf-bucket: trade
+      security:
+        - tradeToken: []
+      parameters:
+        - $ref: '#/components/parameters/XKerfSource'
+      responses:
+        '200':
+          description: The hold is off.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/PauseResponse'
+              example:
+                ok: true
+                data: { paused: false, held: 0, pulled_ladders: 0 }
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '403':
+          $ref: '#/components/responses/ForbiddenCommand'
+        '404':
+          $ref: '#/components/responses/Disabled'
+        '429':
+          $ref: '#/components/responses/RateLimited'
+  /emergency/cancel-all:
+    post:
+      tags: [emergency]
+      operationId: cancelAll
+      summary: CANCEL ALL, positions stay
+      description: |
+        The desk's CANCEL ALL: every engine stops quoting and pulls its own orders, then
+        whatever else rests on the account is canceled in one request, except the exchange
+        stops (reduce-only trigger orders) that protect positions. Positions stay; pairs keep
+        hedging what has already filled. No body. Not limited by the cap or `allowed_coins`,
+        only by the trade bucket.
+      x-kerf-bucket: trade
+      security:
+        - tradeToken: []
+      parameters:
+        - $ref: '#/components/parameters/XKerfSource'
+      responses:
+        '200':
+          description: What was stopped and canceled.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/CancelAllResponse'
+              example:
+                ok: true
+                data:
+                  engines: 2
+                  orders: 1
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '403':
+          $ref: '#/components/responses/ForbiddenCommand'
+        '404':
+          $ref: '#/components/responses/Disabled'
+        '429':
+          $ref: '#/components/responses/RateLimited'
+  /emergency/flatten-all:
+    post:
+      tags: [emergency]
+      operationId: flattenAll
+      summary: FLATTEN ALL, then close every position
+      description: |
+        The desk's FLATTEN ALL: CANCEL ALL, pairs close themselves as takers, then every
+        remaining position is closed with reduce-only IOC orders (again 1.2 s and 5 s later
+        for stragglers). A market a pair is still closing is swept once that pair is done; what
+        pairs still hold 30 s later is raised as an alert. No body. Not limited by the cap or
+        `allowed_coins`.
+      x-kerf-bucket: trade
+      security:
+        - tradeToken: []
+      parameters:
+        - $ref: '#/components/parameters/XKerfSource'
+      responses:
+        '200':
+          description: What was stopped, canceled and is being closed.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/FlattenAllResponse'
+              example:
+                ok: true
+                data:
+                  engines: 2
+                  orders: 1
+                  pairs_closing: 1
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '403':
+          $ref: '#/components/responses/ForbiddenCommand'
+        '404':
+          $ref: '#/components/responses/Disabled'
+        '429':
+          $ref: '#/components/responses/RateLimited'
+components:
+  securitySchemes:
+    readToken:
+      type: http
+      scheme: bearer
+      bearerFormat: 64 hex characters (256 random bits)
+      description: |
+        The Read-Only token (`kerf-ext-read.token` next to the config; Setup ->
+        Extensions & API -> Read-Only token): every `GET` and the event stream. Any other
+        method with it answers `403 insufficient_scope`. The scheme is case-insensitive
+        (`bearer` works); the token is not.
+    tradeToken:
+      type: http
+      scheme: bearer
+      bearerFormat: 64 hex characters (256 random bits)
+      description: |
+        The Trade token (`kerf-ext.token`, the file that held the single token of earlier
+        versions): full access, signals, tasks and emergency commands included. Treat it like a
+        password.
+        Rotating either token in Setup invalidates the old one at once, open streams included.
+  parameters:
+    XKerfSource:
+      name: X-KERF-Source
+      in: header
+      required: false
+      description: |
+        Optional name of the calling script, shown in Setup -> API Activity Log (1-32
+        letters, digits or `._:-`; anything else is ignored). On `/signals`,
+        `/tasks/maker` and `/tasks/twap` a valid `source` field in the body takes precedence.
+      schema:
+        type: string
+        pattern: '^[A-Za-z0-9._:-]{1,32}$'
+        examples:
+          - tv-strategy
+  headers:
+    Retry-After:
+      description: Seconds to wait before the next request (at least 1).
+      schema:
+        type: integer
+        minimum: 1
+    WWW-Authenticate:
+      description: Always Bearer.
+      schema:
+        type: string
+        const: Bearer
+  responses:
+    BadRequest:
+      description: |
+        `400 bad_request`: malformed JSON or an invalid field. `message` says what is wrong,
+        `hint` shows a correct example.
+      content:
+        application/json:
+          schema:
+            $ref: '#/components/schemas/ErrorResponse'
+          examples:
+            needs_size:
+              summary: A sized signal without a size
+              value:
+                ok: false
+                error:
+                  code: bad_request
+                  message: give size_usd (notional) or max_risk_usd (loss at the stop)
+                  hint: 'e.g. {"signal_id": "tv-42", "action": "maker_buy", "coin": "BTC", "size_usd": 250, "sl_pct": 1.5, "source": "tv-strategy"}'
+            unknown_field:
+              summary: A field /signals does not know
+              value:
+                ok: false
+                error:
+                  code: bad_request
+                  message: 'invalid signal: unknown field `sizeusd`, expected one of `signal_id`, `action`, `coin`, ...'
+                  hint: 'e.g. {"signal_id": "tv-42", "action": "maker_buy", "coin": "BTC", "size_usd": 250, "sl_pct": 1.5, "source": "tv-strategy"}'
+            not_json:
+              summary: The body is not JSON
+              value:
+                ok: false
+                error:
+                  code: bad_request
+                  message: 'the body is not valid JSON: key must be a string at line 1 column 2'
+                  hint: 'send a JSON object, e.g. {"coin": "BTC", ...}'
+    MalformedQuery:
+      description: '`400 bad_request`: the query string does not parse (for example `class=foo` or `min_volume_usd=abc`).'
+      content:
+        application/json:
+          schema:
+            $ref: '#/components/schemas/ErrorResponse'
+          example:
+            ok: false
+            error:
+              code: bad_request
+              message: 'invalid query string: Failed to deserialize query string: unknown variant `foo`, expected one of `all`, `hip3`, `crypto`'
+              hint: docs/extensions.md and docs/openapi.yaml describe every endpoint
+    BadQuery:
+      description: '`400 bad_request`: `coin` is missing, `interval` is unknown, or the query string does not parse (`limit=abc`).'
+      content:
+        application/json:
+          schema:
+            $ref: '#/components/schemas/ErrorResponse'
+          examples:
+            no_coin:
+              summary: coin is missing
+              value:
+                ok: false
+                error:
+                  code: bad_request
+                  message: coin is required
+                  hint: 'e.g. GET /api/ext/v1/candles?coin=BTC&interval=5m&limit=200'
+            bad_interval:
+              summary: An interval KERF does not offer
+              value:
+                ok: false
+                error:
+                  code: bad_request
+                  message: unknown interval 2h
+                  hint: interval is one of 1m, 5m, 15m, 30m, 1h, 4h
+            bad_query:
+              summary: The query string does not parse
+              value:
+                ok: false
+                error:
+                  code: bad_request
+                  message: 'invalid query string: Failed to deserialize query string: invalid digit found in string'
+                  hint: docs/extensions.md and docs/openapi.yaml describe every endpoint
+    StreamBadRequest:
+      description: |
+        `400 bad_request`: an unknown topic, a query string that does not parse, or a request
+        that is not a WebSocket upgrade (for example a plain `curl` GET).
+      content:
+        application/json:
+          schema:
+            $ref: '#/components/schemas/ErrorResponse'
+          examples:
+            unknown_topic:
+              summary: A topic KERF does not publish
+              value:
+                ok: false
+                error:
+                  code: bad_request
+                  message: unknown topic nonsense
+                  hint: topics are fill, markout, toxic_retreat, guard_trip, radar_signal, funding_flip, alert (comma-separated)
+            not_a_websocket:
+              summary: A plain GET without the upgrade headers
+              value:
+                ok: false
+                error:
+                  code: bad_request
+                  message: 'this endpoint is a WebSocket: Connection header did not include ''upgrade'''
+                  hint: connect with a WebSocket client to ws://127.0.0.1:<port>/api/ext/v1/stream (Authorization header on the upgrade request)
+    MethodNotAllowed:
+      description: |
+        `405 method_not_allowed`: a wrong method on a known path (reads are `GET`, commands
+        `POST`). It applies to every path, so no operation lists it. The token is checked
+        first: without a valid token the answer is `401`, and the Read-Only token gets
+        `403 insufficient_scope` for anything but `GET`.
+      content:
+        application/json:
+          schema:
+            $ref: '#/components/schemas/ErrorResponse'
+          example:
+            ok: false
+            error:
+              code: method_not_allowed
+              message: DELETE is not allowed here
+              hint: reads are GET, trading commands are POST - see docs/openapi.yaml
+    NotFound:
+      description: '`404 not_found`: any method on a path that is not part of kerf.ext.v1 (after the token check).'
+      content:
+        application/json:
+          schema:
+            $ref: '#/components/schemas/ErrorResponse'
+          example:
+            ok: false
+            error:
+              code: not_found
+              message: no such endpoint in kerf.ext.v1
+              hint: docs/extensions.md and docs/openapi.yaml describe every endpoint
+    PayloadTooLarge:
+      description: '`413 payload_too_large`: a body larger than 2 MiB.'
+      content:
+        application/json:
+          schema:
+            $ref: '#/components/schemas/ErrorResponse'
+          example:
+            ok: false
+            error:
+              code: payload_too_large
+              message: the body is larger than 2 MiB
+              hint: a signal or a task is a few hundred bytes of JSON
+    Unauthorized:
+      description: '`401 unauthorized`: no `Authorization: Bearer <token>` header, or an unknown token.'
+      headers:
+        WWW-Authenticate:
+          $ref: '#/components/headers/WWW-Authenticate'
+      content:
+        application/json:
+          schema:
+            $ref: '#/components/schemas/ErrorResponse'
+          example:
+            ok: false
+            error:
+              code: unauthorized
+              message: missing or unknown token
+              hint: 'send Authorization: Bearer <token> - copy the Read-Only or the Trade token in Setup -> Extensions & API'
+    BrowserRefused:
+      description: |
+        `403 browser_refused` (JSON): the request carries an `Origin` header or a
+        `Sec-Fetch-*` header, so it comes from a web page. A non-local `Host` or `Origin`
+        (for example `Origin: null`) is refused one layer earlier by the desk's local-only
+        check, with a plain-text 403.
+      content:
+        application/json:
+          schema:
+            $ref: '#/components/schemas/ErrorResponse'
+          example:
+            ok: false
+            error:
+              code: browser_refused
+              message: 'requests from web pages are refused: the automation API is for local programs only (CORS deny-all)'
+              hint: call it from a script or a local program, never from a browser page
+        text/plain:
+          schema:
+            type: string
+          example: KERF only accepts local requests
+    ForbiddenCommand:
+      description: |
+        `403 browser_refused` (a request from a web page) or `403 insufficient_scope` (the
+        Read-Only token cannot send commands). A non-local `Host` or `Origin` gets a
+        plain-text 403 from the desk's local-only check.
+      content:
+        application/json:
+          schema:
+            $ref: '#/components/schemas/ErrorResponse'
+          examples:
+            insufficient_scope:
+              summary: The Read-Only token on a POST
+              value:
+                ok: false
+                error:
+                  code: insufficient_scope
+                  message: 'this token is read-only: it can read and stream, never trade'
+                  hint: use the Trade token (Setup -> Extensions & API) for signals, tasks and emergency commands
+            browser_refused:
+              summary: A request from a web page
+              value:
+                ok: false
+                error:
+                  code: browser_refused
+                  message: 'requests from web pages are refused: the automation API is for local programs only (CORS deny-all)'
+                  hint: call it from a script or a local program, never from a browser page
+        text/plain:
+          schema:
+            type: string
+          example: KERF only accepts local requests
+    ForbiddenTrade:
+      description: |
+        `403 browser_refused`, `403 insufficient_scope` (the Read-Only token),
+        `403 extension_cap` (the task is worth more than `max_order_usd`) or
+        `403 coin_not_allowed` (the market is not in `allowed_coins`, or a Passive TWAP
+        asked for `split: true` while `allowed_coins` is set). Nothing reached the
+        engines. A non-local `Host` or `Origin` gets a plain-text 403 from the desk's
+        local-only check.
+      content:
+        application/json:
+          schema:
+            $ref: '#/components/schemas/ErrorResponse'
+          examples:
+            insufficient_scope:
+              summary: The Read-Only token on a POST
+              value:
+                ok: false
+                error:
+                  code: insufficient_scope
+                  message: 'this token is read-only: it can read and stream, never trade'
+                  hint: use the Trade token (Setup -> Extensions & API) for signals, tasks and emergency commands
+            extension_cap:
+              summary: Above the extension order cap
+              value:
+                ok: false
+                error:
+                  code: extension_cap
+                  message: 'extension cap: this task is worth $250.00, above the $50.00 limit for extensions (Setup -> Extensions & API)'
+                  hint: send a smaller task, or raise Max Order USD in Setup -> Extensions & API
+            coin_not_allowed:
+              summary: Outside Allowed Markets
+              value:
+                ok: false
+                error:
+                  code: coin_not_allowed
+                  message: SOL is not in the markets extensions may trade (BTC, ETH)
+                  hint: add it under Allowed Markets in Setup -> Extensions & API, or leave the list empty to allow every market
+            split_not_allowed:
+              summary: A split Passive TWAP while Allowed Markets is set
+              value:
+                ok: false
+                error:
+                  code: coin_not_allowed
+                  message: split routing can trade other deployers of the contract, and Allowed Markets is set
+                  hint: leave split off, or clear Allowed Markets in Setup -> Extensions & API
+            browser_refused:
+              summary: A request from a web page
+              value:
+                ok: false
+                error:
+                  code: browser_refused
+                  message: 'requests from web pages are refused: the automation API is for local programs only (CORS deny-all)'
+                  hint: call it from a script or a local program, never from a browser page
+        text/plain:
+          schema:
+            type: string
+          example: KERF only accepts local requests
+    Disabled:
+      description: '`404 disabled`: the API is switched off (Setup -> Extensions & API).'
+      content:
+        application/json:
+          schema:
+            $ref: '#/components/schemas/ErrorResponse'
+          example:
+            ok: false
+            error:
+              code: disabled
+              message: the local automation API is off
+              hint: switch it on in Setup -> Extensions & API
+    DisabledOrUnknownMarket:
+      description: '`404 disabled` (the API is off) or `404 unknown_market` (no market by that exact name).'
+      content:
+        application/json:
+          schema:
+            $ref: '#/components/schemas/ErrorResponse'
+          examples:
+            unknown_market:
+              summary: No market by that exact name
+              value:
+                ok: false
+                error:
+                  code: unknown_market
+                  message: unknown market BTCX
+                  hint: 'GET /api/ext/v1/markets lists every market by its exact name (HIP-3: dex:SYMBOL)'
+            disabled:
+              summary: The API is off
+              value:
+                ok: false
+                error:
+                  code: disabled
+                  message: the local automation API is off
+                  hint: switch it on in Setup -> Extensions & API
+    Refused:
+      description: |
+        `409 refused`: the desk refused it exactly as it would refuse the same click in the
+        UI (stale data, HIP-3 Guard reduce-only mode, no position, the $10 minimum, an
+        exchange stop that would trigger at once...). `message` is the desk's reason.
+      content:
+        application/json:
+          schema:
+            $ref: '#/components/schemas/ErrorResponse'
+          example:
+            ok: false
+            error:
+              code: refused
+              message: 'BTC: market data is stale (no order book yet) - new orders wait until it is live again'
+              hint: the desk refused this exactly as it would refuse the same click in the UI (stale data, HIP-3 Guard, no position, $10 minimum)
+    SignalConflict:
+      description: |
+        `409 refused` (the desk refused the task; the signal is forgotten and may be sent
+        again), `409 signal_id_conflict` (this `signal_id` was used in the last 10 minutes
+        for a different body) or `409 signal_in_progress` (the first request with this
+        `signal_id` is still running).
+      content:
+        application/json:
+          schema:
+            $ref: '#/components/schemas/ErrorResponse'
+          examples:
+            refused:
+              summary: No position to close
+              value:
+                ok: false
+                error:
+                  code: refused
+                  message: no position on this market
+                  hint: the desk refused this exactly as it would refuse the same click in the UI (stale data, HIP-3 Guard, no position, $10 minimum)
+            signal_id_conflict:
+              summary: The same signal_id with a different body
+              value:
+                ok: false
+                error:
+                  code: signal_id_conflict
+                  message: signal_id tv-42 was used in the last 10 minutes for a different signal
+                  hint: a new signal needs a new signal_id; a retry must repeat the same body
+            signal_in_progress:
+              summary: A repeat while the first request runs
+              value:
+                ok: false
+                error:
+                  code: signal_in_progress
+                  message: signal tv-42 is being executed right now
+                  hint: 'wait for its answer: the same signal_id never trades twice'
+    RateLimited:
+      description: |
+        `429 rate_limited`. From the request bucket (reads 20/s with bursts of 40, trading
+        POSTs 5/s with bursts of 10) with a `Retry-After` header; on a trading POST it can
+        also come from the desk's own rate guard (no `Retry-After`: retry later).
+      headers:
+        Retry-After:
+          $ref: '#/components/headers/Retry-After'
+      content:
+        application/json:
+          schema:
+            $ref: '#/components/schemas/ErrorResponse'
+          examples:
+            bucket:
+              summary: The request bucket ran out
+              value:
+                ok: false
+                error:
+                  code: rate_limited
+                  message: 'too many requests: retry in 180 ms'
+                  hint: read endpoints allow 20 requests a second (bursts of 40), trading ones 5 (bursts of 10); use the stream instead of polling
+            rate_guard:
+              summary: The desk's rate guard holds new entries back
+              value:
+                ok: false
+                error:
+                  code: rate_limited
+                  message: 'KERF rate guard: retry in 250 ms'
+                  hint: the desk's rate guard holds new entries back for a moment; retry later
+    StreamLimited:
+      description: '`429 rate_limited` (the read bucket, with `Retry-After`) or `429 too_many_streams` (16 connections are open already).'
+      headers:
+        Retry-After:
+          $ref: '#/components/headers/Retry-After'
+      content:
+        application/json:
+          schema:
+            $ref: '#/components/schemas/ErrorResponse'
+          examples:
+            too_many_streams:
+              summary: 16 connections are open already
+              value:
+                ok: false
+                error:
+                  code: too_many_streams
+                  message: 16 stream connections are open already
+                  hint: share one connection between your tools
+            rate_limited:
+              summary: The read bucket ran out
+              value:
+                ok: false
+                error:
+                  code: rate_limited
+                  message: 'too many requests: retry in 40 ms'
+                  hint: read endpoints allow 20 requests a second (bursts of 40), trading ones 5 (bursts of 10); use the stream instead of polling
+    Internal:
+      description: '`500 internal`: a lock inside KERF was poisoned by an earlier crash. Should never happen; restart KERF.'
+      content:
+        application/json:
+          schema:
+            $ref: '#/components/schemas/ErrorResponse'
+          example:
+            ok: false
+            error:
+              code: internal
+              message: signal book lock poisoned
+              hint: ''
+  schemas:
+    Network:
+      type: string
+      enum: [mainnet, testnet]
+    ExecMode:
+      type: string
+      enum: [paper, live]
+      description: |
+        `paper`: orders are simulated locally against live market data and nothing is sent to
+        the exchange. `live`: orders are signed with the agent wallet and sent to Hyperliquid.
+    Scope:
+      type: string
+      enum: [read, trade]
+      description: The scope of the token that made the request.
+    Topic:
+      type: string
+      enum: [fill, markout, toxic_retreat, guard_trip, radar_signal, funding_flip, alert, intent, bots]
+    RadarClass:
+      type: string
+      enum: [all, hip3, crypto]
+      default: all
+      description: '`all` markets, `hip3` builder-deployed (HIP-3) markets only, or `crypto` validator-operated perps only.'
+    Interval:
+      type: string
+      enum: [1m, 5m, 15m, 30m, 1h, 4h]
+      default: 1m
+    AccountMode:
+      type: string
+      enum: [manual, unified, portfolio_margin, default, dex_abstraction, unknown]
+      description: |
+        The account's abstraction mode as Hyperliquid reports it: `manual` (standard, margin
+        per perp dex), `unified`, `portfolio_margin`, `default` (never set),
+        `dex_abstraction` (discontinued) or `unknown` (not read yet).
+    OiFlag:
+      type: [string, 'null']
+      enum: [CAP, 'OI STRESS', null]
+      description: |
+        Open-interest warning: `CAP` when open interest is at 90% or more of the market's
+        cap, `OI STRESS` when crowded open interest meets a wide basis or a high funding
+        rate, otherwise `null`.
+    Side:
+      type: string
+      enum: [buy, sell]
+    SignalAction:
+      type: string
+      enum: [maker_buy, maker_sell, passive_twap, ladder, pair_open, close_position, cancel_all, flatten_all]
+      description: |
+        | Action | Starts | Needs |
+        | --- | --- | --- |
+        | `maker_buy`, `maker_sell` | a Smart Maker task | `coin`; `size_usd`, or `max_risk_usd` with `sl_pct` |
+        | `passive_twap` | a Passive TWAP (see `/tasks/twap`) | `coin`, `side`, `duration_min`; `size_usd`, or `max_risk_usd` with `sl_pct` |
+        | `ladder` | a Scaled Ladder | `coin`, `side`; `size_usd`, or `max_risk_usd` with `sl_pct` |
+        | `pair_open` | a pair, `coin` being leg A | `coin`, `leg_b`; `size_usd` (per leg), or `max_risk_usd` with `sl_pct` |
+        | `close_position` | a reduce-only close of `fraction` of the position | `coin` |
+        | `cancel_all` | CANCEL ALL | nothing else |
+        | `flatten_all` | FLATTEN ALL | nothing else |
+    LadderProfile:
+      type: string
+      enum: [flat, exponential, front_loaded]
+      description: '`flat`: equal size on every level; `exponential`: the deeper the level, the larger the order; `front_loaded`: most of the size near the touch.'
+    GuardProfile:
+      type: string
+      enum: [standard, weekend_strict, scalp]
+      description: The HIP-3 Guard's built-in threshold sets (STANDARD, WEEKEND STRICT, SCALP).
+    CloseMode:
+      type: string
+      enum: [taker, maker]
+      description: '`taker`: both legs at once with IOC orders (the default); `maker`: leg A worked passively, leg B closed in step with its fills.'
+    RuleLevel:
+      type: string
+      enum: [info, warn]
+    ErrorCode:
+      type: string
+      enum: [bad_request, unknown_intent, unsupported_parameter, unauthorized, browser_refused, insufficient_scope, extension_cap, coin_not_allowed, disabled, not_found, intent_not_found, method_not_allowed, payload_too_large, unknown_market, refused, signal_id_conflict, signal_in_progress, client_id_conflict, bots_paused, rate_limited, too_many_streams, internal]
+      description: |
+        | Status | Code | When |
+        | --- | --- | --- |
+        | 400 | `bad_request` | malformed JSON, an invalid or unknown field, a missing `coin`, an unknown topic or interval, a query string that does not parse, a plain `GET` on the stream |
+        | 400 | `unknown_intent` | `intent` is not one of `smart_maker`, `chase_exit`, `scaled_ladder`, `twap` |
+        | 400 | `unsupported_parameter` | a field that does not apply to this intent (`max_slippage_bps` on a ladder, `reduce_only` on a TWAP, ...) |
+        | 401 | `unauthorized` | no `Authorization: Bearer <token>` header, or an unknown token |
+        | 403 | `browser_refused` | an `Origin` or `Sec-Fetch-*` header: a web page |
+        | 403 | `insufficient_scope` | a `POST` with the Read-Only token |
+        | 403 | `extension_cap` | the task is worth more than `max_order_usd` |
+        | 403 | `coin_not_allowed` | the market is not in `allowed_coins`, or `split: true` while `allowed_coins` is set |
+        | 404 | `disabled` | the API is switched off |
+        | 404 | `not_found` | no such endpoint (any method) |
+        | 404 | `unknown_market` | no market by that exact name |
+        | 404 | `intent_not_found` | no intent with that `intent_id` or `client_id` (ended ones are kept for ten minutes) |
+        | 405 | `method_not_allowed` | a wrong method on a known path (after the token check) |
+        | 413 | `payload_too_large` | a body larger than 2 MiB |
+        | 409 | `refused` | the desk refused it, as it would refuse the same click |
+        | 409 | `signal_id_conflict` | a `signal_id` reused within 10 minutes for a different body |
+        | 409 | `signal_in_progress` | the first request with this `signal_id` is still running |
+        | 409 | `client_id_conflict` | a `client_id` reused for a different intent |
+        | 409 | `bots_paused` | PAUSE BOTS holds the API: new intents, signals that open something and tasks are refused (closes, cancels and flatten are not) |
+        | 429 | `rate_limited` | the request bucket (with `Retry-After`) or the desk's rate guard |
+        | 429 | `too_many_streams` | 16 stream connections are open already |
+        | 500 | `internal` | a poisoned lock inside KERF (should never happen) |
+    Error:
+      type: object
+      required: [code, message, hint]
+      properties:
+        code:
+          $ref: '#/components/schemas/ErrorCode'
+        message:
+          type: string
+          description: What went wrong, in plain words.
+        hint:
+          type: string
+          description: What to do about it (may be empty).
+    ErrorResponse:
+      type: object
+      required: [ok, error]
+      properties:
+        ok:
+          type: boolean
+          const: false
+        error:
+          $ref: '#/components/schemas/Error'
+    Capabilities:
+      type: object
+      required: [schema, version, network, exec_mode, scope, modules, events, limits, heartbeat_ms, base_url, endpoints]
+      properties:
+        schema:
+          type: string
+          const: kerf.ext.v1
+        version:
+          type: string
+          description: KERF's version.
+          examples:
+            - 1.2.1
+        network:
+          $ref: '#/components/schemas/Network'
+        exec_mode:
+          $ref: '#/components/schemas/ExecMode'
+        scope:
+          $ref: '#/components/schemas/Scope'
+        modules:
+          type: array
+          description: Ids of the active extension modules.
+          items:
+            type: string
+        events:
+          type: array
+          description: Every topic the stream publishes.
+          items:
+            $ref: '#/components/schemas/Topic'
+        limits:
+          $ref: '#/components/schemas/Limits'
+        heartbeat_ms:
+          type: integer
+          description: Interval of the stream's heartbeat (15000).
+        base_url:
+          type: string
+          description: This API's base URL, from the desk's bind setting.
+        endpoints:
+          type: array
+          description: The endpoints, as method and path (the stream as WS stream).
+          items:
+            type: string
+        intents:
+          type: array
+          description: The intents `POST /intents` takes.
+          items:
+            type: string
+            enum: [smart_maker, chase_exit, scaled_ladder, twap]
+        paused:
+          type: boolean
+          description: PAUSE BOTS holds the API right now.
+    Limits:
+      type: object
+      required: [max_order_usd, allowed_coins, read_per_s, read_burst, trade_per_s, trade_burst, max_streams, signal_ttl_s]
+      properties:
+        max_order_usd:
+          type: number
+          description: The extension order cap, the largest task notional an extension may start ($5,000 by default; Setup -> Extensions & API -> Max Order USD).
+        allowed_coins:
+          type: array
+          description: Markets extensions may trade; empty means every market. Reading is never limited by it.
+          items:
+            type: string
+        read_per_s:
+          type: number
+        read_burst:
+          type: number
+        trade_per_s:
+          type: number
+        trade_burst:
+          type: number
+        max_streams:
+          type: integer
+        signal_ttl_s:
+          type: integer
+          description: How long /signals remembers a signal_id (600).
+    CapabilitiesResponse:
+      type: object
+      required: [ok, data]
+      properties:
+        ok:
+          type: boolean
+          const: true
+        data:
+          $ref: '#/components/schemas/Capabilities'
+    RadarFilter:
+      type: object
+      required: [class, min_volume_usd]
+      properties:
+        class:
+          $ref: '#/components/schemas/RadarClass'
+        min_volume_usd:
+          type: number
+    ArbRow:
+      type: object
+      description: The same underlying listed by two deployers, the cheaper and the dearer against their own oracles.
+      required: [base, long, short, long_px, short_px, gap_bps, oracle_gap_bps, edge_bps, exec_edge_bps, net_exec_bps, funding_apr_pct, long_growth, short_growth, same_collateral, venues, volume_usd, hip3, age_ms, long_iso, short_iso, oi_flag]
+      properties:
+        base:
+          type: string
+          description: Canonical underlying, for example NVDA or SP500.
+        long:
+          type: string
+          description: Buy here, the venue trading lowest against its own oracle.
+        short:
+          type: string
+          description: Sell here, the venue trading highest against its own oracle.
+        long_px:
+          type: number
+        short_px:
+          type: number
+        gap_bps:
+          type: number
+          description: Raw price gap, short versus long.
+        oracle_gap_bps:
+          type: number
+          description: How far the two oracles themselves are apart (this part does not close).
+        edge_bps:
+          type: number
+          description: Premium of the short venue minus premium of the long venue, the part of the gap funding works to close.
+        exec_edge_bps:
+          type: [number, 'null']
+          description: The same edge at executable prices (sell the short venue's bid, buy the long venue's ask).
+        net_exec_bps:
+          type: [number, 'null']
+          description: exec_edge_bps after paying the taker fee and KERF's builder fee on both legs, each at its market's tier.
+        funding_apr_pct:
+          type: number
+          description: Funding the pair collects per year on the leg notional, in percent; negative pays.
+        long_growth:
+          type: boolean
+        short_growth:
+          type: boolean
+        same_collateral:
+          type: boolean
+        venues:
+          type: integer
+          description: Listings of this underlying with a usable price.
+        volume_usd:
+          type: number
+          description: The smaller 24 h volume of the two legs.
+        hip3:
+          type: boolean
+        age_ms:
+          type: integer
+          description: Age of the oldest input.
+        long_iso:
+          type: boolean
+        short_iso:
+          type: boolean
+        oi_flag:
+          $ref: '#/components/schemas/OiFlag'
+    DislocationRow:
+      type: object
+      description: A market's mark price against its oracle.
+      required: [coin, hip3, growth_mode, mark, oracle, dislocation_bps, mid_dislocation_bps, funding_apr_pct, volume_usd, oi_usd, live, age_ms, iso, oi_flag]
+      properties:
+        coin:
+          type: string
+        hip3:
+          type: boolean
+        growth_mode:
+          type: boolean
+        mark:
+          type: number
+        oracle:
+          type: number
+        dislocation_bps:
+          type: number
+          description: (mark - oracle) / oracle, in bps.
+        mid_dislocation_bps:
+          type: [number, 'null']
+        funding_apr_pct:
+          type: number
+        volume_usd:
+          type: number
+        oi_usd:
+          type: number
+        live:
+          type: boolean
+          description: Refreshed every second (per-market stream) rather than about every 20 s.
+        age_ms:
+          type: integer
+        iso:
+          type: boolean
+          description: Isolated margin only (ISO · ADL).
+        oi_flag:
+          $ref: '#/components/schemas/OiFlag'
+    FundingRow:
+      type: object
+      required: [coin, hip3, growth_mode, funding_hourly, apr_pct, earns, premium_bps, mark, volume_usd, oi_usd, age_ms, iso, oi_flag]
+      properties:
+        coin:
+          type: string
+        hip3:
+          type: boolean
+        growth_mode:
+          type: boolean
+        funding_hourly:
+          type: number
+          description: Hourly funding rate (a fraction).
+        apr_pct:
+          type: number
+          description: funding_hourly x 24 x 365, in percent.
+        earns:
+          type: string
+          enum: [long, short]
+          description: long when shorts pay longs (negative funding), short otherwise.
+        premium_bps:
+          type: [number, 'null']
+        mark:
+          type: number
+        volume_usd:
+          type: number
+        oi_usd:
+          type: number
+        age_ms:
+          type: integer
+        iso:
+          type: boolean
+        oi_flag:
+          $ref: '#/components/schemas/OiFlag'
+    ThinRow:
+      type: object
+      required: [coin, hip3, spread_bps, median_spread_bps, widening, bid_usd, ask_usd, depth_source, imbalance, impact_width_bps, oi_usd, funding_apr_pct, score, iso, oi_flag]
+      properties:
+        coin:
+          type: string
+        hip3:
+          type: boolean
+        spread_bps:
+          type: number
+        median_spread_bps:
+          type: [number, 'null']
+        widening:
+          type: [number, 'null']
+          description: Spread now divided by its median over the last minute.
+        bid_usd:
+          type: number
+        ask_usd:
+          type: number
+        depth_source:
+          type: string
+          enum: [book, top]
+          description: book is resting USD within 10 bps of the mid; top is the best level only.
+        imbalance:
+          type: number
+          description: (bid - ask) / (bid + ask), from -1 (all asks) to +1 (all bids).
+        impact_width_bps:
+          type: [number, 'null']
+          description: Width of the exchange's impact prices.
+        oi_usd:
+          type: number
+        funding_apr_pct:
+          type: number
+        score:
+          type: number
+        iso:
+          type: boolean
+        oi_flag:
+          $ref: '#/components/schemas/OiFlag'
+    RadarStats:
+      type: object
+      required: [markets, with_ctx, live_ctx, with_bbo, groups, unit_mismatch_groups, newest_ctx_ms]
+      properties:
+        markets:
+          type: integer
+        with_ctx:
+          type: integer
+        live_ctx:
+          type: integer
+        with_bbo:
+          type: integer
+        groups:
+          type: integer
+          description: Underlyings listed by at least two deployers.
+        unit_mismatch_groups:
+          type: integer
+          description: Groups in which a listing was left out because its price is far from the others (a different unit or contract).
+        newest_ctx_ms:
+          type: integer
+    RadarSnapshot:
+      type: object
+      required: [filter, arbs, dislocations, funding, thin, stats]
+      properties:
+        filter:
+          $ref: '#/components/schemas/RadarFilter'
+        arbs:
+          type: array
+          maxItems: 40
+          items:
+            $ref: '#/components/schemas/ArbRow'
+        dislocations:
+          type: array
+          maxItems: 40
+          items:
+            $ref: '#/components/schemas/DislocationRow'
+        funding:
+          type: array
+          maxItems: 40
+          items:
+            $ref: '#/components/schemas/FundingRow'
+        thin:
+          type: array
+          maxItems: 40
+          items:
+            $ref: '#/components/schemas/ThinRow'
+        stats:
+          $ref: '#/components/schemas/RadarStats'
+    RuleHit:
+      type: object
+      description: A market matching a radar rule of an extension module.
+      required: [module, rule, label, coin, level, sound, since_ms, summary]
+      properties:
+        module:
+          type: string
+          description: Id of the extension module.
+        rule:
+          type: string
+          description: Id of the rule within the module.
+        label:
+          type: string
+        coin:
+          type: string
+        level:
+          $ref: '#/components/schemas/RuleLevel'
+        sound:
+          type: boolean
+        since_ms:
+          type: integer
+          description: When the market started matching.
+        summary:
+          type: string
+          description: The matching values, in words.
+    Radar:
+      type: object
+      required: [now, connected, radar, rule_hits]
+      properties:
+        now:
+          type: integer
+          description: KERF's clock, epoch milliseconds.
+        connected:
+          type: boolean
+          description: Whether the radar's market-data connection is up.
+        radar:
+          $ref: '#/components/schemas/RadarSnapshot'
+        rule_hits:
+          type: array
+          items:
+            $ref: '#/components/schemas/RuleHit'
+    RadarResponse:
+      type: object
+      required: [ok, data]
+      properties:
+        ok:
+          type: boolean
+          const: true
+        data:
+          $ref: '#/components/schemas/Radar'
+    Position:
+      type: object
+      required: [coin, szi, entry_px, mark_px, notional, upnl, realized]
+      properties:
+        coin:
+          type: string
+        szi:
+          type: string
+          description: Signed size as a decimal string (negative is short).
+        entry_px:
+          type: number
+        mark_px:
+          type: [number, 'null']
+        notional:
+          type: [number, 'null']
+        upnl:
+          type: [number, 'null']
+        realized:
+          type: [number, 'null']
+    Order:
+      type: object
+      required: [oid, coin, is_buy, px, sz, orig_sz, owner, reduce_only, t_ms]
+      properties:
+        oid:
+          type: integer
+        coin:
+          type: string
+        is_buy:
+          type: boolean
+        px:
+          type: string
+        sz:
+          type: string
+          description: Remaining size.
+        orig_sz:
+          type: string
+        owner:
+          type: string
+          description: 'engine#<task id>, stop#<task id> (an exchange stop; one an earlier KERF session left and this session adopted gets a fresh id), earlier#<task id> (an order or exchange stop left by an earlier KERF session and not adopted), manual (a click in the desk) or external (placed elsewhere).'
+        reduce_only:
+          type: boolean
+        t_ms:
+          type: integer
+        trigger_px:
+          type: string
+          description: Trigger orders (exchange stops) only.
+        tpsl:
+          type: string
+          enum: [sl, tp]
+          description: Trigger orders only.
+    Scorecard:
+      type: object
+      description: The Execution Scorecard of the session.
+      required: [fee_saved_usd, fee_saved_bps, impact_saved_usd, passive_usd, retreats, verdicts, confirmed, confirmed_pct, shield_saved_usd, markout_5s_bps, markout_30s_bps, markout_5s_usd, markout_30s_usd, markouts_5s, markouts_30s, kerf_fee_usd, value_usd, net_usd, fills, volume_usd, twap_saved_usd, twap_saved_bps, twap_usd]
+      properties:
+        fee_saved_usd:
+          type: number
+          description: Maker instead of taker fees on the passive fills, net of KERF's builder fee.
+        fee_saved_bps:
+          type: [number, 'null']
+        impact_saved_usd:
+          type: number
+          description: A better price than sweeping the book at the start (spread and impact avoided).
+        passive_usd:
+          type: number
+          description: Taker benchmark notional of the passive fills.
+        retreats:
+          type: integer
+          description: Anti-toxic shield retreats.
+        verdicts:
+          type: integer
+        confirmed:
+          type: integer
+        confirmed_pct:
+          type: [number, 'null']
+          description: Share of judged retreats the market then confirmed, in percent.
+        shield_saved_usd:
+          type: number
+          description: Adverse selection the shield is estimated to have avoided.
+        markout_5s_bps:
+          type: [number, 'null']
+          description: Notional-weighted average markout 5 s after the fills.
+        markout_30s_bps:
+          type: [number, 'null']
+        markout_5s_usd:
+          type: number
+        markout_30s_usd:
+          type: number
+        markouts_5s:
+          type: integer
+        markouts_30s:
+          type: integer
+        kerf_fee_usd:
+          type: number
+          description: Builder fee paid to KERF this session, on every fill.
+        value_usd:
+          type: number
+          description: Fee savings before KERF's fee, plus impact saved, plus the shield estimate.
+        net_usd:
+          type: number
+          description: value_usd - kerf_fee_usd.
+        fills:
+          type: integer
+        volume_usd:
+          type: number
+        twap_saved_usd:
+          type: number
+          description: What the session's Passive TWAPs saved against taking every slice at its start (the exchange's own TWAP takes), net of every fee, KERF's included. Already part of fee_saved_usd and impact_saved_usd, not an extra amount.
+        twap_saved_bps:
+          type: [number, 'null']
+          description: twap_saved_usd in bps of twap_usd; null until a TWAP slice has filled.
+        twap_usd:
+          type: number
+          description: Taker cost of the size the Passive TWAPs filled (the sweep price of each slice on the live book at its release, plus the taker fee).
+    RateGuard:
+      type: object
+      description: KERF's client-side rate guard for exchange actions.
+      required: [state, sent, denied, rate_limited, backoff_ms_left, tokens, budget_left]
+      properties:
+        state:
+          type: string
+          enum: [ok, burst, backoff, budget-low, budget-reserve, budget-exhausted]
+          description: 'backoff: the IP limit (HTTP 429) is pushing back. budget-low: the wallet quota is low, optional actions are slowed. budget-reserve: it is down to the panic reserve, optional actions stop. budget-exhausted: the exchange refused with "Too many cumulative requests" or fewer than 300 requests are left.'
+        sent:
+          type: integer
+          description: Requests sent this session.
+        actions:
+          type: integer
+          description: Actions sent this session - a batch of n orders or cancels counts n, which is what the wallet quota (userRateLimit) is charged.
+        reserve:
+          type: integer
+          description: Actions of the wallet quota kept back for CANCEL ALL, FLATTEN ALL and Anti-Snipe (15 % of the largest budget seen, 300 to 5,000).
+        slowed:
+          type: boolean
+          description: Re-quotes and new entries are slowed (quota low).
+        paused:
+          type: boolean
+          description: Re-quotes and new entries are stopped (quota at the reserve, or the IP limit pushing back).
+        wallet_quota:
+          type: object
+          description: The wallet's quota (userRateLimit) - one request per USDC traded, charged per action.
+          properties:
+            level: { type: string, enum: [ok, warned, slowed, paused] }
+            left: { type: [integer, 'null'] }
+            used: { type: [integer, 'null'], description: nRequestsUsed of the last answer. }
+            cap: { type: [integer, 'null'], description: nRequestsCap of the last answer. }
+            cum_vlm: { type: [number, 'null'] }
+            reserve: { type: integer }
+            hits: { type: integer, description: '"Too many cumulative requests" refusals this session.' }
+            last_ms: { type: [integer, 'null'] }
+        ip_429:
+          type: object
+          description: The IP address's request weight - HTTP 429 answers. On a shared address they can be another tenant's traffic.
+          properties:
+            level: { type: string, enum: [ok, warned, paused] }
+            on_orders: { type: integer }
+            on_reads: { type: integer }
+            hits: { type: integer }
+            last_ms: { type: [integer, 'null'] }
+            backoff_ms_left: { type: integer }
+            weight_60s: { type: integer, description: REST weight sent to the exchange by every desk of this process in the last minute (a Multi-Account Desk shares one address). }
+            weight_cap: { type: integer, description: The address's allowance per minute (1200). }
+            by_kind:
+              type: array
+              description: What that weight went to, the heaviest first (at most twelve rows). What a long answer added counts for its kind and is no request.
+              items:
+                type: object
+                required: [kind, weight, requests]
+                properties:
+                  kind: { type: string, description: "The type of an info read or of an exchange action (metaAndAssetCtxs, frontendOpenOrders, order...); other when a request names none." }
+                  weight: { type: integer }
+                  requests: { type: integer }
+        denied:
+          type: integer
+          description: Actions refused locally this session.
+        rate_limited:
+          type: integer
+          description: Rate-limit answers received from the exchange this session.
+        backoff_ms_left:
+          type: integer
+        tokens:
+          type: number
+        budget_left:
+          type: [integer, 'null']
+          description: Requests left in the address budget, when known.
+    Account:
+      type: object
+      required: [mode, effective_mode, collateral_usd, available_usd]
+      properties:
+        mode:
+          $ref: '#/components/schemas/AccountMode'
+        effective_mode:
+          description: The mode KERF trades with (an unset mode is decided by where the balance sits); null until the balance is read.
+          oneOf:
+            - $ref: '#/components/schemas/AccountMode'
+            - type: 'null'
+        collateral_usd:
+          type: [number, 'null']
+        available_usd:
+          type: [number, 'null']
+    DeskTasks:
+      type: object
+      description: The running tasks (finished ones are not listed).
+      required: [smart_maker, pairs, ladders, split, passive_twap, guarded]
+      properties:
+        smart_maker:
+          type: array
+          items:
+            type: object
+            required: [id, coin]
+            properties:
+              id:
+                type: integer
+              coin:
+                type: string
+        pairs:
+          type: array
+          description: Pairs opening, open or closing. A pair leaves the list once it is closed, failed or reverted (a Cash & Carry whose perp hedge was refused for good and that sold its spot back by itself).
+          items:
+            type: object
+            required: [id, legs]
+            properties:
+              id:
+                type: integer
+              legs:
+                type: array
+                minItems: 2
+                maxItems: 2
+                items:
+                  type: string
+        ladders:
+          type: array
+          items:
+            type: object
+            required: [id, coin]
+            properties:
+              id:
+                type: integer
+              coin:
+                type: string
+        split:
+          type: array
+          description: Smart Makers split across deployers. They are started in the desk only (a script can split a Passive TWAP, not a Smart Maker).
+          items:
+            type: object
+            required: [id, venues]
+            properties:
+              id:
+                type: integer
+              venues:
+                type: array
+                description: The markets the order is split across, the first one carrying the task id.
+                items:
+                  type: string
+        passive_twap:
+          type: array
+          description: Passive TWAPs, split or not.
+          items:
+            type: object
+            required: [id, coin, venues]
+            properties:
+              id:
+                type: integer
+              coin:
+                type: string
+                description: The task's first venue (the market it was started on, unless a split left that market out).
+              venues:
+                type: array
+                description: The markets the TWAP works, one without split.
+                items:
+                  type: string
+        guarded:
+          type: array
+          description: Markets the HIP-3 Guard watches.
+          items:
+            type: string
+    DeskGuard:
+      type: object
+      description: The HIP-3 Guard's profile in force and its weekend mode. Every field is optional; a desk without the weekend mode sends no `guard`.
+      properties:
+        profile:
+          description: The built-in profile whose thresholds are in force; null for custom thresholds.
+          oneOf:
+            - $ref: '#/components/schemas/GuardProfile'
+            - type: 'null'
+        weekend_mode:
+          type: string
+          enum: ['off', 'on', auto]
+          description: When WEEKEND STRICT replaces your own thresholds - never, always, or inside the weekly window.
+        weekend_start:
+          type: string
+          description: Start of the weekly window of `auto`, a weekday and a 24-hour time in UTC (no time zones, no daylight saving).
+          example: Fri 20:45
+        weekend_end:
+          type: string
+          description: End of the weekly window (excluded); it may wrap Sunday into Monday.
+          example: Sun 22:15
+        weekend_strict:
+          type: boolean
+          description: WEEKEND STRICT is in force by the weekend mode right now.
+        next_change_ms:
+          type: [integer, 'null']
+          description: Under `auto`, when the thresholds switch next, in ms since the epoch by the desk's clock; null under `off` and `on`, and before the desk's first clock reading.
+    DeskState:
+      type: object
+      required: [network, exec_mode, positions, orders, scorecard, tasks, ws, stale, rate_guard, orders_certified, account]
+      properties:
+        network:
+          $ref: '#/components/schemas/Network'
+        exec_mode:
+          $ref: '#/components/schemas/ExecMode'
+        positions:
+          type: array
+          items:
+            $ref: '#/components/schemas/Position'
+        orders:
+          type: array
+          items:
+            $ref: '#/components/schemas/Order'
+        scorecard:
+          $ref: '#/components/schemas/Scorecard'
+        tasks:
+          $ref: '#/components/schemas/DeskTasks'
+        guard:
+          $ref: '#/components/schemas/DeskGuard'
+        ws:
+          type: object
+          description: The trading market-data connection.
+          required: [connected, rtt_ms, reconnects]
+          properties:
+            connected:
+              type: boolean
+            rtt_ms:
+              type: [number, 'null']
+            reconnects:
+              type: integer
+        stale:
+          type: object
+          description: Followed markets whose data is stale right now, with the reason (their new entries wait until the data is live again).
+          additionalProperties:
+            type: string
+        rate_guard:
+          $ref: '#/components/schemas/RateGuard'
+        orders_certified:
+          type: integer
+          description: Order actions assembled through CertifiedOrderBatch this session (every placement is).
+        bots:
+          $ref: '#/components/schemas/Bots'
+        account:
+          $ref: '#/components/schemas/Account'
+    StateResponse:
+      type: object
+      required: [ok, data]
+      properties:
+        ok:
+          type: boolean
+          const: true
+        data:
+          $ref: '#/components/schemas/DeskState'
+    MarketLeverage:
+      type: object
+      description: 'The leverage in force: read from the account (live, once read), set in this paper session, or the default (10x or the market maximum; cross unless the market is isolated-only).'
+      required: [value, cross, source]
+      properties:
+        value:
+          type: integer
+        cross:
+          type: boolean
+        source:
+          type: string
+          enum: [account, paper, default]
+    MarketFees:
+      type: object
+      description: 'Exchange taker and maker fees and KERF''s builder fee on this market, in bps. The builder fee is the rate for this account''s VIP tier (README, Fees): 0.5 bps (0.2 on a HIP-3 growth-mode market) at the Standard tier, 0.2 or 0.1 at Pro and Desk, 0.0 where the account''s referral to the code KERF waives it (the order then carries no `builder` field).'
+      required: [taker, maker, builder]
+      properties:
+        taker:
+          type: number
+        maker:
+          type: number
+        builder:
+          type: number
+    Market:
+      type: object
+      required: [coin, kind, name, base, quote, carry_perp, px_max_decimals, dex, hip3, asset_id, sz_decimals, lot_size, tick_size, min_order_usd, max_leverage, leverage, growth_mode, only_isolated, iso_adl, margin_mode, oi_cap_usd, open_interest, fees_bps, mark, oracle, mid, funding_hourly, funding_apr_pct, volume_24h_usd, live_book, stale]
+      properties:
+        coin:
+          type: string
+          description: The exact name every other call uses (HIP-3 markets as dex:SYMBOL, spot pairs as @107; PURR/USDC is the one spot pair named by its pair name).
+        kind:
+          type: string
+          enum: [perp, spot]
+        name:
+          type: string
+          description: What the desk shows (HYPE/USDC for @107); for perps the coin itself.
+        base:
+          type: [string, 'null']
+          description: The spot pair's base token (HYPE); null for perps.
+        quote:
+          type: [string, 'null']
+          description: The spot pair's quote token (USDC); null for perps.
+        carry_perp:
+          type: [string, 'null']
+          description: For a spot pair, the perp it is paired with in Cash & Carry (same token, and on mainnet a price within 5 %); null when there is none and for perps.
+        px_max_decimals:
+          type: integer
+          description: The most decimals a price may have (6 - szDecimals for perps, 8 - szDecimals for spot).
+        dex:
+          type: string
+          description: The HIP-3 dex; empty for validator-operated perps, "spot" for spot pairs.
+        hip3:
+          type: boolean
+        asset_id:
+          type: integer
+          description: The asset number of Hyperliquid orders.
+        sz_decimals:
+          type: integer
+        lot_size:
+          type: string
+          description: The size step, a decimal string.
+        tick_size:
+          type: [string, 'null']
+          description: The price step at the current price, a decimal string; null until the market has a price.
+        min_order_usd:
+          type: number
+          description: The exchange's minimum order value (10).
+        max_leverage:
+          type: integer
+          description: 'For spot pairs: 1 (no leverage).'
+        leverage:
+          $ref: '#/components/schemas/MarketLeverage'
+        growth_mode:
+          type: boolean
+          description: HIP-3 growth mode (exchange fees ten times lower).
+        only_isolated:
+          type: boolean
+          description: Isolated margin only.
+        iso_adl:
+          type: boolean
+          description: HIP-3 and isolated only, so a squeeze ends in auto-deleveraging (the ISO · ADL badge).
+        margin_mode:
+          type: [string, 'null']
+          description: Hyperliquid's marginMode (noCross or strictIsolated), or null.
+        oi_cap_usd:
+          type: [number, 'null']
+        open_interest:
+          type: number
+          description: Open interest in contracts.
+        fees_bps:
+          $ref: '#/components/schemas/MarketFees'
+        mark:
+          type: number
+        oracle:
+          type: number
+        mid:
+          type: [number, 'null']
+        funding_hourly:
+          type: number
+          description: Hourly funding rate (a fraction).
+        funding_apr_pct:
+          type: number
+          description: funding_hourly x 24 x 365, in percent.
+        volume_24h_usd:
+          type: number
+        live_book:
+          type: boolean
+          description: The desk follows this market's full book right now.
+        stale:
+          type: [string, 'null']
+          description: Why its data is stale, for markets with a live book; otherwise null.
+    Markets:
+      type: object
+      required: [markets]
+      properties:
+        markets:
+          type: array
+          items:
+            $ref: '#/components/schemas/Market'
+    MarketsResponse:
+      type: object
+      required: [ok, data]
+      properties:
+        ok:
+          type: boolean
+          const: true
+        data:
+          $ref: '#/components/schemas/Markets'
+    ScorecardReport:
+      type: object
+      required: [network, exec_mode, uptime_ms, scorecard, fills_journal]
+      properties:
+        network:
+          $ref: '#/components/schemas/Network'
+        exec_mode:
+          $ref: '#/components/schemas/ExecMode'
+        uptime_ms:
+          type: integer
+          description: How long this session has been running.
+        scorecard:
+          $ref: '#/components/schemas/Scorecard'
+        fills_journal:
+          type: integer
+          description: Fills in the session journal (Export Session CSV keeps the last 5,000).
+    ScorecardResponse:
+      type: object
+      required: [ok, data]
+      properties:
+        ok:
+          type: boolean
+          const: true
+        data:
+          $ref: '#/components/schemas/ScorecardReport'
+    Candle:
+      type: object
+      required: [t, o, h, l, c, v, 'n']
+      properties:
+        t:
+          type: integer
+          description: Open time, epoch milliseconds.
+        o:
+          type: number
+        h:
+          type: number
+        l:
+          type: number
+        c:
+          type: number
+        v:
+          type: number
+          description: Volume in base units.
+        'n':
+          type: integer
+          description: Number of trades.
+    Candles:
+      type: object
+      required: [coin, interval, source, candles]
+      properties:
+        coin:
+          type: string
+        interval:
+          $ref: '#/components/schemas/Interval'
+        source:
+          type: string
+          enum: ['live chart', cache, 'cache (stale)', candleSnapshot]
+          description: Where the candles came from. `cache (stale)` is an older copy, served while the scripts' download budget is used up.
+        candles:
+          type: array
+          description: Oldest first.
+          items:
+            $ref: '#/components/schemas/Candle'
+    CandlesResponse:
+      type: object
+      required: [ok, data]
+      properties:
+        ok:
+          type: boolean
+          const: true
+        data:
+          $ref: '#/components/schemas/Candles'
+    Signal:
+      type: object
+      description: |
+        A signal from an external strategy. Unknown fields are refused. Each action reads
+        only the fields that apply to it:
+
+        | Field | Read by |
+        | --- | --- |
+        | `coin` | every action but `cancel_all` and `flatten_all` (leg A for `pair_open`) |
+        | `size_usd` / `max_risk_usd` | `maker_buy`, `maker_sell`, `passive_twap`, `ladder`, `pair_open` |
+        | `sl_pct` | maker and `passive_twap` (exchange stop and risk sizing), `ladder` (exchange stop), `pair_open` (spread stop) |
+        | `tp_pct` | maker and `passive_twap` (exchange take-profit), `ladder` (a take-profit per filled level), `pair_open` |
+        | `tp_ladder` | maker and `passive_twap` (take-profit rungs of the exchange stop, with `sl_pct`, instead of `tp_pct`) |
+        | `side` | `ladder`, `passive_twap` |
+        | `orders`, `start_bps`, `end_bps`, `profile` | `ladder` |
+        | `duration_min`, `slice_interval_s`, `randomize`, `price_guard`, `mode`, `max_spread_bps`, `split` | `passive_twap` |
+        | `leg_b`, `direction` | `pair_open` |
+        | `fraction`, `maker` | `close_position` |
+        | `offset_ticks`, `shield` | maker, `passive_twap`, `pair_open` |
+        | `slice_usd` | maker, `pair_open` |
+        | `stealth`, `zero_overfill` | maker |
+        | `source` | every action |
+
+        A field that does not apply is still checked when it is present (a negative
+        `size_usd` is refused on any action).
+      additionalProperties: false
+      required: [signal_id, action]
+      properties:
+        signal_id:
+          type: string
+          minLength: 1
+          maxLength: 128
+          pattern: '^[!#-\[\]-~]+$'
+          description: |
+            Your id for this signal: 1-128 visible ASCII characters (no spaces, no `"` or
+            `\`). Use the alert's own id: KERF remembers it for 10 minutes, and a repeat
+            never starts a second task.
+          examples:
+            - 'tv-BTC-long-2026-11-22T10:00'
+        action:
+          $ref: '#/components/schemas/SignalAction'
+        coin:
+          type: string
+          description: The market, by its exact name (see /markets). For pair_open, leg A.
+        size_usd:
+          type: number
+          exclusiveMinimum: 0
+          description: Notional in USD (for pair_open, per leg). Give it or max_risk_usd, not both.
+        max_risk_usd:
+          type: number
+          exclusiveMinimum: 0
+          description: Size the task so that the loss at sl_pct, fees included, is this many dollars. Needs sl_pct.
+        sl_pct:
+          type: number
+          exclusiveMinimum: 0
+          exclusiveMaximum: 50
+          description: Stop distance from the entry, in percent (an exchange stop for maker, passive_twap and ladder, the spread stop of a pair).
+        tp_pct:
+          type: number
+          exclusiveMinimum: 0
+          description: Take-profit distance, in percent.
+        tp_ladder:
+          type: array
+          maxItems: 4
+          description: maker and passive_twap only, with sl_pct and without tp_pct - the take-profit rungs of the exchange stop.
+          items:
+            $ref: '#/components/schemas/TpRung'
+        source:
+          type: string
+          pattern: '^[A-Za-z0-9._:-]{1,32}$'
+          description: Name shown in the execution log (ext:<source>) and the Activity Log; 1-32 letters, digits or ._:- (surrounding spaces are trimmed).
+        side:
+          $ref: '#/components/schemas/Side'
+        leg_b:
+          type: string
+          description: pair_open only, leg B.
+        direction:
+          type: string
+          enum: [long, short]
+          default: long
+          description: pair_open only; long is long A / short B.
+        fraction:
+          type: number
+          exclusiveMinimum: 0
+          maximum: 1
+          default: 1
+          description: close_position only, the share of the position to close.
+        maker:
+          type: boolean
+          default: true
+          description: close_position only; true closes as a reduce-only Smart Maker, false at market (a reduce-only IOC).
+        orders:
+          type: integer
+          default: 6
+          minimum: 2
+          maximum: 20
+          description: ladder only, the number of orders (2-20; anything else answers 400).
+        start_bps:
+          type: number
+          default: 10
+          minimum: 0
+          description: ladder only, the distance of the nearest level from the best bid (buy) or ask (sell).
+        end_bps:
+          type: number
+          default: 80
+          minimum: 0
+          description: ladder only, the distance of the deepest level.
+        profile:
+          $ref: '#/components/schemas/LadderProfile'
+        offset_ticks:
+          type: integer
+          default: 0
+          description: 'Smart Maker queue position: 0 joins the best price, positive rests deeper, negative steps in front (never crossing); clamped to -5..20.'
+        slice_usd:
+          type: number
+          exclusiveMinimum: 0
+          description: Iceberg, the visible size per order in USD.
+        stealth:
+          type: boolean
+          default: false
+          description: Stealth Randomization of the iceberg slices (needs slice_usd).
+        zero_overfill:
+          type: boolean
+          default: false
+          description: 'Maker only. Strict Zero-Overfill: the order is moved with batchModify only when no fill on its way could over-fill the task; otherwise it is canceled, its final status awaited and the rest placed again.'
+        shield:
+          type: boolean
+          description: The anti-toxic flow shield (on by default).
+        duration_min:
+          type: number
+          minimum: 1
+          maximum: 1440
+          description: passive_twap only (required), how long the schedule runs, in minutes (1 minute to 24 hours; outside that the desk answers 409 refused).
+        slice_interval_s:
+          type: number
+          minimum: 5
+          description: passive_twap only, the length of a slice window in seconds (at least 5). Left out, it is the duration divided by 20, kept between 15 s and 5 min.
+        randomize:
+          type: boolean
+          default: true
+          description: passive_twap only; moves the release times by up to +-20% of a window and the slice sizes by up to +-15%.
+        price_guard:
+          type: number
+          exclusiveMinimum: 0
+          description: passive_twap only, the highest price to buy at or the lowest to sell at. Nothing rests or is taken beyond it.
+        mode:
+          $ref: '#/components/schemas/SliceMode'
+        max_spread_bps:
+          type: number
+          minimum: 0.1
+          maximum: 1000
+          description: passive_twap only; a venue whose spread is wider than this gets no size until it narrows (0.1 to 1,000 bps).
+        split:
+          type: boolean
+          default: false
+          description: passive_twap only; split the size across up to three listings of the same contract by different HIP-3 deployers. Refused with 403 coin_not_allowed while allowed_coins is set.
+      allOf:
+        - if:
+            properties:
+              action:
+                not:
+                  enum: [cancel_all, flatten_all]
+          then:
+            required: [coin]
+        - if:
+            properties:
+              action:
+                enum: [maker_buy, maker_sell, passive_twap, ladder, pair_open]
+          then:
+            oneOf:
+              - required: [size_usd]
+                not:
+                  required: [max_risk_usd]
+              - required: [max_risk_usd, sl_pct]
+                not:
+                  required: [size_usd]
+        - if:
+            properties:
+              action:
+                const: ladder
+          then:
+            required: [side]
+        - if:
+            properties:
+              action:
+                const: passive_twap
+          then:
+            required: [side, duration_min]
+        - if:
+            properties:
+              action:
+                const: pair_open
+          then:
+            required: [leg_b]
+    IntentRequest:
+      description: |
+        What a bot wants. `intent` says which of four; the fields that do not apply to it are
+        refused (see the table of `POST /intents`). Numbers are JSON numbers, never text.
+      oneOf:
+        - $ref: '#/components/schemas/SmartMakerIntent'
+        - $ref: '#/components/schemas/ChaseExitIntent'
+        - $ref: '#/components/schemas/ScaledLadderIntent'
+        - $ref: '#/components/schemas/TwapIntent'
+      discriminator:
+        propertyName: intent
+        mapping:
+          smart_maker: '#/components/schemas/SmartMakerIntent'
+          chase_exit: '#/components/schemas/ChaseExitIntent'
+          scaled_ladder: '#/components/schemas/ScaledLadderIntent'
+          twap: '#/components/schemas/TwapIntent'
+    IntentSide:
+      type: string
+      enum: [buy, sell]
+    IntentCommon:
+      type: object
+      required: [intent, client_id, coin]
+      properties:
+        client_id:
+          type: string
+          minLength: 1
+          maxLength: 128
+          description: The bot's own id for this intent (visible ASCII). The same id with the same body is the same task; with another body, `409 client_id_conflict`.
+        coin:
+          type: string
+          description: The market by its exact name (`BTC`, `xyz:NVDA`, `HYPE/USDC`). Must be in Allowed Markets when that list is set.
+        side:
+          $ref: '#/components/schemas/IntentSide'
+        size_usd:
+          type: number
+          exclusiveMinimum: 0
+          description: Notional in dollars, at the market's mid. The extension cap and the $10 minimum apply.
+        size:
+          type: number
+          exclusiveMinimum: 0
+          description: Size in contracts or shares, instead of `size_usd`.
+        reduce_only:
+          type: boolean
+          default: false
+        source:
+          type: string
+          description: A name for the activity log and the execution log (1-32 letters, digits or `._:-`).
+    SmartMakerIntent:
+      description: The Smart Maker (the desk's SMART MAKER button): a passive post-only order that follows the touch.
+      allOf:
+        - $ref: '#/components/schemas/IntentCommon'
+        - type: object
+          required: [side]
+          properties:
+            intent:
+              type: string
+              const: smart_maker
+            anti_snipe:
+              type: boolean
+              description: The Anti-Toxic Shield of the Smart Maker (it steps back from toxic flow). Default is the desk's (on).
+            max_slippage_bps:
+              type: number
+              exclusiveMinimum: 0
+              maximum: 10000
+              description: How far from where it started the order may follow the touch. Default 50.
+            sl_pct:
+              type: number
+              exclusiveMinimum: 0
+              exclusiveMaximum: 50
+              description: Exchange stop-loss, percent of the entry price (not with `reduce_only`).
+            tp_pct:
+              type: number
+              exclusiveMinimum: 0
+              description: Take-profit, percent; needs `sl_pct`.
+            offset_ticks:
+              type: integer
+              minimum: -5
+              maximum: 20
+            slice_usd:
+              type: number
+              exclusiveMinimum: 0
+              description: Iceberg slice.
+            stealth:
+              type: boolean
+            zero_overfill:
+              type: boolean
+              description: Strict Zero-Overfill.
+    ChaseExitIntent:
+      description: CHASE EXIT (the positions table's button), the position or part of it closed by a reduce-only maker that follows the touch to the end and never goes to market.
+      allOf:
+        - $ref: '#/components/schemas/IntentCommon'
+        - type: object
+          properties:
+            intent:
+              type: string
+              const: chase_exit
+            fraction:
+              type: number
+              exclusiveMinimum: 0
+              maximum: 1
+              description: Share of the position. One of `fraction`, `size_usd` and `size`, or none for the whole position.
+            max_slippage_bps:
+              type: number
+              exclusiveMinimum: 0
+              maximum: 10000
+              description: How far from where it started the order may follow the touch. Default is as far as it goes.
+    ScaledLadderIntent:
+      description: The Scaled Ladder form, post-only orders at several levels sized by a distribution.
+      allOf:
+        - $ref: '#/components/schemas/IntentCommon'
+        - type: object
+          required: [side, size_usd]
+          properties:
+            intent:
+              type: string
+              const: scaled_ladder
+            levels:
+              type: integer
+              minimum: 2
+              maximum: 20
+              default: 6
+            range:
+              type: object
+              description: 'Either distances from the touch in bps (`start_bps`, `end_bps`; default 10 and 80) or prices (`start_px`, `end_px`).'
+              properties:
+                start_bps: { type: number, minimum: 0 }
+                end_bps: { type: number, minimum: 0 }
+                start_px: { type: number, exclusiveMinimum: 0 }
+                end_px: { type: number, exclusiveMinimum: 0 }
+            distribution:
+              $ref: '#/components/schemas/LadderProfile'
+            skew:
+              type: number
+              minimum: 1
+              maximum: 20
+              default: 3
+            sl_pct:
+              type: number
+              exclusiveMinimum: 0
+              exclusiveMaximum: 50
+              description: Exchange stop beyond the last level.
+            tp_pct:
+              type: number
+              exclusiveMinimum: 0
+              description: Take-profit distance from each fill, percent.
+    TwapIntent:
+      description: The Passive TWAP, a size worked over minutes in slices, each placed passively.
+      allOf:
+        - $ref: '#/components/schemas/IntentCommon'
+        - type: object
+          required: [side, duration_min]
+          properties:
+            intent:
+              type: string
+              const: twap
+            duration_min:
+              type: number
+              minimum: 1
+              maximum: 1440
+            slices:
+              type: integer
+              minimum: 1
+              maximum: 240
+              description: How many slices (a slice is at least 5 seconds). Default is the desk's pick from the duration.
+            randomize:
+              type: boolean
+              default: true
+            price_guard:
+              type: number
+              exclusiveMinimum: 0
+              description: The highest price to buy at, the lowest to sell at.
+            max_spread_bps:
+              type: number
+              exclusiveMinimum: 0
+              description: No slice while the spread is wider.
+            anti_snipe:
+              type: boolean
+            max_slippage_bps:
+              type: number
+              exclusiveMinimum: 0
+              maximum: 10000
+            sl_pct:
+              type: number
+              exclusiveMinimum: 0
+              exclusiveMaximum: 50
+            tp_pct:
+              type: number
+              exclusiveMinimum: 0
+            offset_ticks:
+              type: integer
+              minimum: -5
+              maximum: 20
+    IntentState:
+      type: string
+      enum: [working, paused, done, canceled, failed]
+      description: '`paused`: held by PAUSE BOTS or by the stale-data guard (nothing rests); the other three are final.'
+    BotTask:
+      type: object
+      description: One task the API started, as a bot reads it.
+      required: [task_id, intent, kind, coin, side, state, progress, filled_usd, fees, exits, reduce_only, reason, label, started_ms]
+      properties:
+        task_id:
+          type: integer
+          description: The desk's number of the task (also what the page's BOTS chip lists).
+        intent_id:
+          type: [string, 'null']
+          description: '`int-N`; null for a task of `/signals` or `/tasks/*`.'
+        client_id:
+          type: [string, 'null']
+        intent:
+          type: string
+          description: The intent, or the kind of task for one that did not come as an intent.
+        kind:
+          type: string
+          enum: [smart_maker, chase_exit, scaled_ladder, twap, split, pair]
+        coin:
+          type: string
+        side:
+          $ref: '#/components/schemas/IntentSide'
+        state:
+          $ref: '#/components/schemas/IntentState'
+        phase:
+          type: [string, 'null']
+          description: The engine's own word (resting, requoting, take-profit, ...).
+        progress:
+          type: number
+          minimum: 0
+          maximum: 1
+        size:
+          type: [string, 'null']
+          description: Total size in contracts, when the engine has it.
+        size_usd:
+          type: [number, 'null']
+          description: Total notional of a ladder.
+        filled_sz:
+          type: [string, 'null']
+        filled_usd:
+          type: number
+        avg_px:
+          type: [number, 'null']
+          description: Average price of what filled (the way in; the exits are apart).
+        fees:
+          type: object
+          description: What the exchange charged for these fills; the builder fee is part of `total_usd` and `exchange_usd` is the rest.
+          required: [total_usd, exchange_usd, builder_usd, fills, maker_fills]
+          properties:
+            total_usd: { type: number }
+            exchange_usd: { type: number }
+            builder_usd:
+              type: number
+              description: KERF's fee for this account's VIP tier; 0 where the tier waives it (the order carries no `builder` field then).
+            fills: { type: integer }
+            maker_fills: { type: integer }
+        exits:
+          type: object
+          description: Fills of its exchange stop-loss and take-profits, and a ladder's take-profits.
+          required: [fills, sz, avg_px]
+          properties:
+            fills: { type: integer }
+            sz: { type: number }
+            avg_px: { type: [number, 'null'] }
+        reduce_only:
+          type: boolean
+        reason:
+          type: string
+          description: The engine's own words for where it stands or why it ended (empty while there is nothing to say).
+        label:
+          type: string
+        source:
+          type: [string, 'null']
+        started_ms:
+          type: integer
+        finished_ms:
+          type: [integer, 'null']
+    IntentView:
+      description: One intent with the engine's last events.
+      allOf:
+        - $ref: '#/components/schemas/BotTask'
+        - type: object
+          properties:
+            last_words:
+              type: array
+              description: The engine's last six events, oldest first.
+              items:
+                type: object
+                required: [t_ms, kind, text]
+                properties:
+                  t_ms: { type: integer }
+                  kind: { type: string }
+                  text: { type: string }
+            status:
+              type: string
+              enum: [accepted, deduplicated]
+              description: '`POST` only.'
+            deduplicated:
+              type: boolean
+              description: '`POST` only. true when this is the answer of an earlier request with the same `client_id`.'
+            first_seen_ms:
+              type: integer
+              description: Deduplicated answers only.
+            cancel_requested:
+              type: boolean
+              description: '`DELETE` only. false when the intent had ended already.'
+    IntentResponse:
+      type: object
+      required: [ok, data]
+      properties:
+        ok:
+          type: boolean
+          const: true
+        data:
+          $ref: '#/components/schemas/IntentView'
+    IntentListResponse:
+      type: object
+      required: [ok, data]
+      properties:
+        ok:
+          type: boolean
+          const: true
+        data:
+          type: object
+          required: [paused, intents]
+          properties:
+            paused:
+              type: boolean
+            intents:
+              type: array
+              items:
+                $ref: '#/components/schemas/BotTask'
+    Bots:
+      type: object
+      description: The tasks of the API, and PAUSE BOTS.
+      required: [api_on, paused, headless, working, tasks]
+      properties:
+        api_on:
+          type: boolean
+        paused:
+          type: boolean
+        headless:
+          type: boolean
+          description: The desk shows nothing of its own (`--headless`).
+        working:
+          type: integer
+        tasks:
+          type: array
+          description: Every task the API started and still keeps, newest first (intents and the older routes' tasks).
+          items:
+            $ref: '#/components/schemas/BotTask'
+    PauseResponse:
+      type: object
+      required: [ok, data]
+      properties:
+        ok:
+          type: boolean
+          const: true
+        data:
+          type: object
+          required: [paused, held, pulled_ladders]
+          properties:
+            paused:
+              type: boolean
+            held:
+              type: integer
+              description: Tasks held now.
+            pulled_ladders:
+              type: integer
+              description: Ladders whose entries were pulled (they cannot be put back).
+    IntentData:
+      type: object
+      description: |
+        `data` of an `intent` event. `event` is one of: `accepted` (the desk started the
+        task), `working` (it is quoting, or quotes again after RESUME BOTS), `paused`, `fill`
+        (one fill of it, with the running totals), `done` (it ended: `state` is `done`,
+        `canceled` or `failed`, with `reason`, the totals and the fees) and `refused` (a
+        well-formed intent the desk would not take, with `code` and `reason`; no `task_id`).
+      required: [event, client_id, intent, coin]
+      properties:
+        event:
+          type: string
+          enum: [accepted, working, paused, fill, done, refused]
+        intent_id:
+          type: [string, 'null']
+        client_id:
+          type: string
+        intent:
+          type: string
+        task_id:
+          type: integer
+        coin:
+          type: string
+        side:
+          type: [string, 'null']
+        state:
+          type: string
+          description: '`done` events.'
+        reason:
+          type: string
+        code:
+          type: string
+          description: '`refused` events: the error code.'
+        px: { type: number, description: '`fill` events: this fill.' }
+        sz: { type: number }
+        notional: { type: number }
+        liquidity:
+          type: string
+          enum: [maker, taker]
+        exit:
+          type: boolean
+          description: '`fill` events: the fill is of an exchange stop or a take-profit.'
+        fee: { type: [number, 'null'] }
+        builder_fee: { type: [number, 'null'] }
+        filled_sz: { type: [number, string, 'null'] }
+        filled_usd: { type: number }
+        avg_px: { type: [number, 'null'] }
+        trade_id: { type: integer }
+        fees:
+          type: object
+          description: '`done` events.'
+          additionalProperties: true
+      additionalProperties: true
+    IntentEvent:
+      type: object
+      required: [type, t_ms, data]
+      properties:
+        type:
+          type: string
+          const: intent
+        t_ms:
+          type: integer
+        data:
+          $ref: '#/components/schemas/IntentData'
+      examples:
+        - type: intent
+          t_ms: 1795800001000
+          data: { event: fill, intent_id: int-3, client_id: grid-bot-btc-1, intent: smart_maker, task_id: 12, coin: BTC, side: buy, px: 60391.0, sz: 0.0041, notional: 247.6, liquidity: maker, exit: false, fee: 0.0371, builder_fee: 0.0124, filled_sz: 0.0041, avg_px: 60391.0, trade_id: 90233 }
+    BotsEvent:
+      type: object
+      description: PAUSE BOTS or RESUME BOTS happened.
+      required: [type, t_ms, data]
+      properties:
+        type:
+          type: string
+          const: bots
+        t_ms:
+          type: integer
+        data:
+          type: object
+          required: [paused, held, pulled_ladders]
+          properties:
+            paused: { type: boolean }
+            held: { type: integer }
+            pulled_ladders: { type: integer }
+    SignalAccepted:
+      type: object
+      required: [signal_id, action, status, deduplicated, received_ms, task_id, source, result]
+      properties:
+        signal_id:
+          type: string
+        action:
+          $ref: '#/components/schemas/SignalAction'
+        status:
+          type: string
+          const: accepted
+        deduplicated:
+          type: boolean
+          description: true when this is the answer of an earlier request with the same signal_id (nothing new was started).
+        first_seen_ms:
+          type: integer
+          description: Deduplicated answers only, when the signal_id was first seen.
+        received_ms:
+          type: integer
+          description: When KERF received the signal (the first time).
+        task_id:
+          type: [integer, 'null']
+          description: The task started; null for a close at market, cancel_all and flatten_all.
+        source:
+          type: [string, 'null']
+        result:
+          type: object
+          description: 'What the desk answered: id for a started task (plus venues, slices and slice_interval_ms for a Passive TWAP), size for a close at market, engines and orders for cancel_all, plus pairs_closing for flatten_all.'
+          additionalProperties: true
+    SignalResponse:
+      type: object
+      required: [ok, data]
+      properties:
+        ok:
+          type: boolean
+          const: true
+        data:
+          $ref: '#/components/schemas/SignalAccepted'
+    BracketConfig:
+      type: object
+      description: |
+        An exchange-side stop-loss (and take-profit) for what the task fills: a stop distance
+        from the average entry in percent, or a fixed stop price. It lives on Hyperliquid and
+        outlives KERF. Refused (`409`) when it would trigger at once.
+      properties:
+        stop_pct:
+          type: number
+          exclusiveMinimum: 0
+          exclusiveMaximum: 50
+        stop_px:
+          type: number
+          exclusiveMinimum: 0
+        tp_pct:
+          type: number
+          exclusiveMinimum: 0
+          exclusiveMaximum: 500
+        tp_ladder:
+          type: array
+          maxItems: 4
+          description: |
+            A take-profit ladder instead of tp_pct: each rung is its own reduce-only take-profit
+            trigger closing a share of the position at its level. Shares sum to at most 100 (the
+            rest stays under the stop). Every rung must come out at least one lot and the $10
+            minimum order value on the size the stop protects, or the stop is refused.
+          items:
+            $ref: '#/components/schemas/TpRung'
+      anyOf:
+        - required: [stop_pct]
+        - required: [stop_px]
+    TpRung:
+      type: object
+      description: One rung of a take-profit ladder, at a price or at a distance from the average entry.
+      required: [share_pct]
+      properties:
+        px:
+          type: number
+          exclusiveMinimum: 0
+        pct:
+          type: number
+          exclusiveMinimum: 0
+          exclusiveMaximum: 500
+          description: Distance from the average entry, in percent (below 100 for a short).
+        share_pct:
+          type: number
+          exclusiveMinimum: 0
+          maximum: 100
+          description: Share of the position this rung closes, in percent.
+      oneOf:
+        - required: [px]
+        - required: [pct]
+    FundingGuardConfig:
+      type: object
+      description: Funding-Flip Auto-Exit. Once the pair's net funding stays below min_net_apr_pct for sustain_ms, the pair closes itself (maker close, taker fallback) and a funding_flip event is published.
+      required: [min_net_apr_pct, sustain_ms]
+      properties:
+        min_net_apr_pct:
+          type: number
+          description: Net funding the pair collects, simple annual rate in percent (0 means as soon as it pays).
+        sustain_ms:
+          type: integer
+          minimum: 60000
+          maximum: 86400000
+    MakerTask:
+      type: object
+      description: 'Strict: an unknown field or an invalid source answers 400.'
+      additionalProperties: false
+      required: [coin, side, usd]
+      properties:
+        coin:
+          type: string
+        side:
+          $ref: '#/components/schemas/Side'
+        usd:
+          type: number
+          exclusiveMinimum: 0
+          description: Order size in USD notional (at least $10 after rounding to the lot).
+        offset_ticks:
+          type: integer
+          default: 0
+          description: 0 joins the best price, positive rests deeper, negative steps in front of the queue (never crossing); clamped to -5..20.
+        max_chase_bps:
+          type: number
+          default: 50
+          description: How far from the arrival mid, in bps, the task may follow the market.
+        slice_usd:
+          type: number
+          description: Iceberg, the visible size per order in USD.
+        reduce_only:
+          type: boolean
+          default: false
+        shield:
+          type: boolean
+          description: The anti-toxic flow shield (on by default).
+        stealth:
+          type: boolean
+          default: false
+          description: Stealth Randomization of the iceberg slices (needs slice_usd).
+        zero_overfill:
+          type: boolean
+          default: false
+          description: 'Strict Zero-Overfill: the order is moved with batchModify only when no fill on its way could over-fill the task; otherwise it is canceled, its final status awaited and the rest placed again.'
+        exchange_stop:
+          $ref: '#/components/schemas/BracketConfig'
+        source:
+          type: string
+          pattern: '^[A-Za-z0-9._:-]{1,32}$'
+          description: Name shown in the execution log (ext:<source>) and the Activity Log; 1-32 letters, digits or ._:- (surrounding spaces are trimmed), anything else answers 400.
+    SliceMode:
+      type: string
+      enum: [strict_passive, catch_up]
+      default: strict_passive
+      description: '`strict_passive`: post-only orders only; what a slice leaves unfilled is worked with the next slices. `catch_up`: passive for 80% of each slice window, then IOC orders for what the schedule is behind by (up to three, each at most 10 bps through the touch, never beyond the Price Guard).'
+    TwapTask:
+      type: object
+      description: 'Strict: an unknown field or an invalid source answers 400.'
+      additionalProperties: false
+      required: [coin, side, usd, duration_min]
+      properties:
+        coin:
+          type: string
+          description: The market, by its exact name. With split, the market the split is built around.
+        side:
+          $ref: '#/components/schemas/Side'
+        usd:
+          type: number
+          exclusiveMinimum: 0
+          description: Total size in USD notional (at least $10). Converted to contracts at the current mid when the task starts; the size in contracts then stays fixed.
+        duration_min:
+          type: number
+          minimum: 1
+          maximum: 1440
+          description: How long the schedule runs, in minutes (1 minute to 24 hours; fractions are allowed). Time spent paused does not count.
+        slice_interval_s:
+          type: number
+          minimum: 5
+          description: Length of a slice window in seconds (at least 5; longer than the duration means a single slice). Left out, it is the duration divided by 20, kept between 15 s and 5 min.
+        randomize:
+          type: boolean
+          default: true
+          description: Moves the release times by up to +-20% of a window and the slice sizes by up to +-15%.
+        price_guard:
+          type: number
+          exclusiveMinimum: 0
+          description: 'Price Guard: the highest price to buy at, or the lowest to sell at. Nothing rests or is taken beyond it, and the clock stands still while the market is beyond it. Left out, there is no limit.'
+        mode:
+          $ref: '#/components/schemas/SliceMode'
+        max_spread_bps:
+          type: number
+          minimum: 0.1
+          maximum: 1000
+          description: 'Max Spread Guard: a venue whose spread is wider than this gets no size until it narrows (0.1 to 1,000 bps). Left out, the spread is not checked.'
+        split:
+          type: boolean
+          default: false
+          description: Split the size across up to three listings of the same contract by different HIP-3 deployers. Refused with 403 coin_not_allowed while allowed_coins is set.
+        offset_ticks:
+          type: integer
+          default: 0
+          description: 0 joins the best price, positive rests deeper, negative steps in front of the queue (never crossing); clamped to -5..20.
+        max_chase_bps:
+          type: number
+          default: 50
+          description: How far, in bps, an order may follow the market from the mid at the last slice release.
+        shield:
+          type: boolean
+          description: The anti-toxic flow shield (on by default).
+        exchange_stop:
+          $ref: '#/components/schemas/BracketConfig'
+        source:
+          type: string
+          pattern: '^[A-Za-z0-9._:-]{1,32}$'
+          description: Name shown in the execution log (ext:<source>) and the Activity Log; 1-32 letters, digits or ._:- (surrounding spaces are trimmed), anything else answers 400.
+    TwapStarted:
+      type: object
+      required: [id, venues, slices, slice_interval_ms]
+      properties:
+        id:
+          type: integer
+          description: 'The task id. Fills on the first venue carry owner engine#<id>; on a split, fills on the second and third venue carry engine#<id + 1> and engine#<id + 2>.'
+        venues:
+          type: array
+          minItems: 1
+          maxItems: 3
+          description: The markets the task works. One without split; with split, two or three listings of the same contract.
+          items:
+            type: string
+        slices:
+          type: integer
+          minimum: 1
+          maximum: 240
+          description: How many slices the size is cut into.
+        slice_interval_ms:
+          type: integer
+          description: Length of a slice window, the duration divided by the number of slices.
+    TwapStartedResponse:
+      type: object
+      required: [ok, data]
+      properties:
+        ok:
+          type: boolean
+          const: true
+        data:
+          $ref: '#/components/schemas/TwapStarted'
+    LadderTask:
+      type: object
+      required: [coin, is_buy, profile]
+      properties:
+        coin:
+          type: string
+        is_buy:
+          type: boolean
+        total_usd:
+          type: number
+          default: 0
+          description: Total notional of the grid in USD (required unless risk_usd is given).
+        orders:
+          type: integer
+          default: 6
+          minimum: 2
+          maximum: 20
+        start_bps:
+          type: number
+          default: 0
+          minimum: 0
+          exclusiveMaximum: 10000
+          description: Distance of the nearest level from the best bid (buy) or ask (sell).
+        end_bps:
+          type: number
+          default: 0
+          minimum: 0
+          exclusiveMaximum: 10000
+          description: Distance of the deepest level.
+        start_px:
+          type: number
+          description: Absolute price of the nearest level (overrides start_bps).
+        end_px:
+          type: number
+          description: Absolute price of the deepest level (overrides end_bps).
+        profile:
+          $ref: '#/components/schemas/LadderProfile'
+        skew:
+          type: number
+          default: 3
+          description: Size ratio between the two ends for exponential and front_loaded.
+        tp_bps:
+          type: number
+          description: A reduce-only take-profit for every filled level, this many bps from its price.
+        exchange_stop:
+          $ref: '#/components/schemas/BracketConfig'
+        risk_usd:
+          type: number
+          description: 'Max Risk: size the grid so the loss at the exchange stop, every level filled and fees included, stays within this many dollars. Needs exchange_stop.'
+    PairTask:
+      type: object
+      required: [leg_a, leg_b, long_spread, usd_per_leg]
+      properties:
+        leg_a:
+          type: string
+          description: Worked passively.
+        leg_b:
+          type: string
+          description: Hedged as leg A fills.
+        long_spread:
+          type: boolean
+          description: true is long A / short B.
+        usd_per_leg:
+          type: number
+        beta:
+          type: number
+          default: 1
+          description: Hedge ratio (leg B notional = beta x leg A notional).
+        tp_pct:
+          type: number
+          description: Take-profit on the spread, in percent.
+        sl_pct:
+          type: number
+          description: Stop-loss on the spread, in percent.
+        hedge_slippage_bps:
+          type: number
+          default: 10
+          description: Price limit of the IOC hedge (clamped to 0..500).
+        offset_ticks:
+          type: integer
+          default: 0
+        max_chase_bps:
+          type: number
+          default: 50
+        slice_usd:
+          type: number
+        close_mode:
+          $ref: '#/components/schemas/CloseMode'
+        shield_enabled:
+          type: boolean
+          default: true
+          description: The anti-toxic flow shield on leg A.
+        funding_guard:
+          $ref: '#/components/schemas/FundingGuardConfig'
+    GuardTask:
+      type: object
+      required: [coin]
+      properties:
+        coin:
+          type: string
+        'on':
+          type: boolean
+          default: true
+          description: true to watch the market, false to stop watching it.
+        profile:
+          $ref: '#/components/schemas/GuardProfile'
+    TaskStarted:
+      type: object
+      required: [id]
+      properties:
+        id:
+          type: integer
+          description: The task id (fills of this task carry owner engine#<id>).
+    TaskStartedResponse:
+      type: object
+      required: [ok, data]
+      properties:
+        ok:
+          type: boolean
+          const: true
+        data:
+          $ref: '#/components/schemas/TaskStarted'
+    GuardWatch:
+      type: object
+      required: [watched]
+      properties:
+        watched:
+          type: array
+          items:
+            type: string
+    GuardWatchResponse:
+      type: object
+      required: [ok, data]
+      properties:
+        ok:
+          type: boolean
+          const: true
+        data:
+          $ref: '#/components/schemas/GuardWatch'
+    CancelAllResult:
+      type: object
+      required: [engines, orders]
+      properties:
+        engines:
+          type: integer
+          description: Engines stopped.
+        orders:
+          type: integer
+          description: Other resting orders canceled.
+    CancelAllResponse:
+      type: object
+      required: [ok, data]
+      properties:
+        ok:
+          type: boolean
+          const: true
+        data:
+          $ref: '#/components/schemas/CancelAllResult'
+    FlattenAllResult:
+      type: object
+      required: [engines, orders, pairs_closing]
+      properties:
+        engines:
+          type: integer
+        orders:
+          type: integer
+        pairs_closing:
+          type: integer
+        spot_kept:
+          type: integer
+          description: Cash & Carry pairs that kept their spot (always 0 here, the API sells it).
+        spot_left:
+          type: array
+          description: Spot tokens worth $1 or more that stay in the wallet (tokens are not positions; FLATTEN ALL sells only the spot of a closing carry).
+          items:
+            type: object
+            properties:
+              token:
+                type: string
+              name:
+                type: string
+              total:
+                type: number
+              value_usd:
+                type: number
+    FlattenAllResponse:
+      type: object
+      required: [ok, data]
+      properties:
+        ok:
+          type: boolean
+          const: true
+        data:
+          $ref: '#/components/schemas/FlattenAllResult'
+    StreamHello:
+      type: object
+      description: The first message of every stream connection.
+      required: [type, schema, network, exec_mode, events, topics, heartbeat_ms]
+      properties:
+        type:
+          type: string
+          const: hello
+        schema:
+          type: string
+          const: kerf.ext.v1
+        network:
+          $ref: '#/components/schemas/Network'
+        exec_mode:
+          $ref: '#/components/schemas/ExecMode'
+        events:
+          type: array
+          description: Every topic KERF publishes.
+          items:
+            $ref: '#/components/schemas/Topic'
+        topics:
+          type: array
+          description: The topics this connection receives.
+          items:
+            $ref: '#/components/schemas/Topic'
+        heartbeat_ms:
+          type: integer
+      examples:
+        - type: hello
+          schema: kerf.ext.v1
+          network: testnet
+          exec_mode: paper
+          events: [fill, markout, toxic_retreat, guard_trip, radar_signal, funding_flip, alert, intent, bots]
+          topics: [fill, markout]
+          heartbeat_ms: 15000
+    SessionData:
+      type: object
+      required: [network, exec_mode]
+      properties:
+        network:
+          $ref: '#/components/schemas/Network'
+        exec_mode:
+          $ref: '#/components/schemas/ExecMode'
+    StreamSession:
+      type: object
+      description: |
+        KERF's engine restarted while this connection stayed open: the network, the
+        execution mode or the account was switched in the desk. `data` is the network and
+        mode now in force (a desk that was in paper mode may now be live). Sent whatever
+        `topics` says.
+      required: [type, t_ms, data]
+      properties:
+        type:
+          type: string
+          const: session
+        t_ms:
+          type: integer
+        data:
+          $ref: '#/components/schemas/SessionData'
+      examples:
+        - type: session
+          t_ms: 1795342000000
+          data:
+            network: mainnet
+            exec_mode: live
+    StreamHeartbeat:
+      type: object
+      description: Sent every 15 s, right after a WebSocket ping frame.
+      required: [type, t_ms, clients]
+      properties:
+        type:
+          type: string
+          const: heartbeat
+        t_ms:
+          type: integer
+        clients:
+          type: integer
+          description: Stream connections open right now.
+    StreamPong:
+      type: object
+      description: The answer to a client's ping message.
+      required: [type, t_ms]
+      properties:
+        type:
+          type: string
+          const: pong
+        t_ms:
+          type: integer
+    StreamLagged:
+      type: object
+      description: This client read too slowly and the oldest events were dropped (KERF never waits for a client). Sent whatever topics says.
+      required: [type, t_ms, skipped, hint]
+      properties:
+        type:
+          type: string
+          const: lagged
+        t_ms:
+          type: integer
+        skipped:
+          type: integer
+          minimum: 1
+          description: Every event dropped for this client, including those of topics this connection filters out.
+        hint:
+          type: string
+    FillData:
+      type: object
+      description: One fill of the account (paper or live), whoever placed the order.
+      required: [coin, side, px, sz, notional, liquidity, fee, owner, trade_id]
+      properties:
+        coin:
+          type: string
+        side:
+          type: string
+          enum: [BUY, SELL]
+        px:
+          type: number
+        sz:
+          type: number
+          description: Size in contracts.
+        notional:
+          type: number
+          description: px x sz, in USD.
+        liquidity:
+          type: string
+          enum: [maker, taker]
+        fee:
+          type: [number, 'null']
+          description: The total fee charged (builder fee included); null when unknown.
+        owner:
+          type: string
+          description: 'engine#<task id> for a KERF task (the task_id of /signals, the id of /tasks/*), stop#<task id> for an exchange stop (also one an earlier KERF session left and this session adopted), earlier#<task id> for an order of an earlier KERF session not adopted, manual for a click in the desk, external for an order placed elsewhere. A split task numbers its venues from its own id: the second and third venue carry engine#<id + 1> and engine#<id + 2>.'
+        trade_id:
+          type: integer
+          description: The exchange's trade id; this fill's markouts carry it as id.
+    FillEvent:
+      type: object
+      required: [type, t_ms, data]
+      properties:
+        type:
+          type: string
+          const: fill
+        t_ms:
+          type: integer
+        data:
+          $ref: '#/components/schemas/FillData'
+      examples:
+        - type: fill
+          t_ms: 1795341601234
+          data:
+            coin: BTC
+            side: SELL
+            px: 98512.0
+            sz: 0.00012
+            notional: 11.82
+            liquidity: maker
+            fee: 0.0024
+            owner: 'engine#12'
+            trade_id: 912000044
+    MarkoutData:
+      type: object
+      description: |
+        How the market moved after a fill: BUY (mid_after - fill_px) / fill_px, SELL
+        (fill_px - mid_after) / fill_px, in bps; usd = bps / 10,000 x notional. Positive is a
+        good entry, negative is adverse selection. Fees are not part of it.
+      required: [id, coin, is_buy, horizon_s, fill_px, mid_after, bps, usd, notional]
+      properties:
+        id:
+          type: integer
+          description: The fill's trade_id.
+        coin:
+          type: string
+        is_buy:
+          type: boolean
+        horizon_s:
+          type: integer
+          enum: [5, 30]
+        fill_px:
+          type: number
+        mid_after:
+          type: number
+        bps:
+          type: number
+        usd:
+          type: number
+        notional:
+          type: number
+    MarkoutEvent:
+      type: object
+      required: [type, t_ms, data]
+      properties:
+        type:
+          type: string
+          const: markout
+        t_ms:
+          type: integer
+        data:
+          $ref: '#/components/schemas/MarkoutData'
+      examples:
+        - type: markout
+          t_ms: 1795341606240
+          data:
+            id: 912000044
+            coin: BTC
+            is_buy: false
+            horizon_s: 5
+            fill_px: 98512.0
+            mid_after: 98480.5
+            bps: 3.2
+            usd: 0.0038
+            notional: 11.82
+    EngineNote:
+      type: object
+      required: [owner, coin, text]
+      properties:
+        owner:
+          type: string
+          description: 'chase#<task id> (a Smart Maker), pair#<task id>, split#<task id> (a split Smart Maker) or twap#<task id> (a Passive TWAP).'
+        coin:
+          type: string
+        text:
+          type: string
+          description: What happened, in words.
+    ToxicRetreatEvent:
+      type: object
+      description: The anti-toxic shield of a Smart Maker, a pair, a split order or a Passive TWAP stepped back from the touch.
+      required: [type, t_ms, data]
+      properties:
+        type:
+          type: string
+          const: toxic_retreat
+        t_ms:
+          type: integer
+        data:
+          $ref: '#/components/schemas/EngineNote'
+    GuardTripData:
+      type: object
+      required: [coin, message, drill]
+      properties:
+        coin:
+          type: string
+        message:
+          type: string
+          description: The Guard's reasons, in words (for example DEPLOYER ORACLE ANOMALY).
+        drill:
+          type: boolean
+          description: true for a drill started from the Guard tab.
+    GuardTripEvent:
+      type: object
+      description: A critical HIP-3 Guard alert.
+      required: [type, t_ms, data]
+      properties:
+        type:
+          type: string
+          const: guard_trip
+        t_ms:
+          type: integer
+        data:
+          $ref: '#/components/schemas/GuardTripData'
+    RadarSignalEvent:
+      type: object
+      description: A market started matching a radar rule of an extension module.
+      required: [type, t_ms, data]
+      properties:
+        type:
+          type: string
+          const: radar_signal
+        t_ms:
+          type: integer
+        data:
+          $ref: '#/components/schemas/RuleHit'
+    FundingFlipEvent:
+      type: object
+      description: A pair unwound by its Funding-Flip Auto-Exit.
+      required: [type, t_ms, data]
+      properties:
+        type:
+          type: string
+          const: funding_flip
+        t_ms:
+          type: integer
+        data:
+          $ref: '#/components/schemas/EngineNote'
+    AlertEvent:
+      type: object
+      description: An alert of the desk's alert list, as it appears there.
+      required: [type, t_ms, data]
+      properties:
+        type:
+          type: string
+          const: alert
+        t_ms:
+          type: integer
+        data:
+          type: object
+          required: [level, coin, name, message]
+          properties:
+            level:
+              type: string
+              enum: [info, critical]
+            coin:
+              type: string
+              description: Empty for an alert about the desk as a whole.
+            name:
+              type: string
+              description: The market as the desk names it (a spot pair by its name).
+            message:
+              type: string
+    StreamServerMessage:
+      description: Every message KERF sends on the stream, told apart by type.
+      oneOf:
+        - $ref: '#/components/schemas/StreamHello'
+        - $ref: '#/components/schemas/StreamSession'
+        - $ref: '#/components/schemas/StreamHeartbeat'
+        - $ref: '#/components/schemas/StreamPong'
+        - $ref: '#/components/schemas/StreamLagged'
+        - $ref: '#/components/schemas/FillEvent'
+        - $ref: '#/components/schemas/MarkoutEvent'
+        - $ref: '#/components/schemas/ToxicRetreatEvent'
+        - $ref: '#/components/schemas/GuardTripEvent'
+        - $ref: '#/components/schemas/RadarSignalEvent'
+        - $ref: '#/components/schemas/FundingFlipEvent'
+        - $ref: '#/components/schemas/AlertEvent'
+        - $ref: '#/components/schemas/IntentEvent'
+        - $ref: '#/components/schemas/BotsEvent'
+      discriminator:
+        propertyName: type
+        mapping:
+          hello: '#/components/schemas/StreamHello'
+          session: '#/components/schemas/StreamSession'
+          heartbeat: '#/components/schemas/StreamHeartbeat'
+          pong: '#/components/schemas/StreamPong'
+          lagged: '#/components/schemas/StreamLagged'
+          fill: '#/components/schemas/FillEvent'
+          markout: '#/components/schemas/MarkoutEvent'
+          toxic_retreat: '#/components/schemas/ToxicRetreatEvent'
+          guard_trip: '#/components/schemas/GuardTripEvent'
+          radar_signal: '#/components/schemas/RadarSignalEvent'
+          funding_flip: '#/components/schemas/FundingFlipEvent'
+          alert: '#/components/schemas/AlertEvent'
+          intent: '#/components/schemas/IntentEvent'
+          bots: '#/components/schemas/BotsEvent'
+    StreamClientMessage:
+      description: The only client message KERF reads, an application ping (answered with pong). Everything else is ignored; a message larger than 64 KiB closes the connection.
+      oneOf:
+        - type: string
+          const: ping
+        - type: object
+          required: [type]
+          properties:
+            type:
+              type: string
+              const: ping

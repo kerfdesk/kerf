@@ -1,0 +1,48 @@
+[package]
+name = "hl-core"
+description = "Hyperliquid connectivity for KERF: EIP-712 signing, REST and WebSocket clients, HIP-3 and spot market discovery, the builder fee stamp, the host allow-list"
+version.workspace = true
+edition.workspace = true
+license-file.workspace = true
+repository.workspace = true
+homepage.workspace = true
+readme.workspace = true
+publish.workspace = true
+keywords = ["hyperliquid", "trading", "eip-712", "websocket", "hip-3"]
+categories = ["api-bindings", "cryptography::cryptocurrencies", "finance"]
+
+[dependencies]
+serde.workspace = true
+serde_json.workspace = true
+rmp-serde.workspace = true
+rust_decimal.workspace = true
+k256.workspace = true
+sha3.workspace = true
+hex.workspace = true
+base64.workspace = true
+flate2.workspace = true
+rand.workspace = true
+thiserror.workspace = true
+tokio.workspace = true
+tokio-tungstenite.workspace = true
+futures-util.workspace = true
+reqwest.workspace = true
+tracing.workspace = true
+# Hostnames are ASCII (the two Hyperliquid hosts and 127.0.0.1): the 1.0 adapter of `idna` (used
+# by `url`, under reqwest) leaves out the Unicode tables of internationalized domain names.
+idna_adapter = "~1.0"
+
+[features]
+# TLS backend. `native-tls` uses the operating system's TLS stack (SChannel on Windows,
+# Secure Transport on macOS, OpenSSL on Linux) and needs no C compiler on Windows.
+# `rustls` is a pure-Rust alternative: build with `--no-default-features --features rustls`.
+default = ["native-tls"]
+native-tls = ["reqwest/native-tls", "tokio-tungstenite/native-tls"]
+rustls = ["reqwest/rustls-tls", "tokio-tungstenite/rustls-tls-webpki-roots"]
+# Developer builds only (see crates/kerf/Cargo.toml): a build without a builder address, and a
+# build with another builder address or schedule. Release builds never enable these.
+dev-allow-empty-builder = []
+dev-custom-builder = []
+# Tests only, never in a build of the binaries: clients that talk to a mock exchange on 127.0.0.1
+# (crates/kerf turns it on through its [dev-dependencies]; the allow-list itself is unchanged).
+test-endpoints = []

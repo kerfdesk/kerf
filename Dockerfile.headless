@@ -1,0 +1,110 @@
+# A reproducible Linux x86_64 build of KERF, for a server: one command, one binary.
+#
+#   docker build -f Dockerfile.headless -o out .
+#
+# leaves out/kerf (the binary) and out/kerf.sha256 (its SHA-256, in `sha256sum -c` form) on the
+# machine, nothing else. It needs Docker with BuildKit (the default of Docker 23 and later).
+# docs/reproducible-build.md says how to compare the hash and what is and is not deterministic.
+#
+# What it builds is what .github/workflows/release.yml builds for Linux: `cargo build --release
+# --locked -p kerf` with the default features, which on Linux is the browser-only desk (the window
+# of the Windows and macOS builds needs WebView2 or WebKit; this binary needs no GTK and no
+# WebKit). The workspace's own [profile.release] is used as it is (opt-level z, one codegen unit,
+# panic = abort, strip). The strict gate of scripts/build.sh --strict is repeated below: no
+# developer feature, a valid builder address and the published repository in the source, and the
+# built binary is asked what it carries (`kerf build-info`).
+#
+# Pinned: the Node and Rust images by exact version tag (the compiler is the one the tree builds
+# with, rustc 1.98.1), `npm ci` against ui/package-lock.json and `cargo --locked` against
+# Cargo.lock. Not pinned by digest: add `@sha256:...` to the two FROM lines to pin the base images
+# too. The same Dockerfile, the same commit and the same base images give the same bytes. A binary
+# from another build (the GitHub release, your own cargo build) is not expected to match.
+#
+# The binary is linked against the glibc and OpenSSL 3 (libssl.so.3) of Debian 12 (bookworm): it
+# needs a system at least that new, Debian 12 or later or Ubuntu 24.04 or later.
+
+# ---- 1. the web UI, which the binary embeds (crates/kerf/build.rs packs ui/dist) ----
+FROM --platform=linux/amd64 node:24.21.0-bookworm AS ui
+
+ENV TZ=UTC \
+    LC_ALL=C.UTF-8 \
+    NPM_CONFIG_UPDATE_NOTIFIER=false
+
+WORKDIR /src/ui
+COPY ui/package.json ui/package-lock.json ./
+# `npm ci` installs exactly the lockfile (the build tools, vite and tsc and tailwind, are devDependencies)
+RUN npm ci --no-audit --no-fund
+COPY ui/index.html ui/postcss.config.js ui/tailwind.config.js ui/tsconfig.json ui/vite.config.ts ./
+COPY ui/public ./public
+COPY ui/src ./src
+# tsc --noEmit, then vite build -> /src/ui/dist
+RUN npm run build
+
+# ---- 2. the Rust binary ----
+FROM --platform=linux/amd64 rust:1.98.1-bookworm AS build
+
+# The default is the release date of 1.1.1; the documented command may pass the commit's time:
+#   --build-arg SOURCE_DATE_EPOCH=$(git log -1 --format=%ct)
+ARG SOURCE_DATE_EPOCH=1796169600
+
+# CARGO_INCREMENTAL=0: no incremental cache in the output. The remap flags turn the three places a
+# path can leak from (the source tree, the cargo registry, the toolchain) into fixed names, so the
+# binary carries no path of the machine that built it. The profile flag is the release workflow's:
+# nothing may switch the release profile into a developer build.
+ENV SOURCE_DATE_EPOCH=${SOURCE_DATE_EPOCH} \
+    TZ=UTC \
+    LC_ALL=C.UTF-8 \
+    CARGO_INCREMENTAL=0 \
+    CARGO_TERM_COLOR=never \
+    CARGO_PROFILE_RELEASE_DEBUG_ASSERTIONS=false \
+    RUSTFLAGS="--remap-path-prefix=/src=/kerf --remap-path-prefix=/usr/local/cargo=/cargo --remap-path-prefix=/usr/local/rustup=/rustup"
+
+WORKDIR /src
+COPY Cargo.toml Cargo.lock ./
+COPY .cargo ./.cargo
+# the one vendored crate: [patch.crates-io] in Cargo.toml points at it (it is used by the Windows
+# window only, but cargo resolves the patch on every platform)
+COPY vendor ./vendor
+COPY crates ./crates
+# the UI of stage 1: build.rs of crates/kerf embeds ../../ui/dist
+COPY --from=ui /src/ui/dist ./ui/dist
+
+# The strict gate of scripts/build.sh --strict, before anything is compiled: the builder address
+# the release carries and the published repository must be in the source. (KERF_BUILDER_ADDRESS
+# is not passed: it can only refuse a build, never change the address.)
+RUN set -eu; \
+    config=crates/kerf/src/config.rs; \
+    address="$(sed -n 's/^pub const DEFAULT_BUILDER_ADDRESS: &str = "\(.*\)";/\1/p' "$config" | head -n 1)"; \
+    repo="$(sed -n 's/^pub const REPO_URL: &str = "\(.*\)";/\1/p' "$config" | head -n 1)"; \
+    printf '%s' "$address" | grep -Eq '^0[xX][0-9a-fA-F]{40}$' || { echo "Strict release build refused: DEFAULT_BUILDER_ADDRESS is not set in $config (found '$address')." >&2; exit 1; }; \
+    if printf '%s' "$address" | grep -Eq '^0[xX]0{40}$'; then echo "Strict release build refused: DEFAULT_BUILDER_ADDRESS is the zero address." >&2; exit 1; fi; \
+    [ "$repo" = "https://github.com/kerfdesk/kerf" ] || { echo "Strict release build refused: REPO_URL is '$repo', not https://github.com/kerfdesk/kerf." >&2; exit 1; }; \
+    echo "builder address $address, repository $repo"
+
+# No --features: the default set, as the release workflow builds it (no developer feature, and on
+# Linux no native window).
+RUN cargo build --release --locked -p kerf --bin kerf
+
+# What the binary says it carries, not what the source says (the same four lines as the release
+# workflow checks on Linux). The libraries it needs are listed in the log.
+RUN set -eu; \
+    address="$(sed -n 's/^pub const DEFAULT_BUILDER_ADDRESS: &str = "\(.*\)";/\1/p' crates/kerf/src/config.rs | head -n 1)"; \
+    info="$(target/release/kerf build-info)"; \
+    printf '%s\n' "$info"; \
+    for wanted in "builder=$address" "repo=https://github.com/kerfdesk/kerf" "kind=release build" "window=browser"; do \
+      printf '%s\n' "$info" | grep -Fxq "$wanted" || { echo "the binary does not report '$wanted'" >&2; exit 1; }; \
+    done; \
+    ldd target/release/kerf
+
+RUN set -eu; \
+    mkdir /out; \
+    cp target/release/kerf /out/kerf; \
+    touch -d "@${SOURCE_DATE_EPOCH}" /out/kerf; \
+    cd /out; \
+    sha256sum kerf > kerf.sha256; \
+    cat kerf.sha256
+
+# ---- 3. what `docker build -o out .` writes: the binary and its hash, nothing else ----
+FROM scratch AS export
+COPY --from=build /out/kerf /kerf
+COPY --from=build /out/kerf.sha256 /kerf.sha256

@@ -1,0 +1,120 @@
+[package]
+name = "kerf"
+description = "KERF - Microstructure Execution Desk: a local, non-custodial execution desk for Hyperliquid perps, HIP-3 markets and spot pairs"
+version.workspace = true
+edition.workspace = true
+license-file.workspace = true
+repository.workspace = true
+homepage.workspace = true
+readme.workspace = true
+publish.workspace = true
+keywords = ["hyperliquid", "trading", "execution", "terminal", "hip-3"]
+categories = ["finance", "cryptography::cryptocurrencies"]
+build = "build.rs"
+
+[lib]
+name = "kerf"
+path = "src/lib.rs"
+
+# The desktop binary: on Windows it uses the GUI subsystem, so a double-click opens no console.
+[[bin]]
+name = "kerf"
+path = "src/bin/kerf.rs"
+
+# The same program as a console application, for terminals and scripts. Release packages ship it
+# on Windows as `kerf.com`: typing `kerf doctor` in a terminal resolves to it (PATHEXT lists .COM
+# before .EXE) and the shell waits for it like any command-line tool.
+[[bin]]
+name = "kerf-cli"
+path = "src/bin/kerf-cli.rs"
+
+[dependencies]
+hl-core = { path = "../hl-core", default-features = false }
+hl-engines = { path = "../hl-engines" }
+kerf-script = { path = "../kerf-script" }
+serde.workspace = true
+serde_json.workspace = true
+rust_decimal.workspace = true
+tokio.workspace = true
+futures-util.workspace = true
+tracing.workspace = true
+tracing-subscriber.workspace = true
+axum.workspace = true
+# Setup -> Test API Connection sends its checks through the router in-process (no socket).
+tower = { version = "0.5", default-features = false, features = ["util"] }
+# the embedded web UI is stored gzip-compressed (build.rs) and unpacked for a client without gzip
+flate2.workspace = true
+toml.workspace = true
+clap.workspace = true
+anyhow.workspace = true
+# Agent keys (keystore.rs): the encrypted vault for machines without a credential store, and
+# wiping key material from memory.
+argon2 = { version = "0.5", default-features = false, features = ["alloc"] }
+chacha20poly1305 = { version = "0.10", default-features = false, features = ["alloc"] }
+zeroize = "1"
+# the signed webhook (ext_hook.rs): HMAC-SHA256 of each request
+hmac = "0.12"
+sha2 = "0.10"
+base64.workspace = true
+rand.workspace = true
+
+[build-dependencies]
+flate2.workspace = true
+
+[target.'cfg(windows)'.dependencies]
+# Win32_Security*, Win32_System_Threading: owner-only ACLs on the secret files (config.rs).
+# Win32_Security_Credentials: agent keys in the Windows Credential Manager (keystore.rs).
+# Win32_System_Registry: the notifications' application id (shell.rs).
+# Win32_System_Power: Keep Awake's SetThreadExecutionState (keep_awake.rs).
+# Win32_Graphics_Dwm: the dark title bar of the desk's window (shell.rs).
+windows-sys = { version = "0.61", features = [
+    "Win32_Foundation",
+    "Win32_Graphics_Dwm",
+    "Win32_Security",
+    "Win32_Security_Authorization",
+    "Win32_Security_Credentials",
+    "Win32_System_Console",
+    "Win32_System_Power",
+    "Win32_System_Registry",
+    "Win32_System_Threading",
+    # the application id of the desk's process (shell.rs): the name Windows puts on its notifications
+    "Win32_UI_Shell",
+    "Win32_UI_WindowsAndMessaging",
+] }
+
+[target.'cfg(target_os = "macos")'.dependencies]
+# agent keys in the login keychain (keystore.rs)
+security-framework = "3"
+
+# The desk's own window (shell.rs, see build.rs): Windows and macOS builds with the
+# native-window feature. On Windows the webview is WebView2; its bindings come from
+# vendor/webview2-com-sys (the workspace's [patch.crates-io]), which link no part of the SDK.
+[target.'cfg(any(target_os = "macos", windows))'.dependencies]
+wry = { version = "0.58", default-features = false, features = ["os-webview"], optional = true }
+tao = { version = "0.38", default-features = false, features = ["rwh_06"], optional = true }
+tray-icon = { version = "0.27", default-features = false, optional = true }
+
+[target.'cfg(windows)'.dependencies.tauri-winrt-notification]
+version = "0.8"
+optional = true
+
+# Tests only: the mock exchange of src/mock_exchange_tests.rs runs on 127.0.0.1. A feature asked
+# for by a dev-dependency reaches test builds only (resolver 2): `cargo build` of the binaries never
+# sees it, and their allow-list stays the two Hyperliquid hosts.
+[dev-dependencies]
+hl-core = { path = "../hl-core", default-features = false, features = ["test-endpoints"] }
+
+[features]
+default = ["native-tls", "native-window"]
+native-tls = ["hl-core/native-tls"]
+rustls = ["hl-core/rustls"]
+# Developer builds only, never in a published release (.github/workflows/release.yml builds
+# without them):
+# * a release-profile build without DEFAULT_BUILDER_ADDRESS (local testing: scripts/build.ps1 adds it
+#   while the address is empty);
+dev-allow-empty-builder = ["hl-core/dev-allow-empty-builder"]
+# * a build that honors another builder address / fee schedule from kerf.toml.
+dev-custom-builder = ["hl-core/dev-custom-builder"]
+# The desk's own window on Windows and macOS (Linux builds always show the desk in the browser).
+# `--no-default-features --features native-tls` builds the browser-only binary.
+native-window = ["dep:wry", "dep:tao", "dep:tray-icon", "dep:tauri-winrt-notification"]

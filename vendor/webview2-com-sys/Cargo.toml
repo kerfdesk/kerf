@@ -1,0 +1,35 @@
+# webview2-com-sys 0.39.1 (https://github.com/wravery/webview2-rs, MIT) with one change: the five
+# loader functions are implemented in Rust (src/loader.rs) instead of being linked from Microsoft's
+# WebView2LoaderStatic.lib / WebView2Loader.dll, which the published package ships and links. The
+# workspace replaces the crates.io package with this one through [patch.crates-io]; see README.md.
+[package]
+name = "webview2-com-sys"
+version = "0.39.1"
+edition = "2021"
+rust-version = "1.82"
+description = "Bindings generated with the windows crate for the WebView2 COM APIs, with a loader for the installed WebView2 Runtime written in Rust"
+license = "MIT"
+repository = "https://github.com/wravery/webview2-rs"
+publish = false
+autotests = false
+
+[lib]
+name = "webview2_com_sys"
+path = "src/lib.rs"
+
+[dependencies]
+windows-core = "0.62"
+
+[dependencies.windows]
+version = "0.62"
+features = [
+    "Win32_Foundation",
+    "Win32_Globalization",
+    "Win32_System_Com",
+    "Win32_System_LibraryLoader",
+    "Win32_System_Ole",
+    "Win32_System_Registry",
+    "Win32_System_Variant",
+    "Win32_System_WinRT",
+    "Win32_UI_WindowsAndMessaging",
+]

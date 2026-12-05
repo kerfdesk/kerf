@@ -1,0 +1,65 @@
+# Build output
+/target/
+# a test run of a vendored crate on its own (vendor/*/README.md) writes these
+/vendor/*/Cargo.lock
+/vendor/*/target/
+/dist/
+/ui/node_modules/
+/ui/dist/
+/ui/dist-sandbox/
+/website/node_modules/
+/website/dist/
+strict.log
+
+# Local config and secrets. Never commit these.
+kerf.toml
+hl-edge.toml
+*.key
+*.token
+*.secret
+.env
+.env.*
+
+# What a desk writes next to its config while it runs
+kerf.log
+kerf.log.1
+kerf.lock
+kerf.network
+kerf-journal-*.jsonl
+kerf-journal-*.jsonl.1
+kerf-standing-*.json
+kerf-standing-*.json.bad
+kerf-layouts.json
+kerf-prefs.json
+kerf-prefs.json.bad
+kerf-tilt.json
+kerf-tilt.json.bad
+kerf-copy.json
+kerf-xray.json
+kerf-rules.json
+kerf-mcp.json
+kerf-mcp-audit.jsonl*
+/extensions/
+/imports/
+/recording/
+/kerf-webview/
+
+# Temporary files and test screenshots
+*.tmp
+*.bak
+*.orig
+/screenshots/
+__pycache__/
+*.pyc
+
+# Editors
+.vscode/
+.idea/
+*.swp
+*.swo
+*~
+
+# Operating systems
+.DS_Store
+Thumbs.db
+desktop.ini

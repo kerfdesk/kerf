@@ -1,0 +1,80 @@
+# Copy to kerf.toml (or run `kerf init`). No secrets live in this file: the agent key is kept in the
+# system's credential store or the encrypted vault, and `agent_key` only names it. An older
+# hl-edge.toml is still read and saved again as kerf.toml.
+# Which file a desk uses: --config, then the KERF_CONFIG variable, then a kerf.toml next to the executable
+# (when that folder can be written and is no system or program folder), else your user folder
+# (%APPDATA%\kerf, ~/Library/Application Support/kerf, ~/.config/kerf). The working directory is never searched.
+
+bind = "127.0.0.1:8787"       # loopback only; other addresses are refused
+network = "testnet"           # "testnet" | "mainnet": where `kerf run` and every LIVE start go without --network
+                              # (a paper start comes up where the header was last switched, kept in kerf.network;
+                              # a first double click opens mainnet in paper)
+exec_mode = "paper"           # "paper" = simulate on live data, "live" = send real orders
+featured_dexs = ["xyz"]       # HIP-3 dexs to load when a network has too many (testnet)
+allow_mainnet_live = false    # safety latch: live trading on mainnet stays off until true. Setup's Go Live
+                              # step sets it for you (UNLOCK & GO LIVE / Lock to PAPER, no restart), and so
+                              # does `kerf mainnet-live unlock | lock` while the desk is not running
+open_browser = true           # false: nothing is opened; the sign-in link is printed (kerf.com) or written to
+                              # kerf.log (kerf.exe), as with --headless
+# prefer_ipv4 = false         # true: connect to Hyperliquid over IPv4 only (a machine whose IPv6 route is broken or
+                              # slow; KERF_PREFER_IPV4=1 does the same for one run). Leave it off unless your own
+                              # measurement shows IPv6 is the slower path
+# reference_feeds = false     # Setup's "Enable Read-Only Market Feeds" switch writes this: read-only public quotes from
+                              # Binance, Bybit, OKX and Coinbase (reference prices, Perp Pulse, News-to-Trade). Off until you
+                              # agree in Setup, which lists the hosts first; --allow-reference-feeds wins over it
+
+[window]                      # how the desk is shown (--browser and --headless override it for one run)
+mode = "native"               # "native" = a window of its own in Windows and macOS builds (the system webview:
+                              # WebView2, WebKit), "browser" = the system browser (Linux builds always)
+close_to_tray = true          # closing the window keeps the desk running in the tray; false: closing it quits
+notifications = true          # critical alerts as system notifications
+notify_fills = false          # every fill as a notification too
+
+[builder]                     # developer builds only: a release build ignores this section and uses
+                              # the published builder address and fee
+address = ""                  # address that receives the builder fee; empty = the one compiled in
+growth_fee_tenths_bps = 2     # HIP-3 growth-mode markets: 2 = 0.2 bp (maker 0.30 + 0.20 < taker 0.90)
+standard_fee_tenths_bps = 5   # everything else: 5 = 0.5 bp (maker 1.50 + 0.50 < taker 4.50)
+                              # the approval asked from users is the larger of the two (0.005%)
+                              # These two rates are KERF's Standard tier (under $25M of 14-day volume). The VIP tiers (0.2 bps
+                              # from $25M, 0.1 bps from $100M, none for an account bound to KERF's referral code) are not
+                              # settings: the desk reads the account's volume from Hyperliquid and a release build applies them.
+
+[keystore]
+backend = "auto"              # where new agent keys go: "auto" = the system's credential store (Windows
+                              # Credential Manager, macOS Keychain, Secret Service), else the encrypted vault
+                              # kerf-keys.vault when KERF_VAULT_PASSWORD (or KERF_VAULT_PASSWORD_FILE) is set,
+                              # else a plain key file; "os" | "vault" | "file" force one. KERF_KEYSTORE overrides
+                              # it for one run. A key file of an older version moves into the store at start.
+
+[testnet]
+account_address = ""          # the active account (public address only)
+agent_key = ""                # written by KERF: "os:<id>" or "vault:<id>", the key's place in the store
+agent_key_file = "kerf-agent-testnet.key"   # only without a store: the key in plain text
+# Saved accounts and sub-accounts, switchable from the header (Setup writes these for you):
+# [[testnet.accounts]]
+# name = "Main"
+# address = "0x0000000000000000000000000000000000000000"
+
+[mainnet]
+account_address = ""
+agent_key = ""
+agent_key_file = "kerf-agent-mainnet.key"
+
+[guard]                       # = the STANDARD profile of the HIP-3 Guard tab
+oracle_warn_pct = 0.5
+oracle_trip_pct = 1.0
+depth_window_pct = 0.5
+depth_drop_pct = 65.0
+spread_mult = 6.0
+spread_min_bps = 15.0
+median_window = 300
+min_samples = 20
+recover_ms = 20000
+auto_cancel = true
+protective_mode = false
+oracle_stop_pct = 1.5
+weekend_mode = "off"          # WEEKEND STRICT by the calendar: "off" | "on" (always) | "auto" (inside the window
+                              # below; the thresholds above apply outside it and are what stays saved here)
+weekend_start = "Fri 20:45"   # the weekly window of "auto": weekday and 24-hour time in UTC (no time zones,
+weekend_end = "Sun 22:15"     # no daylight saving, exchange holidays not known); may wrap Sunday into Monday

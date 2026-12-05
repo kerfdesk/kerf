@@ -1,0 +1,18 @@
+[package]
+name = "hl-engines"
+description = "KERF's execution engines as pure state machines without I/O: Smart Maker, pairs and Cash & Carry, ladder, Passive TWAP, exchange stops, HIP-3 Guard, Edge Radar"
+version.workspace = true
+edition.workspace = true
+license-file.workspace = true
+repository.workspace = true
+homepage.workspace = true
+readme.workspace = true
+publish.workspace = true
+keywords = ["hyperliquid", "trading", "execution", "market-making", "hip-3"]
+categories = ["finance", "algorithms"]
+
+[dependencies]
+hl-core = { path = "../hl-core", default-features = false }
+serde.workspace = true
+serde_json.workspace = true
+rust_decimal.workspace = true

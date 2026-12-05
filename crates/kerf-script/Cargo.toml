@@ -1,0 +1,15 @@
+[package]
+name = "kerf-script"
+description = "KERF Script: a small vectorized language for indicators and strategies over price bars, with a backtester. No I/O."
+version.workspace = true
+edition.workspace = true
+license-file.workspace = true
+repository.workspace = true
+homepage.workspace = true
+publish.workspace = true
+
+[dependencies]
+serde.workspace = true
+
+[dev-dependencies]
+serde_json.workspace = true

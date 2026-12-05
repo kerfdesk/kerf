@@ -1,0 +1,128 @@
+[workspace]
+resolver = "2"
+members = ["crates/hl-core", "crates/hl-engines", "crates/kerf", "crates/kerf-script", "crates/kerf-script-wasm"]
+# third-party code kept in the tree (see vendor/webview2-com-sys/README.md); not a member: it is
+# built only as the dependency it replaces
+exclude = ["vendor"]
+
+# The window's WebView2 bindings without Microsoft's loader library: the published
+# webview2-com-sys links WebView2LoaderStatic.lib (MSVC) or WebView2Loader.dll (GNU) from the
+# WebView2 SDK; this copy finds the installed WebView2 Runtime itself (src/loader.rs), so the
+# binary carries no part of the SDK.
+[patch.crates-io]
+webview2-com-sys = { path = "vendor/webview2-com-sys" }
+
+[workspace.package]
+version = "1.2.1"
+edition = "2021"
+# Business Source License 1.1, source-available (Licensor: KERF). The terms, with the Additional
+# Use Grant, are in LICENSE, so the manifest points at the file. The name and logo: TRADEMARK.md.
+license-file = "LICENSE"
+repository = "https://github.com/kerfdesk/kerf"
+homepage = "https://kerfdesk.app"
+readme = "README.md"
+# Not for crates.io: the kerf crate embeds ui/dist, which lives outside the crate and is built by
+# npm, so a published package could not be built. Releases come from .github/workflows/release.yml.
+publish = false
+
+[workspace.dependencies]
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
+rmp-serde = "1"
+rust_decimal = "1"
+k256 = { version = "0.13", features = ["ecdsa"] }
+sha3 = "0.10"
+hex = "0.4"
+base64 = "0.22"
+flate2 = "1"
+rand = "0.8"
+thiserror = "1"
+anyhow = "1"
+tokio = { version = "1", features = ["rt-multi-thread", "macros", "sync", "time", "net", "signal"] }
+tokio-tungstenite = "0.24"
+futures-util = "0.3"
+reqwest = { version = "0.12", default-features = false, features = ["json"] }
+tracing = "0.1"
+# no `log` bridge: nothing the desk depends on logs through `log` at a level worth keeping
+tracing-subscriber = { version = "0.3", default-features = false, features = ["fmt", "std", "ansi"] }
+# HTTP/1.1 on 127.0.0.1 only; no form bodies, no matched-path or tracing layers
+axum = { version = "0.7", default-features = false, features = ["http1", "json", "query", "tokio", "ws"] }
+toml = "0.8"
+# plain help and error text: no terminal colours, no "did you mean" tables
+clap = { version = "4", default-features = false, features = ["std", "derive", "help", "usage", "error-context"] }
+
+# Small by default, fast where latency is measured. Everything is optimized for size except the
+# order path below, which keeps opt-level 3: signing (msgpack, Keccak, EIP-712, secp256k1), the
+# feed parsers, the engines and the number and JSON code they call.
+#
+# No cross-crate LTO, on purpose. Fat LTO optimizes the whole program a second time at the level
+# of the crate that links it: with the desk at "z" that pass undid opt-level 3 of the engines
+# (Smart Maker on a book update 0.87 -> 2.08 us, signing +1 us), and with the binaries at 3 it
+# grew the binary back to 8.3 MB. Per-crate optimization with one codegen unit keeps each crate at
+# its own level: 6.2 MB instead of 9.3 MB, signing and Smart Maker as fast as before, the core
+# slightly faster (`kerf bench`).
+#
+# panic = "abort": nothing in the desk catches a panic (catch_unwind appears in tests only, and
+# tests are always built with unwinding). A panic is logged by the hook in app.rs, then the process
+# ends: the exchange keeps the resting stops (and an armed dead man's switch cancels the open
+# orders), which is safer than a desk whose core task died while its HTTP server kept answering.
+[profile.release]
+opt-level = "z"
+lto = false
+codegen-units = 1
+panic = "abort"
+strip = true
+
+[profile.release.package.hl-core]
+opt-level = 3
+[profile.release.package.hl-engines]
+opt-level = 3
+[profile.release.package.k256]
+opt-level = 3
+[profile.release.package.ecdsa]
+opt-level = 3
+[profile.release.package.elliptic-curve]
+opt-level = 3
+[profile.release.package.crypto-bigint]
+opt-level = 3
+[profile.release.package.ff]
+opt-level = 3
+[profile.release.package.group]
+opt-level = 3
+[profile.release.package.subtle]
+opt-level = 3
+[profile.release.package.rfc6979]
+opt-level = 3
+[profile.release.package.hmac]
+opt-level = 3
+[profile.release.package.sha2]
+opt-level = 3
+[profile.release.package.sha3]
+opt-level = 3
+[profile.release.package.keccak]
+opt-level = 3
+[profile.release.package.digest]
+opt-level = 3
+[profile.release.package.rmp]
+opt-level = 3
+[profile.release.package.rmp-serde]
+opt-level = 3
+[profile.release.package.rust_decimal]
+opt-level = 3
+[profile.release.package.serde_json]
+opt-level = 3
+[profile.release.package.serde]
+opt-level = 3
+[profile.release.package.ryu]
+opt-level = 3
+[profile.release.package.itoa]
+opt-level = 3
+[profile.release.package.hex]
+opt-level = 3
+[profile.release.package.memchr]
+opt-level = 3
+# the vault's key derivation runs once per start; at full speed it costs a fraction of a second
+[profile.release.package.argon2]
+opt-level = 3
+[profile.release.package.blake2]
+opt-level = 3
