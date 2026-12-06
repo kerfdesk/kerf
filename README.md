@@ -7,6 +7,10 @@ indices, commodities) and spot pairs. It is a single binary: a native Rust execu
 serves its own web UI on `http://127.0.0.1:8787` and shows it in a window of its own (Windows and
 macOS builds; a lightweight native WebView) or in your browser.
 
+https://github.com/user-attachments/assets/4b6a1d5e-a6fc-48b1-83ce-f5d45bec1dae
+
+*16s demo (paper mode on live mainnet data): Smart Maker entry → passive Chase Exit → Post-Trade TCA. Try it in the browser with no wallet at [kerfdesk.app/demo](https://kerfdesk.app/demo).*
+
 What it is built for, before any speed figure:
 
 - The interface renders in a lightweight native WebView (built on TradingView Lightweight Charts),
