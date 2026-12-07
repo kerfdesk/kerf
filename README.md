@@ -44,24 +44,25 @@ network, not a latency you will see on the exchange.
 Verified by live runs with real orders. On Hyperliquid Testnet: `kerf verify-builder` saw 23 of 23
 fills with the exact builder fee, `batchModify` keeps the builder code, and a real
 `updateLeverage` and the Exchange SL (placed, resized, moved) were confirmed by the exchange. On
-Hyperliquid Mainnet, with real funds (2026-11-27, the release binary, a $24 account): a Smart
-Maker entry in Strict Zero-Overfill mode, an Exchange SL dragged on the chart, a 1-click order,
-CANCEL ALL, FLATTEN ALL, and a Spot-Perp Cash & Carry on HYPE/USDC with both legs open, from Open
-carry to Unwind. The journal and both CSV exports matched the exchange's fills to the cent. Every
-engine of that build also ran end to end in paper mode on live mainnet market data.
+Hyperliquid Mainnet, with real funds (2026-11-27, 2026-12-01 and 2026-12-04, on a small Unified
+account): Smart Maker (including Strict Zero-Overfill and Toxicity Guard), Passive Chase Exit and
+Chase + IOC, Exchange SL dragged on the chart, Auto-BE and trailing, take-profit ladder, scaled
+ladder moved and canceled, Adaptive Slice TWAP, Iceberg, exchange-trigger Breakout entry, Reverse,
+bulk close, 1-click orders, CANCEL ALL, FLATTEN ALL, an ETH/SOL pair, and Spot-Perp Cash & Carry
+on HYPE/USDC held through hourly funding payments and unwound. The journal and both CSV exports
+matched the exchange's fills to the sixth decimal.
 
-Not verified with real orders: `batchModify` on mainnet, a carry held over a funding payment, a
-split across HIP-3 deployers, whether `scheduleCancel` spares resting trigger orders (take it that
-it does not: when it fires the exchange removes ALL open orders, protective stop-losses and
-take-profits included), and whether a master's builder approval covers its sub-accounts. The forms added after that run (the
-exchange-trigger Breakout entry, synchronized pairs, Iceberg, Reverse, Passive Chase Close, bulk
-actions, Basket, a ladder's bounds dragged on the chart, switching between saved accounts) are
-tested against the local mock exchange or in paper mode, not with real orders. Everything added in
-1.1.0 (the fee tiers and the referral waiver, the chart's overlays, Live R:R box and drag-to-modify,
-the fill history, the headless desk and its intents, Crash Mode, the Anti-Snipe rules, the
-Multi-Account Desk, the L2 Replay Lab) is tested against the paper engine, the local mock exchange
-and the browser sandbox, and none of it has been run with real orders on Hyperliquid. The full
-list, with the known limitations, is under [What is and is not verified](#what-is-and-is-not-verified).
+Not verified with real orders: `batchModify` on mainnet, a Funding Guard auto-exit on a live
+carry, a split across HIP-3 deployers, whether `scheduleCancel` spares resting trigger orders
+(take it that it does not: when it fires the exchange removes ALL open orders, protective
+stop-losses and take-profits included), whether a master's builder approval covers its
+sub-accounts, synchronized pairs, Basket, and switching between several saved accounts. Most of
+what was added in 1.1.0 and 1.2.1 (the VIP fee tiers and referral waiver, the chart's overlays and
+Live R:R box, the headless desk's intents, Crash Mode on a real crash, Anti-Snipe on a live CEX
+shock, the Multi-Account Desk, the L2 Replay Lab, and the Connect Wallet wizard) is tested against
+the paper engine, the local mock exchange and the browser sandbox, not with real orders on
+Hyperliquid. The full list, with the known limitations, is under
+[What is and is not verified](#what-is-and-is-not-verified).
 
 ## Contents
 
@@ -2387,11 +2388,12 @@ Not verified yet:
   run with real orders on Hyperliquid:
   - the referral waiver's effect on real fills (an order with no `builder` field from a Pro or
     Desk account bound to `KERF`, and whether the exchange then credits the referral), and
-    `setReferrer` on any real account: its signing is checked against a fixed vector and the mock
-    exchange, `kerf doctor` does not cover it, and what the real exchange answers for an account
-    that is already referred, or that cannot be bound, is built from the documentation;
-  - the fee tier's two reads (`referral`, `userFees`) on a real account: the shapes follow the
-    documentation and the mock, and the tier boundaries are tested on made-up numbers;
+    `setReferrer` on any real account: `kerf doctor` checks its signing against the exchange with a
+    throw-away key, and the rest (an account already referred, or one that cannot be bound) is built
+    from the documentation and the mock exchange;
+  - the `referral` read and VIP tier transitions (`$25M` Pro / `$100M` Desk) on a real account
+    (`userFees` itself was read live on the test account, which is Standard tier, so the higher-tier
+    boundaries are tested on the mock exchange);
   - the fill history against a real account (`userFillsByTime` paged past a few hundred fills, the
     30-day window, the fee of a spot fill valued in USD);
   - copy trading across real accounts: the Multi-Account Desk's group limit and FLATTEN ALL
@@ -2406,12 +2408,10 @@ Not verified yet:
     core.
 - `batchModify` on mainnet: the mainnet session re-priced in Strict Zero-Overfill mode (cancel and
   replace), so the in-place move was exercised live on testnet only (`verify-builder`).
-- A Cash & Carry held over a funding payment, and its Funding Guard closing it: the live carry
-  was opened and unwound within a minute, so no real payment was booked yet. The shapes and signs
-  of `userFunding`, `userFundings` and `cumFunding` were read live for a public vault
-  (`docs/api-spec.md` 3.13); the booking (reconnect, restart, a payment in the middle of an
-  unwind, the CSV against the account value) is proven against the local exchange, and the
-  guard's exit in the core's tests.
+- Funding Guard closing a live Cash & Carry on a real funding flip: real carries were held through
+  the 01:00 and 02:00 UTC funding payments on 2026-12-01 and reconciled to the sixth decimal, but
+  funding stayed positive during both sessions, so the Funding Guard's automatic unwind is proven
+  in the core's tests rather than live.
 - How the real exchange reports a stop that fired and filled nothing, and whether its
   `clearinghouseState` carries the `time` the desk uses to tell a state from before a fill: both
   were built against the local exchange. Without that field the older check by request time stays.
@@ -2422,13 +2422,10 @@ Not verified yet:
   held off while an exchange stop is managed (`DMS: HELD FOR SL`).
 - A split across deployers with real orders, and whether a master's builder approval covers its
   sub-accounts.
-- The forms added after the mainnet run have placed no real order: the exchange-trigger Breakout
-  entry, synchronized pairs, Iceberg, Reverse, Passive Chase Close, bulk actions, the basket, and
-  a ladder with the Linear profile, plain limit orders or its bounds moved on the chart. They are
-  tested against the local mock exchange (the exchange trigger, synchronized pairs, Iceberg and
-  Reverse in LIVE mode) and in paper mode. They are built from request shapes that `doctor` and
-  the live runs already checked (orders, IOC, reduce-only, trigger orders, `cancelByCloid`), but
-  what the real exchange sends back when a stop-entry fires is built against the mock.
+- Remaining order forms not yet run with real orders: Basket, synchronized pairs (the 2026-12-01
+  ETH/SOL pair verified the pair lifecycle, while synchronized IOC entry remains mock- and
+  paper-tested), and a scaled ladder with plain GTC limits or the Linear profile. They are tested
+  against the local mock exchange and in paper mode.
 - Switching between several saved accounts (`Ctrl+Alt+1` .. `9`, the ACCOUNT menu), the accounts
   overview and the one nonce source per signing key: tested against the mock exchange and in paper
   mode, not live with two accounts.
