@@ -7,9 +7,9 @@ indices, commodities) and spot pairs. It is a single binary: a native Rust execu
 serves its own web UI on `http://127.0.0.1:8787` and shows it in a window of its own (Windows and
 macOS builds; a lightweight native WebView) or in your browser.
 
-https://github.com/user-attachments/assets/4b6a1d5e-a6fc-48b1-83ce-f5d45bec1dae
+https://github.com/user-attachments/assets/ecba9333-aff1-45b4-92c8-29b0c9c69ef2
 
-*16s demo (paper mode on live mainnet data): Smart Maker entry → passive Chase Exit → Post-Trade TCA. Try it in the browser with no wallet at [kerfdesk.app/demo](https://kerfdesk.app/demo).*
+*44s demo (paper mode on live mainnet data): Smart Maker + Anti-Snipe Shield → Passive Chase Exit → X-Ray Whale Tape & liquidation on chart → Post-Trade TCA → Headless API & local MCP. Try it in the browser with no wallet at kerfdesk.app/demo.*
 
 What it is built for, before any speed figure:
 
@@ -2198,8 +2198,9 @@ Verified:
   match hyparquet's in all 27 columns.
 - Flow signals on Hyperliquid mainnet, a paper desk without a key (2026-11-30): BTC's weighted
   imbalance moved between -0.63 and +0.50, a VPIN bucket was $97k (two seconds of the day's volume)
-  and two filled in 25 s at night, so VPIN shows about a minute after a market is opened. The
-  Toxicity Guard's figures come from the engine's simulation; it has not worked a live order.
+  and two filled in 25 s at night, so VPIN shows about a minute after a market is opened. The Toxicity
+  Guard's markout comparison figures come from the engine's simulation (it was later enabled during
+  the 2026-12-01 mainnet session below).
 - Live on Hyperliquid Testnet with real orders (a test account): `verify-builder` saw 23 of 23
   fills with the exact builder fee, also after `batchModify`; a real `updateLeverage`; an
   Exchange SL placed, resized after a partial close and moved four times by the Position
