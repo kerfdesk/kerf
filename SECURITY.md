@@ -120,7 +120,7 @@ how to report a vulnerability and how to verify a download.
   engines, stops and files and say nothing to the page or the automation API, which stay the desk's
   on screen. Copy / Lead trades on follower accounts only while the user has started it (it is off
   at every start), with each follower's own limits checked by its own desk. System notifications name an application id registered for the current user
-  (`HKCU\Software\Classes\AppUserModelId\KERF.Desk`); deleting the key only stops them. The
+  (`HKCU\Software\Classes\AppUserModelId\KERF.ExecutionDesk`); deleting the key only stops them. The
   WebView2 Runtime itself is part of Windows and updated by Microsoft, not by KERF.
 - **The automation API is off by default.** Switched on, `/api/ext/v1` needs a 256-bit bearer
   token (Read-Only or Trade), compared in constant time and read from the `Authorization` header
@@ -224,13 +224,13 @@ build-provenance attestation per archive and per main binary (`kerf.exe` / `kerf
    ```
 
    ```powershell
-   (Get-FileHash .\kerf-v1.0.0-windows-x64.zip -Algorithm SHA256).Hash   # compare with SHA256SUMS.txt
+   (Get-FileHash .\kerf-v1.2.1-windows-x64.zip -Algorithm SHA256).Hash   # compare with SHA256SUMS.txt
    ```
 
 2. Provenance. With the GitHub CLI:
 
    ```sh
-   gh attestation verify kerf-v1.0.0-windows-x64.zip --repo kerfdesk/kerf
+   gh attestation verify kerf-v1.2.1-windows-x64.zip --repo kerfdesk/kerf
    ```
 
    It confirms that the file was built by a workflow run of this repository. The extracted
@@ -247,6 +247,9 @@ build-provenance attestation per archive and per main binary (`kerf.exe` / `kerf
    builder address in `crates/kerf/src/config.rs` (`DEFAULT_BUILDER_ADDRESS`) at that tag, and
    `window=native` (Windows, macOS) or `window=browser` (Linux).
 
-The builds are not bit-for-bit reproducible. Dependencies are pinned (`Cargo.lock` with
-`--locked`, `package-lock.json` with `npm ci`), and the attestation ties each file to the workflow
-run and the commit. To trust no binary at all, build from source: [CONTRIBUTING.md](CONTRIBUTING.md).
+The release binaries are not bit-for-bit reproducible: they are built on GitHub's runners and tied
+to the workflow run and the commit by the attestation. The Linux build from `Dockerfile.headless`
+is set up to be: the same commit and base images give the same bytes
+([docs/reproducible-build.md](docs/reproducible-build.md)). Dependencies are pinned (`Cargo.lock`
+with `--locked`, `package-lock.json` with `npm ci`). To trust no binary at all, build from source:
+[CONTRIBUTING.md](CONTRIBUTING.md).
