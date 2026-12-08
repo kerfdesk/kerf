@@ -9,7 +9,7 @@ macOS builds; a lightweight native WebView) or in your browser.
 
 https://github.com/user-attachments/assets/ecba9333-aff1-45b4-92c8-29b0c9c69ef2
 
-*44s demo (paper mode on live mainnet data): Smart Maker + Anti-Snipe Shield → Passive Chase Exit → X-Ray Whale Tape & liquidation on chart → Post-Trade TCA → Headless API & local MCP. Try it in the browser with no wallet at kerfdesk.app/demo.*
+*44s demo (paper mode on live mainnet data): Smart Maker → Passive Chase Exit → X-Ray Whale Tape & liquidation on chart → Post-Trade TCA → Headless API & local MCP. Try it in the browser with no wallet at kerfdesk.app/demo.*
 
 What it is built for, before any speed figure:
 
