@@ -373,7 +373,7 @@ test("a group direction desync is read as the core sends it, and said with who i
   for (const odd of [undefined, null, 0, "x", {}, []]) assert.deepEqual(parseDesync(odd), [], JSON.stringify(odd));
   assert.equal(desyncText(rows[0], "HYPE"), "GROUP DIRECTION DESYNC: 0x0000...00b1 is LONG 1.5 HYPE while the leader is SHORT 2.5");
   assert.equal(desyncText(rows[1], "HYPE/USDC"), "GROUP DIRECTION DESYNC: 0x0000...00b1 is SHORT 0.25 HYPE/USDC while the leader is LONG 3");
-  assert.equal(desyncText({ ...rows[0], leader_szi: "0.0" }, "HYPE"), "GROUP DIRECTION DESYNC: 0x0000...00b1 is LONG 1.5 HYPE while the leader is FLAT 0.0");
+  assert.equal(desyncText({ ...rows[0], leader_szi: "0.0" }, "HYPE"), "GROUP DIRECTION DESYNC: 0x0000...00b1 is still LONG 1.5 HYPE while the leader is flat");
   assert.equal(desyncButton("HYPE"), "Align (close follower's HYPE)");
   // the copy's status carries them; an older core sends none: an empty list
   const status = parseCopyStatus({ running: true, leader: "0xaa", followers: [], events: [], desync: [{ follower: FOLLOWER, coin: "HYPE", leader_szi: "-2.5", follower_szi: "1.5", since_ms: 9 }] });

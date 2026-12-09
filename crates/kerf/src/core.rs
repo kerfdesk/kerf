@@ -2742,6 +2742,7 @@ fn new_core(
         day_ledger: copy_desk::DayLedger::default(),
         copy_tx: broadcast::channel(copy_desk::COPY_FILLS).0,
         incoming_start_position: None,
+        copy_book: copy_desk::CopyBook::default(),
     }
 }
 
@@ -3211,6 +3212,9 @@ struct Core {
     copy_tx: broadcast::Sender<copy_desk::CopyFill>,
     /// `startPosition` of the exchange fill being routed (live)
     incoming_start_position: Option<Decimal>,
+    /// (v1.2.2) what a follower desk knows of its position beyond the account snapshot, and the
+    /// copied closes it still owes
+    copy_book: copy_desk::CopyBook,
 }
 
 /// FLATTEN ALL after the press: the sweeps still to come, and the markets left to pairs that were
@@ -5513,6 +5517,7 @@ impl Core {
             self.request_resync_working("network error on an order");
         }
         self.cancel_watch_tick(now);
+        self.copy_tick(now);
         if self.flatten.is_some() {
             self.flatten_tick(now);
         } else {
@@ -6705,6 +6710,7 @@ impl Core {
                     self.finish_limit_move(done.req_id, &done.result);
                 }
                 self.flatten_close_answered(done.req_id, &done.result, now);
+                self.copy_order_answered(done.req_id, &done.result, now);
                 // A protective close that filled only in part: the guard closes the rest when it
                 // fires again, but the user should know the position is still partly open - if it
                 // is (the close may have asked for more than was left).
@@ -6923,6 +6929,8 @@ impl Core {
         self.stats.builder_fees_usd += fill.builder_fee.unwrap_or(0.0);
         self.record_fill(&fill);
         self.ext_fill(&fill);
+        // (v1.2.2) a copied order is cut to the position after this fill, not to the last snapshot
+        self.copy_note_fill(&fill);
         self.publish_copy_fill(&fill);
         self.funding_on_fill(&fill);
         if !self.limit_moves.is_empty() {
@@ -9145,6 +9153,7 @@ impl Core {
                 .cloned(),
         );
         self.live_positions = positions;
+        self.copy_note_state(&fresh, &update.state_ms, requested);
         // Balances add up every dex (and spot): a partial snapshot would understate them.
         if update.complete && seq > self.balance_seq {
             self.balance_seq = seq;

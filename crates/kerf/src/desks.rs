@@ -616,9 +616,22 @@ pub fn opposite_sides(leader_szi: f64, follower_szi: f64) -> bool {
     leader_szi != 0.0 && follower_szi != 0.0 && (leader_szi > 0.0) != (follower_szi > 0.0)
 }
 
+/// Whether a follower still holds a position on a market its leader has left: the leader is flat
+/// there and the follower is not. A copied close that did not go through leaves this behind (so
+/// does a position the follower held before the copy began, and a close skipped under $10).
+pub fn left_behind(leader_szi: f64, follower_szi: f64) -> bool {
+    leader_szi == 0.0 && follower_szi != 0.0
+}
+
 /// The opposite sides have to last this long before they are an alarm: a reverse reaches the
 /// followers one after the other (Copy Stagger) and each closes before it opens.
 pub const DESYNC_AFTER_MS: u64 = 3_000;
+/// A follower that holds while its leader is flat is an alarm after this long: the close reaches
+/// the followers a stagger apart (seconds each when the IP address's allowance is nearly spent),
+/// and a follower desk that had not seen its own position yet sends its close as soon as it has.
+pub const LEFT_BEHIND_AFTER_MS: u64 = 15_000;
+// a close in its stagger is never taken for a follower left behind sooner than a reverse is
+const _: () = assert!(LEFT_BEHIND_AFTER_MS > DESYNC_AFTER_MS);
 /// The markets the direction watch looks at: the last ones the leader traded.
 const DESYNC_COINS: usize = 8;
 
@@ -655,6 +668,16 @@ pub fn plan_order(
 /// The words of a direction desync, the same in the copier's log and on the desks.
 pub fn desync_text(d: &DirectionDesync) -> String {
     let side = |szi: f64| if szi > 0.0 { "LONG" } else { "SHORT" };
+    if left_behind(d.leader_szi, d.follower_szi) {
+        return format!(
+            "GROUP DIRECTION DESYNC: follower {} is still {} {} {} while the leader is flat - a copied close did not go through (or the follower held this before the copy). Align it (closes the follower's position on {}), or close it by hand",
+            short(&d.follower),
+            side(d.follower_szi),
+            d.follower_szi.abs(),
+            d.coin,
+            d.coin
+        );
+    }
     format!(
         "GROUP DIRECTION DESYNC: follower {} is {} {} {} while the leader is {} {} - a copy did not fill (slippage cap) and the follower is left on the old side. Align it (closes the follower's position on {}), or close it by hand",
         short(&d.follower),
@@ -705,7 +728,10 @@ impl Shared {
     /// the leader's. A follower that has stood on the other side for `DESYNC_AFTER_MS` - a
     /// reverse whose close filled and whose open did not, a copy refused by its slippage cap - is
     /// raised as `GROUP DIRECTION DESYNC`, once, on the leader's desk and its own, and listed in
-    /// the status until it is gone (aligned, closed, or the leader came round to its side).
+    /// the status until it is gone (aligned, closed, or the leader came round to its side). So is
+    /// (v1.2.2) a follower that still holds a position `LEFT_BEHIND_AFTER_MS` after its leader
+    /// went flat on the market: the target there is no position, whatever the follower's ratio
+    /// and limits.
     async fn watch_direction(&self) {
         let coins: Vec<String> = lock(&self.watch).coins.iter().cloned().collect();
         let Some((leader, followers)) = self.targets.split_first() else {
@@ -728,12 +754,18 @@ impl Shared {
                 let key = (follower.link.address.clone(), coin.clone());
                 looked.insert(key.clone());
                 let mut watch = lock(&self.watch);
-                if !opposite_sides(leader_szi, follower_szi) {
+                let behind = left_behind(leader_szi, follower_szi);
+                if !opposite_sides(leader_szi, follower_szi) && !behind {
                     watch.opposite.remove(&key);
                     continue;
                 }
                 let since = *watch.opposite.entry(key).or_insert(now);
-                if now.saturating_sub(since) >= DESYNC_AFTER_MS {
+                let patience = if behind {
+                    LEFT_BEHIND_AFTER_MS
+                } else {
+                    DESYNC_AFTER_MS
+                };
+                if now.saturating_sub(since) >= patience {
                     found.push(DirectionDesync {
                         follower: follower.link.address.clone(),
                         coin: coin.clone(),
@@ -1440,6 +1472,29 @@ mod v113_tests {
         assert!(text.starts_with("GROUP DIRECTION DESYNC"), "{text}");
         assert!(
             text.contains("LONG 0.25 ETH") && text.contains("leader is SHORT 0.5"),
+            "{text}"
+        );
+    }
+
+    /// (v1.2.2) A follower that holds while its leader is flat is left behind; a flat follower,
+    /// or a leader that still holds, is not.
+    #[test]
+    fn a_follower_that_holds_what_its_leader_closed_is_left_behind() {
+        assert!(left_behind(0.0, 1.0));
+        assert!(left_behind(0.0, -0.01));
+        for (leader, follower) in [(0.0, 0.0), (1.0, 1.0), (1.0, 0.0), (-1.0, 0.5)] {
+            assert!(!left_behind(leader, follower), "{leader} / {follower}");
+        }
+        let text = desync_text(&DirectionDesync {
+            follower: "0x00000000000000000000000000000000000000f1".into(),
+            coin: "ETH".into(),
+            leader_szi: 0.0,
+            follower_szi: -0.25,
+            since_ms: 1,
+        });
+        assert!(text.starts_with("GROUP DIRECTION DESYNC"), "{text}");
+        assert!(
+            text.contains("still SHORT 0.25 ETH while the leader is flat"),
             "{text}"
         );
     }

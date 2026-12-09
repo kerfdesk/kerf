@@ -138,6 +138,20 @@ async fn the_actions_pull_the_quote_and_the_plain_order_leave_stops_and_position
         resting(&mock).len() == 2
     })
     .await;
+    // ... and the desk knows both as its own: the rule pulls the orders the desk has listed, and an
+    // order whose answer is still on its way is not among them yet
+    desk.state_where("the desk listing its quote and the plain order", |s| {
+        s["orders"].as_array().is_some_and(|orders| {
+            let listed = |owner: &str| {
+                orders.iter().any(|o| {
+                    o["trigger_px"].is_null()
+                        && o["owner"].as_str().is_some_and(|by| by.starts_with(owner))
+                })
+            };
+            listed("manual") && listed("engine#")
+        })
+    })
+    .await;
 
     // the rule: true at once, live (a live desk runs its exchange actions only for a rule armed for live)
     let rule = Rule {
@@ -164,7 +178,17 @@ async fn the_actions_pull_the_quote_and_the_plain_order_leave_stops_and_position
         .expect("the rule is saved");
 
     // both orders are off the exchange; the stop, the take-profit and the position are where they were
-    until("every resting order pulled", || resting(&mock).is_empty()).await;
+    let pulled = tokio::time::Instant::now() + std::time::Duration::from_secs(30);
+    while !resting(&mock).is_empty() {
+        assert!(
+            tokio::time::Instant::now() < pulled,
+            "timed out waiting for every resting order pulled: the exchange still holds {:?}; the desk's own orders: {}; its rules log: {}",
+            resting(&mock),
+            desk.state()["orders"],
+            handle.request(ApiRequest::RulesView).await.unwrap()["log"]
+        );
+        tokio::time::sleep(std::time::Duration::from_millis(50)).await;
+    }
     assert_eq!(triggers(&mock), stops, "the stop and the take-profit rest");
     assert_eq!(
         mock.position(PERP_COIN),

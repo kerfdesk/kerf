@@ -29,8 +29,10 @@ fn follower(address: &str, ratio: f64) -> Follower {
 
 /// A leader's IOC (the leader trades like any desk; a copy order is one). A copy order cuts its
 /// closing part to what the desk itself knows it holds, and the desk's snapshot of the account
-/// lags the exchange by a moment: a close waits until the desk sees the position it closes, or it
-/// would be skipped as "nothing to reduce" (seen once in five runs of the short-follower test).
+/// lags the exchange by a moment: the leader's close here waits until its desk sees the position
+/// it closes, so that it goes out as one order. (Before v1.2.2 a close that came earlier was
+/// skipped as "nothing to reduce" - for the leader here and, unseen by these tests, for a
+/// follower: the tests at the end of this file hold that case.)
 async fn leader_trades(desk: &LiveDesk, is_buy: bool, open: f64, reduce: f64) {
     if reduce > 0.0 {
         let want = dec(&reduce.to_string());
@@ -59,11 +61,20 @@ async fn leader_trades(desk: &LiveDesk, is_buy: bool, open: f64, reduce: f64) {
 }
 
 async fn position_is(mock: &MockExchange, what: &str, want: Decimal) {
-    wait_for(what, || {
+    let deadline = std::time::Instant::now() + super::mock_exchange_tests::WAIT;
+    loop {
         let now = mock.position(PERP_COIN);
-        async move { (now == want).then_some(()) }
-    })
-    .await;
+        if now == want {
+            return;
+        }
+        // what the exchange holds and was sent says which copy did not arrive
+        assert!(
+            std::time::Instant::now() < deadline,
+            "timed out waiting for {what}: the exchange holds {now}, not {want}; the orders it was sent (buy, size, reduce-only): {:?}",
+            orders_of(mock)
+        );
+        tokio::time::sleep(Duration::from_millis(50)).await;
+    }
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
@@ -389,8 +400,11 @@ fn traded(who: &Member) -> (Decimal, Decimal) {
 
 /// Every order the exchange of `who` was sent, as (is_buy, size, reduce_only).
 fn orders_sent(who: &Member) -> Vec<(bool, Decimal, bool)> {
-    who.mock
-        .requests()
+    orders_of(&who.mock)
+}
+
+fn orders_of(mock: &MockExchange) -> Vec<(bool, Decimal, bool)> {
+    mock.requests()
         .into_iter()
         .filter(|r| r.kind() == "order")
         .flat_map(|r| {
@@ -1383,5 +1397,220 @@ async fn the_copies_of_one_fill_leave_a_stagger_apart() {
     stop(leader).await;
     for (_, desk) in desks {
         stop(desk).await;
+    }
+}
+
+// ----- (v1.2.2) a follower's close no longer depends on its account snapshot ------------------
+//
+// Before v1.2.2 a follower desk cut a copied close to the position of its last account snapshot.
+// The snapshot is behind the account for a moment after each of the desk's own fills, and for as
+// long as the read fails; a close of the leader that came then was skipped or cut short, was not
+// tried again, and the follower kept a position its leader had left. Found on the Windows runner
+// of CI, where two tests above timed out waiting for a follower to be flat.
+
+/// The leader and one follower at 1x, the leader long 1 and the follower with it.
+async fn pair_long_one(ratio: f64, held: &str) -> (Member, Member, CopyRunner) {
+    let (leader, late) = (member().await, member().await);
+    let runner = copy_of(
+        &leader,
+        &[(&late, follower(&late.address, ratio))],
+        GroupLimits::default(),
+        &[],
+    )
+    .await;
+    leader_trades(&leader.desk, true, 1.0, 0.0).await;
+    position_is(&leader.mock, "the leader's 1", Decimal::ONE).await;
+    position_is(&late.mock, "the follower's share", dec(held)).await;
+    (leader, late, runner)
+}
+
+/// The follower's account reads fail (HTTP 429: every desk is behind one IP address) from before
+/// the leader's entry until after its exit, so the follower's desk never reads the position it
+/// took. Its own fill on the stream told it: the close is copied all the same.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_follower_whose_account_reads_fail_still_closes_with_its_leader() {
+    let (leader, late) = (member().await, member().await);
+    let runner = copy_of(
+        &leader,
+        &[(&late, follower(&late.address, 1.0))],
+        GroupLimits::default(),
+        &[],
+    )
+    .await;
+    late.mock
+        .fail_info("clearinghouseState", None, 429, 100_000);
+    leader_trades(&leader.desk, true, 1.0, 0.0).await;
+    position_is(&leader.mock, "the leader's 1", Decimal::ONE).await;
+    position_is(&late.mock, "the follower's 1", Decimal::ONE).await;
+    leader_trades(&leader.desk, false, 0.0, 1.0).await;
+    position_is(&leader.mock, "the leader flat", Decimal::ZERO).await;
+    position_is(
+        &late.mock,
+        "the follower flat though its account reads fail",
+        Decimal::ZERO,
+    )
+    .await;
+    assert_eq!(
+        orders_sent(&late),
+        vec![(true, Decimal::ONE, false), (false, Decimal::ONE, true)],
+        "one entry, one reduce-only close of exactly what it held"
+    );
+    late.mock.heal_info();
+    drop(runner);
+    for who in [leader, late] {
+        who.stopped().await;
+    }
+}
+
+/// The follower's snapshot is late: for 20 s `clearinghouseState` answers the account as it was
+/// before the entry (flat). The leader goes in and out meanwhile, and so does the follower.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_close_that_comes_before_the_followers_snapshot_shows_the_entry_is_copied() {
+    let (leader, late) = (member().await, member().await);
+    let runner = copy_of(
+        &leader,
+        &[(&late, follower(&late.address, 1.0))],
+        GroupLimits::default(),
+        &[],
+    )
+    .await;
+    late.mock.freeze_account(20_000);
+    leader_trades(&leader.desk, true, 1.0, 0.0).await;
+    position_is(&leader.mock, "the leader's 1", Decimal::ONE).await;
+    position_is(&late.mock, "the follower's 1", Decimal::ONE).await;
+    leader_trades(&leader.desk, false, 0.0, 1.0).await;
+    position_is(&leader.mock, "the leader flat", Decimal::ZERO).await;
+    position_is(
+        &late.mock,
+        "the follower flat though its snapshot never showed the entry",
+        Decimal::ZERO,
+    )
+    .await;
+    assert_eq!(
+        orders_sent(&late),
+        vec![(true, Decimal::ONE, false), (false, Decimal::ONE, true)]
+    );
+    drop(runner);
+    for who in [leader, late] {
+        who.stopped().await;
+    }
+}
+
+/// The second failure on CI: the follower at 0.5x holds 0.5, the leader closes 0.6 and then the
+/// rest. The follower's last close is 0.2 - under $10, allowed because it is all the follower
+/// holds. With a snapshot that still showed 0.5 it was "not the whole position" and was dropped.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn the_last_small_close_goes_out_though_the_snapshot_is_one_close_behind() {
+    let (leader, half, runner) = pair_long_one(0.5, "0.5").await;
+    desk_holds(&half.desk, "0.5").await;
+    // from here on the snapshot keeps saying 0.5
+    half.mock.freeze_account(20_000);
+    leader_trades(&leader.desk, false, 0.0, 0.6).await;
+    position_is(&leader.mock, "the leader's 0.4 left", dec("0.4")).await;
+    position_is(&half.mock, "the follower's 0.2 left", dec("0.2")).await;
+    leader_trades(&leader.desk, false, 0.0, 0.4).await;
+    position_is(&leader.mock, "the leader flat", Decimal::ZERO).await;
+    position_is(
+        &half.mock,
+        "the follower flat: its last 0.2 is the whole position",
+        Decimal::ZERO,
+    )
+    .await;
+    let (bought, sold) = traded(&half);
+    assert_eq!((bought, sold), (dec("0.5"), dec("0.5")));
+    drop(runner);
+    for who in [leader, half] {
+        who.stopped().await;
+    }
+}
+
+/// The follower's desk sees nothing of its entry when the leader's close arrives: its exchange
+/// pushes no fills (a quiet socket) and the snapshot is two seconds behind. The close cannot be
+/// sent then - there is nothing to close as far as the desk knows - and is owed, not dropped:
+/// the desk sends it as soon as the snapshot shows the position.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_close_the_follower_could_not_send_yet_is_sent_when_it_sees_its_position() {
+    let (leader, blind) = (member().await, member().await);
+    let runner = copy_of(
+        &leader,
+        &[(&blind, follower(&blind.address, 1.0))],
+        GroupLimits::default(),
+        &[],
+    )
+    .await;
+    blind.mock.quiet_market(true);
+    blind.mock.freeze_account(2_000);
+    leader_trades(&leader.desk, true, 1.0, 0.0).await;
+    position_is(&leader.mock, "the leader's 1", Decimal::ONE).await;
+    position_is(&blind.mock, "the follower's 1", Decimal::ONE).await;
+    leader_trades(&leader.desk, false, 0.0, 1.0).await;
+    position_is(&leader.mock, "the leader flat", Decimal::ZERO).await;
+    let status = status_where(&runner, "both copies answered", |s| {
+        s.followers
+            .iter()
+            .all(|f| f.copied + f.skipped + f.failed == 2)
+    })
+    .await;
+    // on a machine fast enough for the close to arrive inside those two seconds, the copier is
+    // told that the close waits (on a slower one the snapshot was in and the close went at once)
+    let row = entry(&status, &blind);
+    if row.skipped == 1 {
+        let last = row.last.clone().unwrap_or_default();
+        assert!(
+            last.contains("waits until this desk has seen its own position"),
+            "{last}"
+        );
+    }
+    position_is(
+        &blind.mock,
+        "the follower flat once its desk saw the position",
+        Decimal::ZERO,
+    )
+    .await;
+    assert_eq!(
+        orders_sent(&blind),
+        vec![(true, Decimal::ONE, false), (false, Decimal::ONE, true)]
+    );
+    blind.mock.quiet_market(false);
+    drop(runner);
+    for who in [leader, blind] {
+        who.stopped().await;
+    }
+}
+
+/// The check against the leader: a follower whose exchange refuses its close still holds the
+/// position after the leader is flat. `LEFT_BEHIND_AFTER_MS` later the copier lists it (the page
+/// shows the row with its Align button) and says so on both desks.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_follower_still_holding_after_its_leader_closed_is_raised_by_the_copier() {
+    let (leader, stuck, runner) = pair_long_one(1.0, "1").await;
+    stuck
+        .mock
+        .refuse(PERP_COIN, None, "Order could not immediately match", 1_000);
+    leader_trades(&leader.desk, false, 0.0, 1.0).await;
+    position_is(&leader.mock, "the leader flat", Decimal::ZERO).await;
+    let status = status_where(&runner, "the follower left behind in the status", |s| {
+        !s.desync.is_empty()
+    })
+    .await;
+    assert_eq!(status.desync.len(), 1, "{:?}", status.desync);
+    let row = &status.desync[0];
+    assert_eq!(
+        (row.follower.as_str(), row.leader_szi, row.follower_szi),
+        (stuck.address.as_str(), 0.0, 1.0)
+    );
+    assert!(
+        status
+            .events
+            .iter()
+            .any(|e| e.text.contains("is still LONG 1") && e.text.contains("the leader is flat")),
+        "{:?}",
+        status.events
+    );
+    assert_eq!(stuck.held(), Decimal::ONE, "nothing closes it by itself");
+    stuck.mock.heal();
+    drop(runner);
+    for who in [leader, stuck] {
+        who.stopped().await;
     }
 }

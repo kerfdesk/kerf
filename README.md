@@ -62,14 +62,16 @@ key the exchange has not approved is refused LIVE, a Chase Exit intent counts it
 & Carry of UETH against the ETH perp counts its perp margin at the account's leverage, read from
 Hyperliquid, and its Funding Guard starts its window when both legs are on, a ladder of two GTC
 limits goes out as one request, and in the emergency drill FLATTEN ALL closed the open position.
-The run made 8 fills, cost $0.0473 and left no open order and no perp position. It passed on the
-third build of the day. The first run did not pass: the desk paused its bots over the run's own
+The run made 8 fills, cost $0.0361 and left no open order and no perp position. It passed on the
+fourth build of the day. The first run did not pass: the desk paused its bots over the run's own
 order without saying why, and FLATTEN ALL, pressed on a desk that had just gone LIVE, answered
 as taken while a 0.0083 ETH position stayed open until it was closed by hand. The second passed
 every part but the carry, and the funds check of the carry's repeat found a third defect before
 anything was sent: the preview of a Cash & Carry counted the perp margin at a default of 10x
 while the account's leverage for the perp was 4x, and called funds enough that were $1.40
-short. All three are fixed with regression tests.
+short. The third passed in every part; a defect in copy trading, which v1.2.1 has too, was then
+fixed, and the run was made again on the build with that fix. All four are fixed with
+regression tests; the run has one account, so the copy fix is checked on the local exchange.
 
 Not verified with real orders, because a small account with one agent key, and a calm market, do
 not reach it: the VIP fee tiers and referral waiver (from $25M of 14-day volume), whether
@@ -1230,8 +1232,20 @@ None of them sends an order.
     VIP tier.
   - Tested against the local mock exchange with a leader and three followers: a follower that
     refuses or lags, partial fills of the leader, the leader reducing while a follower holds less,
-    reduce-only closes never opening, the group limit crossed in the middle of a burst of fills,
+    reduce-only closes never opening, a close copied while the follower's account reads are
+    refused or its snapshot is late, the group limit crossed in the middle of a burst of fills,
     FLATTEN ALL ACCOUNTS while copies are in flight. Not run with real accounts.
+  - A close is not cut to a late snapshot (since 1.2.2). A follower's desk takes its own fills from
+    the stream at once and counts its copied orders still on their way, so a close that follows an
+    entry within a moment, or comes while the follower's account reads are refused with HTTP 429,
+    is copied in full. A close the desk cannot send yet is kept and sent when it sees the position,
+    for up to 60 s; after that the desk raises an alert. What is kept does not survive a restart of
+    the desk. A follower that still holds a position 15 s after its leader went flat is listed on
+    the DESKS tab with an Align button that closes it; nothing closes it by itself. v1.2.1 cut a
+    close to the last account snapshot and could skip it. Not fixed yet: a copied close that
+    reaches Hyperliquid and is refused with HTTP 429 is not sent again yet. 15 s after the leader
+    is flat, the GROUP DIRECTION DESYNC line shows the follower that still holds the position,
+    and Align closes it. Sending such a close again comes in the next release.
 - Sub-accounts block. When the account on screen is a master with sub-accounts, the DESKS tab and
   Setup's Advanced section (Saved accounts and sub-accounts) list each one with its name, short
   address and equity (its perps wallet plus its spot USDC) and an `Add to Multi-Account Desk`
@@ -2031,7 +2045,7 @@ cargo fmt --all --check
 ```
 
 <!-- v1.2.2 gate numbers -->
-2062 Rust tests in a debug build on Windows (hl-core 151, hl-engines 771, kerf 1116, the whole-core
+2073 Rust tests in a debug build on Windows (hl-core 151, hl-engines 771, kerf 1127, the whole-core
 soak test 3, KERF Script 18 + 1 doc test, its WebAssembly build 2; kerf has 8 more, ignored in the
 normal run: 2 are started by other tests in a process of their own, 5 are probes of the real
 exchange and 1 is a long Parquet check), all green in the v1.2.2 gate of 2026-12-09
@@ -2454,36 +2468,37 @@ Verified:
   - The run's 58 fills ($663 of volume) agree with the journal's CSV by trade id: market, side,
     price, size, maker or taker, fee and builder fee, with no difference. The run cost $0.38
     with fees and ended with 0 orders and 0 positions on all 11 dexs.
-- v1.2.2 with real orders on mainnet (2026-12-09, 16:04 to 16:09 UTC, the acceptance run of the
-  release at the minimum sizes of $11 to $12 an order): **passed, on the third build of the
-  day** (a local build, SHA-256 `f8818a23...26df0a`). By the desk's answers and the exchange's
+- v1.2.2 with real orders on mainnet (2026-12-09, 21:44 to 21:49 UTC, the acceptance run of the
+  release at the minimum sizes of $11 to $12 an order): **passed, on the fourth build of the
+  day** (a local build, SHA-256 `017bc991...c2cb3c`). By the desk's answers and the exchange's
   records:
   - An agent key nobody approved was refused LIVE (`agent_approved: false`, the reason in
     `live_blockers`), and the account's own key was accepted in its place.
-  - A 0.0078 ETH position, filled at 1526.5, was closed by a `chase_exit` intent: `exits` 1
-    fill, 0.0078 at 1526.6, the fill the exchange's `userFills` lists.
-  - A Cash & Carry of 0.0072 UETH against the ETH perp under the Funding Guard. The preview
+  - A 0.0079 ETH position, filled at 1506.0, was closed by a `chase_exit` intent: `exits` 1
+    fill, 0.0079 at 1505.8, the fill the exchange's `userFills` lists.
+  - A Cash & Carry of 0.0073 UETH against the ETH perp under the Funding Guard. The preview
     counted the perp margin at 4x ($2.75 for a leg of $10.99) with `leverage_source: "account"`,
     and 4x is the leverage Hyperliquid names for the account. While the legs were going on the
-    desk pushed 126 states, 121 with a funding reading and none with a running window; the
-    window started 0.3 s after both legs were on. The 15 minutes of a LIVE window were not
-    waited for: FLATTEN ALL closed the pair's short and the spot was sold back (0.0071 at
-    1524.3). The guard's own exit at the end of a window is in the PAPER record below.
+    desk pushed 139 states, 135 with a funding reading and none with a running window; the
+    window started when both legs were on. The 15 minutes of a LIVE window were not waited for:
+    FLATTEN ALL closed the pair's short and the spot was sold back (0.0073 at 1505.2). The
+    guard's own exit at the end of a window is in the PAPER record below.
   - A ladder of two GTC limits 20 to 25 % below the market went out as one request; the
     journal's line says `Gtc`, the exchange held both as `Gtc`, and CANCEL ALL removed them
     unfilled.
-  - The emergency drill: a 0.0078 ETH long was opened at 1526.6 and its desk left running, the
+  - The emergency drill: a 0.0079 ETH long was opened at 1503.9 and its desk left running, the
     way a run that died leaves it; the separate emergency command, on a desk of its own, pressed
-    FLATTEN ALL and the position was closed at 1526.1.
-  - The cost, by the exchange's fills: 8 fills, $0.0278 of fees and -$0.0195 of closed P&L,
-    $0.0473 in all. The account ended with no open order and no perp position. Its USDC was
-    lower by $0.1956; the difference, about $0.15, is 0.00009712 UETH left from the carry's
-    spot leg. The fee of a spot buy is taken in the token (0.0072 bought, 0.00719712 received)
-    and the market's lot is 0.0001, so 0.0071 was sold back and the rest cannot be: an asset on
-    the account, not a loss.
+    FLATTEN ALL and the position was closed at 1503.4.
+  - The cost, by the exchange's fills: 8 fills, $0.0279 of fees and -$0.0082 of closed P&L,
+    $0.0361 in all. The account ended with no open order and no perp position. On the spot it
+    holds 0.000094201 UETH, under the market's lot of 0.0001 (0.00009712 was there before the
+    run, left by the day's earlier run): it cannot be sold, and it is an asset on the account,
+    not a loss.
+  - Copy trading is not in this run, which has one account: the fix of 1.2.2 (a follower left
+    holding what its leader had closed) is checked by tests on the local exchange.
 
-  Two runs earlier that day did not pass in full; what they found is fixed in this version,
-  with regression tests on the local exchange that fail without the fixes. The first (the build
+  Three runs earlier that day came before it; what they found is fixed in this version, with
+  regression tests on the local exchange that fail without the fixes. The first (the build
   `255e87a1...c0b8bc`, $0.017) failed its three trading tests and its emergency drill: the
   start-up check of a LIVE desk counted the order the session had just placed as something
   found on the account and paused the bots without a reason, and FLATTEN ALL, pressed in the
@@ -2493,7 +2508,9 @@ Verified:
   perp, as it should with the spot more than 5 % away from the perp, and when the carry was
   repeated on UETH the run's own funds check stopped it with nothing sent, because the desk's
   preview had counted the perp margin at a default of 10x for an account at 4x (the carry took
-  $13.66 against the $12.27 held).
+  $13.66 against the $12.27 held). The third (the build `f8818a23...26df0a`, 16:04 to 16:09
+  UTC) passed in every part for $0.0473; the defect in copy trading was fixed after it, and the
+  run was made again on the build with that fix.
 - v1.2.2 on mainnet data with no real order (2026-12-09; local builds of this version on their
   own config folder and port, PAPER). The seven fixes of the 2026-12-08 run have regression
   tests; against the real exchange's data:
@@ -2508,22 +2525,22 @@ Verified:
     change alike. With a plain connection held to each address, each file was, record for
     record, the stream of its own address (2,228 of 2,228), and those two addresses differed
     from each other exactly as the two files did. That was an earlier build of the day; the
-    comparison of the two files was made again on the final build: the 3,527 trades of the
-    170.5 s both files cover are the same by trade id, 2,212 of REC's 2,280 book records are the
-    same in both files, 49 of the other 68 are the same book under another time and 19 a book
-    the other file does not hold, and neither file counts a dropped record.
+    comparison of the two files was made again on a later build (the 3,527 trades of the 170.5 s
+    both files cover the same by trade id, 2,212 of REC's 2,280 book records the same in both
+    files, 49 of the other 68 the same book under another time and 19 a book the other file
+    does not hold) and on the final build: the 1,966 trades of the 161.3 s both files cover are
+    the same by trade id, all 2,181 book records are the same in both files by time and
+    content, and neither file counts a dropped record.
   - `live_ready` with an agent key Hyperliquid had never seen (made by the desk, approved by
     nobody) on the funded test account: `agent_approved: false`, `live_ready: false`, the reason
     in `live_blockers`, and both `/api/live/unlock` with `go_live` and `/api/session` refused
     LIVE in the same words; the desk stayed PAPER.
   - In PAPER on the final build, on simulated fills: a `chase_exit` intent after a $12 ETH entry
-    (`exits.fills` 1, `exits.sz` 0.0078, `exits.avg_px` the intent's own); a UETH/USDC against
-    ETH carry whose Funding Guard started no window in the 15 readings taken while the legs were
-    going on, started it 0.1 s after both were on and closed the pair 90.9 s after both were on
+    (`exits.fills` 1, `exits.sz` 0.008, `exits.avg_px` the intent's own); a UETH/USDC against
+    ETH carry whose Funding Guard started no window in the 9 states pushed while the legs were
+    going on, started it 0.5 s after both were on and closed the pair 91.5 s after both were on
     for a 90 s window, saying "for 1 min 30 s"; and a ladder of two GTC limits whose journal
-    line says `Gtc`. The carry was run twice: the first time its legs went on between two of the
-    desk's state pushes, the run had no funding reading of the opening to judge by, and it was
-    started again. With real orders the same three are in the item above; of them, the guard's
+    line says `Gtc`. With real orders the same three are in the item above; of them, the guard's
     exit at the end of its window is the part this PAPER run and the tests hold.
 - v1.2.1 on mainnet data without a key (2026-12-05, the release binaries on their own config
   folder and port, PAPER): `kerf doctor` on testnet, 22 of 22; the first start's wizard, every
@@ -2643,7 +2660,7 @@ exchange that misbehaves:
     takes an exchange that does not answer for one dex. In the 2026-12-08 run every dex had been
     read before the press was taken. On 2026-12-09 the press came before the first read twice:
     on the first build the position was not closed (above); on the final build, with the 1.2.2
-    fix, the press waited 0.8 s for the account's first answer and closed the 0.0078 ETH it
+    fix, the press waited 1.2 s for the account's first answer and closed the 0.0079 ETH it
     showed. An exchange that does not answer, and the `unverified` the desk then says, have run
     against the local exchange and in PAPER only.
 - Left out of the 2026-12-08 run, which kept to ETH, BTC and SOL: a split across deployers with

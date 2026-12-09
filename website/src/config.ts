@@ -16,7 +16,7 @@ export const repoDir = (path: string): string => `${GITHUB_REPO_URL}/tree/main/$
 
 // Shown in the quick start: what this release is. It is written for one version and names it itself (no ${VERSION}),
 // so a new version has to rewrite it (tests/demo.test.mjs). What was and was not run with real orders: README, "What is and is not verified".
-export const RELEASE_STATUS = "v1.2.2 passed its acceptance run with real orders on Hyperliquid mainnet (2026-12-09, minimum sizes): an agent key the exchange has not approved is refused LIVE, a Chase Exit counts its fills, a Cash & Carry of UETH against the ETH perp counts its margin at the account's leverage, read from Hyperliquid, and its Funding Guard waits for both legs, a ladder of two GTC limits goes out as one request, and in the emergency drill FLATTEN ALL closed the open position. The run made 8 fills, cost under $0.05 and left no open order and no perp position. Two earlier runs of that day did not pass in full; what they found is fixed in this version, and the changelog has the record.";
+export const RELEASE_STATUS = "v1.2.2 passed its acceptance run with real orders on Hyperliquid mainnet (2026-12-09, minimum sizes): an agent key the exchange has not approved is refused LIVE, a Chase Exit counts its fills, a Cash & Carry of UETH against the ETH perp counts its margin at the account's leverage, read from Hyperliquid, and its Funding Guard waits for both legs, a ladder of two GTC limits goes out as one request, and in the emergency drill FLATTEN ALL closed the open position. The run made 8 fills, cost under $0.05 and left no open order and no perp position. It passed on the fourth build of the day: two earlier runs did not pass in full, a third passed and was repeated after one more fix, in copy trading, which the run itself does not reach (one account) and tests on a local exchange check. The changelog has the record.";
 
 // Measured with `kerf bench` (three runs on a quiet machine, the median, v1.1.0); the fuzz total is that of v1.1.0 too.
 // The microsecond figures are the engine's own overhead, on top of the network and never instead of
@@ -37,7 +37,7 @@ export const METRICS = {
   crashCancelAllMs: 50,
   // The binary's size is not stated here. It is entered from the artifacts release.yml publishes, never from a local
   // build: binarySizeBytes (the file's bytes) and binarySizeMib (bytes / 2^20, one decimal; tests/calc.test.mjs).
-  rustTests: 2062, // FINAL: cargo test --workspace --locked of v1.2.2 (a debug build)
+  rustTests: 2073, // FINAL: cargo test --workspace --locked of v1.2.2 (a debug build)
   fuzzSteps: "37M+", // FINAL
   fuzzBudgetOverruns: 0,
   fuzzPanics: 0,

@@ -76,10 +76,11 @@ function sideOf(szi: string): { side: "LONG" | "SHORT" | "FLAT"; size: string } 
   return { side: n > 0 ? "LONG" : n < 0 ? "SHORT" : "FLAT", size: size === "" ? "0" : size };
 }
 
-/** What a desync row says: who is on which side of which market, against the leader. `market` is the market as the page names it (HYPE/USDC for @107). */
+/** What a desync row says: who is on which side of which market, against the leader, or (v1.2.2) who still holds a position on a market the leader has left. `market` is the market as the page names it (HYPE/USDC for @107). */
 export function desyncText(row: CopyDesync, market: string): string {
   const follower = sideOf(row.follower_szi);
   const leader = sideOf(row.leader_szi);
+  if (leader.side === "FLAT") return `GROUP DIRECTION DESYNC: ${shortAddr(row.follower)} is still ${follower.side} ${follower.size} ${market} while the leader is flat`;
   return `GROUP DIRECTION DESYNC: ${shortAddr(row.follower)} is ${follower.side} ${follower.size} ${market} while the leader is ${leader.side} ${leader.size}`;
 }
 

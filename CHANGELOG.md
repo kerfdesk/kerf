@@ -3,8 +3,8 @@
 ## 1.2.2 - 2026-12-09
 
 **Acceptance run: passed.** The acceptance run of this version with real orders on Hyperliquid
-Mainnet (2026-12-09, 16:04 to 16:09 UTC, the minimum sizes of $11 to $12 an order) passed in
-every part, on the third build of the day (a local build, SHA-256 `f8818a23...26df0a`; the
+Mainnet (2026-12-09, 21:44 to 21:49 UTC, the minimum sizes of $11 to $12 an order) passed in
+every part, on the fourth build of the day (a local build, SHA-256 `017bc991...c2cb3c`; the
 binaries of a release are built by the release workflow from the same sources and have hashes
 of their own).
 
@@ -12,38 +12,40 @@ What passed, by the desk's answers and the exchange's own records:
 
 - An agent key nobody approved was refused LIVE, and the account's own key was accepted in its
   place.
-- A 0.0078 ETH position (filled at 1526.5) was closed by a `chase_exit` intent. The `exits` it
-  reports (1 fill, 0.0078 at 1526.6) are the fill the exchange lists.
-- A Cash & Carry of 0.0072 UETH against the ETH perp under the Funding Guard. The preview
+- A 0.0079 ETH position (filled at 1506.0) was closed by a `chase_exit` intent. The `exits` it
+  reports (1 fill, 0.0079 at 1505.8) are the fill the exchange lists.
+- A Cash & Carry of 0.0073 UETH against the ETH perp under the Funding Guard. The preview
   counted the perp margin at 4x ($2.75 for a leg of $10.99) and said the leverage was the
-  account's, read from Hyperliquid; 4x is what the exchange names for the account. Of the 126
-  states the desk pushed while the legs were going on, 121 carried a funding reading and none a
-  running window; the window started 0.3 s after both legs were on. The run does not wait for
-  the 15 minutes of a LIVE window: the pair was closed with FLATTEN ALL and the spot sold back
-  (0.0071 at 1524.3). The guard's own exit at the end of its window was run in PAPER on the
-  same build: a 90 s window closed the pair 90.9 s after both legs were on, in the words "for
-  1 min 30 s".
+  account's, read from Hyperliquid; 4x is what the exchange names for the account. Of the 139
+  states the desk pushed while the legs were going on, 135 carried a funding reading and none a
+  running window; the window started when both legs were on. The run does not wait for the 15
+  minutes of a LIVE window: the pair was closed with FLATTEN ALL and the spot sold back (0.0073
+  at 1505.2). The guard's own exit at the end of its window was run in PAPER on the same build:
+  a 90 s window closed the pair 91.5 s after both legs were on, in the words "for 1 min 30 s".
 - A ladder of two GTC limits 20 to 25 % below the market went out as one request. The journal's
   line says `Gtc`, the exchange held both as `Gtc`, and CANCEL ALL removed them unfilled.
-- The emergency drill. A 0.0078 ETH long was opened on purpose (filled at 1526.6) and its desk
+- The emergency drill. A 0.0079 ETH long was opened on purpose (filled at 1503.9) and its desk
   left running, the way a run that died leaves it. The emergency command started a desk of its
-  own, pressed FLATTEN ALL, and the position was closed (at 1526.1).
-- The cost, by the exchange's fills: 8 fills, $0.0278 of fees and -$0.0195 of closed P&L,
-  $0.0473 in all. At the end the account held no open order and no perp position. Its USDC was
-  lower by $0.1956; the difference, about $0.15, is 0.00009712 UETH left from the carry's spot
-  leg. The exchange takes the fee of a spot buy in the token (0.0072 bought, 0.00719712
-  received) and the market's lot is 0.0001, so 0.0071 was sold back and the rest cannot be: it
-  is an asset on the account, not a loss.
+  own, pressed FLATTEN ALL, and the position was closed (at 1503.4).
+- The cost, by the exchange's fills: 8 fills, $0.0279 of fees and -$0.0082 of closed P&L,
+  $0.0361 in all. At the end the account held no open order and no perp position. On the spot
+  it holds 0.000094201 UETH, under the market's lot of 0.0001 (0.00009712 was there before the
+  run, left by the day's earlier run): it cannot be sold, and it is an asset on the account,
+  not a loss.
+- The run has one account, so it does not reach copy trading: the fix of the third section
+  below is checked by tests on the local exchange.
 
-Two runs earlier the same day did not pass in full; what they found is fixed below, each fix
-with a regression test that failed before it. The first (the build `255e87a1...c0b8bc`) failed
-its trading tests and its emergency drill: the desk paused its bots over the session's own order
+Three runs earlier the same day came before it; what they found is fixed below, each fix with a
+regression test that failed before it. The first (the build `255e87a1...c0b8bc`) failed its
+trading tests and its emergency drill: the desk paused its bots over the session's own order
 and gave no reason, and FLATTEN ALL answered as taken while a 0.0083 ETH position was open,
 which was closed by hand after 5 min 22 s (that run cost $0.017). The second (the build
 `1007f6eb...3b84f6`) passed every part but the carry: the desk refused USOL against the SOL
 perp, as it should with the spot more than 5 % away from the perp, and when the carry was
 repeated on UETH the run's own funds check stopped it before any order and found the third
-defect.
+defect. The third (the build `f8818a23...26df0a`, 16:04 to 16:09 UTC) passed in every part
+for $0.0473; the defect in copy trading was fixed after it, and the run was made again on the
+build with that fix.
 
 Beside those fixes, this version fixes the seven defects found by the live run of v1.2.1
 (2026-12-08), each with a regression test that failed before its fix. The desk and the browser
@@ -51,9 +53,11 @@ demo get a way to report a bug that needs no backend and sends no telemetry: a G
 Form, a "Report bug" link that fills it in, and "Copy diagnostics" over a wider sanitizer. A
 chart's box can no longer take its panel down with React error #185, as the published demo's
 Smart Maker & Ladder tab did. Four things are brought in line with Hyperliquid's documentation
-(the second section below). No strategy and no engine is changed otherwise; of the order paths,
-FLATTEN ALL's closing run, the start of a LIVE session and the reading of a refused batch's
-answer are, as described next.
+(the second section below). After the first full pass of the acceptance run one more defect was
+fixed, in copy trading (the third section below): v1.2.1 has it too, and the acceptance run
+described above was made on the build with that fix. No strategy and no engine is changed otherwise; of the order paths,
+FLATTEN ALL's closing run, the start of a LIVE session, the reading of a refused batch's answer
+and a follower's copied close are, as described below.
 
 ### Fixes from the acceptance run of 2026-12-09
 
@@ -183,6 +187,41 @@ of the code are corrected beside them (the last item); the rest of that list is 
   and the one on the open-orders re-sync says why it matters: a second account does not bring a
   second budget.
 
+### Copy trading: a follower left holding what its leader had closed
+
+- **A follower's close is no longer cut to a late account snapshot.** A follower desk cut the
+  closing part of a copied order to the position of its last account snapshot
+  (`clearinghouseState`, read after every fill and every 5 s). The snapshot is behind the
+  account for a moment after each of the follower's own fills, and for as long as the read is
+  refused (HTTP 429: every desk is behind the same IP address). A close of the leader that
+  reached the follower in that moment was skipped as "nothing to reduce", or dropped as "under
+  $10 and not the whole position", and was not sent again: the follower kept a position, or a
+  part of one, that its leader had closed. v1.2.1 has the same defect. Now:
+  - the desk takes the position after each of its own fills from the fill itself (Hyperliquid
+    stamps a fill with the position it started from), until a snapshot taken after that fill is
+    in. A snapshot stamped less than 2 s after the fill that shows another position is not
+    believed yet: a node that has not caught up with the fill answers so;
+  - a copied order that is on its way counts: what a close already sent is about to take off is
+    not closed a second time, and the position is not taken as settled until the order's fills
+    have reached the desk (3 s after the exchange's answer at the latest);
+  - the closing size the desk cannot send while the position is not settled, or while its market
+    data is stale, is kept and sent as soon as it can be: reduce-only and never more than the
+    desk then holds, as before. While a close is kept the account is read every second. After a
+    minute the desk gives up and raises a critical alert that names the size. What is kept does
+    not survive a restart of the desk.
+- **A follower that still holds after its leader went flat is raised.** The copier's watch
+  already raised a follower that stood on the other side of the market from its leader. It also
+  raises one that still holds a position 15 s after its leader went flat on the market (`GROUP
+  DIRECTION DESYNC: follower ... is still LONG ... while the leader is flat`): the DESKS tab
+  lists it with the Align button, and both desks get the line. Nothing closes it by itself.
+- **Not fixed yet: a close the exchange refuses with HTTP 429.** A copied close that reaches
+  Hyperliquid and is refused with HTTP 429 is not sent again yet. 15 s after the leader is flat,
+  the GROUP DIRECTION DESYNC line shows the follower that still holds the position, and Align
+  closes it. Sending such a close again comes in the next release.
+- Found by this version's own tests on the Windows runner of CI, where a copy test timed out
+  waiting for a follower to be flat in two runs of two (a different test each time). It was not
+  seen with real accounts: copy trading has not been run with real accounts.
+
 ### Fixes from the live run
 
 - **REC records every update of the book.** The desk's recorder (REC, `/api/l2/record/start`)
@@ -208,10 +247,12 @@ of the code are corrected beside them (the last item); the rest of that list is 
   and every book message of the stream left its book in the file. A `trades` subscription
   begins with the exchange's 30 or so latest prints, which are older than the recording and part
   of its count (1,604 and 1,614 trades in the whole files). The comparison of the two files was
-  made again on the final build: the 3,527 trades of the 170.5 s both files cover are the same
-  by trade id, 2,212 of REC's 2,280 book records are the same in both files, 49 of the other 68
-  are the same book under another time and 19 a book the other file does not hold, and neither
-  file counts a dropped record.
+  made again on a later build (the 3,527 trades of the 170.5 s both files cover the same by
+  trade id, 2,212 of REC's 2,280 book records the same in both files, 49 of the other 68 the
+  same book under another time and 19 a book the other file does not hold) and on the final
+  build: the 1,966 trades of the 161.3 s both files cover are the same by trade id, all 2,181
+  book records are the same in both files by time and content, and neither file counts a
+  dropped record.
 - **Two charts with the overlays on no longer take the chart panel down.** Switching to two
   charts with the five overlays on failed the panel three times of three, in the desk and in
   `/demo` with its "wow" start (the overlays are on there by default). The chart library calls
@@ -363,8 +404,22 @@ of the code are corrected beside them (the last item); the rest of that list is 
 
 ### Tests
 
-- Rust, `cargo test --workspace --locked`: 2,062 tests pass (8 ignored). UI: 3,346 tests in 303
+- Rust, `cargo test --workspace --locked`: 2,073 tests pass (8 ignored). UI: 3,346 tests in 303
   files, and the frame-rate threshold apart in `npm run test:perf`. Website: 109.
+- **Copy trading.** On the local exchange (`mock_copy_tests`), each failing on the code before
+  the fix: a follower whose account reads get HTTP 429 from before its leader's entry until
+  after the exit, a follower whose snapshot is 20 s late, the last close under $10 with the
+  snapshot one close behind, a follower that had seen nothing of its entry when the close
+  arrived, a follower whose exchange refuses its close (raised after 15 s). In the core
+  (`core_copy`): the position after a fill of the stream and after a snapshot taken later, two
+  fills of one millisecond in either order, a close on its way, what is owed and when it is
+  dropped or said, a snapshot stamped just after a fill that does not show it.
+- **A test that raced, not the desk.** The Anti-Snipe test on the local exchange
+  (`mock_snipe_tests`) saved its rule as soon as the exchange held the plain limit order; on a
+  loaded machine the desk had not had the order's answer yet, and the rule pulls the orders the
+  desk has listed. The test now waits for the desk's own list. It failed once in this
+  release's gate, and as often on the code before the copy fix (1 to 2 runs in 192 with 64
+  copies at once).
 - **The fixes of the acceptance run and of the documentation check fail their tests when they
   are switched off.** On the local exchange (`mock_v122_tests`): FLATTEN ALL pressed while the
   account read is held back, FLATTEN ALL while every read of the positions gets HTTP 429,
