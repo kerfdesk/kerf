@@ -1253,7 +1253,7 @@ pub(super) const RATE_READ_EVERY_MS: u64 = 60_000;
 /// Until the budget is known it is asked for again this long after the last request for it.
 pub(super) const RATE_FIRST_RETRY_MS: u64 = 5_000;
 /// Reads that can wait do so while the REST weight this process sent to the exchange's host in
-/// the last minute, with theirs, would pass this: two thirds of the address's 1200. The last
+/// the last minute, with theirs, would pass this: two thirds of the IP address's 1200. The last
 /// third is for what cannot wait - orders, the kill switch and its checks, the account. Held back
 /// under it: at a start, the open orders of the dexes the desk does not work on (220 of weight on
 /// mainnet's eleven dexes); the linked perps' funding history; the metadata refresh of every ten

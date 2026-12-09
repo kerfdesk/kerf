@@ -21,6 +21,7 @@ import { toast } from "../../toast";
 import { ExtensionsTab } from "../ExtensionsTab";
 import { ExternalButton } from "../ExternalButton";
 import { McpPanel } from "../McpPanel";
+import { ReportBugButton } from "../ReportBugButton";
 import { ErrorLine } from "../ui";
 import { ReferenceConsent } from "./ReferenceConsent";
 import { Block, CopyLine, GROUPS_GAP, Group, Note, StateWord, Switch, Tag, shows, type TabProps } from "./shared";
@@ -271,20 +272,23 @@ function DiagnosticsBlock() {
       title="Copy sanitized diagnostics"
       hint="A report for a bug ticket. Never keys, addresses or balances."
       aside={
-        <button
-          type="button"
-          className="btn"
-          onClick={() =>
-            copyDiagnostics().then(
-              () => setError(""),
-              (e) => setError(`Diagnostics not copied: ${explainError(e).split("\n")[0]}`),
-            )
-          }
-        >
-          Copy sanitized diagnostics
-        </button>
+        <>
+          <ReportBugButton />
+          <button
+            type="button"
+            className="btn"
+            onClick={() =>
+              copyDiagnostics().then(
+                () => setError(""),
+                (e) => setError(`Diagnostics not copied: ${explainError(e).split("\n")[0]}`),
+              )
+            }
+          >
+            Copy sanitized diagnostics
+          </button>
+        </>
       }
-      details={<Note>KERF version, OS, network, connection state and ping, the last engine errors.</Note>}
+      details={<Note>KERF version, OS, network, connection state and ping, the last engine errors, and the page's own size, browser and last errors. Report bug opens the repository's bug form with the version and the mode filled in; paste the report into it.</Note>}
     >
       {error && <ErrorLine message={error} />}
     </Block>

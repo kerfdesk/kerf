@@ -483,11 +483,18 @@ test("derivative panes: open interest and its change, funding with its predicted
   const text = (id) => page.evaluate((pane) => document.querySelector(`[data-chart-pane="deriv:${pane}"]`)?.innerText.replace(/\s+/g, " ") ?? "", id);
   // the sandbox's clock is held: it moves a little, the panes ask again, and then it stands still while they are read
   const asks = async () => (await requests("/api/script/bars")).filter((r) => !r.body.spread && r.body.interval === "1m").length;
-  const before = await asks();
-  await run(200);
-  for (let waited = 0; (await asks()) === before && waited < 100; waited += 1) await sleep(100);
-  await sleep(500);
-  const answer = await bars({ coin: "HYPE", interval: "1m", bars: 400 });
+  const settle = async () => {
+    const before = await asks();
+    await run(200);
+    for (let waited = 0; (await asks()) === before && waited < 100; waited += 1) await sleep(100);
+    await sleep(500);
+    return bars({ coin: "HYPE", interval: "1m", bars: 400 });
+  };
+  let answer = await settle();
+  // The clock starts at the time of day the test runs at, so where in a minute it stops is the wall clock's. In the first moments of a
+  // minute the newest candle has no sample of the recording yet and mark - oracle has no value there: the pane says "—" (seen once in
+  // a whole run of the suite, v1.2.2). The clock is moved on, 25 s at a time, until that candle has one.
+  for (let again = 0; again < 3 && (answer.mark[answer.time.length - 1] === null || /^MARK-ORACLE —/.test(await text("markOracle"))); again += 1) answer = await settle();
   const last = answer.time[answer.time.length - 1];
   // OI: from the first bar the recording has a value for, said in the words the scripts' legends use
   const firstOi = answer.time[answer.oi.findIndex((v) => v !== null)];

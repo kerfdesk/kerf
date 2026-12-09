@@ -680,6 +680,8 @@ export interface FlattenRun {
   started_ms: number;
   running_ms: number;
   rounds_sent: number;
+  /** v1.2.2: closes Hyperliquid answered with HTTP 429 (the IP address's request limit): they never reached the book and are sent again */
+  refused_429?: number;
   rounds: number;
   caps_pct: number[];
   /** how long after the press the account first showed no position */
@@ -698,6 +700,8 @@ export interface FlattenLast {
   /** v1.2.1: the dexes Hyperliquid did not answer for (their own words: "Hyperliquid's own perps", "the xyz dex") */
   unread_dexs?: string[];
   rounds_sent: number;
+  /** v1.2.2: closes of the run Hyperliquid answered with HTTP 429 */
+  refused_429?: number;
   caps_pct: number[];
   flat_ms: number | null;
   took_ms: number;
@@ -1333,13 +1337,16 @@ export interface CarryPreview {
   /** spot quantity bought, and the same quantity shorted on the perp */
   base_sz: string | number;
   spot_usd: number;
-  perp_margin_usd: number;
-  leverage: number;
+  /** `null` (with `leverage`): live, the account's leverage on the perp is not read from Hyperliquid yet, so there is no margin to count */
+  perp_margin_usd: number | null;
+  leverage: number | null;
+  /** whose leverage that is: the account's as Hyperliquid has it, the paper session's, or none yet (`reason` says why); an older core sends none */
+  leverage_source?: "account" | "paper" | "unread";
   account_mode: "standard" | "unified";
   spot_usdc_available: number;
   perps_available: number;
   funds_ok: boolean;
-  /** which side is short of funds and by how much */
+  /** which side is short of funds and by how much, or why the leverage is not known yet */
   reason: string | null;
   basis_bps: number;
   funding_apr_pct: number;
@@ -2485,6 +2492,8 @@ export interface DesksFeed {
   desks: DeskRow[];
   copy: CopyStatus | null;
   max_desks: number;
+  /** why there are no more (v1.2.2): each desk's share of the WebSocket connections Hyperliquid allows one IP address */
+  max_desks_why: string;
 }
 
 /** One order a follower's desk would send for the previewed trade. */
@@ -2588,7 +2597,7 @@ export interface MarketsRefreshAnswer {
   added_coins?: string[];
   /** the names Hyperliquid no longer lists (they stay on the desk until it restarts: a task may still run on one) */
   removed: string[];
-  /** when the read was made, ms */
+  /** how long the read took, ms (until 1.2.2 the core sent the time of day the read ended at) */
   read_ms?: number;
 }
 
@@ -3097,7 +3106,7 @@ export interface PriceCorridorView {
   narrowed: { coin: string; band_pct: number; at_oracle: boolean }[];
 }
 
-/** v1.2.0 (`state.rest_polls`): the desk's REST reads, the ones that weigh on the address's 1200 a minute. */
+/** v1.2.0 (`state.rest_polls`): the desk's REST reads, the ones that weigh on the IP address's 1200 a minute. */
 export interface RestPollsView {
   /** perp dexes of the account's universe */
   dexs: number;

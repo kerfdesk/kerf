@@ -1550,15 +1550,16 @@ test("desks and Copy / Lead: the list, a desk started and stopped in the backgro
   const d = desk(21);
   // the list: the desk on screen, in the core's shape; the same list is pushed once a second
   const list = d.read("/api/desks");
-  keysOf(list, ["desks", "copy", "max_desks"]);
-  shaped(list, { desks: [DESK_ROW], copy: nullable(COPY_STATUS), max_desks: N });
+  keysOf(list, ["desks", "copy", "max_desks", "max_desks_why"]);
+  shaped(list, { desks: [DESK_ROW], copy: nullable(COPY_STATUS), max_desks: N, max_desks_why: S });
   assert.deepEqual(list.desks.map((row) => [row.address, row.shown, row.exec_mode]), [[SANDBOX_ACCOUNT, true, "paper"]]);
   assert.equal(list.copy, null);
-  assert.equal(list.max_desks, 8);
+  assert.equal(list.max_desks, 3, "three desks hold 9 of the 10 WebSocket connections Hyperliquid allows one IP address");
+  assert.equal(list.max_desks_why, "each desk holds 3 of the 10 WebSocket connections Hyperliquid allows one IP address");
   d.run(16);
   const pushed = d.messages.filter((message) => message.t === "desks");
   assert.ok(pushed.length >= 2, "the list is pushed");
-  shaped(pushed.at(-1), { t: S, desks: [DESK_ROW], copy: nullable(COPY_STATUS), max_desks: N });
+  shaped(pushed.at(-1), { t: S, desks: [DESK_ROW], copy: nullable(COPY_STATUS), max_desks: N, max_desks_why: S });
   assert.deepEqual(d.messages.find((message) => message.t === "hello").accounts.map((account) => account.address), [FOLLOWER, "0x00000000000000000000000000000000000000b2"], "the accounts that can run a desk");
 
   // a desk in the background: started in PAPER, listed after the one on screen, stopped
@@ -1866,6 +1867,7 @@ test("v1.2.1: Refresh markets reads the same list again; the wizard's status che
   const answer = d.ok("/api/markets/refresh");
   keysOf(answer, ["markets", "added", "added_coins", "removed", "read_ms"]);
   shaped(answer, { markets: N, added: [S], added_coins: [S], removed: [S], read_ms: N });
+  assert.ok(answer.read_ms >= 0 && answer.read_ms < 600_000, "read_ms is how long the read took (1.2.2), not a time of day");
   assert.ok(answer.markets > 0, "the sandbox's markets");
   assert.deepEqual([answer.added, answer.added_coins, answer.removed], [[], [], []], "a fixed list: nothing new, nothing gone");
   assert.equal(d.messages.filter((message) => message.t === "markets").length, listed + 1, "the markets push follows, as on the real desk");

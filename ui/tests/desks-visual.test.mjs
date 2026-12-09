@@ -181,7 +181,8 @@ const FEED = {
     row(CARRY, "Carry", { account_value: 5000 }),
   ],
   copy: null,
-  max_desks: 8,
+  max_desks: 3,
+  max_desks_why: "each desk holds 3 of the 10 WebSocket connections Hyperliquid allows one IP address",
 };
 
 /** the account menu of a desk with four saved accounts, three of which run */
@@ -204,7 +205,7 @@ test("the DESKS tab: one row per desk with its mode, engines, equity, P&L, posit
   await openDesk({ setup: SAVED() });
   assert.match(await clip("[data-bottom-panel] [role=tablist]"), /desks 3/, "the tab counts the desks");
   await openDesksTab();
-  assert.match(await clip("[data-desks-list]"), /^desks \| 3 of 8 running \|/);
+  assert.match(await clip("[data-desks-list]"), /^desks \| 3 of 3 running \|/);
   assert.equal(await clip(`[data-desk="${MAIN}"]`), "main desk | 0x8c96...7f1d | on screen | paper 1 $1,500.25 +$12.40 1 — on screen");
   assert.equal(await clip(`[data-desk="${SCALPS}"]`), "scalps | 0x0356...f16c | live 2 $29.75 -$3.10 2 — | show | stop");
   assert.equal(await clip(`[data-desk="${CARRY}"]`), "carry | 0x1111...1111 | paper 0 $5,000.00 +$0.00 0 — | show | stop");
@@ -249,11 +250,11 @@ test("Show brings a desk to the screen and the toasts say which one keeps runnin
   // the core's refusal is shown where the button is
   await page.evaluate(() => {
     window.__FAKE__["/api/accounts/select"] = () => {
-      throw new Error("at most 8 desks run at once: stop one in the desks list first");
+      throw new Error("at most 3 desks run at once (each desk holds 3 of the 10 WebSocket connections Hyperliquid allows one IP address): stop one in the desks list first");
     };
   });
   await press("^Show$", `[data-desk="${CARRY}"]`);
-  await page.waitFor(() => /at most 8 desks run at once: stop one in the desks list first/.test(document.querySelector("[data-desks-list]").innerText), { what: "the refusal" });
+  await page.waitFor(() => /at most 3 desks run at once \(each desk holds 3 of the 10 WebSocket connections Hyperliquid allows one IP address\): stop one in the desks list first/.test(document.querySelector("[data-desks-list]").innerText), { what: "the refusal" });
   assert.deepEqual(page.errors, []);
 });
 
@@ -285,26 +286,40 @@ test("Stop asks first and names what stays; a desk of the copy cannot be stopped
 });
 
 test("Start in background offers the saved accounts that have no desk, and says why it cannot when the list is full", { skip }, async () => {
-  await openDesk({ setup: `${SAVED()}; window.__FAKE__["/api/desks/start"] = (body) => ({ address: body.address, network: "mainnet", exec_mode: "paper" })` });
+  // two desks run (the one on screen and Scalps): there is room for one more
+  const two = { ...FEED, desks: FEED.desks.slice(0, 2) };
+  await openDesk({ setup: `${SAVED(two)}; window.__FAKE__["/api/desks/start"] = (body) => ({ address: body.address, network: "mainnet", exec_mode: "paper" })` });
   await openDesksTab();
   const options = await page.evaluate(() => [...document.querySelectorAll("[data-start-desk] option")].map((o) => o.textContent.trim()));
-  assert.deepEqual(options, ["Hedge · 0x2222...2222"], "the three accounts with a desk are not offered");
+  assert.deepEqual(options, ["Carry · 0x1111...1111", "Hedge · 0x2222...2222"], "the two accounts with a desk are not offered");
+  assert.equal(await page.evaluate(() => document.querySelector("[data-desks-full]") === null), true, "there is room: no reason on the page");
+  assert.match(await page.evaluate(() => document.querySelector("[data-desks-count]").title), /^At most 3 desks run at once, the one on screen included: each desk holds 3 of the 10 WebSocket connections Hyperliquid allows one IP address\./);
   await press("^Start$", "[data-start-desk]");
   await page.waitFor(() => window.__CALLS__.some((c) => c.path === "/api/desks/start"), { what: "the start" });
-  assert.deepEqual((await calls("/api/desks/start"))[0].body, { address: HEDGE });
-  await page.waitFor(() => /Desk of Hedge started in the background \(PAPER\)/.test(document.body.innerText), { what: "the toast" });
-  // the list is full
-  await page.evaluate(() => {
-    window.__DESKS__ = { ...window.__DESKS__, max_desks: 3 };
+  assert.deepEqual((await calls("/api/desks/start"))[0].body, { address: CARRY });
+  await page.waitFor(() => /Desk of Carry started in the background \(PAPER\)/.test(document.body.innerText), { what: "the toast" });
+  // the list is full: three desks are the most (v1.2.2). The reason is on the page before any click, and a click sends nothing
+  await page.evaluate((carry) => {
+    window.__DESKS__ = { ...window.__DESKS__, desks: [...window.__DESKS__.desks, carry] };
     window.__pushDesks();
-  });
-  await frames();
+  }, FEED.desks[2]);
+  await page.waitFor(() => document.querySelector("[data-desks-full]") !== null, { what: "the reason" });
+  assert.equal(
+    await page.evaluate(() => document.querySelector("[data-desks-full]").textContent.trim()),
+    "At most 3 desks run at once (each desk holds 3 of the 10 WebSocket connections Hyperliquid allows one IP address): stop one in the desks list.",
+  );
+  assert.match(await clip("[data-desks-list]"), /^desks \| 3 of 3 running \|/);
   await press("^Start$", "[data-start-desk]");
-  await page.waitFor(() => /At most 3 desks run at once: stop one in the desks list\./.test(document.querySelector("[data-desks-list]").innerText), { what: "the reason" });
+  await frames();
   assert.equal((await calls("/api/desks/start")).length, 1, "nothing more was sent");
-  // every saved account has a desk
+  for (const [width, height] of VIEWPORTS) {
+    await page.viewport(width, height);
+    await frames();
+    assert.deepEqual(await page.evaluate(probeLayout), [], `the reason holds the layout at ${width}x${height}`);
+  }
+  // every saved account has a desk (a list only this test's fake pushes: the core stops at three)
   await page.evaluate(() => {
-    window.__DESKS__ = { ...window.__DESKS__, max_desks: 8, desks: [...window.__DESKS__.desks, { ...window.__DESKS__.desks[2], address: "0x2222222222222222222222222222222222222222", name: "Hedge" }] };
+    window.__DESKS__ = { ...window.__DESKS__, max_desks: 4, desks: [...window.__DESKS__.desks, { ...window.__DESKS__.desks[2], address: "0x2222222222222222222222222222222222222222", name: "Hedge" }] };
     window.__pushDesks();
   });
   await frames();
@@ -403,7 +418,7 @@ for (const [width, height] of VIEWPORTS) {
 test("Copy / Lead on the sandbox's own desks: start a desk, save settings (refused in the core's words, then kept), confirm, mirror the fills, stop", { skip }, async () => {
   await openDesk({});
   await openDesksTab();
-  assert.match(await clip("[data-desks-list]"), /^desks \| 1 of 8 running/);
+  assert.match(await clip("[data-desks-list]"), /^desks \| 1 of 3 running/);
   assert.equal(await present("^Start copying$", "[data-copy]"), true);
   // a desk of a saved account starts in the background, in PAPER
   assert.deepEqual(await page.evaluate(() => [...document.querySelectorAll("[data-start-desk] option")].map((o) => o.textContent.trim())), ["Example follower · 0x0000...00b1", "Example hedge · 0x0000...00b2"]);

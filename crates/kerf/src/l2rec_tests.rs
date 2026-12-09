@@ -368,3 +368,47 @@ fn the_header_of_a_market_carries_its_units() {
     );
     assert!(spot.spot && !spot.streams.contains(&"reference:binance".to_string()));
 }
+
+/// Found on mainnet on 2026-12-09: the feed ran 2.5 s behind this machine's clock. A frame's age
+/// was the clock's time less the exchange's time of its first record, so every record was sealed
+/// as a frame of its own, and one message of more prints than the queue holds frames lost the
+/// prints past it (counted as dropped, and gone). A frame's age is read from one clock now.
+#[test]
+fn a_feed_behind_the_clock_keeps_its_frames_and_loses_nothing() {
+    let dir = scratch("lag");
+    let mut rec = L2Recorder::new();
+    let t0 = 1_700_000_000_000u64;
+    let path = rec
+        .start(&dir, header("BTC"), 5, Limits::default(), t0)
+        .unwrap();
+    // what the exchange stamps is 2.5 s older than the clock that receives it
+    let lag = 2_500;
+    rec.on_book(&book("BTC", t0 - lag, 970_000, 5_000), t0);
+    // one message of 200 prints: they arrive at one moment
+    for i in 0..200u64 {
+        rec.on_trade(&trade("BTC", t0 - lag + 10, 1 + i, i % 2 == 0), t0 + 10);
+    }
+    assert_eq!(rec.tick(t0 + 20), None);
+    assert_eq!(rec.status(t0 + 20).dropped, 0, "the queue refused a frame");
+    // a second later the frame is due, lag or no lag
+    rec.on_book(&book("BTC", t0 - lag + 1_100, 970_010, 5_001), t0 + 1_100);
+    rec.stop("stopped", t0 + 1_200);
+    rec.wait();
+    let status = rec.status(t0 + 1_300);
+    assert_eq!(
+        (status.books, status.trades, status.dropped),
+        (2, 200, 0),
+        "{status:?}"
+    );
+    assert!(
+        status.frames <= 3,
+        "{} frames for 202 records",
+        status.frames
+    );
+    let (events, complete) = read(&path);
+    assert!(complete);
+    let count = |f: fn(&Event) -> bool| events.iter().filter(|e| f(e)).count();
+    assert_eq!(count(|e| matches!(e, Event::Trade { .. })), 200);
+    assert_eq!(count(|e| matches!(e, Event::Book { .. })), 2);
+    let _ = std::fs::remove_dir_all(&dir);
+}

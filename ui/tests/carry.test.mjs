@@ -1,4 +1,5 @@
 import assert from "node:assert/strict";
+import { readFileSync } from "node:fs";
 import { test } from "node:test";
 import {
   CARRY_PREVIEW_MAX_AGE_MS,
@@ -33,6 +34,7 @@ import {
   spreadLegOptions,
   spreadLegProblem,
   sustainText,
+  guardChipText,
 } from "../src/carry.ts";
 import { fmtTick, fmtTickPx, pxDecimals } from "../src/format.ts";
 
@@ -346,6 +348,7 @@ test("the preview line as text", () => {
     base: "16.52 HYPE",
     spot: "$1,000.12",
     margin: "$100.01 at 10x",
+    leverageNote: "",
     mode: "standard account: spot USDC pays the spot, perps collateral backs the short",
     basis: "+4.1 bps",
     funding: "+10.9% APR",
@@ -359,6 +362,27 @@ test("the preview line as text", () => {
   assert.equal(unified.margin, "$100.01 at 3.5x");
   assert.equal(unified.mode, "unified account: one balance pays the spot and backs the short");
   assert.equal(unified.breakeven, "-");
+});
+
+test("the preview says whose leverage the perp margin is counted at: the account's by Hyperliquid, or none read yet", () => {
+  // PAPER, and a core that does not say: the line as it was, no note
+  assert.equal(previewText(preview({ leverage_source: "paper" }), "HYPE", 2).leverageNote, "");
+  assert.equal(previewText(preview({ leverage_source: "paper" }), "HYPE", 2).margin, "$100.01 at 10x");
+  // live, read from the exchange
+  const read = previewText(preview({ perp_margin_usd: 2.73, leverage: 4, leverage_source: "account" }), "UETH", 4);
+  assert.equal(read.margin, "$2.73 at 4x");
+  assert.equal(read.leverageNote, "leverage 4x: the account's, read from Hyperliquid");
+  // live, not read yet: no margin at a guess, and START is closed with the core's own sentence
+  const reason = "The account's leverage on ETH is being read from Hyperliquid: the perp margin of a carry is counted at it - START opens once it is read";
+  const unread = preview({ perp_margin_usd: null, leverage: null, leverage_source: "unread", funds_ok: false, reason });
+  const text = previewText(unread, "UETH", 4);
+  assert.equal(text.margin, "not known yet");
+  assert.equal(text.leverageNote, "leverage: not read from Hyperliquid yet");
+  assert.ok(!/NaN|\$0\.00 at|at -/.test(JSON.stringify(text)), JSON.stringify(text));
+  assert.equal(previewProblem(unread), reason);
+  const form = { spot: "@151", perp: "ETH", sizeProblem: null, guardProblem: null, preview: unread };
+  assert.equal(carryBlocked(form), reason);
+  assert.equal(carryBlocked({ ...form, preview: preview({ perp_margin_usd: 2.73, leverage: 4, leverage_source: "account" }) }), null);
 });
 
 test("a carry start buys the spot and shorts its perp, with no TP or SL", () => {
@@ -429,12 +453,24 @@ test("a sustain under 2 hours is warned about, with the carry's break-even when 
   assert.doesNotMatch(guardSustainWarning(15, null), /needs about/);
 });
 
+test("1.2.2: the pair row's Funding Guard chip says the window as it is set (a 90 s window read 2m)", () => {
+  assert.equal(guardChipText({ min_net_apr_pct: 15, sustain_ms: 90_000 }), "<15% / 1.5m");
+  assert.equal(guardChipText({ min_net_apr_pct: 0, sustain_ms: 120_000 }), "<0% / 2m");
+  assert.equal(guardChipText({ min_net_apr_pct: -5, sustain_ms: 8 * 3_600_000 }), "<-5% / 8h");
+  assert.equal(guardChipText({ min_net_apr_pct: 2.5, sustain_ms: 45_000 }), "<2.5% / 0.8m");
+  // the row prints the helper's words and computes none of its own
+  const panel = readFileSync(new URL("../src/components/PairsPanel.tsx", import.meta.url), "utf8");
+  assert.ok(panel.includes("Funding Guard {guardChipText(guard.config)}"), "the row calls guardChipText");
+  assert.ok(!panel.includes("Math.round(guard.config.sustain_ms"), "no rounding of the window in the panel");
+});
+
 test("a sustain is written as a person reads it", () => {
   assert.equal(sustainText(480), "8h");
   assert.equal(sustainText(60), "1h");
   assert.equal(sustainText(150), "2.5h");
   assert.equal(sustainText(15), "15m");
   assert.equal(sustainText(90), "90m");
+  assert.equal(sustainText(90_000 / 60_000), "1.5m");
   assert.equal(sustainText(1440), "24h");
   for (const odd of [0, -1, NaN]) assert.equal(sustainText(odd), "-");
 });

@@ -689,6 +689,95 @@ fn a_chase_exit_intent_closes_what_the_position_says() {
     assert!(refused.contains("no position"), "{refused}");
 }
 
+/// 1.2.2 (the live run of 2026-12-08): a `chase_exit` intent that filled kept `exits` at zero
+/// fills, although its fill is an exit and the exchange listed it. Every fill of a Chase Exit
+/// closes: `exits` carries them, the `fill` event says `exit`, and `filled_usd` / `avg_px` /
+/// `fees` still say what the intent did.
+#[test]
+fn a_chase_exit_intent_counts_its_fills_as_exits() {
+    let (mut core, mut rx, _ui, coin) = ready();
+    let mut stream = core.ext.subscribe();
+    // a position to close: a buy that fills
+    ext(&mut core, ApiRequest::ChaseStart(maker(&coin, 500.0))).unwrap();
+    pump(&mut core, &mut rx);
+    sell_through(&mut core, &mut rx, &coin, 9.9, 1);
+    let held = core.paper.position(&coin);
+    assert!(held > Decimal::from(40), "{held}");
+    core.on_ws(WsEvent::Book(synthetic_book(&coin, 10.0, 8)));
+    let answer = core
+        .on_api(ApiRequest::ExtIntent {
+            tag: IntentTag {
+                intent: "chase_exit",
+                client_id: "x-9".into(),
+                fingerprint: 9,
+            },
+            label: "exit".into(),
+            cap_usd: CAP,
+            inner: Box::new(ApiRequest::ChaseExit(ChaseExitParams {
+                coin: coin.clone(),
+                fraction: 1.0,
+                max_chase_bps: Some(100.0),
+            })),
+            source: None,
+        })
+        .unwrap();
+    pump(&mut core, &mut rx);
+    assert_eq!(answer["exits"]["fills"], 0, "nothing filled yet: {answer}");
+    let _ = events(&mut stream);
+
+    // a buyer lifts the offer: the exit fills
+    core.on_ws(WsEvent::Trades(vec![Trade {
+        coin: coin.clone(),
+        side: "B".into(),
+        px: px::from_f64(10.5).round_dp(2),
+        sz: Decimal::from(100_000),
+        time: now_ms(),
+        tid: 2,
+        users: None,
+    }]));
+    pump(&mut core, &mut rx);
+    assert_eq!(core.paper.position(&coin), Decimal::ZERO, "closed");
+
+    let after = view(&mut core, "x-9");
+    let exits = &after["exits"];
+    let fills = exits["fills"].as_u64().unwrap();
+    assert!(fills >= 1, "the exit's fills are exits: {after}");
+    assert_eq!(exits["fills"], after["fees"]["fills"], "{after}");
+    let closed = exits["sz"].as_f64().unwrap();
+    assert!((closed - to_f64(held)).abs() < 1e-9, "{closed} of {held}");
+    let px = exits["avg_px"].as_f64().expect("an average exit price");
+    assert!((9.9..10.2).contains(&px), "{px}");
+    // the intent's own progress says the same fills
+    assert_eq!(after["avg_px"], exits["avg_px"]);
+    assert!(after["filled_usd"].as_f64().unwrap() > 400.0, "{after}");
+    assert_eq!(after["reduce_only"], true);
+    // on the stream every fill of it is an exit
+    let filled: Vec<Value> = events(&mut stream)
+        .into_iter()
+        .filter(|(event, _)| event == "fill")
+        .map(|(_, data)| data)
+        .collect();
+    assert_eq!(filled.len() as u64, fills, "{filled:?}");
+    assert!(filled.iter().all(|data| data["exit"] == true), "{filled:?}");
+
+    // an entry's fills are still no exits
+    let entry = intent(
+        &mut core,
+        "in-1",
+        11,
+        ApiRequest::ChaseStart(maker(&coin, 200.0)),
+        CAP,
+    )
+    .unwrap();
+    assert_eq!(entry["intent"], "smart_maker");
+    pump(&mut core, &mut rx);
+    sell_through(&mut core, &mut rx, &coin, 9.9, 3);
+    let entry = view(&mut core, "in-1");
+    assert!(entry["fees"]["fills"].as_u64().unwrap() >= 1, "{entry}");
+    assert_eq!(entry["exits"]["fills"], 0, "{entry}");
+    assert_eq!(entry["exits"]["avg_px"], Value::Null);
+}
+
 /// The desk's refusals reach an intent as they reach a click: stale data and the $10 minimum.
 #[test]
 fn an_intent_meets_the_desks_own_checks() {

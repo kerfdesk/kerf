@@ -8,13 +8,30 @@ import { CONNECTED_WORDS, SIGNATURE_STATE_WORDS, approvalProgress, idleWords, si
 import { cx } from "../../format";
 import type { Problem } from "../../setupSteps";
 
+/**
+ * Whether the page's Permissions-Policy lets it use the asynchronous clipboard. The website's /demo switches it off (`clipboard-write=()`), and
+ * a call the policy refuses is logged by the browser as an error: there the selection copy goes first and the call is not made.
+ */
+function asyncClipboardAllowed(): boolean {
+  type Policy = { allowsFeature(name: string): boolean };
+  const page = document as unknown as { permissionsPolicy?: Policy; featurePolicy?: Policy };
+  const policy = page.permissionsPolicy ?? page.featurePolicy;
+  try {
+    return policy ? policy.allowsFeature("clipboard-write") : true;
+  } catch {
+    return true;
+  }
+}
+
 /** Copies text to the clipboard; a window that does not let the page use it falls back to the selection copy. Rejects when neither works. */
 export async function copyText(text: string): Promise<void> {
-  try {
-    await navigator.clipboard.writeText(text);
-    return;
-  } catch {
-    // no clipboard permission here: the selection copy below
+  if (asyncClipboardAllowed()) {
+    try {
+      await navigator.clipboard.writeText(text);
+      return;
+    } catch {
+      // no clipboard permission here: the selection copy below
+    }
   }
   const area = document.createElement("textarea");
   area.value = text;

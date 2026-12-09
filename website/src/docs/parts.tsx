@@ -8,10 +8,10 @@ export function cx(...parts: Array<string | false | null | undefined>): string {
   return parts.filter(Boolean).join(" ");
 }
 
-/** An outbound link: a plain anchor, no referrer, no opener. */
+/** An outbound link: a plain anchor, no opener. The site it leads to is told this website's origin and nothing more (`Referrer-Policy` in `public/_headers`). */
 export function Ext(props: { href: string; className?: string; children: ReactNode }) {
   return (
-    <a href={props.href} rel="noreferrer noopener" className={props.className ?? "link"}>
+    <a href={props.href} rel="noopener" className={props.className ?? "link"}>
       {props.children}
     </a>
   );

@@ -9,6 +9,14 @@ import {
   checkCopyConfig,
   configOf,
   copyAccounts,
+  copyDesksRefusal,
+  COPY_HELP,
+  desksCapTitle,
+  DESKS_LIMIT_WHY,
+  MAX_COPYING_FOLLOWERS,
+  MAX_DESKS,
+  WS_PER_DESK,
+  WS_PER_IP,
   copyEventText,
   copyModes,
   copyRoleOf,
@@ -62,7 +70,7 @@ const summary = (address, extra = {}) => ({
   ...extra,
 });
 
-const message = (over = {}) => ({ t: "desks", desks: [summary(LEADER, { shown: true, name: "Main Desk" }), summary(ONE, { name: "Scalps" })], copy: null, max_desks: 8, ...over });
+const message = (over = {}) => ({ t: "desks", desks: [summary(LEADER, { shown: true, name: "Main Desk" }), summary(ONE, { name: "Scalps" })], copy: null, max_desks: 3, max_desks_why: "each desk holds 3 of the 10 WebSocket connections Hyperliquid allows one IP address", ...over });
 
 const copyStatus = (over = {}) => ({
   running: true,
@@ -77,7 +85,8 @@ const copyStatus = (over = {}) => ({
 
 test("the list is read as the core pushes it: the desk on screen first, a desk that did not answer by its reason, the copy's status", () => {
   const feed = parseDesks(message({ desks: [summary(LEADER, { shown: true, positions: [{ coin: "ETH", szi: "-0.5", upnl: 3.25 }] }), { address: ONE, name: "Scalps", shown: false, error: "no answer within 2 s" }], copy: copyStatus() }));
-  assert.equal(feed.max_desks, 8);
+  assert.equal(feed.max_desks, 3);
+  assert.equal(feed.max_desks_why, "each desk holds 3 of the 10 WebSocket connections Hyperliquid allows one IP address");
   assert.equal(feed.desks.length, 2);
   assert.deepEqual(feed.desks[0].positions, [{ coin: "ETH", szi: "-0.5", upnl: 3.25 }]);
   assert.equal(feed.desks[0].shown, true);
@@ -94,7 +103,8 @@ test("a message that is not a list is nothing, and a list with gaps is read with
   const feed = parseDesks({ desks: [null, 7, { name: "no address" }, { address: ONE }], copy: "nope" });
   assert.equal(feed.desks.length, 1);
   assert.equal(feed.copy, null);
-  assert.equal(feed.max_desks, 8, "the core's cap when it does not say");
+  assert.equal(feed.max_desks, 3, "the core's cap when it does not say");
+  assert.equal(feed.max_desks_why, DESKS_LIMIT_WHY, "and its reason");
   const row = feed.desks[0];
   assert.deepEqual([row.shown, row.exec_mode, row.active, row.account_value, row.positions, row.copy_lead], [false, "paper", 0, null, [], false]);
   // a size the core sends as a number is shown as text
@@ -129,8 +139,20 @@ test("saved accounts without a desk can be started, up to the cap; a desk that r
   assert.deepEqual(startable(saved, null).length, 3, "no list yet: all of them");
   assert.equal(startBlocker(feed), null);
   assert.equal(startBlocker(null), null);
-  const full = parseDesks({ desks: Array.from({ length: 8 }, (_, i) => summary(`0x${String(i + 1).padStart(40, "0")}`)), max_desks: 8 });
-  assert.equal(startBlocker(full), "At most 8 desks run at once: stop one in the desks list.");
+  // (v1.2.2) three desks, the one on screen included: each holds 3 WebSocket connections and Hyperliquid allows an IP address 10
+  assert.deepEqual([MAX_DESKS, WS_PER_DESK, WS_PER_IP, MAX_COPYING_FOLLOWERS], [3, 3, 10, 2]);
+  assert.ok(MAX_DESKS * WS_PER_DESK < WS_PER_IP, "one connection is left for kerf record or another tool");
+  assert.equal(DESKS_LIMIT_WHY, "each desk holds 3 of the 10 WebSocket connections Hyperliquid allows one IP address");
+  const full = parseDesks({ desks: Array.from({ length: 3 }, (_, i) => summary(`0x${String(i + 1).padStart(40, "0")}`)), max_desks: 3, max_desks_why: "each desk holds 3 of the 10 WebSocket connections Hyperliquid allows one IP address" });
+  assert.equal(startBlocker(full), "At most 3 desks run at once (each desk holds 3 of the 10 WebSocket connections Hyperliquid allows one IP address): stop one in the desks list.");
+  assert.equal(startBlocker(parseDesks({ desks: full.desks.slice(0, 2), max_desks: 3 })), null, "room for one more");
+  assert.equal(desksCapTitle(full), "At most 3 desks run at once, the one on screen included: each desk holds 3 of the 10 WebSocket connections Hyperliquid allows one IP address. KERF keeps to 9 so that one is left for kerf record or another tool on this machine.");
+  assert.equal(desksCapTitle(null), desksCapTitle(full), "the same words before the list is read");
+  // a copy needs a desk for the leader and one for every follower that is switched on: the core's refusal, word for word
+  assert.equal(copyDesksRefusal(0), null);
+  assert.equal(copyDesksRefusal(2), null);
+  assert.equal(copyDesksRefusal(3), "this copy has 3 followers switched on and needs 4 desks; at most 3 desks run at once (each desk holds 3 of the 10 WebSocket connections Hyperliquid allows one IP address): switch followers off until 2 are on");
+  assert.match(COPY_HELP.desks, /at most 3 desks run at once \(each desk holds 3 of the 10 WebSocket connections Hyperliquid allows one IP address\): the leader and 2 followers copy at a time/);
   const accounts = copyAccounts([{ name: "Scalps", address: ONE }], feed);
   assert.deepEqual(accounts.map((a) => [a.name, a.address]), [["Scalps", ONE], ["Main Desk", LEADER]]);
 });

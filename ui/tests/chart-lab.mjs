@@ -99,7 +99,11 @@ export async function glue(desk, index = 0) {
   return { frames, worst };
 }
 
-/** Counts the frames the page draws (`window.__frame`) and keeps every change of the plate of a held line with the frame it was seen in. */
+/**
+ * Counts the frames the page draws (`window.__frame`) and keeps every change of the plate of a held line with the frame it was seen in,
+ * and the frame in which each move of the held pointer reached the page (`window.__movesIn`): a lag counted from there is the page's own,
+ * with nothing in it of the time the test took to send the move.
+ */
 export async function recordFrames(desk, index = 0) {
   await desk.page.evaluate(
     (selector, n) => {
@@ -112,6 +116,13 @@ export async function recordFrames(desk, index = 0) {
         requestAnimationFrame(window.__tick);
       }
       window.__plates = [];
+      window.__movesIn = [];
+      if (!window.__moveWatch) {
+        window.__moveWatch = (event) => {
+          if (event.buttons & 1) window.__movesIn.push(window.__frame);
+        };
+        window.addEventListener("pointermove", window.__moveWatch, true);
+      }
       window.__plateWatch?.disconnect();
       const wrap = document.querySelectorAll(selector)[n];
       window.__plateWatch = new MutationObserver(() => window.__plates.push([window.__frame, wrap.dataset.chartPlate ?? ""]));
@@ -124,6 +135,8 @@ export async function recordFrames(desk, index = 0) {
 
 export const frameNow = (desk) => desk.page.evaluate(() => window.__frame);
 export const platesSeen = (desk) => desk.page.evaluate(() => window.__plates);
+/** The frame each move of the held pointer reached the page in, since `recordFrames`. */
+export const movesIn = (desk) => desk.page.evaluate(() => window.__movesIn);
 
 /** The mouse, moved to a point of the page with no button down (the answer of a bare move is not waited for: see browser.mjs). */
 export async function hover(desk, x, y) {

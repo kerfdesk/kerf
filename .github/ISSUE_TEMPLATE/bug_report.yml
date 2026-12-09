@@ -1,86 +1,57 @@
 name: Bug report
-description: Something KERF did wrong, or did not do.
+description: >-
+  Something KERF did wrong, or did not do. Do NOT paste private keys, tokens, the /?k= sign-in
+  link or wallet addresses.
 labels: ["bug"]
 body:
   - type: markdown
     attributes:
       value: |
-        Do not paste a private key, the contents of a `*.key`, `*.token` or `*.secret` file, or the
-        `/?k=<secret>` sign-in link. Account addresses are public; remove them if you prefer.
-        A vulnerability does not belong here: report it privately (see SECURITY.md).
-  - type: textarea
-    id: version
-    attributes:
-      label: Version
-      description: The output of `kerf build-info` (on Windows, type `kerf build-info` in a terminal next to kerf.exe).
-      render: text
-      placeholder: |
-        version=1.0.0
-        kind=release build
-        builder=0x...
-        repo=https://github.com/kerfdesk/kerf
-    validations:
-      required: true
-  - type: input
-    id: os
-    attributes:
-      label: Operating system
-      placeholder: Windows 11 23H2, Ubuntu 24.04, macOS 15 (Apple silicon)
-    validations:
-      required: true
-  - type: dropdown
-    id: network
-    attributes:
-      label: Network
-      options:
-        - mainnet
-        - testnet
-    validations:
-      required: true
+        **Do not paste secrets.** No private key, no API or MCP token, no contents of a `*.key`, `*.token` or `*.secret` file, no `/?k=<secret>` sign-in link, and no wallet address. Balances, positions and orders are not needed either.
+        "Report bug" in the desk fills in the mode and the version for you, and "Copy diagnostics" (Help, Setup or Ctrl+K) copies a report with all of that already removed.
+        A vulnerability does not belong here: report it privately at https://github.com/kerfdesk/kerf/security/advisories/new (see SECURITY.md).
   - type: dropdown
     id: mode
     attributes:
       label: Mode
+      description: Where it happened. Testnet and Mainnet mean a LIVE desk on that network; Paper is a paper desk on either.
       options:
-        - paper
-        - live
+        - Browser demo
+        - Paper
+        - Testnet
+        - Mainnet
     validations:
       required: true
   - type: input
-    id: market
+    id: version
     attributes:
-      label: Market and engine
-      description: The market (for example `xyz:NVDA`, `BTC`, `HYPE/USDC`) and what was running (Smart Maker, Pairs, Ladder, Passive TWAP, HIP-3 Guard, 1-click, an extension script).
+      label: KERF version, OS / browser
+      description: The version from Setup > About (or `kerf build-info`), then the operating system and, for the page, the browser.
+      placeholder: KERF 1.2.2 · Paper · Windows 11 · Chrome 143
     validations:
-      required: false
+      required: true
   - type: textarea
     id: steps
     attributes:
-      label: Steps to reproduce
-      description: What you did, in order, with the sizes and settings that matter.
+      label: Exact steps to reproduce
+      description: What you did, in order, with the market, the sizes and the settings that matter.
       placeholder: |
         1. Start `kerf run --network testnet --paper`
         2. ...
     validations:
       required: true
   - type: textarea
-    id: result
+    id: expected
     attributes:
-      label: What happened, and what you expected
+      label: Expected and actual behaviour
+      description: What you expected to happen, and what happened instead.
     validations:
       required: true
   - type: textarea
-    id: log
+    id: diagnostics
     attributes:
-      label: kerf.log lines
-      description: The lines of `kerf.log` (next to `kerf.toml`) around the time of the problem, and the rows of the Execution Log if they help. "Copy sanitized diagnostics" in Setup or Ctrl+K copies the desk's state without secrets.
-      render: text
+      label: Sanitized diagnostics, screenshots
+      description: Paste what "Copy diagnostics" copied (it holds no keys, tokens, addresses, balances, positions or orders), and attach screenshots if they help. Look a screenshot over before you attach it - it can show an address or a balance.
+      placeholder: Paste the diagnostics here, or drag screenshots in.
     validations:
-      required: true
-  - type: checkboxes
-    id: secrets
-    attributes:
-      label: No secrets
-      options:
-        - label: This report contains no private key, token, session secret or sign-in link.
-          required: true
+      required: false

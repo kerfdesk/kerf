@@ -8,7 +8,7 @@ import { cx, shortAddr } from "../../format";
 import { switchAccount } from "../../deskActions";
 import { explainError } from "../../errors";
 import { useStore } from "../../store";
-import { accountLine } from "../../unifiedAccount";
+import { accountLine, priorityNote } from "../../unifiedAccount";
 import { openConnectWizard, useConnectWizard } from "../../wizardStore";
 import { AccountsDialog } from "../AccountsPanel";
 import { CaretIcon, CheckIcon } from "./icons";
@@ -46,6 +46,8 @@ export function AccountSelector(props: { onSetup: () => void }) {
   const line = accountLine(account, spotUsdc);
   const modeLine = line?.text ?? null;
   const emptyNote = line?.note ?? null;
+  // (v1.2.2) a Unified or Portfolio Margin account gets no mempool priority on Hyperliquid: words only
+  const priority = modeLine ? priorityNote(account) : null;
   const agentOk = Boolean(hello.agent && hello.agent_approved);
   const agentState = !hello.agent ? "none" : agentOk ? "ok" : hello.agent_approved === false ? "pending" : "unknown";
   const agentWords = { none: "Not set up", ok: "Approved on chain", pending: "Not approved yet", unknown: "Approval not verified yet" }[agentState];
@@ -158,6 +160,11 @@ export function AccountSelector(props: { onSetup: () => void }) {
           {emptyNote && (
             <div role="note" className="border-b border-line px-3 py-1.5 text-2xs text-amber" data-perps-empty>
               {emptyNote}
+            </div>
+          )}
+          {priority && (
+            <div role="note" className="border-b border-line px-3 py-1.5 text-2xs text-amber" title={priority.full} data-mode-priority>
+              {priority.short}
             </div>
           )}
           {hello.accounts.length === 0 && <div className="px-3 py-2 text-2xs text-fg-faint">No saved accounts yet. Add one in Setup.</div>}

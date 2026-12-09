@@ -33,7 +33,7 @@ const STALE_GRACE_MS: u64 = 120_000;
 const RETRY_FIRST_MS: u64 = 30_000;
 /// One read of the exchange, at most.
 const READ_DEADLINE: Duration = Duration::from_secs(15);
-/// What a read costs of the address's REST weight: `referral` and `userFees`, 20 each.
+/// What a read costs of the IP address's REST weight: `referral` and `userFees`, 20 each.
 const READ_WEIGHT: u32 = 40;
 /// The reads wait this long after the exchange answered 429 to anything of this desk.
 const YIELD_AFTER_429_MS: u64 = 60_000;

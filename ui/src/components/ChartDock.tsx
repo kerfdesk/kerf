@@ -22,7 +22,9 @@ import { sizeUsdOf } from "../plan";
 import { tradingViewUrl } from "../external";
 import { FLOW_VIEWS, NO_FLOW, formatFlow, parseFlow, type FlowChoice, type FlowViewId } from "../flow";
 import { ANALYSIS_TOOLS } from "../analysis";
+import { recordClientIssue, withoutRecording } from "../diagnostics.ts";
 import { cx, fmtSizeUsd, fmtTickPx } from "../format";
+import { frameOver, newFitSettle, settleHeight, unsettledNote } from "../fitSettle.ts";
 import { ladderLevels } from "../ladder";
 import { oneClickPlaced } from "../notices";
 import { chartCellsPref, chartFlowPref, chartLayoutPref, drawStylesPref, rrRiskPref, whaleMinUsdPref } from "../deskPrefs";
@@ -1219,6 +1221,8 @@ function CellHeader(props: { index: number; coin: string; selected: string; inte
 function Fit(props: { className?: string; children: (height: number) => ReactNode }) {
   const [box, setBox] = useState<HTMLDivElement | null>(null);
   const [height, setHeight] = useState(0);
+  // the heights taken straight after a render in this frame (../fitSettle.ts)
+  const settle = useRef({ state: newFitSettle(), frame: 0, said: false });
   useLayoutEffect(() => {
     if (!box) return;
     const observer = new ResizeObserver(() => setHeight(box.clientHeight));
@@ -1226,10 +1230,30 @@ function Fit(props: { className?: string; children: (height: number) => ReactNod
     return () => observer.disconnect();
   }, [box]);
   // and after each render of its own: what gives the box another height in this very commit (the card asking for the room of a drawing's panel)
-  // reaches the chart before the paint, not a frame later through the observer (for that frame the candles were as short as the old room left them)
+  // reaches the chart before the paint, not a frame later through the observer (for that frame the candles were as short as the old room left them).
+  // Each new height is a render before the paint, so a frame takes only a few: a box whose height answers to the chart's (v1.2.1: React error #185,
+  // "Maximum update depth exceeded", and the whole Smart Maker & Ladder tab went with it) gets the least height it had, and the observer the next word
   useLayoutEffect(() => {
-    if (box) setHeight(box.clientHeight);
+    if (!box) return;
+    const own = settle.current;
+    const held = own.state.held;
+    const next = settleHeight(own.state, height, box.clientHeight, performance.now());
+    if (own.state.taken.length > 0 && !own.frame) {
+      own.frame = requestAnimationFrame(() => {
+        own.frame = 0;
+        frameOver(own.state);
+      });
+    }
+    if (own.state.held && !held && !own.said) {
+      // said once for a box, into the desk's report as well: what made the box go back and forth is worth knowing
+      own.said = true;
+      const note = unsettledNote(own.state.taken, { scrollbarX: box.offsetHeight - box.clientHeight, scrollbarY: box.offsetWidth - box.clientWidth, overflowX: box.scrollWidth - box.clientWidth, overflowY: box.scrollHeight - box.clientHeight }, { width: window.innerWidth, height: window.innerHeight, pixelRatio: window.devicePixelRatio });
+      recordClientIssue("warning", note);
+      withoutRecording(() => console.warn(`KERF: ${note}`));
+    }
+    if (next !== null) setHeight(next);
   });
+  useEffect(() => () => cancelAnimationFrame(settle.current.frame), []);
   // the box's own padding (pb-1 and pt-0.5, 6 px) is not room for the chart
   return (
     <div ref={setBox} className={cx("min-h-0 overflow-auto", props.className)} data-chart-fit>

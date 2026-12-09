@@ -59,7 +59,7 @@ export const SETUP_CONTROLS: readonly SetupControl[] = [
   control("mainnet-lock", "account", "advanced", "Mainnet LIVE lock", "The lock that keeps a mainnet desk in PAPER: allow_mainnet_live in kerf.toml, switched from here with no restart.", "allow_mainnet_live kerf.toml config unlock lock mainnet live script"),
   control("start-flags", "account", "advanced", "Start flags", "The flags the desk can be started with, as lines to copy: the network, PAPER, the reference feeds, the browser, no window.", "command line flags --network --paper --allow-reference-feeds --browser --headless start run cli"),
   control("api-tokens", "account", "advanced", "API and MCP tokens", "Where the tokens of the local automation API and of the MCP server are: on the Feeds & MCP tab.", "token tokens bearer automation api mcp read trade scope secret"),
-  control("config-folder", "account", "advanced", "Config file and diagnostics", "Where kerf.toml is, a button that opens its folder, and the sanitized report for a bug ticket.", "kerf.toml config path folder open file manager diagnostics report bug"),
+  control("config-folder", "account", "advanced", "Config file and diagnostics", "Where kerf.toml is, a button that opens its folder, and the sanitized report for a bug ticket, and Report bug.", "kerf.toml config path folder open file manager diagnostics report bug issue github"),
   // Risk & Execution
   control(
     "tilt-guard",
@@ -106,7 +106,7 @@ export const SETUP_CONTROLS: readonly SetupControl[] = [
   control("quick-start", "feeds", "basic", "Python starter client", "A ready Python client for the local automation API, copied in one click: it reads the token file, places a Smart Maker intent in PAPER, polls it, cancels it, pauses and flattens. Standard library only.", "python client example script bot headless daemon intents quick start copy kerf_client automation api curl"),
   control("webhook", "feeds", "advanced", "Signed webhook", "A webhook that takes signed requests from your own programs (HMAC-SHA256, a replay window).", "hook secret signature hmac replay window curl"),
   control("mcp", "feeds", "basic", "MCP server", "A local MCP server so an AI assistant can read the desk. No tool can place, change or cancel an order.", "mcp ai assistant claude model context protocol server tools token audit inspector", false),
-  control("diagnostics", "feeds", "advanced", "Copy sanitized diagnostics", "Copies a report for a bug ticket: version, OS, network, connection state, the last engine errors. Never keys, addresses or balances.", "bug report support debug copy errors"),
+  control("diagnostics", "feeds", "advanced", "Copy sanitized diagnostics", "Copies a report for a bug ticket: version, OS, network, connection state, the last engine errors. Never keys, addresses or balances. Report bug opens the bug form with the version and the mode filled in.", "bug report support debug copy errors report bug issue github form"),
   control("about", "feeds", "basic", "About KERF", "The version, the config file, the documentation, the releases and the source of the code that signs.", "version config path docs releases github source license"),
   control("quit", "feeds", "advanced", "Quit engine", "Cancels KERF's working orders and closes the local engine. Exchange stop orders stay on Hyperliquid.", "exit close shutdown stop engine"),
 ];

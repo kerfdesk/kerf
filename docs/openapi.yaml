@@ -1,7 +1,7 @@
 openapi: 3.1.0
 info:
   title: KERF Local Extensions & Automation API
-  version: 1.2.1
+  version: 1.2.2
   summary: Local REST and WebSocket API for programs on the same computer as KERF (schema kerf.ext.v1).
   description: |
     Lets a program on this computer (a signal bot, a TradingView bridge, a screener, a
@@ -116,7 +116,7 @@ paths:
                 ok: true
                 data:
                   schema: kerf.ext.v1
-                  version: 1.2.1
+                  version: 1.2.2
                   network: testnet
                   exec_mode: paper
                   scope: read
@@ -1293,7 +1293,13 @@ paths:
         `409 client_id_conflict`. An intent the desk refused is forgotten: send it again.
 
         While PAUSE BOTS holds the API every intent answers `409 bots_paused`, a chase exit
-        included (use `POST /emergency/flatten-all` to get out).
+        included (use `POST /emergency/flatten-all` to get out); the `message` ends with why
+        the hold is on, and `GET /intents` carries it as `pause`.
+
+        Right after a switch to LIVE, until the desk has read the account's positions and open
+        orders and made its start-up check (usually well under a second), an intent that opens
+        something answers `503 starting_up`: send it again. `GET /intents` carries the check
+        as `startup` (`pending` with what it waits for, then what it found).
 
         A refusal of a well-formed intent (anything after the checks of the body) is also
         published as an `intent` event with `event: refused`, with the code and the reason.
@@ -1541,6 +1547,14 @@ paths:
         the stale-data guard or the HIP-3 Guard getting a market back. The page's PAUSE BOTS
         button is the same. It shows as `bots.paused` in `GET /state`, `paused` in
         `GET /capabilities` and as a `bots` event. No body; pausing twice is one pause.
+
+        A hold always carries its reason, as `pause`: here, in `GET /intents`, in `bots.pause`
+        of `GET /state`, in the `bots` event, at the end of the `message` of every
+        `409 bots_paused`, and in the `reason` of each intent it holds. `reason` is
+        `requested` (this endpoint or the page's button), `startup_check` (the desk went LIVE
+        onto an account that already held a position, a resting order or a stop: compare, then
+        resume), `kill_switch` (CANCEL ALL / FLATTEN ALL) or `agent_gone` (Hyperliquid no
+        longer accepts the agent wallet). The desk itself never resumes: `/resume` does.
       x-kerf-bucket: trade
       security:
         - tradeToken: []
@@ -1555,7 +1569,11 @@ paths:
                 $ref: '#/components/schemas/PauseResponse'
               example:
                 ok: true
-                data: { paused: true, held: 3, pulled_ladders: 1 }
+                data:
+                  paused: true
+                  held: 3
+                  pulled_ladders: 1
+                  pause: { reason: requested, text: "PAUSE BOTS was asked for (the BOTS chip of the desk's page, or POST /pause)", since_ms: 1765272543000 }
         '401':
           $ref: '#/components/responses/Unauthorized'
         '403':
@@ -1586,7 +1604,7 @@ paths:
                 $ref: '#/components/schemas/PauseResponse'
               example:
                 ok: true
-                data: { paused: false, held: 0, pulled_ladders: 0 }
+                data: { paused: false, held: 0, pulled_ladders: 0, pause: null }
         '401':
           $ref: '#/components/responses/Unauthorized'
         '403':
@@ -1642,6 +1660,21 @@ paths:
         for stragglers). A market a pair is still closing is swept once that pair is done; what
         pairs still hold 30 s later is raised as an alert. No body. Not limited by the cap or
         `allowed_coins`.
+
+        It closes what **Hyperliquid shows on the account** (`clearinghouseState` of every
+        dex), not only what this desk opened: a position from another app, or from before the
+        desk started, is closed like its own.
+
+        The answer says what the run found, not only what it cancelled (`engines` and
+        `orders` count cancels and say nothing of positions). It waits - at most 4 s - until
+        every dex has been read since the press and the first closing round has gone:
+        `state` is `closing` (`closes` lists each position a reduce-only close was sent for),
+        `flat` (read, nothing there) or `positions_open` (read, a position shown, no close sent
+        for it yet), with `message` in words. When Hyperliquid has not answered the account
+        read in that time the answer is **`503 account_unread`**, never a plain success: the
+        orders are cancelled and the run stays open - it asks again every 2 s, closes what the
+        answer shows, and ends as UNVERIFIED after 20 s - but what the account holds is
+        unknown. Follow it in `flatten` of `GET /state` (`running`, then `last`).
       x-kerf-bucket: trade
       security:
         - tradeToken: []
@@ -1657,9 +1690,18 @@ paths:
               example:
                 ok: true
                 data:
-                  engines: 2
-                  orders: 1
-                  pairs_closing: 1
+                  engines: 0
+                  orders: 0
+                  pairs_closing: 0
+                  state: closing
+                  account_read: true
+                  unread_dexs: []
+                  closes: [{ coin: ETH, szi: "0.0083" }]
+                  positions_open: [{ coin: ETH, szi: "0.0083" }]
+                  rounds_sent: 1
+                  refused_429: 0
+                  waited_ms: 412
+                  message: "the account was read after the press: closing ETH 0.0083 with reduce-only IOC orders. Still open as last read: ETH 0.0083"
         '401':
           $ref: '#/components/responses/Unauthorized'
         '403':
@@ -1668,6 +1710,38 @@ paths:
           $ref: '#/components/responses/Disabled'
         '429':
           $ref: '#/components/responses/RateLimited'
+        '503':
+          description: |
+            `account_unread`: the orders are cancelled and the run is open, but Hyperliquid has
+            not answered the account read within 4 s. The positions are unknown, not closed.
+            `data` carries the fields of a success with `state: unverified`.
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [ok, error, data]
+                properties:
+                  ok:
+                    type: boolean
+                    const: false
+                  error:
+                    $ref: '#/components/schemas/Error'
+                  data:
+                    $ref: '#/components/schemas/FlattenAllResult'
+              example:
+                ok: false
+                error:
+                  code: account_unread
+                  message: "orders are cancelled, but Hyperliquid has not answered the account read in 4012 ms (Hyperliquid's own perps): the positions are UNKNOWN, not closed. The run stays open - it asks again every 2 s, closes what the answer shows, and ends as UNVERIFIED after 20 s without one. Watch the FLATTEN strip (`flatten` in the state) and check the account on Hyperliquid"
+                  hint: "do not take the account for flat: poll GET /api/ext/v1/state (`flatten.running`, then `flatten.last`) and the positions, or ask Hyperliquid; a second POST is allowed and starts the run again"
+                data:
+                  engines: 0
+                  orders: 0
+                  pairs_closing: 0
+                  state: unverified
+                  account_read: false
+                  unread_dexs: [""]
+                  closes: []
 components:
   securitySchemes:
     readToken:
@@ -2202,7 +2276,7 @@ components:
       enum: [info, warn]
     ErrorCode:
       type: string
-      enum: [bad_request, unknown_intent, unsupported_parameter, unauthorized, browser_refused, insufficient_scope, extension_cap, coin_not_allowed, disabled, not_found, intent_not_found, method_not_allowed, payload_too_large, unknown_market, refused, signal_id_conflict, signal_in_progress, client_id_conflict, bots_paused, rate_limited, too_many_streams, internal]
+      enum: [bad_request, unknown_intent, unsupported_parameter, unauthorized, browser_refused, insufficient_scope, extension_cap, coin_not_allowed, disabled, not_found, intent_not_found, method_not_allowed, payload_too_large, unknown_market, refused, signal_id_conflict, signal_in_progress, client_id_conflict, bots_paused, starting_up, account_unread, rate_limited, too_many_streams, internal]
       description: |
         | Status | Code | When |
         | --- | --- | --- |
@@ -2224,7 +2298,9 @@ components:
         | 409 | `signal_id_conflict` | a `signal_id` reused within 10 minutes for a different body |
         | 409 | `signal_in_progress` | the first request with this `signal_id` is still running |
         | 409 | `client_id_conflict` | a `client_id` reused for a different intent |
-        | 409 | `bots_paused` | PAUSE BOTS holds the API: new intents, signals that open something and tasks are refused (closes, cancels and flatten are not) |
+        | 409 | `bots_paused` | PAUSE BOTS holds the API: new intents, signals that open something and tasks are refused (closes, cancels and flatten are not). `message` ends with why the hold is on |
+        | 503 | `starting_up` | the desk has just gone LIVE and its start-up check is not made yet (it is still reading the account's positions and open orders): nothing new starts. Send it again in a moment; closes, cancels and flatten are not held |
+        | 503 | `account_unread` | FLATTEN ALL: the orders are cancelled and the run is open, but Hyperliquid has not answered the account read within 4 s, so the positions are unknown, not closed. `data` carries the fields of a success |
         | 429 | `rate_limited` | the request bucket (with `Retry-After`) or the desk's rate guard |
         | 429 | `too_many_streams` | 16 stream connections are open already |
         | 500 | `internal` | a poisoned lock inside KERF (should never happen) |
@@ -2260,7 +2336,7 @@ components:
           type: string
           description: KERF's version.
           examples:
-            - 1.2.1
+            - 1.2.2
         network:
           $ref: '#/components/schemas/Network'
         exec_mode:
@@ -2955,6 +3031,18 @@ components:
           description: Order actions assembled through CertifiedOrderBatch this session (every placement is).
         bots:
           $ref: '#/components/schemas/Bots'
+        startup:
+          $ref: '#/components/schemas/StartupCheck'
+        flatten:
+          type: object
+          description: |
+            FLATTEN ALL as the desk's page shows it: the policy (`mode`, `slippage_cap_pct`),
+            `running` (the run in progress: `started_ms`, `running_ms`, `rounds_sent`,
+            `refused_429`; null without one), `last` (how the last run ended: `state` is
+            `flat`, `residual`, `dust` or `unverified`; `refused_429` is how many of its closes
+            Hyperliquid answered with HTTP 429), `residual` (positions a run left open) and
+            `unread_dexs` (dexes the last run could not read: a position there is unknown, not
+            closed).
         account:
           $ref: '#/components/schemas/Account'
     StateResponse:
@@ -3615,7 +3703,7 @@ components:
             maker_fills: { type: integer }
         exits:
           type: object
-          description: Fills of its exchange stop-loss and take-profits, and a ladder's take-profits.
+          description: Fills of its exchange stop-loss and take-profits, and a ladder's take-profits. For a `chase_exit` (since 1.2.2) its own fills, every one of which closes; they are counted in `filled_usd`, `avg_px` and `fees` too.
           required: [fills, sz, avg_px]
           properties:
             fills: { type: integer }
@@ -3685,6 +3773,10 @@ components:
           properties:
             paused:
               type: boolean
+            pause:
+              $ref: '#/components/schemas/PauseNote'
+            startup:
+              $ref: '#/components/schemas/StartupCheck'
             intents:
               type: array
               items:
@@ -3698,6 +3790,8 @@ components:
           type: boolean
         paused:
           type: boolean
+        pause:
+          $ref: '#/components/schemas/PauseNote'
         headless:
           type: boolean
           description: The desk shows nothing of its own (`--headless`).
@@ -3727,6 +3821,73 @@ components:
             pulled_ladders:
               type: integer
               description: Ladders whose entries were pulled (they cannot be put back).
+            pause:
+              $ref: '#/components/schemas/PauseNote'
+    PauseNote:
+      description: Why PAUSE BOTS is on; null while the bots run.
+      oneOf:
+        - type: object
+          required: [reason, text, since_ms]
+          properties:
+            reason:
+              type: string
+              enum: [requested, startup_check, kill_switch, agent_gone]
+              description: |
+                `requested`: the page's button or `POST /pause`. `startup_check`: the desk went
+                LIVE onto an account that already held a position, a resting order or an
+                exchange stop. `kill_switch`: CANCEL ALL or FLATTEN ALL was pressed.
+                `agent_gone`: Hyperliquid no longer accepts the agent wallet.
+            text:
+              type: string
+              description: The same in words, with what was found.
+            since_ms:
+              type: [integer, 'null']
+        - type: 'null'
+    StartupCheck:
+      description: |
+        The start-up check of a LIVE desk: what Hyperliquid already held for the account when
+        the desk came up. Null in PAPER and before the first look. While the desk is still
+        reading the account it is `{ pending: true, waiting_for: [...], since_ms }` and an
+        intent that opens something answers `503 starting_up`. What this session placed
+        itself is not counted.
+      oneOf:
+        - type: object
+          required: [pending, waiting_for, since_ms]
+          properties:
+            pending:
+              type: boolean
+              const: true
+            waiting_for:
+              type: array
+              description: What has not been read yet, in words ("the open orders", "the positions on ...").
+              items:
+                type: string
+            since_ms:
+              type: integer
+        - type: object
+          required: [t_ms, positions, orders, stops, interrupted, bots_paused, clean]
+          properties:
+            t_ms:
+              type: integer
+            waited_ms:
+              type: integer
+              description: From the start of the desk's core to the check.
+            positions:
+              type: integer
+            orders:
+              type: integer
+              description: Resting orders that were there before this session (exchange stops apart).
+            stops:
+              type: integer
+            interrupted:
+              type: integer
+              description: Saved tasks of the last session shown as interrupted.
+            bots_paused:
+              type: boolean
+              description: The check put the automation API on PAUSE BOTS (`pause.reason` is `startup_check`).
+            clean:
+              type: boolean
+        - type: 'null'
     IntentData:
       type: object
       description: |
@@ -4215,13 +4376,68 @@ components:
           $ref: '#/components/schemas/CancelAllResult'
     FlattenAllResult:
       type: object
-      required: [engines, orders, pairs_closing]
+      required: [engines, orders, pairs_closing, state, account_read, closes, message]
       properties:
         engines:
           type: integer
+          description: Engines stopped by the press. Says nothing of positions.
         orders:
           type: integer
+          description: Other resting orders cancelled by the press. Says nothing of positions.
         pairs_closing:
+          type: integer
+        state:
+          type: string
+          enum: [closing, flat, positions_open, unverified]
+          description: |
+            What the run found once the account was read after the press: `closing` (a
+            reduce-only close went out for each of `closes`, or pairs close their legs),
+            `flat` (nothing there), `positions_open` (a position is shown and no close was
+            sent for it yet: it waits for a fresh read or for a pair, or it is under the $10
+            minimum order), `unverified` (the account was not read in time: answered as
+            `503 account_unread`).
+        message:
+          type: string
+          description: The same in words.
+        account_read:
+          type: boolean
+          description: Every dex of the account has answered since the press.
+        account_known:
+          type: boolean
+          description: At the press - every dex had been read at least once by this session.
+        unread_dexs:
+          type: array
+          description: The dexes that have not answered since the press ("" is Hyperliquid's own perps).
+          items:
+            type: string
+        positions_at_press:
+          type: array
+          description: The positions the desk knew of when FLATTEN ALL was pressed.
+          items:
+            $ref: '#/components/schemas/FlattenPosition'
+        closes:
+          type: array
+          description: Every position this run sent a reduce-only close for, as it stood then.
+          items:
+            $ref: '#/components/schemas/FlattenPosition'
+        positions_open:
+          type: array
+          description: The positions still shown when the answer was made (as last read).
+          items:
+            $ref: '#/components/schemas/FlattenPosition'
+        rounds_sent:
+          type: integer
+        refused_429:
+          type: integer
+          description: |
+            Closes of this run Hyperliquid answered with HTTP 429 so far (the REST limit of the IP
+            address, 1200 of weight a minute shared by every program behind it). Such an order
+            never reached the book: its round is not spent, and the close is sent again as the
+            limit lets it through, for up to 60 s after the press. 0 on an ordinary run.
+        waited_ms:
+          type: integer
+          description: How long this answer waited for the account.
+        epoch:
           type: integer
         spot_kept:
           type: integer
@@ -4240,6 +4456,15 @@ components:
                 type: number
               value_usd:
                 type: number
+    FlattenPosition:
+      type: object
+      required: [coin, szi]
+      properties:
+        coin:
+          type: string
+        szi:
+          type: string
+          description: The signed size (negative is short).
     FlattenAllResponse:
       type: object
       required: [ok, data]

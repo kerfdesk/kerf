@@ -383,7 +383,7 @@ test("the built files: /docs and /docs/ are files of their own (200 with no redi
   assert.ok(!nested.includes("data:"), "no data: URI");
   const rules = parseHeaders(readFileSync(path.join(DIST, "_headers"), "utf8"));
   const csp = headersFor(rules, "/docs").get("content-security-policy");
-  assert.ok(csp?.includes("default-src 'none'") && csp.includes("connect-src 'none'"));
+  assert.ok(csp?.includes("default-src 'none'") && csp.includes("connect-src 'self' https://cloudflareinsights.com;"));
   for (const address of ["/docs", "/docs/", "/", "/demo"]) {
     const given = await fetch(`${host.origin}${address}`, { redirect: "manual" });
     assert.equal(given.status, 200, address);

@@ -20,6 +20,7 @@ import { resumeRules, useShieldStatus } from "./ShieldChip";
 import { Banner } from "./header/Banner";
 import { LockIcon, WarnIcon } from "./header/icons";
 import { Modal } from "./header/Modal";
+import { CopyDiagnosticsButton, ReportBugButton } from "./ReportBugButton";
 import { dismissToast, DISMISS_SIZE, LANE_WIDTH, placeDismiss, planToasts, toastError, useToasts, type Box, type Toast, type ToastPlan, type ToastTone } from "../toast";
 
 /**
@@ -499,7 +500,20 @@ export function HotkeysOverlay(props: { onClose: () => void; popout?: boolean })
   const labs = useLabs();
   const { sections, unbound } = helpSections(bindings, props.popout === true, labs);
   return (
-    <Modal title="Keyboard shortcuts" onClose={props.onClose} width={680} focusFirst="close" dataAttr="data-hotkey-help">
+    <Modal
+      title="Keyboard shortcuts"
+      onClose={props.onClose}
+      width={680}
+      focusFirst="close"
+      dataAttr="data-hotkey-help"
+      footer={
+        <>
+          <span className="mr-auto text-2xs text-fg-dim">Found a bug?</span>
+          <ReportBugButton />
+          <CopyDiagnosticsButton />
+        </>
+      }
+    >
       <div className="space-y-3">
         {sections.map((section, index) => {
           const trades = section.group === "Trading" || section.group === "Positions";

@@ -2,10 +2,10 @@ import { Fragment, useEffect, useRef, useState } from "react";
 import type { ReactNode } from "react";
 import { repoFile } from "../config";
 
-/** An outbound link: a plain anchor, no referrer, no opener. */
+/** An outbound link: a plain anchor, no opener. The site it leads to is told this website's origin and nothing more (`Referrer-Policy` in `public/_headers`). */
 export function Ext(props: { href: string; className?: string; children: ReactNode; label?: string }) {
   return (
-    <a href={props.href} rel="noreferrer noopener" className={props.className} aria-label={props.label}>
+    <a href={props.href} rel="noopener" className={props.className} aria-label={props.label}>
       {props.children}
     </a>
   );

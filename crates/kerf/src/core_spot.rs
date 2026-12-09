@@ -21,7 +21,7 @@ const FUNDING_SAMPLES: usize = 1_440;
 /// The average is shown once a quarter of an hour has been sampled.
 const FUNDING_AVG_MIN_SAMPLES: usize = 15;
 /// The settled funding of the linked perps is read for the last day, a minute after the start and
-/// every hour, for at most this many perps: one `fundingHistory` request each (21 of the
+/// every hour, for at most this many perps: one `fundingHistory` request each (21 of the IP
 /// address's 1200 of REST weight a minute with its day of rows), one every 12 s - 105 a minute at
 /// most. Up to the first live run of v1.2.0 the round went out at the start, 300 ms apart: on
 /// mainnet's thirteen linked perps 273 of weight in four seconds, on top of the start's own reads.
@@ -34,6 +34,13 @@ pub(super) const FUNDING_HISTORY_START_AFTER_MS: u64 = 60_000;
 /// One read with its day of rows, and for how many turns a read waits while the minute is heavy.
 const FUNDING_HISTORY_WEIGHT: u32 = 21;
 const FUNDING_HISTORY_MAX_WAITS: u32 = 10;
+/// Live: a carry counts the margin of its perp leg at the account's leverage as Hyperliquid has
+/// it, read (`activeAssetData`) or confirmed (`updateLeverage`) not longer ago than this. The
+/// preview asks again once the reading is half that old, so an open form does not get there;
+/// while no answer comes it asks every 3 s at most.
+pub(super) const CARRY_LEVERAGE_MAX_AGE_MS: u64 = 120_000;
+pub(super) const CARRY_LEVERAGE_REFRESH_MS: u64 = CARRY_LEVERAGE_MAX_AGE_MS / 2;
+pub(super) const CARRY_LEVERAGE_RETRY_MS: u64 = 3_000;
 const BALANCE_UNKNOWN: &str = "the spot balance has not been read yet - retrying shortly";
 const BALANCE_AFTER_FILL: &str =
     "the spot balance is being read again after a fill - the sell waits for it";
@@ -820,10 +827,81 @@ impl Core {
         }
     }
 
+    /// The leverage a carry counts the margin of its perp leg at, and whose it is: the paper
+    /// session's (`"paper"`), or the account's own as Hyperliquid has it (`"account"`). Live, a
+    /// perp whose leverage the exchange has not told the desk in the last two minutes has none:
+    /// the ticket's default (10x at most) is a guess, and a carry sized on a guess buys the spot
+    /// and has its short refused for margin (the acceptance run of v1.2.2: 4x on the account,
+    /// 10x in the preview). `Err`: why there is none, as the preview and START say it.
+    pub(super) fn carry_leverage(
+        &self,
+        perp: &str,
+        now: u64,
+    ) -> Result<(u32, &'static str), String> {
+        if self.exec_mode != ExecMode::Live {
+            return Ok((self.leverage_of(perp).0.value.max(1), "paper"));
+        }
+        let known = self
+            .leverage
+            .get(perp)
+            .zip(self.leverage_known_ms.get(perp))
+            .map(|(setting, at)| (setting.value.max(1), now.saturating_sub(*at)));
+        let failed = self
+            .leverage_ask
+            .get(perp)
+            .and_then(|(_, error)| error.as_deref());
+        match (known, failed) {
+            (Some((value, age)), _) if age <= CARRY_LEVERAGE_MAX_AGE_MS => Ok((value, "account")),
+            (_, Some(error)) => Err(format!(
+                "The account's leverage on {perp} could not be read from Hyperliquid ({error}): the perp margin of a carry is counted at it, so nothing starts until it is read - the desk asks again"
+            )),
+            (Some((_, age)), None) => Err(format!(
+                "The account's leverage on {perp} was last read from Hyperliquid {} min ago and is being read again: the perp margin of a carry is counted at it - START opens once it is read",
+                age / 60_000
+            )),
+            (None, None) => Err(format!(
+                "The account's leverage on {perp} is being read from Hyperliquid: the perp margin of a carry is counted at it - START opens once it is read"
+            )),
+        }
+    }
+
+    /// Whether a carry's perp is due a read of its leverage: the desk has none, or the one it
+    /// has is a minute old; and the last one was not asked for in the last 3 s.
+    pub(super) fn carry_leverage_due(&self, perp: &str, now: u64) -> bool {
+        let fresh = self.leverage.contains_key(perp)
+            && self
+                .leverage_known_ms
+                .get(perp)
+                .is_some_and(|at| now.saturating_sub(*at) < CARRY_LEVERAGE_REFRESH_MS);
+        let asked = self
+            .leverage_ask
+            .get(perp)
+            .is_some_and(|(at, _)| now.saturating_sub(*at) < CARRY_LEVERAGE_RETRY_MS);
+        !fresh && !asked
+    }
+
+    /// Live: asks Hyperliquid for the account's leverage on a carry's perp when it is due
+    /// (`carry_leverage_due`). The preview and START call it: they are what counts a margin at it.
+    /// The reason of a read that failed stays until the next one is answered.
+    pub(super) fn carry_leverage_wanted(&mut self, perp: &str, now: u64) {
+        if self.exec_mode != ExecMode::Live
+            || !self.universe.get(perp).is_some_and(|m| !m.is_spot())
+            || !self.carry_leverage_due(perp, now)
+            || !self.read_leverage(perp)
+        {
+            return;
+        }
+        self.leverage_ask
+            .entry(perp.to_string())
+            .or_insert((now, None))
+            .0 = now;
+    }
+
     /// What a carry of `usd` per leg needs and costs right now, and whether the account can pay
     /// for it. Both legs trade the same base quantity on the coarser lot of the two; the spot is
     /// bought with spot USDC (its fee is taken from the tokens), the perp short is margined at the
-    /// market's leverage setting.
+    /// account's leverage for the perp (`carry_leverage`): without one there is no margin to
+    /// count, and the plan says why instead of whether the funds are enough.
     pub(super) fn carry_plan(&self, spot: &str, perp: &str, usd: f64) -> Result<CarryPlan, String> {
         self.carry_legs_check(spot, perp)?;
         if !(usd.is_finite() && usd > 0.0) {
@@ -846,8 +924,12 @@ impl Core {
         );
         let base = to_f64(base_sz);
         let (spot_usd, perp_usd) = (base * spot_mid, base * perp_mid);
-        let leverage = self.leverage_of(perp).0.value.max(1);
-        let perp_margin_usd = perp_usd / f64::from(leverage);
+        let (leverage, perp_margin_usd, leverage_source, unread) = match self
+            .carry_leverage(perp, now_ms())
+        {
+            Ok((value, source)) => (Some(value), Some(perp_usd / f64::from(value)), source, None),
+            Err(why) => (None, None, "unread", Some(why)),
+        };
         let (balance, account_mode) = self.carry_balance();
         let reason = if base_sz.is_zero() || spot_usd.min(perp_usd) < MIN_ORDER_NOTIONAL {
             Some(format!(
@@ -855,8 +937,10 @@ impl Core {
                 px::wire(base_sz),
                 spot_market.base
             ))
+        } else if let Some(margin) = perp_margin_usd {
+            balance.carry_funds(spot_usd, margin).err()
         } else {
-            balance.carry_funds(spot_usd, perp_margin_usd).err()
+            unread
         };
         let quote = self
             .carry_inputs(spot, perp)
@@ -869,6 +953,7 @@ impl Core {
             "spot_usd": spot_usd,
             "perp_margin_usd": perp_margin_usd,
             "leverage": leverage,
+            "leverage_source": leverage_source,
             "account_mode": account_mode,
             "spot_usdc_available": balance.spot_usdc_available,
             "perps_available": balance.perps_available,
@@ -2359,6 +2444,225 @@ mod tests {
                 .split(',')
                 .all(|cell| !cell.starts_with(['=', '+', '@', '\t']))),
             "{csv}"
+        );
+    }
+
+    /// (v1.2.2) LIVE, a Unified account with $12.27 free, its leverage on the perp 4x on
+    /// Hyperliquid. Up to the acceptance run of this version the desk read a market's leverage
+    /// only when the market was selected in the asset header; until then the preview of a carry
+    /// counted the short's margin at the ticket's default (10x at most), called the funds enough
+    /// and START passed. Now a live carry has no leverage until the exchange has told one: the
+    /// preview names no margin and says why, START is refused with the same sentence, and with
+    /// the 4x read the same carry is short by $1.38.
+    #[test]
+    fn live_carry_counts_its_margin_at_the_leverage_read_from_the_exchange() {
+        let (mut core, _rx) = spot_core();
+        core.exec_mode = ExecMode::Live;
+        let spot = json!({ "balances": [{ "coin": "USDC", "token": 0, "total": "12.27", "hold": "0.0", "entryNtl": "0.0" }] });
+        core.balance = Some(hl_core::account::aggregate(
+            AccountMode::Unified,
+            &[],
+            Some(&spot),
+        ));
+        let read = |core: &mut Core, value: u32, requested_ms: u64| {
+            core.handle(CoreMsg::LeverageRead {
+                coin: "SOAK0".into(),
+                setting: LeverageSetting { value, cross: true },
+                requested_ms,
+            })
+        };
+        // the ticket still has its default for the market; the carry does not take it
+        assert_eq!(core.leverage_of("SOAK0").1, "default");
+        // $11 a leg is 1.09 of the token: $10.92 on spot, $10.90 on the perp
+        let unread = core.carry_preview("@1", "SOAK0", 11.0).unwrap();
+        assert!(
+            unread["leverage"].is_null() && unread["perp_margin_usd"].is_null(),
+            "no leverage and no margin at a guess: {unread}"
+        );
+        assert_eq!(
+            (
+                unread["leverage_source"].as_str(),
+                unread["funds_ok"].as_bool(),
+                unread["account_mode"].as_str()
+            ),
+            (Some("unread"), Some(false), Some("unified")),
+            "{unread}"
+        );
+        let waiting = "The account's leverage on SOAK0 is being read from Hyperliquid: the perp margin of a carry is counted at it - START opens once it is read";
+        assert_eq!(unread["reason"], waiting);
+        let refused = core
+            .on_api(ApiRequest::PairStart(carry_params(11.0)))
+            .expect_err("START is closed");
+        assert_eq!(refused, waiting);
+        assert!(core.pairs.is_empty() && core.paper.orders().next().is_none());
+        // the read failed: the sentence names the failure, START stays closed
+        core.handle(CoreMsg::LeverageUnread {
+            coin: "SOAK0".into(),
+            error: "HTTP 502".into(),
+        });
+        let failed = core.carry_plan("@1", "SOAK0", 11.0).unwrap();
+        assert_eq!(
+            failed.reason.as_deref(),
+            Some("The account's leverage on SOAK0 could not be read from Hyperliquid (HTTP 502): the perp margin of a carry is counted at it, so nothing starts until it is read - the desk asks again")
+        );
+        assert_eq!(failed.value["leverage_source"], "unread");
+        // what Hyperliquid answers: the account's own 4x
+        read(&mut core, 4, now_ms());
+        assert_eq!(core.leverage_of("SOAK0").1, "account");
+        let preview = core.carry_preview("@1", "SOAK0", 11.0).unwrap();
+        assert_eq!(
+            (
+                preview["leverage"].as_u64(),
+                preview["leverage_source"].as_str(),
+                preview["funds_ok"].as_bool()
+            ),
+            (Some(4), Some("account"), Some(false)),
+            "{preview}"
+        );
+        assert!(
+            (preview["perp_margin_usd"].as_f64().unwrap() - 2.725).abs() < 1e-9,
+            "{preview}"
+        );
+        let reason = core
+            .on_api(ApiRequest::PairStart(carry_params(11.0)))
+            .expect_err("START is refused: the funds are short at 4x");
+        assert!(
+            reason.starts_with(
+                "The Unified balance is short by $1.38: the carry needs $13.65 ($10.92 for the spot leg and $2.7"
+            ) && reason.ends_with("of perp margin) and $12.27 is free - add USDC or lower the size"),
+            "{reason}"
+        );
+        // raised to 20x on the exchange and read again: $0.545 of margin, the funds are enough
+        read(&mut core, 20, now_ms() + 1);
+        let enough = core.carry_preview("@1", "SOAK0", 11.0).unwrap();
+        assert_eq!(
+            (enough["leverage"].as_u64(), enough["funds_ok"].as_bool()),
+            (Some(20), Some(true)),
+            "{enough}"
+        );
+        assert!(enough["reason"].is_null(), "{enough}");
+        // an answer to a read sent before the one the desk holds changes nothing
+        read(&mut core, 3, now_ms() - 5_000);
+        assert_eq!(
+            core.carry_preview("@1", "SOAK0", 11.0).unwrap()["leverage"],
+            20
+        );
+    }
+
+    /// (v1.2.2) How long a live carry trusts a reading of the account's leverage: two minutes.
+    /// The preview and START ask again after one (every 3 s at most while no answer comes), so
+    /// an open form never gets to two; a reading older than that is none, whatever it said. A
+    /// change the exchange confirmed (`updateLeverage`) is a reading as of that moment. PAPER has
+    /// no account on the exchange: its carry counts the paper session's leverage as before.
+    #[test]
+    fn live_carry_reads_the_leverage_again_and_drops_a_reading_two_minutes_old() {
+        let (mut core, _rx) = spot_core();
+        core.exec_mode = ExecMode::Live;
+        let spot = json!({ "balances": [{ "coin": "USDC", "token": 0, "total": "500", "hold": "0.0", "entryNtl": "0.0" }] });
+        core.balance = Some(hl_core::account::aggregate(
+            AccountMode::Unified,
+            &[],
+            Some(&spot),
+        ));
+        let now = now_ms();
+        let known = |core: &mut Core, age_ms: u64| {
+            core.leverage.insert(
+                "SOAK0".into(),
+                LeverageSetting {
+                    value: 4,
+                    cross: true,
+                },
+            );
+            core.leverage_known_ms.insert("SOAK0".into(), now - age_ms);
+        };
+        // nothing read, nothing asked: due
+        assert!(core.carry_leverage_due("SOAK0", now));
+        // asked a second ago: not again yet; four seconds ago: again
+        core.leverage_ask
+            .insert("SOAK0".into(), (now - 1_000, None));
+        assert!(!core.carry_leverage_due("SOAK0", now));
+        core.leverage_ask.insert(
+            "SOAK0".into(),
+            (now - CARRY_LEVERAGE_RETRY_MS - 1_000, None),
+        );
+        assert!(core.carry_leverage_due("SOAK0", now));
+        // read 59 s ago: not due, and the carry counts at it
+        known(&mut core, CARRY_LEVERAGE_REFRESH_MS - 1_000);
+        assert!(!core.carry_leverage_due("SOAK0", now));
+        assert_eq!(core.carry_leverage("SOAK0", now), Ok((4, "account")));
+        // read 61 s ago: asked for again, still counted at (START stays open while the answer travels)
+        known(&mut core, CARRY_LEVERAGE_REFRESH_MS + 1_000);
+        assert!(core.carry_leverage_due("SOAK0", now));
+        assert_eq!(core.carry_leverage("SOAK0", now), Ok((4, "account")));
+        // ...and a read that fails meanwhile does not take a reading of 61 s away
+        core.leverage_ask
+            .insert("SOAK0".into(), (now, Some("HTTP 429".into())));
+        assert_eq!(core.carry_leverage("SOAK0", now), Ok((4, "account")));
+        core.leverage_ask.clear();
+        // read 121 s ago: no leverage, START closed with the reason, the preview names no margin
+        known(&mut core, CARRY_LEVERAGE_MAX_AGE_MS + 1_000);
+        assert_eq!(
+            core.carry_leverage("SOAK0", now),
+            Err("The account's leverage on SOAK0 was last read from Hyperliquid 2 min ago and is being read again: the perp margin of a carry is counted at it - START opens once it is read".to_string())
+        );
+        let old = core.carry_preview("@1", "SOAK0", 100.0).unwrap();
+        assert_eq!(
+            (old["leverage_source"].as_str(), old["funds_ok"].as_bool()),
+            (Some("unread"), Some(false)),
+            "{old}"
+        );
+        let refused = core
+            .on_api(ApiRequest::PairStart(carry_params(100.0)))
+            .expect_err("START is closed on a reading two minutes old");
+        assert!(
+            refused.starts_with("The account's leverage on SOAK0 was last read from Hyperliquid"),
+            "{refused}"
+        );
+        // a change the exchange confirmed is a reading of this moment
+        let (reply, _answer) = oneshot::channel();
+        core.handle(CoreMsg::LeverageDone {
+            coin: "SOAK0".into(),
+            requested: LeverageSetting {
+                value: 5,
+                cross: true,
+            },
+            result: Ok(80.0),
+            sign_us: None,
+            reply,
+        });
+        assert_eq!(core.carry_leverage("SOAK0", now_ms()), Ok((5, "account")));
+        assert!(!core.carry_leverage_due("SOAK0", now_ms()));
+        let live = core.carry_preview("@1", "SOAK0", 100.0).unwrap();
+        assert_eq!(
+            (
+                live["leverage"].as_u64(),
+                live["leverage_source"].as_str(),
+                live["funds_ok"].as_bool()
+            ),
+            (Some(5), Some("account"), Some(true)),
+            "{live}"
+        );
+        // an offline core sends nothing: asking is not recorded as asked
+        core.leverage_known_ms.clear();
+        core.carry_leverage_wanted("SOAK0", now_ms());
+        assert!(core.leverage_ask.is_empty());
+        // PAPER: the paper session's leverage (the default until it is set), no reading needed
+        let (mut paper, _rx) = spot_core();
+        let preview = paper.carry_preview("@1", "SOAK0", 100.0).unwrap();
+        assert_eq!(
+            (
+                preview["leverage"].as_u64(),
+                preview["leverage_source"].as_str(),
+                preview["funds_ok"].as_bool()
+            ),
+            (Some(10), Some("paper"), Some(true)),
+            "{preview}"
+        );
+        assert!(!paper.leverage_known_ms.contains_key("SOAK0"));
+        paper.carry_leverage_wanted("SOAK0", now_ms());
+        assert!(
+            paper.leverage_ask.is_empty(),
+            "PAPER asks the exchange nothing"
         );
     }
 }

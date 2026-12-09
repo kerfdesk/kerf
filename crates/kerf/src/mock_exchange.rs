@@ -47,7 +47,7 @@ use rust_decimal::Decimal;
 use serde_json::{json, Value};
 use std::collections::{BTreeMap, HashMap, HashSet, VecDeque};
 use std::str::FromStr;
-use std::sync::{Arc, Mutex, MutexGuard};
+use std::sync::{Arc, Mutex, MutexGuard, OnceLock};
 use std::time::Duration;
 use tokio::sync::mpsc;
 use tokio::task::JoinHandle;
@@ -277,6 +277,9 @@ impl MockInfo {
 struct Chaos {
     /// Refusals handed to the next matching orders, oldest first.
     refusals: Vec<Refusal>,
+    /// Whole payloads refused at pre-validation: the next `order` or cancel requests of more than
+    /// one element are answered with ONE error, whatever their length, and nothing is done.
+    batch_refusals: VecDeque<String>,
     /// HTTP statuses answered to the next `/exchange` requests: (status, whether the action is
     /// applied before its answer is lost).
     exchange_http: VecDeque<(u16, bool)>,
@@ -1464,6 +1467,11 @@ impl Exchange {
                 let Some(orders) = action["orders"].as_array() else {
                     return refused("Failed to deserialize the action");
                 };
+                if orders.len() > 1 {
+                    if let Some(text) = self.chaos.batch_refusals.pop_front() {
+                        return ok("order", vec![error(text)]);
+                    }
+                }
                 let mut statuses = Vec::new();
                 for wire in orders {
                     let status = match self.parse_order(wire, tenths) {
@@ -1486,6 +1494,11 @@ impl Exchange {
                     return refused("Failed to deserialize the action");
                 };
                 let by_cloid = kind == "cancelByCloid";
+                if cancels.len() > 1 {
+                    if let Some(text) = self.chaos.batch_refusals.pop_front() {
+                        return ok("cancel", vec![error(text)]);
+                    }
+                }
                 let mut statuses = Vec::new();
                 for cancel in cancels {
                     let asset = if by_cloid {
@@ -3020,6 +3033,38 @@ async fn connection(shared: Shared, socket: WebSocket) {
     writer.abort();
 }
 
+/// A listener on a local port that no mock of this process has had.
+///
+/// The system hands out port 0 from a ring (16,384 ports on Windows) and the tests use ports
+/// fast (measured 2026-12-09: 12,935 in one minute of a run), so a port does come back to a later
+/// mock: in one run of two, 2 of the 158 mocks got a port another mock had had less than a second
+/// before. What the process keeps per host is kept under `http://127.0.0.1:<port>`: the request
+/// meter of the last minute (`hl_core::client::ip_weight`) and the markets one core hands the
+/// next for ten. A mock on such a port started with the earlier mock's weight on its meter -
+/// enough, now and then, for a read that waits for room to be refused ("Hyperliquid's request
+/// budget is busy"), which is how `refresh_markets_finds_a_listing_made_after_the_start` failed
+/// once in a whole run and never alone.
+async fn fresh_listener() -> tokio::net::TcpListener {
+    static HAD: OnceLock<Mutex<HashSet<u16>>> = OnceLock::new();
+    // a listener on a port that was had is held until another is found: the system moves on
+    let mut held = Vec::new();
+    loop {
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0")
+            .await
+            .expect("a free local port");
+        let port = listener.local_addr().expect("a bound port").port();
+        let new = HAD
+            .get_or_init(Default::default)
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner())
+            .insert(port);
+        if new {
+            return listener;
+        }
+        held.push(listener);
+    }
+}
+
 /// A running mock exchange. Dropping it stops the server.
 pub(crate) struct MockExchange {
     shared: Shared,
@@ -3039,9 +3084,7 @@ impl MockExchange {
             .route("/exchange", post(exchange))
             .route("/ws", get(socket))
             .with_state(shared.clone());
-        let listener = tokio::net::TcpListener::bind("127.0.0.1:0")
-            .await
-            .expect("a free local port");
+        let listener = fresh_listener().await;
         let port = listener.local_addr().expect("a bound port").port();
         let server = tokio::spawn(async move {
             let _ = axum::serve(listener, router).await;
@@ -3434,9 +3477,20 @@ impl MockExchange {
         });
     }
 
+    /// The next `times` requests that carry more than one order (or more than one cancel) are
+    /// refused whole, as Hyperliquid refuses a payload at pre-validation: ONE error in `statuses`
+    /// for all of its elements, and none of them is placed or canceled.
+    pub(crate) fn refuse_batch(&self, text: &str, times: usize) {
+        lock(&self.shared)
+            .chaos
+            .batch_refusals
+            .extend(std::iter::repeat_n(text.to_string(), times.max(1)));
+    }
+
     /// Drops the refusals and the HTTP faults still queued.
     pub(crate) fn heal(&self) {
         let mut exchange = lock(&self.shared);
+        exchange.chaos.batch_refusals.clear();
         exchange.chaos.refusals.clear();
         exchange.chaos.exchange_http.clear();
     }
@@ -3589,6 +3643,15 @@ impl MockExchange {
     /// (negative: it received).
     pub(crate) fn pay_funding(&self) -> Decimal {
         lock(&self.shared).pay_funding()
+    }
+
+    /// The account as a test wants it before the desk reads it: `usdc` in the perps account, and
+    /// its leverage on `coin` as set on the exchange (cross). `activeAssetData` answers with it
+    /// and the margin a new order needs is counted with it.
+    pub(crate) fn set_perp_account(&self, usdc: &str, coin: &str, leverage: u32) {
+        let mut exchange = lock(&self.shared);
+        exchange.perp_usdc = dec(usdc);
+        exchange.leverage.insert(coin.to_string(), (leverage, true));
     }
 
     /// The account's perp USDC balance.

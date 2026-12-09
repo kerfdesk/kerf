@@ -168,6 +168,8 @@ export interface PaletteActions {
   testAudio(): void;
   drill(): Promise<unknown>;
   diagnostics(): Promise<unknown>;
+  /** opens the bug form of the repository in the system browser, with the version and the mode filled in */
+  reportBug(): void;
   layoutsMenu(): void;
   popOut(request: PopRequest): void;
   switchAccount(account: SavedAccount): Promise<unknown>;
@@ -591,6 +593,7 @@ export function buildCommands(state: PaletteState, act: PaletteActions): Entry[]
   add({ id: "test-audio", group: "Desk", label: "Test audio", hint: "fill · retreat · signal · alarm", keywords: "sound speakers check", run: act.testAudio });
   add({ id: "drill-reconnect", group: "Desk", label: "Test reconnect (6 s outage)", hint: "STALE DATA, paused entries, then a clean re-sync", keywords: "drill websocket disconnect stale resync network", run: act.drill });
   add({ id: "diagnostics", group: "Desk", label: "Copy sanitized diagnostics", hint: "no keys, addresses or balances", keywords: "bug report support debug", run: act.diagnostics });
+  add({ id: "report-bug", group: "Desk", label: "Report bug", hint: "opens the bug form on GitHub · version and mode filled in", keywords: "issue github ticket report support feedback problem", run: act.reportBug });
   add({ id: "hotkeys", group: "Desk", label: "Show hotkeys", ...keyed("hotkey_help"), keywords: "keyboard shortcuts", run: act.hotkeys });
   // the palette's own key: it is the row you are in, listed so that its key is findable
   add({ id: "palette", group: "Desk", label: "Command palette", ...keyed("palette"), hint: "you are in it", keywords: "search commands markets ctrl k cmd k", quiet: true, disabled: "you are in it", run: () => undefined });

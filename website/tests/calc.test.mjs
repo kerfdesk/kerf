@@ -4,7 +4,11 @@ import { test } from "node:test";
 import { estimateSavings, sliderFromVolume, volumeFromSlider } from "../src/calc.ts";
 import { CALC, FEES, METRICS } from "../src/config.ts";
 
-test("the binary size shown is the measured one, in MiB", () => {
+// The config states no size until the artifacts of release.yml are measured (src/config.ts says so): the two fields come and go together.
+test("a binary size, when the config states one, is the measured bytes and the same in MiB", () => {
+  assert.equal(METRICS.binarySizeBytes === undefined, METRICS.binarySizeMib === undefined, "the bytes and the MiB are stated together or not at all");
+  if (METRICS.binarySizeBytes === undefined) return;
+  assert.ok(Number.isInteger(METRICS.binarySizeBytes) && METRICS.binarySizeBytes > 0, "a whole number of bytes");
   assert.equal(METRICS.binarySizeMib, Math.round((METRICS.binarySizeBytes / 2 ** 20) * 10) / 10);
 });
 

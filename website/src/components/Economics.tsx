@@ -46,20 +46,20 @@ const ROWS: Array<{ label: string; other: ReactNode; kerf: ReactNode }> = [
     kerf: <span className="num text-fg-strong">${FEES.subscriptionUsd}</span>,
   },
   {
-    label: "Maker + builder vs taker, HIP-3 growth mode",
+    label: "Maker through KERF vs taker on Hyperliquid directly, HIP-3 growth mode, base fee tier",
     other: <>Depends on the fee</>,
     kerf: (
       <span className="num">
-        {f2(growth.makerBps)} + {f2(growth.kerfBuilderBps)} = {f2(growth.makerBps + growth.kerfBuilderBps)} vs {f2(growth.takerBps)} bps
+        {f2(growth.makerBps)} + {f2(growth.kerfBuilderBps)} builder = {f2(growth.makerBps + growth.kerfBuilderBps)} vs {f2(growth.takerBps)} bps
       </span>
     ),
   },
   {
-    label: "Maker + builder vs taker, standard perps",
+    label: "Maker through KERF vs taker on Hyperliquid directly, standard perps, base fee tier",
     other: <>Depends on the fee</>,
     kerf: (
       <span className="num">
-        {f2(standard.makerBps)} + {f2(standard.kerfBuilderBps)} = {f2(standard.makerBps + standard.kerfBuilderBps)} vs {f2(standard.takerBps)} bps
+        {f2(standard.makerBps)} + {f2(standard.kerfBuilderBps)} builder = {f2(standard.makerBps + standard.kerfBuilderBps)} vs {f2(standard.takerBps)} bps
       </span>
     ),
   },

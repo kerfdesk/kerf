@@ -191,6 +191,9 @@ fn flatten_all_reports_dust_instead_of_looping() {
             looked_ms: now,
             closing: HashMap::new(),
             unanswered: HashMap::new(),
+            sends: 0,
+            refunded: 0,
+            refused_429: 0,
             caps_bps: vec![300.0; 2],
             anchors: HashMap::new(),
             step: 2,
@@ -200,6 +203,7 @@ fn flatten_all_reports_dust_instead_of_looping() {
             dust: HashSet::new(),
             unread_asked_ms: 0,
             stale_from_ms: now,
+            found: Vec::new(),
         });
     };
     // $4 of the market left: dust

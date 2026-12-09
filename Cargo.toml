@@ -13,7 +13,7 @@ exclude = ["vendor"]
 webview2-com-sys = { path = "vendor/webview2-com-sys" }
 
 [workspace.package]
-version = "1.2.1"
+version = "1.2.2"
 edition = "2021"
 # Business Source License 1.1, source-available (Licensor: KERF). The terms, with the Additional
 # Use Grant, are in LICENSE, so the manifest points at the file. The name and logo: TRADEMARK.md.

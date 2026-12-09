@@ -1145,3 +1145,131 @@ async fn the_run_flags_turn_the_api_and_mcp_on_for_the_run_only() {
     );
     let _ = std::fs::remove_dir_all(dir);
 }
+
+/// (v1.2.2) A PAUSE BOTS says why it is on wherever the hold is read: the answer of the pause,
+/// `GET /intents` (the hold, and the intent it holds), the refusal of a new intent, the BOTS
+/// view of `/state`. RESUME takes the reason away with the hold. Found live on 2026-12-09: an
+/// intent stood in `paused` for five minutes and nothing said what had paused it.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_pause_says_why_it_is_on() {
+    let (_state, addr, dir) = serve(5_000.0, &[]).await;
+    let (_, body) = intent(addr, maker_body("w-1", 50.0)).await;
+    assert_eq!(data_of(&body)["state"], "working");
+    let (_, body) = http(addr, "GET", "/api/ext/v1/intents", &[AUTH_READ], None).await;
+    assert_eq!(data_of(&body)["pause"], Value::Null, "{body}");
+
+    let (status, body) = post(addr, "/api/ext/v1/pause", json!({})).await;
+    assert_eq!(status, 200, "{body}");
+    let pause = data_of(&body)["pause"].clone();
+    assert_eq!(pause["reason"], "requested", "{body}");
+    assert!(pause["text"].as_str().unwrap().contains("POST /pause"));
+    assert!(pause["since_ms"].as_u64().unwrap() > 0);
+
+    let (_, body) = http(addr, "GET", "/api/ext/v1/intents", &[AUTH_READ], None).await;
+    let listed = data_of(&body);
+    assert_eq!(listed["paused"], true);
+    assert_eq!(listed["pause"], pause, "{body}");
+    let held = &listed["intents"][0];
+    assert_eq!(held["state"], "paused", "{held}");
+    assert!(
+        held["reason"]
+            .as_str()
+            .unwrap()
+            .starts_with("held by PAUSE BOTS: PAUSE BOTS was asked for"),
+        "{held}"
+    );
+    let (_, body) = http(addr, "GET", "/api/ext/v1/intents/w-1", &[AUTH_READ], None).await;
+    assert!(data_of(&body)["reason"]
+        .as_str()
+        .unwrap()
+        .starts_with("held by PAUSE BOTS"));
+
+    let (status, body) = intent(addr, maker_body("w-2", 50.0)).await;
+    assert_eq!(
+        (status, code_of(&body).as_str()),
+        (409, "bots_paused"),
+        "{body}"
+    );
+    let message = serde_json::from_str::<Value>(&body).unwrap()["error"]["message"]
+        .as_str()
+        .unwrap()
+        .to_string();
+    assert!(
+        message.contains("Why it is on: PAUSE BOTS was asked for"),
+        "{message}"
+    );
+    let (_, body) = http(addr, "GET", "/api/ext/v1/state", &[AUTH_READ], None).await;
+    assert_eq!(
+        data_of(&body)["bots"]["pause"]["reason"],
+        "requested",
+        "{body}"
+    );
+
+    let (status, body) = post(addr, "/api/ext/v1/resume", json!({})).await;
+    assert_eq!(status, 200, "{body}");
+    assert_eq!(data_of(&body)["pause"], Value::Null);
+    let (_, body) = http(addr, "GET", "/api/ext/v1/intents", &[AUTH_READ], None).await;
+    assert_eq!(data_of(&body)["pause"], Value::Null);
+    assert_eq!(data_of(&body)["intents"][0]["state"], "working");
+
+    // the kill switch pauses the bots too, and says it was the kill switch
+    let (status, body) = post(addr, "/api/ext/v1/emergency/cancel-all", json!({})).await;
+    assert_eq!(status, 200, "{body}");
+    let (_, body) = http(addr, "GET", "/api/ext/v1/intents", &[AUTH_READ], None).await;
+    assert_eq!(data_of(&body)["pause"]["reason"], "kill_switch", "{body}");
+    assert!(data_of(&body)["pause"]["text"]
+        .as_str()
+        .unwrap()
+        .starts_with("CANCEL ALL was pressed"));
+    let _ = std::fs::remove_dir_all(dir);
+}
+
+/// (v1.2.2) `POST /emergency/flatten-all` answers with what the run found, not only with what
+/// it cancelled: on a flat account `state` is `flat`, read after the press. (The other answers -
+/// `closing` with the closes sent, and 503 `account_unread` while Hyperliquid has not answered -
+/// need an exchange: `mock_v122_tests.rs` and `core_v122_tests.rs`.)
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn flatten_all_answers_with_what_it_found() {
+    let (_state, addr, dir) = serve(5_000.0, &[]).await;
+    let (status, body) = post(addr, "/api/ext/v1/emergency/flatten-all", json!({})).await;
+    assert_eq!(status, 200, "{body}");
+    let found = data_of(&body);
+    assert_eq!(found["state"], "flat", "{body}");
+    assert_eq!(found["account_read"], true);
+    assert_eq!(found["closes"], json!([]));
+    assert_eq!(found["positions_open"], json!([]));
+    assert_eq!(found["unread_dexs"], json!([]));
+    assert!(found["message"]
+        .as_str()
+        .unwrap()
+        .contains("holds no position"));
+    // what the press cancelled is still said beside it
+    assert!(found["engines"].is_u64() && found["orders"].is_u64() && found["epoch"].is_u64());
+    // the same through a signal
+    let (status, body) = post(
+        addr,
+        "/api/ext/v1/signals",
+        json!({ "signal_id": "f-1", "action": "flatten_all" }),
+    )
+    .await;
+    assert_eq!(status, 200, "{body}");
+    let _ = std::fs::remove_dir_all(dir);
+}
+
+/// (v1.2.2) The statuses of the two new refusals.
+#[test]
+fn the_new_refusals_have_statuses_of_their_own() {
+    let starting = refused(format!(
+        "{}: the desk went LIVE 300 ms ago",
+        crate::core::STARTING_UP
+    ));
+    assert_eq!(starting.status(), StatusCode::SERVICE_UNAVAILABLE);
+    let unread = error_with(
+        StatusCode::SERVICE_UNAVAILABLE,
+        "account_unread",
+        "positions are UNKNOWN",
+        "poll",
+        Some(json!({ "state": "unverified" })),
+    );
+    assert_eq!(unread.status(), StatusCode::SERVICE_UNAVAILABLE);
+}

@@ -501,13 +501,25 @@ fn clean_source(text: &str) -> Option<String> {
 
 /// `{"ok": false, "error": {"code", "message", "hint"}}` with an exact status code.
 fn error(status: StatusCode, code: &str, message: impl Into<String>, hint: &str) -> Response {
+    error_with(status, code, message, hint, None)
+}
+
+/// [`error`] with what was done all the same (`data`): a refusal that is not "nothing happened".
+fn error_with(
+    status: StatusCode,
+    code: &str,
+    message: impl Into<String>,
+    hint: &str,
+    data: Option<Value>,
+) -> Response {
     let message = message.into();
     let reason = format!("{code}: {message}");
-    let mut response = (
-        status,
-        Json(json!({ "ok": false, "error": { "code": code, "message": message, "hint": hint } })),
-    )
-        .into_response();
+    let mut body =
+        json!({ "ok": false, "error": { "code": code, "message": message, "hint": hint } });
+    if let Some(data) = data {
+        body["data"] = data;
+    }
+    let mut response = (status, Json(body)).into_response();
     response.extensions_mut().insert(Reason(reason));
     response
 }
@@ -544,6 +556,13 @@ fn refused(message: String) -> Response {
             "bots_paused",
             message.trim_start_matches("bots_paused: "),
             "POST /api/ext/v1/resume (or RESUME BOTS on the desk's page) lets new intents in again; cancels, closes and FLATTEN ALL are never held",
+        )
+    } else if message.starts_with(crate::core::STARTING_UP) {
+        error(
+            StatusCode::SERVICE_UNAVAILABLE,
+            "starting_up",
+            message.trim_start_matches("starting_up: "),
+            "send it again in a second: GET /api/ext/v1/intents carries `startup` - `pending` with what it waits for, then what the check found; cancels, closes and FLATTEN ALL are never held",
         )
     } else if message.starts_with(crate::core::PANIC_BARRIER) {
         error(
@@ -1777,14 +1796,7 @@ async fn execute_signal(state: &Shared, signal: &Signal) -> Result<Value, Respon
         )
         .await
         .map_err(refused),
-        SignalAction::FlattenAll => ext(
-            state,
-            tag("FLATTEN ALL".into()),
-            ApiRequest::FlattenAll { sell_spot: None },
-            source,
-        )
-        .await
-        .map_err(refused),
+        SignalAction::FlattenAll => flatten_pressed(state, tag("FLATTEN ALL".into()), source).await,
     }
 }
 
@@ -2287,16 +2299,47 @@ async fn cancel_all(State(state): State<Shared>) -> Response {
     answer(ext(&state, "CANCEL ALL".into(), ApiRequest::CancelAll, None).await)
 }
 
+/// (v1.2.2) Answers with what the run found (`crate::api::flatten_answer`): `state` `closing`,
+/// `flat` or `positions_open` with the closes sent. When Hyperliquid has not answered the
+/// account read in time the answer is **503 `account_unread`**, never a plain "taken": the
+/// orders are cancelled and the run stays open, but what the account holds is unknown - `data`
+/// carries the same fields as a success.
 async fn flatten_all(State(state): State<Shared>) -> Response {
-    answer(
-        ext(
-            &state,
-            "FLATTEN ALL".into(),
-            ApiRequest::FlattenAll { sell_spot: None },
-            None,
-        )
-        .await,
+    match flatten_pressed(&state, "FLATTEN ALL".into(), None).await {
+        Ok(summary) => ok(summary),
+        Err(response) => response,
+    }
+}
+
+/// FLATTEN ALL by the automation API (the endpoint and the `flatten_all` signal): the press, then
+/// what the run found.
+async fn flatten_pressed(
+    state: &Shared,
+    label: String,
+    source: Option<String>,
+) -> Result<Value, Response> {
+    let pressed = ext(
+        state,
+        label,
+        ApiRequest::FlattenAll { sell_spot: None },
+        source,
     )
+    .await;
+    let summary = match pressed {
+        Ok(summary) => crate::api::flatten_answer(state, summary).await,
+        Err(message) => return Err(refused(message)),
+    };
+    if summary["state"] == "unverified" {
+        let message = summary["message"].as_str().unwrap_or_default().to_string();
+        return Err(error_with(
+            StatusCode::SERVICE_UNAVAILABLE,
+            "account_unread",
+            message,
+            "do not take the account for flat: poll GET /api/ext/v1/state (`flatten.running`, then `flatten.last`) and the positions, or ask Hyperliquid; a second POST is allowed and starts the run again",
+            Some(summary),
+        ));
+    }
+    Ok(summary)
 }
 
 #[derive(Deserialize)]

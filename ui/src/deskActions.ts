@@ -2,9 +2,12 @@
 // a request to the core and the toast that says how it went. A function that rejects leaves the
 // toast to its caller (the palette); one that cannot reject says it itself.
 
+import { copyText } from "./components/wizard/parts";
 import { candleIntervalPref } from "./deskPrefs";
 import { blockInSandbox } from "./demoLock";
+import { bugReportUrl, clientIssues, clientModeOf, diagnosticsText, reportInputOf, type ClientFacts } from "./diagnostics.ts";
 import { copyRoleOf, deskName, parseGroupReport, switchNotes } from "./desks";
+import { openExternal } from "./external";
 import { reportHeadline } from "./multiDesk.ts";
 import { cancelMarketDone } from "./notices";
 import { openPopout, SANDBOX_POP_TITLE, type PopRequest } from "./popout.ts";
@@ -124,10 +127,47 @@ export async function runReconnectDrill(): Promise<void> {
   toast(`Reconnect drill: market data off for ${(answer.hold_ms / 1000).toFixed(0)} s - watch STALE DATA, then the re-sync`, "ok");
 }
 
+/** What the page says of itself in a report (src/diagnostics.ts): the version, the mode, the window, the connection and its recent errors; nothing of the account. */
+function clientFacts(): ClientFacts {
+  const { hello, link } = getSnapshot();
+  return {
+    version: hello?.version ?? "unknown",
+    mode: clientModeOf(hello),
+    width: window.innerWidth,
+    height: window.innerHeight,
+    pixelRatio: window.devicePixelRatio,
+    userAgent: navigator.userAgent,
+    link,
+    issues: clientIssues(),
+  };
+}
+
+/**
+ * Copies the report for a bug ticket: the desk's own text (`/api/diagnostics`), then the page's `client:` section, the whole of it passed
+ * through the sanitizer first. A desk that does not answer still gets the page's part copied, and the report says the desk's could not be read.
+ * Rejects only when the clipboard cannot be written.
+ */
 export async function copyDiagnostics(): Promise<void> {
-  const report = await post<{ text: string }>("/api/diagnostics");
-  await navigator.clipboard.writeText(report.text);
-  toast("Diagnostics copied to the clipboard (no keys, addresses or balances)", "ok");
+  let desk: string | null = null;
+  try {
+    const report = await post<{ text?: unknown } | null>("/api/diagnostics");
+    if (typeof report?.text === "string") desk = report.text;
+  } catch {
+    // said in the report and in the toast below
+  }
+  await copyText(diagnosticsText(desk, clientFacts()));
+  if (desk === null) toast("Diagnostics copied without the desk's own part: the desk did not answer. The page's part is in it (no keys, addresses or balances)", "warn");
+  else toast("Diagnostics copied to the clipboard (no keys, addresses or balances)", "ok");
+}
+
+/** The address of the bug form for the desk this page talks to (src/diagnostics.ts: the version, the mode, the OS and the browser, nothing else). */
+export function bugReportLink(): string {
+  return bugReportUrl(reportInputOf(getSnapshot().hello, navigator.userAgent));
+}
+
+/** Report bug: opens the repository's bug form, filled in with the version and the mode, in the system browser (nothing is fetched). */
+export function reportBug(): void {
+  if (!openExternal(bugReportLink())) toast("The bug form could not be opened: its address is not a plain https link", "warn");
 }
 
 /**

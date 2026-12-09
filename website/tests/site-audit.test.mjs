@@ -267,7 +267,7 @@ test("the host: /, /demo, /demo/, /docs and /docs/ answer 200 and the headers of
   const rules = parseHeaders(readFileSync(path.join(DIST, "_headers"), "utf8"));
   const everywhere = headersFor(rules, "/demo");
   const csp = everywhere.get("content-security-policy");
-  assert.ok(csp && csp.includes("default-src 'none'") && csp.includes("connect-src 'none'"), "the policy of dist/_headers is the one applied");
+  assert.ok(csp && csp.includes("default-src 'none'") && csp.includes("connect-src 'self' https://cloudflareinsights.com;"), "the policy of dist/_headers is the one applied");
   assert.ok(headersFor(rules, "/assets/x.js").get("cache-control")?.includes("immutable"), "a more specific block adds its own header");
   // the layout the deploy relies on: both addresses are files, so neither redirects
   assert.ok(existsSync(path.join(DIST, "demo.html")) && existsSync(path.join(DIST, "demo", "index.html")));
@@ -312,7 +312,7 @@ test("/demo: the desk on its simulated core; Setup, the command palette, a chart
   const first = await text();
   assert.match(first, /interactive sandbox/i);
   assert.match(first, /simulated market data/i);
-  assert.match(first, /zero external requests/i);
+  assert.match(first, /no exchange connection/i);
   await sleep(1500);
   // Setup: the Account & Mode tab, then Feeds & MCP (in Advanced), where the webhook says why it is not here
   await press("^Setup$");

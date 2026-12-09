@@ -14,6 +14,7 @@ import { toast } from "../../toast";
 import type { OpenFolderAnswer } from "../../types";
 import { AccountsPanel } from "../AccountsPanel";
 import { LeverageButton } from "../MarketPanel";
+import { ReportBugButton } from "../ReportBugButton";
 import { SubAccountsBlock } from "../SubAccountsBlock";
 import { ActionButton, ConfirmDialog, EmptyState, ErrorLine } from "../ui";
 import { lockMainnet } from "./LiveStep";
@@ -256,6 +257,7 @@ function ConfigFolder() {
         <ActionButton onError={setError} title="Copies a report for a bug ticket: version, OS, network, connection state, the last engine errors. Never keys, addresses or balances." onClick={copyDiagnostics}>
           Copy sanitized diagnostics
         </ActionButton>
+        <ReportBugButton />
       </div>
       <ErrorLine message={error} />
     </Fold>

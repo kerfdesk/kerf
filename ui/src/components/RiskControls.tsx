@@ -1,7 +1,7 @@
 // Account-wide risk: the position status of the top bar (flat, or the net exposure of every open position), and the two emergency actions.
 
 import { useState, useSyncExternalStore } from "react";
-import { carryWarning, flattenAsked, flattenClosesText, flattenSpotAsk, flattenSpotNote, flattenTitle, unhedgedLine, type FlattenSpotAnswer } from "../carry";
+import { carryWarning, flattenAsked, flattenClosesText, flattenFoundNote, flattenSpotAsk, flattenSpotNote, flattenTitle, unhedgedLine, type FlattenFoundAnswer, type FlattenSpotAnswer } from "../carry";
 import { cx, fmtCompact, fmtUsd } from "../format";
 import { singleFlight } from "../order";
 import { createCell } from "../prefs";
@@ -61,7 +61,7 @@ const subscribeBusy = (listener: () => void) => {
 };
 
 const sendCancelAll = singleFlight(() => post<{ engines: number; orders: number }>("/api/cancel-all"), busyChanged);
-const sendFlattenAll = singleFlight((body: { sell_spot?: boolean }) => post<{ engines: number; orders: number; pairs_closing: number } & FlattenSpotAnswer>("/api/flatten-all", body), busyChanged);
+const sendFlattenAll = singleFlight((body: { sell_spot?: boolean }) => post<{ engines: number; orders: number; pairs_closing: number } & FlattenSpotAnswer & FlattenFoundAnswer>("/api/flatten-all", body), busyChanged);
 
 /**
  * CANCEL ALL, from wherever it is asked: one request at a time, and a toast with what it did or
@@ -83,7 +83,9 @@ function flattenAll(body: { sell_spot?: boolean }): Promise<void> {
   const sent = sendFlattenAll(body);
   if (first) play("alarm");
   return sent.then((result) => {
-    toast(`Flatten all: ${plural(result.engines, "engine")} stopped, ${plural(result.orders, "order")} canceled, closing every position (reduce-only)${flattenSpotNote(body.sell_spot, result)}`, "ok");
+    // what was cancelled, then what the run found on the account (v1.2.2): never "ok" while the account is unread
+    const found = flattenFoundNote(result);
+    toast(`Flatten all: ${plural(result.engines, "engine")} stopped, ${plural(result.orders, "order")} canceled, ${found.text}${flattenSpotNote(body.sell_spot, result)}`, found.tone);
   });
 }
 

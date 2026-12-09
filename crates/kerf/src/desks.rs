@@ -92,10 +92,40 @@ impl Desk {
     }
 }
 
-/// Most desks one process runs at once (the one on screen included).
-pub const MAX_DESKS: usize = 8;
-/// Most followers of one leader.
+/// WebSocket connections one desk holds on Hyperliquid for as long as it runs: its own stream
+/// (the account, the books and the prints it trades on), the coarse books, the radar. They are
+/// opened in `core::spawn`, in PAPER as in LIVE.
+pub const WS_PER_DESK: usize = 3;
+/// Connections the desks of one process may hold together. Hyperliquid allows 10 WebSocket
+/// connections per IP address ("Rate limits and user limits"), counted over every program on the
+/// machine and every machine behind the same address; one is left for `kerf record` or another
+/// tool. Past the limit the exchange refuses a connection, and a desk without one of its streams
+/// is a desk that does not see its market.
+pub const WS_BUDGET: usize = 9;
+/// Most desks one process runs at once (the one on screen included): what [`WS_BUDGET`] holds.
+/// It was 8 before 1.2.2 - up to 24 connections against the exchange's 10.
+pub const MAX_DESKS: usize = WS_BUDGET / WS_PER_DESK;
+// Checked when this is compiled: the desks stay under the exchange's ten connections.
+const _: () = assert!(MAX_DESKS * WS_PER_DESK < 10);
+/// Why there are no more, in the words every refusal and the page carry.
+pub const DESKS_LIMIT_WHY: &str =
+    "each desk holds 3 of the 10 WebSocket connections Hyperliquid allows one IP address";
+/// Most followers one leader's settings list. Each follower that copies needs a desk of its own,
+/// so [`MAX_DESKS`] decides how many copy at once: [`MAX_COPYING_FOLLOWERS`].
 pub const MAX_FOLLOWERS: usize = 7;
+/// Most followers that copy at once: the desks left beside the leader's.
+pub const MAX_COPYING_FOLLOWERS: usize = MAX_DESKS - 1;
+
+/// Why a copy with `enabled` followers switched on cannot run, if it cannot: it needs a desk for
+/// the leader and one for each of them.
+pub fn copy_desks_refusal(enabled: usize) -> Option<String> {
+    (enabled > MAX_COPYING_FOLLOWERS).then(|| {
+        format!(
+            "this copy has {enabled} followers switched on and needs {} desks; at most {MAX_DESKS} desks run at once ({DESKS_LIMIT_WHY}): switch followers off until {MAX_COPYING_FOLLOWERS} are on",
+            enabled + 1
+        )
+    })
+}
 pub const COPY_FILE: &str = "kerf-copy.json";
 /// The version of the copy settings file.
 pub const COPY_SCHEMA: u32 = 1;
@@ -106,9 +136,10 @@ pub const MAX_COPY_STAGGER_MS: u64 = 100;
 pub const AUTO_COPY_STAGGER_MS: u64 = 25;
 /// With fewer followers than this the copies of a fill go out together unless a gap is set.
 pub const STAGGER_FROM_FOLLOWERS: usize = 3;
-/// Above this share of the address's REST allowance the copies of a fill are spread wider.
+/// Above this share of the IP address's REST allowance the copies of a fill are spread wider.
 const IP_BUSY_SHARE: f64 = 0.8;
-/// ...and above this one much wider: the burst must not be what earns the address an HTTP 429.
+/// ...and above this one much wider: the burst must not be what earns the IP address an HTTP
+/// 429.
 const IP_FULL_SHARE: f64 = 0.95;
 /// The smallest and the largest fixed multiplier a follower may copy with (0.5x, 1x and 2x are the
 /// presets; anything in between and a little beyond is allowed, never a hundredfold).
@@ -1048,7 +1079,7 @@ impl CopyRunner {
                 }
                 let leader_equity = read_equity(&equities, &task_config.leader);
                 // Copy Stagger: the copies of this fill leave one after the other, measured from
-                // now, and wider apart when the address's REST allowance is nearly spent
+                // now, and wider apart when the IP address's REST allowance is nearly spent
                 let decided_at = tokio::time::Instant::now();
                 let stagger = task_config.stagger();
                 let ip_used = hl_core::client::ip_weight::busiest(hl_core::now_ms());
@@ -1454,6 +1485,25 @@ mod tests {
             time_ms: 1,
             spot: false,
         }
+    }
+
+    /// The desks of one process stay inside the WebSocket connections Hyperliquid allows an IP
+    /// address (10), with one to spare; a copy is told how many followers that leaves.
+    #[test]
+    fn the_desks_fit_the_exchanges_connection_limit() {
+        const EXCHANGE_LIMIT: usize = 10;
+        assert_eq!((WS_PER_DESK, MAX_DESKS), (3, 3));
+        const { assert!(MAX_DESKS * WS_PER_DESK < EXCHANGE_LIMIT) };
+        assert_eq!(MAX_COPYING_FOLLOWERS, 2);
+        assert!(DESKS_LIMIT_WHY.contains(&format!(
+            "{WS_PER_DESK} of the {EXCHANGE_LIMIT} WebSocket connections"
+        )));
+        assert_eq!(copy_desks_refusal(0), None);
+        assert_eq!(copy_desks_refusal(2), None);
+        assert_eq!(
+            copy_desks_refusal(3).unwrap(),
+            "this copy has 3 followers switched on and needs 4 desks; at most 3 desks run at once (each desk holds 3 of the 10 WebSocket connections Hyperliquid allows one IP address): switch followers off until 2 are on"
+        );
     }
 
     #[test]

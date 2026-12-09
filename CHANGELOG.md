@@ -1,5 +1,462 @@
 # Changelog
 
+## 1.2.2 - 2026-12-09
+
+**Acceptance run: passed.** The acceptance run of this version with real orders on Hyperliquid
+Mainnet (2026-12-09, 16:04 to 16:09 UTC, the minimum sizes of $11 to $12 an order) passed in
+every part, on the third build of the day (a local build, SHA-256 `f8818a23...26df0a`; the
+binaries of a release are built by the release workflow from the same sources and have hashes
+of their own).
+
+What passed, by the desk's answers and the exchange's own records:
+
+- An agent key nobody approved was refused LIVE, and the account's own key was accepted in its
+  place.
+- A 0.0078 ETH position (filled at 1526.5) was closed by a `chase_exit` intent. The `exits` it
+  reports (1 fill, 0.0078 at 1526.6) are the fill the exchange lists.
+- A Cash & Carry of 0.0072 UETH against the ETH perp under the Funding Guard. The preview
+  counted the perp margin at 4x ($2.75 for a leg of $10.99) and said the leverage was the
+  account's, read from Hyperliquid; 4x is what the exchange names for the account. Of the 126
+  states the desk pushed while the legs were going on, 121 carried a funding reading and none a
+  running window; the window started 0.3 s after both legs were on. The run does not wait for
+  the 15 minutes of a LIVE window: the pair was closed with FLATTEN ALL and the spot sold back
+  (0.0071 at 1524.3). The guard's own exit at the end of its window was run in PAPER on the
+  same build: a 90 s window closed the pair 90.9 s after both legs were on, in the words "for
+  1 min 30 s".
+- A ladder of two GTC limits 20 to 25 % below the market went out as one request. The journal's
+  line says `Gtc`, the exchange held both as `Gtc`, and CANCEL ALL removed them unfilled.
+- The emergency drill. A 0.0078 ETH long was opened on purpose (filled at 1526.6) and its desk
+  left running, the way a run that died leaves it. The emergency command started a desk of its
+  own, pressed FLATTEN ALL, and the position was closed (at 1526.1).
+- The cost, by the exchange's fills: 8 fills, $0.0278 of fees and -$0.0195 of closed P&L,
+  $0.0473 in all. At the end the account held no open order and no perp position. Its USDC was
+  lower by $0.1956; the difference, about $0.15, is 0.00009712 UETH left from the carry's spot
+  leg. The exchange takes the fee of a spot buy in the token (0.0072 bought, 0.00719712
+  received) and the market's lot is 0.0001, so 0.0071 was sold back and the rest cannot be: it
+  is an asset on the account, not a loss.
+
+Two runs earlier the same day did not pass in full; what they found is fixed below, each fix
+with a regression test that failed before it. The first (the build `255e87a1...c0b8bc`) failed
+its trading tests and its emergency drill: the desk paused its bots over the session's own order
+and gave no reason, and FLATTEN ALL answered as taken while a 0.0083 ETH position was open,
+which was closed by hand after 5 min 22 s (that run cost $0.017). The second (the build
+`1007f6eb...3b84f6`) passed every part but the carry: the desk refused USOL against the SOL
+perp, as it should with the spot more than 5 % away from the perp, and when the carry was
+repeated on UETH the run's own funds check stopped it before any order and found the third
+defect.
+
+Beside those fixes, this version fixes the seven defects found by the live run of v1.2.1
+(2026-12-08), each with a regression test that failed before its fix. The desk and the browser
+demo get a way to report a bug that needs no backend and sends no telemetry: a GitHub Issue
+Form, a "Report bug" link that fills it in, and "Copy diagnostics" over a wider sanitizer. A
+chart's box can no longer take its panel down with React error #185, as the published demo's
+Smart Maker & Ladder tab did. Four things are brought in line with Hyperliquid's documentation
+(the second section below). No strategy and no engine is changed otherwise; of the order paths,
+FLATTEN ALL's closing run, the start of a LIVE session and the reading of a refused batch's
+answer are, as described next.
+
+### Fixes from the acceptance run of 2026-12-09
+
+- **FLATTEN ALL pressed before the account is read closes what the first answer shows, and its
+  answer says what it found.** FLATTEN ALL closes what Hyperliquid shows on the account
+  (`clearinghouseState` of every dex), whoever opened it and whenever: that was so before and is
+  unchanged. But a desk that has just gone LIVE has not read the account yet. Pressed in that
+  moment, the first closing round saw no position, the next looks came 1.2 s and 5 s later
+  whatever had arrived in between, and the answer to the press named only what was cancelled
+  (`engines: 0, orders: 0`), which read as a success. Now:
+  - the first account answer that arrives after the press is acted on at once, not at the next
+    scheduled look (on the local exchange, with the account read held back at the press, the
+    position is closed within 4 s of the press; the old code closed it 5.1 s after);
+  - from the press on, an account that has not answered is asked for again every 2 s;
+  - the answer to the press waits, 4 s at most, for the account to be read after the press and
+    says what the run found. `state` is `closing` (with `closes`: every position a reduce-only
+    close went out for), `flat` (read after the press, nothing there), `positions_open`, or
+    `unverified`: Hyperliquid has not answered, so the positions are unknown, not closed.
+    `unverified` is never shown as a success: the page's message is red and says so, and the
+    automation API answers `503 account_unread`, with the same fields under `data`, from
+    `POST /emergency/flatten-all` and from a `flatten_all` signal;
+  - `GET /api/ext/v1/state` carries the run as `flatten`.
+- **A LIVE desk's start-up check waits for the account and does not count the session's own
+  orders, and a pause always says why.** The start-up check looks at what the account already
+  held when the desk went LIVE (positions, resting orders, exchange stops) and, if there is
+  anything, puts the automation API on PAUSE BOTS until someone has compared and resumed. It ran
+  on a timer, three seconds after the switch, on whatever had been read by then, and it counted
+  every resting order. A bot that sent an intent inside those three seconds had its own order
+  counted as a find: the desk paused the bots, pulled the order, and said nowhere why. That is
+  what stopped the run's first test (found in the code and reproduced by a test; the desk's own
+  log of the run was not kept). Now the check is made when the account's positions on every dex
+  and its open orders have actually been read, asks again while they have not, and does not
+  count an order this session placed. Until it is made, an intent or a task that opens something
+  answers `503 starting_up`; closes, cancels and FLATTEN ALL are never held. PAUSE BOTS always
+  carries its reason, as `pause: {reason, text, since_ms}` with `reason` one of `requested`,
+  `startup_check`, `kill_switch` or `agent_gone`: in the answers of `POST /pause` and
+  `GET /intents`, in `bots.pause` of `GET /state`, in the `bots` event, at the end of the
+  `message` of every `409 bots_paused`, in the `reason` of each intent it holds, in the alert,
+  and on the page beside RESUME BOTS. `GET /intents` and `GET /state` carry the check itself as
+  `startup`.
+- **The recorder does not cut a late feed into frames of one record.** A frame of a `.kl2` file
+  is closed a second after it was begun, and "begun" was read from the exchange's time of its
+  first record against the local clock. With the feed more than a second behind the clock every
+  record became a frame of its own, and a burst of more than 32 records at once overflowed the
+  writer's queue: the rest of the burst was counted as `dropped` and lost. A frame is closed a
+  second after its first record arrived now. No check of this version had counted a dropped
+  record; this was found in the code while the two recorders' files were being compared.
+- **A Cash & Carry counts the margin of its perp leg at the account's own leverage, read from
+  Hyperliquid.** The desk read the account's leverage on a market (`activeAssetData`) only when
+  the market was selected in the asset header, and after its own `updateLeverage`. A carry
+  asked for neither: until one of them its preview and the check at START counted the short's
+  margin at the ticket's default (10x, or the market's maximum when that is lower). The
+  acceptance run's own funds check met it before the carry test sent anything: the account's
+  leverage for ETH was 4x, a carry of UETH took $13.66 ($10.93 for the spot leg and $2.73 of
+  margin) against the $12.27 the account held, short by $1.40, and the desk's preview, counting
+  10x, called the funds enough. Started from the page, such a carry buys the spot, has the
+  short refused by the exchange for margin, sells the spot back and ends REVERTED: no naked
+  leg, but the fees and the spread of a round trip are paid for nothing (on the local exchange,
+  $0.05 on a $100 leg). Now:
+  - the preview and START of a carry ask for the account's leverage on the perp themselves, and
+    again once the reading is a minute old (every 3 s at most while no answer comes);
+  - LIVE, the margin is counted at a leverage Hyperliquid named in the last two minutes and at
+    nothing else. Until there is one the preview answers `"leverage": null`,
+    `"perp_margin_usd": null`, `"leverage_source": "unread"`, `"funds_ok": false` and a
+    `reason` that says so (or why the read failed), and `POST /api/pairs/start` refuses the carry
+    with the same sentence; nothing is sent;
+  - the preview says whose leverage it is: `"leverage_source": "account"` and a line under the
+    balances, "leverage 4x: the account's, read from Hyperliquid". PAPER counts the paper
+    session's leverage as before (`"paper"`).
+
+  What stays possible is a leverage lowered on Hyperliquid within the two minutes the desk
+  trusts its reading: the refused hedge still ends in the same REVERTED, and a test holds that
+  path with the exchange's own margin rule. The margin estimates of single-leg orders (the
+  ticket, Smart Maker, `$ Risk Sizing`, signals of the automation API) are not changed in this
+  version: on a market whose leverage the desk has not read they still count the default.
+
+### Checked against Hyperliquid's documentation (2026-12-09)
+
+The code was read against Hyperliquid's documentation as it stood on 2026-12-09 (rate limits,
+error responses, optimizing latency). Four things are changed in this version, and the comments
+of the code are corrected beside them (the last item); the rest of that list is planned for
+1.2.3 and is not in this build.
+
+- **FLATTEN ALL and the request limit of the IP address.** The REST budget is 1200 of weight a
+  minute per IP address, shared by every program behind the address: the desk, a second desk,
+  `kerf record`, a script that polls `/info`. The drill of 2026-12-09 ran into it: the runner's
+  own polling got HTTP 429 two seconds after the press. Two things follow.
+  - A read of the positions that is refused with HTTP 429 leaves that dex unread: the desk does
+    not take "no answer" for "no position". With the fixes above the run asks again every 2 s
+    from the press, closes what the first answer shows, and ends as `unverified` after 20 s
+    without one. A test now presses FLATTEN ALL on a desk whose every read of the positions gets
+    HTTP 429: the answer is `unverified`, the run stays open, and the position is closed when
+    the exchange answers.
+  - A close that is itself refused with HTTP 429 never reached the book. Before, such a refusal
+    spent one of the run's two or three closing rounds like a close the book did not fill, and
+    the run could end within seconds with "RESIDUAL POSITION REMAINS ... the book did not take
+    it", not one order having reached the exchange. Now the round is given back, one close per
+    market is kept on its way (the rate guard spaces them 1 to 10 s apart while the exchange
+    pushes back), and no verdict is passed on a close that is still held. This lasts for 60 s
+    after the press; a run that runs out of that time says its closes were refused, not that
+    the book did not take them. The first refusal raises a critical alert that says what stops
+    the close, and the answer to the press, `flatten.running` and `flatten.last` carry the count
+    as `refused_429`.
+- **One error for a whole batch is every order's answer.** Hyperliquid answers a batch it
+  refuses at pre-validation (an order too far from the reference price, some tick checks) with
+  one error for the whole payload, where it otherwise gives one status per order. The desk read
+  the statuses by position: the first order of such a batch got the exchange's reason and every
+  other one "unexpected status: None". One error for a batch of several orders or cancels is
+  given to each of them now. Only an error is repeated: one "resting" or "filled" names one
+  order and is never handed to a second.
+- **At most 3 desks run at once, where it was 8.** Each desk holds three WebSocket connections
+  for as long as it runs, and Hyperliquid allows an IP address 10: eight desks would have asked
+  for 24. Three desks hold 9, which leaves one for `kerf record` or another tool. The refusal of
+  a fourth desk, the DESKS tab (a line under Start in background, and the count's tooltip) and
+  `GET /api/desks` (`max_desks_why`) say so. For the Multi-Account Desk this means the leader
+  and 2 followers copy at a time: the settings still list up to 7 followers, and a copy with
+  more than 2 switched on is refused at Start copying with the number of desks it needs. Shared
+  connections, which lift this again, are planned for 1.2.3.
+- **A Unified Account or Portfolio Margin account is told it has no mempool priority.**
+  Hyperliquid's documentation says mempool prioritization works only for accounts in Standard
+  mode and that latency-sensitive users should not use the two. The account menu in the header
+  and the account's card in Setup say so for an account set to either. Words only: nothing in
+  the trading changes, and an account that never chose a mode is not told anything (the
+  documentation does not say where it stands).
+- **Comments only: the 1200 a minute is the IP address's.** Comments in the core called it
+  "the address's", which in this code reads as the account's. They say "the IP address's" now,
+  and the one on the open-orders re-sync says why it matters: a second account does not bring a
+  second budget.
+
+### Fixes from the live run
+
+- **REC records every update of the book.** The desk's recorder (REC, `/api/l2/record/start`)
+  wrote the book once, when the recording began, and then trades only: 148 s of BTC held one
+  book. The core's handler of a book update never handed it to the recorder. It records every
+  update of the book the desk shows now (the `l2` book stream with every `bbo` laid over it), as
+  `kerf record` does. Checked by content on a build of this version, on public mainnet data with no
+  account and no order (2026-12-09): three minutes of BTC through REC and through `kerf record`
+  at the same time, with Hyperliquid's own stream taken on a third connection as the witness.
+  Neither file counts a dropped record. In the 170.6 s both files cover, their 1,543 trades are
+  the same by trade id (none in one file only, none twice). Of the book records, 2,192 are the
+  same in both files by time and content; 20 of REC's 2,212 and 21 of `kerf record`'s 2,213 are
+  not. 19 on each side are the same book under the time of the neighbouring block (about 50 to
+  70 ms away); the other 1 and 2 are a book the other file does not hold, one block aside. What
+  differs is the exchange's own time in the message, not the time of arrival, and it is not the
+  recorder's doing. `api.hyperliquid.xyz` answers from four addresses, and they do not stamp
+  alike: a change of the best prices can carry one block's time on one address and the next
+  block's on another. Measured the same day with a plain connection held to each address and no
+  KERF in between: the two addresses the recorders were on differed from each other exactly as
+  the two files did (2,193 of 2,228 book records the same, 35 on each side not), and each file
+  was, record for record, the stream of its own address (2,228 of 2,228). Against the witness
+  each file holds every trade id of the stream and no other (1,558 and 1,552 in their windows),
+  and every book message of the stream left its book in the file. A `trades` subscription
+  begins with the exchange's 30 or so latest prints, which are older than the recording and part
+  of its count (1,604 and 1,614 trades in the whole files). The comparison of the two files was
+  made again on the final build: the 3,527 trades of the 170.5 s both files cover are the same
+  by trade id, 2,212 of REC's 2,280 book records are the same in both files, 49 of the other 68
+  are the same book under another time and 19 a book the other file does not hold, and neither
+  file counts a dropped record.
+- **Two charts with the overlays on no longer take the chart panel down.** Switching to two
+  charts with the five overlays on failed the panel three times of three, in the desk and in
+  `/demo` with its "wow" start (the overlays are on there by default). The chart library calls
+  back in the middle of the overlay layer's layout, and a chart that has no candle yet handed the
+  layer an empty list between two of its reads. `chartOverlayLayer.layout` takes the candles, the
+  timeframe and the Ghost quote once, at its start, and lays the whole frame out on those.
+- **A `chase_exit` intent counts its fills.** The intent's `exits` stayed at zero although the
+  exit had filled. A Chase Exit's fills are the intent's exits now (`exits.fills`, `exits.sz`,
+  `exits.avg_px`) and are in its `filled_usd`, `avg_px` and `fees` like any fill of an intent;
+  its `fill` events carry `"exit": true`.
+- **`live_ready` is false for an account whose agent Hyperliquid has not approved.** A saved
+  account with an agent key the exchange does not list said `agent_approved: false` next to
+  `live_ready: true` and no blocker. The desk now says `live_ready: false` and names the reason
+  in `live_blockers` and `mode_reason`: "the agent wallet is not approved on Hyperliquid yet
+  (approve it in Setup, step 2, then Check status)". Setup shows the line under step 2 (Trade-Only
+  Agent) with what to do, the palette's Go LIVE says it, and `/api/session` and `/api/live/unlock`
+  with `go_live` refuse the switch to LIVE with the same words instead of going LIVE on an agent
+  whose orders the exchange would refuse. An approval the exchange has not answered about blocks
+  nothing; a switch of the account reads it once (5 s at most) before it answers.
+- **Funding Guard counts its window from the moment both legs are on, and names it exactly.**
+  The window ran from the first funding reading, while the legs were still being placed, and the
+  reason of the exit said "for 2 min" for a 90 s window. Readings taken while the pair is opening
+  start nothing now, and the reason says the window as it is set (`45 s`, `2 min`,
+  `1 min 30 s`). The pair row's chip said `2m` for the same 90 s; it says `1.5m`.
+- **The journal names the time in force a ladder was sent with.** The journal of a ladder of
+  GTC limits said `Alo`: the line of a batch names the time in force the orders were sent with
+  (`Gtc`, `Alo`, or both when a batch mixes them).
+- **`read_ms` is how long the read took.** `read_ms` in the answer of `/api/markets/refresh` was
+  the time of day the read ended at; it is how long the read took, in milliseconds.
+
+### Found on the published demo
+
+- **A chart's box can no longer take its panel down (React error #185).** On the published `/demo`
+  of v1.2.1 the Smart Maker & Ladder tab failed at load three times with "Minified React error
+  #185" (Maximum update depth exceeded), at 1366x768, 1280x720 and 800x600. All three stacks end in
+  the box that tells a chart how tall it may be (`Fit` in `ChartDock.tsx`): it read its own height
+  after every render and rendered again for each new one, before the paint, with no end when the
+  height answers to the chart's. Forced (a box whose height goes back and forth by 8 px), v1.2.1
+  fails with that very error at that very line. What sets it off in a visitor's browser was not
+  found: 30 loads of 20 s, 546 window sizes, device scales from 0.9 to 1.75, visible and hidden
+  scrollbars and a walk of the tab's controls never failed, on the published bundle or on this
+  one, and the longest run of such renders seen was 6 against React's limit of 50. On the build of
+  this release the load was repeated 90 times (30 at each of the three sizes, 20 s each) and the
+  desk's own page was opened at four sizes: no panel failed, none was put up again, no box went
+  unsettled. So this closes the way the tab failed, not a cause that was reproduced.
+- **What changed.** The box takes at most four new heights before a paint. Past that the chart
+  keeps the least of them, the box's observer has the next word a frame later, and one line with
+  the heights goes to the console and into Copy diagnostics ("the room of a chart did not
+  settle"), so that a report from the field names what the tests could not. A panel that still
+  stops at an update loop is put up again once by itself, with a toast that says so and asks to
+  check its fields. If it stops again inside a minute, its place is not left empty: the panel's
+  card says it was restarted once and stopped again, and has a Restart panel button of its own.
+  Any other failure leaves the card and its Try again as before. The header's stand-in with
+  CANCEL ALL, FLATTEN ALL and QUIT is shown at once either way. The desk's page and the demo
+  share this code.
+
+### Report bug
+
+- **A bug form instead of a blank issue.** `.github/ISSUE_TEMPLATE/bug_report.yml` is a GitHub
+  Issue Form with five fields, each with its own id: `mode` (Browser demo, Paper, Testnet or
+  Mainnet), `version` (the KERF version, the OS and the browser), `steps` and `expected`
+  (required), and `diagnostics` (optional: the sanitized report, screenshots). Its head says not
+  to paste keys, tokens, the `/?k=` sign-in link or wallet addresses. `config.yml` turns blank
+  issues off and links to the private advisory for security reports.
+- **Report bug.** In the Help dialog (the top bar's `?`), in Setup (Feeds & MCP, next to the
+  diagnostics, and Account & Mode), in Ctrl+K, and on the strip above the browser demo. The top
+  bar itself has no new control and is as wide as it was. The link is
+  `https://github.com/kerfdesk/kerf/issues/new?template=bug_report.yml` with `mode` and `version`
+  filled in, and it carries nothing else: no account, no error text, no report. GitHub fills an
+  input from its id and leaves a dropdown alone (checked on the live form), so the mode is
+  written inside `version` as well: `KERF 1.2.2 · Paper · Windows · Chrome 143`.
+- **How it opens.** In the desk's own window the address goes over the window's IPC channel to
+  the system browser, the way Docs and Releases do (the window refuses an outside navigation). In
+  a browser tab it opens in a new tab with no opener; on the demo's strip it is a plain link
+  (`target="_blank" rel="noopener noreferrer"`). Report bug makes no request of its own until it
+  is pressed.
+- **Copy diagnostics** is the existing "Copy sanitized diagnostics" of Setup and Ctrl+K, now also
+  in the Help dialog and on the demo's strip. The page adds its own part under the desk's: the
+  version, the mode (demo, paper or live), the size of the window, the user agent, the state of
+  the WebSocket connection and the last ten errors and warnings of the page. In the demo the
+  desk's part is the simulated desk's; it no longer counts fills and orders.
+
+### The sanitizer, extended
+
+- **What it cuts, out of every text of the report, error texts included:** an address (`0x` and
+  40 hex digits; any `0x` run of 8 or more is shortened to `0x...`), any run of 64 or more hex
+  digits with `0x` or without (a private key), the `k=` of any address (the `/?k=<secret>`
+  sign-in link), a Bearer token, and what follows the name of a `*.token` or `*.secret` file (in
+  any case of the name, quoted or not).
+- **Amounts in an error's text are printed as `#`.** An error of the exchange can quote a
+  balance, a size or an order id ("need $512.40, have $498.17"). A number after `$`, a number
+  with a decimal part and a whole number of four or more digits become `#`; a status code or a
+  short count stays. The report never held balances, positions, orders or the contents of a
+  config, and now an error's text cannot bring one in either.
+- **What a trace needs is not an amount.** The mask as first written took the column of a
+  minified bundle's stack frame for one (`index-4821abcd.js:41:12873` became `:41:#`), and the
+  port of the local desk and a version with it. Three things stay as they are: the line and the
+  column after the name of a `.js`, `.mjs`, `.ts`, `.tsx` or `.rs` file (inside an address of
+  such a file too), the port after `127.0.0.1` or `localhost`, and a version of exactly three
+  numbers through dots (`1.2.2`). Everything else is masked as before: `$512.40`, `498.17`,
+  `0.5`, a `12873` that is not a place in a file, the port of any other host, `1.2.3.4`, a
+  number after `$` whatever follows it.
+- **One set of rules, in the core and in the page.** The page cannot call the core's code in the
+  demo, so the passes exist twice: `sanitize` and `mask_amounts` in the core, `sanitizeDiagnostics`
+  and `maskAmounts` in the page (the desk's page and the demo share one file). Both are held to
+  the same vectors, `crates/kerf/src/testdata/sanitize_vectors.json` and `amount_vectors.json`,
+  so one cannot drift from the other. A client error is sanitized before it is cut to its
+  300 characters, so a key the cut went through is not left as half a key.
+
+### The site and the documents
+
+- README: the three defects it listed under the 2026-12-08 run read "fixed in 1.2.2", the advice
+  to record with `kerf record` until REC is fixed is gone, and Report bug, the Issue Form and
+  what the report holds are described next to Copy sanitized diagnostics.
+- `SECURITY.md` and `CONTRIBUTING.md` name the bug form and what must never be pasted into it.
+- Sentences that said more than a test shows say what is checked: it is Report bug that "sends
+  nothing by itself" (the desk talks to Hyperliquid's API all the time), every outgoing address
+  of the engine "is checked against" the allow-list before it is used, and `/demo` makes no
+  request "to a host other than the one that serves it".
+- `docs/api-spec.md`, `docs/extensions.md` and `docs/openapi.yaml`: `live_ready` and the agent's
+  line, `read_ms` as a duration, and the `exits` of a `chase_exit` intent.
+- **The release archives carry `THIRD_PARTY_NOTICES.md`.** The notices of the bundled
+  dependencies were in the repository and not in the archives a release publishes;
+  `.github/workflows/release.yml` copies the file into each one, next to `LICENSE`.
+- **The network lock is described as the allowlist it is.** README (Security) and the site: by
+  default two hosts, `api.hyperliquid.xyz` and `api.hyperliquid-testnet.xyz`; the market-data
+  hosts of Binance, Bybit, OKX and Coinbase only after you switch them on; News-to-Trade adds no
+  host (your own program posts its headlines to the desk, which takes them only while the same
+  switch is on); any other address is refused before it is opened. The Whale Dossier's price is
+  "the exchange's own liquidation price (`liquidationPx`, as of the last read)" in the README as
+  on the site, the two savings rows of the site's Economics say "base fee tier", and the block
+  under the download buttons is headed "Release status".
+- **The website lets Cloudflare Web Analytics through, and says that it has it.** The published
+  site measures page views and load times with Cloudflare Web Analytics: Cloudflare adds the
+  script to each page at its edge, it sets no cookies, and it is not in this repository. The site's
+  Content-Security-Policy refused that script on every page and wrote the refusal to the
+  console. `website/public/_headers` now names it: `script-src` gains
+  `https://static.cloudflareinsights.com`, and `connect-src`, which was `'none'`, is
+  `'self' https://cloudflareinsights.com` (the script reports to `/cdn-cgi/rum` on the site's
+  own origin). Nothing else is opened: no inline script, no eval, no other host.
+  `website/tests/analytics-csp.test.mjs` serves the built pages with the tag the published ones
+  carry and sees the script run and report with no violation, while a script, a request and a
+  socket of any other host are still refused; against a copy of the build with the old policy
+  4 of its 5 tests fail. The texts
+  follow: the sandbox strip said "Zero external requests", which is no longer true of the
+  published page, and says "No exchange connection" with a note that names the analytics; the
+  site's Security section, the README and `website/README.md` say that this is the website
+  only and that the application has no telemetry. This changes the website, not the binary.
+
+### Tests
+
+- Rust, `cargo test --workspace --locked`: 2,062 tests pass (8 ignored). UI: 3,346 tests in 303
+  files, and the frame-rate threshold apart in `npm run test:perf`. Website: 109.
+- **The fixes of the acceptance run and of the documentation check fail their tests when they
+  are switched off.** On the local exchange (`mock_v122_tests`): FLATTEN ALL pressed while the
+  account read is held back, FLATTEN ALL while every read of the positions gets HTTP 429,
+  FLATTEN ALL while its closes get HTTP 429, a ladder refused as a whole batch. In the core
+  (`core_v122_tests`): the account asked again from the press on, the start-up check and the
+  session's own order, one error for a batch, the round given back once. In the desks:
+  `a_fourth_desk_is_refused_with_the_exchanges_connection_limit` (the limit of three, its
+  reason in the refusal and in `GET /api/desks`, the copy refused with three followers on). In
+  the recorder: `a_feed_behind_the_clock_keeps_its_frames_and_loses_nothing`. For the carry's leverage,
+  `a_carry_waits_for_the_accounts_leverage_and_counts_its_margin_at_it` on the local exchange
+  (the read refused, then answered at 2x with $12 in perps, then lowered behind a 10x reading)
+  fails on the sources of the build before the fix, where the first preview already calls the
+  funds enough; two tests of the core hold the sentences and the one- and two-minute marks. A
+  control run
+  switches the fixes off in the code (eight one-line changes), runs these 11 tests and puts the
+  files back, compared by hash: 11 of 11 fail. In the page, `v122-hl-docs` holds the words of
+  the mempool note and the modes it is shown for, `desks` and `desks-visual` the limit of three
+  desks and its reason under the Start button, `v122-pause-flatten` the pause's reason and the
+  red `unverified` answer.
+- **Each of the seven fixes has a test that failed before it.** In the core and the engines:
+  `core_v122_tests` (the recorder keeps every book update; `live_ready`, the agent's line and
+  the LIVE switch; the batch line of the journal; `read_ms`),
+  `a_chase_exit_intent_counts_its_fills_as_exits`, `funding_window_starts_when_both_legs_are_on`
+  and `funding_flip_names_its_window_exactly`. In the page: `chart-overlays-two-charts` switches
+  one chart to two with the five overlays on in a real browser, in the sandbox and in the demo's
+  "wow" start (it failed three times of three before the fix), `chart-overlay-layer` takes the
+  candles away in the middle of a layout, `live-ready-agent` holds Setup and the Go LIVE command
+  to the core's words, and `carry` holds the Funding Guard chip.
+- **The sanitizer and the report.** One test for each kind of secret in the core and in the page,
+  the shared vectors on both sides, and on both sides a report made from a state with a balance,
+  a position and a resting order that holds none of their numbers. `diagnostics-visual` presses
+  Report bug and Copy diagnostics in a browser (the Help dialog, Setup, Ctrl+K; the window's IPC
+  channel and a plain browser tab) and sees Report bug make no network request and Copy
+  diagnostics make one, to the desk's own `/api/diagnostics`; `demo-report` presses the same on
+  the demo's strip under the site's own policy, from a phone's width to a wide screen.
+  The top bar's header-fit and layout tests at 1280x720 and the demo's "no request to another
+  host" test pass unchanged.
+- **The mask's exceptions.** Twelve vectors more in `amount_vectors.json` and two in
+  `sanitize_vectors.json`, each exception with the neighbours that stay masked, read by the core
+  and by the page. `diagnostics-dist-trace` makes the production bundle of `ui/dist` throw in a
+  real browser and holds the `file:line:col` of the exception and of every frame of its stack
+  through the sanitizer (two of its three tests and five vector tests fail without the
+  exceptions).
+- **The chart's box and the restart.** `fit-settle` holds the rule (a box that goes back and
+  forth costs at most five renders) and the one restart. `smart-tab-sizes-visual` loads the desk
+  of a clean profile and the demo's start at 1366x768, 1280x720, 800x600 and 1920x1080 in a
+  browser that has never seen the page and sees no panel fail, then makes the chart's box go back
+  and forth and makes the tab stop at an update loop: both fail on the code of v1.2.1, with the
+  error of the published demo. The website's `demo-sizes` loads the built `/demo` at the same
+  sizes under the site's own policy, on a fixed market and on the visit's own.
+- **Speed is measured alone.** The chart's frame-rate threshold (40 frames a second with the
+  overlays on) read 25.8 to 42.1 inside the full suite, where six test files run at once. It
+  moved out of `npm test` into `npm run test:perf`, which runs by itself, one test at a time;
+  `npm test` keeps the functional half (the overlays and the R:R box are drawn, frames are
+  produced, the console is clean). The threshold is unchanged.
+- **A mock-exchange test that depended on the load.** `builder_fee_survives_batch_modify` (and
+  `lost_builder_fee_switches_to_cancel_and_replace`, which shares its steps) moved the mock's
+  market as soon as the mock had the desk's request. Under load the desk's own answer came later:
+  the desk still held the book from before, read the other trader's bid of its own order's size
+  as that order alone in front, and stepped back before the test's taker arrived (10 failures in
+  576 parallel runs). The tests wait for the desk's own acknowledgement before each step now and
+  the other bid is of another size; no timeout was changed (0 failures in 576, and in 384 under
+  32 busy workers).
+- **Two mock exchanges on one port.** `refresh_markets_finds_a_listing_made_after_the_start`
+  failed once in a whole run of the tests ("Hyperliquid's request budget is busy") and never
+  alone. The process counts the last minute's request weight per host, a mock exchange's host is
+  `127.0.0.1:<port>`, and the system does hand a port out again inside that minute (measured: up
+  to 12,935 ports used in a minute of one run, of a ring of 16,384; in one run of two, 2 of the
+  158 mocks got a port another mock had had less than a second before). Such a mock started with
+  the earlier one's weight on its meter. The mocks of one process no longer share a port
+  (`fresh_listener` in the test-only `mock_exchange.rs`); the meter and the desk are unchanged.
+- **A frame between two feeds.** `signals-visual` waited for "two absorption badges in the book"
+  and read them. The list of absorptions reaches the page at once and the book a frame later, so
+  for one frame the new list is drawn on the rows of the book from before: two `bid` badges and
+  no `ask`. A loaded machine read that frame once in a whole run of the suite (1 failure of 3,318;
+  with the browser's processor slowed five times the frame is drawn in 14 rounds of 14). The test
+  waits for a badge of each side now, in the book and in the ladder. The test and the page were
+  the same in 1.2.1; the page is unchanged.
+- **The test's own delay in a count of frames.** `chart-glue-visual` counted the frames from its
+  own question "which frame is it" to the plate of a held line changing, and allowed three. That
+  count held the frames that pass while the test sends the move: 0 to 2 of them, more on a slow
+  machine, and once a fourth in a whole run (`4,1,2,1,1,2,1,1,2,1`). The page now notes the frame
+  each move reaches it in, the lag is counted from there, and it is one frame at any speed (the
+  browser's processor slowed 1, 3 and 5 times: `1,1,1,1,1,1,1,1,1,1` each time). The limit on the
+  page's own lag is two frames, tighter than the three that had the sending inside. Test code
+  only (`chart-lab.mjs`, `chart-glue-visual.test.mjs`).
+- **A minute that has just begun.** `chart-analysis` (derivative panes) reads mark - oracle at
+  the newest candle. The simulated clock starts at the time of day the test runs at, and when it
+  stops in the first moments of a minute that candle has no sample of the recording yet: the pane
+  says "—", which the test took for an error (once in a whole run). The test moves the clock on,
+  25 s at a time, until the candle has a sample. Test code only.
+
 ## 1.2.1 - 2026-12-05
 
 A release for the eyes and for the first five minutes: the desk was redrawn on one design system,
@@ -955,7 +1412,8 @@ paper desk on live mainnet data, not with real funds.
   command-line flag. The switch opens a dialog that says in three plain points what is read, lists
   the hosts and asks first; the choice is saved in `kerf.toml` (`reference_feeds`) and applied in
   place (the feeds start for the selected market, and turning it off drops them); until you agree
-  the desk makes no request outside the two Hyperliquid hosts. `--allow-reference-feeds` still
+  every address outside the two Hyperliquid hosts is refused before it is opened.
+  `--allow-reference-feeds` still
   works and wins. `GET` and `POST /api/reference-feeds`; turning it on without `consent` answers
   `400 consent_required`.
 - Names in X-Ray: a built-in list of 200 public vault and account names, compiled into the page
@@ -1619,7 +2077,8 @@ scenario was run again on the fixed build. The run cost $0.69.
   chart with draggable SL / TP lines, Open carry and Unwind, Smart Maker with Strict
   Zero-Overfill, CANCEL ALL, FLATTEN ALL and the execution log all work; network, LIVE mode,
   accounts and the automation API answer "not available in the sandbox". The page has no wallet
-  and, under the site's `connect-src 'none'`, makes no request to any host. The UI reaches its
+  and, under the site's `connect-src 'none'`, makes no request to a host other than the one that
+  serves it. The UI reaches its
   core through one seam in `ui/src/store.ts` (`DeskTransport`); the UI embedded in `kerf.exe`
   uses the browser's own WebSocket and fetch as before and carries none of the simulator.
 - Browser tests of the UI (`ui/tests/visual.test.mjs`, headless Chrome or Edge over the DevTools
@@ -2054,8 +2513,8 @@ connects to the two Hyperliquid API hosts and nothing else.
 
 ## 1.0.0-rc.4
 
-Still four main tabs; everything new is inside them or in Setup. `kerf.exe` still connects to the
-two Hyperliquid API hosts and nothing else (no CDN, no web fonts, no telemetry).
+Still four main tabs; everything new is inside them or in Setup. `kerf.exe` still checks every
+outgoing address against the two Hyperliquid API hosts (no CDN, no web fonts, no telemetry).
 
 ### Added
 - Candles in Market Pulse (`PULSE | CANDLES`, `1m · 5m · 15m · 1h`): 360 candles from

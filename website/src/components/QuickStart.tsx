@@ -78,7 +78,7 @@ export function QuickStart() {
             <span aria-hidden="true" className="caret text-fg-faint">
               &#9656;
             </span>
-            What was run with real orders, and what was not
+            Release status
           </summary>
           <p className="border-t border-line px-4 py-4 text-[14px] leading-[22px] text-fg-dim">{RELEASE_STATUS}</p>
         </details>

@@ -1890,7 +1890,7 @@ fn snapshot(core: &mut Core, full: bool, at: u64, failed: &[&str]) -> (Vec<Strin
 }
 
 /// The account of the live session: eleven dexes, everything it has on the validator dex. Read
-/// whole every 5 s (v1.1.4) a snapshot weighed 44 and the minute 528 of the address's 1200. Now
+/// whole every 5 s (v1.1.4) a snapshot weighed 44 and the minute 528 of the IP address's 1200. Now
 /// the whole account is read every 30 s, the dexes it has something on every 5 s, the address
 /// budget once a minute: 108. A position, an order, a fill or the chart on another dex makes that
 /// dex one of those read every time.

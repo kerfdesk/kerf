@@ -1,0 +1,107 @@
+[
+  {
+    "name": "an account address (0x + 40 hex)",
+    "input": "account 0xb8af63b8c34653a353b30c02b90a3c711bfbe12a was refused",
+    "output": "account 0x... was refused"
+  },
+  {
+    "name": "a private key with 0x (0x + 64 hex)",
+    "input": "key 0x4c0883a69102937d6231471b5dbb6204fe5129617082792ae468d01a3f362318",
+    "output": "key 0x..."
+  },
+  {
+    "name": "a private key without 0x (64 hex)",
+    "input": "secret 4c0883a69102937d6231471b5dbb6204fe5129617082792ae468d01a3f362318 loaded",
+    "output": "secret [redacted] loaded"
+  },
+  {
+    "name": "a longer hex string holds a key too (a 130 hex signature)",
+    "input": "sig 9f86d081884c7d659a2feaa0c55ad015a3bf4f1b2b0b822cd15d6c15b0f00a089f86d081884c7d659a2feaa0c55ad015a3bf4f1b2b0b822cd15d6c15b0f00a081b",
+    "output": "sig [redacted]"
+  },
+  {
+    "name": "short hex stays: a short 0x number and a 40 hex commit id without 0x",
+    "input": "oid 0x12 at build 1a2b3c4d5e6f7a8b9c0d1e2f3a4b5c6d7e8f9a0b",
+    "output": "oid 0x12 at build 1a2b3c4d5e6f7a8b9c0d1e2f3a4b5c6d7e8f9a0b"
+  },
+  {
+    "name": "what the function did before 1.2.2",
+    "input": "key 0xABCDEF0123 and 0x12",
+    "output": "key 0x... and 0x12"
+  },
+  {
+    "name": "the sign-in link",
+    "input": "open http://127.0.0.1:8787/?k=5e884898da28047151d0e56f8dc6292773603d0d6aabbdd62a11ef721d1542d8 in a browser",
+    "output": "open http://127.0.0.1:8787/?k=[redacted] in a browser"
+  },
+  {
+    "name": "k as a later parameter of an address",
+    "input": "GET /ws?v=2&k=abc123&x=1 failed",
+    "output": "GET /ws?v=2&k=[redacted]&x=1 failed"
+  },
+  {
+    "name": "a short k and a fragment",
+    "input": "/?k=s3cr3t#top",
+    "output": "/?k=[redacted]#top"
+  },
+  {
+    "name": "parameters that only end in k or begin with it stay",
+    "input": "/api?key=1&ok=2&risk=3",
+    "output": "/api?key=1&ok=2&risk=3"
+  },
+  {
+    "name": "a Bearer token",
+    "input": "Authorization: Bearer 9f86d081884c7d659a2feaa0c55ad015a3bf4f1b2b0b822cd15d6c15b0f00a08",
+    "output": "Authorization: Bearer [redacted]"
+  },
+  {
+    "name": "a bearer token of another shape, lower case",
+    "input": "bearer eyJhbGciOiJIUzI1NiJ9.eyJzdWIiOiIxIn0.abc-DEF_123 was refused",
+    "output": "bearer [redacted] was refused"
+  },
+  {
+    "name": "the contents of a .token file",
+    "input": "kerf-ext.token: Zm9vYmFyYmF6cXV4MTIzNDU2 could not be parsed",
+    "output": "kerf-ext.token: [redacted] could not be parsed"
+  },
+  {
+    "name": "the contents of a .secret file, quoted",
+    "input": "kerf-ui-8787.secret = \"c2VjcmV0LXZhbHVlLTEyMzQ1Ng\"",
+    "output": "kerf-ui-8787.secret = \"[redacted]\""
+  },
+  {
+    "name": "the name of a token file in upper case, in a path",
+    "input": "C:\\Users\\x\\kerf\\KERF-EXT.TOKEN=Zm9vYmFyYmF6cXV4MTIzNDU2 was read",
+    "output": "C:\\Users\\x\\kerf\\KERF-EXT.TOKEN=[redacted] was read"
+  },
+  {
+    "name": "a key that fills a whole line, between other lines",
+    "input": "line one\n4c0883a69102937d6231471b5dbb6204fe5129617082792ae468d01a3f362318\nline three",
+    "output": "line one\n[redacted]\nline three"
+  },
+  {
+    "name": "the name of a token file alone stays",
+    "input": "cannot open kerf-mcp.token (access denied)",
+    "output": "cannot open kerf-mcp.token (access denied)"
+  },
+  {
+    "name": "text that is not ASCII is kept as it is",
+    "input": "ошибка — 0xABCDEF0123 · ok",
+    "output": "ошибка — 0x... · ok"
+  },
+  {
+    "name": "several in one line",
+    "input": "POST https://x/?k=abcd Bearer tok_123 from 0xb8af63b8c34653a353b30c02b90a3c711bfbe12a",
+    "output": "POST https://x/?k=[redacted] Bearer [redacted] from 0x..."
+  },
+  {
+    "name": "a stack frame is no secret: the file, its line and column and the local port stay",
+    "input": "TypeError: e is not a function at Yc (http://127.0.0.1:8787/assets/index-BxK3_9aZ.js:41:12873)",
+    "output": "TypeError: e is not a function at Yc (http://127.0.0.1:8787/assets/index-BxK3_9aZ.js:41:12873)"
+  },
+  {
+    "name": "a secret next to a stack frame is cut out and the frame stays",
+    "input": "bad link http://127.0.0.1:8787/?k=5e884898da28047151d0e56f8dc6292773603d0d6aabbdd62a11ef721d1542d8 for 0xabababababababababababababababababababab at boot (index-4821abcd.js:41:12873)",
+    "output": "bad link http://127.0.0.1:8787/?k=[redacted] for 0x... at boot (index-4821abcd.js:41:12873)"
+  }
+]

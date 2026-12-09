@@ -4,7 +4,7 @@
 //! Opening or closing the LIVE lock, a setting that restarts the core, a switch of the account
 //! and back: each stops the core and starts a new one, and up to the first live run of v1.2.0
 //! every one of them read the whole exchange again - every market of every dex (`perpDexs`,
-//! `metaAndAssetCtxs` per dex, `spotMetaAndAssetCtxs`: 280 of the address's 1200 of REST weight
+//! `metaAndAssetCtxs` per dex, `spotMetaAndAssetCtxs`: 280 of the IP address's 1200 of REST weight
 //! a minute on mainnet's eleven dexes) and the account's role and approvals (two `userRole`
 //! reads, the builder fee and the account's mode: 160). A desk that opened in PAPER and whose
 //! lock was opened 23 seconds later stood at 1928 of 1200 on its own meter for most of a minute.

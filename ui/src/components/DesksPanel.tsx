@@ -8,7 +8,7 @@
 import { useEffect, useState } from "react";
 import { savedCopyConfig, switchAccount } from "../deskActions";
 import { explainError } from "../errors";
-import { copyRoleOf, deskName, desyncButton, desyncText, enginesText, groupOf, isSummary, positionsTitle, startable, startBlocker, stopBlocker } from "../desks";
+import { copyRoleOf, deskName, desksCapTitle, desyncButton, desyncText, enginesText, groupOf, isSummary, positionsTitle, startable, startBlocker, stopBlocker } from "../desks";
 import { nameOf } from "../carry";
 import { cx, fmtSignedUsd, shortAddr } from "../format";
 import { armedAddresses, deskEquityText, deskEquityTitle, flattenTargets, groupReadout } from "../multiDesk";
@@ -144,6 +144,11 @@ function StartDesk(props: { onError: (message: string) => void }) {
       >
         Start
       </ActionButton>
+      {blocked && (
+        <span className="basis-full text-2xs text-amber" data-desks-full>
+          {blocked}
+        </span>
+      )}
     </div>
   );
 }
@@ -242,7 +247,7 @@ export function DesksPanel() {
       <section className="space-y-2" data-desks-list>
         <div className="flex items-baseline gap-2">
           <span className="panel-title">Desks</span>
-          <span className="num text-2xs text-fg-faint">
+          <span className="num text-2xs text-fg-faint" title={desksCapTitle(feed)} data-desks-count>
             {feed ? `${feed.desks.length} of ${feed.max_desks} running` : "Reading the desks..."}
           </span>
           <span className="min-w-0 truncate text-2xs text-fg-faint" title="One desk per account. The desk that leaves the screen keeps running in the background while it has engines, stops or protectors, or takes part in the copy; an idle one stops. Showing an account whose desk runs in the background brings that same desk back, as it is.">

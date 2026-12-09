@@ -106,8 +106,6 @@ const META_REFRESH_EVERY_MS: u64 = 600_000;
 const USER_FEES_EVERY_MS: u64 = 600_000;
 const USER_FEES_RETRY_MS: u64 = 60_000;
 const ONBOARDING_EVERY_MS: u64 = 60_000;
-/// The start-up check waits this long for the first account read and the order stream's snapshot.
-const STARTUP_CHECK_AFTER_MS: u64 = 3_000;
 /// The API connection is used at least this often (see `Core::keep_warm`).
 const KEEP_WARM_IDLE_MS: u64 = 20_000;
 /// After the exchange refused the agent, an approval counts only when read this much later (the
@@ -190,6 +188,16 @@ const FLATTEN_STALE_MS: u64 = 15_000;
 /// order (at a slow link the read is the quicker of the two), and it then shows the position
 /// from before the close. Past this the sweep goes on what the account shows, as before.
 const FLATTEN_ANSWER_WAIT_MS: u64 = 3_000;
+/// (v1.2.2) A close of FLATTEN ALL that the exchange answers with HTTP 429 never reached the
+/// book: the REST budget of 1200 weight a minute is the IP address's, and another program on the
+/// address (a script that polls `/info`, a second terminal) can have spent it. While that goes
+/// on no round is spent and no verdict is passed - a run of two or three rounds would be over in
+/// seconds with "the book did not take it" and not one order on the book. A round whose closes
+/// came back that way is given back, and one close per market is kept on its way (the rate guard
+/// spaces them 1 to 10 s apart while the exchange pushes back), for as long as this after the
+/// press: the exchange counts the weight by the minute, so a budget spent elsewhere is back
+/// within one. Past it the rounds are spent as before and the verdict names the refusals.
+const FLATTEN_REFUSED_WAIT_MS: u64 = 60_000;
 /// A position smaller than the exchange's minimum order is dust: it does not stop a pair whose
 /// leg would net against it (see `Core::pair_leg_nets`).
 const MIN_PAIR_NETTING_USD: f64 = 10.0;
@@ -342,31 +350,282 @@ fn action_class(owner: Owner, cmd: &ExecCmd, spot: bool) -> ActionClass {
     }
 }
 
-/// Replaces anything that looks like an address or a key (`0x` + 8 or more hex digits) with
-/// `0x...`: diagnostics may be pasted into a public issue.
-pub fn sanitize(text: &str) -> String {
+/// What stands for a secret that was cut out of a report.
+const REDACTED: &str = "[redacted]";
+
+/// A character a token, a key in text form or the contents of a secret file is made of.
+fn token_char(byte: u8) -> bool {
+    byte.is_ascii_alphanumeric() || matches!(byte, b'.' | b'_' | b'~' | b'+' | b'/' | b'=' | b'-')
+}
+
+fn blank(byte: u8) -> bool {
+    matches!(byte, b' ' | b'\t' | b'\r' | b'\n')
+}
+
+/// `text` with a rule tried at every ASCII byte. `rule(bytes, at)` answers `(keep, cut, with)`:
+/// the text up to `keep` stays, `keep..cut` is replaced by `with`, and the scan goes on from
+/// `cut`. The rules below only ever answer positions next to ASCII bytes, so every slice holds
+/// whole characters and text that is not ASCII passes through as it is.
+fn rewrite(
+    text: &str,
+    rule: impl Fn(&[u8], usize) -> Option<(usize, usize, &'static str)>,
+) -> String {
     let bytes = text.as_bytes();
     let mut out = String::with_capacity(text.len());
-    let mut i = 0;
-    while i < bytes.len() {
-        if bytes[i] == b'0' && i + 1 < bytes.len() && (bytes[i + 1] == b'x' || bytes[i + 1] == b'X')
-        {
-            let start = i + 2;
-            let mut end = start;
-            while end < bytes.len() && bytes[end].is_ascii_hexdigit() {
-                end += 1;
-            }
-            if end - start >= 8 {
-                out.push_str("0x...");
-                i = end;
+    let (mut from, mut at) = (0, 0);
+    while at < bytes.len() {
+        if bytes[at].is_ascii() {
+            if let Some((keep, cut, with)) = rule(bytes, at) {
+                out.push_str(&text[from..keep]);
+                out.push_str(with);
+                from = cut;
+                at = cut.max(at + 1);
                 continue;
             }
         }
-        let ch = text[i..].chars().next().unwrap_or(' ');
-        out.push(ch);
-        i += ch.len_utf8();
+        at += 1;
     }
+    out.push_str(&text[from..]);
     out
+}
+
+/// The end of the run of bytes `of` accepts that starts at `from`.
+fn run_end(bytes: &[u8], from: usize, of: impl Fn(u8) -> bool) -> usize {
+    let mut end = from;
+    while end < bytes.len() && of(bytes[end]) {
+        end += 1;
+    }
+    end
+}
+
+/// `bytes[at..]` starts with `word`, whatever the case of its letters.
+fn starts_with_word(bytes: &[u8], at: usize, word: &[u8]) -> bool {
+    bytes
+        .get(at..at + word.len())
+        .is_some_and(|found| found.eq_ignore_ascii_case(word))
+}
+
+/// Cuts out of a text everything that may be a secret or name an account, before it goes into a
+/// report a person may paste into a public issue (the diagnostics, and every error text in
+/// them). Five passes, in this order:
+///
+/// 1. `Bearer <token>` (the word in any case): the token becomes `[redacted]`;
+/// 2. the `k` parameter of an address (`?k=...`, `&k=...`: the desk's sign-in link `/?k=<secret>`):
+///    its value becomes `[redacted]`;
+/// 3. what follows the name of a `*.token` or `*.secret` file and reads as its contents (16 or
+///    more token characters, after an optional `:` or `=` and quotes): `[redacted]`;
+/// 4. `0x` and 8 or more hex digits (an address, a key, a hash): `0x...`, as before 1.2.2;
+/// 5. any run of 64 or more hex digits (a private key or a token written without `0x`, a
+///    signature): `[redacted]`.
+///
+/// Running it twice changes nothing more. The page's `sanitizeDiagnostics`
+/// (`ui/src/diagnostics.ts`) is the same five passes for what the page itself adds to a report,
+/// and both are held to `testdata/sanitize_vectors.json`.
+pub fn sanitize(text: &str) -> String {
+    let text = rewrite(text, |bytes, at| {
+        // 1. Bearer <token>
+        if !starts_with_word(bytes, at, b"bearer")
+            || (at > 0 && bytes[at - 1].is_ascii_alphanumeric())
+        {
+            return None;
+        }
+        let word_end = at + 6;
+        let token = run_end(bytes, word_end, blank);
+        let token_end = run_end(bytes, token, token_char);
+        (token > word_end && token_end > token).then_some((word_end, token_end, " [redacted]"))
+    });
+    let text = rewrite(&text, |bytes, at| {
+        // 2. ?k=<value> and &k=<value>
+        if !matches!(bytes[at], b'?' | b'&') || bytes.get(at + 1..at + 3) != Some(b"k=") {
+            return None;
+        }
+        let value = at + 3;
+        let end = run_end(bytes, value, |byte| {
+            !blank(byte) && !matches!(byte, b'&' | b'#' | b'"' | b'\'' | b'<' | b'>' | b')')
+        });
+        (end > value).then_some((value, end, REDACTED))
+    });
+    let text = rewrite(&text, |bytes, at| {
+        // 3. the contents of a *.token or *.secret file, said after its name
+        let name_end = [&b".token"[..], &b".secret"[..]]
+            .into_iter()
+            .find(|word| starts_with_word(bytes, at, word))
+            .map(|word| at + word.len())?;
+        if bytes.get(name_end).is_some_and(u8::is_ascii_alphanumeric) {
+            return None;
+        }
+        let quote = |from: usize| match bytes.get(from) {
+            Some(b'"' | b'\'' | b'`') => from + 1,
+            _ => from,
+        };
+        let mut value = run_end(bytes, quote(name_end), blank);
+        if matches!(bytes.get(value), Some(b':' | b'=')) {
+            value += 1;
+        }
+        let value = quote(run_end(bytes, value, blank));
+        let end = run_end(bytes, value, token_char);
+        (end - value >= 16).then_some((value, end, REDACTED))
+    });
+    let text = rewrite(&text, |bytes, at| {
+        // 4. 0x and 8 or more hex digits
+        if bytes[at] != b'0' || !matches!(bytes.get(at + 1), Some(b'x' | b'X')) {
+            return None;
+        }
+        let end = run_end(bytes, at + 2, |byte| byte.is_ascii_hexdigit());
+        (end - (at + 2) >= 8).then_some((at, end, "0x..."))
+    });
+    rewrite(&text, |bytes, at| {
+        // 5. 64 or more hex digits in a row
+        if !bytes[at].is_ascii_hexdigit() || (at > 0 && bytes[at - 1].is_ascii_hexdigit()) {
+            return None;
+        }
+        let end = run_end(bytes, at, |byte| byte.is_ascii_hexdigit());
+        (end - at >= 64).then_some((at, end, REDACTED))
+    })
+}
+
+/// A character of the name of a file or of a host: a letter, a digit, `_`, `-` or `.`.
+fn is_name_byte(byte: u8) -> bool {
+    byte.is_ascii_alphanumeric() || matches!(byte, b'_' | b'-' | b'.')
+}
+
+/// The source files a stack frame names: a place in one of them is kept by [`mask_amounts`].
+const SOURCE_EXTENSIONS: [&[u8]; 5] = [b".js", b".mjs", b".ts", b".tsx", b".rs"];
+
+/// The end of `:N` at `at`, where N is a whole number of at most `max_digits` digits and not the
+/// head of an amount (`:98.5`, `:1,234` are amounts).
+fn place_number_end(bytes: &[u8], at: usize, max_digits: usize) -> Option<usize> {
+    if bytes.get(at) != Some(&b':') {
+        return None;
+    }
+    let end = run_end(bytes, at + 1, |byte| byte.is_ascii_digit());
+    let digits = end - (at + 1);
+    let amount = matches!(bytes.get(end), Some(b'.' | b','))
+        && bytes.get(end + 1).is_some_and(u8::is_ascii_digit);
+    ((1..=max_digits).contains(&digits) && !amount).then_some(end)
+}
+
+/// A name starts at `at`. When it is a source file (`index-4821abcd.js`, `core.rs`) the end of
+/// the file's name with its `:line` and `:column`; when it is the local desk's own host
+/// (`127.0.0.1`, `localhost`) the end of the host with its `:port`. Nothing for any other name.
+fn kept_place_end(bytes: &[u8], at: usize) -> Option<usize> {
+    let run = run_end(bytes, at, is_name_byte);
+    // a dot that ends a sentence is not a part of the name
+    let mut end = run;
+    while end > at && bytes[end - 1] == b'.' {
+        end -= 1;
+    }
+    let name = &bytes[at..end];
+    let local = name == b"127.0.0.1" || name.eq_ignore_ascii_case(b"localhost");
+    let source = SOURCE_EXTENSIONS
+        .iter()
+        .any(|ext| name.len() > ext.len() && name.ends_with(ext));
+    if !local && !source {
+        return None;
+    }
+    if local {
+        return Some(place_number_end(bytes, end, 5).unwrap_or(end));
+    }
+    let Some(line) = place_number_end(bytes, end, 9) else {
+        return Some(end);
+    };
+    Some(place_number_end(bytes, line, 9).unwrap_or(line))
+}
+
+/// The end of a version at `start`: exactly three whole numbers through dots (`1.2.2`), with no
+/// fourth number and no comma group after them. `1.234.567` is thousands written with dots, an
+/// amount, and is not one.
+fn version_end(bytes: &[u8], start: usize) -> Option<usize> {
+    let digit = |byte: u8| byte.is_ascii_digit();
+    let first = run_end(bytes, start, digit);
+    if bytes.get(first) != Some(&b'.') {
+        return None;
+    }
+    let second = run_end(bytes, first + 1, digit);
+    if second == first + 1 || bytes.get(second) != Some(&b'.') {
+        return None;
+    }
+    let third = run_end(bytes, second + 1, digit);
+    if third == second + 1 {
+        return None;
+    }
+    let more = matches!(bytes.get(third), Some(b'.' | b','))
+        && bytes.get(third + 1).is_some_and(u8::is_ascii_digit);
+    let thousands = second - (first + 1) == 3 && third - (second + 1) == 3;
+    (!more && !thousands).then_some(third)
+}
+
+/// The numbers of an error's text that read as an amount become `#`: a number after `$`, a number
+/// with a decimal part (a price, a size, a balance), and a whole number of four or more digits
+/// (a balance in whole dollars, an order id, a raw amount). Short whole numbers stay (an HTTP
+/// status, a count), and so does a number that is part of a word (`SOAK0`, `x64`) unless a `$`
+/// stands before it. An exchange or an engine may
+/// quote a balance, a position or an order in a refusal ("need $512.40, have $498.17"): the
+/// diagnostics carry the words and never those numbers. The page's `maskAmounts` is the same
+/// rule; both are held to `testdata/amount_vectors.json`.
+///
+/// Three things a trace needs are not amounts and stay as they are: the place in a source file
+/// (the name of a `.js`, `.mjs`, `.ts`, `.tsx` or `.rs` file, digits of its name included, and
+/// the `:line:column` right after it: `index-4821abcd.js:41:12873`), the local desk's own host
+/// with its port (`127.0.0.1:8787`, `localhost:5173`), and a version of exactly three numbers
+/// through dots (`1.2.2`). The same number anywhere else is masked as before.
+pub fn mask_amounts(text: &str) -> String {
+    let bytes = text.as_bytes();
+    let mut out = String::with_capacity(text.len());
+    let (mut from, mut at) = (0, 0);
+    while at < bytes.len() {
+        let name_starts = is_name_byte(bytes[at]) && (at == 0 || !is_name_byte(bytes[at - 1]));
+        if name_starts {
+            if let Some(end) = kept_place_end(bytes, at) {
+                at = end;
+                continue;
+            }
+        }
+        let dollar = bytes[at] == b'$' && bytes.get(at + 1).is_some_and(u8::is_ascii_digit);
+        let start = if dollar { at + 1 } else { at };
+        if !bytes[start].is_ascii_digit() {
+            at += 1;
+            continue;
+        }
+        if !dollar && (at == 0 || bytes[at - 1] != b'.') {
+            if let Some(end) = version_end(bytes, start) {
+                at = end;
+                continue;
+            }
+        }
+        // digits, groups after commas, then a decimal part
+        let (mut end, mut whole) = (start, 0);
+        loop {
+            let group = run_end(bytes, end, |byte| byte.is_ascii_digit());
+            whole += group - end;
+            end = group;
+            if bytes.get(end) == Some(&b',') && bytes.get(end + 1).is_some_and(u8::is_ascii_digit) {
+                end += 1;
+            } else {
+                break;
+            }
+        }
+        let decimal =
+            bytes.get(end) == Some(&b'.') && bytes.get(end + 1).is_some_and(u8::is_ascii_digit);
+        if decimal {
+            end = run_end(bytes, end + 1, |byte| byte.is_ascii_digit());
+        }
+        let in_word = at > 0 && (bytes[at - 1].is_ascii_alphanumeric() || bytes[at - 1] == b'_');
+        if dollar || (!in_word && (decimal || whole >= 4)) {
+            out.push_str(&text[from..start]);
+            out.push('#');
+            from = end;
+        }
+        at = end;
+    }
+    out.push_str(&text[from..]);
+    out
+}
+
+/// The text of an error as a report may carry it: no secret, no address ([`sanitize`]) and no
+/// amount ([`mask_amounts`]).
+pub fn sanitize_error(text: &str) -> String {
+    mask_amounts(&sanitize(text))
 }
 
 /// Which markets the automation API lists: perps (validator and HIP-3) unless asked otherwise, so
@@ -824,6 +1083,9 @@ pub enum ApiRequest {
     FlattenAll {
         sell_spot: Option<bool>,
     },
+    /// What the FLATTEN ALL in progress (or the last one) has found and sent so far: the answer
+    /// of the press waits for it (`core_v122.rs`).
+    FlattenProgress,
     /// `GET` / `POST /api/flatten/config`: FLATTEN ALL's slippage cap and mode (`core_flatten.rs`).
     FlattenConfig(Option<flatten_desk::FlattenConfig>),
     /// FORCE FLATTEN (10% CAP): closes what FLATTEN ALL left, at the widest cap.
@@ -978,6 +1240,11 @@ pub enum ApiRequest {
     /// `POST /api/onboarding/check`: the role and the approvals read from Hyperliquid now, and
     /// answered (the wizard's "Already approved? Check status"; `core_v121.rs`).
     OnboardingCheck,
+    /// What stands between this desk and LIVE as it is known now (`mode`, `mode_reason`,
+    /// `live_ready`, `live_blockers`), with Hyperliquid asked about the agent first when its
+    /// approval is not known to be given (`core_v122.rs`): the answer of a switch, and the check
+    /// before one goes LIVE.
+    LiveReadiness,
     /// `POST /api/markets/refresh`: the markets of every dex discovered again now, past the
     /// ten-minute clocks (`core_v121.rs`).
     RefreshMarkets,
@@ -1369,6 +1636,11 @@ pub enum CoreMsg {
         coin: String,
         setting: LeverageSetting,
         requested_ms: u64,
+    },
+    /// The account's leverage on a market could not be read (`activeAssetData` failed, live).
+    LeverageUnread {
+        coin: String,
+        error: String,
     },
     /// The exchange answered an `updateLeverage`.
     LeverageDone {
@@ -1788,7 +2060,9 @@ pub struct CoreHandle {
 
 /// The execution mode in words, for the page's mode chip and for a script that has just bound
 /// an account: "mode" is what is in force, "mode_reason" why the desk is in PAPER (null in LIVE),
-/// "live_ready" whether the LIVE switch would work right now.
+/// "live_ready" whether the LIVE switch would work right now. The blockers are those the start
+/// found and, since 1.2.2, an agent that Hyperliquid answered is not approved for the account
+/// (`core_v122.rs`): a desk with such an agent said `live_ready: true` before.
 pub fn mode_view(network: Network, exec_mode: ExecMode, blockers: &[String]) -> Value {
     let live = exec_mode == ExecMode::Live;
     let reason = if live {
@@ -1902,6 +2176,24 @@ fn next_cloid_tag() -> u8 {
             return tag;
         }
     }
+}
+
+/// How the execution log names the time in force of a batch: the one its orders carry (`Gtc` for
+/// a ladder placed as plain limits, `Alo` for a post-only one), as a single order's line does.
+/// Until 1.2.2 the line said `Alo` whatever was sent. Orders of several kinds are all named, in
+/// the order they first appear.
+fn batch_tif_words(orders: &[hl_engines::BatchOrder]) -> String {
+    let mut kinds: Vec<Tif> = Vec::new();
+    for order in orders {
+        if !kinds.contains(&order.tif) {
+            kinds.push(order.tif);
+        }
+    }
+    kinds
+        .iter()
+        .map(|tif| format!("{tif:?}"))
+        .collect::<Vec<_>>()
+        .join("/")
 }
 
 /// What a mainnet desk says while `allow_mainnet_live` is false. The lock is opened and closed
@@ -2254,6 +2546,7 @@ fn new_core(
         api_rtt_ms: None,
         funding_since_open: HashMap::new(),
         startup_checked: false,
+        startup_orders_ms: 0,
         startup: None,
         last_keep_warm_ms: now_ms(),
         clock_skew_ms: None,
@@ -2384,9 +2677,12 @@ fn new_core(
         last_meta_ms: now_ms(),
         markets_read_ms: 0,
         markets_refreshing: false,
+        markets_refresh_asked: None,
         last_fees_ms: now_ms(),
         fees_read_ms: None,
         leverage_changed_ms: HashMap::new(),
+        leverage_known_ms: HashMap::new(),
+        leverage_ask: HashMap::new(),
         closed_oids: HashMap::new(),
         cancel_oids: HashMap::new(),
         cancel_watch: Vec::new(),
@@ -2544,6 +2840,9 @@ struct Core {
     funding_since_open: HashMap<String, f64>,
     /// the start-up check against the exchange has been made (see `startup_check`)
     startup_checked: bool,
+    /// when the open orders this core first got an answer about were asked for (0: no answer
+    /// yet): the start-up check waits for it (`core_v122.rs`)
+    startup_orders_ms: u64,
     /// what it found, for the page
     startup: Option<Value>,
     /// when the connection to the API was last kept warm (see `keep_warm`)
@@ -2759,11 +3058,20 @@ struct Core {
     markets_read_ms: u64,
     /// a discovery asked for by `POST /api/markets/refresh` is on its way (`core_v121.rs`)
     markets_refreshing: bool,
+    /// when that discovery was asked for: its answer says how long the read took (`read_ms`)
+    markets_refresh_asked: Option<Instant>,
     /// when the account's fee rates were last asked for, and last read
     last_fees_ms: u64,
     fees_read_ms: Option<u64>,
     /// When the leverage of a market was last changed and confirmed: a read sent before is stale.
     leverage_changed_ms: HashMap<String, u64>,
+    /// Live: as of when the leverage of a market is the account's own by Hyperliquid, read
+    /// (`activeAssetData`: the moment it was asked for) or confirmed (`updateLeverage`). A carry
+    /// counts the margin of its perp leg at a leverage that is in here, and at no default.
+    leverage_known_ms: HashMap<String, u64>,
+    /// Live: the last read a carry asked for, by perp: when it was sent, and why it failed if it
+    /// did (`None`: answered, or no answer yet).
+    leverage_ask: HashMap<String, (u64, Option<String>)>,
     /// Orders the order stream reported closed, and when: a re-sync answer requested before that
     /// moment still lists them. Kept until a re-sync requested after the close has been applied
     /// (bounded by `CLOSED_OIDS_KEEP_MS` and `MAX_CLOSED_OIDS`).
@@ -2919,8 +3227,15 @@ struct Flatten {
     /// markets a sweep sent a closing order for, and when (see `FLATTEN_RECHECK_MS`)
     closing: HashMap<String, u64>,
     /// closes of this run the exchange has not answered yet: the request, its market, when it
-    /// was sent (see `FLATTEN_ANSWER_WAIT_MS`)
-    unanswered: HashMap<u64, (String, u64)>,
+    /// was sent (see `FLATTEN_ANSWER_WAIT_MS`) and the closing round it went with (`sends`)
+    unanswered: HashMap<u64, (String, u64, u32)>,
+    /// (v1.2.2) sweeps of this run that sent a close, the ones given back included
+    sends: u32,
+    /// (v1.2.2) the latest of them that was given back: a close of it never reached the book
+    /// (HTTP 429, or the rate guard's own refusal while the exchange pushes back)
+    refunded: u32,
+    /// (v1.2.2) closes of this run the exchange answered with HTTP 429
+    refused_429: u32,
     /// the slippage cap of every closing round, in bps (`core_flatten.rs`)
     caps_bps: Vec<f64>,
     /// The price every cap of this run is measured from, per market: the touch when the first
@@ -2943,6 +3258,9 @@ struct Flatten {
     /// the moment the wait for a fresh snapshot is measured from (`FLATTEN_STALE_MS`): the press,
     /// or later while the run stays open for a dex that has not been read (`core_v121.rs`)
     stale_from_ms: u64,
+    /// (v1.2.2) every position this run sent a close for, as it stood when the first close went:
+    /// the market and the signed size. What the answer of the press reports (`core_v122.rs`).
+    found: Vec<(String, Decimal)>,
 }
 
 /// A protective close in flight: the size it asks for (never more than the position known when
@@ -3255,6 +3573,7 @@ impl Core {
                 self.account_preview(address, reply)
             }
             CoreMsg::Api(ApiRequest::OnboardingCheck, reply) => self.onboarding_check(reply),
+            CoreMsg::Api(ApiRequest::LiveReadiness, reply) => self.live_readiness(reply),
             CoreMsg::Api(ApiRequest::RefreshMarkets, reply) => self.markets_refresh(reply),
             CoreMsg::Api(request, reply) => {
                 // a refusal is read by a person: a spot pair by its name
@@ -3271,14 +3590,27 @@ impl Core {
                 setting,
                 requested_ms,
             } => {
-                // A read sent before the last confirmed change still shows the old leverage.
+                // it was answered: whatever kept the last read from an answer is over
+                if let Some(ask) = self.leverage_ask.get_mut(&coin) {
+                    ask.1 = None;
+                }
+                // A read sent before the last confirmed change still shows the old leverage; so
+                // does one sent before the read the desk already holds.
                 if self
                     .leverage_changed_ms
                     .get(&coin)
                     .is_none_or(|changed| *changed < requested_ms)
+                    && self
+                        .leverage_known_ms
+                        .get(&coin)
+                        .is_none_or(|known| *known <= requested_ms)
                 {
+                    self.leverage_known_ms.insert(coin.clone(), requested_ms);
                     self.leverage.insert(coin, setting);
                 }
+            }
+            CoreMsg::LeverageUnread { coin, error } => {
+                self.leverage_ask.entry(coin).or_insert((now_ms(), None)).1 = Some(error);
             }
             CoreMsg::LeverageDone {
                 coin,
@@ -3302,6 +3634,7 @@ impl Core {
                         self.limiter.on_accepted(now_ms());
                         self.leverage.insert(coin.clone(), requested);
                         self.leverage_changed_ms.insert(coin.clone(), now_ms());
+                        self.leverage_known_ms.insert(coin.clone(), now_ms());
                         self.log_exec(
                             "manual",
                             "leverage",
@@ -4159,6 +4492,10 @@ impl Core {
             WsEvent::Book(book) => {
                 upsert(&mut self.book_rx, &book.coin, now);
                 self.recorder.book(&book, now);
+                // the L2 recording keeps every update of its market, an `l2Book` or a `bbo` (both
+                // arrive here as a book), as `kerf record` does: until 1.2.2 only the book held
+                // at the start was written
+                self.l2.on_book(&book, now);
                 if self.exec_mode == ExecMode::Paper {
                     let fees = self.paper_fees(&book.coin);
                     let fills = self.paper.on_book(&book, fees, now);
@@ -5286,7 +5623,7 @@ impl Core {
             (true, _) => 10_000,
             // the agent was refused: look for its new approval four times a minute
             _ if self.agent_gone_ms.is_some() => 15_000,
-            // nothing left that changes on its own: two `userRole` reads cost 120 of the
+            // nothing left that changes on its own: two `userRole` reads cost 120 of the IP
             // address's 1200 a minute
             _ if self.onboarding_settled() => v120::ONBOARDING_SETTLED_EVERY_MS,
             _ => ONBOARDING_EVERY_MS,
@@ -5923,9 +6260,13 @@ impl Core {
                     let (result, timing) = match answer {
                         Ok((response, t)) => {
                             let result = match batch_len {
-                                // One status per element, in order.
+                                // One status per element, in order; one error for the whole
+                                // batch is every element's.
                                 Some(n) => ExecResult::Batch(
-                                    (0..n).map(|i| convert(response.statuses.get(i))).collect(),
+                                    v122::batch_statuses(&response.statuses, n)
+                                        .into_iter()
+                                        .map(convert)
+                                        .collect(),
                                 ),
                                 None => convert(response.statuses.first()),
                             };
@@ -5978,7 +6319,7 @@ impl Core {
     }
 
     /// How the execution log describes a command (prices on the market's own grid).
-    fn exec_detail(&self, cmd: &ExecCmd) -> String {
+    pub(super) fn exec_detail(&self, cmd: &ExecCmd) -> String {
         let grid = self
             .universe
             .get(cmd.coin())
@@ -6016,9 +6357,10 @@ impl Core {
                 let last = orders.last().map(|o| tick_px(o.px)).unwrap_or_default();
                 let size: Decimal = orders.iter().map(|o| o.sz).sum();
                 format!(
-                    "{side} {} orders {first} ... {last}, {} total, Alo - one request",
+                    "{side} {} orders {first} ... {last}, {} total, {} - one request",
                     orders.len(),
-                    px::wire(size)
+                    px::wire(size),
+                    batch_tif_words(orders)
                 )
             }
             ExecCmd::CancelBatch { cancels, .. } => {
@@ -6068,74 +6410,6 @@ impl Core {
                 format!("{} orders by client id - one request", cloids.len())
             }
         }
-    }
-
-    /// The start-up check, once per session in LIVE: what the exchange holds for this account
-    /// when the desk comes up. No engine of an earlier session is ever resumed - a Smart Maker, a
-    /// TWAP, a ladder, a pair and the copier are not saved at all, an iceberg comes back stopped,
-    /// a conditional entry interrupted - so after a crash or a restart the desk starts with every
-    /// algorithm off. What it finds on the exchange (orders left resting, positions, stops) is
-    /// said in one banner to compare against, and the automation API starts on PAUSE BOTS when
-    /// anything is there: a bot does not carry on by itself into a state nobody has looked at.
-    fn startup_check(&mut self, now: u64) {
-        if self.startup_checked
-            || self.exec_mode != ExecMode::Live
-            || self.offline
-            || self.user.is_none()
-            || self.account_seq == 0
-            || now.saturating_sub(self.started_ms) < STARTUP_CHECK_AFTER_MS
-        {
-            return;
-        }
-        self.startup_checked = true;
-        let positions = self.open_positions();
-        let stops = self
-            .live_orders
-            .values()
-            .filter(|o| is_protective_trigger(o))
-            .count();
-        let resting = self.live_orders.len() - stops;
-        let interrupted = self.icebergs.len() + self.entries.map.len();
-        let found = !positions.is_empty() || resting > 0 || stops > 0;
-        let bots_paused = found && self.ext_flags.is_api_on() && !self.ext_flags.is_paused();
-        if bots_paused {
-            self.ext_pause(true, now);
-        }
-        self.startup = Some(json!({
-            "t_ms": now,
-            "positions": positions.len(),
-            "orders": resting,
-            "stops": stops,
-            "interrupted": interrupted,
-            "bots_paused": bots_paused,
-            "clean": !found,
-        }));
-        if found {
-            let names: Vec<String> = positions
-                .iter()
-                .map(|(coin, szi)| format!("{} {}", self.display_name(coin), px::wire(*szi)))
-                .collect();
-            let text = format!(
-                "START-UP CHECK: Hyperliquid holds {} position(s){}, {} resting order(s) and {} exchange stop(s) for this account. No algorithm of an earlier session was resumed: every engine is off{}. Compare with what you expect before trading{}",
-                positions.len(),
-                if names.is_empty() { String::new() } else { format!(" ({})", names.join(", ")) },
-                resting,
-                stops,
-                if interrupted > 0 { format!(" ({interrupted} saved task(s) shown as interrupted)") } else { String::new() },
-                if bots_paused { " - the automation API is on PAUSE BOTS until RESUME BOTS" } else { "" },
-            );
-            self.log_exec(
-                "start",
-                "start",
-                "",
-                text.clone(),
-                "paused".into(),
-                true,
-                Timing::default(),
-            );
-            self.alert(AlertLevel::Info, "", text);
-        }
-        self.state_dirty = true;
     }
 
     /// Keeps the HTTPS connection to the exchange open. A connection nothing has used for a while
@@ -6204,7 +6478,7 @@ impl Core {
     }
 
     /// The exchange does not know the agent: every engine's next order is refused here, without a
-    /// request (a retry storm against an unknown signer only burns the address's allowance), the
+    /// request (a retry storm against an unknown signer only burns the IP address's allowance), the
     /// automation API is put on PAUSE BOTS, and the person is told what to do, once.
     fn on_agent_gone(&mut self, message: &str, now: u64) {
         if self.agent_gone_ms.is_some() {
@@ -6212,7 +6486,11 @@ impl Core {
         }
         self.agent_gone_ms = Some(now);
         if self.ext_flags.is_api_on() && !self.ext_flags.is_paused() {
-            self.ext_pause(true, now);
+            self.ext_pause_because(
+                "agent_gone",
+                format!("Hyperliquid no longer accepts the agent wallet (\"{message}\"): approve the agent again in Setup -> Account, then RESUME BOTS"),
+                now,
+            );
         }
         let text = format!(
             "AGENT WALLET NOT VALID: Hyperliquid answered \"{message}\". The agent expired or was replaced: KERF has stopped sending - engines are held and nothing is retried. Open Setup -> Account and approve the agent again; resting orders and exchange stops stay on the exchange as they are"
@@ -7214,9 +7492,16 @@ impl Core {
         self.resync(reason, true);
     }
 
-    /// The same on the dexes the desk works on (`frontendOpenOrders` costs 20 of the address's
-    /// 1200 a minute for each dex): the periodic check and the doubts about an order of ours.
-    /// Every dex again when that was last done ten minutes ago, and while a gap is open.
+    /// The same on the dexes the desk works on: the periodic check and the doubts about an order
+    /// of ours. Every dex again when that was last done ten minutes ago, and while a gap is open.
+    ///
+    /// `frontendOpenOrders` weighs 20 for each dex, and the budget it is taken from - 1200 of
+    /// REST weight a minute - is the IP address's, not the account's (Hyperliquid's "Rate limits
+    /// and user limits": "The following rate limits apply per IP address"). Every desk of this
+    /// process, `kerf record`, a script that polls `/info` and whatever else runs behind the same
+    /// address spend the same 1200; a second account does not bring a second budget. The limits
+    /// that ARE the account's (one request per 1 USDC traded, the buffer of 10,000) count signed
+    /// actions, not these reads.
     pub(super) fn request_resync_working(&mut self, reason: &'static str) {
         self.resync(reason, false);
     }
@@ -7314,6 +7599,9 @@ impl Core {
         let whole = complete && snapshot.dexs.is_none();
         if snapshot.orders.is_some() && snapshot.dexs.is_none() {
             self.poll.orders_read_whole(snapshot.requested_ms);
+        }
+        if snapshot.orders.is_some() && self.startup_orders_ms == 0 {
+            self.startup_orders_ms = snapshot.requested_ms.max(1);
         }
         let (mut recovered, mut gone, mut orphans, mut leftovers) = (0, 0, 0, 0);
         if let Some(mut fills) = snapshot.fills {
@@ -8650,7 +8938,7 @@ impl Core {
     /// Reads the account: the positions and margin of each dex (`clearinghouseState`, weight 2 a
     /// dex), the spot wallet (2) and - once a minute - the address budget (`userRateLimit`, 20).
     /// Read whole every 5 s, as up to v1.1.4, that was 44 of weight a time on mainnet's eleven
-    /// dexes: 528 of the address's 1200 a minute before the desk had done anything.
+    /// dexes: 528 of the IP address's 1200 a minute before the desk had done anything.
     fn read_account(&mut self, full: bool) {
         if self.offline {
             return;
@@ -8838,6 +9126,8 @@ impl Core {
         if fresh.is_empty() && !newest {
             return;
         }
+        // (v1.2.2) a dex FLATTEN ALL has waited for since its press: the run looks at once
+        self.flatten_note_read(&fresh, requested);
         for dex in &fresh {
             self.dex_seq.insert(dex.clone(), seq);
             self.dex_requested_ms.insert(dex.clone(), requested);
@@ -9609,6 +9899,7 @@ impl Core {
     /// markets left to pairs still closing.
     fn flatten_tick(&mut self, now: u64) {
         self.flatten_watch(now);
+        self.flatten_reask_unread(now);
         // the first closing round does not wait out a fixed delay: it goes as soon as the
         // exchange has answered the cancels of the press (at once, when there were none)
         let cancels_pending = self.panic_cancels_pending();
@@ -9660,6 +9951,7 @@ impl Core {
     fn flatten_sweep(&mut self, now: u64) {
         let busy = self.working_pair_markets();
         let positions = self.open_positions();
+        let sizes: HashMap<String, Decimal> = positions.iter().cloned().collect();
         // this round's slippage cap; with every round spent, the sweep is the verdict
         let (cap_bps, verdict) = match self.flatten.as_ref() {
             Some(f) => (
@@ -9678,6 +9970,8 @@ impl Core {
         };
         let mut left: Vec<(String, Decimal, bool)> = Vec::new();
         let live = self.exec_mode == ExecMode::Live;
+        // (v1.2.2) the exchange is pushing back (HTTP 429): see `FLATTEN_REFUSED_WAIT_MS`
+        let refusing = self.flatten_refusing(now);
         let may_wait = live
             && self
                 .flatten
@@ -9699,6 +9993,23 @@ impl Core {
                     .is_some_and(|f| f.dust.contains(&coin))
             {
                 left.push((coin, szi, true));
+                continue;
+            }
+            // (v1.2.2) The exchange is pushing back (HTTP 429) and a close of this market is on
+            // its way already - held by the rate guard until the push-back lets it through, or
+            // not answered yet. One at a time: a second one would spend a round on an order that
+            // has not been tried, and a queue of closes of one position would build up. This
+            // look is no verdict either.
+            if refusing
+                && self
+                    .flatten
+                    .as_ref()
+                    .is_some_and(|f| f.unanswered.values().any(|(market, _, _)| *market == coin))
+            {
+                waiting = true;
+                if busy.contains(&coin) {
+                    held.insert(coin);
+                }
                 continue;
             }
             // Closed by an earlier sweep and not read since: the position shown is the one from
@@ -9778,9 +10089,17 @@ impl Core {
         if let Some(flatten) = self.flatten.as_mut() {
             flatten.held = held;
             flatten.looked_ms = now;
+            if sent {
+                flatten.sends += 1;
+            }
+            let round = flatten.sends;
             for (coin, req_id) in closed {
+                if !flatten.found.iter().any(|(c, _)| *c == coin) {
+                    let szi = sizes.get(&coin).copied().unwrap_or_default();
+                    flatten.found.push((coin.clone(), szi));
+                }
                 flatten.closing.insert(coin.clone(), now);
-                flatten.unanswered.insert(req_id, (coin, now));
+                flatten.unanswered.insert(req_id, (coin, now, round));
             }
             if waiting
                 && !flatten
@@ -9822,7 +10141,7 @@ impl Core {
         if flatten
             .unanswered
             .values()
-            .any(|(market, sent)| market == coin && now < sent + FLATTEN_ANSWER_WAIT_MS)
+            .any(|(market, sent, _)| market == coin && now < sent + FLATTEN_ANSWER_WAIT_MS)
         {
             return true;
         }
@@ -9843,14 +10162,72 @@ impl Core {
         let Some(flatten) = self.flatten.as_mut() else {
             return;
         };
-        let Some((coin, _)) = flatten.unanswered.remove(&req_id) else {
+        let Some((coin, sent_ms, round)) = flatten.unanswered.remove(&req_id) else {
             return;
         };
-        if matches!(result, ExecResult::Filled { .. }) {
-            let at = now.saturating_sub(1);
-            let sent = flatten.closing.entry(coin).or_insert(at);
-            *sent = (*sent).max(at);
+        // (v1.2.2) HTTP 429, or the rate guard's own refusal while the exchange pushes back: the
+        // order never reached the book.
+        let (refused, by_exchange) = match result {
+            ExecResult::Rejected {
+                kind: RejectKind::RateLimited,
+                message,
+            } => (true, !message.starts_with(RATE_GUARD)),
+            _ => (false, false),
+        };
+        if !refused {
+            if matches!(result, ExecResult::Filled { .. }) {
+                let at = now.saturating_sub(1);
+                let sent = flatten.closing.entry(coin).or_insert(at);
+                *sent = (*sent).max(at);
+            }
+            return;
         }
+        if by_exchange {
+            flatten.refused_429 += 1;
+        }
+        if now >= flatten.started_ms + FLATTEN_REFUSED_WAIT_MS {
+            return;
+        }
+        // The position the desk shows is not "from before a close": nothing waits for a fresh
+        // snapshot on this close's account. And its round is given back - once, however many of
+        // its closes were refused: the next look sends it again at the same cap.
+        if flatten.closing.get(&coin) == Some(&sent_ms) {
+            flatten.closing.remove(&coin);
+        }
+        if round > flatten.refunded {
+            flatten.refunded = round;
+            flatten.step = flatten.step.saturating_sub(1);
+        }
+        let (first, reason) = (by_exchange && flatten.refused_429 == 1, flatten.reason);
+        if first {
+            let text = format!(
+                "{reason}: the exchange answered HTTP 429 to the close of {} - the request limit of this IP address (1200 of weight a minute, shared by every program behind the address) is spent. Nothing has reached the book yet: the close is sent again as the rate guard lets it through (1 to 10 s apart), for up to {} s after the press",
+                self.display_name(&coin),
+                FLATTEN_REFUSED_WAIT_MS / 1_000
+            );
+            self.log_exec(
+                "panic",
+                "flatten",
+                &coin,
+                text.clone(),
+                "429".into(),
+                false,
+                Timing::default(),
+            );
+            self.alert(AlertLevel::Critical, &coin, text);
+        }
+        self.state_dirty = true;
+    }
+
+    /// (v1.2.2) Whether the exchange is pushing back with HTTP 429 while a FLATTEN ALL runs, and
+    /// the time to ride that out has not passed (`FLATTEN_REFUSED_WAIT_MS`): its closes are held
+    /// and spaced by the rate guard, or come back refused.
+    fn flatten_refusing(&self, now: u64) -> bool {
+        self.limiter.is_backing_off(now)
+            && self
+                .flatten
+                .as_ref()
+                .is_some_and(|f| now < f.started_ms + FLATTEN_REFUSED_WAIT_MS)
     }
 
     /// The markets a pair was still closing at the last sweep: once that pair is done they get the
@@ -10338,6 +10715,9 @@ impl Core {
                     looked_ms: now,
                     closing: HashMap::new(),
                     unanswered: HashMap::new(),
+                    sends: 0,
+                    refunded: 0,
+                    refused_429: 0,
                     caps_bps: self.flat.caps_bps(),
                     anchors: HashMap::new(),
                     step: 0,
@@ -10347,6 +10727,7 @@ impl Core {
                     dust: HashSet::new(),
                     unread_asked_ms: 0,
                     stale_from_ms: now,
+                    found: Vec::new(),
                 });
                 // Spot outside any pair that happens to hedge a perp short (an investment beside
                 // a scalped short, a carry built by hand, one from before a restart). It is not a
@@ -10459,8 +10840,12 @@ impl Core {
                 }
                 self.alert(AlertLevel::Critical, "", format!("FLATTEN ALL: orders canceled, closing every position with reduce-only orders{tail}"));
                 summary["pairs_closing"] = json!(ids.len());
+                // (v1.2.2) `engines` and `orders` count what was cancelled: they say nothing of
+                // the positions. What the desk knows of those is said beside them.
+                self.flatten_press_note(&mut summary);
                 Ok(summary)
             }
+            ApiRequest::FlattenProgress => Ok(self.flatten_progress(now)),
             ApiRequest::PairStart(params) => {
                 let spec_a = self
                     .market_spec(&params.leg_a)
@@ -10516,6 +10901,8 @@ impl Core {
                     }
                 }
                 if carry {
+                    // the margin of the perp leg is counted at the account's leverage by Hyperliquid
+                    self.carry_leverage_wanted(&params.leg_b, now_ms());
                     let plan = self.carry_plan(&params.leg_a, &params.leg_b, params.usd_per_leg)?;
                     if let Some(reason) = plan.reason {
                         return Err(reason);
@@ -10568,6 +10955,8 @@ impl Core {
             ApiRequest::CarryPreview { spot, perp, usd } => {
                 // the preview shows the carry's average funding: not waited for behind the round
                 self.funding_history_wanted(&perp);
+                // ...and the margin of its perp leg at the account's leverage, as Hyperliquid has it
+                self.carry_leverage_wanted(&perp, now_ms());
                 self.carry_preview(&spot, &perp, usd)
             }
             ApiRequest::PairClose { id, mode } => {
@@ -11190,6 +11579,8 @@ impl Core {
                 "rate_guard": self.rate_guard_view(now),
                 "orders_certified": self.stats.certified,
                 "bots": self.ext_bots_view(),
+                "startup": self.startup,
+                "flatten": self.flatten_view(now),
                 "account": {
                     "mode": self.account_mode,
                     "effective_mode": self.balance.as_ref().map(|b| b.effective),
@@ -11209,6 +11600,11 @@ impl Core {
                     Some(tag) => format!("ext:{tag}"),
                     None => "ext".to_string(),
                 };
+                // (v1.2.2) before the start-up check nothing new starts: the desk does not know
+                // yet what the account holds
+                if let Some(message) = self.ext_startup_refusal(&inner) {
+                    return Err(message);
+                }
                 // PAUSE BOTS: what opens or adds is refused; what closes or cancels is not
                 if let Some(message) = self.ext_pause_refusal(&inner) {
                     return Err(message);
@@ -11328,6 +11724,7 @@ impl Core {
                 "answered by /api/onboarding/check and /api/markets/refresh once Hyperliquid has been read"
                     .into(),
             ),
+            ApiRequest::LiveReadiness => Ok(self.live_readiness_view(self.live_blockers_now())),
             ApiRequest::AccountsOverview
             | ApiRequest::SubAccounts { .. }
             | ApiRequest::AccountPreview { .. } => Err(
@@ -11536,30 +11933,50 @@ impl Core {
         });
     }
 
-    /// Live: reads the account's leverage on a market (`activeAssetData`).
-    fn read_leverage(&self, coin: &str) {
+    /// Live: reads the account's leverage on a market (`activeAssetData`). `false`: nothing was
+    /// asked (not live, no account). A read that fails says so (`LeverageUnread`).
+    fn read_leverage(&self, coin: &str) -> bool {
         if self.offline || self.exec_mode != ExecMode::Live || coin.is_empty() {
-            return;
+            return false;
         }
-        let Some(user) = self.user else { return };
+        let Some(user) = self.user else { return false };
         let (client, tx, coin) = (self.client.clone(), self.tx.clone(), coin.to_string());
         let requested_ms = now_ms();
         tokio::spawn(async move {
             let request = json!({ "type": "activeAssetData", "user": user.to_hex(), "coin": coin });
-            if let Ok(value) = client.info::<Value>(request).await {
-                if let Some(level) = value["leverage"]["value"].as_u64() {
-                    let setting = LeverageSetting {
+            let read = match client.info::<Value>(request).await {
+                Ok(value) => match value["leverage"]["value"]
+                    .as_u64()
+                    .filter(|level| *level > 0)
+                {
+                    Some(level) => Ok(LeverageSetting {
                         value: level as u32,
                         cross: value["leverage"]["type"] != "isolated",
-                    };
-                    let _ = tx.send(CoreMsg::LeverageRead {
-                        coin,
-                        setting,
-                        requested_ms,
-                    });
-                }
-            }
+                    }),
+                    None => Err("the answer names no leverage".to_string()),
+                },
+                Err(error) => Err(error.to_string()),
+            };
+            let _ = tx.send(match read {
+                Ok(setting) => CoreMsg::LeverageRead {
+                    coin,
+                    setting,
+                    requested_ms,
+                },
+                // one line of it: the text goes into the sentence that keeps START closed
+                Err(error) => CoreMsg::LeverageUnread {
+                    coin,
+                    error: error
+                        .lines()
+                        .next()
+                        .unwrap_or_default()
+                        .chars()
+                        .take(120)
+                        .collect(),
+                },
+            });
         });
+        true
     }
 
     /// BE: an exchange stop at the entry plus the round-trip fees, for a position in profit. A
@@ -11942,7 +12359,8 @@ impl Core {
             "last_ms": (last_429 != 0).then_some(last_429),
             "backoff_ms_left": view.backoff_ms_left,
             // the REST weight of every desk of this process on the exchange's host in the last
-            // minute, against the address's allowance: a Multi-Account Desk shares one address
+            // minute, against the IP address's allowance: every desk of a Multi-Account Desk
+            // is behind the one IP address
             "weight_60s": self.client.ip_weight().0,
             "weight_cap": self.client.ip_weight().1,
             // what that weight went to: the heaviest kinds of request of the minute
@@ -12051,7 +12469,7 @@ impl Core {
                     e.owner,
                     e.kind,
                     e.coin,
-                    sanitize(&e.result)
+                    sanitize_error(&e.result)
                 )
             })
             .collect();
@@ -12099,21 +12517,24 @@ impl Core {
             );
         }
         self.push_hello();
+        let blockers = self.live_blockers_now();
         let mut answer = json!({
             "allow_mainnet_live": open,
             "network": self.network,
             "exec_mode": self.exec_mode,
-            "live_blockers": self.live_blockers,
+            "live_blockers": blockers,
         });
         add_mode(
             &mut answer,
-            mode_view(self.network, self.exec_mode, &self.live_blockers),
+            mode_view(self.network, self.exec_mode, &blockers),
         );
         answer
     }
 
     fn push_hello(&self) {
-        let mode = mode_view(self.network, self.exec_mode, &self.live_blockers);
+        // with what Hyperliquid has said of the agent since the start (`core_v122.rs`)
+        let live_blockers = self.live_blockers_now();
+        let mode = mode_view(self.network, self.exec_mode, &live_blockers);
         self.push(json!({
             "t": "hello",
             // the mode in force, in words, and whether LIVE is one click away
@@ -12129,7 +12550,7 @@ impl Core {
             "network_saved": self.cfg.last_network,
             "exec_mode": self.exec_mode,
             "requested_mode": self.requested_mode,
-            "live_blockers": self.live_blockers,
+            "live_blockers": live_blockers,
             "allow_mainnet_live": self.cfg.allow_mainnet_live,
             "config_path": self.cfg.path.display().to_string(),
             "account": self.user.map(|u| u.to_hex()),
@@ -12649,6 +13070,10 @@ mod v120;
 #[path = "core_v121.rs"]
 mod v121;
 
+#[path = "core_v122.rs"]
+mod v122;
+pub(crate) use v122::{AGENT_NOT_APPROVED, FLATTEN_REPLY_WAIT_MS, STARTING_UP};
+
 #[path = "core_candles.rs"]
 mod candle_watches;
 use candle_watches::{CandleWatches, StreamChange};
@@ -13115,8 +13540,16 @@ mod core_v120_tests;
 mod mock_v121_tests;
 
 #[cfg(test)]
+#[path = "mock_v122_tests.rs"]
+mod mock_v122_tests;
+
+#[cfg(test)]
 #[path = "core_v121_tests.rs"]
 mod core_v121_tests;
+
+#[cfg(test)]
+#[path = "core_v122_tests.rs"]
+mod core_v122_tests;
 
 #[cfg(test)]
 #[path = "unified_account_tests.rs"]

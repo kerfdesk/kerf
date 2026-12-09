@@ -199,7 +199,7 @@ impl Core {
         self.state_dirty = true;
     }
 
-    /// What the discovery of every market costs of the address's REST weight: `perpDexs`,
+    /// What the discovery of every market costs of the IP address's REST weight: `perpDexs`,
     /// `metaAndAssetCtxs` of each loaded dex, the spot metadata and the account's fee rates (20
     /// each).
     fn markets_refresh_cost(&self) -> u32 {
@@ -227,6 +227,7 @@ impl Core {
             return;
         }
         self.markets_refreshing = true;
+        self.markets_refresh_asked = Some(Instant::now());
         let (client, tx) = (self.client.clone(), self.tx.clone());
         let options = DiscoverOptions {
             featured_dexs: self.cfg.featured_dexs.clone(),
@@ -245,6 +246,12 @@ impl Core {
     /// may still hold a market the exchange no longer lists, and those are only named.
     pub(super) fn on_markets_refreshed(&mut self, result: Result<Universe, String>, reply: Reply) {
         self.markets_refreshing = false;
+        // `read_ms` of the answer: how long the read took, from the request to this answer. Until
+        // 1.2.2 the field carried the time of day the read ended at (a timestamp, not a duration).
+        let took_ms = self
+            .markets_refresh_asked
+            .take()
+            .map_or(0, |asked| asked.elapsed().as_millis() as u64);
         let fresh = match result {
             Ok(fresh) => fresh,
             Err(error) => {
@@ -264,7 +271,7 @@ impl Core {
                 "added": [],
                 "added_coins": [],
                 "removed": [],
-                "read_ms": now,
+                "read_ms": took_ms,
             })));
             return;
         }
@@ -320,7 +327,7 @@ impl Core {
             "added": added,
             "added_coins": changes.added,
             "removed": removed,
-            "read_ms": now,
+            "read_ms": took_ms,
         })));
     }
 

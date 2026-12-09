@@ -87,7 +87,7 @@ test("every feature of the desk is a command", () => {
     "layout:menu", "workspace:save", "workspace:manager", "workspace:reset", "workspace:apply:Clean", "workspace:apply:Scalper", "workspace:apply:Orderflow", "workspace:apply:Morning", "workspace:apply:Review week", "workspace:add:chart", "workspace:add:dom", "workspace:add:xray",
     "pop:chart", "pop:dom", "pop:positions", "pop:orders", "pop:log", "pop:analytics", "pop:alerts",
     // the desk
-    "setup", "hotkeys", "quit", "sound", "test-audio", "drill-reconnect", "diagnostics",
+    "setup", "hotkeys", "quit", "sound", "test-audio", "drill-reconnect", "diagnostics", "report-bug",
     // accounts
     "account:0x2222222222222222222222222222222222222222", "account:0x3333333333333333333333333333333333333333",
   ];
@@ -298,7 +298,7 @@ test("in a pop-out window: no tabs, layouts, Setup, quit or accounts; the market
   const { entries } = build({ popout: "positions" });
   const have = new Set(ids(entries));
   for (const gone of ["tab:radar", "bottom:analytics", "charts:2", "order:maker:buy", "layout:menu", "pop:chart", "setup", "quit", "account:0x2222222222222222222222222222222222222222", "basket", "stress"]) assert.ok(!have.has(gone), `${gone} is not in a pop-out`);
-  for (const kept of ["reverse", "close:50", "bulk:Close losers", "cancel-all", "cancel-market", "flatten-all", "sound", "test-audio", "drill-reconnect", "diagnostics", "hotkeys"]) assert.ok(have.has(kept), `${kept} is in a pop-out`);
+  for (const kept of ["reverse", "close:50", "bulk:Close losers", "cancel-all", "cancel-market", "flatten-all", "sound", "test-audio", "drill-reconnect", "diagnostics", "report-bug", "hotkeys"]) assert.ok(have.has(kept), `${kept} is in a pop-out`);
   assert.ok(!have.has("chart:tf:1m"), "only a chart window has timeframes");
   const chart = build({ popout: "chart" }).entries;
   assert.deepEqual(ids(chart).filter((id) => id.startsWith("chart:tf:")), ["chart:tf:1m", "chart:tf:5m", "chart:tf:15m", "chart:tf:30m", "chart:tf:1h", "chart:tf:4h"], "the six timeframes, in the order of the keys 1 to 6");

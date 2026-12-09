@@ -87,6 +87,10 @@ cd website && npm ci && npm run build && npm test && cd ..
 - Longer fuzz runs: `KERF_FUZZ_SEEDS`, `KERF_FUZZ_STEPS`, `KERF_PAPER_FUZZ_SEEDS`,
   `KERF_PAPER_FUZZ_STEPS`, `KERF_PX_FUZZ_CASES`, and `FUZZ_SCALE`, `FUZZ_REPLAY`, `FUZZ_MODE` for
   the engine harness (`cargo test -p hl-engines fuzz -- --nocapture`). See "Tests" in the README.
+- `cd ui && npm run test:perf` measures the chart's frame rate against its threshold (40 frames a
+  second with the overlays on). Run it alone, on a machine doing nothing else: inside the full
+  suite, with six test files at once, the number says how busy the machine is. `npm test` keeps
+  the functional half of that test.
 - The UI tests are plain `node --test`. `ui/tests/visual.test.mjs` drives a headless Chrome,
   Chromium or Edge; `CHROME_PATH` names another browser. Without a browser these tests are
   skipped and say so. A layout or error-boundary change must be run with one.
@@ -101,9 +105,10 @@ cd website && npm ci && npm run build && npm test && cd ..
 - One change per pull request. A refactoring and a behavior change go in separate ones.
 - A fix comes with a regression test that fails without it. Name tests after the behavior
   (`torn_journal_line_is_skipped`).
-- No new network hosts. `kerf.exe` talks to `api.hyperliquid.xyz` and
-  `api.hyperliquid-testnet.xyz` and nothing else; the allow-list in
-  `crates/hl-core/src/endpoints.rs` and its tests stay as they are.
+- No new network hosts. `kerf.exe` opens outgoing connections only to the hosts of the
+  allow-list in `crates/hl-core/src/endpoints.rs` (`api.hyperliquid.xyz`,
+  `api.hyperliquid-testnet.xyz`, and the opt-in read-only reference feeds); the list and its
+  tests stay as they are.
 - No new dependency (Cargo or npm) without a reason stated in the pull request. Commit the
   updated lock file: every build uses `--locked` and `npm ci`.
 - The fee path:
@@ -128,5 +133,9 @@ another name ([TRADEMARK.md](TRADEMARK.md)); what it may be used for is set by t
 
 ## Reporting
 
-Bugs and feature requests: <https://github.com/kerfdesk/kerf/issues>. Vulnerabilities: privately,
-as [SECURITY.md](SECURITY.md) describes.
+Bugs: the bug form, <https://github.com/kerfdesk/kerf/issues/new?template=bug_report.yml> (a
+GitHub Issue Form, `.github/ISSUE_TEMPLATE/bug_report.yml`; "Report bug" in the desk's Help
+dialog, in Setup and on the demo's strip opens it with the version and the mode filled in, and
+"Copy diagnostics" next to it copies a sanitized report to paste in). Never paste a key, a token,
+the `/?k=` link or a wallet address. Feature requests: <https://github.com/kerfdesk/kerf/issues>.
+Vulnerabilities: privately, as [SECURITY.md](SECURITY.md) describes.

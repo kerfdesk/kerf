@@ -99,6 +99,8 @@ struct Active {
     owed: u64,
     /// what the frame being built already says was lost: it goes back to owed if this frame is lost too
     carried: u64,
+    /// when the frame being built got its first record, by this machine's clock (None: it is empty)
+    frame_since_ms: Option<u64>,
 }
 
 /// A recording that has ended (or is writing its last frames).
@@ -300,6 +302,7 @@ impl L2Recorder {
             reference: None,
             owed: 0,
             carried: 0,
+            frame_since_ms: None,
         });
         Ok(path)
     }
@@ -490,9 +493,17 @@ impl Active {
         }
     }
 
+    /// A frame is sealed a second after its first record was put into it. Both ends of that second
+    /// are read from this machine's clock: the records carry the exchange's times, and measured
+    /// against those a feed that runs a second behind (or a clock a second ahead) made every
+    /// record a frame of its own - a burst of more than the queue holds then lost records.
     fn seal_if_due(&mut self, now_ms: u64) {
-        let first = self.encoder.first_ms();
-        if !self.encoder.is_empty() && now_ms.saturating_sub(first) >= FRAME_MS {
+        if self.encoder.is_empty() {
+            self.frame_since_ms = None;
+            return;
+        }
+        let since = *self.frame_since_ms.get_or_insert(now_ms);
+        if now_ms.saturating_sub(since) >= FRAME_MS {
             self.seal();
         }
     }
@@ -500,6 +511,7 @@ impl Active {
     /// The frame being built goes to the writer; the queue has no room for it: it is lost, and
     /// counted.
     fn seal(&mut self) {
+        self.frame_since_ms = None;
         let Some((raw, stats)) = self.encoder.take() else {
             return;
         };

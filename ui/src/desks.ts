@@ -27,8 +27,18 @@ export const AUTO_STAGGER_MS = 25;
 export const STAGGER_AUTO_TEXT = `auto: ${AUTO_STAGGER_MS} ms from ${AUTO_STAGGER_FROM} followers`;
 /** What the core says of a Copy Stagger that is not a whole number of ms from 0 to 100. */
 export const STAGGER_WORDS = `the Copy Stagger is a whole number of ms, ${MIN_STAGGER_MS} to ${MAX_STAGGER_MS}, or empty for auto`;
-/** Most desks one process runs at once, the one on screen included. */
-export const MAX_DESKS = 8;
+/** WebSocket connections one desk holds on Hyperliquid while it runs, and how many the exchange allows one IP address. */
+export const WS_PER_DESK = 3;
+export const WS_PER_IP = 10;
+/**
+ * Most desks one process runs at once, the one on screen included: three desks hold 9 of the 10 connections
+ * (it was 8 before 1.2.2, up to 24 connections).
+ */
+export const MAX_DESKS = 3;
+/** Why there are no more, in the core's words. */
+export const DESKS_LIMIT_WHY = `each desk holds ${WS_PER_DESK} of the ${WS_PER_IP} WebSocket connections Hyperliquid allows one IP address`;
+/** Most followers that copy at once: a follower that copies needs a desk of its own, beside the leader's. */
+export const MAX_COPYING_FOLLOWERS = MAX_DESKS - 1;
 /** Hyperliquid refuses an order under $10. */
 export const MIN_COPY_ORDER_USD = 10;
 
@@ -205,7 +215,7 @@ export function parseDesks(value: unknown): DesksFeed | null {
   const raw = object(value);
   if (!raw || !Array.isArray(raw.desks)) return null;
   const desks = raw.desks.map(parseRow).filter((row): row is DeskRow => row !== null);
-  return { desks, copy: parseCopyStatus(raw.copy), max_desks: number(raw.max_desks, MAX_DESKS) };
+  return { desks, copy: parseCopyStatus(raw.copy), max_desks: number(raw.max_desks, MAX_DESKS), max_desks_why: text(raw.max_desks_why) || DESKS_LIMIT_WHY };
 }
 
 /** Name and short address of a desk, as its row and the switch toasts call it. */
@@ -233,7 +243,22 @@ export function stopBlocker(row: DeskRow, copy: CopyStatus | null): string | nul
 /** Why no further desk can be started; `null` when there is room. */
 export function startBlocker(feed: DesksFeed | null): string | null {
   if (!feed) return null;
-  return feed.desks.length >= feed.max_desks ? `At most ${feed.max_desks} desks run at once: stop one in the desks list.` : null;
+  return feed.desks.length >= feed.max_desks ? `At most ${feed.max_desks} desks run at once (${feed.max_desks_why}): stop one in the desks list.` : null;
+}
+
+/** What the count of desks says when the pointer rests on it: the cap and where it comes from. */
+export function desksCapTitle(feed: DesksFeed | null): string {
+  const cap = feed?.max_desks ?? MAX_DESKS;
+  return `At most ${cap} desks run at once, the one on screen included: ${feed?.max_desks_why ?? DESKS_LIMIT_WHY}. KERF keeps to 9 so that one is left for kerf record or another tool on this machine.`;
+}
+
+/**
+ * Why a copy with `enabled` followers switched on cannot run (the core's words), `null` when it can: it needs a desk for the leader
+ * and one for each of them.
+ */
+export function copyDesksRefusal(enabled: number, maxDesks = MAX_DESKS, why = DESKS_LIMIT_WHY): string | null {
+  if (enabled <= maxDesks - 1) return null;
+  return `this copy has ${enabled} followers switched on and needs ${enabled + 1} desks; at most ${maxDesks} desks run at once (${why}): switch followers off until ${maxDesks - 1} are on`;
 }
 
 /** The saved accounts that have no desk yet: the ones that can be started in the background. */
@@ -600,6 +625,7 @@ export const FLATTEN_OFF_HINT = "Limit pauses new copies only: existing open pos
 
 /** What each part of the copy does, for the tooltips of the form. */
 export const COPY_HELP = {
+  desks: `A follower that copies needs a desk of its own, and at most ${MAX_DESKS} desks run at once (${DESKS_LIMIT_WHY}): the leader and ${MAX_COPYING_FOLLOWERS} followers copy at a time, the others stay in the settings switched off.`,
   fills: "The leader's fills are mirrored, not its positions: a follower never gets the same move twice.",
   sizing: "A follower's order is the fill's closing part (reduce-only, never more than the follower holds) plus the fill's opening part, times its multiplier: 0.5x, 1x or 2x (or one of your own, 0.01 to 10), or its equity over the leader's (Equity).",
   limits: "An order is clipped by the follower's cap per trade and largest position. Under $10 it is skipped, and the log says so.",

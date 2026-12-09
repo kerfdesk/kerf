@@ -11,7 +11,7 @@ import assert from "node:assert/strict";
 import { after, before, test } from "node:test";
 import { skip, startDesk } from "./desk-page.mjs";
 import { CHART, barAt, doubleClick, drag, parts, wheel } from "./chart-drive.mjs";
-import { calibrate, cursor, emptyY, frameNow, glue, hover, lineRows, lineY, moveHeld, moves, openLevels, platesSeen, press, prices, read, recordFrames, release } from "./chart-lab.mjs";
+import { calibrate, cursor, emptyY, frameNow, glue, hover, lineRows, lineY, moveHeld, moves, movesIn, openLevels, platesSeen, press, prices, read, recordFrames, release } from "./chart-lab.mjs";
 
 let desk;
 
@@ -192,19 +192,28 @@ test("the plate of a held line says price, P&L after fees and R:R at every move 
   await press(desk, x, y0);
   const scale = await calibrate(desk, facts);
   const lag = [];
+  const sending = [];
   const seen = [];
   // the stop is near the bottom of the price area on this chart: it is taken up toward the entry, and back a little
   for (let k = 1; k <= 10; k += 1) {
     const y = y0 - (k <= 6 ? k * 4 : (12 - k) * 4);
     const before = await frameNow(desk);
     const count = (await platesSeen(desk)).length;
+    const arrived = (await movesIn(desk)).length;
     await moveHeld(desk, x, y);
     await desk.page.waitFor((n) => window.__plates.length > n, { args: [count], what: `the plate to change at move ${k}`, timeout: 4000 });
     const [frame, text] = (await platesSeen(desk))[count];
-    lag.push(frame - before);
+    const at = (await movesIn(desk))[arrived];
+    assert.equal(typeof at, "number", `move ${k} reached the page`);
+    // from the frame the move reached the page in, not from the one the test asked in: the frames that pass while the test sends
+    // the move are the machine's (0 to 2 of them, more on a slow one), and on a loaded machine they made a fourth frame of the old
+    // limit of three, once in a whole run (v1.2.2). The page's own lag is one frame at any speed (measured with its processor
+    // slowed 1, 3 and 5 times), so the limit on it is two: tighter than the three that had the sending inside.
+    lag.push(frame - at);
+    sending.push(at - before);
     seen.push({ y, text });
   }
-  assert.ok(Math.max(...lag) <= 3, `the plate follows each move within 3 frames: ${lag.join(",")}`);
+  assert.ok(Math.max(...lag) <= 2, `the plate follows each move within 2 frames of the page: ${lag.join(",")} (the test took ${sending.join(",")} frames to send each)`);
   const all = await platesSeen(desk);
   assert.ok(all.every(([, text]) => text !== ""), "the plate never goes out while the line is held: no flicker");
   // the numbers of every plate are the pointer's: price on the tick grid, P&L after fees, the trade's R:R with the stop there

@@ -11,6 +11,7 @@ import {
   COPY_HELP,
   copyAccounts,
   copyEventText,
+  copyDesksRefusal,
   copyModes,
   copyStartWarning,
   draftOf,
@@ -19,6 +20,7 @@ import {
   FLATTEN_OFF_HINT,
   followerCounts,
   groupOf,
+  MAX_COPYING_FOLLOWERS,
   MAX_FIXED_RATIO,
   MAX_FOLLOWERS,
   MAX_SLIPPAGE_BPS,
@@ -404,7 +406,8 @@ export function CopyLead() {
 
   // an account that is to take part must be ready: a LIVE desk needs its own approved agent (the core refuses in the same words)
   const lacks = "config" in parsed && parsed.config.leader && parsed.config.followers.length > 0 ? groupLacks(parsed.config, feed, accounts) : [];
-  const startBlocked = running ? null : !saved ? "Save the settings first: the copy starts with the saved settings." : dirty ? "The form has changes that are not saved: press Save first, the copy starts with the saved settings." : armingRefusal(lacks);
+  const tooMany = saved ? copyDesksRefusal(saved.followers.filter((f) => f.enabled).length, feed?.max_desks, feed?.max_desks_why) : null;
+  const startBlocked = running ? null : !saved ? "Save the settings first: the copy starts with the saved settings." : dirty ? "The form has changes that are not saved: press Save first, the copy starts with the saved settings." : (tooMany ?? armingRefusal(lacks));
   const modes = saved ? copyModes(saved, feed) : { live: [], paper: [] };
   // what the armed accounts made or lost today, while no copy keeps the figure
   const armed = "config" in parsed ? [parsed.config.leader, ...parsed.config.followers.filter((f) => f.enabled).map((f) => f.address)] : [];
@@ -433,8 +436,8 @@ export function CopyLead() {
           Multi-Account Desk
         </span>
         {chip}
-        <span className="min-w-0 flex-1 truncate text-2xs text-fg-faint" title={`${COPY_HELP.fills} ${COPY_HELP.sizing} ${COPY_HELP.limits} ${COPY_HELP.group} ${COPY_HELP.slippage} ${COPY_HELP.isolation}`}>
-          One leader, up to {MAX_FOLLOWERS} follower accounts, each through its own desk and agent. Off at every start. Hover a field for what it does.
+        <span className="min-w-0 flex-1 truncate text-2xs text-fg-faint" title={`${COPY_HELP.fills} ${COPY_HELP.sizing} ${COPY_HELP.limits} ${COPY_HELP.group} ${COPY_HELP.slippage} ${COPY_HELP.isolation} ${COPY_HELP.desks}`}>
+          One leader, up to {MAX_FOLLOWERS} follower accounts in the settings, {MAX_COPYING_FOLLOWERS} switched on at once, each through its own desk and agent. Off at every start. Hover a field for what it does.
         </span>
       </div>
       {loaded?.note && <p className="border border-amber/50 bg-amber/[0.07] px-2 py-1 text-2xs text-amber">{loaded.note}</p>}

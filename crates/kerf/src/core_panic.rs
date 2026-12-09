@@ -317,7 +317,11 @@ impl Core {
             self.panic.floor_id = self.next_engine_id;
             self.panic.logged.clear();
             if self.ext_flags.is_api_on() && !self.ext_flags.is_paused() {
-                self.ext_pause(true, now);
+                self.ext_pause_because(
+                    "kill_switch",
+                    format!("{reason} was pressed: the kill switch holds the automation API until RESUME BOTS"),
+                    now,
+                );
                 self.alert(
                     AlertLevel::Info,
                     "",
@@ -851,6 +855,7 @@ fn harmless_when_stale(request: &ApiRequest) -> bool {
             | ApiRequest::ExtPause { .. }
             | ApiRequest::ExtPosition { .. }
             | ApiRequest::ExtState
+            | ApiRequest::FlattenProgress
             | ApiRequest::CopyPreview(_)
     )
 }

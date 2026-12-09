@@ -777,3 +777,63 @@ async fn the_fills_history_and_breakeven_preview_routes_answer_as_the_contract_s
         (StatusCode::BAD_REQUEST, Some("unknown market NOPE"))
     );
 }
+
+/// (v1.2.2) Three desks run at once, the one on screen among them: each holds three WebSocket
+/// connections and Hyperliquid allows an IP address ten. The fourth is refused with that reason,
+/// the list says the cap and why, and a copy that would need a fourth desk says so itself instead
+/// of asking for a desk that cannot be started.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_fourth_desk_is_refused_with_the_exchanges_connection_limit() {
+    const THIRD: &str = "0x00000000000000000000000000000000000000e1";
+    let mut cfg = config_with_three_accounts();
+    cfg.save_account(Network::Mainnet, "Fourth", THIRD).unwrap();
+    let state = offline_state(cfg, "127.0.0.1:8787".parse().unwrap());
+    post(&state, "/api/accounts/select", json!({ "address": MAIN })).await;
+    for address in [ONE, TWO] {
+        let (status, answer) =
+            post(&state, "/api/desks/start", json!({ "address": address })).await;
+        assert_eq!(status, StatusCode::OK, "{answer}");
+    }
+    let (status, answer) = post(&state, "/api/desks/start", json!({ "address": THIRD })).await;
+    assert_eq!(status, StatusCode::BAD_REQUEST, "{answer}");
+    assert_eq!(
+        answer["error"],
+        "at most 3 desks run at once (each desk holds 3 of the 10 WebSocket connections Hyperliquid allows one IP address): stop one in the desks list"
+    );
+    let (_, listed) = get(&state, "/api/desks").await;
+    assert_eq!(listed["data"]["desks"].as_array().unwrap().len(), 3);
+    assert_eq!(listed["data"]["max_desks"], 3);
+    assert_eq!(
+        listed["data"]["max_desks_why"],
+        "each desk holds 3 of the 10 WebSocket connections Hyperliquid allows one IP address"
+    );
+
+    // the settings may list seven followers; three switched on need four desks
+    let followers: Vec<Value> = [ONE, TWO, THIRD]
+        .iter()
+        .map(|a| json!({ "address": a, "sizing": { "mode": "fixed", "value": 1.0 }, "enabled": true }))
+        .collect();
+    let config = json!({ "leader": MAIN, "slippage_bps": 50, "group": {}, "followers": followers });
+    let (status, saved) = post(&state, "/api/copy/config", config.clone()).await;
+    assert_eq!(status, StatusCode::OK, "the settings are saved: {saved}");
+    let (status, refused) = post(&state, "/api/copy/start", json!({})).await;
+    assert_eq!(status, StatusCode::BAD_REQUEST, "{refused}");
+    assert_eq!(
+        refused["error"],
+        "this copy has 3 followers switched on and needs 4 desks; at most 3 desks run at once (each desk holds 3 of the 10 WebSocket connections Hyperliquid allows one IP address): switch followers off until 2 are on"
+    );
+    // with the third switched off the same settings are past that check: what stands in the way
+    // now is the agents these offline accounts do not have, not the number of desks
+    let mut fewer = config;
+    fewer["followers"][2]["enabled"] = json!(false);
+    let (status, saved) = post(&state, "/api/copy/config", fewer).await;
+    assert_eq!(status, StatusCode::OK, "{saved}");
+    let (_, next) = post(&state, "/api/copy/start", json!({})).await;
+    assert!(
+        !next["error"]
+            .as_str()
+            .unwrap_or_default()
+            .contains("desks run at once"),
+        "{next}"
+    );
+}

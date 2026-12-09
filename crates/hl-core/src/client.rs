@@ -490,7 +490,7 @@ impl HlClient {
     }
 
     /// (weight sent to this client's host in the last minute by every client of the process,
-    /// the address's allowance per minute).
+    /// the IP address's allowance per minute).
     pub fn ip_weight(&self) -> (u32, u32) {
         (
             ip_weight::used(&self.host_key(), now_ms()),

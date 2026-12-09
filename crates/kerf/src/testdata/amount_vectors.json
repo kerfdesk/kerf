@@ -1,0 +1,127 @@
+[
+  {
+    "name": "amounts after a dollar sign",
+    "input": "need $512.40, have $498.17",
+    "output": "need $#, have $#"
+  },
+  {
+    "name": "an amount with thousands separators",
+    "input": "$1,234,567.89 available",
+    "output": "$# available"
+  },
+  {
+    "name": "a whole amount after a dollar sign, however short",
+    "input": "Order must have minimum value of $10",
+    "output": "Order must have minimum value of $#"
+  },
+  {
+    "name": "a dollar amount right after letters",
+    "input": "paid US$100 and A$2.5 of it",
+    "output": "paid US$# and A$# of it"
+  },
+  {
+    "name": "a size and a price: numbers with a decimal part",
+    "input": "size 0.0084 at 1330.1 is too far",
+    "output": "size # at # is too far"
+  },
+  {
+    "name": "an order id: a long whole number",
+    "input": "oid 629200953415 was never placed",
+    "output": "oid # was never placed"
+  },
+  {
+    "name": "a balance in whole dollars: four digits and more",
+    "input": "balance 12000 USDC, at 1,234 units",
+    "output": "balance # USDC, at # units"
+  },
+  {
+    "name": "short whole numbers stay: a status, a count, an asset",
+    "input": "HTTP 429 after 3 tries (asset 107)",
+    "output": "HTTP 429 after 3 tries (asset 107)"
+  },
+  {
+    "name": "a number that is part of a word stays",
+    "input": "SOAK0 and x64 and v2 stay, km_12345 too",
+    "output": "SOAK0 and x64 and v2 stay, km_12345 too"
+  },
+  {
+    "name": "a list of short numbers, and a dot that ends a sentence",
+    "input": "px 9.97, sz 26.45. Then 10, 20.",
+    "output": "px #, sz #. Then 10, 20."
+  },
+  {
+    "name": "a dollar sign with no number",
+    "input": "cost $ and $x",
+    "output": "cost $ and $x"
+  },
+  {
+    "name": "what the sanitizer wrote stays",
+    "input": "0x... and [redacted] and # stay",
+    "output": "0x... and [redacted] and # stay"
+  },
+  {
+    "name": "text that is not ASCII is kept as it is",
+    "input": "ошибка — 512.40 USDC · 31 877,19",
+    "output": "ошибка — # USDC · 31 #"
+  },
+  {
+    "name": "a stack frame of the minified bundle keeps its file, line and column, and the local desk its port",
+    "input": "TypeError: e is not a function at Yc (http://127.0.0.1:8787/assets/index-BxK3_9aZ.js:41:12873)",
+    "output": "TypeError: e is not a function at Yc (http://127.0.0.1:8787/assets/index-BxK3_9aZ.js:41:12873)"
+  },
+  {
+    "name": "a bundle's hashed name keeps its digits, and so does a module file",
+    "input": "index-4821abcd.js:41:12873 then chunk-12345678.mjs:2:901234",
+    "output": "index-4821abcd.js:41:12873 then chunk-12345678.mjs:2:901234"
+  },
+  {
+    "name": "places in Rust and TypeScript files, with a column and without",
+    "input": "panicked at crates/kerf/src/core.rs:9828:17, see src/App.tsx:1204:5 and main.ts:1300.",
+    "output": "panicked at crates/kerf/src/core.rs:9828:17, see src/App.tsx:1204:5 and main.ts:1300."
+  },
+  {
+    "name": "the same numbers away from a file's place are masked",
+    "input": "column 12873 of index.js, then 12873 and 9828 again",
+    "output": "column # of index.js, then # and # again"
+  },
+  {
+    "name": "a number after a colon that is not a file's place is masked",
+    "input": "total:12873 and oid:629200953415",
+    "output": "total:# and oid:#"
+  },
+  {
+    "name": "an amount after a file's name or line is still an amount",
+    "input": "x.js:41:512.40 and core.rs:98.5 and y.ts:1,234",
+    "output": "x.js:41:# and core.rs:# and y.ts:#"
+  },
+  {
+    "name": "a file of another kind keeps no place",
+    "input": "data.json:12873 and notes.txt:1234:5678 and y.rs.bak:5000 and x.jsx:1000:2000",
+    "output": "data.json:# and notes.txt:#:# and y.rs.bak:# and x.jsx:#:#"
+  },
+  {
+    "name": "the port of the local desk, by address and by name",
+    "input": "GET http://127.0.0.1:8787/api/state failed, ws://localhost:5173/ws and LOCALHOST:8787 too",
+    "output": "GET http://127.0.0.1:8787/api/state failed, ws://localhost:5173/ws and LOCALHOST:8787 too"
+  },
+  {
+    "name": "another host's port and another address are masked",
+    "input": "10.0.0.5:8787 and example.com:8443 and 192.168.1.20, mylocalhost:8787 and localhost:8787.5",
+    "output": "#.#:# and example.com:# and #.#, mylocalhost:# and localhost:#"
+  },
+  {
+    "name": "a version of three numbers",
+    "input": "KERF 1.2.2 on kerf-1.2.2 and v1.2.2 (was 1.2.1), build 10.0.26300.",
+    "output": "KERF 1.2.2 on kerf-1.2.2 and v1.2.2 (was 1.2.1), build 10.0.26300."
+  },
+  {
+    "name": "two numbers, four numbers and a dollar amount are not a version",
+    "input": "px 1.2 and 1.2.3.4 and $1.2.3",
+    "output": "px # and #.# and $#.3"
+  },
+  {
+    "name": "thousands written with dots are an amount, not a version",
+    "input": "balance 1.234.567 USDC",
+    "output": "balance #.567 USDC"
+  }
+]

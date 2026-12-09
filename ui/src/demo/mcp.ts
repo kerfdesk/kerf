@@ -12,6 +12,7 @@
 // panel's audit log and clients list, as the real server's are.
 
 import type { Micro, McpAudit, McpClient, McpTool, McpView, Xray, XrayMagnet } from "../types";
+import { SANDBOX_VERSION } from "./version.ts";
 
 type Json = Record<string, unknown>;
 
@@ -247,7 +248,7 @@ export class SimMcp {
         body = this.result(id, {
           protocolVersion: ["2025-06-18", "2025-03-26", "2024-11-05"].includes(String(params.protocolVersion)) ? params.protocolVersion : "2025-06-18",
           capabilities: { tools: { listChanged: false } },
-          serverInfo: { name: "kerf", title: "KERF desk (read-only, simulated)", version: "1.2.1" },
+          serverInfo: { name: "kerf", title: "KERF desk (read-only, simulated)", version: SANDBOX_VERSION },
           instructions: "This is the browser sandbox's simulator of KERF's MCP server: the tools answer from a simulated market. No tool places, changes or cancels an order.",
         });
         args = shown(params);

@@ -1112,6 +1112,105 @@ fn funding_flip_waits_for_sustain() {
     assert!(p.on_funding(-9.0, 20_000 + 20 * minute).is_empty());
 }
 
+/// A long-spread pair with the funding guard on (0% APR, a 90 s window), its entry resting.
+fn opening_with_a_90s_guard() -> (PairsEngine, crate::Cloid) {
+    let mut cfg = config(true);
+    cfg.funding_guard = Some(FundingGuardConfig {
+        min_net_apr_pct: 0.0,
+        sustain_ms: 90_000,
+    });
+    let mut p = PairsEngine::new(3, cfg, spec_a(), spec_b(), 141.65, 2_000.0, 0).unwrap();
+    let cloid = opened(&mut p);
+    assert_eq!(p.state(), PairState::Opening);
+    (p, cloid)
+}
+
+/// 1.2.2 (the live run of 2026-12-08): the window of the Funding Guard runs from "both legs in
+/// place". It used to run from the start of the task: a pair whose entry rested while the rate was
+/// below the threshold was unwound the moment the window ran out, counted from before a leg was
+/// on.
+#[test]
+fn funding_window_starts_when_both_legs_are_on() {
+    let (mut p, cloid) = opening_with_a_90s_guard();
+    // the rate is below the threshold all the time the entry rests: well past the 90 s
+    for t in (2_000..=200_000).step_by(1_000) {
+        assert!(
+            p.on_funding(-4.0, t).is_empty(),
+            "a pair that is still opening is not unwound (t = {t})"
+        );
+    }
+    assert_eq!(p.state(), PairState::Opening);
+    let guard = p.snapshot().funding_guard.unwrap();
+    assert_eq!(
+        (guard.below_since_ms, guard.tripped),
+        (None, false),
+        "the window has not started"
+    );
+    assert_eq!(guard.net_apr_pct, Some(-4.0), "the rate is shown meanwhile");
+
+    // both legs on at t = 201 s
+    let hedge = one(p.on_fill(&fill_a(&p, 1, "141.64", "7.059", cloid), 201_000));
+    assert!(p
+        .on_exec_result(
+            hedge.req_id,
+            filled("0.5", "1999.5"),
+            Timing::default(),
+            201_030
+        )
+        .is_empty());
+    assert_eq!(p.state(), PairState::Open);
+    assert_eq!(p.snapshot().funding_guard.unwrap().below_since_ms, None);
+
+    // the clock starts with the first reading after that, and the whole window is waited for
+    assert!(p.on_funding(-4.0, 202_000).is_empty());
+    assert_eq!(
+        p.snapshot().funding_guard.unwrap().below_since_ms,
+        Some(202_000)
+    );
+    assert!(p.on_funding(-4.0, 202_000 + 89_000).is_empty());
+    assert_eq!(p.state(), PairState::Open);
+    let close = one(p.on_funding(-4.0, 202_000 + 90_000));
+    assert!(close.reduce_only && close.coin == "xyz:NVDA");
+    assert_eq!(p.state(), PairState::Closing);
+}
+
+/// 1.2.2 (the live run of 2026-12-08): the unwind names the window that was set. A 90 s window
+/// read "for 2 min" (the minutes were rounded).
+#[test]
+fn funding_flip_names_its_window_exactly() {
+    let (mut p, cloid) = opening_with_a_90s_guard();
+    let hedge = one(p.on_fill(&fill_a(&p, 1, "141.64", "7.059", cloid), 2_000));
+    p.on_exec_result(
+        hedge.req_id,
+        filled("0.5", "1999.5"),
+        Timing::default(),
+        2_030,
+    );
+    assert_eq!(p.state(), PairState::Open);
+    assert!(p.on_funding(-4.0, 10_000).is_empty());
+    one(p.on_funding(-4.0, 100_000));
+    let notes = p.take_notes();
+    let note = notes.iter().find(|n| n.kind == "funding").unwrap();
+    assert!(
+        note.text
+            .contains("stayed below 0.0% for 1 min 30 s - auto-unwind"),
+        "{}",
+        note.text
+    );
+    assert!(!note.text.contains("2 min"), "{}", note.text);
+
+    for (ms, words) in [
+        (45_000, "45 s"),
+        (60_000, "1 min"),
+        (90_000, "1 min 30 s"),
+        (120_000, "2 min"),
+        (15 * 60_000, "15 min"),
+        (86_400_000, "1440 min"),
+    ] {
+        assert_eq!(sustain_words(ms), words);
+    }
+}
+
 #[test]
 fn short_funding_dip_is_ignored() {
     let mut p = open_with_funding_guard();

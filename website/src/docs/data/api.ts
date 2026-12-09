@@ -188,7 +188,7 @@ export const ROUTE_GROUPS: RouteGroup[] = [
         path: "/api/ext/v1/pause",
         auth: "trade",
         body: "",
-        what: "PAUSE BOTS: the tasks the API started pull their resting orders. New intents and signals that open something answer `409 bots_paused`.",
+        what: "PAUSE BOTS: the tasks the API started pull their resting orders. New intents and signals that open something answer `409 bots_paused`. A hold says why it is on (`pause`: `requested`, `startup_check`, `kill_switch` or `agent_gone`) here, in `GET /intents` and in `bots.pause` of `GET /state`.",
       },
       {
         method: "POST",
@@ -244,7 +244,7 @@ export const ROUTE_GROUPS: RouteGroup[] = [
         path: "/api/ext/v1/emergency/flatten-all",
         auth: "trade",
         body: "",
-        what: "FLATTEN ALL: cancel all, then close every position with reduce-only orders. Never held back by the extension cap or by PAUSE BOTS.",
+        what: "FLATTEN ALL: cancel all, then close every position Hyperliquid shows on the account with reduce-only orders. Never held back by the extension cap or by PAUSE BOTS. The answer says what the run found (`state`: `closing` with the closes sent, `flat` or `positions_open`); `503 account_unread` when Hyperliquid has not answered the account read in 4 s - the run stays open, the positions are unknown. `refused_429` counts the closes Hyperliquid answered with HTTP 429 (the IP address's request limit): they are sent again for up to 60 s.",
       },
     ],
   },
@@ -335,7 +335,7 @@ export const ROUTE_GROUPS: RouteGroup[] = [
         path: "/api/flatten-all",
         auth: "session",
         body: '{"sell_spot": true}',
-        what: "FLATTEN ALL. The body is optional: without it the saved choice of `Unwind spot carry legs` applies.",
+        what: "FLATTEN ALL. The body is optional: without it the saved choice of `Unwind spot carry legs` applies. The answer carries `state` (`closing`, `flat`, `positions_open` or `unverified`), the closes sent and `message`.",
       },
       {
         method: "POST",

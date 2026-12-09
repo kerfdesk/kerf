@@ -57,6 +57,9 @@ pub(super) async fn ready(mock: &MockExchange, desk: &LiveDesk, coins: &[&str]) 
         (funded && exchange.coverage().info.contains_key("userRole")).then_some(())
     })
     .await;
+    // (v1.2.2) the start-up check is made on what was read: an intent sent before it is refused
+    desk.state_where("the start-up check", |s| s["startup"]["clean"].is_boolean())
+        .await;
     follow(desk, coins).await;
 }
 
@@ -183,19 +186,51 @@ pub(super) async fn stop(desk: LiveDesk) {
     let _ = std::fs::remove_dir_all(&desk.dir);
 }
 
+/// What another trader bids at 40.020 in the two tests below (the order of the Smart Maker is 1).
+/// Never the size of that order: a book that shows a level of exactly the order's size at its price
+/// reads as the order alone in front, and a desk that holds such a level (the picture from before
+/// the other bid, or from before the order moved there) steps back from it by cancel + replace.
+/// The mock's frames and the answers to the desk's requests take 3 to 18 ms each, in no fixed
+/// order, so whether the picture is still held when the answer comes is a matter of milliseconds:
+/// under load the desk pulled its own order before the taker the test sends had reached it.
+const OTHER_BID: &str = "0.8";
+
+/// Waits until the desk itself shows the Smart Maker `id` resting at `px` with `sz` left: the
+/// answer to its request has come and nothing is in flight. What the mock holds says only that
+/// the request arrived there, and a test that moves the market on that evidence races the answer.
+async fn desk_rests(desk: &LiveDesk, id: u64, px: &str, sz: &str) {
+    let (px, sz) = (d(px), d(sz));
+    desk.state_where(&format!("the desk to hold its order at {px}"), |s| {
+        let task = chase(s, id);
+        let shown = |key: &str| task[key].as_str().and_then(|t| Decimal::from_str(t).ok());
+        task["phase"] == "resting"
+            && shown("resting_px") == Some(px)
+            && shown("resting_sz") == Some(sz)
+    })
+    .await;
+}
+
 /// A buy resting at the best bid of the HYPE perp (40.010, behind the 0.6 of another trader),
-/// then another trader bids 40.020: the Smart Maker follows with one `batchModify`.
+/// then another trader bids 40.020 (`OTHER_BID`): the Smart Maker follows with one `batchModify`.
+/// Returns once the desk too has the order at 40.020, so what the test does next reaches an order
+/// the desk knows to rest there, and the 40.020 level it sees (the other bid and the order) is the
+/// one the exchange holds.
 async fn maker_followed_to(mock: &MockExchange, desk: &LiveDesk, size: f64) -> u64 {
     let id = start_maker(desk, maker(PERP_COIN, true, size)).await;
+    let size = size.to_string();
     resting_where(mock, PERP_COIN, "the order at the best bid", |o| {
         o.px == d("40.01")
     })
     .await;
-    mock.quote(PERP_COIN, true, "40.02", "1");
+    // the book moves only once the desk knows its order rests: a bid that reaches it while the
+    // order is still being placed is a different test
+    desk_rests(desk, id, "40.01", &size).await;
+    mock.quote(PERP_COIN, true, "40.02", OTHER_BID);
     resting_where(mock, PERP_COIN, "the order moved up", |o| {
         o.px == d("40.02")
     })
     .await;
+    desk_rests(desk, id, "40.02", &size).await;
     id
 }
 
@@ -209,18 +244,21 @@ async fn builder_fee_survives_batch_modify() {
     let (mock, desk) = desk_on(&[PERP_COIN]).await;
     mock.modify_keeps_builder(true);
     let id = maker_followed_to(&mock, &desk, 1.0).await;
-    mock.taker(PERP_COIN, false, "40.02", "1.5");
+    // the other trader's 0.8 go first, 0.5 of the order after them
+    mock.taker(PERP_COIN, false, "40.02", "1.3");
     desk.state_where("half filled", |s| chase(s, id)["filled_sz"] == "0.5")
         .await;
     resting_where(&mock, PERP_COIN, "the rest back at the next level", |o| {
         o.px == d("40.01") && o.sz == d("0.5")
     })
     .await;
+    desk_rests(&desk, id, "40.01", "0.5").await;
     mock.quote(PERP_COIN, true, "40.025", "1");
     resting_where(&mock, PERP_COIN, "the rest moved up", |o| {
         o.px == d("40.025") && o.sz == d("0.5")
     })
     .await;
+    desk_rests(&desk, id, "40.025", "0.5").await;
     mock.taker(PERP_COIN, false, "40.025", "1.5");
     let done = desk
         .state_where("the task done", |s| chase(s, id)["outcome"] == "done")
@@ -268,7 +306,8 @@ async fn builder_fee_survives_batch_modify() {
 async fn lost_builder_fee_switches_to_cancel_and_replace() {
     let (mock, desk) = desk_on(&[PERP_COIN]).await;
     let id = maker_followed_to(&mock, &desk, 1.0).await;
-    mock.taker(PERP_COIN, false, "40.02", "1.5");
+    // the other trader's 0.8 go first, 0.5 of the order after them
+    mock.taker(PERP_COIN, false, "40.02", "1.3");
     let switched = desk
         .state_where("the switch", |s| {
             chase(s, id)["builder_lost_on_modify"] == true
@@ -292,6 +331,7 @@ async fn lost_builder_fee_switches_to_cancel_and_replace() {
         o.px == d("40.01") && o.sz == d("0.5")
     })
     .await;
+    desk_rests(&desk, id, "40.01", "0.5").await;
     let before = mock.requests().len();
     mock.quote(PERP_COIN, true, "40.025", "1");
     let moved = resting_where(&mock, PERP_COIN, "the rest re-posted", |o| {
@@ -1214,6 +1254,223 @@ async fn refused_hedge_reports_exact_gap() {
     }
 }
 
+/// (v1.2.2) A carry counts the margin of its perp leg at the account's leverage as Hyperliquid has
+/// it, and asks for it itself. The acceptance run of this version found the hole: the desk read a
+/// market's leverage only when the market was selected in the asset header, the preview of a
+/// carry counted 10x until then and called the funds enough, START passed, the spot was bought and
+/// the exchange refused the short for margin. Here the account holds $12 in perps and 2x on the
+/// perp, and nobody selects the perp.
+///
+/// 1. While `activeAssetData` is not answered, the preview has no leverage and no margin and says
+///    why; START is refused with the same sentence and no order goes out. The desk asked the
+///    exchange itself.
+/// 2. Once the exchange answers, the desk has asked again on its own: the preview counts the
+///    margin at 2x, the funds are short ($50 against $12) and START is refused before any order.
+/// 3. What is left of the old path stays held: the leverage lowered on the exchange behind a
+///    reading the desk took a moment ago (10x read, 2x set right after). START passes on the
+///    reading, the spot buy fills a piece, the exchange refuses the hedge by its own margin rule
+///    (no refusal is scripted), and the pair sells the spot back and ends REVERTED: never a short,
+///    no spot left beyond the fee's crumb, a Critical alert with the net of the round trip.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_carry_waits_for_the_accounts_leverage_and_counts_its_margin_at_it() {
+    let user = Wallet::random().address();
+    let agent = Wallet::random();
+    let mock = MockExchange::start(&user.to_hex(), &agent.address().to_hex()).await;
+    mock.set_perp_account("12", PERP_COIN, 2);
+    mock.fail_info("activeAssetData", None, 502, 10_000);
+    let desk = LiveDesk::start(&mock, user, agent);
+    let (handle, exchange) = (&desk.handle, &mock);
+    let preview = || async move {
+        let request = ApiRequest::CarryPreview {
+            spot: SPOT_COIN.into(),
+            perp: PERP_COIN.into(),
+            usd: 100.0,
+        };
+        handle.request(request).await.ok()
+    };
+    let orders = || {
+        exchange
+            .requests()
+            .iter()
+            .filter(|r| r.kind() == "order")
+            .count()
+    };
+    let asked = || {
+        exchange
+            .info_requests()
+            .iter()
+            .filter(|r| r.kind() == "activeAssetData" && r.request["coin"] == PERP_COIN)
+            .count()
+    };
+    // the desk is up: the markets, the account, the start-up check, the two books (not `ready`:
+    // it waits for a carry that can start, and this one cannot yet)
+    let first = wait_for("the first preview of the carry", || async move {
+        let answer = preview().await?;
+        exchange
+            .coverage()
+            .info
+            .contains_key("userRole")
+            .then_some(answer)
+    })
+    .await;
+    assert_eq!(
+        (
+            first["leverage_source"].as_str(),
+            first["funds_ok"].as_bool()
+        ),
+        (Some("unread"), Some(false)),
+        "no leverage of the account yet, so no margin at a default and no START: {first}"
+    );
+    assert!(
+        first["leverage"].is_null() && first["perp_margin_usd"].is_null(),
+        "{first}"
+    );
+    desk.state_where("the start-up check", |s| s["startup"]["clean"].is_boolean())
+        .await;
+    follow(&desk, &[SPOT_COIN, PERP_COIN]).await;
+    // 1. the read fails: the preview says so, START is closed, nothing is sent
+    let unread = wait_for("the preview to name the failed read", || async move {
+        let answer = preview().await?;
+        answer["reason"]
+            .as_str()
+            .is_some_and(|r| r.contains("could not be read from Hyperliquid ("))
+            .then_some(answer)
+    })
+    .await;
+    assert_eq!(
+        (
+            unread["leverage_source"].as_str(),
+            unread["funds_ok"].as_bool()
+        ),
+        (Some("unread"), Some(false)),
+        "{unread}"
+    );
+    assert!(
+        asked() >= 1,
+        "the desk asked for the account's leverage on the carry's perp itself"
+    );
+    let refused = handle
+        .request(ApiRequest::PairStart(carry_params()))
+        .await
+        .expect_err("START is closed until the leverage is read");
+    assert!(
+        refused.starts_with(&format!(
+            "The account's leverage on {PERP_COIN} could not be read from Hyperliquid ("
+        )),
+        "{refused}"
+    );
+    tokio::time::sleep(Duration::from_millis(400)).await;
+    assert_eq!(orders(), 0, "no order goes out");
+    // 2. the exchange answers again: the desk asks by itself (nobody selects the perp) and counts at 2x
+    let failed_reads = asked();
+    mock.heal_info();
+    let read = wait_for("the account's leverage on the perp", || async move {
+        let answer = preview().await?;
+        (answer["leverage_source"] == "account").then_some(answer)
+    })
+    .await;
+    assert!(asked() > failed_reads, "asked again after the failure");
+    assert_eq!(
+        (read["leverage"].as_u64(), read["funds_ok"].as_bool()),
+        (Some(2), Some(false)),
+        "{read}"
+    );
+    let margin = read["perp_margin_usd"].as_f64().unwrap();
+    assert!(
+        (margin - read["spot_usd"].as_f64().unwrap() / 2.0).abs() < 1.0,
+        "half the leg at 2x: {read}"
+    );
+    assert!(
+        read["reason"]
+            .as_str()
+            .is_some_and(|r| r.starts_with("Perps collateral is short by $")),
+        "{read}"
+    );
+    let refused = handle
+        .request(ApiRequest::PairStart(carry_params()))
+        .await
+        .expect_err("START is refused: $12 does not back the short at 2x");
+    assert!(
+        refused.starts_with("Perps collateral is short by $"),
+        "{refused}"
+    );
+    tokio::time::sleep(Duration::from_millis(400)).await;
+    assert_eq!(orders(), 0, "no order goes out");
+    // 3. the account's leverage is 10x on the exchange and the desk reads it (the perp selected
+    // in the asset header asks at once)...
+    mock.set_perp_account("12", PERP_COIN, 10);
+    handle
+        .request(ApiRequest::Select {
+            coin: PERP_COIN.into(),
+        })
+        .await
+        .expect("the perp is selected");
+    wait_for("the 10x read", || async move {
+        let answer = preview().await?;
+        (answer["leverage"] == 10 && answer["funds_ok"] == true).then_some(())
+    })
+    .await;
+    // ...and it is lowered to 2x on the exchange a moment later, behind that reading
+    mock.set_perp_account("12", PERP_COIN, 2);
+    let id = handle
+        .request(ApiRequest::PairStart(carry_params()))
+        .await
+        .expect("the carry starts on the reading of a moment ago")["id"]
+        .as_u64()
+        .unwrap();
+    let ended = desk
+        .state_where("the carry reverted", |s| {
+            pair(s, id)["state"] == "reverted"
+                && number(&s["session"]["fills"]) as usize == mock.fills().len()
+        })
+        .await;
+    let p = pair(&ended, id);
+    until("the entry off the book", || mock.open_orders() == 0).await;
+    assert!(
+        mock.perp_positions().is_empty(),
+        "never a short without its spot"
+    );
+    let held = mock.spot_total(BASE_TOKEN);
+    assert!(held < d("0.01"), "{held} of the token left: {p}");
+    let requests = mock.requests();
+    let iocs = |asset: u64| {
+        requests
+            .iter()
+            .filter(|r| {
+                r.kind() == "order"
+                    && r.action["orders"][0]["a"] == asset
+                    && r.action["orders"][0]["t"]["limit"]["tif"] == "Ioc"
+            })
+            .count()
+    };
+    assert_eq!(
+        (iocs(2), iocs(11_035)),
+        (1, 1),
+        "one hedge refused by the exchange, one sale of the spot"
+    );
+    let reason = p["reason"].as_str().unwrap();
+    assert!(
+        reason.contains("spot sold back") && reason.contains("Insufficient margin"),
+        "{reason}"
+    );
+    let told = desk
+        .state_where("the alert of the revert", |s| {
+            critical_alerts(s)
+                .iter()
+                .any(|a| a.contains("pair reverted"))
+        })
+        .await;
+    println!(
+        "reverted carry: {reason}; alerts {:?}; fees paid {:?}",
+        critical_alerts(&told),
+        mock.fills()
+            .iter()
+            .map(MockFill::fee_usd)
+            .collect::<Vec<_>>()
+    );
+    stop(desk).await;
+}
+
 /// Whether an `/exchange` request only takes risk off: a cancel, or reduce-only orders.
 fn is_exit(request: &MockRequest) -> bool {
     match request.kind() {
@@ -1477,7 +1734,7 @@ async fn gateway_errors_never_double_an_order() {
 ///
 /// The budget is spent from elsewhere here (another program on the same address): the desk sees
 /// that at its next read of the budget. Since v1.2.0 that read is once a minute while the budget
-/// has room (it was with every snapshot, 240 of the address's 1200 weight a minute), so the test
+/// has room (it was with every snapshot, 240 of the IP address's 1200 weight a minute), so the test
 /// waits for it that long; a budget the desk spends itself is counted as it goes, and a refusal
 /// of the exchange for the budget is taken at once
 /// (`wallet_quota_is_told_from_ip_429_and_cancel_all_still_lands`).

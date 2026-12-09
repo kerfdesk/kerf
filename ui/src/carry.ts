@@ -256,8 +256,10 @@ export interface CarryPreviewText {
   /** "16.52 HYPE" */
   base: string;
   spot: string;
-  /** "$100.01 at 10x" */
+  /** "$100.01 at 10x"; "not known yet" while the account's leverage is not read (live) */
   margin: string;
+  /** live: where the leverage of the margin is from ("" in PAPER and from a core that does not say) */
+  leverageNote: string;
   /** what the account mode means for the two legs */
   mode: string;
   basis: string;
@@ -271,11 +273,14 @@ export interface CarryPreviewText {
 /** The preview line as text; `token` is the spot's base token. */
 export function previewText(preview: CarryPreview, token: string, szDecimals?: number): CarryPreviewText {
   const size = typeof preview.base_sz === "string" ? preview.base_sz : fmtFixed(preview.base_sz, szDecimals ?? 2);
-  const leverage = Number.isFinite(preview.leverage) && preview.leverage > 0 ? `${Number(preview.leverage.toFixed(2))}x` : "-";
+  const leverage = typeof preview.leverage === "number" && Number.isFinite(preview.leverage) && preview.leverage > 0 ? `${Number(preview.leverage.toFixed(2))}x` : "-";
+  // live, the margin is counted at the account's leverage as Hyperliquid has it, and at nothing else: until it is read there is none
+  const unread = preview.leverage_source === "unread" || preview.perp_margin_usd == null;
   return {
     base: `${size} ${token}`,
     spot: fmtUsd(preview.spot_usd),
-    margin: `${fmtUsd(preview.perp_margin_usd)} at ${leverage}`,
+    margin: unread ? "not known yet" : `${fmtUsd(preview.perp_margin_usd as number)} at ${leverage}`,
+    leverageNote: preview.leverage_source === "unread" ? "leverage: not read from Hyperliquid yet" : preview.leverage_source === "account" ? `leverage ${leverage}: the account's, read from Hyperliquid` : "",
     mode: preview.account_mode === "unified" ? "unified account: one balance pays the spot and backs the short" : "standard account: spot USDC pays the spot, perps collateral backs the short",
     basis: `${signedText(preview.basis_bps)} bps`,
     funding: `${aprText(preview.funding_apr_pct)} APR`,
@@ -452,6 +457,36 @@ export function flattenSpotNote(sellSpot: boolean | undefined, answer: FlattenSp
   return note;
 }
 
+/** What `POST /api/flatten-all` says it found (v1.2.2; an older core, and the sandbox, say none of it). */
+export interface FlattenFoundAnswer {
+  /** `closing`: closes were sent; `flat`: the account was read and holds nothing; `positions_open`: read, a position shown, no close sent yet; `unverified`: the account was not read in time */
+  state?: string;
+  message?: string;
+  closes?: { coin: string; szi: string }[];
+  account_read?: boolean;
+}
+
+/**
+ * The part of FLATTEN ALL's toast about the positions, and the toast's tone. The counts before it (engines, orders) say what was cancelled and
+ * nothing of positions: found live on 2026-12-09, "0 engines, 0 orders" read as "nothing to do" while a position was open. `unverified` is
+ * never said as a success: the account was not read, so what it holds is unknown.
+ */
+export function flattenFoundNote(answer: FlattenFoundAnswer | null | undefined): { text: string; tone: "ok" | "warn" | "error" } {
+  const closes = Array.isArray(answer?.closes) ? answer.closes : [];
+  switch (answer?.state) {
+    case "closing":
+      return { text: closes.length > 0 ? `closing ${closes.map((c) => `${c.coin} ${c.szi}`).join(", ")} (reduce-only)` : "the pairs close their own legs (reduce-only)", tone: "ok" };
+    case "flat":
+      return { text: "the account was read after the press: no position to close", tone: "ok" };
+    case "positions_open":
+      return { text: answer.message || "a position is still shown and no close has been sent for it yet: watch the FLATTEN strip", tone: "warn" };
+    case "unverified":
+      return { text: "Hyperliquid has NOT answered the account read: positions are UNKNOWN, not closed. The run stays open and closes what the answer shows - watch the FLATTEN strip and check the account on Hyperliquid", tone: "error" };
+    default:
+      return { text: "closing every position (reduce-only)", tone: "ok" };
+  }
+}
+
 // ---- the Funding Guard of the pair form ----
 
 /** The Funding Guard fields of one pair form mode (the sustain in minutes, as the field holds it). */
@@ -481,6 +516,14 @@ export function sustainText(minutes: number): string {
   if (!Number.isFinite(minutes) || minutes <= 0) return "-";
   if (minutes % 60 === 0) return `${minutes / 60}h`;
   return minutes > 120 ? `${Number((minutes / 60).toFixed(1))}h` : `${Number(minutes.toFixed(1))}m`;
+}
+
+/**
+ * The chip of a pair's Funding Guard, its threshold and its window as they are set: `<15% / 1.5m`. Until 1.2.2 the row rounded the
+ * window to whole minutes, so a 90 s window read `2m` (and the engine's own reason said "for 2 min").
+ */
+export function guardChipText(config: { min_net_apr_pct: number; sustain_ms: number }): string {
+  return `<${config.min_net_apr_pct}% / ${sustainText(config.sustain_ms / 60_000)}`;
 }
 
 /**

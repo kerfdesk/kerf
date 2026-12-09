@@ -4,7 +4,7 @@
 // PAUSE BOTS (they stop quoting, positions and exchange stops stay; RESUME BOTS brings them back) and the desk's FLATTEN ALL.
 
 import { useEffect, useRef, useState } from "react";
-import { botsChip, botsSummary, cancelBotTask, isActive, setBotsPaused, taskRow, useBots, type BotTask } from "../bots";
+import { botsChip, botsSummary, cancelBotTask, isActive, pauseWhy, setBotsPaused, taskRow, useBots, type BotTask } from "../bots";
 import { cx } from "../format";
 import { toast, toastError } from "../toast";
 import { CHIP_TONE } from "./header/HealthChips";
@@ -84,6 +84,7 @@ export function BotsChip() {
     }
   };
   const amber = chip.tone === "amber";
+  const why = pauseWhy(view);
   return (
     <div ref={ref} className="relative shrink-0" data-chip data-bots>
       <button
@@ -110,6 +111,11 @@ export function BotsChip() {
           <p className={cx("px-3 pb-1.5 text-2xs leading-snug", amber ? "text-amber" : "text-fg-dim")} data-bots-summary>
             {botsSummary(view)}
           </p>
+          {why && (
+            <p className="px-3 pb-1.5 text-2xs leading-snug text-fg" data-bots-why data-reason={view.pause?.reason}>
+              <span className="font-semibold uppercase tracking-wider text-amber">Why ({why.name}):</span> {why.text}
+            </p>
+          )}
           {view.tasks.length > 0 ? (
             <ul className="max-h-[300px] overflow-y-auto" data-bots-list>
               {view.tasks.slice(0, 40).map((task) => (

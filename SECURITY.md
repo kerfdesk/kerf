@@ -29,8 +29,15 @@ how to report a vulnerability and how to verify a download.
 - **The MCP server reads and never trades.** Off until switched on in Setup; on the desk's
   loopback listener behind its Host / Origin check (no web page reaches it), every call with the
   bearer token from the owner-only `kerf-mcp.token`, every call in the audit log. Its six tools
-  read the desk; none can place, change or cancel an order, and the one that runs a backtest is
-  offered only with `--mcp-allow-backtest` and read-only switched off. `kerf --mcp` talks to the
+  read the desk; none can place, change or cancel an order (a test in
+  `crates/kerf/src/mcp_tools.rs` fixes the list of the tools, lets no tool that reads the desk take
+  an order's arguments and holds the tools' own code to read requests of the core), and the one that runs
+  a backtest, `run_script_backtest`, is off by default: it is offered only with the start flag
+  `--mcp-allow-backtest` and Read-only (on by default) switched off. Two of
+  them, `analyze_trade_journal` and `get_portfolio_risk`, answer with account data (positions,
+  P&L, the journal). The desk sends an answer only to the client that called; that client passes
+  it to the model of its own provider, so what reaches a model is the client's to decide, not
+  the desk's. `kerf --mcp` talks to the
   desk on 127.0.0.1 only and writes nothing but the protocol to stdout. Setup's Inspector asks the
   desk for the token over its signed-in session for each call and neither shows nor stores it.
 - **Rules trade only within their limits and only when armed for live.** A rule's order goes
@@ -195,7 +202,11 @@ Include:
 - the relevant `kerf.log` lines.
 
 Never include a private key, the contents of a `*.key`, `*.token` or `*.secret` file, or the
-`/?k=<secret>` link. Setup and Ctrl+K have "Copy sanitized diagnostics" for the rest.
+`/?k=<secret>` link. Setup, the Help dialog (`?`) and Ctrl+K have "Copy sanitized diagnostics"
+for the rest: it cuts addresses, 64-digit hex strings, the `k=` of that link, Bearer tokens and
+the contents of `*.token` and `*.secret` files out of every text it carries. The public bug form
+("Report bug", <https://github.com/kerfdesk/kerf/issues/new?template=bug_report.yml>) is for bugs
+that are not vulnerabilities; blank issues are off and the form's page links here.
 
 What to expect: a maintainer answers in the advisory thread. A confirmed vulnerability is fixed
 in a new release and listed in `CHANGELOG.md`, and the advisory is published once the fixed
@@ -224,13 +235,13 @@ build-provenance attestation per archive and per main binary (`kerf.exe` / `kerf
    ```
 
    ```powershell
-   (Get-FileHash .\kerf-v1.2.1-windows-x64.zip -Algorithm SHA256).Hash   # compare with SHA256SUMS.txt
+   (Get-FileHash .\kerf-v1.2.2-windows-x64.zip -Algorithm SHA256).Hash   # compare with SHA256SUMS.txt
    ```
 
 2. Provenance. With the GitHub CLI:
 
    ```sh
-   gh attestation verify kerf-v1.2.1-windows-x64.zip --repo kerfdesk/kerf
+   gh attestation verify kerf-v1.2.2-windows-x64.zip --repo kerfdesk/kerf
    ```
 
    It confirms that the file was built by a workflow run of this repository. The extracted

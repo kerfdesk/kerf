@@ -37,11 +37,20 @@ export interface BotTask {
   finished_ms: number | null;
 }
 
+/** Why PAUSE BOTS is on (v1.2.2): `requested`, `startup_check`, `kill_switch` or `agent_gone`, and the same in words. */
+export interface BotsPause {
+  reason: string;
+  text: string;
+  since_ms: number | null;
+}
+
 export interface BotsView {
   /** the automation API answers (kerf.toml, Setup, or `--api`) */
   api_on: boolean;
   /** PAUSE BOTS holds it */
   paused: boolean;
+  /** why it holds it; null while the bots run, and from a core before 1.2.2 */
+  pause: BotsPause | null;
   /** the desk shows nothing of its own (`--headless`): a page attached to it */
   headless: boolean;
   working: number;
@@ -54,10 +63,36 @@ export function parseBots(message: Record<string, unknown>): BotsView {
   return {
     api_on: message.api_on === true,
     paused: message.paused === true,
+    pause: message.paused === true ? readPause(message.pause) : null,
     headless: message.headless === true,
     working: typeof message.working === "number" ? message.working : tasks.filter(isActive).length,
     tasks,
   };
+}
+
+/** `bots.pause` as the page reads it: the reason with its words, or null for anything else. */
+function readPause(value: unknown): BotsPause | null {
+  if (typeof value !== "object" || value === null || Array.isArray(value)) return null;
+  const raw = value as Record<string, unknown>;
+  if (typeof raw.reason !== "string" || typeof raw.text !== "string" || raw.text === "") return null;
+  return { reason: raw.reason, text: raw.text, since_ms: typeof raw.since_ms === "number" && Number.isFinite(raw.since_ms) ? raw.since_ms : null };
+}
+
+/** What switched PAUSE BOTS on, as the short name of the reason. */
+const PAUSE_NAMES: Record<string, string> = {
+  requested: "asked for",
+  startup_check: "start-up check",
+  kill_switch: "kill switch",
+  agent_gone: "agent wallet refused",
+};
+
+/**
+ * Why the bots are held, for the line beside RESUME BOTS: the short name of the reason and the core's own sentence. Null while they run and
+ * when the core gave no reason (a core before 1.2.2): the line is not shown then.
+ */
+export function pauseWhy(view: Pick<BotsView, "paused" | "pause">): { name: string; text: string } | null {
+  if (!view.paused || !view.pause) return null;
+  return { name: PAUSE_NAMES[view.pause.reason] ?? view.pause.reason, text: view.pause.text };
 }
 
 /** A task that still works (it quotes, or PAUSE BOTS holds it). */
@@ -93,7 +128,7 @@ export function botsChip(view: BotsView | null): BotsChipInfo | null {
     return {
       label: "BOTS PAUSED",
       short: "PAUSED",
-      title: `PAUSE BOTS holds the automation API: ${tasks} stopped quoting (resting orders pulled; positions and exchange stops stay), and new intents are refused. Click to resume or to see them.`,
+      title: `PAUSE BOTS holds the automation API: ${tasks} stopped quoting (resting orders pulled; positions and exchange stops stay), and new intents are refused.${view.pause ? ` Why: ${view.pause.text}.` : ""} Click to resume or to see them.`,
       tone: "amber",
     };
   }

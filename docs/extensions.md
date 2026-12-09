@@ -76,7 +76,7 @@ The ready client for it is [`kerf_client.py`](../examples/extensions/kerf_client
 | Extension cap | Before that, a task's notional is checked against `max_order_usd` ($5,000 by default; *Setup -> Max Order USD*): above it, `403 extension_cap`, and nothing reaches the engines. Manual trading is not affected. A hand-edited value that is not an amount of dollars (`nan`, `inf`, negative) stops KERF at start with an error instead of switching the cap off. |
 | Allowed Markets | Optionally, the markets extensions may trade (`allowed_coins`; empty = all): others answer `403 coin_not_allowed`. Reading is never limited by it. While the list is set, a Passive TWAP with `split: true` gets the same answer: a split may trade other deployers' listings of the contract, which the list cannot name ahead of time. |
 | Logged | Every task and command appears in the execution log with the owner `ext:<source>` (or `ext`); every request, allowed or refused and why, in the API Activity Log. |
-| No new connections | The API adds no outgoing connection: `kerf.exe` still contacts only the two Hyperliquid API hosts. A Telegram bot, a tunnel for TradingView, a Discord hook: those connections are your script's, on your computer. |
+| No new connections | The API adds no outgoing connection: `kerf.exe` still contacts only the hosts of its allow-list (the two Hyperliquid API hosts, and the read-only reference feeds if you turned them on). A Telegram bot, a tunnel for TradingView, a Discord hook: those connections are your script's, on your computer. |
 
 The desk's own endpoints (`/api/...` outside `/api/ext/v1`, and its WebSocket) are not for scripts:
 they need the browser session that `kerf.exe` opens (see [api-spec.md](api-spec.md), section 9).
@@ -159,7 +159,7 @@ Activity Log.
 `GET /capabilities`: check `exec_mode` (`paper` or `live`) before you send anything that trades.
 
 ```json
-{ "ok": true, "data": { "schema": "kerf.ext.v1", "version": "1.2.1", "network": "testnet", "exec_mode": "paper",
+{ "ok": true, "data": { "schema": "kerf.ext.v1", "version": "1.2.2", "network": "testnet", "exec_mode": "paper",
   "scope": "read", "modules": ["weekend-dislocation-alert"],
   "events": ["fill", "markout", "toxic_retreat", "guard_trip", "radar_signal", "funding_flip", "alert", "intent", "bots"],
   "limits": { "max_order_usd": 5000.0, "allowed_coins": [], "read_per_s": 20.0, "read_burst": 40.0, "trade_per_s": 5.0,
@@ -273,14 +273,18 @@ $10 minimum. Nonces, exchange limits, reconnects and the local book are KERF's.
   desk refused is forgotten, so it can be sent again.
 - The refusals are the desk's own, in its words: `403 extension_cap`, `403 coin_not_allowed`,
   `404 unknown_market`, `409 refused` (stale data, the HIP-3 Guard, Tilt Guard, no position to
-  exit, under $10), `429 rate_limited`. While PAUSE BOTS holds the API: `409 bots_paused`. A
+  exit, under $10), `429 rate_limited`. While PAUSE BOTS holds the API: `409 bots_paused`, and
+  the `message` ends with why the hold is on. Right after a switch to LIVE, until the desk has
+  read the account's positions and open orders and made its start-up check (usually well under a
+  second): `503 starting_up` - send it again; `GET /intents` carries the check as `startup`. A
   request that was admitted before CANCEL ALL, FLATTEN ALL or an Anti-Snipe action and reached the
   desk after it: `409 panic_barrier` (nothing was sent; CANCEL ALL and FLATTEN ALL also turn PAUSE
   BOTS on, so the next intent answers `409 bots_paused` until RESUME BOTS).
 - The answer is the intent as `GET /intents/{id}` shows it: `state` (`working`, `paused`, `done`,
   `canceled`, `failed`), `phase` and `reason` (the engine's words), `progress`, `filled_sz`,
   `filled_usd`, `avg_px`, `fees` (`total_usd`, `exchange_usd`, `builder_usd`, fills), `exits` (its
-  exchange stop and take-profit fills), `last_words` (the engine's last events). `{id}` is the
+  exchange stop and take-profit fills; for a `chase_exit`, since v1.2.2, its own fills - every one
+  of them closes, and its `fill` events say `"exit": true`), `last_words` (the engine's last events). `{id}` is the
   `intent_id` KERF returned (`int-3`) or your `client_id`. A finished intent stays readable for ten
   minutes.
 - `DELETE /intents/{id}` cancels what rests; a position it built and its exchange stop stay.
@@ -294,7 +298,19 @@ exchange stops stay. New intents, and signals and tasks that open something, ans
 held. A scaled ladder cannot be put back once its entries are pulled, so the pause ends it (its
 take-profits keep working; place it again after `POST /resume`). The stale-data guard and the
 HIP-3 Guard cannot release the hold. The pause shows as `bots.paused` in `GET /state`, as
-`paused` in `GET /capabilities`, and as a `bots` event on the stream. `/state`'s `bots.tasks` lists
+`paused` in `GET /capabilities`, and as a `bots` event on the stream.
+
+Since v1.2.2 a hold always says why it is on, as `pause` - `{"reason": ..., "text": ...,
+"since_ms": ...}`, null while the bots run - in the answer of `POST /pause`, in `GET /intents`,
+in `bots.pause` of `GET /state`, in the `bots` event, at the end of the `message` of every
+`409 bots_paused`, in the `reason` of each intent it holds, and beside RESUME BOTS on the page.
+`reason` is `requested` (the button, or `POST /pause`), `startup_check` (the desk went LIVE
+onto an account that already held a position, a resting order or an exchange stop - compare
+them with what you expect, then resume), `kill_switch` (CANCEL ALL or FLATTEN ALL was pressed)
+or `agent_gone` (Hyperliquid no longer accepts the agent wallet). KERF never resumes by itself.
+The start-up check counts only what was on the exchange before this session: an order the
+session placed itself is not a find (before v1.2.2 a bot that sent an intent within three seconds
+of the switch to LIVE could be paused over its own order, with no reason given). `/state`'s `bots.tasks` lists
 every task of the API, with the same fields as an intent.
 
 ## `POST /signals`: one idempotent entry point
@@ -489,7 +505,20 @@ known: maker and TWAP `usd`, ladder `total_usd` (without `risk_usd`), pair
   resting order is canceled; positions stay, and so do the exchange stops that protect them.
   Answer: `{"engines": 2, "orders": 1}`.
 - `POST /emergency/flatten-all`: Flatten all. Cancel all, then close every position with
-  reduce-only orders. Answer: the same plus `pairs_closing`.
+  reduce-only orders - every position **Hyperliquid shows on the account**, whoever opened it
+  and whenever. Answer: the same counts plus `pairs_closing` (`engines` and `orders` count
+  what was cancelled, and say nothing of positions), and since v1.2.2 what the run found:
+  `state` - `closing` (with `closes`: each position a reduce-only close went out for), `flat`
+  (the account was read after the press and holds nothing) or `positions_open` - `account_read`,
+  `unread_dexs` and `message` in words. The answer waits up to 4 s for the account to be read
+  after the press. When Hyperliquid has not answered by then it is **`503 account_unread`**
+  (with the same fields under `data`, `state: "unverified"`): the orders are cancelled and the
+  run stays open - it asks again every 2 s, closes what the answer shows, and ends as UNVERIFIED
+  after 20 s - but the positions are unknown, so do not take the account for flat. Follow the
+  run in `flatten` of `GET /state`. `refused_429` counts the closes Hyperliquid answered with
+  HTTP 429 so far (the REST limit of 1200 weight a minute is the IP address's, and your own
+  polling of `/info` from the same address spends it): such a close never reached the book,
+  its round is not spent, and it is sent again for up to 60 s after the press.
 
 Only `/tasks/maker` and `/tasks/twap` read a `source` field; name the other callers with
 `X-KERF-Source`. The cap and Allowed Markets apply to maker, TWAP, ladder and pair tasks, not to

@@ -211,10 +211,16 @@ export class OverlayLayer implements ISeriesPrimitive<Time> {
     const { view } = this;
     const engine = view.engine;
     const settings = view.settings;
+    // The library calls the chart back while the layer asks it for a coordinate (a range that moved makes the chart hand the layer its new
+    // candles), so a chart that had candles when the frame began can have none before it ends: the frame is laid out on the candles, the
+    // interval and the Ghost quote it began with, and the next frame on what came.
+    const candles = view.candles;
+    const interval = view.interval;
+    const quote = engine?.ghostQuote ?? null;
     const size = this.chart?.paneSize(0);
     const series = this.series;
     const ts = this.chart?.timeScale();
-    if (!engine || !settings || !size || !series || !ts || size.width < 40 || size.height < 40 || view.candles.length === 0) return EMPTY;
+    if (!engine || !settings || !size || !series || !ts || size.width < 40 || size.height < 40 || candles.length === 0) return EMPTY;
     const width = size.width;
     const priceH = size.height * (1 - BOTTOM_MARGIN);
     const slot = this.slot();
@@ -223,7 +229,7 @@ export class OverlayLayer implements ISeriesPrimitive<Time> {
       return y == null || !Number.isFinite(y) ? null : y;
     };
     const xOf = (t: number): number | null => {
-      const logical = timeToLogical(view.candles, view.interval, t);
+      const logical = timeToLogical(candles, interval, t);
       if (logical == null) return null;
       const x = logicalX(ts, logical);
       return x == null ? null : x - slot / 2;
@@ -339,11 +345,11 @@ export class OverlayLayer implements ISeriesPrimitive<Time> {
     }
 
     // the ghost line: the other venue's price over the candles, from when this chart began to hear it
-    if (settings.ghost.on && engine.ghostQuote && engine.ghost.size() > 0) {
-      const first = view.candles[0].t;
+    if (settings.ghost.on && quote && engine.ghost.size() > 0) {
+      const first = candles[0].t;
       const now = view.now > 0 ? view.now : Date.now();
       const points: [number, number][] = [];
-      for (const point of engine.ghost.between(first, now + view.interval)) {
+      for (const point of engine.ghost.between(first, now + interval)) {
         const x = xOf(point.t);
         const y = yOf(point.px);
         if (x == null || y == null) continue;
@@ -356,7 +362,7 @@ export class OverlayLayer implements ISeriesPrimitive<Time> {
         geo.ghost = points;
         geo.ghostEnd = { x: endX, y: endY };
         if (endY >= 0 && endY <= priceH) {
-          const tag = ghostTag(engine.ghostQuote, this.px(engine.ghostQuote.mid));
+          const tag = ghostTag(quote, this.px(quote.mid));
           addRail("ghost", tag, GHOST, endY, RAIL_PRIO.ghost);
           geo.gutter.push({ y: endY, color: GHOST });
         } else geo.off += 1;

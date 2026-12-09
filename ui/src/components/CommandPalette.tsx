@@ -16,7 +16,7 @@ import { arrange, buildCommands, marketEntries, parseRecent, pushRecent, type En
 import { toggleStudy, useAnalysisChoice } from "../analysisState";
 import { isSpot, nameOf } from "../carry";
 import { bottomHeightPref, candleIntervalPref, chartFlowPref, chartLayoutPref, chartModePref, domViewPref, recentCommandsPref, xrayViewPref } from "../deskPrefs";
-import { cancelMarketOrders, copyDiagnostics, popOut, postSession, runReconnectDrill, switchAccount } from "../deskActions";
+import { cancelMarketOrders, copyDiagnostics, popOut, postSession, reportBug, runReconnectDrill, switchAccount } from "../deskActions";
 import { runAction } from "../deskKeys";
 import { formatFlow, parseFlow } from "../flow";
 import { cx } from "../format";
@@ -225,6 +225,7 @@ export function CommandPalette(props: {
       testAudio: () => (testAudio() ? toast("Test audio: fill · retreat · signal · alarm", "ok") : toast("No audio output in this browser: check the sound device and the tab's permission to play sound", "warn")),
       drill: runReconnectDrill,
       diagnostics: copyDiagnostics,
+      reportBug,
       layoutsMenu: () => runAction("layouts_menu"),
       popOut,
       switchAccount,

@@ -26,13 +26,16 @@ const GUARANTEES: Guarantee[] = [
     body: (
       <>
         <span className="block">
-          The binary talks to <C>api.hyperliquid.xyz</C> and <C>api.hyperliquid-testnet.xyz</C>, and to nothing else. HTTP redirects are disabled, so an answer cannot send it elsewhere. No telemetry, no update check. The one opt-in is{" "}
-          <C>--allow-reference-feeds</C> or the switch in Setup, which lists the hosts and asks first: it adds read-only public market data from Binance, Bybit, OKX and Coinbase, with no key, and the top bar says <C>REF-FEEDS: ON</C> while it runs. Until you agree, there is
-          no request to any other host.
+          The engine checks every outgoing address against an allowlist before it is opened. By default the list is two hosts: <C>api.hyperliquid.xyz</C> and <C>api.hyperliquid-testnet.xyz</C>. HTTP redirects are disabled, so an answer cannot send it elsewhere. No telemetry, no update check. The one opt-in is{" "}
+          <C>--allow-reference-feeds</C> or the switch in Setup, which lists the hosts and asks first. Only after you switch it on are the market-data hosts of Binance, Bybit, OKX and Coinbase allowed: read-only public quotes, with no key. News-to-Trade adds no host: your
+          own program posts its headlines to the desk (the desk fetches no news itself), and the desk takes them only while the same switch is on. The top bar says <C>REF-FEEDS: ON</C> while it runs. Any other address is refused before it is opened.
         </span>
         <span className="mt-2 block">
           The hosts the opt-in may open: <C>stream.binance.com</C>, <C>data-stream.binance.vision</C>, <C>fstream.binance.com</C>, <C>ws-feed.exchange.coinbase.com</C>, <C>stream.bybit.com</C> and <C>ws.okx.com</C>. Setup, Feeds &amp; MCP, <C>Connections</C> lists the
           hosts the process has contacted so far. That is the desk&rsquo;s own check, not an independent proof: compare it with your own network log.
+        </span>
+        <span className="mt-2 block" data-site-analytics>
+          All of this is about the application. This website is a separate thing: it measures page views and load times with Cloudflare Web Analytics, which sets no cookies. The application takes no part in that: it has no telemetry of its own and loads nothing from this website.
         </span>
       </>
     ),

@@ -230,7 +230,7 @@ impl Core {
             // the exchange's word that the agent is approved for it (the group's arming reads it)
             "agent": self.agent.as_ref().map(|a| a.address().to_hex()),
             "agent_approved": self.agent_approved,
-            "live_blockers": self.live_blockers,
+            "live_blockers": self.live_blockers_now(),
             "role": accounts_desk::role_view(self.account_role),
             // the builder fee of this account's own VIP tier: what its copied orders carry
             // a FLATTEN ALL of this desk is still sweeping the account
@@ -953,6 +953,9 @@ mod tests {
             looked_ms: 1,
             closing: Default::default(),
             unanswered: Default::default(),
+            sends: 0,
+            refunded: 0,
+            refused_429: 0,
             caps_bps: vec![300.0, 300.0],
             anchors: Default::default(),
             step: 0,
@@ -962,6 +965,7 @@ mod tests {
             dust: Default::default(),
             unread_asked_ms: 0,
             stale_from_ms: 1,
+            found: Vec::new(),
         });
         let refused = core
             .copy_order(&order("SOAK2", true, 0.0, 1.0), now_ms(), false)

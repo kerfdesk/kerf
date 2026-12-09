@@ -1,12 +1,22 @@
 # Cloudflare Pages response headers.
-# The page is fully static and makes no network requests of its own: every script, style and
-# image comes from this origin, and connect-src is 'none'. 'wasm-unsafe-eval' lets the sandbox
-# compile its WebAssembly module (the KERF Script engine); it allows nothing else: no eval, no inline script.
+# The pages are fully static: every script, style and image in this repository comes from this
+# origin, and the pages ask no other host for anything. One thing is added outside this
+# repository: Cloudflare Web Analytics, which Cloudflare puts into the HTML at its edge. It counts
+# the page views and load times of this website and sets no cookie; it is no part of the KERF
+# application, which has no telemetry. Its script comes from static.cloudflareinsights.com and
+# reports to /cdn-cgi/rum on this origin (to cloudflareinsights.com where a page is not proxied).
+# So script-src names that one host, and connect-src is this origin and that one host: no other
+# script runs and no other connection is opened.
+# 'wasm-unsafe-eval' lets the sandbox compile its WebAssembly module (the KERF Script engine); it
+# allows nothing else: no eval, no inline script.
+# Referrer-Policy: the site a visitor goes on to (the releases page on GitHub) is told the origin,
+# https://kerfdesk.app/, so it can count this website as a source; the path and the query of the
+# page are never sent, and nothing is sent to a site that is not https.
 
 /*
-  Content-Security-Policy: default-src 'none'; script-src 'self' 'wasm-unsafe-eval'; style-src 'self'; img-src 'self' data:; font-src 'self'; connect-src 'none'; base-uri 'none'; form-action 'none'; frame-ancestors 'none'
+  Content-Security-Policy: default-src 'none'; script-src 'self' 'wasm-unsafe-eval' https://static.cloudflareinsights.com; style-src 'self'; img-src 'self' data:; font-src 'self'; connect-src 'self' https://cloudflareinsights.com; base-uri 'none'; form-action 'none'; frame-ancestors 'none'
   X-Content-Type-Options: nosniff
-  Referrer-Policy: no-referrer
+  Referrer-Policy: strict-origin-when-cross-origin
   X-Frame-Options: DENY
   Permissions-Policy: accelerometer=(), autoplay=(), bluetooth=(), browsing-topics=(), camera=(), clipboard-read=(), clipboard-write=(), display-capture=(), encrypted-media=(), fullscreen=(), gamepad=(), geolocation=(), gyroscope=(), hid=(), idle-detection=(), magnetometer=(), microphone=(), midi=(), payment=(), picture-in-picture=(), publickey-credentials-get=(), screen-wake-lock=(), serial=(), usb=(), web-share=(), xr-spatial-tracking=()
   Cross-Origin-Opener-Policy: same-origin

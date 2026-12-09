@@ -35,33 +35,50 @@ network, not a latency you will see on the exchange.
 
 | | |
 | --- | --- |
-| Connects to | `api.hyperliquid.xyz` and `api.hyperliquid-testnet.xyz`, nothing else. No telemetry, no update check, no third-party feed. The one opt-in exception is read-only public quotes from Binance, Bybit, OKX and Coinbase: off until you turn on `Enable Read-Only Market Feeds` in Setup (a dialog lists the hosts and asks first) or start with `--allow-reference-feeds`. |
+| Connects to | `api.hyperliquid.xyz` and `api.hyperliquid-testnet.xyz`: every outgoing address of the engine is checked against these two before it is used. No telemetry, no update check, no third-party feed. The one opt-in exception is read-only public quotes from Binance, Bybit, OKX and Coinbase: off until you turn on `Enable Read-Only Market Feeds` in Setup (a dialog lists the hosts and asks first) or start with `--allow-reference-feeds`. |
 | Signs with | A trade-only agent key generated on your machine and kept in the system's credential store or an encrypted vault. It can place and cancel orders. Withdrawals are impossible at the exchange level, but a compromised agent key is still dangerous (an attacker can drain the deposit through trades on illiquid markets) - keep the key in the OS keystore or on an isolated VPS (`--headless`). |
 | Run | Double-click `kerf.exe` (Windows) or run `kerf` (Linux, macOS). The desk opens in paper mode on live mainnet data, in its own window on Windows and macOS and in your browser on Linux. Nothing is sent to the exchange until you switch to LIVE. |
 | Costs | A Hyperliquid builder fee on filled notional, by your account's 14-day volume: 0.5 bps (0.2 bps on HIP-3 growth-mode markets) below $25M, 0.2 bps from $25M, 0.1 bps from $100M, and 0.0 bps from $25M for an account that joined Hyperliquid through KERF's referral code, [`KERF`](https://app.hyperliquid.xyz/join/KERF), until the account's cumulative volume reaches $1B. Details under [Fees](#fees). No subscription. |
-| Status | v1.2.1 (2026-12-05), BSL 1.1 (source-available). |
+| Status | v1.2.2 (2026-12-09), BSL 1.1 (source-available). |
 
 Verified by live runs with real orders. On Hyperliquid Testnet: `kerf verify-builder` saw 23 of 23
 fills with the exact builder fee, `batchModify` keeps the builder code, and a real
 `updateLeverage` and the Exchange SL (placed, resized, moved) were confirmed by the exchange. On
-Hyperliquid Mainnet, with real funds (2026-11-27, 2026-12-01 and 2026-12-04, on a small Unified
-account): Smart Maker (including Strict Zero-Overfill and Toxicity Guard), Passive Chase Exit and
-Chase + IOC, Exchange SL dragged on the chart, Auto-BE and trailing, take-profit ladder, scaled
-ladder moved and canceled, Adaptive Slice TWAP, Iceberg, exchange-trigger Breakout entry, Reverse,
-bulk close, 1-click orders, CANCEL ALL, FLATTEN ALL, an ETH/SOL pair, and Spot-Perp Cash & Carry
-on HYPE/USDC held through hourly funding payments and unwound. The journal and both CSV exports
-matched the exchange's fills to the sixth decimal.
+Hyperliquid Mainnet, with real funds (2026-11-27, 2026-12-01, 2026-12-04 and 2026-12-08, on a
+small Unified account): Smart Maker (including Strict Zero-Overfill and Toxicity Guard), Passive
+Chase Exit and Chase + IOC, Exchange SL dragged on the chart, Auto-BE and trailing, take-profit
+ladder, scaled ladder moved and canceled, Adaptive Slice TWAP, Iceberg, exchange-trigger Breakout
+entry, Reverse, bulk close, 1-click orders, CANCEL ALL, FLATTEN ALL, an ETH/SOL pair, and
+Spot-Perp Cash & Carry on HYPE/USDC held through hourly funding payments and unwound. The
+2026-12-08 run of v1.2.1 added `batchModify` on mainnet with the builder fee on its fills, a
+Funding Guard auto-exit of a live carry, a synchronized pair, a Basket, a ladder of GTC limits,
+the headless desk with a bot's intents and PAUSE BOTS, Anti-Snipe on a real Binance move, the
+chart's overlays, Live R:R box, drag-to-modify and quick buttons, the L2 Replay Lab's model
+against the real fills of the same orders, the notification modes, and switching between saved
+accounts. The journal and both CSV exports matched the exchange's fills to the sixth decimal.
 
-Not verified with real orders: `batchModify` on mainnet, a Funding Guard auto-exit on a live
-carry, a split across HIP-3 deployers, whether `scheduleCancel` spares resting trigger orders
-(take it that it does not: when it fires the exchange removes ALL open orders, protective
-stop-losses and take-profits included), whether a master's builder approval covers its
-sub-accounts, synchronized pairs, Basket, and switching between several saved accounts. Most of
-what was added in 1.1.0 and 1.2.1 (the VIP fee tiers and referral waiver, the chart's overlays and
-Live R:R box, the headless desk's intents, Crash Mode on a real crash, Anti-Snipe on a live CEX
-shock, the Multi-Account Desk, the L2 Replay Lab, and the Connect Wallet wizard) is tested against
-the paper engine, the local mock exchange and the browser sandbox, not with real orders on
-Hyperliquid. The full list, with the known limitations, is under
+v1.2.2 was verified with real orders on mainnet on 2026-12-09, at the minimum sizes: an agent
+key the exchange has not approved is refused LIVE, a Chase Exit intent counts its fills, a Cash
+& Carry of UETH against the ETH perp counts its perp margin at the account's leverage, read from
+Hyperliquid, and its Funding Guard starts its window when both legs are on, a ladder of two GTC
+limits goes out as one request, and in the emergency drill FLATTEN ALL closed the open position.
+The run made 8 fills, cost $0.0473 and left no open order and no perp position. It passed on the
+third build of the day. The first run did not pass: the desk paused its bots over the run's own
+order without saying why, and FLATTEN ALL, pressed on a desk that had just gone LIVE, answered
+as taken while a 0.0083 ETH position stayed open until it was closed by hand. The second passed
+every part but the carry, and the funds check of the carry's repeat found a third defect before
+anything was sent: the preview of a Cash & Carry counted the perp margin at a default of 10x
+while the account's leverage for the perp was 4x, and called funds enough that were $1.40
+short. All three are fixed with regression tests.
+
+Not verified with real orders, because a small account with one agent key, and a calm market, do
+not reach it: the VIP fee tiers and referral waiver (from $25M of 14-day volume), whether
+`scheduleCancel` spares resting trigger orders (offered from $1M of volume; take it that it does
+not: when it fires the exchange removes ALL open orders, protective stop-losses and take-profits
+included), whether a master's builder approval covers its sub-accounts, the Multi-Account Desk
+with real followers, the Connect Wallet wizard with a real wallet, Crash Mode on a real crash,
+and a natural funding flip. A split across HIP-3 deployers was left out of the 2026-12-08 run,
+which kept to ETH, BTC and SOL. The full list, with the known limitations, is under
 [What is and is not verified](#what-is-and-is-not-verified).
 
 ## Contents
@@ -201,9 +218,13 @@ risk-based sizing and Strict Zero-Overfill, split orders, ladders, TWAP, iceberg
 on the desk or on the exchange), pairs and carry, the positions actions (Chase Close, Reverse,
 bulk, basket, stress test), price alerts, analytics, layouts, Ctrl+K, CANCEL ALL and FLATTEN ALL.
 What needs the real desk is refused with the reason: a wallet, saving or switching accounts,
-settings files, the automation API and the webhook, pop-out windows. The page makes no request
-to any host, the exchange included: its prices are generated in the page and are not market
-data. At `/demo` the chart opens in a "wow" start: simulated Binance and Coinbase quotes drive the
+settings files, the automation API and the webhook, pop-out windows. The sandbox makes no request
+to a host other than the one that serves it, the exchange included (the site's audit loads
+`/demo` in headless Chrome and checks it): its prices are generated in the page and are not market
+data. One thing on the published website is not the sandbox's and not in this repository: the
+site measures page views and load times with Cloudflare Web Analytics, a script Cloudflare adds to
+its pages (no cookies). That is the website only; the application has no telemetry.
+At `/demo` the chart opens in a "wow" start: simulated Binance and Coinbase quotes drive the
 Ghost line, Walls and Whale bubbles are on, and a Live R:R box sits on the chart. It is the
 public demo's default only: `?wow=0` refuses it, `?wow=1` asks for it on any other address of the
 sandbox, and a visitor's own saved choices win over it. The real desk's overlays stay off until
@@ -688,8 +709,9 @@ and an info notice without a sound; the tab and the top bar count down to the ne
   their own (at most 240 of the IP's 1,200 weight a minute, paused after any HTTP 429), so trading
   never waits for them.
 - Whale Dossier. A click on any wallet or vault in X-Ray opens its dossier in place of the tape:
-  every open perp position on every dex with its size in USD, entry, unrealized P&L, the exact
-  liquidation price and the distance to it in percent, drawn on a scale from the liquidation
+  every open perp position on every dex with its size in USD, entry, unrealized P&L, the
+  exchange's own liquidation price (`liquidationPx`, as of the last read) and the distance to it
+  in percent, drawn on a scale from the liquidation
   price to the entry with the mark on it (amber under 10%, red under 3%; "no liq" for a well
   covered cross position), then the account's trades of the last 24 hours and what X-Ray itself
   saw it do. An account that holds nothing says so in one line. Add to Watchlist, Alert on Next
@@ -778,7 +800,8 @@ and an info notice without a sound; the tab and the top bar count down to the ne
   what is read, lists the hosts and asks first (the focus starts on Cancel). Your choice is saved
   in `kerf.toml` as `reference_feeds = true | false` and applied in the running desk at once: the
   feeds start for the selected market, and turning it off drops them and closes their sockets;
-  until you agree, the desk makes no request outside the two Hyperliquid hosts. The command-line
+  until you agree, every address outside the two Hyperliquid hosts is refused before it is
+  opened. The command-line
   flag wins: while it is given the switch shows on and locked. `GET` and `POST /api/reference-feeds`
   (turning it on without `consent` is refused, `consent_required`). The Ghost line and the
   chart's other readers of these quotes follow the same switch.
@@ -1088,8 +1111,19 @@ None of them sends an order.
 - A local MCP server: an AI assistant on this machine can read the desk - a market's
   microstructure (OBI, VPIN, absorptions, the book), the recorded order flow and open interest
   profile, X-Ray's large orders and accounts, the trade journal's analytics, the portfolio's risk -
-  and, with `--mcp-allow-backtest` and read-only switched off, backtest a KERF Script. No tool
-  can place, change or cancel an order. Off until switched on in Setup -> Feeds & MCP; every call needs
+  and backtest a KERF Script. The sixth tool, `run_script_backtest`, is off by default: it is
+  offered only when the desk was started with `--mcp-allow-backtest` and Read-only (on by
+  default) is switched off in Setup; that switch changes nothing else. No tool
+  can place, change or cancel an order: a test in `crates/kerf/src/mcp_tools.rs` fixes the list
+  of the six tools, lets no tool that reads the desk take an order's size, side or price as an
+  argument, and holds the tools' own code to three read requests of the core (the backtest
+  reads candles and funding through the script API). Reading still hands data out:
+  `analyze_trade_journal` and
+  `get_portfolio_risk` answer with the account's own data (positions, P&L, the journal), a
+  backtest's answer names the fee rates it charged (the account's own when the desk knows them),
+  and the MCP client that asked passes the answer on to the model of its provider. KERF does not
+  send these answers anywhere itself, it only answers the calls it gets; what reaches a model,
+  and whose, is decided by the client you connect. Off until switched on in Setup -> Feeds & MCP; every call needs
   the token from `kerf-mcp.token` (rotate it there); every call is written to the audit log
   (`kerf-mcp-audit.jsonl`, also shown in Setup). Over HTTP at `POST http://127.0.0.1:8787/mcp`
   (Streamable HTTP, JSON answers, `Authorization: Bearer <token>`), or over stdio with
@@ -1155,12 +1189,18 @@ None of them sends an order.
   switched to starts on a fresh desk of its own. The DESKS tab lists every desk (mode, engines at
   work, equity, P&L, positions), starts a desk of another saved account in the background (in
   PAPER: LIVE is confirmed on screen for each account) and stops one; the header shows `N DESKS`.
-  At most 8 run at once. A desk in the background says nothing to the page or the automation API
+  At most 3 run at once (it was 8 before 1.2.2): each desk holds three WebSocket connections and
+  Hyperliquid allows an IP address 10, so three desks hold 9 and one is left for `kerf record`
+  or another tool; a fourth is refused with that reason. A desk in the background says nothing
+  to the page or the automation API
   and leaves the market data recording to the desk on screen; each desk tags its orders with a
   session tag of its own, and desks of one agent key share one nonce counter.
 - Multi-Account Desk (Copy / Lead). The DESKS tab, its palette entries and this block exist only
   while two or more accounts are saved: with one wallet none of it is on screen. One leading
-  account and 1 to 7 followers, each through its own desk and its own trade-only agent; no key and
+  account and 1 to 7 followers in the settings, of which 2 copy at once since 1.2.2 (a follower
+  that copies needs a desk and 3 desks run at a time: a copy with more switched on is refused at
+  Start copying and says how many desks it needs), each through its own desk and its own
+  trade-only agent; no key and
   no order leaves this machine except to Hyperliquid. Started by hand (off at every start of
   KERF), it mirrors every fill of the leader on the followers: the part that closed the leader's
   position as a reduce-only IOC (never more than the follower holds), the part that opened as an
@@ -1269,7 +1309,9 @@ None of them sends an order.
   and has `PAUSE BOTS` and `FLATTEN ALL`; both are in the command palette. A pause makes the
   API's tasks stop quoting and pull their resting orders (positions and exchange stops stay); new
   intents answer `409 bots_paused`; cancels, closes and FLATTEN ALL are never held. A scaled ladder
-  cannot be put back once pulled, so the pause ends it.
+  cannot be put back once pulled, so the pause ends it. A pause always says why it is on - asked
+  for, the start-up check found something on the account, the kill switch, or the agent wallet
+  gone - beside RESUME BOTS on the chip and as `pause` in the API (1.2.2).
 - The guide, the routes and a standard-library Python client (`kerf_client.py`, also copied in one
   click from Setup, Feeds & MCP, Quick Start) are in [docs/extensions.md](docs/extensions.md) and
   [docs/openapi.yaml](docs/openapi.yaml).
@@ -1338,7 +1380,7 @@ None of them sends an order.
 
 - Record. `Record L2` in a collapsed `L2 Replay Lab` block of SCRIPTS / BACKTEST (nothing new on
   the default screen), or `kerf record --coin BTC --minutes 30`, writes every book and best-price
-  update the desk receives for one market (the `l2Book` feed, about every 550 ms on mainnet, and
+  update the desk receives for one market (the `l2` book feed, about every 550 ms on mainnet, and
   `bbo`, about every 80 ms: [docs/api-spec.md](docs/api-spec.md) section 4) and every trade, not
   one book a second, into a `.kl2` file in `recordings/` next to the config. Public market data
   only: no account, no key. The format is versioned: a header (market,
@@ -1436,10 +1478,28 @@ None of them sends an order.
   Close 25 / 50 / 100%, the bulk actions and the stress test, Cancel all and Flatten all (which asks
   first), layouts, pop-out windows, Setup, Unlock Live Mode (it opens Setup's dialog and sends nothing
   itself), Lock to PAPER, switch account, Toggle Tilt Guard, Reset chart, mute or test sounds, Test reconnect (a
-  6-second market-data outage drill), Copy sanitized diagnostics, quit. A command that cannot run
-  on the selected market - the ladder on a spot pair - stays in the list with the reason. The last
-  five commands used come first. Matching is fuzzy: letters in order, a word of the name, a
-  keyword.
+  6-second market-data outage drill), Copy sanitized diagnostics, Report bug, quit. A command that
+  cannot run on the selected market - the ladder on a spot pair - stays in the list with the
+  reason. The last five commands used come first. Matching is fuzzy: letters in order, a word of
+  the name, a keyword.
+- Report bug and Copy diagnostics (the Help dialog of the top bar's `?`, Setup -> Feeds & MCP and
+  Account & Mode, Ctrl+K, and the strip above the browser demo; the top bar itself has no new
+  control). Report bug opens the repository's bug form (a GitHub Issue Form,
+  `.github/ISSUE_TEMPLATE/bug_report.yml`) in the system browser; its address carries the KERF
+  version, the mode (Browser demo, Paper, Testnet or Mainnet) and the operating system and browser,
+  and nothing of the account, of an error or of the report. Copy diagnostics puts a sanitized
+  report on the clipboard to paste into the form: the version, the mode, the window's size, the
+  user agent, the state of the connection and the last ten errors and warnings of the page.
+  Report bug sends nothing by itself: no telemetry, no request to GitHub; the form opens in your
+  browser only when you press it. The report never holds
+  a key, a secret, a token, a wallet address, a balance, a position, an order or the contents of a
+  config: addresses (`0x` and 40 hex digits), any run of 64 hex digits with `0x` or without, the
+  `k=` of the sign-in link, Bearer tokens and what follows the name of a `*.token` or `*.secret`
+  file are cut out of every text, error texts included, and the amounts an error quotes are printed
+  as `#`. What a trace needs is not an amount and stays: the place in a source file
+  (`index-4821abcd.js:41:12873`, `core.rs:9828:17`), the local desk's port (`127.0.0.1:8787`) and a
+  version of three numbers (`1.2.2`). Vulnerabilities do not go into the form: the form's page links
+  to the private advisory ([SECURITY.md](SECURITY.md)).
 - Layouts. The Layouts button in the tab bar (`Alt+L`) saves the page as it is under a name: the
   main tab, the chart layout and each chart's market and timeframe, the bottom panel's tab and
   height, the market list, the order book view and the selected market. Applying a layout sets
@@ -1530,7 +1590,7 @@ None of them sends an order.
   FLATTEN ALL and Anti-Snipe: Smart Maker, ladders and the copier are slowed at twice the reserve
   and paused at it. The IP address's limit (HTTP 429) has its own counters and its own push-back
   (1 -> 60 s); on a shared VPS address it can be another tenant's traffic, and the header and
-  Diagnostics say which of the two it is. The desk's own share of the address's 1200 of weight a
+  Diagnostics say which of the two it is. The desk's own share of that address's 1200 of weight a
   minute is small since 1.2.0: a dex the account has nothing on is read in turns every 30 s
   instead of with every snapshot, the role and the approvals every 5 minutes once they are in
   order, and a re-sync or a later round of the kill switch's check reads the dexes the desk works
@@ -1560,6 +1620,28 @@ None of them sends an order.
   silently, and never sold beyond a cap nobody chose. Every closing order of the run goes out
   without the builder code from its first request (a close must not spend a round trip on a
   fee), and `state.flatten.last.caps_pct` lists one cap per round sent.
+- FLATTEN ALL before the account is read (1.2.2). FLATTEN ALL closes what Hyperliquid shows on
+  the account - `clearinghouseState` of every dex - whoever opened it and whenever. A desk that
+  has just gone LIVE may not have that answer yet. The run then does not wait for its next
+  scheduled look: from the press on the account is asked for again every 2 s, and the first
+  answer that arrives is acted on at once. The answer to the press says what the run found, not
+  only what it cancelled: `closing` (with every close it sent), `flat` (the account was read
+  after the press and holds nothing), `positions_open`, or - when Hyperliquid has not answered
+  within 4 s - `unverified`: the positions are UNKNOWN, not closed. That one is never shown as a
+  success: the page's message is red, and the automation API answers `503 account_unread`. A
+  run that cannot read a dex for 20 s ends as `unverified` and says which.
+- FLATTEN ALL while the IP address is rate limited (1.2.2). Hyperliquid's REST limit, 1200 of
+  weight a minute, belongs to the IP address and is shared by every program behind it - on a
+  VPN or another shared exit address, by every other user of that address too. A close
+  the exchange answers with HTTP 429 never reached the book, so it does not spend one of the
+  run's closing rounds: the round is given back, one close per market is kept on its way (the
+  rate guard spaces them 1 to 10 s apart while the exchange pushes back), and no verdict is
+  passed on a close that is still held, for up to 60 s after the press. A critical alert says
+  what stops the close, and the answer to the press and `flatten` in the state carry the count
+  as `refused_429`. A run that runs out of that minute ends with RESIDUAL POSITION REMAINS and
+  says its closes were refused. What helps then is to stop whatever else polls Hyperliquid from
+  this address and press FLATTEN ALL again; FORCE FLATTEN, a wider price cap, changes nothing
+  about a request the exchange does not take.
 - The closing price stays inside the exchange's corridor (1.2.0). Hyperliquid refuses an order
   priced too far from its mark / oracle (`Order price cannot be more than 80% away from the
   reference price`); in a flash crash the cap of a closing IOC, measured from a book that ran
@@ -1754,10 +1836,16 @@ no spread mark-up, no order-flow sale, no telemetry.
   `--yes-mainnet`.
 - All signing code is in one file with no I/O, [`crates/hl-core/src/signing.rs`](crates/hl-core/src/signing.rs),
   checked against the official SDK's test vectors.
-- Two hosts, nothing else. Every outgoing HTTP and WebSocket URL is checked against
-  `api.hyperliquid.xyz` / `api.hyperliquid-testnet.xyz` ([`endpoints.rs`](crates/hl-core/src/endpoints.rs)),
-  and redirects are disabled. No telemetry, analytics, update checks or third-party feeds (the
-  next item is the one opt-in exception).
+- An allowlist of hosts. Every outgoing HTTP and WebSocket URL is checked against it before it
+  is opened ([`endpoints.rs`](crates/hl-core/src/endpoints.rs)), and redirects are disabled. By
+  default the list is two hosts, `api.hyperliquid.xyz` and `api.hyperliquid-testnet.xyz`
+  (`https://` and `wss://` only). The market-data hosts of Binance, Bybit, OKX and Coinbase are
+  allowed only after you switch them on (the next item, a gate of its own). News-to-Trade adds no
+  host: your own program posts its headlines to the desk, the desk fetches no news itself, and it
+  takes them only while the same switch is on. Any other address is refused before it is opened.
+  No telemetry, analytics or update checks. Besides these the program connects only to the
+  desk's own port on loopback: a second start that looks for the desk already running, and
+  `kerf --mcp` talking to it.
 - One opt-in exception, off until you agree in Setup (a dialog lists the hosts and asks first) or
   give `--allow-reference-feeds` on the command line: it opens `stream.binance.com`,
   `data-stream.binance.vision`, `fstream.binance.com`, `ws-feed.exchange.coinbase.com`,
@@ -1942,12 +2030,13 @@ cargo clippy --workspace --all-targets -- -D warnings
 cargo fmt --all --check
 ```
 
-<!-- v1.2.1 gate numbers -->
-2018 Rust tests in a debug build on Windows (hl-core 151, hl-engines 769, kerf 1074, the whole-core
+<!-- v1.2.2 gate numbers -->
+2062 Rust tests in a debug build on Windows (hl-core 151, hl-engines 771, kerf 1116, the whole-core
 soak test 3, KERF Script 18 + 1 doc test, its WebAssembly build 2; kerf has 8 more, ignored in the
 normal run: 2 are started by other tests in a process of their own, 5 are probes of the real
-exchange and 1 is a long Parquet check), 2012 in a release build (149, 765, 1074, 3, 18 + 1, 2),
-all green in the v1.2.1 gate of 2026-12-05. A release build, as the release workflow
+exchange and 1 is a long Parquet check), all green in the v1.2.2 gate of 2026-12-09
+(`cargo test --workspace --locked`). The v1.2.1 gate of 2026-12-05 also counted a release build:
+2012 of the 2018 of that day (149, 765, 1074, 3, 18 + 1, 2). A release build, as the release workflow
 runs it, compiles out the developer-only fee constructors and their 6 tests. The counts are those
 of Windows: a few tests (file permissions, saving while another program holds a file) exist for
 one platform only. CI also runs a `native-window` job on windows-latest and macos-14: clippy and
@@ -2042,7 +2131,7 @@ is `fuzz_carry_keeps_its_invariants`).
 `kerf doctor --network testnet` checks 22 request formats against the real testnet API, and
 `kerf doctor --network mainnet` the same 22 in the mainnet signing domain (see below).
 
-The UI has its own 3221 tests in 292 files (`cd ui && npm test`, Node 22.18 or newer). Most are plain unit
+The UI has its own 3346 tests in 303 files (`cd ui && npm test`, Node 22.18 or newer; the chart's frame-rate threshold is measured apart, alone, by `npm run test:perf`). Most are plain unit
 tests of its logic: the order forms and their requests, the chart's levels, drag and indicators,
 the order-flow views, drawings and alerts, the DOM ladder, the plan and the basket, the
 positions table, analytics, the command palette, hotkeys and layouts, pop-outs, and Setup's
@@ -2074,7 +2163,7 @@ Several of them also check that nothing overflows at the window sizes above.
 `tests/sandbox.test.mjs` checks the simulated core itself: the same seed gives the same market,
 a carry stays hedged, a Smart Maker never fills more than its size, FLATTEN ALL leaves no order
 and no position; `tests/sandbox-*.test.mjs` hold its recording, analytics and accounts answers
-to the definitions of the real core. The website has 33 tests of its own (`cd website && npm run build && npm test`), among them an audit of the built site in headless Chrome: `/`, `/demo` and `/demo/` served with the headers of `_headers` (the CSP included) answer 200 and make no request to any other host, with no CSP violation and no console error.
+to the definitions of the real core. The website has 109 tests of its own (`cd website && npm run build && npm test`), among them an audit of the built site in headless Chrome: `/`, `/demo` and `/demo/` served with the headers of `_headers` (the CSP included) answer 200 and make no request to any other host, with no CSP violation and no console error. That is the build; the published pages also carry the Cloudflare Web Analytics script that Cloudflare adds, and `tests/analytics-csp.test.mjs` checks that the policy lets that one script run and report and still refuses every other host.
 
 ### Technical benchmarks: the engine's overhead
 
@@ -2300,6 +2389,142 @@ Verified:
   presses whose tooltip equalled the exchange's trigger, and QUIT ENGINE ending the process. The
   24 fills agree with `userFillsByTime` to the sixth digit and the browser's console recorded
   nothing. The execution core is unchanged in v1.2.1.
+- v1.2.1 live on Hyperliquid Mainnet with real funds (2026-12-08; the release binary on its own
+  config folder and port, the same small Unified account and a trade-only agent key, ETH, BTC and
+  SOL only, orders of $10.7 to $15.9, an exchange acknowledgement of about 1 s; every test
+  rehearsed on a paper desk first, and the exchange read on all 11 dexs after each one: 0 orders,
+  0 positions):
+  - `kerf doctor --network mainnet`: the exchange recovered our address from 22 of 22 signatures.
+  - `batchModify` on mainnet: a Smart Maker 20 ticks behind the touch was re-priced in place four
+    times (each acknowledged, the order listed by the exchange at both prices) and canceled
+    unfilled. Then four Smart Maker round trips, 8 fills, all as maker, with 16 `batchModify`
+    acknowledged: three fills came on orders placed by `batchModify`, each with its builder fee.
+  - A scaled ladder of plain GTC limits with the Linear profile: three orders listed by the
+    exchange as `Limit/Gtc` in equal size steps, then canceled unfilled.
+  - The headless desk with a real bot (`kerf_client.py`): a ladder intent resting on the
+    exchange, its repeat deduplicated, PAUSE BOTS pulling the orders and refusing a new intent
+    with `409 bots_paused`, RESUME taking one again. A `smart_maker` intent was pulled by the
+    pause and put back, then filled with the intent's size and fees equal to the exchange's, and
+    a `chase_exit` intent closed the position as a maker. The `chase_exit` intent's own `exits`
+    field read zero in that run: fixed in 1.2.2.
+  - Reads on the real account: `Refresh markets` on a LIVE desk (709 listed), the fee tier and
+    the `referral` read equal to the exchange (Standard, not referred), the 30-day fill history
+    equal to `userFillsByTime` row by row on four markets (192 rows, a spot fee paid in the token
+    valued in USD), and `clearinghouseState` carrying the `time` the desk uses.
+  - Anti-Snipe on a real move of a leading venue: a rule on Binance BTC (5 bps in 10 s) fired on
+    the live feed, a far resting order was canceled on the exchange 0.8 s later, and the Smart
+    Maker pulled its quote for the 5 s hold and quoted again.
+  - Saved accounts on a LIVE desk: the overview of two accounts equal to the exchange, a switch
+    to the second and back, LIVE again by one request and an order accepted after it. The second
+    account held no funds and no approved agent, so real orders went from the first only.
+  - Funding Guard: a USOL/USDC against SOL carry of $10.8 a leg was unwound by the guard itself,
+    the short bought back first and the spot sold after it. Funding was positive (9.3 % APR) and
+    the guard's threshold was set above it (15 %, held 90 s): the automatic exit is proven with
+    real orders, a natural flip to negative funding was not seen.
+  - A synchronized ETH/SOL pair (two IOCs sent 19 ms apart, filled by the exchange in the same
+    millisecond, unwound) and a BTC/ETH/SOL Basket (three IOC legs filled in the same
+    millisecond, closed leg by leg).
+  - An exchange stop and target placed, each moved (`/api/orders/move`), and the stop fired: the
+    exchange's `orderUpdates` gave `open`, `triggered` and `filled` for it and
+    `reduceOnlyCanceled` for the target, and no order was left.
+  - FLATTEN ALL pressed 3 ms after a restarted desk came up closed the position QUIT ENGINE had
+    left (flat 6.3 s after the press), and on a flat account it called the account flat after
+    every dex was read. The waiting branch itself (`reading`, then `unverified`) did not run: the
+    desk had read every dex before it took the press.
+  - A forced 8 s loss of the connection: the Smart Maker's quote was pulled, a far limit order
+    stayed, and after the reconnect both were on the exchange, nothing lost or doubled.
+  - The L2 Replay Lab's queue model against the real fills of the same orders: eight Smart Maker
+    entries, each recorded by `kerf record` and replayed at a latency of 1 s. The wait to the
+    fill was 6.2 s real against 6.1 s modeled at the median (7.8 s against 5.6 s on average), six
+    of eight within 5 s, the fill price 1.7 bps apart at the median. Eight orders are a
+    comparison, not a statistical validation. The desk's own recorder (REC,
+    `/api/l2/record/start`) wrote the book once in 148 s in that run: fixed in 1.2.2.
+  - The page with real funds, by the mouse in Chrome at 1920x1080 on the LIVE desk: the five
+    chart overlays, the Live R:R box (its free funds equal to the exchange's; EXECUTE placed the
+    entry with its stop and target on the exchange), the ENTRY, SL and TP lines at the exchange's
+    prices, drag-to-modify (the stop through the dialog with 1-click locked, the target at once
+    with it unlocked, a resting limit order, Esc sending nothing), the quick buttons (25 %, 50 %,
+    Flip through its dialog with the stop and target carried to the new side, BE equal to the
+    exchange's trigger), a second chart and Crosshair Sync, with nothing in the browser's
+    console. In the paper rehearsal, switching to two charts with every overlay on took the chart
+    panel down three times of three, and it did not happen in the live pass: fixed in 1.2.2.
+  - The notification modes of the native window with real fills: All showed the fill
+    (`KERF — Fill`), Critical showed nothing for a fill and showed the lost connection
+    (`KERF — Feed Lost`), Off showed nothing.
+  - The run's 58 fills ($663 of volume) agree with the journal's CSV by trade id: market, side,
+    price, size, maker or taker, fee and builder fee, with no difference. The run cost $0.38
+    with fees and ended with 0 orders and 0 positions on all 11 dexs.
+- v1.2.2 with real orders on mainnet (2026-12-09, 16:04 to 16:09 UTC, the acceptance run of the
+  release at the minimum sizes of $11 to $12 an order): **passed, on the third build of the
+  day** (a local build, SHA-256 `f8818a23...26df0a`). By the desk's answers and the exchange's
+  records:
+  - An agent key nobody approved was refused LIVE (`agent_approved: false`, the reason in
+    `live_blockers`), and the account's own key was accepted in its place.
+  - A 0.0078 ETH position, filled at 1526.5, was closed by a `chase_exit` intent: `exits` 1
+    fill, 0.0078 at 1526.6, the fill the exchange's `userFills` lists.
+  - A Cash & Carry of 0.0072 UETH against the ETH perp under the Funding Guard. The preview
+    counted the perp margin at 4x ($2.75 for a leg of $10.99) with `leverage_source: "account"`,
+    and 4x is the leverage Hyperliquid names for the account. While the legs were going on the
+    desk pushed 126 states, 121 with a funding reading and none with a running window; the
+    window started 0.3 s after both legs were on. The 15 minutes of a LIVE window were not
+    waited for: FLATTEN ALL closed the pair's short and the spot was sold back (0.0071 at
+    1524.3). The guard's own exit at the end of a window is in the PAPER record below.
+  - A ladder of two GTC limits 20 to 25 % below the market went out as one request; the
+    journal's line says `Gtc`, the exchange held both as `Gtc`, and CANCEL ALL removed them
+    unfilled.
+  - The emergency drill: a 0.0078 ETH long was opened at 1526.6 and its desk left running, the
+    way a run that died leaves it; the separate emergency command, on a desk of its own, pressed
+    FLATTEN ALL and the position was closed at 1526.1.
+  - The cost, by the exchange's fills: 8 fills, $0.0278 of fees and -$0.0195 of closed P&L,
+    $0.0473 in all. The account ended with no open order and no perp position. Its USDC was
+    lower by $0.1956; the difference, about $0.15, is 0.00009712 UETH left from the carry's
+    spot leg. The fee of a spot buy is taken in the token (0.0072 bought, 0.00719712 received)
+    and the market's lot is 0.0001, so 0.0071 was sold back and the rest cannot be: an asset on
+    the account, not a loss.
+
+  Two runs earlier that day did not pass in full; what they found is fixed in this version,
+  with regression tests on the local exchange that fail without the fixes. The first (the build
+  `255e87a1...c0b8bc`, $0.017) failed its three trading tests and its emergency drill: the
+  start-up check of a LIVE desk counted the order the session had just placed as something
+  found on the account and paused the bots without a reason, and FLATTEN ALL, pressed in the
+  second a new desk went LIVE, answered as taken before that desk had read the account, so a
+  0.0083 ETH long stayed open for 5 min 22 s and was closed by hand. The second (the build
+  `1007f6eb...3b84f6`) passed every part but the carry: the desk refused USOL against the SOL
+  perp, as it should with the spot more than 5 % away from the perp, and when the carry was
+  repeated on UETH the run's own funds check stopped it with nothing sent, because the desk's
+  preview had counted the perp margin at a default of 10x for an account at 4x (the carry took
+  $13.66 against the $12.27 held).
+- v1.2.2 on mainnet data with no real order (2026-12-09; local builds of this version on their
+  own config folder and port, PAPER). The seven fixes of the 2026-12-08 run have regression
+  tests; against the real exchange's data:
+  - REC against `kerf record` and against Hyperliquid's own stream on a third connection, three
+    minutes of BTC: neither file counts a dropped record; the 1,543 trades of the 170.6 s both
+    files cover are the same by trade id (none in one file only, none twice) and each file holds
+    every trade id of the stream and no other. Of the book records, 2,192 are the same in both
+    files by time and content; 20 of REC's 2,212 and 21 of `kerf record`'s 2,213 are not: 19 on
+    each side are the same book under the time of the neighbouring block (about 50 to 70 ms
+    away), 1 and 2 a book one block aside. The time that differs is the exchange's own, not the
+    time of arrival: `api.hyperliquid.xyz` answers from four addresses that do not stamp a
+    change alike. With a plain connection held to each address, each file was, record for
+    record, the stream of its own address (2,228 of 2,228), and those two addresses differed
+    from each other exactly as the two files did. That was an earlier build of the day; the
+    comparison of the two files was made again on the final build: the 3,527 trades of the
+    170.5 s both files cover are the same by trade id, 2,212 of REC's 2,280 book records are the
+    same in both files, 49 of the other 68 are the same book under another time and 19 a book
+    the other file does not hold, and neither file counts a dropped record.
+  - `live_ready` with an agent key Hyperliquid had never seen (made by the desk, approved by
+    nobody) on the funded test account: `agent_approved: false`, `live_ready: false`, the reason
+    in `live_blockers`, and both `/api/live/unlock` with `go_live` and `/api/session` refused
+    LIVE in the same words; the desk stayed PAPER.
+  - In PAPER on the final build, on simulated fills: a `chase_exit` intent after a $12 ETH entry
+    (`exits.fills` 1, `exits.sz` 0.0078, `exits.avg_px` the intent's own); a UETH/USDC against
+    ETH carry whose Funding Guard started no window in the 15 readings taken while the legs were
+    going on, started it 0.1 s after both were on and closed the pair 90.9 s after both were on
+    for a 90 s window, saying "for 1 min 30 s"; and a ladder of two GTC limits whose journal
+    line says `Gtc`. The carry was run twice: the first time its legs went on between two of the
+    desk's state pushes, the run had no funding reading of the opening to judge by, and it was
+    started again. With real orders the same three are in the item above; of them, the guard's
+    exit at the end of its window is the part this PAPER run and the tests hold.
 - v1.2.1 on mainnet data without a key (2026-12-05, the release binaries on their own config
   folder and port, PAPER): `kerf doctor` on testnet, 22 of 22; the first start's wizard, every
   tab, `Refresh markets` (708 listed, about 2 s), a $25 Smart Maker fill, FLATTEN ALL verified
@@ -2374,63 +2599,55 @@ Verified:
   without its limits, with a script that does not run, and on a market holding a position.
 
 Not seen live yet (the logic is covered by unit tests, but the conditions did not occur in the
-live sessions): a `DEPLOYER ORACLE ANOMALY` trip, a funding-flip exit, and the balances of a real
-Portfolio Margin account (read as the API documents them; the test account is a Unified Account,
-read live).
+live sessions): a `DEPLOYER ORACLE ANOMALY` trip, a natural funding flip (the Funding Guard's
+exit itself ran live on 2026-12-08, with its threshold set above a positive funding), and the
+balances of a real Portfolio Margin account (read as the API documents them; the test account is
+a Unified Account, read live).
 
-Not verified yet:
+Not verified yet. The 2026-12-08 run went through this list with real orders on a small account;
+what is left needs volume, a wallet or accounts that account does not have, or a market or an
+exchange that misbehaves:
 
-- What 1.2.1 added: the Connect Wallet wizard, FLATTEN ALL waiting for a dex it has not read,
-  `Refresh markets` and the notification modes were tested on the mock exchange, in the browser
-  sandbox and in a paper desk on mainnet data. None of it has placed a real order, and
-  `kerf doctor --network mainnet` was not run for this version.
-- Much of what 1.1.0 added. It was built and tested against the paper engine, the local mock
-  exchange over real HTTP and WebSocket, and the browser sandbox, and the items below were not
-  run with real orders on Hyperliquid:
-  - the referral waiver's effect on real fills (an order with no `builder` field from a Pro or
-    Desk account bound to `KERF`, and whether the exchange then credits the referral), and
-    `setReferrer` on any real account: `kerf doctor` checks its signing against the exchange with a
-    throw-away key, and the rest (an account already referred, or one that cannot be bound) is built
-    from the documentation and the mock exchange;
-  - the `referral` read and VIP tier transitions (`$25M` Pro / `$100M` Desk) on a real account
-    (`userFees` itself was read live on the test account, which is Standard tier, so the higher-tier
-    boundaries are tested on the mock exchange);
-  - the fill history against a real account (`userFillsByTime` paged past a few hundred fills, the
-    30-day window, the fee of a spot fill valued in USD);
+- Needs volume:
+  - the VIP tier transitions (`$25M` Pro / `$100M` Desk) and the referral waiver's effect on real
+    fills (an order with no `builder` field from a Pro or Desk account bound to `KERF`, and
+    whether the exchange then credits the referral): they start at $25M of 14-day volume, and the
+    test account is Standard tier, so the higher-tier boundaries are tested on the mock exchange;
+  - whether `scheduleCancel` spares resting trigger orders: the exchange offers it only from $1M
+    of cumulative volume, so it could not be tried on a test account. Take it that it does not:
+    when it fires the exchange removes ALL open orders of the account, protective exchange
+    stop-losses and take-profits included, and a leveraged position is left unprotected. So the
+    dead man's switch is held off while an exchange stop is managed (`DMS: HELD FOR SL`);
+  - the fill history beyond one answer of the API (2,000 fills): the test account had 201 fills
+    in its 30-day window.
+- Needs the master wallet, or more than one funded account:
+  - `setReferrer` on a real account: it binds the account for good, so it is left to the owner.
+    `kerf doctor` checks its signing against the exchange with a throw-away key, and the rest (an
+    account already referred, or one that cannot be bound) is built from the documentation and
+    the mock exchange;
+  - the Connect Wallet wizard and one-click setup with a real wallet extension: both need the
+    master wallet's signature in a browser, and the live runs hold a trade-only agent key. Their
+    tests use a fake wallet and a fake core;
+  - whether a master's builder approval covers its sub-accounts;
   - copy trading across real accounts: the Multi-Account Desk's group limit and FLATTEN ALL
-    ACCOUNTS with real followers, and a follower's own agent approval as the exchange sees it;
-  - Crash Mode on a real crash (the detector was driven by synthetic storms, not by a market's) and
-    the Anti-Snipe rules on a real move of a leading venue;
-  - the headless desk with a real bot, and intents and PAUSE BOTS with real orders;
-  - the L2 Replay Lab's queue model against the real exchange: its numbers are a model and were
-    not compared with the real fills of the same orders;
-  - the chart's overlays, the Live R:R box, drag-to-modify, the quick buttons and Crosshair Sync
-    in a window with real funds: they were driven in a browser against the sandbox's simulated
-    core.
-- `batchModify` on mainnet: the mainnet session re-priced in Strict Zero-Overfill mode (cancel and
-  replace), so the in-place move was exercised live on testnet only (`verify-builder`).
-- Funding Guard closing a live Cash & Carry on a real funding flip: real carries were held through
-  the 01:00 and 02:00 UTC funding payments on 2026-12-01 and reconciled to the sixth decimal, but
-  funding stayed positive during both sessions, so the Funding Guard's automatic unwind is proven
-  in the core's tests rather than live.
-- How the real exchange reports a stop that fired and filled nothing, and whether its
-  `clearinghouseState` carries the `time` the desk uses to tell a state from before a fill: both
-  were built against the local exchange. Without that field the older check by request time stays.
-- Whether `scheduleCancel` spares resting trigger orders: the exchange offers it only from $1M of
-  cumulative volume, so it could not be tried on a test account. Take it that it does not: when
-  it fires the exchange removes ALL open orders of the account, protective exchange stop-losses and
-  take-profits included, and a leveraged position is left unprotected. So the dead man's switch is
-  held off while an exchange stop is managed (`DMS: HELD FOR SL`).
-- A split across deployers with real orders, and whether a master's builder approval covers its
-  sub-accounts.
-- Remaining order forms not yet run with real orders: Basket, synchronized pairs (the 2026-12-01
-  ETH/SOL pair verified the pair lifecycle, while synchronized IOC entry remains mock- and
-  paper-tested), and a scaled ladder with plain GTC limits or the Linear profile. They are tested
-  against the local mock exchange and in paper mode.
-- Switching between several saved accounts (`Ctrl+Alt+1` .. `9`, the ACCOUNT menu), the accounts
-  overview and the one nonce source per signing key: tested against the mock exchange and in paper
-  mode, not live with two accounts.
-- One-click setup with a real wallet extension: its tests use a fake wallet and a fake core.
+    ACCOUNTS with real followers, a follower's own agent approval as the exchange sees it, and
+    real orders from two saved accounts of one desk (switching and the overview were run live
+    with one funded account).
+- Needs the market or the exchange to misbehave:
+  - Crash Mode on a real crash (the detector was driven by synthetic storms, not by a market's);
+  - Funding Guard closing a carry on a natural flip to negative funding: funding stayed positive
+    in every live session;
+  - how the real exchange reports a stop that fired and filled nothing: built against the local
+    exchange (a stop that fired and filled was followed live);
+  - FLATTEN ALL waiting for a dex it has not read (`reading`, then `unverified` after 20 s): it
+    takes an exchange that does not answer for one dex. In the 2026-12-08 run every dex had been
+    read before the press was taken. On 2026-12-09 the press came before the first read twice:
+    on the first build the position was not closed (above); on the final build, with the 1.2.2
+    fix, the press waited 0.8 s for the account's first answer and closed the 0.0078 ETH it
+    showed. An exchange that does not answer, and the `unverified` the desk then says, have run
+    against the local exchange and in PAPER only.
+- Left out of the 2026-12-08 run, which kept to ETH, BTC and SOL: a split across deployers with
+  real orders. It needs HIP-3 markets, not a larger account.
 - The macOS and Linux key stores (the login keychain, the Secret Service through `secret-tool`)
   and the macOS window were written against the platforms' documentation and were not compiled on
   the machine they were written on; the `native-window` CI job builds and tests the macOS side on
@@ -2494,7 +2711,7 @@ The tree carries `DEFAULT_BUILDER_ADDRESS` and `REPO_URL` in
 [`crates/kerf/src/config.rs`](crates/kerf/src/config.rs) and the version in `[workspace.package]` of
 `Cargo.toml` and in `ui/package.json` (after a version change run
 `cargo update --workspace --offline`: the builds use `--locked`). Run `./scripts/build.ps1 -Strict`
-locally, or push a `v1.2.1` tag and let [`release.yml`](.github/workflows/release.yml) build,
+locally, or push a `v1.2.2` tag and let [`release.yml`](.github/workflows/release.yml) build,
 test, checksum and attest all three platforms; both check the address and the repository in the
 source and ask the built binary what it carries (`kerf build-info`). How to verify a published
 build: [SECURITY.md](SECURITY.md#verifying-a-download).

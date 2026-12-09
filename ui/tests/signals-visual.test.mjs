@@ -236,7 +236,17 @@ test("an absorption is a badge on the row of its price, in the book and in the l
   });
   await run(2);
   await page.evaluate(() => (window.__KERF_SANDBOX__.mangle = null));
-  await page.waitFor(() => document.querySelectorAll("aside [data-absorption]").length >= 2, { what: "a badge on each touch of the book", timeout: 5_000 });
+  // a badge of EACH side, not any two: the list of absorptions reaches the page at once and the book a frame later, so for a frame the
+  // new list is drawn on the rows of the book from before - the bid one and one of the simulated market's own (two "bid", no "ask").
+  // A loaded machine can read that frame (seen once in a whole run of the suite, v1.2.2).
+  const sidesOn = (selector) => page.evaluate((s) => [...document.querySelectorAll(s)].map((el) => el.dataset.absorption), selector);
+  await page.waitFor(
+    () => {
+      const sides = [...document.querySelectorAll("aside [data-absorption]")].map((el) => el.dataset.absorption);
+      return sides.includes("ask") && sides.includes("bid");
+    },
+    { what: "a badge on each touch of the book", timeout: 5_000 },
+  ).catch(async (error) => assert.fail(`${error.message}: the book shows ${JSON.stringify(await sidesOn("aside [data-absorption]"))}`));
   const badges = await page.evaluate(() =>
     [...document.querySelectorAll("aside [data-absorption]")].map((el) => {
       const row = el.closest(".group");
@@ -260,6 +270,13 @@ test("an absorption is a badge on the row of its price, in the book and in the l
   // the DOM ladder: the same badges on the rows of the prices
   await press("^DOM$", "aside");
   await run(1);
+  await page.waitFor(
+    () => {
+      const sides = [...document.querySelectorAll("[data-ladder-row] [data-absorption]")].map((el) => el.dataset.absorption);
+      return sides.includes("ask") && sides.includes("bid");
+    },
+    { what: "a badge of each side on the ladder", timeout: 5_000 },
+  ).catch(async (error) => assert.fail(`${error.message}: the ladder shows ${JSON.stringify(await sidesOn("[data-ladder-row] [data-absorption]"))}`));
   const ladder = await page.evaluate(() => [...document.querySelectorAll("[data-ladder-row] [data-absorption]")].map((el) => ({ side: el.dataset.absorption, row: el.closest("[data-ladder-row]").dataset.ladderRow, title: el.title })));
   assert.ok(ladder.some((item) => item.side === "ask") && ladder.some((item) => item.side === "bid"), JSON.stringify(ladder));
   assert.ok(ladder.every((item) => item.title.startsWith("Absorption at the best")));

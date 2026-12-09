@@ -16,6 +16,7 @@ import { openWalletPage, sameAddress, walletPageNotice } from "../../onboarding"
 import { NO_PREVIEW, PREVIEW_DELAY_MS, addressProblem, defaultAccountName, humanProblem, isAddress, mainLabel, previewLine, previewReduce, roleText, type Problem, type Wizard, type WizardFacts, type WalletPlace } from "../../setupSteps";
 import { markWelcomed } from "../../setupTab";
 import { post, useStore } from "../../store";
+import { priorityNote } from "../../unifiedAccount";
 import { toast } from "../../toast";
 import type { AccountPreview, SavedAccount } from "../../types";
 import { failureMessage, type OnboardingRun } from "../OnboardingFlow";
@@ -194,6 +195,8 @@ function AccountProfile(props: { facts: WizardFacts; main: boolean }) {
   const tier = useFeeTier();
   const address = props.facts.account ?? "";
   const balance = useAvailable(address);
+  // (v1.2.2) what the desk has read of this account's mode: a Unified or Portfolio Margin account is told it has no mempool priority
+  const priority = priorityNote(useStore((s) => s.state?.account));
   const [menu, setMenu] = useState(false);
   const [adding, setAdding] = useState(false);
   const [copied, setCopied] = useState(false);
@@ -282,6 +285,11 @@ function AccountProfile(props: { facts: WizardFacts; main: boolean }) {
             </div>
           </div>
         </div>
+        {priority && (
+          <p role="note" className="mt-2 text-2xs text-amber" title={priority.full} data-mode-priority>
+            {priority.short}
+          </p>
+        )}
         {refusal && <ProblemBlock problem={refusal} className="mt-3" />}
         {refusal && <span hidden data-account-refusal />}
         <div className="mt-3.5 flex flex-wrap items-center gap-2">

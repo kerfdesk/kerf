@@ -915,6 +915,7 @@ async fn swap_core(
     };
     let mut summary = json!({ "network": fresh.network, "exec_mode": fresh.exec_mode, "live_blockers": fresh.live_blockers });
     crate::core::add_mode(&mut summary, fresh.mode_view());
+    note_live_readiness(&fresh, &mut summary).await;
     let mut old = std::mem::replace(slot, fresh);
     if remember {
         let (remembered, saved) = remember_network(state, slot, network).await;
@@ -926,6 +927,50 @@ async fn swap_core(
     }
     old.shutdown().await;
     Ok(summary)
+}
+
+/// The mode fields of a switch's answer as the new core says them once Hyperliquid has been
+/// asked about its agent (`ApiRequest::LiveReadiness`, `core_v122.rs`): what the start found from
+/// this machine alone said `live_ready: true` for an account whose agent is not approved. A core
+/// with no account, no agent key or no exchange answers at once; an answer that did not come
+/// leaves the start's words. Only the agent's line is taken from the core: the mode itself and
+/// every other blocker are the start's, which the answer already holds.
+pub(crate) async fn note_live_readiness(core: &CoreHandle, summary: &mut Value) {
+    let Ok(known) = core.request(ApiRequest::LiveReadiness).await else {
+        return;
+    };
+    let not_approved = known["live_blockers"].as_array().is_some_and(|list| {
+        list.iter()
+            .any(|blocker| blocker == crate::core::AGENT_NOT_APPROVED)
+    });
+    if !not_approved {
+        return;
+    }
+    for key in ["mode_reason", "live_ready", "live_blockers"] {
+        summary[key] = known[key].clone();
+    }
+}
+
+/// Before a switch to LIVE: `Err` with the reason when Hyperliquid says the agent wallet is not
+/// approved for the account (asked now unless the desk already knows the agent is approved). The
+/// words are those of `live_blockers`, which the page files under Setup's step 2. A read that
+/// did not answer refuses nothing: the exchange judges the first order, as before 1.2.2.
+pub(crate) async fn agent_allows_live(core: &CoreHandle) -> Result<(), String> {
+    let Ok(known) = core.request(ApiRequest::LiveReadiness).await else {
+        return Ok(());
+    };
+    let refused = known["live_blockers"].as_array().is_some_and(|list| {
+        list.iter()
+            .any(|blocker| blocker == crate::core::AGENT_NOT_APPROVED)
+    });
+    if refused {
+        Err(format!(
+            "LIVE is not possible yet: {}",
+            crate::core::AGENT_NOT_APPROVED
+        ))
+    } else {
+        Ok(())
+    }
 }
 
 /// A switch of network or mode (see `swap_core`).
@@ -1711,7 +1756,155 @@ struct FlattenAllBody {
 async fn flatten_all(State(state): State<Shared>, body: Option<Json<FlattenAllBody>>) -> Response {
     let sell_spot = body.and_then(|Json(body)| body.sell_spot);
     crate::script_runner::stop_all(&state.strategies).await;
-    ask(&state, ApiRequest::FlattenAll { sell_spot }).await
+    let pressed = state
+        .core
+        .read()
+        .await
+        .request(ApiRequest::FlattenAll { sell_spot })
+        .await;
+    match pressed {
+        // the page is answered in any state: `state` and `message` say which
+        Ok(summary) => reply(Ok(flatten_answer(&state, summary).await)),
+        Err(error) => reply(Err(error)),
+    }
+}
+
+/// (v1.2.2) What a press of FLATTEN ALL answers. The core's own answer comes at once and counts
+/// what was cancelled (`engines`, `orders`): it cannot say what the account holds when that has
+/// not been read - a press right after a switch to LIVE answered "0 engines, 0 orders" with a
+/// position open. So the answer waits, at most [`crate::core::FLATTEN_REPLY_WAIT_MS`], for the
+/// run to have read every dex since the press and sent its first round, and says what it found:
+/// `state` (`closing`, `flat`, `positions_open`, `unverified`), the closes sent, the positions
+/// still open, the dexes that did not answer, and `message` in words. The run does not wait for
+/// this answer and is not ended by it.
+pub(crate) async fn flatten_answer(state: &Shared, mut summary: Value) -> Value {
+    let started = std::time::Instant::now();
+    let limit = std::time::Duration::from_millis(crate::core::FLATTEN_REPLY_WAIT_MS);
+    let mut progress = Value::Null;
+    loop {
+        let asked = state
+            .core
+            .read()
+            .await
+            .request(ApiRequest::FlattenProgress)
+            .await;
+        match asked {
+            Ok(read) => progress = read,
+            Err(_) => break,
+        }
+        if progress["settled"] == true || started.elapsed() >= limit {
+            break;
+        }
+        tokio::time::sleep(std::time::Duration::from_millis(40)).await;
+    }
+    flatten_words(
+        &mut summary,
+        &progress,
+        started.elapsed().as_millis() as u64,
+    );
+    summary
+}
+
+/// The words of [`flatten_answer`]: the core's summary of the press with what the run has found
+/// by now (`progress`, `ApiRequest::FlattenProgress`; null when the core did not answer).
+pub(crate) fn flatten_words(summary: &mut Value, progress: &Value, waited_ms: u64) {
+    let list = |value: &Value| -> Vec<String> {
+        value
+            .as_array()
+            .map(|rows| {
+                rows.iter()
+                    .map(|row| {
+                        format!(
+                            "{} {}",
+                            row["coin"].as_str().unwrap_or("?"),
+                            row["szi"].as_str().unwrap_or("?")
+                        )
+                    })
+                    .collect()
+            })
+            .unwrap_or_default()
+    };
+    let account_read = progress["account_read"] == true;
+    let closes = list(&progress["closes"]);
+    let open = list(&progress["positions"]);
+    let unread: Vec<String> = progress["unread_dexs"]
+        .as_array()
+        .map(|dexs| {
+            dexs.iter()
+                .map(|dex| match dex.as_str() {
+                    Some("") | None => "Hyperliquid's own perps".to_string(),
+                    Some(name) => format!("the {name} dex"),
+                })
+                .collect()
+        })
+        .unwrap_or_default();
+    let pairs_closing = summary["pairs_closing"].as_u64().unwrap_or(0);
+    // (v1.2.2) closes the exchange answered with HTTP 429: they never reached the book
+    let refused_429 = progress["refused_429"].as_u64().unwrap_or(0);
+    let (state, message) = if !account_read {
+        (
+            "unverified",
+            format!(
+                "orders are cancelled, but Hyperliquid has not answered the account read in {waited_ms} ms ({}): the positions are UNKNOWN, not closed. The run stays open - it asks again every 2 s, closes what the answer shows, and ends as UNVERIFIED after 20 s without one. Watch the FLATTEN strip (`flatten` in the state) and check the account on Hyperliquid",
+                if unread.is_empty() { "no answer from the desk".to_string() } else { unread.join(", ") }
+            ),
+        )
+    } else if !closes.is_empty() || pairs_closing > 0 {
+        (
+            "closing",
+            format!(
+                "the account was read after the press: closing {} with reduce-only IOC orders{}{}",
+                if closes.is_empty() {
+                    "no position outside the pairs".to_string()
+                } else {
+                    closes.join(", ")
+                },
+                if pairs_closing > 0 {
+                    format!("; {pairs_closing} pair(s) close their own legs")
+                } else {
+                    String::new()
+                },
+                if open.is_empty() {
+                    String::new()
+                } else {
+                    format!(". Still open as last read: {}", open.join(", "))
+                },
+            ),
+        )
+    } else if open.is_empty() {
+        (
+            "flat",
+            "the account was read after the press and holds no position: nothing to close"
+                .to_string(),
+        )
+    } else {
+        (
+            "positions_open",
+            format!(
+                "the account was read after the press and shows {} - no close has been sent for it yet (it waits for a fresh read, for a pair that is closing, or it is under the $10 minimum order). The run is still open: watch the FLATTEN strip",
+                open.join(", ")
+            ),
+        )
+    };
+    let message = if refused_429 > 0 && state != "flat" {
+        format!(
+            "{message}. Hyperliquid answered HTTP 429 to {refused_429} close(s) so far - the request limit of this IP address, shared by every program behind it: those orders never reached the book, and the close is sent again as the limit lets it through, for up to 60 s after the press"
+        )
+    } else {
+        message
+    };
+    summary["state"] = json!(state);
+    summary["refused_429"] = json!(refused_429);
+    summary["account_read"] = json!(account_read);
+    summary["unread_dexs"] = progress
+        .get("unread_dexs")
+        .cloned()
+        .unwrap_or_else(|| summary["unread_dexs"].clone());
+    summary["closes"] = progress.get("closes").cloned().unwrap_or_else(|| json!([]));
+    summary["positions_open"] = progress.get("positions").cloned().unwrap_or(Value::Null);
+    summary["rounds_sent"] = progress.get("rounds_sent").cloned().unwrap_or(Value::Null);
+    summary["waited_ms"] = json!(waited_ms);
+    summary["message"] = json!(message);
 }
 
 fn default_stats_interval() -> Interval {
@@ -3017,7 +3210,8 @@ async fn onboarding_check(State(state): State<Shared>) -> Response {
 
 /// `POST /api/markets/refresh` (the MARKETS panel's Refresh Markets): every dex discovered again
 /// now, whatever the ten-minute clocks say: `{"markets", "added", "added_coins", "removed",
-/// "read_ms"}`. New listings can be traded at once; the `markets` push follows.
+/// "read_ms"}`; `read_ms` is how long the read took, in milliseconds (until 1.2.2 it was the
+/// time of day the read ended at). New listings can be traded at once; the `markets` push follows.
 async fn markets_refresh(State(state): State<Shared>) -> Response {
     ask(&state, ApiRequest::RefreshMarkets).await
 }
@@ -3144,6 +3338,14 @@ async fn session(State(state): State<Shared>, Json(body): Json<SessionBody>) -> 
         if let Err(error) = same_network(body.expect_network, current, "going LIVE") {
             return reply(Err(error));
         }
+        // an agent Hyperliquid does not list for the account: the switch says so instead of
+        // coming up LIVE with every order refused
+        if current_mode != ExecMode::Live {
+            let allowed = agent_allows_live(&*state.core.read().await).await;
+            if let Err(error) = allowed {
+                return reply(Err(error));
+            }
+        }
     }
     reply(restart_remembering(&state, network, mode, network != current).await)
 }
@@ -3178,9 +3380,11 @@ async fn tell_latch(slot: &mut CoreHandle, open: bool, changed: bool) -> Result<
         .request(ApiRequest::MainnetLatch { open, changed })
         .await?;
     if let Some(list) = answer["live_blockers"].as_array() {
+        // the handle keeps what a start decides on; the agent's approval is the core's to say
         slot.live_blockers = list
             .iter()
             .filter_map(|blocker| blocker.as_str().map(String::from))
+            .filter(|blocker| blocker != crate::core::AGENT_NOT_APPROVED)
             .collect();
     }
     Ok(answer)
@@ -3244,6 +3448,9 @@ async fn unlock_mainnet(state: &Shared, body: UnlockBody) -> Result<Value, Strin
                     .into(),
             )
         }
+    }
+    if body.go_live && slot.exec_mode != ExecMode::Live {
+        agent_allows_live(&slot).await?;
     }
     let before = edit_config(state, |cfg| {
         cfg.allow_mainnet_live = true;

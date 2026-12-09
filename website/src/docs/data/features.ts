@@ -719,9 +719,9 @@ export const FEATURES: FeatureDoc[] = [
       "Copying trades between accounts by hand is late and different every time.",
     ],
     how: [
-      "Each saved account gets its own desk: its own engines, exchange stops, dead man's switch and journal. A desk you switch away from keeps running in the background when it has work to finish or takes part in the copy. At most 8 desks run at once.",
-      "A leader's fills, not its positions, are mirrored on up to 7 followers. A follower sizes by a multiplier (`0.5x`, `1x`, `2x` or your own, 0.01 to 10) or by its equity over the leader's (`Equity`), and clips to its own `Cap / trade $` and `Max pos. $`. An order under $10 is skipped and the log says so.",
-      "Each copied order is an IOC within a slippage cap of the touch (30 bps by default). `Copy Stagger` spaces the copies by up to 100 ms. Empty means automatic: 25 ms from 3 enabled followers on.",
+      "Each saved account gets its own desk: its own engines, exchange stops, dead man's switch and journal. A desk you switch away from keeps running in the background when it has work to finish or takes part in the copy. At most 3 desks run at once (8 before v1.2.2): each desk holds three WebSocket connections and Hyperliquid allows an IP address 10.",
+      "A leader's fills, not its positions, are mirrored on its followers: the settings list up to 7, and 2 copy at once, because a follower that copies needs a desk of its own. A follower sizes by a multiplier (`0.5x`, `1x`, `2x` or your own, 0.01 to 10) or by its equity over the leader's (`Equity`), and clips to its own `Cap / trade $` and `Max pos. $`. An order under $10 is skipped and the log says so.",
+      "Each copied order is an IOC within a slippage cap of the touch (30 bps by default). `Copy Stagger` spaces the copies by up to 100 ms. Empty means automatic: 25 ms from 3 enabled followers on (with 2 copying at once, as in v1.2.2, the automatic gap does not come into play; a value you set does).",
       "One follower's refusal or absence changes nothing for the others. A follower whose equity falls by more than its own loss limit since the start leaves the copy.",
       "The group shares one daily loss limit, counted from the start of the UTC day over all accounts (realized after fees plus unrealized). At the limit copying stops, every account cancels its orders and, if you left the switch on, flattens.",
       "`FLATTEN ALL ACCOUNTS` does the same on request. Copying is off at every start. In Live a follower can be armed only when its own agent key is verified.",

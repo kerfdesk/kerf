@@ -122,7 +122,10 @@ pub enum PairEntry {
 
 /// Funding-flip exit: once net funding has stayed below `min_net_apr_pct` for `sustain_ms` the
 /// pair closes itself the regular way (maker close, taker fallback). The window keeps a minute of
-/// noise in the predicted rate from unwinding a carry trade.
+/// noise in the predicted rate from unwinding a carry trade. It runs from the first reading
+/// taken with both legs in place: a pair still opening is not judged by it (until 1.2.2 the
+/// clock ran from the start of the task, so a window could be over before the second leg was
+/// on).
 #[derive(Debug, Clone, Copy, PartialEq, Serialize, Deserialize)]
 pub struct FundingGuardConfig {
     /// Threshold on the net funding the pair collects, simple annual rate in percent (0 = unwind
@@ -169,6 +172,16 @@ impl FundingFlipGuard {
         false
     }
 
+    /// A reading taken while the legs are still going on: kept for the view, and the window does
+    /// not run (it starts with the first reading after both legs are in place).
+    pub fn hold(&mut self, net_apr_pct: f64) {
+        if self.tripped || !net_apr_pct.is_finite() {
+            return;
+        }
+        self.last_apr = Some(net_apr_pct);
+        self.below_since = None;
+    }
+
     pub fn below_since(&self) -> Option<u64> {
         self.below_since
     }
@@ -179,6 +192,17 @@ impl FundingFlipGuard {
 
     pub fn last_apr(&self) -> Option<f64> {
         self.last_apr
+    }
+}
+
+/// A sustain window in words, exact to the second: `45 s`, `2 min`, `1 min 30 s`. Until 1.2.2
+/// the funding-flip line rounded to whole minutes, and a 90 s window read "for 2 min".
+pub fn sustain_words(ms: u64) -> String {
+    let seconds = ms / 1_000;
+    match (seconds / 60, seconds % 60) {
+        (0, s) => format!("{s} s"),
+        (m, 0) => format!("{m} min"),
+        (m, s) => format!("{m} min {s} s"),
     }
 }
 
@@ -1086,13 +1110,19 @@ impl PairsEngine {
         {
             return Vec::new();
         }
+        // the window is for a pair that is on: while a leg is still going on, the rate is only
+        // noted, and the clock starts with the first reading after "both legs in place"
+        if self.state == PairState::Opening {
+            self.funding.hold(net_apr_pct);
+            return Vec::new();
+        }
         if !self.funding.update(&cfg, net_apr_pct, now_ms) {
             return Vec::new();
         }
-        let minutes = cfg.sustain_ms as f64 / 60_000.0;
         let reason = format!(
-            "funding flip: net funding {net_apr_pct:+.1}% APR stayed below {:.1}% for {minutes:.0} min - auto-unwind (maker close, taker fallback)",
-            cfg.min_net_apr_pct
+            "funding flip: net funding {net_apr_pct:+.1}% APR stayed below {:.1}% for {} - auto-unwind (maker close, taker fallback)",
+            cfg.min_net_apr_pct,
+            sustain_words(cfg.sustain_ms)
         );
         self.log(now_ms, "funding", reason.clone(), Timing::default());
         self.notes.push(EngineEvent {

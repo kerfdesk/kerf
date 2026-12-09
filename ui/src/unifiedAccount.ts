@@ -125,6 +125,25 @@ export function modeWord(account: AccountView | null | undefined): string {
 }
 
 // ---------------------------------------------------------------------------------------------
+// the mode and the mempool (v1.2.2)
+
+/**
+ * What an account set to Unified Account or Portfolio Margin on Hyperliquid is told, `null` for any other: the exchange's documentation
+ * ("Optimizing latency") says its mempool prioritization works only for accounts in Standard mode, and that latency-sensitive users should
+ * not use the two. Words only: KERF trades the account as before. The account's own setting decides (`mode`), not the way its balances
+ * are read: an account that never chose a mode ("default") is not told anything, the documentation does not say where it stands.
+ */
+export function priorityNote(account: AccountView | null | undefined): { short: string; full: string } | null {
+  const mode = account?.mode;
+  const word = mode === "unified" ? "Unified Account" : mode === "portfolio_margin" ? "Portfolio Margin" : null;
+  if (!word) return null;
+  return {
+    short: `${word}: no mempool priority. Cancels and post-only orders can reach the book later than a Standard account's.`,
+    full: `Hyperliquid's documentation (Optimizing latency): mempool prioritization works only for accounts in Standard mode, and latency-sensitive users should not use Unified Account or Portfolio Margin. This account is set to ${word}, so its cancels and post-only orders can reach the book later than a Standard account's; that matters most to the maker engines (Smart Maker, the ladder, the Shield). KERF trades the account as before and does not change its mode: that is done on Hyperliquid.`,
+  };
+}
+
+// ---------------------------------------------------------------------------------------------
 // the collateral of the session
 
 export interface Collateral {

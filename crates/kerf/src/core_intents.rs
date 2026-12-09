@@ -22,6 +22,9 @@ use std::sync::atomic::{AtomicBool, AtomicU64};
 pub(crate) const CLIENT_ID_CONFLICT: &str = "client_id_conflict";
 /// A refusal while PAUSE BOTS holds the API.
 pub(crate) const BOTS_PAUSED: &str = "bots_paused";
+/// The reason of a PAUSE BOTS somebody asked for.
+const REQUESTED_WORDS: &str =
+    "PAUSE BOTS was asked for (the BOTS chip of the desk's page, or POST /pause)";
 /// No task with that name or number.
 pub(crate) const NO_SUCH_INTENT: &str = "no such intent";
 /// A finished task stays listed (and its `client_id` stays taken) this long.
@@ -31,6 +34,17 @@ const KEEP_TASKS: usize = 256;
 /// Engine events a task's view carries.
 const LAST_WORDS: usize = 6;
 
+/// (v1.2.2) Why PAUSE BOTS is on: said wherever the hold is said (`GET /intents`, `GET /state`,
+/// the refusal of a new intent, the page's BOTS chip). `code`: `requested` (the page's button or
+/// `POST /pause`), `startup_check` (the desk went LIVE onto an account that held something),
+/// `kill_switch` (CANCEL ALL / FLATTEN ALL), `agent_gone` (Hyperliquid refused the agent).
+#[derive(Debug, Clone, PartialEq)]
+pub struct PauseNote {
+    pub code: &'static str,
+    pub text: String,
+    pub since_ms: u64,
+}
+
 /// What the API layer and the core share besides the event stream: the switches the page's BOTS
 /// chip needs and the numbering of intents. One per process; every core of it reads the same.
 #[derive(Debug, Default)]
@@ -39,6 +53,8 @@ pub struct ExtFlags {
     pub api_on: AtomicBool,
     /// PAUSE BOTS
     pub paused: AtomicBool,
+    /// why it is on (kept here, beside the flag: the hold outlives a core, and so does its reason)
+    why: std::sync::Mutex<Option<PauseNote>>,
     intents: AtomicU64,
 }
 
@@ -49,6 +65,31 @@ impl ExtFlags {
 
     pub fn is_api_on(&self) -> bool {
         self.api_on.load(std::sync::atomic::Ordering::SeqCst)
+    }
+
+    /// Why PAUSE BOTS is on (None: it is off, or it was switched on by a KERF before 1.2.2).
+    pub fn pause_note(&self) -> Option<PauseNote> {
+        if !self.is_paused() {
+            return None;
+        }
+        self.why.lock().unwrap_or_else(|e| e.into_inner()).clone()
+    }
+
+    fn set_pause_note(&self, note: Option<PauseNote>) {
+        *self.why.lock().unwrap_or_else(|e| e.into_inner()) = note;
+    }
+
+    /// The hold as `GET /intents`, `GET /state` and the page read it: null while the bots run.
+    pub fn pause_view(&self) -> Value {
+        if !self.is_paused() {
+            return Value::Null;
+        }
+        match self.pause_note() {
+            Some(note) => {
+                json!({ "reason": note.code, "text": note.text, "since_ms": note.since_ms })
+            }
+            None => json!({ "reason": "requested", "text": REQUESTED_WORDS, "since_ms": null }),
+        }
     }
 
     fn next_intent(&self) -> u64 {
@@ -108,7 +149,8 @@ struct Totals {
     builder_fee: f64,
     fills: u32,
     maker_fills: u32,
-    /// exchange stop-loss / take-profit fills and a ladder's take-profits: the way out
+    /// exchange stop-loss / take-profit fills, a ladder's take-profits, and every fill of a
+    /// Chase Exit (it only closes): the way out
     exit_sz: f64,
     exit_notional: f64,
     exit_fills: u32,
@@ -314,8 +356,35 @@ impl Core {
             return None;
         }
         Some(format!(
-            "{BOTS_PAUSED}: PAUSE BOTS holds the automation API, nothing new starts until RESUME BOTS"
+            "{BOTS_PAUSED}: PAUSE BOTS holds the automation API, nothing new starts until RESUME BOTS.{}",
+            self.ext_pause_why()
         ))
+    }
+
+    /// The reason of the hold, as the tail of a refusal (empty when none is known).
+    fn ext_pause_why(&self) -> String {
+        self.ext_flags
+            .pause_note()
+            .map(|note| format!(" Why it is on: {}", note.text))
+            .unwrap_or_default()
+    }
+
+    /// PAUSE BOTS switched on by the desk itself, with its reason (a hold that is already on
+    /// keeps the reason it has).
+    pub(super) fn ext_pause_because(
+        &mut self,
+        code: &'static str,
+        text: String,
+        now: u64,
+    ) -> Value {
+        if !self.ext_flags.is_paused() {
+            self.ext_flags.set_pause_note(Some(PauseNote {
+                code,
+                text,
+                since_ms: now,
+            }));
+        }
+        self.ext_pause(true, now)
     }
 
     /// `ApiRequest::ExtIntent`: the path of `Ext` (cap, then the desk's own checks), with the
@@ -353,7 +422,8 @@ impl Core {
         // an intent is a new order of the bot, an exit included
         if self.ext_flags.is_paused() {
             return Err(format!(
-                "{BOTS_PAUSED}: PAUSE BOTS holds the automation API, no new intent starts until RESUME BOTS"
+                "{BOTS_PAUSED}: PAUSE BOTS holds the automation API, no new intent starts until RESUME BOTS.{}",
+                self.ext_pause_why()
             ));
         }
         if let Some(refusal) = self.spot_refusal(&inner) {
@@ -538,9 +608,15 @@ impl Core {
         let t = &task.totals;
         let avg_px = (t.sz > 0.0).then(|| t.notional / t.sz);
         let exit_px = (t.exit_sz > 0.0).then(|| t.exit_notional / t.exit_sz);
+        // a task PAUSE BOTS holds says why the hold is on, not only that it stands still
+        let held_why = (task.held && state == "paused")
+            .then(|| self.ext_flags.pause_note())
+            .flatten()
+            .map(|note| format!("held by PAUSE BOTS: {}", note.text));
         let reason = task
             .note
             .clone()
+            .or(held_why)
             .or_else(|| engine.as_ref().map(|e| e.reason.clone()))
             .unwrap_or_default();
         let mut view = json!({
@@ -609,13 +685,18 @@ impl Core {
         let (px, sz) = (to_f64(fill.px), to_f64(fill.sz));
         let stop_leg = leg == bracket::LEG_SL || leg == bracket::LEG_TP;
         let task = &mut self.ext_book.tasks[at];
+        // A Chase Exit is reduce-only: every fill of it closes. It is what the task was asked to
+        // do, so it counts as filled, and it is an exit, so `exits` says it too. Until 1.2.2
+        // `exits` of a `chase_exit` intent stayed at zero whatever filled.
+        let closing = task.kind == ExtKind::ChaseExit;
         let exit = stop_leg || (task.kind == ExtKind::Ladder && leg == hl_engines::ladder::LEG_TP);
         let totals = &mut task.totals;
-        if exit {
+        if exit || closing {
             totals.exit_sz += sz;
             totals.exit_notional += px * sz;
             totals.exit_fills += 1;
-        } else {
+        }
+        if !exit {
             totals.sz += sz;
             totals.notional += px * sz;
             totals.fills += 1;
@@ -623,6 +704,7 @@ impl Core {
                 totals.maker_fills += 1;
             }
         }
+        let exit = exit || closing;
         totals.fee += fill.fee.unwrap_or(0.0);
         totals.builder_fee += fill.builder_fee.unwrap_or(0.0);
         let (filled, notional) = (totals.sz, totals.notional);
@@ -696,6 +778,18 @@ impl Core {
         self.ext_flags
             .paused
             .store(paused, std::sync::atomic::Ordering::SeqCst);
+        if !paused {
+            self.ext_flags.set_pause_note(None);
+        } else if !was && self.ext_flags.pause_note().is_none() {
+            // not switched on by the desk itself (`ext_pause_because`): somebody asked for it
+            self.ext_flags.set_pause_note(Some(PauseNote {
+                code: "requested",
+                text: REQUESTED_WORDS.to_string(),
+                since_ms: now,
+            }));
+        }
+        let pause = self.ext_flags.pause_view();
+        let why = pause["text"].as_str().unwrap_or_default().to_string();
         let (mut held, mut pulled) = (0usize, 0usize);
         for at in 0..self.ext_book.tasks.len() {
             let (id, kind, ended) = {
@@ -775,8 +869,7 @@ impl Core {
                 "ext",
                 "",
                 if paused {
-                    "PAUSE BOTS: the automation API's tasks stop quoting, no new intent starts"
-                        .into()
+                    format!("PAUSE BOTS: the automation API's tasks stop quoting, no new intent starts. Why: {why}")
                 } else {
                     "RESUME BOTS: the automation API's tasks quote again".into()
                 },
@@ -786,20 +879,20 @@ impl Core {
             );
             self.ext_event(
                 "bots",
-                json!({ "paused": paused, "held": held, "pulled_ladders": pulled }),
+                json!({ "paused": paused, "held": held, "pulled_ladders": pulled, "pause": pause }),
             );
             self.alert(
                 AlertLevel::Info,
                 "",
                 if paused {
-                    format!("PAUSE BOTS: {held} automation task(s) held, new intents refused")
+                    format!("PAUSE BOTS: {held} automation task(s) held, new intents refused. Why: {why}")
                 } else {
                     "RESUME BOTS: the automation API takes intents again".to_string()
                 },
             );
         }
         self.state_dirty = true;
-        json!({ "paused": paused, "held": held, "pulled_ladders": pulled })
+        json!({ "paused": paused, "held": held, "pulled_ladders": pulled, "pause": pause })
     }
 
     /// Cancel one task of the API: its resting orders go, positions and exchange stops stay.
@@ -860,7 +953,12 @@ impl Core {
             .filter(|at| !intents_only || self.ext_book.tasks[*at].tag.is_some())
             .map(|at| self.ext_view(at, false))
             .collect();
-        json!({ "paused": self.ext_flags.is_paused(), "intents": rows })
+        json!({
+            "paused": self.ext_flags.is_paused(),
+            "pause": self.ext_flags.pause_view(),
+            "startup": self.startup,
+            "intents": rows,
+        })
     }
 
     /// What the page's BOTS chip reads, as a `bots` push: sent when it changed (and to a page
@@ -897,6 +995,7 @@ impl Core {
         json!({
             "api_on": self.ext_flags.is_api_on(),
             "paused": self.ext_flags.is_paused(),
+            "pause": self.ext_flags.pause_view(),
             "headless": crate::window::is_headless(),
             "working": working,
             "tasks": rows,

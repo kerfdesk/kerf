@@ -7,7 +7,7 @@ import path from "node:path";
 import { test } from "node:test";
 import { fileURLToPath } from "node:url";
 import vm from "node:vm";
-import { DEMO_PATH, GITHUB_REPO_URL, RELEASES_URL } from "../src/config.ts";
+import { DEMO_PATH, GITHUB_REPO_URL, RELEASES_URL, RELEASE_STATUS, VERSION } from "../src/config.ts";
 // what the page says of the desk is checked against the desk's own tables
 import { INTERVALS } from "../../ui/src/chart.ts";
 import { LIQ_AMBER_PCT, LIQ_RED_PCT } from "../../ui/src/dossier.ts";
@@ -39,24 +39,35 @@ test("the demo lives at /demo and the product page links to it next to the downl
 
 test("the sandbox strip says what the page is, and offers the way home and the download", () => {
   const strip = read("src/demo/SandboxStrip.tsx");
-  for (const fact of ["Interactive sandbox", "Simulated market data", "No wallet", "Zero external requests"]) assert.ok(strip.includes(`"${fact}"`), fact);
+  for (const fact of ["Interactive sandbox", "Simulated market data", "No wallet", "No exchange connection"]) assert.ok(strip.includes(`"${fact}"`), fact);
+  // the website counts page views (Cloudflare Web Analytics), so the strip no longer claims a page with no outside request; it says whose analytics that is
+  assert.ok(!/zero external requests/i.test(strip), "the strip does not claim a page with no outside request");
+  assert.ok(strip.includes("The website itself measures page views and load times with Cloudflare Web Analytics, which sets no cookies; the KERF application has no telemetry."), "the strip's note names the website's analytics and the application's none");
+  assert.ok(!/nothing[^.]*is sent anywhere/i.test(strip), "and it does not say that the page sends nothing: the analytics script reports about the page it runs in");
   assert.match(strip, /href="\/"/);
   assert.match(strip, /href=\{RELEASES_URL\}/);
 });
 
-test("the Content-Security-Policy stays strict for every page: nothing inline, no eval, no connection of any kind; WebAssembly may be compiled and nothing else", () => {
+test("the Content-Security-Policy stays strict for every page: nothing inline, no eval; WebAssembly may be compiled; the only hosts it names beside this site are the two of Cloudflare Web Analytics", () => {
   const headers = read("public/_headers");
   const everyPage = headers.split(/\n(?=\/)/).find((block) => block.startsWith("/*"));
   const csp = everyPage.split("\n").find((line) => line.trim().startsWith("Content-Security-Policy:"));
-  for (const directive of ["default-src 'none'", "style-src 'self'", "connect-src 'none'", "frame-ancestors 'none'"]) assert.ok(csp.includes(directive), `${directive} is gone from the policy`);
+  for (const directive of ["default-src 'none'", "style-src 'self'", "base-uri 'none'", "form-action 'none'", "frame-ancestors 'none'"]) assert.ok(csp.includes(directive), `${directive} is gone from the policy`);
   const directives = csp.replace("Content-Security-Policy:", "").split(";").map((directive) => directive.trim()).filter(Boolean);
-  // the sandbox compiles the KERF Script engine (a WebAssembly module): 'wasm-unsafe-eval' allows that and no JavaScript eval
+  // the sandbox compiles the KERF Script engine (a WebAssembly module): 'wasm-unsafe-eval' allows that and no JavaScript eval.
+  // Cloudflare Web Analytics (put into the HTML at Cloudflare's edge, not by this repository) loads one script from a host of its own
   const scripts = directives.find((directive) => directive.startsWith("script-src "));
-  assert.deepEqual(scripts.split(/\s+/), ["script-src", "'self'", "'wasm-unsafe-eval'"], "script-src is this site and WebAssembly compilation, nothing else");
+  assert.deepEqual(scripts.split(/\s+/), ["script-src", "'self'", "'wasm-unsafe-eval'", "https://static.cloudflareinsights.com"], "script-src is this site, WebAssembly compilation and the analytics script's host, nothing else");
   assert.ok(!directives.filter((directive) => directive !== scripts).join(" ").includes("wasm-unsafe-eval"), "'wasm-unsafe-eval' is in script-src and nowhere else");
+  // ...and it reports to /cdn-cgi/rum of this origin, or to cloudflareinsights.com where a page is not proxied: no other connection
+  const connects = directives.find((directive) => directive.startsWith("connect-src "));
+  assert.deepEqual(connects.split(/\s+/), ["connect-src", "'self'", "https://cloudflareinsights.com"], "connect-src is this site and the analytics endpoint, nothing else");
   const tokens = directives.flatMap((directive) => directive.split(/\s+/).slice(1));
   assert.ok(!tokens.includes("'unsafe-inline'") && !tokens.includes("'unsafe-eval'"), "nothing inline and no eval");
-  assert.ok(!/https?:|wss?:|\*/.test(csp.replace("Content-Security-Policy:", "")), "the policy names no host");
+  assert.deepEqual(tokens.filter((token) => /^(https?|wss?):/.test(token)).sort(), ["https://cloudflareinsights.com", "https://static.cloudflareinsights.com"], "the policy names these two hosts and no other");
+  assert.ok(!tokens.some((token) => token.includes("*")), "and no wildcard");
+  // the comment above the policy says whose script that is and that the application has none of it
+  assert.match(headers, /Cloudflare Web Analytics[\s\S]*sets no cookie[\s\S]*no part of the KERF\s+# application, which has no telemetry/);
 });
 
 test("the demo is the terminal's own interface on the simulated core, mounted before the store connects", () => {
@@ -178,6 +189,22 @@ test("the product page's feature list names what the desk added, as the build ha
   const security = read("src/components/Security.tsx").replace(/\s+/g, " ");
   assert.ok(security.includes("The one opt-in is{\" \"} <C>--allow-reference-feeds</C>") || security.includes("The one opt-in is <C>--allow-reference-feeds</C>"), "the lock names its opt-in");
   assert.ok(security.includes("<C>REF-FEEDS: ON</C> while it runs"), "and the badge");
+  // the lock is an allowlist, said the way crates/hl-core/src/endpoints.rs has it: two hosts by default, the market-data hosts of the other venues
+  // behind the switch (a gate of its own that asks the switch first), no host for News-to-Trade (the desk fetches no news), everything else refused
+  assert.ok(security.includes("The engine checks every outgoing address against an allowlist before it is opened. By default the list is two hosts: <C>api.hyperliquid.xyz</C> and <C>api.hyperliquid-testnet.xyz</C>."), "the allowlist and what it holds by default");
+  assert.ok(security.includes("Only after you switch it on are the market-data hosts of Binance, Bybit, OKX and Coinbase allowed: read-only public quotes, with no key."), "the other venues need the switch");
+  assert.ok(security.includes("News-to-Trade adds no host:") && security.includes("the desk takes them only while the same switch is on"), "News-to-Trade opens nothing and is behind the same switch");
+  assert.ok(security.includes("Any other address is refused before it is opened."), "and every other address is refused");
+  const endpoints = read("../crates/hl-core/src/endpoints.rs").replace(/\s+/g, " ");
+  assert.ok(endpoints.includes('pub const ALLOWED_HOSTS: [&str; 2] = ["api.hyperliquid.xyz", "api.hyperliquid-testnet.xyz"];'), "the code's default list is those two hosts");
+  assert.ok(endpoints.includes("pub fn check_reference_url(url: &str) -> Result<()> { if !reference_feeds_allowed() { return Err("), "the reference hosts are refused until the switch is on");
+  assert.ok(endpoints.includes('if ALLOWED_HOSTS.contains(&host.as_str()) {') && endpoints.includes("is not on the allow-list"), "and an address outside the list is an error before any connection");
+  assert.ok(read("../crates/kerf/src/core_news.rs").includes("self.news_insert(params, test, hl_core::endpoints::reference_feeds_allowed())"), "a headline is taken only while the switch is on");
+  const readme = read("../README.md").replace(/\s+/g, " ");
+  assert.ok(readme.includes("- An allowlist of hosts. Every outgoing HTTP and WebSocket URL is checked against it before it is opened") && readme.includes("By default the list is two hosts, `api.hyperliquid.xyz` and `api.hyperliquid-testnet.xyz`"), "the README says the same of the list");
+  assert.ok(readme.includes("News-to-Trade adds no host:") && readme.includes("Any other address is refused before it is opened."), "and of News-to-Trade and of every other address");
+  assert.ok(readme.includes("the exchange's own liquidation price (`liquidationPx`, as of the last read) and the distance to it in percent"), "the README's dossier names the exchange's own liquidation price, as the page does");
+  assert.ok(!/the exact liquidation price/.test(readme), "and calls it exact nowhere");
 });
 
 test("the MCP Inspector goes through the sandbox's transport and never the browser's network: the page's own request function, answered by the simulator at /mcp", () => {
@@ -376,7 +403,7 @@ test("the product page tells what the desk does now, as built: the chart, the wo
     "Setup has five tabs", "a search that finds a control by what it does", "Basic / Advanced", "rebindable hotkeys", "is shown on both rows and is not saved until you choose Replace", "an action that sends an order cannot sit on a bare letter",
     "opens a command palette over everything",
     // the dossier
-    "Whale Dossier", "the exact liquidation price and how far it is from the mark", "within a request budget", "an alert on the wallet&rsquo;s next trade", "Mirror and Fade", "only with 1-click unlocked",
+    "Whale Dossier", "the exchange&rsquo;s own liquidation price (<N>liquidationPx</N>, as of the last read) and how far it is from the mark", "within a request budget", "an alert on the wallet&rsquo;s next trade", "Mirror and Fade", "only with 1-click unlocked",
     // the guard and the closes
     "Tilt Guard: a daily loss limit", "a cooldown after a losing streak", "a cap on the size of the next entry after a loss", "It never stands in the way of closing", "It is off by default", "a hard lock cannot be lifted from the desk until it ends",
     "of a position at market, reduce-only", "Chase Exit: a reduce-only Smart Maker that follows the best bid or ask", "pays no taker fee and never goes to market", "it makes no promise of a fill",
@@ -399,9 +426,18 @@ test("the product page tells what the desk does now, as built: the chart, the wo
   // the screenshots were taken again on this build (website/README.md says how): no note of an earlier build beside them
   assert.ok(!/captured before/.test(read("src/components/Hero.tsx")), "no note of stale screenshots");
   assert.ok(read("README.md").includes("captured on 2026-12-01"), "the capture date of the screenshots is in the README");
-  // the mainnet facts stay as they were
+  // the status of the release is written for one version and names it itself: put together from the VERSION constant it said of
+  // v1.2.2 what had been true of v1.2.1, so a new version has to rewrite it. The record of the mainnet runs is in the repository's README.
   const config = read("src/config.ts");
-  assert.ok(config.includes("On 2026-11-27 the release binary ran with real funds on Hyperliquid Mainnet"), "the mainnet run is still told as it was");
+  const declared = config.split("\n").find((line) => line.startsWith("export const RELEASE_STATUS = ")) ?? "";
+  assert.ok(declared.length > 0 && !declared.includes("${"), "the status is a plain string with no constant inside");
+  assert.ok(RELEASE_STATUS.startsWith(`${VERSION} `), `the status is about ${VERSION}: "${RELEASE_STATUS.slice(0, 40)}..."`);
+  // the block that holds it is headed by what it is, a short status, not by a promise of what was run
+  assert.ok(start.includes("</span> Release status </summary>"), "the block is headed Release status");
+  // the two savings rows say which fee tier their rates are of
+  const economics = read("src/components/Economics.tsx");
+  assert.ok(economics.includes('label: "Maker through KERF vs taker on Hyperliquid directly, HIP-3 growth mode, base fee tier",'), "HIP-3 growth mode: the base fee tier");
+  assert.ok(economics.includes('label: "Maker through KERF vs taker on Hyperliquid directly, standard perps, base fee tier",'), "standard perps: the base fee tier");
 });
 
 test("the GitHub organisation reads kerfdesk everywhere in ui/ and website/ (the BroadcastChannel kerf-desk-form is a channel, not an organisation)", () => {

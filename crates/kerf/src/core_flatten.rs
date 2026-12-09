@@ -179,6 +179,8 @@ pub(super) fn run_view(flatten: &Flatten, now: u64) -> Value {
         "started_ms": flatten.started_ms,
         "running_ms": now.saturating_sub(flatten.started_ms),
         "rounds_sent": flatten.step,
+        // (v1.2.2) closes the exchange answered with HTTP 429: they never reached the book
+        "refused_429": flatten.refused_429,
         "rounds": flatten.caps_bps.len(),
         "caps_pct": flatten.caps_bps.iter().map(|bps| bps / 100.0).collect::<Vec<_>>(),
         "flat_ms": flatten.flat_ms,
@@ -377,6 +379,9 @@ impl Core {
             looked_ms: now,
             closing: HashMap::new(),
             unanswered: HashMap::new(),
+            sends: 0,
+            refunded: 0,
+            refused_429: 0,
             caps_bps: vec![FORCE_CAP_PCT * 100.0; CAPPED_ROUNDS],
             anchors: HashMap::new(),
             step: 0,
@@ -386,6 +391,7 @@ impl Core {
             dust: HashSet::new(),
             unread_asked_ms: 0,
             stale_from_ms: now,
+            found: Vec::new(),
         });
         self.alert(
             AlertLevel::Critical,
@@ -422,6 +428,7 @@ impl Core {
             flatten.reason,
             flatten.caps_bps.last().copied().unwrap_or(0.0) / 100.0,
         );
+        let refused_429 = flatten.refused_429;
         if left.is_empty() {
             return;
         }
@@ -463,6 +470,12 @@ impl Core {
         let text = if only_dust {
             format!(
                 "DUST (< $10) left after {reason}: {} - under Hyperliquid's $10 minimum order, so nothing more is sent for it. It carries no position risk worth an order; close it from the position's row (a 100 % close is taken below $10) or leave it",
+                list.join(", ")
+            )
+        } else if refused_429 > 0 {
+            // (v1.2.2) not the book's doing: closes of this run never reached it
+            format!(
+                "RESIDUAL POSITION REMAINS after {reason}: {} - the exchange answered HTTP 429 to {refused_429} of its closes: the request limit of this IP address (1200 of weight a minute, shared by every program behind the address) was spent, and those orders never reached the book. Stop what else polls Hyperliquid from this address, then press {reason} again, or close it by hand",
                 list.join(", ")
             )
         } else {
@@ -560,6 +573,8 @@ impl Core {
             "reason": flatten.reason,
             "started_ms": flatten.started_ms,
             "rounds_sent": flatten.step,
+            // (v1.2.2) closes the exchange answered with HTTP 429 (they never reached the book)
+            "refused_429": flatten.refused_429,
             // one cap per round that went out: `caps_pct.len() == rounds_sent`
             "caps_pct": flatten.caps_bps.iter().take(flatten.step).map(|bps| bps / 100.0).collect::<Vec<_>>(),
             "flat_ms": flatten.flat_ms,

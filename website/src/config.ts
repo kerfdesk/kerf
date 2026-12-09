@@ -5,7 +5,7 @@ export const GITHUB_REPO_URL = "https://github.com/kerfdesk/kerf";
 export const RELEASES_URL = `${GITHUB_REPO_URL}/releases/latest`;
 /** owner/name, as `gh attestation verify --repo` wants it. */
 export const GITHUB_REPO_SLUG = GITHUB_REPO_URL.replace("https://github.com/", "");
-export const VERSION = "v1.2.1";
+export const VERSION = "v1.2.2";
 /** The interactive sandbox: the terminal's interface on a simulated market, a page of this site. */
 export const DEMO_PATH = "/demo";
 
@@ -14,14 +14,14 @@ export const repoFile = (path: string): string => `${GITHUB_REPO_URL}/blob/main/
 /** A link to a folder of the repository on the main branch. */
 export const repoDir = (path: string): string => `${GITHUB_REPO_URL}/tree/main/${path}`;
 
-// Shown in the quick start: what was run for this release, and where that stops.
-// Testnet, and the mainnet run with real funds of 2026-11-27 (README, "What is and is not verified").
-export const RELEASE_STATUS = `Status: ${VERSION}. The engines of 1.0.0 were verified by a live run on Hyperliquid Testnet: kerf verify-builder saw 23 of 23 fills with the exact builder fee; batchModify was verified to keep the builder code; a real updateLeverage and the Exchange SL (place, resize, move) were verified on the exchange. Every engine also runs end to end in paper mode on live mainnet data. Spot was traded live on testnet (maker buys with the fee taken in the token, sells, the journal matching the exchange). On 2026-11-27 the release binary ran with real funds on Hyperliquid Mainnet (a small account, every step through the UI): Smart Maker in Strict Zero-Overfill mode, an Exchange SL dragged on the chart, 1-click, CANCEL ALL, FLATTEN ALL and a Spot-Perp Cash & Carry on HYPE/USDC with both legs open, from Open carry to Unwind; all fills in the journal and the CSV exports matched the exchange to the cent. On 2026-12-04 the binary of v1.2.0 was driven through its own page on Mainnet: 12 complete $12 HYPE round trips (Smart Maker in; Chase Exit, Chase + IOC and FLATTEN ALL out), with the 24 fills matching the exchange. The execution core is unchanged in ${VERSION}. What ${VERSION} added (the Connect Wallet wizard, FLATTEN ALL waiting for a dex it has not read, Refresh markets, the notification modes) was tested on a local mock exchange, in the browser sandbox and in a paper desk on mainnet data, and has placed no real order. Parts of 1.1.0 have not been run with real orders either: the fee tiers and the referral waiver, copy trading across accounts, the headless desk's intents, Crash Mode on a real crash, and the L2 Replay Lab's queue model against real fills.`;
+// Shown in the quick start: what this release is. It is written for one version and names it itself (no ${VERSION}),
+// so a new version has to rewrite it (tests/demo.test.mjs). What was and was not run with real orders: README, "What is and is not verified".
+export const RELEASE_STATUS = "v1.2.2 passed its acceptance run with real orders on Hyperliquid mainnet (2026-12-09, minimum sizes): an agent key the exchange has not approved is refused LIVE, a Chase Exit counts its fills, a Cash & Carry of UETH against the ETH perp counts its margin at the account's leverage, read from Hyperliquid, and its Funding Guard waits for both legs, a ladder of two GTC limits goes out as one request, and in the emergency drill FLATTEN ALL closed the open position. The run made 8 fills, cost under $0.05 and left no open order and no perp position. Two earlier runs of that day did not pass in full; what they found is fixed in this version, and the changelog has the record.";
 
 // Measured with `kerf bench` (three runs on a quiet machine, the median, v1.1.0); the fuzz total is that of v1.1.0 too.
 // The microsecond figures are the engine's own overhead, on top of the network and never instead of
 // it: they are shown only in the technical benchmarks line (Capabilities.tsx), not as a headline.
-// The four lines marked FINAL, and the version in the line above, come from the last build of
+// The lines marked FINAL, and the version in the line above, come from the last build of
 // the release. Every place on the page that shows them reads them from here.
 export const METRICS = {
   signP50Us: 36,
@@ -35,9 +35,9 @@ export const METRICS = {
   // answer in under crashCancelAllMs while the flood is still being worked off.
   crashFloodUpdates: 40_000,
   crashCancelAllMs: 50,
-  binarySizeMib: 10.3, // FINAL: binarySizeBytes / 2^20, one decimal
-  binarySizeBytes: 10_843_136, // FINAL: kerf.exe of v1.2.1
-  rustTests: 2012, // FINAL: the release workspace of v1.2.1
+  // The binary's size is not stated here. It is entered from the artifacts release.yml publishes, never from a local
+  // build: binarySizeBytes (the file's bytes) and binarySizeMib (bytes / 2^20, one decimal; tests/calc.test.mjs).
+  rustTests: 2062, // FINAL: cargo test --workspace --locked of v1.2.2 (a debug build)
   fuzzSteps: "37M+", // FINAL
   fuzzBudgetOverruns: 0,
   fuzzPanics: 0,

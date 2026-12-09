@@ -528,6 +528,68 @@ test("Pairs / Carry: Funding Guard is OFF by default and waits 8 h once on, unde
   assert.deepEqual(errors(), []);
 });
 
+test("Pairs / Carry: a live preview says whose leverage the perp margin is counted at; until it is read no margin is named and START is closed with the reason", { skip }, async () => {
+  const reason = "The account's leverage on HYPE is being read from Hyperliquid: the perp margin of a carry is counted at it - START opens once it is read";
+  for (const [width, height] of SIZES) {
+    const at = `${width}x${height}`;
+    await desk.open({ width, height });
+    // what a live core answers once Hyperliquid has named the account's leverage on the perp (the sandbox is a paper desk: it says "paper")
+    await desk.page.evaluate(() => {
+      window.__KERF_SANDBOX__.mangleAnswer = (path, data) => (path === "/api/carry/preview" && data ? { ...data, leverage: 4, leverage_source: "account", perp_margin_usd: data.spot_usd / 4 } : undefined);
+    });
+    await desk.mainTab("Pairs / Spread", "PAIR ENTRY");
+    await desk.press("^Spot-Perp Carry$", "main");
+    await desk.page.waitFor(() => document.querySelector('main [data-carry-preview="fresh"] [data-carry-leverage="account"]') !== null, { what: "the preview with the account's leverage" });
+    await desk.run(2);
+    const scene = () =>
+      desk.page.evaluate(() => {
+        const box = document.querySelector("main [data-carry-preview]");
+        const note = box.querySelector("[data-carry-leverage]");
+        const start = [...document.querySelectorAll("main button")].find((x) => /^open carry/i.test(x.textContent.trim()));
+        const inside = (el) => el.getBoundingClientRect().right <= box.getBoundingClientRect().right + 1 && el.scrollWidth <= el.clientWidth + 1;
+        return {
+          text: box.innerText.replace(/\s+/g, " ").trim(),
+          note: note?.innerText.replace(/\s+/g, " ").trim() ?? null,
+          source: note?.dataset.carryLeverage ?? null,
+          noteInside: note ? inside(note) : null,
+          boxWide: box.scrollWidth > box.clientWidth + 1,
+          blocked: start.getAttribute("aria-disabled") === "true",
+          why: start.title,
+        };
+      });
+    const read = await scene();
+    assert.equal(read.note, "leverage 4x: the account's, read from Hyperliquid", at);
+    assert.match(read.text, /perp margin \$[\d,.]+ at 4x /, `${at}: ${read.text}`);
+    assert.deepEqual({ noteInside: read.noteInside, boxWide: read.boxWide, blocked: read.blocked, why: read.why }, { noteInside: true, boxWide: false, blocked: false, why: "" }, `${at}: the line fits the box and START is open`);
+    // ...and before it has: no leverage, no margin, the core's own sentence, START closed
+    await desk.page.evaluate((why) => {
+      window.__previewsUnread = 0;
+      window.__KERF_SANDBOX__.mangleAnswer = (path, data) => {
+        if (path !== "/api/carry/preview" || !data) return undefined;
+        window.__previewsUnread += 1;
+        return { ...data, leverage: null, leverage_source: "unread", perp_margin_usd: null, funds_ok: false, reason: why };
+      };
+    }, reason);
+    await desk.page.waitFor(() => document.querySelector('main [data-carry-preview="fresh"] [data-carry-leverage="unread"]') !== null, { what: "the preview of a leverage not read yet", timeout: 20_000 });
+    await desk.run(2);
+    const unread = await scene();
+    assert.equal(unread.note, "leverage: not read from Hyperliquid yet", at);
+    assert.match(unread.text, /perp margin not known yet /, `${at}: ${unread.text}`);
+    assert.ok(!/NaN|at -|\$0\.00 at/.test(unread.text), `${at}: no margin at a guess: ${unread.text}`);
+    assert.ok(unread.text.includes(reason), `${at}: the reason is in the box: ${unread.text}`);
+    assert.deepEqual({ noteInside: unread.noteInside, boxWide: unread.boxWide, blocked: unread.blocked, why: unread.why }, { noteInside: true, boxWide: false, blocked: true, why: reason }, `${at}: START is closed and says why`);
+    // the reading is a moment away: the page asks again every second while it waits, not once in 5 s
+    const asked = await desk.page.evaluate(() => new Promise((resolve) => {
+      const from = window.__previewsUnread;
+      setTimeout(() => resolve(window.__previewsUnread - from), 3300);
+    }));
+    assert.ok(asked >= 2, `${at}: ${asked} previews asked in 3.3 s of waiting for the leverage`);
+    await desk.page.evaluate(() => (window.__KERF_SANDBOX__.mangleAnswer = null));
+    await desk.probe(`the carry form with the leverage note at ${at}`);
+  }
+  assert.deepEqual(errors(), []);
+});
+
 // 9. a second window
 
 test("a second window: view-only banner with Take control, the controller's note, the connection header on every non-GET request, and the 409 text as a toast", { skip }, async () => {

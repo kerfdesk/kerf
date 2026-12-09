@@ -1,6 +1,6 @@
 {
   "name": "kerf-ui",
-  "version": "1.2.1",
+  "version": "1.2.2",
   "description": "The desk UI of KERF, a local execution desk for Hyperliquid. Built into the kerf binary; also runs on a simulated core as the website's /demo sandbox.",
   "private": true,
   "license": "SEE LICENSE IN ../LICENSE",
@@ -21,7 +21,8 @@
     "preview": "vite preview",
     "script-wasm": "node scripts/script-wasm.mjs",
     "script-wasm:check": "node scripts/script-wasm.mjs --check",
-    "test": "node --test --test-concurrency=6 \"tests/*.test.mjs\""
+    "test": "node --test --test-concurrency=6 \"tests/*.test.mjs\"",
+    "test:perf": "node --test --test-concurrency=1 \"tests/perf/*.perf.mjs\""
   },
   "dependencies": {
     "lightweight-charts": "5.3.0",

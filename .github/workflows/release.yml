@@ -167,7 +167,7 @@ jobs:
             # console twin: `kerf doctor` in a terminal runs kerf.com (.COM is tried before .EXE)
             cp "target/${{ matrix.target }}/release/kerf-cli.exe" "dist/$out/kerf.com"
           fi
-          cp README.md LICENSE TRADEMARK.md CHANGELOG.md SECURITY.md CONTRIBUTING.md kerf.example.toml "dist/$out/"
+          cp README.md LICENSE TRADEMARK.md THIRD_PARTY_NOTICES.md CHANGELOG.md SECURITY.md CONTRIBUTING.md kerf.example.toml "dist/$out/"
           cp -r docs examples "dist/$out/"
           cd dist
           if [[ "${{ runner.os }}" == "Windows" ]]; then

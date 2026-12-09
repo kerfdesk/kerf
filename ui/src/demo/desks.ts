@@ -12,7 +12,7 @@
 // account by account. A desk in the sandbox is in PAPER, so none lacks an agent. No DOM, erasable
 // TypeScript only.
 
-import { addressOf, checkCopyConfig, groupOf, MAX_DESKS, MAX_FOLLOWERS, MAX_SLIPPAGE_BPS, MIN_COPY_ORDER_USD, MIN_SLIPPAGE_BPS, shortCopyAddress } from "../desks.ts";
+import { addressOf, checkCopyConfig, copyDesksRefusal, DESKS_LIMIT_WHY, groupOf, MAX_DESKS, MAX_FOLLOWERS, MAX_SLIPPAGE_BPS, MIN_COPY_ORDER_USD, MIN_SLIPPAGE_BPS, shortCopyAddress } from "../desks.ts";
 import { armingRefusal, groupLacks } from "../multiDesk.ts";
 import { sizeForUsd } from "../order.ts";
 import type { CopyConfig, CopyEvent, CopyEventKind, CopyFollower, CopyGroupLimits, CopyPreview, CopyStatus, DayFigure, DeskRow, DeskSummary, DesksFeed, GroupOutcome, GroupReport, PreviewRow, PreviewVerdict } from "../types";
@@ -304,7 +304,7 @@ export class SimDesks {
     if (rows.length >= 2) {
       for (const row of rows) if (!("error" in row)) row.day = this.dayOf(row.address);
     }
-    return { desks: rows, copy: this.status(), max_desks: this.maxDesks };
+    return { desks: rows, copy: this.status(), max_desks: this.maxDesks, max_desks_why: DESKS_LIMIT_WHY };
   }
 
   /** What a real order of the account needs: the sandbox's desks are in PAPER, which needs no agent, and the fee is the Standard tier's. */
@@ -412,7 +412,7 @@ export class SimDesks {
     const address = this.accountOf(body.address);
     if (same(this.host.shown().address, address)) this.host.refuse("that account is the one on screen");
     if (this.background.has(address)) this.host.refuse(`a desk of ${shortCopyAddress(address)} runs already`);
-    if (this.background.size + 1 >= this.maxDesks) this.host.refuse(`at most ${this.maxDesks} desks run at once: stop one in the desks list`);
+    if (this.background.size + 1 >= this.maxDesks) this.host.refuse(`at most ${this.maxDesks} desks run at once (${DESKS_LIMIT_WHY}): stop one in the desks list`);
     const account = this.accounts.find((item) => same(item.address, address)) ?? this.host.refuse(`${address} is not a saved account`);
     this.background.set(address, { account, book: new Book(account.balance) });
     return { address, network: NETWORK, exec_mode: "paper" };
@@ -463,6 +463,8 @@ export class SimDesks {
     const checked = checkCopyConfig(this.config, this.savedAddresses());
     if ("error" in checked) this.host.refuse(checked.error);
     const config = checked.config;
+    const tooMany = copyDesksRefusal(config.followers.filter((follower) => follower.enabled).length, this.maxDesks);
+    if (tooMany) this.host.refuse(tooMany);
     if (!this.runs(config.leader)) this.host.refuse(`no desk of the leader ${shortCopyAddress(config.leader)} runs: show it or start it in the background`);
     const followers: CopyFollower[] = [];
     for (const follower of config.followers) {

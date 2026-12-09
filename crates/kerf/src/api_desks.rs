@@ -6,7 +6,8 @@
 
 use super::*;
 use crate::desks::{
-    self, plan_order, ratio_of, CopyBatch, CopyConfig, CopyRunner, Desk, DeskLink, MAX_DESKS,
+    self, plan_order, ratio_of, CopyBatch, CopyConfig, CopyRunner, Desk, DeskLink, DESKS_LIMIT_WHY,
+    MAX_DESKS,
 };
 use crate::desks_group::{self, flatten_all, lacks, lacks_text, note_all, GroupReport, Target};
 use futures_util::future::join_all;
@@ -125,7 +126,7 @@ pub(super) async fn desks_list(State(state): State<Shared>) -> Response {
     let rows = desk_rows(&state).await;
     let copy = copy_status(&state).await;
     reply(Ok(
-        json!({ "desks": rows, "copy": copy, "max_desks": MAX_DESKS }),
+        json!({ "desks": rows, "copy": copy, "max_desks": MAX_DESKS, "max_desks_why": DESKS_LIMIT_WHY }),
     ))
 }
 
@@ -158,7 +159,7 @@ async fn start_background(state: &Shared, text: &str) -> Result<Value, String> {
     }
     if running.len() + 1 >= MAX_DESKS {
         return Err(format!(
-            "at most {MAX_DESKS} desks run at once: stop one in the desks list"
+            "at most {MAX_DESKS} desks run at once ({DESKS_LIMIT_WHY}): stop one in the desks list"
         ));
     }
     let mut cfg = state
@@ -262,7 +263,7 @@ pub(super) async fn switch_account(state: &Shared, text: &str) -> Result<Value, 
         };
         if running.len() + 1 >= MAX_DESKS && !running.iter().any(|d| d.address == target) {
             return Err(format!(
-                "at most {MAX_DESKS} desks run at once: stop one in the desks list first"
+                "at most {MAX_DESKS} desks run at once ({DESKS_LIMIT_WHY}): stop one in the desks list first"
             ));
         }
     }
@@ -317,6 +318,7 @@ pub(super) async fn switch_account(state: &Shared, text: &str) -> Result<Value, 
         "left_running": park.then(|| current.clone()).flatten(),
     });
     crate::core::add_mode(&mut summary, fresh.mode_view());
+    note_live_readiness(&fresh, &mut summary).await;
     let old = std::mem::replace(&mut *slot, fresh);
     match (park, current) {
         (true, Some(address)) => running.push(Desk {
@@ -537,6 +539,10 @@ pub(super) async fn copy_start(State(state): State<Shared>) -> Response {
             .map(|(a, _)| a)
             .collect();
         let config = config.checked(&accounts)?;
+        let enabled = config.followers.iter().filter(|f| f.enabled).count();
+        if let Some(refusal) = desks::copy_desks_refusal(enabled) {
+            return Err(refusal);
+        }
         let names: HashMap<String, String> = saved_accounts(&state, network).into_iter().collect();
         let mut links: Vec<DeskLink> = {
             let core = state.core.read().await;
@@ -943,8 +949,7 @@ pub(crate) fn spawn_desks_monitor(state: Shared) {
             }
             let rows = desk_rows(&state).await;
             let copy = copy_status(&state).await;
-            let message =
-                json!({ "t": "desks", "desks": rows, "copy": copy, "max_desks": MAX_DESKS });
+            let message = json!({ "t": "desks", "desks": rows, "copy": copy, "max_desks": MAX_DESKS, "max_desks_why": DESKS_LIMIT_WHY });
             let _ = state.ui.send(Arc::from(message.to_string()));
         }
     });

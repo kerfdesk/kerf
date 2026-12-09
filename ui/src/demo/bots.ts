@@ -48,6 +48,8 @@ interface Sim {
 export class SimBots {
   private sims: Sim[] = [];
   private paused = false;
+  /** when PAUSE BOTS was switched on (the reason the chip shows carries it) */
+  private pausedAt: number | null = null;
   private nextId = 7;
   private intents = 0;
   private lastKey = "";
@@ -116,6 +118,7 @@ export class SimBots {
   }
 
   private hold(paused: boolean): Json {
+    if (paused !== this.paused) this.pausedAt = paused ? this.host.now() : null;
     this.paused = paused;
     let held = 0;
     for (const sim of this.sims) {
@@ -170,6 +173,7 @@ export class SimBots {
     const view: BotsView = {
       api_on: this.sims.length > 0,
       paused: this.paused,
+      pause: this.paused ? { reason: "requested", text: "PAUSE BOTS was asked for (the BOTS chip of the desk's page, or POST /pause)", since_ms: this.pausedAt } : null,
       headless: false,
       working: tasks.filter((t) => t.state === "working" || t.state === "paused").length,
       tasks,

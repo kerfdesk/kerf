@@ -162,7 +162,7 @@ const CARDS: Card[] = [
         magnets draw where the positions X-Ray has read would be liquidated.
       </>,
       <>
-        Click a wallet on the tape and its <span className="text-fg">Whale Dossier</span> opens: its open positions with the exact liquidation price and how far it is from the mark, on a scale from the liquidation price to the entry that turns amber under <N>10%</N> and red
+        Click a wallet on the tape and its <span className="text-fg">Whale Dossier</span> opens: its open positions with the exchange&rsquo;s own liquidation price (<N>liquidationPx</N>, as of the last read) and how far it is from the mark, on a scale from the liquidation price to the entry that turns amber under <N>10%</N> and red
         under <N>3%</N>, and its latest trades. It is read within a request
         budget, so X-Ray never takes more than its share of Hyperliquid&rsquo;s rate limit. Set an alert on the wallet&rsquo;s next trade. Mirror and Fade take its position on the selected market, the same side or the other, to the
         Smart Maker form; they start it only with 1-click unlocked. From the dossier they only fill the order form, with your own size: nothing is sent until you press its button.
@@ -320,7 +320,7 @@ const CARDS: Card[] = [
   },
   {
     title: "Multi-Account Desk",
-    gist: "One leader and up to 7 followers, each through its own agent, with a shared daily loss limit. Off at every start.",
+    gist: "One leader and its followers (up to 7 in the settings, 2 copying at once), each through its own agent, with a shared daily loss limit. Off at every start.",
     group: "workspace",
     tag: "Local, off by default",
     intro: "Copy trading across your own accounts. It stays out of the way until you have a reason for it.",

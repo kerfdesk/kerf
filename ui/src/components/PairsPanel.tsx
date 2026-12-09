@@ -1,7 +1,7 @@
 import { useEffect, useMemo, useRef, useState } from "react";
 import { placementOfTask } from "../placement";
 import { PlacementBadge } from "./PlacementBadge";
-import { CARRY_PREVIEW_MAX_AGE_MS, aprText, breakevenText, carryBlocked, carryLinks, carryNetAprPct, carryPreviewBody, carryStartBody, defaultGuards, guardSustainWarning, isSpot, marketName, previewFresh, previewProblem, previewText, spotTokens, spreadLegOptions, spreadLegProblem, sustainText, type CarryLink } from "../carry";
+import { CARRY_PREVIEW_MAX_AGE_MS, aprText, breakevenText, carryBlocked, carryLinks, carryNetAprPct, carryPreviewBody, carryStartBody, defaultGuards, guardChipText, guardSustainWarning, isSpot, marketName, previewFresh, previewProblem, previewText, spotTokens, spreadLegOptions, spreadLegProblem, sustainText, type CarryLink } from "../carry";
 import { explain } from "../errors";
 import { cx, fmtDuration, fmtFixed, fmtPct, fmtPx, fmtSignedBps, fmtSignedUsd, fmtSizeUsd, fmtUsd, rounded, symbolOf } from "../format";
 import { CLOSE_MODE_NOTE, FUNDING_GUARD_NOTE, SHIELD_NOTE } from "../notices";
@@ -215,7 +215,7 @@ function PairCard(props: { pair: Pair; paper: boolean; now: number }) {
                     className={guard.tripped ? "text-amber" : guard.below_since_ms != null ? "text-amber" : "text-fg-dim"}
                     title={FUNDING_GUARD_NOTE}
                   >
-                    Funding Guard {`<${guard.config.min_net_apr_pct}% / ${Math.round(guard.config.sustain_ms / 60_000)}m`}
+                    Funding Guard {guardChipText(guard.config)}
                     {guard.tripped ? " · unwound" : guard.below_since_ms != null ? ` · below for ${fmtDuration(props.now - guard.below_since_ms)}` : " · armed"}
                   </span>
                 )}
@@ -386,12 +386,16 @@ function PairReadyCard(props: { preview: PairPreview }) {
 }
 
 const CARRY_PREVIEW_POLL_MS = 5000;
+/** how soon a preview that waits for the account's leverage is asked again */
+const CARRY_LEVERAGE_RETRY_MS = 1000;
 
 /**
  * `/api/carry/preview`: asked 400 ms after the inputs change and every 5 s while the page is on
  * screen (a hidden page asks nothing). `fresh` is false for another size, and once the answer is
  * older than two polls: a page that comes back from the background asks at once, and until that
- * answer is in the preview is dimmed and START waits for it.
+ * answer is in the preview is dimmed and START waits for it. A live engine that has no reading
+ * of the account's leverage on the perp yet (`leverage_source: "unread"`) has just asked
+ * Hyperliquid for it: it is asked again a second later, not a whole poll later.
  */
 function useCarryPreview(body: { spot: string; perp: string; usd: number } | null): { preview: CarryPreview | null; fresh: boolean; error: string } {
   const key = body ? JSON.stringify(body) : "";
@@ -404,6 +408,7 @@ function useCarryPreview(body: { spot: string; perp: string; usd: number } | nul
   useEffect(() => {
     if (!key) return;
     let alive = true;
+    let soon: ReturnType<typeof setTimeout> | undefined;
     const run = () => {
       setNow(Date.now());
       if (document.hidden) return;
@@ -414,6 +419,8 @@ function useCarryPreview(body: { spot: string; perp: string; usd: number } | nul
           setAnswer({ key, scope, data, at });
           setNow(at);
           setError(null);
+          clearTimeout(soon);
+          if (data.leverage_source === "unread") soon = setTimeout(run, CARRY_LEVERAGE_RETRY_MS);
         })
         .catch((e: Error) => alive && setError({ key, message: e.message }));
     };
@@ -426,6 +433,7 @@ function useCarryPreview(body: { spot: string; perp: string; usd: number } | nul
     return () => {
       alive = false;
       clearTimeout(first);
+      clearTimeout(soon);
       clearInterval(timer);
       clearInterval(aging);
       document.removeEventListener("visibilitychange", onVisible);
@@ -481,6 +489,12 @@ function CarryPreviewBox(props: { preview: CarryPreview | null; fresh: boolean; 
       <div className="break-words text-fg-faint" data-carry-balances>
         {text.balances}
       </div>
+      {/* live: whose leverage the margin above is counted at - the account's by Hyperliquid, or none read yet (START waits for it) */}
+      {text.leverageNote && (
+        <div className="break-words text-fg-faint" data-carry-leverage={preview.leverage_source}>
+          {text.leverageNote}
+        </div>
+      )}
       {problem && <div className="mt-1 border-t border-ask/30 pt-1 font-sans text-xs font-semibold leading-snug text-ask">{problem}</div>}
       {!props.fresh && <div className="mt-1 border-t border-line pt-1 font-sans text-fg-dim">out of date - refreshing...</div>}
     </div>

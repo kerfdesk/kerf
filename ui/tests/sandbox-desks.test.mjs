@@ -22,7 +22,7 @@ class Refusal extends Error {
 }
 
 /** SimDesks on a desk on screen that the test moves by hand: the clock, the equity, the touch. */
-function rig({ maxDesks = 8, equity = 100_000 } = {}) {
+function rig({ maxDesks = 3, equity = 100_000 } = {}) {
   const state = { now: 1_000_000, equity, quotes: { ETH, "@107": SPOT } };
   const host = {
     now: () => state.now,
@@ -141,7 +141,7 @@ test("a desk in the background: started in PAPER next to the one on screen, once
   assert.throws(() => r.desks.start({ address: B1 }), /^Refusal: a desk of 0x0000\.\.00b1 runs already$/);
   r.desks.start({ address: B2 });
   assert.equal(r.desks.list().desks.length, 3);
-  assert.throws(() => r.desks.start({ address: "0x00000000000000000000000000000000000000c9" }), /^Refusal: at most 3 desks run at once: stop one in the desks list$/, "the cap before the account is looked up, as the core does");
+  assert.throws(() => r.desks.start({ address: "0x00000000000000000000000000000000000000c9" }), /^Refusal: at most 3 desks run at once \(each desk holds 3 of the 10 WebSocket connections Hyperliquid allows one IP address\): stop one in the desks list$/, "the cap before the account is looked up, as the core does");
   r.desks.stop({ address: B2 });
   assert.throws(() => r.desks.start({ address: "0x00000000000000000000000000000000000000c9" }), /^Refusal: 0x00000000000000000000000000000000000000c9 is not a saved account$/);
   assert.throws(() => r.desks.stop({ address: B2 }), /^Refusal: no desk of that account runs in the background$/);

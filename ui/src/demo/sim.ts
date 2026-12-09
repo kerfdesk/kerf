@@ -46,6 +46,7 @@ import { INTERVAL_WORDS, SimScripts } from "./scripts.ts";
 import { SimImports } from "./importer.ts";
 import { SimBots } from "./bots.ts";
 import { SimMcp, type MarketFacts } from "./mcp.ts";
+import { SANDBOX_VERSION } from "./version.ts";
 import { SimNews } from "./news.ts";
 import { pulseView } from "./pulse.ts";
 import { SimCrash } from "./crash.ts";
@@ -1749,7 +1750,7 @@ export class DemoDesk {
       t: "hello",
       sandbox: true,
       session: this.started,
-      version: "1.2.1",
+      version: SANDBOX_VERSION,
       network: "mainnet",
       network_saved: null,
       exec_mode: this.simulatedLive ? "live" : "paper",
@@ -5129,7 +5130,8 @@ export class DemoDesk {
       case "/api/markets/refresh":
         // the sandbox lists a fixed set of markets: the read finds the same ones (a test names a new listing with `mangleAnswer`)
         this.send(this.marketsMessage());
-        return { markets: this.markets.length, added: [], added_coins: [], removed: [], read_ms: this.now };
+        // `read_ms` is how long the read took: the sandbox reads nothing, so a round figure of a quick read
+        return { markets: this.markets.length, added: [], added_coins: [], removed: [], read_ms: 180 };
       case "/api/onboarding/check":
         // the simulated account is approved when one is bound; with none there is nothing to read
         return { account: this.bound, agent: this.bound ? SANDBOX_AGENT : null, agent_approved: this.bound ? true : null, fee_approved: this.bound ? true : null };
@@ -5927,6 +5929,7 @@ export class DemoDesk {
       spot_usd: spotUsd,
       perp_margin_usd: margin,
       leverage,
+      leverage_source: "paper",
       account_mode: "standard",
       spot_usdc_available: this.usdc,
       perps_available: perpsFree,
@@ -6035,15 +6038,19 @@ export class DemoDesk {
     return `${[head, ...lines].join("\n")}\n`;
   }
 
+  /**
+   * The report for a bug ticket (`/api/diagnostics`): safe facts only - the version, that this is the demo, the seed and the clock, and how many
+   * tasks run. No balance, no position, no order or fill of the account: the desk page puts its own `client:` section after this text.
+   */
   private diagnostics(): string {
     const running = (list: { finished: number | null }[]) => list.filter((item) => item.finished === null).length;
     return [
-      "KERF 1.2.1 (website sandbox)",
-      "network: none · mode: simulated market, simulated execution",
+      `KERF ${SANDBOX_VERSION} (website sandbox)`,
+      "network: none · mode: demo (simulated market, simulated execution)",
       `seed: ${this.seed} · simulated clock: ${new Date(this.now).toISOString()}`,
       "connections opened by this page: 0 · wallet: none · agent key: none",
       `tasks: ${this.chases.filter((chase) => !chase.outcome && !chase.hidden).length} smart maker, ${running(this.pairs)} pairs, ${running(this.ladders)} ladders, ${this.stops.filter((stop) => stop.status === "armed").length} exchange stops, ${this.guardWatch.length} guarded markets`,
-      `markets: ${this.markets.length} simulated · fills this session: ${this.fills.length} · orders sent: ${this.ordersSent}`,
+      `markets: ${this.markets.length} simulated`,
     ].join("\n");
   }
 

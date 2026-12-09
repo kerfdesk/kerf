@@ -974,7 +974,7 @@ fn weight_since(
 /// exchange for the same account. The second asks for no market, no role, no approval and no fee
 /// tier again - it has them from the first - and still reads what a LIVE start must: the open
 /// orders and the account of every dex. It trades at once. The two starts together stay far
-/// under the address's 1200 a minute, and the funding history is no part of either (only the
+/// under the IP address's 1200 a minute, and the funding history is no part of either (only the
 /// perp of the carry this test's helper previews is read, once a core).
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn the_second_core_of_a_process_does_not_read_the_exchange_again() {

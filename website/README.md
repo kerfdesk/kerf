@@ -2,7 +2,11 @@
 
 The product site for KERF: the product page and `/demo`, the interactive sandbox. Vite + React +
 TypeScript + Tailwind CSS, built to a fully static `dist/`. Neither page makes a network request
-of its own: no web fonts, CDNs, analytics or remote images. The product page uses the terminal's
+of its own: no web fonts, CDNs or remote images, and no analytics code in this repository. The
+published site does measure page views and load times: Cloudflare Web Analytics is switched on
+for the site in Cloudflare, which adds its script to the HTML at its edge (no cookies; see "The
+Content-Security-Policy" below). That is the website only: the KERF application has no
+telemetry and loads nothing from this site. The product page uses the terminal's
 design tokens (`ui/tailwind.config.js`, `ui/src/index.css`) and the same logo; the sandbox is
 the terminal's interface itself.
 
@@ -41,17 +45,19 @@ at a Cloudflare Pages preview deployment.
 | `tests/demo.test.mjs` | What `/demo` may load and what the build must leave in `dist/`; that `demo.css` has both of the chart's texts, read from `ui/src/chartView.ts`; the files and markers of the desk that the sandbox and the product page's feature list rely on, and the sentences of `Capabilities.tsx` checked against the desk's own tables. |
 | `tests/home-features.test.mjs` | The six cards and their folds (by click and by keyboard), the layout at 1920x1080, 1440x900, 768x1024 and 390x844 (no horizontal scroll, code blocks inside the screen or scrolling in their own box, the first card on the first screen, text of 14 px and up on a phone), the links into `/docs`, the Copy buttons, the words of the page (BSL 1.1, no GPL, no "open source", no banned word, no long dash), the flags, the MCP block and the labels against the sources of the release, and a clean network log. `KERF_SITE_DIST=<folder>` runs it against a build made with `vite build --outDir <folder>`. |
 | `tests/site-audit.test.mjs`, `tests/desk-walk.mjs` | The built site served with `public/_headers` and loaded in headless Chrome, and the walk of the sandbox (see below). Run after `npm run build`. |
+| `tests/referrer.test.mjs` | What the site a visitor goes on to is told: this website's origin and nothing more. The header of `public/_headers`, the `<meta name="referrer">` of the three pages and the `rel` of every outbound link, then a click on a link of each built page in headless Chrome with the `Referer` read at another local origin. Run after `npm run build`. |
 | `public/_headers` | Cloudflare Pages headers: the CSP, the other security headers, cache rules. |
 | `public/media/` | The four terminal screenshots (`*.webp` at 1920x1080, `*-960.webp` for small screens). |
 
 Before a release, check in `src/config.ts`: `GITHUB_REPO_URL`, `VERSION`, `RELEASE_STATUS` (what
-was run for that release and where it stops; for v1.1.0 that is the live runs of 1.0.0 (Hyperliquid Testnet,
-paper mode on mainnet data and runs with real funds on mainnet on a small account) and, said apart, that what
-1.1.0 added was tested against the paper engine, a local mock exchange and the browser sandbox and has not been
-run with real orders) and
+that release is, in a sentence or two; it is written for one version and names the version itself, not
+through `VERSION`, so `tests/demo.test.mjs` fails after a version bump until it is written again; for v1.2.2
+it is where its acceptance run on mainnet stands) and
 `METRICS` (from `kerf bench` and the test suite of that release). The lines of `METRICS` that
-change with every build (the binary size, the test count, the fuzz steps) end with `// FINAL`:
-set them, and the version in the comment above `METRICS`, from the last build. The page and this
+change with every build (the test count, the fuzz steps) end with `// FINAL`:
+set them, and the version in the comment above `METRICS`, from the last build. The binary's size is
+not in `METRICS` until it is measured on the artifacts `release.yml` publishes (`binarySizeBytes` and
+`binarySizeMib`, together; a local build's size is not entered). The page and this
 file quote none of these numbers themselves; the components read them from `METRICS`. The first
 screen and the Security section no longer print the binary size, the test count or the fuzz steps
 (they were values of an earlier release): the page prints only what the code of the release shows.
@@ -121,7 +127,8 @@ under the real policy.
 `tests/site-audit.test.mjs` serves `dist/` as Cloudflare Pages does (`public/_headers` applied, `/demo` and
 `/demo/` mapped) and loads `/`, `/demo`, `/demo/` and `/demo?seed=42&frozen=1&walk=1` in headless Chrome. It records
 every request, every Content-Security-Policy violation and every console error, and asks for no request to any host
-but that server, none violated and none logged. The last address is walked by `tests/desk-walk.mjs` with the page's
+but that server, none violated and none logged (this is the build itself: the analytics script Cloudflare adds to the
+published pages is not in `dist/`; see "The Content-Security-Policy"). The last address is walked by `tests/desk-walk.mjs` with the page's
 clock held (`frozen=1`), so a price does not move between a read and a click. The walk covers: the chart moved and
 traded on, the partial closes and Chase Exit, the order ticket (its four groups, the summary above the one action
 that names the same size and follows the side, the fee line saying its builder fee is simulated, the closes only in the
@@ -143,9 +150,23 @@ keeps that width and scrolls sideways inside its frame; the strip above it says 
 
 ## The Content-Security-Policy
 
-`public/_headers` sets `default-src 'none'` with `script-src 'self' 'wasm-unsafe-eval'`,
-`style-src 'self'`, `img-src 'self' data:`, `font-src 'self'` and `connect-src 'none'`. For the
-page to work under it:
+`public/_headers` sets `default-src 'none'` with
+`script-src 'self' 'wasm-unsafe-eval' https://static.cloudflareinsights.com`, `style-src 'self'`,
+`img-src 'self' data:`, `font-src 'self'` and
+`connect-src 'self' https://cloudflareinsights.com`. For the page to work under it:
+
+- the two Cloudflare hosts are there for Cloudflare Web Analytics and for nothing else. The
+  script is not in this repository: with Web Analytics switched on for the site in Cloudflare,
+  Cloudflare adds `<script type="module" src="https://static.cloudflareinsights.com/beacon.min.js/...">`
+  to every HTML page at its edge. The script reports to `/cdn-cgi/rum` on the site's own origin
+  (which is why `connect-src` has `'self'`; before v1.2.2 it was `'none'`), or to
+  `cloudflareinsights.com` where a page is not proxied. Until v1.2.2 the policy refused the
+  script, and every page of the published site logged that refusal in the console.
+  `tests/analytics-csp.test.mjs` serves the built pages the way the edge does, with that tag
+  added and `/cdn-cgi/rum` answered, and sees the script run and report with no violation,
+  while a script or a connection of any other host is still refused. No test loads the real
+  script: `dist/` holds no analytics code, which is why the other tests still find no request to
+  another host. Switch Web Analytics off in Cloudflare and the two hosts can go again;
 
 - `'wasm-unsafe-eval'` is in `script-src` and nowhere else. The sandbox runs KERF Script with the
   same engine as the desk, built to WebAssembly (`ui/src/demo/scriptWasm.ts`), and the browser may
@@ -161,7 +182,13 @@ page to work under it:
 - `vite.config.ts` turns off the module-preload polyfill and asset inlining;
 - every image and font must be a file in this folder.
 
-Outbound links (GitHub, releases) are plain `<a rel="noreferrer noopener">`.
+Outbound links (GitHub, releases) are plain `<a rel="noopener">`. The site a visitor goes on to is
+told where they came from as the origin only, `https://kerfdesk.app/`: `Referrer-Policy:
+strict-origin-when-cross-origin` in `public/_headers` (and the same `<meta name="referrer">` in the
+three pages) never sends the path or the query, and sends nothing to a site that is not https.
+That is what lets the releases page count this website as a source. The demo's `Report bug` link
+keeps `rel="noopener noreferrer"`, as in the application: it sends no source at all.
+`tests/referrer.test.mjs` holds both in a real browser.
 
 ## Deploy to Cloudflare Pages
 

@@ -36,7 +36,7 @@ const SCALPS = "0x035605fc2f24d65300227189025e90a0d947f16c";
 const CARRY = "0x1111111111111111111111111111111111111111";
 
 const desk = (address, over = {}) => ({ address, name: "", shown: false, account: address, network: "mainnet", exec_mode: "paper", active: 0, account_value: 1000, upnl: 0, positions: [], copy_lead: false, ws_connected: true, ...over });
-const feed = (...desks) => ({ desks, copy: null, max_desks: 8 });
+const feed = (...desks) => ({ desks, copy: null, max_desks: 3, max_desks_why: "each desk holds 3 of the 10 WebSocket connections Hyperliquid allows one IP address" });
 const saved = (...pairs) => pairs.map(([name, address]) => ({ name, address }));
 const config = (leader, ...followers) => ({ leader, followers: followers.map(([address, enabled = true]) => ({ address, sizing: { mode: "fixed", value: 1 }, enabled })), slippage_bps: 30 });
 
