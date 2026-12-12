@@ -4,20 +4,25 @@
 
 import { createCell } from "./prefs";
 
-/** `mode`: choose Paper or a wallet; `address`: paste the public address; `approve`: approve the trade-only agent. */
-export type WizardStep = "mode" | "address" | "approve";
+/**
+ * `mode`: choose Paper or a wallet; `address`: paste the public address; `approve`: approve the trade-only agent; `live`: the last check before mainnet LIVE (two ticks and the
+ * word LIVE), which a desk that is connected already and only goes PAPER -> LIVE opens on directly.
+ */
+export type WizardStep = "mode" | "address" | "approve" | "live";
 
 export interface WizardState {
   open: boolean;
   /** the step the wizard opens on; the wizard itself moves on from there */
   step: WizardStep;
+  /** the last check: switch to LIVE in the same call (the way in from the top bar and the palette); false opens the mainnet lock alone and leaves the desk in PAPER (Setup's Advanced switch) */
+  goLive: boolean;
 }
 
-export const wizardCell = createCell<WizardState>({ open: false, step: "mode" });
+export const wizardCell = createCell<WizardState>({ open: false, step: "mode", goLive: true });
 
 /** Opens the wizard. Without a step it opens on the first one that is not done (the wizard decides: see `firstOpenStep` there). */
-export function openConnectWizard(step?: WizardStep): void {
-  wizardCell.set({ open: true, step: step ?? "mode" });
+export function openConnectWizard(step?: WizardStep, options?: { goLive?: boolean }): void {
+  wizardCell.set({ open: true, step: step ?? "mode", goLive: options?.goLive ?? true });
 }
 
 export function closeConnectWizard(): void {

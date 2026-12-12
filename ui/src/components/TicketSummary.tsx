@@ -1,11 +1,12 @@
 // The order ticket's fixed parts: the label of a group of its form, and the summary block in the foot
 // right above the action button. The summary is always there and always the same height, whatever
 // the form holds: the margin, the risk and the fee edge each keep their line (the button names the
-// size), and the answer of the exchange to a press is laid over the block instead of pushing the
-// button down. The numbers are src/ticket.ts.
+// size), and the answer of the exchange to a press stands above the block in a box of its own that takes its own
+// room (the form above scrolls to give it, the block and the button are never covered). The numbers are src/ticket.ts.
 
 import type { ReactNode } from "react";
 import { cx } from "../format";
+import { MARGIN_TIP } from "../glossary";
 import { useStore } from "../store";
 import { feeLine, feeLineText, fmtBpsSigned, fmtMoneySigned, priceTone, ticketRisk, type FeeEdge, type SavingsFigures, type TicketMargin, type TicketStop } from "../ticket";
 import { roundedEquity, usableEquity } from "../unifiedAccount";
@@ -55,7 +56,7 @@ export interface SummaryInput {
 
 /**
  * The summary: MARGIN, RISK and the fee line (the action button names the size). `refusal`: what the exchange or the core answered to the last
- * press of the action button, laid over the block until the form changes or it is closed (an order that cannot be sent is said under the button
+ * press of the action button, in a box above the block until the form changes or it is closed (an order that cannot be sent is said under the button
  * instead, and the button is off). `compact`: for a panel too short for the whole block: the fee line is one line.
  */
 export function TicketSummary(props: { input: SummaryInput; refusal: string; onDismiss: () => void; compact?: boolean }) {
@@ -70,10 +71,25 @@ export function TicketSummary(props: { input: SummaryInput; refusal: string; onD
   // the stop in the form's own words after the figure, unless the figure is a warning (a stop that is not attached): then the warning takes the room and wraps
   const words = risk.usd != null && input.stopWords !== "" && risk.tone !== "warn";
   return (
-    <div className="relative" data-ticket-summary={props.compact ? "compact" : "full"}>
-      <div className="num rounded-ctl border border-line bg-ink-900 px-2 py-1.5 text-2xs leading-4" aria-hidden={props.refusal ? true : undefined}>
-        <div className="grid grid-cols-[44px_minmax(0,1fr)] gap-x-2 font-medium">
-          <span className="label leading-4">Margin</span>
+    <div className="space-y-1.5" data-ticket-foot-stack>
+      {props.refusal && (
+        // above the summary, in the flow: the foot grows by this box's height and the form above it gives the room, so the margin, the risk and
+        // the fees stay readable under the message. A long answer scrolls inside its box (it never takes the form's whole height).
+        <div data-error-line role="alert" className="flex max-h-[84px] gap-2 overflow-y-auto break-words rounded-ctl border border-ask/60 bg-ask-bg px-2 py-1.5 text-read text-ask">
+          <div className="min-w-0 flex-1">
+            {first}
+            {rest.length > 0 && <div className="mt-0.5 whitespace-pre-line text-read opacity-80">{rest.join("\n")}</div>}
+          </div>
+          <button type="button" className="shrink-0 self-start px-1 text-read leading-4 text-ask/80 hover:text-ask" onClick={props.onDismiss} aria-label="Close the message" title="Close the message">
+            ×
+          </button>
+        </div>
+      )}
+      <div data-ticket-summary={props.compact ? "compact" : "full"} className="num rounded-ctl border border-line bg-ink-900 px-2 py-1.5 text-read leading-4">
+        <div className="grid grid-cols-[44px_minmax(0,1fr)] gap-x-1.5 font-medium">
+          <span className="label leading-4" title={MARGIN_TIP}>
+            Margin
+          </span>
           <span data-summary="margin" className={cx("truncate", TONE[input.margin.tone])} title={input.margin.title}>
             {input.margin.text}
           </span>
@@ -88,7 +104,7 @@ export function TicketSummary(props: { input: SummaryInput; refusal: string; onD
         </div>
         <div data-summary="fees" data-fee-tone={fee?.tone ?? "none"} className={cx("mt-1 overflow-hidden border-t border-line pt-1", props.compact ? "h-[21px]" : "h-[37px]")} title={input.edge ? `${feeLineText(input.edge)}\nPriced with ${tier}${input.simulated ? "; the builder fee is simulated in paper mode" : ""}. The fee edge of a maker fill over a taker fill of the same size, before the spread a taker also pays.${input.edge.spotBuy ? " Builder codes do not apply to the buying side of a spot pair." : ""}` : undefined}>
           {fee && props.compact ? (
-            <div className="flex min-w-0 items-baseline gap-2">
+            <div className="flex min-w-0 items-baseline gap-1.5">
               <span className="label w-[44px] shrink-0 leading-4">Fees</span>
               {/* the result whole; the rates after it only when the line has room for all of them (a second flex line is cut off), never half a number */}
               <span className="flex h-4 min-w-0 flex-1 flex-wrap gap-x-1.5 overflow-hidden leading-4" data-fee-compact>
@@ -100,9 +116,11 @@ export function TicketSummary(props: { input: SummaryInput; refusal: string; onD
             </div>
           ) : fee ? (
             <>
-              <div className="flex min-w-0 items-baseline gap-2">
+              <div className="flex min-w-0 items-baseline gap-1.5">
                 <span className="label w-[44px] shrink-0 leading-4">Fees</span>
-                <span className="min-w-0 truncate text-fg-dim">{fee.cost}</span>
+                <span className="min-w-0 truncate text-fg-dim" title={fee.cost}>
+                  {fee.cost}
+                </span>
               </div>
               <div className="flex min-w-0 items-baseline justify-between gap-2">
                 <span className="shrink-0 whitespace-nowrap text-fg-dim">{fee.versus}</span>
@@ -110,26 +128,13 @@ export function TicketSummary(props: { input: SummaryInput; refusal: string; onD
               </div>
             </>
           ) : (
-            <div className="flex min-w-0 items-baseline gap-2">
+            <div className="flex min-w-0 items-baseline gap-1.5">
               <span className="label w-[44px] shrink-0 leading-4">Fees</span>
-              <span className="text-fg-faint">Waiting for the account's fee rates.</span>
+              <span className="text-fg-faint">Waiting for your fee rates.</span>
             </div>
           )}
         </div>
       </div>
-      {props.refusal && (
-        // over the summary, in its box: the action button under it does not move when a press is refused
-        <div data-error-line role="alert" className="absolute inset-0 flex gap-2 overflow-y-auto break-words rounded-ctl border border-ask/60 bg-[#1c0f12] px-2 py-1.5 text-xs text-ask">
-          {/* centred in the box the summary has, and from the top when it is longer than the box */}
-          <div className="my-auto min-w-0 flex-1">
-            {first}
-            {rest.length > 0 && <div className="mt-0.5 whitespace-pre-line text-2xs opacity-80">{rest.join("\n")}</div>}
-          </div>
-          <button type="button" className="shrink-0 self-start px-1 text-sm leading-4 text-ask/80 hover:text-ask" onClick={props.onDismiss} aria-label="Close the message" title="Close the message and show the summary again">
-            ×
-          </button>
-        </div>
-      )}
     </div>
   );
 }
@@ -156,19 +161,19 @@ export function SavingsSplit(props: { title: string; /** where the benchmark is 
       <div className="mt-1 space-y-0.5">
         <div className="flex items-baseline justify-between gap-2" title="Fee Saved: the maker fee against the taker fee on what filled, net of the builder fee. The guaranteed part: it does not depend on where the market went.">
           <span className="label whitespace-nowrap">Fee Saved</span>
-          <span data-savings-fee className={cx("num text-xl font-bold leading-none", SAVINGS_TONE[fee])}>
+          <span data-savings-fee className={cx("num text-hero font-bold leading-none", SAVINGS_TONE[fee])}>
             {filled ? fmtMoneySigned(figures.feeUsd) : "$0.00"}
           </span>
         </div>
         <div className="flex items-baseline justify-between gap-2" title={`Price vs Arrival: the fill price against what a market taker would have paid at ${props.benchmark}. It is the market's drift while the order waited, and can be either sign: it is not a saving.`}>
           <span className="label whitespace-nowrap">Price vs Arrival</span>
-          <span data-savings-price className={cx("num text-xl font-bold leading-none", SAVINGS_TONE[price])}>
+          <span data-savings-price className={cx("num text-hero font-bold leading-none", SAVINGS_TONE[price])}>
             {filled ? fmtMoneySigned(figures.priceUsd) : "$0.00"}
           </span>
         </div>
       </div>
-      <div data-savings-net className="num mt-1 text-2xs text-fg-faint" title="The two figures added: Fee Saved plus Price vs Arrival">
-        {filled ? `net ${fmtMoneySigned(figures.netUsd)} · ${fmtBpsSigned(figures.netBps)}` : "waiting for the first fill"}
+      <div data-savings-net className="num mt-1 text-read text-fg-faint" title="The two figures added: Fee Saved plus Price vs Arrival">
+        {filled ? `net ${fmtMoneySigned(figures.netUsd)} · ${fmtBpsSigned(figures.netBps)}` : "No fills yet"}
       </div>
       {props.footer}
     </div>
@@ -188,17 +193,17 @@ export function SavingsLine(props: { figures: SavingsFigures; benchmark: string;
     <div className={cx("flex min-w-0 flex-wrap items-center gap-x-4 gap-y-0.5 px-3 py-0.5", props.className)} data-savings-line>
       <span className="flex items-baseline gap-1.5 whitespace-nowrap" title="Fee Saved: the maker fee against the taker fee on what filled, net of the builder fee. The guaranteed part: it does not depend on where the market went.">
         <span className="label">Fee Saved</span>
-        <span data-savings-fee className={cx("num text-xs font-bold", SAVINGS_TONE[fee])}>
+        <span data-savings-fee className={cx("num text-read font-bold", SAVINGS_TONE[fee])}>
           {filled ? fmtMoneySigned(figures.feeUsd) : "$0.00"}
         </span>
       </span>
       <span className="flex items-baseline gap-1.5 whitespace-nowrap" title={`Price vs Arrival: the fill price against what a market taker would have paid at ${props.benchmark}. It is the market's drift while the order waited, and can be either sign: it is not a saving.`}>
         <span className="label">Price vs Arrival</span>
-        <span data-savings-price className={cx("num text-xs font-bold", SAVINGS_TONE[price])}>
+        <span data-savings-price className={cx("num text-read font-bold", SAVINGS_TONE[price])}>
           {filled ? fmtMoneySigned(figures.priceUsd) : "$0.00"}
         </span>
       </span>
-      <span data-savings-net className="num whitespace-nowrap text-2xs text-fg-faint" title="The two figures added: Fee Saved plus Price vs Arrival">
+      <span data-savings-net className="num whitespace-nowrap text-read text-fg-faint" title="The two figures added: Fee Saved plus Price vs Arrival">
         {filled ? `net ${fmtMoneySigned(figures.netUsd)} · ${fmtBpsSigned(figures.netBps)}` : "no fill"}
       </span>
       {props.right && <span className="ml-auto">{props.right}</span>}

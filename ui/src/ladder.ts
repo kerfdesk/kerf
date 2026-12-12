@@ -7,6 +7,7 @@
 import type { ChartLevel, GridInfo, LevelMove } from "./chart";
 import { ladderShiftBody } from "./chartTrade.ts";
 import { fmtCompact } from "./format.ts";
+import { ownLabel } from "./shareMode.ts";
 import type { Ladder, Profile } from "./types";
 
 /** The core's limits on the number of orders of one grid. */
@@ -74,7 +75,7 @@ export function ladderLevels(coin: string, ladders: readonly Ladder[] | undefine
       if (i === 0) levels.push({ px, label: `LADDER #${ladder.id} START`, tone: "ladder", move: { kind: "ladder_start", oid: ladder.id, long: ladder.is_buy, other: bounds.end, grid, size }, placement: "exchange" });
       else if (i === last) levels.push({ px, label: `LADDER #${ladder.id} END`, tone: "ladder", move: { kind: "ladder_end", oid: ladder.id, long: ladder.is_buy, other: bounds.start, grid, size }, placement: "exchange" });
       // the order's own id names the line (a level not on the book yet has none: the grid's id and its place)
-      else levels.push({ px, label: `$${fmtCompact(level.usd)}`, tone: "ladder", thin: true, move: { kind: "ladder_level", oid: level.oid ?? -(ladder.id * 100 + i), long: ladder.is_buy, grid, size }, placement: "exchange" });
+      else levels.push({ px, label: ownLabel(`LADDER #${ladder.id}`, `$${fmtCompact(level.usd)}`, true), tone: "ladder", thin: true, move: { kind: "ladder_level", oid: level.oid ?? -(ladder.id * 100 + i), long: ladder.is_buy, grid, size }, placement: "exchange" });
     });
   }
   return levels;

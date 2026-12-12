@@ -2,6 +2,7 @@
 
 import { useSyncExternalStore } from "react";
 import { ownsCandles } from "./chart";
+import { parseHistory, type FeedWait } from "./chartLoad";
 import type { StopDraft } from "./components/stops";
 import { SLOW_KEYS, applyCoreCrash, createLane, isCrashMode, isSlowKey, onCrashChange, startFrameWatch } from "./crashMode";
 import { parseDesks } from "./desks";
@@ -12,8 +13,11 @@ import { emptyTape, tapeAppend, tapeInit, type Tape } from "./tape";
 import { DEFAULT_TOXICITY, type ToxicityForm } from "./toxicity";
 import { emptyVolume, volumeAppend, volumeInit, type VolumeProfile } from "./volume";
 import { TAKEOVER_ROUTE, isViewOnlyAnswer, parseUiSessions, sessionRole, viewOnlyText, withConnection, type SessionRole, type UiSessions } from "./sessions";
+import { receiveTheme } from "./theme/themeStore";
+import { rememberNames } from "./shareTerms";
 import { toast } from "./toast";
 import { mergeXray } from "./xray";
+import { receiveTopTraders } from "./topTradersCell";
 import type { Book, Candle, CandleInterval, CrashModeView, Cvd, DesksFeed, Extensions, Hello, Market, PairKind, PairPoint, PulsePoint, Radar, RuleHit, RulesView, SliceMode, State, TapePrint, Xray } from "./types";
 
 /**
@@ -23,9 +27,16 @@ import type { Book, Candle, CandleInterval, CrashModeView, Cvd, DesksFeed, Exten
  */
 export type DeskSocket = Pick<WebSocket, "onopen" | "onclose" | "onmessage"> & { close?: () => void };
 
+/** What a request to the core comes back with: the status and the JSON body, and the headers when the transport has them (the MCP session id is one). */
+export interface TransportAnswer {
+  status: number;
+  json(): Promise<unknown>;
+  headers?: { get(name: string): string | null };
+}
+
 export interface DeskTransport {
   socket(url: string): DeskSocket;
-  fetch(path: string, init?: RequestInit): Promise<{ status: number; json(): Promise<unknown> }>;
+  fetch(path: string, init?: RequestInit): Promise<TransportAnswer>;
 }
 
 const transport: DeskTransport = (globalThis as { __KERF_TRANSPORT__?: DeskTransport }).__KERF_TRANSPORT__ ?? {
@@ -43,7 +54,7 @@ const PULSE_KEEP = 1200; // 5 minutes at 4 samples per second
 // same bound as the engine
 const CANDLES_KEEP = 360;
 
-export interface CandleFeed {
+export interface CandleFeed extends FeedWait {
   coin: string;
   interval: CandleInterval;
   items: Candle[];
@@ -499,6 +510,10 @@ function connect() {
         if (fresh && snapshot.candles.coin) postCandleWatch(snapshot.candles.coin, snapshot.candles.interval).catch(() => {});
         break;
       }
+      case "theme":
+        // the desk's look (kerf-theme.toml): applied at once, in every window; a core without the feature never sends it
+        receiveTheme(message);
+        break;
       case "markets": {
         const markets = message.markets as Market[];
         set({ markets, marketByCoin: new Map(markets.map((m) => [m.coin, m])) });
@@ -598,6 +613,10 @@ function connect() {
       case "xray":
         set({ xray: mergeXray(snapshot.xray, message as unknown as Xray) });
         break;
+      case "top_traders":
+        // Top traders (opt-in, X-Ray): the view has a cell of its own (src/topTradersCell.ts), so the page's store does not change for it
+        receiveTopTraders(message);
+        break;
       case "rules": {
         // the push is the answer of `GET /api/rules` with its message tag
         const { t: _tag, ...view } = message;
@@ -627,7 +646,8 @@ function connect() {
       case "candles_init":
         // another tab's chart: every tab hears every chart's history
         if (!ownsCandles(snapshot.candles, message)) break;
-        set({ candles: { coin: message.coin as string, interval: (message.interval as CandleInterval) ?? "1m", items: ((message.candles as Candle[]) ?? []).slice(-CANDLES_KEEP) } });
+        // what the core says of the history (loading, answered, failed) is what tells an empty chart from a waiting one
+        set({ candles: { coin: message.coin as string, interval: (message.interval as CandleInterval) ?? "1m", items: ((message.candles as Candle[]) ?? []).slice(-CANDLES_KEEP), ...parseHistory(message), asked: snapshot.candles.asked } });
         break;
       case "candle": {
         // the candle being built, and the one before it so a close between two pushes is kept
@@ -773,7 +793,13 @@ function postCandleWatch(coin: string | null, interval: CandleInterval): Promise
 /** `null` as the coin stops the feed */
 export function watchCandles(coin: string | null, interval: CandleInterval) {
   if (!coin) set({ candles: { coin: "", interval, items: [] } });
-  else if (snapshot.candles.coin !== coin || snapshot.candles.interval !== interval) set({ candles: { coin, interval, items: [] } });
+  else if (snapshot.candles.coin !== coin || snapshot.candles.interval !== interval) set({ candles: { coin, interval, items: [], history: "loading", asked: Date.now() } });
+  return postCandleWatch(coin, interval);
+}
+
+/** The chart's history is asked for again (Retry): the chart is back to loading, and the time it has to answer starts over. */
+export function retryCandles(coin: string, interval: CandleInterval) {
+  set({ candles: { coin, interval, items: [], history: "loading", asked: Date.now() } });
   return postCandleWatch(coin, interval);
 }
 
@@ -1154,7 +1180,7 @@ export function reconnectNow(): void {
  */
 async function request<T>(path: string, init?: RequestInit): Promise<T> {
   if (engineQuit) throw new Error(ENGINE_QUIT);
-  let payload: { ok: boolean; data?: T; error?: unknown };
+  let payload: { ok: boolean; data?: T; error?: unknown; code?: unknown };
   let status = 0;
   try {
     const response = await transport.fetch(path, withConnection(path, init, connectionId, isPopWindow()));
@@ -1170,8 +1196,11 @@ async function request<T>(path: string, init?: RequestInit): Promise<T> {
       viewOnlyToldAt = Date.now();
       toast(viewOnlyText(text), "warn", "View-only window");
     }
-    throw new Error(explain(text || `HTTP ${status}`));
+    // the refusal's own code, status and words ride on the error: the proposals' confirm tells `expired` from `refused` by the code and says the core's words, whatever hint `explain` put in front of them
+    throw Object.assign(new Error(explain(text || `HTTP ${status}`)), { code: typeof payload.code === "string" ? payload.code : undefined, status, raw: text });
   }
+  // the names of the person's accounts in an answer join what share mode hides (src/shareTerms.ts)
+  rememberNames(path, payload.data);
   return payload.data as T;
 }
 
@@ -1201,12 +1230,17 @@ export function get<T = unknown>(path: string): Promise<T> {
   return request<T>(path);
 }
 
+/** DELETE on the core (the theme file's reset); rejects like `post` */
+export function del<T = unknown>(path: string): Promise<T> {
+  return request<T>(path, { method: "DELETE" });
+}
+
 /**
  * A request to something that is not one of the desk's own routes and answers in its own way (the MCP
  * endpoint speaks JSON-RPC, not `{ ok, data }`): the answer as it comes, through the same transport as
  * every other call, so the sandbox's simulated core can answer it too and nothing leaves the page there.
  */
-export function rawRequest(path: string, init?: RequestInit): Promise<{ status: number; json(): Promise<unknown> }> {
+export function rawRequest(path: string, init?: RequestInit): Promise<TransportAnswer> {
   return transport.fetch(path, init);
 }
 

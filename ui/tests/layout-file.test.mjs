@@ -1,12 +1,14 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
+import { parseCells } from "../src/chart.ts";
 import { FILE_FORMAT, buildFile, copyName, fileNameFor, fileText, planImport, readImport } from "../src/layoutFile.ts";
 import { MAX_FILE_BYTES, MAX_LAYOUT_BYTES, captureLayout } from "../src/layouts.ts";
 import { presetWorkspace } from "../src/workspaceTree.ts";
 
 const NOW = 1_795_900_000_000;
 const view = (extra = {}) => ({ tab: "smart", coin: "BTC", chartMode: "candles", chartLayout: "1", interval: "5m", cells: [], bottomTab: "positions", bottomHeight: "standard", marketTab: "crypto", favorites: false, domView: "dom", ...extra });
-const layoutOf = (name) => ({ name, layout: JSON.parse(JSON.stringify(captureLayout(view({ workspace: presetWorkspace("orderflow") })))) });
+// a layout as the page captures it: its charts hold the three cells the page always keeps (a file is written from the allow-list, which reads the cells the way the page does)
+const layoutOf = (name) => ({ name, layout: JSON.parse(JSON.stringify(captureLayout(view({ cells: parseCells(""), workspace: presetWorkspace("orderflow") })))) });
 
 test("the file carries the mark, the time and each layout with its name, exactly as the core keeps it", () => {
   const items = [layoutOf("Flow"), layoutOf("Scalp")];

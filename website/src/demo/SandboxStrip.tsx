@@ -41,11 +41,11 @@ export function SandboxStrip() {
   };
   return (
     <div className="flex shrink-0 flex-wrap items-center gap-x-3 gap-y-1 border-b border-line bg-ink-900 px-3 py-1.5" role="note" aria-label="About this page">
-      <a href="/" className="btn btn-ghost shrink-0 px-2 py-0.5 text-2xs" title="Back to the KERF home page">
+      <a href="/" className="btn btn-sm btn-ghost shrink-0 px-2 text-read" title="Back to the KERF home page">
         &larr; kerfdesk.app
       </a>
       <p
-        className="order-last min-w-0 basis-full text-2xs font-semibold uppercase tracking-[0.16em] text-fg xl:order-none xl:flex-1 xl:basis-0"
+        className="order-last min-w-0 basis-full text-caption font-semibold uppercase tracking-[0.16em] text-fg xl:order-none xl:flex-1 xl:basis-0"
         title="The chart opens in a wow start: simulated Binance and Coinbase quotes for the Ghost line, Walls, Whale bubbles and a Live R:R box, all made up in this page. Add ?wow=0 to the address to start without them. The sandbox talks to no exchange and no wallet: the market, the fills and the account are computed in this page. The website itself measures page views and load times with Cloudflare Web Analytics, which sets no cookies; the KERF application has no telemetry."
       >
         {FACTS.join(" · ")}
@@ -53,13 +53,13 @@ export function SandboxStrip() {
       </p>
       <span className="flex shrink-0 items-center gap-2" data-sandbox-control>
         {note && (
-          <span className="text-2xs text-fg-faint" role="status" data-sandbox-note>
+          <span className="text-read text-fg-faint" role="status" data-sandbox-note>
             {note}
           </span>
         )}
         <button
           type="button"
-          className="btn shrink-0 px-2 py-0.5 text-2xs"
+          className="btn btn-sm shrink-0 px-2 text-read"
           onClick={simulate}
           title="A control of this sandbox, not of the desk: it books a simulated round trip that loses a few dollars on the paper account, so the Tilt Guard (Setup, Risk & Execution) has a losing trade to count"
           data-simulate-loss
@@ -68,14 +68,14 @@ export function SandboxStrip() {
         </button>
       </span>
       <span className="flex shrink-0 items-center gap-1" data-report-controls>
-        <a href={reportHref} target="_blank" rel="noopener noreferrer" className="btn btn-ghost shrink-0 px-2 py-0.5 text-2xs" title="Opens the bug form on GitHub with the version and the mode (Browser demo) filled in. Nothing else goes into the link." data-report-bug>
+        <a href={reportHref} target="_blank" rel="noopener noreferrer" className="btn btn-sm btn-ghost shrink-0 px-2 text-read" title="Opens the bug form on GitHub with the version and the mode (Browser demo) filled in. Nothing else goes into the link." data-report-bug>
           Report bug
         </a>
-        <button type="button" className="btn btn-ghost shrink-0 px-2 py-0.5 text-2xs" onClick={copyReport} title="Copies a report to paste into the bug form: version, mode, connection state, the last errors. Never keys, addresses or balances." data-copy-diagnostics>
+        <button type="button" className="btn btn-sm btn-ghost shrink-0 px-2 text-read" onClick={copyReport} title="Copies a report to paste into the bug form: version, mode, connection state, the last errors. Never keys, addresses or balances." data-copy-diagnostics>
           Copy diagnostics
         </button>
       </span>
-      <a href={RELEASES_URL} rel="noopener" className="btn btn-lime ml-auto shrink-0 px-2.5 py-0.5 text-2xs" title="The native binary: the same desk on live Hyperliquid data, with your own wallet">
+      <a href={RELEASES_URL} rel="noopener" className="btn btn-sm btn-lime ml-auto shrink-0 px-2.5 text-read" title="The native binary: the same desk on live Hyperliquid data, with your own wallet">
         Download KERF {VERSION}
       </a>
     </div>

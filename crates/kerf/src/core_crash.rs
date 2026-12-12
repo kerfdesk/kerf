@@ -468,7 +468,8 @@ fn is_market_data(event: &WsEvent) -> bool {
 pub(super) fn is_bulk(message: &CoreMsg) -> bool {
     match message {
         CoreMsg::Ws(m) | CoreMsg::WsCoarse(m) | CoreMsg::WsRadar(m) => is_market_data(&m.event),
-        CoreMsg::Reference(_) | CoreMsg::Pulse(_) => true,
+        // the live fills of the top traders wait with the market data, behind everything the desk does
+        CoreMsg::Reference(_) | CoreMsg::Pulse(_) | CoreMsg::TopLive => true,
         _ => false,
     }
 }

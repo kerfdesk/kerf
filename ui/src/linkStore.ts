@@ -80,6 +80,11 @@ export function setLinkChoice(panel: LinkPanel, choice: LinkChoice, shown: strin
   if (choice !== "blue" && choice !== "none" && next.markets[choice] !== before.markets[choice]) send({ kind: "market", color: choice, coin: next.markets[choice] as string });
 }
 
+/** A layout puts the chips of this window where the layout had them (the pop-outs keep their own). */
+export function setLinkState(state: LinkState) {
+  keep(state);
+}
+
 /**
  * A market chosen in a panel. Blue: the desk selects it. A colour: every panel of the colour follows, in
  * every window. No colour: the caller keeps it (the second chart's settings). Resolves with what it did.

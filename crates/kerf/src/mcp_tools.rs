@@ -1,17 +1,26 @@
 //! The tools of the MCP server (`crate::mcp`). Each one reads what the desk already has: the
 //! core's view of a market, the recording, X-Ray, the Execution Journal, the positions. None of
 //! them can place, change or cancel an order; `run_script_backtest` only runs a script over
-//! history.
+//! history. `propose_order` is the one that asks for something: it puts a proposal in the desk's
+//! queue, where it waits for a person to confirm it on the desk's own page (no tool, token or
+//! route of MCP can do that), `get_proposals` reads what became of an agent's own and
+//! `get_agent_scorecard` reads that agent's own row of the Agent Scorecard (never another's).
+//! `propose_theme` and `propose_layout` ask for a look of the desk the same way: the proposal is
+//! checked at the call as a person's own theme file or layout import would be, waits in the same
+//! queue, and a person previews and applies it on the desk's own page; neither carries an order.
 
 use serde_json::{json, Map, Value};
 
 use crate::api::Shared;
-use crate::core::ApiRequest;
-use crate::mcp::ToolSpec;
+use crate::core::{
+    ApiRequest, LookKind, LookParams, McpProposalOp, Origin, ProposalMethod, ProposalSource,
+    ProposeParams,
+};
+use crate::mcp::{Caller, ToolSpec};
 use hl_core::candles::Interval;
 use hl_core::now_ms;
 
-pub static TOOLS: [ToolSpec; 6] = [
+pub static TOOLS: [ToolSpec; 11] = [
     ToolSpec {
         name: "get_market_microstructure",
         title: "Market microstructure",
@@ -22,6 +31,9 @@ mark, oracle, funding and open interest. A market the desk does not follow yet i
 VPIN then needs about a minute of trades.",
         schema: schema_microstructure,
         backtest: false,
+        proposals: false,
+        creates: false,
+        look: false,
     },
     ToolSpec {
         name: "get_orderflow_profile",
@@ -32,6 +44,9 @@ profile (new longs, new shorts, longs closing, shorts closing by price). Compute
 not recording there is no data, and the coverage says so.",
         schema: schema_orderflow,
         backtest: false,
+        proposals: false,
+        creates: false,
+        look: false,
     },
     ToolSpec {
         name: "get_whale_activity",
@@ -41,6 +56,9 @@ CLOSE LONG / SHORT, FLIP, LIQUIDATION; 'est.' until the account was read again),
 liquidation prices, and the liquidation zones of the positions read. Only the accounts X-Ray read: not the whole market.",
         schema: schema_whales,
         backtest: false,
+        proposals: false,
+        creates: false,
+        look: false,
     },
     ToolSpec {
         name: "analyze_trade_journal",
@@ -49,6 +67,9 @@ liquidation prices, and the liquidation zones of the positions read. Only the ac
 expectancy, drawdown, the equity curve, the P&L by day and by market, and the execution quality (maker share, markouts).",
         schema: schema_journal,
         backtest: false,
+        proposals: false,
+        creates: false,
+        look: false,
     },
     ToolSpec {
         name: "get_portfolio_risk",
@@ -58,6 +79,9 @@ P&L, liquidation price and distance, its exchange stop and take-profit, what wor
 moved by -20% to +20%.",
         schema: schema_risk,
         backtest: false,
+        proposals: false,
+        creates: false,
+        look: false,
     },
     ToolSpec {
         name: "run_script_backtest",
@@ -67,6 +91,97 @@ answers the backtest: trades, net P&L after fees and funding, win rate, profit f
 only: it never places an order.",
         schema: schema_backtest,
         backtest: true,
+        proposals: false,
+        creates: false,
+        look: false,
+    },
+    ToolSpec {
+        name: "propose_order",
+        title: "Propose an order",
+        description: "Proposes one order to the person at the desk. It does NOT place it: the proposal waits in the desk's queue, the \
+person confirms or rejects it with one key on the desk's own page, and only a confirmed one is sent, through the same engines and \
+guards as an order typed by hand. It expires after ttl_seconds (5 to 300; the desk's own default, 45 s unless the person changed it) if nobody decides, and is cancelled by PAUSE \
+BOTS, CANCEL ALL and FLATTEN ALL. The desk's limits apply (by default $100 a proposal, $500 an hour, 10 waiting, one waiting per \
+market for you): a refusal names the limit. Methods: smart_maker (a passive order that follows the touch; stop_price attaches an \
+exchange stop), limit (a post-only order at limit_price) and chase_exit (a reduce-only passive close of part or all of a position: \
+side is the closing side, size_usd the part). The answer has the proposal id, its status (pending), when it expires and an estimate \
+of its fee and slippage. reason is shown to the person: plain words, at most 280 characters. Read get_proposals for what became of it.",
+        schema: schema_propose,
+        backtest: false,
+        proposals: true,
+        creates: true,
+        look: false,
+    },
+    ToolSpec {
+        name: "get_proposals",
+        title: "My proposals",
+        description: "The status of the proposals this agent made: pending, executed (the desk started the order, with its task id and \
+the fills so far), rejected, expired (nobody decided in time), cancelled (PAUSE BOTS, CANCEL ALL or FLATTEN ALL) or failed (the \
+desk's own guards refused it when the person confirmed). A theme or layout proposal (kind theme or layout) is pending, applied \
+(a layout also says the name it was saved as), rejected, expired, cancelled or refused (the desk's own checks refused it when the \
+person applied it, with the reason). Status only: an agent cannot confirm, reject, apply or change a proposal.",
+        schema: schema_proposals,
+        backtest: false,
+        proposals: true,
+        creates: false,
+        look: false,
+    },
+    ToolSpec {
+        name: "get_agent_scorecard",
+        title: "My scorecard",
+        description: "How this agent's proposals did, from the desk's own records: how many were proposed, confirmed (by a person or by the \
+PAPER auto-confirm), rejected, expired, cancelled or refused by a limit; how long decisions took; for the executed ones the volume, the \
+P&L after fees (realized, with what is still open marked to market and kept apart), the fees, the markouts 5 s and 30 s after each fill, \
+the slippage against the price at the proposal and the fill ratio; and for the ones that were not executed what the proposed size would \
+have been worth 30 s and 5 min after the decision (no fees, no slippage). Only this agent's own row, for one mode (PAPER and LIVE are never \
+added together) and range. A number that cannot be known is null. It reads; it does not trade.",
+        schema: schema_scorecard,
+        backtest: false,
+        proposals: true,
+        creates: false,
+        look: false,
+    },
+    ToolSpec {
+        name: "propose_theme",
+        title: "Propose a theme",
+        description: "Proposes a look for the desk (a theme) to the person at the desk. It does NOT change the look: the proposal waits in \
+the desk's queue, the person previews it on the page (a preview saves nothing) and applies it or rejects it, and only an applied \
+one is written, to kerf-theme.toml, through the same save as Setup > Appearance (the theme that was there is kept as \
+kerf-theme.toml.bak and one click puts it back). theme has the structure of the theme file: name, author, colors and chart (token \
+name -> #rgb, #rrggbb or #rrggbbaa), fonts (numbers, labels, headings: family, size_px, weight), shape, borders, panels (opacity), \
+background (a plain image file name that already sits in the config folder, with dim and blur_px: never a URL or a path) and \
+effects. The desk checks it as it checks a theme file and refuses at this call what a file would refuse, and also a key it does not \
+know (a file only leaves it out): the refusal names the key and why, and no proposal is made. Text is plain words: no < or >. It \
+expires after ttl_seconds (5 to 300; the desk's own default, 45 s unless the person changed it) if nobody decides, and is cancelled \
+by PAUSE BOTS, CANCEL ALL and FLATTEN ALL. One theme waits for you at a time; all the proposals waiting together are held to the \
+desk's limit. A theme is not an order: it never counts toward the dollar limits or your scorecard. reason is shown to the person: \
+plain words, at most 280 characters. Read get_proposals for what became of it.",
+        schema: schema_propose_theme,
+        backtest: false,
+        proposals: true,
+        creates: true,
+        look: true,
+    },
+    ToolSpec {
+        name: "propose_layout",
+        title: "Propose a layout",
+        description: "Proposes an arrangement of the desk (a layout: the panels and where they stand, the tab, the charts, the look \
+settings of a saved layout) to the person at the desk. It does NOT change the screen: the proposal waits in the desk's queue and the \
+person sees the panels it holds, applies it or rejects it; an applied one is saved as a NEW saved layout named after you and the \
+title you gave (never over another layout) and the person switches to it. layout is the layout member of one entry of a KERF layouts \
+export file (v is 1 or 2; a version 2 layout holds a workspace of panels), name is its short title (at most 40 characters). The \
+desk checks it as the page's import checks a layouts file and refuses at this call what the import refuses (no version, a newer \
+format, a workspace with more than 120 parts or 10 levels, more than 128 KiB): the refusal says why and no proposal is made. What \
+an import leaves out (a panel of a kind this desk does not have) is left out when it is applied, and script code is never taken. \
+Text is plain words: no < or >. It expires after ttl_seconds (5 to 300; the desk's own default, 45 s unless the person changed it) \
+and is cancelled by PAUSE BOTS, CANCEL ALL and FLATTEN ALL. One layout waits for you at a time. A layout is not an order and never \
+counts toward the dollar limits or your scorecard. reason is shown to the person: plain words, at most 280 characters. Read \
+get_proposals for what became of it.",
+        schema: schema_propose_layout,
+        backtest: false,
+        proposals: true,
+        creates: true,
+        look: true,
     },
 ];
 
@@ -113,6 +228,153 @@ fn schema_journal() -> Value {
         "properties": {
             "range": { "type": "string", "enum": ["session", "7d", "30d", "all"], "default": "30d" },
             "coin": { "type": "string", "description": "also answer this market's row of the per-market table" }
+        },
+        "additionalProperties": false
+    })
+}
+
+fn schema_propose() -> Value {
+    json!({
+        "type": "object",
+        "properties": {
+            "coin": { "type": "string", "description": "the market as Hyperliquid names it: BTC, ETH, HYPE, xyz:NVDA, kPEPE, HYPE/USDC" },
+            "side": { "type": "string", "enum": ["buy", "sell"], "description": "for chase_exit the closing side: sell closes a long, buy closes a short" },
+            "size_usd": { "type": "number", "exclusiveMinimum": 0, "description": "notional in USD, at least 10 and within the desk's limit per proposal; for chase_exit the part of the position to close (capped to the position, and not held to the dollar limits)" },
+            "method": { "type": "string", "enum": ["smart_maker", "limit", "chase_exit"], "default": "smart_maker" },
+            "limit_price": { "type": "number", "exclusiveMinimum": 0, "description": "only for method limit: the price of the post-only order (it must not cross the book)" },
+            "stop_price": { "type": "number", "exclusiveMinimum": 0, "description": "only for method smart_maker on a perp: an exchange stop for what it fills" },
+            "reason": { "type": "string", "maxLength": 280, "description": "why, in plain words: the person reads it before confirming" },
+            "ttl_seconds": { "type": "integer", "minimum": 5, "maximum": 300, "description": "how long the proposal waits for a person; left out: the desk's default" }
+        },
+        "required": ["coin", "side", "size_usd"],
+        "additionalProperties": false
+    })
+}
+
+/// The colours of a theme: a token name -> a colour in quotes.
+fn schema_theme_colors(what: &str) -> Value {
+    json!({
+        "type": "object",
+        "description": what,
+        "propertyNames": { "pattern": "^[a-z][a-z0-9-]{0,39}$" },
+        "additionalProperties": { "type": "string", "pattern": "^#([0-9a-fA-F]{3}|[0-9a-fA-F]{6}|[0-9a-fA-F]{8})$" },
+        "maxProperties": 128
+    })
+}
+
+fn schema_theme_font(what: &str) -> Value {
+    json!({
+        "type": "object",
+        "description": what,
+        "properties": {
+            "family": { "description": "a font name or a short list (1 to 4) such as [\"JetBrains Mono\", \"monospace\"]: letters, digits, spaces and hyphens", "oneOf": [{ "type": "string", "maxLength": 200 }, { "type": "array", "items": { "type": "string", "maxLength": 40 }, "minItems": 1, "maxItems": 4 }] },
+            "size_px": { "type": "number", "minimum": 9, "maximum": 20 },
+            "weight": { "type": "integer", "enum": [300, 400, 500, 600, 700, 800] }
+        },
+        "additionalProperties": false
+    })
+}
+
+fn schema_propose_theme() -> Value {
+    json!({
+        "type": "object",
+        "properties": {
+            "theme": {
+                "type": "object",
+                "description": "the theme, as the theme file holds it (see the tool's description); only these keys",
+                "properties": {
+                    "name": { "type": "string", "maxLength": 60 },
+                    "author": { "type": "string", "maxLength": 60 },
+                    "colors": schema_theme_colors("interface colours by token name, \"#rrggbb\""),
+                    "chart": schema_theme_colors("chart colours by name, \"#rrggbb\""),
+                    "fonts": {
+                        "type": "object",
+                        "properties": {
+                            "numbers": schema_theme_font("prices and sizes"),
+                            "labels": schema_theme_font("labels and buttons"),
+                            "headings": schema_theme_font("headings")
+                        },
+                        "additionalProperties": false
+                    },
+                    "shape": {
+                        "type": "object",
+                        "properties": {
+                            "radius_card_px": { "type": "number", "minimum": 0, "maximum": 16 },
+                            "radius_control_px": { "type": "number", "minimum": 0, "maximum": 16 },
+                            "gap_px": { "type": "number", "minimum": 0, "maximum": 16 }
+                        },
+                        "additionalProperties": false
+                    },
+                    "borders": {
+                        "type": "object",
+                        "properties": {
+                            "width_px": { "type": "number", "minimum": 0, "maximum": 3 },
+                            "color": { "type": "string", "pattern": "^#([0-9a-fA-F]{3}|[0-9a-fA-F]{6}|[0-9a-fA-F]{8})$" },
+                            "gradient": { "type": "array", "items": { "type": "string" }, "minItems": 2, "maxItems": 2 }
+                        },
+                        "additionalProperties": false
+                    },
+                    "panels": {
+                        "type": "object",
+                        "properties": { "opacity": { "type": "number", "minimum": 0.5, "maximum": 1 } },
+                        "additionalProperties": false
+                    },
+                    "background": {
+                        "type": "object",
+                        "properties": {
+                            "image": { "type": "string", "maxLength": 100, "description": "the file name of a png, jpg or webp that is in the config folder already: no folder, no URL" },
+                            "dim": { "type": "number", "minimum": 0, "maximum": 0.95 },
+                            "blur_px": { "type": "number", "minimum": 0, "maximum": 24 }
+                        },
+                        "additionalProperties": false
+                    },
+                    "effects": {
+                        "type": "object",
+                        "properties": { "animations": { "type": "boolean" }, "price_flash": { "type": "boolean" } },
+                        "additionalProperties": false
+                    }
+                },
+                "additionalProperties": false
+            },
+            "reason": { "type": "string", "maxLength": 280, "description": "why, in plain words: the person reads it before deciding" },
+            "ttl_seconds": { "type": "integer", "minimum": 5, "maximum": 300, "description": "how long the proposal waits for a person; left out: the desk's default" }
+        },
+        "required": ["theme"],
+        "additionalProperties": false
+    })
+}
+
+fn schema_propose_layout() -> Value {
+    json!({
+        "type": "object",
+        "properties": {
+            "layout": { "type": "object", "description": "the layout member of one entry of a KERF layouts export file: {\"v\": 2, \"tab\": ..., \"charts\": ..., \"workspace\": ...}; at most 128 KiB", "required": ["v"] },
+            "name": { "type": "string", "maxLength": 40, "description": "a short title for it, plain words; the saved layout is named after you and this title" },
+            "reason": { "type": "string", "maxLength": 280, "description": "why, in plain words: the person reads it before deciding" },
+            "ttl_seconds": { "type": "integer", "minimum": 5, "maximum": 300, "description": "how long the proposal waits for a person; left out: the desk's default" }
+        },
+        "required": ["layout"],
+        "additionalProperties": false
+    })
+}
+
+fn schema_proposals() -> Value {
+    json!({
+        "type": "object",
+        "properties": {
+            "id": { "type": "string", "description": "one proposal of this agent (default: the newest ones)" },
+            "limit": { "type": "integer", "minimum": 1, "maximum": 50, "default": 10 }
+        },
+        "additionalProperties": false
+    })
+}
+
+fn schema_scorecard() -> Value {
+    json!({
+        "type": "object",
+        "properties": {
+            "range": { "type": "string", "enum": ["session", "24h", "7d", "all"], "default": "7d", "description": "the proposals made in this desk's session, the last 24 hours, 7 days, or all the desk still holds (the last 300 finished)" },
+            "mode": { "type": "string", "enum": ["paper", "live"], "description": "default: the mode this desk runs in; PAPER and LIVE are never added together" }
         },
         "additionalProperties": false
     })
@@ -191,8 +453,113 @@ fn num_arg(args: &Value, key: &str, lo: f64) -> Result<Option<f64>, String> {
     }
 }
 
+/// The proposal an agent's arguments describe, checked for shape only: the desk's own checks
+/// (the market, the limits, the book) come when the core takes it.
+fn propose_params(args: &Value, caller: &Caller) -> Result<ProposeParams, String> {
+    only(
+        args,
+        &[
+            "coin",
+            "side",
+            "size_usd",
+            "method",
+            "limit_price",
+            "stop_price",
+            "reason",
+            "ttl_seconds",
+        ],
+    )?;
+    let coin = coin_arg(args, true)?.unwrap_or_default();
+    let is_buy = match args["side"].as_str() {
+        Some("buy") => true,
+        Some("sell") => false,
+        _ => return Err("side is buy or sell".into()),
+    };
+    let size_usd = num_arg(args, "size_usd", f64::MIN_POSITIVE)?.ok_or("size_usd is required")?;
+    let method = match &args["method"] {
+        Value::Null => ProposalMethod::SmartMaker,
+        Value::String(m) if m == "smart_maker" => ProposalMethod::SmartMaker,
+        Value::String(m) if m == "limit" => ProposalMethod::Limit,
+        Value::String(m) if m == "chase_exit" => ProposalMethod::ChaseExit,
+        _ => return Err("method is smart_maker, limit or chase_exit".into()),
+    };
+    let reason = match &args["reason"] {
+        Value::Null => String::new(),
+        Value::String(text) => text.clone(),
+        _ => return Err("reason is a text".into()),
+    };
+    Ok(ProposeParams {
+        origin: Origin {
+            source: ProposalSource::Mcp,
+            name: caller.client.clone(),
+        },
+        coin,
+        is_buy,
+        size_usd,
+        method,
+        limit_px: num_arg(args, "limit_price", f64::MIN_POSITIVE)?,
+        stop_px: num_arg(args, "stop_price", f64::MIN_POSITIVE)?,
+        reason,
+        ttl_s: match &args["ttl_seconds"] {
+            Value::Null => None,
+            _ => Some(int_arg(args, "ttl_seconds", 5, 300, 45)?),
+        },
+    })
+}
+
+/// The theme or layout an agent's arguments describe, checked for shape only: the desk's own checks
+/// (the validator of the theme file, the page's import of a layout) come when the core takes it.
+fn look_params(kind: LookKind, args: &Value, caller: &Caller) -> Result<LookParams, String> {
+    let key = match kind {
+        LookKind::Theme => "theme",
+        LookKind::Layout => "layout",
+    };
+    let payload = match &args[key] {
+        Value::Object(_) => args[key].clone(),
+        _ => {
+            return Err(format!(
+                "{key} is an object, shaped as the {} file holds it",
+                if kind == LookKind::Theme {
+                    "theme"
+                } else {
+                    "layouts export"
+                }
+            ))
+        }
+    };
+    let reason = match &args["reason"] {
+        Value::Null => String::new(),
+        Value::String(text) => text.clone(),
+        _ => return Err("reason is a text".into()),
+    };
+    let name = match &args["name"] {
+        Value::Null => None,
+        Value::String(text) if text.len() <= 400 => Some(text.clone()),
+        _ => return Err("name is a short text: the title of the layout".into()),
+    };
+    Ok(LookParams {
+        origin: Origin {
+            source: ProposalSource::Mcp,
+            name: caller.client.clone(),
+        },
+        kind,
+        name,
+        payload,
+        reason,
+        ttl_s: match &args["ttl_seconds"] {
+            Value::Null => None,
+            _ => Some(int_arg(args, "ttl_seconds", 5, 300, 45)?),
+        },
+    })
+}
+
 /// Runs a tool by name.
-pub async fn call(state: &Shared, name: &str, args: &Value) -> Result<Value, String> {
+pub async fn call(
+    state: &Shared,
+    name: &str,
+    args: &Value,
+    caller: &Caller,
+) -> Result<Value, String> {
     match name {
         "get_market_microstructure" => {
             only(args, &["coin", "levels"])?;
@@ -242,6 +609,77 @@ pub async fn call(state: &Shared, name: &str, args: &Value) -> Result<Value, Str
                 &["source", "coin", "interval", "bars", "inputs", "config"],
             )?;
             backtest(state, args).await
+        }
+        "propose_order" => {
+            let params = propose_params(args, caller)?;
+            core(
+                state,
+                ApiRequest::McpProposal(McpProposalOp::Propose(params)),
+            )
+            .await
+        }
+        "propose_theme" => {
+            only(args, &["theme", "reason", "ttl_seconds"])?;
+            let params = look_params(LookKind::Theme, args, caller)?;
+            core(
+                state,
+                ApiRequest::McpProposal(McpProposalOp::ProposeLook(params)),
+            )
+            .await
+        }
+        "propose_layout" => {
+            only(args, &["layout", "name", "reason", "ttl_seconds"])?;
+            let params = look_params(LookKind::Layout, args, caller)?;
+            core(
+                state,
+                ApiRequest::McpProposal(McpProposalOp::ProposeLook(params)),
+            )
+            .await
+        }
+        "get_proposals" => {
+            only(args, &["id", "limit"])?;
+            let id = match &args["id"] {
+                Value::Null => None,
+                Value::String(id) if !id.trim().is_empty() && id.len() <= 40 => {
+                    Some(id.trim().to_string())
+                }
+                _ => return Err("id is a proposal id such as pr-1a2b3c4d".into()),
+            };
+            let limit = int_arg(args, "limit", 1, 50, 10)? as usize;
+            core(
+                state,
+                ApiRequest::McpProposal(McpProposalOp::Mine {
+                    origin: Origin {
+                        source: ProposalSource::Mcp,
+                        name: caller.client.clone(),
+                    },
+                    id,
+                    limit,
+                }),
+            )
+            .await
+        }
+        "get_agent_scorecard" => {
+            only(args, &["range", "mode"])?;
+            let text = |key: &str| -> Result<Option<String>, String> {
+                match &args[key] {
+                    Value::Null => Ok(None),
+                    Value::String(s) if s.len() <= 12 => Ok(Some(s.clone())),
+                    _ => Err(format!("{key} is a short text")),
+                }
+            };
+            core(
+                state,
+                ApiRequest::McpProposal(McpProposalOp::Scorecard {
+                    origin: Origin {
+                        source: ProposalSource::Mcp,
+                        name: caller.client.clone(),
+                    },
+                    range: text("range")?.unwrap_or_else(|| "7d".into()),
+                    mode: text("mode")?,
+                }),
+            )
+            .await
         }
         other => Err(format!("there is no tool {other:?}")),
     }
@@ -664,12 +1102,14 @@ mod tests {
         );
     }
 
-    /// The lock on a "writing" MCP. Switching read-only off offers exactly one more tool, the
-    /// backtest, and nothing that reaches the exchange: no tool is named for, described as, or
-    /// takes the arguments of an order, a cancel, a close or a change of settings. There is no
-    /// order path for an MCP client to raise a limit on - the notional of what it can trade is
-    /// zero whatever the switches say, and no request of MCP or the local API can change that
-    /// (a tool is code in this file, not configuration).
+    /// The lock on a "writing" MCP. Switching read-only off offers the backtest and the two
+    /// proposal tools, and nothing that reaches the exchange: no tool is named for, described as,
+    /// or takes the arguments of a cancel, a close or a change of settings, and the one tool that
+    /// asks for an order, `propose_order`, only puts a proposal in the desk's queue: it is sent
+    /// by a person's confirm on the desk's own page, which no tool, token or route of MCP reaches
+    /// (see `proposals_reach_the_exchange_only_through_the_desk_page` in `mock_proposals_tests.rs`).
+    /// There is no order path for an MCP client to raise a limit on, and no request of MCP or the
+    /// local API can change that (a tool is code in this file, not configuration).
     #[test]
     fn no_tool_can_trade_or_change_the_desk_whatever_the_switches_say() {
         let names: Vec<&str> = TOOLS.iter().map(|t| t.name).collect();
@@ -682,6 +1122,11 @@ mod tests {
                 "analyze_trade_journal",
                 "get_portfolio_risk",
                 "run_script_backtest",
+                "propose_order",
+                "get_proposals",
+                "get_agent_scorecard",
+                "propose_theme",
+                "propose_layout",
             ],
             "a new tool: check that it cannot trade, then add it here"
         );
@@ -706,9 +1151,13 @@ mod tests {
             for word in trading {
                 assert!(!tool.name.contains(word), "{}: {word}", tool.name);
             }
-            // only reads of the desk, or (the backtest) nothing of it at all
+            // only reads of the desk, or (the backtest) nothing of it at all, or (propose_*) a
+            // proposal that waits for a person
             assert!(
-                tool.name.starts_with("get_") || tool.name.starts_with("analyze_") || tool.backtest,
+                tool.name.starts_with("get_")
+                    || tool.name.starts_with("analyze_")
+                    || tool.name.starts_with("propose_")
+                    || tool.backtest,
                 "{}",
                 tool.name
             );
@@ -722,11 +1171,37 @@ mod tests {
                 "\"leverage\"",
             ] {
                 assert!(
-                    tool.backtest || !schema.contains(argument),
+                    tool.backtest || tool.name == "propose_order" || !schema.contains(argument),
                     "{} takes {argument}",
                     tool.name
                 );
             }
+        }
+        // the one tool that creates anything is propose_order, and the proposal tools are gated
+        // by read-only (a desk left on read-only offers none)
+        let creating: Vec<&str> = TOOLS.iter().filter(|t| t.creates).map(|t| t.name).collect();
+        assert_eq!(
+            creating,
+            ["propose_order", "propose_theme", "propose_layout"]
+        );
+        for tool in &TOOLS {
+            assert_eq!(
+                tool.proposals,
+                tool.name == "propose_order"
+                    || tool.name == "get_proposals"
+                    || tool.name == "get_agent_scorecard"
+                    || tool.name == "propose_theme"
+                    || tool.name == "propose_layout",
+                "{}",
+                tool.name
+            );
+            // the two look tools are the only ones the "May propose themes and layouts" switch holds
+            assert_eq!(
+                tool.look,
+                tool.name == "propose_theme" || tool.name == "propose_layout",
+                "{}",
+                tool.name
+            );
         }
         // the only requests a tool sends to the core are reads
         let source = include_str!("mcp_tools.rs");
@@ -742,7 +1217,14 @@ mod tests {
             .collect();
         requests.sort_unstable();
         requests.dedup();
-        assert_eq!(requests, ["McpMarket", "McpRisk", "McpWhales"]);
+        // reads, and the one request that adds a proposal to the queue or reads an agent's own:
+        // the requests that confirm, reject or change the queue are not named here
+        assert_eq!(
+            requests,
+            ["McpMarket", "McpProposal", "McpRisk", "McpWhales"]
+        );
+        assert!(!body.contains("ProposalOp::Confirm") && !body.contains("ProposalOp::Reject"));
+        assert!(!body.contains("ApiRequest::Proposal("));
     }
 
     #[test]

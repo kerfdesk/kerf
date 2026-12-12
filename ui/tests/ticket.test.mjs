@@ -128,6 +128,20 @@ test("margin: the core's own figure when the plan has one, and 'not free' when t
   assert.match(short.title, /does not have this much margin free/);
 });
 
+test("margin: LIVE before the exchange has named the account's leverage the ticket says so and counts nothing at the default", () => {
+  const said = ticketMargin({ usd: 1000, spot: false, reduceOnly: false, leverage: 10, cross: true, unread: true });
+  assert.deepEqual((({ usd, text, tone }) => ({ usd, text, tone }))(said), { usd: null, text: "leverage unread", tone: "dim" });
+  assert.match(said.title, /never at a default/);
+  // the core's plan for another market says the same, with no margin in it
+  const plan = { required_margin_usd: null, leverage: null, margin_ok: null, leverage_source: "unread" };
+  assert.equal(ticketMargin({ usd: 1000, spot: false, reduceOnly: false, leverage: 10, cross: true, plan }).text, "leverage unread");
+  // read: as before
+  assert.equal(ticketMargin({ usd: 1000, spot: false, reduceOnly: false, leverage: 3, cross: true, unread: false }).text, "$333.33 at 3x cross");
+  // a spot order and a reduce-only one take no margin to be unread about
+  assert.equal(ticketMargin({ usd: 250, spot: true, reduceOnly: false, unread: true }).text, "$250.00 in full, no leverage");
+  assert.equal(ticketMargin({ usd: 1000, spot: false, reduceOnly: true, unread: true }).text, "None: reduce-only");
+});
+
 test("margin: a spot order is paid in full, a reduce-only one takes none, no size or no leverage says so", () => {
   assert.equal(ticketMargin({ usd: 250, spot: true, reduceOnly: false }).text, "$250.00 in full, no leverage");
   assert.equal(ticketMargin({ usd: 0, spot: true, reduceOnly: false }).text, "Spot: paid in full, no leverage");

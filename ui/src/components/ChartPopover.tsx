@@ -52,7 +52,7 @@ export function ChartPopover(props: { anchor: HTMLElement | null; name: string; 
   }, [anchor, onClose]);
 
   return createPortal(
-    <div ref={ref} data-overlay data-chart-popover={props.name} role="dialog" aria-label={props.name} className={cx("fixed z-[60] px-3 py-2 text-2xs", MENU_PANEL)} style={{ left: at?.left ?? -9999, top: at?.top ?? -9999, width: props.width ?? 252 }}>
+    <div ref={ref} data-overlay data-chart-popover={props.name} role="dialog" aria-label={props.name} className={cx("fixed z-[60] px-3 py-2 text-read", MENU_PANEL)} style={{ left: at?.left ?? -9999, top: at?.top ?? -9999, width: props.width ?? 252 }}>
       {props.children}
     </div>,
     document.body,
@@ -80,7 +80,7 @@ export function AmountField(props: { label: string; value: number; min: number; 
       <span className="label whitespace-nowrap">{props.label}</span>
       <span className="relative inline-block">
         <input
-          className={cx("field num w-[88px] py-0.5 pl-1.5 text-2xs", props.suffix ? "pr-5" : "pr-1.5", bad && "field-bad")}
+          className={cx("field field-sm num w-[88px] pl-1.5 text-read", props.suffix ? "pr-5" : "pr-1.5", bad && "field-bad")}
           inputMode="decimal"
           value={text}
           aria-label={props.aria}
@@ -92,7 +92,7 @@ export function AmountField(props: { label: string; value: number; min: number; 
           }}
           onBlur={() => bad && setText(show(props.value))}
         />
-        {props.suffix && <span className="pointer-events-none absolute right-1.5 top-1/2 -translate-y-1/2 text-[9px] uppercase tracking-wider text-fg-faint">{props.suffix}</span>}
+        {props.suffix && <span className="pointer-events-none absolute right-1.5 top-1/2 -translate-y-1/2 text-caption uppercase tracking-wider text-fg-faint">{props.suffix}</span>}
       </span>
     </label>
   );

@@ -21,7 +21,7 @@ const OI_HINT: Record<OiFlag, string> = {
 /** Amber micro-badge of an isolated-only market (`compact`: "ISO" for the narrow arb legs, same meaning). */
 function IsoBadge(props: { compact?: boolean }) {
   return (
-    <span className="ml-1 whitespace-nowrap border border-amber/50 px-0.5 text-2xs font-bold leading-3 text-amber" title={ISO_ADL_HINT}>
+    <span className="ml-1 whitespace-nowrap border border-amber/50 px-0.5 text-caption font-bold leading-3 text-amber" title={ISO_ADL_HINT}>
       {props.compact ? "ISO" : "ISO · ADL"}
     </span>
   );
@@ -31,7 +31,7 @@ function IsoBadge(props: { compact?: boolean }) {
 function OiBadge(props: { flag: OiFlag | null; compact?: boolean }) {
   if (!props.flag) return null;
   return (
-    <span className={cx("ml-1 whitespace-nowrap border px-0.5 text-2xs font-bold leading-3", props.flag === "CAP" ? "border-ask/60 text-ask" : "border-amber/50 text-amber")} title={OI_HINT[props.flag]}>
+    <span className={cx("ml-1 whitespace-nowrap border px-0.5 text-caption font-bold leading-3", props.flag === "CAP" ? "border-ask/60 text-ask" : "border-amber/50 text-amber")} title={OI_HINT[props.flag]}>
       {props.compact && props.flag === "OI STRESS" ? "STRESS" : props.flag}
     </span>
   );
@@ -41,7 +41,7 @@ function OiBadge(props: { flag: OiFlag | null; compact?: boolean }) {
 function HitMark(props: { hit: RuleHit | undefined }) {
   if (!props.hit) return null;
   return (
-    <span className={cx("mr-1 text-[10px]", props.hit.level === "warn" ? "text-amber" : "text-fg-dim")} title={`Extension rule "${props.hit.label}" (${props.hit.module}): ${props.hit.summary}`}>
+    <span className={cx("mr-1 text-read", props.hit.level === "warn" ? "text-amber" : "text-fg-dim")} title={`Extension rule "${props.hit.label}" (${props.hit.module}): ${props.hit.summary}`}>
       ⚑
     </span>
   );
@@ -79,9 +79,9 @@ function Venue(props: { coin: string; growth?: boolean; iso?: boolean; compact?:
   const [dex] = spot ? ["spot"] : props.coin.includes(":") ? props.coin.split(":") : ["perp"];
   return (
     <span className="whitespace-nowrap">
-      <span className="text-fg">{spot ? marketName(props.coin, market) : symbolOf(props.coin)}</span> <span className="text-2xs uppercase tracking-wider text-fg-faint">{dex}</span>
+      <span className="text-fg">{spot ? marketName(props.coin, market) : symbolOf(props.coin)}</span> <span className="text-caption uppercase tracking-wider text-fg-faint">{dex}</span>
       {props.growth && (
-        <span className="ml-0.5 text-2xs font-bold text-bid" title="growth mode: fees 90% lower">
+        <span className="ml-0.5 text-read font-bold text-bid" title="growth mode: fees 90% lower">
           G
         </span>
       )}
@@ -96,7 +96,7 @@ function RowButton(props: { onClick: () => void; children: ReactNode; tone?: "li
       type="button"
       title={props.title}
       onClick={props.onClick}
-      className={cx("btn whitespace-nowrap px-2 py-0.5 text-2xs", props.tone === "lime" ? "btn-strong" : "")}
+      className={cx("btn btn-sm whitespace-nowrap px-2 text-read", props.tone === "lime" ? "btn-strong" : "")}
     >
       {props.children}
     </button>
@@ -111,19 +111,19 @@ function bpsTone(value: number, warm: number, hot: number): string {
 function ArbTable(props: { rows: ArbRow[] }) {
   if (props.rows.length === 0) return <EmptyState name="radar" title="No cross-deployer gap in this view" hint="An underlying needs two deployers with live prices. Pick All above, or turn off the liquid filter." />;
   return (
-    // measured at 1280 px (1080p at 150 %): the funding header's longest word and the button need these
+    // measured at 1280 px (1080p at 150 %): the funding header's longest word and the button need these (the button's column takes a point from the two venues' columns, whose cells cut with their tooltip: Inter's button is 4 px wider than Segoe UI's)
     <table className="tbl-fixed min-w-[860px]">
       <colgroup>
         <col style={{ width: "12%" }} />
+        <col style={{ width: "14%" }} />
         <col style={{ width: "14.5%" }} />
-        <col style={{ width: "15%" }} />
         <col style={{ width: "8%" }} />
         <col style={{ width: "8%" }} />
         <col style={{ width: "8%" }} />
         <col style={{ width: "8%" }} />
         <col style={{ width: "7.5%" }} />
         <col style={{ width: "6.5%" }} />
-        <col style={{ width: "12.5%" }} />
+        <col style={{ width: "13.5%" }} />
       </colgroup>
       <thead>
         <tr>
@@ -156,15 +156,15 @@ function ArbTable(props: { rows: ArbRow[] }) {
               <span className="font-semibold text-fg" title={`${row.venues} venues`}>
                 {row.base}
               </span>{" "}
-              {row.oi_flag ? <OiBadge flag={row.oi_flag} /> : <span className="text-2xs text-fg-faint">{row.venues} venues</span>}
+              {row.oi_flag ? <OiBadge flag={row.oi_flag} /> : <span className="text-read text-fg-faint">{row.venues} venues</span>}
             </td>
-            <td className="td">
+            <td className="td" title={`${row.long} ${fmtPx(row.long_px)}`}>
               <Venue coin={row.long} growth={row.long_growth} iso={row.long_iso} compact /> <span className="text-fg-dim">{fmtPx(row.long_px)}</span>
             </td>
-            <td className="td">
+            <td className="td" title={`${row.short} ${fmtPx(row.short_px)}`}>
               <Venue coin={row.short} growth={row.short_growth} iso={row.short_iso} compact /> <span className="text-fg-dim">{fmtPx(row.short_px)}</span>
               {!row.same_collateral && (
-                <span className="ml-1 text-2xs text-amber" title="The two venues settle in different collateral: the gap includes the collateral's own price">
+                <span className="ml-1 text-read text-amber" title="The two venues settle in different collateral: the gap includes the collateral's own price">
                   != coll.
                 </span>
               )}
@@ -177,7 +177,7 @@ function ArbTable(props: { rows: ArbRow[] }) {
             </td>
             <td className={cx("td text-right", row.funding_apr_pct > 0 ? "text-bid" : row.funding_apr_pct < 0 ? "text-ask" : "text-fg-dim")}>{fmtApr(row.funding_apr_pct)}</td>
             <td className="td text-right text-fg-dim">${fmtCompact(row.volume_usd)}</td>
-            <td className="td text-right">
+            <td className="td !px-1 text-right">
               <RowButton tone="lime" onClick={() => openPair(row.long, row.short, true)} title={`Pairs tab: long ${row.long} / short ${row.short}`}>
                 Open arb pair
               </RowButton>
@@ -237,7 +237,7 @@ function DislocationTable(props: { rows: DislocationRow[]; hits: Map<string, Rul
             <td className="td text-right text-fg-dim" title={row.oi_flag ? OI_HINT[row.oi_flag] : undefined}>
               <OiBadge flag={row.oi_flag} compact /> ${fmtCompact(row.oi_usd)}
             </td>
-            <td className={cx("td text-right text-2xs", row.live ? "text-bid" : "text-fg-faint")}>{fmtAge(row.age_ms, row.live)}</td>
+            <td className={cx("td text-right text-read", row.live ? "text-bid" : "text-fg-faint")}>{fmtAge(row.age_ms, row.live)}</td>
             <td className="td text-right">
               <span className="inline-flex gap-1">
                 <RowButton onClick={() => openMaker(row.coin, row.dislocation_bps < 0)} title={`Smart Maker ${row.dislocation_bps < 0 ? "buy" : "sell"} toward the oracle`}>
@@ -364,7 +364,7 @@ function ThinTable(props: { rows: ThinRow[]; hits: Map<string, RuleHit> }) {
               </td>
               <td className="td text-right">
                 <span className="text-bid">${fmtCompact(row.bid_usd)}</span> / <span className="text-ask">${fmtCompact(row.ask_usd)}</span>{" "}
-                <span className="text-2xs text-fg-faint">{row.depth_source}</span>
+                <span className="text-read text-fg-faint">{row.depth_source}</span>
               </td>
               <td className={cx("td text-right", Math.abs(row.imbalance) >= 0.6 ? "font-semibold" : "", imbalancePct >= 0 ? "text-bid" : "text-ask")}>
                 {imbalancePct >= 0 ? "+" : "−"}
@@ -402,10 +402,10 @@ function Headline(props: { active: boolean; onClick: () => void; title: string; 
     >
       <div className="flex items-baseline justify-between gap-2">
         <span className={cx("label whitespace-nowrap", props.active && "!text-fg-strong")}>{props.title}</span>
-        <span className="num text-2xs text-fg-faint">{props.count}</span>
+        <span className="num text-read text-fg-faint">{props.count}</span>
       </div>
-      <Truncated className="num mt-0.5 text-sm font-bold text-fg-strong">{props.value}</Truncated>
-      <Truncated className="num text-2xs text-fg-dim">{props.detail}</Truncated>
+      <Truncated className="num mt-0.5 text-value font-bold text-fg-strong">{props.value}</Truncated>
+      <Truncated className="num text-read text-fg-dim">{props.detail}</Truncated>
     </button>
   );
 }
@@ -431,11 +431,11 @@ function CarryCard(props: { rows: CarryRow[] }) {
         <div className="flex shrink-0 items-baseline justify-between gap-2 px-3 pt-1.5" title={CARRY_HINT}>
           <span className="label whitespace-nowrap">Spot-perp carry</span>
           {rows.some((row) => row.linked_by === "ticker") && (
-            <span className="chip py-0 text-2xs text-fg-dim" title="Testnet spot and perp prices are unrelated: pairs are linked by ticker so the order flow can be tried. Basis and costs mean nothing here.">
+            <span className="chip py-0 text-caption text-fg-dim" title="Testnet spot and perp prices are unrelated: pairs are linked by ticker so the order flow can be tried. Basis and costs mean nothing here.">
               testnet: by ticker
             </span>
           )}
-          <span className="num text-2xs text-fg-faint">{rows.length}</span>
+          <span className="num text-read text-fg-faint">{rows.length}</span>
         </div>
         {rows.length === 0 ? (
           <EmptyState name="carry" className="!min-h-0 px-3 py-2" title="No carry to show" hint="A spot market needs a linked perp with live prices." />
@@ -504,7 +504,7 @@ function RuleHits(props: { hits: RuleHit[] }) {
   if (props.hits.length === 0) return null;
   const all = props.hits.map((h) => `${h.coin} - ${h.label} (${h.module}): ${h.summary}`).join("\n");
   return (
-    <div className="flex shrink-0 items-center gap-2 overflow-hidden border-t border-line px-3 py-1 text-2xs" title={all}>
+    <div className="flex shrink-0 items-center gap-2 overflow-hidden border-t border-line px-3 py-1 text-read" title={all}>
       <span className="shrink-0 font-semibold uppercase tracking-wider text-amber">⚑ {props.hits.length} rule hit{props.hits.length === 1 ? "" : "s"}</span>
       <span className="min-w-0 flex-1 truncate text-fg-dim">
         {props.hits.slice(0, 6).map((hit, index) => (
@@ -593,7 +593,7 @@ export function RadarPanel() {
   return (
     // On a short window (1080p at 150%) the blocks above would leave the table no row: the table
     // keeps a few rows and the panel scrolls as a whole instead.
-    <div className="panel flex h-full min-h-0 flex-col overflow-y-auto">
+    <div className="panel flex h-full min-h-0 flex-col overflow-y-auto" data-public>
       <div className="panel-hd flex-wrap gap-x-4 gap-y-1 py-1.5">
         <span className="flex shrink-0 items-center gap-2">
           <span className={cx("h-2 w-2 rounded-full", connected ? "pulse bg-fg-strong" : "bg-ask")} />
@@ -602,7 +602,7 @@ export function RadarPanel() {
         {/* One line of whole counters, the most useful first: a counter that does not fit wraps to
             a second row, and that row is clipped. Nothing is ever cut in the middle of a word. */}
         <span
-          className="num flex h-3.5 min-w-0 flex-1 flex-wrap content-start overflow-hidden whitespace-nowrap text-2xs text-fg-dim"
+          className="num flex h-3.5 min-w-0 flex-1 flex-wrap content-start overflow-hidden whitespace-nowrap text-read text-fg-dim"
           title={
             stats
               ? `scanning ${stats.markets} markets · ${stats.groups} cross-deployer groups · contexts ${stats.with_ctx} · per-second ${stats.live_ctx} · live books ${stats.with_bbo}${stats.unit_mismatch_groups > 0 ? ` · ${stats.unit_mismatch_groups} unit-mismatch skipped` : ""}`
@@ -636,14 +636,14 @@ export function RadarPanel() {
         </span>
         {stats && stats.unit_mismatch_groups > 0 && (
           <span
-            className="num shrink-0 whitespace-nowrap text-2xs text-amber"
+            className="num shrink-0 whitespace-nowrap text-read text-amber"
             title="Listings of the same name whose prices differ by more than 25% quote different units (e.g. a 1000x contract) - they are kept out of the arb list"
           >
             {stats.unit_mismatch_groups} unit-mismatch skipped
           </span>
         )}
         <NextFunding className="shrink-0" />
-        <div className="seg-group seg-even shrink-0" data-radar-class>
+        <div className="seg-group seg-group-sm seg-even shrink-0" data-radar-class>
           {(
             [
               ["all", "All"],
@@ -656,7 +656,7 @@ export function RadarPanel() {
               type="button"
               onClick={() => setKlass(value)}
               aria-pressed={klass === value}
-              className={cx("seg px-2.5 py-0.5", klass === value && "seg-on")}
+              className={cx("seg px-2.5", klass === value && "seg-on")}
             >
               {label}
             </button>
@@ -682,19 +682,19 @@ export function RadarPanel() {
       ) : (
         <div className="flex shrink-0 gap-2 px-3 pt-2">{headlines}</div>
       )}
-      <div className="flex shrink-0 items-center gap-3 px-3 py-1.5 text-xs text-fg-dim">
+      <div className="flex shrink-0 items-center gap-3 px-3 py-1.5 text-read text-fg-dim">
         <span className="min-w-0 flex-1">
           <span className="font-semibold text-fg">How it pays: </span>
           {HINTS[category]}
         </span>
         {/* the radar's one primary action: the best cross-deployer gap, straight into the Pairs form */}
         {category === "arb" && topArb && (
-          <button type="button" className="btn btn-lime shrink-0 px-3 py-1" onClick={() => openPair(topArb.long, topArb.short, true)} title={`Pairs tab: long ${topArb.long} / short ${topArb.short} - ${fmtSignedBps(topArb.edge_bps, 1)} edge`}>
+          <button type="button" className="btn btn-lime shrink-0 px-3" onClick={() => openPair(topArb.long, topArb.short, true)} title={`Pairs tab: long ${topArb.long} / short ${topArb.short} - ${fmtSignedBps(topArb.edge_bps, 1)} edge`}>
             Open arb pair · {topArb.base}
           </button>
         )}
       </div>
-      <p className="shrink-0 px-3 pb-1.5 text-2xs leading-snug text-fg-faint" data-slow-note>
+      <p className="shrink-0 px-3 pb-1.5 text-read leading-snug text-fg-faint" data-slow-note>
         {SLOW_MONEY_NOTE}
       </p>
       <RuleHits hits={ruleHits} />

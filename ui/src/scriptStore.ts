@@ -5,6 +5,7 @@
 
 import { useEffect, useMemo, useRef } from "react";
 import { INTERVALS } from "./chart";
+import { SCRIPT_SAMPLE_COLOR } from "./theme/palette";
 import { pickedDataset, sourceBlocked, sourcePart } from "./dataImport";
 import { backtestSource, datasetsCell } from "./dataImportStore";
 import { chartScriptsPref, scriptDraftPref } from "./deskPrefs";
@@ -28,7 +29,7 @@ const AFTER_CLOSE_MS = 2_000;
 
 export const NEW_SCRIPT = `// KERF Script: every value is a series, one number per bar.
 input length = 20
-plot_line("SMA", sma(close, length), "#4f8cff")
+plot_line("SMA", sma(close, length), "${SCRIPT_SAMPLE_COLOR}")
 `;
 
 // ---- the library and the saved scripts ----

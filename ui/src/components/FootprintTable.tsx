@@ -25,14 +25,14 @@ export function FootprintTable(props: { snapshot: FootSnapshot | null; footprint
   const table = useMemo(() => (snapshot && snapshot.bars.length > 0 ? footprintTable(snapshot.bars.slice(-TABLE_COLUMNS), snapshot.swings, snapshot.bucket) : null), [snapshot]);
   if (!props.footprint) {
     return (
-      <div className="mx-2 mb-1 rounded-[2px] border border-line px-2 py-1 text-2xs text-fg-faint" data-footprint-table="off">
+      <div className="mx-2 mb-1 rounded-[2px] border border-line px-2 py-1 text-read text-fg-faint" data-footprint-table="off">
         Footprint table: switch Footprint on in Flow, it is that view's candles as a table.
       </div>
     );
   }
   if (!table || !snapshot) {
     return (
-      <div className="mx-2 mb-1 rounded-[2px] border border-line px-2 py-1 text-2xs text-fg-faint" data-footprint-table="empty">
+      <div className="mx-2 mb-1 rounded-[2px] border border-line px-2 py-1 text-read text-fg-faint" data-footprint-table="empty">
         {props.recording === false ? "Footprint table: the recording is off, there is nothing to tabulate. Start the recording in SETUP." : "Footprint table: the desk recorded no trades in the range on show."}
       </div>
     );
@@ -43,7 +43,7 @@ export function FootprintTable(props: { snapshot: FootSnapshot | null; footprint
   const totals = tableTotals(table.columns);
   return (
     <div className="mx-2 mb-1 rounded-[2px] border border-line" data-footprint-table="on" data-table-columns={table.columns.length} data-table-rows={table.levels.length}>
-      <div className="flex flex-wrap items-center gap-x-3 px-2 py-0.5 text-2xs text-fg-faint">
+      <div className="flex flex-wrap items-center gap-x-3 px-2 py-0.5 text-read text-fg-faint">
         <span className="font-semibold text-fg">Footprint table</span>
         <span>
           {table.columns.length} candles · rows of {price(table.bucket)} · bid x ask: the selling at the bid x the buying at the ask
@@ -55,7 +55,7 @@ export function FootprintTable(props: { snapshot: FootSnapshot | null; footprint
         {table.cut && <span className="text-amber">only the rows nearest the newest candle's point of control are shown</span>}
       </div>
       <div className="max-h-[210px] overflow-auto" data-scroll-x>
-        <table className="num w-max border-collapse text-2xs leading-[14px]">
+        <table className="num w-max border-collapse text-read leading-[14px]">
           <thead>
             <tr className="sticky top-0 z-[1] bg-ink-850">
               <th className="sticky left-0 z-[2] bg-ink-850 px-2 py-0.5 text-right font-normal text-fg-faint">Price</th>
@@ -76,7 +76,7 @@ export function FootprintTable(props: { snapshot: FootSnapshot | null; footprint
                   return (
                     <td
                       key={column.t}
-                      className={cx("whitespace-nowrap px-2 text-center", cell.stackSell && "border-l-2 border-ask", cell.stackBuy && "border-r-2 border-bid", cell.poc && "shadow-[inset_0_0_0_1px_#e2e8f0]")}
+                      className={cx("whitespace-nowrap px-2 text-center", cell.stackSell && "border-l-2 border-ask", cell.stackBuy && "border-r-2 border-bid", cell.poc && "shadow-[inset_0_0_0_1px_rgb(var(--k-bright))]")}
                       data-cell-imbalance={cell.buyImbalance ? "buy" : cell.sellImbalance ? "sell" : undefined}
                       data-cell-stack={cell.stackBuy ? "buy" : cell.stackSell ? "sell" : undefined}
                     >

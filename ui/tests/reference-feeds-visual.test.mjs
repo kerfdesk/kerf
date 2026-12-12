@@ -185,6 +185,9 @@ test("the command line flag wins: the switch is shown on and locked with the rea
     await desk.open({ width, height });
     await desk.page.evaluate(() => window.__KERF_SANDBOX__.desk().setup.setFeeds({ source: "cli", enabled: true }));
     await openFeeds();
+    // the hello the page holds is older than the flag the test set on the core: the row first draws what the hello says and then what the core answers
+    // to the page's read, a moment later; the state to wait for is that answer, not a number of frames
+    await desk.page.waitFor(() => document.querySelector('[data-setup-control="reference-feeds"] [data-tag=reference-locked]') !== null, { what: "the core's answer: the feeds were set by the command line" });
     const locked = await row();
     assert.deepEqual([locked.checked, locked.disabled, locked.state, locked.tag], ["true", true, "on · read-only", "Set by the command line"], at);
     assert.equal(locked.lock, "The desk was started with --allow-reference-feeds, and the command line wins. To turn the feeds off here, quit and start KERF without the flag.");

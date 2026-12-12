@@ -10,13 +10,16 @@ import { post, useStore } from "../store";
 import { toast, toastError } from "../toast";
 import type { LeverageView } from "../types";
 import { collateralOf } from "../unifiedAccount";
+import { theme, type TokenName } from "../theme/theme";
+import { useOpenFocus } from "./popFocus";
 import { LEVERAGE_PRESETS, leverageMargin, leverageNote, type LeverageTone } from "./ticket/rules";
 
 const POPOVER_W = 288;
 
 // the colours of the risk scale: the track, the value and the word under the slider
 const TONE_TEXT: Record<LeverageTone, string> = { calm: "text-bid", moderate: "text-fg", elevated: "text-amber", high: "text-ask" };
-const TONE_FILL: Record<LeverageTone, string> = { calm: "#10b981", moderate: "#94a3b8", elevated: "#f5b544", high: "#ef4444" };
+// (`theme.css` is a string that follows the variable by itself: nothing here reads the theme)
+const TONE_FILL: Record<LeverageTone, string> = { calm: theme.css("bid"), moderate: theme.css("neutral"), elevated: theme.css("amber"), high: theme.css("ask") };
 
 /**
  * The track of the slider as the risk scale it is: up to 5x calm (emerald), up to 9x a middle step (slate), from 10x amber and from 20x
@@ -24,16 +27,16 @@ const TONE_FILL: Record<LeverageTone, string> = { calm: "#10b981", moderate: "#9
  */
 function trackOf(value: number, max: number): string {
   const at = (x: number) => (max <= 1 ? 0 : Math.max(0, Math.min(100, ((x - 1) / (max - 1)) * 100)));
-  const stops: [number, string][] = [
-    [at(5.5), "16,185,129"],
-    [at(9.5), "148,163,184"],
-    [at(19.5), "245,181,68"],
-    [100, "239,68,68"],
+  const stops: [number, TokenName][] = [
+    [at(5.5), "bid"],
+    [at(9.5), "neutral"],
+    [at(19.5), "amber"],
+    [100, "ask"],
   ];
   const zones = (alpha: number) => {
     let from = 0;
-    return stops.map(([to, rgb]) => {
-      const part = `rgba(${rgb},${alpha}) ${from}% ${to}%`;
+    return stops.map(([to, token]) => {
+      const part = `${theme.css(token, alpha)} ${from}% ${to}%`;
       from = to;
       return part;
     });
@@ -58,6 +61,8 @@ export function LeverageButton(props: { coin: string; view: LeverageView | undef
   const [at, setAt] = useState<{ left: number; top: number } | null>(null);
   const ref = useRef<HTMLDivElement>(null);
   const popover = useRef<HTMLDivElement>(null);
+  // the keyboard moves into the popover when it opens and back to its button when it closes (popFocus.ts)
+  useOpenFocus(open, popover, () => ref.current?.querySelector<HTMLElement>(":scope > button") ?? null);
   // what the account could carry: its free balance, else its equity (read only while the popover is open)
   const available = useStore((s) => {
     if (!open) return null;
@@ -131,14 +136,14 @@ export function LeverageButton(props: { coin: string; view: LeverageView | undef
       data-leverage-popover
       role="dialog"
       aria-label={`Leverage for ${symbolOf(props.coin)}`}
-      className={cx("pop-in rounded-card border border-line-strong bg-elevated p-3 shadow-[0_16px_40px_rgba(0,0,0,0.6)]", props.floating ? "fixed z-[60]" : "absolute right-0 top-full z-30 mt-1.5")}
+      className={cx("pop-in rounded-card border border-line-strong bg-elevated p-3 shadow-[0_16px_40px_rgba(var(--k-shadow),0.6)]", props.floating ? "fixed z-[60]" : "absolute right-0 top-full z-30 mt-1.5")}
       style={{ width: POPOVER_W, ...(props.floating ? { left: at?.left ?? 0, top: at?.top ?? 0, visibility: at ? undefined : "hidden" } : {}) }}
     >
       <div className="flex items-baseline justify-between">
         <span className="panel-title">
           Leverage · <span className="num">{symbolOf(props.coin)}</span>
         </span>
-        <span className="text-2xs text-fg-dim">
+        <span className="text-read text-fg-dim">
           Max <span className="num text-fg">{max}x</span>
         </span>
       </div>
@@ -155,11 +160,11 @@ export function LeverageButton(props: { coin: string; view: LeverageView | undef
           style={{ background: trackOf(value, max) }}
           aria-label="Leverage"
         />
-        <span data-leverage-value data-leverage-tone={note.tone} className={cx("num w-12 text-right text-lg font-bold leading-none", TONE_TEXT[note.tone])}>
+        <span data-leverage-value data-leverage-tone={note.tone} className={cx("num w-12 text-right text-hero-sm font-bold leading-none", TONE_TEXT[note.tone])}>
           {value}x
         </span>
       </div>
-      <div className="mt-1.5 flex items-center gap-1.5 text-2xs">
+      <div className="mt-1.5 flex items-center gap-1.5 text-read">
         <span className="h-1.5 w-1.5 rounded-full" style={{ background: TONE_FILL[note.tone] }} aria-hidden="true" />
         <span data-leverage-note className={cx("font-semibold", TONE_TEXT[note.tone])}>
           {note.word}
@@ -172,7 +177,7 @@ export function LeverageButton(props: { coin: string; view: LeverageView | undef
             type="button"
             aria-disabled={p.off || undefined}
             title={p.off ? `${p.label} is above the ${max}x this market allows` : undefined}
-            className={cx("seg num min-w-0 px-0.5 py-1 text-center", p.on && "seg-on seg-accent", p.off && "cursor-not-allowed opacity-40 hover:text-fg-dim")}
+            className={cx("seg num min-w-0 px-0.5 text-center", p.on && "seg-on seg-accent", p.off && "cursor-not-allowed opacity-40 hover:text-fg-dim")}
             onClick={() => !p.off && setValue(p.to)}
           >
             {p.label}
@@ -184,26 +189,26 @@ export function LeverageButton(props: { coin: string; view: LeverageView | undef
         <button
           type="button"
           aria-disabled={!view.cross_allowed || undefined}
-          className={cx("seg py-1 text-center", cross && "seg-on seg-accent", !view.cross_allowed && "cursor-not-allowed opacity-40")}
+          className={cx("seg text-center", cross && "seg-on seg-accent", !view.cross_allowed && "cursor-not-allowed opacity-40")}
           onClick={() => view.cross_allowed && setCross(true)}
           title={view.cross_allowed ? "Cross: the whole account backs the position." : "This market allows isolated margin only: cross margin is not available."}
         >
           Cross
         </button>
-        <button type="button" className={cx("seg py-1 text-center", !cross && "seg-on seg-accent")} onClick={() => setCross(false)} title="Isolated: only the margin put on this position can be lost.">
+        <button type="button" className={cx("seg text-center", !cross && "seg-on seg-accent")} onClick={() => setCross(false)} title="Isolated: only the margin put on this position can be lost.">
           Isolated
         </button>
       </div>
-      {!view.cross_allowed && <div className="mt-1.5 text-2xs leading-snug text-amber">This market allows isolated margin only. Cross is locked by the exchange.</div>}
-      <div className="mt-3 min-h-[34px] rounded-ctl border border-line bg-ink-900 px-2 py-1.5 text-xs" data-leverage-margin>
+      {!view.cross_allowed && <div className="mt-1.5 text-read leading-snug text-amber">This market allows isolated margin only. Cross is locked by the exchange.</div>}
+      <div className="mt-3 min-h-[34px] rounded-ctl border border-line bg-ink-900 px-2 py-1.5 text-read" data-leverage-margin>
         {margin ? <span className="num text-fg-strong">{margin}</span> : <span className="text-fg-faint">Enter a size to see its margin.</span>}
       </div>
-      <div className="mt-2 text-2xs leading-snug text-fg-faint">{props.live ? "Updates leverage on Hyperliquid for this market." : "Paper: simulated locally."}</div>
+      <div className="mt-2 text-read leading-snug text-fg-faint">{props.live ? "Updates leverage on Hyperliquid for this market." : "Paper: simulated locally."}</div>
       <div className="mt-3 flex justify-end gap-2">
-        <button type="button" className="btn btn-ghost px-2 py-1" onClick={() => setOpen(false)}>
+        <button type="button" className="btn btn-ghost px-2" onClick={() => setOpen(false)}>
           Cancel
         </button>
-        <button type="button" className="btn btn-strong px-3 py-1" disabled={busy || (value === view.value && cross === view.cross)} onClick={() => void apply()}>
+        <button type="button" className="btn btn-strong px-3" disabled={busy || (value === view.value && cross === view.cross)} onClick={() => void apply()}>
           Apply {value}x {cross ? "Cross" : "Isolated"}
         </button>
       </div>
@@ -215,8 +220,8 @@ export function LeverageButton(props: { coin: string; view: LeverageView | undef
         type="button"
         className={cx(
           "num flex shrink-0 items-center gap-1 whitespace-nowrap rounded-ctl border font-semibold",
-          props.prominent ? "h-7 px-2.5 text-xs" : "px-1.5 py-[1px] text-2xs",
-          open ? "border-accent bg-ink-700 text-fg-strong" : "border-line-strong bg-elevated text-fg-strong hover:border-accent",
+          props.prominent ? "target-md px-2.5 text-read" : "target-sm px-1.5 text-read",
+          open ? "border-accent bg-ink-700 text-fg-strong" : "border-line-strong bg-elevated text-fg-strong hover:border-ink-600 hover:bg-ink-750",
         )}
         onClick={() => setOpen(!open)}
         aria-expanded={open}

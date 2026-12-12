@@ -7,6 +7,7 @@
 import assert from "node:assert/strict";
 import { after, before, test } from "node:test";
 import { VIEWPORTS, csvOf, skip, startDesk } from "./desk-page.mjs";
+import { chooseIn } from "./select-drive.mjs";
 
 let desk;
 
@@ -46,13 +47,13 @@ test("Setup's MCP section in the sandbox: the server cannot run in a browser, an
     // each part of the panel is a row; the technical text is in its Details, read open
     assert.equal(await desk.page.evaluate(() => [...document.querySelectorAll("[data-mcp-panel] [data-details]")].every((el) => el.dataset.detailsOpen === "0")), true, `${at}: folded to begin with`);
     await desk.openDetails("[data-mcp-panel]");
-    assert.match(await desk.text("[data-mcp-never]"), /KERF serves a local MCP server so an AI assistant can read the desk\. No tool can place, change or cancel an order\./, `${at}: never trades`);
-    assert.match(await desk.text("[data-mcp-sandbox]"), /does not run in this browser sandbox\. The paths below are examples\./, `${at}: the sandbox says so`);
+    assert.match(await desk.text("[data-mcp-never]"), /KERF serves a local MCP server so an AI assistant can read the desk and propose orders\. An agent can only propose an order: a person places it, on this page\. No tool places, changes or cancels an order by itself\./, `${at}: an agent only proposes`);
+    assert.match(await desk.text("[data-mcp-sandbox]"), /does not run in this browser\. The paths below are examples\./, `${at}: the sandbox says so`);
     assert.equal(await desk.page.evaluate(() => document.querySelector('[data-mcp-switch="enabled"] [role="switch"]').getAttribute("aria-disabled")), "true", `${at}: the switch is off and cannot be used`);
     assert.equal(await desk.page.evaluate(() => document.querySelector('[data-mcp-switch="enabled"] [role="switch"]').getAttribute("aria-checked")), "false");
     assert.equal(await desk.page.evaluate(() => document.querySelector('[data-mcp-switch="read-only"] [role="switch"]').getAttribute("aria-checked")), "true", `${at}: read-only is on by default`);
     assert.match(await desk.text("[data-mcp-read-only-note]"), /^Read-only is on: the assistant reads market data/);
-    assert.deepEqual(await desk.page.evaluate(() => [...document.querySelectorAll("[data-mcp-tool]")].map((el) => [el.dataset.mcpTool, el.dataset.enabled])), [["get_market_microstructure", "0"], ["get_orderflow_profile", "0"], ["get_whale_activity", "0"], ["analyze_trade_journal", "0"], ["get_portfolio_risk", "0"], ["run_script_backtest", "0"]], `${at}: the six tools, all off while the server is`);
+    assert.deepEqual(await desk.page.evaluate(() => [...document.querySelectorAll("[data-mcp-tool]")].map((el) => [el.dataset.mcpTool, el.dataset.enabled])), [["get_market_microstructure", "0"], ["get_orderflow_profile", "0"], ["get_whale_activity", "0"], ["analyze_trade_journal", "0"], ["get_portfolio_risk", "0"], ["run_script_backtest", "0"], ["propose_order", "0"], ["get_proposals", "0"], ["get_agent_scorecard", "0"], ["propose_theme", "0"], ["propose_layout", "0"]], `${at}: the eleven tools, all off while the server is`);
     assert.match(await desk.text('[data-mcp-tool="get_whale_activity"]'), /off get_whale_activity MCP is off/i, `${at}: why a tool is off`);
     assert.match(await desk.text('[data-mcp-copy="stdio"] pre'), /^\{\s*"mcpServers": \{\s*"kerf": \{\s*"command": "kerf",\s*"args": \[\s*"--mcp",/, `${at}: the ready block for Claude Desktop, pretty-printed`);
     assert.match(await desk.text('[data-mcp-copy="http"] pre'), /^URL: http:\/\/127\.0\.0\.1:8787\/mcp Authorization: Bearer <token>$/, `${at}: the HTTP form, no token on screen`);
@@ -64,7 +65,7 @@ test("Setup's MCP section in the sandbox: the server cannot run in a browser, an
     await desk.press("Read-only", '[data-mcp-switch="read-only"]');
     await desk.page.waitFor(() => document.querySelector('[data-mcp-switch="read-only"] [role="switch"]')?.getAttribute("aria-checked") === "false", { what: "read-only off" });
     assert.deepEqual((await desk.requests("/api/mcp/config")).at(-1).body, { read_only: false });
-    assert.match(await desk.text("[data-mcp-read-only-note]"), /^Read-only is off: the assistant may also run a KERF Script backtest/, `${at}: what turning it off allows (the simulated desk was started with --mcp-allow-backtest, so read-only is the one switch left)`);
+    assert.match(await desk.text("[data-mcp-read-only-note]"), /^Read-only is off: the assistant may also propose an order \(propose_order\) and run a KERF Script backtest/, `${at}: what turning it off allows (the simulated desk was started with --mcp-allow-backtest, so read-only is the one switch left)`);
   }
 });
 
@@ -82,19 +83,15 @@ test("the MCP panel with a working server (the page is given what the sandbox ca
   await desk.page.waitFor(() => document.querySelector("[data-mcp-panel]")?.dataset.mcpEnabled === "1" && document.querySelectorAll("[data-mcp-audit] [data-details-toggle]").length === 1, { what: "the working server" });
   await desk.openDetails("[data-mcp-panel]");
   assert.equal(await desk.page.evaluate(() => document.querySelector('[data-mcp-switch="enabled"] [role="switch"]').getAttribute("aria-checked")), "true");
-  assert.match(await desk.text("[data-mcp-read-only-note]"), /^Read-only is off: the assistant may also run a KERF Script backtest/, "with the start flag, turning read-only off allows backtests");
-  assert.match(await desk.text("[data-mcp-tools] .num.text-xs"), /^6 of 6 tools on$/);
+  assert.match(await desk.text("[data-mcp-read-only-note]"), /^Read-only is off: the assistant may also propose an order \(propose_order\) and run a KERF Script backtest/, "with the start flag, turning read-only off allows proposals and backtests");
+  assert.match(await desk.text("[data-mcp-tools] .num.text-read"), /^11 of 11 tools on$/);
   assert.match(await desk.text("[data-mcp-clients]"), /claude-desktop 0\.9\.1 stdio (now|\d+ s ago)/);
   assert.equal(await desk.count('[data-mcp-audit-row="ok"]'), 3);
   assert.equal(await desk.count('[data-mcp-audit-row="error"]'), 1, "a failed call is its own colour");
   assert.match(await desk.text('[data-mcp-audit-row="error"]'), /run_script_backtest .* read-only is on/);
   assert.match(await desk.text('[data-mcp-copy="http"] pre'), /Authorization: Bearer ab12…$/, "the hint, never the token");
   // the filter by tool
-  await desk.page.evaluate(() => {
-    const select = document.querySelector('[data-mcp-audit] select[aria-label="Show the calls of one tool"]');
-    Object.getOwnPropertyDescriptor(HTMLSelectElement.prototype, "value").set.call(select, "get_whale_activity");
-    select.dispatchEvent(new Event("change", { bubbles: true }));
-  });
+  await chooseIn(desk.page, '[data-mcp-audit] [data-select][aria-label="Show the calls of one tool"]', "get_whale_activity");
   await desk.frame();
   assert.equal(await desk.count("[data-mcp-audit-row]"), 1);
   assert.match(await desk.text("[data-mcp-audit-row]"), /get_whale_activity/);
@@ -127,7 +124,7 @@ test("Keep Awake in the sandbox is not available and says so in Setup and in the
     // Keep Awake is on the Workspace tab of Setup
     await setupTab("^Workspace");
     assert.equal(await desk.page.evaluate(() => document.querySelector("[data-keep-awake]").dataset.keepAwakeState), "unavailable");
-    assert.match(await desk.text("[data-keep-awake]"), /^Keep this computer awake while KERF runs: OFF Not available in the browser sandbox/, `${at}: Setup`);
+    assert.match(await desk.text("[data-keep-awake]"), /^Keep this computer awake while KERF runs: OFF Not available in the browser/, `${at}: Setup`);
     assert.equal(await desk.page.evaluate(() => document.querySelector('[data-keep-awake] [role="switch"]').getAttribute("aria-disabled")), "true");
     await desk.probe(`${at} · Setup`, SETUP);
     await desk.key("Escape");
@@ -135,7 +132,7 @@ test("Keep Awake in the sandbox is not available and says so in Setup and in the
     await desk.palette("awake");
     const rows = (await desk.paletteRows()).filter((row) => row.id.startsWith("awake:"));
     assert.deepEqual(rows.map((r) => [r.id, r.off]), [["awake:toggle", true], ["awake:screen", true]], `${at}: both rows are off`);
-    assert.match(rows[0].text, /Keep this computer awake while KERF runs.*not available in the browser sandbox/, `${at}: with the reason in place of the hint`);
+    assert.match(rows[0].text, /Keep this computer awake while KERF runs.*not available in the browser/, `${at}: with the reason in place of the hint`);
     await desk.key("Escape");
   }
   // a desk that does it: a row of Desk Health, and a chip of the bar only when the system did not take it

@@ -1,7 +1,7 @@
 # Contributing to KERF
 
 KERF trades real accounts. A change is accepted when it is small, tested and leaves the trust
-model of the [README](README.md#trust-model) as it is.
+model of [docs/trust-model.md](docs/trust-model.md) as it is.
 
 ## Build
 
@@ -86,7 +86,7 @@ cd website && npm ci && npm run build && npm test && cd ..
   runs the suite with `--release` too; do the same for a change to an engine or the core.
 - Longer fuzz runs: `KERF_FUZZ_SEEDS`, `KERF_FUZZ_STEPS`, `KERF_PAPER_FUZZ_SEEDS`,
   `KERF_PAPER_FUZZ_STEPS`, `KERF_PX_FUZZ_CASES`, and `FUZZ_SCALE`, `FUZZ_REPLAY`, `FUZZ_MODE` for
-  the engine harness (`cargo test -p hl-engines fuzz -- --nocapture`). See "Tests" in the README.
+  the engine harness (`cargo test -p hl-engines fuzz -- --nocapture`). See [docs/testing.md](docs/testing.md).
 - `cd ui && npm run test:perf` measures the chart's frame rate against its threshold (40 frames a
   second with the overlays on). Run it alone, on a machine doing nothing else: inside the full
   suite, with six test files at once, the number says how busy the machine is. `npm test` keeps
@@ -122,9 +122,12 @@ cd website && npm ci && npm run build && npm test && cd ..
   official SDK's test vectors.
 - The engines in `crates/hl-engines` stay pure state machines: no I/O, no clock, no keys.
 - Comments say why (an exchange quirk, an invariant, a race), not what the code does.
-- A change in behavior updates the documents that describe it: `README.md`, `CHANGELOG.md`,
-  `docs/extensions.md` and `docs/openapi.yaml` for the automation API, `docs/api-spec.md` for
+- A change in behavior updates the documents that describe it: `README.md`, `CHANGELOG.md`, the
+  documents of `docs/` (`docs/README.md` is their index), `docs/extensions.md` and `docs/openapi.yaml` for the automation API, `docs/api-spec.md` for
   anything learned about the Hyperliquid API.
+- A commit that changes only the site (`website/`) carries `[skip actions]` in its message, which only
+  GitHub Actions honours; never `[skip ci]` or `[ci skip]`, which also stops Cloudflare Pages from
+  deploying the site ([website/README.md](website/README.md)).
 - Never commit `kerf.toml`, a `*.key`, `*.token` or `*.secret` file, a journal or a log.
 
 Contributions are accepted under the project's license, the Business Source License 1.1

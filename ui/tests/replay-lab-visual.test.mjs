@@ -12,7 +12,7 @@ import os from "node:os";
 import path from "node:path";
 import { after, before, test } from "node:test";
 import { fileURLToPath } from "node:url";
-import { findBrowser, launch, serve } from "./browser.mjs";
+import { findBrowser, launch, pressBottomTab, serve } from "./browser.mjs";
 import { probeLayout } from "./layout-probe.mjs";
 
 const UI = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "..");
@@ -68,6 +68,11 @@ const press = async (pattern, scope = "") => {
   await page.click(findButton, pattern, scope);
   await frames();
 };
+// a tab of the bottom panel is in the strip or, in a font or a window that needs more room, in its More menu
+const bottomTab = async (pattern) => {
+  await pressBottomTab(page, findButton, pattern);
+  await frames();
+};
 const sandboxRequests = (prefix) => page.evaluate((p) => window.__KERF_SANDBOX__.requests.filter((r) => r.path.startsWith(p)), prefix);
 const exists = (selector) => page.evaluate((s) => document.querySelector(s) !== null, selector);
 const count = (selector) => page.evaluate((s) => document.querySelectorAll(s).length, selector);
@@ -88,7 +93,7 @@ async function clearToasts() {
 }
 
 async function openBacktest() {
-  await press("^Scripts$");
+  await bottomTab("^Scripts$");
   await page.waitFor(() => document.querySelectorAll("[data-library-item]").length > 0, { what: "the library: the engine compiled and answered" });
   await press("^Backtest$", "[data-script-side]");
   await page.waitFor(() => document.querySelector("[data-replay-lab]") !== null, { what: "the lab's block" });

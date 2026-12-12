@@ -21,7 +21,7 @@ export function WeekendStatus() {
       onClick={() => setTab("guard")}
     >
       <div className="label whitespace-nowrap">Weekend strict</div>
-      <div className="num whitespace-nowrap text-xs text-fg">{text.replace(/^WEEKEND STRICT( - )?/, "")}</div>
+      <div className="num whitespace-nowrap text-read text-fg">{text.replace(/^WEEKEND STRICT( - )?/, "")}</div>
     </button>
   );
 }

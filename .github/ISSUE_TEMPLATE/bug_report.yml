@@ -27,7 +27,7 @@ body:
     attributes:
       label: KERF version, OS / browser
       description: The version from Setup > About (or `kerf build-info`), then the operating system and, for the page, the browser.
-      placeholder: KERF 1.2.2 · Paper · Windows 11 · Chrome 143
+      placeholder: KERF 1.2.3 · Paper · Windows 11 · Chrome 143
     validations:
       required: true
   - type: textarea

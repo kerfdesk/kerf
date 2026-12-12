@@ -10,10 +10,11 @@ import { explainError } from "../../errors";
 import { sessionSwitches } from "../../notices";
 import { blockInSandbox, SANDBOX_LIVE_TITLE } from "../../demoLock";
 import { openLiveWay } from "../../setupTab";
-import { factsOf, liveSwitchClick, liveSwitchTitle } from "../../setupSteps";
+import { factsOf, liveDoor, liveSwitchTitle } from "../../setupSteps";
 import { goLiveRequest } from "../../modeLine";
 import { useStore } from "../../store";
 import { toast } from "../../toast";
+import { openConnectWizard } from "../../wizardStore";
 import type { ExecMode, Network } from "../../types";
 import { useModeFacts } from "../ModeNotice";
 import { ConfirmDialog } from "../ui";
@@ -111,17 +112,20 @@ export function ModeSwitch(props: { onSetup: () => void }) {
           if (lit) return;
           // the browser sandbox is a simulation with no way out: LIVE shows the lockdown modal and nothing else happens
           if (value === "live" && blockInSandbox("live")) return;
-          // LIVE that is not one switch away goes through Setup: the unlock dialog of step 3 when the mainnet lock is all that is left, else the step that needs something
-          const way = value === "live" && hello ? liveSwitchClick(factsOf(hello, { mode: modeNow?.mode, blockers: modeNow?.blockers })) : "switch";
-          if (way === "switch") switchSession({ exec_mode: value });
+          // LIVE that is not one switch away has one door each: the Connect Wallet wizard while the wallet or the trading agent is missing, the wizard's last step
+          // (the check: two ticks and the word LIVE) when the mainnet lock is all that is left, Setup on the step that needs something else
+          const door = value === "live" && hello ? liveDoor(factsOf(hello, { mode: modeNow?.mode, blockers: modeNow?.blockers })) : "switch";
+          if (door === "switch") switchSession({ exec_mode: value });
+          else if (door === "wizard") openConnectWizard();
+          else if (door === "unlock") openConnectWizard("live");
           else {
-            openLiveWay(way);
+            openLiveWay(door);
             props.onSetup();
           }
         }}
         className={cx(
-          "inline-flex h-7 items-center gap-1.5 whitespace-nowrap rounded-[3px] border px-2 text-2xs font-bold uppercase tracking-[0.12em] transition-colors",
-          lit ? (value === "live" ? "border-amber bg-amber/15 text-amber" : "border-[#3d4d66] bg-[#222f44] text-fg-strong") : "border-transparent text-fg-dim hover:text-fg",
+          "inline-flex h-[26px] items-center gap-1.5 whitespace-nowrap rounded-[3px] border px-2 text-caption font-bold uppercase tracking-[0.12em] transition-colors",
+          lit ? (value === "live" ? "border-amber bg-amber/15 text-amber" : "border-seg-on-line bg-seg-on text-fg-strong") : "border-transparent text-fg-dim hover:text-fg",
         )}
       >
         {value === "live" && lit && <span aria-hidden="true" data-live-dot className="h-1.5 w-1.5 shrink-0 rounded-full bg-amber" />}
@@ -151,7 +155,7 @@ export function ModeSwitch(props: { onSetup: () => void }) {
             aria-expanded={menu.open}
             aria-label={`Network: ${network ?? "not known yet"}`}
             title={`Network: ${network ?? "not known yet"}. Click to choose Mainnet or Testnet.`}
-            className="inline-flex h-7 w-6 items-center justify-center rounded-[3px] text-fg-dim hover:bg-ink-700 hover:text-fg"
+            className="inline-flex h-[26px] w-6 items-center justify-center rounded-[3px] text-fg-dim hover:bg-ink-700 hover:text-fg"
             onClick={menu.toggle}
           >
             <CaretIcon size={12} />
@@ -164,7 +168,7 @@ export function ModeSwitch(props: { onSetup: () => void }) {
           data-overlay
           role="menu"
           aria-label="Network"
-          className="absolute left-0 top-full z-50 mt-2 w-64 rounded-card border border-line-strong bg-elevated p-1 shadow-[0_16px_40px_rgba(0,0,0,0.55)]"
+          className="absolute left-0 top-full z-50 mt-2 w-64 rounded-card border border-line-strong bg-elevated p-1 shadow-[0_16px_40px_rgba(var(--k-shadow),0.55)]"
           onKeyDown={(event) => walkMenu(event, menuBox.current)}
         >
           <div className="label px-2.5 pb-1 pt-1.5">Network</div>
@@ -178,15 +182,15 @@ export function ModeSwitch(props: { onSetup: () => void }) {
                 aria-checked={on}
                 data-menu-item
                 data-network-option={item.value}
-                className={cx("flex w-full items-center gap-2 rounded-ctl px-2.5 py-2 text-left outline-none focus-visible:outline focus-visible:outline-1 focus-visible:-outline-offset-1 focus-visible:outline-fg-faint", on ? "bg-ink-700" : "hover:bg-ink-800 focus-visible:bg-ink-800")}
+                className={cx("flex w-full items-center gap-2 rounded-ctl px-2.5 py-2 text-left focus-visible:-outline-offset-2", on ? "bg-ink-700" : "hover:bg-ink-800 focus-visible:bg-ink-800")}
                 onClick={() => {
                   menu.setOpen(false);
                   if (!on) switchSession({ network: item.value });
                 }}
               >
                 <span className="min-w-0 flex-1">
-                  <span className={cx("block text-xs font-semibold", on ? "text-fg-strong" : "text-fg")}>{item.name}</span>
-                  <span className="block text-2xs text-fg-dim">{item.hint}</span>
+                  <span className={cx("block text-read font-semibold", on ? "text-fg-strong" : "text-fg")}>{item.name}</span>
+                  <span className="block text-read text-fg-dim">{item.hint}</span>
                 </span>
                 {on && <CheckIcon size={14} className="shrink-0 text-fg-strong" />}
               </button>

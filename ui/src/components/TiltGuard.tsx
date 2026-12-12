@@ -47,9 +47,7 @@ function Limit(props: { label: string; hint: string; on: boolean; onOn: (on: boo
         lead={<Switch checked={props.on} onChange={props.onOn} label={props.label} title={props.title} />}
         control="w-[140px]"
       >
-        <div className={cx(!props.on && "opacity-40")}>
-          <NumberInput value={props.value} onChange={props.onValue} suffix={props.suffix} invalid={props.on && !!props.error} title={`${props.label}: ${props.title}`} />
-        </div>
+        <NumberInput value={props.value} onChange={props.onValue} suffix={props.suffix} invalid={props.on && !!props.error} dim={!props.on} title={`${props.label}: ${props.title}`} />
       </Line>
     </div>
   );
@@ -60,9 +58,7 @@ function Setting(props: { label: string; hint: string; error: string | null; tit
   return (
     <div title={props.title}>
       <Line label={props.label} hint={props.hint} error={props.error} lead={<span className="inline-block w-8 shrink-0" aria-hidden />} control="w-[140px]">
-        <div className={cx(props.dim && "opacity-40")}>
-          <NumberInput value={props.value} onChange={props.onValue} suffix={props.suffix} step={props.step} invalid={!!props.error} title={props.inputTitle} />
-        </div>
+        <NumberInput value={props.value} onChange={props.onValue} suffix={props.suffix} step={props.step} invalid={!!props.error} dim={props.dim} title={props.inputTitle} />
       </Line>
     </div>
   );
@@ -132,7 +128,7 @@ export function TiltGuardSettings() {
       stripe={tilt.mode === "hard" ? "ask" : tilt.mode === "soft" ? "amber" : undefined}
       hint="Discipline limits: they lock new entries, never your exits."
       aside={
-        <span className={cx("num text-2xs font-bold uppercase tracking-wider", tilt.mode === "hard" ? "text-ask" : tilt.mode === "soft" ? "text-amber" : "text-fg-dim")} data-tilt-mode={tilt.mode}>
+        <span className={cx("num text-caption font-bold uppercase tracking-wider", tilt.mode === "hard" ? "text-ask" : tilt.mode === "soft" ? "text-amber" : "text-fg-dim")} data-tilt-mode={tilt.mode}>
           {tilt.mode}
           {tilt.paper ? " · paper" : ""}
         </span>
@@ -146,13 +142,13 @@ export function TiltGuardSettings() {
                 type="button"
                 aria-pressed={draft.mode === mode.id}
                 title={`Tilt Guard ${mode.label}: ${mode.line}`}
-                className={cx("seg seg-accent w-full border border-line-strong py-1.5 text-center", draft.mode === mode.id && "seg-on")}
+                className={cx("seg seg-solo seg-accent w-full border border-line-strong text-center", draft.mode === mode.id && "seg-on")}
                 onClick={() => set({ mode: mode.id as TiltMode })}
                 data-tilt-choice={mode.id}
               >
                 {mode.label}
               </button>
-              <Note className="mt-1.5 !text-2xs !leading-snug">{mode.line}</Note>
+              <Note className="mt-1.5 !text-read !leading-snug">{mode.line}</Note>
             </div>
           ))}
         </div>
@@ -160,10 +156,10 @@ export function TiltGuardSettings() {
         {lock && (
           <div className={cx("rounded-ctl border px-3 py-2.5", lock.enforced ? "border-ask/60 bg-ask/10" : "border-amber/50 bg-amber/10")} role="status" data-tilt-lock={lock.kind}>
             <div className="flex items-baseline gap-2">
-              <span className={cx("num text-sm font-bold", lock.enforced ? "text-ask" : "text-amber")} data-tilt-countdown>
+              <span className={cx("num text-value font-bold", lock.enforced ? "text-ask" : "text-amber")} data-tilt-countdown>
                 {lock.enforced ? "LOCKED" : "SOFT LOCK"} {clock(leftMs(lock.until_ms, now))}
               </span>
-              <span className="min-w-0 truncate text-xs text-fg" title={lock.reason}>
+              <span className="min-w-0 truncate text-read text-fg" title={lock.reason}>
                 {lock.reason}
               </span>
             </div>
@@ -175,7 +171,7 @@ export function TiltGuardSettings() {
           </div>
         )}
 
-        <div className="num text-xs text-fg-strong" data-tilt-summary>
+        <div className="num text-read text-fg-strong" data-tilt-summary>
           {summary}
         </div>
         {cap && (
@@ -253,7 +249,7 @@ export function TiltGuardSettings() {
               Revert
             </button>
           )}
-          <span className="min-w-0 flex-1 truncate text-right text-2xs text-fg-dim">{tilt.note ? `Settings file set aside: ${tilt.note}` : ""}</span>
+          <span className="min-w-0 flex-1 truncate text-right text-read text-fg-dim">{tilt.note ? `Settings file set aside: ${tilt.note}` : ""}</span>
         </div>
 
         <Details id="tilt-help" label="How it works" className="rounded-ctl border border-line bg-panel px-3 py-2">

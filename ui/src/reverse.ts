@@ -1,6 +1,7 @@
 // Reverse: the request, the rule for asking first, and what a finished reverse says. No DOM and no
 // React in here, so it is tested on its own (tests/positions.test.mjs).
 
+import { hideAmount } from "./shareMode.ts";
 import type { ReverseSnapshot } from "./types";
 
 /** What a reverse does, for the confirmation and the tooltips. */
@@ -26,7 +27,7 @@ export function reverseProgress(reverse: Pick<ReverseSnapshot, "state">): string
   return reverse.state === "closing" ? "closing…" : "opening…";
 }
 
-const sizeText = (value: string) => (Number(value) > 0 ? value : "0");
+const sizeText = (value: string) => (Number(value) > 0 ? hideAmount(value) : "0");
 
 /** A finished reverse as a toast: its text and tone. */
 export function reverseToast(reverse: ReverseSnapshot, name: string): { text: string; tone: "ok" | "warn" | "error" } {

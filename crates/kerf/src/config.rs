@@ -271,8 +271,9 @@ pub struct Config {
     pub bind: String,
     pub network: Network,
     /// The network last chosen in the desk's header (read from `NETWORK_FILE`). A paper start
-    /// without `--network` comes up there; `network` above is what an explicit `kerf run` falls
-    /// back to, and the only network a LIVE start takes without the flag.
+    /// does not follow it (paper market data always starts on mainnet, see `start_network`); a
+    /// LIVE start without `--network` is refused when it disagrees with `network` above, which is
+    /// the only network a LIVE start takes without the flag.
     #[serde(skip)]
     pub last_network: Option<Network>,
     pub exec_mode: ExecMode,
@@ -284,10 +285,20 @@ pub struct Config {
     /// Connect to Hyperliquid over IPv4 only (`hl_core::client::set_prefer_ipv4`): for a machine
     /// whose IPv6 route is broken or slow. Off: the system's own choice.
     pub prefer_ipv4: bool,
+    /// An ordinary order (a ticket, a Smart Maker quote, a ladder rung, a slice, an entry, a copy
+    /// that opens) is refused by Hyperliquid when it arrives later than this many seconds after
+    /// it was signed (`expiresAfter`); 0 sends no expiry. Cancels, closes, stops and FLATTEN ALL
+    /// never carry one (`core_expiry.rs`).
+    pub expires_after_s: u64,
     /// The read-only market data of other venues (Binance, Bybit, OKX, Coinbase) for reference
     /// prices, the Perp Pulse and headlines: off until the person agrees to it in Setup (or starts
     /// KERF with `--allow-reference-feeds`, which wins over this).
     pub reference_feeds: bool,
+    /// Top traders (X-Ray): the best traders of Hyperliquid's public leaderboard by profit, their
+    /// positions and what they do with them. Off until the person agrees to it in Setup (or starts
+    /// KERF with `--allow-top-traders`, which wins over this): it fetches one public file from
+    /// `stats-data.hyperliquid.xyz`, a host the desk talks to for nothing else.
+    pub top_traders: bool,
     /// How the desk is shown: its own window or the browser (`crate::window`)
     pub window: crate::window::WindowSection,
     pub builder: BuilderSection,
@@ -298,6 +309,9 @@ pub struct Config {
     pub keystore: KeystoreSection,
     /// Keep the computer awake while the desk runs (`crate::keep_awake`)
     pub keep_awake: KeepAwakeSection,
+    /// How much disk the market data recording of each network may use
+    #[serde(skip_serializing_if = "RecordingSection::is_default")]
+    pub recording: RecordingSection,
     #[serde(skip)]
     pub path: PathBuf,
 }
@@ -309,6 +323,49 @@ pub struct KeepAwakeSection {
     pub on: bool,
     /// the screen stays on too
     pub display: bool,
+}
+
+/// `[recording]`: the disk the market data recording of each network may use, in GiB (1 GiB = 1024
+/// MiB; the keys keep the name `_gb` they were first written with). Left out, the ring is 64 MiB, as
+/// it always was; Setup's size control writes it.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct RecordingSection {
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub mainnet_gb: Option<f64>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub testnet_gb: Option<f64>,
+}
+
+impl RecordingSection {
+    pub fn is_default(&self) -> bool {
+        *self == RecordingSection::default()
+    }
+
+    /// The ring of `network` in bytes: the setting between 64 MiB and 20 GiB (anything else, a
+    /// negative number or one that is not a number, is 64 MiB).
+    pub fn ring_bytes(&self, network: Network) -> u64 {
+        use crate::recorder::{RING_BYTES, RING_BYTES_MAX};
+        let gb = match network {
+            Network::Mainnet => self.mainnet_gb,
+            Network::Testnet => self.testnet_gb,
+        };
+        match gb {
+            Some(gb) if gb.is_finite() && gb > 0.0 => {
+                ((gb * (1u64 << 30) as f64).round() as u64).clamp(RING_BYTES, RING_BYTES_MAX)
+            }
+            _ => RING_BYTES,
+        }
+    }
+
+    /// Sets the ring of `network`; the default size leaves the key out.
+    pub fn set(&mut self, network: Network, bytes: u64) {
+        let gb = (bytes != crate::recorder::RING_BYTES).then(|| bytes as f64 / (1u64 << 30) as f64);
+        match network {
+            Network::Mainnet => self.mainnet_gb = gb,
+            Network::Testnet => self.testnet_gb = gb,
+        }
+    }
 }
 
 /// The MCP server's token, next to the config (owner-only): made when MCP is first switched on.
@@ -339,7 +396,9 @@ impl Default for Config {
             allow_mainnet_live: false,
             open_browser: true,
             prefer_ipv4: false,
+            expires_after_s: 30,
             reference_feeds: false,
+            top_traders: false,
             window: crate::window::WindowSection::default(),
             builder: BuilderSection::default(),
             testnet: AccountSection {
@@ -354,6 +413,7 @@ impl Default for Config {
             extensions: ExtensionsSection::default(),
             keystore: KeystoreSection::default(),
             keep_awake: KeepAwakeSection::default(),
+            recording: RecordingSection::default(),
             path: PathBuf::from(DEFAULT_CONFIG_FILE),
         }
     }
@@ -539,17 +599,15 @@ impl Config {
 
     /// The network a start comes up on: the `--network` flag if given. Otherwise a LIVE start
     /// takes `network` from kerf.toml, never the header's last choice (real orders go where the
-    /// config or the command line says); a paper start takes the one last chosen in the desk,
-    /// else mainnet for a bare launch (a double click) and `network` for `kerf run`.
-    pub fn start_network(&self, flag: Option<Network>, bare_launch: bool, live: bool) -> Network {
+    /// config or the command line says); a paper start always takes mainnet market data - a
+    /// double click, `kerf run` and `kerf run --headless` alike, whatever `network` in kerf.toml
+    /// and the header's last choice say. (A desk left on testnet once came up in paper on a dead
+    /// testnet market because of an old choice in the header; testnet in paper is one flag away.)
+    pub fn start_network(&self, flag: Option<Network>, live: bool) -> Network {
         match flag {
             Some(network) => network,
             None if live => self.network,
-            None => self.last_network.unwrap_or(if bare_launch {
-                Network::Mainnet
-            } else {
-                self.network
-            }),
+            None => Network::Mainnet,
         }
     }
 
@@ -1906,25 +1964,22 @@ mod tests {
         dir
     }
 
-    /// The network picked in the desk survives a restart: a paper start without `--network`
-    /// comes up there, the flag still wins, and an install that never picked one starts as before.
+    /// The network picked in the desk is kept in its file across a restart (a LIVE start checks
+    /// it), but a paper start never follows it: paper market data starts on mainnet, and only
+    /// `--network` says otherwise.
     #[test]
-    fn chosen_network_survives_restart() {
+    fn chosen_network_is_kept_but_paper_starts_on_mainnet() {
         let dir = temp_dir("network");
         let path = dir.join(DEFAULT_CONFIG_FILE);
         let mut config = Config {
             path: path.clone(),
             ..Config::default()
         };
+        assert_eq!(config.network, Network::Testnet, "the default of kerf.toml");
         assert_eq!(
-            config.start_network(None, true, false),
+            config.start_network(None, false),
             Network::Mainnet,
-            "a bare launch without a choice: mainnet data"
-        );
-        assert_eq!(
-            config.start_network(None, false, false),
-            Network::Testnet,
-            "`kerf run` without a choice follows `network`"
+            "a paper start without a choice, `kerf run` included, is mainnet data whatever `network` says"
         );
         config.remember_network(Network::Testnet).unwrap();
         assert!(
@@ -1934,25 +1989,24 @@ mod tests {
         let restarted = Config::load(&path).unwrap();
         assert_eq!(restarted.last_network, Some(Network::Testnet));
         assert_eq!(
-            restarted.start_network(None, true, false),
+            restarted.start_network(None, false),
+            Network::Mainnet,
+            "an old choice of testnet in the header does not put a paper start on testnet"
+        );
+        assert_eq!(
+            restarted.start_network(Some(Network::Testnet), false),
             Network::Testnet,
-            "not silently back on mainnet"
+            "--network testnet still gives paper on testnet"
         );
         assert_eq!(
-            restarted.start_network(None, false, false),
-            Network::Testnet
-        );
-        assert_eq!(
-            restarted.start_network(Some(Network::Mainnet), true, false),
+            restarted.start_network(Some(Network::Mainnet), false),
             Network::Mainnet,
             "--network wins"
         );
         let mut restarted = restarted;
         restarted.remember_network(Network::Mainnet).unwrap();
         assert_eq!(
-            Config::load(&path)
-                .unwrap()
-                .start_network(None, false, false),
+            Config::load(&path).unwrap().start_network(None, false),
             Network::Mainnet
         );
         // A hand-written kerf.toml keeps its comments: the choice lives in a file of its own.
@@ -1991,8 +2045,9 @@ network = \"testnet\" # where LIVE goes
     }
 
     /// Every combination of `--network`, the header's last choice (kerf.network) and kerf.toml, in
-    /// PAPER and LIVE: a paper start follows the header, a LIVE start goes where it was told and
-    /// refuses to guess when the header and kerf.toml disagree.
+    /// PAPER and LIVE: a paper start is on mainnet unless `--network` says otherwise (the header
+    /// and kerf.toml do not count), a LIVE start goes where it was told and refuses to guess when
+    /// the header and kerf.toml disagree.
     #[test]
     fn start_network_for_every_combination() {
         use Network::{Mainnet, Testnet};
@@ -2005,15 +2060,16 @@ network = \"testnet\" # where LIVE goes
                 };
                 for flag in [None, Some(Mainnet), Some(Testnet)] {
                     let case = format!("toml {toml}, header {last:?}, flag {flag:?}");
-                    // paper: the flag, else the header, else mainnet for a double click / kerf.toml for kerf run
+                    // paper: the flag, else mainnet - whatever the header and kerf.toml say
                     assert_eq!(
-                        config.start_network(flag, true, false),
-                        flag.or(last).unwrap_or(Mainnet),
+                        config.start_network(flag, false),
+                        flag.unwrap_or(Mainnet),
                         "{case}"
                     );
+                    // LIVE through the same function: the flag, else kerf.toml
                     assert_eq!(
-                        config.start_network(flag, false, false),
-                        flag.or(last).unwrap_or(toml),
+                        config.start_network(flag, true),
+                        flag.unwrap_or(toml),
                         "{case}"
                     );
                     // live: the flag always wins; without it kerf.toml, refused on a disagreement
@@ -2050,7 +2106,7 @@ network = \"testnet\" # where LIVE goes
         };
         assert!(config.remember_network(Network::Testnet).is_err());
         assert_eq!(config.last_network, None);
-        assert_eq!(config.start_network(None, true, false), Network::Mainnet);
+        assert_eq!(config.start_network(None, false), Network::Mainnet);
         std::fs::remove_dir_all(&dir).unwrap();
     }
 

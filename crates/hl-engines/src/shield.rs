@@ -287,8 +287,8 @@ pub fn shield_view(facts: &ShieldFacts) -> ShieldView {
     if !facts.feeds_allowed {
         return view(
             "no_feeds",
-            "Shield NO FEEDS",
-            "Anti-Snipe Shield: not watching. Its rules read the public quotes of the leading venues, and the read-only market feeds are off, so no rule can fire.".to_string(),
+            "Shield BOOK ONLY",
+            "Anti-Snipe Shield: the book only. Its rules read the public quotes of the leading venues, and the read-only market feeds are off, so no rule can fire.".to_string(),
             None,
             None,
         );
@@ -563,10 +563,10 @@ mod tests {
         assert_eq!(
             seen.into_iter().collect::<Vec<_>>(),
             vec![
+                "Shield BOOK ONLY",
                 "Shield DEGRADED (fallback)",
                 "Shield DEGRADED (feed down)",
                 "Shield DRY (alerts only)",
-                "Shield NO FEEDS",
                 "Shield OFF",
                 "Shield ON",
                 "Shield PAUSED",

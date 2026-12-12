@@ -7,7 +7,7 @@
 // picked) and the reads of the desk's recording that the order-flow views are made from. The React
 // component around it (components/CandleChart.tsx) only hands it the props and the host callbacks.
 
-import { ColorType, CandlestickSeries, CrosshairMode, HistogramSeries, LineSeries, LineStyle, createChart, type IChartApi, type IPaneApi, type ISeriesApi, type LineData, type UTCTimestamp, type WhitespaceData } from "lightweight-charts";
+import { ColorType, CandlestickSeries, CrosshairMode, HistogramSeries, LineSeries, LineStyle, createChart, type IChartApi, type IPaneApi, type IPriceLine, type ISeriesApi, type LineData, type UTCTimestamp, type WhitespaceData } from "lightweight-charts";
 import {
   bollinger,
   candleChange,
@@ -36,7 +36,9 @@ import {
   type Series,
   type StudyChoice,
 } from "./chart";
-import { COLORS, DeskLayer, FONT, GUTTER, BOTTOM_MARGIN, TOP_MARGIN, type Held, type LaidLabel } from "./chartDesk";
+import { COLORS, DeskLayer, GUTTER, BOTTOM_MARGIN, TOP_MARGIN, type EdgeTag, type Held, type LaidLabel } from "./chartDesk";
+import { labelWouldBeCut } from "./chartAxis";
+import { CHART_FAMILY, CHART_PX } from "./typeScale";
 import { isCrashMode } from "./crashMode";
 import { boxesTouch, chartPrefs, navAttributes, onNavChange, pointerOn, regionAt, registerNav, sameNav, type NavCommand, type NavHandle, type NavRegion, type NavSnapshot, type TimeView } from "./chartNav";
 import { ChartPan, type PanSurface } from "./chartPan";
@@ -52,7 +54,7 @@ import { rrRiskPref } from "./deskPrefs";
 import { magnetActive } from "./magnetSnap";
 import { riskLive, type RiskLive } from "./rrLive";
 import type { RiskContext } from "./chartRiskContext";
-import { FlowLayer } from "./chartFlow";
+import { FlowLayer, clock } from "./chartFlow";
 import { NO_ANALYSIS, type AnalysisChoice, type AnalysisTool } from "./analysis";
 import { AnalysisLayer } from "./chartAnalysis";
 import { MagnetLayer } from "./chartMagnets";
@@ -97,6 +99,7 @@ import type { ScriptLayerData, TradeMark } from "./scriptChart";
 import { toast, toastError } from "./toast";
 import type { Candle, CandleInterval, MicroAbsorption, RecordBooks, RecordFlow } from "./types";
 import type { ExitFees } from "./chartTrade";
+import { theme } from "./theme/theme.ts";
 
 export interface ChartProps {
   candles: Candle[];
@@ -213,6 +216,8 @@ export interface FlowStatus {
   uncovered: boolean;
   /** the answer to the last read came */
   answered: boolean;
+  /** the clock time the recording starts at (`16:43`) while that moment is on show, so a stretch before it is not recorded: the chart's info line says it; null otherwise */
+  start: string | null;
 }
 
 export interface ChartHost {
@@ -296,18 +301,23 @@ const SETTLE_MS = 3000; // how long a moved line waits for the order list to sho
 const LADDER_SETTLE_MS = 8000; // a grid is pulled and laid out again: the new one comes up after a moment
 const SUB_PANE_PX = 64;
 const TIME_AXIS_PX = 26; // about what the library's time axis takes at the bottom
+/**
+ * The strip at the foot of the price pane, under the volume bars and above the time axis, that the library's credit stands in: the bars stop this far above the foot, so the
+ * credit is never drawn over a bar. 18 px holds its 12 px line, the 3 px above the axis and a margin.
+ */
+const CREDIT_STRIP_PX = 18;
+const CREDIT_LINE_PX = 12;
 const LEVEL_ROOM_PX = 12;
 /** A pane this tall (px) has room for the volume profile's rows to be at least VPVR_ROW_ROOM_PX tall, so that each carries its delta number. */
 const VPVR_ROOMY_PX = 300;
 const VPVR_ROW_ROOM_PX = 8; // between a level that widened the price range and the edge of the price area
 const READ_DELAY_MS = 350;
 const POLL_MS = 2000;
-const LOOK = { up: COLORS.up, down: COLORS.down };
 const NO_SCRIPTS: ScriptLayerData[] = [];
 const NO_ABSORPTIONS: readonly MicroAbsorption[] = [];
 const NO_TRADES: TradeMark[] = [];
 const NO_FOOT: readonly FootBar[] = [];
-const NO_FEED: OverlayFeed = { book: null, xray: null, reference: undefined, execLog: undefined, mid: null, now: 0 };
+const NO_FEED: OverlayFeed = { book: null, xray: null, top: null, reference: undefined, execLog: undefined, mid: null, now: 0 };
 const NO_OVERLAYS: OverlaySettings = DEFAULT_OVERLAYS;
 const NO_BELLS: Record<string, BellState> = {};
 const NO_LIVE: Record<string, RiskLiveView> = {};
@@ -315,14 +325,14 @@ const NO_CAPTIONS: Record<string, RiskCaptions> = {};
 
 /** Color of the lines drawn over the candles: muted tones that are neither a direction nor the brand. */
 export const LINE_LOOK: Record<string, { name: string; color: string }> = {
-  vwap: { name: "VWAP", color: "#c9aa7c" },
-  ema20: { name: "EMA20", color: "#7aa2cf" },
-  ema50: { name: "EMA50", color: "#c08fc4" },
-  sma20: { name: "SMA20", color: "#8fc9b0" },
-  sma50: { name: "SMA50", color: "#d19a7a" },
-  boll: { name: "BB 20·2", color: "#9aa7c7" },
-  rsi: { name: "RSI 14", color: "#c9aa7c" },
-  cvd: { name: "CVD", color: "#e2e8f0" },
+  vwap: { name: "VWAP", get color() { return theme.color("series-sand"); } },
+  ema20: { name: "EMA20", get color() { return theme.color("series-blue"); } },
+  ema50: { name: "EMA50", get color() { return theme.color("series-mauve"); } },
+  sma20: { name: "SMA20", get color() { return theme.color("series-sage"); } },
+  sma50: { name: "SMA50", get color() { return theme.color("series-clay"); } },
+  boll: { name: "BB 20·2", get color() { return theme.color("series-slate"); } },
+  rsi: { name: "RSI 14", get color() { return theme.color("series-sand"); } },
+  cvd: { name: "CVD", get color() { return theme.color("bright"); } },
 };
 
 const STYLE_ID = "kerf-chart-style";
@@ -335,7 +345,7 @@ const STYLE_ID = "kerf-chart-style";
  */
 export const OVERLAY_STYLE = "[data-chart-chasing] { position: absolute; width: 9px; height: 9px; margin: -4.5px 0 0 -4.5px; border-radius: 9999px; border: 1px solid #05070a; pointer-events: none; z-index: 1; animation: kerf-chasing 1.6s ease-out infinite; } @keyframes kerf-chasing { 0% { transform: scale(0.45); opacity: 0.95; } 70% { transform: scale(1.15); opacity: 0; } 100% { transform: scale(1.15); opacity: 0; } } @media (prefers-reduced-motion: reduce) { [data-chart-chasing] { animation: none; opacity: 0.6; } } [data-chart-box]:has([data-chart-tools-over]) [data-flow-note], [data-chart-box]:has([data-chart-tools-over]) [data-chart-scalebar-box] { visibility: hidden; } ";
 
-/** The height (px) the info line adds to the header of the chart. */
+/** The height (px) the info line adds to the header of the chart. Where the recording starts is said on that line too (CandleChart.tsx), so it adds nothing. */
 const INFO_ROW_PX = 15;
 
 /** The name of the position's entry line, as chartLevels gives it. */
@@ -404,6 +414,8 @@ interface Study {
 interface SubPane {
   id: "rsi" | "cvd";
   series: LineSeriesApi;
+  /** the reference lines of the pane (RSI 30 / 70, the zero of CVD): their colour is set again when a theme is applied */
+  lines: IPriceLine[];
 }
 
 // ---- the test hook of the labels
@@ -412,8 +424,9 @@ const labelViews = new Set<ChartView>();
 
 /**
  * `window.__KERF_CHART_LABELS__()`: every label of the chart of the selected market as its last frame laid it out (`{id, layer, text, x, y, w, h, trueY, moved,
- * merged}`, CSS px on the chart's canvas; the price axis's tags have `side: "axis"` and stand right of the pane). Only in the sandbox build, like the other
- * `__KERF_*` hooks (the real desk has no such door).
+ * merged}`, CSS px on the chart's canvas; the price axis's tags have `side: "axis"` and stand right of the pane). `.edges()` is the arrow tags at the pane's edges
+ * (the levels off the range) with the pane's size, where the readout ends and where the credit begins: the room they must stand in. Only in the sandbox build, like
+ * the other `__KERF_*` hooks (the real desk has no such door).
  */
 function registerLabelHook(view: ChartView) {
   labelViews.add(view);
@@ -434,6 +447,7 @@ function registerLabelHook(view: ChartView) {
   hook.paint = (on) => {
     for (const chart of labelViews) chart.probePaint(on);
   };
+  hook.edges = (element) => chartOf(element)?.edgeReport() ?? null;
   scope.__KERF_CHART_LABELS__ = hook;
 }
 
@@ -442,7 +456,19 @@ type LabelHook = (() => LaidLabel[]) & {
   y: (px: number, element?: Element | null) => number | null;
   price: (y: number, element?: Element | null) => number | null;
   paint: (on: boolean) => void;
+  edges: (element?: Element | null) => EdgeReport | null;
 };
+
+/** What `hook.edges()` says: the arrow tags at the edges of the chart's pane and the room they stand in (CSS px on the pane). */
+export interface EdgeReport {
+  width: number;
+  /** the foot of the price area: the lowest a tag may stand */
+  priceH: number;
+  /** where the page's readout over the top of the pane ends, and where the credit at the foot begins */
+  head: number;
+  foot: number;
+  tags: EdgeTag[];
+}
 
 function forgetLabelHook(view: ChartView) {
   labelViews.delete(view);
@@ -538,21 +564,22 @@ export class ChartView {
     credit.setAttribute("data-chart-credit", "");
     credit.textContent = "Charts: TradingView Lightweight Charts";
     credit.title = "TradingView Lightweight Charts™, Copyright (c) 2025 TradingView, Inc. (tradingview.com), Apache License 2.0";
-    // above the time axis (a row of about 26 px at the chart's foot): on the axis it lay on the first time label
-    credit.style.cssText = "position:absolute;left:4px;bottom:30px;font:9px sans-serif;color:#3d4757;pointer-events:none;user-select:none;z-index:1";
+    // in the strip under the volume bars and above the time axis (a row of about 26 px at the chart's foot): on the axis it lay on the first time label, and over the bars it lay on
+    // them. The colour is the hint text of the desk, which every palette holds to 4.5:1 on the surface behind the chart (the credit stays: it is the library's licence notice)
+    credit.style.cssText = `position:absolute;left:4px;bottom:${TIME_AXIS_PX + 3}px;font:${CHART_PX.label}px/${CREDIT_LINE_PX}px sans-serif;white-space:nowrap;color:${theme.css("fg-faint")};pointer-events:none;user-select:none;z-index:1`;
     wrap.appendChild(credit);
     this.chart = createChart(holder, {
       width: Math.max(120, props.width),
       height: props.height,
       autoSize: false,
       layout: {
-        background: { type: ColorType.Solid, color: "rgba(0,0,0,0)" },
+        background: { type: ColorType.Solid, color: theme.clear },
         textColor: COLORS.axis,
-        fontSize: 10,
-        fontFamily: FONT.replace(/^10px /, ""),
+        fontSize: CHART_PX.label,
+        fontFamily: CHART_FAMILY,
         // the library's logo is a link out of the desk: the credit is plain text instead
         attributionLogo: false,
-        panes: { enableResize: false, separatorColor: "#1b2330", separatorHoverColor: "#1b2330" },
+        panes: { enableResize: false, separatorColor: theme.color("chart-sep"), separatorHoverColor: theme.color("chart-sep") },
       },
       grid: { vertLines: { visible: false }, horzLines: { visible: false } },
       // the mouse is the desk's own (src/chartPan.ts: pan in both directions, the wheel, the axes, the double click); the library keeps the touch gestures
@@ -572,6 +599,8 @@ export class ChartView {
         rightOffset: 3,
         minBarSpacing: 1.5,
         tickMarkFormatter: (time: unknown, type: number) => {
+          // a tick so near the left edge that its label would be cut (":40" for "01:40") is left without one (src/chartAxis.ts)
+          if (labelWouldBeCut(this.chart?.timeScale().timeToCoordinate(time as never), CHART_PX.label)) return "";
           const d = new Date(Number(time) * 1000);
           const pad = (n: number) => String(n).padStart(2, "0");
           return type <= 2 ? `${pad(d.getDate())}.${pad(d.getMonth() + 1)}` : `${pad(d.getHours())}:${pad(d.getMinutes())}`;
@@ -580,15 +609,15 @@ export class ChartView {
       localization: { timeFormatter: (time: unknown) => timeLabel(Number(time) * 1000, this.props.interval, true) },
     });
     this.candleSeries = this.chart.addSeries(CandlestickSeries, {
-      upColor: LOOK.up,
-      downColor: LOOK.down,
+      upColor: COLORS.up,
+      downColor: COLORS.down,
       borderVisible: false,
-      wickUpColor: LOOK.up,
-      wickDownColor: LOOK.down,
+      wickUpColor: COLORS.wickUp,
+      wickDownColor: COLORS.wickDown,
       lastValueVisible: false,
       priceLineVisible: false,
     });
-    this.candleSeries.priceScale().applyOptions({ scaleMargins: { top: TOP_MARGIN, bottom: BOTTOM_MARGIN }, textColor: "rgba(0,0,0,0)", ticksVisible: false, minimumWidth: GUTTER, borderVisible: false });
+    this.candleSeries.priceScale().applyOptions({ scaleMargins: { top: TOP_MARGIN, bottom: BOTTOM_MARGIN }, textColor: theme.clear, ticksVisible: false, minimumWidth: GUTTER, borderVisible: false });
     this.volumeSeries = this.chart.addSeries(HistogramSeries, {
       priceFormat: { type: "volume" },
       priceScaleId: "vol",
@@ -599,7 +628,7 @@ export class ChartView {
         return base && base.priceRange ? { priceRange: { minValue: 0, maxValue: base.priceRange.maxValue } } : base;
       },
     });
-    this.volumeSeries.priceScale().applyOptions({ scaleMargins: { top: 0.8, bottom: 0 } });
+    this.volumeSeries.priceScale().applyOptions({ scaleMargins: { top: 0.8, bottom: 0.04 } });
     this.scriptSeries = new ScriptSeries(this.chart, this.candleSeries);
     this.flowLayer.now = () => this.host.clock();
     this.desk.extraTags = (priceH) => this.flowLayer.profileTags(priceH);
@@ -690,6 +719,10 @@ export class ChartView {
     this.desk.avoid = overlayTags;
     this.desk.boxLabels = (geometry) => this.drawLayer.wanted(geometry);
     this.desk.readout = () => this.head().rects;
+    this.desk.bounds = () => {
+      const { bottom, foot } = this.head();
+      return { top: bottom, foot };
+    };
     this.drawLayer.view.headBottom = () => this.head().bottom;
     this.drawLayer.view.placed = (id) => {
       const placed = this.desk.frame.placedById.get(id);
@@ -754,8 +787,30 @@ export class ChartView {
     this.unregister = registerNav(this.navHandle);
     this.unregisterSync = registerSync(this.syncView);
     this.offPrefs = onNavChange(() => this.applyLooks());
+    this.offTheme = theme.onChange(() => this.applyTheme());
     this.applyLooks();
     this.apply(props, true);
+  }
+
+  /**
+   * A theme was applied (src/theme/theme.ts): what the library holds of colours is set again (its text, the crosshair, the separators, the candles and
+   * their volume, the lines over them and their reference lines, the derivative panes), then every layer of the desk paints with the new ones.
+   */
+  private applyTheme() {
+    if (this.disposed) return;
+    const sep = theme.color("chart-sep");
+    this.chart.applyOptions({ layout: { textColor: COLORS.axis, panes: { separatorColor: sep, separatorHoverColor: sep } }, crosshair: { vertLine: { color: COLORS.cross, labelBackgroundColor: COLORS.tagBg }, horzLine: { color: COLORS.cross } } });
+    this.candleSeries.applyOptions(this.candleLook(this.footprintOn));
+    if (this.props.candles.length > 0) this.volumeSeries.setData(this.props.candles.map((c) => this.volumeBar(c)));
+    for (const [id, study] of this.lines) for (const series of study.series) series.applyOptions({ color: LINE_LOOK[id].color });
+    for (const sub of this.subs) {
+      sub.series.applyOptions({ color: LINE_LOOK[sub.id].color });
+      for (const line of sub.lines) line.applyOptions({ color: theme.color("ink-600") });
+    }
+    this.studies.retheme();
+    // the page's own legends carry colours (their swatches): said again, with the new ones
+    this.syncSignals();
+    this.refresh();
   }
 
   private pan: ChartPan;
@@ -763,6 +818,7 @@ export class ChartView {
   private navHandle: NavHandle;
   private unregister: () => void;
   private offPrefs: () => void;
+  private offTheme: () => void;
   private navKey = "";
   private lastNav: NavSnapshot | null = null;
 
@@ -794,7 +850,7 @@ export class ChartView {
       chip.setAttribute("data-chart-label-chip", "");
       // a control of the page on the chart: a press on it is its own
       chip.setAttribute("data-chart-ui", "");
-      chip.style.cssText = `position:absolute;right:${GUTTER + 6}px;top:${READOUT_PX + 2}px;z-index:3;padding:0 5px;height:14px;line-height:13px;font:10px/13px ${FONT.replace(/^10px /, "")};color:#b6c2d1;background:#0f151f;border:1px solid #64748b;border-radius:2px;cursor:default;user-select:none`;
+      chip.style.cssText = `position:absolute;right:${GUTTER + 6}px;top:${READOUT_PX + 2}px;z-index:3;padding:0 5px;height:14px;line-height:13px;font:${CHART_PX.label}px/13px ${CHART_FAMILY};color:${theme.css("fg-dim")};background:${theme.css("ink-800")};border:1px solid ${theme.css("ink-500")};border-radius:2px;cursor:default;user-select:none`;
       this.wrap.appendChild(chip);
       this.labelChip = chip;
     }
@@ -818,8 +874,8 @@ export class ChartView {
   probePaint(on: boolean) {
     this.desk.paintLines = on;
     this.drawLayer.paintLines = on;
-    const clear = "rgba(0,0,0,0)";
-    this.candleSeries.applyOptions(on ? { upColor: LOOK.up, downColor: LOOK.down, wickUpColor: LOOK.up, wickDownColor: LOOK.down } : { upColor: clear, downColor: clear, wickUpColor: clear, wickDownColor: clear });
+    const clear = theme.clear;
+    this.candleSeries.applyOptions(on ? { upColor: COLORS.up, downColor: COLORS.down, wickUpColor: COLORS.wickUp, wickDownColor: COLORS.wickDown } : { upColor: clear, downColor: clear, wickUpColor: clear, wickDownColor: clear });
     this.volumeSeries.applyOptions({ visible: on });
     this.refresh();
   }
@@ -828,7 +884,7 @@ export class ChartView {
    * The page's own text over the top of the canvas, which stands on a backdrop (the candle readout and the info line under it, and the legends' note): where
    * it is on the chart, in CSS px, and where the readout ends. A label laid under one would be drawn pale, so none is (read at most every 30 ms: it is layout).
    */
-  private head(): { rects: Rect[]; bottom: number } {
+  private head(): { rects: Rect[]; bottom: number; foot: number } {
     const now = performance.now();
     if (this.headRead && now - this.headRead.at < 30) return this.headRead;
     const outer = this.wrap.getBoundingClientRect();
@@ -843,10 +899,21 @@ export class ChartView {
       rects.push(rect);
       if (element.parentElement?.hasAttribute("data-chart-head")) bottom = Math.max(bottom, rect.y + rect.h);
     }
-    this.headRead = { at: now, rects, bottom };
+    // the credit at the foot of the pane: the arrow tags of a level below the range stand above it
+    const credit = this.credit.getBoundingClientRect();
+    const foot = credit.height > 2 ? (credit.top - outer.top) * sy : Infinity;
+    this.headRead = { at: now, rects, bottom, foot };
     return this.headRead;
   }
-  private headRead: { at: number; rects: Rect[]; bottom: number } | null = null;
+  private headRead: { at: number; rects: Rect[]; bottom: number; foot: number } | null = null;
+
+  /** What the arrow tags at the pane's edges are in the last frame, and the room they stand in (the test hook's `edges()`). */
+  edgeReport(): EdgeReport | null {
+    const f = this.desk.frame;
+    if (!f.ready || !this.wrap.isConnected) return null;
+    const { bottom, foot } = this.head();
+    return { width: f.width, priceH: f.priceH, head: bottom, foot: Number.isFinite(foot) ? foot : f.height, tags: this.desk.edgeDump() };
+  }
 
   /** What this chart laid out in its last frame (the test hook `window.__KERF_CHART_LABELS__` reads it): the market, the chart's area and every label. */
   labelReport(): { market: string; area: number; selected: boolean; labels: LaidLabel[] } | null {
@@ -893,6 +960,8 @@ export class ChartView {
 
   private holder: HTMLDivElement;
   private credit: HTMLDivElement;
+  /** the share of the price pane the volume bars leave free at its foot, for the credit (see `placeCredit`) */
+  private creditStrip = 0.04;
   private stampedAt = -Infinity;
   private overlayStamp = -Infinity;
 
@@ -978,6 +1047,7 @@ export class ChartView {
     this.unregister();
     forgetLabelHook(this);
     this.offPrefs();
+    this.offTheme();
     this.tools.dispose();
     this.studies.dispose();
     this.unregisterSync?.();
@@ -1389,9 +1459,14 @@ export class ChartView {
     });
   }
 
+  /** A candle's volume bar: its colour is the candle's, faint. */
+  private volumeBar(c: Candle) {
+    return { time: seconds(c.t), value: Number.isFinite(c.v) ? c.v : 0, color: c.c >= c.o ? theme.rgba("candle-up", 0.32) : theme.rgba("candle-down", 0.32) };
+  }
+
   private syncCandles(candles: Candle[], reset: boolean) {
     const bar = (c: Candle) => ({ time: seconds(c.t), open: c.o, high: c.h, low: c.l, close: c.c });
-    const vol = (c: Candle) => ({ time: seconds(c.t), value: Number.isFinite(c.v) ? c.v : 0, color: c.c >= c.o ? "rgba(16,185,129,0.32)" : "rgba(239,68,68,0.32)" });
+    const vol = (c: Candle) => this.volumeBar(c);
     const set = () => {
       this.candleSeries.setData(candles.map(bar));
       this.volumeSeries.setData(candles.map(vol));
@@ -1487,10 +1562,11 @@ export class ChartView {
           },
           i + 1,
         );
+        const lines: IPriceLine[] = [];
         if (id === "rsi") {
-          for (const level of [30, 70]) series.createPriceLine({ price: level, color: "#334155", lineWidth: 1, lineStyle: LineStyle.Dashed, axisLabelVisible: false, title: "" });
-        } else series.createPriceLine({ price: 0, color: "#334155", lineWidth: 1, lineStyle: LineStyle.Dotted, axisLabelVisible: false, title: "" });
-        return { id, series };
+          for (const level of [30, 70]) lines.push(series.createPriceLine({ price: level, color: theme.color("ink-600"), lineWidth: 1, lineStyle: LineStyle.Dashed, axisLabelVisible: false, title: "" }));
+        } else lines.push(series.createPriceLine({ price: 0, color: theme.color("ink-600"), lineWidth: 1, lineStyle: LineStyle.Dotted, axisLabelVisible: false, title: "" }));
+        return { id, series, lines };
       });
       this.cvdKey = "";
       this.layoutPanes();
@@ -1501,13 +1577,30 @@ export class ChartView {
 
   private panesKey = "";
 
+  /**
+   * The credit stands at the foot of the price pane (above the panes of the studies, when there are some) in a strip the volume bars leave free: their scale stops
+   * `CREDIT_STRIP_PX` short of the foot.
+   */
+  private placeCredit() {
+    const under = this.subPaneBoxes().reduce((sum, box) => sum + box.height + 1, 0);
+    this.credit.style.bottom = `${TIME_AXIS_PX + 3 + under}px`;
+    const pane = this.desk.frame.ready ? this.desk.frame.height : this.props.height - TIME_AXIS_PX - under;
+    const bottom = Math.min(0.2, CREDIT_STRIP_PX / Math.max(100, pane));
+    if (bottom !== this.creditStrip) {
+      this.creditStrip = bottom;
+      this.volumeSeries.priceScale().applyOptions({ scaleMargins: { top: 0.8, bottom } });
+    }
+  }
+
   // where the panes stand once the library has laid them out
   private reportPanes() {
     const key = `${this.subs.map((sub) => sub.id).join(",")}|${this.studies.key()}|${this.scriptSeries.key()}|${this.props.width}|${this.props.height}`;
     if (key === this.panesKey) return;
     this.panesKey = key;
     requestAnimationFrame(() => {
-      if (!this.disposed) this.host.panes(this.subPaneBoxes());
+      if (this.disposed) return;
+      this.placeCredit();
+      this.host.panes(this.subPaneBoxes());
     });
   }
 
@@ -1533,16 +1626,19 @@ export class ChartView {
     });
   }
 
+  /** The candles' colours: a footprint turns the bodies into a faint backdrop for its cells. */
+  private candleLook(footprint: boolean) {
+    return footprint
+      ? { upColor: theme.rgba("candle-up", 0.16), downColor: theme.rgba("candle-down", 0.16), borderVisible: true, borderUpColor: theme.rgba("candle-up", 0.55), borderDownColor: theme.rgba("candle-down", 0.55) }
+      : { upColor: COLORS.up, downColor: COLORS.down, wickUpColor: COLORS.wickUp, wickDownColor: COLORS.wickDown, borderVisible: false };
+  }
+
   // a footprint turns the candles' bodies into a faint backdrop for its cells
   private syncFootprintLook(was: boolean) {
     const on = this.props.flow.footprint;
     if (on === this.footprintOn && was === on) return;
     this.footprintOn = on;
-    this.candleSeries.applyOptions(
-      on
-        ? { upColor: "rgba(16,185,129,0.16)", downColor: "rgba(239,68,68,0.16)", borderVisible: true, borderUpColor: "rgba(16,185,129,0.55)", borderDownColor: "rgba(239,68,68,0.55)" }
-        : { upColor: LOOK.up, downColor: LOOK.down, borderVisible: false },
-    );
+    this.candleSeries.applyOptions(this.candleLook(on));
     if (on) {
       const spacing = this.chart.timeScale().options().barSpacing;
       if (spacing < FOOTPRINT_SLOT_PX + 8) {
@@ -2641,13 +2737,13 @@ export class ChartView {
       const inView = times ? signals.absorptions.filter((event) => event.at_ms >= times[0] && event.at_ms <= times[1]).length : 0;
       legends.unshift({
         id: "absorption",
-        chip: { text: signals.absorptionNote ? "Absorption: not read" : inView === 0 ? "Absorption: none yet" : `Absorption ${inView}`, swatches: signals.absorptionNote ? undefined : ["#10b981", "#ef4444"] },
+        chip: { text: signals.absorptionNote ? "Absorption: not read" : inView === 0 ? "Absorption: none yet" : `Absorption ${inView}`, swatches: signals.absorptionNote ? undefined : [theme.color("bid"), theme.color("ask")] },
         items: signals.absorptionNote
           ? [{ text: signals.absorptionNote }]
           : [
               { text: "Absorption" },
-              { text: "▲ bid held: support", color: "#10b981" },
-              { text: "▼ ask held: resistance", color: "#ef4444" },
+              { text: "▲ bid held: support", color: theme.color("bid") },
+              { text: "▼ ask held: resistance", color: theme.color("ask") },
               { text: inView === 0 ? "none seen on this chart yet (counted from when this page opened)" : `${inView} in view` },
             ],
       });
@@ -2874,6 +2970,8 @@ export class ChartView {
       truncated: on && Boolean(data?.truncated || (data && data.bars.length >= MAX_BARS) || books?.truncated),
       uncovered: on && uncovered,
       answered: Boolean(data || books),
+      // the recording starts inside the stretch on show: what is left of it is not recorded
+      start: on && !uncovered && times && coverage && this.flowLayer.view.start != null && this.flowLayer.view.start > times[0] && this.flowLayer.view.start <= times[1] ? clock(this.flowLayer.view.start) : null,
     };
     const key = JSON.stringify(status);
     if (key === this.statusKey) return;
@@ -2905,6 +3003,7 @@ export class ChartView {
       profileRows: this.flowLayer.view.profile?.rows.length ?? 0,
       coverage: this.flowLayer.view.coverage,
       start: this.flowLayer.view.start,
+      visible: this.flowLayer.visibleTimes(),
       subs: this.subs.map((sub) => sub.id),
       lines: [...this.lines.keys()],
       drawings: this.drawings.length,

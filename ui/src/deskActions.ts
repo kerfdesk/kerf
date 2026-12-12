@@ -11,6 +11,7 @@ import { openExternal } from "./external";
 import { reportHeadline } from "./multiDesk.ts";
 import { cancelMarketDone } from "./notices";
 import { openPopout, SANDBOX_POP_TITLE, type PopRequest } from "./popout.ts";
+import { withShareParam } from "./shareMode.ts";
 import { createCell, setBottomTab } from "./prefs";
 import { openSetupOn } from "./setupTab";
 import { getSnapshot, post, refreshDesks } from "./store";
@@ -185,7 +186,8 @@ export function popOut(request: PopRequest): void {
     toast(SANDBOX_POP_TITLE, "warn");
     return;
   }
-  const done = openPopout(request, { open: openPopWindow, path: location.pathname, native: hello?.window?.shown === "native" });
+  // a window opened from a desk that has share mode on starts with it on: its first frame shows nothing the desk hides
+  const done = openPopout(request, { open: (url, name, features) => openPopWindow(withShareParam(url), name, features), path: location.pathname, native: hello?.window?.shown === "native" });
   if (!done.ok) toast(done.error, "warn");
 }
 

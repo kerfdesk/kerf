@@ -83,7 +83,8 @@ const measure = () =>
   });
 
 const TEXTS = ":where(h2, h3, p, label, button, .label, span, li, dt, dd, td, th, a)";
-const NOT_FADED = ':not([aria-disabled="true"], [aria-disabled="true"] *, :disabled, .opacity-40, .opacity-40 *, .opacity-50, .opacity-50 *, .opacity-60, .opacity-60 *)';
+// a disabled control is not asked to read (WCAG 1.4.3), and neither is anything inside it: ConfirmButton draws its label in a span of its own
+const NOT_FADED = ':not([aria-disabled="true"], [aria-disabled="true"] *, :disabled, :disabled *, .opacity-40, .opacity-40 *, .opacity-50, .opacity-50 *, .opacity-60, .opacity-60 *)';
 
 for (const real of [true, false]) {
   for (const [width, height] of SIZES) {
@@ -185,8 +186,8 @@ test("the rare parameters of a card sit under its own Advanced fold: closed in B
 test("Esc closes Setup, a click on the veil closes it, and a child dialog takes its own Esc and its own veil first", { skip }, async () => {
   await openDesk(1920, 1080, true);
   await openSetup();
-  // the window is a .modal; it is no role=dialog, so the dialogs it opens are the only dialogs of the page
-  assert.deepEqual(await desk.page.evaluate(() => [document.querySelector("[data-setup] .modal") !== null, document.querySelectorAll('[role="dialog"]').length]), [true, 0]);
+  // the window is a .modal and, since v1.2.3, a modal dialog for the keyboard and the screen reader (role=dialog, aria-modal): the one dialog of the page until it opens a child
+  assert.deepEqual(await desk.page.evaluate(() => [document.querySelector("[data-setup] .modal") !== null, document.querySelectorAll('[role="dialog"]').length, document.querySelector("[data-setup] .modal").getAttribute("aria-modal")]), [true, 1, "true"]);
   await escape();
   await closed(SETUP);
 
@@ -203,11 +204,11 @@ test("Esc closes Setup, a click on the veil closes it, and a child dialog takes 
   await desk.page.click(() => document.querySelector('[data-setup-control="reference-feeds"] [role=switch]'));
   await desk.page.waitFor(() => document.querySelector("[data-reference-consent]") !== null, { what: "the consent dialog" });
   assert.equal(await desk.page.evaluate(() => document.querySelector("[data-reference-consent]").getAttribute("aria-modal")), "true");
-  // the focus goes round inside the dialog and never out of it
+  // the focus goes round the dialog and the two kill switches of the page behind its veil (v1.2.3: CANCEL ALL and FLATTEN ALL stay open over a dialog) and never anywhere else
   for (let i = 0; i < 5; i += 1) {
     await desk.page.cdp("Input.dispatchKeyEvent", { type: "keyDown", key: "Tab", code: "Tab", windowsVirtualKeyCode: 9 });
     await desk.page.cdp("Input.dispatchKeyEvent", { type: "keyUp", key: "Tab", code: "Tab", windowsVirtualKeyCode: 9 });
-    assert.equal(await desk.page.evaluate(() => document.querySelector("[data-reference-consent]").contains(document.activeElement)), true, `Tab ${i + 1} stays in the dialog`);
+    assert.equal(await desk.page.evaluate(() => document.querySelector("[data-reference-consent]").contains(document.activeElement) || document.activeElement?.closest("[data-kill-switches]") !== null), true, `Tab ${i + 1} stays in the dialog or on a kill switch`);
   }
   await escape();
   await closed("[data-reference-consent]");

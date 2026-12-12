@@ -30,13 +30,13 @@ export function VenueChip(props: { coin: string; view: VenuesView | null }) {
   const cut = at < 0 ? advice.label.length : at + advice.coin.length;
   return (
     <div
-      className="flex h-[38px] items-center gap-2 rounded-ctl border border-line bg-ink-900 px-2 text-2xs leading-[14px] text-fg-dim"
+      className="flex h-[38px] items-center gap-2 rounded-ctl border border-line bg-ink-900 px-2 text-read leading-[14px] text-fg-dim"
       title={`Passive entry on ${advice.coin} against this market: price ${fmtSignedBps(advice.price_bps, 1)}, fees ${fmtSignedBps(advice.fee_bps, 1)}, next funding ${fmtSignedBps(advice.funding_bps, 1)}`}
     >
       <span className="line-clamp-2 min-w-0 flex-1">
         {advice.label.slice(0, cut)}
         {advice.isolated_only && (
-          <span className="ml-1 rounded-[2px] border border-ink-600 px-[3px] text-[8px] font-bold leading-[11px] text-fg-dim" title="isolated margin only">
+          <span className="ml-1 rounded-[2px] border border-ink-600 px-[3px] text-caption font-bold leading-[11px] text-fg-dim" title="isolated margin only">
             ISO
           </span>
         )}
@@ -97,7 +97,7 @@ export function VenueRows(props: { router: RouterSnapshot; szd?: number }) {
             <td className="td text-right">{leg.filled_sz}</td>
             <td className="td whitespace-normal">
               <span className={cx("font-semibold uppercase", legTone(leg.state))}>{leg.state}</span>
-              {leg.message && <span className="ml-1.5 font-sans text-2xs text-fg-dim">{leg.message}</span>} <StopBadge engineId={leg.id} szd={props.szd} />
+              {leg.message && <span className="ml-1.5 font-sans text-read text-fg-dim">{leg.message}</span>} <StopBadge engineId={leg.id} szd={props.szd} />
             </td>
           </tr>
         ))}

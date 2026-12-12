@@ -9,7 +9,7 @@ import { gateKey, resolveKey } from "../src/hotkeys.ts";
 import { eventOf } from "./key-events.mjs";
 
 // a desk in which everything is fine
-const READY = { enabled: true, overlayOpen: false, navOverlayOpen: false, helpOverlayOpen: false, confirmOpen: false, popout: false, coin: "xyz:NVDA", name: "NVDA", stale: false, sizeUsd: 1000, hasPosition: true, oneClick: true, hasBook: true, formReady: true };
+const READY = { enabled: true, overlayOpen: false, navOverlayOpen: false, helpOverlayOpen: false, confirmOpen: false, popout: false, coin: "xyz:NVDA", name: "NVDA", stale: false, sizeUsd: 1000, hasPosition: true, oneClick: true, hasBook: true, formReady: true, proposals: 1 };
 
 // every action has a key to press: those the brief gives none get one of their own for the test
 // (Cancel orders on this market has no default key either: Esc closes things and never cancels orders; v1.1.4: nor has Reverse Position; v1.2.0: nor have the four fixed-share closes)
@@ -22,8 +22,11 @@ const press = (action, extra = {}) => eventOf(keyOf(action), extra);
 const fire = (action, ctx = {}, extra = {}) => resolveKey(press(action, extra), { ...READY, ...ctx }, bindings);
 
 // what the brief and the safety rules say, per action
-const EXEC_GATED = ["buy_maker", "sell_maker", "buy_market", "sell_market", "join_bid", "join_ask", "cancel_last", "cancel_market", "flatten_all", "stop_to_be", "reverse", "close_25", "close_50", "close_75", "close_100", "chase_exit", "quick_close_25", "quick_close_50", "toggle_one_click", "size_half", "size_double"];
-const ALWAYS_ON = ["cancel_all", "hotkey_help"];
+const EXEC_GATED = ["buy_maker", "sell_maker", "buy_market", "sell_market", "join_bid", "join_ask", "cancel_last", "cancel_market", "flatten_all", "stop_to_be", "reverse", "close_25", "close_50", "close_75", "close_100", "chase_exit", "quick_close_25", "quick_close_50", "toggle_one_click", "size_half", "size_double", "proposal_confirm"];
+// v1.2.3: the key that rejects an agent's proposal sends nothing, so the switch does not hold it
+const ALWAYS_ON = ["cancel_all", "hotkey_help", "proposal_reject"];
+// v1.2.3: share mode's key sends nothing and is not held by the switch, and is heard behind a dialog (Setup shows addresses) and in a pop-out
+const SHARE_KEY = "toggle_share";
 // what an action needs, in the order the keys are checked
 const NEEDS = {
   buy_maker: ["market", "fresh", "form", "size"],
@@ -44,10 +47,12 @@ const NEEDS = {
   chase_exit: ["market", "fresh", "position"],
   quick_close_25: ["market", "fresh", "position"],
   quick_close_50: ["market", "fresh", "position"],
+  proposal_confirm: ["proposal", "fresh"],
+  proposal_reject: ["proposal"],
 };
 // the cancels are never held back by stale data: taking orders off is always safe
 const CANCELS = ["cancel_last", "cancel_market", "cancel_all"];
-const DESK_ONLY = [...Array.from({ length: 9 }, (_, i) => `workspace_${i + 1}`), "tab_radar", "tab_pairs", "tab_smart", "tab_guard", "open_analytics", "layouts_menu", "pop_out_chart", ...Array.from({ length: 9 }, (_, i) => `account_${i + 1}`), "open_setup"];
+const DESK_ONLY = [...Array.from({ length: 9 }, (_, i) => `workspace_${i + 1}`), "tab_radar", "tab_pairs", "tab_smart", "tab_guard", "open_analytics", "layouts_menu", "pop_out_chart", ...Array.from({ length: 9 }, (_, i) => `account_${i + 1}`), "open_setup", "proposal_confirm", "proposal_reject"];
 
 const REASONS = {
   market: "no market selected",
@@ -57,6 +62,7 @@ const REASONS = {
   form: "the Smart Maker form of the desk page has not reached this window: keep the desk page open",
   size: "no size in the Smart Maker form",
   book: "no order book for this market yet",
+  proposal: "no agent proposal is waiting",
 };
 const BREAKS = {
   market: { coin: "" },
@@ -66,10 +72,11 @@ const BREAKS = {
   form: { formReady: false },
   size: { sizeUsd: 0 },
   book: { hasBook: false },
+  proposal: { proposals: 0 },
 };
 
 test("the rules below cover every action of the catalogue: nothing is left to a sample", () => {
-  const covered = new Set([...EXEC_GATED, ...ALWAYS_ON, ...DESK_ONLY, "palette", "cancel_all"]);
+  const covered = new Set([...EXEC_GATED, ...ALWAYS_ON, ...DESK_ONLY, "palette", "cancel_all", SHARE_KEY]);
   for (const action of ACTIONS) {
     if (action.group === "Chart") continue;
     assert.ok(covered.has(action.id), `${action.id} is not in the rules' tables`);
@@ -117,6 +124,7 @@ test("silent behind a dialog, a popover or a chart tool, for every action; the p
     const result = fire(action, { overlayOpen: true, navOverlayOpen: true, helpOverlayOpen: true });
     if (action.id === "palette") assert.deepEqual(result, { id: "palette" }, "the palette toggles over a dialog");
     else if (action.id === "cancel_all") assert.deepEqual(result, { id: "cancel_all" }, "Cancel All is the safety key: a dialog does not silence it");
+    else if (action.id === SHARE_KEY) assert.deepEqual(result, { id: SHARE_KEY }, "share mode is heard behind a dialog: Setup shows addresses");
     else assert.equal(result, null, `${action.id} behind a dialog`);
   }
   // the hotkey list closes with its own key; any other dialog keeps the key silent
@@ -192,7 +200,7 @@ test("a key that needs something the desk lacks is blocked with the reason, for 
   for (const action of ACTIONS) {
     const needs = NEEDS[action.id] ?? [];
     assert.deepEqual([...action.needs], needs, `${action.id}: what it needs`);
-    for (const need of ["market", "fresh", "position", "one_click", "form", "size", "book"]) {
+    for (const need of ["market", "fresh", "position", "one_click", "form", "size", "book", "proposal"]) {
       const result = fire(action, BREAKS[need]);
       if (needs.includes(need)) assert.deepEqual(result, { id: action.id, blocked: REASONS[need] }, `${action.id} without ${need}`);
       // a reverse asks first unless 1-click is unlocked: that is its one care about it, and it is no block

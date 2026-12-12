@@ -26,7 +26,7 @@ export function DesksChip() {
   return (
     <button
       type="button"
-      className={cx("chip h-6 shrink-0 whitespace-nowrap", live ? CHIP_TONE.warn : CHIP_TONE.info)}
+      className={cx("chip chip-act shrink-0 whitespace-nowrap", live ? CHIP_TONE.warn : CHIP_TONE.info)}
       title={title}
       data-chip
       data-desks-chip
@@ -44,7 +44,7 @@ export function ReferenceBadge() {
   const on = useStore((s) => referenceOn(s.hello?.zero_trust, s.state?.reference));
   if (!on) return null;
   return (
-    <div className={cx("chip h-6 shrink-0 whitespace-nowrap", CHIP_TONE.info)} title={REF_BADGE_TITLE} data-chip data-ref-feeds aria-label={REF_BADGE}>
+    <div className={cx("chip chip-act shrink-0 cursor-default whitespace-nowrap", CHIP_TONE.info)} title={REF_BADGE_TITLE} data-chip data-ref-feeds aria-label={REF_BADGE}>
       <span className="fit-long-1">{REF_BADGE_SHORT}</span>
       <span className="fit-short-1">REF ON</span>
       <span className="hdr-to-1600 fit-gone-1">{REF_BADGE_REST}</span>
@@ -65,12 +65,12 @@ export function ReferenceQuotes() {
         <span className="label" title="Public quotes of the same market on other venues. Read-only: nothing is ordered there.">
           Reference
         </span>
-        <span className="min-w-0 truncate text-[9px] uppercase tracking-wider text-fg-faint" title={`HL vs Ref: ${market}'s mid on Hyperliquid over the venue's mid, in bps`} data-ref-basis-label>
+        <span className="min-w-0 truncate text-caption uppercase tracking-wider text-fg-faint" title={`HL vs Ref: ${market}'s mid on Hyperliquid over the venue's mid, in bps`} data-ref-basis-label>
           HL vs Ref (bps)
         </span>
       </div>
       {view.quotes.length === 0 && (
-        <div className="truncate text-2xs text-fg-faint" title={view.none_reason ?? `No Binance or Coinbase symbol is mapped to ${market}`}>
+        <div className="truncate text-read text-fg-faint" title={view.none_reason ?? `No Binance or Coinbase symbol is mapped to ${market}`}>
           no reference market for {market}
           {view.none_reason ? ` (${view.none_reason})` : ""}
         </div>
@@ -78,7 +78,7 @@ export function ReferenceQuotes() {
       {view.quotes.map((quote) => {
         const line = quoteLine(quote, market);
         return (
-          <div key={`${quote.venue}:${quote.symbol}`} className={cx("num flex items-baseline gap-2 whitespace-nowrap text-2xs", line.stale ? "text-fg-faint opacity-60" : "text-fg")} title={line.title} data-ref-quote={quote.venue} data-stale={line.stale ? "1" : "0"}>
+          <div key={`${quote.venue}:${quote.symbol}`} className={cx("num flex items-baseline gap-2 whitespace-nowrap text-read", line.stale ? "text-fg-faint opacity-60" : "text-fg")} title={line.title} data-ref-quote={quote.venue} data-stale={line.stale ? "1" : "0"}>
             <span className="w-[54px] shrink-0 truncate font-sans">{line.venue}</span>
             <span className="min-w-0 flex-1 truncate text-fg-faint">{line.symbol}</span>
             <span className="shrink-0 text-right">{line.mid}</span>
@@ -87,7 +87,7 @@ export function ReferenceQuotes() {
         );
       })}
       {view.error && (
-        <div className="truncate text-2xs text-amber" title={view.error}>
+        <div className="truncate text-read text-amber" title={view.error}>
           {view.error}
         </div>
       )}
@@ -109,7 +109,7 @@ export function StrategiesChip() {
   return (
     <button
       type="button"
-      className={cx("chip h-6 shrink-0 whitespace-nowrap", chip.tone === "live" ? CHIP_TONE.warn : CHIP_TONE.info)}
+      className={cx("chip chip-act shrink-0 whitespace-nowrap", chip.tone === "live" ? CHIP_TONE.warn : CHIP_TONE.info)}
       title={chip.title}
       data-chip
       data-strategies-chip

@@ -145,6 +145,14 @@ test("the plan as the box writes it: size, loss, margin, R:R and which fee rates
   assert.equal(bare.marginOk, null);
 });
 
+test("a plan before the exchange has named the account's leverage says so where it showed a margin at the default", () => {
+  const unread = planRows(answer({ required_margin_usd: null, leverage: null, margin_ok: null, leverage_source: "unread" }), "ETH");
+  assert.equal(unread.margin, "leverage unread");
+  assert.equal(unread.marginOk, null);
+  assert.equal(unread.notional, "$800", "what does not depend on the leverage is shown as it was");
+  assert.equal(unread.loss, "$99.99");
+});
+
 // the plan on the simulated core
 
 const market = (extra = {}) => ({ coin: "T", name: "T", spot: false, bid: 100, ask: 100.1, mid: 100.05, szDecimals: 2, maxLeverage: 20, leverage: 10, makerFee: 0.00015, takerFee: 0.00045, builderFee: 0.00005, ...extra });

@@ -45,7 +45,7 @@ export function FundingPayback(props: { aprPct: number | null | undefined; legUs
   if (hours == null) return null;
   return (
     <div
-      className={cx("num text-2xs text-fg-dim", props.className)}
+      className={cx("num text-read text-fg-dim", props.className)}
       title={`Round trip of both legs (entry + exit, builder fee included): $${fees.toFixed(2)} = ${props.feesBps.toFixed(2)} bps of the leg size. At a net funding of +${(props.aprPct ?? 0).toFixed(1)}% a year the position earns $${((props.legUsd * (props.aprPct ?? 0)) / 100 / HOURS_PER_YEAR).toFixed(3)} an hour.`}
     >
       Fees paid back in <span className="num font-semibold text-fg-strong">{fmtHours(hours)}</span> of funding
@@ -65,7 +65,7 @@ export function NextFunding(props: { className?: string }) {
   const seconds = Math.floor((left % 60_000) / 1000);
   const pad = (n: number) => String(n).padStart(2, "0");
   return (
-    <span className={cx("num whitespace-nowrap text-2xs text-fg-dim", props.className)} title="Hyperliquid pays funding every hour, on the hour (UTC) - HIP-3 markets too. Payment = position x oracle price x the hourly rate.">
+    <span className={cx("num whitespace-nowrap text-read text-fg-dim", props.className)} title="Hyperliquid pays funding every hour, on the hour (UTC) - HIP-3 markets too. Payment = position x oracle price x the hourly rate.">
       Next funding <span className={cx("inline-block min-w-[5ch] tabular-nums", minutes < 1 ? "text-amber" : "text-fg")}>{`${pad(minutes)}:${pad(seconds)}`}</span>
     </span>
   );

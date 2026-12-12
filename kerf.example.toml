@@ -6,9 +6,10 @@
 # (%APPDATA%\kerf, ~/Library/Application Support/kerf, ~/.config/kerf). The working directory is never searched.
 
 bind = "127.0.0.1:8787"       # loopback only; other addresses are refused
-network = "testnet"           # "testnet" | "mainnet": where `kerf run` and every LIVE start go without --network
-                              # (a paper start comes up where the header was last switched, kept in kerf.network;
-                              # a first double click opens mainnet in paper)
+network = "testnet"           # "testnet" | "mainnet": where every LIVE start goes without --network (refused when the
+                              # header was last switched to the other one, kept in kerf.network). A PAPER start - a double
+                              # click, `kerf run`, `kerf run --headless` - always comes up on mainnet market data,
+                              # whatever this says; `--network testnet` gives paper on testnet for one run
 exec_mode = "paper"           # "paper" = simulate on live data, "live" = send real orders
 featured_dexs = ["xyz"]       # HIP-3 dexs to load when a network has too many (testnet)
 allow_mainnet_live = false    # safety latch: live trading on mainnet stays off until true. Setup's Go Live
@@ -19,9 +20,22 @@ open_browser = true           # false: nothing is opened; the sign-in link is pr
 # prefer_ipv4 = false         # true: connect to Hyperliquid over IPv4 only (a machine whose IPv6 route is broken or
                               # slow; KERF_PREFER_IPV4=1 does the same for one run). Leave it off unless your own
                               # measurement shows IPv6 is the slower path
+expires_after_s = 30          # in LIVE, an ordinary order (a ticket, a Smart Maker quote, a ladder rung, a TWAP or iceberg slice, an entry,
+                              # a copy that opens) is refused by Hyperliquid when it arrives later than this many seconds after it
+                              # was signed (expiresAfter, measured on the exchange's own clock). Hyperliquid's documentation says
+                              # actions consume 5x the usual address-based rate limit when canceled due to a stale expiresAfter
+                              # field, so two refusals in a row turn the expiry off for the session. Cancels, closes, stops,
+                              # FLATTEN ALL and the guard never carry one. 0: no expiry on any order
 # reference_feeds = false     # Setup's "Enable Read-Only Market Feeds" switch writes this: read-only public quotes from
                               # Binance, Bybit, OKX and Coinbase (reference prices, Perp Pulse, News-to-Trade). Off until you
                               # agree in Setup, which lists the hosts first; --allow-reference-feeds wins over it
+# top_traders = false        # Setup's "Top traders" switch writes this: X-Ray follows the best traders of Hyperliquid's
+                              # public leaderboard by profit. Fetches one public file (about 39 MB an hour) from
+                              # stats-data.hyperliquid.xyz, a host nothing else uses, which Hyperliquid does not document.
+                              # Off until you agree in Setup, which names the host first; --allow-top-traders wins over it.
+                              # Its count, window, alerts and live fills (Hyperliquid's userFills stream: 4 traders by default,
+                              # up to 8 by its live_max setting, which warns what that leaves other programs on your
+                              # IP address) are in kerf-top-traders.json, not here
 
 [window]                      # how the desk is shown (--browser and --headless override it for one run)
 mode = "native"               # "native" = a window of its own in Windows and macOS builds (the system webview:
@@ -46,6 +60,16 @@ backend = "auto"              # where new agent keys go: "auto" = the system's c
                               # kerf-keys.vault when KERF_VAULT_PASSWORD (or KERF_VAULT_PASSWORD_FILE) is set,
                               # else a plain key file; "os" | "vault" | "file" force one. KERF_KEYSTORE overrides
                               # it for one run. A key file of an older version moves into the store at start.
+
+[recording]                   # the disk the market data recording may use: the trades and a book a second of the markets the
+                              # desk follows, kept for each network. The heatmap, footprint, volume profile and Bar Replay reach back
+                              # as far as the ring. Left out, it is 64 MiB, the ring it always was. Setup, Workspace, Market data
+                              # recording changes it with no restart and writes it here (64 MiB, 1, 2, 5, 10 or 20 GiB; any number of
+                              # GiB from 0.0625 to 20 is read; the keys keep the name _gb they were first written with). One busy
+                              # market (BTC) adds about 101 MiB a day, so 2 GiB is about 20 days of it. A size the drive cannot hold
+                              # is refused: the desk keeps 2 GiB free.
+# mainnet_gb = 2
+# testnet_gb = 1
 
 [testnet]
 account_address = ""          # the active account (public address only)

@@ -37,8 +37,8 @@ export function quickCloseTitle(way: QuickWay, fraction: number, oneClick: boole
   const percent = percentOf(fraction);
   const how = oneClick ? "1-click is unlocked: it goes at once." : "It asks first.";
   return way === "chase"
-    ? `Close ${percent}% passively: a reduce-only Smart Maker that follows the best price and never goes to market. ${how} The setting next to +IOC in the positions table makes it a market close.`
-    : `Close ${percent}% at market: a reduce-only IOC. ${how} The setting next to +IOC in the positions table makes it a passive Chase Exit.`;
+    ? `Close ${percent}% passively: a reduce-only Smart Maker that follows the best price and never goes to market. ${how} The setting in the More popover of a position's row (Positions tab) makes it a market close.`
+    : `Close ${percent}% at market: a reduce-only IOC. ${how} The setting in the More popover of a position's row (Positions tab) makes it a passive Chase Exit.`;
 }
 
 /** The toast of a quick close sent by its key or its palette row: "NVDA: quick close 25% as a Chase Exit (passive, reduce-only) · 12:00:01". */
@@ -49,7 +49,7 @@ export function quickCloseNotice(name: string, fraction: number, way: QuickWay, 
 /** The tooltip of the switch that chooses the way. */
 export function quickWayTitle(way: QuickWay): string {
   return way === "chase"
-    ? "The quick 25% and 50% buttons (on the chart's position line, in this table, and their hotkeys) close with a passive Chase Exit: no taker fee, no promise of a fill. Click to make them market closes."
+    ? "The quick 25% and 50% buttons (on the chart's position line and their hotkeys) close with a passive Chase Exit: no taker fee, no promise of a fill. Click to make them market closes."
     : "The quick 25% and 50% buttons close at market, as a reduce-only IOC. Click to make them passive Chase Exits.";
 }
 

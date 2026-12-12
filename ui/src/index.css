@@ -1,24 +1,29 @@
+/* the colours of the desk: one CSS variable each (src/theme/tokens.css); tailwind.config.js makes a class of every one */
+@import "./theme/tokens.css";
+@import "./fonts.css";
+
 @tailwind base;
 @tailwind components;
 @tailwind utilities;
 
 @layer base {
-  /* the design tokens as plain custom properties, for a style that is not a class (a canvas, an inline gradient): the same values as tailwind.config.js */
+  /* The type scale (tailwind.config.js names the roles, `text-caption` ... `text-hero`; this is the one place that holds the sizes). --k-fs-step is the base of
+     the desk's text: 0px = 11 px, 1px = 12 px. Everything that is read, every value that leads, a title and a hero figure move with it, and its line height with
+     them; a caption (uppercase, 10 px) does not. src/typeScale.ts says the same numbers to the canvases, and tests/v123-type-roles.test.mjs holds the two equal. */
   :root {
-    --bg-canvas: #05070a;
-    --bg-panel: #0b0f15;
-    --bg-elevated: #131a26;
-    --bg-input: #070a0f;
-    --line: #1e2836;
-    --line-strong: #2c394c;
-    --text-1: #f1f5f9;
-    --text-2: #b6c2d1;
-    --text-3: #8391a6;
-    --buy: #10b981;
-    --sell: #ef4444;
-    --sell-solid: #d63a3a;
-    --warn: #f5b544;
-    --accent: #38bdf8;
+    --k-fs-step: 0px;
+    --k-t-caption: 10px;
+    --k-lh-caption: 14px;
+    --k-t-read: calc(11px + var(--k-fs-step));
+    --k-lh-read: calc(16px + var(--k-fs-step));
+    --k-t-value: calc(12px + var(--k-fs-step));
+    --k-lh-value: calc(18px + var(--k-fs-step));
+    --k-t-title: calc(13px + var(--k-fs-step));
+    --k-lh-title: calc(18px + var(--k-fs-step));
+    --k-t-hero-sm: calc(15px + var(--k-fs-step));
+    --k-lh-hero-sm: calc(20px + var(--k-fs-step));
+    --k-t-hero: calc(20px + var(--k-fs-step));
+    --k-lh-hero: calc(26px + var(--k-fs-step));
   }
   /* the density (Setup, Workspace): the heights of rows and headers that the page's own arithmetic also uses (src/density.ts holds the same numbers) */
   :root,
@@ -36,20 +41,37 @@
     --th-py: 4px;
     --panel-hd-min: 26px;
   }
+  /* The control scale: one height for each size of control, applied as a min-height by .btn, .field, .seg-group, .chip-act and .ws-btn (and Select, which is a .field), their
+     size variants -sm and -row, never by an h-* or a py-* at the call site. --ctl-h is the control of a row of a form or a bar, --ctl-h-sm the control of a dense bar, a
+     table head or a panel (and the least a click may land on: WCAG 2.2 target size, 24 px), --ctl-h-row the control inside the row of a named dense table. Compact density
+     takes the normal control from 32 to 30 (the segments of a segmented control are 6 px short of their group, so 30 keeps every segment at 24); the small and the row
+     control do not move: below 24 px nothing is a click target, and the rows of a table already have the density's own height. src/density.ts says the same numbers;
+     tests/v123-control-classes.test.mjs and tests/v123-control-scale.test.mjs hold the scale. */
+  :root,
+  :root[data-density="comfortable"] {
+    --ctl-h: 32px;
+    --ctl-h-sm: 24px;
+    --ctl-h-row: 20px;
+  }
+  :root[data-density="compact"] {
+    --ctl-h: 30px;
+    --ctl-h-sm: 24px;
+    --ctl-h-row: 20px;
+  }
   html,
   body,
   #root {
     height: 100%;
   }
   body {
-    @apply bg-ink-950 text-fg font-sans text-sm antialiased;
+    @apply bg-ink-950 text-fg font-sans text-read antialiased;
     /* every number lines up in columns, in the UI font too */
     font-feature-settings: "tnum" 1;
     font-variant-numeric: tabular-nums;
     overflow: hidden;
   }
   ::selection {
-    background: rgba(148, 163, 184, 0.3);
+    background: rgba(var(--k-neutral), 0.3);
   }
   input,
   select,
@@ -79,11 +101,11 @@
     height: 8px;
   }
   ::-webkit-scrollbar-thumb {
-    background: #1e2835;
+    background: rgb(var(--k-line));
     border-radius: 4px;
   }
   ::-webkit-scrollbar-thumb:hover {
-    background: #2b384a;
+    background: rgb(var(--k-line-strong));
   }
   ::-webkit-scrollbar-track {
     background: transparent;
@@ -108,10 +130,10 @@
     min-height: var(--panel-hd-min, 32px);
   }
   .panel-title {
-    @apply whitespace-nowrap font-sans text-[11px] font-semibold uppercase tracking-[0.08em] text-fg;
+    @apply whitespace-nowrap font-sans text-read font-semibold uppercase tracking-[0.08em] text-fg;
   }
   .label {
-    @apply font-sans text-2xs font-medium uppercase tracking-[0.1em] text-fg-dim;
+    @apply font-sans text-caption font-medium uppercase tracking-[0.1em] text-fg-dim;
   }
   /* data (prices, sizes, bps, timers, tickers, PnL): monospace, tabular figures */
   .num {
@@ -120,14 +142,24 @@
   }
   /* a field: the input surface, a step darker than its card, with the stronger border; the one that has the focus wears the accent ring */
   .field {
-    @apply w-full rounded-ctl border border-line-strong bg-input px-2 py-1.5 font-mono text-sm text-fg-strong outline-none;
+    @apply w-full rounded-ctl border border-line-strong bg-input px-2 font-mono text-value text-fg-strong outline-none;
+    min-height: var(--ctl-h);
+  }
+  /* the field of a dense bar or a panel: the small control, one step down in type */
+  .field-sm {
+    @apply px-1.5 text-read;
+    min-height: var(--ctl-h-sm);
+  }
+  /* a text area has no row to centre its text in: it keeps a little air above and below */
+  textarea.field {
+    padding-block: 6px;
   }
   .field:hover {
     @apply border-ink-600;
   }
   .field:focus {
     @apply border-accent;
-    box-shadow: 0 0 0 2px rgba(56, 189, 248, 0.22);
+    box-shadow: 0 0 0 2px rgba(var(--k-accent), 0.22);
   }
   /* a field made of several parts (an input with buttons in one frame): the frame wears the ring while anything inside it has the focus */
   .field-box {
@@ -138,60 +170,99 @@
   }
   .field-box:focus-within {
     @apply border-accent;
-    box-shadow: 0 0 0 2px rgba(56, 189, 248, 0.22);
+    box-shadow: 0 0 0 2px rgba(var(--k-accent), 0.22);
   }
+  /* The height of a button is its size class, never its padding: .btn is the control of a row of a form or a bar (--ctl-h), .btn-sm the control of a dense
+     bar or a panel (--ctl-h-sm), .btn-row the control inside the row of a named dense table (--ctl-h-row). A square icon button adds .btn-icon (its width is its height). */
   .btn {
-    @apply inline-flex select-none items-center justify-center gap-1.5 rounded-ctl border border-line bg-ink-800 px-3 py-1.5 font-sans text-xs font-semibold uppercase tracking-[0.06em] text-fg;
+    @apply inline-flex select-none items-center justify-center gap-1.5 rounded-ctl border border-line bg-ink-800 px-3 font-sans text-read font-semibold uppercase tracking-[0.06em] text-fg;
+    min-height: var(--ctl-h);
   }
-  .btn:hover:not(:disabled) {
+  .btn-sm {
+    @apply px-2;
+    min-height: var(--ctl-h-sm);
+  }
+  .btn-row {
+    @apply px-1.5;
+    min-height: var(--ctl-h-row);
+  }
+  .btn-icon {
+    @apply px-0;
+    width: var(--ctl-h);
+  }
+  .btn-sm.btn-icon {
+    width: var(--ctl-h-sm);
+  }
+  .btn-row.btn-icon {
+    width: var(--ctl-h-row);
+  }
+  .btn:hover:not(:disabled):not([data-busy]) {
     @apply border-ink-600 bg-ink-750;
   }
-  .btn:active:not(:disabled) {
+  .btn:active:not(:disabled):not([data-busy]) {
     @apply border-ink-600 bg-ink-950;
     transform: translateY(1px);
   }
-  .btn:focus-visible,
-  .tab:focus-visible,
-  .seg:focus-visible {
-    @apply outline outline-1 outline-offset-1 outline-fg-faint;
-  }
   .btn:disabled {
     @apply cursor-not-allowed opacity-40;
+  }
+  /* an action on its way is held (aria-disabled, never `disabled`: that would take the keyboard from it) and is not the disabled look: full strength, the progress cursor and a slow pulse;
+     it takes no hover and no press (the `:not([data-busy])` of the rules above and below), so it never looks like a button that answers */
+  .btn[data-busy] {
+    @apply cursor-progress opacity-100;
+    animation: btn-busy 1.1s ease-in-out infinite;
+  }
+  /* The task cards under the ticket, the chart's close cluster and the close button of the DOM head are not redesigned yet (design review DR-08, and the quick closes of DR-05).
+     Until then their buttons are the buttons of before the control scale: no minimum height, the padding they were given. The Positions table and its narrow cards are done
+     (their controls are `[data-pos-controls]`, 24 px, below). tests/v123-control-scale.test.mjs names the same places in its allow-list; this block goes when they are redesigned. */
+  :is([data-task-list], [data-pos-quick], [data-close-shares-idle], [data-position-slot]) :is(.btn, .field, .seg-group) {
+    min-height: 0;
+  }
+  :is([data-task-list], [data-pos-quick], [data-close-shares-idle], [data-position-slot]) :is(.btn, .field) {
+    padding-block: 0.375rem;
+  }
+  :is([data-task-list], [data-pos-quick], [data-close-shares-idle], [data-position-slot]) .seg {
+    padding-block: 0.25rem;
   }
   /* the one primary action of a screen: the only lime button */
   .btn-lime {
     @apply border-lime bg-lime text-ink-950;
   }
-  .btn-lime:hover:not(:disabled) {
-    @apply border-[#d8ff6e] bg-[#d8ff6e];
+  /* a primary that cannot be pressed is not a dimmed lime (an olive reads as another colour): it is the flat disabled button every disabled button is */
+  .btn-lime:disabled:not([data-busy]),
+  .btn-lime[aria-disabled="true"]:not([data-busy]) {
+    @apply border-line bg-ink-800 text-fg;
   }
-  .btn-lime:active:not(:disabled) {
-    @apply border-[#a9d932] bg-[#a9d932];
+  .btn-lime:hover:not(:disabled):not([data-busy]) {
+    @apply border-lime-hover bg-lime-hover;
+  }
+  .btn-lime:active:not(:disabled):not([data-busy]) {
+    @apply border-lime-press bg-lime-press;
   }
   /* an emphasized secondary action: graphite and white, never a color */
   .btn-strong {
     @apply border-ink-600 bg-ink-700 text-fg-strong;
   }
-  .btn-strong:hover:not(:disabled) {
-    @apply border-[#475569] bg-[#273449];
+  .btn-strong:hover:not(:disabled):not([data-busy]) {
+    @apply border-ink-550 bg-ink-650;
   }
   /* the order ticket's one action: the solid colour of its side, never the lime. Buy is dark ink on emerald, Sell is white on red. */
   .btn-buy {
     @apply border-buy bg-buy text-buy-ink;
   }
-  .btn-buy:hover:not(:disabled) {
+  .btn-buy:hover:not(:disabled):not([data-busy]) {
     @apply border-buy-hover bg-buy-hover;
   }
-  .btn-buy:active:not(:disabled) {
+  .btn-buy:active:not(:disabled):not([data-busy]) {
     @apply border-buy-press bg-buy-press;
   }
   .btn-sell {
     @apply border-sell bg-sell text-sell-ink;
   }
-  .btn-sell:hover:not(:disabled) {
+  .btn-sell:hover:not(:disabled):not([data-busy]) {
     @apply border-sell-hover bg-sell-hover;
   }
-  .btn-sell:active:not(:disabled) {
+  .btn-sell:active:not(:disabled):not([data-busy]) {
     @apply border-sell-press bg-sell-press;
   }
   /* market direction only */
@@ -203,16 +274,16 @@
   .btn-ask {
     @apply border-ask/70 bg-ask/15 text-ask-soft;
   }
-  .btn-bid:hover:not(:disabled) {
+  .btn-bid:hover:not(:disabled):not([data-busy]) {
     @apply border-bid bg-bid/25;
   }
-  .btn-ask:hover:not(:disabled) {
+  .btn-ask:hover:not(:disabled):not([data-busy]) {
     @apply border-ask bg-ask/25;
   }
-  .btn-bid:active:not(:disabled) {
+  .btn-bid:active:not(:disabled):not([data-busy]) {
     @apply bg-bid/30;
   }
-  .btn-ask:active:not(:disabled) {
+  .btn-ask:active:not(:disabled):not([data-busy]) {
     @apply bg-ask/30;
   }
   /* a field whose value would be refused: said next to it, never a silent click */
@@ -224,11 +295,16 @@
   .btn-ghost {
     @apply border-transparent bg-transparent text-fg-dim;
   }
-  .btn-ghost:hover:not(:disabled) {
+  .btn-ghost:hover:not(:disabled):not([data-busy]) {
     @apply border-transparent bg-ink-800 text-fg;
   }
   .chip {
-    @apply inline-flex items-center gap-1 rounded-[3px] border px-1.5 py-px font-sans text-2xs font-semibold uppercase tracking-[0.06em];
+    @apply inline-flex items-center gap-1 rounded-[3px] border px-1.5 py-px font-sans text-caption font-semibold uppercase tracking-[0.06em];
+  }
+  /* a chip that is pressed (a filter, a link colour): a tag is a label and has no height of its own, a chip that is clicked is a small control */
+  .chip-act {
+    @apply cursor-pointer;
+    min-height: var(--ctl-h-sm);
   }
   /*
    * A switch, one look for every switch of the app (v1.2.0). ON: the knob at the right of a bright track in the KERF lime, the accent, with
@@ -250,21 +326,77 @@
   /* Neutral segmented control: graphite off, a light slate pill with white text on. */
   .seg-group {
     @apply inline-grid gap-0.5 rounded-ctl border border-line bg-ink-900 p-0.5;
+    min-height: var(--ctl-h);
+  }
+  /* The click target of something that is not a button of the scale: a text that opens a fold, a link, a star, a dot. The same two heights, as a minimum; where the thing sits in
+     a line of text a negative margin at the call site keeps the line as it was and the target is still the whole height. */
+  .target-sm {
+    min-height: var(--ctl-h-sm);
+  }
+  .target-md {
+    min-height: var(--ctl-h);
+  }
+  /* a segment that stands alone (not in a group: the three choices of the Tilt Guard, each with its note under it) is a control of its own, as high as a normal one */
+  .seg-solo {
+    min-height: var(--ctl-h);
+  }
+  /* A tick-box (src/components/Check.tsx): the box, its words and the whole row are one target, as high as the small control of the scale (--ctl-h-sm, the least a click
+     may land on); .check-row is the 20 px row of a named dense table. The box is the browser's own, 14 px, so its keyboard and its name are too. .check-top: the words run to
+     a second line, the box stands level with the first (the line is 16 px, the box 14: one px down) and the row's own padding keeps the target 24 px. */
+  .check {
+    @apply flex cursor-pointer items-center gap-2;
+    min-height: var(--ctl-h-sm);
+  }
+  .check-row {
+    min-height: var(--ctl-h-row);
+  }
+  .check-top {
+    @apply items-start;
+    padding-block: 4px;
+  }
+  .check-top.check-row {
+    padding-block: 2px;
+  }
+  .check-top > .check-box {
+    margin-top: 1px;
+  }
+  .check-box {
+    @apply m-0 h-3.5 w-3.5 shrink-0 cursor-pointer;
+  }
+  .check-text {
+    @apply min-w-0;
+  }
+  .check-off {
+    @apply cursor-not-allowed opacity-50;
+  }
+  .check-off > .check-box {
+    @apply cursor-not-allowed;
+  }
+  /* the small group: no padding (its frame is drawn inside it), so each segment is the whole 24 px of the group and a click lands on it */
+  .seg-group-sm {
+    /* no border at all, not a transparent one: the 1 px of it stood round the segments and left each of them 22 px high in a group of 24 (the frame is drawn inside, below) */
+    @apply gap-0 border-0 p-0;
+    min-height: var(--ctl-h-sm);
+    box-shadow: inset 0 0 0 1px rgb(var(--k-line));
   }
   /* the same capsule with equal columns, whatever the words in them: the ticket's Order type, side and size mode */
   .seg-even {
     grid-auto-flow: column;
     grid-auto-columns: minmax(0, 1fr);
   }
+  /* the text of a row of equal segments steps down when a label does not fit its segment (src/fitSegments.ts sets --seg-fit); 1 = as styled */
+  .seg-fit .seg {
+    font-size: calc(var(--k-t-caption) * var(--k-fs, 1) * var(--seg-fit, 1));
+  }
   .seg {
-    @apply whitespace-nowrap rounded-[3px] border border-transparent px-2 py-1 font-sans text-2xs font-semibold uppercase tracking-[0.06em] text-fg-dim;
+    @apply whitespace-nowrap rounded-[3px] border border-transparent px-2 font-sans text-caption font-semibold uppercase tracking-[0.06em] text-fg-dim;
   }
   .seg:hover {
     @apply text-fg;
   }
   .seg-on,
   .seg-on:hover {
-    @apply border-[#3d4d66] bg-[#222f44] text-fg-strong;
+    @apply border-seg-on-line bg-seg-on text-fg-strong;
   }
   /* the active segment of a primary selector (the ticket's Order type and size mode): the accent, so the choice reads at a glance */
   .seg-accent.seg-on,
@@ -273,7 +405,7 @@
   }
   /* secondary tabs (markets, bottom panel): white underline */
   .tab {
-    @apply cursor-pointer select-none border-b-2 border-transparent px-3 py-2 font-sans text-xs font-semibold uppercase tracking-[0.08em] text-fg-dim;
+    @apply cursor-pointer select-none border-b-2 border-transparent px-3 py-2 font-sans text-read font-semibold uppercase tracking-[0.08em] text-fg-dim;
     transition: color 120ms ease-out, border-color 120ms ease-out;
   }
   .tab:hover {
@@ -289,11 +421,11 @@
     @apply border-lime text-fg-strong;
   }
   .th {
-    @apply sticky top-0 z-10 whitespace-nowrap bg-ink-850 px-2 text-left font-sans text-2xs font-medium uppercase tracking-[0.1em] text-fg-faint;
+    @apply sticky top-0 z-10 whitespace-nowrap bg-ink-850 px-2 text-left font-sans text-caption font-medium uppercase tracking-[0.1em] text-fg-faint;
     padding-block: var(--th-py, 6px);
   }
   .td {
-    @apply whitespace-nowrap border-t border-line/60 px-2 font-mono text-xs;
+    @apply whitespace-nowrap border-t border-line/60 px-2 font-mono text-read;
     padding-block: var(--td-py, 4px);
   }
   /* columns sized once (colgroup), so a changing digit count or sign never moves the layout */
@@ -308,7 +440,7 @@
   }
   /* the workspace: a tab of a panel's header, and the small buttons at its end */
   .ws-tab {
-    @apply flex min-w-0 max-w-[220px] shrink cursor-grab select-none items-center gap-1 border-b-2 border-transparent px-2.5 font-sans text-[11px] font-semibold uppercase tracking-[0.08em] text-fg-dim;
+    @apply flex min-w-0 max-w-[220px] shrink cursor-grab select-none items-center gap-1 border-b-2 border-transparent px-2.5 font-sans text-read font-semibold uppercase tracking-[0.08em] text-fg-dim;
   }
   .ws-tab:hover {
     @apply text-fg;
@@ -317,12 +449,10 @@
   .ws-tab-on:hover {
     @apply border-accent text-fg-strong;
   }
-  .ws-tab:focus-visible,
-  .ws-btn:focus-visible {
-    @apply outline outline-1 -outline-offset-1 outline-fg-faint;
-  }
   .ws-btn {
-    @apply inline-flex h-5 w-5 shrink-0 items-center justify-center self-center rounded-ctl border border-transparent text-fg-dim;
+    @apply inline-flex shrink-0 items-center justify-center self-center rounded-ctl border border-transparent text-fg-dim;
+    min-height: var(--ctl-h-sm);
+    min-width: var(--ctl-h-sm);
   }
   .ws-btn:hover:not(:disabled) {
     @apply border-ink-600 bg-ink-700 text-fg-strong;
@@ -338,20 +468,21 @@
    * with Cancel on the left of the one main button. An empty state: centred, one line of what is not here and one of what to do next.
    * A settings card: an elevated block with a name, a one-line description and its controls.
    */
+  /* the veil of every dialog (the shared shell, Setup, the wizard): 80 % of the look's scrim token. At 70 % a lime button of the desk behind a dialog still shone beside it */
   .modal-veil {
-    @apply fixed inset-0 flex items-start justify-center overflow-y-auto bg-black/70 px-4;
+    @apply fixed inset-0 flex items-start justify-center overflow-y-auto bg-scrim/80 px-4;
   }
   .modal {
-    @apply flex max-w-full flex-col rounded-card border border-line-strong bg-panel shadow-[0_24px_64px_rgba(0,0,0,0.65)];
+    @apply flex max-w-full flex-col rounded-card border border-line-strong bg-panel shadow-[0_24px_64px_rgba(var(--k-shadow),0.65)];
   }
   .modal-hd {
     @apply flex shrink-0 items-center gap-3 border-b border-line px-4 py-3;
   }
   .modal-title {
-    @apply min-w-0 truncate font-sans text-sm font-semibold uppercase tracking-[0.12em] text-fg-strong;
+    @apply min-w-0 truncate font-sans text-title font-semibold uppercase tracking-[0.12em] text-fg-strong;
   }
   .modal-body {
-    @apply min-h-0 flex-1 px-4 py-4 text-xs leading-relaxed text-fg-dim;
+    @apply min-h-0 flex-1 px-4 py-4 text-read leading-relaxed text-fg-dim;
   }
   .modal-ft {
     @apply flex shrink-0 items-center justify-end gap-2 rounded-b-[5px] border-t border-line bg-ink-800/60 px-4 py-3;
@@ -360,10 +491,10 @@
     @apply flex h-full min-h-[88px] w-full flex-col items-center justify-center gap-1 px-6 py-5 text-center;
   }
   .empty-title {
-    @apply font-sans text-sm font-semibold text-fg;
+    @apply font-sans text-value font-semibold text-fg;
   }
   .empty-hint {
-    @apply max-w-[52ch] font-sans text-xs leading-relaxed text-fg-dim;
+    @apply max-w-[52ch] font-sans text-read leading-relaxed text-fg-dim;
   }
   .set-card {
     @apply rounded-card border border-line-strong bg-elevated;
@@ -372,33 +503,35 @@
     @apply flex items-start gap-3 border-b border-line px-4 py-3;
   }
   .set-card-title {
-    @apply font-sans text-[13px] font-semibold leading-[18px] text-fg-strong;
+    @apply font-sans text-title font-semibold text-fg-strong;
   }
   .set-card-hint {
-    @apply mt-0.5 font-sans text-xs leading-[16px] text-fg-dim;
+    @apply mt-0.5 font-sans text-read text-fg-dim;
   }
   /* the stripe of a card or a banner that says what kind it is: accent (information), amber (caution), ask (danger), bid (all is well) */
   .stripe-accent {
-    box-shadow: inset 3px 0 0 #38bdf8;
+    box-shadow: inset 3px 0 0 rgb(var(--k-accent));
   }
   .stripe-amber {
-    box-shadow: inset 3px 0 0 #f5b544;
+    box-shadow: inset 3px 0 0 rgb(var(--k-amber));
   }
   .stripe-ask {
-    box-shadow: inset 3px 0 0 #ef4444;
+    box-shadow: inset 3px 0 0 rgb(var(--k-ask));
   }
   .stripe-bid {
-    box-shadow: inset 3px 0 0 #10b981;
+    box-shadow: inset 3px 0 0 rgb(var(--k-bid));
   }
-  /* a banner under the header that asks for attention: amber, with room for an icon, one sentence and one button */
+  /* a banner under the header that asks for attention: amber, with room for an icon, one sentence and one button. 4 px above and below (the graphite note's too): a
+     banner with its 24 px button is 33 px and a sentence alone 25, so two banners at once leave the classic page the 602 px its parts need at 1280x720 (at 6 px each
+     the view-only banner and FLATTEN ALL unverified together took it 2 px short and the page scrolled) */
   .banner-warn {
-    @apply flex shrink-0 flex-wrap items-center justify-center gap-x-3 gap-y-1 border-b border-amber/60 bg-[#2a1f0a] px-3 py-1.5 font-sans text-xs font-medium text-[#ffd98a];
+    @apply flex shrink-0 flex-wrap items-center justify-center gap-x-3 gap-y-1 border-b border-amber/60 bg-warn-bg px-3 py-1 font-sans text-read font-medium text-warn-ink;
   }
   .btn-amber {
     @apply border-amber bg-amber text-ink-950;
   }
-  .btn-amber:hover:not(:disabled) {
-    @apply border-[#ffcf70] bg-[#ffcf70];
+  .btn-amber:hover:not(:disabled):not([data-busy]) {
+    @apply border-amber-hover bg-amber-hover;
   }
 }
 
@@ -406,9 +539,25 @@
 .task-box {
   scroll-snap-type: y mandatory;
   overscroll-behavior: contain;
+  /* a card rests flush at the top: the 4 px of scroll padding the other scrollers have would leave the card above showing */
+  scroll-padding: 0;
 }
 .task-box > * {
   scroll-snap-align: start;
+}
+/* the form of a workspace ticket scrolls above its tasks and its foot. Its lower edge fades over 8 px, so a row that the edge cuts (the "Protection" header at 1280x720) reads
+   as scrolled away and not as hidden under the task cards; the padding under the form's last row is as tall as the fade, so a form scrolled to its end is not touched */
+[data-ticket-form][data-ticket-stacked] {
+  /* the fade is one number: the task box reads it (ChasePanel `sizeFieldNeed`) to keep the last row it promises clear of the fade */
+  --k-form-fade: 8px;
+  -webkit-mask-image: linear-gradient(to bottom, rgb(var(--k-mask)) calc(100% - var(--k-form-fade)), transparent);
+  mask-image: linear-gradient(to bottom, rgb(var(--k-mask)) calc(100% - var(--k-form-fade)), transparent);
+}
+
+/* a frame so short that the form beside the foot has less than shows its Size field: the line under the button that only says where the order goes gives its room back (the
+   ticket sets `data-lean`, ChasePanel). A refusal stays under the button: it says why the button is off. */
+[data-ticket-foot][data-lean] [data-ticket-line]:not(:has([data-ticket-refusal])) {
+  display: none;
 }
 
 /* a card that is the whole of a workspace panel has no frame of its own: the panel has one */
@@ -482,15 +631,20 @@ body.ws-resizing-y {
 @keyframes setup-hit {
   0%,
   45% {
-    box-shadow: 0 0 0 2px rgba(248, 250, 252, 0.9);
+    box-shadow: 0 0 0 2px rgba(var(--k-focus), 0.9);
   }
   100% {
-    box-shadow: 0 0 0 2px rgba(248, 250, 252, 0);
+    box-shadow: 0 0 0 2px rgba(var(--k-focus), 0);
+  }
+}
+@keyframes btn-busy {
+  50% {
+    opacity: 0.7;
   }
 }
 @keyframes flash {
   from {
-    background-color: rgba(248, 250, 252, 0.16);
+    background-color: rgba(var(--k-focus), 0.16);
   }
   to {
     background-color: transparent;
@@ -511,6 +665,21 @@ body.ws-resizing-y {
 .dom-flash {
   animation: dom-flash 0.6s ease-out forwards;
   pointer-events: none;
+}
+/* the bars of the DOM ladder: the side's colour at a strength over the row. The traded-volume bars are at --k-vol-bar (0.45, VOLUME_BAR_ALPHA in src/theme/contrast.ts) and the
+   depth bars behind the bid and ask sizes at --k-depth-bar (0.25, DEPTH_BAR_ALPHA); a test keeps each equal to its fallback here. A theme whose colours would not carry the figure
+   on a bar at 4.5:1, on any surface a row has (the card, the tints of a best, own or hovered row), gets the largest strength that does (src/theme/apply.ts) */
+.dom-vol-buy {
+  background-color: rgba(var(--k-bid), var(--k-vol-bar, 0.45));
+}
+.dom-vol-sell {
+  background-color: rgba(var(--k-ask), var(--k-vol-bar, 0.45));
+}
+.dom-depth-bid {
+  background-color: rgba(var(--k-bid), var(--k-depth-bar, 0.25));
+}
+.dom-depth-ask {
+  background-color: rgba(var(--k-ask), var(--k-depth-bar, 0.25));
 }
 /* toasts fade in a few px below their place (the lane is at the top centre; the host keeps KEEPOUT_GAP clear of every zone, more than this moves) */
 @keyframes toast-in {
@@ -680,7 +849,7 @@ body.ws-resizing-y {
 }
 /* frozen market data: the book stays readable but cannot be mistaken for live */
 .stale-veil {
-  background: repeating-linear-gradient(-45deg, rgba(255, 176, 32, 0.07) 0 8px, transparent 8px 16px), rgba(7, 10, 14, 0.55);
+  background: repeating-linear-gradient(-45deg, rgba(var(--k-hazard), 0.07) 0 8px, transparent 8px 16px), rgba(var(--k-input), 0.55);
 }
 @keyframes pulse-dot {
   0%,
@@ -722,14 +891,9 @@ body:has([data-chart-menu]) [data-chart-hint] {
     box-shadow: 0 0 0 0 transparent;
   }
 }
-/* the row of close buttons of the order book card: where the card is narrow, Chase Exit says Chase (its words are in its tooltip) */
+/* the position's slot of the order book card: its own width, whatever its contents */
 .close-slot {
   container: close / inline-size;
-}
-@container close (max-width: 300px) {
-  .close-long {
-    display: none;
-  }
 }
 /* the small "copied" tick a price leaves beside the pointer while 1-click is locked */
 .copied-tick {
@@ -795,6 +959,93 @@ body:has([data-chart-menu]) [data-chart-hint] {
     letter-spacing: 0.05em;
   }
 }
+/* and when the words of the font in use are still wider than the strip (src/fitStrip.ts measures it and sets data-tight): a little tighter, a level at a time */
+.main-tabs[data-tight="1"] .main-tab {
+  padding-left: 6px;
+  padding-right: 6px;
+  letter-spacing: 0.03em;
+}
+.main-tabs[data-tight="2"] .main-tab {
+  padding-left: 4px;
+  padding-right: 4px;
+  letter-spacing: 0.02em;
+}
+/* the last level, for a strip with every count badge on in the narrowest window (1280 px, Labs on) that level 2 leaves a pixel or two short */
+.main-tabs[data-tight="3"] .main-tab {
+  padding-left: 3px;
+  padding-right: 3px;
+  letter-spacing: 0;
+}
+/* the positions' table in a room a few px short of what it asks for: the cells give up half their side padding before the table becomes cards (BottomPanel.tsx) */
+[data-positions-table][data-dense] .th,
+[data-positions-table][data-dense] .td {
+  padding-left: 6px;
+  padding-right: 6px;
+}
+/* the PROPOSALS tab's two tables in a room narrower than they ask for (ProposalsTab.tsx: src/fitRoom.ts measures the room and sets data-fit on the
+   section, a level at a time, and a card each at the last). The waiting table gives way in this order, the reason first: 1 the reason may be narrower
+   and the cells give up half their side padding; 2 the key chips are not drawn (the keys stay in the buttons' tooltips and aria-keyshortcuts); 3 cards.
+   The decided table: 1 the padding and the two long cells (agent, what it became) shorter; 2 cards. Confirm and Reject are never cut off, never behind a scroll. */
+.proposal-reason-cell {
+  min-width: 160px;
+  max-width: 260px;
+}
+/* the cell asks for the room of its two buttons as they are (caps and all, in any font), except while Confirm is armed: its longer sentence may wrap,
+   and the table must not change its shape under the second press */
+.proposal-actions-cell {
+  min-width: 176px;
+}
+.proposal-actions-cell .proposal-pair:not(:has([data-armed="1"])) {
+  min-width: max-content;
+}
+[data-proposals-pending][data-fit] .th,
+[data-proposals-pending][data-fit] .td,
+[data-proposals-history][data-fit] .th,
+[data-proposals-history][data-fit] .td {
+  padding-left: 6px;
+  padding-right: 6px;
+}
+[data-proposals-pending][data-fit] .proposal-reason-cell {
+  min-width: 96px;
+}
+[data-proposals-pending][data-fit="2"] [data-proposal-key] {
+  display: none;
+}
+[data-proposals-history][data-fit] .proposal-agent-cell {
+  max-width: 110px;
+}
+[data-proposals-history][data-fit] .proposal-became-cell {
+  max-width: 190px;
+}
+/* a card's two buttons are as wide as the card: where the pair does not hold its two caps (150 px each in Inter and JetBrains Mono), the caps go the same
+   way (the tooltips keep the keys) */
+.proposal-card-actions {
+  container: proposal-card-actions / inline-size;
+}
+@container proposal-card-actions (max-width: 319px) {
+  [data-proposal-key] {
+    display: none;
+  }
+}
+/* the bottom panel's tabs, the same way (BottomPanel.tsx measures them with every tab shown, and tightens before it puts one in More) */
+[data-bottom-tabs][data-tight="1"] .tab {
+  padding-left: 6px;
+  padding-right: 6px;
+  letter-spacing: 0.04em;
+}
+[data-bottom-tabs][data-tight="2"] .tab {
+  padding-left: 4px;
+  padding-right: 4px;
+  letter-spacing: 0.03em;
+}
+/* at 1300 px and under the tabs already stand at 4 px (BottomPanel.tsx): the first level must not hand the padding back */
+@media (max-width: 1300px) {
+  [data-bottom-tabs][data-tight="1"] .tab {
+    padding-left: 4px;
+    padding-right: 4px;
+    letter-spacing: 0.035em;
+  }
+}
 
 /* Crash Mode (src/crashMode.ts sets data-crash on the page while it is on): nothing animates, every repaint counts */
 html[data-crash] .pulse,
@@ -839,7 +1090,7 @@ html[data-crash] .copied-tick {
 .bg-ask\/10 .text-ask,
 .bg-ask\/15 .text-ask,
 .bg-ask\/20 .text-ask {
-  color: #f87171;
+  color: rgb(var(--k-ask-soft));
 }
 
 /* The MARKETS head's count: a bare number next to its title, "20 markets" where a workspace panel's own bar carries the title. */
@@ -853,16 +1104,16 @@ html[data-crash] .copied-tick {
 /* A line that scrolls sideways (the classic chart card's tools in a short window): the side that has more of it fades out, so the
    line never ends in half a word at the edge. `data-fade` says which sides have more. */
 .fade-x[data-fade="right"] {
-  -webkit-mask-image: linear-gradient(to right, #000 calc(100% - 36px), transparent);
-  mask-image: linear-gradient(to right, #000 calc(100% - 36px), transparent);
+  -webkit-mask-image: linear-gradient(to right, rgb(var(--k-mask)) calc(100% - 36px), transparent);
+  mask-image: linear-gradient(to right, rgb(var(--k-mask)) calc(100% - 36px), transparent);
 }
 .fade-x[data-fade="left"] {
-  -webkit-mask-image: linear-gradient(to left, #000 calc(100% - 36px), transparent);
-  mask-image: linear-gradient(to left, #000 calc(100% - 36px), transparent);
+  -webkit-mask-image: linear-gradient(to left, rgb(var(--k-mask)) calc(100% - 36px), transparent);
+  mask-image: linear-gradient(to left, rgb(var(--k-mask)) calc(100% - 36px), transparent);
 }
 .fade-x[data-fade="both"] {
-  -webkit-mask-image: linear-gradient(to right, transparent, #000 36px, #000 calc(100% - 36px), transparent);
-  mask-image: linear-gradient(to right, transparent, #000 36px, #000 calc(100% - 36px), transparent);
+  -webkit-mask-image: linear-gradient(to right, transparent, rgb(var(--k-mask)) 36px, rgb(var(--k-mask)) calc(100% - 36px), transparent);
+  mask-image: linear-gradient(to right, transparent, rgb(var(--k-mask)) 36px, rgb(var(--k-mask)) calc(100% - 36px), transparent);
 }
 
 /* A short ORDER ENTRY (a 1280x720 page) drops the line that says what an order type is, as the Maker form does: the type's
@@ -871,9 +1122,151 @@ html[data-crash] .copied-tick {
   display: none;
 }
 
-/* v1.2.1: a banner over the classic page (view-only, FLATTEN ALL unverified, the Labs line) takes its 36 px from the bottom panel, not
-   from the ticket: at 1280x720 the page's row keeps the 376 px it has without a banner, so the size field stays on screen. Only while
-   the bottom panel has its usual height: Taller keeps what it asks for. The bottom panel never gets under 150 px (its own floor). */
+/* v1.2.1: a banner over the classic page (view-only, FLATTEN ALL unverified, the Labs line) takes its room from the bottom panel, not
+   from the ticket: at 1280x720 the page's row keeps the 400 px it has without a banner, so the size field stays on screen. Only while
+   the bottom panel has its usual height: Taller keeps what it asks for. The bottom panel never gets under 150 px (its own floor).
+   v1.2.3: 320 px is what stands round the row (the bar, the main tabs, the gaps and the bottom panel's 208 px) now that the sandbox's own strip
+   is gone (it was 344, and the row 376); a banner of the control scale is 37 px, and the panel's 208 px gives 58 of them before its floor. */
 [data-classic-main]:has(> [data-bottom-panel="standard"]) > [data-classic-content] {
-  min-height: clamp(0px, calc(100vh - 344px), 376px);
+  min-height: clamp(0px, calc(100vh - 320px), 400px);
+}
+
+/* ---- The theme file (src/theme/apply.ts). It sets the variables and attributes used below on <html>; with none of them set nothing in this block
+   applies and the desk is as it always was. A theme's values are validated and written as data (setProperty), never as CSS text. ---- */
+
+/* text size: the role of an element picks the share of its size a theme asked for (tailwind.config.js reads --k-fs in every text size) */
+:root {
+  --k-fs: var(--k-fs-labels, 1);
+}
+.num,
+.font-mono {
+  --k-fs: var(--k-fs-numbers, 1);
+}
+
+/* weights, and the family and size of headings (the family of numbers and labels is in tailwind.config.js: font-mono and font-sans read --k-font-*) */
+:root[data-w-numbers] :is(.num, .font-mono) {
+  font-weight: var(--k-weight-numbers);
+}
+:root[data-w-labels] body {
+  font-weight: var(--k-weight-labels);
+}
+:root[data-f-headings] :is(.panel-title, .modal-title, .set-card-title, [data-setup-group-title]) {
+  font-family: var(--k-font-headings);
+}
+:root[data-w-headings] :is(.panel-title, .modal-title, .set-card-title, [data-setup-group-title]) {
+  font-weight: var(--k-weight-headings);
+}
+:root[data-s-headings] :is(.panel-title, .modal-title, .set-card-title, [data-setup-group-title]) {
+  font-size: var(--k-size-headings);
+}
+
+/* the border of a card, a dialog and a Setup card: its width, its colour, or a two-colour gradient (the gradient is the card's background clipped to the border box) */
+:root[data-border-width] :is(.panel, .modal, .set-card) {
+  border-width: var(--k-border-width);
+}
+:root[data-border-color] :is(.panel, .modal, .set-card) {
+  border-color: rgb(var(--k-border-color));
+}
+:root[data-border-gradient] .panel {
+  border-color: transparent;
+  background-image: linear-gradient(rgb(var(--k-panel)), rgb(var(--k-panel))), linear-gradient(135deg, rgb(var(--k-border-from)), rgb(var(--k-border-to)));
+  background-origin: border-box;
+  background-clip: padding-box, border-box;
+}
+
+/* a picture behind the desk, dimmed by the canvas colour laid over it (the picture is served by the core's fixed route, never named by the theme) */
+:root[data-bg] {
+  background-image: var(--k-bg-image);
+  background-size: cover;
+  background-position: center;
+}
+:root[data-bg] body {
+  background-color: rgba(var(--k-canvas), var(--k-bg-dim, 0));
+}
+/* the desk's own root is a canvas-coloured box over the page: with a picture it is let go, or the picture is behind a wall and no panel could show it */
+:root[data-bg] :is([data-cockpit-root], [data-popout]) {
+  background-color: transparent;
+}
+
+/* translucent panels and the blur behind them (the file's [panels] opacity and [background] blur_px; src/theme/apply.ts decides whether a theme gets them and
+   src/theme/effectsGuard.ts takes them off a machine that cannot draw them at a good frame rate). A card that is the whole of a workspace panel has no
+   background of its own (the panel has it): only the outer card is touched, so the opacity is not laid on twice. */
+:root[data-panel-opacity] .panel:not([data-ws-body] > .panel, [data-ws-body] > [data-ws-solo] > .panel) {
+  background-color: rgba(var(--k-panel), var(--k-panel-opacity));
+}
+:root[data-panel-opacity] :is(.panel-hd, [data-ws-header]) {
+  background-color: rgba(var(--k-ink-800), var(--k-panel-opacity));
+}
+:root[data-panel-blur] .panel:not([data-ws-body] > .panel, [data-ws-body] > [data-ws-solo] > .panel) {
+  -webkit-backdrop-filter: blur(var(--k-panel-blur));
+  backdrop-filter: blur(var(--k-panel-blur));
+}
+
+/* animations off, price flash off */
+:root[data-motion="off"] *,
+:root[data-motion="off"] *::before,
+:root[data-motion="off"] *::after {
+  transition-duration: 0ms !important;
+  animation-duration: 0ms !important;
+  animation-delay: 0ms !important;
+}
+:root[data-flash="off"] :is(.flash, .dom-flash) {
+  animation: none !important;
+}
+:root[data-flash="off"] .dom-flash {
+  display: none !important;
+}
+
+/* The guard of a theme (src/theme/contrast.ts): when a theme would leave the words of CANCEL ALL under 4.5:1 on its graphite, the kill switches keep the
+   desk's own colours (the red of FLATTEN ALL is put back by the theme's plan on every red button: src/theme/apply.ts). tests/v123-theme-apply.test.mjs keeps
+   these numbers equal to tokens.css. */
+:root[data-kill-safe] [data-kill-switches] {
+  --k-fg-strong: 255, 255, 255;
+  --k-ink-700: 30, 41, 59;
+  --k-ink-650: 39, 52, 73;
+  --k-ink-600: 51, 65, 85;
+  --k-ink-550: 71, 85, 105;
+}
+
+/*
+ * One focus language (design review DR-01, DR-02, DR-17): every control the keyboard reaches wears the same ring, the `focus` token of the look
+ * (--k-focus, which every palette sets and tests/v123-theme-palettes.test.mjs holds to 3:1 on the surfaces it lands on), 2 px wide and 1 px clear of
+ * the control. The rule stands after the utilities, at the same weight as `outline-none` / `outline-*`, so that no class of a component can take it away
+ * or draw another one; a component that wants no ring is not a control the keyboard reaches. A text field has its own ring, the accent border and glow
+ * of `.field` / `.field-box`, and is not in the list. Where the parent clips (a tab of a strip, an item of a menu or a list, a cell of a table) the ring is
+ * drawn inside the control (`-outline-offset-2`) instead of being cut to two slivers. tests/v123-focus-ring.test.mjs walks the desk with Tab and holds both.
+ */
+:where(a[href], button:not(.field), summary, select:not(.field), [role="tab"], [role="switch"], [role="menuitem"], [role="menuitemradio"], [role="menuitemcheckbox"], [role="option"], [role="checkbox"], [role="radio"], [role="button"], [role="link"], [tabindex="0"], input[type="checkbox"], input[type="radio"], input[type="range"], input[type="color"], input[type="file"], input[type="button"], input[type="submit"]):focus-visible {
+  outline: 2px solid rgb(var(--k-focus));
+  outline-offset: 1px;
+}
+:where([role="tablist"] *, .ws-tab, .ws-btn, [role="menu"] *, [role="listbox"] *, [data-more-item], [data-market-row], td *, th *, .td *, .th *, .fade-x *, [data-scroll-x] *, .overflow-auto *, .overflow-y-auto *, .overflow-x-auto *):focus-visible {
+  outline-offset: -2px;
+}
+/* a solid fill (the lime, buy, sell and amber buttons, a switch that is on) is not drawn over: the near-white ring would sink into it, so the ring stays outside */
+:where(.btn-lime, .btn-buy, .btn-sell, .btn-amber, [role="switch"]):focus-visible {
+  outline-offset: 1px;
+}
+/* the kill switches: the veil of a dialog is cut open over each button's own box and no wider, so their ring is drawn inside them */
+[data-kill-switches] button:focus-visible {
+  outline-offset: -3px;
+}
+/* what Tab scrolls into view stops 4 px short of the scroller's edge, so the ring of a control that stays outside (a switch, a solid button) is not cut by it */
+:where(.overflow-auto, .overflow-y-auto, .overflow-x-auto) {
+  scroll-padding: 4px;
+}
+/* a scroller that has nothing to focus inside is a stop of Tab itself (Chrome): it wears the ring too, inside */
+:where([data-scroll-x], .overflow-auto, .overflow-y-auto, .overflow-x-auto):not([tabindex]):focus-visible {
+  outline: 2px solid rgb(var(--k-focus));
+  outline-offset: -2px;
+}
+
+/* ---- The position row (v1.2.3) ---------------------------------------------------------------------------------------------------------- */
+/* The controls of a position's row, of its popover and of its stop form are 24 px high, the least click target of WCAG 2.2 AA, whatever the base class says
+   (the row was 25 buttons of 16 px). `--ctl-h-sm` is the desk's own name for 24 px; the fallback is the same number. */
+[data-pos-controls] .btn,
+[data-pos-controls] .seg,
+[data-pos-controls] .field,
+[data-pos-controls] .chip {
+  min-height: var(--ctl-h-sm, 24px);
 }

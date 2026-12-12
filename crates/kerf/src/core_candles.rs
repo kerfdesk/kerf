@@ -25,6 +25,8 @@ pub(super) struct CandleWatches {
     series: HashMap<CandleKey, CandleSeries>,
     /// series the stream changed since the last push
     dirty: HashSet<CandleKey>,
+    /// why the history download of a chart failed: the chart says so and offers a retry. Goes with the series.
+    failed: HashMap<CandleKey, String>,
 }
 
 impl CandleWatches {
@@ -44,6 +46,7 @@ impl CandleWatches {
             if !self.watches.values().any(|k| *k == old) {
                 self.series.remove(&old);
                 self.dirty.remove(&old);
+                self.failed.remove(&old);
                 change.unsubscribe = Some(old);
             }
         }
@@ -70,6 +73,28 @@ impl CandleWatches {
 
     pub fn series_mut(&mut self, key: &CandleKey) -> Option<&mut CandleSeries> {
         self.series.get_mut(key)
+    }
+
+    /// The history download of a shown chart failed (`Some(why)`) or went well (`None`).
+    pub fn set_failed(&mut self, key: &CandleKey, why: Option<String>) {
+        match why {
+            Some(why) if self.series.contains_key(key) => {
+                self.failed.insert(key.clone(), why);
+            }
+            _ => {
+                self.failed.remove(key);
+            }
+        }
+    }
+
+    pub fn failed(&self, key: &CandleKey) -> Option<&str> {
+        self.failed.get(key).map(String::as_str)
+    }
+
+    /// Whether the chart's last download failed, forgetting that: a chart that asks for its
+    /// history again (Retry) is no longer a failed one while the new download runs.
+    pub fn take_failed(&mut self, key: &CandleKey) -> bool {
+        self.failed.remove(key).is_some()
     }
 
     /// A candle from the stream: every series of its market takes it (of its interval only, when
@@ -226,6 +251,81 @@ mod tests {
             }
         }
         found
+    }
+
+    /// v1.2.3: a market whose `candleSnapshot` answers `[]` (HTTP 200) and one whose download
+    /// failed looked the same as one still loading: an empty `candles_init`, the first of them
+    /// sent before the exchange was even asked. The chart said "loading" for ever. Now every
+    /// `candles_init` says where the history stands, and a failure is pushed.
+    #[test]
+    fn candles_init_tells_loading_from_empty_from_failed() {
+        let (mut core, _rx, mut ui) = offline_core(4);
+        // a core with a market data connection; the download is held in flight (no request is made)
+        core.offline = false;
+        let empty_market = core.universe.markets[0].coin.clone();
+        let down_market = core.universe.markets[2].coin.clone();
+        for coin in [&empty_market, &down_market] {
+            core.candle_waiters
+                .insert((coin.clone(), Interval::M1), Vec::new());
+            core.on_api(ApiRequest::CandleWatch {
+                session: 1 + (coin == &down_market) as u64,
+                watch: Some((coin.clone(), Interval::M1)),
+            })
+            .unwrap();
+        }
+        let inits = messages(&mut ui, "candles_init");
+        assert_eq!(inits.len(), 2);
+        for init in &inits {
+            assert_eq!(init["history"], "loading", "asked, no answer yet: {init}");
+            assert_eq!(init["candles"], serde_json::json!([]));
+            assert!(init["error"].is_null());
+        }
+        // the exchange answers `[]`: ready, and no candles
+        core.on_candles_fetched(empty_market.clone(), Interval::M1, Ok(Vec::new()));
+        let inits = messages(&mut ui, "candles_init");
+        assert_eq!(inits.len(), 1);
+        assert_eq!(inits[0]["coin"], empty_market.as_str());
+        assert_eq!(
+            inits[0]["history"], "ready",
+            "answered, nothing traded: {}",
+            inits[0]
+        );
+        assert_eq!(inits[0]["candles"], serde_json::json!([]));
+        // the other download fails: pushed, with why
+        core.on_candles_fetched(down_market.clone(), Interval::M1, Err("HTTP 429".into()));
+        let inits = messages(&mut ui, "candles_init");
+        assert_eq!(inits.len(), 1);
+        assert_eq!(inits[0]["coin"], down_market.as_str());
+        assert_eq!(inits[0]["history"], "failed");
+        assert!(inits[0]["error"].as_str().unwrap().contains("HTTP 429"));
+        // Retry: the same watch asked for again. The failure is forgotten and the download starts
+        // again (held in flight here); a chart that did not fail is not downloaded twice
+        let down = (down_market.clone(), Interval::M1);
+        assert_eq!(core.candle_history(&down).0, "failed");
+        core.candle_waiters.insert(down.clone(), Vec::new());
+        core.on_api(ApiRequest::CandleWatch {
+            session: 2,
+            watch: Some(down.clone()),
+        })
+        .unwrap();
+        let inits = messages(&mut ui, "candles_init");
+        assert_eq!(inits.len(), 1);
+        assert_eq!(inits[0]["history"], "loading", "{}", inits[0]);
+        assert!(core.candles.failed(&down).is_none());
+        assert!(!core
+            .candles
+            .take_failed(&(empty_market.clone(), Interval::M1)));
+        // the chart goes with its last tab, and so does a failure
+        core.candles
+            .set_failed(&down, Some("a failure the chart keeps".into()));
+        core.on_api(ApiRequest::CandleSessionEnd(2)).unwrap();
+        assert!(core.candles.failed(&down).is_none());
+        // a source that is offline says so instead of "no trades"
+        core.offline = true;
+        assert_eq!(
+            core.candle_history(&(empty_market, Interval::M1)).0,
+            "failed"
+        );
     }
 
     /// Seen with two tabs open: a chart change in one sent the other back to "loading", whatever

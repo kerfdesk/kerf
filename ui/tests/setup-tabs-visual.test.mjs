@@ -274,8 +274,8 @@ test("Account & Mode: the network, the account, the agent, the approvals and LIV
   await desk.run(4);
   await desk.page.waitFor(() => [...document.querySelectorAll('[data-setup-control="rotate-agent"] button')].some((b) => /^Rotate agent key$/.test(b.textContent.trim()) && !b.disabled), { what: "the rotation button" });
   await desk.press("^Rotate agent key$", '[data-setup-control="rotate-agent"]');
-  await desk.page.waitFor(() => Boolean(document.querySelector("[aria-modal=true]")), { what: "the question" });
-  await desk.press("Rotate$", "[aria-modal=true]");
+  await desk.page.waitFor(() => Boolean(document.querySelector("[aria-modal=true]:not([data-setup-panel])")), { what: "the question" });
+  await desk.press("Rotate$", "[aria-modal=true]:not([data-setup-panel])");
   await desk.page.waitFor(() => /rotating the agent key: not available in the sandbox/i.test(document.body.innerText), { what: "the refusal of a rotation" });
   await desk.key("Escape");
   await desk.probe("Account & Mode", SETUP);
@@ -340,7 +340,7 @@ test("Risk & Execution: the defaults are the Smart Maker form's, kept with their
   // the dead man's switch asks, with what firing it does
   await desk.press("^Dead man's switch", '[data-setup-control="dms"]');
   await desk.page.waitFor(() => /turn on the dead man's switch/i.test(document.body.innerText), { what: "its confirmation" });
-  await desk.press("^Cancel$", "[aria-modal=true]");
+  await desk.press("^Cancel$", "[aria-modal=true]:not([data-setup-panel])");
   await desk.probe("Risk & Execution", SETUP);
 
   // after a reload the Smart Maker form starts with the defaults: in Risk $ mode with no stop-loss a key finds no size to send, where a form in dollars would have started a Smart Maker

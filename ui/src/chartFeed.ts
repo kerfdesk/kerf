@@ -6,10 +6,11 @@
 
 import { useEffect, useRef, useState } from "react";
 import { mergeCandles, ownsCandles, watchProblem, CANDLES_KEEP, type WatchError } from "./chart";
+import { parseHistory, type FeedWait } from "./chartLoad";
 import { coreLists, onCoreLists, openSideSocket, post, type DeskSocket } from "./store";
 import type { Candle, CandleInterval } from "./types";
 
-export interface SideSnapshot {
+export interface SideSnapshot extends FeedWait {
   coin: string;
   interval: CandleInterval;
   items: Candle[];
@@ -65,7 +66,7 @@ export class SideFeed {
         if (newCore) this.ask();
       } else if (message.t === "candles_init") {
         if (!ownsCandles(this.snapshot, message)) return;
-        this.put({ items: ((message.candles as Candle[]) ?? []).slice(-CANDLES_KEEP) });
+        this.put({ items: ((message.candles as Candle[]) ?? []).slice(-CANDLES_KEEP), ...parseHistory(message) });
       } else if (message.t === "candle") {
         if (message.coin !== this.snapshot.coin || message.interval !== this.snapshot.interval) return;
         this.put({ items: mergeCandles(this.snapshot.items, (message.cs as Candle[]) ?? []) });
@@ -112,7 +113,14 @@ export class SideFeed {
   /** The chart shows another market or interval. */
   watch(coin: string, interval: CandleInterval) {
     if (coin === this.snapshot.coin && interval === this.snapshot.interval) return;
-    this.put({ coin, interval, items: [], error: null });
+    this.put({ coin, interval, items: [], error: null, history: "loading", why: undefined, asked: Date.now() });
+    this.ask();
+  }
+
+  /** The chart's history is asked for again (Retry): back to loading, and the time to answer starts over. */
+  retry() {
+    if (!this.snapshot.coin) return;
+    this.put({ items: [], error: null, history: "loading", why: undefined, asked: Date.now() });
     this.ask();
   }
 
@@ -131,8 +139,8 @@ export class SideFeed {
   }
 }
 
-/** The candles of a market and interval on a connection of their own, and the refusal of the watch, if any. */
-export function useSideCandles(coin: string, interval: CandleInterval): { items: Candle[]; error: string | undefined } {
+/** The candles of a market and interval on a connection of their own, the refusal of the watch, if any, and what the core said of the history. */
+export function useSideCandles(coin: string, interval: CandleInterval): FeedWait & { items: Candle[]; error: string | undefined; retry: () => void } {
   const [snapshot, setSnapshot] = useState<SideSnapshot>(EMPTY);
   const feed = useRef<SideFeed | null>(null);
   useEffect(() => {
@@ -147,5 +155,6 @@ export function useSideCandles(coin: string, interval: CandleInterval): { items:
     if (coin) feed.current?.watch(coin, interval);
   }, [coin, interval]);
   const mine = snapshot.coin === coin && snapshot.interval === interval;
-  return { items: mine ? snapshot.items : [], error: watchProblem(snapshot.error, coin, interval) };
+  // what the chart before said of its history is never this chart's
+  return { items: mine ? snapshot.items : [], error: watchProblem(snapshot.error, coin, interval), history: mine ? snapshot.history : undefined, why: mine ? snapshot.why : undefined, asked: mine ? snapshot.asked : undefined, retry: () => feed.current?.retry() };
 }

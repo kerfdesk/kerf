@@ -72,7 +72,7 @@ function Num(props: { label: string; title: string; value: string; onChange: (va
       <span className="label">{props.label}</span>
       <div className="relative">
         <input
-          className={cx("field px-1.5 py-0.5 text-xs", props.suffix && "pr-8", props.invalid && "field-bad")}
+          className={cx("field field-sm px-1.5 text-read", props.suffix && "pr-8", props.invalid && "field-bad")}
           type="number"
           inputMode="decimal"
           step="any"
@@ -82,7 +82,7 @@ function Num(props: { label: string; title: string; value: string; onChange: (va
           data-l2-field={props.id}
           onChange={(event) => props.onChange(event.target.value)}
         />
-        {props.suffix && <span className="pointer-events-none absolute right-1.5 top-1/2 -translate-y-1/2 text-2xs uppercase tracking-wider text-fg-faint">{props.suffix}</span>}
+        {props.suffix && <span className="pointer-events-none absolute right-1.5 top-1/2 -translate-y-1/2 text-caption uppercase tracking-wider text-fg-faint">{props.suffix}</span>}
       </div>
     </label>
   );
@@ -100,13 +100,13 @@ function RecordBlock() {
     <div className="space-y-1" data-l2-record>
       <div className="flex flex-wrap items-center gap-x-2 gap-y-1">
         <span className="label">Record</span>
-        <span className="num truncate text-xs text-fg" title="the market the desk follows: the one on the chart" data-l2-market>
+        <span className="num truncate text-read text-fg" title="the market the desk follows: the one on the chart" data-l2-market>
           {on ? status?.coin : coin || "-"}
         </span>
         {!on && (
           <label className="flex items-center gap-1" title={`how long to record, 1 to ${folder?.max_minutes ?? 240} minutes: the recording ends by itself then`}>
             <input
-              className="field w-14 px-1.5 py-0.5 text-xs"
+              className="field field-sm w-14 px-1.5 text-read"
               type="number"
               inputMode="numeric"
               value={lab.minutes}
@@ -114,22 +114,22 @@ function RecordBlock() {
               aria-label="Minutes to record"
               onChange={(event) => labCell.set({ ...labCell.get(), minutes: event.target.value })}
             />
-            <span className="text-2xs uppercase tracking-wider text-fg-faint">min</span>
+            <span className="text-caption uppercase tracking-wider text-fg-faint">min</span>
           </label>
         )}
         {on ? (
-          <ActionButton className="btn px-2 py-0.5 text-xs" onClick={stopRecording} onError={fail} title="End the recording now: what was recorded is kept">
+          <ActionButton className="btn btn-sm px-2 text-read" onClick={stopRecording} onError={fail} title="End the recording now: what was recorded is kept">
             Stop
           </ActionButton>
         ) : (
-          <ActionButton className="btn-strong px-2 py-0.5 text-xs" onClick={startRecording} onError={fail} busyLabel="Starting..." title="Record every update of this market's order book and every trade into a file next to the desk's config">
+          <ActionButton className="btn-sm btn-strong px-2 text-read" onClick={startRecording} onError={fail} busyLabel="Starting..." title="Record every update of this market's order book and every trade into a file next to the desk's config">
             Record L2
           </ActionButton>
         )}
-        {status?.finishing && <span className="text-2xs text-fg-faint">finishing the file...</span>}
+        {status?.finishing && <span className="text-read text-fg-faint">finishing the file...</span>}
       </div>
       {on && status && (
-        <div className="num flex flex-wrap gap-x-3 text-2xs text-fg-dim" data-l2-live>
+        <div className="num flex flex-wrap gap-x-3 text-read text-fg-dim" data-l2-live>
           <span className="text-fg" title="recorded of the most it records">
             {recordLine(status)}
           </span>
@@ -142,10 +142,10 @@ function RecordBlock() {
           </span>
         </div>
       )}
-      {!on && status?.last && !status.finishing && <div className="text-2xs text-fg-faint">{status.last}</div>}
+      {!on && status?.last && !status.finishing && <div className="text-read text-fg-faint">{status.last}</div>}
       {status?.error && <ErrorLine message={status.error} />}
       {folder && (
-        <div className="text-2xs text-fg-faint" data-l2-caps>
+        <div className="text-read text-fg-faint" data-l2-caps>
           Every book update and trade, not one a second. Ends by itself at the minutes set (up to {folder.max_minutes}) or {fmtBytes(folder.max_recording_bytes)}; the folder may hold {fmtBytes(folder.folder_cap_bytes)}.
           {!folder.reference_feeds && " Binance quotes are recorded only while Reference Feeds are on (Setup)."}
         </div>
@@ -160,16 +160,16 @@ function RecordingRow(props: { info: RecordingInfo; chosen: boolean }) {
   const { info } = props;
   const warning = recordingWarning(info);
   return (
-    <div className={cx("border-t border-line/60 px-1.5 py-1 first:border-t-0", props.chosen && "bg-elevated shadow-[inset_2px_0_0_#38bdf8]")} data-l2-recording={info.name} data-chosen={props.chosen || undefined}>
+    <div className={cx("border-t border-line/60 px-1.5 py-1 first:border-t-0", props.chosen && "bg-elevated shadow-[inset_2px_0_0_rgb(var(--k-accent))]")} data-l2-recording={info.name} data-chosen={props.chosen || undefined}>
       <div className="flex items-center gap-1.5">
         <button type="button" className="flex min-w-0 flex-1 items-center gap-1.5 text-left" aria-pressed={props.chosen} title={`${info.name}: replay this recording`} onClick={() => selectRecording(info.name)}>
           <span className={cx("h-1.5 w-1.5 shrink-0 rounded-full border border-fg-faint", props.chosen && "bg-fg")} aria-hidden="true" />
-          <span className="num truncate text-xs text-fg">{recordingLabel(info)}</span>
-          <span className="num shrink-0 text-2xs text-fg-dim">{info.active ? "recording" : fmtLength(info.duration_ms)}</span>
-          <span className="num shrink-0 text-2xs text-fg-faint">{fmtBytes(info.bytes)}</span>
+          <span className="num truncate text-read text-fg">{recordingLabel(info)}</span>
+          <span className="num shrink-0 text-read text-fg-dim">{info.active ? "recording" : fmtLength(info.duration_ms)}</span>
+          <span className="num shrink-0 text-read text-fg-faint">{fmtBytes(info.bytes)}</span>
         </button>
         <ConfirmButton
-          className="shrink-0 px-1.5 py-0 text-2xs"
+          className="btn-sm shrink-0 px-1.5 text-read"
           confirmLabel="Sure?"
           disabled={info.active}
           title={info.active ? "still being written: stop it first" : `Delete ${info.name} (its file is removed)`}
@@ -179,12 +179,12 @@ function RecordingRow(props: { info: RecordingInfo; chosen: boolean }) {
           Delete
         </ConfirmButton>
       </div>
-      <div className="num pl-3 text-2xs text-fg-faint">
+      <div className="num pl-3 text-read text-fg-faint">
         {fmtCount(info.books)} books · {fmtCount(info.trades)} trades{info.reference > 0 ? ` · ${fmtCount(info.reference)} quotes` : ""} · {info.network}
         {info.dropped > 0 && <span className="text-amber"> · {fmtCount(info.dropped)} dropped</span>}
       </div>
       {warning && !info.active && (
-        <div className="pl-3 text-2xs text-amber" title={warning}>
+        <div className="pl-3 text-read text-amber" title={warning}>
           {warning}
         </div>
       )}
@@ -201,12 +201,12 @@ function RecordingsList() {
       <div className="flex items-center gap-2">
         <span className="label">Recordings</span>
         {folder && (
-          <span className="num truncate text-2xs text-fg-faint" title={`${fmtBytes(folder.folder_bytes)} of the ${fmtBytes(folder.folder_cap_bytes)} the folder may hold: a new recording is refused, never an old one deleted`}>
+          <span className="num truncate text-read text-fg-faint" title={`${fmtBytes(folder.folder_bytes)} of the ${fmtBytes(folder.folder_cap_bytes)} the folder may hold: a new recording is refused, never an old one deleted`}>
             {fmtBytes(folder.folder_bytes)} of {fmtBytes(folder.folder_cap_bytes)}
             {folderShare(folder) >= 0.9 ? " (nearly full)" : ""}
           </span>
         )}
-        <button type="button" className="btn ml-auto px-1.5 py-0 text-2xs" title={folder ? `Show ${folder.dir} in the file manager` : "Show the folder of recordings"} onClick={() => void openRecordingsFolder().catch((e: Error) => fail(e.message))}>
+        <button type="button" className="btn btn-sm ml-auto px-1.5 text-read" title={folder ? `Show ${folder.dir} in the file manager` : "Show the folder of recordings"} onClick={() => void openRecordingsFolder().catch((e: Error) => fail(e.message))}>
           Open folder
         </button>
       </div>
@@ -309,25 +309,25 @@ function ReplayFormBlock() {
       <div className="flex items-center gap-2">
         {running ? (
           <>
-            <span className="num text-2xs text-fg-dim" data-l2-progress>
+            <span className="num text-read text-fg-dim" data-l2-progress>
               replaying {job ? `${Math.round(job.progress * 100)}%` : "..."}
             </span>
             <span className="h-1 flex-1 overflow-hidden rounded-full bg-ink-800" aria-hidden="true">
               <span className="block h-full bg-fg-dim" style={{ width: `${Math.round((job?.progress ?? 0) * 100)}%` }} />
             </span>
-            <ActionButton className="btn px-2 py-0.5 text-xs" onClick={cancelReplay} onError={fail}>
+            <ActionButton className="btn btn-sm px-2 text-read" onClick={cancelReplay} onError={fail}>
               Cancel
             </ActionButton>
           </>
         ) : (
-          <ActionButton className="btn-strong px-2 py-0.5 text-xs" blocked={blocked} onClick={runReplay} onError={fail} title="Replay these settings on the chosen recording: on a worker, nothing is sent anywhere">
+          <ActionButton className="btn-sm btn-strong px-2 text-read" blocked={blocked} onClick={runReplay} onError={fail} title="Replay these settings on the chosen recording: on a worker, nothing is sent anywhere">
             Run replay
           </ActionButton>
         )}
-        {!running && chosen && <span className="num min-w-0 truncate text-2xs text-fg-faint">on {chosen}</span>}
+        {!running && chosen && <span className="num min-w-0 truncate text-read text-fg-faint">on {chosen}</span>}
       </div>
       {replay.error && <ErrorLine message={replay.error} />}
-      {replay.job?.state === "cancelled" && <div className="text-2xs text-fg-faint">The replay was cancelled.</div>}
+      {replay.job?.state === "cancelled" && <div className="text-read text-fg-faint">The replay was cancelled.</div>}
     </div>
   );
 }
@@ -338,10 +338,10 @@ function Cell(props: { id: string; label: string; value: string; tone?: "bid" | 
   return (
     // the hairline between two cells is each cell's own outline: a row that is not full leaves no lighter block behind
     <div className="bg-ink-900 px-2 py-1.5 outline outline-1 outline-line" title={props.title} data-l2-metric={props.id}>
-      <div className="whitespace-nowrap text-2xs text-fg-faint" data-l2-metric-title>
+      <div className="whitespace-nowrap text-read text-fg-faint" data-l2-metric-title>
         {props.label}
       </div>
-      <div className={cx("num truncate text-xs", props.tone === "bid" ? "text-bid" : props.tone === "ask" ? "text-ask" : "text-fg-strong")}>{props.value}</div>
+      <div className={cx("num truncate text-read", props.tone === "bid" ? "text-bid" : props.tone === "ask" ? "text-ask" : "text-fg-strong")}>{props.value}</div>
     </div>
   );
 }
@@ -350,7 +350,7 @@ const tone = (value: number | null | undefined): "bid" | "ask" | undefined => (v
 
 function Curve(props: { report: ReplayReport }) {
   const shape = curveShape(props.report.curve, 320, 70);
-  if (!shape) return <div className="text-2xs text-fg-faint">The curve needs two points.</div>;
+  if (!shape) return <div className="text-read text-fg-faint">The curve needs two points.</div>;
   return (
     <svg viewBox="0 0 320 70" className="h-[70px] w-full rounded-ctl border border-line bg-ink-900" role="img" aria-label={`Net result over the recording, ending at ${fmtPnl(shape.last)}`} data-replay-curve preserveAspectRatio="none">
       {shape.zeroY !== null && <line x1="0" x2="320" y1={shape.zeroY} y2={shape.zeroY} className="stroke-line" strokeDasharray="3 3" />}
@@ -366,7 +366,7 @@ function Markout(props: { report: ReplayReport }) {
   return (
     <div className="space-y-0.5" data-replay-markout title="how the mid moved after each fill, weighted by size: right of the middle the price moved your way, left it moved against you (adverse selection)">
       {bars.map((bar) => (
-        <div key={bar.key} className="grid grid-cols-[34px_1fr_auto] items-center gap-1.5 text-2xs" data-markout={bar.key}>
+        <div key={bar.key} className="grid grid-cols-[34px_1fr_auto] items-center gap-1.5 text-read" data-markout={bar.key}>
           <span className="label">{bar.label}</span>
           <span className="relative h-2 rounded-sm bg-ink-900">
             <span className="absolute inset-y-0 left-1/2 w-px bg-line" aria-hidden="true" />
@@ -382,7 +382,7 @@ function Markout(props: { report: ReplayReport }) {
           </span>
         </div>
       ))}
-      <div className="text-2xs text-fg-faint" data-testid="l2lab-markout-note" data-queue-model={note.tag} title={note.title}>
+      <div className="text-read text-fg-faint" data-testid="l2lab-markout-note" data-queue-model={note.tag} title={note.title}>
         {note.text}
       </div>
     </div>
@@ -397,11 +397,11 @@ function FillTable(props: { report: ReplayReport; latency: number }) {
     <div data-replay-fills>
       <div className="flex items-center justify-between pb-0.5">
         <span className="label">Fills ({fmtCount(report.fills_total)})</span>
-        <button type="button" className="btn px-1.5 py-0 text-2xs" title="The per-fill table as a CSV file (times in UTC)" onClick={() => downloadText(csvName(report, props.latency), fillsCsv(report), "text/csv")}>
+        <button type="button" className="btn btn-sm px-1.5 text-read" title="The per-fill table as a CSV file (times in UTC)" onClick={() => downloadText(csvName(report, props.latency), fillsCsv(report), "text/csv")}>
           Download CSV
         </button>
       </div>
-      <table className="num w-full text-2xs">
+      <table className="num w-full text-read">
         <thead className="text-fg-faint">
           <tr>
             <th className="text-left font-normal">time</th>
@@ -429,7 +429,7 @@ function FillTable(props: { report: ReplayReport; latency: number }) {
           ))}
         </tbody>
       </table>
-      {report.fills_total > rows.length && <div className="pt-0.5 text-2xs text-fg-faint">{fmtCount(report.fills_total - rows.length)} more: the CSV has {report.fills.length < report.fills_total ? `the first ${fmtCount(report.fills.length)}` : "every fill"}</div>}
+      {report.fills_total > rows.length && <div className="pt-0.5 text-read text-fg-faint">{fmtCount(report.fills_total - rows.length)} more: the CSV has {report.fills.length < report.fills_total ? `the first ${fmtCount(report.fills.length)}` : "every fill"}</div>}
     </div>
   );
 }
@@ -439,7 +439,7 @@ function Compare(props: { results: ReplayResult[]; shown: number }) {
   return (
     <div data-replay-compare>
       <div className="label pb-0.5">Latency compared (one way)</div>
-      <table className="num w-full text-2xs">
+      <table className="num w-full text-read">
         <thead className="text-fg-faint">
           <tr>
             <th className="text-left font-normal">latency</th>
@@ -501,19 +501,19 @@ function ResultBody(props: { jobId: number; subject: ReplayResult["source"]; rep
   return (
     <div ref={root} className="space-y-2" data-replay-result data-replay-stale={stale ? "" : undefined}>
       {stale && (
-        <div className="rounded-ctl border border-amber/60 bg-amber/10 px-2 py-1 text-2xs font-medium text-amber" role="status" title={stale} data-testid="l2lab-stale">
+        <div className="rounded-ctl border border-amber/60 bg-amber/10 px-2 py-1 text-read font-medium text-amber" role="status" title={stale} data-testid="l2lab-stale">
           {STALE_BADGE}
         </div>
       )}
       {run && (
-        <div className="num break-words text-2xs text-fg-dim" title={runWithTitle(run)} data-testid="l2lab-runwith">
+        <div className="num break-words text-read text-fg-dim" title={runWithTitle(run)} data-testid="l2lab-runwith">
           {runWithLine(run)}
         </div>
       )}
-      <div className="num truncate text-2xs text-fg-faint" title={source.name} data-replay-subject>
+      <div className="num truncate text-read text-fg-faint" title={source.name} data-replay-subject>
         {source.market} · {fmtLength(report.to_ms - report.from_ms)} · {p.strategy === "join" ? "join best" : "Smart Maker"} · {sideWord} · {fmtUsd(p.size_usd, 0)} · {p.latency_ms} ms
       </div>
-      {source.problem && <div className="text-2xs text-amber">{source.problem}: the replay covers what could be read.</div>}
+      {source.problem && <div className="text-read text-amber">{source.problem}: the replay covers what could be read.</div>}
       {job.results.length > 1 && <Compare results={job.results} shown={Math.min(replay.shown, job.results.length - 1)} />}
       <div className="grid grid-cols-[repeat(auto-fit,minmax(9.5rem,1fr))] gap-px overflow-hidden rounded-ctl border border-line bg-ink-900" data-replay-metrics>
         <Cell id="fills" label="Fills" value={`${fmtCount(report.fills_total)}`} title={`${o.filled} of the ${o.posted} orders posted were filled: ${fmtPct(o.fill_rate_orders)}`} />
@@ -526,22 +526,22 @@ function ResultBody(props: { jobId: number; subject: ReplayResult["source"]; rep
         <Cell id="rejects" label="Post-only rejects" value={fmtCount(o.post_only_rejects)} title="orders refused because they would have crossed on arrival" />
         <Cell id="races" label="Lost cancel races" value={fmtCount(o.lost_cancel_races)} tone={o.lost_cancel_races > 0 ? "ask" : undefined} title="a cancel or a modify that reached the exchange after the order had been filled" />
       </div>
-      <div className="text-2xs text-fg-faint" data-testid="l2lab-fill-note" title={sizeFilledTitle(o.filled_usd, o.target_usd)}>
+      <div className="text-read text-fg-faint" data-testid="l2lab-fill-note" title={sizeFilledTitle(o.filled_usd, o.target_usd)}>
         {FILL_FOOTNOTE}
       </div>
       <Curve report={report} />
       <Markout report={report} />
-      <div className="num text-2xs text-fg-faint" data-replay-queue>
+      <div className="num text-read text-fg-faint" data-replay-queue>
         {report.queue.queue_fills} through the queue · {report.queue.through_fills} price traded through · {report.queue.book_through_fills} book moved · median wait {fmtWait(report.queue.median_wait_ms)}
         {` · ${o.shield_retreats} shield retreats`}
       </div>
       <FillTable report={report} latency={p.latency_ms} />
       {report.notes.map((note, i) => (
-        <div key={i} className="text-2xs text-amber">
+        <div key={i} className="text-read text-amber">
           {note}
         </div>
       ))}
-      <div className="text-2xs text-fg-faint">{HONESTY}</div>
+      <div className="text-read text-fg-faint">{HONESTY}</div>
     </div>
   );
 }
@@ -571,19 +571,19 @@ export function ReplayLab(props: { standalone?: boolean }) {
       {props.standalone ? (
         <div className="flex w-full items-center gap-1.5 px-2 py-1 text-left" data-replay-lab-head>
           <span className="w-3 shrink-0" aria-hidden="true" />
-          <span className="text-xs font-semibold text-fg-strong">L2 Replay Lab</span>
-          <span className="ml-auto min-w-0 truncate text-2xs text-fg-faint">record the book, replay your settings</span>
+          <span className="text-read font-semibold text-fg-strong">L2 Replay Lab</span>
+          <span className="ml-auto min-w-0 truncate text-read text-fg-faint">record the book, replay your settings</span>
         </div>
       ) : (
         <button type="button" aria-expanded={lab.open} className="flex w-full items-center gap-1.5 px-2 py-1 text-left" onClick={() => setOpen(!lab.open)} data-replay-lab-toggle title="Record the real order book and trades of a market, then replay your limit-order settings on that tape">
-          <span className="w-3 shrink-0 text-2xs text-fg-faint" aria-hidden="true">
+          <span className="w-3 shrink-0 text-read text-fg-faint" aria-hidden="true">
             {lab.open ? "▾" : "▸"}
           </span>
-          <span className="text-xs font-semibold text-fg-strong">L2 Replay Lab</span>
-          <span className="ml-auto min-w-0 truncate text-2xs text-fg-faint">record the book, replay your settings</span>
+          <span className="text-read font-semibold text-fg-strong">L2 Replay Lab</span>
+          <span className="ml-auto min-w-0 truncate text-read text-fg-faint">record the book, replay your settings</span>
         </button>
       )}
-      <div className="px-2 pb-1 pl-[1.625rem] text-2xs text-fg-faint" data-testid="l2lab-model-note" title={MODEL_NOTE_TITLE}>
+      <div className="px-2 pb-1 pl-[1.625rem] text-read text-fg-faint" data-testid="l2lab-model-note" title={MODEL_NOTE_TITLE}>
         {MODEL_NOTE}
       </div>
       {lab.open && (

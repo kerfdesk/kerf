@@ -67,12 +67,14 @@ flate2.workspace = true
 # Win32_System_Registry: the notifications' application id (shell.rs).
 # Win32_System_Power: Keep Awake's SetThreadExecutionState (keep_awake.rs).
 # Win32_Graphics_Dwm: the dark title bar of the desk's window (shell.rs).
+# Win32_Storage_FileSystem: the free disk space of the drive the recording is on (recorder_size.rs).
 windows-sys = { version = "0.61", features = [
     "Win32_Foundation",
     "Win32_Graphics_Dwm",
     "Win32_Security",
     "Win32_Security_Authorization",
     "Win32_Security_Credentials",
+    "Win32_Storage_FileSystem",
     "Win32_System_Console",
     "Win32_System_Power",
     "Win32_System_Registry",

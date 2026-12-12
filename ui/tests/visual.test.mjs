@@ -553,24 +553,37 @@ test("CANCEL ALL and FLATTEN ALL show the request on its way and take no second 
   await run(4);
   assert.equal((await state()).positions.length, 1, "a position to flatten");
   const killButton = (pattern) => [...document.querySelectorAll("header button")].find((b) => new RegExp(pattern, "i").test(b.textContent.trim()));
-  const label = (pattern) => page.evaluate(`(() => { const b = (${killButton})(${JSON.stringify(pattern)}); return b ? { text: b.textContent.trim(), disabled: b.disabled } : null; })()`);
+  // A button that has a request on its way is held by aria-disabled and aria-busy and is not `disabled` (a disabled button gives the keyboard up: ActionButton, ui.tsx); what keeps
+  // it from sending twice is its own lock, so every press below is a press the page really received, and the count is of the requests the page started.
+  const label = (pattern) =>
+    page.evaluate(
+      `(() => { const b = (${killButton})(${JSON.stringify(pattern)}); return b ? { text: b.textContent.trim(), disabled: b.disabled, ariaDisabled: b.getAttribute("aria-disabled"), ariaBusy: b.getAttribute("aria-busy"), focused: document.activeElement === b } : null; })()`,
+    );
+  const key = async (name, code, vk, modifiers = 0) => {
+    const text = name === "Enter" ? "\r" : name === " " ? " " : undefined;
+    await page.cdp("Input.dispatchKeyEvent", { type: "keyDown", key: name, code, modifiers, windowsVirtualKeyCode: vk, text });
+    await page.cdp("Input.dispatchKeyEvent", { type: "keyUp", key: name, code, modifiers, windowsVirtualKeyCode: vk });
+  };
 
-  // the core takes its time: the button says so at once and cannot be pressed again
+  // the core takes its time: the button says so at once, keeps the keyboard it was pressed with, and takes no second press
   await page.evaluate(intercept, "hold", ["/api/cancel-all", "/api/flatten-all"]);
   await press("^cancel all$", "header");
   await page.waitFor(() => window.__asked.length === 1, { what: "CANCEL ALL to be sent" });
-  assert.deepEqual(await label("^cancel"), { text: "Canceling...", disabled: true }, "taken, before the core answers");
-  // a second click on the button, a click from script and the hotkey: none of them sends again
+  assert.deepEqual(await label("^cancel"), { text: "Canceling...", disabled: false, ariaDisabled: "true", ariaBusy: "true", focused: true }, "taken, held and still the keyboard's, before the core answers");
+  // a real second click, a click from script, a real Enter and a real Space on the button, and the hotkey: none of them sends again
+  await press("^canceling\\.\\.\\.$", "header");
   await page.evaluate(`(${killButton})("^cancel").click()`);
-  await page.cdp("Input.dispatchKeyEvent", { type: "keyDown", key: "X", code: "KeyX", modifiers: 10, windowsVirtualKeyCode: 88 });
-  await page.cdp("Input.dispatchKeyEvent", { type: "keyUp", key: "X", code: "KeyX", modifiers: 10, windowsVirtualKeyCode: 88 });
+  await key("Enter", "Enter", 13);
+  await key(" ", "Space", 32);
+  await key("X", "KeyX", 88, 10);
   await sleep(150);
   assert.equal(await asked("/api/cancel-all"), 1, "one CANCEL ALL, however often it was pressed");
   assert.equal((await requests("/api/cancel-all")).length, 0, "and the core has not seen it yet");
+  assert.deepEqual(await label("^cancel"), { text: "Canceling...", disabled: false, ariaDisabled: "true", ariaBusy: "true", focused: true }, "still on its way, still held, the keyboard still on it");
   await release();
   await page.waitFor(() => window.__KERF_SANDBOX__.requests.filter((r) => r.path === "/api/cancel-all" && r.ok).length === 1, { what: "the one CANCEL ALL to reach the core" });
   await page.waitFor(() => /Cancel all: 1 engine stopped/.test(document.body.innerText), { what: "the toast that says what it did" });
-  assert.deepEqual(await label("^cancel"), { text: "Cancel all", disabled: false }, "free again once the core answered");
+  assert.deepEqual(await label("^cancel"), { text: "Cancel all", disabled: false, ariaDisabled: null, ariaBusy: null, focused: true }, "itself again once the core answered, with the keyboard where it was");
   assert.equal((await requests("/api/cancel-all")).length, 1);
   // answered: Ctrl+Shift+X is a new request
   await page.cdp("Input.dispatchKeyEvent", { type: "keyDown", key: "X", code: "KeyX", modifiers: 10, windowsVirtualKeyCode: 88 });
@@ -582,10 +595,14 @@ test("CANCEL ALL and FLATTEN ALL show the request on its way and take no second 
   await press("^flatten all$", "header");
   await press("^confirm flatten\\?$", "header");
   await page.waitFor(() => window.__asked.length === 1, { what: "FLATTEN ALL to be sent" });
-  assert.deepEqual(await label("^flatten"), { text: "Flattening...", disabled: true });
+  assert.deepEqual(await label("^flatten"), { text: "Flattening...", disabled: false, ariaDisabled: "true", ariaBusy: "true", focused: true }, "FLATTEN ALL is held the same way");
+  await press("^flattening\\.\\.\\.$", "header");
   await page.evaluate(`(${killButton})("^flatten").click()`);
   await page.evaluate(`(${killButton})("^flatten").click()`);
+  await key("Enter", "Enter", 13);
+  await key(" ", "Space", 32);
   await sleep(150);
+  assert.equal((await label("^flatten")).text, "Flattening...", "no press asked the question again");
   assert.equal(await asked("/api/flatten-all"), 1, "one FLATTEN ALL");
   assert.equal((await state()).positions.length, 1, "nothing closed before the request went out");
   await release();
@@ -594,7 +611,7 @@ test("CANCEL ALL and FLATTEN ALL show the request on its way and take no second 
   const s = await state();
   assert.deepEqual([s.positions.length, s.orders.length], [0, 0], "flat");
   assert.equal((await requests("/api/flatten-all")).length, 1);
-  assert.deepEqual(await label("^flatten"), { text: "Flatten all", disabled: false });
+  assert.deepEqual(await label("^flatten"), { text: "Flatten all", disabled: false, ariaDisabled: null, ariaBusy: null, focused: true }, "itself again once the core answered");
   assert.deepEqual(page.errors, []);
 });
 
@@ -640,9 +657,19 @@ test("an exchange refusal is shown with what to do, and the exchange's own words
   assert.equal((await state()).positions.length, 1);
   await press("^Positions");
   await run(1);
-  // the 25% of the Positions row (one set of close buttons: 25 / 50 / 75 / 100 % at market and Chase Exit), not the quick size of the form
-  const quarter = 'section.panel tbody [data-close-shares="ETH"] [data-close-share="0.25"]';
-  const closeQuarter = () => page.click((selector) => document.querySelector(selector), quarter);
+  // the 25% of the Positions row (in its More popover since v1.2.3: 25 / 75 % at market, Chase Exit), not the quick size of the form
+  const quarter = 'section.panel tbody [data-more-menu="ETH"] [data-close-share="0.25"]';
+  const openMore = async () => {
+    if (!(await page.evaluate(() => document.querySelector('[data-more-menu="ETH"]') !== null))) {
+      await page.click(() => document.querySelector('section.panel tbody [data-more="ETH"]'));
+      await page.waitFor(() => document.querySelector('[data-more-menu="ETH"]') !== null, { what: "the popover" });
+    }
+  };
+  await openMore();
+  const closeQuarter = async () => {
+    await openMore();
+    return page.click((selector) => document.querySelector(selector), quarter);
+  };
   const toastOf = (what) => page.evaluate((re) => [...document.querySelectorAll('[role="status"] .toast-in')].map((t) => t.innerText).find((t) => new RegExp(re).test(t)) ?? null, what);
   // the desk's own refusal: a quarter of a $30 position is under $10, so the button is off and its tooltip says what to do instead (nothing is sent)
   const off = await page.evaluate((selector) => ({ disabled: document.querySelector(selector).disabled, title: document.querySelector(selector).title }), quarter);
@@ -669,7 +696,7 @@ test("PAPER and LIVE, TESTNET and MAINNET: LIVE is a calm amber chip in the head
   await openDesk({ width: 1536, height: 864 });
   // the desk as the engine of a real session describes itself; the hello goes out once per
   // connection, so QUIT ENGINE drops it and the page's own reconnect brings the next one
-  const session = async (execMode, network) => {
+  const session = async (execMode, network, { order = false } = {}) => {
     await page.evaluate(
       (mode, net) => {
         window.__KERF_SANDBOX__.mangle = (m) => (m.t === "hello" ? { ...m, exec_mode: mode, mode, network: net, sandbox: false } : m);
@@ -677,6 +704,8 @@ test("PAPER and LIVE, TESTNET and MAINNET: LIVE is a calm amber chip in the head
       execMode,
       network,
     );
+    // this desk was started before (the settings say so): a new core does not make it a first start, whose CLEAN workspace has no main tabs
+    await post("/api/prefs", { section: "setup", value: { v: 1, tab: "account", level: "basic", welcomed: true } });
     // a new core for the page: QUIT ENGINE shows KERF Stopped (the page asks nothing by itself any more), Reconnect starts the next one
     await post("/api/quit").catch(() => {});
     await page.waitFor(() => document.querySelector("[data-stopped-reconnect]") !== null, { what: "the stopped screen after the quit" });
@@ -687,9 +716,14 @@ test("PAPER and LIVE, TESTNET and MAINNET: LIVE is a calm amber chip in the head
       timeout: 10_000,
     });
     await run(8);
-    // v1.2.1: a desk with no account opens the Connect Wallet wizard by itself on its first start; closing it once is "started before"
+    // a desk with no account opens no dialog by itself (v1.2.3): a wizard that is open is closed, as before
     await page.evaluate(() => document.querySelector("[data-connect-wizard] [data-wizard-close]")?.click());
     await page.waitFor(() => document.querySelector("[data-connect-wizard]") === null, { what: "no wizard over the desk" });
+    // an order in the new core's log: the line under the Smart Maker's button is the PAPER note, not the first-order hint
+    if (order) {
+      await post("/api/order/market", { coin: "HYPE", is_buy: true, usd: 100 });
+      await run(4);
+    }
     await mainTab("Smart Maker & Ladder", "ORDER ENTRY");
     // the chip's colors settle over 120 ms
     await sleep(300);
@@ -747,13 +781,14 @@ test("PAPER and LIVE, TESTNET and MAINNET: LIVE is a calm amber chip in the head
   assert.equal(live.note, null, "no caption under the button");
   assert.doesNotMatch(live.underButton, /real orders|signed by your agent wallet|LIVE on MAINNET/i, live.underButton);
 
-  const paper = await session("paper", "mainnet");
+  // before the session's first order the Smart Maker's line says what pressing the button does (v123-first-run.test.mjs); with one in the log it is the PAPER note
+  const paper = await session("paper", "mainnet", { order: true });
   assert.equal(paper.banner, "PAPER on MAINNET market data - simulated fills, nothing is sent to the exchange");
   assert.equal(paper.bannerKind, "paper");
   assert.deepEqual(paper.mode, [{ text: "paper", framed: false }]);
   assert.equal(paper.chipDot, false, "PAPER has no LIVE dot");
   // PAPER keeps its useful notes: the strip and the line under the button
-  assert.equal(paper.note, "PAPER: simulated fills on real market data");
+  assert.equal(paper.note, "PAPER: fills on real market data");
   assert.equal(paper.noteKind, "paper");
   // the strip is drawn in capitals: the paper one must not hold the word LIVE at all
   assert.ok(!/live|▲/i.test(paper.banner) && !/live/i.test(paper.note));
@@ -883,11 +918,10 @@ test("take-profit ladder and trail: the stop fields, the position row and the pr
   await run(1);
 
   // a popover lies over the page by design: it must fit the window, its own controls apart and its names whole
+  // (the popover is looked at in the window it was opened in: from v1.2.3 the row's actions stand in another place at 1280 and at 1920, so a change of window
+  // draws the row again and closes its popover; the layout of the page is probed at both sizes by `probe`)
   const fitPopover = async (where) => {
-    for (const [width, height] of [
-      [1280, 720],
-      [1920, 1080],
-    ]) {
+    for (const [width, height] of [await page.evaluate(() => [window.innerWidth, window.innerHeight])]) {
       await page.viewport(width, height);
       await run(1);
       const found = await page.evaluate(() => {
@@ -1090,7 +1124,13 @@ test("weekend AUTO: the countdown sits in a tight top bar and the Guard tab, tic
   await run(2);
   await run(1);
   const crowded = await header();
-  const crowdedDefects = await page.evaluate(probeLayout);
+  // the toast of the account change keeps its Dismiss button off every control, and re-reads the page every 400 ms: the layout is looked at once it has
+  // settled (a state: no defect), for up to two seconds, so the 21 px the sandbox's strip no longer takes do not turn that re-read into a defect
+  let crowdedDefects = await page.evaluate(probeLayout);
+  for (let waited = 0; crowdedDefects.length > 0 && waited < 2000; waited += 100) {
+    await sleep(100);
+    crowdedDefects = await page.evaluate(probeLayout);
+  }
   await page.evaluate(() => {
     window.__KERF_SANDBOX__.mangle = null;
     // the desk is the sandbox again: no account, no chips

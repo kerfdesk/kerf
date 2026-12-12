@@ -2,7 +2,7 @@
 // and the rules (what is wrong with an address, what the progress says) are in ../../connectWizard.ts.
 
 import { useEffect, useState, type ReactNode } from "react";
-import { ADDRESS_HINT, KEY_STAYS_CAPTION, MODE_HINT, checkAddress, checkWords, linkNotice, previewWords, NO_LINK_WORDS, type CheckWords, type ConnectFacts, type RunStatus, type SignatureKind } from "../../connectWizard";
+import { ADDRESS_HINT, GO_LIVE_HINT, GO_LIVE_LABEL, KEY_STAYS_CAPTION, MODE_HINT, checkAddress, checkWords, linkNotice, previewWords, NO_LINK_WORDS, type CheckWords, type ConnectFacts, type RunStatus, type SignatureKind } from "../../connectWizard";
 import { blockInSandbox } from "../../demoLock";
 import { explainError } from "../../errors";
 import { cx, shortAddr } from "../../format";
@@ -19,7 +19,7 @@ const PREVIEW_DELAY_MS = 350;
 /** The link in the foot of every step: the full Setup, for whoever wants every setting. */
 function FullSetupLink(props: { onClick: () => void }) {
   return (
-    <button type="button" className="mr-auto rounded-ctl py-1 text-xs font-semibold text-fg-dim underline decoration-ink-500 underline-offset-2 hover:text-fg-strong" data-wizard-full-setup onClick={props.onClick}>
+    <button type="button" className="mr-auto rounded-ctl py-1 text-read font-semibold text-fg-dim underline decoration-ink-500 underline-offset-2 hover:text-fg-strong" data-wizard-full-setup onClick={props.onClick}>
       Open full Setup
     </button>
   );
@@ -31,15 +31,15 @@ function Choice(props: { id: "paper" | "wallet"; glyph: ReactNode; title: string
   return (
     <button
       type="button"
-      className="set-card group flex flex-col items-start gap-3 p-5 text-left transition-colors hover:border-accent focus-visible:border-accent focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-accent/40"
+      className="set-card group flex flex-col items-start gap-3 p-5 text-left transition-colors hover:border-accent"
       data-wizard-choice={props.id}
       data-wizard-focus={props.focus ? "" : undefined}
       onClick={props.onClick}
     >
       <span className="flex h-10 w-10 items-center justify-center rounded-full bg-ink-700 text-fg-strong">{props.glyph}</span>
-      <span className="text-base font-semibold leading-tight text-fg-strong">{props.title}</span>
-      <span className="text-sm leading-snug text-fg-dim">{props.text}</span>
-      <span className="mt-auto pt-1 text-xs text-fg-faint">{props.note}</span>
+      <span className="text-hero-sm font-semibold leading-tight text-fg-strong">{props.title}</span>
+      <span className="text-value leading-snug text-fg-dim">{props.text}</span>
+      <span className="mt-auto pt-1 text-read text-fg-faint">{props.note}</span>
     </button>
   );
 }
@@ -183,7 +183,7 @@ export function AddressStep(props: { saved: string | null; sandbox: boolean; onB
         <StepHeading title="Paste your public wallet address">The 0x address of the Hyperliquid account you trade with. KERF reads its balance and trades through an agent you approve in the next step.</StepHeading>
         <div className="space-y-2">
           <input
-            className={cx("field py-2.5 text-[15px]", !whole && check.kind !== "empty" && "field-bad")}
+            className={cx("field text-hero-sm", !whole && check.kind !== "empty" && "field-bad")}
             placeholder="0x..."
             aria-label="Public wallet address"
             aria-invalid={(!whole && check.kind !== "empty") || refused || undefined}
@@ -200,19 +200,19 @@ export function AddressStep(props: { saved: string | null; sandbox: boolean; onB
               }
             }}
           />
-          <div className={cx("min-h-[40px] text-sm leading-snug", line.tone)} aria-live="polite" data-wizard-address-line={line.state}>
+          <div className={cx("min-h-[40px] text-value leading-snug", line.tone)} aria-live="polite" data-wizard-address-line={line.state}>
             {line.body}
           </div>
         </div>
         {problem && <WizProblem problem={problem} onRetry={() => void save()} />}
-        <p className="flex items-center gap-1.5 text-xs text-fg-faint" data-wizard-key-caption>
+        <p className="flex items-center gap-1.5 text-read text-fg-faint" data-wizard-key-caption>
           <LockGlyph />
           {KEY_STAYS_CAPTION}
         </p>
       </div>
       <div className="modal-ft">
         <FullSetupLink onClick={props.onFullSetup} />
-        <span className="text-xs text-fg-faint" data-wizard-why>
+        <span className="text-read text-fg-faint" data-wizard-why>
           {why}
         </span>
         <button type="button" className="btn px-4" data-wizard-back onClick={props.onBack}>
@@ -295,7 +295,7 @@ export function ApproveStep(props: { hello: Hello; facts: ConnectFacts; onBack: 
             {extension ? (
               <button
                 type="button"
-                className="btn btn-lime px-5 py-2.5 text-sm"
+                className="btn btn-lime px-5 text-value"
                 disabled={flow.running}
                 data-wizard-connect
                 data-wizard-focus=""
@@ -309,17 +309,17 @@ export function ApproveStep(props: { hello: Hello; facts: ConnectFacts; onBack: 
               </button>
             ) : (
               <>
-                <button type="button" className="btn btn-lime px-5 py-2.5 text-sm" disabled={busy !== null} data-wizard-open-browser data-wizard-focus="" title="Opens a one-time page in your normal browser, where your wallet extension lives" onClick={() => void openBrowser()}>
+                <button type="button" className="btn btn-lime px-5 text-value" disabled={busy !== null} data-wizard-open-browser data-wizard-focus="" title="Opens a one-time page in your normal browser, where your wallet extension lives" onClick={() => void openBrowser()}>
                   {busy === "open" ? "Opening..." : "Open in Chrome / Default Browser"}
                   <span aria-hidden> ↗</span>
                 </button>
-                <button type="button" className="btn px-4 py-2.5 text-sm" disabled={busy !== null} data-wizard-copy-link title="Copies the one-time link, for when no browser opened. Paste it into the browser that has your wallet." onClick={() => void copyLink()}>
+                <button type="button" className="btn px-4 text-value" disabled={busy !== null} data-wizard-copy-link title="Copies the one-time link, for when no browser opened. Paste it into the browser that has your wallet." onClick={() => void copyLink()}>
                   {busy === "copy" ? "Copying..." : "Copy Link"}
                 </button>
               </>
             )}
           </div>
-          <p className="min-h-[18px] text-xs leading-snug text-fg-dim" aria-live="polite" data-wizard-link-note>
+          <p className="min-h-[18px] text-read leading-snug text-fg-dim" aria-live="polite" data-wizard-link-note>
             {extension ? "" : note}
           </p>
         </div>
@@ -329,7 +329,7 @@ export function ApproveStep(props: { hello: Hello; facts: ConnectFacts; onBack: 
         <SignatureCard facts={facts} run={extension ? runOf(flow.steps) : null} asking={!extension && opened !== null} started={started} connected={false} />
 
         <div className="space-y-1">
-          <div className="flex flex-wrap items-center justify-between gap-x-4 gap-y-1 text-xs">
+          <div className="flex flex-wrap items-center justify-between gap-x-4 gap-y-1 text-read">
             <button type="button" className="rounded-ctl py-0.5 font-semibold text-fg underline decoration-ink-500 underline-offset-2 hover:text-fg-strong disabled:opacity-40" disabled={busy !== null} data-wizard-check title="Reads the approvals from Hyperliquid now" onClick={() => void checkStatus()}>
               {busy === "check" ? "Checking..." : "Already approved? Check status"}
             </button>
@@ -348,7 +348,7 @@ export function ApproveStep(props: { hello: Hello; facts: ConnectFacts; onBack: 
             </span>
           </div>
           <p
-            className={cx("min-h-[18px] text-xs leading-snug", found?.tone === "ok" ? "font-semibold text-bid" : found?.tone === "bad" ? "text-amber" : "text-fg")}
+            className={cx("min-h-[18px] text-read leading-snug", found?.tone === "ok" ? "font-semibold text-bid" : found?.tone === "bad" ? "text-amber" : "text-fg")}
             aria-live="polite"
             data-wizard-check-result={found?.tone}
           >
@@ -356,7 +356,7 @@ export function ApproveStep(props: { hello: Hello; facts: ConnectFacts; onBack: 
           </p>
         </div>
 
-        <p className="border-t border-line pt-3 text-xs leading-snug text-fg-dim" data-wizard-mode-hint>
+        <p className="border-t border-line pt-3 text-read leading-snug text-fg-dim" data-wizard-mode-hint>
           {MODE_HINT}
         </p>
       </div>
@@ -372,14 +372,14 @@ export function ApproveStep(props: { hello: Hello; facts: ConnectFacts; onBack: 
 
 // ---- connected ----
 
-export function ConnectedStep(props: { hello: Hello; facts: ConnectFacts; closing: boolean; onDone: () => void; onChange: () => void; onFullSetup: () => void }) {
+export function ConnectedStep(props: { hello: Hello; facts: ConnectFacts; closing: boolean; onDone: () => void; onChange: () => void; onGoLive: () => void; onFullSetup: () => void }) {
   const { hello, facts } = props;
   const live = (hello.mode ?? hello.exec_mode) === "live";
   return (
     <>
       <div className="modal-body space-y-5 overflow-y-auto !px-6 !py-5" data-wizard-body data-wizard-connected={props.closing ? "closing" : "shown"}>
         <div className="flex items-center gap-4">
-          <span className="num flex h-12 w-12 shrink-0 items-center justify-center rounded-full border border-bid/50 bg-bid/[0.14] text-xl font-bold text-bid" aria-hidden>
+          <span className="num flex h-12 w-12 shrink-0 items-center justify-center rounded-full border border-bid/50 bg-bid/[0.14] text-hero font-bold text-bid" aria-hidden>
             ✓
           </span>
           <StepHeading title="Connected ✓">
@@ -387,7 +387,7 @@ export function ConnectedStep(props: { hello: Hello; facts: ConnectFacts; closin
             {live ? "The desk is LIVE." : "The desk is in PAPER: nothing is sent to the exchange until you go LIVE."}
           </StepHeading>
         </div>
-        <dl className="set-card divide-y divide-line text-sm" data-wizard-summary>
+        <dl className="set-card divide-y divide-line text-value" data-wizard-summary>
           <div className="flex items-center gap-3 px-4 py-3">
             <dt className="w-28 shrink-0 text-fg-dim">Account</dt>
             <dd className="flex min-w-0 flex-1 items-center gap-1">
@@ -404,11 +404,16 @@ export function ConnectedStep(props: { hello: Hello; facts: ConnectFacts; closin
                 {shortAddr(facts.agent)}
               </span>
               {facts.agent && <CopyButton text={facts.agent} title={`Copy the agent address ${facts.agent}`} data="agent" />}
-              <span className="ml-1 text-xs text-fg-dim">Can place and cancel orders. It can never withdraw.</span>
+              <span className="ml-1 text-read text-fg-dim">Can place and cancel orders. It can never withdraw.</span>
             </dd>
           </div>
         </dl>
-        <p className="text-xs leading-snug text-fg-dim" data-wizard-mode-hint>
+        {!live && (
+          <p className="text-read leading-snug text-fg-dim" data-wizard-go-live-hint>
+            {GO_LIVE_HINT}
+          </p>
+        )}
+        <p className="text-read leading-snug text-fg-dim" data-wizard-mode-hint>
           {MODE_HINT}
         </p>
       </div>
@@ -417,6 +422,11 @@ export function ConnectedStep(props: { hello: Hello; facts: ConnectFacts; closin
         {!props.closing && (
           <button type="button" className="btn px-4" data-wizard-change onClick={props.onChange}>
             Use another address
+          </button>
+        )}
+        {!live && !props.closing && (
+          <button type="button" className="btn btn-strong px-4" data-wizard-go-live title="Opens the last check before LIVE: your account and limits, two ticks and the word LIVE. Nothing is sent before you confirm." onClick={props.onGoLive}>
+            {GO_LIVE_LABEL}
           </button>
         )}
         <button type="button" className="btn btn-lime px-5" data-wizard-done data-wizard-focus="" onClick={props.onDone}>

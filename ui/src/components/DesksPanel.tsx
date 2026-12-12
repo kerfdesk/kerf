@@ -16,6 +16,8 @@ import { post, refreshDesks, useStore } from "../store";
 import { toast, toastError } from "../toast";
 import type { CopyDesync, DeskRow } from "../types";
 import { CopyLead } from "./CopyLead";
+import { ScrollFadeBox } from "./ScrollFade";
+import { Select } from "./Select";
 import { SubAccountsBlock } from "./SubAccountsBlock";
 import { FlattenAccountsAsked, FlattenAccountsButton } from "./FlattenAccounts";
 import { ActionButton, ConfirmDialog, EmptyState, ErrorLine } from "./ui";
@@ -45,7 +47,7 @@ function DeskLine(props: { row: DeskRow; onError: (message: string) => void; onS
           <span className="truncate font-sans font-semibold text-fg" title={name}>
             {name}
           </span>
-          <span className="num shrink-0 text-2xs text-fg-faint" title={row.address}>
+          <span className="num shrink-0 text-read text-fg-faint" title={row.address}>
             {shortAddr(row.address)}
           </span>
           {row.shown && (
@@ -87,18 +89,18 @@ function DeskLine(props: { row: DeskRow; onError: (message: string) => void; onS
       </td>
       <td className="td text-right">
         {row.shown ? (
-          <span className="text-2xs text-fg-faint">On screen</span>
+          <span className="text-read text-fg-faint">On screen</span>
         ) : (
           <span className="inline-flex gap-1">
             <ActionButton
-              className="px-1.5 py-0 text-2xs"
+              className="btn-sm px-1.5 text-read"
               title={`Show ${name}: it becomes the account on screen, as it is (its mode, tasks and positions)`}
               onError={props.onError}
               onClick={() => switchAccount({ name: saved?.name ?? name, address: row.address })}
             >
               Show
             </ActionButton>
-            <ActionButton className="px-1.5 py-0 text-2xs" blocked={blocked} title={`Stop the desk of ${name}: its engines stop and cancel their orders; positions and exchange stops stay`} onError={props.onError} onClick={async () => props.onStop(row)}>
+            <ActionButton className="btn-sm px-1.5 text-read" blocked={blocked} title={`Stop the desk of ${name}: its engines stop and cancel their orders; positions and exchange stops stay`} onError={props.onError} onClick={async () => props.onStop(row)}>
               Stop
             </ActionButton>
           </span>
@@ -117,20 +119,14 @@ function StartDesk(props: { onError: (message: string) => void }) {
   const chosen = options.find((account) => account.address === pick) ?? options[0];
   const blocked = startBlocker(feed);
   if (options.length === 0) {
-    return <p className="text-2xs text-fg-faint">{(accounts ?? []).length === 0 ? "No saved account to start in the background: add one in Setup." : "Every saved account has a desk."}</p>;
+    return <p className="text-read text-fg-faint">{(accounts ?? []).length === 0 ? "No saved account to start in the background: add one in Setup." : "Every saved account has a desk."}</p>;
   }
   return (
     <div className="flex flex-wrap items-center gap-2" data-start-desk>
       <span className="label">Start in background</span>
-      <select className="field w-[280px] py-0.5 text-xs" aria-label="Account to start in the background" value={chosen?.address ?? ""} onChange={(event) => setPick(event.target.value)}>
-        {options.map((account) => (
-          <option key={account.address} value={account.address}>
-            {account.name} · {shortAddr(account.address)}
-          </option>
-        ))}
-      </select>
+      <Select size="sm" className="w-[280px]" label="Account to start in the background" value={chosen?.address ?? ""} options={options.map((account) => ({ value: account.address, label: `${account.name} · ${shortAddr(account.address)}` }))} onChange={setPick} />
       <ActionButton
-        className="px-2 py-0.5 text-2xs"
+        className="btn-sm px-2 text-read"
         blocked={blocked}
         title="Starts a desk of this account next to the one on screen, in PAPER. LIVE is switched on for that account when it is on screen, as always."
         onError={props.onError}
@@ -145,7 +141,7 @@ function StartDesk(props: { onError: (message: string) => void }) {
         Start
       </ActionButton>
       {blocked && (
-        <span className="basis-full text-2xs text-amber" data-desks-full>
+        <span className="basis-full text-read text-amber" data-desks-full>
           {blocked}
         </span>
       )}
@@ -170,7 +166,7 @@ function MultiBar() {
   const readout = groupReadout(limit, total);
   return (
     <div className="sticky top-0 z-10 -mx-2 -mt-2 flex flex-wrap items-center gap-x-3 gap-y-1 border-b border-line bg-ink-850 px-2 py-1.5" data-multi-bar>
-      <span className={cx("num min-w-0 flex-1 truncate text-2xs", readout.tone === "breach" ? "font-bold text-ask" : readout.tone === "warn" ? "text-amber" : "text-fg-dim")} title="The group's day: what the leader and every follower made or lost since the UTC day began, realized after fees plus unrealized" data-bar-readout>
+      <span className={cx("num min-w-0 flex-1 truncate text-read", readout.tone === "breach" ? "font-bold text-ask" : readout.tone === "warn" ? "text-amber" : "text-fg-dim")} title="The group's day: what the leader and every follower made or lost since the UTC day began, realized after fees plus unrealized" data-bar-readout>
         Group {readout.text}
       </span>
       <FlattenAccountsButton targets={targets} onError={setError} />
@@ -201,12 +197,12 @@ function DesyncAlerts() {
       {rows.map((row) => {
         const market = nameOf(row.coin, markets);
         return (
-          <div key={`${row.follower}:${row.coin}`} className="flex flex-wrap items-center gap-x-3 gap-y-1 border border-ask/60 bg-ask/15 px-2 py-1.5 text-xs" data-desync-row={`${row.follower}:${row.coin}`}>
+          <div key={`${row.follower}:${row.coin}`} className="flex flex-wrap items-center gap-x-3 gap-y-1 border border-ask/60 bg-ask/15 px-2 py-1.5 text-read" data-desync-row={`${row.follower}:${row.coin}`}>
             <span className="min-w-0 flex-1 font-bold text-ask" data-desync-text>
               {desyncText(row, market)}
             </span>
             <ActionButton
-              className="btn-ask whitespace-nowrap px-2.5 py-0.5"
+              className="btn-sm btn-ask whitespace-nowrap px-2.5"
               busyLabel="Closing..."
               title={`Closes the follower's ${market} position now, reduce-only, on the follower's desk. It adds no exposure.`}
               onError={setError}
@@ -247,14 +243,14 @@ export function DesksPanel() {
       <section className="space-y-2" data-desks-list>
         <div className="flex items-baseline gap-2">
           <span className="panel-title">Desks</span>
-          <span className="num text-2xs text-fg-faint" title={desksCapTitle(feed)} data-desks-count>
+          <span className="num text-read text-fg-faint" title={desksCapTitle(feed)} data-desks-count>
             {feed ? `${feed.desks.length} of ${feed.max_desks} running` : "Reading the desks..."}
           </span>
-          <span className="min-w-0 truncate text-2xs text-fg-faint" title="One desk per account. The desk that leaves the screen keeps running in the background while it has engines, stops or protectors, or takes part in the copy; an idle one stops. Showing an account whose desk runs in the background brings that same desk back, as it is.">
+          <span className="min-w-0 truncate text-read text-fg-faint" title="One desk per account. The desk that leaves the screen keeps running in the background while it has engines, stops or protectors, or takes part in the copy; an idle one stops. Showing an account whose desk runs in the background brings that same desk back, as it is.">
             One desk per account. A desk with work keeps running when you switch away.
           </span>
         </div>
-        <div className="overflow-x-auto rounded-card border border-line" data-scroll-x>
+        <ScrollFadeBox className="overflow-x-auto rounded-card border border-line">
           <table className="w-full">
             <thead>
               <tr>
@@ -287,7 +283,7 @@ export function DesksPanel() {
               )}
             </tbody>
           </table>
-        </div>
+        </ScrollFadeBox>
         <ErrorLine message={error} />
         <StartDesk onError={setError} />
       </section>

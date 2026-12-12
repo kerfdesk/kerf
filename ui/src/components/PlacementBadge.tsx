@@ -15,7 +15,7 @@ export function PlacementBadge(props: { info: PlacementInfo | null; /** the shor
   return (
     <span
       className={cx(
-        "placement-badge inline-block shrink-0 cursor-help whitespace-nowrap rounded-[2px] border px-1 align-middle font-sans text-[8px] font-bold uppercase leading-[11px] tracking-[0.08em]",
+        "placement-badge inline-block shrink-0 cursor-help whitespace-nowrap rounded-[2px] border px-1 align-middle font-sans text-caption font-bold uppercase leading-[11px] tracking-[0.08em]",
         info.placement === "exchange" ? "border-line-strong text-fg-dim" : "border-dashed border-line-strong text-fg-faint",
         props.className,
       )}

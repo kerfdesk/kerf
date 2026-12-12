@@ -75,5 +75,5 @@ agent key lives on the server and your machine shows a page.
 4. Open the link of step 2 in your browser. On a server the agent key goes into the encrypted vault
    next to the config (`KERF_VAULT_PASSWORD` or `KERF_VAULT_PASSWORD_FILE`), never to your machine.
 5. Never publish port 8787 itself: no reverse proxy, no firewall rule, no public tunnel. The
-   forward above is the only way in. Details: README, "Headless desk, bots and intents" and "Trust
+   forward above is the only way in. Details: [features.md](features.md#headless-desk-bots-and-intents), "Headless desk, bots and intents" and [trust-model.md](trust-model.md), "Trust
    model", and [SECURITY.md](../SECURITY.md).

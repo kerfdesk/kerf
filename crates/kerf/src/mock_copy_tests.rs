@@ -3,7 +3,7 @@
 //! copied as one order), the closing part of a fill as reduce-only (never more than a follower
 //! holds), and a follower whose exchange refuses, then whose desk is gone, holding up nobody.
 
-use super::mock_chaos_tests::{desk_on, desk_on_prepared, stop};
+use super::mock_chaos_tests::{desk_on, desk_on_prepared, ready, stop};
 use super::mock_exchange_tests::{book_ask_is, texts_shown, wait_for, LiveDesk};
 use super::*;
 use crate::desks::{CopyConfig, CopyRunner, Follower, GroupLimits, Sizing};
@@ -61,7 +61,8 @@ async fn leader_trades(desk: &LiveDesk, is_buy: bool, open: f64, reduce: f64) {
 }
 
 async fn position_is(mock: &MockExchange, what: &str, want: Decimal) {
-    let deadline = std::time::Instant::now() + super::mock_exchange_tests::WAIT;
+    let deadline =
+        std::time::Instant::now() + crate::test_timing::fuse(super::mock_exchange_tests::WAIT);
     loop {
         let now = mock.position(PERP_COIN);
         if now == want {
@@ -996,7 +997,7 @@ async fn flatten_all_accounts_with_copies_in_flight_and_accounts_that_fail() {
     let _ = burst.await;
     // the accounts were handled together: the one that never answers costs its own 3 s, not
     // the sum of the others
-    assert!(took < Duration::from_secs(9), "{took:?}");
+    assert!(took < crate::test_timing::fuse_secs(9), "{took:?}");
     let of = |address: &str| {
         report
             .iter()
@@ -1383,10 +1384,16 @@ async fn the_copies_of_one_fill_leave_a_stagger_apart() {
         "copies arrived at +{:?} ms of the first; gaps {gaps:?} (set: {GAP_MS} ms)",
         arrived.iter().map(|t| t - arrived[0]).collect::<Vec<_>>()
     );
-    for gap in &gaps {
+    // Copy k is due k gaps after the first. The schedule is checked from the first copy and not gap
+    // by gap: a follower that a loaded machine delays by 40 ms makes its own gap 40 ms long and the
+    // next one 40 ms short, and gaps of 12 and 24 ms were seen with the machine at load 30 (head and
+    // this tree alike, one run in 40). A stagger that did not work puts every copy at about 0, one
+    // that doubled puts the last at about 360: both are far outside.
+    for (k, at) in arrived.iter().enumerate() {
+        let late = (*at - arrived[0]) as i64 - k as i64 * GAP_MS as i64;
         assert!(
-            (GAP_MS as i64 - 30..=GAP_MS as i64 + 90).contains(gap),
-            "the followers leave about {GAP_MS} ms apart, in their order: {gaps:?}"
+            (-40..=90).contains(&late),
+            "the followers leave about {GAP_MS} ms apart, in their order: copy {k} came {late} ms off its time, gaps {gaps:?}"
         );
     }
     assert!(
@@ -1613,4 +1620,211 @@ async fn a_follower_still_holding_after_its_leader_closed_is_raised_by_the_copie
     for who in [leader, stuck] {
         who.stopped().await;
     }
+}
+
+// ---------------------------------------------------------------------------------------------
+// (v1.2.3) a copied close that the exchange answers with HTTP 429. Before, the answer ended it:
+// the follower kept a position its leader had closed, and the close that was owed while it
+// waited asked for the account every second whatever the exchange said.
+
+/// A member whose desk gives up an owed close after `deadline_ms` instead of a minute.
+async fn member_with_deadline(deadline_ms: u64) -> Member {
+    let user = Wallet::random().address();
+    let agent = Wallet::random();
+    let mock = MockExchange::start(&user.to_hex(), &agent.address().to_hex()).await;
+    let dir = std::env::temp_dir().join(format!(
+        "kerf-mock-exchange-{}-{}",
+        std::process::id(),
+        hl_core::random_hex(4)
+    ));
+    std::fs::create_dir_all(&dir).unwrap();
+    let desk = LiveDesk::start_tweaked(&mock, user, agent, dir, move |core| {
+        core.copy_owed_deadline_for_tests(deadline_ms)
+    });
+    ready(&mock, &desk, &[PERP_COIN]).await;
+    let address = account_of(&desk).await;
+    Member {
+        mock,
+        desk,
+        address,
+    }
+}
+
+/// The reduce-only orders of `mock`'s `/exchange` requests, as (HTTP status, time): the closes
+/// that reached it, the refused ones and the accepted one.
+fn close_requests(mock: &MockExchange) -> Vec<(u16, u64)> {
+    mock.requests()
+        .into_iter()
+        .filter(|r| r.kind() == "order" && r.action["orders"][0]["r"] == true)
+        .map(|r| (r.status, r.time))
+        .collect()
+}
+
+/// The follower's close is answered with HTTP 429 twice. It goes back into the debt each time and
+/// is sent again through the rate guard - which spaces the tries while it pushes back - until it
+/// fills: one close filled, nothing more than the follower held, and the log says what happened.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_copied_close_refused_with_429_is_sent_again_through_the_guard_until_it_fills() {
+    let (leader, late, runner) = pair_long_one(1.0, "1").await;
+    desk_holds(&late.desk, "1").await;
+    late.mock.fail_exchange(429, 2, false);
+    leader_trades(&leader.desk, false, 0.0, 1.0).await;
+    position_is(&leader.mock, "the leader flat", Decimal::ZERO).await;
+    position_is(
+        &late.mock,
+        "the follower flat after the 429s",
+        Decimal::ZERO,
+    )
+    .await;
+    let closes = close_requests(&late.mock);
+    let statuses: Vec<u16> = closes.iter().map(|(status, _)| *status).collect();
+    assert_eq!(
+        statuses.iter().filter(|s| **s == 200).count(),
+        1,
+        "exactly one close was accepted: {statuses:?}"
+    );
+    assert_eq!(statuses.last(), Some(&200), "{statuses:?}");
+    assert!(
+        statuses.contains(&429),
+        "the close was refused at least once and sent again: {statuses:?}"
+    );
+    // the rate guard spaces the tries while it pushes back: never closer than a second
+    for pair in closes.windows(2) {
+        assert!(
+            pair[1].1 - pair[0].1 >= 900,
+            "tries a second apart at least: {closes:?}"
+        );
+    }
+    // it sold exactly what it held, once
+    assert_eq!(traded(&late), (Decimal::ONE, Decimal::ONE));
+    late.desk
+        .state_where("the log says the close went back into the debt", |s| {
+            texts_shown(s)
+                .iter()
+                .any(|t| t.contains("refused for the rate limit") && t.contains("back in the debt"))
+        })
+        .await;
+    drop(runner);
+    for who in [leader, late] {
+        who.stopped().await;
+    }
+}
+
+/// The exchange answers every close with HTTP 429 for good. The debt is sent again through the
+/// guard until its deadline, then dropped with the line that says the follower holds more than
+/// its leader does: nothing oversold (the follower still holds exactly its position, it sold
+/// nothing) and nothing sent after the drop.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_copied_close_refused_with_429_for_good_is_dropped_at_the_deadline_and_nothing_is_oversold(
+) {
+    let (leader, late) = (member().await, member_with_deadline(5_000).await);
+    let runner = copy_of(
+        &leader,
+        &[(&late, follower(&late.address, 1.0))],
+        GroupLimits::default(),
+        &[],
+    )
+    .await;
+    leader_trades(&leader.desk, true, 1.0, 0.0).await;
+    position_is(&leader.mock, "the leader's 1", Decimal::ONE).await;
+    position_is(&late.mock, "the follower's 1", Decimal::ONE).await;
+    desk_holds(&late.desk, "1").await;
+    late.mock.fail_exchange(429, 10_000, false);
+    leader_trades(&leader.desk, false, 0.0, 1.0).await;
+    position_is(&leader.mock, "the leader flat", Decimal::ZERO).await;
+    late.desk
+        .state_where("the desk says the close could not be sent", |s| {
+            texts_shown(s).iter().any(|t| {
+                t.starts_with("COPY: a close of 1 ")
+                    && t.contains("could not be sent in 5 s")
+                    && t.contains("refused it for its rate limit")
+                    && t.contains("may hold a position its leader has closed")
+            })
+        })
+        .await;
+    let closes = close_requests(&late.mock);
+    assert!(closes.len() >= 2, "it was tried more than once: {closes:?}");
+    assert!(
+        closes.iter().all(|(status, _)| *status == 429),
+        "every try was refused: {closes:?}"
+    );
+    for pair in closes.windows(2) {
+        assert!(
+            pair[1].1 - pair[0].1 >= 900,
+            "spaced by the guard: {closes:?}"
+        );
+    }
+    // nothing oversold: it still holds what it held and sold nothing
+    assert_eq!(late.held(), Decimal::ONE);
+    assert_eq!(traded(&late), (Decimal::ONE, Decimal::ZERO));
+    // and nothing more is sent once the debt is dropped (a quiet stretch longer than the guard's
+    // smallest spacing and many ticks of the desk)
+    tokio::time::sleep(Duration::from_millis(2_500)).await;
+    assert_eq!(
+        close_requests(&late.mock).len(),
+        closes.len(),
+        "nothing sent after the drop"
+    );
+    late.mock.heal();
+    drop(runner);
+    for who in [leader, late] {
+        who.stopped().await;
+    }
+}
+
+/// Ten accounts that copy one another - the leader and nine followers, each a desk on a mock of its
+/// own that lists eleven dexes as mainnet does, so each start reads as much at once as a real one -
+/// keep the sockets of their mocks (both ends of every connection, all in this process) under a
+/// stated number from the first start to the last stop. The suite runs a dozen such desks at once
+/// on a runner whose limit is 1,024 descriptors; with the HTTP client keeping every connection a
+/// start had needed, ten desks held about twice this bound and the copy tests ran out of
+/// descriptors now and then ("a free local port").
+#[cfg(target_os = "linux")]
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn ten_accounts_copying_hold_a_bounded_number_of_sockets() {
+    use super::mock_sockets_tests::{SocketPeak, TEN_ACCOUNTS_SOCKET_BOUND};
+    let peak = SocketPeak::start();
+    let mut group = Vec::new();
+    for _ in 0..10 {
+        // watched before the desk starts: its start is the largest burst of connections it makes
+        let (mock, desk) = desk_on_prepared(&[PERP_COIN], |mock| {
+            mock.list_more_dexes(9);
+            peak.watch(mock);
+        })
+        .await;
+        let address = account_of(&desk).await;
+        group.push(Member {
+            mock,
+            desk,
+            address,
+        });
+    }
+    let (leader, followers) = group.split_first().unwrap();
+    let runner = copy_of(
+        leader,
+        &followers
+            .iter()
+            .map(|who| (who, follower(&who.address, 1.0)))
+            .collect::<Vec<_>>(),
+        GroupLimits::default(),
+        &[],
+    )
+    .await;
+    leader_trades(&leader.desk, true, 1.0, 0.0).await;
+    for who in &group {
+        position_is(&who.mock, "everyone long 1", Decimal::ONE).await;
+    }
+    leader_trades(&leader.desk, false, 0.0, 1.0).await;
+    for who in &group {
+        position_is(&who.mock, "everyone flat again", Decimal::ZERO).await;
+    }
+    drop(runner);
+    for who in group {
+        who.stopped().await;
+    }
+    let most = peak.finish();
+    assert!(
+        most <= TEN_ACCOUNTS_SOCKET_BOUND,
+        "ten accounts held {most} sockets of their mocks at one moment, more than the {TEN_ACCOUNTS_SOCKET_BOUND} they may"
+    );
 }

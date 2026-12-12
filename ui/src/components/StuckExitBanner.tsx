@@ -41,7 +41,7 @@ export function StuckExitBanner() {
           <div key={`${exit.coin}|${exit.what}|${exit.id ?? ""}`} data-stuck-exit={exit.coin} className="flex flex-wrap items-center gap-x-2 gap-y-1">
             <span className="min-w-0 break-words font-semibold">{stuckExitText(exit)}</span>
             <ActionButton
-              className="btn-strong h-6 px-2.5 text-2xs"
+              className="btn-sm btn-strong px-2.5 text-read"
               title={`Close the whole ${exit.coin} position now with a reduce-only IOC at market: the same as the 100% button of its row`}
               onError={setError}
               onClick={async () => {
@@ -56,7 +56,7 @@ export function StuckExitBanner() {
         {error && <ErrorLine message={error} />}
       </div>
       <ActionButton
-        className="btn-sell h-6 shrink-0 px-2.5 text-2xs"
+        className="btn-sm btn-sell shrink-0 px-2.5 text-read"
         title="FLATTEN ALL: stop the engines and close every position, reduce-only"
         onError={setError}
         onClick={async () => {

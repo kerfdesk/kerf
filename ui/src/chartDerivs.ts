@@ -8,6 +8,7 @@ import { HistogramSeries, LineSeries, LineStyle, type IChartApi, type IPriceLine
 import type { AnalysisChoice } from "./analysis";
 import { GUTTER } from "./chartDesk";
 import { alignValues, amountText, bpsText, changes, derivNote, derivOrder, firstValue, fundingText, fundingValues, markOracleBps, signedAmount, type BarsAnswer, type DerivId, type DerivNote, type Values } from "./derivatives";
+import { theme } from "./theme/theme";
 import { fineEnough, periodsFrom, tpoBarsRequest, tpoNoteText, type Period } from "./tpo";
 import type { BarInterval, Candle, CandleInterval } from "./types";
 
@@ -18,17 +19,17 @@ const MIN_GAP_MS = 3_000;
 const TTL_MS = { main: 20_000, basis: 30_000, tpo: 60_000 };
 
 export const DERIV_LOOK: Record<DerivId, { name: string; color: string }> = {
-  oi: { name: "OI", color: "#9aa7c7" },
-  funding: { name: "FUNDING", color: "#7aa2cf" },
-  oifund: { name: "OI + FUNDING", color: "#9aa7c7" },
-  basis: { name: "BASIS", color: "#8fc9b0" },
-  markOracle: { name: "MARK-ORACLE", color: "#c08fc4" },
+  oi: { name: "OI", get color() { return theme.color("series-slate"); } },
+  funding: { name: "FUNDING", get color() { return theme.color("series-blue"); } },
+  oifund: { name: "OI + FUNDING", get color() { return theme.color("series-slate"); } },
+  basis: { name: "BASIS", get color() { return theme.color("series-sage"); } },
+  markOracle: { name: "MARK-ORACLE", get color() { return theme.color("series-mauve"); } },
 };
 
 // bars that change by amount or sign take two muted tones: neither is a direction of the price
-const TONE_UP = "rgba(122,162,207,0.7)";
-const TONE_DOWN = "rgba(201,170,124,0.7)";
-const PREDICTED = "#e2e8f0";
+const toneUp = () => theme.rgba("series-blue", 0.7);
+const toneDown = () => theme.rgba("series-sand", 0.7);
+const predicted = () => theme.color("bright");
 
 const seconds = (t: number) => Math.floor(t / 1000) as UTCTimestamp;
 
@@ -191,6 +192,15 @@ export class ChartStudies {
     this.shape = "";
   }
 
+  /** A theme was applied: the panes are built again, so that every series and price line takes the colours the theme has. */
+  retheme() {
+    const input = this.input;
+    if (!input || this.panes.length === 0) return;
+    const first = this.first;
+    this.release();
+    this.sync(input, first);
+  }
+
   dispose() {
     this.release();
     this.feed.clear();
@@ -257,7 +267,7 @@ export class ChartStudies {
       const common = { priceLineVisible: false, lastValueVisible: false, crosshairMarkerVisible: false };
       if (id === "funding") {
         const bars = this.chart.addSeries(HistogramSeries, { priceLineVisible: false, lastValueVisible: false, priceFormat: { type: "custom", minMove: 0.0001, formatter: (v: number) => (Math.abs(v) >= 10 ? v.toFixed(1) : v.toFixed(2)) } }, pane);
-        bars.createPriceLine({ price: 0, color: "#334155", lineWidth: 1, lineStyle: LineStyle.Dotted, axisLabelVisible: false, title: "" });
+        bars.createPriceLine({ price: 0, color: theme.color("ink-600"), lineWidth: 1, lineStyle: LineStyle.Dotted, axisLabelVisible: false, title: "" });
         this.panes.push({ id, bars });
       } else if (id === "oifund") {
         // open interest as a line over most of the pane, the funding bars low in the same pane on a scale of their own
@@ -273,7 +283,7 @@ export class ChartStudies {
         this.panes.push({ id, line, bars });
       } else {
         const line = this.chart.addSeries(LineSeries, { ...common, color: DERIV_LOOK[id].color, lineWidth: 1, priceFormat: { type: "custom", minMove: 0.01, formatter: (v: number) => v.toFixed(Math.abs(v) >= 100 ? 0 : 1) } }, pane);
-        const zero = line.createPriceLine({ price: 0, color: "#334155", lineWidth: 1, lineStyle: LineStyle.Dotted, axisLabelVisible: false, title: "" });
+        const zero = line.createPriceLine({ price: 0, color: theme.color("ink-600"), lineWidth: 1, lineStyle: LineStyle.Dotted, axisLabelVisible: false, title: "" });
         this.panes.push({ id, line, zero });
       }
     });
@@ -338,20 +348,20 @@ export class ChartStudies {
       candles.map((c, i) => (values[i] === null || values[i] === undefined ? { time: seconds(c.t) } : { time: seconds(c.t), value: values[i] as number, color: color(values[i] as number, i) }));
     if (pane.id === "oi") {
       pane.line?.setData(line(model.values));
-      pane.bars?.setData(bars(model.delta ?? [], (v) => (v >= 0 ? TONE_UP : TONE_DOWN)) as never);
+      pane.bars?.setData(bars(model.delta ?? [], (v) => (v >= 0 ? toneUp() : toneDown())) as never);
     } else if (pane.id === "oifund") {
       const lastIndex = candles.length - 1;
       pane.line?.setData(line(model.values));
-      pane.bars?.setData(bars(model.delta ?? [], (v, i) => (model.predicted && i === lastIndex ? PREDICTED : v >= 0 ? TONE_UP : TONE_DOWN)) as never);
+      pane.bars?.setData(bars(model.delta ?? [], (v, i) => (model.predicted && i === lastIndex ? predicted() : v >= 0 ? toneUp() : toneDown())) as never);
     } else if (pane.id === "funding") {
       const lastIndex = candles.length - 1;
-      pane.bars?.setData(bars(model.values, (v, i) => (model.predicted && i === lastIndex ? PREDICTED : v >= 0 ? TONE_UP : TONE_DOWN)) as never);
+      pane.bars?.setData(bars(model.values, (v, i) => (model.predicted && i === lastIndex ? predicted() : v >= 0 ? toneUp() : toneDown())) as never);
       if (pane.predictedLine) {
         pane.bars?.removePriceLine(pane.predictedLine);
         pane.predictedLine = undefined;
       }
       const live = model.predicted ? model.values[lastIndex] : null;
-      if (pane.bars && live !== null && live !== undefined) pane.predictedLine = pane.bars.createPriceLine({ price: live, color: PREDICTED, lineWidth: 1, lineStyle: LineStyle.Dashed, axisLabelVisible: true, title: "predicted" });
+      if (pane.bars && live !== null && live !== undefined) pane.predictedLine = pane.bars.createPriceLine({ price: live, color: predicted(), lineWidth: 1, lineStyle: LineStyle.Dashed, axisLabelVisible: true, title: "predicted" });
     } else {
       pane.line?.setData(line(model.values));
     }

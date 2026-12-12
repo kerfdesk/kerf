@@ -19,6 +19,9 @@ import { PairLedgerLine, StatTile } from "./PairLedger";
 import { RiskFields, SizePct, useRiskSize } from "./sizing";
 import { LeggingRisk, SLOW_MONEY_NOTE } from "./LeggingRisk";
 import { ActionButton, Disclosure, EmptyState, ErrorLine, EventFeed, ExecNote, FeeEdge, Field, NumberInput, Segmented, SizingSwitch, Spark, TimingReadout, Toggle } from "./ui";
+import { theme } from "../theme/theme";
+import { useThemeVersion } from "../theme/useTheme";
+import { Select } from "./Select";
 
 const STATE_TONE: Record<Pair["state"], string> = {
   opening: "border-line text-fg",
@@ -48,6 +51,7 @@ function resolveSymbol(symbol: string, prefer: "hip3" | "crypto"): string | null
 }
 
 function PairCard(props: { pair: Pair; paper: boolean; now: number }) {
+  useThemeVersion();
   const { pair } = props;
   const [error, setError] = useState("");
   const [open, setOpen] = useState(pair.state !== "closed");
@@ -59,8 +63,8 @@ function PairCard(props: { pair: Pair; paper: boolean; now: number }) {
   const series = pair.series.map((p) => p.pnl_pct ?? p.spread_pct);
   const hasPnl = pair.series.some((p) => p.pnl_pct != null);
   const lines = [];
-  if (hasPnl && pair.config.tp_pct) lines.push({ value: pair.config.tp_pct, color: "#22c55e", label: `TP +${pair.config.tp_pct}%` });
-  if (hasPnl && pair.config.sl_pct) lines.push({ value: -pair.config.sl_pct, color: "#ef4444", label: `SL -${pair.config.sl_pct}%` });
+  if (hasPnl && pair.config.tp_pct) lines.push({ value: pair.config.tp_pct, color: theme.color("spark-up"), label: `TP +${pair.config.tp_pct}%` });
+  if (hasPnl && pair.config.sl_pct) lines.push({ value: -pair.config.sl_pct, color: theme.color("ask"), label: `SL -${pair.config.sl_pct}%` });
   const canFlatten = pair.state === "failed" && (Number(pair.leg_a.position) !== 0 || Number(pair.leg_b.position) !== 0);
   const makerClosing = closing && pair.close_mode === "maker" && pair.close_chase && !pair.close_chase.outcome;
   const close = (mode: CloseMode) => post("/api/pairs/close", { id: pair.id, mode });
@@ -90,7 +94,7 @@ function PairCard(props: { pair: Pair; paper: boolean; now: number }) {
         ) : (
           <span className={cx("chip", pair.config.long_spread ? "border-bid/60 text-bid" : "border-ask/60 text-ask")}>{pair.config.long_spread ? "long spread" : "short spread"}</span>
         )}
-        <span className="text-sm font-bold text-fg">
+        <span className="text-value font-bold text-fg">
           {nameA} <span className="text-fg-faint">/</span> {nameB}
         </span>
         <span className={cx("chip", STATE_TONE[pair.state])} title={pair.state === "reverted" ? "The perp hedge was refused: the spot was sold back and the carry aborted" : undefined}>
@@ -100,9 +104,9 @@ function PairCard(props: { pair: Pair; paper: boolean; now: number }) {
         <PlacementBadge info={placementOfTask("pair")} />
         {/* one unit, so a narrow card wraps it whole onto a second line */}
         <span className="ml-auto flex items-center gap-2">
-          <span className={cx("num whitespace-nowrap text-lg font-bold leading-none", pnl > 0 ? "text-bid" : pnl < 0 ? "text-ask" : "text-fg-dim")}>{fmtSignedUsd(pair.pnl_usd)}</span>
-          <span className={cx("num whitespace-nowrap text-xs", pnl >= 0 ? "text-bid" : "text-ask")}>{fmtPct(pair.pnl_pct, 3)}</span>
-          <span className="num whitespace-nowrap text-2xs text-fg-faint">
+          <span className={cx("num whitespace-nowrap text-hero-sm font-bold leading-none", pnl > 0 ? "text-bid" : pnl < 0 ? "text-ask" : "text-fg-dim")}>{fmtSignedUsd(pair.pnl_usd)}</span>
+          <span className={cx("num whitespace-nowrap text-read", pnl >= 0 ? "text-bid" : "text-ask")}>{fmtPct(pair.pnl_pct, 3)}</span>
+          <span className="num whitespace-nowrap text-read text-fg-faint">
             #{pair.id} · {fmtDuration((pair.finished_ms ?? props.now) - pair.started_ms)}
           </span>
           <button className="btn btn-ghost w-7 shrink-0 px-0" onClick={() => setOpen(!open)} title={open ? "Collapse" : "Expand"} aria-expanded={open}>
@@ -164,7 +168,7 @@ function PairCard(props: { pair: Pair; paper: boolean; now: number }) {
                 ].map(({ leg, name, role }) => (
                   <tr key={leg.coin}>
                     <td className="td">
-                      <span className="text-fg">{leg.coin === pair.config.leg_a || leg.coin === pair.config.leg_b ? name : leg.coin}</span> <span className="text-2xs text-fg-faint">{role}</span>
+                      <span className="text-fg">{leg.coin === pair.config.leg_a || leg.coin === pair.config.leg_b ? name : leg.coin}</span> <span className="text-read text-fg-faint">{role}</span>
                     </td>
                     <td className={cx("td text-right", Number(leg.position) > 0 ? "text-bid" : Number(leg.position) < 0 ? "text-ask" : "text-fg-dim")}>{leg.position}</td>
                     <td className="td text-right text-fg-dim">{leg.target_sz}</td>
@@ -187,7 +191,7 @@ function PairCard(props: { pair: Pair; paper: boolean; now: number }) {
               <StatTile label="Worst hedge">{pair.max_hedge_ms != null ? `${pair.max_hedge_ms} ms` : "—"}</StatTile>
             </div>
             {!carry && (
-              <div data-pair-stats className="num flex flex-wrap gap-x-3 gap-y-0.5 text-2xs text-fg-dim">
+              <div data-pair-stats className="num flex flex-wrap gap-x-3 gap-y-0.5 text-read text-fg-dim">
                 <span className="whitespace-nowrap" title="price of leg A over the price of leg B, from the current mids">
                   ratio <span className="text-fg">{cells.ratio}</span>
                 </span>
@@ -203,7 +207,7 @@ function PairCard(props: { pair: Pair; paper: boolean; now: number }) {
             <PairLedgerLine pair={pair} carry={carry} now={props.now} aprNowPct={aprShown} />
             <ShieldLine chase={pair.close_chase ?? pair.chase} now={props.now} />
             {(active || guard) && (
-              <div className="num flex flex-wrap items-baseline gap-x-3 text-2xs text-fg-dim">
+              <div className="num flex flex-wrap items-baseline gap-x-3 text-read text-fg-dim">
                 <span title="net funding the pair collects per year on the leg-A notional">
                   net funding <span className={cx("font-semibold", aprShown == null ? "text-fg" : aprShown >= 0 ? "text-bid" : "text-ask")}>{aprShown == null ? "—" : `${aprShown >= 0 ? "+" : ""}${aprShown.toFixed(1)}% APR`}</span>
                 </span>
@@ -221,7 +225,7 @@ function PairCard(props: { pair: Pair; paper: boolean; now: number }) {
                 )}
               </div>
             )}
-            <div className="text-2xs text-fg-faint">
+            <div className="text-read text-fg-faint">
               entry {pair.chase.phase} · {pair.chase.filled_sz}/{pair.chase.total_sz}
               {pair.close_chase && (
                 <span className="text-amber">
@@ -233,7 +237,7 @@ function PairCard(props: { pair: Pair; paper: boolean; now: number }) {
               {carry ? `· unwind: ${pair.config.close_mode} · ` : `· ${pair.config.hedge === "dollar_neutral" ? "dollar-neutral" : `β ${pair.config.beta}`} · entry: ${entryOf(pair)} · close: ${pair.config.close_mode} (stop loss: taker) · `}
               <TimingReadout timing={pair.last_hedge_timing} paper={props.paper} />
             </div>
-            {pair.reason && <div className={cx("whitespace-pre-line text-xs", pair.state === "failed" ? "text-ask" : pair.state === "reverted" ? "text-amber" : "text-fg-dim")}>{explain(pair.reason)}</div>}
+            {pair.reason && <div className={cx("whitespace-pre-line text-read", pair.state === "failed" ? "text-ask" : pair.state === "reverted" ? "text-amber" : "text-fg-dim")}>{explain(pair.reason)}</div>}
             <ErrorLine message={error} />
             <div className="border border-line bg-ink-900">
               <div className="label border-b border-line px-2 py-1">Events</div>
@@ -257,10 +261,10 @@ function EstimateBox(props: { stats: PairStats; long: boolean; betaTyped: number
   const edited = props.betaTyped != null && stats.hedge_mode === "beta" && Math.abs(props.betaTyped - Number(betaText(stats.beta))) > 1e-9;
   const warning = betaWarning(stats.beta);
   return (
-    <div data-pair-estimate className="num border border-ink-600 bg-ink-800 px-2 py-1.5 text-2xs text-fg-dim" title={`${rows.window}, ${stats.interval} candle closes`}>
+    <div data-pair-estimate className="num border border-ink-600 bg-ink-800 px-2 py-1.5 text-read text-fg-dim" title={`${rows.window}, ${stats.interval} candle closes`}>
       <div className="flex items-baseline justify-between gap-2">
         <span className="whitespace-nowrap">
-          beta <span className="text-sm font-bold text-fg">{rows.beta}</span>
+          beta <span className="text-value font-bold text-fg">{rows.beta}</span>
         </span>
         <span className="whitespace-nowrap">
           correlation <span className="text-fg">{rows.correlation}</span>
@@ -320,10 +324,10 @@ function PairReadyCard(props: { preview: PairPreview }) {
     <section className="panel shrink-0">
       <div className="panel-hd">
         <span className="panel-title">Ready to execute</span>
-        <span className="text-2xs text-fg-faint">no pair running</span>
+        <span className="text-read text-fg-faint">no pair running</span>
       </div>
       {ready && carry ? (
-        <div className="space-y-1.5 px-3 py-2.5 text-xs">
+        <div className="space-y-1.5 px-3 py-2.5 text-read">
           <div className="flex items-baseline gap-2">
             <span className="label w-16 shrink-0">Carry</span>
             <span className="min-w-0 truncate text-fg">
@@ -346,7 +350,7 @@ function PairReadyCard(props: { preview: PairPreview }) {
           </div>
         </div>
       ) : ready ? (
-        <div className="space-y-1.5 px-3 py-2.5 text-xs">
+        <div className="space-y-1.5 px-3 py-2.5 text-read">
           <div className="flex items-baseline gap-2">
             <span className="label w-16 shrink-0">Pair</span>
             <span className="min-w-0 truncate text-fg">
@@ -449,21 +453,21 @@ function useCarryPreview(body: { spot: string; perp: string; usd: number } | nul
 /** The carry preview under the size: what it buys, the margin, basis, funding, costs, and the funds it lacks. */
 function CarryPreviewBox(props: { preview: CarryPreview | null; fresh: boolean; error: string; token: string; szDecimals?: number; waiting: string }) {
   const { preview } = props;
-  if (props.error) return <div className="whitespace-pre-line break-words border border-ask/40 bg-ask/[0.06] px-2 py-1.5 text-2xs text-ask">No carry preview: {props.error}</div>;
-  if (!preview) return <div className="num border border-line bg-ink-900 px-2 py-1.5 text-2xs text-fg-faint">{props.waiting}</div>;
+  if (props.error) return <div className="whitespace-pre-line break-words border border-ask/40 bg-ask/[0.06] px-2 py-1.5 text-read text-ask">No carry preview: {props.error}</div>;
+  if (!preview) return <div className="num border border-line bg-ink-900 px-2 py-1.5 text-read text-fg-faint">{props.waiting}</div>;
   const text = previewText(preview, props.token, props.szDecimals);
   const problem = props.fresh ? previewProblem(preview) : null;
   const funding = rounded(preview.funding_apr_pct, 1);
   return (
     <div
       data-carry-preview={props.fresh ? "fresh" : "stale"}
-      className={cx("num border px-2 py-1.5 text-2xs", problem ? "border-ask/40 bg-ask/[0.06]" : "border-ink-600 bg-ink-800", !props.fresh && "opacity-60")}
+      className={cx("num border px-2 py-1.5 text-read", problem ? "border-ask/40 bg-ask/[0.06]" : "border-ink-600 bg-ink-800", !props.fresh && "opacity-60")}
       title={`${props.fresh ? "" : "Out of date: waiting for a fresh answer of the engine. "}${text.mode}. Entry: fees and spread of both legs on the way in; round trip: in and out; break-even: hours of funding at the current rate that pay for the round trip.`}
     >
       <div className="flex items-baseline justify-between gap-2">
         <span className="text-fg-dim">Buys</span>
-        <span className="truncate whitespace-nowrap text-sm font-bold text-fg">
-          {text.base} <span className="text-2xs font-normal text-fg-dim">= {text.spot}</span>
+        <span className="truncate whitespace-nowrap text-value font-bold text-fg">
+          {text.base} <span className="text-read font-normal text-fg-dim">= {text.spot}</span>
         </span>
       </div>
       <div className="flex justify-between gap-2 text-fg-dim">
@@ -495,7 +499,7 @@ function CarryPreviewBox(props: { preview: CarryPreview | null; fresh: boolean; 
           {text.leverageNote}
         </div>
       )}
-      {problem && <div className="mt-1 border-t border-ask/30 pt-1 font-sans text-xs font-semibold leading-snug text-ask">{problem}</div>}
+      {problem && <div className="mt-1 border-t border-ask/30 pt-1 font-sans text-read font-semibold leading-snug text-ask">{problem}</div>}
       {!props.fresh && <div className="mt-1 border-t border-line pt-1 font-sans text-fg-dim">out of date - refreshing...</div>}
     </div>
   );
@@ -753,7 +757,7 @@ export function PairsPanel() {
       <section className="panel flex w-[310px] shrink-0 flex-col">
         <div className="panel-hd">
           <span className="panel-title">Pair entry</span>
-          <span className="num min-w-0 truncate text-2xs text-fg-dim">{a && b ? `${nameA} / ${nameB}` : carry ? "spot and perp" : "two legs"}</span>
+          <span className="num min-w-0 truncate text-read text-fg-dim">{a && b ? `${nameA} / ${nameB}` : carry ? "spot and perp" : "two legs"}</span>
         </div>
         <div className="min-h-0 flex-1 space-y-2 overflow-y-auto p-3">
           <Segmented
@@ -767,12 +771,12 @@ export function PairsPanel() {
           />
           <div>
             <div className="label">{carry ? "Spot-Perp Cash & Carry" : "Pairs / Spread"}</div>
-            <div className="mt-0.5 text-xs text-fg-dim">
+            <div className="mt-0.5 text-read text-fg-dim">
               {carry
                 ? "The spot is bought passively; every fill is hedged with a short of the same quantity on its perp, which collects the funding while it is positive."
                 : "Leg A is worked passively; every fill is hedged on leg B."}
             </div>
-            <div className="mt-1 text-2xs leading-snug text-fg-faint" data-slow-note>
+            <div className="mt-1 text-read leading-snug text-fg-faint" data-slow-note>
               {SLOW_MONEY_NOTE}
             </div>
           </div>
@@ -784,7 +788,7 @@ export function PairsPanel() {
                     key={row.spot}
                     type="button"
                     onClick={() => setCarrySpot(row.spot)}
-                    className={cx("num whitespace-nowrap border px-1.5 py-0.5 text-2xs font-semibold transition-colors", row.spot === carrySpot ? "border-ink-600 bg-ink-700 text-fg-strong" : "border-line text-fg-dim hover:text-fg")}
+                    className={cx("num whitespace-nowrap border px-1.5 py-0.5 text-read font-semibold transition-colors", row.spot === carrySpot ? "border-ink-600 bg-ink-700 text-fg-strong" : "border-line text-fg-dim hover:text-fg")}
                     title={`Edge radar: buy ${row.name || row.spot}, short ${row.perp} perp, funding ${aprText(row.funding_apr_pct)} a year, break-even ${breakevenText(row.breakeven_hours)}`}
                   >
                     ⇄ {row.base || row.name} {aprText(row.funding_apr_pct)}
@@ -804,7 +808,7 @@ export function PairsPanel() {
                     type="button"
                     disabled={!coinA || !coinB}
                     onClick={() => coinA && coinB && applyPreset(coinA, coinB)}
-                    className={cx("num whitespace-nowrap border px-1.5 py-0.5 text-2xs font-semibold transition-colors disabled:opacity-30", on ? "border-ink-600 bg-ink-700 text-fg-strong" : "border-line text-fg-dim hover:text-fg")}
+                    className={cx("num target-sm whitespace-nowrap border px-1.5 text-read font-semibold transition-colors disabled:opacity-30", on ? "border-ink-600 bg-ink-700 text-fg-strong" : "border-line text-fg-dim hover:text-fg")}
                     title={coinA && coinB ? `${coinA} / ${coinB}` : "not listed on this network"}
                   >
                     {label}
@@ -827,7 +831,7 @@ export function PairsPanel() {
                         setUsd(String(preset.usd_per_leg));
                       }
                     }}
-                    className={cx("num max-w-full truncate border px-1.5 py-0.5 text-2xs font-semibold transition-colors disabled:opacity-30", on ? "border-ink-600 bg-ink-700 text-fg-strong" : "border-line border-dashed text-fg-dim hover:text-fg")}
+                    className={cx("num target-sm max-w-full truncate border px-1.5 text-read font-semibold transition-colors disabled:opacity-30", on ? "border-ink-600 bg-ink-700 text-fg-strong" : "border-line border-dashed text-fg-dim hover:text-fg")}
                     title={`${preset.name} - extension preset (${preset.module ?? "local module"}): ${preset.leg_a} / ${preset.leg_b}${valid ? "" : " - not listed on this network"}`}
                   >
                     ⊕ {preset.name}
@@ -839,7 +843,7 @@ export function PairsPanel() {
                   key={arb.base}
                   type="button"
                   onClick={() => applyPreset(arb.long, arb.short, true)}
-                  className={cx("num whitespace-nowrap border px-1.5 py-0.5 text-2xs font-semibold transition-colors", arb.long === legA && arb.short === legB ? "border-ink-600 bg-ink-700 text-fg-strong" : "border-line text-fg-dim hover:text-fg")}
+                  className={cx("num target-sm whitespace-nowrap border px-1.5 text-read font-semibold transition-colors", arb.long === legA && arb.short === legB ? "border-ink-600 bg-ink-700 text-fg-strong" : "border-line text-fg-dim hover:text-fg")}
                   title={`Edge radar: long ${arb.long} / short ${arb.short}, edge ${fmtSignedBps(arb.edge_bps, 1)}`}
                 >
                   ⇄ {arb.base} {fmtSignedBps(arb.edge_bps, 0)}
@@ -856,28 +860,22 @@ export function PairsPanel() {
             <>
               <div className="grid grid-cols-2 gap-2">
                 <Field label="Spot · maker">
-                  <select
-                    className="field"
+                  <Select
+                    label="Spot market of the carry"
                     value={carrySpot}
                     disabled={pickable.length === 0}
-                    onChange={(e) => setCarrySpot(e.target.value)}
+                    onChange={setCarrySpot}
                     title="Spot markets with a perp linked for Cash & Carry (same token, prices within 5%)"
-                  >
-                    {pickable.length === 0 && <option value="">no spot market with a linked perp</option>}
-                    {pickable.map((link) => (
-                      <option key={link.spot} value={link.spot}>
-                        {link.name}
-                      </option>
-                    ))}
-                  </select>
+                    options={pickable.length === 0 ? [{ value: "", label: "no spot market with a linked perp" }] : pickable.map((link) => ({ value: link.spot, label: link.name }))}
+                  />
                 </Field>
                 <Field label="Perp · hedge">
-                  <div className="num truncate border border-line bg-ink-950 px-2 py-1.5 text-sm text-fg" title={carryPerp ? `${carryPerp}: the perp linked to this spot market, shorted as the hedge` : "no perp is linked to this spot market right now"}>
+                  <div className="num truncate border border-line bg-ink-950 px-2 py-1.5 text-value text-fg" title={carryPerp ? `${carryPerp}: the perp linked to this spot market, shorted as the hedge` : "no perp is linked to this spot market right now"}>
                     {carryPerp ? nameB : "—"}
                   </div>
                 </Field>
               </div>
-              <div className="flex items-baseline justify-between gap-2 border border-line bg-ink-950 px-2 py-1.5 text-xs" title="A carry always buys the spot and shorts the same base quantity of the perp">
+              <div className="flex items-baseline justify-between gap-2 border border-line bg-ink-950 px-2 py-1.5 text-read" title="A carry always buys the spot and shorts the same base quantity of the perp">
                 <span className="label">Direction</span>
                 <span className="font-semibold">
                   <span className="text-bid">Buy spot</span>
@@ -952,10 +950,10 @@ export function PairsPanel() {
                   </div>
                   {shownEstimate && <EstimateBox stats={shownEstimate} long={direction === "long"} betaTyped={betaOf(beta)} />}
                   <ErrorLine message={statsError} />
-                  <div className="text-2xs text-fg-faint">The card's z-score needs statistics built with the beta the pair trades: they are recomputed with the beta above when the pair opens.</div>
+                  <div className="text-read text-fg-faint">The card's z-score needs statistics built with the beta the pair trades: they are recomputed with the beta above when the pair opens.</div>
                 </div>
               ) : (
-                <div className="text-2xs text-fg-faint" data-pair-hedge="dollar_neutral">
+                <div className="text-read text-fg-faint" data-pair-hedge="dollar_neutral">
                   Leg B is sized at the notional of leg A: the beta reads 1. The z-score on the card is built with a hedge of 1.
                 </div>
               )}
@@ -976,12 +974,12 @@ export function PairsPanel() {
               {sizing === "risk" ? (
                 <>
                   <RiskFields risk={risk} setRisk={setRisk} stop={sl} setStop={setSl} leverage={leverage} setLeverage={setLeverage} stopLabel="Stop (pair SL)" />
-                  <div className={cx("num border px-2 py-1.5 text-2xs", sized.data ? "border-bid/40 bg-bid/[0.06]" : "border-line bg-ink-900")}>
+                  <div className={cx("num border px-2 py-1.5 text-read", sized.data ? "border-bid/40 bg-bid/[0.06]" : "border-line bg-ink-900")}>
                     {sized.data ? (
                       <>
                         <div className="flex items-baseline justify-between gap-2">
                           <span className="text-fg-dim">Size per leg</span>
-                          <span className="whitespace-nowrap text-sm font-bold text-fg">{fmtSizeUsd(sized.data.usd_per_leg)}</span>
+                          <span className="whitespace-nowrap text-value font-bold text-fg">{fmtSizeUsd(sized.data.usd_per_leg)}</span>
                         </div>
                         <div className="text-fg-dim">
                           leg B <span className="whitespace-nowrap text-fg">{fmtSizeUsd(sized.data.notional_b_usd)}</span> · margin <span className="whitespace-nowrap text-fg">{fmtSizeUsd(sized.data.margin_usd)}</span> · loss at
@@ -1012,8 +1010,8 @@ export function PairsPanel() {
                 ) : (
                   <div>
                     <div className="label mb-1">Stop loss</div>
-                    <div className="num border border-line bg-ink-950 px-2 py-1.5 text-sm text-fg">
-                      {sl}% <span className="text-2xs text-fg-faint">= max risk</span>
+                    <div className="num border border-line bg-ink-950 px-2 py-1.5 text-value text-fg">
+                      {sl}% <span className="text-read text-fg-faint">= max risk</span>
                     </div>
                   </div>
                 )}
@@ -1034,7 +1032,7 @@ export function PairsPanel() {
             <FundingPayback aprPct={pulseFunding} legUsd={legUsd} feesBps={pairRoundTripBps(marketA, marketB, betaValue, closeMode === "maker")} />
           )}
           <LeggingRisk carry={carry} />
-          <ActionButton className="btn-lime w-full py-2.5 text-sm" blocked={blocked} onError={setError} onClick={start}>
+          <ActionButton className="btn-lime w-full text-value" blocked={blocked} onError={setError} onClick={start}>
             {carry ? "Open carry" : "Open pair"}
             {legUsd > 0 && ` · ${fmtSizeUsd(legUsd)} per leg`}
           </ActionButton>
@@ -1073,19 +1071,19 @@ export function PairsPanel() {
               </div>
             )}
             {sustainWarning && (
-              <div role="note" className="rounded-ctl border border-amber/60 bg-amber/10 px-2 py-1.5 text-2xs leading-snug text-amber" data-guard-warning>
+              <div role="note" className="rounded-ctl border border-amber/60 bg-amber/10 px-2 py-1.5 text-read leading-snug text-amber" data-guard-warning>
                 {sustainWarning}
               </div>
             )}
             {marketA && <FeeEdge taker={marketA.taker_bps} maker={marketA.maker_bps} builder={carry ? 0 : marketA.builder_bps} simulated={hello?.builder.simulated} compact />}
             {marketB && (
-              <div className="num text-2xs text-fg-faint">
+              <div className="num text-read text-fg-faint">
                 {carry ? "perp" : "leg B"} hedge (taker): {fmtFixed(marketB.taker_bps, 2)} + builder {fmtFixed(marketB.builder_bps, 2)} bps
               </div>
             )}
           </Disclosure>
           </TicketGroup>
-          <div className="text-2xs text-fg-faint">
+          <div className="text-read text-fg-faint">
             {carry
               ? "Exit: Unwind Carry on the card, or the Funding Guard once the funding stays below its threshold. FLATTEN ALL sells the spot leg too, unless you turn that off in Setup."
               : "TP / SL: combined PnL of both legs, % of the leg size, net of fees. Stop loss always closes as taker."}

@@ -33,12 +33,12 @@ function fakes(withIpc) {
 const SETUP = "[data-overlay] .modal";
 const HELP = "[data-hotkey-help]";
 
-/** The address the bug form must have on this page: the demo, this browser, KERF 1.2.2 (written out here, not computed by the code under test). */
+/** The address the bug form must have on this page: the demo, this browser, KERF 1.2.3 (written out here, not computed by the code under test). */
 async function expectedUrl() {
   const ua = await desk.page.evaluate(() => navigator.userAgent);
   const os = /Windows/.test(ua) ? "Windows" : /Mac OS X|Macintosh/.test(ua) ? "macOS" : "Linux";
   const browser = /Edg\/(\d+)/.test(ua) ? `Edge ${ua.match(/Edg\/(\d+)/)[1]}` : `Chrome ${ua.match(/Chrome\/(\d+)/)[1]}`;
-  return `https://github.com/kerfdesk/kerf/issues/new?template=bug_report.yml&mode=${encodeURIComponent("Browser demo")}&version=${encodeURIComponent(`KERF 1.2.2 · Browser demo · ${os} · ${browser}`)}`;
+  return `https://github.com/kerfdesk/kerf/issues/new?template=bug_report.yml&mode=${encodeURIComponent("Browser demo")}&version=${encodeURIComponent(`KERF 1.2.3 · Browser demo · ${os} · ${browser}`)}`;
 }
 
 const buttonsIn = (scope) => desk.page.evaluate((s) => [...document.querySelectorAll(`${s} button`)].filter((b) => b.offsetParent !== null).map((b) => b.textContent.replace(/\s+/g, " ").trim()), scope);
@@ -73,11 +73,11 @@ const goLevel = async (value) => {
 
 /** The report that reached the clipboard: the desk's part first, then `client:` with the page's own facts. */
 function assertReport(text, width, height, where) {
-  assert.ok(text.startsWith("KERF 1.2.2 (website sandbox)\n"), `${where}: the desk's own text first`);
+  assert.ok(text.startsWith("KERF 1.2.3 (website sandbox)\n"), `${where}: the desk's own text first`);
   assert.match(text, /\nnetwork: none · mode: demo \(simulated market, simulated execution\)\n/, `${where}: the mode is the demo`);
   const client = text.slice(text.indexOf("\n\nclient:\n") + 2);
   assert.ok(client.startsWith("client:\n"), `${where}: a client section`);
-  assert.match(client, /\n  KERF 1.2.2 · mode: demo\n/);
+  assert.match(client, /\n  KERF 1.2.3 · mode: demo\n/);
   assert.ok(client.includes(`\n  window: ${width}x${height} @ 1x\n`), `${where}: the window size`);
   assert.match(client, /\n  user agent: Mozilla\/5\.0 .*Chrome\/\d+/);
   assert.match(client, /\n  desk connection \(websocket\): open\n/);
@@ -208,7 +208,7 @@ test("a desk that does not answer /api/diagnostics still copies the client secti
   await desk.page.waitFor(() => window.__copied.length === 1, { what: "a report on the clipboard" });
   const copied = await desk.page.evaluate(() => window.__copied[0]);
   assert.ok(copied.startsWith("desk report: could not be read"), copied.slice(0, 120));
-  assert.ok(copied.includes("\n\nclient:\n  KERF 1.2.2 · mode: demo\n"));
+  assert.ok(copied.includes("\n\nclient:\n  KERF 1.2.3 · mode: demo\n"));
   assert.ok(!copied.includes("the core is busy"), "the reason's words are not put in the report");
   // the toast says so, in a warning
   await desk.page.waitFor(() => /Diagnostics copied without the desk's own part/.test(document.body.textContent), { what: "the warning toast" });

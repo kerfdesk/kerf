@@ -89,7 +89,7 @@ function ConsentDialog(props: { onClose: () => void; onEnabled?: () => void }) {
             {CONSENT_POINTS.map((point) => (
               <p key={point}>{point}</p>
             ))}
-            <p className="num text-2xs text-fg-dim" data-consent-hosts>
+            <p className="num text-read text-fg-dim" data-consent-hosts>
               Hosts: {hosts}
             </p>
           </>

@@ -46,6 +46,8 @@ import { INTERVAL_WORDS, SimScripts } from "./scripts.ts";
 import { SimImports } from "./importer.ts";
 import { SimBots } from "./bots.ts";
 import { SimMcp, type MarketFacts } from "./mcp.ts";
+import { SimProposals, type AgentProposal } from "./proposals.ts";
+import { SimTheme } from "./theme.ts";
 import { SANDBOX_VERSION } from "./version.ts";
 import { SimNews } from "./news.ts";
 import { pulseView } from "./pulse.ts";
@@ -56,6 +58,7 @@ import { SimSnipe } from "./snipe.ts";
 import { SimLink } from "./link.ts";
 import type { RuleReadings } from "./rules.ts";
 import { SimXray } from "./xray.ts";
+import { SimTopTraders } from "./topTraders.ts";
 import { SimSetup } from "./setup.ts";
 import { SimL2Lab } from "./l2lab.ts";
 import { SimStageC } from "./stageC.ts";
@@ -162,11 +165,16 @@ export interface DeskOptions {
   bots?: boolean;
   /** the preset `Simulated account` is bound from the start (the public demo): Setup can be walked with no wallet */
   account?: boolean;
+  /** `false`: a core of 1.2.2, which has no theme file (no `theme` message, no `/api/theme`): `?theme=0` */
+  theme?: boolean;
+  /** the market the desk opens on (default HYPE, the market every fixture of the tests is written on); the page's address picks BTC for a visitor, see install.ts */
+  coin?: string;
 }
 
 export interface Answer {
   status: number;
-  body: { ok: true; data: unknown } | { ok: false; error: string };
+  /** a refusal of the proposal routes carries its code (`expired`, `refused`...) as the real core's does */
+  body: { ok: true; data: unknown } | { ok: false; error: string; code?: string };
 }
 
 const wire = (value: number, decimals: number): string => String(Number(value.toFixed(decimals)));
@@ -208,6 +216,10 @@ interface Print {
   px: number;
   sz: number;
   buy: boolean;
+  /** the opaque key of the account that took (the tape's fifth element): prints of one order share it */
+  k?: number;
+  /** ticks through the book the tape shows this fill at (the order took the next level): the tape only, the market's own prints stay as they were */
+  through?: number;
 }
 
 interface Mkt extends MarketDef {
@@ -567,10 +579,16 @@ const GUARD_PROFILE_CARDS = [
 class Refusal extends Error {
   /** the HTTP status the core answers with: 400 for a refused request, 409 for a state the request cannot be served in */
   status = 400;
+  /** the refusal's code, for the routes that have codes (the proposals': `expired`, `not_pending`...) */
+  code?: string;
+  /** more fields of the refusal's body (the theme route lists its `problems`) */
+  extra?: Json;
 }
-const refuse = (message: string, status = 400): never => {
+const refuse = (message: string, status = 400, code?: string, extra?: Json): never => {
   const refusal = new Refusal(message);
   refusal.status = status;
+  if (code) refusal.code = code;
+  if (extra) refusal.extra = extra;
   throw refusal;
 };
 
@@ -1004,7 +1022,7 @@ export class DemoDesk {
   private oneClick = false;
   private dmsEnabled = false;
   /** Keep Awake: a browser page cannot keep a computer awake, and the state says so */
-  private keepAwake = { on: false, display: false, active: false, method: null as string | null, error: "not available in the browser sandbox" as string | null };
+  private keepAwake = { on: false, display: false, active: false, method: null as string | null, error: "not available in the browser" as string | null };
   private radarFilter: { class: "all" | "hip3" | "crypto"; min_volume_usd: number } = { class: "all", min_volume_usd: 250_000 };
   private candleWatch: { coin: string; interval: CandleInterval } | null = null;
   private candleCache = new Map<string, Candle[]>();
@@ -1135,6 +1153,13 @@ export class DemoDesk {
       this.route("POST", "/api/positions/flatten", new URLSearchParams(), { coin });
       return `FLATTEN ${this.market(coin).name}`;
     },
+    // Propose mode: the strategy asks the proposal queue below (./proposals.ts) instead of placing
+    propose: (ask) => {
+      const p = this.proposals.scriptPropose(ask);
+      return { id: p.id, status: p.status, task_id: p.execution?.task_id ?? null };
+    },
+    proposalOf: (name, id) => this.proposals.scriptStatus(name, id),
+    withdraw: (name, id, why) => this.proposals.scriptWithdraw(name, id, why),
     dataset: (id) => {
       try {
         return this.imports.load(id);
@@ -1156,6 +1181,8 @@ export class DemoDesk {
   });
   // X-Ray (./xray.ts): the whale accounts and a vault, and the scanner that reads them; made once the markets exist
   readonly xray: SimXray;
+  // Top traders (./topTraders.ts): a made-up leaderboard and the positions of its best, behind the switch of the real desk (off until the person agrees)
+  readonly top: SimTopTraders;
   private feedDownUntil = 0;
   private dirty = false;
   /** the order flow signals of each market, made once its first book is in (./micro.ts) */
@@ -1228,10 +1255,61 @@ export class DemoDesk {
     read: (path) => this.mcpRoute("GET", path, {}),
     ask: (path, body) => this.mcpRoute("POST", path, body),
     state: () => this.stateMessage(),
+    propose: (args, client) => {
+      const answer = this.proposals.mcpPropose(args, client);
+      // the page learns of it at once, as it does of a proposal the core takes
+      this.dirty = true;
+      return answer;
+    },
+    proposeLook: (kind, args, client) => {
+      const answer = this.proposals.mcpProposeLook(kind, args, client);
+      this.dirty = true;
+      return answer;
+    },
+    proposals: (args, client) => this.proposals.mcpMine(args, client),
+    scorecard: (args, client) => this.proposals.mcpScorecard(args, client),
     rules: () => {
       const view = this.rules.list();
       return { count: view.rules.length, paused: view.paused };
     },
+  });
+  // kerf-theme.toml without a file (./theme.ts): the chosen palette is kept in memory
+  private readonly themeSim = new SimTheme();
+  /** whether this core has a theme file at all (an older one does not: it sends no message and answers no route) */
+  private readonly themeOn: boolean;
+  // the agents' proposals (./proposals.ts): a confirm runs the order form's own routes on this desk
+  readonly proposals = new SimProposals({
+    now: () => this.now,
+    mode: () => (this.simulatedLive ? "live" : "paper"),
+    botsPaused: () => this.bots.isPaused,
+    botsWhy: () => this.bots.pauseText,
+    market: (coin) => {
+      const m = this.byCoin.get(coin);
+      return m ? { coin: m.coin, name: m.name, spot: m.spot, mid: this.bookMid(m), bid: m.bid, ask: m.ask, tick: m.tick, makerBps: m.makerBps, builderBps: m.builderBps, takerBps: m.takerBps } : null;
+    },
+    position: (coin) => this.positions.get(coin)?.szi ?? 0,
+    stale: () => this.now < this.feedDownUntil,
+    taskActive: (id) => this.chases.some((chase) => chase.id === id && !chase.outcome),
+    oneClick: () => this.oneClick,
+    run: (path, body) => {
+      try {
+        return { ok: true, data: this.route("POST", path, new URLSearchParams(), body) as Record<string, unknown> };
+      } catch (error) {
+        if (error instanceof Refusal) return { ok: false, error: error.message };
+        throw error;
+      }
+    },
+    request: (method, path, body) => {
+      try {
+        return { ok: true, data: this.route(method, path, new URLSearchParams(), body) as Record<string, unknown> };
+      } catch (error) {
+        if (error instanceof Refusal) return { ok: false, error: error.message };
+        throw error;
+      }
+    },
+    log: (kind, coin, detail, result, ok) => void this.log("proposal", kind, coin, detail, result, NO_TIMING, ok),
+    audit: (row) => this.mcp.record(row),
+    refuse,
   });
   private imports = new SimImports(
     () => this.now,
@@ -1242,6 +1320,7 @@ export class DemoDesk {
     this.seed = options.seed ?? 20_261_127;
     this.link = new SimLink(this.seed);
     if (options.account) this.bound = SANDBOX_PRESET_ACCOUNT;
+    this.themeOn = options.theme !== false;
     this.mrnd = mulberry32(this.seed);
     this.ernd = mulberry32(this.seed ^ 0x5bd1e995);
     const warmup = options.warmupTicks ?? 2400;
@@ -1284,6 +1363,8 @@ export class DemoDesk {
       this.markets.push(market);
       this.byCoin.set(def.coin, market);
     });
+    // the market the desk opens on: the one asked for when the simulation lists it
+    if (options.coin && this.byCoin.has(options.coin)) this.selected = options.coin;
     this.xray = new SimXray(
       {
         now: () => this.now,
@@ -1300,13 +1381,31 @@ export class DemoDesk {
         tape: (coin, buy, prices, sz) => {
           const m = this.market(coin);
           const each = Math.max(m.lot, this.lots(m, sz / prices.length));
+          // one account's order: its fills carry one key
+          const k = 1000 + (this.tickNo % 50);
           for (const px of prices) {
-            const print = { t: this.now, px, sz: each, buy };
+            const print = { t: this.now, px, sz: each, buy, k };
             m.prints.push(print);
             m.fresh.push(print);
           }
           if (m.prints.length > 240) m.prints.splice(0, m.prints.length - 200);
         },
+      },
+      this.seed,
+    );
+    this.top = new SimTopTraders(
+      {
+        now: () => this.now,
+        selected: () => this.selected,
+        perps: () => this.markets.filter((m) => !m.spot).map((m) => ({ coin: m.coin, mid: this.bookMid(m), szDecimals: m.szDecimals })),
+        refuse,
+        // an alert of the X-Ray kind, and its row in the execution log (owner and action `xray`), as the core makes them
+        alert: (coin, message, sound) => {
+          this.log("xray", "xray", coin, message, "alert", NO_TIMING, true);
+          this.alert("info", coin, message, sound);
+        },
+        send: (message) => this.send(message as Json),
+        announce: () => this.send(this.hello()),
       },
       this.seed,
     );
@@ -1569,6 +1668,17 @@ export class DemoDesk {
           m.fresh.push(print);
           m.prints.push(print);
         }
+        // who took: a few accounts, by the clock (no draw of the market's own stream). Two prints of a tick on one side are mostly
+        // one order that took the next level too: the tape shows them as one aggressor with a range of prices, while the prints
+        // the market and its resting orders see stay exactly as they were
+        m.fresh.forEach((print, i) => {
+          print.k = 1 + Math.floor(hash01(m.idx * 8 + i, this.tickNo, 41) * 9);
+        });
+        if (m.fresh.length === 2 && m.fresh[0].buy === m.fresh[1].buy && hash01(m.idx, this.tickNo, 43) < 0.8) {
+          const [head, next] = m.fresh;
+          next.k = head.k;
+          next.through = 1;
+        }
         if (m.prints.length > 240) m.prints.splice(0, m.prints.length - 200);
       }
       // open interest: more prints open a position than close one, and it drifts back to its usual size
@@ -1626,8 +1736,14 @@ export class DemoDesk {
   }
 
   /** `POST /mcp`: one JSON-RPC message of the simulated MCP server (./mcp.ts), answered as the real one answers. */
-  mcpRpc(message: unknown): { status: number; body: unknown } {
-    return this.stopped ? { status: 503, body: { jsonrpc: "2.0", id: null, error: { code: -32001, message: "the simulated engine has stopped" } } } : this.mcp.rpc(message);
+  mcpRpc(message: unknown, session: string | null = null): { status: number; body: unknown; session?: string } {
+    if (this.stopped) return { status: 503, body: { jsonrpc: "2.0", id: null, error: { code: -32001, message: "the simulated engine has stopped" } } };
+    const answer = this.mcp.rpc(message, session);
+    if (this.dirty) {
+      this.send(this.stateMessage());
+      this.dirty = false;
+    }
+    return answer;
   }
 
   /** The index whose walk a market's candles follow: a spot pair follows its perp, every other market itself. */
@@ -1701,8 +1817,9 @@ export class DemoDesk {
     this.connections += 1;
     out({ t: "connection", id: this.connections });
     out(this.hello());
+    if (this.themeOn) out(this.themeSim.message());
     out(this.desks.message());
-    out({ t: "extensions", presets: { pairs: [], ladders: [], guard_profiles: [] }, modules: { dirs: ["sandbox"], modules: [] }, rules: 0 });
+    out({ t: "extensions", presets: { pairs: [], ladders: [], guard_profiles: [] }, modules: { dirs: ["memory only"], modules: [] }, rules: 0 });
     out(this.marketsMessage());
     out(this.midsMessage());
     this.sendSelected();
@@ -1729,11 +1846,20 @@ export class DemoDesk {
     const id = this.connections;
     this.sides.set(id, { out, watch: null });
     out({ t: "connection", id });
+    if (this.themeOn) out(this.themeSim.message());
     return id;
   }
 
   detachSide(id: number) {
     this.sides.delete(id);
+  }
+
+  /** Test hook: the core pushes this `theme` message as it is, to every window. */
+  pushTheme(message: Json): void {
+    if (!this.themeOn) return;
+    const out = { t: "theme", ...message };
+    this.send(out);
+    for (const side of this.sides.values()) side.out(out);
   }
 
   /** Test hook: `count` records were lost to a full queue at the clock now (the real writer's `dropped`). */
@@ -1757,7 +1883,7 @@ export class DemoDesk {
       requested_mode: this.simulatedLive ? "live" : "paper",
       ...this.modeAnswer(),
       allow_mainnet_live: this.mainnetUnlocked,
-      config_path: "sandbox (nothing is stored)",
+      config_path: "memory only (nothing is stored)",
       account: this.bound,
       account_role: this.bound ? { kind: "master" } : { kind: "unknown" },
       // the accounts that can run a desk in the background: saving or switching to one is refused
@@ -1765,7 +1891,7 @@ export class DemoDesk {
       agent: this.bound ? SANDBOX_AGENT : null,
       agent_approved: this.bound ? true : null,
       window: { shown: "browser", native_built: false, note: null, notify_mode: this.notifyMode, notifications: false },
-      zero_trust: { allowed_hosts: [], lock_holds: true, telemetry: 0, key_scope: "no key: the sandbox signs nothing", master_key_held: false, repo_url: "https://github.com/kerfdesk/kerf", reference_feeds: this.setup.referenceOn(), reference_hosts: this.setup.referenceHosts() },
+      zero_trust: { allowed_hosts: [], lock_holds: true, telemetry: 0, key_scope: "no key: the sandbox signs nothing", master_key_held: false, repo_url: "https://github.com/kerfdesk/kerf", reference_feeds: this.setup.referenceOn(), reference_hosts: this.setup.referenceHosts(), top_traders: this.top.isOn(), top_traders_hosts: this.top.hosts() },
       guard_profiles: GUARD_PROFILE_CARDS,
       builder: {
         active: true,
@@ -1968,7 +2094,10 @@ export class DemoDesk {
   }
 
   private tapeRow(m: Mkt, print: Print): TapePrint {
-    return [print.t, this.px(m, print.px), this.sz(m, print.sz), print.buy ? "B" : "A"];
+    const shown = print.through ? Number((print.px + (print.buy ? 1 : -1) * print.through * m.tick).toFixed(m.d)) : print.px;
+    const row: TapePrint = [print.t, this.px(m, shown), this.sz(m, print.sz), print.buy ? "B" : "A"];
+    if (print.k !== undefined) row.push(print.k);
+    return row;
   }
 
   private sendSelected() {
@@ -1991,6 +2120,7 @@ export class DemoDesk {
   tick() {
     this.marketTick();
     this.xray.step();
+    this.top.step();
     for (const push of this.xray.drainPushes()) this.send(push as Json);
     this.tilt.tick();
     this.stepMicro();
@@ -2014,6 +2144,7 @@ export class DemoDesk {
     this.positionsSim.step();
     this.desks.step();
     this.bots.step();
+    this.proposals.step();
     const bots = this.bots.push();
     if (bots) this.send(bots);
     if (live) this.rules.step();
@@ -2052,6 +2183,8 @@ export class DemoDesk {
     if (this.tickNo % 240 === 0) this.send(this.marketsMessage());
     // X-Ray goes out on change, at most twice a second, and at least every 5 seconds
     if (this.xray.pushDue()) this.send(this.xrayMessage());
+    // Top traders goes out on change, at most every 2 seconds, and at least every 10 (only while it is on, or once when it went off)
+    if (this.top.pushDue()) this.send(this.top.message());
     // the rules go out on change, at most twice a second
     const rulesPush = this.rules.push();
     if (rulesPush) this.send({ ...rulesPush });
@@ -4556,6 +4689,7 @@ export class DemoDesk {
       news: this.news.view(),
       crash_mode: this.crash.view(),
       anti_snipe: this.snipe.view(this.now),
+      proposals: this.proposals.view(),
     };
   }
 
@@ -4636,9 +4770,20 @@ export class DemoDesk {
       }
       return { status: 200, body: { ok: true, data } };
     } catch (error) {
-      if (error instanceof Refusal) return { status: error.status, body: { ok: false, error: error.message } };
+      if (error instanceof Refusal) return { status: error.status, body: { ok: false, error: error.message, ...(error.code ? { code: error.code } : {}), ...(error.extra ?? {}) } };
       throw error;
     }
+  }
+
+  /**
+   * A kill switch holds the proposal bus of a desk where an agent may propose (Setup -> MCP, Read-only off) the way it holds the automation API:
+   * PAUSE BOTS with the reason `kill_switch`, until the person's one RESUME BOTS (the core's `panic_begin`).
+   */
+  private holdAgentsAfter(press: string): void {
+    if (!this.mcp.agentsMayPropose || this.bots.isPaused) return;
+    this.bots.pauseBecause("kill_switch", `${press} was pressed: the kill switch holds the agents' proposals until RESUME BOTS`);
+    const bots = this.bots.push(true);
+    if (bots) this.send(bots);
   }
 
   private route(method: string, path: string, query: URLSearchParams, body: Json): unknown {
@@ -4652,7 +4797,23 @@ export class DemoDesk {
       return answer;
     }
     if (this.crash.handles(method, path)) return this.crash.request(method, path, body);
+    if (this.themeOn && this.themeSim.handles(method, path)) {
+      const answer = this.themeSim.request(method, path, body, refuse);
+      // every window of the desk hears the new look at once, as on the real core
+      if (answer.push) {
+        const message = this.themeSim.message();
+        this.send(message);
+        for (const side of this.sides.values()) side.out(message);
+      }
+      return answer.data;
+    }
+    if (this.proposals.handles(method, path)) {
+      // the queue changes with every one of its requests (the push that follows says so at once)
+      this.dirty = true;
+      return this.proposals.request(method, path, query, body);
+    }
     if (this.l2lab.handles(method, path)) return this.l2lab.request(method, path, body, query);
+    if (this.top.handles(method, path)) return this.top.request(method, path, body);
     if (this.stageC.handles(method, path)) return this.stageC.request(method, path, body, query);
     // a question changes nothing: only a command is followed by a fresh state
     if (method !== "GET" && !QUESTIONS.includes(path)) this.dirty = true;
@@ -4684,6 +4845,7 @@ export class DemoDesk {
         this.selected = m.coin;
         this.sendSelected();
         this.send(this.xrayMessage());
+        if (this.top.isOn()) this.send(this.top.message());
         return { selected: m.coin };
       }
       case "/api/xray/config": {
@@ -4728,6 +4890,8 @@ export class DemoDesk {
         return this.mcp.token();
       case "/api/keep-awake":
         return this.setKeepAwake(body);
+      case "/api/record/size":
+        return this.recording.size(body);
       case "/api/import/remove":
         return this.importRemove(body);
       case "/api/alerts":
@@ -4751,7 +4915,8 @@ export class DemoDesk {
           }
           const m = this.market(body.coin);
           side.watch = { coin: m.coin, interval };
-          side.out({ t: "candles_init", coin: m.coin, interval, candles: this.candlesOf(m.coin, interval) });
+          // `history`: where the exchange download stands, as the core says it (the sandbox has its candles at once)
+          side.out({ t: "candles_init", coin: m.coin, interval, candles: this.candlesOf(m.coin, interval), history: "ready", error: null });
           return { ok: true };
         }
         if (!body.coin) {
@@ -4760,7 +4925,7 @@ export class DemoDesk {
         }
         const m = this.market(body.coin);
         this.candleWatch = { coin: m.coin, interval };
-        this.send({ t: "candles_init", coin: m.coin, interval, candles: this.candlesOf(m.coin, interval) });
+        this.send({ t: "candles_init", coin: m.coin, interval, candles: this.candlesOf(m.coin, interval), history: "ready", error: null });
         return { ok: true };
       }
       case "/api/radar/view": {
@@ -5010,6 +5175,8 @@ export class DemoDesk {
       case "/api/positions/protect":
         return this.protect(this.market(body.coin), body.protect as ProtectConfig | null);
       case "/api/cancel-all": {
+        this.proposals.clear("CANCEL ALL");
+        this.holdAgentsAfter("CANCEL ALL");
         const epoch = this.panicBegin("CANCEL ALL");
         this.rules.pauseAll("CANCEL ALL");
         // the rules and the state go out together: the Shield says PAUSED in the very next state
@@ -5019,6 +5186,8 @@ export class DemoDesk {
       case "/api/cancel-market":
         return this.cancelAll(this.market(body.coin).coin);
       case "/api/flatten-all": {
+        this.proposals.clear("FLATTEN ALL");
+        this.holdAgentsAfter("FLATTEN ALL");
         const epoch = this.panicBegin("FLATTEN ALL");
         this.rules.pauseAll("FLATTEN ALL");
         this.send({ t: "rules", ...this.rules.view() });
@@ -5212,7 +5381,7 @@ export class DemoDesk {
       events: ["fill", "markout", "toxic_retreat", "guard_trip", "radar_signal", "funding_flip", "alert"],
       limits: { read_per_s: 20, read_burst: 40, trade_per_s: 5, trade_burst: 10, max_streams: 16, signal_ttl_s: 600, heartbeat_ms: 15000 },
       activity: [],
-      extensions: { dirs: ["sandbox"], modules: [] },
+      extensions: { dirs: ["memory only"], modules: [] },
       webhook: {
         enabled: false,
         url: "http://127.0.0.1:8787/api/hook/v1/signals",
@@ -5797,7 +5966,7 @@ export class DemoDesk {
       const usd = risk / (stopPct / 100 + exitFraction);
       const notionalB = usd * beta;
       if (usd < MIN_ORDER_USD || notionalB < MIN_ORDER_USD) refuse("each leg would be below the $10 minimum; raise the risk or tighten the stop");
-      return { usd_per_leg: usd, notional_b_usd: notionalB, margin_usd: usd / leverageOf(m) + notionalB / leverageOf(b), loss_at_stop_usd: risk, exit_fees_usd: usd * exitFraction };
+      return { usd_per_leg: usd, notional_b_usd: notionalB, margin_usd: usd / leverageOf(m) + notionalB / leverageOf(b), leverage_source: "paper", loss_at_stop_usd: risk, exit_fees_usd: usd * exitFraction };
     }
     const mid = this.bookMid(m);
     // the entry rests (maker) unless asked as a taker; the exit at a stop is always a taker
@@ -5810,7 +5979,7 @@ export class DemoDesk {
     if (notional < MIN_ORDER_USD) refuse(`that is a $${notional.toFixed(2)} position - below the $10 minimum; raise the risk or tighten the stop`);
     const leverage = leverageOf(m);
     const direction = body.is_buy === false ? 1 : -1;
-    return { size: this.sz(m, size), notional_usd: notional, margin_usd: notional / leverage, leverage, loss_at_stop_usd: notional * lossFraction, fees_usd: notional * fee, stop_px: mid * (1 + (direction * stopPct) / 100) };
+    return { size: this.sz(m, size), notional_usd: notional, margin_usd: notional / leverage, leverage, leverage_source: "paper", loss_at_stop_usd: notional * lossFraction, fees_usd: notional * fee, stop_px: mid * (1 + (direction * stopPct) / 100) };
   }
 
   private sizePct(body: Json): unknown {
@@ -5818,7 +5987,7 @@ export class DemoDesk {
     const pct = Number(body.pct);
     if (m.spot) {
       const usd = this.shareOf(this.usdc, pct, [[1, 1]], `no free USDC in the spot wallet to buy ${m.name}`);
-      return { usd, available_usd: this.usdc, leverage: 1, cross: false, note: `${pct.toFixed(0)}% of $${this.usdc.toFixed(0)} paper spot USDC, no leverage on spot, 5% kept for fees and slippage` };
+      return { usd, available_usd: this.usdc, leverage: 1, cross: false, leverage_source: "paper", note: `${pct.toFixed(0)}% of $${this.usdc.toFixed(0)} paper spot USDC, no leverage on spot, 5% kept for fees and slippage` };
     }
     const own = this.leverageOf(m) as { value: number; cross: boolean };
     const legs: [number, number][] = [[own.value, 1]];
@@ -5829,7 +5998,7 @@ export class DemoDesk {
     }
     const available = this.paperAccount().free;
     const usd = this.shareOf(available, pct, legs, "no free margin on this account");
-    return { usd, available_usd: available, leverage: own.value, cross: own.cross, note: `${pct.toFixed(0)}% of $${available.toFixed(0)} paper balance at ${own.value}x ${own.cross ? "cross" : "isolated"}, 5% kept for fees and slippage` };
+    return { usd, available_usd: available, leverage: own.value, cross: own.cross, leverage_source: "paper", note: `${pct.toFixed(0)}% of $${available.toFixed(0)} paper balance at ${own.value}x ${own.cross ? "cross" : "isolated"}, 5% kept for fees and slippage` };
   }
 
   /** The dollars `pct` percent of the free margin opens: each leg needs weight / leverage of margin per dollar of the first, and 5% stays back for fees and slippage. */
@@ -6147,6 +6316,25 @@ export class DemoDesk {
       const id = this.chases.find((chase) => !chase.outcome && !chase.hidden && chase.coin === entry.coin && this.chaseExits.has(chase.id))?.id ?? null;
       return { coin: entry.coin, what: entry.what, id, since_ms: entry.since, szi: this.sz(m, szi), why: entry.why, auto: entry.auto, text: this.stuckText(entry, szi) };
     });
+  }
+
+  /**
+   * Test hook: the fake agent proposes an order, as the MCP tool `propose_order` would on the real desk (the same checks, the same refusals as
+   * `<code>: <words>`, which are thrown). The state goes out at once.
+   */
+  propose(spec: AgentProposal): unknown {
+    const row = this.proposals.propose(spec);
+    this.send(this.stateMessage());
+    this.dirty = false;
+    return row;
+  }
+
+  /** Test hook: the fake agent proposes a theme or a layout, as the MCP tools do (thrown refusals are `<code>: <words>`). The state goes out at once. */
+  proposeLook(kind: "theme" | "layout", args: Record<string, unknown>, client?: string | null): unknown {
+    const row = this.proposals.mcpProposeLook(kind, args, client ?? "test-agent");
+    this.send(this.stateMessage());
+    this.dirty = false;
+    return row;
   }
 
   /** Test hook: spot in the virtual wallet that no pair opened (a market's token or its spot pair: `HYPE`, `HYPE/USDC`, `@107`). */

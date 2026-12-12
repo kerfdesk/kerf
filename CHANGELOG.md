@@ -1,5 +1,876 @@
 # Changelog
 
+## 1.2.3 - 2026-12-11
+
+**Acceptance run: passed.** On 2026-12-11 a release candidate was run with real orders on one mainnet account, at the
+minimum sizes (ETH, about $12 an order; a Cash & Carry with an $11 spot leg). Agent proposals in LIVE: a proposal waits
+for a person and nothing reaches the exchange before the press, an unanswered one expires and is not executed, PAUSE BOTS
+clears the queue, the PAPER auto-confirm is not active in LIVE, the limits and the exit exemption hold. The 30 s
+`expiresAfter` was accepted by the exchange on a post-only order, a Smart Maker re-price and a market order. Margin is
+counted at the account's own leverage, the 1.2.2 regression set passed, and a two-leg carry opened and closed. The run
+cost about $0.23 in all, left the account flat, and Hyperliquid answered no HTTP 429. Checked by eye: the palettes, the
+theme file and the latency badge. Not walked in that run (held by the UI tests): TAPE grouping, the recording's size,
+Connect your AI, and the optional late press on an expired card.
+
+A release for three things. An AI agent, or a strategy, can now take part in trading without ever placing an order: it
+proposes, you decide, on the desk's own page. The look of the desk is a theme file, with six built-in palettes and an
+illustrated Theme Pack as a separate download, and share mode hides what identifies you so that the screen can be shown. And a first start now shows the live PAPER desk at once, on BTC, with no
+dialog over it, with one door to LIVE and one button to connect an assistant. Beside them an agent can propose a theme
+or a layout for you to apply. The desk can follow the best traders of Hyperliquid's leaderboard, which is off until you
+switch it on. The tape is grouped by aggressor, the market data recording can grow to 20 GiB, the desk's market data
+comes from a stream Hyperliquid documents, and the markets load in parallel at the start. The screens were worked over:
+the desk ships its two typefaces and one type scale, the controls have heights from one scale, a position's close
+buttons stand on its row, and the screens went through a review of the UI and a design review (see "Fixed" and
+"Polish"). No strategy is changed, and a strategy in Trade mode does what it always did. Of the engines one is changed,
+in one place: the bracket repeats a cancel until the exchange answers (under "Fixed"). The Shield chip has a new word.
+Of the order paths, three change and are described below: an ordinary order carries an expiry (under "Market data, the
+start and the order paths"), a margin estimate counts at the account's leverage, and an order with a price or a size
+that is zero is refused before it is signed (both under "Fixed").
+
+If you upgrade from 1.2.2, look first at "What looks different after the upgrade". The text is a pixel larger and set in
+fonts the desk now ships. A position's close buttons are on its row. The order book's OBI and VPIN readouts are behind a
+Pro switch, which is on for a settings folder that was used before. The Execution Log can open on orders and fills. The
+last check before mainnet LIVE is a step of the Connect Wallet window. Top traders is off.
+
+### Agent Proposals: an agent proposes, a person places the order
+
+- **The rule.** An AI agent can only propose. A proposal is one order (with a reason in the agent's words) that waits on
+  the desk; nothing is sent to the exchange until a person confirms it on the desk's own page. No MCP token,
+  automation-API token or webhook reaches the routes that confirm or reject (`GET /api/proposals`,
+  `POST /api/proposals/<id>/confirm`, `.../reject`, `POST /api/proposals/settings`, `GET /api/proposals/scorecard`): they
+  need the browser session, like every route of the desk's own page. In LIVE nothing is ever confirmed by itself.
+- **Two MCP tools, off by default.** `propose_order` (a Smart Maker order, a post-only limit at a price, or a Chase Exit
+  of part or all of a position; a size in dollars; an optional exchange stop on a Smart Maker; an optional `ttl_seconds`
+  from 5 to 300) and `get_proposals` (the status of the agent's own proposals: pending, executed, rejected, expired,
+  cancelled or failed). They are offered only while MCP is on and `Read-only` in Setup -> Feeds & MCP is off. The server
+  has eleven tools now (it had six): the six that read, these two, `get_agent_scorecard` (below), and `propose_theme`
+  and `propose_layout` (see "An agent proposes a look"). Switching `Read-only` off offers the backtest and these tools.
+- **What a confirm does.** A confirmed proposal goes through the same code as the order form's button for its method
+  (stale data, PAUSE BOTS, Tilt Guard, the $10 minimum, the spot guards, margin, the 1-click lock for a limit order): a guard
+  that would refuse the click refuses the proposal, and it shows as failed with the guard's words. A proposal is decided at
+  most once.
+- **Limits, changed from the desk page only.** Setup -> Feeds & MCP -> Agent proposals: $100 per proposal, $500 in any
+  rolling hour, 10 waiting at once, one waiting per agent and market, and 45 s of waiting when the agent names no time
+  (5 to 300 s; an agent's own time wins). A size above half the per-proposal limit needs two confirmations (two presses
+  within 3 s, by key or by mouse). A refusal names the limit and its value. A Chase Exit is held to none of the two dollar
+  limits and is not counted in the hour, so a limit can never leave you holding a position: it is capped to the position,
+  starts a reduce-only order, still waits for you, and a position worth under $10 is refused (a passive close cannot rest
+  under $10; close it at market). Each limit has a tooltip with its bounds and its default.
+- **A notice under the header, and a PROPOSALS tab.** A proposal shows the agent's name, PAPER or LIVE, the side, the size in
+  large type, the market, the method, the exchange stop if there is one, the agent's reason as plain text (clipped, with
+  More), the estimated fee and slippage, a countdown, and two buttons, Confirm and Reject, each with its key. `Ctrl+Alt+O`
+  confirms and `Ctrl+Alt+I` rejects the oldest waiting proposal (re-bindable in Setup -> Hotkeys). Confirm follows the
+  `Execution hotkeys` switch like every key that sends an order; Reject always works; typing in a field never confirms.
+  The notice covers no tab strip, no header, no order entry, no markets list and no positions panel, and it keeps off the
+  right end of every chart in view (the last candle and the price tag) where the window has a free place, so the price
+  stays visible while you decide. It stands over an open dialog, steps aside from it where there is room, and a press on it
+  does not close a popover under it. The new PROPOSALS tab (after Positions, with the count of waiting ones) holds the
+  waiting proposals and the history (time, agent, market, side, size, method, outcome, how long it took, what it became or
+  why it was refused), with filters by agent and outcome; in a narrow panel the reason gives way first, then the key caps,
+  then each proposal is a card, so that Confirm and Reject are never cut off. After a decision the notice leaves as one line
+  that says what became of it ("Smart Maker started", "Not started: <the guard's words>", "Rejected", "Expired: not
+  decided within 45 s", "Cancelled: by PAUSE BOTS").
+- **Confirm is off, with the reason beside it, while the desk would refuse it:** PAUSE BOTS, stale data, a window without
+  control, an expired proposal, a limit order while 1-click is locked, and while a FLATTEN ALL run is closing positions
+  ("The desk is flattening ... The proposal still waits: confirm it again then").
+- **The kill switches hold the queue.** PAUSE BOTS, CANCEL ALL and FLATTEN ALL cancel every waiting proposal. CANCEL ALL and
+  FLATTEN ALL also put the bots on PAUSE BOTS (reason `kill_switch`) on a desk where an agent may propose (MCP on, Read-only
+  off), even with the automation API off; a new proposal is then refused until RESUME BOTS, the one button as before.
+- **PAPER only: auto-confirm.** `Auto-confirm in PAPER` (off by default) confirms agents' proposals at once in a PAPER desk,
+  so an agent can be run and judged with nothing at risk. The core reads its own mode at the moment of confirming, twice:
+  a LIVE desk never auto-confirms whatever the setting says, and its switch in Setup is dimmed and says "Never in LIVE". A
+  header chip, AUTO-CONFIRM - PAPER, stands beside the mode switch while it is on.
+- **Several agents, told apart.** `initialize` answers an `Mcp-Session-Id` header and the client sends it back; the agent's
+  name is the name that session gave, so two assistants connected at once keep their own names in the proposals, the audit
+  list and the scorecard. A request with no session id is still served, as "unknown (no session)". A session idle for 6 hours,
+  or one a restarted desk does not know, answers 404 and the client connects again; `kerf --mcp` does that by itself. The
+  desk keeps the 64 most recent sessions.
+- **Everything is written down.** Every proposal call and every outcome (confirmed by whom, rejected, expired, cancelled by
+  which action, executed with its task id, failed with the reason) is a line in `kerf-mcp-audit.jsonl` and in the Execution
+  Log, and in Setup's list of the last 200 calls. `kerf-proposals.json` holds the limits, `kerf-proposals-log.json` the last
+  300 finished proposals with their fills, markouts and shadow prices (money and size numbers come back exactly after a
+  restart). A proposal that was still waiting when the desk was killed (a crash, a power loss, the task manager) is finished
+  at the next start as "cancelled: the desk stopped before it was decided", with its audit row, and is never sent
+  (`kerf-proposals-pending-<pid>-<core>.json` is what lets the next start know).
+- **What an agent's words cannot do.** The agent's name is cleaned and cut to 40 characters, its reason to 280 characters of
+  plain text; both are drawn as text, never as markup or a link.
+- **The sandbox.** `/demo` has a simulated agent queue with the real core's rules, a "Send a test proposal" button in Setup,
+  and the MCP Inspector's simulated server lists the same tools and names agents by session as the real one does.
+- **The desk's log** has one line for every end of a proposal: which one, how it ended (executed, rejected, expired,
+  cancelled, failed), who decided (a person on the desk's page, the PAPER auto-confirm, or nobody), in which mode and
+  after how many seconds.
+### Agent Scorecard
+
+- **A mode of the Execution Scorecard.** The panel under Desk Health (its Fee savings row) has a new `Agents` mode beside
+  `Scorecard` and `Journal`: one row per agent that proposed, with proposed, confirmed (by you, and by the PAPER
+  auto-confirm), P&L after fees, with what is still open marked apart and labelled "open", and volume. A row opens to the full
+  card: decisions, time to confirm and to reject (median and 90th percentile), what executed (fill ratio, fees, realized,
+  markouts at +5 s and +30 s, slippage against the mid and against a limit price, in words: "better by 0.7 bps ($0.02)" or
+  "worse by ...") and what did not.
+- **PAPER and LIVE are never added together.** The mode switch shows one at a time (this desk's own first) and says when it
+  is not the desk's, so that open positions cannot be priced. The range is Session, 24 h, 7 d or All (7 d by default,
+  remembered). The desk keeps the last 300 decided proposals, and the page says so louder when a range reaches back past them.
+- **A number that cannot be known is a dash with the reason in its tooltip, never a zero:** no fill yet, no price at the
+  horizon, a closing fill the exchange did not report. Only the fills of the order each proposal started, and its exchange
+  stop, are counted. A position closed another way is not valued: it is counted apart, as "Closed by its own exit" (the same
+  agent's own Chase Exit proposal; its fills are in the figures) or "Closed elsewhere" (your click, a rule or another agent).
+- **What a no was worth.** For a proposal that was rejected, expired or cancelled, the card shows what the proposed size
+  would have made had it been filled at the mid at the decision, valued 30 s and 5 min later. The page says: "Shadow P&L
+  ignores fees and slippage." A stale market or a restart leaves a dash.
+- **Where else it is.** The automation API's `GET /api/ext/v1/scorecard` (read scope) also carries `agents`: every agent's card
+  for the desk's mode over session, 24 h, 7 d and all. The desk page's own route is `GET /api/proposals/scorecard?range=&mode=`.
+  An MCP tool, `get_agent_scorecard`, lets an agent read its OWN row, never another's; it does not trade.
+- **Empty, it says how to fill it:** propose in PAPER with Auto-confirm on, or propose and confirm here, with a button to
+  Setup; the PROPOSALS tab has an "Agent scorecard" button. Before the first fill the Execution Scorecard says "No fills yet"
+  in a quiet line.
+
+### Strategies that propose
+
+- **Run as strategy has a Mode, Trade or Propose.** Trade is the default and does what it always did. In Propose the
+  strategy places nothing: each order it would place is a proposal in the same queue, named `script:<name>`, with the signal,
+  the bar's close and the script's plotted values as the reason, and you confirm or reject it like an agent's. The same
+  limits, the same time to live, the same clearing by PAUSE BOTS / CANCEL ALL / FLATTEN ALL and the same scorecard row apply;
+  in PAPER the auto-confirm can confirm it at once, in LIVE it always waits for you. A strategy is never taken for an
+  assistant that has the same name: its audit rows say `script:<name>` and tool `script_proposal`.
+- **What it can propose:** a Smart Maker entry (the script's `stop_loss_pct` becomes an exchange stop, fixed in price when it
+  is proposed) and a Chase Exit of the whole position for the way out. A Scaled Entry, an IOC order, FLATTEN, a script with
+  `take_profit_pct` and a stop of 50 % or more are refused at the start in Propose mode, with the reason, and the dialog
+  dims them.
+- **It follows what really happened.** A proposal that was rejected, expired, cancelled or refused leaves it flat and it
+  asks again on a later signal, one proposal at a time; one you confirmed counts as working until its order ends. Stopping it
+  takes back a proposal still waiting and cancels the order of one you confirmed. At its loss limit it stops and proposes a
+  Chase Exit of the whole position (300 s of waiting) instead of flattening; CANCEL ALL / FLATTEN ALL stop it and take back
+  what it asked for.
+- **Starting a strategy needs the window that controls the desk** (`POST /api/script/strategy/start`, in both modes, with an
+  optional `mode`: `"trade"` or `"propose"`); a window beside it is told so. Strategy cards say TRADES or PROPOSES, and the
+  chip of a LIVE desk warns "place real orders" only for the strategies that place orders.
+
+### Connect your AI
+
+- **One place to switch an assistant on.** Desk Health has a new section, "AI assistants", with a `Connect your AI` row (its
+  word says Off, Read-only or Can propose, and how many proposals wait); the command palette has "Connect your AI" and "Open
+  agent scorecard"; Setup -> Feeds & MCP opens the same panel from its first card. The top bar has no new button.
+- **One `Turn on` on a PAPER desk.** While MCP is off, a PAPER desk has a `Turn on` button that switches the MCP server on and
+  lets an assistant propose in one press; the connection test then runs by itself and says the result in plain words first
+  ("It works: an assistant can reach this desk, read it and propose orders. Each proposal waits for you ..."), with the
+  technical line under it. A LIVE desk keeps the two explicit switches and has no combined button.
+- **Three steps.** 1 Switch: `MCP server` and `May propose orders` (Setup's `Read-only` the other way round: the same two
+  settings, so a switch pressed in one place is the other's state at once). 2 Copy: the ready `mcpServers` block for a
+  desktop assistant (with this desk's config path); the HTTP form (URL and bearer token) is folded under "My assistant uses
+  HTTP instead". The token shows only its first characters, is fetched for the one Copy and is never drawn on the page.
+  3 Check: `Test connection` runs initialize and tools/list through the MCP Inspector's channel and says what the assistant
+  can do (read the desk, run a backtest when allowed, propose an order that waits for your key, read its own proposals and
+  scorecard row) and cannot (place, change or cancel an order; confirm or reject a proposal or change the limits; see
+  another agent's proposals).
+- **A test that fails says what to do:** MCP off (switch it on in step 1), the token changed (test again, rotate it in Setup),
+  no MCP endpoint, no answer (check that KERF is running), or the desk's own words.
+- **It ends with the paper offer** (run an agent in PAPER with auto-confirm, read its scorecard, then let it propose in LIVE
+  under your confirmation) and a button to the `Auto-confirm in PAPER` switch, which stays in one place. Esc closes it and
+  the keyboard goes back to the button that opened it.
+- The MCP texts in Setup say what is true now: an agent can only propose, a person places the order.
+
+### An agent proposes a look: a theme or a layout
+
+- **The rule is the same: an agent proposes, a person applies.** Two more MCP tools, `propose_theme` (a theme in the
+  structure of the theme file, a reason, an optional `ttl_seconds`) and `propose_layout` (a layout, a name, a reason). A
+  proposal is checked at the call exactly as a theme you save from Setup, or a layouts file you import, is checked. An
+  unknown key, a bad colour, a number out of range, a background picture that is a URL or a path, markup in a name or a
+  layout the import would refuse is refused with the reason, and nothing is proposed. A file only warns about an unknown
+  key and leaves it out; a proposal is refused for it, so that the agent is told what it got wrong. An agent cannot make
+  the desk fetch an address or read a file outside the config folder.
+- **A switch of its own.** `May propose themes and layouts` (Setup -> Feeds & MCP -> Agent proposals, on by default) can
+  only take tools away: the two are offered only while MCP is on, `Read-only` is off and the switch is on. Switching it
+  off leaves an agent's order proposals as they were; a look is never offered where orders are not.
+- **What you see and press.** A card in the proposals notice and in the PROPOSALS tab shows the theme's swatches and
+  name, or the layout's panels, the agent's reason as plain text and what this desk would not use of it, with `Preview`,
+  `Apply` and `Reject` (a layout: `Apply` and `Reject`). `Preview` shows the theme on this page only and saves nothing; it
+  ends with `Discard`, after a minute, or when the proposal runs out, and a background picture shows only after `Apply`.
+  `Apply` writes the theme through the same save Setup uses, keeps the file you had as `kerf-theme.toml.bak` and repaints
+  every window; `Undo` on the line that says it was applied (15 s, and later in the PROPOSALS tab) puts the earlier theme
+  back while the file is still exactly the one the proposal wrote. A layout is saved as a new layout named after the agent
+  and its title (`<agent>: <title>`), never over one of yours; you choose when to switch to it. There is no hotkey.
+- **It is never an order and never applied by itself.** A look waits like an order's proposal (5 to 300 s, 45 by
+  default) and counts toward the proposals that may wait, one for each agent and kind, but never toward the dollar
+  limits, the hourly sum or the Agent Scorecard. PAUSE BOTS, CANCEL ALL and FLATTEN ALL clear it. `Auto-confirm in PAPER`
+  never applies one. No MCP token, automation-API token or webhook reaches the routes that apply, undo or read a look
+  (`GET /api/look-proposals/<id>`, `POST .../apply`, `POST .../undo`): they need the browser session. `get_proposals`
+  lists an agent's looks beside its orders, each row with its `kind`.
+- **Written down.** The Execution Log and `kerf-mcp-audit.jsonl` say which agent proposed it and who applied, rejected or
+  undid it. The sandbox at `/demo` answers the same two tools and routes.
+- **The MCP Inspector draws a JSON box for an argument that is a structure** (a theme, a layout) and says what the
+  schema says of it, with its keys and the ones that are needed, under the box; JSON that does not parse is refused on
+  the page with the parser's words, and every line names its argument ("theme is not valid JSON: ...", "coin is
+  required", and for a flag "must be true or false").
+
+### Themes
+
+- **Six built-in palettes and an illustrated Theme Pack (3 themes, free download).** The palettes are in Setup -> Workspace -> Appearance.
+  The pack is `KERF-Theme-Pack.zip`, a separate file on the release page and not a part of the binary: three looks with a
+  picture behind translucent panels, Sakura Day (light pastel), Night Cat (night lavender and mint) and Unbothered (black
+  with red and mint), under CC0-1.0. Copy a look's two files, `kerf-theme.toml` and its picture, into the config folder
+  and the desk repaints within about a second. Every text colour of the three keeps 4.5:1 or more against its panel over
+  every part of its picture, and the contrast audit the six palettes are held to finds nothing on them.
+- **The look of the desk is a text file.** `kerf-theme.toml`, next to the config. Setup -> Workspace -> Appearance lists the
+  default look and six starter palettes (Catppuccin Mocha, Tokyo Night, Gruvbox Dark, Nord, Rose Pine, Dracula), each with a
+  swatch. A click writes the palette to the file and every window of the desk repaints at once, with no restart; `Back to
+  default` puts the file away as `kerf-theme.toml.bak`. The six palettes also come as files in `examples/themes/`; their
+  licences (all MIT) are in `THIRD_PARTY_NOTICES.md`. Every colour of the desk is now one named token
+  (`ui/src/theme/tokens.css`), so a file can recolour the whole desk, the charts included.
+- **Saving the file in any editor repaints the desk within about a second,** in every window, charts included: every
+  colour of the desk and the chart, the fonts of numbers, labels and headings (Inter and JetBrains Mono, which the desk
+  ships, or fonts installed on the computer; sizes are kept between 80 % and 125 % of the desk's own), corner radii, the
+  gap between panels, the width, colour or two-colour gradient of panel borders, a background picture from the config
+  folder with dimming, and animations and price flashes off. The desk starts in its own look with no flash of the default.
+  A value that is wrong is left out, the Appearance card lists it with its line number, and the last good look stays.
+- **The file is untrusted text.** The core validates every value (bounds, names, a font is a list of plain names, an image is
+  a plain file name with the right first bytes, at most 8 MiB, the file at most 64 KiB) and sends the page only what passed;
+  the page applies colours and numbers as values, never as text of a style sheet.
+- **Guards.** A theme that would leave text under 3:1 on the main surfaces, or buy and sell colours that look alike, is
+  applied and the card names the pair. If a theme would leave the words of CANCEL ALL or FLATTEN ALL under 4.5:1, those two
+  buttons keep the desk's own colours. A theme whose primary colour (CONNECT WALLET, the logo, a switch that is on) looks like
+  its sell or buy colour, or whose focus colour is too faint, gets a note in the card's list.
+- **Four palettes changed their primary colour,** so that it is plainly told from FLATTEN ALL and from BUY (a distance of 0.13
+  or more in OKLab): Catppuccin Mocha Mauve -> Lavender, Nord Aurora purple (nord15) -> Frost (nord9), Rose Pine Rose -> Iris,
+  Gruvbox Dark bright aqua -> bright blue. Rose Pine's buy colour is one step lighter. The link chip's Lime dot keeps the
+  colour it had.
+- **Panel opacity and the blur behind the panels, off unless the file sets them.** `[panels] opacity` (0.5 to 1) makes
+  the panels' background translucent, so a background picture shows through, and `[background] blur_px` (0 to 24, with a
+  picture) blurs it. The blur needs the picture and an opacity below 1, and a gradient border is an opaque layer, so the
+  Appearance card says when a file asks for something that cannot be seen. A background picture is visible in the gaps
+  between the panels too.
+- **The desk keeps its own frame rate.** When a theme with those effects arrives the desk draws the panels opaque for a second
+  and counts its frames, puts the effects on, lets the browser settle for a second and counts for three. If it then runs under
+  40 frames a second where it ran at 40 or more, or loses more than a third of a rate that was already under 40, it switches the
+  effects off by itself, says so in a line under Setup -> Workspace -> Appearance and in one line of the page's log, and leaves
+  them off until the theme file changes. Measured on Linux in headless Chrome at 1920x1080 without a GPU (the browser draws in
+  software, load average 1.7), on the Clean and the Scalper workspaces over a picture: opacity alone costs nothing that shows
+  (60 frames a second at rest and in a chart drag, as with no effect); with a blur of 8 px the desk ran at 44 to 48 frames a
+  second at rest and 28 to 34 while the chart was dragged; with 24 px at 42 to 45 at rest and 25 to 31 in a drag. The check
+  judges the page at rest, so a machine that holds 40 with a blur can fall lower while the chart is dragged. The order book's
+  update, from the message to the frame that paints it, took a median of 45 to 46 ms with no effect, 44 to 45 ms with opacity, 51 to
+  59 ms with 8 px and 55 to 62 ms with 24 px.
+- **Routes (the desk's page only):** `GET`, `POST` and `DELETE /api/theme`, `GET /api/theme/background`.
+- **DOM ladder bars are held to 4.5:1 for the figures on them.** The traded-volume bars (45 %) and the depth bars behind
+  the bid and ask sizes (25 %) keep their strength in the default look. In a palette whose light text would not read on
+  them, on any state of a row (the best bid or ask, a row with an order of yours, a row under the pointer), they step
+  down to the largest strength that does: 12 % to 29 % for the volume bars and 12 % to 25 % for the depth bars in the
+  six starters, so a starter palette's bars are fainter in calm rows than before. That strength follows from the theme's
+  colours; it is not a key of the file.
+
+### Share mode and layout files
+
+- **Share mode hides what identifies you, so the screen can be shown.** The switch is the first row of Desk Health &
+  Guardrails; the key is `Alt+V` (a new action, "Share mode", under Navigation: the desk has 69 hotkey actions now: 66 in
+  1.2.2, the two proposal keys and this one), and the palette has "Turn share mode on / off". While it is on, a SHARE MODE chip stands in
+  the header. Every address, hash, account name and file path is dots, and so, by default, is every balance, equity, margin,
+  profit and loss, fee and size of yours, in the tables, tooltips, toasts, the log, the chart's labels and the title of the
+  window. Prices, the book, the tape, the chart and market names stay.
+- **What is hidden in the new places of this release:** the first characters of the MCP token (in Setup, in Connect your AI
+  and in the copy blocks), the folder of your user name in the config path and the program's path, the theme file's path, the
+  names of connected agents; the MCP Inspector hides the money and sizes of an answer by the name of the field and the
+  account's address wherever it stands. A Copy button still copies the real text, and nothing on the screen shows it. Order
+  numbers ("Order #1005", `oid 10023`) read as they are. The number fields of a stop's price, an order's price, the risk
+  amount and the size fields of Replay, Backtest and the risk box show dots until you click into them; settings in basis
+  points, seconds, counts or percent stay.
+- **On the chart,** a label of your own level (an order, a ladder step, a chased order, a Replay Paper order, the P&L a past
+  fill closed) is written the same way: its name and one part of dots (`BUY · •••`, `LADDER #2 · •••`, `CLOSED · •••`),
+  where a ladder step and a closed fill were dots alone. A level with no size (ENTRY LONG, SL, TP, a ladder's START and END,
+  an alert) keeps its name, and the price of every own level stays on the price axis. With share mode off the labels are as
+  they were.
+- **Show agent names.** A setting in the chip's panel, off by default. With it off an agent's name (an MCP client, the
+  source of a proposal) is dots like an account's. With it on, the names your agents gave themselves stay on screen (the
+  proposals notice and tab, the Agent Scorecard, the Execution Log, the MCP panels), but never as they came: an agent
+  chooses its own name, so control characters are taken out, an address, a hash, a path of this computer or a long run
+  of letters and digits that reads as a key inside it is written as dots, and a name longer than 32 characters is cut
+  with an ellipsis. Nothing else changes: balances, sizes, addresses, the names of your accounts and the labels of the
+  wallets you watch stay hidden, and a name that is also one of those stays hidden. With the setting off, every agent
+  name is dots, including one that a card cut at 40 characters and one that held an address.
+- **Options and a few edges.** `Hide balances, P&L and sizes` can be switched off (only who you are stays hidden, your
+  result stays visible); `Show a KERF label in the corner` adds a small "KERF - kerfdesk.app" mark (off by default; it and
+  Show agent names are kept in the browser). Share mode is not remembered: the desk starts with it off. It reaches pop-out windows (a window
+  opened from a desk that has it on starts with it on, and the windows of one desk follow each other). `share=1` in the
+  address of the page starts that page with it on (`share=identity`: amounts shown; `corner=1`: the label). CANCEL ALL,
+  FLATTEN ALL and placing an order work as always; the ticket's size field shows what you type while it has the focus and
+  dots otherwise. Like every desk key but `Ctrl+K`, `Alt+V` is silent while a text field has the focus; it is heard behind a
+  dialog and in a pop-out. While it is off, share mode costs nothing: the watcher and its timer are put in when it is
+  switched on and taken away when it is switched off.
+- **A layouts file holds an arrangement and nothing else.** The Layouts menu has `Export layouts...` and `Import layouts...`
+  beside `Manage layouts...`. Export is a dialog: tick what goes in (the screen as it is now and any saved layouts), `Include
+  my drawings` (price levels and notes of the markets the layouts name; R:R boxes and alert links stay out) and, when the
+  desk has a theme, `Include the theme`. The file is written from an allow-list (panels and their own settings, charts,
+  timeframes, studies, panel links, density, the tape's settings, the bottom panel, the order book, the market): never an
+  account, an address, a key, a path or a balance. A script goes by its name; its code is never in the file and never taken
+  from one. The dialog says what a layouts file never holds.
+- **Layouts remember more.** The density, the studies that are on, the panel links (which panels follow one market) and the
+  tape's grouping and whale size are part of a layout now, so a posted layout gives the same screen on another desk. Layouts
+  saved before apply as they did.
+- **Import reviews before it keeps.** It reads a file from a picker (the manager still takes a dropped file) and opens the
+  layouts manager on its review. A panel kind this KERF does not know is left out with its reason; scripts a file names are
+  listed as not taken; a layout whose workspace is deeper than 10 levels or has more than 120 parts, a file nested deeper
+  than 48 levels and a file with more than 200 layouts are refused with the reason. What is stored is the cleaned layout, not
+  the file's own object. Drawings and the theme of a file are applied only when ticked after the review shows them (the theme
+  through the core's own check, which keeps the old file as `kerf-theme.toml.bak`; a theme in a layout is the validated one,
+  without its image or its file's path).
+- **Desk Health & Guardrails is at most 62 % of the window tall** and scrolls inside itself (on a 720 px window thirteen rows
+  lay over the bottom panel's tabs).
+
+### The first start
+
+- **The live PAPER desk at once, with no dialog.** A desk with no account, no agent key and never welcomed before shows
+  the desk itself: the Connect Wallet wizard does not open over it. The lime CONNECT WALLET chip in the top bar is the
+  one way in to a wallet. It happens once.
+- **On BTC, in the CLEAN workspace.** A desk with no market picked opens on BTC, not on `xyz:NVDA`: the market a newcomer
+  looks for first, with the deepest book, alive round the clock, and nothing of HIP-3 on the first screen. A venue without BTC
+  falls to ETH, then `xyz:NVDA` and `xyz:XYZ100`; the market list opens on the Crypto tab with the HIP-3 tab and its counts
+  beside it; a market you pick is never changed by the desk. When nothing of yours is saved yet the first start also puts the
+  desk on the CLEAN workspace (the chart large, the order entry, the book and the positions); a saved workspace, or any page
+  that is not the factory page, is never touched, and the CLEAN switch in the bar leaves it in one click. The sandbox of
+  `/demo` opens on BTC too (`?coin=` asks for another market) and keeps its own first screen.
+- **The market search finds every class.** While the search field has text it looks in every class (BTC is found from the
+  HIP-3 tab); no class tab is lit then and their counts stay as they were; a class pressed after typing narrows the search to
+  it, and clearing the text returns to the tab.
+- **LIVE has one door.** The top bar's LIVE opens the Connect Wallet wizard while the wallet or the trading agent is
+  missing (its tooltip says "Click to connect your wallet" or "Click to approve the trading agent"), and so does the
+  palette's Unlock Live Mode while the mainnet lock is closed (its row says where it goes). The wizard stays open after
+  the two approvals on a PAPER desk: its step Connected has `Go LIVE` and `Done`, and a line that says what Go LIVE
+  opens (the last check, the next step of the same window: your account and limits, two ticks and the word LIVE) and
+  that the trading key can place and cancel orders, never withdraw. A desk that is LIVE already still closes it. The
+  fee's signature card says the most you approve from the desk's own number ("at most 0.5 bps"), or that the rate is not
+  known yet.
+- **A first order says what it does.** Until the session has its first order, the line under the Smart Maker button of a
+  PAPER desk says "Press the button: a simulated order, nothing is sent." (a LIVE desk has no such line); Market Pulse says
+  "Waiting for the first samples..." with a one-line hint instead of a bare fragment. The terms of the first screen have a
+  hover explanation (Cross and Isolated, Tick / Lot / Max, Mark - Oracle, Spread, depth within 10 bps, funding of the same
+  asset elsewhere, Margin, Perp pulse, the Feeds & MCP tab, HIP-3 Guard, OBI and VPIN in the chart legend, and the execution
+  log's Engine, Action, Order / event, Decide and Sign columns); the empty log says what a markout is.
+- **A first start explains its waiting states.** The empty Basket tab says what a basket is and offers `Name the first
+  market`. The market list says what the core says of a list that is not whole: "Still reading the xyz dex.", and under
+  the HIP-3 class "xyz: not loaded yet, retrying", or, once the core has given up, "xyz: not loaded - Refresh Markets
+  reads it again" (that sentence wraps where the list is narrow).
+- **`kerf --help` says how to start.** It begins with "run `kerf` with nothing after it" (PAPER mode, nothing is sent to the
+  exchange), lists the commands a person uses and leaves out four testnet and development commands, `bench`,
+  `approve-agent`, `approve-builder-fee` and `verify-builder`: they still run, the foot of the help names them, and
+  `docs/commands.md` describes them. The `--config` option is a shorter paragraph, and the `--mcp` option says that an agent
+  can propose an order that a person confirms on the desk and that no tool places one.
+- **A market that is still loading is not a warning.** In the first seconds after the start the terminal says at INFO
+  that a market has not shown its first book yet; a market that had data and lost it, or one still silent after 15 s,
+  warns ("WARN <market>: market data stale - passive engines paused").
+- **Two chips and a tooltip.** The ticket's Shield chip of a fresh desk says "Shield BOOK ONLY" (grey) in place of "Shield NO FEEDS": with
+  the reference feeds off the Shield reads the Hyperliquid book alone and its rules cannot fire; a feed that was on and went
+  down keeps "DEGRADED (feed down)" in amber. Perp Pulse without the read-only feeds is one short line, "Compare with other
+  venues  Turn on", and the control opens Setup at the switch. The tooltip of the builder address in Setup points to
+  `docs/fees.md` instead of the README.
+
+### What looks different after the upgrade
+
+A settings folder that 1.2.2 used keeps what it showed; a new one starts quieter. The first four bullets are the ones to
+know before you open the desk.
+
+- **Pro metrics: a switch.** The imbalance and VPIN strip under the order book card's title (OBI, VPIN, the bucket count
+  and the ABS badge), the OBI and VPIN readout in the chart's legend and the reference quotes (`Reference`, `HL vs Ref
+  (bps)`) are behind a `Pro metrics` switch: Setup -> Workspace -> Pro metrics, or `Toggle Pro metrics` in the command
+  palette. A desk whose settings folder was used before starts with it on, so an upgrade takes no number away. A new
+  settings folder starts with it off. Off, the readouts are not drawn and take no room (the order book gets their rows),
+  and the switch works at once, with no reload. It changes what is on screen only: the core computes the same numbers,
+  and the Toxicity Guard, the rules and the alerts that name OBI or VPIN keep their words. The `REF-FEEDS: ON` badge and
+  the reference tags on the chart are not behind it, because they say that the desk reads other venues. The sandbox at
+  `/demo` starts with it on.
+- **The Execution Log can open on `Orders and fills`.** A new settings folder opens it on the lines of an order's life
+  (place, modify, cancel, close, stop, protect, ladder, entry, flatten, copy and the rest), the fills, every line that
+  failed or was refused, and the emergency lines. A strip over the table switches to `Everything` and says how many lines
+  the view leaves out ("12 more lines hidden - show all"). A desk whose settings folder was used before keeps showing
+  everything, and a choice you make is kept. The Alerts tab and the toasts are not touched.
+- **The last check before mainnet LIVE is the last step of the Connect Wallet window, not a dialog of its own.** It shows
+  the wallet and what it has available and the limits in force, each with an `Open` link to its setting, and wants two
+  ticks and the typed word `LIVE`; its button, `Unlock & Go LIVE`, stays off until all three are there. `Go LIVE` on the
+  Connected step walks on to it. The header's LIVE and the palette's Unlock Live Mode take a desk that is connected
+  already straight to it, with no Setup in between, and Setup's `Unlock & Go Live on Mainnet` button opens the same step
+  over Setup. The Advanced switch `Mainnet LIVE lock` opens it too, to open the lock and leave the desk in PAPER (the
+  button then says `Unlock`). PAPER stays the default, nothing is sent before the two ticks and the word, Enter never
+  answers it, and `Esc` and `Cancel` change nothing. The words of the check are the ones the dialog had.
+- **The text is a pixel larger, in two fonts the desk ships.** Inter for text and JetBrains Mono for numbers are in the
+  program and served by the desk itself (variable fonts, SIL Open Font License 1.1, 189 KB in all, which is what the
+  program grows by). The layout does not depend on which fonts a machine has, the page loads no font from outside, and
+  the first paint waits up to 1.5 s for them so that nothing swaps or jumps. The licences are in
+  `THIRD_PARTY_NOTICES.md`. Sizes are six roles now, not pixels written where they are used: caption 10 px (capitals
+  only), read 11 px (body text, hints, table values and buttons), value 12 px, title 13 px and two large sizes, 15 and
+  20 px. What was 10 px body text is 11 px, so most of the desk reads a pixel larger. The Connect Wallet wizard keeps
+  its prose at 12 px, and the charts' own labels on the canvas stay at 10, 9 and 8.5 px. A theme still chooses the
+  families and a size within 80 % to 125 % of the desk's own. A test fails on any text size outside the six roles.
+- **A position's close buttons are on its row.** The row in the Positions tab is one line of six controls, each 24 px
+  high: `Close` (the whole position, outlined in red), `50%`, `Move SL` (`Set SL` while no stop rests), `BE`, `Protect`
+  and `More`. The `More` popover holds the rest of what stood on the row's other lines: the `25%` and `75%` closes,
+  `Chase Exit` with its `+IOC` switch, `Reverse`, `Keep stop` and the switch that makes the chart's 25 % and 50 %
+  buttons close at market. Every action sends what it sent and asks what it asked; the 25 % and 75 % closes, Chase Exit
+  and Reverse are two clicks now, where they were one. It was five lines of twelve controls, 16 px high. From three open
+  positions each position is one line (market, side, size, P&L and its stop); a click on the line, or Enter or Space on
+  its chevron, opens the details (entry, mark with the liquidation price, notional with margin, realized P&L, ADL rank
+  and the exchange stop), which stay open while the tab is on screen. Where the panel is too narrow for the table the
+  actions stand on a line under the numbers, and in a narrower one each position is a card. The table's heads are
+  `Actions` and `P&L`. The order book card has one `Close 100%` button, with `Cancel chase` beside it while a Chase Exit
+  works, where it had 25, 50, 75 and 100 %, Chase Exit and `+IOC`. With six positions open, at least four are in view
+  with their Close at 1366x768 on the classic page; none were before (measured on the simulated desk).
+- **The task cards stand whole.** The tasks under the chart's order entry and in a workspace ticket (CLEAN, SCALPER and
+  ORDERFLOW) are measured in whole pixels and drawn as whole cards in a box of their own, with a row under it that says
+  `+N more tasks` (a press brings the next card to the top) or `Back to the first task`. In a workspace ticket they
+  stand above the MARGIN / FEES foot, which never covers one.
+- **The order ticket keeps its BUY / SELL button and its Size field at every height of its frame.** The rule is the same
+  in the CLEAN, SCALPER and ORDERFLOW tickets, and it is measured on the page, not set by a window size: the tasks give
+  way first. Where the form needs the room for its whole Amount group (the Size field with its quick sizes), the box of
+  cards folds to a row such as `2 tasks`, which opens on a press (with four tasks it folds at 1280x720 in all three
+  workspaces); in a frame too short for the Size field beside the foot the tasks are not drawn in the ticket at all.
+  Then the form scrolls and its lower edge fades over 8 px, so that a row it cuts does not look hidden. Last, the foot
+  drops only the line under the button that says where the order goes. The button is whole and can be pressed in every
+  frame from 240 px of height up (the heights tested, each with no task, one and four), and the Size field is whole, if
+  need be by scrolling the form to it. The row of tasks stays open or folded until it is pressed. On the classic page at
+  1280x720 the desk's banner (the view-only one) leaves the SIZE field in the order entry.
+
+### The tape, the recording and the chart
+
+- **TAPE by aggressor.** The prints of one aggressor at one moment are one row now (`Aggressor`, the new default; `Trade`
+  keeps one row for every print). A grouped row shows the average price and how wide the sweep was, the number of fills
+  (x5; a row of one fill says x1), the summed size and the notional; the large mark and the `Min` filter read the row's total.
+  The delta, the 1 and 5 minute windows and the 200 prints the desk keeps are the same in both views, and the choice is kept
+  in the browser. The core marks each print with a per-run salted hash of its taker, never the address, so the plain tape
+  shows no address of anyone; a core of 1.2.2 sends none and the page shows one row per print.
+- **The recording can be 20 GiB.** Setup -> Workspace -> Market data recording chooses the size of the ring for each
+  network: 64 MiB (as before, the default), 1, 2, 5, 10 or 20 GiB (`[recording] mainnet_gb` / `testnet_gb` in `kerf.toml`,
+  which keep the name they were first written with), taken up at once with no restart. It says what the size holds (about
+  20 days of one busy market such as BTC at 2 GiB; BTC adds about 101 MiB a day), the free space of the drive, and refuses
+  a size the drive cannot hold (the desk keeps 2 GiB free, or a twentieth of the ring when that is more). Lowering the
+  size says what goes before anything is deleted and asks for a confirm. The ring is counted in powers of two, so the
+  sizes are said in MiB and GiB everywhere: in Setup, in the core's own refusals, in the docs and on the site. Charts,
+  heatmap, footprint, volume profile, Bar Replay trades and the recording status read only the part of the ring they ask
+  for (a small `.idx` summary beside each segment), so they stay fast on a 20 GB ring; a 1.2.2 recording opens as it is.
+  `GET /api/record/status` carries more fields; `POST /api/record/size` sets the size.
+- **The REC chip.** It counts in GiB from a ring of 1 GiB or more ("REC 1.4/2 GiB"). A full ring is how a recording of a
+  fixed size works, so it is a neutral chip that says how much history the ring keeps ("REC 3.2 d"); amber and red are
+  for dropped records, a recorder error and a recorder that stopped. A full ring does not count on the Desk Health
+  button.
+- **A chart that has nothing to show says why.** A market with no candles in the window (a testnet market nobody traded)
+  says "No trades on <market> in this window (MAINNET/TESTNET)." The first candle that prints fills the chart. While
+  candles load, the note says what the chart waits for and, after about 8 s, that it is taking longer than usual and
+  what to check. When candles do not arrive (the exchange refused, the download failed, or nothing came within 10 s) the
+  chart says why and offers Retry; a late answer replaces the error. Changing the market or the timeframe goes back to
+  loading and never shows the state of the one before. The same on further charts, spread charts and Bar Replay.
+  `candles_init` carries `history` (`loading`, `ready` or `failed`) and `error`.
+- **Latency is worded for the network a desk is on.** 250 to 400 ms to Hyperliquid is normal outside Asia and is neutral
+  now. The header connection and the ORDER ENTRY badge say "High RTT" in amber from 600 ms and "Slow" from 1000 ms, with the
+  figure that made the link slow (they turned amber at about 300 ms before). It warns and blocks nothing.
+- **Order book and DOM** say "No bids", "No asks" or "No book yet" in the blank half of a market with one side or none.
+
+### Top traders: the best by result, opt-in
+
+- **Off until you switch it on, and what it then contacts.** Top traders follows the best traders of Hyperliquid's
+  leaderboard by profit. It is switched on in Setup, in the Top view of X-Ray or with the chart's Top button (each opens
+  the same dialog, which names the host and asks first) or with `--allow-top-traders`, which wins over the switch; the
+  choice is `top_traders` in `kerf.toml`. Switching it off is one click that asks nothing. While it is on the desk
+  contacts one more host, `stats-data.hyperliquid.xyz`, for one public file,
+  `https://stats-data.hyperliquid.xyz/Mainnet/leaderboard`. That file is not part of Hyperliquid's documented API, and
+  Hyperliquid can change or remove it without notice. It is about 39 MB, made once an hour; the desk asks for it every
+  20 minutes as a conditional request, so a download happens about once an hour and a request for an unchanged file
+  costs a few hundred bytes. Nothing of yours goes with the request: no key, no address, no cookie. The host has a gate
+  of its own (`check_leaderboard_url`: that one address, `https` only, no redirect followed); the two-host allow-list is
+  unchanged. Setup's connections card, the diagnostics that `Copy diagnostics` gathers and `hello.zero_trust` name the
+  host while it is on.
+- **Live fills use Hyperliquid's stream, inside an allowance that other programs share.** Once Top traders is on, 4 of
+  the followed traders are also followed over Hyperliquid's public `userFills` stream, on a WebSocket of its own to the
+  API host the desk already uses (the setting `live_max`, 0 to 8, says how many). A change is then listed within a
+  fraction of a second at the fill's own price, and the next read does not list it again. Hyperliquid lets one IP
+  address hold 10 unique users across user streams, and that allowance is shared with the person's other programs on the
+  same address (a bot of their own, another tool), which the desk cannot see. So the desk counts its own accounts first
+  and by default keeps at least three places free for the others: one desk follows 4 traders live and leaves 5 places,
+  two desks 4 and 4. Asking for 5 to 8 is allowed and is warned about, with what it leaves ("Other programs on this IP
+  address will have 1 streamed account left."): one place is then kept, and one desk gets 8 streams, two desks 7. A desk
+  that starts takes its place from the streams at once, and with three desks running there is no connection to spare for
+  the streams, so the traders are polled. If Hyperliquid refuses a subscription, answers HTTP 429 or the stream keeps
+  dropping, every stream is given up and the traders are read by polling instead, inside the same budget. The reason is
+  shown, and the next try is 10 minutes later, then 20, 40 and 60. A flood of fills passes a bounded queue that drops
+  the oldest and counts them, and it waits behind CANCEL ALL, the exchange's answers and the account's own fills. `Live
+  fills` can be switched off alone. In the Top view a status line under the strip says what the desk says of the streams
+  (for example "4 of 4 live (the setting); the rest are read every 60 s: the exchange allows 10 streamed accounts per IP and
+  this desk uses 5."), as the desk wrote it, with their state as a badge (LIVE, CONNECTING, IDLE, FALLBACK, UNAVAILABLE, OFF).
+  It opens a dialog with the switch `Live fills` and `Live streams: up to`, 0 to 8 (0 reads "none: every trader is read
+  once a minute"). A pick of 5 to 8 is not sent at once: the dialog first shows what it will leave other programs on the
+  address, with the sentence the desk will report, and one press confirms it. The warning the desk reports for a setting above
+  4 stays on screen under the status line, and a refusal of the desk is shown under the control.
+- **What it shows.** The traders at the top of the leaderboard by profit over a day, a week (the default), a month or all
+  time (20 by default, 1 to 50), and their open positions: market, side, size, entry, liquidation price, unrealized P&L
+  and leverage. What they do with them is listed: a position opened, increased, reduced, closed or flipped. Each change is
+  announced as an alert of the X-Ray kind (at most 6 a minute, 3 a minute per trader, the rest counted and said once in a
+  line) and drawn on the chart of the market on screen as an entry and a liquidation line. An account is ranked only with
+  a profit in the window, $10,000 or more in it and some trading in the last month. A name that reads like an e-mail
+  address is not shown.
+- **The Top view of X-Ray.** `Top` stands beside `Tape` and `Wallets` in the X-Ray card. A strip shows the state (OFF,
+  LOADING, OK, STALE, NO DATA, NOT ON TESTNET), the window (24H, 7D, 30D, ALL), how many traders to follow, the alerts,
+  Refresh and Switch off, and what it costs in one line. The traders are rows of two lines: rank, name (a tag of yours first,
+  then the account's own name or the short address), result and return in the window, the two largest positions and the age of
+  the read. A row opens to every position with its liquidation price and the distance to it, the leverage, cross or isolated,
+  and the buttons Open dossier and Add to Watchlist. There is a filter for the market on screen and for a side, a sort (rank,
+  result, exposure, size on the market) and a second list, Changes, newest first with a badge for each kind. Each state has
+  its own words: off says what it is and what switching it on does and names the host; loading says the file is about 39 MB
+  and the first ranking takes up to about 20 seconds; no data gives the desk's reason, the time of the last good read and the
+  next try; stale dims the table under a banner that says why and from when; testnet says it is not there. In share mode the
+  addresses are dots, and the traders' own names and the figures of other people stay.
+- **Marks and fills in the list.** A trader followed live has a LIVE mark with the age of the last message of its stream; a
+  trader that is only polled shows the age of its read. A change that came from a fill shows the exchange's own words ("Open
+  Long", "Close Short"), the time of the fill and how many fills it sums.
+- **On the chart and in the log.** The `Top` button of the chart's overlays (off by default) draws a line at each entry and a
+  dashed line at each liquidation price of the ten best ranks on the market on screen, with the rank and name; lines closer
+  than 5 bps are one line that says how many. With Top traders off, the first press asks with the same dialog. An alert of a
+  top trader is captioned as an X-Ray alert, and its line in the Execution Log, opened, links to the trader's row.
+- **One dialog asks first.** In the Top view, in Setup -> Feeds & MCP and from the chart's Top button. It names
+  `stats-data.hyperliquid.xyz`, says the file is Hyperliquid's own leaderboard but not part of its documented API, that what is
+  sent is a plain GET of that one file (no key, no address, no cookie, nothing about you), what it costs (40 request weight a
+  minute of the 1,200), that with Live fills on, which is the default, the desk also holds one more WebSocket connection to
+  Hyperliquid with a few public subscriptions, and that it can be switched off at any time. Nothing is requested before the
+  confirm, and the focus starts on Cancel. Setup's connections card names the host while it is on.
+- **A request budget of its own.** The positions are read one account at a time, 3 seconds apart: 40 of the IP address's
+  1,200 weight a minute for 20 traders and for 50 (20 traders are each read once a minute, 50 once in 2.5 minutes),
+  counted in the same meter as trading. A read is skipped while the process's minute is above 800 of 1,200, and paused
+  after any HTTP 429. Only the validator dex is read, only on mainnet, only by the desk on screen.
+- **When the file cannot be used** (the host cannot be reached, the file changes shape or passes 80 MiB), Top traders
+  says "no data", names the reason and the time of the last good read, and asks again after 2 minutes, then 4, 8 and so
+  on up to an hour. The ranking last read stays for up to 6 hours, marked stale. Nothing else of the desk is affected.
+- **Settings and routes.** `kerf-top-traders.json` next to the config holds the count, the window, the alerts, live
+  fills and how many are live (`live_max`: 4 unless chosen, and a file that does not have the key reads 4; anything but
+  a whole number from 0 to 8 is refused and changes nothing; 0 follows none live). `GET /api/top-traders`, `POST
+  /api/top-traders/config` and `GET` / `POST /api/top-traders/switch` (the switch needs `consent`) are routes of the
+  desk's page only.
+- **Measured,** on Linux, on a PAPER desk with mainnet public data and no key, with a release build. On a machine busy
+  with other jobs (load average 24 to 72) the leaderboard (47,744 rows, 39.0 MB) was read and parsed in 16.4 s, the 20
+  traders were listed after about 20 s and all 20 positions were read after about 75 s. Then there were 19 to 20 position
+  reads and 38 to 40 weight a minute, with no HTTP 429. A run of 5 minutes with live fills (load 11 to 22) had 8
+  streams acknowledged (the room was then 8; the default is 4 now), 900 fills and 80 events made from fills, none
+  repeated, none dropped, no disconnect, and the position reads stayed at 38 to 40 weight a minute with the streams on
+  and off. Windows was not measured.
+
+### Market data, the start and the order paths
+
+- **Market data from a stream Hyperliquid documents.** The contexts of every market on every dex (mark, oracle, mid,
+  funding, open interest, volume, the previous day's price, and how fresh they are) come from one subscription, `pac` (a
+  snapshot, then what changed every few seconds), instead of one `assetCtxs` subscription per dex, which Hyperliquid's
+  WebSocket documentation does not list. When no frame of `pac` comes for a minute the desk reads the contexts over REST
+  once a minute until it speaks again. `assetCtxs` is still asked for as an optional extra: from it the desk takes only
+  the premium and the impact prices (the radar's premium column and the thin-book impact width), never a price, a
+  funding rate or the freshness of data. If Hyperliquid removes it nothing breaks: kerf.log says once that premium and
+  impact prices now come only from followed markets and REST reads, and those columns go blank for markets the desk does
+  not follow.
+- **The markets load in parallel at the start.** The desk reads the dex list, the main dex (BTC is among its markets)
+  and the account's fee rates at the same time, shows the main dex and BTC's book the moment they are in, and lets the
+  HIP-3 dexes and the spot markets join the list as they arrive, at most eight dexes at a time. The list is the same as
+  the sequential read made, the requests and their weight against the exchange's request budget are the ones a start
+  always made (at most 300 of 1,200 in the first minute, as before), and Refresh Markets reads in parallel the same way.
+  A dex that does not answer is named in the market list's note ("Still reading the xyz dex"; the HIP-3 class lists it
+  as not loaded), left out, and asked for again after 3, 10 and 30 seconds without holding the others back; after that
+  Refresh Markets reads it again. Measured on Linux, release builds in PAPER, five fresh starts of each build one after
+  the other, on a machine busy with other jobs (load average 6 to 8). The prices were in the market list after a median
+  of 0.78 s (0.75 to 1.14 s) where the earlier build took 3.45 s (2.70 to 3.60 s). The first rows of the order book came
+  after 1.23 s (3.75 s before) and the first live tick after 1.39 s (4.06 s before). A second pair of runs, at load 10
+  to 17, gave 1.23 s against 3.98 s for the prices. Windows was not measured.
+- **The desk keeps at most four idle connections to Hyperliquid.** The parallel start needs about ten connections at
+  once, and the exchange speaks HTTP/1.1 only, so each read in flight together is a connection of its own. Four stay
+  idle and the rest of a burst is closed as it comes back. The start is no slower (five starts of each setting,
+  interleaved, on Linux with release builds at a load average of 10 to 17: the prices after a median of 1.12 s with four
+  kept, 1.26 s with every one kept). A desk holds 7 connections once it has started (its 3 WebSockets and at most 4 idle
+  HTTP ones), three desks 21, where an unbounded pool held about 39 to 45. Hyperliquid's limit of 10 connections per IP
+  address is for WebSockets, so the 9 that three desks hold are as they were.
+- **Ordinary orders carry an expiry in LIVE.** An order sent with `expiresAfter` is refused by Hyperliquid if it arrives
+  later than that after it was signed, so a request held up in a queue cannot fill at a price the desk chose a minute
+  ago (a PAPER desk sends nothing, so it has none). Tickets, Smart Maker quotes and modifies, ladder rungs, TWAP and
+  iceberg slices, entries and copies that open now carry 30 s in Hyperliquid's own time (`expires_after_s` in
+  `kerf.toml`, 0 turns it off). Cancels, CANCEL ALL, closes of any kind (reduce-only, or an order that reduces the
+  position it meets), stops, FLATTEN ALL, the guard, carry and pair legs and leverage updates never carry one. A late
+  order is refused with its own reason (`KERF expiry: ... not sent again by the desk`); two such refusals in a row
+  switch the expiry off for the session and the log says so once: Hyperliquid documents that an action canceled for a
+  stale `expiresAfter` consumes 5x the usual address-based rate limit, and the desk does not go on spending it. No
+  expiry is sent when the exchange's clock has not been measured lately or differs from this machine's by more than 5 s.
+- **PAPER starts on mainnet market data.** A double click, `kerf run` and `kerf run --headless` without `--network` come
+  up in PAPER on mainnet whatever the network last picked in the header or `network` in `kerf.toml` say. `--network
+  testnet` still gives PAPER on testnet; switching the header in a running desk still works for that session; a LIVE
+  start follows `network` in `kerf.toml` and is still refused when the header disagrees. `kerf.log` says in one line
+  where PAPER market data comes from.
+- **A dead start market is traded away for BTC.** The default is BTC now (see "The first start"). If the market a desk
+  comes up on is not BTC (BTC is not listed) and, a few seconds after its book answered, has no bid or no ask, a spread
+  of 1,000 bps or more, or an empty candle history, the desk opens BTC and says why in the execution log and `kerf.log`
+  (`start market xyz:NVDA has no two-sided book on testnet: opened BTC`). At the start only, once; it never moves a
+  market you picked.
+- **`SIGHUP` re-reads the theme and the settings that Setup changes live (Linux and macOS).** `kill -HUP <pid>`, or
+  `ExecReload=/bin/kill -HUP $MAINPID` in a service, makes the running desk read `kerf-theme.toml` and `kerf.toml`
+  again: the theme at once, and from `kerf.toml` what Setup also changes in the running desk, by the same calls. These
+  are Keep Awake, the system notifications, the Guard's settings (the Guard may refuse them), a recording size that
+  drops no recorded history, and the two switches that let the desk read from an outside host, the reference feeds and
+  Top traders, but only when the file turns one off (the gate of the host shuts at once and its readers stop at the next
+  tick; not while `--allow-reference-feeds` or `--allow-top-traders` holds it on, which is named). A file that turns one
+  on is not the consent the desk asks for in Setup: the log names it and nothing new is read. Top traders' own settings
+  are in `kerf-top-traders.json`, which a reload does not read. The keys that need a restart (the address, the network,
+  PAPER or LIVE, the mainnet LIVE latch, the accounts and their keys, the builder, the markets to load, the order
+  expiry, what the window does) are named in the log, each with its reason. The file is read and never written, a file
+  that cannot be read changes nothing and is said, and a signal never switches PAPER and LIVE or the network. A desk
+  whose terminal has gone (a closed window, a dropped ssh session) stops on `SIGHUP` the way Ctrl+C stops it; a desk
+  started without a terminal (a service, `nohup`) always reloads. Windows has no such signal.
+
+### Fixed
+
+- **Brackets.** A cancel that reaches the exchange before its order no longer leaves a reduce-only stop or take-profit
+  untracked.
+- **Copying.** A copied close that Hyperliquid refuses with HTTP 429, or the desk's rate guard holds back, is sent again
+  until it fills, the position is gone or 60 s have passed since the leader closed.
+- **Orders.** An order whose price or size is zero, missing or out of range is refused before it is signed, in every
+  mode.
+- **Margin.** Margin estimates (the order ticket, the order plan, `$ Risk Sizing`, the size buttons, pairs) use the
+  leverage the exchange names for the account; until it is read they say `leverage unread`.
+- **Cash & Carry.** The perp's leverage is asked for after 3 s, 6 s, 12 s, 24 s, 48 s and then once a minute while the
+  exchange does not answer.
+- **Setup and dialogs.** Setup, the command palette, Desk Health, the Execution scorecard, the leverage popover, the
+  market list and the chart's Tools and Draw menus take the keyboard when they open, keep Tab inside them and give it
+  back to their button on Esc.
+- **CANCEL ALL and FLATTEN ALL** stay in reach while any dialog is open (the veil is cut open over them and Tab reaches
+  them), and the pop-out windows where orders are sent carry the pair in their header.
+- **One press, one request.** CANCEL ALL, FLATTEN ALL (its second click too), BUY / SELL, the stuck-exit banner's
+  buttons, the risk box's execute, the account switch, Refresh on the markets, the Shield's Resume and a dialog's
+  confirm button send one request however fast they are pressed.
+- **Focus.** Every control the keyboard reaches wears one 2 px ring in the look's focus colour, held to 3:1 on its
+  surfaces in every palette; a button that waits keeps the focus.
+- **Text size.** No text on the page is under 10 px; only the chart's own labels on its canvas (9 and 8.5 px) are
+  smaller.
+- **Fonts.** The layout holds with Inter and JetBrains Mono: the ticket's capsules, the tab strips, the Positions table,
+  the TAPE filter row, the Book impact sizes, the Edge Radar and the X-Ray's intent filters keep every word whole.
+- **Long names and narrow panels.** A long HIP-3 market name is cut in the middle, with the whole name on hover, where
+  it shares a row with controls; a refused order's message stands above the MARGIN / RISK / FEES summary; Market Pulse's
+  readings wrap; a table narrower than 1240 px leaves out columns instead of scrolling sideways.
+- **Stale data** is one card on a solid surface at the top of the ladder, and a field that does not apply dims its input
+  only.
+- **Tab strips.** The bottom panel's strip keeps its last button, and Rules and News stay out of More at 1920 px with
+  the PROPOSALS tab.
+- **Contrast.** Realized P&L, the imbalance figures over the book's bar, the DOM ladder's figures over its bars, the red
+  price of a large print, the Analytics calendar's days, the counts of the market classes and the hotkeys window's
+  descriptions read at 4.5:1 or better.
+- **Chart.** The first label of the time axis is not cut at the left edge, the TradingView credit reads at 4.5:1 in a
+  strip under the volume bars, and the arrow tags of a level off the range stand under the legend and above the credit.
+- **LIVE check.** The ticks, the word LIVE, `Back` and `Go LIVE` are in view together at 1280x720.
+- **Alerts.** Auto, Up, Down and Set alert share one row, so Set alert stays in reach under a banner.
+- **Buttons and columns.** A button that waits says "Sending..." without looking disabled; the execution log's TIME,
+  Action and RESULT columns fit their text; the Order Book header keeps the market's name whole; the proposal notice
+  shows both key caps or neither.
+- **Setup.** A limit typed in Agent proposals and confirmed with Enter is saved once; the Scripts tab says once that the
+  desk cannot be reached.
+- **Smaller.** The Accounts window's Refresh keeps the keyboard focus; with Pro metrics off the order book's head closes
+  up; the X-Ray dossier's Mirror and Fade buttons stand clear of the entry price; the ABS badge stands clear of the
+  price; four cut texts carry a tooltip; the site's hero buttons wrap onto a second row at 640 to 1023 px.
+
+### Polish
+
+- **Control heights.** Every button, field, segmented control, list control and clicked chip has a height from one scale
+  (32 px, 30 in compact density, 24 px and 20 px); tick-boxes, switches and small segments are 24 px rows and the
+  chart's scale-bar buttons 28 x 24 px. On the classic page at 1366x768 the controls have two heights (24 and 32 px)
+  where they had five.
+- **One list control.** A button that opens a themed list with a menu's keys replaces the browser's own select in 15
+  places.
+- **Top bar.** 6 px between the islands and 10 px at its edges; the PAPER / LIVE group, the account button, CANCEL ALL,
+  FLATTEN ALL and the icon buttons are one height (32 px); a confirm button is as wide as its question from the first
+  click.
+- **Dialogs.** The veil of every dialog is 80 % of the look's scrim colour; behind it CANCEL ALL and FLATTEN ALL are two
+  openings of their own size with their rings drawn inside.
+- **Setup -> Account & Mode** has one card for getting in: the Connect Wallet wizard's button, with the browser wallet
+  and the pasted public address folded under "Without the wizard: a browser wallet or a public address"; the fold is
+  open where no wallet can be reached (the sandbox).
+- **The sandbox** says it is a sandbox in the chip in the top bar and on at most one simulated figure of a screen; a
+  pop-out carries the same small SANDBOX chip.
+- **Chart and panels.** The ORDERFLOW chart says where the recording starts on its info line ("recorded from 04:18");
+  Market Pulse's trace is the quiet grey with only the last value bright; the Alerts hint about the price field is the
+  button's tooltip; a banner under the top bar is 25 px high, 33 px with its button; Open in TV is a disabled button,
+  with the reason in its tooltip, where the selected market has no TradingView chart.
+- **Words.** A FILL line is white on a sell too, the word BUY or SELL of a log line carries the side colour, the X-Ray
+  footer reads "Using 120 of 200 a minute, 0 waiting, 28 read, 0 rate-limited", and the note that this desk runs in a
+  browser tab is one neutral sentence in Setup's Workspace tab.
+
+### Known limits
+
+- **Copying: followers.** At most 2 followers copy at once (three desks in one process, a leader and 2 followers; each
+  desk holds 3 of the 10 WebSockets Hyperliquid allows an IP address). A copy with more followers switched on is refused
+  at Start copying.
+- **Copying: opens.** A copied open that is refused with HTTP 429 is not tried again; its log line says so.
+- **Fills of a proposal** are attributed by the task of the session (engine ids restart at every start) and, for a limit
+  order, by its client order id. After a restart the history, the fill totals and the shadow prices of finished
+  proposals are kept, but new fills of an old proposal are not attributed, a markout that arrives after the desk stopped
+  is lost, and a shadow horizon that fell due while the desk was off stays a dash.
+- **Agent Scorecard.** A close by your hand, a rule or another agent is not valued (it is counted as "Closed
+  elsewhere"), and the scorecard holds the last 300 finished proposals.
+- **Pop-out windows** show no proposal notice and do not hear `Ctrl+Alt+O` / `Ctrl+Alt+I`; the notice and the keys
+  belong to the desk page.
+- **The chart library's axis font** is not themable.
+- **Expired orders.** Hyperliquid does not document the words of its refusal of an expired order. The acceptance
+  run saw one: a cancel signed with an expiry in the past was answered HTTP 200 with `Action already expired` and counted
+  5 requests against the address. The desk takes a refusal that says "expire" or "stale" (and not "agent" or "wallet")
+  for it; one worded otherwise is still refused by the exchange, and only the desk's own explanation and the count toward
+  switching the expiry off are missed. Whether that extra cost is counted for each order of a batch or once was not
+  tried.
+- **A LIVE start is a heavy minute.** With an account, the first minute of a LIVE desk used about 1,030 of the 1,200
+  request weight Hyperliquid allows an IP address (a PAPER start: at most 300), and the desk's own count passed 1,200
+  once in the acceptance run with no HTTP 429. The count holds back only the reads that can wait (open orders of
+  every dex, fee tier, history, Top traders); an order, a cancel and what they need are never held.
+- **Top traders: a shared allowance.** Hyperliquid lets one IP address hold 10 unique users across user streams, shared
+  with the person's other programs, which the desk cannot see. It counts its own accounts and by default keeps three
+  places free (one place only at a `live_max` of 5 to 8, a choice it warns about); if the others hold more, a refused
+  subscription turns every live stream off for at least 10 minutes. At a `live_max` of 5 to 8, two desks that start
+  within the same 50 ms can reach 11 for that instant; at the default the three free places cover it.
+- **Top traders: the file.** The ranking comes from a file Hyperliquid does not document and may change; Top traders
+  then shows "no data" and nothing else is affected.
+- **The parallel start** was measured on two machines: the 0.78 s median is five starts on one Linux machine under other
+  jobs' load, and five starts of the final build on one Windows machine gave a median of 1.09 s (1.04 to 1.26 s) for the
+  prices and 1.86 s for the first live tick. A program that reads the market list over the API in the first second of a
+  start sees the markets read so far (the main dex first).
+- **Exit chase on stale data.** An exit chase started on a market whose data is already stale is not told it is paused
+  and quotes from the old book. A chase that exists when the market goes stale is paused, and a new entry needs live
+  data.
+- **An entry's stop covers what that entry still owns.** Two entries on one market that fire on the same reading in
+  opposite directions net against each other; the position that is left can have no stop, the positions table shows it
+  and the log says "closed meanwhile: no stop needed".
+- **The position row.** From three open positions there is no button that opens every position at once; a panel resized
+  across the width at which the actions move (about 810 and 1050 px) draws its rows again, which closes an open `More`
+  or `Protect` popover.
+- **Symbols.** A few symbols are not in the shipped fonts (arrows, box and block signs, stars and some mathematical
+  signs); they are drawn in the system's own font. On Linux every one was checked and none is an empty box; Windows and
+  macOS were not.
+- **A desk of another account running in the background** starts its recorder at the size it had until that desk is
+  restarted; the desk on screen takes a new size at once.
+- **Platforms.** The first start was walked on Linux and, with the final build, on Windows. Not walked: macOS, the desk's own
+  window (WebView2, WebKit), and, with a real wallet, the wallet steps past the address field, the Connected step with
+  its Go LIVE button and the LIVE check that follows it (the last two are covered by browser tests on the simulated
+  core). The macOS steps in the documents are not verified on a Mac, and the blue "Windows protected your PC" screen was
+  not reproduced.
+- **On screen, minor.** A few cut texts have no tooltip; the Analytics calendar shows the day numbers of neighbouring
+  months; the classic page's order entry scrolls at 1280x720; the chart tool line scrolls sideways at 1366 px; a panel
+  shown alone on a wide screen stretches its controls across the pane; the chart scale bar's row mode has four buttons
+  that do not fit the gutter at 24 px and stay 13 px wide; the word FILLS of the X-Ray tape stands left of its x1 values
+  in the SCALPER workspace; the `Protection` head of the ticket's form stands half faded under a task's card at 1280x720
+  with one task; a workspace ticket at 1920x1080 has about 170 px of empty panel between the last form row and a task
+  card, where the tasks stand at the foot on purpose.
+
+### The site and the documents
+
+- **The README is a short page now.** 106 lines: what KERF is, download, check it in 30 seconds, install without the browser
+  warning, start, the first 5 minutes, going LIVE safely, Connect your AI, fees and trust, links and the licence. What it held
+  besides moved to `docs/` word for word, one file for each subject (`docs/README.md` is the index): overview, getting
+  started, commands, hotkeys, workspaces, features, safety and recovery, fees, trust model, the automation API, build, tests,
+  layout, verification, releasing and themes. A script checked that every block of the old README is in the new README or in
+  `docs/`, or is named as an edit, and that every relative link of the README, `docs/`, `SECURITY.md` and
+  `CONTRIBUTING.md` resolves.
+- **The texts say what the code now does.** README, `SECURITY.md` and the documents say that an agent can only propose
+  and a person confirms on the desk's own page. They give the start rule of PAPER (mainnet market data), the first start
+  (no dialog, BTC, CLEAN), the door to LIVE, the one `Turn on`, the 69 hotkeys, the eleven MCP tools, the recording
+  size, the latency thresholds, the tape's grouping, themes, share mode and layout files, the position row, the Pro
+  switch, the Execution Log's views, the LIVE check as a step of the wizard, the shipped fonts, Top traders and its
+  host, what `SIGHUP` does with each key of `kerf.toml` (one table in `docs/commands.md`), and the connections a desk
+  holds (3 WebSockets and at most 4 idle HTTP ones). `SECURITY.md` describes the proposal queue, the theme file and a
+  layouts file as untrusted input, says that the binaries are not code-signed and what that means, and has the download
+  names of this release.
+- **`docs/api-spec.md`, `docs/extensions.md`, `docs/openapi.yaml`.** The new routes and fields (proposals, the Agent
+  Scorecard in `GET /api/ext/v1/scorecard`, theme, record size, `pac`, the session id of MCP, strategy `mode`, candle
+  history, the tape's grouping key, Top traders in 3.31 and in the network surface of section 7, the themes and layouts an
+  agent proposes in 3.32), the kill-switch hold, `expiresAfter` (with Hyperliquid's own sentence on what a stale one
+  costs), the `live_max` setting of Top traders' live streams with the table of streams and places left for other
+  programs, and an "Upgrading from 1.2.2" section.
+- **`docs/trust-model.md`, `docs/themes.md`, `docs/testing.md`, `THIRD_PARTY_NOTICES.md`.** The trust model names
+  `stats-data.hyperliquid.xyz` as a second opt-in host, with its gate and what is sent to it. The themes page says what an
+  agent's proposal may and may not do. The testing page has a section on the tests that measure time (`KERF_TIMED_TESTS`,
+  `KERF_TEST_FUSE_SCALE`). The notices carry Inter and JetBrains Mono with the SIL Open Font License 1.1.
+- **`kerf.example.toml`:** `expires_after_s`, `top_traders` (with its live streams), `[recording]` and the PAPER start rule.
+- **`CONTRIBUTING.md`** says that a commit that changes only the site carries `[skip actions]`, never `[skip ci]`.
+- **The site.** The Docs page has the eleven MCP tools, `--allow-top-traders` in its `kerf run` table, the session step,
+  the proposal files, the guide's new "Agent proposals" entry, the 69 hotkeys with the two proposal keys and `Alt+V`,
+  the start rule of PAPER in the CLI data, the first start without a dialog and the wizard that stays on Connected in
+  the Quick start; the home page's MCP card says that an agent can propose and that you confirm, and two cards, "Agent
+  Proposals & Scorecard" and "Themes & Share Mode", join the list; the release status says that this release has not had
+  its run with real orders yet.
+
+### Tests
+
+- Rust, `cargo test --workspace --locked`: 2,450 tests pass (9 ignored). UI: 4,267 tests in 391
+  files, and the frame-rate threshold apart in `npm run test:perf`. Website: 109.
+  Tests that fail without the fixes above, by file:
+
+- **Agent Proposals and the scorecard.** On the local exchange: `mock_proposals_tests` (nothing is sent with every switch on
+  until the page confirms; the MCP, automation-API and webhook tokens get 401 on every route; the order at the exchange equals
+  the hand-sent one for each method; expiry; LIVE with auto-confirm on stays pending), `mock_scorecard_tests`,
+  `mock_script_proposals_tests`. In the core: `core_proposals_tests` (including a scan of the sources that face an agent or a
+  hook for the names of the requests that decide a proposal), `agent_scorecard_tests`, `core_proposals_script_tests`; in
+  `mcp_tools`, the test that fixes the list of the tools and the requests they may send. In the page: `v123-proposals`,
+  `v123-agent-scorecard`, `v123-connect-ai`, with browser tests beside each.
+- **The core fixes.** `core_feed_tests` (a desk on the local exchange that never serves `assetCtxs` is not stale and can
+  place an order), `mock_expiry_tests`, `mock_margin_tests`, `mock_copy_tests` (the copied close refused with HTTP 429;
+  ten accounts copying hold a bounded number of sockets), `mock_sockets_tests` (a burst of reads leaves only a few idle
+  connections behind), `core_start_market_tests` (BTC first, then the list), `core_v123_start_tests` (no WARN for a
+  market still loading), `core_numbers` (zero and missing numbers, table-driven), `mock_carry_leverage_tests`, and
+  `the_help_starts_with_how_to_start` in `app.rs` (the way to start comes before the commands, four commands are left
+  out of the list and named in its foot).
+- **The page.** `v123-theme-*` and `theme_tests` (every value of the theme file; the six palette files and their primary
+  colours), `v123-tape-group`, `v123-record-size`, `v123-chart-states-*`, `v123-rtt-*`, `v123-wide-fonts` (with the
+  shipped fonts, and it asserts that exactly the two Latin files were fetched), `v123-fix-*` (keyboard, kill switches in
+  pop-outs, the REC chip, the accounts focus), `v123-first-run` (a first start without a dialog, on CLEAN, never over a
+  saved workspace; BTC first; the market search; the first-order line), `v123-first-screen-words` (a hover explanation
+  for every term of the first screen), `v123-share-*` and `v123-layout-file` (share mode, the labels of own levels, the
+  layouts file), `v123-focus-ring`, `v123-design-rows`, `v123-action-once` (three clicks in one tick send one request,
+  which fails on a button without the lock), `v123-chart-edge-tags` (no tag meets the legend, the credit or another tag,
+  at three window sizes in three workspaces with the Pro metrics on and off), `v123-no-tiny-text`, `v123-no-raw-colors`,
+  `v123-type-roles` (a text size outside the six roles), `v123-no-native-select`, `v123-no-raw-checkbox` and
+  `v123-no-raw-switch` (the guards on the source), and a visual gate (`npm test` / `npm run visual`) that walks the four
+  workspaces, every bottom tab, Setup and the main dialogs and fails on a new overflow, cut text, overlap, covered
+  CANCEL ALL / FLATTEN ALL or console error.
+- **Fonts, controls and the screens.** `v123-fonts-shipped`, `v123-fonts-ready` and `v123-type-scale` (the shipped
+  files, the wait for them, the scale as numbers); `v123-control-scale` (measures the real page, at two sizes and in
+  compact density: no control, tick-box or switch under 24 px, no row of mixed heights), `v123-check` (every dialog and
+  bar that holds a tick-box: the rows are 24 px, the dialog is whole, the row takes a click on its words),
+  `v123-control-classes`, `v123-select`, `v123-setup-entry-card`; `v123-position-row` (a close on every row at four
+  sizes in four workspaces, one line per position from three), `v123-task-box` and `v123-task-box-steady` (the ticket's
+  button and Size field whole in frames of 240 to 340 px with no task, one and four, the fold rule over three workspaces
+  and six window sizes, and a row of tasks that does not flip while the window is resized in steps of 2 px), `v123-pro`
+  (the fresh and the used folder), `v123-log-view`, `v123-live-step` (nothing is sent before the two ticks and the
+  word), `v123-empty-states`, `v123-focus-busy`, `v123-start-note`, `v123-clean-up`, `v123-chart-layers` and
+  `v123-docs-position-row` (the docs say the new row).
+- **Agents' looks.** `core_proposals_look_tests` (a look waits, writes nothing and is never applied by PAPER auto-confirm;
+  the refusal is the theme validator's own), `mcp_look_tests` (fourteen hostile calls make nothing; the MCP token and
+  another origin are refused on apply), the layout cases shared by the core and the page (`layout_proposal_cases.json`),
+  `v123-look-proposals` and its browser test.
+- **Top traders.** In `hl-core`: the host's gate, the streaming reader (3,000 damaged copies of a real sample of the
+  file never panic) and the `userFills` watch; in `hl-engines`: the budget arithmetic (simulated for 10 minutes, never
+  more than 20 reads, 40 weight, in any minute; period 60 s at 20 traders and 150 s at 50), the kinds of change and the
+  one story from two sources; in `kerf`: `mock_top_traders_tests` (zero requests while off, the budget, a damaged file,
+  a conditional request), `mock_top_live_tests` (real sockets to the mock; a flood of ten thousand fills waits behind
+  CANCEL ALL and the drops are counted) and `ip_slots` (the allowance of streamed accounts and connections). The setting
+  `live_max`: the streams and the places left for others are tested over every value from 0 to 8 and 0 to 3 desks (the
+  exact warning, never fewer than three places left at the default, never a negative room), the default of 4 for a new
+  desk and an older file, and a value that is not a whole number from 0 to 8 is refused by the route with HTTP 400.
+- **The start and `SIGHUP`.** `discovery` (hl-core: the parts in any order make the sequential list),
+  `core_discovery_tests`, `mock_discovery_tests` (the same list and the same weight as the sequential read, no more
+  dexes at once than the cap, a dex that fails does not hold the rest) and `api_reload` (what a reload takes up and
+  names, a gone terminal, a file that cannot be read; every setting of the default config, changed alone in a file, is
+  named or taken up and none is left out; the two switches that open an outside host are taken up when a file turns them
+  off and never when it turns them on).
+- **The fuzzers.** The bracket's fault fuzzer: its two seeds are tests (`fuzz_tests`), with the mechanisms in `bracket`
+  tests, and 30,000 episodes of it, 30,000 new ones and the clean-network fuzzer run without a violation. The core
+  fuzzer counts fills exactly (a paper position is a decimal, its journal a float) and knows a spot exit chase on stale
+  data from an entry, and the entry fuzzer owes a stop only for what an entry still owns; these three are changes of the
+  fuzzers' own checks, and the product is unchanged by them. Long runs on the final binary: 300 seeds of 60,000 steps of
+  the core, 60 seeds of 20,000 of the entries and of the funding, no violation. New variables split a long run:
+  `FUZZ_FIRST_EPISODE`, `KERF_FUZZ_FIRST` and `KERF_FUZZ_SEED`.
+- **Tests that measure time.** The tests that compare a time with a constant (CANCEL ALL behind 40,000 queued book
+  updates, the chart's frame rate, the palette, the recorder's 10,000 trades a second) hold their stated numbers on the
+  Linux gate machine (`KERF_TIMED_TESTS=1`) and, anywhere else, judge against a probe of how slow the machine is just
+  now; the CANCEL ALL test counts, on every machine, that the request queued behind the flood finds no market data
+  handled. `KERF_TEST_FUSE_SCALE` moves every fuse of the workspace. The browser driver of the tests gives every call a
+  limit, so a stalled or killed browser ends a run instead of hanging it (`browser-driver`); the website's `npm test`
+  runs four files at a time with a limit of five minutes for any test. `docs/testing.md` has the rules.
+- **Open descriptors.** On Linux, with the usual limit of 1,024 open files and 12 test threads, the library tests of
+  `kerf` peak at 480 to 510 open descriptors and the copy tests at 530 to 600, and the copy tests passed 20 runs in a
+  row under extra load. A test that checks the stagger of copies now compares each copy with its due time instead of a
+  gap that a loaded machine stretches.
+- **The UI audit.** A walk of the page on the simulated core (2,020 scenes, four window sizes) sorts what it
+  meets by severity; the final gate's run walked every scene and has no P0 and no P1 (P2: six texts cut with an ellipsis).
+- **The site.** `website/tests` pin the 69 hotkeys (the Docs page counts the catalogue), the eleven MCP tools in the Docs data
+  and in the sandbox's simulator, and the words of the MCP card.
+
 ## 1.2.2 - 2026-12-09
 
 **Acceptance run: passed.** The acceptance run of this version with real orders on Hyperliquid

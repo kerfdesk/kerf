@@ -3,9 +3,9 @@
 // does. The side wears the solid colour of the side; every other capsule marks its choice with the accent. The Advanced execution row is
 // the one fold of the form: one line, with what is set in it.
 
-import { useState, type ReactNode } from "react";
+import { useRef, useState, type ReactNode } from "react";
 import { cx } from "../../format";
-import { Truncated } from "../ui";
+import { useFitSegments } from "../../fitSegments";
 
 export interface CapsuleOption<T> {
   value: T;
@@ -32,8 +32,11 @@ export function Capsule<T extends string | number>(props: {
   className?: string;
   extra?: Record<string, string | undefined>;
 }) {
+  // a label that is wider than its segment (a wide font, a theme's font) steps the whole row's text down until it is whole
+  const row = useRef<HTMLDivElement>(null);
+  useFitSegments(row, props.options.map((option) => option.name ?? String(option.value)).join("|"));
   return (
-    <div className={cx("seg-group seg-even w-full gap-0", props.className)} role="group" aria-label={props.label} {...props.extra}>
+    <div ref={row} className={cx("seg-group seg-even seg-fit w-full gap-0", props.className)} role="group" aria-label={props.label} {...props.extra}>
       {props.options.map((option) => {
         const on = option.value === props.value;
         return (
@@ -46,7 +49,7 @@ export function Capsule<T extends string | number>(props: {
             aria-disabled={option.disabled || undefined}
             onClick={() => !option.disabled && props.onChange(option.value)}
             className={cx(
-              "seg min-w-0 overflow-hidden px-0 py-1.5 text-center tracking-[0.01em]",
+              "seg min-w-0 overflow-hidden px-0 text-center tracking-[0.01em]",
               on && !option.side && (props.accent ? "seg-on seg-accent" : "seg-on"),
               on && option.side === "buy" && "border-buy bg-buy text-buy-ink hover:text-buy-ink",
               on && option.side === "sell" && "border-sell bg-sell text-sell-ink hover:text-sell-ink",
@@ -106,11 +109,14 @@ export function AdvancedRow(props: { id: string; title?: string; summary: ReactN
   const title = props.title ?? "Advanced execution";
   return (
     <div className="rounded-ctl border border-line bg-ink-900/70" data-advanced={open ? "open" : "folded"}>
-      <button type="button" onClick={toggle} className="flex h-8 w-full items-center gap-2 rounded-ctl px-2 text-left hover:bg-ink-800" aria-expanded={open} title={`${open ? "Fold" : "Unfold"}: ${title}`}>
-        <span className={cx("inline-block w-2 shrink-0 text-2xs text-fg-dim transition-transform", open && "rotate-90")}>▸</span>
+      <button type="button" onClick={toggle} className="target-md flex w-full items-center gap-2 rounded-ctl px-2 py-1 text-left hover:bg-ink-800" aria-expanded={open} title={`${open ? "Fold" : "Unfold"}: ${title}`}>
+        <span className={cx("inline-block w-2 shrink-0 text-read text-fg-dim transition-transform", open && "rotate-90")}>▸</span>
         <span className="label shrink-0 whitespace-nowrap text-fg">{title}</span>
+        {/* the line of what is set wraps onto a second line when the column is narrow: every value in it is read, none is cut by an ellipsis */}
         {!open && (
-          <Truncated className="num min-w-0 flex-1 text-right text-2xs text-fg-faint">{props.summary}</Truncated>
+          <span className="num min-w-0 flex-1 break-words text-right text-read text-fg-faint" data-advanced-summary>
+            {props.summary}
+          </span>
         )}
       </button>
       {open && <div className="space-y-2 border-t border-line p-2">{props.children}</div>}

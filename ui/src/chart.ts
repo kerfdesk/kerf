@@ -7,6 +7,7 @@ import { fmtAvgPx, fmtCompact, fmtSignedBps, fmtTickPx, pxDecimals } from "./for
 import type { Drawing } from "./drawings.ts";
 import { dashArray, resolveStyle, type StyleBook } from "./drawingStyle.ts";
 import { placementOfOrder, type Placement } from "./placement.ts";
+import { ownLabel } from "./shareMode.ts";
 import { rungLabel } from "./tpLadder.ts";
 import type { Candle, CandleInterval, Order, Position, PriceAlert, ProtectSnapshot, ReferenceView } from "./types";
 
@@ -138,7 +139,7 @@ export function chartLevels(coin: string, orders: readonly Order[] | undefined, 
     const px = Number(order.px);
     if (order.movable && !order.trigger_px) {
       const held = position ? { entry: position.entry_px, szi: Number(position.szi) } : undefined;
-      levels.push({ px, label: `${order.is_buy ? "BUY" : "SELL"} $${fmtCompact(px * Number(order.sz))}`, tone: order.is_buy ? "buy" : "sell", move: { kind: "limit", oid: order.oid, long: order.is_buy, size: Math.abs(Number(order.sz)), ...(held ? { position: held } : {}) }, placement: placementOfOrder(order)?.placement });
+      levels.push({ px, label: ownLabel(order.is_buy ? "BUY" : "SELL", `$${fmtCompact(px * Number(order.sz))}`), tone: order.is_buy ? "buy" : "sell", move: { kind: "limit", oid: order.oid, long: order.is_buy, size: Math.abs(Number(order.sz)), ...(held ? { position: held } : {}) }, placement: placementOfOrder(order)?.placement });
       continue;
     }
     const level = limits.get(px) ?? { buy: order.is_buy, usd: 0, places: new Set<Placement | undefined>() };
@@ -149,7 +150,7 @@ export function chartLevels(coin: string, orders: readonly Order[] | undefined, 
   for (const [px, level] of limits) {
     // one line for the orders at a price: its place is said only when they all live in the same one
     const place = level.places.size === 1 ? [...level.places][0] : undefined;
-    levels.push({ px, label: `${level.buy ? "BUY" : "SELL"} $${fmtCompact(level.usd)}`, tone: level.buy ? "buy" : "sell", ...(place ? { placement: place } : {}) });
+    levels.push({ px, label: ownLabel(level.buy ? "BUY" : "SELL", `$${fmtCompact(level.usd)}`), tone: level.buy ? "buy" : "sell", ...(place ? { placement: place } : {}) });
   }
   // gone once the mark got there: from then on the stop's own line tells the story
   const protector = protectors?.find((p) => p.coin === coin && !p.finished_ms && (p.badge === "BE ARMED" || p.badge === "TRAIL ARMED"));

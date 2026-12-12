@@ -117,16 +117,16 @@ test("the form checks the ranges in the core's words; Save sends the settings; H
   await choose("hard");
   await desk.clearRequests();
   await desk.page.click(() => document.querySelector("[data-tilt-save]"));
-  await desk.page.waitFor(() => document.querySelectorAll('[role="dialog"]').length === 1, { what: "the confirmation" });
-  const ask = await desk.page.evaluate(() => document.querySelector('[role="dialog"]').innerText.replace(/\s+/g, " "));
+  await desk.page.waitFor(() => document.querySelectorAll('[role="dialog"]:not([data-setup-panel])').length === 1, { what: "the confirmation" });
+  const ask = await desk.page.evaluate(() => document.querySelector('[role="dialog"]:not([data-setup-panel])').innerText.replace(/\s+/g, " "));
   assert.match(ask, /^TURN ON A HARD TILT GUARD A hard lock cannot be lifted from the desk until it ends\./i);
-  await desk.press("^Cancel$", '[role="dialog"]');
+  await desk.press("^Cancel$", '[role="dialog"]:not([data-setup-panel])');
   assert.deepEqual(await desk.requests("/api/tilt/config"), [], "nothing was sent");
   assert.equal((await desk.state()).tilt.mode, "soft");
   // Confirm sends it
   await desk.page.click(() => document.querySelector("[data-tilt-save]"));
-  await desk.page.waitFor(() => document.querySelectorAll('[role="dialog"]').length === 1, { what: "the confirmation again" });
-  await desk.press("^Turn on Hard$", '[role="dialog"]');
+  await desk.page.waitFor(() => document.querySelectorAll('[role="dialog"]:not([data-setup-panel])').length === 1, { what: "the confirmation again" });
+  await desk.press("^Turn on Hard$", '[role="dialog"]:not([data-setup-panel])');
   await desk.page.waitFor(() => document.querySelector("[data-tilt-mode]")?.dataset.tiltMode === "hard", { what: "Hard" });
   assert.equal((await desk.requests("/api/tilt/config"))[0].body.mode, "hard");
   assert.equal((await desk.state()).tilt.mode, "hard");
@@ -135,7 +135,7 @@ test("the form checks the ranges in the core's words; Save sends the settings; H
   await desk.clearRequests();
   await desk.page.click(() => document.querySelector("[data-tilt-save]"));
   await desk.page.waitFor(() => window.__KERF_SANDBOX__.requests.some((r) => r.path === "/api/tilt/config"), { what: "a save that asks nothing" });
-  assert.equal(await desk.exists('[role="dialog"]'), false);
+  assert.equal(await desk.exists('[role="dialog"]:not([data-setup-panel])'), false);
   assert.deepEqual(desk.page.errors, []);
 });
 
@@ -191,8 +191,15 @@ test("a hard lock: the chip of the top bar counts down by itself, every order fo
     const tr = [...panel.querySelectorAll("tbody tr")].find((r) => r.querySelector("td")?.innerText.trim().startsWith("ETH"));
     return [...tr.querySelectorAll("button")].map((b) => ({ text: b.textContent.trim(), disabled: b.disabled, share: b.dataset.closeShare ?? null }));
   });
-  assert.ok(row.length >= 8, `the row's buttons: ${row.map((b) => b.text).join(" | ")}`);
+  assert.ok(row.length >= 6, `the row's buttons: ${row.map((b) => b.text).join(" | ")}`);
   assert.deepEqual(row.filter((b) => b.disabled).map((b) => b.text), [], "nothing in the row is disabled by the guard");
+  // and nothing in its More popover (v1.2.3: the other shares, Chase Exit, Reverse)
+  await desk.page.click(() => document.querySelector('section.panel tbody [data-more="ETH"]'));
+  await desk.page.waitFor(() => document.querySelector('[data-more-menu="ETH"]') !== null, { what: "the popover" });
+  const folded = await desk.page.evaluate(() => [...document.querySelectorAll('[data-more-menu="ETH"] button')].map((b) => ({ text: b.textContent.trim(), disabled: b.disabled })));
+  assert.ok(folded.length >= 6, `the popover's buttons: ${folded.map((b) => b.text).join(" | ")}`);
+  assert.deepEqual(folded.filter((b) => b.disabled && !/^(25|75)%$/.test(b.text)).map((b) => b.text), [], "nothing in the popover is disabled by the guard (a share under $10 is off with its own reason)");
+  await desk.page.click(() => document.querySelector('section.panel tbody [data-more="ETH"]'));
   await desk.clearRequests();
   await desk.page.click(() => document.querySelector('[data-close-share="0.5"]'));
   await desk.page.waitFor(() => window.__KERF_SANDBOX__.requests.some((r) => r.path === "/api/positions/close"), { what: "the close" });

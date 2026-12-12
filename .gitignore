@@ -7,6 +7,8 @@
 /ui/node_modules/
 /ui/dist/
 /ui/dist-sandbox/
+# the visual gate's baselines (npm run visual:accept): font rendering differs from machine to machine, and they are megabytes
+/ui/tests/visual-baseline/
 /website/node_modules/
 /website/dist/
 strict.log
@@ -32,6 +34,9 @@ kerf-standing-*.json.bad
 kerf-layouts.json
 kerf-prefs.json
 kerf-prefs.json.bad
+kerf-theme.toml
+kerf-theme.toml.bak
+kerf-theme.toml.bad
 kerf-tilt.json
 kerf-tilt.json.bad
 kerf-copy.json

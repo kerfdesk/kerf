@@ -13,6 +13,7 @@ import path from "node:path";
 import { after, before, test } from "node:test";
 import { skip, startDesk } from "./desk-page.mjs";
 import { press } from "./key-press.mjs";
+import { chooseIn } from "./select-drive.mjs";
 
 let desk;
 
@@ -155,17 +156,8 @@ test("the Risk & Execution tab: the Anti-Snipe Shield block scrolls fully into v
 const LEADER = "0x0000000000000000000000000000000000000000";
 const SCALPS = "0x00000000000000000000000000000000000000b1";
 const HEDGE = "0x00000000000000000000000000000000000000b2";
-const choose = async (selector, value) => {
-  const ok = await desk.page.evaluate((s, v) => {
-    const el = document.querySelector(s);
-    if (!el || ![...el.options].some((o) => o.value === v)) return false;
-    el.value = v;
-    el.dispatchEvent(new Event("change", { bubbles: true }));
-    return true;
-  }, selector, value);
-  assert.ok(ok, `no option ${value} in ${selector}`);
-  await desk.frame();
-};
+/** picks an option of a Select the way a user does (a click opens the list, a click on a row picks it) */
+const choose = (selector, value) => chooseIn(desk.page, selector.replace(/select\[/, "[data-select]["), value);
 /** The Desks tab with a leader and two followers filled in (nothing saved or started). */
 const openCopyForm = async (width, height) => {
   await desk.open({ width, height, labs: false });

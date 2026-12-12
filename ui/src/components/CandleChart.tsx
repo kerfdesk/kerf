@@ -14,12 +14,13 @@ import { legendLines, NO_INDICATORS, NO_STUDIES, type ChartLevel, type ChartMark
 import type { AnalysisChoice, AnalysisTool } from "../analysis";
 import { GUTTER } from "../chartDesk";
 import type { NavSnapshot } from "../chartNav";
+import { LOADING_HINT, LOADING_WORDS, SLOW_HINT, slowAfterMs, type ChartNote } from "../chartLoad";
 import { ChartView, LINE_LOOK, type ChartHost, type ChartProps, type ChartSignals, type DrawInput, type FlowStatus, type FootSnapshot, type MenuRequest, type PickMode, type Picked } from "../chartView";
 import type { Drawing, DrawingKind } from "../drawings";
 import { droppedNote, NO_FLOW, type FlowChoice } from "../flow";
 import { fmtCompact, fmtTickPx, rounded } from "../format";
 import type { MagnetView } from "../magnets.ts";
-import { obiBar, vpinGauge } from "../microflow";
+import { obiBar, signalsTitle, vpinGauge } from "../microflow";
 import type { ChartLegend } from "../signalReads";
 import { exitFeesOf, moveStillLive } from "../chartTrade";
 import { zoneLegend } from "../xray.ts";
@@ -27,6 +28,7 @@ import { ChartLegends } from "./ChartLegends";
 import { ChartHint, ChartScaleBar, useChartHint } from "./ChartScaleBar";
 import { valueAt, type ScriptLayerData, type TradeMark } from "../scriptChart";
 import { get, getSnapshot, post, subscribeStore } from "../store";
+import { subscribeTopTraders, topTradersNow } from "../topTradersCell";
 import type { OverlaySettings } from "../chartOverlays";
 import { whaleLabel, whaleName } from "../whaleBook";
 import { feeBpsFor, feeTierNow } from "../feeTier";
@@ -68,7 +70,9 @@ export interface ChartCallbacks {
   onDeleteDrawing?: (id: string) => void;
 }
 
-const NO_STATUS: FlowStatus = { busy: false, error: null, dropped: 0, truncated: false, uncovered: false, answered: false };
+/** What "recorded from 16:43" takes on the info line, px: 19 characters of the chart's small figures and its padding. */
+const RECORDED_PX = 140;
+const NO_STATUS: FlowStatus = { busy: false, error: null, dropped: 0, truncated: false, uncovered: false, answered: false, start: null };
 const NO_PANES: { id: string; top: number; height: number }[] = [];
 
 export function CandleChart(
@@ -80,7 +84,8 @@ export function CandleChart(
     pxMaxDecimals?: number;
     levels: ChartLevel[];
     height: number;
-    loading?: string;
+    /** what the chart says in its middle while it has no candle: loading, no trades, or an error with Retry (absent: loading) */
+    note?: ChartNote | null;
     /** indicator lines to draw (none by default) */
     indicators?: IndicatorChoice;
     studies?: StudyChoice;
@@ -226,10 +231,14 @@ export function CandleChart(
       feed: () => {
         const snapshot = getSnapshot();
         const coin = latest.current.market ?? "";
-        return { book: snapshot.book, xray: snapshot.xray, reference: snapshot.state?.reference, execLog: snapshot.state?.exec_log, mid: snapshot.mids[coin] ?? null, now: snapshot.state?.now ?? 0 };
+        return { book: snapshot.book, xray: snapshot.xray, top: topTradersNow(), reference: snapshot.state?.reference, execLog: snapshot.state?.exec_log, mid: snapshot.mids[coin] ?? null, now: snapshot.state?.now ?? 0 };
       },
       namer: (address) => ({ label: whaleLabel(address), named: whaleName(address) !== null }),
-      watch: (listener) => subscribeStore(listener),
+      // the store, and Top traders' own cell (it is not a field of the store)
+      watch: (listener) => {
+        const stops = [subscribeStore(listener), subscribeTopTraders(listener)];
+        return () => stops.forEach((stop) => stop());
+      },
     },
     whale: (address) => latest.current.onWhale?.(address),
     // the live numbers of an R:R box: this market's rates with KERF's builder fee at the account's tier, the equity, the position
@@ -335,13 +344,17 @@ export function CandleChart(
   // the zones are what X-Ray has read: the legend says so, so nobody takes them for the exchange's data
   const magnetLegend = props.magnets ? zoneLegend(props.magnets.accounts) : (props.magnetsNote ?? null);
   if (magnetLegend) notes.push(magnetLegend);
+  // where the recording starts, on the info line when the chart has room for it beside the funding and the countdown, else in the notes of the legend (the "i" chip)
+  const infoRoom = Math.max(0, width - 82);
+  const showRecorded = status.start !== null && props.info !== undefined && infoRoom >= RECORDED_PX + 10 + 140;
+  if (flowOn && status.start !== null && !showRecorded) notes.push(`recorded from ${status.start}: the stretch before it is not recorded`);
   const loading = props.candles.length === 0;
   return (
     <div ref={setWrap} className="relative w-full select-none" style={{ height: props.height }} data-chart-market={props.market ?? ""} onMouseEnter={props.onActive}>
-      {loading && <div className="pointer-events-none absolute inset-0 z-[2] flex items-center justify-center text-2xs text-fg-faint">{props.loading ?? "loading candles from Hyperliquid..."}</div>}
+      {loading && <ChartNoteView note={props.note ?? LOADING_NOTE} />}
       {shown && !loading && (
         <div className="absolute left-1.5 top-0.5 z-[2] flex max-w-[calc(100%-76px)] flex-col items-start gap-px" data-chart-head>
-        <div className="num pointer-events-none flex flex-wrap gap-x-2 rounded-[2px] bg-ink-850/85 px-1 text-2xs leading-[14px] text-fg-dim" data-chart-readout>
+        <div className="num pointer-events-none flex flex-wrap gap-x-2 rounded-[2px] bg-ink-850/85 px-1 text-read leading-[14px] text-fg-dim" data-chart-readout>
           <span>
             <span className="text-fg-faint">O</span> {fmt(shown.o)}
           </span>
@@ -378,14 +391,24 @@ export function CandleChart(
               </span>
             ))}
         </div>
-        {props.info?.(Math.max(0, width - 82))}
+        {/* where the recording starts goes on the info line, under the legend: the chart's price area has the lines, the tags and the candles, and no word fits there (DR-10). It gives way to the info items (it shrinks to an ellipsis, then to nothing) */}
+        {props.info !== undefined && (
+          <div className="flex max-w-full items-center gap-x-2.5">
+            {props.info(showRecorded ? infoRoom - RECORDED_PX - 10 : infoRoom)}
+            {showRecorded && (
+              <span className="num pointer-events-none shrink-0 whitespace-nowrap rounded-[2px] bg-ink-850/85 px-1 text-read leading-[14px] text-fg-dim" data-chart-recorded={status.start} title={`The recording starts at ${status.start}: the stretch before it is not recorded, and the shaded part of the chart is that stretch`}>
+                recorded from {status.start}
+              </span>
+            )}
+          </div>
+        )}
         </div>
       )}
       {panes.map((box) => {
         const own = box.id.startsWith("script:") ? scriptLayers.find((layer) => layer.uid === box.id.slice("script:".length)) : undefined;
         if (box.id.startsWith("script:")) {
           return (
-            <div key={box.id} className="num pointer-events-none absolute left-1.5 z-[2] flex max-w-[calc(100%-76px)] flex-wrap gap-x-2 rounded-[2px] bg-ink-850/85 px-1 text-2xs leading-[14px] text-fg-dim" style={{ top: box.top + 2 }} data-chart-pane={box.id}>
+            <div key={box.id} className="num pointer-events-none absolute left-1.5 z-[2] flex max-w-[calc(100%-76px)] flex-wrap gap-x-2 rounded-[2px] bg-ink-850/85 px-1 text-read leading-[14px] text-fg-dim" style={{ top: box.top + 2 }} data-chart-pane={box.id}>
               <span className="text-fg">{own?.name}</span>
               {own?.plots.map((plot, i) => (
                 <span key={i}>
@@ -398,7 +421,7 @@ export function CandleChart(
         if (box.id.startsWith("deriv:")) {
           const label = chart?.derivLabels(index).find((item) => item.id === box.id);
           return (
-            <div key={box.id} className="num absolute left-1.5 z-[2] flex max-w-[calc(100%-76px)] flex-wrap gap-x-2 rounded-[2px] bg-ink-850/85 px-1 text-2xs leading-[14px] text-fg-dim" style={{ top: box.top + 2 }} data-chart-pane={box.id} title={label?.title || undefined}>
+            <div key={box.id} className="num absolute left-1.5 z-[2] flex max-w-[calc(100%-76px)] flex-wrap gap-x-2 rounded-[2px] bg-ink-850/85 px-1 text-read leading-[14px] text-fg-dim" style={{ top: box.top + 2 }} data-chart-pane={box.id} title={label?.title || undefined}>
               <span style={{ color: label?.color }}>{label?.name}</span>
               {label?.text ? <span className="text-fg">{label.text}</span> : null}
               {label?.note ? <span className={label.warn ? "text-amber" : "text-fg-faint"}>{label.note}</span> : null}
@@ -407,7 +430,7 @@ export function CandleChart(
         }
         const entry = values.find((item) => item.id === box.id);
         return (
-          <div key={box.id} className="num pointer-events-none absolute left-1.5 z-[2] rounded-[2px] bg-ink-850/85 px-1 text-2xs leading-[14px] text-fg-dim" style={{ top: box.top + 2 }} data-chart-pane={box.id}>
+          <div key={box.id} className="num pointer-events-none absolute left-1.5 z-[2] rounded-[2px] bg-ink-850/85 px-1 text-read leading-[14px] text-fg-dim" style={{ top: box.top + 2 }} data-chart-pane={box.id}>
             <span style={{ color: LINE_LOOK[box.id]?.color }}>{LINE_LOOK[box.id]?.name}</span> {entry?.value == null ? "—" : box.id === "rsi" ? entry.value.toFixed(1) : signed(entry.value)}
           </div>
         );
@@ -427,6 +450,39 @@ export function CandleChart(
 }
 
 const EMPTY_MARKS: ChartMark[] = [];
+const LOADING_NOTE: ChartNote = { kind: "loading", text: LOADING_WORDS, hint: LOADING_HINT };
+
+/** The middle of a chart without candles: the three states (loading, no trades, error with Retry). Only the Retry button takes the pointer, and it stands over the chart's own canvases (z 2). */
+function ChartNoteView(props: { note: ChartNote }) {
+  const { note } = props;
+  const error = note.kind === "error";
+  // a chart that has waited for about 8 s says what to check (its first start takes 3 to 6 s); the clock starts when the loading note comes up
+  const [slow, setSlow] = useState(false);
+  const loadingWithHint = note.kind === "loading" && note.hint !== undefined;
+  useEffect(() => {
+    setSlow(false);
+    if (!loadingWithHint) return;
+    const timer = window.setTimeout(() => setSlow(true), slowAfterMs());
+    return () => window.clearTimeout(timer);
+  }, [loadingWithHint]);
+  return (
+    <div className="pointer-events-none absolute inset-0 z-[3] flex flex-col items-center justify-center gap-2 px-6 text-center text-read" data-chart-note={note.kind} role={note.kind === "loading" ? undefined : "status"}>
+      <span className={error ? "text-amber" : "text-fg-faint"} data-chart-note-text>
+        {note.text}
+      </span>
+      {note.hint !== undefined && (
+        <span className="max-w-[46ch] text-read text-fg-faint" data-chart-note-hint={slow ? "slow" : "waiting"}>
+          {slow ? SLOW_HINT : note.hint}
+        </span>
+      )}
+      {error && note.retry && (
+        <button type="button" className="btn btn-sm pointer-events-auto px-2" data-chart-ui data-chart-retry onClick={note.retry}>
+          Retry
+        </button>
+      )}
+    </div>
+  );
+}
 const NO_LEGENDS: ChartLegend[] = [];
 
 /** OBI and VPIN in the chart's legend, next to the candle's numbers: "-" while the desk has none for this market. */
@@ -434,7 +490,7 @@ function FlowChips(props: { micro: Micro | null }) {
   const obi = obiBar(props.micro?.obi);
   const gauge = vpinGauge(props.micro);
   return (
-    <span data-chart-flow data-obi={props.micro?.obi != null ? String(Math.round(props.micro.obi * 1000) / 1000) : ""} data-vpin={props.micro?.vpin != null ? String(Math.round(props.micro.vpin * 1000) / 1000) : ""} className="inline-flex items-center gap-1">
+    <span data-chart-flow title={signalsTitle(props.micro)} data-obi={props.micro?.obi != null ? String(Math.round(props.micro.obi * 1000) / 1000) : ""} data-vpin={props.micro?.vpin != null ? String(Math.round(props.micro.vpin * 1000) / 1000) : ""} className="inline-flex items-center gap-1">
       <span className="text-fg-faint">OBI</span>
       <ObiMeter obi={props.micro?.obi} width={36} />
       <span className={obi.side === "bid" ? "text-bid" : obi.side === "ask" ? "text-ask" : undefined}>{obi.text}</span>

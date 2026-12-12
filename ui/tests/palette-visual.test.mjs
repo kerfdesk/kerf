@@ -9,6 +9,7 @@ import { after, before, test } from "node:test";
 import { PANEL_KINDS, PANEL_TITLES } from "../src/workspaceTree.ts";
 import { VIEWPORTS, skip, startDesk } from "./desk-page.mjs";
 import { press } from "./key-press.mjs";
+import { allowed, modeLine, slownessOf } from "./timed.mjs";
 
 let desk;
 
@@ -51,8 +52,11 @@ const enter = async () => {
 };
 const selected = () => desk.page.evaluate(() => window.__KERF_SANDBOX__.desk().state().selected.coin);
 
-test("Ctrl+K opens the palette in well under 50 ms, with the full market list behind it, and Ctrl+K or Esc closes it", { skip }, async () => {
+test("Ctrl+K opens the palette in well under 50 ms, with the full market list behind it, and Ctrl+K or Esc closes it", { skip }, async (t) => {
   await desk.open({ width: 1536, height: 864 });
+  // the 50 ms is the stated number: held as it stands on the gate machine (KERF_TIMED_TESTS=1), and to 50 ms times the slowness of this machine
+  // anywhere else (a fixed probe in this page, before and after the measurement; timed.mjs)
+  const slowBefore = await slownessOf(desk.page);
   const markets = await desk.page.evaluate(() => window.__KERF_SANDBOX__.desk().state().selected.coin && document.title.length);
   assert.ok(markets > 0);
   const times = [];
@@ -72,7 +76,10 @@ test("Ctrl+K opens the palette in well under 50 ms, with the full market list be
   }
   assert.ok(times.every((ms) => ms >= 0), "the field was in focus every time");
   times.sort((a, b) => a - b);
-  assert.ok(times[Math.floor(times.length / 2)] < 50, `the palette opened in ${times.map((ms) => ms.toFixed(1)).join(", ")} ms (the median has to be under 50)`);
+  const slow = Math.max(slowBefore, await slownessOf(desk.page));
+  const limit = allowed(50, slow);
+  t.diagnostic(`the palette opened in ${times.map((ms) => ms.toFixed(1)).join(", ")} ms (the median has to be under ${limit.toFixed(0)}: ${modeLine(slow)})`);
+  assert.ok(times[Math.floor(times.length / 2)] < limit, `the palette opened in ${times.map((ms) => ms.toFixed(1)).join(", ")} ms (the median has to be under ${limit.toFixed(0)})`);
   // the key toggles
   await press(desk, "Ctrl+K");
   await desk.page.waitFor((selector) => Boolean(document.querySelector(selector)), { args: [INPUT], what: "open" });

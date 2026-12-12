@@ -4,6 +4,15 @@
 //! closed bar of its market (never on the forming bar) and acts only through the desk's engines:
 //! Smart Maker, Scaled Entry or a capped IOC to enter, Chase Close or FLATTEN to leave. Nothing
 //! it does bypasses the desk's own checks (the HIP-3 guard, the $10 minimum, reduce-only exits).
+//!
+//! A strategy is started in one of two modes. In **Trade** mode (the default, and the only mode
+//! before 1.2.3) it places those orders itself. In **Propose** mode it places nothing: each order it
+//! would have placed is a proposal on the desk's queue (`core_proposals_script.rs`, source `script`,
+//! agent `script:<name>`), and a person confirms it on the desk page. What the bus does for an
+//! agent's proposal it does for this one, because it is the same function. The strategy's position is
+//! always the desk's real one (read every poll), so a proposal that was rejected, expired or refused
+//! leaves it flat and an exit of nothing proposes nothing; the only beliefs of its own are the
+//! proposals it has in flight, and those are re-read from the queue on every poll.
 
 use std::collections::{BTreeMap, VecDeque};
 use std::sync::Arc;
@@ -16,7 +25,7 @@ use serde_json::{json, Value};
 use tokio::sync::{watch, Mutex};
 
 use crate::api::script_api::load_bars;
-use crate::core::ApiRequest;
+use crate::core::{ApiRequest, ProposalMethod, ScriptAsk, ScriptProposalOp, ScriptSize};
 use crate::desks::DeskLink;
 
 pub const MAX_STRATEGIES: usize = 4;
@@ -77,6 +86,26 @@ pub enum ExitMode {
     Flatten,
 }
 
+/// How a strategy acts on its signals.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum Mode {
+    /// It places its orders itself, within its three limits.
+    #[default]
+    Trade,
+    /// Every order it would have placed is a proposal a person confirms on the desk page.
+    Propose,
+}
+
+/// `POST /api/script/strategy/start`: a strategy and how it acts (Trade when the body names no mode).
+#[derive(Debug, Clone, Deserialize)]
+pub struct StartRequest {
+    #[serde(flatten)]
+    pub body: StartBody,
+    #[serde(default)]
+    pub mode: Mode,
+}
+
 #[derive(Debug, Clone, Deserialize)]
 pub struct StartBody {
     pub name: String,
@@ -115,6 +144,8 @@ pub struct StrategyView {
     pub exit: ExitMode,
     pub limits: Limits,
     pub order_usd: Option<f64>,
+    /// trade or propose
+    pub mode: Mode,
     /// running, stopped, killed or failed
     pub status: String,
     pub reason: Option<String>,
@@ -153,13 +184,23 @@ pub async fn views(strategies: &Strategies) -> Vec<StrategyView> {
         .collect()
 }
 
-/// Starts a strategy after checking the script runs on its market.
+/// Starts a strategy in Trade mode after checking the script runs on its market.
 pub async fn start(
     strategies: &Strategies,
     link: DeskLink,
     body: StartBody,
 ) -> Result<Value, String> {
-    start_with_clock(strategies, link, body, Arc::new(now_ms)).await
+    start_as(strategies, link, body, Mode::Trade).await
+}
+
+/// Starts a strategy in the mode the page chose.
+pub async fn start_as(
+    strategies: &Strategies,
+    link: DeskLink,
+    body: StartBody,
+    mode: Mode,
+) -> Result<Value, String> {
+    start_with_clock_as(strategies, link, body, mode, Arc::new(now_ms)).await
 }
 
 pub async fn start_with_clock(
@@ -168,6 +209,33 @@ pub async fn start_with_clock(
     body: StartBody,
     clock: Clock,
 ) -> Result<Value, String> {
+    start_with_clock_as(strategies, link, body, Mode::Trade, clock).await
+}
+
+/// What a proposal cannot say. The bus has a Smart Maker, a post-only limit and a Chase Exit: a
+/// strategy whose orders are anything else does not start in Propose mode, and the words say why.
+fn propose_problem(entry: EntryMode, exit: ExitMode) -> Option<String> {
+    if entry != EntryMode::SmartMaker {
+        return Some("Propose mode needs Smart Maker entries: a Scaled Entry or an IOC order cannot be a proposal (a proposal is a Smart Maker, a post-only limit or a Chase Exit). Pick Smart Maker, or run the strategy in Trade mode".into());
+    }
+    if exit != ExitMode::ChaseClose {
+        return Some("Propose mode needs Chase Close exits: FLATTEN closes at market, which a proposal cannot ask for. Pick Chase Close (it is proposed as a Chase Exit, a passive close that never goes to market), or run the strategy in Trade mode".into());
+    }
+    None
+}
+
+pub async fn start_with_clock_as(
+    strategies: &Strategies,
+    link: DeskLink,
+    body: StartBody,
+    mode: Mode,
+    clock: Clock,
+) -> Result<Value, String> {
+    if mode == Mode::Propose {
+        if let Some(problem) = propose_problem(body.entry, body.exit) {
+            return Err(problem);
+        }
+    }
     let limits = body
         .limits
         .ok_or("a strategy runs only with all three limits: max_notional_usd, max_trades_per_hour and kill_on_drawdown_usd")?
@@ -196,7 +264,19 @@ pub async fn start_with_clock(
         .map_err(|_| "the script stopped unexpectedly".to_string())?;
     if let Some(e) = &out.error {
         return Err(format!("the script does not run: {e}"));
-    } // a position already there would count as the strategy's (its P&L, its loss limit, its side)
+    }
+    if mode == Mode::Propose {
+        // the bus has an exchange stop but no take-profit: it cannot be asked for
+        if out.settings.take_profit_pct.is_some() {
+            return Err("the script sets take_profit_pct: a proposal carries an exchange stop but no take-profit. Take it out of the script and let exit_long / exit_short close the trade, or run the strategy in Trade mode".into());
+        }
+        if out.settings.stop_loss_pct.is_some_and(|pct| pct >= 50.0) {
+            return Err(
+                "the script's stop_loss_pct is 50% or more: a proposal's stop is below 50%".into(),
+            );
+        }
+    }
+    // a position already there would count as the strategy's (its P&L, its loss limit, its side)
     let (held, _) = position_of(&link, &body.coin).await?;
     if held != 0.0 {
         return Err(format!(
@@ -231,6 +311,7 @@ pub async fn start_with_clock(
         exit: body.exit,
         limits,
         order_usd: body.order_usd.or(out.settings.order_usd),
+        mode,
         status: "running".into(),
         reason: None,
         started_ms: now,
@@ -243,7 +324,15 @@ pub async fn start_with_clock(
         actions: VecDeque::new(),
     }));
     let (stop, stopped) = watch::channel(None);
-    tokio::spawn(run(view.clone(), link, body, out.settings, stopped, clock));
+    tokio::spawn(run(
+        view.clone(),
+        link,
+        body,
+        out.settings,
+        stopped,
+        clock,
+        mode,
+    ));
     list.push(StrategyRun {
         view: view.clone(),
         stop,
@@ -261,6 +350,9 @@ pub async fn stop(strategies: &Strategies, id: u32, flatten: bool) -> Result<Val
         .iter()
         .find(|s| lock(&s.view).id == id)
         .ok_or_else(|| format!("there is no strategy {id}"))?;
+    if flatten && lock(&run.view).mode == Mode::Propose {
+        return Err("a strategy in Propose mode places nothing itself, Stop & flatten included: stop it, then close the position with CHASE EXIT or FLATTEN on the desk".into());
+    }
     if lock(&run.view).status == "running" {
         let _ = run.stop.send(Some(flatten));
     }
@@ -454,6 +546,7 @@ async fn run(
     settings: kerf_script::Settings,
     mut stopped: watch::Receiver<Option<bool>>,
     clock: Clock,
+    mode: Mode,
 ) {
     let iv = spec.interval.ms();
     let (id, limits) = {
@@ -468,6 +561,12 @@ async fn run(
     let mut last_px = f64::NAN;
     // a Smart Maker or Scaled Entry of the strategy still working: never two at once
     let mut working: Option<Working> = None;
+    // Propose mode only: this strategy never places an order, so the only things it can have in
+    // flight are proposals, and they are looked at again on every poll
+    let proposing = mode == Mode::Propose;
+    let mut closing: Option<AskRef> = None;
+    // the last evaluation's signal and numbers, as the person reads them in a proposal
+    let mut evidence = String::new();
     let finish = |status: &str, reason: String| {
         let mut v = lock(&view);
         v.status = status.to_string();
@@ -476,8 +575,10 @@ async fn run(
     loop {
         tokio::select! {
             changed = stopped.changed() => {
-                let flatten = changed.ok().and(*stopped.borrow()).unwrap_or(false);
+                // a strategy that proposes closes nothing itself, whatever it was told
+                let flatten = changed.ok().and(*stopped.borrow()).unwrap_or(false) && !proposing;
                 cancel_working(&link, &mut working).await;
+                leave_no_ask(&link, proposing, &mut working, &mut closing).await;
                 if flatten {
                     let done = exit_position(&link, &spec.coin, ExitMode::Flatten).await;
                     note(&view, 0, "flatten", done.as_ref().map_or_else(|e| e.clone(), |_| "closing the position".into()), done.is_ok());
@@ -492,6 +593,7 @@ async fn run(
         let (size, upnl) = match position_of(&link, &spec.coin).await {
             Ok(p) => p,
             Err(e) => {
+                leave_no_ask(&link, proposing, &mut working, &mut closing).await;
                 finish("failed", format!("the desk stopped answering: {e}"));
                 return;
             }
@@ -506,6 +608,53 @@ async fn run(
         };
         if drawdown >= limits.kill_on_drawdown_usd {
             cancel_working(&link, &mut working).await;
+            if proposing {
+                // nothing is closed without a person: the loss limit stops the strategy and asks
+                // for the exit, with the longest time a proposal may wait
+                leave_no_ask(&link, proposing, &mut working, &mut closing).await;
+                let asked = if size == 0.0 {
+                    Err("it holds no position".to_string())
+                } else {
+                    let reason = format!(
+                        "loss limit: down ${drawdown:.2} from its best (${peak:.2}), the limit is ${:.2}. The strategy has stopped; this closes its position",
+                        limits.kill_on_drawdown_usd
+                    );
+                    let name = label_name(&view);
+                    ask_exit(
+                        &link,
+                        &name,
+                        &spec.coin,
+                        size,
+                        reason,
+                        Some(crate::core::MAX_PROPOSAL_TTL_S),
+                    )
+                    .await
+                };
+                note(
+                    &view,
+                    0,
+                    "kill",
+                    match &asked {
+                        Ok(answer) => format!(
+                            "down ${drawdown:.2} from its best (${peak:.2}): stopped. Proposed a Chase Exit of the whole position ({}): confirm it on the desk to close",
+                            answer["id"].as_str().unwrap_or("?")
+                        ),
+                        Err(e) => format!(
+                            "down ${drawdown:.2} from its best (${peak:.2}): stopped, no exit proposed ({e}); the position stays until you close it"
+                        ),
+                    },
+                    asked.is_ok(),
+                );
+                tracing::warn!("{label} hit its loss limit and was stopped");
+                finish(
+                    "killed",
+                    format!(
+                        "lost ${drawdown:.2} from its best, the limit is ${:.2}. It places nothing itself: the position stays until you confirm the proposed exit or close it",
+                        limits.kill_on_drawdown_usd
+                    ),
+                );
+                return;
+            }
             let done = exit_position(&link, &spec.coin, ExitMode::Flatten).await;
             note(
                 &view,
@@ -523,6 +672,9 @@ async fn run(
                 ),
             );
             return;
+        }
+        if proposing {
+            reconcile(&link, &view, &mut working, &mut closing).await;
         }
         // a reverse: the entry waits until the exit has closed the position
         if let Some((want, bar_ms)) = pending {
@@ -542,6 +694,7 @@ async fn run(
                     limits,
                     last_px,
                     now,
+                    proposing.then_some(evidence.as_str()),
                 )
                 .await;
             } else if now > bar_ms + 2 * iv {
@@ -566,6 +719,7 @@ async fn run(
             Err(e) => {
                 failures += 1;
                 if failures >= MAX_FAILURES {
+                    leave_no_ask(&link, proposing, &mut working, &mut closing).await;
                     finish("failed", format!("the history could not be read: {e}"));
                     return;
                 }
@@ -586,6 +740,7 @@ async fn run(
             {
                 Ok(out) => out,
                 Err(_) => {
+                    leave_no_ask(&link, proposing, &mut working, &mut closing).await;
                     finish("failed", "the script stopped unexpectedly".into());
                     return;
                 }
@@ -596,10 +751,14 @@ async fn run(
             v.evaluations += 1;
         }
         if let Some(e) = out.error {
+            leave_no_ask(&link, proposing, &mut working, &mut closing).await;
             finish("failed", format!("the script failed on a new bar: {e}"));
             return;
         }
         let i = out.bars.saturating_sub(1);
+        if proposing {
+            evidence = evidence_of(&out.plots, i, px, last_closed, spec.interval);
+        }
         let raised = |list: &Vec<usize>| list.last() == Some(&i);
         let (enter_long, exit_long) = (
             raised(&out.signals.enter_long),
@@ -619,6 +778,17 @@ async fn run(
         let leave = (long && (exit_long || want == Some(Want::Short)))
             || (short && (exit_short || want == Some(Want::Long)));
         if leave {
+            if closing.is_some() {
+                // an exit is waiting for a person or working: it is not asked again on top of itself
+                note(
+                    &view,
+                    last_closed,
+                    "skipped",
+                    "an exit it asked for is still waiting or working".into(),
+                    false,
+                );
+                continue;
+            }
             if !within_rate(&mut trades, limits, now) {
                 note(
                     &view,
@@ -632,15 +802,28 @@ async fn run(
             let action = if long { "exit_long" } else { "exit_short" };
             // what is still working of the entry would fill after the exit
             cancel_working(&link, &mut working).await;
-            let done = exit_position(&link, &spec.coin, spec.exit).await;
+            let done = if proposing {
+                let reason = ask_reason(action, &spec, &evidence);
+                ask_exit(&link, &label_name(&view), &spec.coin, size, reason, None).await
+            } else {
+                exit_position(&link, &spec.coin, spec.exit).await
+            };
             note(
                 &view,
                 last_closed,
                 action,
-                done.as_ref()
-                    .map_or_else(|e| e.clone(), |_| format!("{:?}", spec.exit)),
+                match &done {
+                    Err(e) => e.clone(),
+                    Ok(answer) if proposing => {
+                        proposed_words("a Chase Exit of the whole position", answer)
+                    }
+                    Ok(_) => format!("{:?}", spec.exit),
+                },
                 done.is_ok(),
             );
+            if let (true, Ok(answer)) = (proposing, &done) {
+                closing = AskRef::of(answer, label_name(&view), last_closed, action);
+            }
             if done.is_ok() {
                 trades.push_back(now);
                 // a reverse enters once the exit has closed the position
@@ -682,6 +865,7 @@ async fn run(
                     limits,
                     px,
                     now,
+                    proposing.then_some(evidence.as_str()),
                 )
                 .await;
             }
@@ -689,17 +873,27 @@ async fn run(
     }
 }
 
-/// An entry engine the strategy started and has not seen end.
-#[derive(Debug, Clone, Copy)]
+/// An entry engine the strategy started and has not seen end. In Propose mode the entry is a
+/// proposal first (`proposal`) and an engine only once a person has confirmed it.
+#[derive(Debug, Clone)]
 struct Working {
     mode: EntryMode,
     id: u32,
     side: Want,
+    proposal: Option<AskRef>,
 }
 
 /// Stops the strategy's entry engine if one is working (a finished one refuses: nothing to do).
+/// In Propose mode a proposal still waiting is taken back, and the task of one a person confirmed
+/// meanwhile is cancelled like any other.
 async fn cancel_working(link: &DeskLink, working: &mut Option<Working>) {
     let Some(w) = working.take() else { return };
+    if let Some(ask) = &w.proposal {
+        if let Some(task) = withdraw(link, ask, "the strategy no longer wants it").await {
+            let _ = link.request(ApiRequest::ChaseCancel { id: task }).await;
+        }
+        return;
+    }
     let request = match w.mode {
         EntryMode::SmartMaker => ApiRequest::ChaseCancel { id: w.id },
         EntryMode::Scaled => ApiRequest::LadderCancel { id: w.id },
@@ -733,6 +927,8 @@ async fn act_entry(
     limits: Limits,
     px: f64,
     now: u64,
+    // Propose mode: the evidence the proposal carries (None: place the order)
+    asking: Option<&str>,
 ) -> Option<Working> {
     let action = if want == Want::Long {
         "enter_long"
@@ -780,24 +976,354 @@ async fn act_entry(
         mode: spec.entry,
         max_position_usd: limits.max_notional_usd,
     };
-    let done = enter_position(link, &order, settings, label).await;
+    let done = match asking {
+        None => enter_position(link, &order, settings, label).await,
+        Some(evidence) => {
+            let reason = ask_reason(action, spec, evidence);
+            ask_entry(link, &label_name(view), &order, settings, reason).await
+        }
+    };
     note(
         view,
         bar_ms,
         action,
-        done.as_ref()
-            .map_or_else(|e| e.clone(), |_| format!("${usd:.2} by {:?}", spec.entry)),
+        match &done {
+            Err(e) => e.clone(),
+            Ok(answer) if asking.is_some() => {
+                proposed_words(&format!("${usd:.2} by Smart Maker"), answer)
+            }
+            Ok(_) => format!("${usd:.2} by {:?}", spec.entry),
+        },
         done.is_ok(),
     );
     if done.is_ok() {
         trades.push_back(now);
+    }
+    if asking.is_some() {
+        // a proposal waits (or a PAPER desk confirmed it at once): its fate is read on the next polls
+        let ask = AskRef::of(&done.ok()?, label_name(view), bar_ms, action)?;
+        return Some(Working {
+            mode: spec.entry,
+            id: ask.task.unwrap_or(0),
+            side: want,
+            proposal: Some(ask),
+        });
     }
     let id = done.ok().and_then(|v| v["id"].as_u64())?;
     (spec.entry != EntryMode::Ioc).then_some(Working {
         mode: spec.entry,
         id: id as u32,
         side: want,
+        proposal: None,
     })
+}
+
+// ---- Propose mode: what a strategy asks the queue, and how it follows what became of it
+
+/// A proposal this strategy made and has not seen the end of.
+#[derive(Debug, Clone)]
+struct AskRef {
+    /// the strategy's name: the agent the queue files it under
+    name: String,
+    id: String,
+    /// the closed bar that asked for it
+    bar_ms: u64,
+    action: &'static str,
+    /// the desk's task, once a person confirmed it
+    task: Option<u32>,
+}
+
+impl AskRef {
+    /// The proposal an answer of the queue names (None when it does not name one).
+    fn of(answer: &Value, name: String, bar_ms: u64, action: &'static str) -> Option<AskRef> {
+        Some(AskRef {
+            name,
+            id: answer["id"].as_str()?.to_string(),
+            bar_ms,
+            action,
+            task: answer["task_id"]
+                .as_u64()
+                .and_then(|n| u32::try_from(n).ok()),
+        })
+    }
+}
+
+/// What the queue says became of a proposal.
+enum Fate {
+    /// still waiting for a person (or the queue cannot say right now: ask again next poll)
+    Waiting,
+    /// a person confirmed it and the desk started it; `active`: the task still works
+    Started { task: Option<u32>, active: bool },
+    /// it ended without an order: the action word and the queue's own words
+    Ended(&'static str, String),
+}
+
+fn label_name(view: &std::sync::Mutex<StrategyView>) -> String {
+    lock(view).name.clone()
+}
+
+/// The words a person reads as the reason of a proposal: which signal, on which bar, and the numbers.
+fn ask_reason(action: &str, spec: &StartBody, evidence: &str) -> String {
+    let n = spec.name.trim();
+    format!("{n}: {action} on the {evidence}")
+}
+
+/// The signal's numbers: the bar and its close, and the last value of what the script plots.
+fn evidence_of(
+    plots: &[kerf_script::Plot],
+    i: usize,
+    px: f64,
+    bar_ms: u64,
+    interval: Interval,
+) -> String {
+    let closed_at = crate::core::utc_iso(bar_ms + interval.ms());
+    let mut text = format!(
+        "{interval} bar that closed {} UTC: close {px}",
+        closed_at[..16].replace('T', " ")
+    );
+    for plot in plots
+        .iter()
+        .filter(|p| {
+            matches!(
+                p.kind,
+                kerf_script::PlotKind::Line | kerf_script::PlotKind::Histogram
+            )
+        })
+        .filter_map(|p| {
+            p.values
+                .get(i)
+                .filter(|v| v.is_finite())
+                .map(|v| (&p.name, *v))
+        })
+        .take(4)
+    {
+        text.push_str(&format!(", {} {:.4}", plot.0, plot.1));
+    }
+    text
+}
+
+/// What a note says of a proposal that was taken: waiting for a person, or already confirmed (a PAPER
+/// desk with the auto-confirm on).
+fn proposed_words(what: &str, answer: &Value) -> String {
+    let id = answer["id"].as_str().unwrap_or("?");
+    if answer["status"] == "executed" {
+        format!("proposed {what} ({id}), confirmed at once by the PAPER auto-confirm")
+    } else {
+        format!("proposed {what} ({id}), waiting for a person")
+    }
+}
+
+/// A Smart Maker entry as a proposal, with the script's stop-loss as the exchange stop it carries.
+async fn ask_entry(
+    link: &DeskLink,
+    name: &str,
+    order: &EntryOrder<'_>,
+    settings: &kerf_script::Settings,
+    reason: String,
+) -> Result<Value, String> {
+    // the desk's panic epoch as the strategy decides: a CANCEL ALL pressed before the proposal
+    // reaches the desk drops it, as it drops an order
+    let decided_in = link.epoch();
+    let ask = ScriptAsk {
+        name: name.to_string(),
+        coin: order.coin.to_string(),
+        is_buy: order.is_buy,
+        size: ScriptSize::Usd(order.usd),
+        method: ProposalMethod::SmartMaker,
+        stop_pct: settings.stop_loss_pct,
+        reason,
+        ttl_s: None,
+    };
+    link.request_at(
+        decided_in,
+        ApiRequest::ScriptProposal(ScriptProposalOp::Propose(ask)),
+    )
+    .await
+}
+
+/// A Chase Exit of the whole position as a proposal (`size` is the position, negative short: a
+/// short is closed with a buy).
+async fn ask_exit(
+    link: &DeskLink,
+    name: &str,
+    coin: &str,
+    size: f64,
+    reason: String,
+    ttl_s: Option<u64>,
+) -> Result<Value, String> {
+    let decided_in = link.epoch();
+    let ask = ScriptAsk {
+        name: name.to_string(),
+        coin: coin.to_string(),
+        is_buy: size < 0.0,
+        size: ScriptSize::WholePosition,
+        method: ProposalMethod::ChaseExit,
+        stop_pct: None,
+        reason,
+        ttl_s,
+    };
+    link.request_at(
+        decided_in,
+        ApiRequest::ScriptProposal(ScriptProposalOp::Propose(ask)),
+    )
+    .await
+}
+
+/// Takes back a proposal that still waits. What comes back is the task of one a person had already
+/// confirmed and that still works (the caller may cancel it).
+async fn withdraw(link: &DeskLink, ask: &AskRef, why: &str) -> Option<u32> {
+    let answer = link
+        .request(ApiRequest::ScriptProposal(ScriptProposalOp::Withdraw {
+            name: ask.name.clone(),
+            id: ask.id.clone(),
+            why: why.to_string(),
+        }))
+        .await
+        .ok()?;
+    if answer["status"] == "executed" && answer["task_active"] == true {
+        return answer["task_id"]
+            .as_u64()
+            .and_then(|n| u32::try_from(n).ok());
+    }
+    None
+}
+
+async fn fate(link: &DeskLink, ask: &AskRef) -> Fate {
+    let answer = link
+        .request(ApiRequest::ScriptProposal(ScriptProposalOp::Status {
+            name: ask.name.clone(),
+            id: ask.id.clone(),
+        }))
+        .await;
+    let answer = match answer {
+        Ok(answer) => answer,
+        // the desk does not know it any more: whatever it was, it is not waiting
+        Err(e) if e.starts_with(crate::core::NO_SUCH_PROPOSAL) => {
+            return Fate::Ended("cancelled", "the desk no longer holds it".into())
+        }
+        // the queue cannot say now: keep what is known and ask again
+        Err(_) => return Fate::Waiting,
+    };
+    match answer["status"].as_str() {
+        Some("pending") => Fate::Waiting,
+        Some("executed") => Fate::Started {
+            task: answer["task_id"]
+                .as_u64()
+                .and_then(|n| u32::try_from(n).ok()),
+            active: answer["task_active"] == true,
+        },
+        other => {
+            let word = match other {
+                Some("rejected") => "rejected",
+                Some("expired") => "expired",
+                Some("failed") => "refused",
+                _ => "cancelled",
+            };
+            Fate::Ended(
+                word,
+                answer["status_reason"]
+                    .as_str()
+                    .unwrap_or("it ended")
+                    .to_string(),
+            )
+        }
+    }
+}
+
+/// Propose mode, on every poll: the proposals the strategy has in flight are read from the queue
+/// and what it believes follows. Confirmed and started: the order works (an entry becomes the
+/// working entry it would have been); rejected, expired, cancelled or refused: it never happened,
+/// the strategy holds nothing and will ask again on a later signal; a task that ended is forgotten.
+async fn reconcile(
+    link: &DeskLink,
+    view: &std::sync::Mutex<StrategyView>,
+    working: &mut Option<Working>,
+    closing: &mut Option<AskRef>,
+) {
+    if let Some(ask) = working.as_ref().and_then(|w| w.proposal.clone()) {
+        match fate(link, &ask).await {
+            Fate::Waiting => {}
+            Fate::Started { task, active } => {
+                if ask.task.is_none() {
+                    note(
+                        view,
+                        ask.bar_ms,
+                        "confirmed",
+                        format!(
+                            "{} {} confirmed: its Smart Maker is working",
+                            ask.action, ask.id
+                        ),
+                        true,
+                    );
+                }
+                match working.as_mut().filter(|_| active) {
+                    Some(w) => {
+                        w.id = task.unwrap_or(0);
+                        w.proposal = Some(AskRef { task, ..ask });
+                    }
+                    // it filled or ended: the position says which, and nothing is in flight
+                    None => *working = None,
+                }
+            }
+            Fate::Ended(word, why) => {
+                note(
+                    view,
+                    ask.bar_ms,
+                    word,
+                    format!("{} {}: {why}", ask.action, ask.id),
+                    false,
+                );
+                *working = None;
+            }
+        }
+    }
+    if let Some(ask) = closing.clone() {
+        match fate(link, &ask).await {
+            Fate::Waiting => {}
+            Fate::Started { task, active } => {
+                if ask.task.is_none() {
+                    note(
+                        view,
+                        ask.bar_ms,
+                        "confirmed",
+                        format!(
+                            "{} {} confirmed: its Chase Exit is working",
+                            ask.action, ask.id
+                        ),
+                        true,
+                    );
+                }
+                *closing = active.then_some(AskRef { task, ..ask });
+            }
+            Fate::Ended(word, why) => {
+                note(
+                    view,
+                    ask.bar_ms,
+                    word,
+                    format!("{} {}: {why}", ask.action, ask.id),
+                    false,
+                );
+                *closing = None;
+            }
+        }
+    }
+}
+
+/// Propose mode, however the strategy ends: nothing it asked for is left waiting, and an entry a
+/// person confirmed stops working. (Trade mode has no proposals to take back.)
+async fn leave_no_ask(
+    link: &DeskLink,
+    proposing: bool,
+    working: &mut Option<Working>,
+    closing: &mut Option<AskRef>,
+) {
+    if !proposing {
+        return;
+    }
+    cancel_working(link, working).await;
+    if let Some(ask) = closing.take() {
+        withdraw(link, &ask, "the strategy ended").await;
+    }
 }
 
 #[cfg(test)]

@@ -169,9 +169,9 @@ for (const [width, height] of SIZES) {
     assert.equal(scene.whole, true);
     // the confirmation of turning it on says the same, in the same colour
     await desk.page.click(() => document.querySelector('[data-setup-control="dms"] [role="switch"]'));
-    await desk.page.waitFor(() => document.querySelector('[role="dialog"] [data-callout="dms"]') !== null, { what: "the confirmation's warning" });
-    assert.match(await desk.text('[role="dialog"] [data-callout="dms"]'), /scheduleCancel fires.*stop-losses and take-profits/);
-    await desk.press("^Cancel$", '[role="dialog"]');
+    await desk.page.waitFor(() => document.querySelector('[role="dialog"]:not([data-setup-panel]) [data-callout="dms"]') !== null, { what: "the confirmation's warning" });
+    assert.match(await desk.text('[role="dialog"]:not([data-setup-panel]) [data-callout="dms"]'), /scheduleCancel fires.*stop-losses and take-profits/);
+    await desk.press("^Cancel$", '[role="dialog"]:not([data-setup-panel])');
     await desk.probe(`the DMS card at ${width}x${height}`, "[data-setup]");
     assert.deepEqual(errors(), []);
   });

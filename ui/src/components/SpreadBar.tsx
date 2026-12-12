@@ -12,7 +12,9 @@ import { PAIR_KNOBS, SPREAD_MODES, Z_DEFAULT, Z_MAX, Z_MIN, chartHedge, openPair
 import { getSnapshot, post, useStore } from "../store";
 import { toast } from "../toast";
 import type { Market, Pair } from "../types";
-import { ConfirmDialog } from "./ui";
+import { ConfirmDialog, useAmountField } from "./ui";
+import { Check } from "./Check";
+import { Select } from "./Select";
 
 /** The spread chart `index` shows; null while it shows one market. */
 export function useSpreadConfig(index: number): SpreadConfig | null {
@@ -54,10 +56,10 @@ export function SpreadToggle(props: { index: number; coin: string }) {
   // the spread chart is Pairs / Spread's (a Labs module): its button is not on the chart while the switch is off, unless this chart shows a spread (it is the way back)
   if (!labs && !config) return null;
   return (
-    <span className="seg-group grid-flow-col">
+    <span className="seg-group seg-group-sm grid-flow-col">
       <button
         type="button"
-        className={cx("seg px-1.5 py-0.5", config && "seg-on")}
+        className={cx("seg px-1.5", config && "seg-on")}
         aria-pressed={config !== null}
         data-spread-toggle={index}
         title={config ? "Back to one market" : "Show the spread of two markets on this chart instead of one market: a ratio, a difference or a perp's basis"}
@@ -101,24 +103,17 @@ export function SpreadControls(props: { index: number; coin: string; name: strin
   };
 
   return (
-    <div className="flex flex-wrap items-center gap-x-2 gap-y-1 px-1 pb-0.5 text-2xs" data-spread-bar={index}>
+    <div className="flex flex-wrap items-center gap-x-2 gap-y-1 px-1 pb-0.5 text-read" data-spread-bar={index}>
       <span className="num text-fg" title="A is this chart's market">
         A {props.name}
       </span>
       <label className="flex items-center gap-1">
         <span className="label">B</span>
-        <select className="field max-w-[150px] px-1 py-0.5 text-2xs" value={config.legB} aria-label={`Second market of chart ${index + 1}`} onChange={(event) => set({ legB: event.target.value })}>
-          {!options.includes(config.legB) && <option value={config.legB}>{nameB}</option>}
-          {options.slice(0, 150).map((other) => (
-            <option key={other} value={other}>
-              {nameOf(other)}
-            </option>
-          ))}
-        </select>
+        <Select size="sm" className="max-w-[150px]" value={config.legB} label={`Second market of chart ${index + 1}`} options={[...(options.includes(config.legB) ? [] : [{ value: config.legB, label: nameB }]), ...options.slice(0, 150).map((other) => ({ value: other, label: nameOf(other) }))]} onChange={(legB) => set({ legB })} />
       </label>
-      <span className="seg-group grid-flow-col" role="group" aria-label="Spread mode">
+      <span className="seg-group seg-group-sm grid-flow-col" role="group" aria-label="Spread mode">
         {SPREAD_MODES.map((mode) => (
-          <button key={mode.value} type="button" title={mode.title} aria-pressed={config.mode === mode.value} className={cx("seg px-1.5 py-0.5", config.mode === mode.value && "seg-on")} onClick={() => pick(mode.value)}>
+          <button key={mode.value} type="button" title={mode.title} aria-pressed={config.mode === mode.value} className={cx("seg px-1.5", config.mode === mode.value && "seg-on")} onClick={() => pick(mode.value)}>
             {mode.label}
           </button>
         ))}
@@ -127,7 +122,7 @@ export function SpreadControls(props: { index: number; coin: string; name: strin
         <label className="flex items-center gap-1" title="the weight of B: the spread is A less beta times B">
           <span className="label">β</span>
           <input
-            className="field num w-[70px] py-0.5 text-2xs"
+            className="field field-sm num w-[70px] text-read"
             type="number"
             step="any"
             min="0"
@@ -141,12 +136,13 @@ export function SpreadControls(props: { index: number; coin: string; name: strin
           />
         </label>
       )}
-      <label className="flex items-center gap-1" title="Z-Score of the spread: how far the close is from the mean of the last bars, in standard deviations, in a pane with lines at plus and minus 2">
-        <input type="checkbox" checked={config.z > 0} aria-label="Z-Score" onChange={(event) => set({ z: event.target.checked ? Z_DEFAULT : 0 })} />
-        <span className="label">Z-Score</span>
+      <span className="flex items-center gap-1">
+        <Check className="gap-1" label="Z-Score" title="Z-Score of the spread: how far the close is from the mean of the last bars, in standard deviations, in a pane with lines at plus and minus 2" checked={config.z > 0} onChange={(on) => set({ z: on ? Z_DEFAULT : 0 })}>
+          <span className="label">Z-Score</span>
+        </Check>
         {config.z > 0 && (
           <input
-            className="field num w-[54px] py-0.5 text-2xs"
+            className="field field-sm num w-[54px] text-read"
             type="number"
             min={Z_MIN}
             max={Z_MAX}
@@ -161,7 +157,7 @@ export function SpreadControls(props: { index: number; coin: string; name: strin
             }}
           />
         )}
-      </label>
+      </span>
       {problem || pairIssue ? (
         <span className={problem ? "text-amber" : "text-fg-faint"} data-spread-problem>
           {problem ?? pairIssue}
@@ -169,14 +165,14 @@ export function SpreadControls(props: { index: number; coin: string; name: strin
       ) : (
         <span className="flex items-center gap-1" data-spread-pair>
           <span className="label">Pair</span>
-          <button type="button" className="btn px-1.5 py-0" disabled={pairIssue !== null || !!pair} title={pairIssue ?? (pair ? "this pair is open already: close it first" : "Open the pair long: buy A, sell B")} data-open-pair="long" onClick={() => setAsking("long")}>
+          <button type="button" className="btn btn-sm px-1.5" disabled={pairIssue !== null || !!pair} title={pairIssue ?? (pair ? "this pair is open already: close it first" : "Open the pair long: buy A, sell B")} data-open-pair="long" onClick={() => setAsking("long")}>
             Long spread
           </button>
-          <button type="button" className="btn px-1.5 py-0" disabled={pairIssue !== null || !!pair} title={pairIssue ?? (pair ? "this pair is open already: close it first" : "Open the pair short: sell A, buy B")} data-open-pair="short" onClick={() => setAsking("short")}>
+          <button type="button" className="btn btn-sm px-1.5" disabled={pairIssue !== null || !!pair} title={pairIssue ?? (pair ? "this pair is open already: close it first" : "Open the pair short: sell A, buy B")} data-open-pair="short" onClick={() => setAsking("short")}>
             Short spread
           </button>
           {pair && (
-            <button type="button" className="btn px-1.5 py-0" data-close-pair onClick={() => setAsking("close")} title={`Close pair #${pair.id}`}>
+            <button type="button" className="btn btn-sm px-1.5" data-close-pair onClick={() => setAsking("close")} title={`Close pair #${pair.id}`}>
               Close pair
             </button>
           )}
@@ -196,6 +192,7 @@ function OpenPairDialog(props: { config: SpreadConfig; coin: string; nameA: stri
   const midA = useStore((s) => s.mids[coin]);
   const midB = useStore((s) => s.mids[config.legB]);
   const [usd, setUsd] = useState(() => (Number(form.usd) >= 10 ? String(Number(form.usd)) : "100"));
+  const usdField = useAmountField(usd);
   const hedge = chartHedge(config, midA, midB);
   const size = Number(usd);
   const problem = !hedge ? "No prices for the two markets yet." : !(size >= 10) ? "Min $10 per leg (Hyperliquid)." : null;
@@ -216,7 +213,7 @@ function OpenPairDialog(props: { config: SpreadConfig; coin: string; nameA: stri
       </div>
       <label className="flex items-center justify-between gap-3">
         <span className="text-fg-dim">Size per leg (leg A)</span>
-        <input className="field num w-[110px] py-1 text-xs" type="number" step="any" value={usd} aria-label="Size per leg" onChange={(event) => setUsd(event.target.value)} />
+        <input className="field num w-[110px] text-read" type="number" step="any" value={usd} aria-label="Size per leg" onChange={(event) => setUsd(event.target.value)} {...usdField} />
       </label>
       <div className="space-y-0.5 rounded-ctl border border-line bg-ink-900 px-3 py-2">
         <div className="flex items-baseline justify-between gap-3">
@@ -268,7 +265,7 @@ function ClosePairDialog(props: { pair: Pair; nameA: string; nameB: string; onCl
             ["taker", "Taker close", "both legs now with IOC orders"],
           ] as const
         ).map(([value, label, title]) => (
-          <button key={value} type="button" title={title} aria-pressed={mode === value} className={cx("seg px-2 py-1", mode === value && "seg-on")} onClick={() => setMode(value)}>
+          <button key={value} type="button" title={title} aria-pressed={mode === value} className={cx("seg px-2", mode === value && "seg-on")} onClick={() => setMode(value)}>
             {label}
           </button>
         ))}

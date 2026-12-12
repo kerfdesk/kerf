@@ -22,6 +22,7 @@
 import { snapPx } from "./chart.ts";
 import type { ChartLevel } from "./chart.ts";
 import { fmtFixed, rounded } from "./format.ts";
+import { ownLabel } from "./shareMode.ts";
 import { MIN_ORDER_USD } from "./order.ts";
 import { ladderSizes, MAX_RUNGS } from "./tpLadder.ts";
 
@@ -659,7 +660,7 @@ export function paperLevels(account: PaperAccount, szDecimals: number): ChartLev
   for (const order of account.orders) {
     const buy = order.side === "buy";
     if (order.kind === "limit" && order.px != null) {
-      levels.push({ px: order.px, label: `${buy ? "BUY" : "SELL"} ${order.size}`, tone: buy ? "buy" : "sell", move: { kind: "paper_limit", oid: order.id, long: buy } });
+      levels.push({ px: order.px, label: ownLabel(buy ? "BUY" : "SELL", String(order.size)), tone: buy ? "buy" : "sell", move: { kind: "paper_limit", oid: order.id, long: buy } });
     }
     if (order.exits) {
       if (order.exits.stop != null) levels.push({ px: order.exits.stop, label: "SL on order", tone: "sl" });

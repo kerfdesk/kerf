@@ -14,6 +14,7 @@ import { after, before, test } from "node:test";
 import { fileURLToPath } from "node:url";
 import { findBrowser, launch, serve } from "./browser.mjs";
 import { probeLayout } from "./layout-probe.mjs";
+import { chooseIn } from "./select-drive.mjs";
 
 const UI = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "..");
 const browser = findBrowser();
@@ -84,21 +85,8 @@ async function typeInto(selector, text) {
   await frames();
 }
 
-async function choose(selector, value) {
-  const done = await page.evaluate(
-    (s, v) => {
-      const el = document.querySelector(s);
-      if (!el || ![...el.options].some((o) => o.value === v)) return false;
-      el.value = v;
-      el.dispatchEvent(new Event("change", { bubbles: true }));
-      return true;
-    },
-    selector,
-    value,
-  );
-  assert.ok(done, `no such option ${value} in ${selector}`);
-  await frames();
-}
+/** picks an option of a Select the way a user does (a click opens the list, a click on a row picks it) */
+const choose = (selector, value) => chooseIn(page, selector.replace(/select\[/, "[data-select]["), value);
 
 async function openDesksTab() {
   await press("^Desks", "[data-bottom-panel]");

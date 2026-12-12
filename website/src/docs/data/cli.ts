@@ -71,11 +71,22 @@ export const FILES: ConfigFile[] = [
   { id: "file-hook", file: "kerf-hook.secret", what: "The secret that signs webhook requests." },
   { id: "file-mcp", file: "kerf-mcp.token, kerf-mcp-audit.jsonl", what: "The token of the MCP server, and its audit log: one line per call." },
   {
+    id: "file-proposals",
+    file: "kerf-proposals.json, kerf-proposals-log.json",
+    what: "The limits of agent proposals, and the last 300 finished proposals with their fills. A proposal that waits when a desk is killed leaves a `kerf-proposals-pending-<pid>-<core>.json` that the next start finishes as cancelled.",
+  },
+  {
+    id: "file-theme",
+    file: "kerf-theme.toml, kerf-theme.toml.bak",
+    what: "The look of the desk. Setup -> Workspace -> Appearance writes it, and `Back to default` renames it to `.bak`. A desk repaints when the file is saved.",
+  },
+  {
     id: "file-keys",
     file: "kerf-keys.vault, kerf-agent-<network>.key",
     what: "The agent key, when no system credential store holds it: the encrypted vault (needs `KERF_VAULT_PASSWORD` or `KERF_VAULT_PASSWORD_FILE`), else a plain file readable by your account only. `kerf.toml` names the key and never holds it.",
   },
   { id: "file-recordings", file: "recordings/", what: "The `.kl2` files of `kerf record` and of the Replay Lab." },
+  { id: "file-recording-ring", file: "recording/<network>/", what: "The market data recording: a ring of segment files, 64 MiB unless you choose 1, 2, 5, 10 or 20 GiB in Setup -> Workspace." },
 ];
 
 export interface CliFlag {
@@ -106,14 +117,14 @@ export const CLI_GROUPS: CliGroup[] = [
   {
     id: "start",
     title: "Start the desk",
-    lead: "With no command, KERF starts the desk in PAPER on the network last chosen in the desk (live mainnet data the first time). Only one desk runs per config folder.",
+    lead: "With no command, KERF starts the desk in PAPER on mainnet market data, whatever network the header last chose. Only one desk runs per config folder.",
     commands: [
       {
         id: "cmd-run",
         name: "run",
         what: "Starts the desk. With neither `--paper` nor `--live` the mode is `exec_mode` of `kerf.toml`, `paper` by default. `--live` falls back to PAPER, and says why in the log, when LIVE is not available yet (no account address, no agent key, mainnet lock closed).",
         flags: [
-          { flag: "--network testnet|mainnet", default: "the network last chosen in the desk, else the config's", what: "The network of this run." },
+          { flag: "--network testnet|mainnet", default: "mainnet for PAPER, the config's `network` for LIVE", what: "The network of this run. A PAPER start without it is on mainnet market data, whatever the header last chose or `network` says. A LIVE start is refused when the header was last switched to the other network." },
           { flag: "--paper", what: "Simulate execution locally against live market data. Conflicts with `--live`." },
           { flag: "--live", what: "Send real orders signed by the agent wallet." },
           { flag: "--bind <addr>", default: "`bind` in the config, `127.0.0.1:8787`", what: "Where the desk listens. Loopback only: any other address stops the start." },
@@ -122,6 +133,10 @@ export const CLI_GROUPS: CliGroup[] = [
           {
             flag: "--allow-reference-feeds",
             what: "Also read the public market data of Binance, Bybit, OKX and Coinbase: reference prices, the Perp Pulse, News-to-Trade headlines. Read-only, no key, no order. Off unless given or switched on in Setup; the flag wins over the switch.",
+          },
+          {
+            flag: "--allow-top-traders",
+            what: "Also read Hyperliquid's public leaderboard file for Top traders in X-Ray: the best traders by profit and their positions. Read-only, no key, no order. It adds one outside host, `stats-data.hyperliquid.xyz`, about 39 MB an hour. Off unless given or switched on in Setup; the flag wins over the switch.",
           },
           { flag: "--api", what: "Switch the local automation API (`/api/ext/v1`) on for this run, without a click in Setup and without writing `kerf.toml`. Its tokens are made if missing and stay mandatory." },
           { flag: "--mcp-server", what: "Switch the MCP server on for this run (read-only unless Setup says otherwise). Its token stays mandatory." },
@@ -132,7 +147,7 @@ export const CLI_GROUPS: CliGroup[] = [
       {
         id: "cmd-mcp",
         name: "--mcp",
-        what: "Serves the running desk's MCP server over stdio, for an AI client that starts a program (Claude Desktop and the like). Read-only tools, no order. MCP must be switched on in Setup first. Takes no command and prints nothing but the protocol.",
+        what: "Serves the running desk's MCP server over stdio, for an AI client that starts a program (Claude Desktop and the like). The tools read the desk and, with `Read-only` off in Setup, propose orders that a person confirms; none places an order. MCP must be switched on in Setup first. Takes no command and prints nothing but the protocol.",
         flags: [{ flag: "--config <file>", default: "see Where the config lives", what: "The config of the desk to talk to." }],
         example: "kerf --mcp --config \"<full path to kerf.toml>\"",
       },

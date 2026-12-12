@@ -3,9 +3,10 @@
 // control it had in the bar. A readout comes back into the bar as a chip only while it is active or needs attention (HealthChips.tsx); the button
 // wears an amber dot with a count while anything needs it. Nothing the bar could do is gone: every control is here, one click from the button.
 
-import { useState, type ReactNode } from "react";
+import { useRef, useState, type ReactNode } from "react";
 import { botsChip, setBotsPaused, useBots } from "../../bots";
 import { crashTitle, useCrashMode } from "../../crashMode";
+import { openConnectAi, useConnectMark } from "../../connectAiStore";
 import { backgroundLive, deskCount } from "../../desks";
 import { notifyHint } from "../../deskNotify";
 import { cx, fmtCompact } from "../../format";
@@ -15,6 +16,7 @@ import { setBottomTab } from "../../prefs";
 import { recordingChip, referenceOn } from "../../recording";
 import { strategiesChip } from "../../scriptStrategy";
 import { setLabs } from "../../labs";
+import { toggleShare, useShare } from "../../shareMode";
 import { sideCell, strategiesCell } from "../../scriptStore";
 import { openSetupOn } from "../../setupTab";
 import { setSoundEnabled, useSoundEnabled } from "../../sound";
@@ -26,6 +28,7 @@ import { toast, toastError } from "../../toast";
 import { weekendCountdown } from "../../weekend";
 import { setKeepAwake } from "../KeepAwake";
 import { NotifySwitch } from "../NotifyControl";
+import { useOpenFocus } from "../popFocus";
 import { scorecardOpen, ScorecardPopover, tone as savingsTone } from "../Scorecard";
 import { ConfirmDialog } from "../ui";
 import { DMS_WARNING } from "./dms";
@@ -45,7 +48,7 @@ export function HealthSwitch(props: { checked: boolean; onChange: (checked: bool
       aria-disabled={props.disabled || undefined}
       title={props.title ?? `${props.label}: ${props.checked ? "on" : "off"}`}
       onClick={() => !props.disabled && props.onChange(!props.checked)}
-      className={cx("group flex h-6 shrink-0 items-center", props.disabled && "cursor-not-allowed")}
+      className={cx("group target-sm flex shrink-0 items-center", props.disabled && "cursor-not-allowed")}
     >
       <span className={cx("flex h-[18px] w-8 items-center rounded-full border px-0.5 transition-colors", props.checked ? "sw-on justify-end" : "sw-off justify-start", props.disabled ? "opacity-40" : !props.checked && "group-hover:border-fg-faint")}>
         <span className={cx("h-3 w-3 rounded-full", props.checked ? "sw-knob-on" : "sw-knob-off")} />
@@ -62,11 +65,15 @@ function Row(props: { id: string; name: string; hint?: ReactNode; value?: ReactN
   const inner = (
     <>
       <div className="min-w-0 flex-1">
-        <div className="text-xs font-medium text-fg-dim">{props.name}</div>
-        {props.hint && <div className="truncate text-2xs text-fg-faint">{props.hint}</div>}
+        <div className="text-read font-medium text-fg-dim">{props.name}</div>
+        {props.hint && (
+          <div className="truncate text-read text-fg-faint" title={typeof props.hint === "string" ? props.hint : undefined}>
+            {props.hint}
+          </div>
+        )}
       </div>
       {props.value != null && (
-        <div className={cx("max-w-[170px] shrink-0 truncate text-right text-xs font-semibold", typeof props.value === "string" && !/d/.test(props.value) ? "font-sans" : "num", VALUE_TONE[props.tone ?? "plain"])} data-health-value>
+        <div className={cx("max-w-[170px] shrink-0 truncate text-right text-read font-semibold", typeof props.value === "string" && !/d/.test(props.value) ? "font-sans" : "num", VALUE_TONE[props.tone ?? "plain"])} data-health-value>
           {props.value}
         </div>
       )}
@@ -76,7 +83,7 @@ function Row(props: { id: string; name: string; hint?: ReactNode; value?: ReactN
   if (props.onClick) {
     // the whole row is the control (Fee savings opens the scorecard)
     return (
-      <button type="button" data-health-row={props.id} title={props.title} onClick={props.onClick} className={cx(frame, "w-full text-left hover:bg-ink-800 focus-visible:bg-ink-800 focus-visible:outline-none")}>
+      <button type="button" data-health-row={props.id} title={props.title} onClick={props.onClick} className={cx(frame, "w-full text-left hover:bg-ink-800 focus-visible:bg-ink-800 focus-visible:-outline-offset-2")}>
         {inner}
         {props.control}
       </button>
@@ -99,8 +106,8 @@ function NotifyRow() {
   return (
     <div data-health-row="notifications" className="border-b border-line px-4 py-2 last:border-b-0">
       <div className="flex items-baseline justify-between gap-3">
-        <div className="shrink-0 text-xs font-medium text-fg-dim">Desktop notifications</div>
-        <div className="min-w-0 truncate text-2xs text-fg-faint" title="What KERF sends to Windows as a notification. More in Setup, Workspace.">
+        <div className="shrink-0 text-read font-medium text-fg-dim">Desktop notifications</div>
+        <div className="min-w-0 truncate text-read text-fg-faint" title="What KERF sends to Windows as a notification. More in Setup, Workspace.">
           {notifyHint(shown)}
         </div>
       </div>
@@ -120,10 +127,29 @@ function Section(props: { title: string; children: ReactNode }) {
   );
 }
 
+/** The way into the Connect your AI panel: what an assistant could do now, and how many proposals wait for you. It reads the MCP settings only while this popover is open. */
+function ConnectAiRow(props: { close: () => void }) {
+  const mark = useConnectMark();
+  return (
+    <Row
+      id="connect-ai"
+      name="Connect your AI"
+      hint="An agent proposes, you confirm"
+      value={mark.word}
+      tone={mark.tone === "warn" ? "warn" : "plain"}
+      title={`Connect an AI assistant in three steps: switch, copy, test. ${mark.title}`}
+      onClick={() => {
+        props.close();
+        openConnectAi();
+      }}
+    />
+  );
+}
+
 const SetupButton = (props: { tab: "risk"; control: string; onSetup: () => void; label?: string; close: () => void }) => (
   <button
     type="button"
-    className="btn h-7 shrink-0 px-2.5 text-2xs"
+    className="btn shrink-0 px-2.5 text-read"
     onClick={() => {
       props.close();
       openSetupOn(props.tab, props.control);
@@ -136,6 +162,9 @@ const SetupButton = (props: { tab: "risk"; control: string; onSetup: () => void;
 
 export function DeskHealth(props: { health: Health; pop: Popover; onSetup: () => void }) {
   const { pop } = props;
+  // the keyboard moves into the popover when it opens and back to its button when it closes (popFocus.ts)
+  const dialog = useRef<HTMLDivElement>(null);
+  useOpenFocus(pop.open, dialog, pop.trigger);
   const [confirmDms, setConfirmDms] = useState(false);
   const state = useStore((s) => s.state);
   const hello = useStore((s) => s.hello);
@@ -150,6 +179,7 @@ export function DeskHealth(props: { health: Health; pop: Popover; onSetup: () =>
   const { health } = props;
   const close = () => pop.setOpen(false);
 
+  const sharing = useShare();
   const dms = state?.dms;
   const dmsEnabled = dms ? (dms.enabled ?? true) : false;
   const dmsWord = !dms ? "n/a" : !dmsEnabled ? "Off" : dms.error ? "Error" : dms.unavailable ? "Unavailable" : dms.held_for_stop ? "Held for stop" : dms.armed ? "Armed" : "On";
@@ -161,7 +191,7 @@ export function DeskHealth(props: { health: Health; pop: Popover; onSetup: () =>
   const rec = state?.recording;
   const recChip = recordingChip(rec);
   const recWord = !recChip || !rec ? "Off" : rec.on ? recChip.label.replace(/^REC /, "") : recChip.label;
-  const recTone: RowTone = recChip?.tone === "error" ? "alarm" : health.chips.some((chip) => chip.id === "rec") ? "warn" : "plain";
+  const recTone: RowTone = recChip?.tone === "error" ? "alarm" : health.chips.some((chip) => chip.id === "rec" && chip.tone !== "info") ? "warn" : "plain";
 
   const lock = tiltChip(tilt, now);
   const room = lock ? null : tiltRoom(tilt, now);
@@ -195,7 +225,7 @@ export function DeskHealth(props: { health: Health; pop: Popover; onSetup: () =>
         aria-haspopup="dialog"
         aria-expanded={pop.open}
         title={health.count > 0 ? `Desk Health & Guardrails: ${health.count} ${health.count === 1 ? "item needs" : "items need"} your eye` : "Desk Health & Guardrails: the Dead Man's Switch, Crash Mode, API budget, recording, fee savings, sound and the rest"}
-        className={cx("btn btn-ghost relative h-8 w-8 shrink-0 !px-0 text-fg-dim hover:text-fg", pop.open && "bg-ink-800 text-fg")}
+        className={cx("btn btn-icon btn-ghost relative shrink-0 text-fg-dim hover:text-fg", pop.open && "bg-ink-800 text-fg")}
         onClick={open}
       >
         <PulseIcon size={16} />
@@ -204,22 +234,33 @@ export function DeskHealth(props: { health: Health; pop: Popover; onSetup: () =>
             data-health-dot
             data-health-count={health.count}
             data-tone={health.tone ?? "warn"}
-            className={cx("absolute right-0 top-0 flex h-[15px] min-w-[15px] items-center justify-center rounded-full px-1 text-[9px] font-bold leading-none", health.tone === "alarm" ? "bg-ask text-white" : "bg-amber text-ink-950")}
+            className={cx("absolute right-0 top-0 flex h-[15px] min-w-[15px] items-center justify-center rounded-full px-1 text-read font-bold leading-none", health.tone === "alarm" ? "bg-ask text-fg-strong" : "bg-amber text-ink-950")}
           >
             {health.count}
           </span>
         )}
       </button>
+      {/* at most 62 % of the window tall, the rest scrolls inside: thirteen rows of 47 px would lie over the bottom panel's tabs on a 720 px window (v121-header) */}
       {pop.open && (
-        <div data-overlay role="dialog" aria-label="Desk Health & Guardrails" className="absolute right-0 top-full z-50 mt-2 flex max-h-[calc(100vh-72px)] w-[380px] flex-col overflow-hidden rounded-card border border-line-strong bg-elevated shadow-[0_16px_40px_rgba(0,0,0,0.55)]">
+        <div ref={dialog} data-overlay role="dialog" aria-label="Desk Health & Guardrails" className="absolute right-0 top-full z-50 mt-2 flex max-h-[min(calc(100vh-72px),62vh)] w-[380px] flex-col overflow-hidden rounded-card border border-line-strong bg-elevated shadow-[0_16px_40px_rgba(var(--k-shadow),0.55)]">
           <div className="flex shrink-0 items-baseline justify-between gap-3 border-b border-line px-4 py-3">
-            <span className="text-[13px] font-semibold text-fg-strong">Desk Health &amp; Guardrails</span>
-            <span className={cx("text-2xs font-medium", health.count > 0 ? "text-amber" : "text-fg-dim")} data-health-summary>
+            <span className="text-title font-semibold text-fg-strong">Desk Health &amp; Guardrails</span>
+            <span className={cx("text-read font-medium", health.count > 0 ? "text-amber" : "text-fg-dim")} data-health-summary>
               {health.count > 0 ? `${health.count} ${health.count === 1 ? "item needs" : "items need"} your eye` : "All clear"}
             </span>
           </div>
           <div className="min-h-0 flex-1 overflow-y-auto">
             <Section title="Guardrails">
+              {/* the switch of share mode lives here, not in the bar: the bar has no room for one more button (v121-header, v123-proposals keep the chips' words at 1366 px) */}
+              <Row
+                id="share"
+                name="Share mode"
+                hint="Hides addresses, balances and sizes so the screen can be shown"
+                value={sharing.on ? (sharing.amounts ? "On" : "Identity only") : "Off"}
+                tone={sharing.on ? "warn" : "plain"}
+                title="Share mode: every address, account name, balance, profit and loss and size of yours is dots on this screen and in its pop-out windows. Orders and the emergency buttons work as always. It is not remembered: the desk starts with it off."
+                control={<HealthSwitch checked={sharing.on} label="Share mode" onChange={() => toggleShare()} />}
+              />
               <Row
                 id="dms"
                 name="Dead Man's Switch (DMS)"
@@ -276,6 +317,10 @@ export function DeskHealth(props: { health: Health; pop: Popover; onSetup: () =>
                 control={<HealthSwitch checked={awakeOn} disabled={awake.disabled} label="Keep this computer awake" onChange={(on) => void setKeepAwake(on)} />}
               />
             </Section>
+            {/* right after the guardrails: below the fold the entry would not be in plain sight at 1280x720 */}
+            <Section title="AI assistants">
+              <ConnectAiRow close={close} />
+            </Section>
             <Section title="Session">
               <Row
                 id="fees"
@@ -319,7 +364,7 @@ export function DeskHealth(props: { health: Health; pop: Popover; onSetup: () =>
                   hint="The HIP-3 Guard's weekend window"
                   value={weekend.replace(/^WEEKEND STRICT( - )?/, "") || "Auto"}
                   control={
-                    <button type="button" className="btn h-7 shrink-0 px-2.5 text-2xs" onClick={() => (close(), setTab("guard"))}>
+                    <button type="button" className="btn shrink-0 px-2.5 text-read" onClick={() => (close(), setTab("guard"))}>
                       Guard
                     </button>
                   }
@@ -336,7 +381,7 @@ export function DeskHealth(props: { health: Health; pop: Popover; onSetup: () =>
                   control={
                     <button
                       type="button"
-                      className="btn h-7 shrink-0 px-2.5 text-2xs"
+                      className="btn shrink-0 px-2.5 text-read"
                       onClick={() => {
                         setBotsPaused(!bots.paused).then(
                           () => toast(bots.paused ? "Bots resumed" : "Bots paused: their orders are pulled, new intents are refused", "ok"),
@@ -358,7 +403,7 @@ export function DeskHealth(props: { health: Health; pop: Popover; onSetup: () =>
                   value={`${desks} desks`}
                   tone={backgroundLive(feed) ? "warn" : "plain"}
                   control={
-                    <button type="button" className="btn h-7 shrink-0 px-2.5 text-2xs" onClick={() => (close(), setBottomTab("desks"))}>
+                    <button type="button" className="btn shrink-0 px-2.5 text-read" onClick={() => (close(), setBottomTab("desks"))}>
                       Open
                     </button>
                   }
@@ -375,7 +420,7 @@ export function DeskHealth(props: { health: Health; pop: Popover; onSetup: () =>
                   control={
                     <button
                       type="button"
-                      className="btn h-7 shrink-0 px-2.5 text-2xs"
+                      className="btn shrink-0 px-2.5 text-read"
                       onClick={() => {
                         close();
                         setLabs(true);

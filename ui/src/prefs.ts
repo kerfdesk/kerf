@@ -55,7 +55,7 @@ export function createPref<T extends string>(key: string, fallback: T, accept: (
   };
 }
 
-export type BottomTab = "log" | "orders" | "positions" | "basket" | "stress" | "analytics" | "alerts" | "desks" | "scripts" | "rules" | "news";
+export type BottomTab = "log" | "orders" | "positions" | "basket" | "stress" | "analytics" | "alerts" | "desks" | "scripts" | "rules" | "news" | "proposals";
 
 let bottomTab: BottomTab = "log";
 const bottomListeners = new Set<() => void>();

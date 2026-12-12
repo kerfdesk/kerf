@@ -21,6 +21,8 @@ import { buildSessions, foldPeriods, nakedPocs } from "../src/tpo.ts";
 import { findBrowser, launch, serve } from "./browser.mjs";
 import { probeLayout } from "./layout-probe.mjs";
 import { moreChecked, pressTool } from "./chart-tools.mjs";
+import { pinClock } from "./clock-pin.mjs";
+import { fuse } from "./timed.mjs";
 
 const UI = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "..");
 const browser = findBrowser();
@@ -250,7 +252,7 @@ test("FRVP: a time range dragged on the chart is read from the recording and say
     const next = JSON.parse(document.querySelector("main [data-axis-rows]")?.dataset.chartAnalysis ?? "null");
     return Boolean(next && next.frvp[0] && next.frvp[0].total > before);
   };
-  const until = Date.now() + 75_000;
+  const until = Date.now() + fuse(75_000);
   for (;;) {
     await run(40);
     if (await page.evaluate(grown, s.total)) break;
@@ -414,65 +416,111 @@ test("AVWAP: an anchor on a clicked candle with bands at one and two deviations,
   assert.deepEqual(page.errors, []);
 });
 
-test("TPO: the sessions of the UTC days from the thirty-minute periods, as the pure module makes them from the same candles", { skip }, async () => {
-  await openDesk();
-  await runFor(3000);
-  await run(50);
-  // switched on from the Studies menu
-  await press("^Studies");
-  await page.waitFor(() => Boolean(document.querySelector("[data-studies-menu]")), { what: "the Studies menu" });
-  assert.match(await page.evaluate(() => document.querySelector("[data-studies-menu]").innerText), /TPO profile/);
-  await page.click(() => document.querySelector('[data-studies-menu] [data-study="tpo"]'));
-  await page.waitFor(() => document.querySelector('[data-studies-menu] [data-study="tpo"]')?.getAttribute("aria-checked") === "true");
-  assert.equal(await page.evaluate(() => localStorage.getItem("kerf.chart.analysis")), "tpo");
-  await escape();
-  assert.equal(await page.evaluate(() => Boolean(document.querySelector("[data-studies-menu]"))), false, "Esc closes the menu");
-  await page.waitFor(() => JSON.parse(document.querySelector("main [data-axis-rows]")?.dataset.chartAnalysis ?? "null")?.tpo?.sessions.length > 3, { what: "the sessions", timeout: 20_000 });
-  const s = (await analysis()).tpo;
-  // the same sessions from the same data: Hyperliquid's 30m bars the core answers and the chart's own 1m candles
-  const read30 = await bars({ coin: "HYPE", interval: "30m", bars: 400 });
-  const own = await candlesOf("HYPE", "1m");
-  const periods = foldPeriods([...read30.time.map((t, i) => ({ t, h: read30.high[i], l: read30.low[i] })), ...own]);
-  const now = await deskNow();
-  const sessions = buildSessions(periods, s.bucket, now);
-  assert.equal(s.sessions.length, sessions.length);
-  const day = (t) => `${String(new Date(t).getUTCDate()).padStart(2, "0")}.${String(new Date(t).getUTCMonth() + 1).padStart(2, "0")}`;
-  sessions.forEach((session, i) => {
-    const seen = s.sessions[i];
-    assert.equal(seen.day, day(session.start));
-    assert.equal(seen.rows, session.rows.length);
-    assert.equal(seen.letters, session.total);
-    assert.equal(seen.poc, session.poc);
-    assert.equal(seen.valueLow, session.valueLow);
-    assert.equal(seen.valueHigh, session.valueHigh);
-    assert.deepEqual(seen.ib, session.ib);
-    assert.deepEqual(seen.singles, session.singles.map((run) => [run.from, run.to]));
-    assert.equal(seen.poorHigh, session.poorHigh);
-    assert.equal(seen.poorLow, session.poorLow);
-    assert.equal(seen.late, session.late);
-    assert.equal(seen.complete, session.complete);
+const DAY = 86_400_000;
+
+/**
+ * The TPO profile is a function of the UTC clock: the sandbox's 400 half-hour bars end in the bar the clock is in, so the first of them, and
+ * with it the first day of the data, depends on the time of day (1.2.2 passed at every hour but 07:30-07:59 UTC, when the first bar is a
+ * midnight and the first day is whole, not late). So the test pins the page's clock instead of reading the wall clock's, and walks the hours
+ * where the profile changes shape. `start` is the instant the clock is pinned at; the test then runs the core 3062 ticks (6 min 23 s), and
+ * `between` is where the clock must be when the profile is read (the guard that keeps a scenario aimed at its edge). `first`: what the first
+ * day of the data is: "late" (its first period is not there), "whole" (the first bar is a midnight: all 48 periods) or "one" (only the last
+ * period, 23:30, is there).
+ */
+const TPO_CLOCKS = [
+  { name: "midday", start: "2026-12-09T12:00:00Z", between: ["2026-12-09T12:00:00Z", "2026-12-09T12:30:00Z"], first: "late", full: true },
+  { name: "the first bar of the 400 is a UTC midnight", start: "2026-12-09T07:35:00Z", between: ["2026-12-09T07:30:00Z", "2026-12-09T08:00:00Z"], first: "whole" },
+  { name: "the first day of the data holds one period", start: "2026-12-09T07:10:00Z", between: ["2026-12-09T07:00:00Z", "2026-12-09T07:30:00Z"], first: "one" },
+  { name: "the clock just before midnight", start: "2026-12-09T23:40:00Z", between: ["2026-12-09T23:30:00Z", "2026-12-10T00:00:00Z"], first: "late" },
+  { name: "the clock just after midnight", start: "2026-12-09T23:55:00Z", between: ["2026-12-10T00:00:00Z", "2026-12-10T00:10:00Z"], first: "late" },
+];
+
+for (const clock of TPO_CLOCKS) {
+  test(`TPO (${clock.name}): the sessions of the UTC days from the thirty-minute periods, as the pure module makes them from the same candles`, { skip }, async () => {
+    const unpin = await pinClock(page, clock.start);
+    try {
+      await openDesk();
+      await runFor(3000);
+      await run(50);
+      const clockNow = await deskNow();
+      assert.ok(clockNow >= Date.parse(clock.between[0]) && clockNow < Date.parse(clock.between[1]), `the clock is at ${new Date(clockNow).toISOString()}, the scenario is for ${clock.between.join(" to ")}`);
+      // switched on from the Studies menu
+      await press("^Studies");
+      await page.waitFor(() => Boolean(document.querySelector("[data-studies-menu]")), { what: "the Studies menu" });
+      assert.match(await page.evaluate(() => document.querySelector("[data-studies-menu]").innerText), /TPO profile/);
+      await page.click(() => document.querySelector('[data-studies-menu] [data-study="tpo"]'));
+      await page.waitFor(() => document.querySelector('[data-studies-menu] [data-study="tpo"]')?.getAttribute("aria-checked") === "true");
+      assert.equal(await page.evaluate(() => localStorage.getItem("kerf.chart.analysis")), "tpo");
+      await escape();
+      assert.equal(await page.evaluate(() => Boolean(document.querySelector("[data-studies-menu]"))), false, "Esc closes the menu");
+      await page.waitFor(() => JSON.parse(document.querySelector("main [data-axis-rows]")?.dataset.chartAnalysis ?? "null")?.tpo?.sessions.length > 3, { what: "the sessions", timeout: 20_000 });
+      const s = (await analysis()).tpo;
+      // the same sessions from the same data: Hyperliquid's 30m bars the core answers and the chart's own 1m candles
+      const read30 = await bars({ coin: "HYPE", interval: "30m", bars: 400 });
+      const own = await candlesOf("HYPE", "1m");
+      const periods = foldPeriods([...read30.time.map((t, i) => ({ t, h: read30.high[i], l: read30.low[i] })), ...own]);
+      const now = await deskNow();
+      const sessions = buildSessions(periods, s.bucket, now);
+      assert.equal(s.sessions.length, sessions.length);
+      const day = (t) => `${String(new Date(t).getUTCDate()).padStart(2, "0")}.${String(new Date(t).getUTCMonth() + 1).padStart(2, "0")}`;
+      sessions.forEach((session, i) => {
+        const seen = s.sessions[i];
+        assert.equal(seen.day, day(session.start));
+        assert.equal(seen.rows, session.rows.length);
+        assert.equal(seen.letters, session.total);
+        assert.equal(seen.poc, session.poc);
+        assert.equal(seen.valueLow, session.valueLow);
+        assert.equal(seen.valueHigh, session.valueHigh);
+        assert.deepEqual(seen.ib, session.ib);
+        assert.deepEqual(seen.singles, session.singles.map((run) => [run.from, run.to]));
+        assert.equal(seen.poorHigh, session.poorHigh);
+        assert.equal(seen.poorLow, session.poorLow);
+        assert.equal(seen.late, session.late);
+        assert.equal(seen.complete, session.complete);
+      });
+      assert.deepEqual(
+        s.naked,
+        nakedPocs(sessions, periods).map((poc) => ({ day: day(poc.start), px: poc.px })),
+      );
+      // the day in progress is the UTC day of the clock, and is not over; the days before it are
+      const last = s.sessions[s.sessions.length - 1];
+      assert.equal(last.day, day(now), "the last session is the UTC day the clock is in");
+      assert.equal(last.complete, false);
+      assert.deepEqual(
+        s.sessions.slice(0, -1).map((session) => session.complete),
+        s.sessions.slice(0, -1).map(() => true),
+        "every day before it is over",
+      );
+      // the first day of the data: late (its first period is before the data), whole (the data begins at a midnight) or one period long
+      const firstDay = sessions[0];
+      assert.equal(firstDay.late, periods[0].t % DAY !== 0, "the first day is late exactly when the data does not begin at its midnight");
+      if (clock.first === "whole") assert.deepEqual([firstDay.late, firstDay.periods.length, s.sessions[0].ib !== null], [false, 48, true], "the first day is whole: 48 periods and an initial balance");
+      else assert.equal(s.sessions[0].ib, null, "a late first day has no initial balance");
+      if (clock.first === "one") assert.equal(firstDay.periods.length, 1, "the first day holds its last period only");
+      if (clock.first !== "whole") assert.equal(s.sessions[0].late, true, "the first day of the data began before it");
+      assert.equal(s.sessions[0].late, firstDay.late);
+      // a whole first day may stand as a naked point of control; a late one never does
+      if (clock.first === "late" || clock.first === "one") assert.equal(s.naked.some((poc) => poc.day === day(firstDay.start)), false, "a late day has no naked point of control");
+      assert.equal(await flowNote(), "TPO from Hyperliquid's 30m candles", "the note says where the periods come from");
+      if (clock.full) {
+        // an hourly chart cannot fold into periods of its own, and needs no candles of its own: the periods are Hyperliquid's 30m ones
+        await press("^1H$");
+        await page.waitFor(() => /^TPO from Hyperliquid's 30m candles$/.test(document.querySelector("[data-flow-notes]")?.innerText.trim() ?? ""), { what: "the note on the hourly chart" });
+        assert.ok((await analysis()).tpo.sessions.length > 3, "the sessions are still there, from the 30m candles");
+        const asked = (await requests("/api/script/bars")).filter((r) => r.body.interval === "30m");
+        assert.ok(asked.length >= 1 && asked.every((r) => r.body.coin === "HYPE" && r.body.bars === 400 && r.ok));
+        assert.equal((await requests("/api/script/bars")).filter((r) => r.body.interval === "15m").length, 0, "no 15m candles are read any more");
+        await press("^15M$");
+        await page.waitFor(() => /^TPO from Hyperliquid's 30m candles$/.test(document.querySelector("[data-flow-notes]")?.innerText.trim() ?? ""), { what: "the same note on 15m" });
+        assert.ok((await analysis()).tpo.sessions.length > 3);
+      }
+      assert.deepEqual(page.errors, []);
+      assert.deepEqual(await noPanelFailed(), []);
+    } finally {
+      await unpin();
+    }
   });
-  assert.deepEqual(
-    s.naked,
-    nakedPocs(sessions, periods).map((poc) => ({ day: day(poc.start), px: poc.px })),
-  );
-  // the day in progress is not over; the first day of the data began before it
-  assert.equal(s.sessions[s.sessions.length - 1].complete, false);
-  assert.equal(s.sessions[0].late, true);
-  assert.equal(await flowNote(), "TPO from Hyperliquid's 30m candles", "the note says where the periods come from");
-  // an hourly chart cannot fold into periods of its own, and needs no candles of its own: the periods are Hyperliquid's 30m ones
-  await press("^1H$");
-  await page.waitFor(() => /^TPO from Hyperliquid's 30m candles$/.test(document.querySelector("[data-flow-notes]")?.innerText.trim() ?? ""), { what: "the note on the hourly chart" });
-  assert.ok((await analysis()).tpo.sessions.length > 3, "the sessions are still there, from the 30m candles");
-  const asked = (await requests("/api/script/bars")).filter((r) => r.body.interval === "30m");
-  assert.ok(asked.length >= 1 && asked.every((r) => r.body.coin === "HYPE" && r.body.bars === 400 && r.ok));
-  assert.equal((await requests("/api/script/bars")).filter((r) => r.body.interval === "15m").length, 0, "no 15m candles are read any more");
-  await press("^15M$");
-  await page.waitFor(() => /^TPO from Hyperliquid's 30m candles$/.test(document.querySelector("[data-flow-notes]")?.innerText.trim() ?? ""), { what: "the same note on 15m" });
-  assert.ok((await analysis()).tpo.sessions.length > 3);
-  assert.deepEqual(page.errors, []);
-  assert.deepEqual(await noPanelFailed(), []);
-});
+}
 
 test("derivative panes: open interest and its change, funding with its predicted rate and APR, the basis against the spot pair, mark minus oracle", { skip }, async () => {
   await openDesk({ prefs: { "kerf.chart.analysis": "oi,funding,basis,markOracle" } });
@@ -620,6 +668,30 @@ test("footprint: diagonal imbalances, stacked imbalances, the delta's swing unde
   const head = await page.evaluate(() => document.querySelector("[data-footprint-table]").innerText);
   if (state.start > table.columns[0].t) assert.match(head, /recorded from \d\d:\d\d: earlier candles are not in the table/);
   else assert.doesNotMatch(head, /recorded from/);
+  // and on the chart: where the recording starts is said in a row of the chart's own header, under the legend, never as a word drawn in the price area, where the entry and
+  // alert lines struck it through and a wick crossed it (design review DR-10); the shading of the stretch before it and a line at its start stay
+  const recorded = await page.evaluate(() => {
+    const el = document.querySelector("[data-chart-recorded]");
+    if (!el) return null;
+    const row = el.getBoundingClientRect();
+    const head = el.closest("[data-chart-head]");
+    const chart = el.closest("[data-chart-market]").getBoundingClientRect();
+    const readout = head ? head.firstElementChild.getBoundingClientRect() : null;
+    const info = document.querySelector("[data-chart-info]")?.getBoundingClientRect() ?? null;
+    return { text: el.innerText.replace(/\s+/g, " ").trim(), clock: el.dataset.chartRecorded, inHead: head !== null, top: row.top - chart.top, bottom: row.bottom - chart.top, readoutBottom: readout ? readout.bottom - chart.top : 0, infoRight: info ? info.right : null, left: row.left };
+  });
+  const startOnShow = state.start != null && state.visible != null && state.start > state.visible[0] && state.start <= state.visible[1];
+  assert.equal(recorded !== null, startOnShow, "the row is there exactly while the start of the recording is on show (the stretch before it is on the chart)");
+  if (recorded) {
+    const at = new Date(state.start);
+    const hhmm = `${String(at.getHours()).padStart(2, "0")}:${String(at.getMinutes()).padStart(2, "0")}`;
+    assert.equal(recorded.clock, hhmm, "the row says the time the recording starts");
+    assert.match(recorded.text, /^recorded from \d\d:\d\d$/);
+    assert.equal(recorded.inHead, true, "in the chart's header, on the info line under the legend");
+    assert.ok(recorded.top >= recorded.readoutBottom - 1 && recorded.bottom <= 80, `under the readout, at the top of the chart, never in the price area: ${JSON.stringify(recorded)}`);
+    if (recorded.infoRight !== null) assert.ok(recorded.left >= recorded.infoRight - 1, "after the info items, not over them");
+  }
+  assert.equal(await page.evaluate(() => document.querySelectorAll("[data-chart-recorded]").length <= 1), true, "one row per chart");
   assert.deepEqual(page.errors, []);
   assert.deepEqual(await noPanelFailed(), []);
 });

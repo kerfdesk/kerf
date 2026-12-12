@@ -23,7 +23,7 @@ impl Core {
         }
     }
 
-    fn mcp_follow_market(&mut self, coin: &str, now: u64) -> u64 {
+    pub(super) fn mcp_follow_market(&mut self, coin: &str, now: u64) -> u64 {
         if let Some(until) = self.mcp_follow.get_mut(coin) {
             *until = now + MCP_FOLLOW_MS;
             return *until;

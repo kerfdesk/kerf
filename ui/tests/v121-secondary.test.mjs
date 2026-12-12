@@ -352,7 +352,7 @@ for (const size of SIZES) {
     assert.equal(lev.ticket, true, "the ticket is on screen");
     assert.equal(lev.buttons, 1, "one leverage button on the page");
     assert.equal(lev.buttonsInBook, 0, "none in the book's head");
-    assert.deepEqual([lev.readout?.text, lev.readout?.title, lev.readout?.tag, lev.readout?.caret], ["10x · Cross", "Change it in ORDER ENTRY", "SPAN", false]);
+    assert.deepEqual([lev.readout?.text, lev.readout?.title, lev.readout?.tag, lev.readout?.caret], ["10x · Cross", "Leverage and margin mode of this market. Cross: the whole account backs the position. Isolated: only the margin put on it can be lost. Change it in ORDER ENTRY.", "SPAN", false]);
     assert.ok(same(lev.readout.color.match(/\d+/g).slice(0, 3).map(Number), FG_DIM), `level 2 text: ${lev.readout.color}`);
     assert.equal(await desk.page.evaluate(() => document.querySelector("aside [data-leverage-readout]").closest("button")), null, "not a button");
     await audit(`${at}: BOOK`, "aside[data-left-column]");
@@ -667,7 +667,7 @@ for (const size of SIZES) {
     assert.match(long.title, /PDH \/ PDL/, "the whole hint is the tooltip");
     // nothing matches: its own words
     await desk.palette("zzqqxx");
-    assert.equal(await text('[data-overlay] [role="listbox"] .text-sm'), 'Nothing matches "zzqqxx"');
+    assert.equal(await text('[data-overlay] [role="listbox"] .text-value'), 'Nothing matches "zzqqxx"');
     // Esc closes it
     await desk.key("Escape");
     await waitFor(() => document.querySelector("[data-overlay] #palette-list") === null, "the palette closed");

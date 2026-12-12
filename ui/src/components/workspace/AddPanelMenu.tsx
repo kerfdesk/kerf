@@ -73,6 +73,8 @@ function Menu(props: { anchor: HTMLElement | null; onClose: () => void }) {
         const full = open >= maxOpen(kind);
         const title = panelTitleFor(kind, PANEL_TITLES[kind], labs);
         const hint = panelHintFor(kind, PANEL_HINTS[kind], labs);
+        // the same words on the row and on its hint, which the row's width can cut: hovering the cut part says the whole of it
+        const tip = `${title}: ${hint}${open > 0 ? (full ? ". Open: shows it." : `. ${open} open of ${MAX_CHART_PANELS}: adds another.`) : "."}`;
         return (
           <button
             key={kind}
@@ -80,7 +82,7 @@ function Menu(props: { anchor: HTMLElement | null; onClose: () => void }) {
             role="menuitem"
             data-add-kind={kind}
             data-open={open > 0 ? open : undefined}
-            title={`${title}: ${hint}${open > 0 ? (full ? ". Open: shows it." : `. ${open} open of ${MAX_CHART_PANELS}: adds another.`) : "."}`}
+            title={tip}
             className={cx(MENU_ITEM, "items-baseline gap-2")}
             onClick={() => {
               onClose();
@@ -91,12 +93,14 @@ function Menu(props: { anchor: HTMLElement | null; onClose: () => void }) {
               {open > 0 ? "✓" : "+"}
             </span>
             <span className="shrink-0 font-semibold text-fg-strong">{title}</span>
-            {kind === "chart" && open > 0 && <span className="num shrink-0 text-2xs text-fg-dim">{open}/{MAX_CHART_PANELS}</span>}
-            <span className="min-w-0 truncate text-2xs text-fg-faint">{hint}</span>
+            {kind === "chart" && open > 0 && <span className="num shrink-0 text-read text-fg-dim">{open}/{MAX_CHART_PANELS}</span>}
+            <span className="min-w-0 truncate text-read text-fg-faint" title={tip}>
+              {hint}
+            </span>
           </button>
         );
       })}
-      {classic && <div className="border-t border-line px-3 py-1.5 text-2xs text-fg-dim">CLASSIC is the fixed page. A panel added here turns it into a free workspace: the page's content as panels, and the new one with them.</div>}
+      {classic && <div className="border-t border-line px-3 py-1.5 text-read text-fg-dim">CLASSIC is the fixed page. A panel added here turns it into a free workspace: the page's content as panels, and the new one with them.</div>}
     </div>,
     document.body,
   );
@@ -114,7 +118,7 @@ export function AddPanelMenu(props: { compact?: boolean }) {
         aria-haspopup="menu"
         aria-expanded={open}
         data-add-panel
-        className={cx("btn btn-ghost shrink-0 whitespace-nowrap px-2 py-0.5 text-2xs", open && "btn-strong")}
+        className={cx("btn btn-sm btn-ghost shrink-0 whitespace-nowrap px-2 text-read", open && "btn-strong")}
         aria-label="Add panel"
         title="Add panel: open a panel of the workspace (a panel that is open is shown where it is)"
         onClick={() => setOpen((was) => !was)}

@@ -56,7 +56,7 @@ export class PanelBoundary extends Component<Props, { error: Error | null; resta
     if (this.props.fallback) return this.props.fallback(error, this.retry);
     if (restarting) {
       return (
-        <div className="panel flex h-full min-h-[64px] items-center justify-center p-3 text-xs text-fg-dim" role="status" data-panel-restarting>
+        <div className="panel flex h-full min-h-[64px] items-center justify-center p-3 text-read text-fg-dim" role="status" data-panel-restarting>
           {this.props.name}: restarting after a display error...
         </div>
       );
@@ -65,14 +65,14 @@ export class PanelBoundary extends Component<Props, { error: Error | null; resta
     // restart of its own (the automatic one is not tried again inside its minute: it did not help)
     const again = isUpdateLoop(error) && this.restartedAt !== null;
     return (
-      <div className="panel flex h-full min-h-[64px] flex-col items-start justify-center gap-2 p-3 text-xs" role="alert" data-panel-failed={again ? "again" : "once"}>
+      <div className="panel flex h-full min-h-[64px] flex-col items-start justify-center gap-2 p-3 text-read" role="alert" data-panel-failed={again ? "again" : "once"}>
         <span className="break-words font-semibold text-ask">
           {this.props.name} failed: {error.message || String(error)}
         </span>
         <span className="text-fg-dim">
           {again ? "It was restarted once and stopped again on the same display error. The rest of the desk works. Restart the panel, or reload the page." : "The rest of the desk works. Try again, or reload the page."}
         </span>
-        <button type="button" className="btn px-2 py-0.5" onClick={this.retry} data-panel-restart>
+        <button type="button" className="btn btn-sm px-2" onClick={this.retry} data-panel-restart>
           {again ? "Restart panel" : "Try again"}
         </button>
       </div>
@@ -106,14 +106,14 @@ export function EmergencyBar(props: { error: Error; retry: () => void }) {
       .finally(() => setSending(""));
   };
   return (
-    <div className="flex shrink-0 flex-wrap items-center gap-2 border-b border-ask/40 bg-ask/15 px-3 py-1.5 text-xs" role="alert">
+    <div className="flex shrink-0 flex-wrap items-center gap-2 border-b border-ask/40 bg-ask/15 px-3 py-1.5 text-read" role="alert">
       <span className="font-semibold text-ask">The header failed ({props.error.message || String(props.error)}).</span>
-      <button type="button" className="btn px-2 py-0.5" disabled={sending !== ""} onClick={() => send("/api/cancel-all", "Cancel all")}>
+      <button type="button" className="btn btn-sm px-2" disabled={sending !== ""} onClick={() => send("/api/cancel-all", "Cancel all")}>
         CANCEL ALL
       </button>
       <button
         type="button"
-        className="btn border-ask/70 px-2 py-0.5 text-ask"
+        className="btn btn-sm border-ask/70 px-2 text-ask"
         disabled={sending !== ""}
         onClick={() => {
           if (!armed) return setArmed(true);
@@ -123,10 +123,10 @@ export function EmergencyBar(props: { error: Error; retry: () => void }) {
       >
         {armed ? "CONFIRM FLATTEN ALL" : "FLATTEN ALL"}
       </button>
-      <button type="button" className="btn px-2 py-0.5" disabled={sending !== ""} onClick={quit}>
+      <button type="button" className="btn btn-sm px-2" disabled={sending !== ""} onClick={quit}>
         QUIT ENGINE
       </button>
-      <button type="button" className="btn px-2 py-0.5" onClick={props.retry}>
+      <button type="button" className="btn btn-sm px-2" onClick={props.retry}>
         Try again
       </button>
       {note && <span className="text-fg-dim">{note}</span>}

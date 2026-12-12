@@ -168,7 +168,8 @@ test("the product page's feature list names what the desk added, as the build ha
   ];
   for (const words of said) assert.ok(cards.includes(words), `the feature list says "${words}"`);
   // what it promises, and what it does not
-  assert.ok(cards.includes("It is read-only: no tool can place, change or cancel an order"), "MCP is read-only");
+  assert.ok(cards.includes("It only reads until you switch Read-only off") && cards.includes("no tool can place, change or cancel an order"), "MCP only reads until Read-only is switched off, and no tool places an order");
+  assert.ok(cards.includes("only you confirm it"), "an agent only proposes: a person confirms");
   assert.ok(cards.includes("It is off until you switch it on"), "MCP is off until switched on");
   assert.ok(cards.includes("are opt-in: start the desk with <N>--allow-reference-feeds</N>"), "reference feeds and News-to-Trade are opt-in");
   assert.ok(cards.includes("They never send."), "a headline never sends by itself");
@@ -200,11 +201,13 @@ test("the product page's feature list names what the desk added, as the build ha
   assert.ok(endpoints.includes("pub fn check_reference_url(url: &str) -> Result<()> { if !reference_feeds_allowed() { return Err("), "the reference hosts are refused until the switch is on");
   assert.ok(endpoints.includes('if ALLOWED_HOSTS.contains(&host.as_str()) {') && endpoints.includes("is not on the allow-list"), "and an address outside the list is an error before any connection");
   assert.ok(read("../crates/kerf/src/core_news.rs").includes("self.news_insert(params, test, hl_core::endpoints::reference_feeds_allowed())"), "a headline is taken only while the switch is on");
-  const readme = read("../README.md").replace(/\s+/g, " ");
-  assert.ok(readme.includes("- An allowlist of hosts. Every outgoing HTTP and WebSocket URL is checked against it before it is opened") && readme.includes("By default the list is two hosts, `api.hyperliquid.xyz` and `api.hyperliquid-testnet.xyz`"), "the README says the same of the list");
+  // the trust model and the features moved from the README to docs/ (the README is a short page now)
+  const readme = read("../docs/trust-model.md").replace(/\s+/g, " ");
+  assert.ok(readme.includes("- An allowlist of hosts. Every outgoing HTTP and WebSocket URL is checked against it before it is opened") && readme.includes("By default the list is two hosts, `api.hyperliquid.xyz` and `api.hyperliquid-testnet.xyz`"), "docs/trust-model.md says the same of the list");
   assert.ok(readme.includes("News-to-Trade adds no host:") && readme.includes("Any other address is refused before it is opened."), "and of News-to-Trade and of every other address");
-  assert.ok(readme.includes("the exchange's own liquidation price (`liquidationPx`, as of the last read) and the distance to it in percent"), "the README's dossier names the exchange's own liquidation price, as the page does");
-  assert.ok(!/the exact liquidation price/.test(readme), "and calls it exact nowhere");
+  const features = read("../docs/features.md").replace(/\s+/g, " ");
+  assert.ok(features.includes("the exchange's own liquidation price (`liquidationPx`, as of the last read) and the distance to it in percent"), "docs/features.md's dossier names the exchange's own liquidation price, as the page does");
+  assert.ok(!/the exact liquidation price/.test(features) && !/the exact liquidation price/.test(readme), "and calls it exact nowhere");
 });
 
 test("the MCP Inspector goes through the sandbox's transport and never the browser's network: the page's own request function, answered by the simulator at /mcp", () => {
@@ -217,8 +220,24 @@ test("the MCP Inspector goes through the sandbox's transport and never the brows
   assert.match(transport, /if \(path === "\/mcp"\) return Promise\.resolve\(mcp\(/, "the sandbox answers /mcp itself");
   const simulator = readFileSync(path.join(SITE, "../ui/src/demo/mcp.ts"), "utf8");
   assert.ok(!/\bfetch\(|XMLHttpRequest|WebSocket/.test(simulator), "the simulator makes no request either");
-  for (const tool of ["get_market_microstructure", "get_orderflow_profile", "get_whale_activity", "analyze_trade_journal", "get_portfolio_risk", "run_script_backtest"]) assert.ok(simulator.includes(`name: "${tool}"`), `the simulator has ${tool}`);
-  assert.ok(simulator.includes("readOnlyHint: true, destructiveHint: false"), "every tool says it is read-only");
+  for (const tool of ["get_market_microstructure", "get_orderflow_profile", "get_whale_activity", "analyze_trade_journal", "get_portfolio_risk", "run_script_backtest", "propose_order", "get_proposals", "get_agent_scorecard", "propose_theme", "propose_layout"]) assert.ok(simulator.includes(`name: "${tool}"`), `the simulator has ${tool}`);
+  // v1.2.3: what each tool says of itself is the real core's rule (crates/kerf/src/mcp.rs): read-only unless the tool creates, and none is destructive
+  assert.ok(simulator.includes("readOnlyHint: !t.creates, destructiveHint: false"), "a tool says it is read-only unless it creates, and none says it is destructive");
+  assert.ok(!/destructiveHint: (?!false)/.test(simulator), "no tool is destructive anywhere in the simulator");
+  assert.ok(/"readOnlyHint": !t\.creates,\s+"destructiveHint": false/.test(read("../crates/kerf/src/mcp.rs")), "the real core says the same of its tools");
+  // the tools that create are propose_order and the two that propose a look, and each only makes a proposal that a person decides: its call returns the queue's answer and nothing else
+  assert.ok(simulator.includes("creates: CREATING_TOOLS.includes(tool.name)"));
+  assert.deepEqual([...(/const CREATING_TOOLS[^=]*= \[([^\]]*)\]/.exec(simulator)?.[1] ?? "").matchAll(/"([a-z_]+)"/g)].map((m) => m[1]), ["propose_order", "propose_theme", "propose_layout"], "exactly three tools create anything: a proposal");
+  const lookCalls = simulator.slice(simulator.indexOf('case "propose_theme": {'), simulator.indexOf('case "get_proposals": {'));
+  assert.ok(lookCalls.includes('return host.proposeLook("theme", args, client);') && lookCalls.includes('return host.proposeLook("layout", args, client);') && !/host\.(post|ask|read|propose)\(/.test(lookCalls), "a look is handed to the queue of looks and no route is called");
+  const proposeCall = simulator.slice(simulator.indexOf('case "propose_order": {'), simulator.indexOf('case "get_proposals": {'));
+  assert.ok(proposeCall.includes("return host.propose(args, client);") && !/host\.(post|ask|read)\(/.test(proposeCall), "propose_order hands the proposal to the queue and calls no order route");
+  assert.ok(simulator.includes("It does NOT place it: the proposal waits in the desk's queue, the person confirms or rejects it"), "its description says it does not place the order");
+  assert.ok(simulator.includes("No tool places, changes or cancels an order: propose_order only puts a proposal in the desk's queue, and a person confirms or rejects it."), "and the server's instructions say so");
+  // the simulated server is named as the real one is, with ", simulated" inside the brackets
+  const named = /"title": "(KERF desk \([^"]+\))"/.exec(read("../crates/kerf/src/mcp.rs"))?.[1];
+  assert.equal(named, "KERF desk (an agent proposes, a person confirms)", "the real server's name");
+  assert.ok(simulator.includes(`serverInfo: { name: "kerf", title: "${named.slice(0, -1)}, simulated)"`), "the simulated server's name is the real one with ', simulated'");
   assert.ok(!/place_order|cancel_order|modify_order|"order"\s*:/.test(simulator), "and there is no tool that orders");
 });
 
@@ -286,10 +305,10 @@ test("the sandbox's desk has Setup as three steps with its unlock dialog, the or
     ["components/setup/AgentStep.tsx", "data-agent-verified"],
     ["components/setup/LiveStep.tsx", "data-unlock-open"],
     ["components/setup/LiveStep.tsx", "data-live-kind"],
-    // v1.2.1: the dialog is the shared Modal; its card gets data-unlock-dialog from the `data` prop (the part after "data-")
-    ["components/setup/UnlockLiveDialog.tsx", `data={{ "unlock-dialog": "" }}`],
-    ["components/setup/UnlockLiveDialog.tsx", "data-unlock-confirm"],
-    ["components/setup/UnlockLiveDialog.tsx", "/api/live/unlock"],
+    // v1.2.3: the last check is the last step of the Connect Wallet window (wizard/LiveCheck.tsx, built from the dialog that was here), not a dialog of its own
+    ["components/wizard/LiveCheck.tsx", "data-unlock-dialog"],
+    ["components/wizard/LiveCheck.tsx", "data-unlock-confirm"],
+    ["components/wizard/LiveCheck.tsx", "/api/live/unlock"],
     ["components/setup/AccountAdvanced.tsx", "data-account-advanced"],
     // the order ticket: groups, the summary, the one action
     ["components/TicketSummary.tsx", "data-ticket-summary"],
@@ -331,7 +350,7 @@ test("the sandbox's desk has Setup as three steps with its unlock dialog, the or
   assert.equal(chipText("paper", "mainnet", true), "PAPER");
   for (const [file, words] of [
     ["components/setup/LiveStep.tsx", "Simulated LIVE: the sandbox walks the real steps and sends nothing to an exchange."],
-    ["components/setup/UnlockLiveDialog.tsx", "Sandbox: this walks the real steps on a simulated desk. Nothing is written to a config and nothing is sent anywhere."],
+    ["components/wizard/LiveCheck.tsx", "Sandbox: this walks the real steps on a simulated desk. Nothing is written to a config and nothing is sent anywhere."],
     ["components/setup/AgentStep.tsx", "Simulated: the sandbox signs nothing and keeps no key."],
     ["components/WalletDossier.tsx", "Nothing on this card is a real account: the sandbox makes it up from the address"],
   ]) assert.ok(ui(file).includes(words), `${file} says: ${words}`);
@@ -339,13 +358,13 @@ test("the sandbox's desk has Setup as three steps with its unlock dialog, the or
   assert.deepEqual(Object.values(STEP_TITLES), ["Wallet", "Trade-Only Agent", "Go Live"]);
   assert.equal(mainLabel("lock", { network: "mainnet" }, "none"), "Lock to PAPER");
   assert.equal(mainLabel("unlock", { network: "mainnet" }, "none"), "Unlock & Go Live on Mainnet");
-  // the dialog wants two ticks and the word LIVE, as the page says
-  const dialog = ui("components/setup/UnlockLiveDialog.tsx");
+  // the last step wants two ticks and the word LIVE, as the page says
+  const dialog = ui("components/wizard/LiveCheck.tsx");
   assert.equal(stringConstant(dialog, "UNLOCK_WORD"), "LIVE");
   assert.equal([...dialog.match(/UNLOCK_TICKS = \[([^\]]*)\]/s)[1].matchAll(/"[^"]+"/g)].length, 2, "two ticks");
   // none of the new screens reaches the network by itself: every request is the store's, which the sandbox answers in the page
   const raw = /\bfetch\(|XMLHttpRequest|sendBeacon|new WebSocket|EventSource|\bimportScripts\b/;
-  for (const file of ["components/setup/AccountTab.tsx", "components/setup/AccountAdvanced.tsx", "components/setup/AgentStep.tsx", "components/setup/LiveStep.tsx", "components/setup/UnlockLiveDialog.tsx", "components/setup/WalletStep.tsx", "components/TicketSummary.tsx", "components/BookSignals.tsx", "components/XrayPanel.tsx", "components/WalletDossier.tsx", "ticket.ts", "chasing.ts", "xrayTape.ts", "dossier.ts"]) assert.ok(!raw.test(ui(file)), `${file} makes no request of its own`);
+  for (const file of ["components/setup/AccountTab.tsx", "components/setup/AccountAdvanced.tsx", "components/setup/AgentStep.tsx", "components/setup/LiveStep.tsx", "components/wizard/LiveCheck.tsx", "components/setup/WalletStep.tsx", "components/TicketSummary.tsx", "components/BookSignals.tsx", "components/XrayPanel.tsx", "components/WalletDossier.tsx", "ticket.ts", "chasing.ts", "xrayTape.ts", "dossier.ts"]) assert.ok(!raw.test(ui(file)), `${file} makes no request of its own`);
 });
 
 test("the product page tells the new screens as built: Setup's three steps and the unlock dialog, the palette's commands, the X-Ray tape's lines, the dossier's scale and the head-room before a lock", () => {
@@ -355,10 +374,10 @@ test("the product page tells the new screens as built: Setup's three steps and t
     // Setup, Account & Mode
     `Account &amp; Mode is three steps, ${STEP_TITLES.wallet}, ${STEP_TITLES.agent} and ${STEP_TITLES.live}, each with one status and the page with one main button: the next thing to do.`,
     "Type a public address and Setup shows the account&rsquo;s type and what is available before anything is saved.",
-    "Mainnet LIVE is unlocked on the page: a dialog shows the account, its balance and the limits in force, and wants two ticks and the word <N>LIVE</N>.",
+    "Mainnet LIVE is unlocked on the page: the last step of the Connect Wallet window shows the account, its balance and the limits in force, and wants two ticks and the word <N>LIVE</N>.",
     `There is no file to edit and no restart, and ${mainLabel("lock", { network: "mainnet" }, "none")} closes the lock again in one click.`,
     // the palette
-    `Unlock Live Mode (it opens the same dialog and sends nothing itself), ${mainLabel("lock", { network: "mainnet" }, "none")}, Switch Account, ${TILT_TOGGLE_LABEL} and Flatten All are commands too.`,
+    `Unlock Live Mode (it opens that last step and sends nothing itself), ${mainLabel("lock", { network: "mainnet" }, "none")}, Switch Account, ${TILT_TOGGLE_LABEL} and Flatten All are commands too.`,
     // the X-Ray tape and the dossier
     "Each print is one line: a badge for what the account did, its size with a bar against the largest on the tape, and size chips with a whales-only switch that the desk remembers.",
     "X-Ray tape: the large taker orders with the account behind each, and what it did with its position (open, add, close, flip, liquidation), marked",
@@ -406,13 +425,13 @@ test("the product page tells what the desk does now, as built: the chart, the wo
     "Whale Dossier", "the exchange&rsquo;s own liquidation price (<N>liquidationPx</N>, as of the last read) and how far it is from the mark", "within a request budget", "an alert on the wallet&rsquo;s next trade", "Mirror and Fade", "only with 1-click unlocked",
     // the guard and the closes
     "Tilt Guard: a daily loss limit", "a cooldown after a losing streak", "a cap on the size of the next entry after a loss", "It never stands in the way of closing", "It is off by default", "a hard lock cannot be lifted from the desk until it ends",
-    "of a position at market, reduce-only", "Chase Exit: a reduce-only Smart Maker that follows the best bid or ask", "pays no taker fee and never goes to market", "it makes no promise of a fill",
+    "One-click closes, at market and reduce-only", "on a position&rsquo;s row in the positions table", "in the row&rsquo;s <N>More</N> popover", "Chase Exit: a reduce-only Smart Maker that follows the best bid or ask", "pays no taker fee and never goes to market", "it makes no promise of a fill",
   ];
   for (const words of said) assert.ok(cards.includes(words), `the feature list says "${words}"`);
   // the numbers on the page are the desk's own: the timeframes of the chart and the count of the hotkeys
   assert.deepEqual(INTERVALS, ["1m", "5m", "15m", "30m", "1h", "4h"]);
   assert.ok(cards.includes("Six timeframes, <N>1m</N> to <N>4h</N>, on the keys <N>1</N> to <N>6</N>"), "six timeframes, 1m to 4h, on the keys 1 to 6");
-  assert.equal(ACTIONS.length, 66, "the desk's catalogue has 66 actions");
+  assert.equal(ACTIONS.length, 69, "the desk's catalogue has 69 actions");
   assert.ok(cards.includes(`<N>${ACTIONS.length}</N> rebindable hotkeys`), "the page counts the hotkeys the desk has");
   // no claim the build does not keep: no promise of a fill, no result, no other product named as worse
   const text = cards.slice(cards.indexOf("const CARDS"), cards.indexOf("export function Capabilities"));
@@ -427,7 +446,7 @@ test("the product page tells what the desk does now, as built: the chart, the wo
   assert.ok(!/captured before/.test(read("src/components/Hero.tsx")), "no note of stale screenshots");
   assert.ok(read("README.md").includes("captured on 2026-12-01"), "the capture date of the screenshots is in the README");
   // the status of the release is written for one version and names it itself: put together from the VERSION constant it said of
-  // v1.2.2 what had been true of v1.2.1, so a new version has to rewrite it. The record of the mainnet runs is in the repository's README.
+  // v1.2.2 what had been true of v1.2.1, so a new version has to rewrite it. The record of the mainnet runs is in the repository's docs/verification.md.
   const config = read("src/config.ts");
   const declared = config.split("\n").find((line) => line.startsWith("export const RELEASE_STATUS = ")) ?? "";
   assert.ok(declared.length > 0 && !declared.includes("${"), "the status is a plain string with no constant inside");

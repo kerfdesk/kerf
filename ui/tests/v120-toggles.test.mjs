@@ -92,7 +92,7 @@ async function openSetupRisk() {
 }
 
 async function openLab() {
-  await desk.press("^Scripts$");
+  await desk.bottomTab("^Scripts$");
   await desk.page.waitFor(() => document.querySelectorAll("[data-library-item]").length > 0, { what: "the library" });
   await desk.press("^Backtest$", "[data-script-side]");
   await desk.page.waitFor(() => document.querySelector("[data-replay-lab]") !== null, { what: "the lab's block" });

@@ -14,8 +14,9 @@ import path from "node:path";
 import { after, before, test } from "node:test";
 import { fileURLToPath } from "node:url";
 import { analyticsMoney, curveGeometry, drawdownMoney, metricRows } from "../src/analytics.ts";
-import { findBrowser, launch, serve } from "./browser.mjs";
+import { findBrowser, launch, pressBottomTab, serve } from "./browser.mjs";
 import { probeLayout } from "./layout-probe.mjs";
+import { fuse } from "./timed.mjs";
 
 const UI = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "..");
 const browser = findBrowser();
@@ -107,6 +108,8 @@ const findButton = (pattern, scope) => {
   return [...(root?.querySelectorAll('button, [role="tab"]') ?? [])].filter((b) => b.offsetParent !== null && !b.disabled && re.test(b.textContent.trim())).sort((a, b) => a.textContent.length - b.textContent.length)[0];
 };
 const press = (pattern, scope = "") => page.click(findButton, pattern, scope);
+// a tab of the bottom panel is in the strip or, in a font that needs more room, in its More menu
+const bottomTab = (pattern) => pressBottomTab(page, findButton, pattern);
 
 async function typeInto(find, text, ...args) {
   const found = await page.evaluate(`(() => { const el = (${find})(...${JSON.stringify(args)}); if (!el) return false; el.focus(); el.select(); return true; })()`);
@@ -130,13 +133,13 @@ async function trade() {
 }
 
 async function openAnalytics() {
-  await press("^Analytics");
+  await bottomTab("^Analytics");
   await page.waitFor(() => document.querySelector("[data-analytics-view] [data-metric='net']") !== null, { what: "the analytics answer" });
   await frames();
 }
 
 async function openAlerts() {
-  await press("^Alerts");
+  await bottomTab("^Alerts");
   await page.waitFor(() => document.querySelector("[data-alert-form]") !== null, { what: "the alerts tab" });
   await frames();
 }
@@ -249,7 +252,7 @@ test("layout: the Analytics and Alerts tabs, the header chips and the reference 
       await openAlerts();
       found.push(...(await defects(`${label} · alerts`)));
       if (busy) {
-        await press("^Analytics");
+        await bottomTab("^Analytics");
         await page.waitFor(() => document.querySelector("[data-analytics-view] [data-metric='net']") !== null);
         await press("^Expand$");
         await page.waitFor(() => document.querySelector('[role="dialog"][aria-label="Analytics"] [data-metric="net"]') !== null, { what: "the larger analytics window" });
@@ -299,9 +302,9 @@ test("analytics: every figure on screen is the core's answer, with its definitio
   });
   assert.deepEqual(bar.pressed, [["Session", "true"], ["7D", "false"], ["30D", "false"], ["All", "false"]]);
   assert.match(bar.caption, /mainnet · paper/);
-  assert.match(bar.caption, /Paper · simulated/i);
-  assert.match(bar.simulated, /simulated on real market data/);
-  assert.match(bar.simulated, /not exchange results/);
+  // v1.2.3: the sandbox says it is one in the bar's chip only; the "Paper · simulated" label of a PAPER desk on real data is tests/v123-fix-visual.test.mjs
+  assert.doesNotMatch(bar.caption, /simulated/i);
+  assert.equal(bar.simulated, null);
   assert.deepEqual(bar.links, [["Days CSV", "/api/analytics.csv?range=session", true], ["Fills CSV", "/api/journal.csv?range=session", true]]);
   // the curve: its label says where it ends and how deep it fell, and the fall is marked
   const curve = await page.evaluate(() => ({ label: document.querySelector('[data-analytics-curve] svg')?.getAttribute("aria-label"), mark: document.querySelector("[data-drawdown-mark]")?.textContent ?? null }));
@@ -348,7 +351,7 @@ test("analytics: the range switch asks the core, is remembered, and the old numb
   assert.equal(await page.evaluate(() => document.querySelectorAll("[data-analytics-view] a")[1].getAttribute("href")), "/api/journal.csv?range=7d");
   // reopened on another tab and back: still 7D
   await press("^Execution log");
-  await press("^Analytics");
+  await bottomTab("^Analytics");
   await page.waitFor(() => document.querySelector('[aria-label="Analytics range"] [aria-pressed="true"]')?.textContent.trim() === "7D");
   for (const range of ["30D", "All", "Session"]) {
     await press(`^${range}$`, "[data-analytics-view]");
@@ -377,7 +380,7 @@ test("calendar: a month of UTC days, colour by net, the numbers of a day on hove
   await press("^All$", "[data-analytics-view]");
   // the crafted days, not the simulator's own: in December 2026 itself the calendar shows that month before they arrive
   let cal = await calendar();
-  for (const until = Date.now() + 15_000; !(cal.month === "December 2026" && cal.total === "-$4.00") && Date.now() < until; cal = await calendar()) await sleep(50);
+  for (const until = Date.now() + fuse(15_000); !(cal.month === "December 2026" && cal.total === "-$4.00") && Date.now() < until; cal = await calendar()) await sleep(50);
   assert.equal(cal.month, "December 2026");
   assert.deepEqual([cal.prev, cal.next], [true, false]);
   // 2026-12-01 is a Tuesday: Monday 30 November leads the grid, dimmed but coloured, and not in December's total
@@ -397,7 +400,26 @@ test("calendar: a month of UTC days, colour by net, the numbers of a day on hove
   assert.match(shades["2026-12-01"], /^rgba\(239, 68, 68, /);
   assert.match(shades["2026-11-30"], /^rgba\(16, 185, 129, /);
   const alpha = (css) => Number(css.match(/, ([\d.]+)\)$/)[1]);
-  assert.ok(alpha(shades["2026-11-30"]) > alpha(shades["2026-12-01"]), "the larger day is the stronger fill");
+  // a day of a neighbouring month keeps a weaker tint (0.4 of its own) so that this month's days stand out: the larger day of 30 November is the paler fill
+  assert.ok(alpha(shades["2026-11-30"]) < alpha(shades["2026-12-01"]), "a neighbouring month's day is the weaker fill, though it is the larger");
+  // and its number is NOT faded (a cell at 40% opacity made it 1.9:1, v1.2.3 audit): full opacity all the way up, the dim grey on a tinted cell, the faintest
+  // grey on a neighbour with no fills (no tile), the strong white on this month's day with fills, the dim grey on its day with none
+  const inks = await page.evaluate(() =>
+    Object.fromEntries(
+      [...document.querySelectorAll("[data-day]")].map((cell) => {
+        const number = cell.firstElementChild;
+        let opacity = 1;
+        for (let e = number; e; e = e.parentElement) opacity *= Number(getComputedStyle(e).opacity);
+        return [cell.dataset.day, { ink: getComputedStyle(number).color, opacity, tile: getComputedStyle(cell).backgroundColor }];
+      }),
+    ),
+  );
+  assert.deepEqual([inks["2026-11-30"].ink, inks["2026-11-30"].opacity], ["rgb(182, 194, 209)", 1], "a neighbouring day with fills: the dim grey, not faded");
+  assert.deepEqual([inks["2026-12-01"].ink, inks["2026-12-01"].opacity], ["rgb(255, 255, 255)", 1]);
+  assert.deepEqual([inks["2026-12-02"].ink, inks["2026-12-02"].opacity], ["rgb(182, 194, 209)", 1], "this month's day with no fills: the dim grey, a step above a neighbour's");
+  assert.match(inks["2026-12-02"].tile, /^rgb\(8, 11, 16\)$/, "a day of this month with no fills is a tile");
+  assert.deepEqual([inks["2027-01-05"].ink, inks["2027-01-05"].opacity], ["rgb(131, 145, 166)", 1], "a neighbouring day with no fills: the faintest grey, not faded");
+  assert.equal(inks["2027-01-05"].tile, "rgba(0, 0, 0, 0)", "and no tile");
   // the numbers of a day appear when the pointer rests on it
   const box = await page.evaluate(() => {
     const r = document.querySelector('[data-day="2026-12-01"]').getBoundingClientRect();
@@ -420,6 +442,9 @@ test("calendar: a month of UTC days, colour by net, the numbers of a day on hove
   assert.equal(cal.cells[6].date, "2026-11-01");
   assert.equal(cal.cells[6].net, -1.25);
   assert.equal(cal.cells.find((c) => c.date === "2026-11-30").net, 12);
+  const november = await page.evaluate(() => Object.fromEntries([...document.querySelectorAll("[data-day]")].filter((c) => c.dataset.net !== undefined).map((c) => [c.dataset.day, c.style.backgroundColor])));
+  assert.ok(alpha(november["2026-11-30"]) > alpha(november["2026-11-01"]), "within one month the larger day is the stronger fill");
+  assert.ok(alpha(november["2026-10-31"]) < alpha(november["2026-11-01"]), "31 October (a neighbour) is the weaker fill, though larger than 1 November's loss");
   assert.equal(cal.cells.find((c) => c.date === "2026-12-01").inMonth, false);
   assert.equal(cal.total, "+$10.75");
   // October is the first month with a day: the arrow stops there
@@ -816,10 +841,11 @@ test("header: the recorder is a row of Desk Health with the ring and comes into 
   let c = await chip();
   assert.deepEqual([c.text, c.tone, c.amber], ["REC 20.5/64 MiB", "warn", true]);
   assert.match(c.title, /7 dropped/);
-  // the ring is at its cap: the chip says so
+  // the ring is full: that is how a recording of a fixed size works, so the chip is neutral and says how much history the ring keeps (v1.2.3)
   await inject({ recording: rec({ bytes: 63.5 * 1048576 }) });
   c = await chip();
-  assert.deepEqual([c.text, c.amber], ["REC AT CAP", true]);
+  assert.deepEqual([c.text, c.tone, c.amber], ["REC 3 h", "ok", false]);
+  assert.match(c.title, /^The recording is full, as designed/);
   await inject({ recording: rec({ error: "disk full" }) });
   c = await chip();
   assert.deepEqual([c.tone, c.red], ["error", true]);

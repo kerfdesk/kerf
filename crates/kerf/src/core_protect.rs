@@ -150,7 +150,12 @@ impl Core {
 
     fn restore_protection(&mut self, now: u64) {
         self.load_protection();
-        if self.protect_saved.waiting.is_empty() || self.universe.markets.is_empty() {
+        // (a protection of a market that is not listed yet is dropped: the start reads the markets
+        // in parts, and this waits for the last)
+        if self.protect_saved.waiting.is_empty()
+            || self.universe.markets.is_empty()
+            || self.discovery_running()
+        {
             return;
         }
         let live = self.exec_mode == ExecMode::Live;

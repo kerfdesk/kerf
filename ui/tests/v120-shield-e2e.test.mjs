@@ -373,7 +373,7 @@ for (const size of SIZES) {
     await desk.run(4);
     const mangled = await badge();
     assert.ok(mangled.length >= 1);
-    assert.equal(mangled[0].text, "High RTT ~1500 ms");
+    assert.equal(mangled[0].text, "Slow ~1500 ms", "from 1000 ms the badge says Slow (v1.2.3)");
     assert.equal(mangled[0].title, "High RTT (~1500 ms): the core's own sentence");
     await desk.page.evaluate(() => {
       window.__KERF_SANDBOX__.mangle = (message) => {

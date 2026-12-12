@@ -33,7 +33,7 @@ export function Stepper(props: { steps: StepState[] }) {
             {GLYPH[step.status]}
           </span>
           <span className={cx("w-[172px] shrink-0", step.status === "pending" ? "text-fg-faint" : step.status === "failed" ? "text-ask" : "text-fg")}>{step.label}</span>
-          <span className={cx("num min-w-0 flex-1 truncate text-2xs", step.status === "failed" ? "text-ask" : "text-fg-faint")} title={step.detail ?? undefined}>
+          <span className={cx("num min-w-0 flex-1 truncate text-read", step.status === "failed" ? "text-ask" : "text-fg-faint")} title={step.detail ?? undefined}>
             {step.status === "running" ? RUNNING[step.id] : step.status === "skipped" && step.detail ? `already done · ${step.detail}` : (step.detail ?? "")}
           </span>
         </li>
@@ -60,7 +60,7 @@ export function RunLine(props: { steps: StepState[]; upTo?: StepId }) {
             data-status={step.status}
             title={`${step.label}: ${step.status === "running" ? "running" : step.status === "skipped" ? `already done${step.detail ? ` (${step.detail})` : ""}` : step.status === "done" ? (step.detail ?? "done") : step.status === "failed" ? "failed" : "to come"}`}
             className={cx(
-              "flex h-4 w-4 items-center justify-center rounded-full border text-[9px] font-bold leading-none",
+              "flex h-4 w-4 items-center justify-center rounded-full border text-read font-bold leading-none",
               step.status === "done" || step.status === "skipped" ? "border-bid/60 bg-bid/15 text-bid" : step.status === "running" ? "pulse border-fg text-fg" : step.status === "failed" ? "border-ask/70 bg-ask/15 text-ask" : "border-ink-600 text-fg-faint",
             )}
           >
@@ -68,7 +68,7 @@ export function RunLine(props: { steps: StepState[]; upTo?: StepId }) {
           </li>
         ))}
       </ol>
-      <span className="min-w-0 flex-1 text-xs text-fg" data-run-words>
+      <span className="min-w-0 flex-1 text-read text-fg" data-run-words>
         {running ? RUNNING[running.id] : shown.some((step) => step.status === "failed") ? "Stopped: the reason is below. The button resumes from this step." : shown.every((step) => step.status === "done" || step.status === "skipped") ? "Done" : "Starting"}
       </span>
     </div>

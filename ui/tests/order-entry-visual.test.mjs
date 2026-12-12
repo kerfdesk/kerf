@@ -2,7 +2,7 @@
 // order (the order type and side, the amount with the market's leverage, the protection), the summary
 // right above the one action, and that action fully on screen in CLASSIC, CLEAN, SCALPER and ORDERFLOW at
 // 1920x1080, 1440x900 and 1280x720. Nothing under the cursor moves when a position opens or closes, when a
-// task starts or finishes, or when a press is refused (the refusal lies over the summary). The summary says
+// task starts or finishes, or when a press is refused (the button stays; the refusal stands above the summary). The summary says
 // the numbers of src/ticket.ts for the form as it stands (margin at the market's leverage, risk at the stop,
 // the fee edge, the words of the button), the leverage control is the book header's one, a spot pair has its
 // own words, the Toxicity Guard carries its tag, and a working Smart Maker or Chase Exit card says what it
@@ -217,7 +217,7 @@ test("the size field, the summary and the action button keep their place when a 
   }
 });
 
-test("the core's refusal of a press lies over the summary without moving the button, and can be closed with its cross, and the summary is there again", { skip }, async () => {
+test("the core's refusal of a press stands above the summary in a box of its own, covers nothing, moves neither the summary nor the button (the form above gives the room), and can be closed with its cross", { skip }, async () => {
   await openLayout("classic");
   // the core refuses the order the form was right to send: the answer is the summary's, not a second line under the button
   await desk.page.evaluate(() => {
@@ -226,19 +226,27 @@ test("the core's refusal of a press lies over the summary without moving the but
     transport.fetch = (path, init) => (path === "/api/chase/start" ? Promise.resolve({ status: 400, json: () => Promise.resolve({ ok: false, error: "refused for the test: the engine is busy" }) }) : real(path, init));
   });
   const before = await geometry();
+  const formBefore = await desk.page.evaluate(() => document.querySelector("[data-ticket-form]").getBoundingClientRect().height);
   await pressAction();
   await desk.page.waitFor(() => document.querySelector("[data-error-line]") !== null, { what: "the refusal" });
-  same(await geometry(), before, "the core's answer");
-  const inside = await desk.page.evaluate(() => {
+  // the box has a room of its own, taken from the form above the foot: the summary and the button stay where they were
+  const formHeight = () => desk.page.evaluate(() => document.querySelector("[data-ticket-form]").getBoundingClientRect().height);
+  const after = await geometry();
+  assert.deepEqual(after.button, before.button, "the button did not move");
+  assert.deepEqual(after.summary, before.summary, "the summary did not move");
+  const apart = await desk.page.evaluate(() => {
     const line = document.querySelector("[data-error-line]");
-    const summary = document.querySelector("[data-ticket-summary]").getBoundingClientRect();
-    const r = line.getBoundingClientRect();
-    return { inside: r.left >= summary.left - 0.5 && r.right <= summary.right + 0.5 && r.top >= summary.top - 0.5 && r.bottom <= summary.bottom + 0.5, role: line.getAttribute("role") };
+    const summary = document.querySelector("[data-ticket-summary]");
+    const l = line.getBoundingClientRect();
+    const s = summary.getBoundingClientRect();
+    const margin = summary.querySelector('[data-summary="margin"]').getBoundingClientRect();
+    return { above: l.bottom <= s.top + 0.5, apart: !(l.left < s.right && l.right > s.left && l.top < s.bottom && l.bottom > s.top), marginSeen: margin.width > 0 && margin.top >= l.bottom - 0.5, hidden: summary.getAttribute("aria-hidden"), role: line.getAttribute("role") };
   });
-  assert.deepEqual(inside, { inside: true, role: "alert" }, "inside the summary's box");
-  assert.equal(await desk.page.evaluate(() => document.querySelector("[data-ticket-summary] > div:first-child").getAttribute("aria-hidden")), "true", "the summary under the message is hidden from a screen reader");
+  assert.deepEqual(apart, { above: true, apart: true, marginSeen: true, hidden: null, role: "alert" }, "the message is above the summary and covers none of it");
+  assert.ok((await formHeight()) < formBefore, "the form above the foot gave the box its room");
   await desk.page.click(() => document.querySelector('[data-error-line] button[aria-label="Close the message"]'));
   await desk.page.waitFor(() => document.querySelector("[data-error-line]") === null, { what: "the message to close" });
+  same(await geometry(), before, "the message is closed");
   assert.match(await words('[data-summary="fees"]'), /bps/);
   assert.deepEqual(desk.page.errors, []);
 });

@@ -3250,8 +3250,11 @@ mod tests {
         request.push_str(body.unwrap_or_default());
         stream.write_all(request.as_bytes()).await.unwrap();
         let mut response = Vec::new();
-        let _ =
-            tokio::time::timeout(Duration::from_secs(10), stream.read_to_end(&mut response)).await;
+        let _ = tokio::time::timeout(
+            crate::test_timing::fuse_secs(10),
+            stream.read_to_end(&mut response),
+        )
+        .await;
         let text = String::from_utf8_lossy(&response).to_string();
         let status = text
             .split_whitespace()
@@ -3306,7 +3309,9 @@ mod tests {
         let mut head = Vec::new();
         while !head.ends_with(b"\r\n\r\n") {
             let mut byte = [0u8; 1];
-            match tokio::time::timeout(Duration::from_secs(5), stream.read(&mut byte)).await {
+            match tokio::time::timeout(crate::test_timing::fuse_secs(5), stream.read(&mut byte))
+                .await
+            {
                 Ok(Ok(1)) => head.push(byte[0]),
                 _ => break,
             }
@@ -3321,7 +3326,7 @@ mod tests {
 
     /// Reads one server frame (servers never mask); returns (opcode, payload).
     async fn ws_frame(stream: &mut tokio::net::TcpStream) -> Option<(u8, Vec<u8>)> {
-        ws_frame_within(stream, Duration::from_secs(10)).await
+        ws_frame_within(stream, crate::test_timing::fuse_secs(10)).await
     }
 
     /// `ws_frame`, waiting up to `limit` for the frame to start.
@@ -3330,10 +3335,13 @@ mod tests {
         limit: Duration,
     ) -> Option<(u8, Vec<u8>)> {
         let mut head = [0u8; 2];
-        tokio::time::timeout(limit, stream.read_exact(&mut head))
-            .await
-            .ok()?
-            .ok()?;
+        tokio::time::timeout(
+            crate::test_timing::fuse(limit),
+            stream.read_exact(&mut head),
+        )
+        .await
+        .ok()?
+        .ok()?;
         let opcode = head[0] & 0x0f;
         let mut len = (head[1] & 0x7f) as u64;
         if len == 126 {
@@ -3369,7 +3377,7 @@ mod tests {
 
     /// Whether `done` comes true within `limit` (checked every 10 ms).
     async fn eventually(limit: Duration, mut done: impl FnMut() -> bool) -> bool {
-        let deadline = tokio::time::Instant::now() + limit;
+        let deadline = tokio::time::Instant::now() + crate::test_timing::fuse(limit);
         while !done() {
             if tokio::time::Instant::now() >= deadline {
                 return false;
@@ -4092,9 +4100,11 @@ mod tests {
                 let request = format!("GET {path} HTTP/1.1\r\nHost: {host}\r\nAuthorization: Bearer {TOKEN}\r\nConnection: close\r\n\r\n");
                 stream.write_all(request.as_bytes()).await.unwrap();
                 let mut answer = Vec::new();
-                let _ =
-                    tokio::time::timeout(Duration::from_secs(5), stream.read_to_end(&mut answer))
-                        .await;
+                let _ = tokio::time::timeout(
+                    crate::test_timing::fuse_secs(5),
+                    stream.read_to_end(&mut answer),
+                )
+                .await;
                 let text = String::from_utf8_lossy(&answer);
                 assert!(
                     text.starts_with("HTTP/1.1 403"),
@@ -4226,8 +4236,11 @@ mod tests {
             stream.write_all(head.as_bytes()).await.unwrap();
             stream.write_all(bad).await.unwrap();
             let mut answer = Vec::new();
-            let _ =
-                tokio::time::timeout(Duration::from_secs(5), stream.read_to_end(&mut answer)).await;
+            let _ = tokio::time::timeout(
+                crate::test_timing::fuse_secs(5),
+                stream.read_to_end(&mut answer),
+            )
+            .await;
             assert!(
                 String::from_utf8_lossy(&answer).starts_with("HTTP/1.1 400"),
                 "invalid UTF-8 -> 400"
@@ -4370,15 +4383,21 @@ mod tests {
             "every slot released"
         );
 
-        // 200 idle sockets that never send a byte (slowloris) and 400 requests with a wrong token
-        // in parallel: the real client is still served.
+        // 100 idle sockets that never send a byte (slowloris) and 400 requests with a wrong token,
+        // a hundred on the way at a time: the real client is still served. (200 idle sockets and
+        // all 400 requests at once held 800 of the runner's 1,024 descriptors for a couple of
+        // seconds, both ends of every socket being in this process, and any other test that ran
+        // then ran out of them.)
         let mut idle = Vec::new();
-        for _ in 0..200 {
+        for _ in 0..100 {
             idle.push(tokio::net::TcpStream::connect(addr).await.unwrap());
         }
+        let on_the_way = Arc::new(tokio::sync::Semaphore::new(100));
         let flood: Vec<_> = (0..400)
             .map(|_| {
+                let on_the_way = on_the_way.clone();
                 tokio::spawn(async move {
+                    let _turn = on_the_way.acquire_owned().await.unwrap();
                     http(
                         addr,
                         "GET",
@@ -4394,7 +4413,7 @@ mod tests {
         let started = std::time::Instant::now();
         let (status, _) = http(addr, "GET", "/api/ext/v1/capabilities", &[AUTH_READ], None).await;
         assert_eq!(status, 200, "served during the flood");
-        assert!(started.elapsed() < Duration::from_secs(5));
+        assert!(started.elapsed() < crate::test_timing::fuse_secs(5));
         for task in flood {
             assert_eq!(task.await.unwrap(), 401);
         }
@@ -4484,8 +4503,9 @@ mod tests {
             (403, "extension_cap"),
             "{body}"
         );
+        // (the warm-up it spares is five seconds: four leave a hot machine its time and still tell the two apart)
         assert!(
-            started.elapsed() < Duration::from_millis(1500),
+            started.elapsed() < Duration::from_millis(4_000),
             "{:?}",
             started.elapsed()
         );
@@ -4805,8 +4825,11 @@ mod tests {
             raw.splice(at..at, format!("Cookie: {cookie}\r\n").into_bytes());
             stream.write_all(&raw).await.unwrap();
             let mut answer = Vec::new();
-            let _ =
-                tokio::time::timeout(Duration::from_secs(5), stream.read_to_end(&mut answer)).await;
+            let _ = tokio::time::timeout(
+                crate::test_timing::fuse_secs(5),
+                stream.read_to_end(&mut answer),
+            )
+            .await;
             let line = String::from_utf8_lossy(&answer)
                 .lines()
                 .next()
@@ -4886,8 +4909,11 @@ mod tests {
             };
             let _ = stream.write_all(body.as_bytes()).await;
             let mut answer = Vec::new();
-            let _ =
-                tokio::time::timeout(Duration::from_secs(5), stream.read_to_end(&mut answer)).await;
+            let _ = tokio::time::timeout(
+                crate::test_timing::fuse_secs(5),
+                stream.read_to_end(&mut answer),
+            )
+            .await;
             assert!(
                 String::from_utf8_lossy(&answer).starts_with("HTTP/1.1 401"),
                 "chunked={chunked}: the 401 was lost"

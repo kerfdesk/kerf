@@ -10,7 +10,9 @@
 //      it is deliberate, anything else that hides part of its own text is a defect;
 //   4. nothing that can be read or pressed sticks out of the card it belongs to;
 //   5. no two controls lie on top of each other - but a bar that sticks to the edge of a box that
-//      scrolls (an order form's one action) covers what scrolls under it: that is what it is for;
+//      scrolls (an order form's one action) covers what scrolls under it: that is what it is for, and
+//      a menu, popover or panel that opens over the page may cover a control as long as it is the
+//      layer that is on top there (see LAYERS);
 //   6. the top bar says every value whole: nothing in it is cut, a tooltip or not.
 // With a selector, only that part of the page is probed (rule 1 still asks about the whole page).
 
@@ -23,6 +25,8 @@ export function probeLayout(scope) {
   const vh = window.innerHeight;
   const EPS = 1.5;
   const CONTROLS = 'button, a[href], input, select, textarea, [role="tab"], [role="button"], [role="switch"]';
+  /** the things that open over the page as a layer: the More popover of a row, the chart's right-click menu, a strip menu, a chart popover, the chart's tools panel */
+  const LAYERS = "[data-more-menu], [data-chart-menu], [data-strip-menu-list], [data-chart-popover], [data-chart-tools-over]";
 
   const name = (el) => {
     const text = (el.getAttribute("aria-label") || el.innerText || el.value || el.getAttribute("placeholder") || "").trim().replace(/\s+/g, " ").slice(0, 36);
@@ -164,8 +168,16 @@ export function probeLayout(scope) {
       if (!(w > 2 && h > 2)) continue;
       // A control of a modal dialog and a control of the page its veil covers are not on top of each other: one is behind the other's layer, out of
       // reach until the dialog closes. Something ON TOP of the dialog's control (a toast, a menu) is still a defect: there the topmost element is not the dialog's.
-      const front = document.elementFromPoint((Math.max(a.box.left, b.box.left) + Math.min(a.box.right, b.box.right)) / 2, (Math.max(a.box.top, b.box.top) + Math.min(a.box.bottom, b.box.bottom)) / 2)?.closest('[aria-modal="true"]');
+      const meets = document.elementFromPoint((Math.max(a.box.left, b.box.left) + Math.min(a.box.right, b.box.right)) / 2, (Math.max(a.box.top, b.box.top) + Math.min(a.box.bottom, b.box.bottom)) / 2);
+      const front = meets?.closest('[aria-modal="true"]');
       if (front && front.contains(a.el) !== front.contains(b.el)) continue;
+      // A menu, a popover or a panel that opens over the page (the More popover of a position's row, the chart's right-click menu, a strip menu, a chart popover,
+      // the chart's tools panel) is a layer by design, as a dialog is: its controls over the controls under it are not a defect, PROVIDED the layer is what a
+      // pointer meets there. The page's control on top of the layer's (a legend chip over the chart's menu) is a defect: the person would press the chip
+      // through the menu. A point the window does not show tells nothing: it is let through, as it always was.
+      const layerA = a.el.closest(LAYERS);
+      const layerB = b.el.closest(LAYERS);
+      if (Boolean(layerA) !== Boolean(layerB) && (!meets || (layerA ?? layerB).contains(meets))) continue;
       defects.push(`controls overlap by ${Math.round(w)}x${Math.round(h)}px: ${name(a.el)} and ${name(b.el)}`);
     }
   }

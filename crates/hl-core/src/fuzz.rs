@@ -152,6 +152,13 @@ fn seed_frames() -> Vec<String> {
         r#"{"channel":"activeAssetCtx","data":{"coin":"xyz:NVDA","ctx":{"funding":"0.0000281734","openInterest":"3030656.4","prevDayPx":"155.06","dayNtlVlm":"446285237.8","premium":"0.002","oraclePx":"141.38","markPx":"141.52","midPx":"141.675","impactPxs":["141.67","141.68"]}}}"#.to_string(),
         r#"{"channel":"assetCtxs","data":{"dex":"xyz","ctxs":[{"funding":"0.0000318235","openInterest":"14469.19","prevDayPx":"26269.0","dayNtlVlm":"1164707631.69","premium":"0.0008553809","oraclePx":"25135.0","markPx":"25154.0","midPx":"25156.5","impactPxs":["25156.0","25157.0"]},{"funding":"0.0"}]}}"#.to_string(),
         r#"{"channel":"fastAssetCtxs","data":{"BTC":{"markPx":"58061.0","midPx":"58061.5"},"xyz:NVDA":{"markPx":"141.5"}}}"#.to_string(),
+        // `pac`, as the wire has it (base64 of a raw DEFLATE): a snapshot and the diff that follows it
+        include_str!("testdata/pac_mainnet_snapshot_2026_12_10.json").trim().to_string(),
+        include_str!("testdata/pac_mainnet_diff_2026_12_10.json").trim().to_string(),
+        include_str!("testdata/pac_testnet_snapshot_2026_12_10.json").trim().to_string(),
+        // ...and the same in the plain form (which a mutation can reach: it is not compressed)
+        r#"{"channel":"pac","data":[["",[{"funding":"0.0000125","openInterest":"60.3","prevDayPx":"47976.0","dayNtlVlm":"3202038.7","oraclePx":"49509.7","markPx":"49738.0","midPx":"49740.5","dayBaseVlm":"63.7"},{"funding":"0.0","markPx":"0.37","oraclePx":"0.375","midPx":null}],["xyz",[{"markPx":"26611.0","oraclePx":"26613.0"}]]]]}"#.to_string(),
+        r#"{"channel":"pac","data":[["",[{"funding":"-0.0010879828","midPx":null},{},{"oraclePx":"49521.4","markPx":"49745.0","midPx":"49752.0"}]],["new",[{}]]]}"#.to_string(),
         r#"{"channel":"allMids","data":{"mids":{"BTC":"61709.5","xyz:NVDA":"141.675"}}}"#.to_string(),
         r#"{"channel":"trades","data":[{"coin":"BTC","side":"B","px":"58062.0","sz":"0.5","time":12,"tid":77}]}"#.to_string(),
         r#"{"channel":"orderUpdates","data":[{"order":{"coin":"BTC","side":"A","limitPx":"61710.0","sz":"0.0","oid":5,"timestamp":1,"origSz":"0.01"},"status":"filled","statusTimestamp":2}]}"#.to_string(),
@@ -193,8 +200,14 @@ fn mutated_ws_frames_never_panic() {
         };
         if let Some(frame) = parse_frame(&text) {
             decoded += 1;
-            if let Some(WsEvent::Book(book)) = tracker.apply(frame) {
-                exercise_book(&book);
+            match tracker.apply(frame) {
+                Some(WsEvent::Book(book)) => exercise_book(&book),
+                Some(WsEvent::PacCtxs { dexes, .. }) => {
+                    for ctx in dexes.iter().flat_map(|(_, ctxs)| ctxs).flatten() {
+                        let _ = ctx.oracle_divergence_pct();
+                    }
+                }
+                _ => {}
             }
         }
         // The tracker is reset now and then, like a reconnect.

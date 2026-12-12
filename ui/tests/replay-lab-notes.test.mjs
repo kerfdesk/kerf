@@ -17,7 +17,7 @@ test("the header carries the L2 approximation note, with a tooltip, outside the 
   assert.match(constant("MODEL_NOTE_TITLE"), /recorded book/);
   const note = /<div className="([^"]+)" data-testid="l2lab-model-note" title=\{MODEL_NOTE_TITLE\}>\s*\{MODEL_NOTE\}/.exec(source);
   assert.ok(note, "the header note has its test id, its tooltip and its text");
-  assert.match(note[1], /text-2xs text-fg-faint/);
+  assert.match(note[1], /text-read text-fg-faint/);
   // it sits between the toggle button and the body that opens: shown whether the block is open or not
   const at = (needle) => source.indexOf(needle);
   assert.ok(at("data-replay-lab-toggle") < at('data-testid="l2lab-model-note"') && at('data-testid="l2lab-model-note"') < at("{lab.open && ("), "the note is outside the body that opens");

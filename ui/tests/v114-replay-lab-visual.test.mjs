@@ -12,7 +12,7 @@ import os from "node:os";
 import path from "node:path";
 import { after, before, test } from "node:test";
 import { fileURLToPath } from "node:url";
-import { findBrowser, launch, serve } from "./browser.mjs";
+import { findBrowser, launch, pressBottomTab, serve } from "./browser.mjs";
 import { probeLayout } from "./layout-probe.mjs";
 
 const UI = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "..");
@@ -73,6 +73,11 @@ const press = async (pattern, scope = "") => {
   await page.click(findButton, pattern, scope);
   await frames();
 };
+// a tab of the bottom panel is in the strip or, in a font or a window that needs more room, in its More menu
+const bottomTab = async (pattern) => {
+  await pressBottomTab(page, findButton, pattern);
+  await frames();
+};
 const exists = (selector) => page.evaluate((s) => document.querySelector(s) !== null, selector);
 const text = (selector) => page.evaluate((s) => document.querySelector(s)?.innerText.replace(/[ \t]+/g, " ").replace(/\s*\n\s*/g, " | ").trim() ?? null, selector);
 const layout = (what) => page.evaluate(probeLayout).then((defects) => assert.deepEqual(defects, [], what));
@@ -90,7 +95,7 @@ async function clearToasts() {
 }
 
 async function openLab() {
-  await press("^Scripts$");
+  await bottomTab("^Scripts$");
   await page.waitFor(() => document.querySelectorAll("[data-library-item]").length > 0, { what: "the library: the engine compiled and answered" });
   await press("^Backtest$", "[data-script-side]");
   await page.waitFor(() => document.querySelector("[data-replay-lab]") !== null, { what: "the lab's block" });

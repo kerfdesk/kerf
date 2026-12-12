@@ -240,3 +240,40 @@ test("what the chart's note says: the source, what it waits for, why there is no
   assert.equal(tpoNoteText({ error: "timed out", reading: false, answered: false, periods: 12 }), "TPO from this chart's candles: Hyperliquid's 30m candles could not be read (timed out)");
   assert.equal(tpoNoteText({ error: null, reading: true, answered: false, periods: 12 }), "TPO from this chart's candles while Hyperliquid's 30m candles are read");
 });
+
+test("the sessions of the last 400 half-hour bars, with the clock at every half hour of the UTC day and just either side of midnight", () => {
+  // The desk reads 400 thirty-minute bars that end in the bar the clock is in, so where the first of them falls in a day follows the time of day:
+  // 07:30-07:59 UTC puts it on a midnight (the first day is whole), 07:00-07:29 leaves the first day one period long, any other hour leaves it late.
+  const DAY = SESSION_MS;
+  const clocks = [];
+  for (let slot = 0; slot < 48; slot += 1) clocks.push(S + slot * P, S + slot * P + P - 1);
+  clocks.push(S + DAY - 1, S + DAY, S + DAY + 1);
+  for (const now of clocks) {
+    const last = Math.floor(now / P) * P;
+    const periods = Array.from({ length: 400 }, (_, i) => ({ t: last - (399 - i) * P, low: 100 + (i % 7), high: 102 + (i % 7) }));
+    const sessions = buildSessions(periods, 1, now);
+    const at = new Date(now).toISOString();
+    assert.equal(
+      sessions.reduce((sum, session) => sum + session.periods.length, 0),
+      400,
+      `${at}: every bar is in a session`,
+    );
+    const first = sessions[0];
+    const startsAtMidnight = periods[0].t % DAY === 0;
+    assert.equal(first.late, !startsAtMidnight, `${at}: the first day is late unless the bars begin at its midnight`);
+    assert.equal(first.ib === null, first.late, `${at}: only a whole first day has an initial balance`);
+    assert.equal(first.periods.length, startsAtMidnight ? 48 : (DAY - (periods[0].t % DAY)) / P, `${at}: the first day's periods`);
+    assert.equal(sessions[sessions.length - 1].complete, false, `${at}: the day the clock is in is not over`);
+    assert.equal(sessions[sessions.length - 1].start, Math.floor(now / DAY) * DAY, `${at}: the last session is the UTC day of the clock`);
+    assert.ok(
+      sessions.slice(0, -1).every((session) => session.complete),
+      `${at}: the days before it are over`,
+    );
+    // a late day is never a naked point of control, a whole one that nothing has traded through again may be
+    assert.equal(
+      nakedPocs(sessions, periods).some((poc) => poc.start === first.start && first.late),
+      false,
+      `${at}: a late first day has no naked point of control`,
+    );
+  }
+});

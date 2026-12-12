@@ -178,7 +178,7 @@ export function LadderForm(props: { coin: string; isBuy: boolean; setIsBuy: (isB
 
   return (
     <div className="space-y-2">
-      <div className="text-xs text-fg-dim" data-form-what>{limit ? "A grid of plain limit orders away from the market" : "A post-only grid away from the market"}, sent as one batch, pulled with one click.</div>
+      <div className="text-read text-fg-dim" data-form-what>{limit ? "A grid of plain limit orders away from the market" : "A post-only grid away from the market"}, sent as one batch, pulled with one click.</div>
       <SideSwitch isBuy={isBuy} onChange={props.setIsBuy} buy={{ label: "Buy ladder" }} sell={{ label: "Sell ladder" }} />
       {(presets ?? []).length > 0 && (
         <div className="flex flex-wrap gap-1">
@@ -187,7 +187,7 @@ export function LadderForm(props: { coin: string; isBuy: boolean; setIsBuy: (isB
               key={`${preset.module}-${preset.name}`}
               type="button"
               onClick={() => applyPreset(preset)}
-              className="num max-w-full truncate border border-dashed border-line px-1.5 py-0.5 text-2xs font-semibold text-fg-dim transition-colors hover:text-fg"
+              className="num max-w-full truncate border border-dashed border-line px-1.5 py-0.5 text-read font-semibold text-fg-dim transition-colors hover:text-fg"
               title={`${preset.name} - extension preset (${preset.module ?? "local module"}): ${preset.orders} orders ${preset.start_bps}-${preset.end_bps} bps, ${preset.profile.replace("_", "-")}`}
             >
               ⊕ {preset.name}
@@ -215,9 +215,9 @@ export function LadderForm(props: { coin: string; isBuy: boolean; setIsBuy: (isB
         </Field>
       )}
       <Field label="Orders" hint={`2 to ${MAX_ORDERS}`}>
-        <div className="grid border border-line" style={{ gridTemplateColumns: `repeat(${ORDER_CHOICES.length}, minmax(0, 1fr))` }}>
+        <div className="seg-group seg-group-sm w-full" role="group" aria-label="Number of orders" style={{ gridTemplateColumns: `repeat(${ORDER_CHOICES.length}, minmax(0, 1fr))` }}>
           {ORDER_CHOICES.map((n) => (
-            <button key={n} type="button" onClick={() => setOrders(n)} aria-pressed={orders === n} className={cx("seg num px-0 py-1 text-xs", orders === n && "seg-on")}>
+            <button key={n} type="button" onClick={() => setOrders(n)} aria-pressed={orders === n} className={cx("seg num px-0 text-read", orders === n && "seg-on")}>
               {n}
             </button>
           ))}
@@ -231,7 +231,7 @@ export function LadderForm(props: { coin: string; isBuy: boolean; setIsBuy: (isB
         <Field label="End offset">
           <NumberInput value={endBps} onChange={setEndBps} suffix="bps" />
         </Field>
-        <div className="col-span-2 -mt-0.5 flex items-baseline justify-between gap-2 text-2xs text-fg-faint">
+        <div className="col-span-2 -mt-0.5 flex items-baseline justify-between gap-2 text-read text-fg-faint">
           <span>{isBuy ? "Below the best bid" : "Above the best ask"}, or click two prices in the book:</span>
           {(startPx || endPx) && (
             <button type="button" className="shrink-0 text-fg-dim underline hover:text-fg" onClick={() => (setStartPx(""), setEndPx(""), setTarget("start"))}>
@@ -272,19 +272,19 @@ export function LadderForm(props: { coin: string; isBuy: boolean; setIsBuy: (isB
           <div className="label mb-1">Size profile</div>
           <div className="seg-group grid w-full grid-cols-2" role="group" aria-label="Size profile">
             {PROFILES.map((p) => (
-              <button key={p.value} type="button" aria-pressed={profile === p.value} title={p.hint} onClick={() => setProfile(p.value)} className={cx("seg py-1", profile === p.value && "seg-on")}>
+              <button key={p.value} type="button" aria-pressed={profile === p.value} title={p.hint} onClick={() => setProfile(p.value)} className={cx("seg", profile === p.value && "seg-on")}>
                 {p.label}
               </button>
             ))}
           </div>
-          <div className="mt-1 flex items-center justify-between gap-2 text-2xs text-fg-faint">
+          <div className="mt-1 flex items-center justify-between gap-2 text-read text-fg-faint">
             <span className="min-w-0 truncate" title={PROFILES.find((p) => p.value === profile)?.hint}>
               {PROFILES.find((p) => p.value === profile)?.hint}
             </span>
             {profile !== "flat" && (
               <span className="flex shrink-0 items-center gap-1" title="largest order ÷ smallest">
                 skew
-                <input className="field w-12 px-1 py-0 text-xs" type="number" step="any" value={skew} onChange={(e) => setSkew(e.target.value)} />×
+                <input className="field field-sm w-12 px-1 text-read" type="number" step="any" value={skew} onChange={(e) => setSkew(e.target.value)} />×
               </span>
             )}
           </div>
@@ -313,7 +313,7 @@ export function LadderForm(props: { coin: string; isBuy: boolean; setIsBuy: (isB
         </div>
         {preview?.risk && (
           <div
-            className="num border-b border-line bg-bid/[0.05] px-2 py-1 text-2xs text-fg-dim"
+            className="num border-b border-line bg-bid/[0.05] px-2 py-1 text-read text-fg-dim"
             title="Max Risk ($): with every level filled at the profile's weighted average, the loss at the exchange stop (price move + maker fees in + taker fees out, builder fee included) stays within the risk. Slippage beyond the stop is not included."
           >
             risk <span className="text-fg">{fmtUsd(preview.risk.risk_usd)}</span> → grid <span className="text-fg">{fmtSizeUsd(preview.risk.total_usd)}</span> · avg entry{" "}
@@ -327,20 +327,20 @@ export function LadderForm(props: { coin: string; isBuy: boolean; setIsBuy: (isB
             <tbody>
               {preview.levels.map((level, i) => (
                 <tr key={`${level.px}-${i}`}>
-                  <td className="num w-5 px-2 py-[2px] text-2xs text-fg-faint">{i + 1}</td>
-                  <td className={cx("num px-1 py-[2px] text-xs", isBuy ? "text-bid" : "text-ask")}>{level.px}</td>
-                  <td className="num px-1 py-[2px] text-right text-xs text-fg">{level.sz}</td>
+                  <td className="num w-5 px-2 py-[2px] text-read text-fg-faint">{i + 1}</td>
+                  <td className={cx("num px-1 py-[2px] text-read", isBuy ? "text-bid" : "text-ask")}>{level.px}</td>
+                  <td className="num px-1 py-[2px] text-right text-read text-fg">{level.sz}</td>
                   <td className="relative px-1 py-[2px] text-right">
                     <div className={cx("absolute inset-y-[3px] right-1", isBuy ? "bg-bid/20" : "bg-ask/20")} style={{ width: `${(level.usd / maxUsd) * 55}%` }} />
-                    <span className="num relative whitespace-nowrap text-xs text-fg-dim">{fmtSizeUsd(level.usd)}</span>
+                    <span className="num relative whitespace-nowrap text-read text-fg-dim">{fmtSizeUsd(level.usd)}</span>
                   </td>
-                  <td className="num whitespace-nowrap px-2 py-[2px] text-right text-2xs text-fg-faint">{fmtBps(level.dist_bps, 1)}</td>
+                  <td className="num whitespace-nowrap px-2 py-[2px] text-right text-read text-fg-faint">{fmtBps(level.dist_bps, 1)}</td>
                 </tr>
               ))}
             </tbody>
           </table>
         ) : (
-          <div className="px-2 py-2 text-2xs text-fg-faint">{previewError || "Waiting for the order book..."}</div>
+          <div className="px-2 py-2 text-read text-fg-faint">{previewError || "Waiting for the order book..."}</div>
         )}
       </div>
     </div>
@@ -367,7 +367,7 @@ export function LadderCard(props: { ladder: Ladder; paper: boolean; now: number;
       {/* wraps in a narrow column (1080p at 150 %): Pull ladder never ends up past the card's edge */}
       <div className="flex flex-wrap items-center gap-2 gap-y-1 border-b border-line px-3 py-2">
         <span className={cx("chip", ladder.is_buy ? "border-bid/60 text-bid" : "border-ask/60 text-ask")}>{ladder.is_buy ? "buy ladder" : "sell ladder"}</span>
-        <span className="text-sm font-bold text-fg">{ladder.coin}</span>
+        <span className="text-value font-bold text-fg">{ladder.coin}</span>
         <span className={cx("chip", PHASE_TONE[ladder.phase])}>
           {(ladder.phase === "working" || ladder.phase === "take-profit") && <span className="h-1.5 w-1.5 bg-bid pulse" />}
           {ladder.phase}
@@ -379,18 +379,18 @@ export function LadderCard(props: { ladder: Ladder; paper: boolean; now: number;
         )}
         <StopBadge engineId={ladder.id} szd={szd} />
         <PlacementBadge info={placementOfTask("ladder")} />
-        <span className="num whitespace-nowrap text-xs text-fg-dim">
+        <span className="num whitespace-nowrap text-read text-fg-dim">
           filled {ladder.filled_levels}/{ladder.levels.length} · {fmtSizeUsd(ladder.filled_usd)} of {fmtSizeUsd(ladder.total_usd)}
         </span>
         {ladder.tp_bps != null && (
-          <span className="num whitespace-nowrap text-xs text-fg-dim">
+          <span className="num whitespace-nowrap text-read text-fg-dim">
             TP +{ladder.tp_bps} bps: {ladder.tp_resting} working · {ladder.tp_filled} hit{" "}
             <span className={ladder.realized_usd >= 0 ? "text-bid" : "text-ask"}>{fmtSignedUsd(ladder.realized_usd)}</span>
           </span>
         )}
         {/* one unit, so a narrow card wraps it whole onto a second line */}
         <span className="ml-auto flex items-center gap-2">
-          <span className="num whitespace-nowrap text-2xs text-fg-faint">
+          <span className="num whitespace-nowrap text-read text-fg-faint">
             #{ladder.id} · {fmtDuration((ladder.finished_ms ?? props.now) - ladder.started_ms)}
           </span>
           <button className="btn btn-ghost w-7 shrink-0 px-0" onClick={toggle} title={open ? "Collapse" : "Expand"} aria-expanded={open}>
@@ -497,11 +497,11 @@ export function LadderCard(props: { ladder: Ladder; paper: boolean; now: number;
                 })}
               </tbody>
             </table>
-            <div className="num text-2xs text-fg-faint">
+            <div className="num text-read text-fg-faint">
               avg fill {fmtAvgPx(ladder.avg_fill_px, szd ?? 2, pxMax)} · fees {fmtUsd(ladder.fees_usd, 3)} · profile {ladder.profile.replace("_", "-")}
             </div>
-            {ladderBounds(ladder) && <div className="text-2xs text-fg-faint">Drag the LADDER START and END lines on the chart to move what is not filled: the open levels are pulled and laid out again between the new ends.</div>}
-            {ladder.reason && <div className={cx("whitespace-pre-line text-xs", ladder.phase === "failed" ? "text-ask" : "text-fg-dim")}>{explain(ladder.reason)}</div>}
+            {ladderBounds(ladder) && <div className="text-read text-fg-faint">Drag the LADDER START and END lines on the chart to move what is not filled: the open levels are pulled and laid out again between the new ends.</div>}
+            {ladder.reason && <div className={cx("whitespace-pre-line text-read", ladder.phase === "failed" ? "text-ask" : "text-fg-dim")}>{explain(ladder.reason)}</div>}
             <ErrorLine message={error} />
           </div>
           <div className="border border-line bg-ink-900">

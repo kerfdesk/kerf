@@ -15,16 +15,14 @@ import { deltaLabels, profileRowPx } from "./profileDelta";
 import { coverageNote, type FrvpResult } from "./frvp";
 import { buildSessions, letterOf, nakedPocs, type NakedPoc, type Period, type TpoSession } from "./tpo";
 import type { Candle } from "./types";
+import { theme } from "./theme/theme";
 
 type Target = Parameters<IPrimitivePaneRenderer["draw"]>[0];
 
-export const AVWAP_COLORS = ["#7fc8c8", "#d6a8e0", "#e0c97a", "#9fb4e8", "#e09a8a"];
-const FRVP_COLOR = "#7aa2cf";
-const POC_COLOR = "#f5b544";
-const IB_COLOR = "#7aa2cf";
-const SINGLE_COLOR = "#7ad0e0";
-const LETTER_COLOR = "#9fb3cc";
-const IB_LETTER_COLOR = "#d9b36c";
+const AVWAP_TOKENS = ["avwap-1", "avwap-2", "avwap-3", "avwap-4", "avwap-5"] as const;
+/** The colour of an anchored VWAP of a tone (the tones go round the five). */
+export const avwapColor = (tone: number): string => theme.color(AVWAP_TOKENS[tone % AVWAP_TONES]);
+const PROFILE_LOOK = theme.palette({ frvp: "series-blue", poc: "amber", ib: "series-blue", single: "profile-single", letter: "profile-letter", ibLetter: "profile-ib-letter" });
 const MAX_LETTER_PX = 7;
 const MIN_BLOCK_PX = 3;
 const LETTER_ROW_PX = 8;
@@ -204,9 +202,9 @@ export class AnalysisLayer implements ISeriesPrimitive<Time> {
       if (x0 == null || x1 == null || x1 < 0 || x0 > width) continue;
       const left = Math.max(0, x0);
       const right = Math.min(width, x1);
-      ctx.fillStyle = "rgba(122,162,207,0.045)";
+      ctx.fillStyle = theme.rgba("series-blue", 0.045);
       ctx.fillRect(left, 0, right - left, priceH);
-      ctx.strokeStyle = FRVP_COLOR;
+      ctx.strokeStyle = PROFILE_LOOK.frvp;
       ctx.globalAlpha = 0.5;
       ctx.setLineDash([3, 3]);
       ctx.beginPath();
@@ -220,7 +218,7 @@ export class AnalysisLayer implements ISeriesPrimitive<Time> {
       ctx.globalAlpha = 1;
       // the part of the range the recording did not cover is shaded, and said so
       if (result) {
-        ctx.fillStyle = "rgba(100,116,139,0.22)";
+        ctx.fillStyle = theme.rgba("ink-500", 0.22);
         for (const [a, b] of result.coverage.gaps) {
           const gx0 = this.xAt(a);
           const gx1 = this.xAt(b);
@@ -236,7 +234,7 @@ export class AnalysisLayer implements ISeriesPrimitive<Time> {
             ctx.textBaseline = "middle";
             ctx.fillText("not recorded", (from + to) / 2, priceH - 12);
             ctx.globalAlpha = 1;
-            ctx.fillStyle = "rgba(100,116,139,0.22)";
+            ctx.fillStyle = theme.rgba("ink-500", 0.22);
           }
         }
         this.drawProfileBars(ctx, draw, result, x0, x1, width, priceH);
@@ -260,7 +258,7 @@ export class AnalysisLayer implements ISeriesPrimitive<Time> {
       }
       lanes[lane] = tx + w;
       this.tag(ctx, tx, 40 + lane * (TAG_H + 2), width, [
-        { text, color: FRVP_COLOR },
+        { text, color: PROFILE_LOOK.frvp },
         { text: item.side === "right" ? "◧" : "◨", color: COLORS.axis, hit: { id: item.id, action: "flip" } },
         { text: "×", color: COLORS.axis, hit: { id: item.id, action: "remove" } },
       ]);
@@ -286,9 +284,9 @@ export class AnalysisLayer implements ISeriesPrimitive<Time> {
       const sell = length - buy;
       const value = inside(row.level);
       const h = Math.max(1, bottom - top - (bottom - top > 3 ? 1 : 0));
-      ctx.fillStyle = value ? "rgba(16,185,129,0.55)" : "rgba(16,185,129,0.26)";
+      ctx.fillStyle = value ? theme.rgba("bid", 0.55) : theme.rgba("bid", 0.26);
       ctx.fillRect(right ? edge - buy : edge, top + 0.5, buy, h);
-      ctx.fillStyle = value ? "rgba(239,68,68,0.55)" : "rgba(239,68,68,0.26)";
+      ctx.fillStyle = value ? theme.rgba("ask", 0.55) : theme.rgba("ask", 0.26);
       ctx.fillRect(right ? edge - buy - sell : edge + buy, top + 0.5, sell, h);
     }
     // the delta of each row, where the row is tall enough to hold its number (cluster over profile)
@@ -318,7 +316,7 @@ export class AnalysisLayer implements ISeriesPrimitive<Time> {
       ctx.textAlign = across ? "left" : right ? "right" : "left";
       ctx.fillText(text, across ? left + 4 : right ? edge - 2 : edge + 2, row + (across ? -7 : above ? -7 : 7));
     };
-    if (profile.poc != null) mark(profile.poc + profile.bucket / 2, POC_COLOR, [6, 3], `POC ${this.px(profile.poc + profile.bucket / 2)}`, true, true);
+    if (profile.poc != null) mark(profile.poc + profile.bucket / 2, PROFILE_LOOK.poc, [6, 3], `POC ${this.px(profile.poc + profile.bucket / 2)}`, true, true);
     if (profile.valueHigh != null) mark(profile.valueHigh, COLORS.axis, [2, 3], `VAH ${this.px(profile.valueHigh)}`, false, true);
     if (profile.valueLow != null) mark(profile.valueLow, COLORS.axis, [2, 3], `VAL ${this.px(profile.valueLow)}`, false, false);
   }
@@ -342,7 +340,7 @@ export class AnalysisLayer implements ISeriesPrimitive<Time> {
     if (!series || !ts) return;
     const { candles } = this.view;
     this.view.avwap.forEach((item, order) => {
-      const color = AVWAP_COLORS[item.tone % AVWAP_TONES];
+      const color = avwapColor(item.tone);
       const line = this.lineOf(item);
       const stack = (order % 3) * (TAG_H + 1);
       if (!line) {
@@ -446,9 +444,9 @@ export class AnalysisLayer implements ISeriesPrimitive<Time> {
     if (x0 == null || x1 == null) return;
     const left = Math.max(0, x0);
     const right = Math.min(width, x1);
-    ctx.fillStyle = "rgba(122,162,207,0.12)";
+    ctx.fillStyle = theme.rgba("series-blue", 0.12);
     ctx.fillRect(left, 0, right - left, priceH);
-    ctx.strokeStyle = FRVP_COLOR;
+    ctx.strokeStyle = PROFILE_LOOK.frvp;
     ctx.setLineDash([4, 3]);
     ctx.beginPath();
     for (const x of [x0, x1]) {
@@ -458,7 +456,7 @@ export class AnalysisLayer implements ISeriesPrimitive<Time> {
     ctx.stroke();
     ctx.setLineDash([]);
     const text = `FRVP ${clock(Math.min(draft.from, draft.to))} - ${clock(Math.max(draft.from, draft.to))}`;
-    this.tag(ctx, left + 4, 40, width, [{ text, color: FRVP_COLOR }]);
+    this.tag(ctx, left + 4, 40, width, [{ text, color: PROFILE_LOOK.frvp }]);
   }
 
   // the TPO profile
@@ -496,7 +494,7 @@ export class AnalysisLayer implements ISeriesPrimitive<Time> {
       const y = series.priceToCoordinate(poc.px);
       if (x == null || y == null || x > width || y < 0 || y > priceH) continue;
       const row = Math.round(y) + 0.5;
-      ctx.strokeStyle = POC_COLOR;
+      ctx.strokeStyle = PROFILE_LOOK.poc;
       ctx.globalAlpha = 0.75;
       ctx.setLineDash([6, 3]);
       ctx.beginPath();
@@ -505,7 +503,7 @@ export class AnalysisLayer implements ISeriesPrimitive<Time> {
       ctx.stroke();
       ctx.setLineDash([]);
       ctx.globalAlpha = 1;
-      ctx.fillStyle = POC_COLOR;
+      ctx.fillStyle = PROFILE_LOOK.poc;
       ctx.textAlign = "right";
       ctx.textBaseline = "middle";
       ctx.fillText(`nPOC ${day(poc.start)} ${this.px(poc.px)}`, width - 4, row - 7);
@@ -540,7 +538,7 @@ export class AnalysisLayer implements ISeriesPrimitive<Time> {
       const poc = r === session.pocRow;
       const value = row.level >= session.valueLow - 1e-9 && row.level + session.bucket <= session.valueHigh + 1e-9;
       if (poc || value) {
-        ctx.fillStyle = poc ? "rgba(245,181,68,0.14)" : "rgba(148,163,184,0.07)";
+        ctx.fillStyle = poc ? theme.rgba("amber", 0.14) : theme.rgba("neutral", 0.07);
         ctx.fillRect(anchor - 2, yTop, Math.max(0, Math.min(xe, width) - anchor + 2), Math.max(1, yBot - yTop));
       }
       const single = singleRows.has(r);
@@ -550,19 +548,19 @@ export class AnalysisLayer implements ISeriesPrimitive<Time> {
         const first = index < 2;
         if (letters) {
           ctx.font = poc ? `bold ${FONT}` : FONT;
-          ctx.fillStyle = poc ? POC_COLOR : single ? SINGLE_COLOR : first ? IB_LETTER_COLOR : LETTER_COLOR;
+          ctx.fillStyle = poc ? PROFILE_LOOK.poc : single ? PROFILE_LOOK.single : first ? PROFILE_LOOK.ibLetter : PROFILE_LOOK.letter;
           ctx.textAlign = "left";
           ctx.textBaseline = "middle";
           ctx.fillText(letterOf(index), x, mid + 0.5);
         } else {
-          ctx.fillStyle = poc ? "rgba(245,181,68,0.75)" : single ? "rgba(122,208,224,0.7)" : first ? "rgba(217,179,108,0.6)" : "rgba(159,179,204,0.5)";
+          ctx.fillStyle = poc ? theme.rgba("amber", 0.75) : single ? theme.rgba("profile-single", 0.7) : first ? theme.rgba("profile-ib-letter", 0.6) : theme.rgba("profile-letter", 0.5);
           ctx.fillRect(x, yTop + (yBot - yTop > 3 ? 0.5 : 0), Math.max(1, letter - 1), Math.max(1, yBot - yTop - (yBot - yTop > 3 ? 1 : 0)));
         }
       });
     });
     ctx.font = FONT;
     // single prints: a bar at the left edge of the profile, next to each run of rows with one letter
-    ctx.fillStyle = SINGLE_COLOR;
+    ctx.fillStyle = PROFILE_LOOK.single;
     for (const run of session.singles) {
       const a = yOf(rows[run.to].level + session.bucket);
       const b = yOf(rows[run.from].level);
@@ -589,10 +587,10 @@ export class AnalysisLayer implements ISeriesPrimitive<Time> {
         ctx.fillText(text, to - 3, row - 7);
       }
     };
-    line(session.poc, POC_COLOR, [6, 3], `POC ${this.px(session.poc)}`, anchor, edge, 0.7);
+    line(session.poc, PROFILE_LOOK.poc, [6, 3], `POC ${this.px(session.poc)}`, anchor, edge, 0.7);
     if (session.ib) {
-      line(session.ib.high, IB_COLOR, [4, 3], `IBH ${this.px(session.ib.high)}`, anchor, edge, 0.6);
-      line(session.ib.low, IB_COLOR, [4, 3], `IBL ${this.px(session.ib.low)}`, anchor, edge, 0.6);
+      line(session.ib.high, PROFILE_LOOK.ib, [4, 3], `IBH ${this.px(session.ib.high)}`, anchor, edge, 0.6);
+      line(session.ib.low, PROFILE_LOOK.ib, [4, 3], `IBL ${this.px(session.ib.low)}`, anchor, edge, 0.6);
     }
     // the value area's edges and the poor extremes are written beside the profile, where its letters end
     const reach = Math.min(anchor + maxCount * letter + 4, edge - 4);
@@ -606,8 +604,8 @@ export class AnalysisLayer implements ISeriesPrimitive<Time> {
     };
     beside(session.valueHigh, `VAH ${this.px(session.valueHigh)}`, COLORS.axis, false);
     beside(session.valueLow, `VAL ${this.px(session.valueLow)}`, COLORS.axis, true);
-    if (session.poorHigh) beside(rows[rows.length - 1].level + session.bucket, "poor high", POC_COLOR, false);
-    if (session.poorLow) beside(rows[0].level, "poor low", POC_COLOR, true);
+    if (session.poorHigh) beside(rows[rows.length - 1].level + session.bucket, "poor high", PROFILE_LOOK.poc, false);
+    if (session.poorLow) beside(rows[0].level, "poor low", PROFILE_LOOK.poc, true);
     const base = yOf(rows[0].level);
     if (base != null && base + 12 < priceH) {
       ctx.fillStyle = COLORS.axis;

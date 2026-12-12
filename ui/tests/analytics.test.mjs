@@ -2,7 +2,10 @@
 // the geometry of the equity curve and the mark of its deepest fall, the metric rows with their
 // definitions, and the stats card. Pure functions: no DOM, no React.
 import assert from "node:assert/strict";
+import { readFileSync } from "node:fs";
+import path from "node:path";
 import { test } from "node:test";
+import { fileURLToPath } from "node:url";
 import {
   ANALYTICS_RANGES,
   CARD_HEIGHT,
@@ -21,6 +24,7 @@ import {
   dayLines,
   dayScale,
   dayShade,
+  OUTSIDE_TINT,
   dayText,
   drawdownMark,
   drawdownMoney,
@@ -45,6 +49,7 @@ import {
 } from "../src/analytics.ts";
 
 const DAY = 86_400_000;
+const UI = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "..");
 
 const day = (date, net, extra = {}) => ({ date, start_ms: Date.parse(`${date}T00:00:00Z`), net_usd: net, realized_usd: net + 0.2, fees_usd: 0.2, funding_usd: 0, fills: 2, closing_fills: 1, volume_usd: 1000, ...extra });
 
@@ -244,12 +249,30 @@ test("a month's total counts only the days of that month", () => {
 test("the colour of a day: sign by the net, strength by its share of the largest day", () => {
   assert.equal(dayScale([]), 1);
   assert.equal(dayScale([day("2026-11-01", -5), day("2026-11-02", 2)]), 5);
-  assert.deepEqual(dayShade(5, 5), { tone: "pos", alpha: 0.62 });
-  assert.deepEqual(dayShade(-2.5, 5), { tone: "neg", alpha: 0.38 });
+  // v1.2.3: 0.14 to 0.26, the strongest tint the day's figure still reads on (4.5:1)
+  assert.deepEqual(dayShade(5, 5), { tone: "pos", alpha: 0.26 });
+  assert.deepEqual(dayShade(-2.5, 5), { tone: "neg", alpha: 0.2 });
   assert.deepEqual(dayShade(0, 5), { tone: "flat", alpha: 0.14 });
   // a day larger than the scale does not go past the strongest fill
-  assert.equal(dayShade(50, 5).alpha, 0.62);
+  assert.equal(dayShade(50, 5).alpha, 0.26);
   assert.ok(dayShade(0.5, 5).alpha < dayShade(4, 5).alpha);
+});
+
+test("a day of a neighbouring month keeps a weaker tint of its own colour and size; the cell is never faded (a faded number was 1.9:1, v1.2.3 audit)", () => {
+  assert.equal(OUTSIDE_TINT, 0.4);
+  assert.deepEqual(dayShade(5, 5, false), { tone: "pos", alpha: 0.104 });
+  assert.deepEqual(dayShade(-2.5, 5, false), { tone: "neg", alpha: 0.08 });
+  assert.deepEqual(dayShade(0, 5, false), { tone: "flat", alpha: 0.056 });
+  // this month's day is as before
+  assert.deepEqual(dayShade(5, 5, true), dayShade(5, 5));
+  // the strongest tint of a neighbour is under what the contrast table (src/theme/contrast.ts "calendar-day") holds the dim grey to
+  assert.ok(dayShade(5, 5, false).alpha <= 0.11, "the weakest tint the table measures the dim grey on");
+  assert.ok(dayShade(0, 5, false).alpha <= 0.06);
+  // and the component says so in its source: no opacity on the cell, the number's ink is a token step
+  const source = readFileSync(path.join(UI, "src/components/AnalyticsView.tsx"), "utf8");
+  const calendar = source.slice(source.indexOf("function PnlCalendar"), source.indexOf("// toolbar"));
+  assert.ok(!/opacity-\d+/.test(calendar.slice(calendar.indexOf("data-day="))), "no opacity class on a day cell: a faded cell is a faded number");
+  assert.match(calendar, /const numberInk = data \? \(here \? "text-fg-strong" : "text-fg-dim"\) : here \? "text-fg-dim" : "text-fg-faint";/);
 });
 
 test("a cell's net fits five characters", () => {

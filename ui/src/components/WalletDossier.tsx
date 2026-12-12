@@ -226,7 +226,7 @@ function FollowButtons(props: { view: PositionView; plan: Prefill }) {
         <button
           key={mode}
           type="button"
-          className="btn h-4 shrink-0 px-1 py-0 text-2xs leading-none"
+          className="btn btn-sm shrink-0 px-1 text-read leading-none"
           disabled={!mirror.ok}
           onClick={() => void prefillFollow(target, mode)}
           title={mirror.ok ? prefillHint(mode, view.long, view.name) : `${mode === "mirror" ? "Mirror" : "Fade"} is off: ${mirror.reason}`}
@@ -247,23 +247,23 @@ function PositionRow(props: { view: PositionView; onMarket: (coin: string) => vo
   return (
     <div className={cx("border-b border-line/50 px-2 py-1", view.selected && "bg-ink-800/60")} data-dossier-position={view.coin} title={view.title}>
       <div className="flex h-4 items-center gap-1.5">
-        <button type="button" className="num min-w-0 shrink truncate text-left text-xs font-semibold text-fg hover:underline" onClick={() => props.onMarket(view.coin)} title={`Select ${view.name}${view.dex ? ` (${view.dex})` : ""}`} data-dossier-market>
+        <button type="button" className="num min-w-0 shrink truncate text-left text-read font-semibold text-fg hover:underline" onClick={() => props.onMarket(view.coin)} title={`Select ${view.name}${view.dex ? ` (${view.dex})` : ""}`} data-dossier-market>
           {view.name}
         </button>
-        <span className={cx("num shrink-0 text-[10px] font-bold", view.long ? "text-bid" : "text-ask")}>{view.side}</span>
-        <span className="num shrink-0 text-2xs text-fg" title="the size of the position at the mark">
+        <span className={cx("num shrink-0 text-read font-bold", view.long ? "text-bid" : "text-ask")}>{view.side}</span>
+        <span className="num shrink-0 text-read text-fg" title="the size of the position at the mark">
           {view.sizeUsd}
         </span>
-        <span className="num shrink-0 text-2xs text-fg-faint" title="leverage and margin mode">
+        <span className="num shrink-0 text-read text-fg-faint" title="leverage and margin mode">
           {view.leverage}
         </span>
         <span className="min-w-0 flex-1" />
-        <span className={cx("num shrink-0 text-xs", view.upnl >= 0 ? "text-bid" : "text-ask")} title="unrealized P&L">
+        <span className={cx("num shrink-0 text-read", view.upnl >= 0 ? "text-bid" : "text-ask")} title="unrealized P&L">
           {view.upnlText}
         </span>
       </div>
       {liq.tone === "none" ? (
-        <div className="num flex h-[14px] items-center gap-1.5 text-2xs">
+        <div className="num flex h-[14px] items-center gap-1.5 text-read">
           <span className="text-fg-faint" title={liq.title} data-dossier-liq="none">
             {liq.none}
           </span>
@@ -273,7 +273,7 @@ function PositionRow(props: { view: PositionView; onMarket: (coin: string) => vo
           </span>
         </div>
       ) : (
-        <div className="num flex h-[14px] items-center gap-1.5 text-2xs" title={liq.title}>
+        <div className="num flex h-[14px] items-center gap-1.5 text-read" title={liq.title}>
           <span className={cx("shrink-0", SCALE_TEXT[liq.tone])} data-dossier-liq={liq.tone}>
             liq {liq.px}
           </span>
@@ -283,7 +283,7 @@ function PositionRow(props: { view: PositionView; onMarket: (coin: string) => vo
           </span>
         </div>
       )}
-      <div className="num flex h-[18px] items-center gap-1.5 text-2xs">
+      <div className="num flex h-6 items-center gap-1.5 text-read">
         {liq.away ? (
           <span className={cx("min-w-0 truncate", SCALE_TEXT[liq.tone])} title={liq.title} data-dossier-distance>
             {liq.away}
@@ -296,7 +296,7 @@ function PositionRow(props: { view: PositionView; onMarket: (coin: string) => vo
         <FollowButtons view={view} plan={plan} />
       </div>
       {!plan.ok && (
-        <div className="truncate text-right text-2xs leading-[13px] text-fg-faint" title={plan.reason} data-dossier-follow-why>
+        <div className="truncate text-right text-read leading-[13px] text-fg-faint" title={plan.reason} data-dossier-follow-why>
           Mirror / Fade off: {plan.short}
         </div>
       )}
@@ -311,7 +311,7 @@ function Section(props: { title: string; aside?: string; children: React.ReactNo
         <span>{props.title}</span>
         {props.chip}
         <span className="min-w-0 flex-1" />
-        {props.aside && <span className="num text-2xs normal-case text-fg-faint">{props.aside}</span>}
+        {props.aside && <span className="num text-read normal-case text-fg-faint">{props.aside}</span>}
       </div>
       {props.children}
     </section>
@@ -338,7 +338,7 @@ function Skeleton() {
             <div className="flex h-[14px] items-center">
               <Bone className="h-1 w-full" />
             </div>
-            <div className="flex h-[18px] items-center gap-1.5">
+            <div className="flex h-6 items-center gap-1.5">
               <Bone className="h-2.5 w-28" />
               <span className="flex-1" />
               <Bone className="h-3 w-24" />
@@ -454,27 +454,27 @@ export function WalletDossier(props: { address: string; coin: string; linkPanel?
   };
 
   return (
-    <aside className="absolute inset-0 z-20 overflow-hidden bg-ink-850" data-dossier={address} data-dossier-state={answer?.state ?? "asking"} aria-label={`Dossier of ${name}`}>
+    <aside className="absolute inset-0 z-20 overflow-hidden bg-ink-850" data-dossier={address} data-public data-dossier-state={answer?.state ?? "asking"} aria-label={`Dossier of ${name}`}>
       {/* what is inside slides in; the box itself is in its place from the first frame */}
       <div className="flex h-full animate-[toast-in_140ms_ease-out] flex-col">
         <div className="flex h-[26px] shrink-0 items-center gap-1.5 border-y border-line bg-ink-800 px-2" data-dossier-header>
-          <button ref={backButton} type="button" className="btn h-[18px] shrink-0 gap-1 px-1.5 py-0 text-[10px] leading-none" onClick={props.onClose} title={`Back to the ${back.toLowerCase()} (Esc or x)`} aria-label={`Back to the ${back.toLowerCase()}`} data-dossier-back data-dossier-close>
+          <button ref={backButton} type="button" className="btn btn-sm shrink-0 gap-1 px-1.5 text-read leading-none" onClick={props.onClose} title={`Back to the ${back.toLowerCase()} (Esc or x)`} aria-label={`Back to the ${back.toLowerCase()}`} data-dossier-back data-dossier-close>
             <span aria-hidden="true">←</span>
             {back}
           </button>
-          <span className="num min-w-0 truncate text-xs font-semibold text-fg-strong" title={address} data-dossier-name>
+          <span className="num min-w-0 truncate text-read font-semibold text-fg-strong" title={address} data-dossier-name>
             {name}
           </span>
-          <button type="button" className="btn h-[18px] shrink-0 px-1 py-0 text-2xs leading-none" onClick={() => copyAddress(address)} title={`Copy ${address}`} data-dossier-copy>
+          <button type="button" className="btn btn-sm shrink-0 px-1 text-read leading-none" onClick={() => copyAddress(address)} title={`Copy ${address}`} data-dossier-copy>
             Copy
           </button>
           <span className="min-w-0 flex-1" />
-          <span className="num shrink-0 text-2xs text-fg" title="the account's value on every dex" data-dossier-value>
+          <span className="num shrink-0 text-read text-fg" title="the account's value on every dex" data-dossier-value>
             {dossier ? `$${Math.round(dossier.account_value).toLocaleString("en-US")}` : <Bone className="h-2.5 w-14" />}
           </span>
           <button
             type="button"
-            className={cx("btn h-[18px] shrink-0 gap-1 px-1 py-0 text-2xs leading-none", busyRead && "pulse")}
+            className={cx("btn btn-sm shrink-0 gap-1 px-1 text-read leading-none", busyRead && "pulse")}
             onClick={refresh}
             disabled={busyRead && polls < POLL_MAX}
             title={`${dossier ? `${ageText(age)}. ` : ""}Read this account again now (the desk keeps a read for a minute)`}
@@ -488,21 +488,21 @@ export function WalletDossier(props: { address: string; coin: string; linkPanel?
           </button>
         </div>
         {sandbox && (
-          <div className="shrink-0 truncate border-b border-amber/40 bg-amber/10 px-2 text-2xs font-bold uppercase leading-[14px] tracking-[0.06em] text-amber" title="Nothing on this card is a real account: the sandbox makes it up from the address" data-dossier-simulated>
+          <div className="shrink-0 truncate border-b border-amber/40 bg-amber/10 px-2 text-caption font-bold uppercase leading-[14px] tracking-[0.06em] text-amber" title="Nothing on this card is a real account: the sandbox makes it up from the address" data-dossier-simulated>
             {SIMULATED_NOTE}
           </div>
         )}
 
         <div className="min-h-0 flex-1 overflow-y-auto overflow-x-hidden" data-dossier-body>
           <div className="flex min-h-[26px] flex-wrap items-center gap-1 px-2 py-1" data-dossier-actions>
-            <button type="button" aria-pressed={watched} className={cx("btn h-[18px] shrink-0 px-1.5 py-0 text-[10px] leading-none", watched && "btn-strong")} disabled={!dossier || busy !== null} onClick={() => void toggleWatch()} title={watched ? `Stop watching: ${WATCH_TITLE}` : WATCH_TITLE} data-dossier-watch>
+            <button type="button" aria-pressed={watched} className={cx("btn btn-sm shrink-0 px-1.5 text-read leading-none", watched && "btn-strong")} disabled={!dossier || busy !== null} onClick={() => void toggleWatch()} title={watched ? `Stop watching: ${WATCH_TITLE}` : WATCH_TITLE} data-dossier-watch>
               {texts.watch}
             </button>
-            <button type="button" aria-pressed={armed} className={cx("btn h-[18px] shrink-0 px-1.5 py-0 text-[10px] leading-none", armed && "btn-strong")} disabled={!dossier || busy !== null} onClick={() => void toggleAlert()} title={armed ? `Alert armed: click to clear it. ${ALERT_TITLE}` : ALERT_TITLE} data-dossier-alert>
+            <button type="button" aria-pressed={armed} className={cx("btn btn-sm shrink-0 px-1.5 text-read leading-none", armed && "btn-strong")} disabled={!dossier || busy !== null} onClick={() => void toggleAlert()} title={armed ? `Alert armed: click to clear it. ${ALERT_TITLE}` : ALERT_TITLE} data-dossier-alert>
               {texts.alert}
             </button>
             <input
-              className="field h-[18px] min-w-[72px] flex-1 px-1.5 py-0 text-2xs"
+              className="field field-sm min-w-[72px] flex-1 px-1.5 text-read"
               value={label}
               maxLength={32}
               onChange={(event) => (setLabel(event.target.value), setLabelFor(address))}
@@ -525,18 +525,18 @@ export function WalletDossier(props: { address: string; coin: string; linkPanel?
             />
           </div>
           {dossier?.kind === "vault_member" && dossier.vault && (
-            <button type="button" className="num block px-2 pb-1 text-2xs text-fg-dim underline decoration-dotted hover:text-fg" onClick={() => props.onOpen(dossier.vault as string)} title={`Open the dossier of the vault ${dossier.vault}`}>
+            <button type="button" className="num block px-2 pb-1 text-read text-fg-dim underline decoration-dotted hover:text-fg" onClick={() => props.onOpen(dossier.vault as string)} title={`Open the dossier of the vault ${dossier.vault}`}>
               Member of the vault {dossier.vault.slice(0, 6)}..{dossier.vault.slice(-4)}
             </button>
           )}
 
           {/* one line of its own height for what the read says or, once it is in, the totals */}
           {said ? (
-            <div className={cx("min-h-[20px] px-2 py-[3px] text-2xs", said.tone === "busy" ? "pulse text-fg-dim" : said.tone === "idle" ? "text-fg-dim" : "text-ask")} role="status" data-dossier-status={said.tone}>
+            <div className={cx("min-h-[20px] px-2 py-0 text-read leading-5", said.tone === "busy" ? "pulse text-fg-dim" : said.tone === "idle" ? "text-fg-dim" : "text-ask")} role="status" data-dossier-status={said.tone}>
               {said.text}
             </div>
           ) : dossier && views.length > 0 ? (
-            <div className="num flex h-5 items-center gap-x-2 overflow-hidden whitespace-nowrap px-2 text-2xs" data-dossier-totals>
+            <div className="num flex h-5 items-center gap-x-2 overflow-hidden whitespace-nowrap px-2 text-read" data-dossier-totals>
               {parts.map((part) => (
                 <span key={part.label} title={part.title}>
                   <span className="text-fg-faint">{part.label} </span>
@@ -554,13 +554,13 @@ export function WalletDossier(props: { address: string; coin: string; linkPanel?
                 title="Positions"
                 aside={views.length > 0 ? `${views.length} on ${dossier.dexs.length} dex${dossier.dexs.length === 1 ? "" : "s"}` : undefined}
                 chip={
-                  <span className="num shrink-0 border border-ink-600 px-0.5 text-2xs font-bold leading-3 tracking-normal text-fg-dim" title={dossier.kind === "vault_member" && dossier.vault ? `a member account of the vault ${dossier.vault}` : isVault ? "a vault: its members' positions, added up" : "a wallet"} data-dossier-kind>
+                  <span className="num shrink-0 border border-ink-600 px-0.5 text-caption font-bold leading-3 tracking-normal text-fg-dim" title={dossier.kind === "vault_member" && dossier.vault ? `a member account of the vault ${dossier.vault}` : isVault ? "a vault: its members' positions, added up" : "a wallet"} data-dossier-kind>
                     {KIND_TEXT[dossier.kind]}
                   </span>
                 }
               >
                 {views.length === 0 ? (
-                  <div className="px-2 py-2 text-2xs text-fg-dim" data-dossier-flat>
+                  <div className="px-2 py-2 text-read text-fg-dim" data-dossier-flat>
                     {NO_POSITION_LINE}.
                   </div>
                 ) : (
@@ -569,14 +569,16 @@ export function WalletDossier(props: { address: string; coin: string; linkPanel?
               </Section>
               <Section id="trades" title="Recent trades" aside={dossier.fills.rows.length > 0 ? `last ${dossier.fills.window_h} h` : undefined}>
                 {trades && trades.kind !== "ready" && (
-                  <div className={cx("px-2 py-1 text-2xs", trades.kind === "failed" ? "text-ask" : "text-fg-faint", (trades.kind === "loading" || trades.kind === "waiting") && "pulse")} data-dossier-trades-state={trades.kind}>
+                  <div className={cx("px-2 py-1 text-read", trades.kind === "failed" ? "text-ask" : "text-fg-faint", (trades.kind === "loading" || trades.kind === "waiting") && "pulse")} data-dossier-trades-state={trades.kind}>
                     {trades.text}
                   </div>
                 )}
                 {fillsRows.map((row) => (
-                  <div key={row.key} className="num flex h-4 items-center gap-1.5 border-b border-line/40 px-2 text-2xs" title={row.title} data-dossier-fill>
+                  <div key={row.key} className="num flex h-4 items-center gap-1.5 border-b border-line/40 px-2 text-read" title={row.title} data-dossier-fill>
                     <span className="w-[28px] shrink-0 text-fg-faint">{row.time}</span>
-                    <span className="w-[34px] shrink-0 truncate text-fg-dim">{row.name}</span>
+                    <span className="w-[44px] shrink-0 truncate text-fg-dim" title={row.name}>
+                      {row.name}
+                    </span>
                     <span className={cx("min-w-0 flex-1 truncate", row.buy ? "text-bid" : "text-ask")}>{row.dir}</span>
                     <span className="shrink-0 text-fg-dim">{row.px}</span>
                     <span className="w-[42px] shrink-0 text-right text-fg">{row.usd}</span>
@@ -584,7 +586,7 @@ export function WalletDossier(props: { address: string; coin: string; linkPanel?
                   </div>
                 ))}
                 {more && (
-                  <div className="px-2 py-0.5 text-2xs text-fg-faint" data-dossier-more>
+                  <div className="px-2 py-0.5 text-read text-fg-faint" data-dossier-more>
                     {more}
                   </div>
                 )}
@@ -592,9 +594,11 @@ export function WalletDossier(props: { address: string; coin: string; linkPanel?
               {seenRows.length > 0 && (
                 <Section id="seen" title="Seen by X-Ray">
                   {seenRows.map((row) => (
-                    <div key={row.key} className="num flex h-4 items-center gap-1.5 border-b border-line/40 px-2 text-2xs" title={row.title} data-dossier-seen>
+                    <div key={row.key} className="num flex h-4 items-center gap-1.5 border-b border-line/40 px-2 text-read" title={row.title} data-dossier-seen>
                       <span className="w-[28px] shrink-0 text-fg-faint">{row.time}</span>
-                      <span className="w-[34px] shrink-0 truncate text-fg-dim">{row.name}</span>
+                      <span className="w-[44px] shrink-0 truncate text-fg-dim" title={row.name}>
+                      {row.name}
+                    </span>
                       <span className={cx("shrink-0", row.buy ? "text-bid" : "text-ask")}>{row.buy ? "BUY" : "SELL"}</span>
                       <span className="min-w-0 flex-1 truncate text-fg-dim">
                         {row.as} {row.intent && `· ${row.intent}`}
@@ -604,7 +608,7 @@ export function WalletDossier(props: { address: string; coin: string; linkPanel?
                   ))}
                 </Section>
               )}
-              <div className="px-2 py-1 text-2xs leading-[13px] text-fg-faint" data-dossier-footer>
+              <div className="px-2 py-1 text-read leading-[13px] text-fg-faint" data-dossier-footer>
                 <div>{costLine(dossier, answer?.budget ?? { per_min: 240, ttl_ms: 60_000 })}</div>
                 {errors.map((line) => (
                   <div key={line} className="truncate text-amber" title={line}>

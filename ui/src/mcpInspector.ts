@@ -47,6 +47,12 @@ export interface Field {
   initial: string;
   /** a text that is a program or a long text: a box of several lines */
   long: boolean;
+  /** a JSON field: the JSON the schema asks for, an object or a list ("" when it takes any JSON) */
+  jsonType: "object" | "array" | "";
+  /** a JSON field: what the schema says of its shape, in words, for the line under the box ("keys: name, colors (no others) · needs v") */
+  shape: string;
+  /** a box of several lines and the whole row: a program, a long text, or an object that has keys of its own */
+  wide: boolean;
 }
 
 /** What the form holds: the text of each field by its name. */
@@ -74,7 +80,28 @@ function rangeText(schema: JsonSchema): string {
   return [bounds, dflt].filter(Boolean).join(", ");
 }
 
-/** The fields of a tool's input schema, in the order the schema names them. A kind the form has no field for is a box of JSON. */
+/** The words under a box of JSON: what the schema says the argument is, then the shape it asks for (the form cannot draw a field for each key, so it says them). */
+export function jsonAbout(field: Field): string {
+  return [field.description, field.shape].filter(Boolean).join(" - ");
+}
+
+/** What a schema says of the shape of an object or a list, in one line: its keys (and that there are no others), the keys it needs, what the values are. */
+export function shapeText(spec: JsonSchema): string {
+  const parts: string[] = [];
+  const keys = Object.keys(spec.properties ?? {});
+  if (keys.length > 0) parts.push(`keys: ${keys.join(", ")}${spec.additionalProperties === false ? " (no others)" : ""}`);
+  else if (typeof spec.additionalProperties === "object" && spec.additionalProperties !== null) {
+    const value = typeOf(spec.additionalProperties);
+    if (value) parts.push(`any key, each value ${value === "integer" || value === "number" ? "a number" : `a ${value}`}`);
+  }
+  const needed = (spec.required ?? []).filter((key) => typeof key === "string");
+  if (needed.length > 0) parts.push(`needs ${needed.join(", ")}`);
+  const item = typeof spec.items === "object" && spec.items !== null ? typeOf(spec.items) : "";
+  if (item && typeOf(spec) === "array") parts.push(`a list of ${item}s`);
+  return parts.join(" · ");
+}
+
+/** The fields of a tool's input schema, in the order the schema names them. A kind the form has no field for (an object with keys of its own, a list, a structure with no one type) is a box of JSON. */
 export function fieldsOf(schema: JsonSchema | undefined): Field[] {
   const properties = schema?.properties ?? {};
   const required = new Set(schema?.required ?? []);
@@ -92,6 +119,9 @@ export function fieldsOf(schema: JsonSchema | undefined): Field[] {
       initial,
       // a script is the one text of the desk's tools that is not a word: it gets a box of its own
       long: kind === "text" && (name === "source" || (spec.maxLength ?? 0) > 200),
+      jsonType: kind === "json" && (type === "object" || type === "array") ? type : "",
+      shape: kind === "json" ? shapeText(spec) : "",
+      wide: (kind === "text" && (name === "source" || (spec.maxLength ?? 0) > 200)) || (kind === "json" && Object.keys(spec.properties ?? {}).length > 0),
     };
   });
 }
@@ -103,8 +133,12 @@ export function initialDraft(fields: readonly Field[]): Draft {
 
 export interface Problem {
   field: string;
+  /** says what is wrong with the argument and follows its name: "is required", "must be a whole number", "is not valid JSON: <the parser's words>" */
   message: string;
 }
+
+/** One problem as a sentence that names its argument: "theme is not valid JSON: Expected property name...". The line under the form and the line under the field say it the same way. */
+export const problemSentence = (problem: Problem): string => `${problem.field} ${problem.message}`;
 
 export type Built = { ok: true; args: Record<string, unknown> } | { ok: false; problems: Problem[] };
 
@@ -145,7 +179,7 @@ export function buildArguments(schema: JsonSchema | undefined, fields: readonly 
       }
     } else if (field.kind === "boolean") {
       if (raw === "true" || raw === "false") args[field.name] = raw === "true";
-      else problems.push({ field: field.name, message: "choose true or false" });
+      else problems.push({ field: field.name, message: "must be true or false" });
     } else if (field.kind === "enum") {
       if (field.options.includes(raw)) args[field.name] = (spec.enum ?? []).find((option) => String(option) === raw);
       else problems.push({ field: field.name, message: `must be one of ${field.options.join(", ")}` });
@@ -154,7 +188,7 @@ export function buildArguments(schema: JsonSchema | undefined, fields: readonly 
       try {
         value = JSON.parse(raw);
       } catch (error) {
-        problems.push({ field: field.name, message: `is not valid JSON (${(error as Error).message})` });
+        problems.push({ field: field.name, message: `is not valid JSON: ${(error as Error).message}` });
         continue;
       }
       const want = typeOf(spec);
@@ -166,10 +200,10 @@ export function buildArguments(schema: JsonSchema | undefined, fields: readonly 
   return problems.length > 0 ? { ok: false, problems } : { ok: true, args };
 }
 
-/** "coin: is required" for the line under the form; the first problem and how many more. */
+/** "coin is required" for the line under the form; the first problem and how many more. */
 export function problemsLine(problems: readonly Problem[]): string {
   if (problems.length === 0) return "";
-  const first = `${problems[0].field}: ${problems[0].message}`;
+  const first = problemSentence(problems[0]);
   return problems.length === 1 ? first : `${first} (and ${problems.length - 1} more)`;
 }
 
@@ -192,6 +226,46 @@ export const INSPECTOR_CLIENT = { name: "kerf-inspector", version: "1.0.0" };
 
 export function initializeParams(): Record<string, unknown> {
   return { protocolVersion: "2025-06-18", capabilities: {}, clientInfo: INSPECTOR_CLIENT };
+}
+
+/** What one POST to `/mcp` came back with: the HTTP status, the JSON body, and the `Mcp-Session-Id` the answer named (an `initialize` gets one). */
+export interface McpAnswer {
+  status: number;
+  body: unknown;
+  session: string | null;
+}
+
+/** The header MCP's Streamable HTTP transport names for the session id. */
+export const SESSION_HEADER = "Mcp-Session-Id";
+
+/**
+ * The Inspector's one session with the desk's MCP server. The desk names a client by the session its `initialize` opened, so the
+ * session id of that answer is kept and sent with every later call (`post` gets it as its second argument). A desk that forgot the
+ * session (idle for hours, or restarted) answers 404: the channel then opens a new session with the Inspector's own `initialize`
+ * and asks again, once. `post` does the one HTTP request; everything here is the logic around it.
+ */
+export function inspectorChannel(post: (request: RpcRequest, session: string | null) => Promise<McpAnswer>): { send(request: RpcRequest): Promise<McpAnswer>; readonly session: string | null } {
+  let session: string | null = null;
+  const initialize = async (request: RpcRequest): Promise<McpAnswer> => {
+    // an initialize always starts a session, whatever id it held before
+    const answer = await post(request, null);
+    session = answer.status === 200 ? answer.session : null;
+    return answer;
+  };
+  return {
+    get session() {
+      return session;
+    },
+    async send(request) {
+      if (request.method === "initialize") return initialize(request);
+      const answer = await post(request, session);
+      if (answer.status !== 404 || session === null) return answer;
+      // the desk does not know the session any more: open another and ask again (only once: a second 404 is the answer)
+      session = null;
+      const reopened = await initialize(rpcRequest(request.id, "initialize", initializeParams()));
+      return reopened.status === 200 && session !== null ? post(request, session) : reopened;
+    },
+  };
 }
 
 export function callParams(name: string, args: Record<string, unknown>): Record<string, unknown> {

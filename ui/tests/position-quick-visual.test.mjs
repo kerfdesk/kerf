@@ -153,6 +153,9 @@ for (const [width, height] of SIZES) {
   test(`${width}x${height}: the switch next to +IOC in the positions table makes the quick closes market closes, remembered; Flip is Reverse`, { skip }, async () => {
     const s = await openDesk(width, height);
     await desk.bottomTab("^Positions");
+    // the switch of the quick closes is in the row's More popover (v1.2.3); a switch does not close it
+    await desk.page.click(() => document.querySelector("[data-bottom-panel] [data-more]"));
+    await desk.page.waitFor(() => document.querySelector("[data-bottom-panel] [data-more-menu] button[data-quick-way]") !== null, { what: "the switch in the popover" });
     const way = () => desk.page.evaluate(() => document.querySelector("button[data-quick-way]")?.dataset.quickWay ?? null);
     assert.equal(await way(), "chase", "a Chase Exit is the default");
     assert.match(await desk.text("button[data-quick-way]"), /25\/50 Chase/i);
@@ -160,8 +163,8 @@ for (const [width, height] of SIZES) {
     assert.equal(await way(), "market");
     assert.equal(await desk.stored("kerf.quickClose"), "market", "remembered");
     await desk.page.waitFor(() => document.querySelector('[data-entry-cluster] [data-quick-way]')?.dataset.quickWay === "market", { what: "the chart's buttons follow" });
-    // the table's own share buttons are untouched: 25% there is still a market close
-    assert.ok(await desk.exists("[data-close-share='0.25']"), "the share row is still there");
+    // the table's own share buttons are untouched: 50% there is still a market close (the 25% is in the row's More popover since v1.2.3)
+    assert.ok(await desk.exists("[data-bottom-panel] [data-close-share='0.5']"), "the share buttons are still there");
     // 50% on the chart: a reduce-only market close of half
     await hoverEntry(await read(desk));
     await desk.page.click(() => document.querySelector('[data-quick-close="50"]'));

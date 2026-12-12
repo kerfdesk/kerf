@@ -30,7 +30,7 @@ export function KeepAwakeSetting() {
     setBusy(false);
   };
   return (
-    <div className="space-y-1.5 rounded-card border border-ink-700 bg-ink-800 px-4 py-3.5 shadow-[0_1px_2px_rgba(0,0,0,0.4)]" data-setting-card data-keep-awake data-keep-awake-state={setting.disabled ? "unavailable" : setting.checked ? "on" : "off"}>
+    <div className="space-y-1.5 rounded-card border border-ink-700 bg-ink-800 px-4 py-3.5 shadow-[0_1px_2px_rgba(var(--k-shadow),0.4)]" data-setting-card data-keep-awake data-keep-awake-state={setting.disabled ? "unavailable" : setting.checked ? "on" : "off"}>
       <Toggle checked={setting.checked} disabled={setting.disabled || busy} onChange={(on) => void change(on)} label={`Keep this computer awake while KERF runs: ${setting.checked ? "ON" : "OFF"}`} hint={setting.note} title={AWAKE_HINT} />
       <div className={cx("pl-9", !setting.checked && "opacity-60")}>
         <Toggle checked={setting.displayChecked} disabled={setting.disabled || busy || !setting.checked} onChange={(display) => void change(true, display)} label="Keep the screen on too" hint={setting.disabled ? "" : "needs Keep Awake on"} title={AWAKE_SCREEN_HINT} />

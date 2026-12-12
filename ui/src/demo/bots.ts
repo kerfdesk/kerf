@@ -50,6 +50,8 @@ export class SimBots {
   private paused = false;
   /** when PAUSE BOTS was switched on (the reason the chip shows carries it) */
   private pausedAt: number | null = null;
+  /** why the desk itself put PAUSE BOTS on (a kill switch), when it did: the chip says it; a person's own press has none */
+  private pausedBy: { reason: string; text: string } | null = null;
   private nextId = 7;
   private intents = 0;
   private lastKey = "";
@@ -102,6 +104,23 @@ export class SimBots {
     return task;
   }
 
+  /** PAUSE BOTS is on (the proposal queue reads it, as the real core's does) */
+  get isPaused(): boolean {
+    return this.paused;
+  }
+
+  /** The words of why PAUSE BOTS is on, when the desk itself put it on (a kill switch); null for a person's own press or while the bots run. */
+  get pauseText(): string | null {
+    return this.paused ? (this.pausedBy?.text ?? null) : null;
+  }
+
+  /** PAUSE BOTS put on by the desk itself, with its reason (the core's `ext_pause_because`): a hold that is on already keeps the reason it has. */
+  pauseBecause(reason: string, text: string): void {
+    if (this.paused) return;
+    this.pausedBy = { reason, text };
+    this.hold(true);
+  }
+
   handles(method: string, path: string): boolean {
     return method === "POST" && (path === "/api/bots/pause" || path === "/api/bots/resume" || path === "/api/bots/cancel");
   }
@@ -119,6 +138,7 @@ export class SimBots {
 
   private hold(paused: boolean): Json {
     if (paused !== this.paused) this.pausedAt = paused ? this.host.now() : null;
+    if (!paused) this.pausedBy = null;
     this.paused = paused;
     let held = 0;
     for (const sim of this.sims) {
@@ -173,7 +193,7 @@ export class SimBots {
     const view: BotsView = {
       api_on: this.sims.length > 0,
       paused: this.paused,
-      pause: this.paused ? { reason: "requested", text: "PAUSE BOTS was asked for (the BOTS chip of the desk's page, or POST /pause)", since_ms: this.pausedAt } : null,
+      pause: this.paused ? { reason: this.pausedBy?.reason ?? "requested", text: this.pausedBy?.text ?? "PAUSE BOTS was asked for (the BOTS chip of the desk's page, or POST /pause)", since_ms: this.pausedAt } : null,
       headless: false,
       working: tasks.filter((t) => t.state === "working" || t.state === "paused").length,
       tasks,

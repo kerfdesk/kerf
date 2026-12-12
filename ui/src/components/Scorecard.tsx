@@ -6,7 +6,9 @@ import { JOURNAL_RANGES, fileLine, journalCells, journalCsvUrl, journalUrl, pars
 import { get, useStore } from "../store";
 import { feeSavingsText } from "../tca";
 import type { Journal, JournalRange, JournalRow } from "../types";
+import { AgentsBody } from "./AgentScorecard";
 import { CloseIcon } from "./header/icons";
+import { useOpenFocus } from "./popFocus";
 
 /** Dollars with 4 decimals below $1 (a session's first fills are worth cents: -$0.0024, not +$0.00). */
 function money(value: number): string {
@@ -22,8 +24,8 @@ export function tone(value: number | null | undefined, epsilon = 0.004): string 
 function Row(props: { label: string; hint: string; children: ReactNode }) {
   return (
     <div className="flex items-baseline justify-between gap-3 border-b border-line/60 px-3 py-1.5 last:border-b-0" title={props.hint}>
-      <span className="text-2xs uppercase tracking-wider text-fg-dim">{props.label}</span>
-      <span className="num text-right text-xs">{props.children}</span>
+      <span className="text-caption uppercase tracking-wider text-fg-dim">{props.label}</span>
+      <span className="num text-right text-read">{props.children}</span>
     </div>
   );
 }
@@ -35,7 +37,7 @@ function ScorecardBody() {
   const taskSavings = useStore((s) => s.state?.session.savings_usd ?? 0);
   const journal = useStore((s) => s.state?.session.fills_journal ?? 0);
   const paper = useStore((s) => s.hello?.exec_mode !== "live");
-  if (!card) return <div className="px-3 py-6 text-center text-2xs text-fg-faint">Waiting for the engine...</div>;
+  if (!card) return <div className="px-3 py-6 text-center text-read text-fg-faint">Waiting for the engine...</div>;
   const markout = (bps: number | null, usd: number, n: number) =>
     n === 0 ? (
       <span className="text-fg-faint">n/a</span>
@@ -80,7 +82,7 @@ function ScorecardBody() {
       </Row>
       <div className="border-t border-line bg-ink-900/60 px-3 py-2" title="Execution value: the fee saving before KERF's fee + book impact saved + the shield estimate. KERF fee: the builder fee paid on every fill of the session.">
         <div className="label mb-1">Net value vs KERF fee</div>
-        <div className="num flex items-baseline justify-between text-xs">
+        <div className="num flex items-baseline justify-between text-read">
           <span className="text-fg-dim">
             KERF fee paid <span className="text-fg">{fmtUsd(card.kerf_fee_usd, 4)}</span>
           </span>
@@ -88,17 +90,18 @@ function ScorecardBody() {
             execution value <span className={tone(card.value_usd, 0)}>{money(card.value_usd)}</span>
           </span>
         </div>
-        <div className={cx("num mt-1 text-right text-[15px] font-bold", tone(card.net_usd, 0))}>
-          {card.fills === 0 ? <span className="text-fg-faint">waiting for the first fill</span> : <>net {money(card.net_usd)}</>}
+        {/* the empty state is a quiet line, not the biggest text of the card; the row keeps the height of the figure, so the first fill moves nothing */}
+        <div className={cx("num mt-1 min-h-[22px] text-right text-hero-sm font-bold", tone(card.net_usd, 0))}>
+          {card.fills === 0 ? <span className="font-sans text-read font-normal text-fg-faint" data-scorecard-empty>No fills yet</span> : <>net {money(card.net_usd)}</>}
         </div>
       </div>
       <div className="flex items-center justify-between gap-2 border-t border-line px-3 py-1.5">
-        <span className="text-2xs leading-snug text-fg-faint">
+        <span className="text-read leading-snug text-fg-faint">
           {card.fills} fills · ${fmtCompact(card.volume_usd)}
           {paper ? " · paper: simulated fills, no latency or impact" : ""}
         </span>
         <a
-          className={cx("btn h-6 shrink-0 px-2 text-2xs", journal === 0 && "pointer-events-none opacity-40")}
+          className={cx("btn btn-sm shrink-0 px-2 text-read", journal === 0 && "pointer-events-none opacity-40")}
           href="/api/session.csv"
           download
           title="Save the session's fills with their +5 s / +30 s markouts as a .csv file on this computer"
@@ -220,30 +223,30 @@ function JournalBody() {
   return (
     <>
       <div className="flex shrink-0 items-center justify-between gap-2 border-b border-line px-3 py-1.5">
-        <span className="seg-group grid-flow-col">
+        <span className="seg-group seg-group-sm grid-flow-col">
           {JOURNAL_RANGES.map((value) => (
-            <button key={value} type="button" aria-pressed={range === value} className={cx("seg px-1.5 py-0.5", range === value && "seg-on")} onClick={() => setRange(value)} title={rangeHint(value)}>
+            <button key={value} type="button" aria-pressed={range === value} className={cx("seg px-1.5", range === value && "seg-on")} onClick={() => setRange(value)} title={rangeHint(value)}>
               {rangeLabel(value)}
             </button>
           ))}
         </span>
         {journal && (
-          <span className="num min-w-0 truncate text-2xs text-fg-faint" title="the journal of this network, mode and account">
+          <span className="num min-w-0 truncate text-read text-fg-faint" title="the journal of this network, mode and account">
             {journal.network} · {journal.mode}
             {journal.account ? ` · ${shortAddr(journal.account)}` : ""}
           </span>
         )}
       </div>
       {error && (
-        <div className="shrink-0 truncate border-b border-ask/40 bg-ask/10 px-3 py-1 text-2xs text-ask" title={error}>
+        <div className="shrink-0 truncate border-b border-ask/40 bg-ask/10 px-3 py-1 text-read text-ask" title={error}>
           {error}
         </div>
       )}
       <div className={cx("min-h-0 overflow-y-auto", outdated && "opacity-50")}>
         {journal == null ? (
-          <div className="px-3 py-6 text-center text-2xs text-fg-faint">{error ? "No journal answer yet" : "Loading the journal..."}</div>
+          <div className="px-3 py-6 text-center text-read text-fg-faint">{error ? "No journal answer yet" : "Loading the journal..."}</div>
         ) : journal.rows.length === 0 ? (
-          <div className="px-3 py-6 text-center text-2xs text-fg-faint">No fills in this range</div>
+          <div className="px-3 py-6 text-center text-read text-fg-faint">No fills in this range</div>
         ) : (
           <table className="tbl-fixed">
             {/* TRADES and MAKER fit their headers (a word does not break) */}
@@ -287,11 +290,11 @@ function JournalBody() {
         )}
       </div>
       <div className="flex shrink-0 items-center justify-between gap-2 border-t border-line px-3 py-1.5">
-        <span className="num min-w-0 truncate text-2xs text-fg-faint" title={journal ? `${journal.file.records.toLocaleString("en-US")} records · one rotated file is kept next to it` : undefined}>
+        <span className="num min-w-0 truncate text-read text-fg-faint" title={journal ? `${journal.file.records.toLocaleString("en-US")} records · one rotated file is kept next to it` : undefined}>
           {journal ? fileLine(journal.file) : "n/a"}
         </span>
         <a
-          className={cx("btn h-6 shrink-0 px-2 text-2xs", empty && "pointer-events-none opacity-40")}
+          className={cx("btn btn-sm shrink-0 px-2 text-read", empty && "pointer-events-none opacity-40")}
           href={journalCsvUrl(range)}
           download
           title={`Save the fills of this range (${rangeHint(range)}) as a .csv file on this computer`}
@@ -304,36 +307,54 @@ function JournalBody() {
   );
 }
 
-type PanelMode = "scorecard" | "journal";
+type PanelMode = "scorecard" | "journal" | "agents";
 
 /** Whether the Execution Scorecard is open: the Fee savings row of Desk Health opens it, and it stands under the Desk Health button. */
 export const scorecardOpen = createCell(false);
 
+/** The mode the next opening of the panel starts in (taken by the panel and put back to the Scorecard, so Desk Health still opens that one). */
+const askedMode = createCell<PanelMode>("scorecard");
+
+/** Opens the panel on its Agents mode (the PROPOSALS tab links to it). */
+export function openAgentScorecard() {
+  askedMode.set("agents");
+  scorecardOpen.set(true);
+}
+
 export function ScorecardPanel(props: { onClose: () => void }) {
-  const [mode, setMode] = useState<PanelMode>("scorecard");
+  const asked = askedMode.use();
+  const [mode, setMode] = useState<PanelMode>(asked);
+  useEffect(() => {
+    if (asked === "scorecard") return;
+    setMode(asked);
+    askedMode.set("scorecard");
+  }, [asked]);
   return (
     <div
       data-overlay
-      // never taller than the window (1080p at 150 %): the journal's rows scroll inside
-      className="absolute right-0 top-full z-50 mt-2 flex max-h-[calc(100vh-72px)] w-[400px] flex-col rounded-card border border-line-strong bg-elevated text-left shadow-[0_16px_40px_rgba(0,0,0,0.55)]"
+      // never taller than the window (1080p at 150 %): the journal's and the agents' rows scroll inside
+      className={cx("absolute right-0 top-full z-50 mt-2 flex max-h-[calc(100vh-72px)] max-w-[calc(100vw-24px)] flex-col rounded-card border border-line-strong bg-elevated text-left shadow-[0_16px_40px_rgba(var(--k-shadow),0.55)]", mode === "agents" ? "w-[640px]" : "w-[400px]")}
       role="dialog"
       aria-label="Execution scorecard"
     >
       <div className="flex shrink-0 items-center gap-2 border-b border-line px-3 py-1.5">
-        <span className="seg-group grid-flow-col">
-          <button type="button" aria-pressed={mode === "scorecard"} className={cx("seg px-1.5 py-0.5", mode === "scorecard" && "seg-on")} onClick={() => setMode("scorecard")} title="What execution did for this session, against what KERF charged">
+        <span className="seg-group seg-group-sm grid-flow-col">
+          <button type="button" aria-pressed={mode === "scorecard"} className={cx("seg px-1.5", mode === "scorecard" && "seg-on")} onClick={() => setMode("scorecard")} title="What execution did for this session, against what KERF charged">
             Scorecard
           </button>
-          <button type="button" aria-pressed={mode === "journal"} className={cx("seg px-1.5 py-0.5", mode === "journal" && "seg-on")} onClick={() => setMode("journal")} title="Fills by market from the execution journal, kept across sessions">
+          <button type="button" aria-pressed={mode === "journal"} className={cx("seg px-1.5", mode === "journal" && "seg-on")} onClick={() => setMode("journal")} title="Fills by market from the execution journal, kept across sessions">
             Journal
           </button>
+          <button type="button" aria-pressed={mode === "agents"} className={cx("seg px-1.5", mode === "agents" && "seg-on")} onClick={() => setMode("agents")} title="What each AI agent that proposes orders did: counts, time to decide, P&L after fees, markouts, and what the rejected ones would have made" data-scorecard-agents-tab>
+            Agents
+          </button>
         </span>
-        <span className="label min-w-0 flex-1 truncate">{mode === "scorecard" ? "this session" : "by market"}</span>
-        <button type="button" className="btn btn-ghost -mr-1 h-6 w-6 shrink-0 !px-0" onClick={props.onClose} aria-label="Close" title="Close (Esc)">
+        <span className="label min-w-0 flex-1 truncate">{mode === "scorecard" ? "this session" : mode === "journal" ? "by market" : "by agent"}</span>
+        <button type="button" className="btn btn-sm btn-icon btn-ghost -mr-1 shrink-0" onClick={props.onClose} aria-label="Close" title="Close (Esc)">
           <CloseIcon size={12} />
         </button>
       </div>
-      {mode === "scorecard" ? <ScorecardBody /> : <JournalBody />}
+      {mode === "scorecard" ? <ScorecardBody /> : mode === "journal" ? <JournalBody /> : <div className="flex min-h-0 flex-1 flex-col"><AgentsBody /></div>}
     </div>
   );
 }
@@ -346,6 +367,8 @@ export function ScorecardPanel(props: { onClose: () => void }) {
 export function ScorecardPopover() {
   const open = scorecardOpen.use();
   const ref = useRef<HTMLDivElement>(null);
+  // its keyboard: in when it opens, back on the Desk Health button (the row that opened it is gone) when it closes
+  useOpenFocus(open, () => ref.current?.querySelector<HTMLElement>('[role="dialog"]') ?? null, () => document.querySelector<HTMLElement>("[data-desk-health]"));
   useEffect(() => {
     if (!open) return;
     const close = (event: MouseEvent) => {

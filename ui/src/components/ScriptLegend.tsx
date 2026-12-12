@@ -16,7 +16,7 @@ export function ScriptLegend(props: { chart: number; scripts: ChartScript[]; lay
         return (
           <span
             key={script.uid}
-            className={cx("pointer-events-auto flex items-center gap-1 rounded-[3px] border bg-ink-850/90 px-1 text-2xs leading-[14px]", layer?.error ? "border-ask/50 text-ask" : "border-line text-fg-dim", script.hidden && "opacity-60")}
+            className={cx("pointer-events-auto flex items-center gap-1 rounded-[3px] border bg-ink-850/90 px-1 text-read leading-[14px]", layer?.error ? "border-ask/50 text-ask" : "border-line text-fg-dim", script.hidden && "opacity-60")}
             data-script-chip={script.uid}
             title={layer?.error ?? layer?.note ?? script.name}
           >

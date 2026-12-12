@@ -70,7 +70,8 @@ const banner = () =>
       position: getComputedStyle(el).position,
       text: el.innerText.replace(/\s+/g, " ").trim(),
       lines: [...el.querySelectorAll("[data-stuck-exit]")].map((line) => ({ coin: line.dataset.stuckExit, text: line.querySelector("span").textContent.trim() })),
-      buttons: [...el.querySelectorAll("button")].map((b) => ({ text: b.textContent.trim(), disabled: b.disabled })),
+      // `held`: on its way (aria-disabled and aria-busy, never `disabled`: a disabled button gives the keyboard up); `focused`: it has the keyboard
+      buttons: [...el.querySelectorAll("button")].map((b) => ({ text: b.textContent.trim(), disabled: b.disabled, held: b.getAttribute("aria-disabled") === "true" && b.getAttribute("aria-busy") === "true", idle: !b.hasAttribute("aria-disabled") && !b.hasAttribute("aria-busy") && !b.hasAttribute("data-busy"), focused: document.activeElement === b })),
       rect: { top: rect.top, bottom: rect.bottom, left: rect.left, right: rect.right },
       inPanel: el.closest("[data-bottom-panel]") !== null,
       error: el.querySelector("[data-error-line]")?.textContent.trim() ?? null,
@@ -243,7 +244,7 @@ for (const size of SIZES) {
     assert.deepEqual(errors(), []);
   });
 
-  test(`${at}: a button is off while its request is on its way, and a refusal is shown in the banner`, { skip }, async () => {
+  test(`${at}: a button is held while its request is on its way and takes no second press, and a refusal is shown in the banner`, { skip }, async () => {
     await desk.open({ width, height });
     await openPosition("HYPE", true);
     await desk.bottomTab("^Positions");
@@ -254,10 +255,11 @@ for (const size of SIZES) {
     await sim(() => {
       const box = window.__KERF_SANDBOX__;
       const was = box.transport.fetch;
-      window.__slow = { ms: 700, refuse: true };
+      window.__slow = { ms: 700, refuse: true, calls: 0 };
       box.transport.fetch = (route, init) => {
         if (route === "/api/positions/close" && window.__slow) {
           const { ms, refuse } = window.__slow;
+          window.__slow.calls += 1;
           return new Promise((resolve) => setTimeout(() => resolve(refuse ? { status: 400, json: async () => ({ ok: false, error: "no position on this market" }) } : was(route, init)), ms));
         }
         return was(route, init);
@@ -265,11 +267,19 @@ for (const size of SIZES) {
     });
     await desk.page.click(() => [...document.querySelectorAll("[data-stuck-exit-banner] button")].find((b) => /Escalate to IOC/.test(b.textContent)));
     const during = await banner();
-    assert.equal(during.buttons.find((b) => /Escalate/.test(b.text)).disabled, true, "off while the request is on its way");
+    const escalate = during.buttons.find((b) => /Escalate/.test(b.text));
+    assert.deepEqual({ held: escalate.held, disabled: escalate.disabled, focused: escalate.focused }, { held: true, disabled: false, focused: true }, "held while the request is on its way, and the keyboard stays on it");
+    // a real second click, a real Enter and a real Space on it send nothing: the page started one request
+    await desk.page.click(() => [...document.querySelectorAll("[data-stuck-exit-banner] button")].find((b) => /Escalate to IOC/.test(b.textContent)));
+    await desk.key("Enter");
+    await desk.page.cdp("Input.dispatchKeyEvent", { type: "keyDown", key: " ", code: "Space", windowsVirtualKeyCode: 32, text: " " });
+    await desk.page.cdp("Input.dispatchKeyEvent", { type: "keyUp", key: " ", code: "Space", windowsVirtualKeyCode: 32 });
+    assert.equal(await sim(() => window.__slow.calls), 1, "one request, however often it was pressed");
     await desk.page.waitFor(() => document.querySelector("[data-stuck-exit-banner] [data-error-line]") !== null, { what: "the refusal in the banner", timeout: 10_000 });
     const refused = await banner();
     assert.match(refused.error, /no position on this market/i);
-    assert.equal(refused.buttons.find((b) => /Escalate/.test(b.text)).disabled, false, "on again after the answer");
+    assert.equal(refused.buttons.find((b) => /Escalate/.test(b.text)).idle, true, "itself again after the answer");
+    assert.equal(await sim(() => window.__slow.calls), 1, "and nothing was sent while it waited");
     assert.equal(refused.inPanel, true);
     await shot(`stuck-${at}-refused`);
     // the sentence and the way out are still there: the exit is not finished
@@ -278,14 +288,24 @@ for (const size of SIZES) {
     assert.deepEqual(await covered(), [], "no control is covered");
 
     // Flatten is held the same way
-    await sim(() => { window.__slow = { ms: 700, refuse: false }; });
+    await sim(() => { window.__slow = { ms: 700, refuse: false, calls: 0 }; });
     await sim(() => {
       const box = window.__KERF_SANDBOX__;
       const was = box.transport.fetch;
-      box.transport.fetch = (route, init) => (route === "/api/flatten-all" ? new Promise((resolve) => setTimeout(() => resolve(was(route, init)), 700)) : was(route, init));
+      window.__flat = { calls: 0 };
+      box.transport.fetch = (route, init) => {
+        if (route !== "/api/flatten-all") return was(route, init);
+        window.__flat.calls += 1;
+        return new Promise((resolve) => setTimeout(() => resolve(was(route, init)), 700));
+      };
     });
-    await desk.page.click(() => [...document.querySelectorAll("[data-stuck-exit-banner] button")].find((b) => /^Flatten$/.test(b.textContent.trim())));
-    assert.equal((await banner()).buttons.find((b) => /^Flatten$/.test(b.text)).disabled, true, "Flatten is off while its request is on its way");
+    const flatten = () => [...document.querySelectorAll("[data-stuck-exit-banner] button")].find((b) => /^Flatten$/.test(b.textContent.trim()));
+    await desk.page.click(flatten);
+    const flattening = (await banner()).buttons.find((b) => /^Flatten$/.test(b.text));
+    assert.deepEqual({ held: flattening.held, disabled: flattening.disabled, focused: flattening.focused }, { held: true, disabled: false, focused: true }, "Flatten is held while its request is on its way, and keeps the keyboard");
+    await desk.page.click(flatten);
+    await desk.key("Enter");
+    assert.equal(await sim(() => window.__flat.calls), 1, "one FLATTEN, however often it was pressed");
     await desk.page.waitFor(() => document.querySelector("[data-stuck-exit-banner]") === null, { what: "flattened", timeout: 10_000 });
     await sleep(100);
     assert.deepEqual(errors(), []);

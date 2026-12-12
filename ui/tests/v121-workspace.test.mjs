@@ -314,7 +314,8 @@ for (const size of SIZES) {
       assert.equal(await desk.page.evaluate(() => document.querySelector("[data-chart-tools-toggle]").getAttribute("aria-pressed")), "true");
       assert.equal(await desk.count("[data-chart-tools-over] [data-draw-group]"), 0, `${at}: the drawing tools are in the Draw menu, not here`);
       for (const group of ["[data-overlay-group]", "[data-pane-group]", "[data-flow-group]", "[data-studies-button]"]) assert.ok(await desk.exists(`[data-chart-tools-over] ${group}`), `${at}: ${group} is in the tools`);
-      assert.equal(await desk.page.evaluate(() => document.activeElement?.closest("[data-chart-tools-over]") !== null), true, `${at}: the keyboard is in the tools when they open`);
+      // the move into the tools waits one frame (popFocus.ts: a popover placed in a layout effect is hidden until then): the test waits for that frame too
+      await desk.page.waitFor(() => document.activeElement?.closest("[data-chart-tools-over]") != null, { what: `${at}: the keyboard in the tools when they open`, timeout: 4000 });
       await shot(`${preset}-${size[0]}x${size[1]}-tools`);
       // the arrows go from button to button
       await desk.page.evaluate(() => document.querySelector("[data-chart-tools-over] button").focus());
@@ -434,11 +435,13 @@ for (const size of SIZES) {
     await key("Tab");
     const ring = await desk.page.evaluate(() => {
       const el = document.activeElement;
-      return { is: el?.dataset?.wsBtn ?? null, style: getComputedStyle(el).outlineStyle, color: getComputedStyle(el).outlineColor };
+      // v1.2.3 (design review DR-01): one focus ring for every control, the look's `focus` token (it was this button's own accent ring)
+      const token = getComputedStyle(document.documentElement).getPropertyValue("--k-focus").trim().split(/[\s,]+/).join(", ");
+      return { is: el?.dataset?.wsBtn ?? null, style: getComputedStyle(el).outlineStyle, color: getComputedStyle(el).outlineColor, token: `rgb(${token})` };
     });
     assert.equal(ring.is, "close", "Tab went to the next button");
     assert.notEqual(ring.style, "none", "the focused button has a ring");
-    assert.equal(ring.color, "rgb(56, 189, 248)", "the ring is the accent");
+    assert.equal(ring.color, ring.token, "the ring is the focus token's colour");
     assert.deepEqual(errors(), []);
   });
 }

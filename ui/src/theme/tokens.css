@@ -1,0 +1,123 @@
+/*
+ * The design tokens of KERF: every colour of the desk, once. Each is a CSS variable on :root in CHANNEL form, "R, G, B" with the commas: a class
+ * makes a shade of it as `rgba(var(--k-bid), 0.15)` (which is what Tailwind's `bg-bid/15` is), the browser reads that with the 8-bit alpha every colour
+ * of this desk had before the tokens (the space form, rgb(r g b / a), is painted with a float alpha and moves translucent pixels by one level), and a
+ * canvas reads the same three numbers through src/theme/theme.ts. tailwind.config.js reads the names from this file: every --k-name here is a
+ * colour class (`text-name`, `bg-name`, `border-name` ...), so a token is added here and nowhere else.
+ *
+ * A theme (kerf-theme.toml, applied by src/theme/apply.ts) sets these variables on :root and fires `theme.changed()`; DOM styles follow at once, canvases and charts repaint.
+ * `alias:` tokens say what they follow by default (`--k-buy: var(--k-bid)`): a theme that wants them apart sets them. The values are the look
+ * of the default theme; src/theme/defaults.ts holds the same numbers for code that runs with no page (the tests) and a test keeps the two equal.
+ */
+:root {
+
+  /* Surfaces. Three levels of depth and the field. `canvas` shows through the gaps between cards; `panel` is a card; `elevated` stands over a card; `input` is a field, a step darker than its card. The ink steps are the tones between them (hover, active, strong border). */
+  --k-canvas: 5, 7, 10; /* #05070a the page; ink-950 */
+  --k-ink-900: 8, 11, 16; /* #080b10 an inset inside a card */
+  --k-panel: 11, 15, 21; /* #0b0f15 a card; ink-850 */
+  --k-ink-800: 15, 21, 31; /* #0f151f a card header, hover */
+  --k-ink-750: 20, 28, 40; /* #141c28 */
+  --k-ink-700: 30, 41, 59; /* #1e293b active segment, strong hover */
+  --k-ink-650: 39, 52, 73; /* #273449 hover of a strong button */
+  --k-ink-600: 51, 65, 85; /* #334155 strong border; the zero line of a pane */
+  --k-ink-550: 71, 85, 105; /* #475569 border of a strong button on hover */
+  --k-ink-300: 203, 213, 225; /* #cbd5e1 the accent of a native control: a checkbox, a range */
+  --k-ink-500: 100, 116, 139; /* #64748b separators, glyphs, disabled ink: not for text (4.0:1 on a card) */
+  --k-elevated: 19, 26, 38; /* #131a26 popovers, menus, dialogs, the cards of Setup */
+  --k-input: 7, 10, 15; /* #070a0f a field */
+  --k-line: 30, 40, 54; /* #1e2836 the border of a card */
+  --k-line-strong: 44, 57, 76; /* #2c394c the border of a field and of a dialog */
+
+  /* Text. Three levels and the strong one. All pass WCAG AA (4.5:1) on every surface up to ink-700. */
+  --k-fg: 241, 245, 249; /* #f1f5f9 numbers, prices, the main value of a row */
+  --k-fg-strong: 255, 255, 255; /* #ffffff active tabs, the text of a field */
+  --k-fg-dim: 182, 194, 209; /* #b6c2d1 the names of fields, descriptions */
+  --k-fg-faint: 131, 145, 166; /* #8391a6 secondary hints, units */
+
+  /* Meaning. One palette: bid = buy / long / profit; ask = sell / short / loss / danger; amber = warning; accent = information, selection, focus; lime = the brand and a switch that is ON; sky = information that is never an accent. */
+  --k-bid: 16, 185, 129; /* #10b981 buy / long / profit / bids / funding received */
+  --k-ask: 239, 68, 68; /* #ef4444 sell / short / loss / danger / asks / FLATTEN ALL */
+  --k-ask-soft: 248, 113, 113; /* #f87171 red text on a red tint over an elevated surface (4.5:1) */
+  --k-ask-bg: 28, 15, 18; /* #1c0f12 the backing of an error line */
+  --k-buy: var(--k-bid); /* the solid fill of the ticket's buy button */
+  --k-buy-hover: 52, 211, 153; /* #34d399 */
+  --k-buy-press: 14, 163, 113; /* #0ea371 */
+  --k-buy-ink: 3, 19, 12; /* #03130c dark ink on emerald (7.6:1) */
+  --k-sell: 214, 58, 58; /* #d63a3a the solid fill of the ticket's sell button: the deeper red, white on it 4.6:1 */
+  --k-sell-hover: 201, 50, 50; /* #c93232 */
+  --k-sell-press: 184, 44, 44; /* #b82c2c */
+  --k-sell-ink: var(--k-fg-strong);
+  --k-obi-bid: var(--k-bid); /* the fill of the bid side of the order book imbalance bar: the figures on it are light, so a pale palette darkens it */
+  --k-obi-ask: var(--k-ask); /* the fill of the ask side */
+  --k-lime: 184, 255, 44; /* #b8ff2c the KERF brand: the logo, the one primary action, a switch that is ON */
+  --k-lime-hover: 216, 255, 110; /* #d8ff6e */
+  --k-lime-press: 169, 217, 50; /* #a9d932 */
+  --k-amber: 245, 181, 68; /* #f5b544 warning / paused / high RTT / view-only */
+  --k-amber-hover: 255, 207, 112; /* #ffcf70 */
+  --k-warn-bg: 42, 31, 10; /* #2a1f0a the backing of a warning banner */
+  --k-warn-ink: 255, 217, 138; /* #ffd98a the text of a warning banner */
+  --k-accent: 56, 189, 248; /* #38bdf8 information, the active selection, focus */
+  --k-accent-soft: 14, 42, 58; /* #0e2a3a */
+  --k-sky: 143, 163, 186; /* #8fa3ba informational, never an accent */
+  --k-link-blue: 96, 165, 250; /* #60a5fa a panel link chip */
+  --k-link-lime: var(--k-lime);
+  --k-link-amber: var(--k-amber);
+  --k-link-violet: 167, 139, 250; /* #a78bfa */
+  --k-seg-on: 34, 47, 68; /* #222f44 the active segment of a control */
+  --k-seg-on-line: 61, 77, 102; /* #3d4d66 */
+  --k-neutral: 148, 163, 184; /* #94a3b8 flat / unchanged, the text of a chart axis, a muted fill */
+  --k-bright: 226, 232, 240; /* #e2e8f0 a bright line on a chart: the last price, CVD, the white swatch */
+  --k-focus: 248, 250, 252; /* #f8fafc the ring of a focused control and its fade */
+  --k-hazard: 255, 176, 32; /* #ffb020 the stripe of a caution surface */
+
+  /* Overlays. Black on the page: the veil behind a dialog, a drop shadow, and the mask of a fading edge (its alpha is what counts, not its colour). */
+  --k-scrim: 0, 0, 0; /* #000000 the veil behind a dialog */
+  --k-shadow: var(--k-scrim); /* a drop shadow */
+  --k-mask: var(--k-scrim); /* the mask of a fading edge */
+
+  /* Chart. What the candle chart and its overlays draw. The candle colours follow bid / ask until a theme sets them apart. */
+  --k-candle-up: var(--k-bid);
+  --k-candle-down: var(--k-ask);
+  --k-wick-up: var(--k-candle-up);
+  --k-wick-down: var(--k-candle-down);
+  --k-chart-grid: 21, 29, 41; /* #151d29 */
+  --k-chart-sep: 27, 35, 48; /* #1b2330 the line between two panes; the rule of a card drawn on a canvas */
+  --k-chart-credit: 61, 71, 87; /* #3d4757 the library's credit line */
+  --k-chart-stale: 86, 98, 114; /* #566272 a quote that is stale */
+  --k-chart-breakout: var(--k-ink-300); /* the level of a conditional entry */
+  --k-chart-ladder: 169, 184, 202; /* #a9b8ca an end of a scaled ladder */
+  --k-chart-fired: 140, 122, 82; /* #8c7a52 an alert that fired */
+  --k-pulse-grid: 39, 50, 63; /* #27323f the rules of the Pulse and the sparklines */
+  --k-band-line: 75, 85, 101; /* #4b5565 the +-2 band of a spread */
+  --k-spark-up: 34, 197, 94; /* #22c55e a take-profit line, a rising sparkline */
+  --k-gain-soft: 95, 208, 166; /* #5fd0a6 a gain read on a dark tag */
+  --k-loss-soft: 240, 138, 138; /* #f08a8a a loss read on a dark tag */
+  --k-flow-buy-ink: 191, 240, 220; /* #bff0dc the label of a buy on the flow */
+  --k-flow-sell-ink: 246, 195, 195; /* #f6c3c3 the label of a sell on the flow */
+  --k-imb-buy-ink: 167, 243, 208; /* #a7f3d0 a buy imbalance in the footprint */
+  --k-imb-sell-ink: 254, 202, 202; /* #fecaca a sell imbalance in the footprint */
+  --k-delta-pos: 110, 231, 183; /* #6ee7b7 a positive delta in the footprint */
+  --k-delta-neg: 252, 165, 165; /* #fca5a5 a negative delta in the footprint */
+  --k-series-blue: 122, 162, 207; /* #7aa2cf muted tones for the lines over the candles: none is a direction or the brand */
+  --k-series-sand: 201, 170, 124; /* #c9aa7c */
+  --k-series-mauve: 192, 143, 196; /* #c08fc4 */
+  --k-series-sage: 143, 201, 176; /* #8fc9b0 */
+  --k-series-clay: 209, 154, 122; /* #d19a7a */
+  --k-series-slate: 154, 167, 199; /* #9aa7c7 */
+  --k-avwap-1: 127, 200, 200; /* #7fc8c8 the anchored VWAPs, in turn */
+  --k-avwap-2: 214, 168, 224; /* #d6a8e0 */
+  --k-avwap-3: 224, 201, 122; /* #e0c97a */
+  --k-avwap-4: 159, 180, 232; /* #9fb4e8 */
+  --k-avwap-5: 224, 154, 138; /* #e09a8a */
+  --k-profile-single: 122, 208, 224; /* #7ad0e0 a single print in the profile */
+  --k-profile-letter: 159, 179, 204; /* #9fb3cc a TPO letter */
+  --k-profile-ib-letter: 217, 179, 108; /* #d9b36c a TPO letter of the initial balance */
+  --k-level-pd: 212, 176, 106; /* #d4b06a the previous day's levels */
+  --k-level-va: 138, 164, 200; /* #8aa4c8 the value area */
+  --k-ghost: 169, 188, 214; /* #a9bcd6 the ghost line */
+  --k-whale: 255, 169, 107; /* #ffa96b a whale's mark */
+  --k-oi-new-longs: 47, 181, 133; /* #2fb585 open interest by what moved it */
+  --k-oi-new-shorts: 224, 96, 94; /* #e0605e */
+  --k-oi-longs-closing: 216, 169, 71; /* #d8a947 */
+  --k-oi-shorts-closing: 106, 164, 216; /* #6aa4d8 */
+}

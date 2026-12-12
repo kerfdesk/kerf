@@ -14,7 +14,9 @@ import { DRAWING_KINDS, type DrawingKind } from "../drawings";
 import { cx } from "../format";
 import { useBindings } from "../hotkeyBindings";
 import { intervalOptions } from "../keyTitles";
+import { MarketText } from "./MarketText";
 import { TimeframeSeg, TOOL_HINT, toggleIndicator, toggleStudy, toolCell, useChartCount, useIndicators, useStudies } from "./ChartDock";
+import { useOpenFocus } from "./popFocus";
 import { Caret, MENU_CAPTION, MENU_PANEL, MENU_ROW, menuKey, useMenuFocus } from "./workspace/menuKit";
 
 /** A button of the row that opens a short menu under itself; the menu closes on a click outside it and on Esc. */
@@ -68,7 +70,7 @@ function StripMenu(props: { label: ReactNode; title: string; name: string; /** t
         aria-expanded={open}
         title={props.title}
         data-strip-menu={props.name}
-        className={cx("btn shrink-0 whitespace-nowrap px-1.5 py-0.5 text-2xs", (open || props.lit) && "btn-strong")}
+        className={cx("btn btn-sm shrink-0 whitespace-nowrap px-1.5 text-read", (open || props.lit) && "btn-strong")}
         onClick={() => setOpen((was) => !was)}
         onKeyDown={(event) => {
           if (event.key === "ArrowDown" && !open) {
@@ -272,7 +274,7 @@ function ArmedHint() {
   const text = drawing && tool ? `${DRAW_NAME[tool] ?? drawing.label}: ${TOOL_HINT[tool]}` : study ? `${study.label}: ${study.hint}` : "";
   if (!text) return <span className="min-w-0 flex-1" />;
   return (
-    <span className="min-w-0 flex-1 truncate text-2xs text-fg-dim" title={`${text} (Esc lets go of the tool)`} data-strip-armed>
+    <span className="min-w-0 flex-1 truncate text-read text-fg-dim" title={`${text} (Esc lets go of the tool)`} data-strip-armed>
       {text}
     </span>
   );
@@ -333,9 +335,13 @@ export function ChartStrip(props: { name: string; single: boolean; tools: ChartT
   const shown = props.tools.place !== "closed";
   return (
     <div className="flex shrink-0 items-center gap-2 overflow-x-auto overflow-y-hidden border-b border-line px-2 [&::-webkit-scrollbar]:hidden" style={{ height: STRIP_PX, scrollbarWidth: "none" }} data-chart-strip data-chart-toolbar data-strip-plan={plan.timeframes}>
-      <span className="num max-w-[88px] shrink-0 truncate text-xs font-semibold text-fg-strong" title={`${props.name || "no market"}: the chart follows the selected market`}>
-        {props.name || "—"}
-      </span>
+      {props.name ? (
+        <MarketText name={props.name} className="num max-w-[88px] shrink-0 text-read font-semibold text-fg-strong" title={`${props.name}: the chart follows the selected market`} />
+      ) : (
+        <span className="num shrink-0 text-read font-semibold text-fg-strong" title="no market: the chart follows the selected market">
+          —
+        </span>
+      )}
       {timeframes && (plan.timeframes === "seg" ? <TimeframeSeg value={interval} onChange={candleIntervalPref.set} /> : <TimeframeMenu />)}
       <IndicatorMenu />
       <DrawMenu />
@@ -343,7 +349,7 @@ export function ChartStrip(props: { name: string; single: boolean; tools: ChartT
       <button
         ref={props.tools.setAnchor}
         type="button"
-        className={cx("btn shrink-0 whitespace-nowrap px-1.5 py-0.5 text-2xs", shown && "btn-strong")}
+        className={cx("btn btn-sm shrink-0 whitespace-nowrap px-1.5 text-read", shown && "btn-strong")}
         aria-pressed={shown}
         aria-expanded={shown}
         aria-haspopup="dialog"
@@ -398,14 +404,8 @@ export function ToolsOver(props: { onClose: () => void; anchor?: HTMLElement | n
       window.removeEventListener("mousedown", down, true);
     };
   }, [onClose]);
-  // the keyboard is in the tools when they open, and back on the button when they close
-  useEffect(() => {
-    ref.current?.focus({ preventScroll: true });
-    return () => {
-      const active = document.activeElement;
-      if (anchor?.isConnected && (!active || active === document.body || ref.current?.contains(active))) anchor.focus({ preventScroll: true });
-    };
-  }, [anchor]);
+  // the keyboard is in the tools when they open, and back on the button when they close (also when Esc closes them from a control Tab reached)
+  useOpenFocus(true, ref, anchor ?? null);
   return (
     <div
       ref={ref}

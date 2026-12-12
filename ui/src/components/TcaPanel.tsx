@@ -109,7 +109,7 @@ function Sentence(props: { view: TcaView | null; error: string }) {
   const { view, error } = props;
   if (!view) {
     return (
-      <span className="min-w-[13rem] flex-1 text-xs text-fg-faint" title={error ? `The audit is not loaded: ${error}` : "Reading the fills of this range"}>
+      <span className="min-w-[13rem] flex-1 text-read text-fg-faint" title={error ? `The audit is not loaded: ${error}` : "Reading the fills of this range"}>
         <span data-tca-verdict="loading">{error ? "Execution audit not loaded" : "Reading the audit…"}</span>
       </span>
     );
@@ -117,7 +117,7 @@ function Sentence(props: { view: TcaView | null; error: string }) {
   const verdict = verdictOf(view);
   // the sentence is whole: in a tab too narrow for it beside the title it goes under the title, and wraps if it must
   return (
-    <span className="min-w-[13rem] flex-1 text-xs" title={verdict.text}>
+    <span className="min-w-[13rem] flex-1 text-read" title={verdict.text}>
       {verdict.kind === "leak" ? (
         <span data-tca-verdict="leak" data-tca-key={verdict.key}>
           <span className="text-fg-dim">{verdict.lead}</span>
@@ -159,12 +159,12 @@ function Tiles(props: { cards: TcaCard[] }) {
         if (!row) return null;
         return (
           <div key={tile.id} className="min-w-0 rounded-ctl border border-line bg-ink-900 px-2.5 py-1.5" title={`${tile.label}. ${row.hint}`} data-tca-tile={tile.id} data-missing={row.missing ? "1" : "0"}>
-            <div className="truncate text-2xs font-medium uppercase tracking-[0.08em] text-fg-faint">{tile.label}</div>
+            <div className="truncate text-caption font-medium uppercase tracking-[0.08em] text-fg-faint">{tile.label}</div>
             <div className="flex min-w-0 items-baseline gap-1.5">
-              <span className={cx("num truncate text-sm font-semibold", row.missing ? "text-fg-faint" : TONE_CLASS[row.tone])} data-tca-tile-value>
+              <span className={cx("num truncate text-value font-semibold", row.missing ? "text-fg-faint" : TONE_CLASS[row.tone])} data-tca-tile-value>
                 {row.value}
               </span>
-              {row.bps && !row.missing && <span className="num shrink-0 text-2xs text-fg-faint">{row.bps}</span>}
+              {row.bps && !row.missing && <span className="num shrink-0 text-read text-fg-faint">{row.bps}</span>}
             </div>
           </div>
         );
@@ -181,14 +181,16 @@ function RowView(props: { row: TcaRow }) {
     <div className="min-w-0" title={row.hint} data-tca-row={row.id} data-missing={row.missing ? "1" : "0"}>
       <div className="flex min-w-0 items-baseline justify-between gap-2">
         <div className="flex min-w-0 items-baseline gap-1.5">
-          <span className="min-w-0 truncate text-2xs uppercase tracking-wider text-fg-faint">{row.label}</span>
+          <span className="min-w-0 truncate text-caption uppercase tracking-wider text-fg-faint" title={row.hint}>
+            {row.label}
+          </span>
           {row.scope && (
-            <span className="shrink-0 text-2xs text-fg-faint" data-tca-scope>
+            <span className="shrink-0 text-read text-fg-faint" data-tca-scope>
               {row.scope}
             </span>
           )}
         </div>
-        <span className={cx("num min-w-0 truncate text-right text-xs font-semibold", TONE_CLASS[row.tone])} aria-label={row.missing ? `${row.label}: not recorded` : undefined} data-tca-value>
+        <span className={cx("num min-w-0 truncate text-right text-read font-semibold", TONE_CLASS[row.tone])} aria-label={row.missing ? `${row.label}: not recorded` : undefined} data-tca-value>
           {row.value}
         </span>
       </div>
@@ -198,11 +200,11 @@ function RowView(props: { row: TcaRow }) {
             {row.bar && row.bar.fraction > 0 && <div className={cx("h-full rounded-full", BAR_CLASS[row.bar.tone])} style={{ width: `${(row.bar.fraction * 100).toFixed(1)}%` }} data-tca-bar={row.bar.fraction.toFixed(3)} />}
           </div>
           {row.missing ? (
-            <span className="shrink-0 text-2xs text-fg-faint" data-tca-missing>
+            <span className="shrink-0 text-read text-fg-faint" data-tca-missing>
               not recorded
             </span>
           ) : (
-            <span className={cx("num shrink-0 text-2xs", TONE_CLASS[row.tone])}>{row.bps}</span>
+            <span className={cx("num shrink-0 text-read", TONE_CLASS[row.tone])}>{row.bps}</span>
           )}
         </div>
       )}
@@ -215,7 +217,7 @@ function CardView(props: { card: TcaCard }) {
   return (
     <div className={cx("flex min-w-0 flex-col gap-1 rounded-ctl border bg-ink-900 px-2.5 py-1.5", card.main ? "border-ask/50" : "border-line")} data-tca-card={card.key} data-tca-main={card.main ? "1" : "0"}>
       <div className="flex min-w-0 items-center gap-1.5">
-        <span className="min-w-0 flex-1 truncate text-2xs font-semibold uppercase tracking-[0.08em] text-fg-strong" title={`${card.title}: ${card.question}`}>
+        <span className="min-w-0 flex-1 truncate text-caption font-semibold uppercase tracking-[0.08em] text-fg-strong" title={`${card.title}: ${card.question}`}>
           {card.title}
         </span>
         {card.main && (
@@ -224,19 +226,19 @@ function CardView(props: { card: TcaCard }) {
           </span>
         )}
       </div>
-      <div className="-mt-0.5 truncate text-2xs text-fg-faint" title={card.question} data-tca-gist>
+      <div className="-mt-0.5 truncate text-read text-fg-faint" title={card.question} data-tca-gist>
         {card.gist}
       </div>
       {card.rows.map((row) => (
         <RowView key={row.id} row={row} />
       ))}
       {card.caption && (
-        <div className="truncate text-2xs text-fg-faint" title={card.captionHint ?? card.caption} data-tca-caption>
+        <div className="truncate text-read text-fg-faint" title={card.captionHint ?? card.caption} data-tca-caption>
           {card.caption}
         </div>
       )}
       {card.advice && (
-        <div className="text-2xs leading-[14px] text-fg-dim" data-tca-advice>
+        <div className="text-read leading-[14px] text-fg-dim" data-tca-advice>
           {card.advice}
         </div>
       )}
@@ -249,14 +251,14 @@ function Notes() {
   const id = useId();
   return (
     <div className="mt-1.5" data-tca-notes>
-      <button type="button" className="flex items-center gap-1.5 py-0.5 text-2xs font-semibold uppercase tracking-[0.1em] text-fg-faint hover:text-fg" aria-expanded={open} aria-controls={id} title={`${open ? "Hide" : "Show"}: how each number is computed`} data-tca-notes-toggle onClick={() => setOpen(!open)}>
+      <button type="button" className="flex items-center gap-1.5 py-0.5 text-caption font-semibold uppercase tracking-[0.1em] text-fg-faint hover:text-fg" aria-expanded={open} aria-controls={id} title={`${open ? "Hide" : "Show"}: how each number is computed`} data-tca-notes-toggle onClick={() => setOpen(!open)}>
         <span className={cx("inline-block w-2 leading-none transition-transform", open && "rotate-90")} aria-hidden>
           ▸
         </span>
         How these numbers are computed
       </button>
       {open && (
-        <dl id={id} className="mt-1 grid gap-x-4 gap-y-1 text-2xs text-fg-dim min-[920px]:grid-cols-2" data-tca-notes-body>
+        <dl id={id} className="mt-1 grid gap-x-4 gap-y-1 text-read text-fg-dim min-[920px]:grid-cols-2" data-tca-notes-body>
           {TCA_NOTES.map((note) => (
             <div key={note.title} className="min-w-0">
               <dt className="inline font-semibold text-fg">{note.title}. </dt>
@@ -294,14 +296,14 @@ export function TcaSection(props: { layout: TcaLayout; range: JournalRange }) {
           data-tca-toggle
           onClick={(event) => toggleFold(layout, open, event.currentTarget)}
         >
-          <span className={cx("inline-block w-2 shrink-0 text-2xs leading-none text-fg-dim transition-transform", open && "rotate-90")} aria-hidden>
+          <span className={cx("inline-block w-2 shrink-0 text-read leading-none text-fg-dim transition-transform", open && "rotate-90")} aria-hidden>
             ▸
           </span>
           <span className="label shrink-0 whitespace-nowrap">{TCA_TITLE}</span>
           <Sentence view={view} error={error} />
         </button>
         {open && view && (
-          <span className="num hidden min-w-0 shrink truncate text-2xs text-fg-faint min-[1100px]:block" title="The range, the fills read and the volume they traded" data-tca-caption-range>
+          <span className="num hidden min-w-0 shrink truncate text-read text-fg-faint min-[1100px]:block" title="The range, the fills read and the volume they traded" data-tca-caption-range>
             {captionOf(view, range)}
             {error && <span className="text-amber" title={`Not refreshed: ${error}`}> · not refreshed</span>}
           </span>

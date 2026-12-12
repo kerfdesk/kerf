@@ -14,8 +14,10 @@ function tone(value: number | null): string {
 export function StatTile(props: { label: string; children: ReactNode; title?: string; valueClass?: string; className?: string }) {
   return (
     <div className={cx("min-w-0 rounded-ctl border border-line bg-ink-900 px-2 py-1", props.className)} title={props.title}>
-      <div className="truncate text-2xs text-fg-faint">{props.label}</div>
-      <div className={cx("num truncate text-xs", props.valueClass ?? "text-fg-strong")}>{props.children}</div>
+      <div className="truncate text-read text-fg-faint" title={props.label}>
+        {props.label}
+      </div>
+      <div className={cx("num truncate text-read", props.valueClass ?? "text-fg-strong")}>{props.children}</div>
     </div>
   );
 }
@@ -25,7 +27,7 @@ export function PairLedgerLine(props: { pair: Pair; carry: boolean; now: number;
   const ledger = pairLedger(props.pair, props.now);
   const cells = ledgerCells(ledger, props.carry, props.aprNowPct);
   return (
-    <div className="grid grid-cols-[repeat(auto-fit,minmax(92px,1fr))] gap-1.5" data-pair-ledger>
+    <div className="grid grid-cols-[repeat(auto-fit,minmax(108px,1fr))] gap-1.5" data-pair-ledger>
       <StatTile label="Spread PnL" title="Price PnL of both legs, before fees and funding" valueClass={tone(ledger.spreadUsd)}>
         {cells.spread}
       </StatTile>

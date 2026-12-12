@@ -14,6 +14,7 @@ import { pressTool } from "./chart-tools.mjs";
 import { findButton, skip, sleep, startDesk } from "./desk-page.mjs";
 import { executeProblem, planProblem } from "../src/riskBox.ts";
 import { panelLines, riskLive, sizingWords } from "../src/rrLive.ts";
+import { fuse } from "./timed.mjs";
 
 // ---- the calculation on its own: one size, one notional, one set of words
 
@@ -58,6 +59,8 @@ test("the box says why it cannot be sent in the words of EXECUTE: under the exch
   assert.equal(executeProblem({ ...ready, plan: plan({ notional_usd: 7.7 }) }), small.problem);
   assert.equal(executeProblem({ ...ready, plan: plan({ margin_ok: false, required_margin_usd: 140252.44 }), free: 9.08 }), "needs $140,252.44 of margin, $9.08 is free");
   assert.equal(planProblem(plan({ size: "0" })), "the plan sizes this box to nothing: raise the risk or tighten the stop");
+  // a plan whose margin is unread has no margin to be short of: it is not a problem of the plan
+  assert.equal(planProblem(plan({ required_margin_usd: null, leverage: null, margin_ok: null })), null);
 });
 
 let desk;
@@ -164,7 +167,7 @@ async function chartFigure() {
  * both. A label that never agrees is reported with both, in full.
  */
 async function bothFigures(what) {
-  const until = Date.now() + 6000;
+  const until = Date.now() + fuse(6000);
   let panel;
   let chart;
   for (;;) {
@@ -274,7 +277,7 @@ async function executePlace() {
 
 /** the chart's own EXECUTE, where the last frame drew it; with `until`, waits (a few seconds) until the box's lines on the chart satisfy it: the plan reaches the chart a frame after the panel */
 async function chartExecute(until = null) {
-  const stop = Date.now() + 6000;
+  const stop = Date.now() + fuse(6000);
   for (;;) {
     const boxes = await chartBoxes();
     const button = boxes?.buttons.find((b) => b.action === "execute");

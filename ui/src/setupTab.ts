@@ -68,19 +68,12 @@ export function markWelcomed(): void {
   if (!currentSetupPrefs().welcomed) saveSetupPrefs({ welcomed: true });
 }
 
-/** The top bar's LIVE on a desk whose mainnet lock is the one thing left: step 3 of Account & Mode opens its unlock dialog, once per request. */
-export const unlockRequest = createCell(0);
-
-/** Called before Setup opens: it opens on step 3 with the unlock dialog. */
-export function requestUnlock(): void {
-  openSetupOn("account", "mode");
-  unlockRequest.set(unlockRequest.get() + 1);
-}
-
-/** A click on the top bar's LIVE that is not the plain switch: Setup opens on the unlock dialog of step 3, or on the Account & Mode tab where a step needs something. Called before Setup opens. */
+/**
+ * A click on the top bar's LIVE (or the palette's Unlock Live Mode) that is not the plain switch and not the wizard's own: Setup opens on the Account & Mode tab where a step
+ * needs something. The mainnet lock being the one thing left is not Setup's: that last check is the last step of the Connect Wallet wizard (`openConnectWizard("live")`). Called before Setup opens.
+ */
 export function openLiveWay(way: LiveSwitchWay): void {
-  if (way === "unlock") requestUnlock();
-  else if (way === "setup") openSetupOn("account");
+  if (way === "setup") openSetupOn("account");
 }
 
 /** The word after SETUP in the title: SANDBOX on the simulated core (the flag the top bar's SANDBOX · SIMULATED FEED reads), else the network of the core. */

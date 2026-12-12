@@ -93,7 +93,7 @@ function StudiesMenu(props: { anchor: HTMLElement | null; footprint: boolean; on
                 </span>
                 <span className="flex flex-col">
                   <span>{study.label}</span>
-                  {needsFootprint && <span className="text-2xs text-amber">switch Footprint on in Flow first</span>}
+                  {needsFootprint && <span className="text-read text-amber">switch Footprint on in Flow first</span>}
                 </span>
               </button>
             );
@@ -130,7 +130,7 @@ export function AnalysisToolButton(props: { tool: AnalysisTool; label?: string; 
     );
   }
   return (
-    <button type="button" title={title} aria-pressed={on} data-analysis-tool={item.tool} className={cx("seg px-1.5 py-0.5", on && "seg-on")} onClick={press}>
+    <button type="button" title={title} aria-pressed={on} data-analysis-tool={item.tool} className={cx("seg px-1.5", on && "seg-on")} onClick={press}>
       {props.label ?? ANALYSIS_BUTTON[item.tool]}
     </button>
   );
@@ -144,7 +144,7 @@ export function StudiesButton(props: { footprint: boolean }) {
   const on = STUDY_MENU.filter((study) => choice[study.id]).length;
   return (
     <>
-      <button ref={setAnchor} type="button" aria-haspopup="menu" aria-expanded={open} data-studies-button title="TPO profile, footprint table, liquidation magnets, absorption and the derivative panes: open interest, funding, basis, mark minus oracle" className={cx("btn px-1.5 py-0.5", open && "border-ink-500 text-fg")} onClick={() => setOpen((was) => !was)}>
+      <button ref={setAnchor} type="button" aria-haspopup="menu" aria-expanded={open} data-studies-button title="TPO profile, footprint table, liquidation magnets, absorption and the derivative panes: open interest, funding, basis, mark minus oracle" className={cx("btn btn-sm px-1.5", open && "border-ink-500 text-fg")} onClick={() => setOpen((was) => !was)}>
         Studies{on > 0 ? ` (${on})` : ""} ▾
       </button>
       {open && <StudiesMenu anchor={anchor} footprint={props.footprint} onClose={() => setOpen(false)} />}

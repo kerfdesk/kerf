@@ -1,10 +1,11 @@
 // Setup, Account & Mode, step 1: Wallet. With an account bound it is a clean profile - its name, Connected, the short address
 // with Copy, its type, what is available, the current VIP tier - with Switch and Add account; an account Hyperliquid refuses
-// is one plain block with the reason and what to do. With none it is two equal ways in: Connect Browser Wallet (1-Click)
-// (the flow of ../../onboarding.ts, up to the saved account; the desk's own window opens its wallet page in the system browser)
-// or Paste Public Address (0x...), checked while it is typed and looked up on Hyperliquid before it is saved. Below them one
-// discreet link, Explore in PAPER Mode. Whatever goes wrong is said once, as one block that names the fix (setupSteps.ts
-// `humanProblem`): never a mark for done and a mark for failed side by side.
+// is one plain block with the reason and what to do (`WalletStep`, the card of the step). With none the way in is the one card at the top of the tab
+// (AccountTab.tsx: the Connect Wallet wizard is its button); what the wizard does not cover is folded under it as `ManualConnect`, two ways: Connect Browser
+// Wallet (1-Click) (the flow of ../../onboarding.ts, up to the saved account; the desk's own window opens its wallet page in the system browser) or Paste
+// Public Address (0x...), checked while it is typed and looked up on Hyperliquid before it is saved. The card's foot, `ConnectFoot`, is always in view: that
+// only the public address is needed, and one discreet link, Explore in PAPER Mode. Whatever goes wrong is said once, as one block that names the fix
+// (setupSteps.ts `humanProblem`): never a mark for done and a mark for failed side by side.
 
 import { useEffect, useReducer, useRef, useState } from "react";
 import { switchAccount } from "../../deskActions";
@@ -13,7 +14,7 @@ import { explainError } from "../../errors";
 import { TIER_NAMES, useFeeTier } from "../../feeTier";
 import { cx, fmtUsd, shortAddr } from "../../format";
 import { openWalletPage, sameAddress, walletPageNotice } from "../../onboarding";
-import { NO_PREVIEW, PREVIEW_DELAY_MS, addressProblem, defaultAccountName, humanProblem, isAddress, mainLabel, previewLine, previewReduce, roleText, type Problem, type Wizard, type WizardFacts, type WalletPlace } from "../../setupSteps";
+import { NO_PREVIEW, PREVIEW_DELAY_MS, addressProblem, defaultAccountName, humanProblem, isAddress, mainLabel, previewLine, previewReduce, roleText, type Problem, type WizardFacts, type WalletPlace } from "../../setupSteps";
 import { markWelcomed } from "../../setupTab";
 import { post, useStore } from "../../store";
 import { priorityNote } from "../../unifiedAccount";
@@ -110,7 +111,7 @@ function AddressForm(props: { kind: "use" | "add"; main: boolean; taken: readonl
         value={text}
         onChange={(event) => change(event.target.value.trim())}
       />
-      <div className={cx("flex min-h-[18px] items-baseline gap-1.5 text-xs leading-snug", line.tone)} data-address-line={line.state} aria-live="polite">
+      <div className={cx("flex min-h-[18px] items-baseline gap-1.5 text-read leading-snug", line.tone)} data-address-line={line.state} aria-live="polite">
         {line.state === "preview" && (
           <span className="shrink-0 font-bold text-bid" aria-hidden>
             ✓
@@ -173,7 +174,7 @@ function SwitchMenu(props: { others: SavedAccount[]; onClose: () => void; onErro
       {props.others.map((account) => (
         <ActionButton
           key={account.address}
-          className="w-full justify-between rounded-none border-0 bg-transparent px-3 py-2 hover:bg-ink-800"
+          className="w-full justify-between rounded-none border-0 bg-transparent px-3 hover:bg-ink-800"
           title={`Show ${account.name}: it becomes the account on screen. The desk that leaves the screen goes on in the background while it has work.`}
           onError={props.onError}
           onClick={async () => {
@@ -181,8 +182,8 @@ function SwitchMenu(props: { others: SavedAccount[]; onClose: () => void; onErro
             props.onClose();
           }}
         >
-          <span className="min-w-0 truncate text-xs font-semibold normal-case tracking-normal text-fg-strong">{account.name}</span>
-          <span className="num shrink-0 text-2xs font-normal normal-case tracking-normal text-fg-dim">{shortAddr(account.address)}</span>
+          <span className="min-w-0 truncate text-read font-semibold normal-case tracking-normal text-fg-strong">{account.name}</span>
+          <span className="num shrink-0 text-read font-normal normal-case tracking-normal text-fg-dim">{shortAddr(account.address)}</span>
         </ActionButton>
       ))}
     </div>
@@ -214,7 +215,7 @@ function AccountProfile(props: { facts: WizardFacts; main: boolean }) {
         <div className="flex items-start gap-4">
           <div className="min-w-0 flex-1">
             <div className="flex flex-wrap items-center gap-2.5">
-              <span className="min-w-0 truncate text-base font-semibold leading-tight text-fg-strong" title={saved?.name} data-account-name>
+              <span className="min-w-0 truncate text-hero-sm font-semibold leading-tight text-fg-strong" title={saved?.name} data-account-name>
                 {saved?.name ?? "Account"}
               </span>
               {refused ? (
@@ -233,7 +234,7 @@ function AccountProfile(props: { facts: WizardFacts; main: boolean }) {
               {tier && !refused && (
                 <button
                   type="button"
-                  className="rounded-full bg-panel px-2 py-0.5 text-2xs font-semibold text-fg-dim hover:text-fg-strong"
+                  className="rounded-full bg-panel px-2 py-0.5 text-read font-semibold text-fg-dim hover:text-fg-strong"
                   title="Your VIP Fee Tier: KERF's own fee by your 14-day volume. Opens the card below."
                   data-account-tier={tier.tier}
                   onClick={() => document.querySelector("[data-fee-tier-card]")?.scrollIntoView({ block: "nearest", behavior: "smooth" })}
@@ -242,13 +243,13 @@ function AccountProfile(props: { facts: WizardFacts; main: boolean }) {
                 </button>
               )}
             </div>
-            <div className="mt-1.5 flex flex-wrap items-center gap-x-2 gap-y-1 text-xs">
+            <div className="mt-1.5 flex flex-wrap items-center gap-x-2 gap-y-1 text-read">
               <span className="num text-fg" title={address} data-account-address>
                 {shortAddr(address)}
               </span>
               <button
                 type="button"
-                className="rounded-ctl px-1.5 text-2xs font-semibold text-fg-dim underline decoration-ink-600 underline-offset-2 hover:text-fg"
+                className="rounded-ctl px-1.5 text-read font-semibold text-fg-dim underline decoration-ink-600 underline-offset-2 hover:text-fg"
                 title={`Copy the whole address: ${address}`}
                 onClick={() =>
                   navigator.clipboard
@@ -268,10 +269,10 @@ function AccountProfile(props: { facts: WizardFacts; main: boolean }) {
             </div>
           </div>
           <div className="shrink-0 text-right" data-setup-control="account-mode" title={balance.note ?? "What this account has available as collateral, and how its balances are held"}>
-            <div className="num text-lg font-semibold leading-tight text-fg-strong" data-account-available>
+            <div className="num text-hero-sm font-semibold leading-tight text-fg-strong" data-account-available>
               {balance.read ? fmtUsd(balance.available) : "reading…"}
             </div>
-            <div className="mt-0.5 text-2xs text-fg-faint">
+            <div className="mt-0.5 text-read text-fg-faint">
               {balance.read ? (
                 <>
                   available of {fmtUsd(balance.collateral)}
@@ -286,7 +287,7 @@ function AccountProfile(props: { facts: WizardFacts; main: boolean }) {
           </div>
         </div>
         {priority && (
-          <p role="note" className="mt-2 text-2xs text-amber" title={priority.full} data-mode-priority>
+          <p role="note" className="mt-2 text-read text-amber" title={priority.full} data-mode-priority>
             {priority.short}
           </p>
         )}
@@ -299,15 +300,15 @@ function AccountProfile(props: { facts: WizardFacts; main: boolean }) {
           <button type="button" className={SOFT_BUTTON} aria-expanded={adding} title="Save another account or sub-account by its public address" data-account-add onClick={() => (setAdding(!adding), setMenu(false))}>
             Add account
           </button>
-          <span className="min-w-0 flex-1 text-right text-2xs text-fg-faint">{hello.accounts.length > 1 ? `${hello.accounts.length} saved accounts, all of them under Advanced` : ""}</span>
+          <span className="min-w-0 flex-1 text-right text-read text-fg-faint">{hello.accounts.length > 1 ? `${hello.accounts.length} saved accounts, all of them under Advanced` : ""}</span>
         </div>
       </div>
       {menu && <SwitchMenu others={others} onClose={() => setMenu(false)} onError={(message) => setShown({ problem: humanProblem(message), retry: null })} />}
       {adding && (
         <div className="space-y-2 border-t border-line pt-3.5">
-          <div className="text-xs font-semibold text-fg">{refused ? "Use another account" : "Add an account"}</div>
+          <div className="text-read font-semibold text-fg">{refused ? "Use another account" : "Add an account"}</div>
           {refused ? <AddressForm kind="use" main={props.main} taken={hello.accounts.map((account) => account.name)} onSaved={() => setAdding(false)} onProblem={setShown} /> : <AddressForm kind="add" main={false} taken={hello.accounts.map((account) => account.name)} onSaved={() => setAdding(false)} onProblem={setShown} />}
-          <p className="text-2xs text-fg-dim">{KEY_STAYS}</p>
+          <p className="text-read text-fg-dim">{KEY_STAYS}</p>
         </div>
       )}
       {refused && !adding && props.main && (
@@ -325,18 +326,27 @@ function AccountProfile(props: { facts: WizardFacts; main: boolean }) {
   );
 }
 
-export function WalletStep(props: { wizard: Wizard; facts: WizardFacts; place: WalletPlace; main: boolean; flow: OnboardingRun; close: () => void }) {
+/** The card of the step once an account is bound: the profile. (With none bound the way in is the card at the top of the tab: `ManualConnect` and `ConnectFoot`.) */
+export function WalletStep(props: { facts: WizardFacts; main: boolean }) {
+  const hello = useStore((s) => s.hello);
+  if (!hello) return null;
+  return <AccountProfile facts={props.facts} main={props.main} />;
+}
+
+/**
+ * The two ways in that are not the wizard, for the card at the top of the tab (folded under the wizard's button where a wallet is at hand, open where there is none to
+ * press it for): Connect Browser Wallet (1-Click) and Paste Public Address. The wizard is the main button of the card, so neither is lime here, except the address form where
+ * the address is the only way (`main`: no wallet extension in this page and not the desk's own window).
+ */
+export function ManualConnect(props: { facts: WizardFacts; place: WalletPlace; main: boolean; flow: OnboardingRun }) {
   const hello = useStore((s) => s.hello);
   const [notice, setNotice] = useState("");
   // the one block of the step: what the last thing that went wrong was, whichever way in it came from
   const [shown, setShown] = useState<(Shown & { from: "wallet" | "address" }) | null>(null);
   if (!hello) return null;
-  if (props.wizard.wallet !== "none") return <AccountProfile facts={props.facts} main={props.main} />;
 
   const { place, flow } = props;
   const sandbox = hello.sandbox === true;
-  // the wallet's button is the main one where there is a wallet to press it for; without one the address is the way in
-  const walletMain = props.main && place !== "none";
   const connect = async () => {
     setShown(null);
     if (place === "native") {
@@ -352,25 +362,25 @@ export function WalletStep(props: { wizard: Wizard; facts: WizardFacts; place: W
   const flowProblem: Shown | null = flow.failure && place === "extension" ? { problem: humanProblem(failureMessage(flow.failure)), retry: () => void connect().catch((failed) => walletFailed(explainError(failed))) } : null;
   const block = shown ?? flowProblem;
   return (
-    <div className="space-y-4">
+    <div className="space-y-4" data-manual-connect>
       <div className="grid grid-cols-2 items-stretch gap-4" data-wallet-options>
         <div className="flex flex-col gap-2.5 rounded-card bg-panel p-4" data-wallet-connect={place}>
           <div className="flex items-center gap-2 text-fg-strong">
             <WalletGlyph className="text-fg-dim" />
-            <h3 className="text-sm font-semibold">Browser wallet</h3>
+            <h3 className="text-value font-semibold">Browser wallet</h3>
           </div>
           {place === "extension" ? (
-            <p className="text-xs leading-snug text-fg-dim">MetaMask or Rabby: one click reads your address and saves it. Nothing is signed in this step.</p>
+            <p className="text-read leading-snug text-fg-dim">MetaMask or Rabby: one click reads your address and saves it. Nothing is signed in this step.</p>
           ) : place === "native" ? (
-            <p className="text-xs leading-snug text-fg-dim">Your wallet extension lives in your browser, not in this window. The button opens a one-time wallet page there; this window follows along.</p>
+            <p className="text-read leading-snug text-fg-dim">Your wallet extension lives in your browser, not in this window. The button opens a one-time wallet page there; this window follows along.</p>
           ) : sandbox ? (
-            <p className="text-xs leading-snug text-fg-dim">The sandbox has no wallet to connect. Paste any address: the account is simulated and nothing is signed or sent.</p>
+            <p className="text-read leading-snug text-fg-dim">There is no wallet to connect here. Paste any address: nothing is signed or sent.</p>
           ) : (
-            <p className="text-xs leading-snug text-fg-dim">No wallet extension in this browser. Paste the public address, or open Setup in the browser that has MetaMask or Rabby.</p>
+            <p className="text-read leading-snug text-fg-dim">No wallet extension in this browser. Paste the public address, or open Setup in the browser that has MetaMask or Rabby.</p>
           )}
           <div className="mt-auto pt-1">
             {place !== "none" ? (
-              <ActionButton className={cx(walletMain ? MAIN_BUTTON : SOFT_BUTTON, "w-full")} disabled={flow.running} busyLabel="Working…" onError={walletFailed} title={place === "native" ? "Opens the wallet page in your system browser, where your wallet extension lives" : `Reads the address from your wallet on ${hello.network.toUpperCase()}. Nothing is signed.`} onClick={connect}>
+              <ActionButton className={cx(SOFT_BUTTON, "w-full")} disabled={flow.running} busyLabel="Working…" onError={walletFailed} title={place === "native" ? "Opens the wallet page in your system browser, where your wallet extension lives" : `Reads the address from your wallet on ${hello.network.toUpperCase()}. Nothing is signed.`} onClick={connect}>
                 {flow.failure && flow.failedLabel && place === "extension" ? `Retry: ${flow.failedLabel}` : mainLabel("connect", props.facts, place)}
               </ActionButton>
             ) : sandbox ? (
@@ -397,36 +407,43 @@ export function WalletStep(props: { wizard: Wizard; facts: WizardFacts; place: W
           <span hidden data-setup-control="account-mode" />
           <div className="flex items-center gap-2 text-fg-strong">
             <AddressGlyph className="text-fg-dim" />
-            <h3 className="text-sm font-semibold">Public address</h3>
+            <h3 className="text-value font-semibold">Public address</h3>
           </div>
-          <AddressForm kind="use" main={props.main && !walletMain} taken={hello.accounts.map((account) => account.name)} onProblem={(next) => setShown((current) => (next ? { ...next, from: "address" } : current?.from === "address" ? null : current))} />
+          <AddressForm kind="use" main={props.main && place === "none"} taken={hello.accounts.map((account) => account.name)} onProblem={(next) => setShown((current) => (next ? { ...next, from: "address" } : current?.from === "address" ? null : current))} />
         </div>
       </div>
       {flow.steps && place === "extension" && <RunWords steps={flow.steps} upTo="account" />}
       {notice && (
-        <p className="rounded-ctl bg-panel px-3 py-2 text-xs font-semibold text-fg" data-connect-notice>
+        <p className="rounded-ctl bg-panel px-3 py-2 text-read font-semibold text-fg" data-connect-notice>
           {notice}
         </p>
       )}
       {block && <ProblemBlock problem={block.problem} onRetry={block.retry ?? undefined} />}
-      <div className="flex flex-wrap items-center justify-between gap-x-4 gap-y-2">
-        <p className="min-w-0 flex-1 text-xs text-fg-dim" data-key-stays>
-          {KEY_STAYS}
-        </p>
-        <button
-          type="button"
-          className="shrink-0 rounded-ctl text-xs text-fg-dim underline decoration-ink-600 underline-offset-2 hover:text-fg-strong focus-visible:outline focus-visible:outline-1 focus-visible:outline-offset-2 focus-visible:outline-fg-faint"
-          title="Closes Setup. The desk already trades in PAPER: simulated fills, nothing is sent to the exchange. Setup stays one click away in the top bar."
-          data-skip-paper
-          onClick={() => {
-            markWelcomed();
-            props.close();
-            toast(sandbox ? "PAPER mode on the sandbox's simulated market: nothing is sent anywhere. Setup is in the top bar when you want it" : "PAPER mode on live market data: fills are simulated, nothing is sent to the exchange. Setup is in the top bar when you want to connect a wallet", "ok");
-          }}
-        >
-          {sandbox ? "Explore in PAPER Mode (Simulated Data)" : "Explore in PAPER Mode (Live Data)"}
-        </button>
-      </div>
+    </div>
+  );
+}
+
+/** The foot of the entry card, always in view: what the desk needs (the public address, never the key) and the way to go on without a wallet, in PAPER. */
+export function ConnectFoot(props: { close: () => void }) {
+  const sandbox = useStore((s) => s.hello?.sandbox === true);
+  return (
+    <div className="flex flex-wrap items-center justify-between gap-x-4 gap-y-2" data-connect-foot>
+      <p className="min-w-0 flex-1 text-read text-fg-dim" data-key-stays>
+        {KEY_STAYS}
+      </p>
+      <button
+        type="button"
+        className="target-sm shrink-0 rounded-ctl text-read text-fg-dim underline decoration-ink-600 underline-offset-2 hover:text-fg-strong"
+        title="Closes Setup. The desk already trades in PAPER: simulated fills, nothing is sent to the exchange. Setup stays one click away in the top bar."
+        data-skip-paper
+        onClick={() => {
+          markWelcomed();
+          props.close();
+          toast(sandbox ? "PAPER mode on the sandbox's simulated market: nothing is sent anywhere. Setup is in the top bar when you want it" : "PAPER mode on live market data: fills are simulated, nothing is sent to the exchange. Setup is in the top bar when you want to connect a wallet", "ok");
+        }}
+      >
+        {sandbox ? "Explore in PAPER Mode" : "Explore in PAPER Mode (Live Data)"}
+      </button>
     </div>
   );
 }

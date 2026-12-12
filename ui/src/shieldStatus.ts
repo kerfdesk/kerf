@@ -26,7 +26,7 @@ export interface ShieldStatus {
   state: ShieldState;
   /** the words after "Shield" */
   word: string;
-  /** the whole chip text: "Shield NO FEEDS" (the core's own words when it sent them) */
+  /** the whole chip text: "Shield BOOK ONLY" (the core's own words when it sent them) */
   label: string;
   /** `paused`: amber with a red edge, so it never looks like `dry` */
   tone: "grey" | "amber" | "green" | "paused";
@@ -60,9 +60,9 @@ const NOT_TOXIC = "(The per-order switch in the ticket's Advanced execution work
 
 const TEXT: Record<LegacyShieldState, { word: string; tone: ShieldStatus["tone"]; title: string }> = {
   no_feeds: {
-    word: "NO FEEDS",
+    word: "BOOK ONLY",
     tone: "grey",
-    title: `Anti-Snipe Shield: not watching. Its rules read the public quotes of Binance and Coinbase, and the read-only market feeds are off, so no preset can fire. ${WHERE} ${NOT_TOXIC}`,
+    title: `Anti-Snipe Shield: the book only. Its rules read the public quotes of Binance and Coinbase, and the read-only market feeds are off, so no preset can fire. ${WHERE} ${NOT_TOXIC}`,
   },
   off: {
     word: "OFF",

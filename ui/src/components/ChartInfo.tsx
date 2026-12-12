@@ -33,7 +33,7 @@ export function ChartInfo(props: { coin: string; room: number }) {
   const items = fitInfo(infoItems({ funding, volume, spreadBps: spread, msToFunding: funding === null ? null : msToNextFunding(now) }), props.room);
   if (items.length === 0) return null;
   return (
-    <div className="num pointer-events-none flex max-w-full items-center gap-x-2.5 overflow-hidden whitespace-nowrap rounded-[2px] bg-ink-850/85 px-1 text-2xs leading-[14px] text-fg-dim" data-chart-info={items.map((item) => item.id).join(",")}>
+    <div className="num pointer-events-none flex max-w-full items-center gap-x-2.5 overflow-hidden whitespace-nowrap rounded-[2px] bg-ink-850/85 px-1 text-read leading-[14px] text-fg-dim" data-chart-info={items.map((item) => item.id).join(",")} data-public>
       {items.map((item) => (
         <span key={item.id} className="shrink-0" title={item.title} data-chart-info-item={item.id}>
           <span className="text-fg-faint">{item.label}</span> <span className={cx(TONE[item.tone])}>{item.value}</span>

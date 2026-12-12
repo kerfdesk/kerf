@@ -49,6 +49,28 @@ pub fn save(
     layout: Value,
     now_ms: u64,
 ) -> Result<Vec<SavedLayout>, String> {
+    store(dir, name, layout, now_ms, true)
+}
+
+/// Saves `layout` under `name` as a layout of its own: a layout that already has the name (letter
+/// case aside) is refused, never replaced. What an agent's proposal becomes when a person applies
+/// it. The rest is [`save`]'s: the same name rules, the same limits, the same file.
+pub fn save_new(
+    dir: &Path,
+    name: &str,
+    layout: Value,
+    now_ms: u64,
+) -> Result<Vec<SavedLayout>, String> {
+    store(dir, name, layout, now_ms, false)
+}
+
+fn store(
+    dir: &Path,
+    name: &str,
+    layout: Value,
+    now_ms: u64,
+    replace: bool,
+) -> Result<Vec<SavedLayout>, String> {
     let name = name.trim();
     if name.is_empty()
         || name.chars().count() > MAX_NAME_CHARS
@@ -76,6 +98,7 @@ pub fn save(
         .iter()
         .position(|l| l.name.eq_ignore_ascii_case(name))
     {
+        Some(_) if !replace => return Err(format!("a layout is already called {name:?}")),
         Some(at) => layouts[at] = saved,
         None => layouts.push(saved),
     }
@@ -95,6 +118,189 @@ pub fn save(
         )
     })?;
     Ok(layouts)
+}
+
+// ------------------------------------------------------------------------------------------
+// A layout that comes from outside the page (an agent's proposal)
+// ------------------------------------------------------------------------------------------
+
+/// How deep the JSON of a layouts file may nest (the page's `MAX_JSON_DEPTH` in `layoutFile.ts`).
+pub const MAX_FILE_JSON_DEPTH: usize = 48;
+/// The most parts and levels of a workspace tree the page reads (`WORKSPACE_MAX_NODES` and
+/// `WORKSPACE_MAX_DEPTH` in `layoutFile.ts`).
+pub const WORKSPACE_MAX_NODES: usize = 120;
+pub const WORKSPACE_MAX_DEPTH: usize = 10;
+/// The newest layout format this desk reads (`LAYOUT_VERSION` in `layouts.ts`).
+pub const LAYOUT_VERSION: u64 = 2;
+
+fn utf8_len(value: &Value) -> usize {
+    value.to_string().len()
+}
+
+/// The nesting of a JSON value as `jsonDepth` counts the brackets of a text: an object or a list
+/// is one level more than its deepest member, and `{}` is one level.
+fn json_depth(value: &Value) -> usize {
+    let mut deepest = 0;
+    let mut todo: Vec<(&Value, usize)> = vec![(value, 0)];
+    while let Some((value, level)) = todo.pop() {
+        match value {
+            Value::Object(map) => {
+                deepest = deepest.max(level + 1);
+                todo.extend(map.values().map(|v| (v, level + 1)));
+            }
+            Value::Array(items) => {
+                deepest = deepest.max(level + 1);
+                todo.extend(items.iter().map(|v| (v, level + 1)));
+            }
+            _ => {}
+        }
+    }
+    deepest
+}
+
+/// The reason a layout's name would be refused on an import, `None` when it is fine: the page's
+/// `nameProblem` (`layouts.ts`), in its words.
+pub fn name_problem(name: &str) -> Option<String> {
+    let clean = name.trim_matches(|c: char| c.is_whitespace() || c == '\u{feff}');
+    if clean.is_empty() {
+        return Some("give the layout a name".into());
+    }
+    if clean.chars().count() > MAX_NAME_CHARS {
+        return Some(format!(
+            "a layout's name is at most {MAX_NAME_CHARS} characters"
+        ));
+    }
+    if clean.chars().any(char::is_control) {
+        return Some("a layout's name has no control characters".into());
+    }
+    None
+}
+
+/// Whether a stored tree has more parts or levels than the page reads: how `treeSize` and
+/// `workspaceReport` (`layoutFile.ts`) look at it, down to the order the tree is walked in, so a
+/// tree that is too big in two ways is refused for the same one.
+fn workspace_problem(root: &Value) -> Option<String> {
+    let (mut nodes, mut depth) = (0usize, 0usize);
+    let mut todo: Vec<(&Value, usize)> = vec![(root, 0)];
+    while let Some((node, level)) = todo.pop() {
+        let Some(map) = node.as_object() else {
+            continue;
+        };
+        nodes += 1;
+        depth = depth.max(level);
+        if nodes > WORKSPACE_MAX_NODES || level > WORKSPACE_MAX_DEPTH {
+            break;
+        }
+        if map.get("type").and_then(Value::as_str) == Some("split") {
+            if let Some(children) = map.get("children").and_then(Value::as_array) {
+                todo.extend(children.iter().map(|child| (child, level + 1)));
+            }
+        }
+    }
+    if nodes > WORKSPACE_MAX_NODES {
+        return Some(format!(
+            "its workspace has more than {WORKSPACE_MAX_NODES} parts"
+        ));
+    }
+    if depth > WORKSPACE_MAX_DEPTH {
+        return Some(format!(
+            "its workspace nests deeper than {WORKSPACE_MAX_DEPTH} levels"
+        ));
+    }
+    None
+}
+
+/// Why a layout that comes from outside would be refused as an entry of a layouts file on the
+/// page's import (`readImport` and `fileLayout` in `layoutFile.ts`), in the page's words; `Ok`
+/// when the page would take it. This is the part of the import that refuses; what the page then
+/// leaves out of a layout it takes (a panel of a kind it does not have, script code) it leaves out
+/// again when a person applies the layout. `name` is the entry's name: none when the caller makes
+/// the name itself. The cases both sides must agree on are `testdata/layout_proposal_cases.json`,
+/// which this file's tests and `ui/tests/v123-look-proposals.test.mjs` both run.
+pub fn check_import(name: Option<&str>, layout: &Value) -> Result<(), String> {
+    // the file the entry would travel in: {"kerf_layouts", "layouts": [{"name", "layout"}]}
+    if 3 + json_depth(layout) > MAX_FILE_JSON_DEPTH {
+        return Err(format!(
+            "this file nests deeper than {MAX_FILE_JSON_DEPTH} levels: it is not a KERF layouts file"
+        ));
+    }
+    if let Some(problem) = name.and_then(name_problem) {
+        return Err(problem);
+    }
+    let Some(map) = layout.as_object() else {
+        return Err("it holds no layout object".into());
+    };
+    let size = utf8_len(layout);
+    if size > MAX_LAYOUT_BYTES {
+        return Err(format!(
+            "this layout is {size} bytes; a layout holds at most {MAX_LAYOUT_BYTES}"
+        ));
+    }
+    let version = map
+        .get("v")
+        .and_then(Value::as_f64)
+        .filter(|v| v.is_finite() && v.fract() == 0.0 && *v >= 1.0);
+    let Some(version) = version else {
+        return Err("this layout has no version".into());
+    };
+    if version > LAYOUT_VERSION as f64 {
+        let shown = if version < 1e15 {
+            format!("{version:.0}")
+        } else {
+            format!("{version}")
+        };
+        return Err(format!(
+            "this layout was saved by a newer KERF (format {shown}); this one reads format {LAYOUT_VERSION}"
+        ));
+    }
+    if version >= 2.0 {
+        if let Some(workspace) = map.get("workspace").and_then(Value::as_object) {
+            if let Some(root) = workspace.get("root").filter(|r| !r.is_null()) {
+                if let Some(problem) = workspace_problem(root) {
+                    return Err(problem);
+                }
+            }
+        }
+    }
+    Ok(())
+}
+
+/// The layout as a person's apply will take it into the page: a layout of a file never brings
+/// script code, so the scripts a chart holds are taken out (`fileLayout` does the same with
+/// `scripts: "drop"`).
+pub fn without_scripts(layout: &Value) -> Value {
+    let mut out = layout.clone();
+    if let Some(charts) = out.get_mut("charts").and_then(Value::as_object_mut) {
+        charts.remove("scripts");
+    }
+    out
+}
+
+/// The panels a version 2 layout puts on screen, by kind, as its workspace names them: what the
+/// notice lists before the page has read the layout itself. Plain names only (`a-z`, digits and
+/// hyphens, at most 24 characters), in the order of the panels' ids.
+pub fn panel_kinds(layout: &Value) -> Vec<String> {
+    let Some(panels) = layout
+        .get("workspace")
+        .and_then(|w| w.get("panels"))
+        .and_then(Value::as_object)
+    else {
+        return Vec::new();
+    };
+    let plain = |kind: &str| {
+        !kind.is_empty()
+            && kind.len() <= 24
+            && kind
+                .bytes()
+                .all(|b| b.is_ascii_lowercase() || b.is_ascii_digit() || b == b'-')
+    };
+    panels
+        .values()
+        .filter_map(|panel| panel.get("kind").and_then(Value::as_str))
+        .filter(|kind| plain(kind))
+        .take(40)
+        .map(str::to_string)
+        .collect()
 }
 
 /// Gives the layout `name` the name `to`. Another layout already called `to` is refused: a
@@ -236,6 +442,109 @@ mod tests {
         // its own name in another case is a rename
         assert_eq!(rename(&dir, "pairs", "PAIRS").unwrap()[1].name, "PAIRS");
         let _ = std::fs::remove_dir_all(dir);
+    }
+
+    fn tree(levels: usize) -> Value {
+        let mut node = json!({ "type": "panel", "id": "leaf" });
+        for _ in 0..levels {
+            node = json!({ "type": "split", "children": [node] });
+        }
+        node
+    }
+
+    /// A layout the fixture names by how it is made (the page's test builds the same ones).
+    fn generated(spec: &Value) -> Value {
+        let n = spec["n"].as_u64().unwrap_or(0) as usize;
+        let levels = spec["levels"].as_u64().unwrap_or(0) as usize;
+        match spec["kind"].as_str().unwrap() {
+            "blob" => json!({ "v": 1, "blob": "x".repeat(n) }),
+            "nest" => {
+                let mut deep = json!([]);
+                for _ in 1..levels {
+                    deep = json!([deep]);
+                }
+                json!({ "v": 1, "deep": deep })
+            }
+            "panels" => {
+                let panels: Vec<Value> = (0..n)
+                    .map(|i| json!({ "type": "panel", "id": format!("p{i}") }))
+                    .collect();
+                json!({ "v": 2, "workspace": { "root": { "type": "split", "children": panels } } })
+            }
+            "tree" => json!({ "v": 2, "workspace": { "root": tree(levels) } }),
+            "tree-v1" => json!({ "v": 1, "workspace": { "root": tree(levels) } }),
+            "wide-and-deep" => {
+                let mut children = vec![tree(11)];
+                children
+                    .extend((0..120).map(|i| json!({ "type": "panel", "id": format!("p{i}") })));
+                json!({ "v": 2, "workspace": { "root": { "type": "split", "children": children } } })
+            }
+            other => panic!("no such generator {other}"),
+        }
+    }
+
+    /// What the page's import refuses a layout for, and what it takes: the cases the page's own
+    /// test runs against `readImport` (`ui/tests/v123-look-proposals.test.mjs`), so the two
+    /// cannot drift apart without one of them failing.
+    #[test]
+    fn a_layout_from_outside_is_refused_for_what_the_page_import_refuses() {
+        let cases: Value =
+            serde_json::from_str(include_str!("testdata/layout_proposal_cases.json")).unwrap();
+        let cases = cases["cases"].as_array().unwrap();
+        assert!(cases.len() >= 25);
+        for case in cases {
+            let id = case["id"].as_str().unwrap();
+            let layout = match case.get("layout_gen") {
+                Some(spec) => generated(spec),
+                None => case["layout"].clone(),
+            };
+            let name = case["name"].as_str();
+            let answer = check_import(name, &layout);
+            match case["expect"].as_str().unwrap() {
+                "ok" => assert_eq!(answer, Ok(()), "{id}"),
+                _ => assert_eq!(
+                    answer,
+                    Err(case["reason"].as_str().unwrap().to_string()),
+                    "{id}"
+                ),
+            }
+        }
+    }
+
+    #[test]
+    fn a_proposed_layout_is_saved_new_and_never_over_another() {
+        let dir = folder();
+        save(&dir, "Mine", json!({ "v": 1, "tab": "radar" }), 1).unwrap();
+        let err = save_new(&dir, " mine ", json!({ "v": 1 }), 2).unwrap_err();
+        assert!(err.contains("already called"), "{err}");
+        assert_eq!(load(&dir).0[0].layout["tab"], "radar");
+        let all = save_new(&dir, "Theirs", json!({ "v": 2 }), 3).unwrap();
+        assert_eq!(all.len(), 2);
+        // the same limits as every save
+        assert!(save_new(&dir, "", json!({ "v": 1 }), 4).is_err());
+        assert!(save_new(&dir, "list", json!([1]), 4).is_err());
+        let _ = std::fs::remove_dir_all(dir);
+    }
+
+    #[test]
+    fn script_code_is_taken_out_and_the_panels_are_listed_by_plain_kinds() {
+        let layout = json!({
+            "v": 2,
+            "charts": { "layout": "2", "scripts": [[{ "name": "x" }]] },
+            "workspace": { "panels": {
+                "a": { "kind": "chart" }, "b": { "kind": "order" },
+                "c": { "kind": "<script>" }, "d": { "kind": 5 }, "e": {}
+            } }
+        });
+        let clean = without_scripts(&layout);
+        assert!(clean["charts"].get("scripts").is_none());
+        assert_eq!(clean["charts"]["layout"], "2");
+        assert_eq!(
+            layout["charts"]["scripts"][0][0]["name"], "x",
+            "the original is not touched"
+        );
+        assert_eq!(panel_kinds(&layout), ["chart", "order"]);
+        assert!(panel_kinds(&json!({ "v": 1 })).is_empty());
     }
 
     #[test]

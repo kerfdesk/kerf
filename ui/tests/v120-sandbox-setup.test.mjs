@@ -121,7 +121,7 @@ for (const size of SIZES) {
     await desk.page.click(() => document.querySelectorAll('[data-setup-control="network"] button')[2]);
     await desk.run(2);
     assert.deepEqual(await desk.requests("/api/session"), [], "no request for a network, none for SANDBOX");
-    assert.equal(await desk.exists("[aria-modal=true]"), false, "no 'switch to mainnet' question either");
+    assert.equal(await desk.exists("[aria-modal=true]:not([data-setup-panel])"), false, "no 'switch to mainnet' question either");
     await desk.probe(`${at} · Setup, Account & Mode on the sandbox`, "[data-setup]");
     await shot(`e-${at}-17-setup-sandbox-network`);
     assert.deepEqual(errors(), [], "no console error");

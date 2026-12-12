@@ -461,7 +461,8 @@ test("every label in `backquotes` in a card is a label, a command or a name that
   };
   walk(path.join(REPO, "ui/src"), (name) => /\.(ts|tsx)$/.test(name));
   walk(path.join(REPO, "crates"), (name) => name.endsWith(".rs"));
-  for (const extra of ["README.md", "Dockerfile.headless", "docs/reproducible-build.md", "docs/extensions.md", ".github/workflows/release.yml"]) files.push(path.join(REPO, extra));
+  // the README is a short page now: the words of the desk's features are in the documents of docs/ (all of them are read)
+  for (const extra of ["README.md", "Dockerfile.headless", ".github/workflows/release.yml", ...readdirSync(path.join(REPO, "docs")).filter((name) => name.endsWith(".md")).map((name) => `docs/${name}`)]) files.push(path.join(REPO, extra));
   // the page's own words in the sources differ in small ways: &amp; for &, case set by CSS (ORDER ENTRY), spaces
   const norm = (text) => text.replace(/&amp;/g, "&").replace(/ /g, " ").replace(/\s+/g, " ").toLowerCase();
   const corpus = norm(files.map((file) => readFileSync(file, "utf8")).join("\n"));
@@ -499,14 +500,14 @@ test("the Tilt Guard card: the room that is left is a row of Desk Health & Guard
   assert.ok(health.includes('tiltRoom.tone !== "calm"'), "the chip comes into the bar only from amber");
 });
 
-test("the list of the rest: grouped rows that open by keyboard, 14 cards in four groups", { skip, timeout: 120_000 }, async () => {
+test("the list of the rest: grouped rows that open by keyboard, 16 cards in four groups", { skip, timeout: 120_000 }, async () => {
   await visit(1440, 900);
   const groups = await page.evaluate(() => [...document.querySelectorAll("[data-cap-group]")].map((g) => ({ id: g.dataset.capGroup, rows: g.querySelectorAll("[data-cap-row]").length, title: g.querySelector("h3").firstChild.textContent.trim() })));
   assert.deepEqual(
     groups.map((g) => g.id),
     ["orders", "chart", "workspace", "automation"],
   );
-  assert.equal(groups.reduce((n, g) => n + g.rows, 0), 14);
+  assert.equal(groups.reduce((n, g) => n + g.rows, 0), 16);
   assert.ok(groups.every((g) => g.rows >= 2), "no group of one");
   // a row opens by Enter and shows what the card said
   assert.ok(await page.evaluate(() => (document.querySelector("[data-cap-row] > summary").focus(), document.activeElement.tagName === "SUMMARY")));

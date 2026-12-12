@@ -32,6 +32,7 @@ import { cockpitPref } from "../deskPrefs";
 import { showsPerpPulse } from "../cockpit";
 import { LeverageButton } from "./LeverageButton";
 import { LinkChip } from "./LinkChip";
+import { MarketText } from "./MarketText";
 import { useLinkedCoin } from "../linkStore";
 import { PerpPulse } from "./PerpPulse";
 import { PlanBox, PlanFields, SizeModeSwitch } from "./PlanFields";
@@ -78,7 +79,7 @@ const PHASE_TONE: Record<string, string> = {
 /** The control a finished task's folded line ends with: unfolds the details (the same switch as the + of its header, which is the − that folds them again). */
 function DetailsButton(props: { onClick: () => void }) {
   return (
-    <button type="button" className="btn btn-ghost px-1.5 py-0 text-2xs normal-case tracking-normal" aria-expanded={false} data-after-order-toggle title="Show the order feed and the details of this task" onClick={props.onClick}>
+    <button type="button" className="btn btn-ghost px-1.5 py-0 text-read normal-case tracking-normal" aria-expanded={false} data-after-order-toggle title="Show the order feed and the details of this task" onClick={props.onClick}>
       Details
     </button>
   );
@@ -98,14 +99,14 @@ function SavingsWidget(props: { chase: Chase; compact?: boolean }) {
       benchmark="arrival"
       figures={{ feeUsd: s.fee_saved_usd, priceUsd: s.price_saved_usd, netUsd: s.saved_usd, netBps: s.saved_bps, filledUsd: filled ? s.filled_usd : 0 }}
       right={
-        <span className="num text-2xs text-fg-faint">
+        <span className="num text-read text-fg-faint">
           benchmark {fmtPx(s.benchmark_px)}
           {!s.benchmark_complete && " (thin book)"}
         </span>
       }
       footer={
         <>
-          <div className="num mt-1.5 grid grid-cols-2 gap-2 text-2xs text-fg-dim">
+          <div className="num mt-1.5 grid grid-cols-2 gap-2 text-read text-fg-dim">
             <span>
               vwap <span className="text-fg">{fmtPx(s.fill_vwap)}</span>
             </span>
@@ -113,7 +114,7 @@ function SavingsWidget(props: { chase: Chase; compact?: boolean }) {
               builder <span className="text-fg">{fmtUsd(s.builder_fee_usd, 3)}</span>
             </span>
           </div>
-          <div className="num mt-1 text-2xs text-fg-faint">
+          <div className="num mt-1 text-read text-fg-faint">
             taker {fmtBps(s.taker_fee_bps, 2)} vs maker {fmtBps(s.maker_fee_bps, 2)} + builder {fmtBps(s.builder_fee_bps, 2)} - net of the builder fee
           </div>
         </>
@@ -124,12 +125,12 @@ function SavingsWidget(props: { chase: Chase; compact?: boolean }) {
 
 export function ShieldLine(props: { chase: Chase; now: number }) {
   const { shield } = props.chase;
-  if (!shield.enabled) return <div className="text-2xs text-fg-faint">Anti-Snipe Shield off</div>;
+  if (!shield.enabled) return <div className="text-read text-fg-faint">Anti-Snipe Shield off</div>;
   const s = shield.stats;
   const active = shield.active_until_ms != null && shield.active_until_ms > props.now;
   const avg = s.verdicts > 0 ? s.adverse_bps_sum / s.verdicts : null;
   return (
-    <div className={cx("num flex flex-wrap items-baseline gap-x-3 rounded-ctl border px-2 py-1 text-2xs", active ? "border-amber/60 bg-amber/10" : "border-line bg-ink-900")}>
+    <div className={cx("num flex flex-wrap items-baseline gap-x-3 rounded-ctl border px-2 py-1 text-read", active ? "border-amber/60 bg-amber/10" : "border-line bg-ink-900")}>
       <span className={cx("font-bold uppercase tracking-wider", active ? "text-amber" : "text-fg-dim")}>
         {active ? "▲ Anti-Snipe: retreated" : "Anti-Snipe armed"}
       </span>
@@ -168,7 +169,7 @@ export function ToxicityLine(props: { chase: Chase; now: number }) {
   const badge = toxicityBadge(toxicity, props.now);
   if (!toxicity || !badge) return null;
   return (
-    <div data-toxicity-line className={cx("num flex flex-wrap items-baseline gap-x-3 rounded-ctl border px-2 py-1 text-2xs", badge.tone === "active" ? "border-amber/60 bg-amber/10" : "border-line bg-ink-900")} title={TOXICITY_HELP}>
+    <div data-toxicity-line className={cx("num flex flex-wrap items-baseline gap-x-3 rounded-ctl border px-2 py-1 text-read", badge.tone === "active" ? "border-amber/60 bg-amber/10" : "border-line bg-ink-900")} title={TOXICITY_HELP}>
       <span className={cx("font-bold uppercase tracking-wider", badge.tone === "active" ? "text-amber" : "text-fg-dim")}>toxicity guard {badge.label.toLowerCase()}</span>
       <span className="text-fg-dim">{toxicityReadings(toxicity)}</span>
       <span className="text-fg-faint">{toxicityStatsText(toxicity)}</span>
@@ -195,13 +196,13 @@ function ChasingStrip(props: { chase: Chase; szd: number | undefined; pxMax?: nu
     <div
       data-chase-strip={chase.id}
       data-chasing-px={strip.px ?? ""}
-      className="num block truncate border-b border-line bg-ink-900 px-3 py-0 text-2xs leading-[18px] text-fg-dim"
+      className="num block truncate border-b border-line bg-ink-900 px-3 py-0 text-read leading-[18px] text-fg-dim"
       title={`${strip.label}: a post-only order that follows the best ${chase.is_buy ? "bid" : "ask"} and pays the maker fee.\nSaving vs taker so far: the core's figure for what has filled, price and fees against crossing the spread at arrival.\nIf fully filled: that, plus the fee edge of ${fmtFixed(strip.edgeBps, 2)} bps (taker minus maker and builder, this task's rates) on the size still to fill at the resting price.`}
     >
-      <span data-chasing-tag={chase.is_buy ? "bid" : "ask"} className={cx("chasing-tag mr-1 border px-1 font-sans text-[9px] font-bold uppercase leading-[14px] tracking-[0.1em]", chase.is_buy ? "border-bid/60 bg-bid/15 text-bid" : "border-ask/60 bg-ask/15 text-ask")}>
+      <span data-chasing-tag={chase.is_buy ? "bid" : "ask"} className={cx("chasing-tag mr-1 border px-1 font-sans text-caption font-bold uppercase leading-[14px] tracking-[0.1em]", chase.is_buy ? "border-bid/60 bg-bid/15 text-bid" : "border-ask/60 bg-ask/15 text-ask")}>
         {strip.label}
       </span>{" "}
-      {px ? <span className="text-xs font-semibold text-fg-strong">{px}</span> : <span className="text-fg-faint">no order on the book right now</span>}
+      {px ? <span className="text-read font-semibold text-fg-strong">{px}</span> : <span className="text-fg-faint">no order on the book right now</span>}
       {/* one line: what does not fit is cut with an ellipsis, and the whole of it is in the tooltip */}
       <span>
         {" "}
@@ -241,10 +242,10 @@ function ChaseCard(props: { chase: Chase; paper: boolean; now: number }) {
       {/* wraps in a narrow column (1080p at 150 %): Cancel never ends up past the card's edge */}
       <div className="panel-hd min-h-[24px] flex-wrap gap-y-1 py-0">
         <span className={cx("chip", chase.is_buy ? "border-bid/60 text-bid" : "border-ask/60 text-ask")}>{chase.is_buy ? "buy" : "sell"}</span>
-        <span className="num text-sm font-semibold text-fg-strong" title={name !== chase.coin ? chase.coin : undefined}>
+        <span className="num text-value font-semibold text-fg-strong" title={name !== chase.coin ? chase.coin : undefined}>
           {name}
         </span>
-        <span className="num whitespace-nowrap text-xs text-fg-dim">
+        <span className="num whitespace-nowrap text-read text-fg-dim">
           {chase.filled_sz} / {chase.total_sz}
         </span>
         <span className={cx("chip min-w-[76px] justify-center", PHASE_TONE[chase.phase] ?? "border-line text-fg-dim")}>
@@ -253,7 +254,7 @@ function ChaseCard(props: { chase: Chase; paper: boolean; now: number }) {
         </span>
         {active && <ToxicityChip chase={chase} now={props.now} />}
         {chase.resting_px && (
-          <span className="num whitespace-nowrap text-xs text-fg">
+          <span className="num whitespace-nowrap text-read text-fg">
             {chase.resting_sz} @ <span className="text-fg">{chase.resting_px}</span>
           </span>
         )}
@@ -271,7 +272,7 @@ function ChaseCard(props: { chase: Chase; paper: boolean; now: number }) {
         <PlacementBadge info={placementOfTask("maker")} />
         {/* one unit, so a narrow card wraps it whole onto a second line */}
         <span className="ml-auto flex items-center gap-2">
-          <span className="num whitespace-nowrap text-2xs text-fg-faint">
+          <span className="num whitespace-nowrap text-read text-fg-faint">
             #{chase.id} · {fmtDuration(elapsed)}
           </span>
           <button className="btn btn-ghost w-7 shrink-0 px-0 py-0.5" onClick={toggle} title={open ? "Collapse" : "Expand"} aria-expanded={open}>
@@ -320,7 +321,7 @@ function ChaseCard(props: { chase: Chase; paper: boolean; now: number }) {
             <SavingsWidget chase={chase} />
             <ShieldLine chase={chase} now={props.now} />
             <ToxicityLine chase={chase} now={props.now} />
-            <div className="num grid grid-cols-4 gap-2 text-2xs text-fg-dim">
+            <div className="num grid grid-cols-4 gap-2 text-read text-fg-dim">
               <span>
                 requotes <span className="text-fg">{chase.stats.requotes}</span>
               </span>
@@ -352,9 +353,9 @@ function ChaseCard(props: { chase: Chase; paper: boolean; now: number }) {
                 mode <span className="text-fg">{repriceLabel(chase)}</span>
               </span>
             </div>
-            {chase.reason && <div className={cx("whitespace-pre-line text-xs", chase.outcome === "failed" ? "text-ask" : "text-fg-dim")}>{explain(chase.reason)}</div>}
+            {chase.reason && <div className={cx("whitespace-pre-line text-read", chase.outcome === "failed" ? "text-ask" : "text-fg-dim")}>{explain(chase.reason)}</div>}
             {chase.builder_lost_on_modify && (
-              <div className="border border-amber/40 bg-amber/10 px-2 py-1 text-2xs text-amber">A fill after batchModify carried no builder fee - switched to cancel + replace.</div>
+              <div className="border border-amber/40 bg-amber/10 px-2 py-1 text-read text-amber">A fill after batchModify carried no builder fee - switched to cancel + replace.</div>
             )}
             <ErrorLine message={error} />
           </div>
@@ -381,7 +382,7 @@ function RouterCard(props: { router: RouterSnapshot; paper: boolean; now: number
       <div className="panel-hd min-h-[28px] flex-wrap gap-y-1 py-0.5">
         <span className="panel-title">Smart Maker · Split</span>
         <span className={cx("chip", router.is_buy ? "border-bid/60 text-bid" : "border-ask/60 text-ask")}>{router.is_buy ? "buy" : "sell"}</span>
-        <span className="num whitespace-nowrap text-sm font-semibold text-fg-strong">{router.coins.join(" + ")}</span>
+        <span className="num whitespace-nowrap text-value font-semibold text-fg-strong">{router.coins.join(" + ")}</span>
         <span className={cx("chip min-w-[76px] justify-center whitespace-nowrap", ROUTE_TONE[router.phase] ?? "border-line text-fg-dim")}>
           {router.phase === "working" && <span className="pulse h-1.5 w-1.5 rounded-full bg-fg-strong" />}
           {router.phase}
@@ -389,7 +390,7 @@ function RouterCard(props: { router: RouterSnapshot; paper: boolean; now: number
         <PlacementBadge info={placementOfTask("split")} />
         {/* one unit, so a narrow card wraps it whole onto a second line */}
         <span className="ml-auto flex items-center gap-2">
-          <span className="num whitespace-nowrap text-2xs text-fg-faint">
+          <span className="num whitespace-nowrap text-read text-fg-faint">
             #{router.id} · {fmtDuration((router.finished_ms ?? props.now) - router.started_ms)}
           </span>
           <button className="btn btn-ghost w-7 shrink-0 px-0 py-0.5" onClick={toggle} title={open ? "Collapse" : "Expand"} aria-expanded={open}>
@@ -412,7 +413,7 @@ function RouterCard(props: { router: RouterSnapshot; paper: boolean; now: number
       </div>
       {/* folded, working or finished: what it has filled, on one line */}
       {!open && (
-        <div className="num flex flex-wrap items-baseline gap-x-4 gap-y-0.5 px-3 py-1 text-2xs text-fg-dim" data-after-order-line>
+        <div className="num flex flex-wrap items-baseline gap-x-4 gap-y-0.5 px-3 py-1 text-read text-fg-dim" data-after-order-line>
           <span>
             filled{" "}
             <span className="text-fg">
@@ -433,7 +434,7 @@ function RouterCard(props: { router: RouterSnapshot; paper: boolean; now: number
       {open && (
         <div className="task-grid grid grid-cols-[minmax(0,5fr)_minmax(0,6fr)] gap-3 p-3">
           <div className="space-y-2">
-            <div className="num grid grid-cols-2 gap-x-3 gap-y-0.5 text-2xs text-fg-dim">
+            <div className="num grid grid-cols-2 gap-x-3 gap-y-0.5 text-read text-fg-dim">
               <span>
                 filled{" "}
                 <span className="text-fg">
@@ -452,7 +453,7 @@ function RouterCard(props: { router: RouterSnapshot; paper: boolean; now: number
               </span>
             </div>
             <VenueRows router={router} szd={szd} />
-            {router.reason && <div className={cx("whitespace-pre-line text-xs", router.outcome === "failed" ? "text-ask" : "text-fg-dim")}>{explain(router.reason)}</div>}
+            {router.reason && <div className={cx("whitespace-pre-line text-read", router.outcome === "failed" ? "text-ask" : "text-fg-dim")}>{explain(router.reason)}</div>}
             <ErrorLine message={error} />
           </div>
           <div className="rounded-ctl border border-line bg-ink-900">
@@ -521,9 +522,9 @@ function useImpact(coin: string, isBuy: boolean, usd: number) {
 function ImpactBox(props: { impact: Impact | null; error: string; szd: number; pxMax?: number; usd: number; onSize: (usd: number) => void }) {
   const { impact } = props;
   const chips = (
-    <span className="seg-group grid-flow-col">
+    <span className="seg-group seg-group-sm grid-flow-col">
       {IMPACT_SIZES.map(([label, usd]) => (
-        <button key={label} type="button" aria-pressed={props.usd === usd} onClick={() => props.onSize(usd)} className={cx("seg num px-1.5 py-0", props.usd === usd && "seg-on")} title={`See the impact of a ${label} market order`}>
+        <button key={label} type="button" aria-pressed={props.usd === usd} onClick={() => props.onSize(usd)} className={cx("seg num px-1", props.usd === usd && "seg-on")} title={`See the impact of a ${label} market order`}>
           {label}
         </button>
       ))}
@@ -532,9 +533,9 @@ function ImpactBox(props: { impact: Impact | null; error: string; szd: number; p
   if (!impact) {
     return (
       // as tall as the answer it waits for: nothing under it moves when the answer comes
-      <div data-book-impact="waiting" className="h-[64px] space-y-1 overflow-hidden rounded-ctl border border-line bg-ink-900 px-2 py-1.5 text-2xs text-fg-faint">
-        <div className="flex items-center justify-between gap-2">
-          <span className="label whitespace-nowrap">Book impact</span>
+      <div data-book-impact="waiting" className="h-[64px] space-y-1 overflow-hidden rounded-ctl border border-line bg-ink-900 px-2 py-1 text-read text-fg-faint">
+        <div className="flex items-center justify-between gap-1.5">
+          <span className="label min-w-0 truncate" title="Book impact">Book impact</span>
           {chips}
         </div>
         <div className="truncate" title={props.error || undefined}>
@@ -545,9 +546,9 @@ function ImpactBox(props: { impact: Impact | null; error: string; szd: number; p
   }
   const detail = `Market ${impact.is_buy ? "buy" : "sell"} ${fmtSizeUsd(impact.notional_usd)}: sweep VWAP ${fmtTickPx(impact.sweep_vwap, props.szd, props.pxMax)} over ${impact.sweep_levels} level${impact.sweep_levels === 1 ? "" : "s"}, touch ${fmtUsd(impact.touch_usd, 0)}.\nMarket taker cost ${fmtUsd(impact.taker_cost_usd)} (+${impact.taker_fee_bps.toFixed(2)} bps fee) · Smart Maker cost ${fmtUsd(impact.maker_cost_usd)} (+${(impact.maker_fee_bps + impact.builder_fee_bps).toFixed(2)} bps maker + builder).`;
   return (
-    <div data-book-impact="fresh" className="num h-[64px] overflow-hidden rounded-ctl border border-line bg-ink-900 px-2 py-1.5 text-2xs" title={detail}>
-      <div className="flex items-center justify-between gap-2">
-        <span className="label whitespace-nowrap">Book impact</span>
+    <div data-book-impact="fresh" className="num h-[64px] overflow-hidden rounded-ctl border border-line bg-ink-900 px-2 py-1 text-read" title={detail}>
+      <div className="flex items-center justify-between gap-1.5">
+        <span className="label min-w-0 truncate" title="Book impact">Book impact</span>
         {chips}
       </div>
       <div className="mt-1 flex items-baseline justify-between gap-2 text-fg-dim">
@@ -782,7 +783,7 @@ function ReadyCard(props: { preview: ReadyPreview; paper: boolean; /** the one l
           {leverageWords} · {fees}
         </Truncated>
         {/* the word a finished task's folded line ends with: a second "+" would stand next to "+1 earlier finished task" */}
-        <button type="button" className="btn btn-ghost shrink-0 px-1.5 py-0 text-2xs normal-case tracking-normal" aria-expanded={false} title="Show the whole summary: what the form would start, its fees and its protection" data-ready-toggle onClick={() => readyCardPref.set("open")}>
+        <button type="button" className="btn btn-sm btn-ghost shrink-0 px-1.5 text-read normal-case tracking-normal" aria-expanded={false} title="Show the whole summary: what the form would start, its fees and its protection" data-ready-toggle onClick={() => readyCardPref.set("open")}>
           Details
         </button>
       </span>
@@ -792,7 +793,7 @@ function ReadyCard(props: { preview: ReadyPreview; paper: boolean; /** the one l
     <section className="panel shrink-0">
       <div className="panel-hd">
         <span className="panel-title">Ready to execute</span>
-        <span className="text-2xs text-fg-faint">no task running yet</span>
+        <span className="text-read text-fg-faint">no task running yet</span>
         <span className="flex-1" />
         <button type="button" className="btn btn-ghost w-7 shrink-0 px-0" aria-expanded aria-label="Fold the summary of the order" title="Fold the summary into one line under the task cards" data-ready-toggle onClick={() => readyCardPref.set("compact")}>
           −
@@ -800,7 +801,7 @@ function ReadyCard(props: { preview: ReadyPreview; paper: boolean; /** the one l
         {props.paper && <span className="chip border-line text-fg-dim">paper</span>}
       </div>
       <div className="px-3 py-2.5" data-ready-card>
-        <div className="min-w-0 space-y-1.5 text-xs">
+        <div className="min-w-0 space-y-1.5 text-read">
           <div className="flex min-w-0 items-baseline gap-2">
             <span className="label w-16 shrink-0">Order</span>
             <Truncated className="min-w-0 flex-1 text-fg" title={p.mode === "entry" ? (exchangeTrigger ? "Breakout entry: set the level on the left. Its trigger rests on Hyperliquid." : "Breakout entry: set the level on the left. Nothing rests on the exchange before the cross.") : undefined}>
@@ -869,7 +870,40 @@ function ReadyCard(props: { preview: ReadyPreview; paper: boolean; /** the one l
 
 // The working tasks (right column). The only part of this tab that follows the 4 Hz state
 // stream; the form on the left re-renders on its own inputs only.
-function WorkingList(props: { paper: boolean; preview: ReadyPreview; share?: number }) {
+/** What the "+N more tasks" row under the box costs: its 24 px, the 8 px under it and the column's gap. */
+const TASK_ROW_PX = 36;
+
+/** What the task box leaves the form of a workspace ticket before it takes any room (the form shrinks below it only when the frame cannot hold the head, the tasks' row and the foot as well). */
+const TICKET_FORM_FLOOR_PX = 132;
+
+/** The ticket's form needs this much of its own height before the tasks get any: down to the bottom of the Size field (the last field of the Amount group), as the form is scrolled to now. */
+function sizeFieldNeed(column: HTMLElement): number {
+  const form = column.querySelector<HTMLElement>("[data-ticket-form]");
+  // The Amount group is the Size field and the rows that belong to it (its quick sizes, the way the size is given, a note on how it fits): a row of it is whole or not shown, so the form
+  // needs the whole group, not the Size field alone (it needed the field only, and the Notional row under it stood half behind the cards at 1280x720). Below the group the form's lower
+  // edge fades over `--k-form-fade` (src/index.css): the group ends above it.
+  const group = form?.querySelector<HTMLElement>('[data-ticket-group="size"]');
+  if (!form || !group) return 0;
+  const fade = parseFloat(getComputedStyle(form).getPropertyValue("--k-form-fade")) || 0;
+  return Math.ceil(group.getBoundingClientRect().bottom - form.getBoundingClientRect().top + form.scrollTop + fade);
+}
+
+/**
+ * The least the form of a workspace ticket may be given for the tasks: what shows its Size field whole when the form is scrolled to it (the field, the padding above it and the
+ * fade under it). Under it the tasks are not drawn in the ticket at all (TaskBox "gone"): they are listed in the strip beside the chart and in the bottom panel, and the form keeps
+ * every pixel the frame has for the Size field and the BUY / SELL button. A form with no Size field (the other four order types) keeps its floor.
+ */
+function formLeast(column: HTMLElement): number {
+  const form = column.querySelector<HTMLElement>("[data-ticket-form]");
+  const fields = form?.querySelectorAll<HTMLElement>('[data-ticket-group="size"] [data-field]');
+  const field = fields && fields.length > 0 ? fields[fields.length - 1] : null;
+  if (!form || !field) return TICKET_FORM_FLOOR_PX;
+  const style = getComputedStyle(form);
+  const fade = parseFloat(style.getPropertyValue("--k-form-fade")) || 0;
+  return Math.ceil(field.getBoundingClientRect().height + (parseFloat(style.paddingTop) || 0) + fade);
+}
+
+function WorkingList(props: { paper: boolean; preview: ReadyPreview; share?: number; /** the ticket of a workspace panel: the box gives way to the Size field (see TaskBox) */ keep?: boolean; /** margin classes of what the list draws (the box, its "+N more" row and the fold's line), for a list that stands inside a card (the ticket of a workspace panel) */ edge?: string }) {
   const chases = useStore((s) => s.state?.chases) ?? [];
   const routers = useStore((s) => s.state?.routers) ?? [];
   const twaps = useStore((s) => s.state?.twaps) ?? [];
@@ -928,7 +962,7 @@ function WorkingList(props: { paper: boolean; preview: ReadyPreview; share?: num
   const fold = (
     <>
       {(plan.fold || readyLine) && (
-        <div className="panel flex min-h-[26px] shrink-0 flex-wrap items-center gap-x-3 gap-y-0.5 px-3 py-0.5 text-2xs text-fg-dim" data-task-line data-task-fold={plan.fold ? (showAll ? "open" : "closed") : undefined}>
+        <div className={cx("panel flex min-h-[26px] shrink-0 flex-wrap items-center gap-x-3 gap-y-0.5 px-3 text-read text-fg-dim", props.edge)} data-task-line data-task-fold={plan.fold ? (showAll ? "open" : "closed") : undefined}>
           {readyLine && <ReadyCard preview={props.preview} paper={props.paper} line />}
           {plan.fold && (
             <>
@@ -943,7 +977,7 @@ function WorkingList(props: { paper: boolean; preview: ReadyPreview; share?: num
               <span className="ml-auto flex items-center gap-2">
                 <button
                   type="button"
-                  className="btn btn-ghost py-0.5"
+                  className="btn btn-sm btn-ghost"
                   aria-expanded={showAll}
                   data-task-fold-toggle
                   title={showAll ? "Fold the finished tasks behind this line again" : "List every finished task here, newest first (each with its Details and its Dismiss)"}
@@ -952,7 +986,7 @@ function WorkingList(props: { paper: boolean; preview: ReadyPreview; share?: num
                   {showAll ? "Hide" : "Show"}
                 </button>
                 {dismissable.length > 0 && (
-                  <ActionButton className="btn-ghost py-0.5" title={dismissable.length === 1 ? "Take the finished task off the list" : `Take all ${dismissable.length} finished tasks off the list`} onError={setError} onClick={dismissAll}>
+                  <ActionButton className="btn-sm btn-ghost" title={dismissable.length === 1 ? "Take the finished task off the list" : `Take all ${dismissable.length} finished tasks off the list`} onError={setError} onClick={dismissAll}>
                     Dismiss all
                   </ActionButton>
                 )}
@@ -965,7 +999,9 @@ function WorkingList(props: { paper: boolean; preview: ReadyPreview; share?: num
   );
   return props.share ? (
     <>
-      <TaskBox share={props.share}>{cards}</TaskBox>
+      <TaskBox share={props.share} edge={props.edge} keep={props.keep ? sizeFieldNeed : undefined} count={plan.working.length + plan.shown.length + (ready && readyOpen ? 1 : 0)}>
+        {cards}
+      </TaskBox>
       {fold}
     </>
   ) : (
@@ -980,10 +1016,18 @@ function WorkingList(props: { paper: boolean; preview: ReadyPreview; share?: num
  * The box of the tasks beside the chart: never taller than `share` of the centre column, and never taller than the room the column has left after the
  * chart's least height, the Perp Pulse and the fold's line (so the column does not scroll for the tasks). When its cards do not fit (a long working task,
  * or the list of finished tasks opened by Show) it scrolls inside itself, and its height is then fitted to whole cards, so that no card is cut by the
- * box's lower edge; every scroll rests with a card at the top (scroll snap).
+ * box's lower edge; every scroll rests with a card at the top (scroll snap). The cards the box does not show are said in a row under it, "+1 more task" (v1.2.3:
+ * a box one card tall said nothing of the second, and showed the top edge of it as a sliver): a click brings the next one up.
  */
-function TaskBox(props: { share: number; children: ReactNode }) {
+function TaskBox(props: { share: number; edge?: string; /** the px the form beside the box needs before anything else (see `sizeFieldNeed`): the ticket of a workspace panel keeps its Size field on screen */ keep?: (column: HTMLElement) => number; /** how many cards the box holds now: a box of one card has no other card to bring up or back to, whatever the last count of the cards out of view says */ count?: number; children: ReactNode }) {
   const ref = useRef<HTMLDivElement>(null);
+  // the cards the box does not show now: below its lower edge, and above its upper one (after a scroll)
+  const [hidden, setHidden] = useState({ below: 0, above: 0 });
+  // the room was short for the form's own need and a whole card with its row: the box stands folded to its row (the cards are one press away) until its person opens it
+  const [folded, setFolded] = useState(false);
+  const [asked, setAsked] = useState(false);
+  // the frame is too short for even the row while the form keeps what shows its Size field: the box and its row are not drawn (the tasks are in the strip and in the bottom panel)
+  const [gone, setGone] = useState(false);
   useLayoutEffect(() => {
     const box = ref.current;
     const column = box?.parentElement;
@@ -991,24 +1035,85 @@ function TaskBox(props: { share: number; children: ReactNode }) {
     let frame = 0;
     // a card came into the box since the last fit
     let fresh = false;
+    const countHidden = () => {
+      const edge = box.getBoundingClientRect();
+      let below = 0;
+      let above = 0;
+      for (const card of box.children) {
+        const at = card.getBoundingClientRect();
+        if (at.top >= edge.bottom - 1) below += 1;
+        else if (at.bottom <= edge.top + 1) above += 1;
+      }
+      setHidden((before) => (before.below === below && before.above === above ? before : { below, above }));
+    };
+    // the room a margin takes (a list that stands inside a card has them; the classic column has none, and a negative one gives nothing back)
+    const margins = (el: HTMLElement) => {
+      const style = getComputedStyle(el);
+      return Math.max(0, parseFloat(style.marginTop) || 0) + Math.max(0, parseFloat(style.marginBottom) || 0);
+    };
     const fit = () => {
-      const cards = ([...box.children] as HTMLElement[]).map((card) => card.offsetHeight);
+      // the box's margin is measured as it is when the box is open, in both states: a folded box has none of its own (set at the end of this fit), and a decision that counted
+      // 8 px more room once it was folded unfolded it again, which with the "+N task" row's room back folded it again: the ticket flipped between the two every half second
+      box.style.marginBottom = "";
+      // measured as it stands, whole: a box that was left out below is measured open and left out again at the end of this fit, all before a frame is drawn
+      box.style.display = "";
+      // the heights as they are (offsetHeight rounds: a card of 75.4 px in a box of 75 had its lower border cut)
+      const cards = ([...box.children] as HTMLElement[]).map((card) => card.getBoundingClientRect().height);
       const gap = parseFloat(getComputedStyle(box).rowGap) || 0;
       // what the column's other things need: the chart (it grows into the room that is left) its least height, the others what they are
       let others = 0;
+      // what the "+N more" row under the box costs while it is on screen (it is in `others`; the decision to fold counts it for the cards there are)
+      let rowCost = 0;
+      // the same without the row, the form at the least that shows its Size field: what is left for the row is what decides whether the tasks are drawn at all
+      let othersLeast = 0;
+      let rowShown = 0;
+      const columnGap = parseFloat(getComputedStyle(column).rowGap) || 0;
+      const need = props.keep ? props.keep(column) : 0;
+      const least = props.keep ? formLeast(column) : 0;
       let shown = cards.length > 0 ? 1 : 0;
       for (const child of column.children as HTMLCollectionOf<HTMLElement>) {
         if (child === box) continue;
         const style = getComputedStyle(child);
         if (style.display === "none") continue;
         shown += 1;
-        others += parseFloat(style.flexGrow) > 0 ? parseFloat(style.minHeight) || 0 : child.offsetHeight;
+        const grows = parseFloat(style.flexGrow) > 0;
+        const isRow = child.matches("[data-task-more]");
+        if (isRow) {
+          rowCost = child.offsetHeight + margins(child) + columnGap;
+          rowShown = 1;
+        }
+        // the form beside the box (it grows) is never less than what it needs to show the Size field
+        others += (grows ? Math.max(parseFloat(style.minHeight) || 0, need, props.keep ? TICKET_FORM_FLOOR_PX : 0) : child.offsetHeight) + margins(child);
+        if (!isRow) othersLeast += (grows ? Math.max(parseFloat(style.minHeight) || 0, least) : child.offsetHeight) + margins(child);
       }
-      const room = column.clientHeight - others - (parseFloat(getComputedStyle(column).rowGap) || 0) * Math.max(0, shown - 1);
-      const whole = wholeRowsHeight(cards, gap, taskBoxCap(column.clientHeight, props.share, room, cards[0] ?? 0));
-      const want = whole === null ? "" : `${whole}px`;
+      const room = column.clientHeight - others - margins(box) - columnGap * Math.max(0, shown - 1);
+      // The order of what gives way when the frame is short: the cards first (the box folds to its row), then the row (nothing of the tasks is drawn in the ticket), then the form,
+      // which scrolls; the foot and the Size field's room are never given up. The room for the row is measured with the form at its least, so it does not depend on whether the row is
+      // there now, and the box is left out or put back by the room alone.
+      const roomLeast = column.clientHeight - othersLeast - margins(box) - columnGap * Math.max(0, shown - rowShown - 1);
+      const away = props.keep !== undefined && cards.length > 0 && roomLeast < TASK_ROW_PX;
+      setGone((before) => (before === away ? before : away));
+      if (away) {
+        if (asked) setAsked(false);
+        setFolded(false);
+        box.style.marginBottom = "0";
+        box.style.display = "none";
+        box.dataset.taskListFitted = "gone";
+        fresh = false;
+        return;
+      }
+      // a box that can hold neither its first whole card nor, with more than one card, the row that says so, would take the Size field's room: it folds to the row
+      const tight = props.keep !== undefined && cards.length > 0 && room + rowCost < cards[0] + (cards.length > 1 ? TASK_ROW_PX : 0);
+      const fold = tight && !asked;
+      setFolded((before) => (before === fold ? before : fold));
+      if (!tight && asked) setAsked(false);
+      box.style.marginBottom = fold ? "0" : "";
+      const whole = fold ? 0 : wholeRowsHeight(cards, gap, taskBoxCap(column.clientHeight, props.share, room, cards[0] ?? 0));
+      // up to a whole pixel: the box shows at most a pixel of the gap under its last card, never a card cut
+      const want = whole === null ? "" : `${Math.ceil(whole - 0.01)}px`;
       if (box.style.maxHeight !== want) box.style.maxHeight = want;
-      box.dataset.taskListFitted = whole === null ? "all" : "rows";
+      countHidden();
+      box.dataset.taskListFitted = fold ? "folded" : whole === null ? "all" : "rows";
       // the newest thing is at the top: a box that scrolls shows it (scroll snap alone would keep the card it rested on in view, and the new one half out)
       if (fresh && box.scrollTop !== 0) box.scrollTop = 0;
       fresh = false;
@@ -1035,16 +1140,48 @@ function TaskBox(props: { share: number; children: ReactNode }) {
     });
     cards.observe(box, { childList: true });
     cards.observe(column, { childList: true });
+    box.addEventListener("scroll", countHidden, { passive: true });
     return () => {
+      box.removeEventListener("scroll", countHidden);
       cancelAnimationFrame(frame);
       sizes.disconnect();
       cards.disconnect();
     };
-  }, [props.share]);
+  }, [props.share, asked]);
+  // a click brings the next card up (the box rests on a card's top: scroll snap); where none is below, back to the first. A folded box opens first
+  const bring = () => {
+    const box = ref.current;
+    if (!box) return;
+    if (folded) {
+      setAsked(true);
+      return;
+    }
+    const edge = box.getBoundingClientRect();
+    const next = ([...box.children] as HTMLElement[]).find((card) => card.getBoundingClientRect().top >= edge.bottom - 1);
+    box.scrollTo({ top: next && hidden.below > 0 ? next.offsetTop - box.offsetTop : 0 });
+  };
+  // the count of the cards out of view is taken after a frame (the fit): for the frames between a list that shrank to one card and that count the row would say "Back to the first
+  // task" over a box that has nothing to scroll to, and the chart would take its 24 px back a few frames late. A box of one card (folded or not, the row names the folded one) has no row.
+  const lonely = props.count !== undefined && props.count < 2 && !folded;
+  const more = gone || lonely ? "" : folded ? `${hidden.below} task${hidden.below === 1 ? "" : "s"}` : hidden.below > 0 ? `+${hidden.below} more task${hidden.below === 1 ? "" : "s"}` : hidden.above > 0 ? "Back to the first task" : "";
   return (
-    <div ref={ref} className="task-box flex min-h-0 shrink-0 flex-col gap-[6px] overflow-y-auto empty:hidden" data-task-list>
-      {props.children}
-    </div>
+    <>
+      <div ref={ref} className={cx("task-box flex min-h-0 shrink-0 flex-col gap-[6px] overflow-y-auto empty:hidden", props.edge)} data-task-list>
+        {props.children}
+      </div>
+      {more && (
+        <button
+          type="button"
+          data-task-more={folded ? "folded" : hidden.below > 0 ? "below" : "above"}
+          className={cx("btn btn-sm btn-ghost shrink-0 justify-between px-3 text-read normal-case tracking-normal", props.edge ?? "-mt-1")}
+          title={folded ? "The tasks are folded while the form needs the room: click to show them" : hidden.below > 0 ? "The tasks under the one shown: click to bring the next one up" : "Scroll the list back to its first task"}
+          onClick={bring}
+        >
+          <span className="num">{more}</span>
+          <span aria-hidden="true">{hidden.below > 0 ? "▾" : "▴"}</span>
+        </button>
+      )}
+    </>
   );
 }
 
@@ -1119,13 +1256,13 @@ function ToxicityFields(props: { guard: ToxicityForm; splitting: boolean; onChan
       <div>
         <Toggle checked={on} onChange={(enabled) => props.onChange({ enabled })} label="Toxicity Guard" hint={splitting ? "Not used when the order is split across deployers." : TOXICITY_HINT} title={TOXICITY_HELP} disabled={splitting} />
         {/* under the switch's own words, in line with them */}
-        <span data-toxicity-tag className="ml-9 mt-1 inline-block whitespace-nowrap rounded-[3px] border border-amber/50 px-1 font-sans text-[9px] font-semibold leading-[14px] text-amber" title={TOXICITY_HELP}>
+        <span data-toxicity-tag className="ml-9 mt-1 inline-block whitespace-nowrap rounded-[3px] border border-amber/50 px-1 font-sans text-caption font-semibold leading-[14px] text-amber" title={TOXICITY_HELP}>
           {TOXICITY_TAG}
         </span>
       </div>
       {on && (
         <>
-          <button type="button" data-toxicity-thresholds aria-expanded={open} onClick={toggleOpen} className="flex w-full items-baseline gap-2 text-left text-2xs text-fg-dim hover:text-fg" title="VPIN high, VPIN pause, how far the book leans against the order, and how long a step back holds">
+          <button type="button" data-toxicity-thresholds aria-expanded={open} onClick={toggleOpen} className="flex w-full items-baseline gap-2 text-left text-read text-fg-dim hover:text-fg" title="VPIN high, VPIN pause, how far the book leans against the order, and how long a step back holds">
             <span className={cx("inline-block w-2 transition-transform", open && "rotate-90")}>▸</span>
             <span className="label">Thresholds</span>
             {!open && (
@@ -1150,7 +1287,7 @@ function ToxicityFields(props: { guard: ToxicityForm; splitting: boolean; onChan
                   <NumberInput value={guard.holdS} onChange={(value) => props.onChange({ holdS: value })} suffix="s" step="0.25" invalid={!!problems.hold} />
                 </Field>
               </div>
-              <div data-toxicity-help className="text-2xs leading-snug text-fg-faint">
+              <div data-toxicity-help className="text-read leading-snug text-fg-faint">
                 {TOXICITY_HELP}
               </div>
             </div>
@@ -1208,6 +1345,34 @@ export function ChasePanel(props: { layout?: "page" | "stack" }) {
   // a spot market has no ladder and no Passive TWAP: the form shows the Smart Maker there and
   // comes back to the chosen mode on the next perp (a breakout entry and an iceberg work on spot too)
   const view = spot && mode !== "entry" && mode !== "iceberg" ? "maker" : mode;
+  // A frame so short that the form, beside the header and the foot as they are, is less than shows its Size field: the line under the button that only says where the order goes gives
+  // its room back (`data-lean` on the foot, src/index.css; a refusal under the button stays, it says why the button is off). Measured with the line in place, whole, before a frame is
+  // drawn, so the answer does not depend on the state it made; the tasks have given way long before (TaskBox), so they are not in the sum.
+  useLayoutEffect(() => {
+    if (!stacked || !foot) return;
+    const section = foot.closest<HTMLElement>("[data-ticket]");
+    const header = section?.querySelector<HTMLElement>("[data-ticket-header]");
+    const tail = section?.querySelector<HTMLElement>("[data-ticket-foot]");
+    if (!section || !header || !tail) return;
+    let frame = 0;
+    const settle = () => {
+      tail.removeAttribute("data-lean");
+      if (section.clientHeight - header.offsetHeight - tail.offsetHeight < formLeast(section)) tail.setAttribute("data-lean", "");
+    };
+    const later = () => {
+      cancelAnimationFrame(frame);
+      frame = requestAnimationFrame(settle);
+    };
+    settle();
+    const sizes = new ResizeObserver(later);
+    sizes.observe(section);
+    sizes.observe(header);
+    sizes.observe(tail);
+    return () => {
+      cancelAnimationFrame(frame);
+      sizes.disconnect();
+    };
+  }, [stacked, foot, view]);
   const [isBuy, setIsBuy] = useState(true);
   const form = useStore((s) => s.makerForm);
   const twap = useStore((s) => s.twapForm);
@@ -1280,7 +1445,7 @@ export function ChasePanel(props: { layout?: "page" | "stack" }) {
     <button
       type="button"
       data-plan-toggle
-      className={cx("num whitespace-nowrap text-2xs font-semibold uppercase tracking-[0.06em] underline decoration-dotted", planForced ? "cursor-default text-fg-faint" : "text-fg-dim hover:text-fg")}
+      className={cx("target-sm -my-[5px] num whitespace-nowrap text-caption font-semibold uppercase tracking-[0.06em] underline decoration-dotted", planForced ? "cursor-default text-fg-faint" : "text-fg-dim hover:text-fg")}
       aria-expanded={planShown}
       aria-disabled={planForced || undefined}
       onClick={() => !planForced && setPlanOpen(!planOpen)}
@@ -1356,7 +1521,7 @@ export function ChasePanel(props: { layout?: "page" | "stack" }) {
     usd: orderUsd,
     spot,
     reduceOnly: reduceOnly && !spot,
-    margin: ticketMargin({ usd: orderUsd, spot, reduceOnly: reduceOnly && !spot, leverage: levView?.value, cross: levView?.cross, plan: planShown ? plan.data : null }),
+    margin: ticketMargin({ usd: orderUsd, spot, reduceOnly: reduceOnly && !spot, leverage: levView?.value, cross: levView?.cross, unread: levView?.source === "unread", plan: planShown ? plan.data : null }),
     stop: ticketStop,
     attached: stopPx != null ? stopDraft.on : true,
     stopWords: makerStopText(form, spot) === "off" ? "" : makerStopText(form, spot),
@@ -1399,11 +1564,11 @@ export function ChasePanel(props: { layout?: "page" | "stack" }) {
   /** The leverage and margin mode of the market, with the popover that changes them; `usd`: the size typed, for the margin it shows. */
   const leverageControl = (usd: number | null) =>
     spot ? (
-      <span className="whitespace-nowrap text-2xs text-fg-faint">Spot · no leverage</span>
+      <span className="whitespace-nowrap text-read text-fg-faint">Spot · no leverage</span>
     ) : levView ? (
       <LeverageButton coin={coin} view={levView} live={!paper} floating prominent orderUsd={usd} />
     ) : (
-      <span className="whitespace-nowrap text-2xs text-fg-faint" title="The desk reads the leverage of the selected market only: select this market to see and change it here.">
+      <span className="whitespace-nowrap text-read text-fg-faint" title="The desk reads the leverage of the selected market only: select this market to see and change it here.">
         Leverage: not read
       </span>
     );
@@ -1415,21 +1580,23 @@ export function ChasePanel(props: { layout?: "page" | "stack" }) {
           <div className="panel-hd flex-wrap gap-y-1 py-1" data-ticket-header>
             <span className="panel-title">Order entry</span>
             <LinkChip panel="entry" coin={coin} />
-            <span className="num min-w-0 truncate text-2xs text-fg-dim">{coin ? name : "—"}</span>
+            {coin ? <MarketText name={name} className="num text-read text-fg-dim" /> : <span className="num text-read text-fg-dim">—</span>}
             <span className="ml-auto flex shrink-0 items-center gap-1.5" data-ticket-status>
               <ShieldChip />
               <RttBadge />
             </span>
           </div>
           {/* THE scroller of ORDER ENTRY: the form (and, in a workspace panel, the tasks under it) scrolls above the foot, which stays where it is */}
-          <div className={cx(compact ? "space-y-2 p-2" : "space-y-3 p-3", "min-h-0 flex-1 overflow-y-auto")} data-ticket-form>
+          {/* no floor of its own in a workspace panel (TICKET_FORM_FLOOR_PX is the room the task box leaves it, TaskBox): a frame too short for the head, the form's floor, the tasks and the foot
+              takes the room from the form, which scrolls, never from the foot: the BUY / SELL button is whole in every frame the panel draws in */}
+          <div className={cx(compact ? "space-y-2 p-2" : "space-y-3 p-3", "min-h-0 flex-1 overflow-y-auto")} data-ticket-form data-ticket-stacked={stacked ? "" : undefined}>
             {/* 1. what: the order type and the side */}
             <TicketGroup name="type" label="Order type" bare={compact}>
               <ModeTabs value={view} onChange={setMode} spot={spot} />
               {view === "maker" && (
                 <>
                   {!compact && (
-                    <div className="truncate text-2xs text-fg-faint" title={modeNow.what} data-ticket-what>
+                    <div className="truncate text-read text-fg-faint" title={modeNow.what} data-ticket-what>
                       {modeNow.line}
                     </div>
                   )}
@@ -1480,7 +1647,7 @@ export function ChasePanel(props: { layout?: "page" | "stack" }) {
                         title={spot ? "Size from the spot wallet: the USDC free for a buy, the token's free balance for a sell." : undefined}
                       />
                       {fitNote && (
-                        <div className="text-2xs text-amber" data-size-fit-note>
+                        <div className="text-read text-amber" data-size-fit-note>
                           {fitNote}
                         </div>
                       )}
@@ -1531,7 +1698,7 @@ export function ChasePanel(props: { layout?: "page" | "stack" }) {
                         label="Attach SL / TP on Hyperliquid"
                         hint={`Reduce-only stop-market at ${stop}${typedPrice(tpPx) != null ? ` and take-profit at ${tpPx}` : ""}, from the first fill`}
                       />
-                      {!stopDraft.on && <div className="mt-1 text-2xs text-amber">The stop-loss only sizes the order: nothing rests on Hyperliquid until this is on.</div>}
+                      {!stopDraft.on && <div className="mt-1 text-read text-amber">The stop-loss only sizes the order: nothing rests on Hyperliquid until this is on.</div>}
                     </div>
                   ) : (
                     <ExchangeStopFields
@@ -1604,15 +1771,12 @@ export function ChasePanel(props: { layout?: "page" | "stack" }) {
                 </TicketGroup>
               </>
             )}
-            {/* the tasks of a workspace panel stand under the form, in its scroller (the classic page has them beside the chart) */}
-            {stacked && (
-              <div className="flex flex-col gap-[6px] empty:hidden" data-ticket-tasks>
-                <WorkingList paper={paper} preview={preview} />
-              </div>
-            )}
           </div>
+          {/* the tasks of a workspace panel dock between the form and the foot, in a box of whole cards (the same box as the classic page's, beside the chart): a card is
+              wholly on screen or behind the "+N more tasks" row, and the foot never covers one. The form keeps its own scroller above them (the classic page has the tasks beside the chart) */}
+          {stacked && <WorkingList paper={paper} preview={preview} share={compact ? 0.24 : 0.3} edge="mx-3 mb-2" keep />}
           {/* the foot: the summary and the one action, always on screen; the form (and the tasks) scroll above them */}
-          <div data-ticket-foot className="shrink-0 space-y-1.5 rounded-b-[5px] border-t border-line bg-ink-850 px-3 pb-2 pt-2 shadow-[0_-10px_12px_-10px_rgba(0,0,0,0.7)]">
+          <div data-ticket-foot className="shrink-0 space-y-1.5 rounded-b-[5px] border-t border-line bg-ink-850 px-3 pb-2 pt-2 shadow-[0_-10px_12px_-10px_rgba(var(--k-shadow),0.7)]">
             {view === "maker" && <TicketSummary input={summary} refusal={error} onDismiss={() => setError("")} compact={compact} />}
             <div ref={setFoot} data-ticket-action-slot />
           </div>
@@ -1626,17 +1790,18 @@ export function ChasePanel(props: { layout?: "page" | "stack" }) {
               lockReason={submitLock?.reason}
               onError={setError}
               onClick={start}
+              firstOrder
               className="h-[42px] flex-col gap-0 px-2 py-0"
             >
               {submitLock ? (
                 submitLock.label
               ) : (
                 <>
-                  <span className="block max-w-full truncate text-sm font-bold leading-[18px]" data-action-order title={action.order}>
+                  <span className="block max-w-full truncate text-value font-bold leading-[18px]" data-action-order title={action.order}>
                     {action.order}
                   </span>
                   <span className="hidden"> · </span>
-                  <span className="block text-[9px] font-semibold leading-3 tracking-[0.2em] opacity-75" data-action-engine>
+                  <span className="block text-caption font-semibold leading-3 tracking-[0.2em] opacity-75" data-action-engine title={MODES[0].what}>
                     {action.engine}
                   </span>
                 </>

@@ -2,6 +2,7 @@
 //! pushes, and the proof that a request is handled before a backlog of market data.
 
 use super::*;
+use crate::test_timing::{self, fuse_secs};
 use hl_core::ws::WsMessage;
 
 const T0: u64 = 1_764_000_000_000;
@@ -424,18 +425,28 @@ fn a_message_that_arrives_while_a_backlog_is_worked_off_still_goes_first() {
     assert!(matches!(inbox.next(&mut rx), Some(CoreMsg::Ws(_))));
 }
 
-/// The proof on the running core: a flood of book updates is queued, CANCEL ALL is sent behind
-/// it, and it is answered at once - well under 50 ms - while the flood is still being worked off.
-/// The clock keeps ticking through the backlog (the state goes on being pushed).
-#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
-async fn cancel_all_is_handled_before_a_flood_of_book_updates() {
-    const FLOOD: u64 = 40_000;
+/// What one run of the flood proof saw.
+struct Flood {
+    /// from the core being started to the answer of CANCEL ALL
+    took: Duration,
+    /// the market data messages the core had handled (or passed over) when it answered the
+    /// request queued right behind CANCEL ALL, that is before it took any market data at all
+    handled: u64,
+    /// from the same start until the whole flood was handled
+    worked_off: Duration,
+    /// the state pushes the page got on the way: the clock kept running
+    states: u32,
+}
+
+/// A core with `flood` book updates queued, CANCEL ALL and a count of what the core has handled
+/// queued behind them, and then started: the worst case, a backlog it has to work off and no head
+/// start on it. The answer is timed, and the core is then watched until the backlog is gone.
+async fn cancel_all_behind(flood: u64) -> Flood {
     let (core, rx, mut page) = offline_core(4);
     let coin = core.universe.markets[0].coin.clone();
     let tx = core.tx.clone();
-    // everything is queued before the core starts: the worst case, a backlog it has to work off
     let book = synthetic_book(&coin, 10.0, 1);
-    for step in 0..FLOOD {
+    for step in 0..flood {
         let mut next = book.clone();
         next.time_ms = step;
         tx.send(CoreMsg::Ws(WsMessage {
@@ -444,66 +455,102 @@ async fn cancel_all_is_handled_before_a_flood_of_book_updates() {
         }))
         .unwrap();
     }
-    let task = tokio::spawn(core.run(rx));
     let ask = |request: ApiRequest| {
         let (reply, answer) = oneshot::channel();
         tx.send(CoreMsg::Api(request, reply)).unwrap();
         answer
     };
-    let sent = Instant::now();
     let answer = ask(ApiRequest::CancelAll);
-    let result = tokio::time::timeout(Duration::from_secs(5), answer)
+    let tally = ask(ApiRequest::CrashMode(None));
+    let sent = Instant::now();
+    let task = tokio::spawn(core.run(rx));
+    let result = tokio::time::timeout(fuse_secs(5), answer)
         .await
         .expect("answered")
         .expect("not dropped");
     let took = sent.elapsed();
     assert!(result.is_ok(), "{result:?}");
-    assert!(
-        took < Duration::from_millis(50),
-        "CANCEL ALL took {took:?} behind {FLOOD} book updates"
-    );
-    // the flood is still there: the mode's own counter says how much of it was handled
+    // the mode's own counter says how much market data was handled when the second request was
     let events = |view: &Value| view["events"].as_u64().unwrap();
-    let view = tokio::time::timeout(Duration::from_secs(5), ask(ApiRequest::CrashMode(None)))
+    let view = tokio::time::timeout(fuse_secs(5), tally)
         .await
-        .unwrap()
-        .unwrap()
+        .expect("answered")
+        .expect("not dropped")
         .unwrap();
-    assert!(
-        events(&view) < FLOOD,
-        "{} of {FLOOD} handled when the request was answered",
-        events(&view)
-    );
-    println!(
-        "CANCEL ALL answered in {:?} with {} of {FLOOD} book updates handled",
-        took,
-        events(&view)
-    );
-    // the backlog is worked off, and the clock ran through it: the state kept coming
+    let handled = events(&view);
+    // the backlog is worked off, and the clock kept running: the state keeps coming
     let mut states = 0;
-    let deadline = Instant::now() + Duration::from_secs(120);
-    loop {
-        while let Ok(text) = page.try_recv() {
-            if text.starts_with(r#"{"t":"state""#) || text.contains(r#""t":"state""#) {
-                states += 1;
-            }
-        }
+    let deadline = Instant::now() + fuse_secs(120);
+    let worked_off = loop {
         let view = ask(ApiRequest::CrashMode(None)).await.unwrap().unwrap();
-        if events(&view) >= FLOOD {
-            break;
+        if events(&view) >= flood {
+            break sent.elapsed();
         }
         assert!(
             Instant::now() < deadline,
             "the backlog was never worked off"
         );
-        tokio::time::sleep(Duration::from_millis(50)).await;
+        tokio::time::sleep(Duration::from_millis(2)).await;
+    };
+    // (a backlog can be worked off inside one tick of the clock, 50 ms: the next tick is waited for)
+    let tick_deadline = Instant::now() + fuse_secs(5);
+    loop {
+        while let Ok(text) = page.try_recv() {
+            if text.contains(r#""t":"state""#) {
+                states += 1;
+            }
+        }
+        if states > 0 || Instant::now() > tick_deadline {
+            break;
+        }
+        tokio::time::sleep(Duration::from_millis(10)).await;
     }
-    assert!(
-        states >= 1,
-        "the clock stopped while the backlog was worked off: {states} states"
-    );
     let _ = tx.send(CoreMsg::Shutdown);
-    let _ = tokio::time::timeout(Duration::from_secs(5), task).await;
+    let _ = tokio::time::timeout(fuse_secs(5), task).await;
+    Flood {
+        took,
+        handled,
+        worked_off,
+        states,
+    }
+}
+
+/// The proof on the running core: a flood of book updates is queued, CANCEL ALL is sent behind
+/// it, and it is answered at once - well under 50 ms - while the flood is still being worked off.
+/// The clock keeps ticking through the backlog (the state goes on being pushed).
+///
+/// Two things are said, and only one of them depends on the machine. That the request was
+/// handled before the market data queued ahead of it is counted, not timed: the request queued
+/// right behind CANCEL ALL finds the mode's counter of handled market data at zero, and a core
+/// that took the flood in order would find it at 40,000 (or at the 2,000 snapshots it keeps under
+/// a deep backlog). That it was quick is the published 50 ms, which is enforced as it stands where
+/// the timing can be trusted, on the gate machine (`KERF_TIMED_TESTS=1`); anywhere else the same
+/// 50 ms is multiplied by how much slower than the gate machine a fixed probe says this one is.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn cancel_all_is_handled_before_a_flood_of_book_updates() {
+    const FLOOD: u64 = 40_000;
+    let machine = test_timing::Calibration::begin();
+    let run = cancel_all_behind(FLOOD).await;
+    println!(
+        "CANCEL ALL answered in {:?} with {} of {FLOOD} book updates handled \
+         (the flood was worked off {:?} after the press; {} state pushes on the way)",
+        run.took, run.handled, run.worked_off, run.states
+    );
+    assert!(
+        run.handled == 0,
+        "{} of {FLOOD} book updates were handled before the requests queued behind them",
+        run.handled
+    );
+    assert!(
+        run.states >= 1,
+        "the clock stopped while the backlog was worked off: {} states",
+        run.states
+    );
+    machine.within(
+        "CANCEL ALL behind 40,000 book updates",
+        run.took,
+        Duration::from_millis(50),
+    );
 }
 
 fn book_at(coin: &str, bid: f64) -> CoreMsg {

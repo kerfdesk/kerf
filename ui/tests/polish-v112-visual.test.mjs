@@ -289,7 +289,7 @@ test("Orderflow: the X-Ray tape's technical line has a margin and a divider abov
     assert.ok(foot.border >= 1, `${at}: a divider`);
     assert.ok(foot.paddingTop >= 4, `${at}: room under the divider`);
     assert.ok(foot.gap === null || foot.gap >= 4, `${at}: ${foot.gap}px between the last row's box and the footer`);
-    assert.match(foot.text, /\d+\/\d+ weight queue \d+ reads \d+ 429 x\d+/);
+    assert.match(foot.text, /Using \d+ of \d+ a minute \d+ waiting \d+ read \d+ rate-limited/);
     assert.equal(foot.cut, false, `${at}: the line is whole`);
     await desk.probe(`the tape footer at ${at}`);
   }
@@ -357,9 +357,13 @@ test("the markouts of the fills (+5s / +30s) are laid out clear of the price sca
 
 // ---- the order entry's line, the Replay Lab, the R:R box ----
 
-test("the SANDBOX line under the order button is whole and inside its panel in every workspace and size", { skip }, async () => {
+test("the PAPER line under the order button is whole and inside its panel in every workspace and size (the sandbox has none: its chip in the bar says it once)", { skip }, async () => {
   for (const [width, height] of [...SIZES, [1536, 864]]) {
     await desk.open({ width, height });
+    await desk.asRealDesk();
+    // before the session's first order the Smart Maker's line says what pressing the button does (v123-first-run.test.mjs); with one in the log it is the PAPER note
+    await desk.post("/api/order/market", { coin: "HYPE", is_buy: true, usd: 100 });
+    await desk.run(4);
     for (const name of ["Clean", "Scalper", "Orderflow"]) {
       await desk.press(`^${name}$`, "[data-cockpit-switch]");
       await desk.page.waitFor(() => document.querySelector("[data-workspace]") !== null, { what: name });
@@ -383,7 +387,7 @@ test("the SANDBOX line under the order button is whole and inside its panel in e
       });
       const at = `${width}x${height} · ${name}`;
       assert.ok(note, `${at}: the line`);
-      assert.equal(note.text, "SANDBOX: simulated fills on a simulated market", at);
+      assert.equal(note.text, "PAPER: fills on real market data", at);
       assert.deepEqual([note.whole, note.inside, note.uncovered], [true, true, true], `${at}: whole, inside its panel, not covered`);
     }
   }

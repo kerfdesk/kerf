@@ -244,15 +244,30 @@ export function liveSwitchClick(facts: WizardFacts): LiveSwitchWay {
   return "setup";
 }
 
+/**
+ * The door the top bar's LIVE goes through. Like `liveSwitchClick`, except that a desk that still needs its wallet or its trading agent
+ * goes to the Connect Wallet wizard (the one place that walks a person through both), not to Setup's twin of it.
+ */
+export type LiveDoor = LiveSwitchWay | "wizard";
+
+export function liveDoor(facts: WizardFacts): LiveDoor {
+  const way = liveSwitchClick(facts);
+  if (way !== "setup") return way;
+  const step = wizardOf(facts).current;
+  return step === "wallet" || step === "agent" ? "wizard" : "setup";
+}
+
 /** The tooltip of the top bar's LIVE while the desk is in PAPER: what a click does, and why LIVE is not one click away when it is not. */
 export function liveSwitchTitle(facts: WizardFacts): string {
   const way = liveSwitchClick(facts);
   if (way === "switch") return "Switch to LIVE: real orders, signed by your agent wallet (asks first)";
-  if (way === "unlock") return "Mainnet LIVE is locked on this desk. Click to unlock it in Setup, step 3: one confirmation, no file to edit, no restart.";
+  if (way === "unlock") return "Mainnet LIVE is locked on this desk. Click to unlock it: the last check of the Connect Wallet window, two ticks and the word LIVE, no file to edit, no restart.";
   const wizard = wizardOf(facts);
   const step = wizard.steps.find((item) => item.id === wizard.current);
   const why = facts.blockers.length > 0 ? facts.blockers.join("; ") : step ? step.line : "Setup is not finished";
-  return `Not available yet: ${why}${/[.!?]$/.test(why) ? "" : "."} Click to open Setup${step ? `, step ${step.n} (${step.title})` : ""}.`;
+  const stop = `Not available yet: ${why}${/[.!?]$/.test(why) ? "" : "."}`;
+  if (liveDoor(facts) === "wizard") return `${stop} Click to ${wizard.current === "wallet" ? "connect your wallet" : "approve the trading agent"}.`;
+  return `${stop} Click to open Setup${step ? `, step ${step.n} (${step.title})` : ""}.`;
 }
 
 // ---- what went wrong, in the words of a person ----

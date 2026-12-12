@@ -17,6 +17,16 @@ export const ROW_PX: Record<Density, { ladder: number; tape: number }> = {
   compact: { ladder: 15, tape: 13 },
 };
 
+/**
+ * The height of a control, per density, in CSS px: the values of `--ctl-h`, `--ctl-h-sm` and `--ctl-h-row` in index.css (the control scale: `.btn`, `.field`, `.seg-group`, a Select and their
+ * `-sm` and `-row` sizes). The small and the row control do not move with the density: below 24 px nothing is a click target. Nothing in the page's arithmetic needs them today; a
+ * test (tests/v123-control-classes.test.mjs) holds them equal to the stylesheet so a figure that is ever drawn from them cannot drift.
+ */
+export const CONTROL_PX: Record<Density, { normal: number; small: number; row: number }> = {
+  comfortable: { normal: 32, small: 24, row: 20 },
+  compact: { normal: 30, small: 24, row: 20 },
+};
+
 export const isDensity = (value: unknown): value is Density => DENSITIES.includes(value as Density);
 
 /** The section as it was saved, read leniently: a version this page does not know, or a value it cannot use, is Comfortable. */

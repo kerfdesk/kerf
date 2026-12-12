@@ -7,6 +7,12 @@
 //! may read the public market data streams of other venues ([`REFERENCE_HOSTS`],
 //! [`check_reference_url`]), never with a key and never to trade. The switch works both ways;
 //! [`check_reference_url`] is the one gate, and it asks the switch every time.
+//!
+//! A second, separate opt-in: the Top traders reader (the flag `--allow-top-traders`, or its switch
+//! in Setup, kept in kerf.toml) may fetch the one public file of Hyperliquid's leaderboard from
+//! [`LEADERBOARD_HOST`] - a plain read of one fixed address, never with a key
+//! ([`check_leaderboard_url`]). That host is not on [`ALLOWED_HOSTS`] either and is not a
+//! reference host: [`check_url`] refuses it in every run.
 
 use crate::{Error, Result};
 use std::collections::BTreeSet;
@@ -126,6 +132,64 @@ pub fn check_reference_url(url: &str) -> Result<()> {
 /// Reference hosts this process has connected to (empty unless the feeds were allowed).
 pub fn reference_hosts_contacted() -> Vec<String> {
     REFERENCE_CONTACTED
+        .lock()
+        .map(|set| set.iter().cloned().collect())
+        .unwrap_or_default()
+}
+
+/// The host of Hyperliquid's public leaderboard file. It is not on the Hyperliquid API's allow-list
+/// and not documented by Hyperliquid: the Top traders reader is the only code that may ask it, and
+/// only while its switch is on ([`check_leaderboard_url`]).
+pub const LEADERBOARD_HOST: &str = "stats-data.hyperliquid.xyz";
+/// The one address the Top traders reader fetches (a `GET`, no body, no key).
+pub const LEADERBOARD_URL: &str = "https://stats-data.hyperliquid.xyz/Mainnet/leaderboard";
+
+static LEADERBOARD: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+static LEADERBOARD_CONTACTED: Mutex<BTreeSet<String>> = Mutex::new(BTreeSet::new());
+
+/// The tests of this process that open and close the leaderboard gate take this lock, and put the
+/// gate back (closed) before they let go of it.
+#[cfg(test)]
+pub(crate) static TEST_LEADERBOARD_GATE: Mutex<()> = Mutex::new(());
+
+/// Opens the leaderboard host (the start option).
+pub fn allow_leaderboard() {
+    set_leaderboard(true);
+}
+
+/// Opens or closes the leaderboard host. Closed, [`check_leaderboard_url`] refuses its address
+/// again, whoever asks.
+pub fn set_leaderboard(on: bool) {
+    LEADERBOARD.store(on, std::sync::atomic::Ordering::SeqCst);
+}
+
+pub fn leaderboard_allowed() -> bool {
+    LEADERBOARD.load(std::sync::atomic::Ordering::SeqCst)
+}
+
+/// Checks that `url` is exactly [`LEADERBOARD_URL`] and that the Top traders switch is on now.
+/// The one gate of the leaderboard host: no other path, no other scheme, no credentials.
+pub fn check_leaderboard_url(url: &str) -> Result<()> {
+    if !leaderboard_allowed() {
+        return Err(Error::Invalid(
+            "Top traders is off: switch it on in Setup, or start KERF with --allow-top-traders"
+                .into(),
+        ));
+    }
+    if url != LEADERBOARD_URL {
+        return Err(Error::Invalid(format!(
+            "the Top traders reader fetches only {LEADERBOARD_URL}, not {url}"
+        )));
+    }
+    if let Ok(mut contacted) = LEADERBOARD_CONTACTED.lock() {
+        contacted.insert(LEADERBOARD_HOST.to_string());
+    }
+    Ok(())
+}
+
+/// The leaderboard host, if this process has asked it (empty unless the switch was on).
+pub fn leaderboard_hosts_contacted() -> Vec<String> {
+    LEADERBOARD_CONTACTED
         .lock()
         .map(|set| set.iter().cloned().collect())
         .unwrap_or_default()
@@ -320,6 +384,54 @@ mod tests {
             assert!(check_url(url).is_err());
         }
         assert!(lock_holds());
+    }
+
+    /// The leaderboard host is a gate of its own: shut by default, one exact address when open, and
+    /// the Hyperliquid allow-list and its proof never change.
+    #[test]
+    fn the_leaderboard_is_a_gate_of_its_own() {
+        let _gate = TEST_LEADERBOARD_GATE
+            .lock()
+            .unwrap_or_else(|e| e.into_inner());
+        set_leaderboard(false);
+        assert!(!leaderboard_allowed());
+        let refused = check_leaderboard_url(LEADERBOARD_URL)
+            .expect_err("off")
+            .to_string();
+        assert!(refused.contains("Top traders is off"), "{refused}");
+        // the main gate never lets it through, whatever the switch says
+        assert!(check_url(LEADERBOARD_URL).is_err());
+        allow_leaderboard();
+        assert!(leaderboard_allowed());
+        check_leaderboard_url(LEADERBOARD_URL).unwrap();
+        for url in [
+            "https://stats-data.hyperliquid.xyz/Mainnet/vaults",
+            "https://stats-data.hyperliquid.xyz/Mainnet/leaderboard?x=1",
+            "https://stats-data.hyperliquid.xyz/Mainnet/leaderboard/",
+            "https://stats-data.hyperliquid.xyz/Testnet/leaderboard",
+            "http://stats-data.hyperliquid.xyz/Mainnet/leaderboard",
+            "https://stats-data.hyperliquid.xyz@evil.example/Mainnet/leaderboard",
+            "https://user@stats-data.hyperliquid.xyz/Mainnet/leaderboard",
+            "https://stats-data.hyperliquid.xyz.evil.example/Mainnet/leaderboard",
+            "https://api.hyperliquid.xyz/info",
+            "https://example.com/",
+            "",
+        ] {
+            assert!(check_leaderboard_url(url).is_err(), "{url} must be refused");
+        }
+        // the reference gate does not open it, and it does not open the reference hosts
+        assert!(check_reference_url("wss://stats-data.hyperliquid.xyz/ws").is_err());
+        assert!(lock_holds());
+        assert!(contacted_hosts()
+            .iter()
+            .all(|host| ALLOWED_HOSTS.contains(&host.as_str())));
+        assert_eq!(
+            leaderboard_hosts_contacted(),
+            vec![LEADERBOARD_HOST.to_string()]
+        );
+        // shut again: the same address is refused again
+        set_leaderboard(false);
+        assert!(check_leaderboard_url(LEADERBOARD_URL).is_err());
     }
 
     #[test]

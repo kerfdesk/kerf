@@ -15,6 +15,7 @@ import { after, before, test } from "node:test";
 import { fileURLToPath } from "node:url";
 import { findBrowser, launch, serve } from "./browser.mjs";
 import { probeLayout } from "./layout-probe.mjs";
+import { chooseIn, optionsIn } from "./select-drive.mjs";
 
 const UI = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "..");
 const browser = findBrowser();
@@ -143,22 +144,8 @@ async function typeInto(selector, text) {
   await frames();
 }
 
-/** picks an option of a select the way a user does: the value changes and the page hears it */
-async function choose(selector, value) {
-  const done = await page.evaluate(
-    (s, v) => {
-      const el = document.querySelector(s);
-      if (!el || ![...el.options].some((o) => o.value === v)) return false;
-      el.value = v;
-      el.dispatchEvent(new Event("change", { bubbles: true }));
-      return true;
-    },
-    selector,
-    value,
-  );
-  assert.ok(done, `no such option ${value} in ${selector}`);
-  await frames();
-}
+/** picks an option of a Select the way a user does (a click opens the list, a click on a row picks it) */
+const choose = (selector, value) => chooseIn(page, selector.replace(/select\[/, "[data-select]["), value);
 
 /** the toasts sit over the bottom right corner for a few seconds: a click on one dismisses it, so they are cleared before a button under them is pressed */
 async function clearToasts() {
@@ -290,7 +277,7 @@ test("Start in background offers the saved accounts that have no desk, and says 
   const two = { ...FEED, desks: FEED.desks.slice(0, 2) };
   await openDesk({ setup: `${SAVED(two)}; window.__FAKE__["/api/desks/start"] = (body) => ({ address: body.address, network: "mainnet", exec_mode: "paper" })` });
   await openDesksTab();
-  const options = await page.evaluate(() => [...document.querySelectorAll("[data-start-desk] option")].map((o) => o.textContent.trim()));
+  const options = (await optionsIn(page, "[data-start-desk] [data-select]")).map((o) => o.label);
   assert.deepEqual(options, ["Carry · 0x1111...1111", "Hedge · 0x2222...2222"], "the two accounts with a desk are not offered");
   assert.equal(await page.evaluate(() => document.querySelector("[data-desks-full]") === null), true, "there is room: no reason on the page");
   assert.match(await page.evaluate(() => document.querySelector("[data-desks-count]").title), /^At most 3 desks run at once, the one on screen included: each desk holds 3 of the 10 WebSocket connections Hyperliquid allows one IP address\./);
@@ -421,7 +408,7 @@ test("Copy / Lead on the sandbox's own desks: start a desk, save settings (refus
   assert.match(await clip("[data-desks-list]"), /^desks \| 1 of 3 running/);
   assert.equal(await present("^Start copying$", "[data-copy]"), true);
   // a desk of a saved account starts in the background, in PAPER
-  assert.deepEqual(await page.evaluate(() => [...document.querySelectorAll("[data-start-desk] option")].map((o) => o.textContent.trim())), ["Example follower · 0x0000...00b1", "Example hedge · 0x0000...00b2"]);
+  assert.deepEqual((await optionsIn(page, "[data-start-desk] [data-select]")).map((o) => o.label), ["Example follower · 0x0000...00b1", "Example hedge · 0x0000...00b2"]);
   await press("^Start$", "[data-start-desk]");
   await page.waitFor((address) => document.querySelector(`[data-desk="${address}"]`) !== null, { args: [FOLLOWER], what: "the new desk" });
   assert.match(await clip(`[data-desk="${FOLLOWER}"]`), /^example follower \| 0x0000\.\.\.00b1 \| paper 0 \$5,000\.00 \+\$0\.00 0 — \| show \| stop$/);
@@ -469,7 +456,7 @@ test("Copy / Lead on the sandbox's own desks: start a desk, save settings (refus
   await page.waitFor(() => document.querySelector("[data-copy-status]") !== null, { what: "the status" });
   assert.equal(await present("^Stop copying$", "[data-copy]"), true, "Stop is there while it runs");
   assert.equal(await present("^Start copying$", "[data-copy]"), false, "Start is gone");
-  assert.equal(await page.evaluate(() => [...document.querySelectorAll("[data-copy] input, [data-copy] select")].every((el) => el.disabled)), true, "the form is read-only while it runs");
+  assert.equal(await page.evaluate(() => [...document.querySelectorAll("[data-copy] input, [data-copy] [data-select]")].every((el) => el.disabled)), true, "the form is read-only while it runs");
   assert.match(await clip("[data-copy] [data-copy-state]"), /^copying$/);
   assert.match(await clip("[data-copy-events]"), /\d\d:\d\d:\d\d copied leader copying 0x0000\.\.0000 to 1 follower\(s\)$/);
   assert.match(await clip(`[data-desk="${SANDBOX}"]`), /leader/);
@@ -507,7 +494,7 @@ test("Copy / Lead on the sandbox's own desks: start a desk, save settings (refus
   });
   assert.equal(start.lime, true, "Start is the main button while stopped");
   assert.equal(start.others, 0, "and the only lime button of the tab");
-  assert.equal(await page.evaluate(() => document.querySelector('[data-copy] select[aria-label="Leader"]').value), SANDBOX);
+  assert.equal(await page.evaluate(() => document.querySelector('[data-copy] [data-select][aria-label="Leader"]').dataset.value), SANDBOX);
   assert.deepEqual(page.errors, []);
 });
 

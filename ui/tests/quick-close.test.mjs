@@ -29,7 +29,7 @@ test("a Chase Exit closes a perp position: on a spot pair it is refused with the
 test("the tooltips say how the close goes, whether it asks first, and where the way is chosen", () => {
   assert.match(quickCloseTitle("chase", 0.25, false), /^Close 25% passively: a reduce-only Smart Maker .* never goes to market\. It asks first\./);
   assert.match(quickCloseTitle("chase", 0.5, true), /1-click is unlocked: it goes at once/);
-  assert.match(quickCloseTitle("market", 0.5, false), /^Close 50% at market: a reduce-only IOC\. It asks first\..*next to \+IOC/);
+  assert.match(quickCloseTitle("market", 0.5, false), /^Close 50% at market: a reduce-only IOC\. It asks first\..*More popover of a position's row/);
   assert.equal(quickWayLabel("chase"), "25/50 Chase");
   assert.equal(quickWayLabel("market"), "25/50 Mkt");
   assert.match(quickWayTitle("chase"), /Click to make them market closes/);

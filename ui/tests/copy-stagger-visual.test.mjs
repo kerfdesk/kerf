@@ -6,6 +6,7 @@
 import assert from "node:assert/strict";
 import { after, before, test } from "node:test";
 import { skip, startDesk } from "./desk-page.mjs";
+import { chooseIn } from "./select-drive.mjs";
 
 let desk;
 
@@ -29,22 +30,8 @@ const HINT = "Followers copying into a thin book move the price against each oth
 const WORDS = "the Copy Stagger is a whole number of ms, 0 to 100, or empty for auto";
 const errors = () => desk.page.errors.filter((e) => !/favicon/i.test(e));
 
-/** picks an option of a select the way a user does: the value changes and the page hears it */
-async function choose(selector, value) {
-  const done = await desk.page.evaluate(
-    (s, v) => {
-      const el = document.querySelector(s);
-      if (!el || ![...el.options].some((o) => o.value === v)) return false;
-      el.value = v;
-      el.dispatchEvent(new Event("change", { bubbles: true }));
-      return true;
-    },
-    selector,
-    value,
-  );
-  assert.ok(done, `no such option ${value} in ${selector}`);
-  await desk.frame();
-}
+/** picks an option of a Select the way a user does (a click opens the list, a click on a row picks it) */
+const choose = (selector, value) => chooseIn(desk.page, selector.replace(/select\[/, "[data-select]["), value);
 
 async function openCopy(width, height) {
   await desk.open({ width, height });

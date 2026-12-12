@@ -13,7 +13,7 @@ exclude = ["vendor"]
 webview2-com-sys = { path = "vendor/webview2-com-sys" }
 
 [workspace.package]
-version = "1.2.2"
+version = "1.2.3"
 edition = "2021"
 # Business Source License 1.1, source-available (Licensor: KERF). The terms, with the Additional
 # Use Grant, are in LICENSE, so the manifest points at the file. The name and logo: TRADEMARK.md.
@@ -27,7 +27,8 @@ publish = false
 
 [workspace.dependencies]
 serde = { version = "1", features = ["derive"] }
-serde_json = "1"
+# float_roundtrip: a number read back from a file (the proposal log, the journal) is the number that was written, not one rounding step off
+serde_json = { version = "1", features = ["float_roundtrip"] }
 rmp-serde = "1"
 rust_decimal = "1"
 k256 = { version = "0.13", features = ["ecdsa"] }

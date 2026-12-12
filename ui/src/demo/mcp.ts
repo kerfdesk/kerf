@@ -24,7 +24,20 @@ export const SANDBOX_TOOLS: readonly Pick<McpTool, "name" | "title" | "descripti
   { name: "analyze_trade_journal", title: "Trade journal analysis", description: "Your fills, fees and markouts over a range, summed up." },
   { name: "get_portfolio_risk", title: "Portfolio risk", description: "Positions, margin, liquidation distances and exposure of the account." },
   { name: "run_script_backtest", title: "Script backtest", description: "Runs a KERF Script over a market's history and answers its report. Only with --mcp-allow-backtest and read-only switched off." },
+  // v1.2.3: the two tools that propose (offered with read-only off): the proposals come from the fake agent's queue, ./proposals.ts
+  { name: "propose_order", title: "Propose an order", description: "Proposes one order to the person at the desk. It does NOT place it: the proposal waits in the desk's queue, the person confirms or rejects it with one key on the desk's own page, and only a confirmed one is sent, through the same engines and guards as an order typed by hand. It expires after ttl_seconds (5 to 300; the desk's own default, 45 s unless the person changed it) if nobody decides, and is cancelled by PAUSE BOTS, CANCEL ALL and FLATTEN ALL. The desk's limits apply (by default $100 a proposal, $500 an hour, 10 waiting, one waiting per market for you): a refusal names the limit. Methods: smart_maker (a passive order that follows the touch; stop_price attaches an exchange stop), limit (a post-only order at limit_price) and chase_exit (a reduce-only passive close of part or all of a position: side is the closing side, size_usd the part). The answer has the proposal id, its status (pending), when it expires and an estimate of its fee and slippage. reason is shown to the person: plain words, at most 280 characters. Read get_proposals for what became of it." },
+  { name: "get_proposals", title: "My proposals", description: "The status of the proposals this agent made: pending, executed (the desk started the order, with its task id and the fills so far), rejected, expired (nobody decided in time), cancelled (PAUSE BOTS, CANCEL ALL or FLATTEN ALL) or failed (the desk's own guards refused it when the person confirmed). Status only: an agent cannot confirm, reject or change a proposal." },
+  { name: "get_agent_scorecard", title: "My scorecard", description: "How this agent's proposals did, from the desk's own records: how many were proposed, confirmed (by a person or by the PAPER auto-confirm), rejected, expired, cancelled or refused by a limit; how long decisions took; for the executed ones the volume, the P&L after fees (realized, with what is still open marked to market and kept apart), the fees, the markouts 5 s and 30 s after each fill, the slippage against the price at the proposal and the fill ratio; and for the ones that were not executed what the proposed size would have been worth 30 s and 5 min after the decision (no fees, no slippage). Only this agent's own row, for one mode (PAPER and LIVE are never added together) and range. A number that cannot be known is null. It reads; it does not trade." },
+  { name: "propose_theme", title: "Propose a theme", description: "Proposes a look for the desk (a theme) to the person at the desk. It does NOT change the look: the proposal waits in the desk's queue, the person previews it on the page (a preview saves nothing) and applies it or rejects it, and only an applied one is written, to kerf-theme.toml, through the same save as Setup > Appearance (the theme that was there is kept as kerf-theme.toml.bak and one click puts it back). theme has the structure of the theme file: name, author, colors and chart (token name -> #rgb, #rrggbb or #rrggbbaa), fonts (numbers, labels, headings: family, size_px, weight), shape, borders, panels (opacity), background (a plain image file name that already sits in the config folder, with dim and blur_px: never a URL or a path) and effects. The desk checks it as it checks a theme file and refuses at this call what a file would refuse, and also a key it does not know (a file only leaves it out): the refusal names the key and why, and no proposal is made. Text is plain words: no < or >. It expires after ttl_seconds (5 to 300; the desk's own default, 45 s unless the person changed it) if nobody decides, and is cancelled by PAUSE BOTS, CANCEL ALL and FLATTEN ALL. One theme waits for you at a time; all the proposals waiting together are held to the desk's limit. A theme is not an order: it never counts toward the dollar limits or your scorecard. reason is shown to the person: plain words, at most 280 characters. Read get_proposals for what became of it." },
+  { name: "propose_layout", title: "Propose a layout", description: "Proposes an arrangement of the desk (a layout: the panels and where they stand, the tab, the charts, the look settings of a saved layout) to the person at the desk. It does NOT change the screen: the proposal waits in the desk's queue and the person sees the panels it holds, applies it or rejects it; an applied one is saved as a NEW saved layout named after you and the title you gave (never over another layout) and the person switches to it. layout is the layout member of one entry of a KERF layouts export file (v is 1 or 2; a version 2 layout holds a workspace of panels), name is its short title (at most 40 characters). The desk checks it as the page's import checks a layouts file and refuses at this call what the import refuses (no version, a newer format, a workspace with more than 120 parts or 10 levels, more than 128 KiB): the refusal says why and no proposal is made. What an import leaves out (a panel of a kind this desk does not have) is left out when it is applied, and script code is never taken. Text is plain words: no < or >. It expires after ttl_seconds (5 to 300; the desk's own default, 45 s unless the person changed it) and is cancelled by PAUSE BOTS, CANCEL ALL and FLATTEN ALL. One layout waits for you at a time. A layout is not an order and never counts toward the dollar limits or your scorecard. reason is shown to the person: plain words, at most 280 characters. Read get_proposals for what became of it." },
 ];
+
+/** The tools that propose: offered only with read-only off, and the only ones that ask for anything. */
+const PROPOSAL_TOOLS: readonly string[] = ["propose_order", "get_proposals", "get_agent_scorecard", "propose_theme", "propose_layout"];
+/** The two that propose a look: besides read-only being off, "May propose themes and layouts" is on (it is, unless a person switched it off). */
+const LOOK_TOOLS: readonly string[] = ["propose_theme", "propose_layout"];
+/** The tools that put something in the queue: not reads (`readOnlyHint: false`). */
+const CREATING_TOOLS: readonly string[] = ["propose_order", "propose_theme", "propose_layout"];
 
 export const SANDBOX_MCP_REASON = "The MCP server is a part of the desk (kerf.exe): it listens on your machine, and a web page cannot. It does not run in this browser sandbox.";
 
@@ -91,6 +104,74 @@ const SCHEMAS: Record<string, Json> = {
     required: ["source", "coin"],
     additionalProperties: false,
   },
+  propose_order: {
+    type: "object",
+    properties: {
+      coin: { type: "string", description: "the market as Hyperliquid names it: BTC, ETH, HYPE, xyz:NVDA, kPEPE, HYPE/USDC" },
+      side: { type: "string", enum: ["buy", "sell"], description: "for chase_exit the closing side: sell closes a long, buy closes a short" },
+      size_usd: { type: "number", exclusiveMinimum: 0, description: "notional in USD, at least 10 and within the desk's limit per proposal; for chase_exit the part of the position to close (capped to the position, and not held to the dollar limits)" },
+      method: { type: "string", enum: ["smart_maker", "limit", "chase_exit"], default: "smart_maker" },
+      limit_price: { type: "number", exclusiveMinimum: 0, description: "only for method limit: the price of the post-only order (it must not cross the book)" },
+      stop_price: { type: "number", exclusiveMinimum: 0, description: "only for method smart_maker on a perp: an exchange stop for what it fills" },
+      reason: { type: "string", maxLength: 280, description: "why, in plain words: the person reads it before confirming" },
+      ttl_seconds: { type: "integer", minimum: 5, maximum: 300, description: "how long the proposal waits for a person; left out: the desk's default" },
+    },
+    required: ["coin", "side", "size_usd"],
+    additionalProperties: false,
+  },
+  get_agent_scorecard: {
+    type: "object",
+    properties: {
+      range: { type: "string", enum: ["session", "24h", "7d", "all"], default: "7d", description: "the proposals made in this desk's session, the last 24 hours, 7 days, or all the desk still holds (the last 300 finished)" },
+      mode: { type: "string", enum: ["paper", "live"], description: "default: the mode this desk runs in; PAPER and LIVE are never added together" },
+    },
+    additionalProperties: false,
+  },
+  propose_theme: {
+    type: "object",
+    properties: {
+      theme: {
+        type: "object",
+        description: "the theme, as the theme file holds it (see the tool's description); only these keys",
+        properties: {
+          name: { type: "string", maxLength: 60 },
+          author: { type: "string", maxLength: 60 },
+          colors: { type: "object", description: "interface colours by token name, \"#rrggbb\"", additionalProperties: { type: "string", pattern: "^#([0-9a-fA-F]{3}|[0-9a-fA-F]{6}|[0-9a-fA-F]{8})$" }, maxProperties: 128 },
+          chart: { type: "object", description: "chart colours by name, \"#rrggbb\"", additionalProperties: { type: "string", pattern: "^#([0-9a-fA-F]{3}|[0-9a-fA-F]{6}|[0-9a-fA-F]{8})$" }, maxProperties: 128 },
+          fonts: { type: "object", additionalProperties: false, properties: { numbers: { type: "object" }, labels: { type: "object" }, headings: { type: "object" } } },
+          shape: { type: "object", additionalProperties: false, properties: { radius_card_px: { type: "number", minimum: 0, maximum: 16 }, radius_control_px: { type: "number", minimum: 0, maximum: 16 }, gap_px: { type: "number", minimum: 0, maximum: 16 } } },
+          borders: { type: "object", additionalProperties: false, properties: { width_px: { type: "number", minimum: 0, maximum: 3 }, color: { type: "string" }, gradient: { type: "array", items: { type: "string" }, minItems: 2, maxItems: 2 } } },
+          panels: { type: "object", additionalProperties: false, properties: { opacity: { type: "number", minimum: 0.5, maximum: 1 } } },
+          background: { type: "object", additionalProperties: false, properties: { image: { type: "string", maxLength: 100 }, dim: { type: "number", minimum: 0, maximum: 0.95 }, blur_px: { type: "number", minimum: 0, maximum: 24 } } },
+          effects: { type: "object", additionalProperties: false, properties: { animations: { type: "boolean" }, price_flash: { type: "boolean" } } },
+        },
+        additionalProperties: false,
+      },
+      reason: { type: "string", maxLength: 280, description: "why, in plain words: the person reads it before deciding" },
+      ttl_seconds: { type: "integer", minimum: 5, maximum: 300, description: "how long the proposal waits for a person; left out: the desk's default" },
+    },
+    required: ["theme"],
+    additionalProperties: false,
+  },
+  propose_layout: {
+    type: "object",
+    properties: {
+      layout: { type: "object", description: "the layout member of one entry of a KERF layouts export file: {\"v\": 2, \"tab\": ..., \"charts\": ..., \"workspace\": ...}; at most 128 KiB", required: ["v"] },
+      name: { type: "string", maxLength: 40, description: "a short title for it, plain words; the saved layout is named after you and this title" },
+      reason: { type: "string", maxLength: 280, description: "why, in plain words: the person reads it before deciding" },
+      ttl_seconds: { type: "integer", minimum: 5, maximum: 300, description: "how long the proposal waits for a person; left out: the desk's default" },
+    },
+    required: ["layout"],
+    additionalProperties: false,
+  },
+  get_proposals: {
+    type: "object",
+    properties: {
+      id: { type: "string", description: "one proposal of this agent (default: the newest ones)" },
+      limit: { type: "integer", minimum: 1, maximum: 50, default: 10 },
+    },
+    additionalProperties: false,
+  },
 };
 
 /** What a market is in the simulation, for the tools that read one. */
@@ -126,11 +207,41 @@ export interface McpHost {
   ask(path: string, body: Json): unknown;
   /** the state the page is sent: positions, exposure, orders */
   state(): Json;
+  /** `propose_order`: the fake agent's queue takes the proposal (throws `<code>: <words>` for a refusal) */
+  propose(args: Json, client: string): Json;
+  /** `propose_theme` / `propose_layout`: the queue of looks takes the proposal (throws `<code>: <words>` for a refusal) */
+  proposeLook(kind: "theme" | "layout", args: Json, client: string): Json;
+  /** `get_proposals`: what became of this client's own proposals */
+  proposals(args: Json, client: string): Json;
+  /** `get_agent_scorecard`: this client's own row of the Agent Scorecard */
+  scorecard(args: Json, client: string): Json;
   rules(): { count: number; paused: boolean };
 }
 
+const isObject = (value: unknown): value is Record<string, unknown> => typeof value === "object" && value !== null && !Array.isArray(value);
+
 const MAX_AUDIT = 200;
 const MAX_ARGS = 300;
+/** What a client calls itself is bounded to this many characters (the core's CLIENT_MAX_CHARS). */
+const CLIENT_MAX_CHARS = 40;
+/** The name of a request that carries no session id: it is nobody else's (the core's NO_SESSION_NAME). */
+export const NO_SESSION_NAME = "unknown (no session)";
+/** The header MCP's Streamable HTTP transport names for the session id. */
+export const SESSION_HEADER = "mcp-session-id";
+/** Sessions kept at most, and how long one may stay unused (the core's SESSIONS_KEPT and SESSION_IDLE_MS). */
+const SESSIONS_KEPT = 64;
+const SESSION_IDLE_MS = 6 * 3_600_000;
+
+/** The text of a client, made safe to show (the core's `clean_text`): white space made one space, control and invisible characters dropped, at most 40 characters. */
+export function cleanText(text: string): string {
+  const kept = Array.from(text.replace(/\s+/g, " ").trim()).filter((c) => !/[\p{Cc}\p{Cf}]/u.test(c));
+  return (kept.length > CLIENT_MAX_CHARS ? [...kept.slice(0, CLIENT_MAX_CHARS - 1), "…"] : kept).join("");
+}
+
+/** What a client calls itself, as the desk keeps it: cleaned and bounded, `unknown` when nothing is left. */
+export function cleanClientName(name: string): string {
+  return cleanText(name) || "unknown";
+}
 const round = (value: number, digits: number): number => {
   const p = 10 ** digits;
   return Math.round(value * p) / p;
@@ -178,6 +289,11 @@ const INVALID_REQUEST = -32600;
 
 export class SimMcp {
   private readOnly = true;
+  /** "May propose themes and layouts" */
+  private proposeLook = true;
+  /** session id -> the name its client gave and when it was last used */
+  private sessions = new Map<string, { name: string; last_ms: number }>();
+  private sessionCount = 0;
   private refuse: (message: string) => never;
   private host: McpHost | null;
   private audit: McpAudit[] = [];
@@ -188,15 +304,57 @@ export class SimMcp {
     this.host = host;
   }
 
-  /** The tools the simulated server offers: the five readers, and the backtest once read-only is off. */
-  private offered(): { name: string; title: string; description: string; backtest: boolean }[] {
-    return SANDBOX_TOOLS.filter((tool) => tool.name !== "run_script_backtest" || !this.readOnly).map((tool) => ({ ...tool, backtest: tool.name === "run_script_backtest" }));
+  /** An agent may propose (Read-only is off): the kill switches hold the proposal bus the way they hold the API. */
+  get agentsMayPropose(): boolean {
+    return !this.readOnly;
+  }
+
+  /** Tests: every session was last used `byMs` earlier than it was. */
+  ageSessions(byMs: number): void {
+    for (const session of this.sessions.values()) session.last_ms -= byMs;
+  }
+
+  private openSession(name: string, now: number): { id: string; name: string } {
+    const clean = cleanClientName(name);
+    for (const [id, session] of this.sessions) if (now - session.last_ms > SESSION_IDLE_MS) this.sessions.delete(id);
+    while (this.sessions.size >= SESSIONS_KEPT) {
+      const oldest = [...this.sessions.entries()].sort((a, b) => a[1].last_ms - b[1].last_ms)[0];
+      this.sessions.delete(oldest[0]);
+    }
+    this.sessionCount += 1;
+    const id = (0x5e55_10f0 + this.sessionCount * 0x9e3779b1 >>> 0).toString(16).padStart(8, "0").repeat(4);
+    this.sessions.set(id, { name: clean, last_ms: now });
+    return { id, name: clean };
+  }
+
+  /** The name of the session `id` names, which is thereby used now; null when the desk does not know it (expired, evicted, or never made). */
+  private sessionName(id: string, now: number): string | null {
+    const session = this.sessions.get(id);
+    if (!session) return null;
+    if (now - session.last_ms > SESSION_IDLE_MS) {
+      this.sessions.delete(id);
+      return null;
+    }
+    session.last_ms = now;
+    return session.name;
+  }
+
+  /** A row the desk wrote for what became of a proposal (`proposal/<event>`): it is in the list Setup shows, as the real core's rows are. */
+  record(row: McpAudit): void {
+    this.audit.unshift(row);
+    if (this.audit.length > MAX_AUDIT) this.audit.length = MAX_AUDIT;
+  }
+
+  /** The tools the simulated server offers: the five readers, and the backtest and the two proposal tools once read-only is off. */
+  private offered(): { name: string; title: string; description: string; backtest: boolean; creates: boolean }[] {
+    return SANDBOX_TOOLS.filter((tool) => ((tool.name !== "run_script_backtest" && !PROPOSAL_TOOLS.includes(tool.name)) || !this.readOnly) && (!LOOK_TOOLS.includes(tool.name) || this.proposeLook)).map((tool) => ({ ...tool, backtest: tool.name === "run_script_backtest", creates: CREATING_TOOLS.includes(tool.name) }));
   }
 
   view(): McpView {
     return {
       enabled: false,
       read_only: this.readOnly,
+      propose_look: this.proposeLook,
       // the simulated server is as if the desk had been started with --mcp-allow-backtest: read-only is the one switch
       backtest_flag: true,
       tools: SANDBOX_TOOLS.map((tool) => ({ ...tool, enabled: false, why_off: "MCP is off" })),
@@ -213,6 +371,7 @@ export class SimMcp {
   config(body: Json): McpView {
     if (body.enabled === true) this.refuse(SANDBOX_MCP_REASON);
     if (typeof body.read_only === "boolean") this.readOnly = body.read_only;
+    if (typeof body.propose_look === "boolean") this.proposeLook = body.propose_look;
     return this.view();
   }
 
@@ -226,14 +385,25 @@ export class SimMcp {
   /**
    * One JSON-RPC message, answered as the real server answers it: an HTTP status and a body (a result, or an
    * error; nothing at all, status 202, for a notification). The call is written to the audit log.
+   *
+   * A client's name belongs to its session: `initialize` answers with a session id (the `Mcp-Session-Id` header of the real transport; here
+   * `session` of the answer), later requests pass it back as `session` and are attributed to the name that session gave. An id the desk does not
+   * know answers 404 (the client initializes again); a request with no id is served under the name "unknown (no session)", never another agent's.
    */
-  rpc(message: unknown): { status: number; body: unknown } {
+  rpc(message: unknown, session: string | null = null): { status: number; body: unknown; session?: string } {
     const host = this.host;
     const started = performance.now();
     const msg = typeof message === "object" && message !== null && !Array.isArray(message) ? (message as Json) : null;
     if (!msg) return { status: 400, body: this.error(null, INVALID_REQUEST, Array.isArray(message) ? "batches are not supported: send one message at a time" : "not JSON") };
     if (typeof msg.method !== "string") return { status: 202, body: null };
     if (msg.jsonrpc !== "2.0") return { status: 400, body: this.error(msg.id ?? null, INVALID_REQUEST, 'jsonrpc must be "2.0"') };
+    const now = host ? host.now() : Date.now();
+    let client = NO_SESSION_NAME;
+    if (msg.method !== "initialize" && session !== null && session !== "") {
+      const known = this.sessionName(session, now);
+      if (known === null) return { status: 404, body: this.error(null, -32001, "no such MCP session: it ended, or this desk started again. Send initialize again, without an Mcp-Session-Id, to open a new one") };
+      client = known;
+    }
     if (msg.id === undefined || msg.id === null) return { status: 202, body: null };
     const id = msg.id;
     const params = (typeof msg.params === "object" && msg.params !== null ? msg.params : {}) as Json;
@@ -241,15 +411,19 @@ export class SimMcp {
     let tool: string | null = null;
     let args = "";
     let failure: string | null = null;
+    let opened: string | undefined;
     switch (msg.method) {
       case "initialize": {
         const info = (typeof params.clientInfo === "object" && params.clientInfo !== null ? params.clientInfo : {}) as Json;
-        this.remember(typeof info.name === "string" ? info.name : "unknown", typeof info.version === "string" ? info.version : "");
+        const made = this.openSession(typeof info.name === "string" ? info.name : "unknown", now);
+        client = made.name;
+        opened = made.id;
+        this.remember(made.name, typeof info.version === "string" ? cleanText(info.version) : "");
         body = this.result(id, {
           protocolVersion: ["2025-06-18", "2025-03-26", "2024-11-05"].includes(String(params.protocolVersion)) ? params.protocolVersion : "2025-06-18",
           capabilities: { tools: { listChanged: false } },
-          serverInfo: { name: "kerf", title: "KERF desk (read-only, simulated)", version: SANDBOX_VERSION },
-          instructions: "This is the browser sandbox's simulator of KERF's MCP server: the tools answer from a simulated market. No tool places, changes or cancels an order.",
+          serverInfo: { name: "kerf", title: "KERF desk (an agent proposes, a person confirms, simulated)", version: SANDBOX_VERSION },
+          instructions: "This is the browser sandbox's simulator of KERF's MCP server: the tools answer from a simulated market. No tool places, changes or cancels an order: propose_order only puts a proposal in the desk's queue, and a person confirms or rejects it.",
         });
         args = shown(params);
         break;
@@ -264,7 +438,7 @@ export class SimMcp {
             title: t.title,
             description: t.description,
             inputSchema: SCHEMAS[t.name],
-            annotations: { title: t.title, readOnlyHint: true, destructiveHint: false, idempotentHint: !t.backtest, openWorldHint: false },
+            annotations: { title: t.title, readOnlyHint: !t.creates, destructiveHint: false, idempotentHint: !t.backtest && !t.creates, openWorldHint: false },
           })),
         });
         break;
@@ -277,7 +451,7 @@ export class SimMcp {
           failure = `there is no tool ${JSON.stringify(name)}`;
           body = this.error(id, INVALID_PARAMS, failure);
         } else if (!this.offered().some((t) => t.name === name)) {
-          failure = this.readOnly ? "switch read-only off in Setup -> MCP to offer backtests" : "start the desk with --mcp-allow-backtest to offer backtests";
+          failure = LOOK_TOOLS.includes(name) ? (this.readOnly ? "switch read-only off in Setup -> MCP to let an agent propose a theme or a layout (a person still applies each one at the desk)" : "switch \"May propose themes and layouts\" on in Setup -> MCP to let an agent propose a theme or a layout (a person still applies each one at the desk)") : PROPOSAL_TOOLS.includes(name) ? "switch read-only off in Setup -> MCP to let an agent propose orders (a person still confirms each one at the desk)" : this.readOnly ? "switch read-only off in Setup -> MCP to offer backtests" : "start the desk with --mcp-allow-backtest to offer backtests";
           body = this.error(id, INVALID_PARAMS, failure);
         } else if (typeof given !== "object" || given === null || Array.isArray(given)) {
           failure = "arguments must be an object";
@@ -287,7 +461,7 @@ export class SimMcp {
           body = this.error(id, INVALID_PARAMS, failure);
         } else {
           try {
-            const value = this.call(host, name, given as Json);
+            const value = this.call(host, name, given as Json, client);
             body = this.result(id, { content: [{ type: "text", text: JSON.stringify(value, null, 2) }], structuredContent: value, isError: false });
           } catch (error) {
             // a tool that ran and failed answers a result the model can read
@@ -306,8 +480,7 @@ export class SimMcp {
         args = shown(params);
     }
     if (msg.method !== "ping") {
-      const client = this.clients[0]?.name ?? "unknown";
-      this.touch();
+      this.touch(client);
       this.audit.unshift({
         t_ms: host ? host.now() : Date.now(),
         client,
@@ -322,7 +495,7 @@ export class SimMcp {
       });
       if (this.audit.length > MAX_AUDIT) this.audit.length = MAX_AUDIT;
     }
-    return { status: 200, body };
+    return { status: 200, body, ...(opened === undefined ? {} : { session: opened }) };
   }
 
   private result(id: unknown, result: unknown): Json {
@@ -339,13 +512,14 @@ export class SimMcp {
     this.clients.length = Math.min(this.clients.length, 8);
   }
 
-  private touch() {
-    if (this.clients[0]) this.clients[0].last_ms = this.host?.now() ?? Date.now();
+  private touch(name: string) {
+    const seen = this.clients.find((client) => client.name === name && client.transport === "http");
+    if (seen) seen.last_ms = this.host?.now() ?? Date.now();
   }
 
   // the tools
 
-  private call(host: McpHost, name: string, args: Json): unknown {
+  private call(host: McpHost, name: string, args: Json, client: string): unknown {
     const only = (allowed: string[]) => {
       const extra = Object.keys(args).find((key) => !allowed.includes(key));
       if (extra) throw new Error(`unknown argument '${extra}' (this tool takes: ${allowed.join(", ") || "no arguments"})`);
@@ -395,6 +569,43 @@ export class SimMcp {
       case "get_portfolio_risk":
         only([]);
         return this.risk(host);
+      case "propose_order": {
+        only(["coin", "side", "size_usd", "method", "limit_price", "stop_price", "reason", "ttl_seconds"]);
+        coin(true);
+        if (args.side !== "buy" && args.side !== "sell") throw new Error("side is buy or sell");
+        if (num("size_usd", 0, true) === null) throw new Error("size_usd is required");
+        if (args.method !== undefined && args.method !== null && !["smart_maker", "limit", "chase_exit"].includes(String(args.method))) throw new Error("method is smart_maker, limit or chase_exit");
+        num("limit_price", 0, true);
+        num("stop_price", 0, true);
+        if (args.reason !== undefined && args.reason !== null && typeof args.reason !== "string") throw new Error("reason is a text");
+        if (args.ttl_seconds !== undefined && args.ttl_seconds !== null) int("ttl_seconds", 5, 300, 45);
+        return host.propose(args, client);
+      }
+      case "propose_theme": {
+        only(["theme", "reason", "ttl_seconds"]);
+        if (!isObject(args.theme)) throw new Error("theme is an object, shaped as the theme file holds it");
+        if (args.reason !== undefined && args.reason !== null && typeof args.reason !== "string") throw new Error("reason is a text");
+        if (args.ttl_seconds !== undefined && args.ttl_seconds !== null) int("ttl_seconds", 5, 300, 45);
+        return host.proposeLook("theme", args, client);
+      }
+      case "propose_layout": {
+        only(["layout", "name", "reason", "ttl_seconds"]);
+        if (!isObject(args.layout)) throw new Error("layout is an object, shaped as the layouts export file holds it");
+        if (args.reason !== undefined && args.reason !== null && typeof args.reason !== "string") throw new Error("reason is a text");
+        if (args.name !== undefined && args.name !== null && (typeof args.name !== "string" || args.name.length > 400)) throw new Error("name is a short text: the title of the layout");
+        if (args.ttl_seconds !== undefined && args.ttl_seconds !== null) int("ttl_seconds", 5, 300, 45);
+        return host.proposeLook("layout", args, client);
+      }
+      case "get_proposals": {
+        only(["id", "limit"]);
+        if (args.id !== undefined && args.id !== null && (typeof args.id !== "string" || args.id.trim() === "" || args.id.length > 40)) throw new Error("id is a proposal id such as pr-1a2b3c4d");
+        int("limit", 1, 50, 10);
+        return host.proposals(args, client);
+      }
+      case "get_agent_scorecard": {
+        only(["range", "mode"]);
+        return host.scorecard(args, client);
+      }
       default: {
         only(["source", "coin", "interval", "bars", "inputs", "config"]);
         return this.backtest(host, args, coin(true) as string, int("bars", 50, 5_000, 500));

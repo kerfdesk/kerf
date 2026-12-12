@@ -9,6 +9,11 @@
 //! to the current segment, starts a new one past [`SEGMENT_BYTES`] and deletes the oldest once the
 //! ring is over its limit.
 //!
+//! The ring can be many gigabytes (the desk's setting, up to 20 GiB). Nothing a question asks of it
+//! walks all of it: every segment has a small summary (`recorder_index.rs`: the markets it holds,
+//! from when to when, who was covered), a read opens only the segments that can hold what it
+//! wants, and the status of the recording is the writer's own counters.
+//!
 //! A segment is text, one record per line, the first line its header:
 //!
 //! ```text
@@ -33,7 +38,7 @@ use rust_decimal::Decimal;
 use serde::Serialize;
 use std::collections::{BTreeMap, BTreeSet, HashMap, VecDeque};
 use std::fs::{self, File};
-use std::io::{BufRead, BufReader, BufWriter, Write};
+use std::io::{BufWriter, Write};
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::mpsc::{sync_channel, Receiver, SyncSender, TryRecvError, TrySendError};
@@ -41,8 +46,10 @@ use std::sync::{Arc, Mutex};
 use std::thread::JoinHandle;
 use std::time::Duration;
 
-/// Disk the recording of one network may use.
+/// Disk the recording of one network may use unless the desk is set to more.
 pub const RING_BYTES: u64 = 64 * 1024 * 1024;
+/// The most the setting allows: 20 GiB.
+pub const RING_BYTES_MAX: u64 = 20 * 1024 * 1024 * 1024;
 /// A segment is closed past this size.
 pub const SEGMENT_BYTES: u64 = 4 * 1024 * 1024;
 /// Records waiting for the writer; more are dropped.
@@ -62,6 +69,13 @@ pub const MAX_TRADES: usize = 200_000;
 pub const MAX_BOOKS: usize = 20_000;
 const HEADER: &str = "{\"k\":\"schema\",\"schema_version\":1}";
 const EXTENSION: &str = "rec";
+
+#[path = "recorder_index.rs"]
+mod index;
+pub use index::segment_bytes_for;
+
+#[path = "recorder_size.rs"]
+pub mod size;
 
 pub enum Record {
     /// A trade; `coin` is the number its market was given by a [`Record::Name`] before (a trade
@@ -114,6 +128,10 @@ pub struct Stats {
     pub segments: AtomicU64,
     /// the start of the oldest segment kept (0: none)
     pub first_ms: AtomicU64,
+    /// the size the ring is to have and the size of the segments it is cut into: the desk changes
+    /// them while it records, the writer takes them up at its next look (0: as it was started)
+    pub ring_target: AtomicU64,
+    pub segment_target: AtomicU64,
     pub error: Mutex<Option<String>>,
 }
 
@@ -143,6 +161,18 @@ impl Default for Limits {
             ring_bytes: RING_BYTES,
             segment_bytes: SEGMENT_BYTES,
             queue: QUEUE,
+        }
+    }
+}
+
+impl Limits {
+    /// The limits of a ring of `ring_bytes`: its segments are cut to the size that keeps their
+    /// number (and what a read has to list) in the low thousands at 20 GiB.
+    pub fn for_ring(ring_bytes: u64) -> Limits {
+        Limits {
+            ring_bytes,
+            segment_bytes: segment_bytes_for(ring_bytes),
+            ..Limits::default()
         }
     }
 }
@@ -210,6 +240,14 @@ impl Recorder {
             }
         };
         ring.publish(&recorder.stats);
+        recorder
+            .stats
+            .ring_target
+            .store(limits.ring_bytes, Ordering::Relaxed);
+        recorder
+            .stats
+            .segment_target
+            .store(limits.segment_bytes, Ordering::Relaxed);
         let (tx, rx) = sync_channel(limits.queue.max(1));
         let stats = recorder.stats.clone();
         let spawned = std::thread::Builder::new()
@@ -231,6 +269,26 @@ impl Recorder {
 
     pub fn is_on(&self) -> bool {
         self.tx.is_some()
+    }
+
+    /// The ring's size, changed while the desk records: growing raises the cap, shrinking has the
+    /// writer delete the oldest segments at its next look. The segments of a ring whose size was
+    /// set by [`Limits::for_ring`] follow it (older ones stay as they are cut).
+    pub fn set_ring_bytes(&mut self, ring_bytes: u64) {
+        let ring_bytes = ring_bytes.clamp(1, RING_BYTES_MAX);
+        let follows = self.limits.segment_bytes == segment_bytes_for(self.limits.ring_bytes);
+        self.limits.ring_bytes = ring_bytes;
+        if follows {
+            self.limits.segment_bytes = segment_bytes_for(ring_bytes);
+        }
+        self.stats.ring_target.store(ring_bytes, Ordering::Relaxed);
+        self.stats
+            .segment_target
+            .store(self.limits.segment_bytes, Ordering::Relaxed);
+    }
+
+    pub fn ring_bytes(&self) -> u64 {
+        self.limits.ring_bytes
     }
 
     pub fn dir(&self) -> &Path {
@@ -430,8 +488,12 @@ struct Ring {
     dir: PathBuf,
     limits: Limits,
     segments: VecDeque<(PathBuf, u64)>,
+    /// the bytes of `segments` (kept, so that nothing adds up the folder at every write)
+    closed_bytes: u64,
     current: Option<(BufWriter<File>, PathBuf)>,
     current_bytes: u64,
+    /// what the segment being written holds: it becomes the segment's summary file when it closes
+    live: index::SegSummary,
     seq: u64,
 }
 
@@ -463,6 +525,7 @@ fn segments_in(dir: &Path) -> Vec<PathBuf> {
 impl Ring {
     fn open(dir: &Path, limits: Limits, now_ms: u64) -> std::io::Result<Ring> {
         fs::create_dir_all(dir)?;
+        index::remove_orphans(dir);
         let segments: VecDeque<(PathBuf, u64)> = segments_in(dir)
             .into_iter()
             .map(|p| {
@@ -474,12 +537,15 @@ impl Ring {
             .back()
             .and_then(|(p, _)| p.file_stem()?.to_str()?.rsplit('-').next()?.parse().ok())
             .map_or(0, |s: u64| s + 1);
+        let closed_bytes = segments.iter().map(|(_, size)| size).sum();
         let mut ring = Ring {
             dir: dir.to_path_buf(),
             limits,
             segments,
+            closed_bytes,
             current: None,
             current_bytes: 0,
+            live: index::SegSummary::new(),
             seq,
         };
         ring.start_segment(now_ms, 'S')?;
@@ -487,7 +553,7 @@ impl Ring {
     }
 
     fn total(&self) -> u64 {
-        self.segments.iter().map(|(_, size)| size).sum::<u64>() + self.current_bytes
+        self.closed_bytes + self.current_bytes
     }
 
     fn publish(&self, stats: &Stats) {
@@ -503,10 +569,39 @@ impl Ring {
         stats.first_ms.store(first, Ordering::Relaxed);
     }
 
+    /// The oldest segments go while the ring is over its size; the one being written stays.
+    fn trim(&mut self) {
+        while self.total() > self.limits.ring_bytes {
+            let Some((oldest, size)) = self.segments.pop_front() else {
+                break;
+            };
+            self.closed_bytes = self.closed_bytes.saturating_sub(size);
+            let _ = fs::remove_file(&oldest);
+            index::forget(&oldest);
+        }
+    }
+
+    /// The ring's size and its segments' changed (the desk's setting, while it records).
+    fn set_limits(&mut self, ring_bytes: u64, segment_bytes: u64) {
+        self.limits.ring_bytes = ring_bytes;
+        self.limits.segment_bytes = segment_bytes.max(1);
+        self.trim();
+    }
+
+    /// The summary of the segment being written, as it is now.
+    fn seal(&self) -> index::SegSummary {
+        let mut sealed = self.live.sealed();
+        sealed.bytes = self.current_bytes;
+        sealed
+    }
+
     /// A new segment, its header and its first line (`S` for a session, `R` going on).
     fn start_segment(&mut self, now_ms: u64, kind: char) -> std::io::Result<()> {
         if let Some((mut current, path)) = self.current.take() {
             current.flush()?;
+            // its summary goes beside it before the next segment exists: a reader that sees the next one finds it
+            index::write_sidecar(&path, &self.seal());
+            self.closed_bytes += self.current_bytes;
             self.segments.push_back((path, self.current_bytes));
         }
         let path = self.dir.join(segment_name(now_ms, self.seq));
@@ -514,15 +609,10 @@ impl Ring {
         let file = File::create(&path)?;
         self.current = Some((BufWriter::with_capacity(64 * 1024, file), path));
         self.current_bytes = 0;
+        self.live = index::SegSummary::new();
         self.append(HEADER)?;
         self.append(&format!("{kind} {now_ms}"))?;
-        // the oldest go while the ring is over its size; the current one always stays
-        while self.total() > self.limits.ring_bytes {
-            let Some((oldest, _)) = self.segments.pop_front() else {
-                break;
-            };
-            let _ = fs::remove_file(oldest);
-        }
+        self.trim();
         Ok(())
     }
 
@@ -533,6 +623,7 @@ impl Ring {
         current.write_all(line.as_bytes())?;
         current.write_all(b"\n")?;
         self.current_bytes += line.len() as u64 + 1;
+        self.live.note(line);
         Ok(())
     }
 
@@ -548,6 +639,16 @@ impl Ring {
             Some((current, _)) => current.flush(),
             None => Ok(()),
         }
+    }
+
+    /// The desk stops recording: what is written is flushed and its summary is kept, so the next
+    /// start reads nothing of it.
+    fn close(&mut self) -> std::io::Result<()> {
+        self.flush()?;
+        if let Some((_, path)) = &self.current {
+            index::write_sidecar(path, &self.seal());
+        }
+        Ok(())
     }
 }
 
@@ -616,6 +717,17 @@ fn write_loop(rx: Receiver<Record>, mut ring: Ring, stats: Arc<Stats>) {
     loop {
         std::thread::sleep(Duration::from_millis(POLL_MS));
         let now = hl_core::now_ms();
+        // the desk changed the ring's size: growing is the new cap, shrinking deletes the oldest segments now
+        let (ring_cap, segment_cap) = (
+            stats.ring_target.load(Ordering::Relaxed),
+            stats.segment_target.load(Ordering::Relaxed),
+        );
+        if ring_cap > 0
+            && (ring_cap != ring.limits.ring_bytes || segment_cap != ring.limits.segment_bytes)
+        {
+            ring.set_limits(ring_cap, segment_cap);
+            ring.publish(&stats);
+        }
         let mut batch: Vec<Record> = Vec::new();
         let done = loop {
             match rx.try_recv() {
@@ -666,6 +778,9 @@ fn write_loop(rx: Receiver<Record>, mut ring: Ring, stats: Arc<Stats>) {
             ring.publish(&stats);
         }
         if done {
+            if let Err(error) = ring.close() {
+                fail(&stats, error);
+            }
             return;
         }
     }
@@ -724,26 +839,6 @@ fn parse_side(text: &str) -> Vec<(f64, f64)> {
         .collect()
 }
 
-/// Walks the lines of every segment, oldest first: a segment whose header is not this format's
-/// is skipped, and so is a torn last line.
-fn each_line(dir: &Path, mut visit: impl FnMut(&str)) -> std::io::Result<()> {
-    for path in segments_in(dir) {
-        let Ok(file) = File::open(&path) else {
-            continue;
-        };
-        let mut lines = BufReader::new(file).lines();
-        match lines.next() {
-            Some(Ok(header)) if header == HEADER => {}
-            _ => continue,
-        }
-        for line in lines {
-            let Ok(line) = line else { break };
-            visit(&line);
-        }
-    }
-    Ok(())
-}
-
 /// Builds the coverage of one market while the lines are walked.
 #[derive(Default)]
 struct CoverageWalk {
@@ -772,6 +867,46 @@ impl CoverageWalk {
         }
     }
 
+    /// a new session: the last one ended at its last sign of life
+    fn session(&mut self, t: u64) {
+        let was = self.covered();
+        self.following = false;
+        self.connected = false;
+        if was {
+            if let Some(since) = self.open_since.take() {
+                self.intervals.push((since, self.alive_ms.max(since)));
+            }
+        }
+        self.alive_ms = t;
+    }
+
+    fn alive(&mut self, t: u64) {
+        self.alive_ms = self.alive_ms.max(t);
+    }
+
+    fn connection(&mut self, t: u64, up: bool) {
+        let was = self.covered();
+        self.connected = up;
+        self.alive(t);
+        self.update(was, t);
+    }
+
+    /// the desk started or stopped following the market this walk is about
+    fn follow(&mut self, t: u64, on: bool) {
+        let was = self.covered();
+        self.following = on;
+        self.alive(t);
+        self.update(was, t);
+    }
+
+    fn first(&mut self, t: u64) {
+        if self.first_ms.is_none() {
+            self.first_ms = Some(t);
+        }
+    }
+
+    /// One line of the recording (the summaries of `recorder_index.rs` drive the same methods).
+    #[cfg(test)]
     fn line(&mut self, coin: &str, line: &str) {
         let mut parts = line.split(' ');
         let kind = parts.next().unwrap_or_default();
@@ -779,30 +914,18 @@ impl CoverageWalk {
         match kind {
             "S" => {
                 if let Some(t) = number(parts.next()) {
-                    // a new session: the last one ended at its last sign of life
-                    let was = self.covered();
-                    self.following = false;
-                    self.connected = false;
-                    if was {
-                        if let Some(since) = self.open_since.take() {
-                            self.intervals.push((since, self.alive_ms.max(since)));
-                        }
-                    }
-                    self.alive_ms = t;
+                    self.session(t);
                 }
             }
             "R" | "H" => {
                 if let Some(t) = number(parts.next()) {
-                    self.alive_ms = self.alive_ms.max(t);
+                    self.alive(t);
                 }
             }
             "C" => {
                 let (t, up) = (number(parts.next()), parts.next());
                 if let (Some(t), Some(up)) = (t, up) {
-                    let was = self.covered();
-                    self.connected = up == "1";
-                    self.alive_ms = self.alive_ms.max(t);
-                    self.update(was, t);
+                    self.connection(t, up == "1");
                 }
             }
             "F" => {
@@ -811,18 +934,15 @@ impl CoverageWalk {
                 }
                 let (t, on) = (number(parts.next()), parts.next());
                 if let (Some(t), Some(on)) = (t, on) {
-                    let was = self.covered();
-                    self.following = on == "1";
-                    self.alive_ms = self.alive_ms.max(t);
-                    self.update(was, t);
+                    self.follow(t, on == "1");
                 }
             }
             "T" | "L" | "X" => {
                 let this = parts.next() == Some(coin);
                 if let Some(t) = number(parts.next()) {
-                    self.alive_ms = self.alive_ms.max(t);
-                    if this && self.first_ms.is_none() {
-                        self.first_ms = Some(t);
+                    self.alive(t);
+                    if this {
+                        self.first(t);
                     }
                 }
             }
@@ -856,10 +976,11 @@ pub fn read_trades(
     let limit = limit.clamp(1, MAX_TRADES);
     let mut trades: VecDeque<(u64, f64, f64, &'static str)> = VecDeque::new();
     let mut truncated = false;
-    let mut dropped = 0;
-    let mut walk = CoverageWalk::default();
-    each_line(dir, |line| {
-        walk.line(coin, line);
+    let kinds = index::Kinds {
+        trades: true,
+        ..index::Kinds::default()
+    };
+    let (walk, dropped) = index::scan(dir, coin, from_ms, to_ms, kinds, false, |line| {
         let mut parts = line.split(' ');
         match parts.next() {
             Some("T") if parts.next() == Some(coin) => {
@@ -878,16 +999,6 @@ pub fn read_trades(
                     truncated = true;
                 }
                 trades.push_back((t, px, sz, if *side == "B" { "B" } else { "A" }));
-            }
-            Some("D") => {
-                let (t, count) = (parts.next(), parts.next());
-                if let (Some(Ok(t)), Some(Ok(count))) =
-                    (t.map(str::parse::<u64>), count.map(str::parse::<u64>))
-                {
-                    if t >= from_ms && t <= to_ms.saturating_add(FLUSH_MS * 4) {
-                        dropped += count;
-                    }
-                }
             }
             _ => {}
         }
@@ -922,9 +1033,11 @@ pub fn read_books(
     let mut books: VecDeque<BookRead> = VecDeque::new();
     let mut truncated = false;
     let mut last_step: Option<u64> = None;
-    let mut walk = CoverageWalk::default();
-    each_line(dir, |line| {
-        walk.line(coin, line);
+    let kinds = index::Kinds {
+        books: true,
+        ..index::Kinds::default()
+    };
+    let (walk, _) = index::scan(dir, coin, from_ms, to_ms, kinds, false, |line| {
         let mut parts = line.split(' ');
         if parts.next() != Some("L") || parts.next() != Some(coin) {
             return;
@@ -1022,11 +1135,12 @@ pub fn read_flow(
     };
     let mut bars: BTreeMap<u64, (FlowBar, Levels)> = BTreeMap::new();
     let mut profile: Levels = BTreeMap::new();
-    let mut dropped = 0;
     let mut truncated = false;
-    let mut walk = CoverageWalk::default();
-    each_line(dir, |line| {
-        walk.line(coin, line);
+    let kinds = index::Kinds {
+        trades: true,
+        ..index::Kinds::default()
+    };
+    let (walk, dropped) = index::scan(dir, coin, from_ms, to_ms, kinds, false, |line| {
         let mut parts = line.split(' ');
         match parts.next() {
             Some("T") if parts.next() == Some(coin) => {
@@ -1074,16 +1188,6 @@ pub fn read_flow(
                         } else {
                             level.1 += sz;
                         }
-                    }
-                }
-            }
-            Some("D") => {
-                let (t, count) = (parts.next(), parts.next());
-                if let (Some(Ok(t)), Some(Ok(count))) =
-                    (t.map(str::parse::<u64>), count.map(str::parse::<u64>))
-                {
-                    if t >= from_ms && t <= to_ms.saturating_add(FLUSH_MS * 4) {
-                        dropped += count;
                     }
                 }
             }
@@ -1154,9 +1258,11 @@ pub fn read_context(
     let interval_ms = interval_ms.max(1_000);
     let mut bars: BTreeMap<u64, ContextBar> = BTreeMap::new();
     let mut truncated = false;
-    let mut walk = CoverageWalk::default();
-    each_line(dir, |line| {
-        walk.line(coin, line);
+    let kinds = index::Kinds {
+        context: true,
+        ..index::Kinds::default()
+    };
+    let (walk, _) = index::scan(dir, coin, from_ms, to_ms, kinds, false, |line| {
         let mut parts = line.split(' ');
         if parts.next() != Some("X") || parts.next() != Some(coin) {
             return;
@@ -1306,9 +1412,13 @@ pub fn read_oi_profile(
     let mut last: Option<(u64, f64)> = None;
     let (mut intervals, mut skipped, mut unplaced) = (0u64, 0u64, 0.0f64);
     let mut truncated = false;
-    let mut walk = CoverageWalk::default();
-    each_line(dir, |line| {
-        walk.line(coin, line);
+    // the trades and the context samples of the range, and the sample just before it
+    let kinds = index::Kinds {
+        trades: true,
+        context: true,
+        ..index::Kinds::default()
+    };
+    let (walk, _) = index::scan(dir, coin, from_ms, to_ms, kinds, true, |line| {
         let mut parts = line.split(' ');
         let kind = parts.next();
         if parts.next() != Some(coin) {
@@ -1408,18 +1518,10 @@ pub fn read_oi_profile(
     })
 }
 
-/// The markets the recording holds trades of, with how many.
+/// The markets the recording holds trades of, with how many: from the summaries of its segments,
+/// not from its lines.
 pub fn recorded_markets(dir: &Path) -> std::io::Result<BTreeMap<String, u64>> {
-    let mut counts: BTreeMap<String, u64> = BTreeMap::new();
-    each_line(dir, |line| {
-        let mut parts = line.split(' ');
-        if parts.next() == Some("T") {
-            if let Some(coin) = parts.next() {
-                *counts.entry(coin.to_string()).or_default() += 1;
-            }
-        }
-    })?;
-    Ok(counts)
+    Ok(index::trade_counts(dir))
 }
 
 #[cfg(test)]

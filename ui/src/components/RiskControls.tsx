@@ -9,6 +9,7 @@ import { play } from "../sound";
 import { getSnapshot, post, useStore } from "../store";
 import { toast, toastError } from "../toast";
 import { useKeyTip } from "../hotkeyBindings";
+import { Check } from "./Check";
 import { ActionButton, ConfirmButton } from "./ui";
 import { ConfirmModal } from "./header/Modal";
 
@@ -31,7 +32,7 @@ export function PositionStatus(props: { className?: string }) {
   const flat = exposure.positions === 0;
   return (
     <div
-      className={cx("flex shrink-0 items-baseline gap-1.5 whitespace-nowrap text-xs", props.className)}
+      className={cx("flex shrink-0 items-baseline gap-1.5 whitespace-nowrap text-read", props.className)}
       title={`Open positions: ${exposure.positions} · gross $${fmtCompact(exposure.gross_usd)} · long $${fmtCompact(exposure.long_usd)} / short $${fmtCompact(exposure.short_usd)}`}
       data-exposure
       data-position-state={flat ? "flat" : "open"}
@@ -114,7 +115,7 @@ function NakedSpotWarning(props: { legs: number | null }) {
   return (
     <div role="alert" className="rounded-ctl border-2 border-ask bg-ask/10 px-3 py-2.5" data-flatten-spot-warning>
       {/* a safety alert, not a note: a heavy frame and words clearly bigger than the dialog's body text */}
-      <p className="text-[15px] font-bold leading-snug text-ask">{carryWarning(props.legs)}</p>
+      <p className="text-hero-sm font-bold leading-snug text-ask">{carryWarning(props.legs)}</p>
     </div>
   );
 }
@@ -135,23 +136,20 @@ function FlattenAllDialog(props: { positions: number; onClose: () => void }) {
   const unhedged = unhedgedLine(ask.unhedged);
   const [sellSpot, setSellSpot] = useState(saved);
   return (
-    <ConfirmModal title="Flatten all" confirmLabel="Flatten all" danger onClose={props.onClose} onConfirm={() => flattenAll(ask.body(sellSpot))} dataAttr="data-flatten-dialog">
+    <ConfirmModal title="Flatten all" confirmLabel="Flatten all" danger onClose={props.onClose} onConfirm={() => flattenAll(ask.body(sellSpot))} dataAttr="data-flatten-dialog" killSwitches={false}>
       <div className="space-y-1" data-flatten-lines>
-        <p className="text-sm font-medium leading-snug text-fg">{flattenClosesText(props.positions)}</p>
-        <p className="text-xs leading-snug text-fg-dim">Engines stop and the Anti-Snipe Shield pauses until you resume it.</p>
+        <p className="text-value font-medium leading-snug text-fg">{flattenClosesText(props.positions)}</p>
+        <p className="text-read leading-snug text-fg-dim">Engines stop and the Anti-Snipe Shield pauses until you resume it.</p>
       </div>
       {ask.checkbox && (
-        <label className="flex cursor-pointer items-start gap-3 rounded-ctl border border-line-strong bg-input px-3 py-2.5 text-fg">
-          <input type="checkbox" className="mt-0.5 h-4 w-4 shrink-0 accent-accent" checked={sellSpot} onChange={(event) => setSellSpot(event.target.checked)} data-flatten-unwind-spot />
-          <span className="min-w-0 text-xs font-medium">
-            Unwind spot carry legs{ask.legs !== null && <span data-flatten-legs> ({ask.legs})</span>}
-            <span className="mt-0.5 block font-normal text-fg-dim">{sellSpot ? "The spot leg is sold with a capped IOC order (no builder fee) and the perp short is bought back." : "Only the perps are closed: the spot stays in your wallet."}</span>
-          </span>
-        </label>
+        <Check top tone="accent" className="gap-3 rounded-ctl border border-line-strong bg-input px-3 py-2.5 text-fg" textClass="text-read font-medium" checked={sellSpot} onChange={setSellSpot} data={{ "flatten-unwind-spot": true }}>
+          Unwind spot carry legs{ask.legs !== null && <span data-flatten-legs> ({ask.legs})</span>}
+          <span className="mt-0.5 block font-normal text-fg-dim">{sellSpot ? "The spot leg is sold with a capped IOC order (no builder fee) and the perp short is bought back." : "Only the perps are closed: the spot stays in your wallet."}</span>
+        </Check>
       )}
       {ask.checkbox && !sellSpot && <NakedSpotWarning legs={ask.legs} />}
       {unhedged && (
-        <p className="rounded-ctl border border-line bg-ink-900 px-3 py-2 text-xs text-fg-dim" data-flatten-unhedged>
+        <p className="rounded-ctl border border-line bg-ink-900 px-3 py-2 text-read text-fg-dim" data-flatten-unhedged>
           {unhedged}
         </p>
       )}
@@ -176,7 +174,9 @@ export function FlattenHost() {
  * spot to say something about (a carry leg of a KERF pair, or spot outside a pair under an open perp short) FLATTEN ALL is never the plain
  * two-click button: it opens an in-page dialog that says so (and asks whether the carry's spot legs are sold too).
  */
-export function KillSwitches() {
+export function KillSwitches(props: { compact?: boolean } = {}) {
+  // `compact`: the pair in the header of a pop-out window where orders are sent (same words, colours and confirms, a smaller button)
+  const compact = props.compact === true;
   const cancelKey = useKeyTip("cancel_all");
   const positions = useStore((s) => s.state?.exposure.positions) ?? 0;
   const asked = useStore((s) => flattenAsked(s.state?.flatten?.spot_plan, s.state?.pairs, s.state?.spot));
@@ -185,17 +185,17 @@ export function KillSwitches() {
   const [asking, setAsking] = useState(false);
   const title = flattenTitle(positions, " (click twice)");
   return (
-    <div className="flex shrink-0 items-center gap-2" data-kill-switches>
-      <ActionButton className="btn-strong h-8 min-w-[104px] whitespace-nowrap px-3" title={`Cancel every resting order: engines stop quoting, positions stay${cancelKey}`} busy={canceling} busyLabel="Canceling..." onClick={cancelAll}>
+    <div className={cx("flex shrink-0 items-center", compact ? "gap-1.5" : "gap-2")} data-kill-switches>
+      <ActionButton className={cx("btn-strong whitespace-nowrap", compact ? "btn-sm min-w-[88px] px-2 text-read" : "min-w-[104px] px-3")} title={`Cancel every resting order: engines stop quoting, positions stay${cancelKey}`} busy={canceling} busyLabel="Canceling..." onClick={cancelAll}>
         Cancel all
       </ActionButton>
       {asked ? (
-        <button type="button" className="btn btn-sell h-8 min-w-[144px] whitespace-nowrap px-3" title={title} disabled={flattening} onClick={() => setAsking(true)}>
+        <button type="button" className={cx("btn btn-sell whitespace-nowrap", compact ? "btn-sm min-w-[112px] px-2 text-read" : "min-w-[144px] px-3")} title={title} disabled={flattening} onClick={() => setAsking(true)}>
           {flattening ? "Flattening..." : "Flatten all"}
         </button>
       ) : (
         <ConfirmButton
-          className="btn-sell h-8 min-w-[144px] px-3"
+          className={cx("btn-sell", compact ? "btn-sm min-w-[112px] px-2 text-read" : "min-w-[144px] px-3")}
           confirmLabel="Confirm flatten?"
           title={title}
           busy={flattening}

@@ -43,6 +43,8 @@ import { toast } from "../toast";
 import type { CopyAnswer, CopyConfig, CopyEventKind, CopyStatus, DeskRow, SavedAccount } from "../types";
 import { CopyPreview } from "./CopyPreview";
 import { GroupReportView, useShownReport } from "./FlattenAccounts";
+import { ScrollFadeBox } from "./ScrollFade";
+import { Select } from "./Select";
 import { ActionButton, ConfirmDialog, EmptyState, ErrorLine, Segmented } from "./ui";
 
 const KIND_TONE: Record<CopyEventKind, string> = {
@@ -65,7 +67,7 @@ const nameOf = (accounts: SavedAccount[], address: string): string => accounts.f
 function WordTrack(props: { on: boolean; className?: string }) {
   return (
     <span
-      className={cx("flex items-center justify-between gap-1 rounded-full border px-1 font-sans text-[9px] font-bold leading-none tracking-wide", props.on ? "sw-on text-ink-950" : "sw-off flex-row-reverse text-fg-faint", props.className)}
+      className={cx("flex items-center justify-between gap-1 rounded-full border px-1 font-sans text-caption font-bold leading-none tracking-wide", props.on ? "sw-on text-ink-950" : "sw-off flex-row-reverse text-fg-faint", props.className)}
       data-switch-track={props.on ? "on" : "off"}
     >
       <span>{props.on ? "ON" : "OFF"}</span>
@@ -77,21 +79,14 @@ function WordTrack(props: { on: boolean; className?: string }) {
 function AccountSelect(props: { value: string; accounts: SavedAccount[]; taken: string[]; label: string; disabled: boolean; onChange: (address: string) => void; className?: string }) {
   const options = props.accounts.filter((account) => account.address.toLowerCase() === props.value.toLowerCase() || !props.taken.some((address) => address.toLowerCase() === account.address.toLowerCase()));
   return (
-    <select className={cx("field py-0.5 text-xs", props.className)} aria-label={props.label} disabled={props.disabled} value={props.value} onChange={(event) => props.onChange(event.target.value)}>
-      <option value="">choose...</option>
-      {options.map((account) => (
-        <option key={account.address} value={account.address}>
-          {account.name} · {shortAddr(account.address)}
-        </option>
-      ))}
-    </select>
+    <Select size="sm" className={props.className} label={props.label} disabled={props.disabled} value={props.value} options={[{ value: "", label: "choose..." }, ...options.map((account) => ({ value: account.address, label: `${account.name} · ${shortAddr(account.address)}` }))]} onChange={props.onChange} />
   );
 }
 
 function AmountField(props: { value: string; onChange: (value: string) => void; label: string; placeholder: string; title: string; disabled: boolean; className?: string; step?: string }) {
   return (
     <input
-      className={cx("field py-0.5 text-xs", props.className)}
+      className={cx("field field-sm text-read", props.className)}
       type="number"
       inputMode="decimal"
       step={props.step ?? "any"}
@@ -136,7 +131,7 @@ function FollowerRow(props: {
   return (
     <div className={GRID} data-follower={row.address || "new"} data-sizing={choice}>
       <AccountSelect value={row.address} accounts={props.accounts} taken={props.taken} label={`Account of follower ${props.index + 1}`} disabled={disabled} onChange={(address) => props.onChange({ address })} />
-      <Segmented small className={disabled ? "pointer-events-none opacity-40" : undefined} value={choice} onChange={(next) => props.onChange(choose(row, next))} options={SIZING_OPTIONS} />
+      <Segmented small className={cx("seg-group-sm", disabled && "pointer-events-none opacity-40")} value={choice} onChange={(next) => props.onChange(choose(row, next))} options={SIZING_OPTIONS} />
       <AmountField
         value={row.ratio}
         onChange={(ratio) => props.onChange({ ratio })}
@@ -159,7 +154,7 @@ function FollowerRow(props: {
       >
         {state?.label ?? "—"}
       </span>
-      <span className={cx("num text-right text-xs", props.today == null ? "text-fg-faint" : props.today > 0 ? "text-bid" : props.today < 0 ? "text-ask" : "text-fg-dim")} title="What this account made or lost since the UTC day began: realized after fees plus unrealized" data-today>
+      <span className={cx("num text-right text-read", props.today == null ? "text-fg-faint" : props.today > 0 ? "text-bid" : props.today < 0 ? "text-ask" : "text-fg-dim")} title="What this account made or lost since the UTC day began: realized after fees plus unrealized" data-today>
         {dayText(props.today)}
       </span>
       <button
@@ -170,12 +165,12 @@ function FollowerRow(props: {
         disabled={disabled}
         title={row.enabled ? "This follower copies. Click to leave it out of the copy." : "This follower is left out of the copy. Click to include it."}
         onClick={() => props.onChange({ enabled: !row.enabled })}
-        // locked while the copy runs, never faded: what is ON has to read as ON exactly then
-        className="flex h-5 items-center disabled:cursor-not-allowed"
+        // locked while the copy runs, never faded: what is ON has to read as ON exactly then. The button is the 24 px row (the track inside it is 20)
+        className="target-sm flex items-center disabled:cursor-not-allowed"
       >
         <WordTrack on={row.enabled} className="h-5 w-full" />
       </button>
-      <button type="button" className="btn btn-ghost px-1 py-0 text-xs" disabled={disabled} aria-label={`Remove ${who}`} title="Remove this follower" onClick={props.onRemove}>
+      <button type="button" className="btn btn-sm btn-ghost px-1 text-read" disabled={disabled} aria-label={`Remove ${who}`} title="Remove this follower" onClick={props.onRemove}>
         ×
       </button>
     </div>
@@ -187,21 +182,21 @@ function Lacks(props: { lacks: Lack[]; accounts: SavedAccount[]; onError: (messa
   if (props.lacks.length === 0) return null;
   return (
     <div className="space-y-1 border border-amber/50 bg-amber/[0.07] px-2 py-1.5" data-lacks>
-      <div className="text-2xs font-semibold uppercase tracking-wide text-amber">Not ready to be armed</div>
+      <div className="text-caption font-semibold uppercase tracking-wide text-amber">Not ready to be armed</div>
       {props.lacks.map((lack) => {
         const account = props.accounts.find((item) => item.address.toLowerCase() === lack.address.toLowerCase());
         const step = setupStepOf(lack.what);
         return (
-          <div key={`${lack.address}-${lack.what}`} className="flex flex-wrap items-center gap-2 text-2xs text-amber" data-lack={lack.what}>
+          <div key={`${lack.address}-${lack.what}`} className="flex flex-wrap items-center gap-2 text-read text-amber" data-lack={lack.what}>
             <span className="min-w-0 flex-1 break-words">{lack.text}</span>
             {step && account && (
-              <ActionButton className="px-1.5 py-0 text-2xs" title={`Brings ${account.name} to the screen and opens Setup, Account & Mode: Setup always edits the account on screen`} onError={props.onError} onClick={() => openAccountSetup(account)}>
+              <ActionButton className="btn-sm px-1.5 text-read" title={`Brings ${account.name} to the screen and opens Setup, Account & Mode: Setup always edits the account on screen`} onError={props.onError} onClick={() => openAccountSetup(account)}>
                 Open its Setup step
               </ActionButton>
             )}
             {lack.what === "no_desk" && (
               <ActionButton
-                className="px-1.5 py-0 text-2xs"
+                className="btn-sm px-1.5 text-read"
                 title="Starts a desk of this account next to the one on screen, in PAPER"
                 onError={props.onError}
                 onClick={async () => {
@@ -224,7 +219,7 @@ function CopyStatusView(props: { status: CopyStatus; accounts: SavedAccount[] })
   const rows = useStore((s) => s.desks?.desks ?? []);
   return (
     <div className="space-y-2" data-copy-status>
-      <div className="overflow-x-auto rounded-card border border-line" data-scroll-x>
+      <ScrollFadeBox className="overflow-x-auto rounded-card border border-line">
         <table className="w-full">
           <thead>
             <tr>
@@ -245,7 +240,7 @@ function CopyStatusView(props: { status: CopyStatus; accounts: SavedAccount[] })
                   <td className="td whitespace-normal align-top" title={follower.address}>
                     <div className="font-sans font-semibold text-fg">{nameOf(accounts, follower.address)}</div>
                     {out && (
-                      <div className="mt-0.5 break-words font-sans text-2xs font-semibold text-amber" data-out>
+                      <div className="mt-0.5 break-words font-sans text-read font-semibold text-amber" data-out>
                         {out}
                       </div>
                     )}
@@ -258,8 +253,8 @@ function CopyStatusView(props: { status: CopyStatus; accounts: SavedAccount[] })
             })}
           </tbody>
         </table>
-      </div>
-      <div className="num flex flex-wrap gap-x-4 text-2xs text-fg-faint">
+      </ScrollFadeBox>
+      <div className="num flex flex-wrap gap-x-4 text-read text-fg-faint">
         <span>{status.fills === 1 ? "1 fill of the leader seen" : `${status.fills} fills of the leader seen`}</span>
         {status.missed > 0 && <span className="text-amber">{status.missed} came faster than the copy and were not copied</span>}
         <span>since {fmtClock(status.started_ms)}</span>
@@ -315,12 +310,12 @@ function GroupLimit(props: { draft: CopyDraft; disabled: boolean; status: CopySt
         title={draft.flatten ? "At the limit every account cancels its orders and closes its positions. Click to only cancel." : "At the limit every account only cancels its orders; positions stay. Click to flatten as well."}
         onClick={() => props.onChange({ flatten: !draft.flatten })}
         // locked while the copy runs, never faded (see the followers' switches)
-        className="flex items-center gap-1.5 text-2xs text-fg-dim disabled:cursor-not-allowed"
+        className="target-sm flex items-center gap-1.5 text-read text-fg-dim disabled:cursor-not-allowed"
       >
         <WordTrack on={draft.flatten} className="h-5 w-11" />
         Flatten every account at the limit
       </button>
-      <span className={cx("num text-2xs", tone)} data-group-readout data-tone={readout.tone}>
+      <span className={cx("num text-read", tone)} data-group-readout data-tone={readout.tone}>
         {readout.text}
       </span>
       {readout.used !== null && (
@@ -330,7 +325,7 @@ function GroupLimit(props: { draft: CopyDraft; disabled: boolean; status: CopySt
       )}
       {/* a limit that is set and a switch that is off: the limit stops new copies and nothing else, and the person is told so right here */}
       {shownLimit !== null && !draft.flatten && (
-        <p className="basis-full border border-amber/50 bg-amber/[0.07] px-2 py-1 text-xs font-medium text-amber" role="note" data-flatten-hint>
+        <p className="basis-full border border-amber/50 bg-amber/[0.07] px-2 py-1 text-read font-medium text-amber" role="note" data-flatten-hint>
           {FLATTEN_OFF_HINT}
         </p>
       )}
@@ -436,13 +431,13 @@ export function CopyLead() {
           Multi-Account Desk
         </span>
         {chip}
-        <span className="min-w-0 flex-1 truncate text-2xs text-fg-faint" title={`${COPY_HELP.fills} ${COPY_HELP.sizing} ${COPY_HELP.limits} ${COPY_HELP.group} ${COPY_HELP.slippage} ${COPY_HELP.isolation} ${COPY_HELP.desks}`}>
+        <span className="min-w-0 flex-1 truncate text-read text-fg-faint" title={`${COPY_HELP.fills} ${COPY_HELP.sizing} ${COPY_HELP.limits} ${COPY_HELP.group} ${COPY_HELP.slippage} ${COPY_HELP.isolation} ${COPY_HELP.desks}`}>
           One leader, up to {MAX_FOLLOWERS} follower accounts in the settings, {MAX_COPYING_FOLLOWERS} switched on at once, each through its own desk and agent. Off at every start. Hover a field for what it does.
         </span>
       </div>
-      {loaded?.note && <p className="border border-amber/50 bg-amber/[0.07] px-2 py-1 text-2xs text-amber">{loaded.note}</p>}
+      {loaded?.note && <p className="border border-amber/50 bg-amber/[0.07] px-2 py-1 text-read text-amber">{loaded.note}</p>}
       {status?.ended && (
-        <p className="border border-amber/50 bg-amber/[0.07] px-2 py-1 text-xs text-amber" data-copy-ended>
+        <p className="border border-amber/50 bg-amber/[0.07] px-2 py-1 text-read text-amber" data-copy-ended>
           Copying stopped: {status.ended}
         </p>
       )}
@@ -460,22 +455,22 @@ export function CopyLead() {
               <span className="label mb-0.5 block">Slippage cap, bps</span>
               <AmountField value={draft.slippage} onChange={(slippage) => change({ slippage })} label="Slippage cap in bps" placeholder="bps" title={COPY_HELP.slippage} disabled={running} className="w-[92px]" />
             </label>
-            <span className="num pb-1 text-2xs text-fg-faint">
+            <span className="num pb-1 text-read text-fg-faint">
               {MIN_SLIPPAGE_BPS} to {MAX_SLIPPAGE_BPS} bps beyond the touch, IOC
             </span>
             <label className="block" title={COPY_HELP.stagger}>
               <span className="label mb-0.5 block">Copy Stagger, ms</span>
               <AmountField value={draft.stagger ?? ""} onChange={(stagger) => change({ stagger })} label="Copy Stagger in ms" placeholder={STAGGER_AUTO_TEXT} title={COPY_HELP.stagger} disabled={running} step="1" className="w-[196px]" />
             </label>
-            <span className="num pb-1 text-2xs text-fg-faint" data-stagger-line>
+            <span className="num pb-1 text-read text-fg-faint" data-stagger-line>
               {MIN_STAGGER_MS} to {MAX_STAGGER_MS} ms · {staggerLine(staggerOf(draft.stagger), draft.followers.filter((row) => row.enabled).length)}
             </span>
           </div>
-          <p className="text-2xs leading-snug text-fg-faint" data-copy-hint title={COPY_HELP.burst}>
+          <p className="text-read leading-snug text-fg-faint" data-copy-hint title={COPY_HELP.burst}>
             {COPY_HELP.burst}
           </p>
 
-          <div className="space-y-1 overflow-x-auto" data-followers>
+          <ScrollFadeBox className="space-y-1 overflow-x-auto" data-followers>
             <div className={cx(GRID, "label", FOLLOWERS_MIN)}>
               <span title={COPY_HELP.isolation}>Follower</span>
               <span title={COPY_HELP.sizing}>Sizing</span>
@@ -506,26 +501,26 @@ export function CopyLead() {
               </div>
             ))}
             {draft.followers.length === 0 && <EmptyState className="!h-auto !min-h-0 py-3" name="copy-followers" title="No follower yet" hint={`Press Add follower to pick the accounts that copy ${leaderName || "the leader"}.`} />}
-          </div>
+          </ScrollFadeBox>
 
           <GroupLimit draft={draft} disabled={running} status={status} total={dayTotal} onChange={change} />
 
           <div className="flex flex-wrap items-center gap-2">
             <button
               type="button"
-              className="btn px-2 py-0.5 text-2xs"
+              className="btn btn-sm px-2 text-read"
               disabled={running || draft.followers.length >= MAX_FOLLOWERS}
               title={draft.followers.length >= MAX_FOLLOWERS ? `A leader has at most ${MAX_FOLLOWERS} followers` : "Add a follower"}
               onClick={() => change({ followers: [...draft.followers, emptyFollower()] })}
             >
               Add follower
             </button>
-            <ActionButton className="px-2 py-0.5 text-2xs" disabled={running} title="The core checks the settings and keeps them for the next start" onError={setError} onClick={save}>
+            <ActionButton className="btn-sm px-2 text-read" disabled={running} title="The core checks the settings and keeps them for the next start" onError={setError} onClick={save}>
               Save
             </ActionButton>
             {running ? (
               <ActionButton
-                className="px-3 py-1"
+                className="btn-sm px-3"
                 title="Stops copying (or clears a copy that ended). The desks, their positions and their exchange stops stay as they are"
                 onError={setError}
                 onClick={async () => {
@@ -538,17 +533,17 @@ export function CopyLead() {
                 Stop copying
               </ActionButton>
             ) : (
-              <ActionButton className="btn-lime px-3 py-1" blocked={startBlocked} title="Starts copying with the saved settings (asks first)" onError={setError} onClick={async () => setConfirming(true)}>
+              <ActionButton className="btn-sm btn-lime px-3" blocked={startBlocked} title="Starts copying with the saved settings (asks first)" onError={setError} onClick={async () => setConfirming(true)}>
                 Start copying
               </ActionButton>
             )}
             {dirty && !running && (
-              <span className="text-2xs text-amber" data-unsaved>
+              <span className="text-read text-amber" data-unsaved>
                 not saved
               </span>
             )}
           </div>
-          {running && <p className="text-2xs text-fg-faint">A running copy keeps the settings it started with: stop it to change them.</p>}
+          {running && <p className="text-read text-fg-faint">A running copy keeps the settings it started with: stop it to change them.</p>}
           <Lacks lacks={lacks} accounts={accounts} onError={setError} />
           <ErrorLine message={error} />
           {report && <GroupReportView report={report} />}
@@ -578,7 +573,7 @@ export function CopyLead() {
           {saved.followers
             .filter((follower) => follower.enabled)
             .map((follower) => (
-              <p key={follower.address} className="text-2xs text-fg-dim">
+              <p key={follower.address} className="text-read text-fg-dim">
                 {nameOf(accounts, follower.address)}: {follower.sizing.mode === "equity" ? "equity share" : sizingWord({ mode: "fixed", ratio: String(follower.sizing.value) })}
                 {follower.max_order_usd ? `, at most $${follower.max_order_usd} a trade` : ""}
               </p>

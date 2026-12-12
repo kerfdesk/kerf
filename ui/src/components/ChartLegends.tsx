@@ -15,7 +15,7 @@ import type { ChartLegend } from "../signalReads";
  * library adds its own element to the chart's box after this one, so with the same level it would cover the
  * chips and no pointer would reach them.
  */
-const CHIP = "pointer-events-auto inline-flex items-center gap-1 whitespace-nowrap rounded-[2px] px-1 outline-none transition-colors hover:bg-ink-700 focus-visible:bg-ink-700";
+const CHIP = "pointer-events-auto inline-flex items-center gap-1 whitespace-nowrap rounded-[2px] px-1 transition-colors hover:bg-ink-700 focus-visible:bg-ink-700";
 const CHIP_INK = "text-fg-dim hover:text-fg focus-visible:text-fg";
 
 export function ChartLegends(props: { legends: ChartLegend[]; notes: string[]; bottom: number }) {
@@ -39,9 +39,9 @@ export function ChartLegends(props: { legends: ChartLegend[]; notes: string[]; b
     }
   };
   // the box of a legend: open above the row, or kept for a screen reader out of sight
-  const box = (id: string) => (open === id ? "pointer-events-auto absolute bottom-full left-0 z-[3] max-h-40 w-max max-w-full overflow-auto rounded-[2px] border border-ink-600 bg-ink-850/95 px-1.5 py-1 shadow-[0_6px_18px_rgba(0,0,0,0.5)]" : "sr-only");
+  const box = (id: string) => (open === id ? "pointer-events-auto absolute bottom-full left-0 z-[3] max-h-40 w-max max-w-full overflow-auto rounded-[2px] border border-ink-600 bg-ink-850/95 px-1.5 py-1 shadow-[0_6px_18px_rgba(var(--k-shadow),0.5)]" : "sr-only");
   return (
-    <div className="pointer-events-none absolute left-1.5 z-[4] max-w-[calc(100%-76px)] text-2xs leading-[14px]" style={{ bottom: props.bottom }} data-flow-note data-legend-open={open ?? undefined} onMouseLeave={() => setNear(null)} onKeyDown={keys}>
+    <div className="pointer-events-none absolute left-1.5 z-[4] max-w-[calc(100%-76px)] text-read leading-[14px]" style={{ bottom: props.bottom }} data-flow-note data-legend-open={open ?? undefined} onMouseLeave={() => setNear(null)} onKeyDown={keys}>
       <div className="relative">
         {legends.map((legend) => (
           <div key={legend.id} className={box(legend.id)} data-legend-box={legend.id}>

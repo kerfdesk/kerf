@@ -14,6 +14,9 @@
 //! | kerf-prefs.json               | 1       | none                                 |
 //! | kerf-tilt.json                | 1       | none                                 |
 //! | kerf-fee-tier.json            | 1       | none                                 |
+//! | kerf-proposals.json           | 1       | none                                 |
+//! | kerf-proposals-log.json       | 1       | none                                 |
+//! | kerf-proposals-pending-….json | 1       | none                                 |
 //!
 //! Other files of the desk take the common form `{ "schema_version": n, "data": … }` through
 //! [`read_json`] and [`write_json`], which move an older version on step by step.

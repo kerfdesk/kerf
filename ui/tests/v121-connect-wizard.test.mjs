@@ -5,9 +5,9 @@
 // eth_requestAccounts, eth_chainId and eth_signTypedData_v4 (set by a script that runs before the page's own, `?wallet=1`). A page with
 // `?real=1` or `?wallet=1` is a real desk's: its core says it is not the sandbox. Every test fails on any pageerror or console.error.
 //
-// What is checked: the first start opens the wizard on step 1 (not Setup) once; Paper closes it; step 2 validates as typed and Continue
-// posts the address; step 3 hands the link to the system browser once, copies it, follows `hello` through "1 of 2" and "2 of 2" to
-// Connected and closes itself, checks the status on request; a desk with a wallet signs right in the wizard; the page of the system browser
+// What is checked: the CONNECT WALLET chip opens the wizard on step 1 (not Setup; a first start opens no dialog, that is in
+// v123-first-run.test.mjs); Paper closes it; step 2 validates as typed and Continue posts the address; step 3 hands the link to the system
+// browser once, copies it, follows `hello` through "1 of 2" and "2 of 2" to Connected, where it stays until Done or Go LIVE, checks the status on request; a desk with a wallet signs right in the wizard; the page of the system browser
 // asks exactly two signatures in order, says where each stands, keeps a plain message and a Retry when the wallet refuses; Esc, the veil,
 // Back and Open full Setup; the layout holds at 1920x1080 and 1280x720 on every step.
 //
@@ -141,23 +141,27 @@ const frame = () => desk.frame();
  * A first visit (nothing kept in the browser) at `query`/`hash`; `setup` runs in the page once the core is up (the fake core's answers and
  * what its hello says), and the desk says its hello again.
  */
-async function visit({ width = 1280, height = 720, query = "", hash = "", setup = "", prefs = {} } = {}) {
+async function visit({ width = 1280, height = 720, query = "", hash = "", setup = "", prefs = {}, firstStart = false, wizard = hash === "" } = {}) {
   const { page } = desk;
   page.errors.length = 0;
   await page.viewport(width, height);
   await page.goto(`${desk.server.url}/no-desk.html`);
+  // a desk that was welcomed before (the settings say so), unless the test is of the first start itself: the first start puts a desk with no account on the CLEAN workspace
+  const stored = firstStart || "kerf.sandbox.prefs" in prefs ? prefs : { ...prefs, "kerf.sandbox.prefs": JSON.stringify({ schema_version: 1, sections: { setup: { v: 1, tab: "account", level: "basic", welcomed: true } } }) };
   await page.evaluate((values) => {
     localStorage.clear();
     sessionStorage.clear();
     for (const [key, value] of Object.entries(values)) localStorage.setItem(key, value);
-  }, prefs);
+  }, stored);
   await page.goto(`${desk.server.url}/?seed=42&frozen=1${query}${hash}`);
-  await page.waitFor(() => Boolean(window.__KERF_SANDBOX__?.desk()) && (document.querySelector('nav[aria-label="Main tabs"] [role="tab"]') !== null || document.querySelector("[data-connect-wallet]") !== null), { what: "the desk on its simulated core" });
+  await page.waitFor(() => Boolean(window.__KERF_SANDBOX__?.desk()) && (document.querySelector('nav[aria-label="Main tabs"] [role="tab"]') !== null || document.querySelector("[data-workspace]") !== null || document.querySelector("[data-connect-wallet]") !== null), { what: "the desk on its simulated core" });
   if (setup) {
     await page.evaluate(setup);
     await page.evaluate(() => window.__push());
   }
   await desk.run(4);
+  // the wizard is opened the way a person opens it: the CONNECT WALLET chip of the top bar (a desk with an account has no such chip)
+  if (wizard && (await desk.exists("[data-hdr-account][data-account-state=none]"))) await click("[data-hdr-account][data-account-state=none]");
 }
 
 const WIZARD = "[data-connect-wizard]";
@@ -221,7 +225,7 @@ const lineOf = () => desk.page.evaluate(() => ({ state: document.querySelector("
 // ---------------------------------------------------------------------------------------------
 // the first start
 
-test("the first start opens the wizard on step 1, not Setup; Try Paper Mode Now closes it into the desk in Paper and it does not open again on a reload", { skip }, async () => {
+test("the CONNECT WALLET chip opens the wizard on step 1, not Setup; Try Paper Mode Now closes it into the desk in Paper and it does not open again on a reload", { skip }, async () => {
   await visit({ query: "&real=1" });
   await waitStep("mode");
   assert.equal(await desk.exists("[data-setup]"), false, "not Setup");
@@ -245,28 +249,27 @@ test("the first start opens the wizard on step 1, not Setup; Try Paper Mode Now 
   assert.equal(await desk.page.evaluate(() => window.__KERF_SANDBOX__.desk().hello().exec_mode), "paper");
   assert.equal(await desk.exists("[data-setup]"), false);
   assert.equal((await desk.requests("/api/session")).length + (await desk.requests("/api/onboarding/account")).length, 0, "nothing is sent for Paper");
-  await desk.page.waitFor(() => JSON.parse(localStorage.getItem("kerf.sandbox.prefs") || "{}").sections?.setup?.welcomed === true, { what: "the first start remembered" });
-  // a reload of the same page: it does not come back
+  // a reload of the same page: it does not come back by itself
   await desk.page.goto(`${desk.server.url}/?seed=42&frozen=1&real=1`);
   await desk.page.waitFor(() => Boolean(window.__KERF_SANDBOX__?.desk()) && document.querySelector("[data-mode-chip]") !== null, { what: "the desk again" });
   await desk.run(8);
-  assert.equal(await desk.exists(WIZARD), false, "it does not reopen by itself after it was shown");
+  assert.equal(await desk.exists(WIZARD), false, "it does not reopen by itself");
   assert.deepEqual(errors(), []);
 });
 
 test("a desk that is set up never opens the wizard by itself, and the sandbox of /demo does not either", { skip }, async () => {
   // a real desk that has an account from its first hello (the simulated core's own account preset)
-  await visit({ query: "&real=1&account=1" });
+  await visit({ query: "&real=1&account=1", wizard: false });
   await desk.run(8);
   assert.equal(await desk.exists(WIZARD), false, "an account is bound");
-  await visit({});
+  await visit({ wizard: false });
   await desk.run(8);
   assert.equal(await desk.exists(WIZARD), false, "/demo does not ask for a dialog");
   assert.deepEqual(errors(), []);
 });
 
-test("in the sandbox (?firstrun=1) the wallet card opens the Download KERF lock and the wizard stays under it; Paper just closes the wizard", { skip }, async () => {
-  await visit({ query: "&firstrun=1" });
+test("in the sandbox the wallet card opens the Download KERF lock and the wizard stays under it; Paper just closes the wizard", { skip }, async () => {
+  await visit({});
   await waitStep("mode");
   assert.match(await words("[data-wizard-choice=paper]"), /simulated market/i, "it does not say real data in the simulation");
   await click("[data-wizard-choice=wallet]");
@@ -387,7 +390,7 @@ test("step 3 hands the link to the system browser once, copies it on request, an
   assert.deepEqual(await desk.page.evaluate(() => [...document.querySelectorAll("[data-wizard-signature]")].map((el) => el.querySelector("[data-wizard-signature-count]").textContent.trim())), ["1 of 2", "2 of 2"]);
   assert.deepEqual(await desk.page.evaluate(() => [...document.querySelectorAll("[data-wizard-signature-reason]")].map((el) => el.textContent.trim())), [
     "Lets KERF place and cancel orders for you. It can never withdraw.",
-    "Allows KERF's builder fee on your orders. Without it Hyperliquid rejects them.",
+    "Allows KERF's builder fee, at most 0.5 bps. Without it Hyperliquid rejects orders.",
   ]);
   // nothing is waited for before the page was opened
   assert.deepEqual(await progress(), { phase: "idle", text: "Two signatures to approve" });
@@ -433,7 +436,7 @@ test("a core that cannot open the page or hand the link back says so in plain wo
   assert.deepEqual(errors(), []);
 });
 
-test("the wizard follows the desk's own pushes: Waiting -> 1 of 2 Agent approved -> 2 of 2 Builder fee approved -> Connected, and closes by itself", { skip }, async () => {
+test("the wizard follows the desk's own pushes: Waiting -> 1 of 2 Agent approved -> 2 of 2 Builder fee approved -> Connected, and stays there until Done or Go LIVE", { skip }, async () => {
   await toApprove();
   await click("[data-wizard-open-browser]");
   await waitWords("[data-wizard-link-note]", "Continue in your browser");
@@ -451,11 +454,15 @@ test("the wizard follows the desk's own pushes: Waiting -> 1 of 2 Agent approved
   await tell({ builder: { approved_tenths: 5 } });
   await waitWords("[data-wizard-progress]", "2 of 2 Builder fee approved");
   assert.deepEqual(await signatures(), [["approveAgent", "done"], ["approveBuilderFee", "done"]]);
-  // Connected, for a moment, then the wizard closes into the working desk
+  // Connected: a PAPER desk stays on it, with Go LIVE and Done as the two ways on (a window that closed after a second was no door to LIVE)
   await waitStep("connected");
   assert.match(await words("[data-wizard-heading]"), /^Connected ✓/);
-  assert.equal(await desk.page.evaluate(() => document.querySelector("[data-wizard-connected]").dataset.wizardConnected), "closing");
+  assert.equal(await desk.page.evaluate(() => document.querySelector("[data-wizard-connected]").dataset.wizardConnected), "shown");
   assert.deepEqual(await dots(), [["mode", "done"], ["address", "done"], ["approve", "done"]]);
+  await new Promise((resolve) => setTimeout(resolve, 2600));
+  assert.equal(await desk.exists(WIZARD), true, "it did not close by itself");
+  assert.equal(await desk.exists("[data-wizard-go-live]"), true, "Go LIVE is there");
+  await click("[data-wizard-done]");
   await waitClosed();
   assert.equal(await desk.exists("[data-setup]"), false, "the desk is in front, not Setup");
   assert.equal(await desk.page.evaluate(() => window.__KERF_SANDBOX__.desk().hello().exec_mode), "paper", "the desk stays in PAPER");
@@ -466,6 +473,8 @@ test("both approvals in one push say 2 of 2 and then Connected; a build with no 
   await toApprove();
   await tell({ agent: AGENT, agent_approved: true, builder: { approved_tenths: 5 } });
   await waitStep("connected");
+  // a PAPER desk stays on Connected: Done is the way out (a desk that is LIVE already closes itself)
+  await click("[data-wizard-done]");
   await waitClosed();
   // no builder fee in this build
   await toApprove({ setup: `${EMPTY_DESK}; window.__HELLO__.builder = { active: false, approved_tenths: null, max_fee_bps: 0 }` });
@@ -475,6 +484,8 @@ test("both approvals in one push say 2 of 2 and then Connected; a build with no 
   await tell({ agent: AGENT, agent_approved: true });
   await waitWords("[data-wizard-progress]", "1 of 1 Agent approved");
   await waitStep("connected");
+  // a PAPER desk stays on Connected: Done is the way out (a desk that is LIVE already closes itself)
+  await click("[data-wizard-done]");
   await waitClosed();
   assert.deepEqual(errors(), []);
 });
@@ -512,6 +523,8 @@ test("Already approved? Check status asks the core to read Hyperliquid now and s
   });
   await ask("Both approvals are in place.");
   await waitStep("connected");
+  // a PAPER desk stays on Connected: Done is the way out (a desk that is LIVE already closes itself)
+  await click("[data-wizard-done]");
   await waitClosed();
   assert.deepEqual(errors(), []);
 });
@@ -534,6 +547,9 @@ test("approvals that were all in before the wizard came to step 3 are Connected,
   assert.match(await words("[data-wizard-summary]"), /It can never withdraw\./);
   assert.match(await words("[data-wizard-mode-hint]"), /switch between PAPER and LIVE with the switch in the top bar/);
   assert.match(await words("[data-wizard-heading]"), /The desk is in PAPER/);
+  // what Go LIVE does is said beside it, in plain words, and that the trading key cannot withdraw
+  assert.match(await words("[data-wizard-go-live]"), /^go live$/i);
+  assert.equal(await words("[data-wizard-go-live-hint]"), "Go LIVE opens a last check: your account and limits, two ticks and the word LIVE. Nothing is sent before you confirm there. The trading key can place and cancel orders, never withdraw.");
   await click("[data-wizard-copy=agent]");
   assert.deepEqual(await desk.page.evaluate(() => window.__COPIED__), [AGENT]);
   await click("[data-wizard-change]");
@@ -547,6 +563,53 @@ test("approvals that were all in before the wizard came to step 3 are Connected,
   await waitStep("connected");
   await click("[data-wizard-done]");
   await waitClosed();
+  assert.deepEqual(errors(), []);
+});
+
+// ---------------------------------------------------------------------------------------------
+// Connected is the end of the wizard and the start of LIVE: one door
+
+/** To Connected the way a person gets there from a desk with no account: the account arrives while the wizard is on step 1, then Continue. */
+async function toConnected(extra = {}) {
+  await visit({ query: "&real=1", setup: EMPTY_DESK });
+  await waitStep("mode");
+  await tell({ account: MAIN, account_role: { kind: "master" }, accounts: [{ name: "Main", address: MAIN }], agent: AGENT, agent_approved: true, builder: { approved_tenths: 5 }, live_blockers: [], ...extra });
+  await click("[data-wizard-choice=wallet]");
+  await waitStep("address");
+  await desk.page.waitFor(() => document.querySelector("[data-wizard-address-line]")?.dataset.wizardAddressLine === "preview", { what: "the answer about the saved address" });
+  await click("[data-wizard-continue]");
+  await waitStep("connected");
+}
+
+test("Go LIVE on the Connected step goes on to the wizard's last step when the mainnet lock is the one thing left, and leaves the wizard for the top bar's one question when it is open", { skip }, async () => {
+  // the lock is closed: the last check (two ticks and the word LIVE: unchanged) is the next step of this window, not a dialog over Setup
+  await toConnected({ allow_mainnet_live: false });
+  assert.match(await words("[data-wizard-go-live-hint]"), /never withdraw\.$/);
+  await desk.clearRequests();
+  await click("[data-wizard-go-live]");
+  await waitStep("live");
+  await desk.page.waitFor(() => document.querySelector("[data-unlock-dialog]") !== null, { what: "the last check" });
+  assert.equal(await desk.exists("[data-setup]"), false, "it is a step of the wizard: Setup is not opened");
+  assert.equal(await desk.page.evaluate(() => document.querySelector("[data-unlock-confirm]").disabled), true, "the button is off until both ticks and the word are there");
+  assert.equal((await desk.requests("/api/session")).length + (await desk.requests("/api/live/unlock")).length, 0, "nothing was sent: the step only asks");
+  assert.equal(await desk.page.evaluate(() => window.__KERF_SANDBOX__.desk().hello().exec_mode), "paper", "still PAPER");
+  // the lock is open: the top bar's question
+  await toConnected({ allow_mainnet_live: true });
+  await desk.clearRequests();
+  await click("[data-wizard-go-live]");
+  await waitClosed();
+  // the top bar's own question is asked (its dialog needs the simulated core's mode facts to be ready, which they are not without a bound account: the way is
+  // the one of the palette's Go LIVE, tested in mode-visual.test.mjs); what is checked here is that Setup does not open and nothing is sent
+  assert.equal(await desk.exists("[data-setup]"), false, "not Setup");
+  assert.equal((await desk.requests("/api/session")).length + (await desk.requests("/api/live/unlock")).length, 0, "nothing was sent");
+  assert.deepEqual(errors(), []);
+});
+
+test("a desk that is LIVE already has no Go LIVE on Connected; it asks nothing more", { skip }, async () => {
+  await toConnected({ exec_mode: "live", mode: "live" });
+  assert.equal(await desk.exists("[data-wizard-go-live]"), false);
+  assert.equal(await desk.exists("[data-wizard-go-live-hint]"), false);
+  assert.match(await words("[data-wizard-heading]"), /The desk is LIVE\./);
   assert.deepEqual(errors(), []);
 });
 
@@ -581,6 +644,8 @@ test("with a wallet in the page, step 3 is one button: it signs the two approval
   assert.deepEqual(await signatures(), [["approveAgent", "done"], ["approveBuilderFee", "sign"]]);
   await desk.page.evaluate(() => window.__WALLET__.release());
   await waitStep("connected");
+  // a PAPER desk stays on Connected: Done is the way out (a desk that is LIVE already closes itself)
+  await click("[data-wizard-done]");
   await waitClosed();
   assert.deepEqual(await walletCalls(), ["eth_requestAccounts", "eth_chainId", "eth_requestAccounts", "eth_chainId", "eth_signTypedData_v4", "eth_requestAccounts", "eth_chainId", "eth_signTypedData_v4"], "the wallet is asked to connect, then to sign twice");
   assert.deepEqual((await calls("/api/onboarding/typed-data")).map((c) => c.body.kind), ["approveAgent", "approveBuilderFee"]);
@@ -607,7 +672,7 @@ test("the wallet page: the KERF mark, the network, one button, the two signature
   assert.deepEqual(await signatures(), [["approveAgent", "waiting"], ["approveBuilderFee", "waiting"]]);
   assert.deepEqual(await desk.page.evaluate(() => [...document.querySelectorAll("[data-wizard-signature-reason]")].map((el) => el.textContent.trim())), [
     "Lets KERF place and cancel orders for you. It can never withdraw.",
-    "Allows KERF's builder fee on your orders. Without it Hyperliquid rejects them.",
+    "Allows KERF's builder fee, at most 0.5 bps. Without it Hyperliquid rejects orders.",
   ]);
   assert.equal(await pageProgress(), "Two signatures to approve");
 
@@ -746,16 +811,17 @@ test("the focus stays inside the dialog: Tab and Shift+Tab go round its own cont
   await visit({ query: "&real=1", setup: EMPTY_DESK });
   await waitStep("mode");
   const tab = (shift) => desk.page.cdp("Input.dispatchKeyEvent", { type: "rawKeyDown", key: "Tab", code: "Tab", windowsVirtualKeyCode: 9, modifiers: shift ? 8 : 0 }).then(() => desk.page.cdp("Input.dispatchKeyEvent", { type: "keyUp", key: "Tab", code: "Tab", windowsVirtualKeyCode: 9, modifiers: shift ? 8 : 0 }));
-  const inside = () => desk.page.evaluate(() => document.activeElement?.closest("[data-connect-wizard]") !== null);
+  // the dialog's own controls and, since v1.2.3, the two kill switches of the desk behind its veil (CANCEL ALL and FLATTEN ALL stay open over a dialog)
+  const inside = () => desk.page.evaluate(() => document.activeElement?.closest("[data-connect-wizard], [data-kill-switches]") !== null);
   for (let i = 0; i < 9; i += 1) {
     await tab(false);
     await frame();
-    assert.equal(await inside(), true, `Tab ${i + 1}: the focus is in the dialog`);
+    assert.equal(await inside(), true, `Tab ${i + 1}: the focus is in the dialog or on a kill switch`);
   }
   for (let i = 0; i < 9; i += 1) {
     await tab(true);
     await frame();
-    assert.equal(await inside(), true, `Shift+Tab ${i + 1}: the focus is in the dialog`);
+    assert.equal(await inside(), true, `Shift+Tab ${i + 1}: the focus is in the dialog or on a kill switch`);
   }
   assert.deepEqual(errors(), []);
 });

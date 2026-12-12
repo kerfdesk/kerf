@@ -83,7 +83,8 @@ export class Desk {
       const core = box.desk();
       core.send(core.hello());
     });
-    await this.page.waitFor(() => window.__KERF_SANDBOX__.desk() !== null && !document.querySelector("[data-mode-banner=sandbox]"), { what: "the page to take the desk for a real one" });
+    // the sandbox's one mark (the bar's chip, a pop-out's chip) is gone once the core's hello says the desk is a real one
+    await this.page.waitFor(() => window.__KERF_SANDBOX__.desk() !== null && !document.querySelector("[data-sandbox-status], [data-sandbox-chip]"), { what: "the page to take the desk for a real one" });
     await this.frame();
   }
 
@@ -112,13 +113,16 @@ export class Desk {
    * `workspace`: the desk opens on a free workspace (stored in the settings), which has no main tabs to wait for.
    * `labs`: the Experimental / Labs modules (KERF Script, News-to-Trade, Pairs / Spread, the Edge Radar) are on, as the tests that walk them need
    * (the one helper, see `withLabs` in browser.mjs); `labs: false` is the desk of a clean profile, which has two main tabs and none of them.
+   * `scale`: the device pixel ratio the window is emulated at (the UI audit walks 1, 1.5 and 2); set before the desk loads.
+   * `query`: more of the address (`&pop=chart`, a pop-out); `ready`: a function the page must answer yes to in place of the main tabs / the workspace
+   * (a pop-out, a desk that is held in its loading state has none of them); the simulated clock is then still run for 8 ticks.
    */
-  async open({ width = 1920, height = 1080, prefs = {}, coin = "HYPE", frozen = true, workspace = false, firstRun = false, labs = true } = {}) {
+  async open({ width = 1920, height = 1080, prefs = {}, coin = "HYPE", frozen = true, workspace = false, firstRun = false, labs = true, scale = 1, query = "", ready = null } = {}) {
     const { page } = this;
     page.errors.length = 0;
     page.requests.length = 0;
-    await page.viewport(width, height);
-    const url = `${this.server.url}/?seed=42${frozen ? "&frozen=1" : ""}${firstRun ? "&firstrun=1" : ""}`;
+    await page.viewport(width, height, { scale });
+    const url = `${this.server.url}/?seed=42${frozen ? "&frozen=1" : ""}${firstRun ? "&firstrun=1" : ""}${query}`;
     // the settings are cleared and set on a page of the server that runs no desk: a desk that is still alive (the one of
     // the test before, a workspace saving itself) would write its own back after them
     await page.goto(`${this.server.url}/no-desk.html`);
@@ -126,9 +130,9 @@ export class Desk {
       (values, welcomed) => {
         localStorage.clear();
         for (const [key, value] of Object.entries(values)) localStorage.setItem(key, value);
-        // The Connect Wallet wizard opens by itself on the first start of a desk with no account (a test that turns the simulated desk
-        // into a real one, `asRealDesk` or a mangled hello, is such a desk). Only the tests of that first start want it (`firstRun`):
-        // for every other the desk has been started before, as the settings say it (`setup.welcomed`).
+        // The first start of a desk with no account puts it on the CLEAN workspace (a test that turns the simulated desk into a real one,
+        // `asRealDesk` or a mangled hello, is such a desk). Only the tests of that first start want it (`firstRun`): for every other the
+        // desk has been started before, as the settings say it (`setup.welcomed`).
         if (!welcomed) return;
         const KEY = "kerf.sandbox.prefs";
         let saved;
@@ -149,7 +153,9 @@ export class Desk {
     );
     await page.goto(url, { labs });
     await page.waitFor(
-      workspace
+      ready
+        ? ready
+        : workspace || firstRun
         ? () => Boolean(window.__KERF_SANDBOX__?.desk()) && document.querySelector("[data-workspace]") !== null
         : (tabs) => Boolean(window.__KERF_SANDBOX__?.desk()) && document.querySelectorAll('nav[aria-label="Main tabs"] [role="tab"]').length === tabs,
       { what: "the desk on its simulated core", args: [labs ? 4 : 2] },

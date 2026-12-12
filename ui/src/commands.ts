@@ -106,9 +106,10 @@ export interface PaletteState {
   /**
    * The desk can go LIVE from here: it is in PAPER, and `ready` says an account and a usable agent key are in place (`live_ready` of
    * `hello`). `mainnetLocked`: this is mainnet and its lock is still closed (`allow_mainnet_live` is false): the way in is Setup, and
-   * `unlock` says where: the unlock dialog of the Go Live step (the lock is all that is left), or the step that needs something first.
+   * `unlock` says where: the unlock dialog of the Go Live step (the lock is all that is left), the Connect Wallet wizard (the wallet or the
+   * trading agent is missing), or Setup on the step that needs something else first.
    */
-  goLive?: { ready: boolean; why: string | null; network: string; mainnetLocked?: boolean; unlock?: "dialog" | "setup" } | null;
+  goLive?: { ready: boolean; why: string | null; network: string; mainnetLocked?: boolean; unlock?: "dialog" | "setup" | "wizard" } | null;
   /** the mode the desk is in: LIVE now, whether the mainnet lock is open, and whether this is testnet, which has none (absent: not said yet) */
   mode?: { live: boolean; mainnetOpen: boolean; testnet?: boolean } | null;
   /** what "Toggle Tilt Guard" does now (src/tilt.ts, `tiltToggle`); absent: the row is not listed */
@@ -119,6 +120,8 @@ export interface PaletteState {
   quickWay?: QuickWay;
   /** Crosshair Sync: whether it is on, and how many charts are on screen (absent: not listed) */
   sync?: { on: boolean; charts: number };
+  /** share mode (src/shareMode.ts): whether it is on (absent: off; the row is always listed, as every action of the hotkey catalogue has one) */
+  share?: boolean;
   /** the workspaces one can choose, built-in and saved, as the workspace module lists them (absent: none) */
   workspaces?: { name: string; kind: "preset" | "saved" }[];
   /** the panels one can add to the workspace (absent: none) */
@@ -128,6 +131,8 @@ export interface PaletteState {
    * listed, and the SCRIPTS tab's command is the L2 Replay Lab's. Absent: on (a test of the whole catalogue); the page always says.
    */
   labs?: boolean;
+  /** the Pro switch (src/pro.ts): whether the advanced microstructure readouts show (absent: on, as a desk that was used before has it) */
+  pro?: boolean;
 }
 
 export type FlowToggles = Record<"absorption" | "oiProfile" | "whaleVwap" | "toxicity" | "adaptive", boolean>;
@@ -146,7 +151,7 @@ export interface PaletteActions {
   interval(interval: CandleInterval): void;
   domView(view: DomView): void;
   /** the order book card shows X-Ray, on its tape of orders or on its wallets */
-  xray(view: "tape" | "wallets"): void;
+  xray(view: "tape" | "wallets" | "top"): void;
   /** switches a study of the Studies menu on or off, on every chart */
   flowStudy(study: StudyMenuId): void;
   /** switches an order flow view of the chart (CVD, Footprint, VPVR, Heatmap) on or off */
@@ -180,10 +185,18 @@ export interface PaletteActions {
   botsPause(paused: boolean): Promise<unknown>;
   /** Setup, on its MCP section */
   mcp(): void;
+  /** the Connect your AI panel: switch, copy, test (absent: the command is not listed) */
+  connectAi?(): void;
+  /** the Execution Scorecard's Agents view: what each AI agent's proposals did (absent: the command is not listed) */
+  agentScorecard?(): void;
   /** Setup on a tab, scrolled to a control of it when one is named */
   setupOn(tab: SetupTabId, control?: string): void;
   /** the Experimental / Labs switch (absent: its row is not listed) */
   labs?(on: boolean): void;
+  /** turns the Pro metrics on or off (absent: the row is not listed) */
+  pro?(on: boolean): void;
+  /** share mode on or off (absent: its row is not listed) */
+  share?(): void;
   /** Keep Awake on or off; `display` keeps the screen on too */
   keepAwake(on: boolean, display?: boolean): Promise<unknown>;
   /** a command of the chart under the pointer (or the one the pointer was on last) */
@@ -192,7 +205,7 @@ export interface PaletteActions {
   chartTips(): void;
   /** asks, in the page, whether to go LIVE (no restart) */
   goLive(): void;
-  /** opens Setup the way the top bar's LIVE does: the unlock dialog of the Go Live step, or the step that needs something first; it never unlocks by itself */
+  /** goes through the door the top bar's LIVE goes through: the unlock dialog of the Go Live step, the Connect Wallet wizard, or Setup on the step that needs something first; it never unlocks by itself */
   unlockLive(): void;
   /** back to PAPER, with the mainnet lock closed (`POST /api/live/lock`); on testnet, which has no lock, the plain switch to PAPER */
   lockToPaper(): Promise<unknown>;
@@ -257,6 +270,8 @@ export function buildCommands(state: PaletteState, act: PaletteActions): Entry[]
     add({ id: "analytics:expand", group: "Navigate", label: "Expand Analytics in a larger window", keywords: "analytics pnl large", run: act.expandAnalytics });
     // with one saved wallet none of the Multi-Account Desk is offered
     if (multiAccount(state)) add({ id: "bottom:desks", group: "Navigate", label: "Open the desks", hint: "one per account · Multi-Account Desk", keywords: "desks accounts background parallel copy lead follower follow mirror multi account group", run: () => act.bottom("desks") });
+    add({ id: "bottom:proposals", group: "Navigate", label: "Open agent proposals", hint: "orders an AI agent proposed · confirm or reject", keywords: "proposals proposal agent ai mcp confirm reject propose order pending", run: () => act.bottom("proposals") });
+    if (act.agentScorecard) add({ id: "scorecard:agents", group: "Navigate", label: "Open agent scorecard", hint: "what each AI agent's proposals did", keywords: "scorecard agents agent ai mcp proposals pnl markout slippage rejected shadow", run: act.agentScorecard });
     add({ id: "bottom:alerts", group: "Navigate", label: "Open price alerts", hint: "a level that raises an alert", keywords: "alert price level watch notify", run: () => act.bottom("alerts") });
     add({ id: "bottom:rules", group: "Navigate", label: "Open Rules", hint: "No-Code rule matrix · triggers and actions", keywords: "rules no-code automation trigger action whale vpin obi alert matrix fire", run: () => act.bottom("rules") });
     if (labs) {
@@ -302,6 +317,7 @@ export function buildCommands(state: PaletteState, act: PaletteActions): Entry[]
     add({ id: "dom:dom", group: "Charts", label: "Show the DOM ladder", hint: state.domView === "dom" ? "now" : "price ladder with volume", keywords: "dom ladder price grid volume", run: () => act.domView("dom") });
     add({ id: "dom:tape", group: "Charts", label: "Show the tape", hint: state.domView === "tape" ? "now" : "the last trades", keywords: "dom trades prints cvd", run: () => act.domView("tape") });
     add({ id: "dom:xray", group: "Charts", label: "Show X-Ray", hint: state.domView === "xray" ? "now" : "who is behind the large orders", keywords: "xray x-ray whale whales large orders taker intent mirror fade liquidation magnets", run: () => act.xray("tape") });
+    add({ id: "xray:top", group: "Charts", label: "X-Ray: top traders", hint: "the leaderboard's best by profit and what they hold (opt-in)", keywords: "xray x-ray top traders leaderboard best traders pnl positions whales follow", run: () => act.xray("top") });
     add({ id: "xray:wallets", group: "Charts", label: "X-Ray: wallets and watch list", hint: "watched wallets, vaults, large accounts, settings", keywords: "xray x-ray wallets watch list vault hlp whales budget scan markets", run: () => act.xray("wallets") });
 
     // every study of the Studies menu and every order flow view of the chart: the row says which way it goes
@@ -377,6 +393,12 @@ export function buildCommands(state: PaletteState, act: PaletteActions): Entry[]
     add({ id: "order:one-click", group: "Orders", label: state.oneClick ? "Lock 1-click trading" : "Unlock 1-click trading", ...keyed("toggle_one_click"), hint: state.oneClick ? "now unlocked: a click in the book places an order" : "locked at every start", keywords: "1-click one click arm disarm unlock lock dom ladder", run: () => act.action("toggle_one_click") });
     add({ id: "order:size:half", group: "Orders", label: "Halve the Smart Maker size", ...keyed("size_half"), hint: "the form's size field", keywords: "size half smaller form amount", run: () => act.action("size_half") });
     add({ id: "order:size:double", group: "Orders", label: "Double the Smart Maker size", ...keyed("size_double"), hint: "the form's size field", keywords: "size double bigger form amount", run: () => act.action("size_double") });
+  }
+
+  // the two keys of an AI agent's proposal act on the oldest one that waits (src/proposalsStore.ts): a market is not needed
+  if (desk) {
+    add({ id: "proposal:confirm", group: "Orders", label: "Confirm the oldest agent proposal", ...keyed("proposal_confirm"), hint: "asks twice above the double-confirm size", keywords: "proposal proposals agent ai mcp confirm accept approve yes order", run: () => act.action("proposal_confirm") });
+    add({ id: "proposal:reject", group: "Orders", label: "Reject the oldest agent proposal", ...keyed("proposal_reject"), hint: "nothing is sent", keywords: "proposal proposals agent ai mcp reject decline refuse no order", run: () => act.action("proposal_reject") });
   }
 
   if (state.hasPosition && on) {
@@ -543,13 +565,13 @@ export function buildCommands(state: PaletteState, act: PaletteActions): Entry[]
     add({ id: "chart:tips", group: "Charts", label: "Show chart tips", hint: "drag, wheel, axes, Shift+Click", keywords: `${chartKeywords} help tips gestures hint`, run: act.chartTips });
   }
 
-  // one command for going LIVE, in the words of the state: with the mainnet lock closed the way in is Setup (its Go Live step), with the
+  // one command for going LIVE, in the words of the state: with the mainnet lock closed the way in is the last step of the Connect Wallet wizard, with the
   // lock open (or on testnet, which has none) it is the page's own question
   if (desk && state.goLive) {
     const goLive = state.goLive;
     if (goLive.mainnetLocked) {
-      const dialog = goLive.unlock !== "setup";
-      add({ id: "go-live", group: "Desk", label: "Unlock Live Mode", hint: dialog ? "opens the unlock dialog in Setup · asks first" : "opens Setup on the step that is missing", keywords: "go live mainnet lock locked allow real orders switch paper mode", lead: "unlock, live, go live", tone: "ask", run: act.unlockLive });
+      const where = goLive.unlock === "wizard" ? "opens Connect Wallet on the step that is missing" : goLive.unlock === "setup" ? "opens Setup on the step that is missing" : "opens the last check in Connect Wallet · asks first";
+      add({ id: "go-live", group: "Desk", label: "Unlock Live Mode", hint: where, keywords: "go live mainnet lock locked allow real orders switch paper mode", lead: "unlock, live, go live", tone: "ask", run: act.unlockLive });
     } else {
       add({ id: "go-live", group: "Desk", label: `Go LIVE (${goLive.network.toUpperCase()})`, hint: goLive.ready ? "asks first · real orders, no restart" : undefined, keywords: "live paper mode real orders switch unlock", lead: "live, go live", tone: "ask", disabled: goLive.ready ? undefined : (goLive.why ?? "LIVE is not available yet"), run: act.goLive });
     }
@@ -584,11 +606,26 @@ export function buildCommands(state: PaletteState, act: PaletteActions): Entry[]
       run: () => act.labs?.(!labs),
     });
   }
+  // the Pro switch: one row that says which way it goes
+  if (desk && act.pro) {
+    const pro = state.pro ?? true;
+    add({
+      id: "pro:toggle",
+      group: "Desk",
+      label: "Toggle Pro metrics",
+      hint: pro ? "now on: OBI, VPIN and the reference quotes show · click to hide them" : "now off: OBI, VPIN and the reference quotes are hidden · click to show them",
+      keywords: "pro advanced metrics microstructure obi vpin order book imbalance toxicity reference ref quotes flow readout show hide switch enable disable clutter",
+      lead: "pro, toggle pro",
+      run: () => act.pro?.(!pro),
+    });
+  }
   if (desk) add({ id: "setup", group: "Desk", label: "Open Setup", ...keyed("open_setup"), keywords: "account agent builder live paper settings preferences", lead: "setup, open setup", run: act.setup });
-  if (desk) add({ id: "setup:mcp", group: "Desk", label: "Open the MCP panel", hint: "an AI assistant reads the desk · never trades", keywords: "mcp claude ai assistant model context protocol server tools token audit", run: act.mcp });
+  if (desk && act.connectAi) add({ id: "connect-ai", group: "Desk", label: "Connect your AI", hint: "switch, copy, test · an agent proposes, you confirm", keywords: "ai assistant agent desktop mcp connect model context protocol token propose proposals", lead: "connect, connect your ai", run: act.connectAi });
+  if (desk) add({ id: "setup:mcp", group: "Desk", label: "Open the MCP panel", hint: "an AI assistant reads the desk · proposals wait for you", keywords: "mcp claude ai assistant model context protocol server tools token audit", run: act.mcp });
   const awake = awakeCommands(state.awake, state.sandbox);
   add({ id: "awake:toggle", group: "Desk", label: awake.toggle.label, hint: awake.disabled ?? awake.toggle.hint, keywords: "keep awake sleep computer caffeine power screen saver", disabled: awake.disabled, run: () => act.keepAwake(state.awake?.on !== true) });
   add({ id: "awake:screen", group: "Desk", label: awake.screen.label, hint: awake.disabled ?? awake.screen.hint, keywords: "keep awake screen display monitor sleep power", disabled: awake.disabled, run: () => act.keepAwake(true, state.awake?.display !== true) });
+  if (act.share) add({ id: "share", group: "Desk", label: state.share ? "Turn share mode off" : "Turn share mode on", ...keyed("toggle_share"), hint: state.share ? "shows addresses, balances and sizes again" : "hides addresses, balances and sizes so the screen can be shown", keywords: "share mode screenshot stream streaming hide private privacy blur mask addresses balances", lead: "share, streaming, screenshot", run: act.share });
   add({ id: "sound", group: "Desk", label: state.sound ? "Mute execution sounds" : "Unmute execution sounds", keywords: "audio sound beep", run: () => act.sound(!state.sound) });
   add({ id: "test-audio", group: "Desk", label: "Test audio", hint: "fill · retreat · signal · alarm", keywords: "sound speakers check", run: act.testAudio });
   add({ id: "drill-reconnect", group: "Desk", label: "Test reconnect (6 s outage)", hint: "STALE DATA, paused entries, then a clean re-sync", keywords: "drill websocket disconnect stale resync network", run: act.drill });

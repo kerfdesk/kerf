@@ -8,6 +8,7 @@ use crate::px;
 use rust_decimal::Decimal;
 use serde::{Deserialize, Serialize};
 use std::fmt;
+use std::str::FromStr;
 
 /// Time in force of a limit order.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
@@ -141,6 +142,56 @@ impl OrderWire {
     }
 }
 
+/// A number of an order that cannot be sent: not above zero (a missing price or a non-finite one
+/// reads as zero, see [`px::from_f64`]), or not a number at all.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct BadNumber {
+    /// asset id of the order
+    pub asset: u32,
+    /// position of the order in its action, from 0
+    pub index: usize,
+    /// `"price"`, `"size"` or `"trigger price"`
+    pub what: &'static str,
+    /// what the wire would have carried
+    pub wire: String,
+}
+
+impl fmt::Display for BadNumber {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        write!(
+            f,
+            "the {} is {} (asset {}, order {})",
+            self.what,
+            self.wire,
+            self.asset,
+            self.index + 1
+        )
+    }
+}
+
+fn above_zero(wire: &str) -> bool {
+    Decimal::from_str(wire).is_ok_and(px::positive)
+}
+
+impl OrderWire {
+    /// The first of this order's numbers that is not above zero, as the name of the number and
+    /// what the wire carries: an order needs a price, a size and (for a trigger) a trigger price.
+    pub fn bad_number(&self) -> Option<(&'static str, &str)> {
+        if !above_zero(&self.p) {
+            return Some(("price", &self.p));
+        }
+        if !above_zero(&self.s) {
+            return Some(("size", &self.s));
+        }
+        if let OrderTypeWire::Trigger { trigger_px, .. } = &self.t {
+            if !above_zero(trigger_px) {
+                return Some(("trigger price", trigger_px));
+            }
+        }
+        None
+    }
+}
+
 /// The builder code attached to an `order` action. Constructed only by [`crate::builder`].
 #[derive(Debug, Clone, PartialEq, Eq, Serialize)]
 pub struct BuilderWire {
@@ -247,6 +298,32 @@ impl Action {
             Action::UpdateLeverage { .. } => "updateLeverage",
             Action::SetReferrer { .. } => "setReferrer",
         }
+    }
+
+    /// The first order of a placement or a modify whose price, size or trigger price is not above
+    /// zero. Nothing the desk sends has such a number on purpose: a market order still carries a
+    /// bounding price, a stop a size, and cancels carry no price at all. Every signature goes
+    /// through [`crate::client::sign_action`], which refuses an action this finds a number in.
+    pub fn bad_number(&self) -> Option<BadNumber> {
+        let orders: Vec<&OrderWire> = match self {
+            Action::Order { orders, .. } => orders.iter().collect(),
+            Action::BatchModify { modifies } | Action::BatchModifyAlwaysPlace { modifies, .. } => {
+                modifies.iter().map(|m| &m.order).collect()
+            }
+            Action::Cancel { .. }
+            | Action::CancelByCloid { .. }
+            | Action::ScheduleCancel { .. }
+            | Action::UpdateLeverage { .. }
+            | Action::SetReferrer { .. } => return None,
+        };
+        orders.iter().enumerate().find_map(|(index, order)| {
+            order.bad_number().map(|(what, wire)| BadNumber {
+                asset: order.a,
+                index,
+                what,
+                wire: wire.to_string(),
+            })
+        })
     }
 
     /// Number of elements, which is what address-based rate limits count.
@@ -697,5 +774,293 @@ mod tests {
             "fixmap with 4 entries: type, orders, grouping, builder"
         );
         assert_eq!(&bytes[1..6], &[0xa4, b't', b'y', b'p', b'e']);
+    }
+
+    /// `expires_after`: the SDK's `action_hash` appends `0x00` and the expiry as eight big-endian
+    /// bytes after the vault flag (and after the vault address when there is one), and no test of
+    /// the SDK states a vector for it. These come from an independent script, written from the
+    /// SDK's `signing.py` (`testdata/expires_after_vector.mjs`: its own MessagePack, Keccak-256 and
+    /// deterministic secp256k1 signer; it first reproduces the SDK's stated order vectors, then
+    /// prints these) from the SDK tests' key. The hash and the signature of each differ from the
+    /// same action without an expiry.
+    #[test]
+    fn expires_after_matches_an_independent_computation() {
+        let wallet = Wallet::from_hex(TEST_KEY).unwrap();
+        let vault = crate::signing::Address::from_hex("0x1719884eb866cb12b2287399b15f7db5e7d775ea")
+            .unwrap();
+        let order = order_action(OrderWire::limit(
+            1,
+            true,
+            d("100"),
+            d("100"),
+            Tif::Gtc,
+            false,
+            None,
+        ));
+        let cancel = Action::Cancel {
+            cancels: vec![CancelWire { a: 0, o: 5 }],
+        };
+        let (nonce, expires) = (1_700_000_000_000u64, 1_700_000_030_000u64);
+        // (what, action, vault, expiry, connection id, [mainnet r, s, v], [testnet r, s, v])
+        type Vector<'a> = (
+            &'a str,
+            &'a Action,
+            Option<&'a crate::signing::Address>,
+            Option<u64>,
+            &'a str,
+            [&'a str; 3],
+            [&'a str; 3],
+        );
+        let vectors: [Vector; 4] = [
+            (
+                "an order with an expiry",
+                &order,
+                None,
+                Some(expires),
+                "08369f704d054c4eb4834f398d820a3b0861c2414d381ab9e243d2915a388f80",
+                [
+                    "0x7f2de88d06bf3c6a8f5e97cd5f6aaf8d7545a246df48beefd42a0b9a18769623",
+                    "0x618c492f32364a5e11c1278c729a32356e26ccd03368bcc555130ed13484a03c",
+                    "28",
+                ],
+                [
+                    "0xe18dabe7627e517e103ea1ba1854f567bcf69086be50b859e17802e68b1406ac",
+                    "0x776b3b79310b11cf38e03cdb49904a3c950a06bc3e398a14d4a72bce86118edf",
+                    "27",
+                ],
+            ),
+            (
+                "an order for a vault with an expiry",
+                &order,
+                Some(&vault),
+                Some(expires),
+                "5e67ad5d440f87b4a8653bb4c0c76ef9dbeed08482e120889136bf98b2c50eed",
+                [
+                    "0x3f903a111632f31a942e4d8a3dfbeeed133dbdc8091d4c5923daead6d20bca88",
+                    "0x42fd0b8c474aff29203635c3deb39c53157ad1f8ca7d51776801b05f66f01813",
+                    "27",
+                ],
+                [
+                    "0xeaf0578dd9c911182582f730fdb338bf7d55f4cf7752ca7d61aa4f6fb3ea3adb",
+                    "0xa1992fbb21944e2968fa6492d46c56b16790ce521663c9aaa3c6c1ec231d3a1",
+                    "27",
+                ],
+            ),
+            (
+                "a cancel with an expiry",
+                &cancel,
+                None,
+                Some(expires),
+                "bd1e82e34f7f49ef2526c408dbd4045a9a293df4ad0545356a987076815732be",
+                [
+                    "0x65e1578e763fb051e6ebcfb3579ca6dec5b1a3fc5d1cb7f1d0016086ca3dfbdd",
+                    "0x1dc1edf145d08e0cc892b889ba9ef5385713d1149cdfe9d694ae64da73d4d292",
+                    "27",
+                ],
+                [
+                    "0xd8f4963eee2ce91b8ca0d784b27b8dccb4a5af672e6f48f4b5f5578fc6c64731",
+                    "0x7668b480ce5db83df3bf2b97d2c4993fae020214c95c983c00ef74311c95d923",
+                    "27",
+                ],
+            ),
+            (
+                "the same order without one",
+                &order,
+                None,
+                None,
+                "43628ff0c5e1b127eafb2c3f661b8972a5c4e5bda2e5da3011b25a780b3b7f95",
+                [
+                    "0x46ccb93a65f365a8bb138e5e82923cd3658824958da560254c2a52b4a0ae6121",
+                    "0x6aad1e2333bf6bd0d9951ac43a92c312ed1d6a5ea13d7d301f02fe105bb0960",
+                    "28",
+                ],
+                [
+                    "0x7a93fee17e13d066e3ef8c62ac7411e7616f2b0a36de076982607874f9a2d90d",
+                    "0x51692f2b52cfffa1da10a39aa1fd3971c21bb906b28fa768ff85c66e18ae1fa2",
+                    "27",
+                ],
+            ),
+        ];
+        for (what, action, vault, expiry, id, mainnet, testnet) in vectors {
+            let hash = action_hash(action, vault, nonce, expiry).unwrap();
+            assert_eq!(hex::encode(hash), id, "{what}: connection id");
+            for (network, [r, s, v]) in [(Network::Mainnet, mainnet), (Network::Testnet, testnet)] {
+                let sig = sign_l1_action(&wallet, action, vault, nonce, expiry, network).unwrap();
+                assert_sig(&sig, r, s, v.parse().unwrap());
+            }
+        }
+        // the expiry is part of what is signed: another one, or none, is another hash
+        let at = |expiry: Option<u64>| action_hash(&order, None, nonce, expiry).unwrap();
+        assert_ne!(at(Some(expires)), at(Some(expires + 1)));
+        assert_ne!(at(Some(expires)), at(None));
+    }
+
+    /// An order is never signed with a price, a size or a trigger price that is not above zero.
+    /// A non-finite float reads as zero (`px::from_f64`), so zero is how a NaN mid arrives.
+    #[test]
+    fn numbers_that_are_not_above_zero_are_found_in_every_order_action() {
+        let good =
+            |px: Decimal, sz: Decimal| OrderWire::limit(7, true, px, sz, Tif::Gtc, false, None);
+        let trigger = |limit: Decimal, sz: Decimal, trigger: Decimal| {
+            OrderWire::trigger(7, false, limit, sz, true, trigger, true, Tpsl::Sl, None)
+        };
+        let order = |orders: Vec<OrderWire>| Action::Order {
+            orders,
+            grouping: Grouping::Na,
+            builder: None,
+        };
+        let modify = |order: OrderWire| Action::BatchModify {
+            modifies: vec![ModifyWire {
+                oid: OidOrCloid::Oid(5),
+                order,
+            }],
+        };
+        let always = |order: OrderWire| Action::BatchModifyAlwaysPlace {
+            modifies: vec![ModifyWire {
+                oid: OidOrCloid::Oid(5),
+                order,
+            }],
+            a: true,
+        };
+        let nan = px::from_f64(f64::NAN);
+        let inf = px::from_f64(f64::INFINITY);
+        let huge = px::from_f64(1.0e30);
+        // (what is built, the number found: what, wire)
+        type Case<'a> = (&'a str, Action, Option<(&'a str, &'a str)>);
+        let table: Vec<Case> = vec![
+            ("a priced order", order(vec![good(d("100"), d("1"))]), None),
+            (
+                "a tiny price",
+                order(vec![good(d("0.00001"), d("1"))]),
+                None,
+            ),
+            (
+                "a zero price",
+                order(vec![good(Decimal::ZERO, d("1"))]),
+                Some(("price", "0")),
+            ),
+            (
+                "a NaN price",
+                order(vec![good(nan, d("1"))]),
+                Some(("price", "0")),
+            ),
+            (
+                "an infinite price",
+                order(vec![good(inf, d("1"))]),
+                Some(("price", "0")),
+            ),
+            (
+                "a huge price",
+                order(vec![good(huge, d("1"))]),
+                Some(("price", "0")),
+            ),
+            (
+                "a negative price",
+                order(vec![good(d("-3"), d("1"))]),
+                Some(("price", "-3")),
+            ),
+            (
+                "a zero size",
+                order(vec![good(d("100"), Decimal::ZERO)]),
+                Some(("size", "0")),
+            ),
+            (
+                "a NaN size",
+                order(vec![good(d("100"), nan)]),
+                Some(("size", "0")),
+            ),
+            (
+                "a negative size",
+                order(vec![good(d("100"), d("-1"))]),
+                Some(("size", "-1")),
+            ),
+            (
+                "the price is named before the size",
+                order(vec![good(Decimal::ZERO, Decimal::ZERO)]),
+                Some(("price", "0")),
+            ),
+            (
+                "a stop",
+                order(vec![trigger(d("99"), d("2"), d("100"))]),
+                None,
+            ),
+            (
+                "a stop with no bounding price",
+                order(vec![trigger(Decimal::ZERO, d("2"), d("100"))]),
+                Some(("price", "0")),
+            ),
+            (
+                "a stop of no size",
+                order(vec![trigger(d("99"), Decimal::ZERO, d("100"))]),
+                Some(("size", "0")),
+            ),
+            (
+                "a stop with no trigger price",
+                order(vec![trigger(d("99"), d("2"), nan)]),
+                Some(("trigger price", "0")),
+            ),
+            ("a modify", modify(good(d("100"), d("1"))), None),
+            (
+                "a modify with a zero price",
+                modify(good(nan, d("1"))),
+                Some(("price", "0")),
+            ),
+            (
+                "a modify of no size",
+                modify(good(d("100"), Decimal::ZERO)),
+                Some(("size", "0")),
+            ),
+            (
+                "an always-place modify",
+                always(good(d("100"), d("1"))),
+                None,
+            ),
+            (
+                "an always-place modify, no price",
+                always(good(inf, d("1"))),
+                Some(("price", "0")),
+            ),
+        ];
+        for (what, action, wanted) in &table {
+            let found = action.bad_number();
+            assert_eq!(
+                found.as_ref().map(|b| (b.what, b.wire.as_str())),
+                *wanted,
+                "{what}"
+            );
+        }
+        // a bad order in a batch is named by its place
+        let batch = order(vec![
+            good(d("100"), d("1")),
+            good(d("101"), d("1")),
+            good(d("102"), nan),
+        ]);
+        let bad = batch.bad_number().unwrap();
+        assert_eq!((bad.index, bad.asset, bad.what), (2, 7, "size"));
+        assert_eq!(bad.to_string(), "the size is 0 (asset 7, order 3)");
+        // what carries no price or size is never refused
+        let others = [
+            Action::Cancel {
+                cancels: vec![CancelWire { a: 0, o: 5 }],
+            },
+            Action::CancelByCloid {
+                cancels: vec![CancelByCloidWire {
+                    asset: 0,
+                    cloid: "0x00000000000000000000000000000001".into(),
+                }],
+            },
+            Action::ScheduleCancel { time: None },
+            Action::UpdateLeverage {
+                asset: 0,
+                is_cross: true,
+                leverage: 3,
+            },
+            Action::SetReferrer {
+                code: "KERF".into(),
+            },
+        ];
+        for action in &others {
+            assert_eq!(action.bad_number(), None, "{}", action.kind());
+        }
     }
 }

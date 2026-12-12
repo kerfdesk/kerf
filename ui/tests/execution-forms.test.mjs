@@ -258,7 +258,7 @@ test("breakout entry: an exchange trigger is armed at once, says what it means f
   await press("^On Hyperliquid$", "main");
   const notice = await page.evaluate(() => document.querySelector("main [data-entry-notice]")?.innerText.replace(/\s+/g, " "));
   assert.match(notice, /^the trigger rests on Hyperliquid and fires there even while KERF is closed; the exchange stop is attached by KERF when it fills, so only while KERF runs$/);
-  assert.match(await page.evaluate(() => document.querySelector("main [data-exec-note]")?.parentElement?.innerText ?? ""), /^Exchange trigger, fires with the desk closed; its stop is attached only while this desk runs/);
+  assert.match(await page.evaluate(() => document.querySelector("main [data-exec-line]")?.innerText ?? ""), /^Exchange trigger, fires with the desk closed; its stop is attached only while this desk runs/);
   await press("^\\+0\\.25%$", "main");
   await page.waitFor(() => /^market/.test(document.querySelector('main [data-entry-preview="fresh"]')?.innerText ?? ""), { what: "the preview of the exchange trigger" });
   assert.match(await page.evaluate(() => document.querySelector('main [data-entry-preview="fresh"]').innerText.replace(/\s+/g, " ")), /Hyperliquid fires it on its mark price: no confirming readings/);

@@ -125,7 +125,7 @@ const CARDS: Card[] = [
         VWAP, <N>EMA 20</N>, <N>EMA 50</N>, SMA, Bollinger Bands and RSI are computed in the browser from the candles already loaded, and they are off until you switch them on.
       </>,
       <>
-        A live trade tape, with the delta between aggressive buys and sells over the last <N>1m</N> and <N>5m</N>.
+        A live trade tape, with the delta between aggressive buys and sells over the last <N>1m</N> and <N>5m</N>. The prints of one aggressor at one moment can be one row (the default), with the average price, the number of fills and the summed size, or one row each.
       </>,
     ],
     foot: <>Only KERF's own resting limit orders that no engine re-prices can be dragged. A level that would trigger or cross at once is refused.</>,
@@ -154,7 +154,7 @@ const CARDS: Card[] = [
       <>Weighted book imbalance (OBI), VPIN and absorptions at the touch, in the order book card's header, with markers on the book, the DOM and the chart.</>,
       <>
         Footprint, VPVR, CVD and a book heatmap from the desk's own recording of the market; an open interest profile of new longs, new shorts and the closes, by price; a Whale VWAP; an instant TPO profile from Hyperliquid's <N>30m</N>{" "}
-        candles.
+        candles. The recording is 64 MiB by default and can be set to 1, 2, 5, 10 or 20 GiB per network.
       </>,
       <>
         X-Ray tape: the large taker orders with the account behind each, and what it did with its position (open, add, close, flip, liquidation), marked <span className="text-fg">est.</span> until the position is read again. Each print is one line: a badge for what the account did, its size with a bar against the largest on the
@@ -210,7 +210,7 @@ const CARDS: Card[] = [
       </>,
       <>
         Account &amp; Mode is three steps, Wallet, Trade-Only Agent and Go Live, each with one status and the page with one main button: the next thing to do. Type a public address and Setup shows the account&rsquo;s type and what is
-        available before anything is saved. Mainnet LIVE is unlocked on the page: a dialog shows the account, its balance and the limits in force, and wants two ticks and the word <N>LIVE</N>. There is no file to edit and no restart, and
+        available before anything is saved. Mainnet LIVE is unlocked on the page: the last step of the Connect Wallet window shows the account, its balance and the limits in force, and wants two ticks and the word <N>LIVE</N>. There is no file to edit and no restart, and
         Lock to PAPER closes the lock again in one click.
       </>,
       <>
@@ -218,14 +218,36 @@ const CARDS: Card[] = [
         <span className="text-fg">Enable Read-Only Market Feeds</span> switch, which lists the hosts and asks first.
       </>,
       <>
-        <N>66</N> rebindable hotkeys. Record a key; a combination another action already uses is shown on both rows and is not saved until you choose Replace. Combinations the browser or the system keeps (<N>Ctrl+W</N>, <N>F5</N>,{" "}
+        <N>69</N> rebindable hotkeys. Record a key; a combination another action already uses is shown on both rows and is not saved until you choose Replace. Combinations the browser or the system keeps (<N>Ctrl+W</N>, <N>F5</N>,{" "}
         <N>Alt+F4</N>) are refused, and an action that sends an order cannot sit on a bare letter. By default no key that trades sits on a single Shift, on <N>Alt+Shift</N> (Windows switches the keyboard layout with it) or on a digit: the passive ones are <N>Ctrl+Alt</N> combinations, the market orders, Cancel All and Flatten All <N>Ctrl+Shift</N> ones, and Close 25 / 50 / 75 / 100% and Reverse Position have no key until you give them one. Keys are matched by their position on the keyboard, so they work the same on an EN and a RU layout. The execution hotkeys are off until you switch them on; Cancel All (<N>Ctrl+Shift+X</N>) is always on and works behind a dialog, but never fires while you type in a field. <span className="text-fg">Cancel orders on this market</span> has no default key, and <N>Esc</N> only closes menus, cancels a drawing and clears the selection. Flatten All (<N>Ctrl+Shift+F</N>) opens its confirmation; with <span className="text-fg">Instant Flatten (no confirm)</span> on in Setup, off by default, the key flattens at once.
       </>,
       <>
-        <N>Ctrl+K</N> opens a command palette over everything: any market, timeframe, workspace, chart layer, order action or Setup control, found by fuzzy search, each row with the key it has now and the reason when it cannot run. Unlock Live Mode (it opens the same dialog and sends nothing itself), Lock to PAPER, Switch Account, Toggle Tilt Guard and Flatten All are commands too.
+        <N>Ctrl+K</N> opens a command palette over everything: any market, timeframe, workspace, chart layer, order action or Setup control, found by fuzzy search, each row with the key it has now and the reason when it cannot run. Unlock Live Mode (it opens that last step and sends nothing itself), Lock to PAPER, Switch Account, Toggle Tilt Guard and Flatten All are commands too.
       </>,
     ],
-    foot: <>The keys read the physical key, so they work on a Cyrillic, Greek or AZERTY layout. No key fires while you type in a field (Ctrl+K apart), and none fires behind a dialog but Ctrl+K and Cancel All.</>,
+    foot: <>The keys read the physical key, so they work on a Cyrillic, Greek or AZERTY layout. No key fires while you type in a field (Ctrl+K apart), and none fires behind a dialog but Ctrl+K, Cancel All and Share mode (Alt+V).</>,
+  },
+  {
+    title: "Themes & Share Mode",
+    gist: "Six starter palettes or a text file that recolours the desk, and a switch that hides what identifies you.",
+    group: "workspace",
+    tag: "Optional",
+    intro: "The look of the desk is a file, kerf-theme.toml, next to the config. The default look is unchanged until you choose another.",
+    points: [
+      <>
+        Setup, Workspace, Appearance lists the default look and six palettes: Catppuccin Mocha, Tokyo Night, Gruvbox Dark, Nord, Rose Pine and Dracula. A click writes the palette to the file and every window repaints at once, with no restart.
+      </>,
+      <>
+        The file changes every colour of the desk and the chart, the fonts of numbers, labels and headings, corner radii, the gap between panels, panel borders, a background picture, and animations. Saved in any editor, it repaints the desk within about a second.
+      </>,
+      <>
+        The file is checked before it is used: a wrong value is left out and listed with its line number, and the last good look stays. A theme that would make CANCEL ALL or FLATTEN ALL hard to read leaves those two buttons in the desk&rsquo;s own colours.
+      </>,
+      <>
+        Share mode (<N>Alt+V</N>) writes every address, account name, file path and, by default, every balance, P&amp;L and size of yours as dots, so the screen can be shown or recorded. Prices, the book, the tape and the chart stay. It is not remembered: the next start is off.
+      </>,
+    ],
+    foot: <>Translucent panels and a blur behind them are off unless the file sets them, and the desk switches them off by itself when it cannot draw them at 40 frames a second.</>,
   },
   {
     title: "Tilt Guard & One-Click Closes",
@@ -244,7 +266,7 @@ const CARDS: Card[] = [
         ends.
       </>,
       <>
-        One-click closes: <N>25%</N>, <N>50%</N>, <N>75%</N> or <N>100%</N> of a position at market, reduce-only, from the positions table and the order book card. With 1-click locked each asks first, with the size and the
+        One-click closes, at market and reduce-only: <N>Close</N> (the whole position) and <N>50%</N> on a position&rsquo;s row in the positions table, <N>25%</N> and <N>75%</N> in the row&rsquo;s <N>More</N> popover, and <N>Close 100%</N> on the order book card. With 1-click locked each asks first, with the size and the
         estimated proceeds.
       </>,
       <>
@@ -256,7 +278,7 @@ const CARDS: Card[] = [
   },
   {
     title: "Rules, MCP & Your Own Data",
-    gist: "No-code rules, a read-only MCP server, headlines your own program posts, and CSV or Parquet bars for backtests.",
+    gist: "No-code rules, a local MCP server whose agents can only propose, headlines your own program posts, and CSV or Parquet bars for backtests.",
     group: "automation",
     tag: "Local, opt-in",
     intro: "Automation that stays on your machine and inside limits you set.",
@@ -270,12 +292,34 @@ const CARDS: Card[] = [
         headlines, and Buy and Sell only fill the Smart Maker form in. They never send.
       </>,
       <>
-        A local MCP server lets an AI assistant on your machine read the desk: microstructure, recorded order flow, X-Ray, the journal, the portfolio&rsquo;s risk. It is read-only: no tool can place, change or cancel an order. It is off until
+        A local MCP server lets an AI assistant on your machine read the desk: microstructure, recorded order flow, X-Ray, the journal, the portfolio&rsquo;s risk. It only reads until you switch Read-only off. Then an assistant can propose one order at a time; it waits on the desk, and only you confirm it: no tool can place, change or cancel an order. It is off until
         you switch it on, token-protected, every call is in an audit log, and Setup has an Inspector to try the tools.
       </>,
       <>Import a CSV or Parquet file of bars into the Backtester and Bar Replay. The desk shows what it made of the file (the span, the bars, the columns it took, the rows it skipped) before you run it.</>,
     ],
     foot: <>Rules, MCP and imports are local files and a loopback port: nothing is uploaded.</>,
+  },
+  {
+    title: "Agent Proposals & Scorecard",
+    gist: "An AI agent or a strategy can propose an order. You confirm it on the desk, and nothing is sent before.",
+    group: "automation",
+    tag: "Off until you switch it on",
+    intro: "An agent can only propose. A person places the order, on the desk's own page, which no MCP token reaches.",
+    points: [
+      <>
+        With MCP on and <span className="text-fg">Read-only</span> off, an assistant may propose one order at a time: a Smart Maker, a post-only limit or a Chase Exit, with a size in dollars and a reason in its own words. A KERF Script strategy started in Propose mode proposes its orders the same way.
+      </>,
+      <>
+        A proposal waits under the header and in the <span className="text-fg">PROPOSALS</span> tab, with a countdown: <N>45 s</N> unless the agent names <N>5</N> to <N>300 s</N>. <N>Ctrl+Alt+O</N> confirms and <N>Ctrl+Alt+I</N> rejects. A confirm goes through the same guards as the order form&rsquo;s button. In LIVE nothing is confirmed by itself; in PAPER an auto-confirm switch lets an agent run with nothing at risk.
+      </>,
+      <>
+        Limits that only the desk&rsquo;s page can change: <N>$100</N> a proposal, <N>$500</N> an hour, <N>10</N> waiting, and a second press above half the limit. PAUSE BOTS, CANCEL ALL and FLATTEN ALL cancel every waiting proposal.
+      </>,
+      <>
+        The Agent Scorecard, a mode of the Execution Scorecard, has a row for each agent: what it proposed, what you confirmed, P&amp;L after fees with open positions marked apart, markouts and slippage, and what a proposal you rejected would have made. PAPER and LIVE are never added together.
+      </>,
+    ],
+    foot: <>An agent that is persuasive or wrong can ask for a bad order that fits the limits. Read what you confirm.</>,
   },
   {
     title: "Chart Overlays & Drag-to-Modify",

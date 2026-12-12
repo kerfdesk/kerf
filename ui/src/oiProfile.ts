@@ -5,6 +5,7 @@
 // React in here, so it is tested on its own (tests/oi-profile.test.mjs).
 
 import { chooseBucket, compactSize, mergeSpans } from "./flow.ts";
+import { theme } from "./theme/theme.ts";
 import type { OiLevel, RecordOiProfile } from "./types";
 
 /** About this many rows over the visible prices, on the market's tick grid. */
@@ -14,10 +15,10 @@ export type OiKind = "new_longs" | "new_shorts" | "longs_closing" | "shorts_clos
 
 /** The four categories, in the order a bar stacks them from the chart's edge, with their colours and words. */
 export const OI_KINDS: readonly { id: OiKind; label: string; color: string; title: string }[] = [
-  { id: "new_longs", label: "new longs", color: "#2fb585", title: "open interest rose with more aggressive buying: longs opened" },
-  { id: "new_shorts", label: "new shorts", color: "#e0605e", title: "open interest rose with more aggressive selling: shorts opened" },
-  { id: "longs_closing", label: "longs closing", color: "#d8a947", title: "open interest fell with more aggressive selling: longs closed" },
-  { id: "shorts_closing", label: "shorts closing", color: "#6aa4d8", title: "open interest fell with more aggressive buying: shorts closed" },
+  { id: "new_longs", label: "new longs", get color() { return theme.color("oi-new-longs"); }, title: "open interest rose with more aggressive buying: longs opened" },
+  { id: "new_shorts", label: "new shorts", get color() { return theme.color("oi-new-shorts"); }, title: "open interest rose with more aggressive selling: shorts opened" },
+  { id: "longs_closing", label: "longs closing", get color() { return theme.color("oi-longs-closing"); }, title: "open interest fell with more aggressive selling: longs closed" },
+  { id: "shorts_closing", label: "shorts closing", get color() { return theme.color("oi-shorts-closing"); }, title: "open interest fell with more aggressive buying: shorts closed" },
 ];
 
 /** The price rows for the prices on show: a multiple of the tick (1, 2, 5, 10 ...) that gives about `OI_ROWS` rows. */

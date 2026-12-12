@@ -11,6 +11,7 @@ import assert from "node:assert/strict";
 import { after, before, test } from "node:test";
 import { skip, sleep, startDesk } from "./desk-page.mjs";
 import { captureWorkspace, normalise } from "../src/workspaceTree.ts";
+import { optionsIn } from "./select-drive.mjs";
 
 let desk;
 
@@ -101,7 +102,7 @@ test("a clean profile is the execution core: two main tabs, the Replay Lab in pl
     const tabs = await bottomTabs();
     assert.deepEqual(
       tabs.map((tab) => tab.id),
-      ["log", "orders", "positions", "basket", "analytics", "desks", "alerts", "scripts", "rules"],
+      ["log", "orders", "positions", "proposals", "basket", "analytics", "desks", "alerts", "scripts", "rules"],
       "the bottom tabs: no News, no Stress test",
     );
     assert.equal(tabs.find((tab) => tab.id === "scripts").label, "Replay Lab", "SCRIPTS is the Replay Lab, named so");
@@ -228,7 +229,7 @@ test("one click shows the Labs modules with no reload; one click hides them agai
     await clickSwitch(true);
     assert.equal(await desk.page.evaluate(() => window.__noReload), 7, "the page was not reloaded");
     assert.deepEqual(await mainTabs(), ALL_TABS, `all four main tabs at ${width}x${height}`);
-    assert.deepEqual(await bottomIds(), ["log", "orders", "positions", "basket", "stress", "analytics", "desks", "alerts", "scripts", "rules", "news"], "News is back");
+    assert.deepEqual(await bottomIds(), ["log", "orders", "positions", "proposals", "basket", "stress", "analytics", "desks", "alerts", "scripts", "rules", "news"], "News is back");
     assert.equal((await bottomTabs()).find((tab) => tab.id === "scripts").label, "Scripts");
     // each module opens
     await desk.mainTab("Edge Radar", "EDGE RADAR");
@@ -249,7 +250,7 @@ test("one click shows the Labs modules with no reload; one click hides them agai
     assert.deepEqual(await mainTabs(), CORE_TABS, "hidden again");
     assert.equal(await desk.page.evaluate(() => document.querySelector('nav[aria-label="Main tabs"] [aria-selected="true"]')?.textContent.trim()), "Smart Maker & Ladder", "the page that showed a Labs tab shows Smart Maker & Ladder");
     assert.ok((await desk.text("main")).toUpperCase().includes("ORDER ENTRY"));
-    assert.deepEqual(await bottomIds(), ["log", "orders", "positions", "basket", "analytics", "desks", "alerts", "scripts", "rules"]);
+    assert.deepEqual(await bottomIds(), ["log", "orders", "positions", "proposals", "basket", "analytics", "desks", "alerts", "scripts", "rules"]);
     assert.equal((await bottomTabs()).find((tab) => tab.id === "scripts").label, "Replay Lab");
     assert.deepEqual(await desk.page.evaluate(() => (window.__noReload = 7)), 7);
     await desk.probe(`hidden again ${width}x${height}`);
@@ -483,7 +484,7 @@ test("an armed news rule stays in the matrix, marked Labs, and is said under the
   const rule = { name: "Headline buy", enabled: true, coin: "HYPE", match: "all", triggers: [{ kind: "news", keywords: ["etf"], window_s: 60 }], actions: [{ kind: "alert" }], cooldown_s: 60, max_fires_per_hour: 6, max_notional_usd: null, live: false };
   await desk.post("/api/rules/save", { rule });
   await desk.run(4);
-  const kinds = () => desk.page.evaluate(() => [...document.querySelectorAll('[data-rule-editor] select[aria-label^="Trigger 1 kind"] option')].map((o) => o.textContent.trim()));
+  const kinds = async () => (await optionsIn(desk.page, '[data-rule-editor] [data-select][aria-label^="Trigger 1 kind"]')).map((o) => o.label);
   const openEditor = async () => {
     await desk.press("^New rule$", "[data-bottom-panel]");
     await desk.page.waitFor(() => document.querySelector("[data-rule-editor]") !== null, { what: "the rule editor" });

@@ -1,7 +1,7 @@
 // The MCP panel's own logic: the audit filter, the copy blocks and the lines on what each switch allows. No DOM.
 import assert from "node:assert/strict";
 import { test } from "node:test";
-import { AUDIT_SHOWN, NEVER_TRADES, auditWhat, bytesText, configText, filterAudit, filterChoices, httpClipboard, httpText, lastSeenText, readOnlyOffNote, toolsSummary, whyOffText } from "../src/mcp.ts";
+import { AUDIT_SHOWN, NEVER_TRADES, READ_ONLY_ON, auditWhat, bytesText, configText, filterAudit, filterChoices, httpClipboard, httpText, lastSeenText, readOnlyOffNote, toolsSummary, whyOffText } from "../src/mcp.ts";
 
 const tools = [
   { name: "get_market_microstructure", title: "Market microstructure", description: "d1", enabled: true, why_off: null },
@@ -37,10 +37,11 @@ test("the copy blocks: the stdio config pretty-printed, and the HTTP form showin
   assert.equal(httpClipboard(view, "SECRET-TOKEN"), "http://127.0.0.1:8787/mcp\nAuthorization: Bearer SECRET-TOKEN");
 });
 
-test("what the switches allow, in words: never a trade, read-only on and off, with and without the start flag", () => {
-  assert.match(NEVER_TRADES, /No tool can place, change or cancel an order/);
-  assert.match(readOnlyOffNote(true), /run_script_backtest\)\. It still cannot trade\.$/);
-  assert.match(readOnlyOffNote(false), /--mcp-allow-backtest/);
+test("what the switches allow, in words: an agent only proposes, read-only on and off, with and without the start flag", () => {
+  assert.match(NEVER_TRADES, /^An agent can only propose an order: a person places it, on this page\. No tool places, changes or cancels an order by itself\./);
+  assert.match(READ_ONLY_ON, /It cannot propose an order\./);
+  assert.match(readOnlyOffNote(true), /propose an order \(propose_order\) and run a KERF Script backtest .*A proposal waits for you: the assistant cannot place it\.$/);
+  assert.match(readOnlyOffNote(false), /propose an order \(propose_order\)\. A proposal waits for you.*--mcp-allow-backtest/);
   assert.equal(toolsSummary(tools), "1 of 2 tools on");
   assert.equal(whyOffText(tools[0]), "d1");
   assert.equal(whyOffText(tools[1]), "d6\nOff: read-only is on");

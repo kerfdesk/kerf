@@ -5,6 +5,7 @@
 // (tests/drawing-style.test.mjs).
 
 import type { DrawingKind } from "./drawings.ts";
+import { DRAWING_BASE_COLOR, DRAWING_SWATCHES, DRAWING_TOOL_COLORS } from "./theme/palette.ts";
 
 export type DashName = "solid" | "dashed" | "dotted";
 
@@ -17,29 +18,21 @@ export interface DrawStyle {
   label: boolean;
 }
 
-/** The muted tones a drawing can take: none is the brand color, and green and red stay for direction and money. */
-export const STYLE_COLORS: readonly { name: string; color: string }[] = [
-  { name: "blue", color: "#7aa2cf" },
-  { name: "sand", color: "#c9aa7c" },
-  { name: "mauve", color: "#c08fc4" },
-  { name: "sage", color: "#8fc9b0" },
-  { name: "clay", color: "#d19a7a" },
-  { name: "slate", color: "#9aa7c7" },
-  { name: "white", color: "#e2e8f0" },
-];
+/** The muted tones a drawing can take (src/theme/palette.ts: a drawing keeps the colour it was drawn in, so these are data, not a theme's). */
+export const STYLE_COLORS: readonly { name: string; color: string }[] = DRAWING_SWATCHES;
 
 export const STYLE_WIDTHS: readonly number[] = [1, 2, 3, 4];
 export const DASHES: readonly DashName[] = ["solid", "dashed", "dotted"];
 
-export const BASE_STYLE: DrawStyle = { color: "#7aa2cf", width: 1, dash: "solid", label: true };
+export const BASE_STYLE: DrawStyle = { color: DRAWING_BASE_COLOR, width: 1, dash: "solid", label: true };
 
 /** What a tool looks like before anything is chosen. */
 const TOOL_STYLE: Partial<Record<DrawingKind, Partial<DrawStyle>>> = {
   rect: { width: 1 },
-  fib: { color: "#c9aa7c" },
-  fibext: { color: "#c08fc4" },
-  channel: { color: "#8fc9b0" },
-  note: { color: "#e2e8f0" },
+  fib: { color: DRAWING_TOOL_COLORS.fib },
+  fibext: { color: DRAWING_TOOL_COLORS.fibext },
+  channel: { color: DRAWING_TOOL_COLORS.channel },
+  note: { color: DRAWING_TOOL_COLORS.note },
 };
 
 /** The most templates kept; the oldest go first. */

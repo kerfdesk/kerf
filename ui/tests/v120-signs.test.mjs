@@ -174,7 +174,7 @@ for (const size of SIZES) {
       assert.equal(got.upnl.text, c.upnl, `${c.name}: unrealized`);
       assert.equal(got.realized.text, c.realized, `${c.name}: realized`);
       assert.ok(got.upnl.cls.split(/\s+/).includes(c.tone), `${c.name}: unrealized is ${c.tone}, class "${got.upnl.cls}"`);
-      const soft = { "text-ask": "text-ask/70", "text-bid": "text-bid/70", "text-fg-dim": "text-fg-faint" }[c.tone];
+      const soft = { "text-ask": "text-ask-soft/85", "text-bid": "text-bid/85", "text-fg-dim": "text-fg-faint" }[c.tone];
       assert.ok(got.realized.cls.split(/\s+/).includes(soft), `${c.name}: realized is ${soft}, class "${got.realized.cls}"`);
       if (c.upnl.startsWith("-")) assert.ok(!got.upnl.cls.includes("text-bid"), `${c.name}: a loss is never green`);
     }
@@ -222,6 +222,10 @@ for (const size of SIZES) {
     await desk.run(2);
     await desk.bottomTab("^Execution log");
     await desk.page.waitFor(() => document.querySelectorAll("[data-log-row]").length === 4, { what: "the four rows" });
+    // v1.2.3: a log table narrower than 1240 px leaves the four timing columns out (+5 s, +30 s, Decide, Sign) so that it fits; the sign of a markout is read in the wide table
+    const drawn = await sim(() => [...document.querySelectorAll("[data-exec-log] thead th")].some((th) => th.textContent.trim() === "+5s"));
+    assert.equal(drawn, width >= 1920, `the +5 s column is in the table of ${at} only if it is wide`);
+    if (!drawn) return;
     const read = await sim(() =>
       [...document.querySelectorAll("[data-log-row]")].map((tr) => {
         const cells = [...tr.querySelectorAll("td")];

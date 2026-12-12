@@ -6,6 +6,8 @@ import { test } from "node:test";
 import {
   ADDRESS_HINT,
   CONNECTED_WORDS,
+  GO_LIVE_HINT,
+  GO_LIVE_LABEL,
   KEY_STAYS_CAPTION,
   MODE_HINT,
   SIGNATURE_REASONS,
@@ -15,11 +17,13 @@ import {
   checkAddress,
   checkWords,
   factsOfHello,
+  feeReason,
+  firstStartPlan,
   idleWords,
   isConnected,
+  isFirstStart,
   linkNotice,
   openStepFor,
-  opensWizardByItself,
   previewWords,
   signatureRows,
   signatureStates,
@@ -125,14 +129,57 @@ test("the step the wizard opens on: no account -> start, an account that is not 
   assert.deepEqual(["mode", "address", "approve"].map(stepBefore), [null, "mode", "address"]);
 });
 
-test("the first start opens the wizard once: no account, no agent key, never shown, settings read, and never in the sandbox", () => {
+test("the first start happens once: no account, no agent key, never welcomed, settings read, and never in the sandbox", () => {
   const first = { sandbox: false, account: null, agent: null, welcomed: false, prefsReady: true };
-  assert.equal(opensWizardByItself(first), true);
-  assert.equal(opensWizardByItself({ ...first, welcomed: true }), false, "once");
-  assert.equal(opensWizardByItself({ ...first, prefsReady: false }), false, "after the settings were read");
-  assert.equal(opensWizardByItself({ ...first, sandbox: true }), false, "a visitor of the website has not asked for a dialog");
-  assert.equal(opensWizardByItself({ ...first, account: ADDRESS }), false);
-  assert.equal(opensWizardByItself({ ...first, agent: AGENT }), false);
+  assert.equal(isFirstStart(first), true);
+  assert.equal(isFirstStart({ ...first, welcomed: true }), false, "once");
+  assert.equal(isFirstStart({ ...first, prefsReady: false }), false, "after the settings were read");
+  assert.equal(isFirstStart({ ...first, sandbox: true }), false, "a visitor of the website has not asked for a different screen");
+  assert.equal(isFirstStart({ ...first, account: ADDRESS }), false);
+  assert.equal(isFirstStart({ ...first, agent: AGENT }), false);
+});
+
+test("what the first start does: it welcomes the desk, and puts it on CLEAN only when nothing of the person's is saved and the page is the factory page", () => {
+  const first = { sandbox: false, account: null, agent: null, welcomed: false, prefsReady: true, workspaceReady: true, workspaceSaved: false, factoryPage: true };
+  assert.deepEqual(firstStartPlan(first), { welcome: true, clean: true });
+  // a workspace that was saved is never touched; the desk is still welcomed (once)
+  assert.deepEqual(firstStartPlan({ ...first, workspaceSaved: true }), { welcome: true, clean: false });
+  // a page that is not the factory page (a preset, a layout of the person's) is not touched either
+  assert.deepEqual(firstStartPlan({ ...first, factoryPage: false }), { welcome: true, clean: false });
+  // the workspace is read from the settings first: before that nothing is decided about it
+  assert.deepEqual(firstStartPlan({ ...first, workspaceReady: false }), { welcome: true, clean: false });
+  // not a first start: nothing at all
+  for (const not of [{ welcomed: true }, { account: ADDRESS }, { agent: AGENT }, { sandbox: true }, { prefsReady: false }]) {
+    assert.deepEqual(firstStartPlan({ ...first, ...not }), { welcome: false, clean: false }, JSON.stringify(not));
+  }
+});
+
+test("the fee's card says the rate the desk says, and says so when the desk has not said one", () => {
+  // the number is the desk's (max_fee_bps of its hello), never one kept in the page
+  assert.equal(feeReason({ max_fee_bps: 0.5 }), "Allows KERF's builder fee, at most 0.5 bps. Without it Hyperliquid rejects orders.");
+  assert.equal(feeReason({ max_fee_bps: 1 }), "Allows KERF's builder fee, at most 1.0 bps. Without it Hyperliquid rejects orders.");
+  assert.equal(feeReason({ max_fee_bps: 0.25 }), "Allows KERF's builder fee, at most 0.25 bps. Without it Hyperliquid rejects orders.");
+  // one line wide: step 3 of the wizard has no room for a second one in a 720 px window
+  assert.ok(feeReason({ max_fee_bps: 0.5 }).length <= 84, "it stays as short as the other card's line");
+  // no number yet (an older core, a hello that has not said): the card says so and shows none
+  for (const none of [undefined, null, 0, -1, Number.NaN, Number.POSITIVE_INFINITY, "0.5"]) {
+    const words = feeReason({ max_fee_bps: none });
+    assert.equal(words, "Allows KERF's builder fee. The rate is not known yet. Without it Hyperliquid rejects orders.", String(none));
+    assert.doesNotMatch(words, /\d/, "no number at all");
+  }
+  assert.equal(SIGNATURE_REASONS.approveBuilderFee, feeReason({ max_fee_bps: undefined }));
+  // the rows carry the desk's number
+  const rows = signatureRows({ active: true, approved_tenths: 0, max_fee_bps: 0.5 });
+  assert.match(rows[1].reason, /at most 0\.5 bps\./);
+});
+
+test("Go LIVE: what the button is called and what the line beside it promises", () => {
+  assert.equal(GO_LIVE_LABEL, "Go LIVE");
+  assert.match(GO_LIVE_HINT, /opens a last check/);
+  assert.match(GO_LIVE_HINT, /two ticks and the word LIVE/);
+  assert.match(GO_LIVE_HINT, /Nothing is sent before you confirm there/);
+  assert.match(GO_LIVE_HINT, /can place and cancel orders, never withdraw\.$/);
+  assert.doesNotMatch(GO_LIVE_HINT, /—|robust|seamless/);
 });
 
 test("the progress words: nothing, one of two, two of two, with a builder fee; one of one without", () => {
@@ -166,16 +213,16 @@ test("the progress words: nothing, one of two, two of two, with a builder fee; o
 });
 
 test("the two signatures, each with the one line that says why, and where each stands", () => {
-  const rows = signatureRows(true);
+  const rows = signatureRows({ ...FEE, max_fee_bps: 0.5 });
   assert.deepEqual(rows.map((r) => [r.kind, r.n, r.of, r.title]), [
     ["approveAgent", 1, 2, "Approve the trading agent"],
     ["approveBuilderFee", 2, 2, "Approve the builder fee"],
   ]);
   assert.equal(rows[0].reason, "Lets KERF place and cancel orders for you. It can never withdraw.");
-  assert.equal(rows[1].reason, "Allows KERF's builder fee on your orders. Without it Hyperliquid rejects them.");
+  assert.equal(rows[1].reason, "Allows KERF's builder fee, at most 0.5 bps. Without it Hyperliquid rejects orders.");
   assert.equal(SIGNATURE_REASONS.approveAgent, rows[0].reason);
   // no builder fee: one signature, "1 of 1"
-  assert.deepEqual(signatureRows(false).map((r) => [r.kind, r.n, r.of]), [["approveAgent", 1, 1]]);
+  assert.deepEqual(signatureRows(NO_FEE).map((r) => [r.kind, r.n, r.of]), [["approveAgent", 1, 1]]);
 
   const states = (f, run = null, asking = false) => signatureStates(f, run, asking).map((s) => s.state);
   // nothing is approved: all wait; once the page was opened the first one is asked for

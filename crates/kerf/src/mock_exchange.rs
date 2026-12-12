@@ -19,6 +19,11 @@
 //! the mark crosses their trigger, then execute as a market order bounded by their limit; a
 //! position that closes takes its reduce-only orders with it.
 //!
+//! Contexts: the documented stream `pac` (every perp dex in one frame: a snapshot, then every five
+//! seconds what changed, as raw-DEFLATE + base64, without `premium` and `impactPxs`) and, as the
+//! exchange still serves it though its documentation does not list it, `assetCtxs`
+//! ([`MockExchange::silence_asset_ctxs`] stops it answering, as if it were removed).
+//!
 //! A test drives the rest of the market itself ([`MockExchange::quote`], [`MockExchange::taker`],
 //! [`MockExchange::set_book`], [`MockExchange::shock`]) and asks for faults: refusals with the
 //! exchange's texts, HTTP 429 / 502 / 503 on `/exchange` (the action applied or not), late answers, duplicated
@@ -48,7 +53,7 @@ use serde_json::{json, Value};
 use std::collections::{BTreeMap, HashMap, HashSet, VecDeque};
 use std::str::FromStr;
 use std::sync::{Arc, Mutex, MutexGuard, OnceLock};
-use std::time::Duration;
+use std::time::{Duration, Instant};
 use tokio::sync::mpsc;
 use tokio::task::JoinHandle;
 
@@ -136,6 +141,16 @@ fn refused(message: impl Into<String>) -> Value {
 
 fn error(message: impl Into<String>) -> Value {
     json!({ "error": message.into() })
+}
+
+/// How many actions of the address-based rate limit one action counts as: every order or cancel of
+/// a batch is one.
+fn action_weight(action: &Value) -> u64 {
+    ["orders", "cancels", "modifies"]
+        .iter()
+        .find_map(|key| action[*key].as_array().map(|list| list.len() as u64))
+        .unwrap_or(1)
+        .max(1)
 }
 
 fn hash(tid: u64) -> String {
@@ -246,6 +261,8 @@ pub(crate) struct MockRequest {
     pub time: u64,
     pub action: Value,
     pub status: u16,
+    /// the `expiresAfter` the request carried next to its nonce (v1.2.3)
+    pub expires_after: Option<u64>,
     /// (best bid, best ask) of the market of the action's first order, as the request found it
     pub touch: (Option<Decimal>, Option<Decimal>),
     /// what the matching engine answered (null for a request the gateway turned away)
@@ -299,6 +316,16 @@ struct Chaos {
     builder_revoked: bool,
     /// The exchange does not know the agent that signs (expired, replaced).
     agent_gone: bool,
+    /// Requests of `/exchange` take this long to arrive: an action with an `expiresAfter` that
+    /// is shorter is refused for it.
+    arrival_delay_ms: u64,
+    /// The exchange's clock is this many ms ahead of this machine's (negative: behind).
+    clock_offset_ms: i64,
+    /// Actions refused because they arrived after their `expiresAfter`, and what each cost of
+    /// the address-based rate limit (five times the usual, as Hyperliquid's documentation says; the
+    /// mock counts it per order of a batch, which the documentation does not say).
+    expired_refusals: u64,
+    expired_weight: u64,
     /// Every `/exchange` request received while `agent_gone`.
     agent_gone_hits: u64,
     /// A taker fills this much of the order the next `batchModify` on the market replaces, after
@@ -319,6 +346,13 @@ struct Chaos {
     info_http: VecDeque<(String, Option<String>, u16)>,
     /// Dexes whose `/info` requests (those that name a `dex`) are answered with 502 until healed.
     dead_dexes: HashSet<String>,
+    /// Dexes whose `metaAndAssetCtxs` is held until released: the read stays open, nothing is sent.
+    meta_held: HashSet<String>,
+    /// `metaAndAssetCtxs` reads of a dex that are answered with 502, as many as are left.
+    meta_refusals: HashMap<String, usize>,
+    /// `metaAndAssetCtxs` reads of HIP-3 dexes open now, and the most there were at once.
+    meta_open: usize,
+    meta_peak: usize,
 }
 
 struct Refusal {
@@ -497,6 +531,17 @@ pub(crate) struct Coverage {
     pub unknown: Vec<String>,
 }
 
+/// What the mock does with a subscription to `assetCtxs`.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum AssetCtxsMode {
+    /// a snapshot at once and a frame every five seconds, with `premium` and `impactPxs`
+    Serve,
+    /// the subscription is acknowledged and nothing else is ever sent
+    Silent,
+    /// the subscription is refused with an `error` frame, as an unknown one is
+    Refuse,
+}
+
 #[derive(Debug, Clone, PartialEq, Eq, Hash)]
 enum Sub {
     L2(String),
@@ -504,13 +549,17 @@ enum Sub {
     L2Book(String),
     Ctx(String),
     DexCtxs(String),
+    /// the documented stream of every perp dex's contexts
+    Pac,
     Fast,
     AllMids,
     Trades(String),
     OrderUpdates,
     UserFills,
     UserFundings,
-    /// a feed that never speaks here (another account's, candles)
+    /// another account's `userFills` (lowercase address): what Top traders streams
+    Watch(String),
+    /// a feed that never speaks here (another account's other streams, candles)
     Quiet(String),
 }
 
@@ -538,6 +587,8 @@ struct Script {
 /// order updates, trade prints, books.
 #[derive(Default)]
 struct Outbox {
+    /// fills of other traders that an account of their own makes (their address, the wire row)
+    watched: Vec<(String, Value)>,
     fills: Vec<Value>,
     updates: Vec<Value>,
     trades: Vec<(usize, Value)>,
@@ -583,6 +634,15 @@ struct Exchange {
     joined: HashSet<u64>,
     last_ctx_ms: u64,
     last_dex_ms: u64,
+    /// the `pac` stream: when it last went out, how often it does, and what every subscriber holds
+    /// after the last frame (the baseline of the next diff)
+    last_pac_ms: u64,
+    pac_every_ms: u64,
+    pac_sent: Vec<(String, Vec<Value>)>,
+    /// how the exchange treats `assetCtxs` (the stream its documentation does not list)
+    asset_ctxs: AssetCtxsMode,
+    /// subscriptions to it refused with an error frame
+    asset_ctxs_refused: u64,
     triggers: Vec<Trigger>,
     /// funding the account paid per perp since the start, USDC (negative: received)
     funding_paid: BTreeMap<String, Decimal>,
@@ -600,6 +660,8 @@ struct Exchange {
     others: HashMap<String, BTreeMap<String, (Decimal, Option<Decimal>)>>,
     /// what `userFillsByTime` answers about another trader (wire rows, oldest first)
     other_fills: HashMap<String, Vec<Value>>,
+    /// the stream of other traders' fills (see `mock_exchange_watch.rs`)
+    watch: WatchState,
     /// the sub-accounts `subAccounts` lists, by master (lowercase)
     sub_accounts: HashMap<String, Vec<MockSub>>,
     /// the referral program as the account sees it: the code it is bound to, its cumulative
@@ -742,6 +804,11 @@ impl Exchange {
             joined: HashSet::new(),
             last_ctx_ms: 0,
             last_dex_ms: 0,
+            last_pac_ms: 0,
+            pac_every_ms: 5_000,
+            pac_sent: Vec::new(),
+            asset_ctxs: AssetCtxsMode::Serve,
+            asset_ctxs_refused: 0,
             triggers: Vec::new(),
             funding_paid: BTreeMap::new(),
             funding_rows: Vec::new(),
@@ -752,6 +819,7 @@ impl Exchange {
             chaos: Chaos::default(),
             others: HashMap::new(),
             other_fills: HashMap::new(),
+            watch: WatchState::default(),
             sub_accounts: HashMap::new(),
             referral_code: None,
             cum_vlm: "0.0".to_string(),
@@ -871,7 +939,8 @@ impl Exchange {
 
     /// The exchange's clock: never steps back.
     fn now(&mut self) -> u64 {
-        self.clock = self.clock.max(now_ms());
+        let shifted = (now_ms() as i64 + self.chaos.clock_offset_ms).max(0) as u64;
+        self.clock = self.clock.max(shifted);
         self.clock
     }
 
@@ -1445,6 +1514,20 @@ impl Exchange {
         };
         if body["signature"]["r"].as_str().is_none() {
             return refused("Failed to deserialize the JSON body: missing field `signature`");
+        }
+        // An action that arrives after its `expiresAfter` is refused, and costs five times the
+        // usual address-based rate limit (the documentation: "actions consume 5x the usual address-based
+        // rate limit when canceled due to a stale `expiresAfter` field"). The exchange's words are not
+        // documented (it says only that the action "will be rejected"): this mock says that it expired.
+        if let Some(expires) = body["expiresAfter"].as_u64() {
+            let arrived = self.now();
+            if arrived > expires {
+                self.chaos.expired_refusals += 1;
+                self.chaos.expired_weight += 5 * action_weight(action);
+                return refused(format!(
+                    "Action expired: it arrived at {arrived}, after its expiresAfter {expires}"
+                ));
+            }
         }
         if !self.nonces.insert(nonce) {
             return refused(format!("Invalid nonce: duplicate nonce {nonce}"));
@@ -2105,7 +2188,14 @@ impl Exchange {
                     .or_default()
                     .entry(coin.clone())
                     .or_insert((Decimal::ZERO, None));
+                let start = held.0;
                 held.0 += signed;
+                if !self.watch.muted {
+                    out.watched.push((
+                        owner.clone(),
+                        Self::watched_fill(&coin, px, signed, start, tid, time),
+                    ));
+                }
             }
         }
         if maker.ours {
@@ -2347,12 +2437,14 @@ impl Exchange {
             "l2Book" => Sub::L2Book(coin()?),
             "activeAssetCtx" => Sub::Ctx(coin()?),
             "assetCtxs" => Sub::DexCtxs(sub["dex"].as_str().unwrap_or_default().to_string()),
+            "pac" => Sub::Pac,
             "fastAssetCtxs" => Sub::Fast,
             "allMids" => Sub::AllMids,
             "trades" => Sub::Trades(coin()?),
             "orderUpdates" if user.as_deref() == Some(self.user.as_str()) => Sub::OrderUpdates,
             "userFills" if user.as_deref() == Some(self.user.as_str()) => Sub::UserFills,
             "userFundings" if user.as_deref() == Some(self.user.as_str()) => Sub::UserFundings,
+            "userFills" if user.is_some() => Sub::Watch(user.unwrap_or_default()),
             "orderUpdates" | "userFills" | "userFundings" => Sub::Quiet(sub.to_string()),
             "candle" => Sub::Quiet(sub.to_string()),
             _ => return None,
@@ -2367,6 +2459,16 @@ impl Exchange {
             Some("ping") => self.send_to(id, &json!({ "channel": "pong" })),
             Some(method @ ("subscribe" | "unsubscribe")) => {
                 let subscription = message["subscription"].clone();
+                // a stream the exchange has taken away answers as an unknown one does, and is
+                // not an unknown one of the mock's (its coverage stays clean)
+                if self.asset_ctxs == AssetCtxsMode::Refuse
+                    && method == "subscribe"
+                    && subscription["type"] == "assetCtxs"
+                {
+                    self.asset_ctxs_refused += 1;
+                    self.send_to(id, &json!({ "channel": "error", "data": format!("Invalid subscription {subscription}") }));
+                    return;
+                }
                 let Some(sub) = self.parse_sub(&subscription) else {
                     self.coverage
                         .unknown
@@ -2374,6 +2476,12 @@ impl Exchange {
                     self.send_to(id, &json!({ "channel": "error", "data": format!("Invalid subscription {subscription}") }));
                     return;
                 };
+                if method == "subscribe" && self.watch_refuses(&sub) {
+                    let reply = self.watch_refusal(&subscription);
+                    self.send_to(id, &reply);
+                    return;
+                }
+                self.watch_note(&sub, method == "subscribe");
                 let response = json!({ "channel": "subscriptionResponse", "data": { "method": method, "subscription": subscription } });
                 if is_beacon(&sub) {
                     self.send_beacon(Some(id), &response);
@@ -2409,7 +2517,12 @@ impl Exchange {
             Sub::L2Book(coin) => market(coin).map(|m| json!({ "channel": "l2Book", "data": self.book_snapshot(m) })),
             Sub::Bbo(coin) => market(coin).map(|m| self.bbo_frame(m)),
             Sub::Ctx(coin) => market(coin).map(|m| self.ctx_frame(m)),
-            Sub::DexCtxs(dex) if dex.is_empty() || dex == HIP3_DEX => Some(self.dex_frame(dex)),
+            Sub::DexCtxs(dex)
+                if self.asset_ctxs == AssetCtxsMode::Serve && (dex.is_empty() || dex == HIP3_DEX) =>
+            {
+                Some(self.dex_frame(dex))
+            }
+            Sub::Pac => Some(self.pac_snapshot()),
             Sub::Fast => Some(self.fast_frame()),
             Sub::AllMids => Some(json!({ "channel": "allMids", "data": { "mids": self.mids() } })),
             Sub::Trades(coin) => market(coin).map(|m| json!({ "channel": "trades", "data": self.markets[m].prints.iter().cloned().collect::<Vec<_>>() })),
@@ -2418,6 +2531,7 @@ impl Exchange {
                 let newest = self.funding_rows.len().saturating_sub(FUNDING_SNAPSHOT);
                 Some(json!({ "channel": "userFundings", "data": { "isSnapshot": true, "user": self.user, "fundings": self.funding_rows[newest..] } }))
             }
+            Sub::Watch(user) => Some(self.watch_snapshot(user)),
             Sub::DexCtxs(_) | Sub::OrderUpdates | Sub::Quiet(_) => None,
         };
         if let Some(frame) = frame {
@@ -2463,6 +2577,80 @@ impl Exchange {
         json!({ "channel": "assetCtxs", "data": { "dex": dex, "ctxs": ctxs } })
     }
 
+    /// The state of the `pac` stream: `[dex, ctxs]` for the validator dex and the HIP-3 dex (the
+    /// further dexes of [`MockExchange::list_more_dexes`] trade nothing and are left out), each
+    /// market as `PerpsAssetCtx` documents it - no `premium`, no `impactPxs`.
+    fn pac_state(&self) -> Vec<(String, Vec<Value>)> {
+        ["", HIP3_DEX]
+            .into_iter()
+            .map(|dex| {
+                let ctxs = self
+                    .perps(dex)
+                    .into_iter()
+                    .map(|m| {
+                        let mut ctx = self.perp_ctx(m);
+                        if let Some(fields) = ctx.as_object_mut() {
+                            fields.remove("premium");
+                            fields.remove("impactPxs");
+                        }
+                        ctx
+                    })
+                    .collect();
+                (dex.to_string(), ctxs)
+            })
+            .collect()
+    }
+
+    /// A `pac` frame as the wire has it: base64 of the raw DEFLATE of the JSON.
+    fn pac_frame(state: &[(String, Vec<Value>)]) -> Value {
+        use base64::Engine as _;
+        use std::io::Write;
+        let json = serde_json::to_vec(state).expect("pac state");
+        let mut deflate =
+            flate2::write::DeflateEncoder::new(Vec::new(), flate2::Compression::default());
+        deflate.write_all(&json).expect("deflate");
+        let data =
+            base64::engine::general_purpose::STANDARD.encode(deflate.finish().expect("deflate"));
+        json!({ "channel": "pac", "data": data })
+    }
+
+    /// What a new `pac` subscriber gets first: every field of every market.
+    fn pac_snapshot(&self) -> Value {
+        Self::pac_frame(&self.pac_state())
+    }
+
+    /// The next `pac` frame: per market only the fields that differ from the last frame (`{}`
+    /// for none), then the state it describes becomes the baseline.
+    fn pac_diff(&mut self) -> Value {
+        let now = self.pac_state();
+        let diff: Vec<(String, Vec<Value>)> = now
+            .iter()
+            .map(|(dex, ctxs)| {
+                let before = self
+                    .pac_sent
+                    .iter()
+                    .find(|(name, _)| name == dex)
+                    .map(|(_, c)| c);
+                let changed = ctxs
+                    .iter()
+                    .enumerate()
+                    .map(|(i, ctx)| {
+                        let held = before.and_then(|c| c.get(i));
+                        let fields = ctx.as_object().cloned().unwrap_or_default();
+                        let changed: serde_json::Map<String, Value> = fields
+                            .into_iter()
+                            .filter(|(key, value)| held.is_none_or(|h| h.get(key) != Some(value)))
+                            .collect();
+                        Value::Object(changed)
+                    })
+                    .collect();
+                (dex.clone(), changed)
+            })
+            .collect();
+        self.pac_sent = now;
+        Self::pac_frame(&diff)
+    }
+
     fn fast_frame(&self) -> Value {
         let entries: serde_json::Map<String, Value> = self
             .markets
@@ -2479,6 +2667,7 @@ impl Exchange {
 
     /// Pushes what a request changed, in order: fills, order updates, prints, books.
     fn flush(&mut self, out: Outbox) {
+        self.watch_flush(&out.watched);
         if !out.fills.is_empty() {
             let frame = json!({ "channel": "userFills", "data": { "user": self.user, "fills": out.fills } });
             self.broadcast(&Sub::UserFills, &frame);
@@ -2612,12 +2801,18 @@ impl Exchange {
                 self.send_beacon(None, &beacon);
             }
         }
-        if now.saturating_sub(self.last_dex_ms) >= 5_000 {
+        if self.asset_ctxs == AssetCtxsMode::Serve && now.saturating_sub(self.last_dex_ms) >= 5_000
+        {
             self.last_dex_ms = now;
             for dex in ["", HIP3_DEX] {
                 let frame = self.dex_frame(dex);
                 self.broadcast(&Sub::DexCtxs(dex.to_string()), &frame);
             }
+        }
+        if now.saturating_sub(self.last_pac_ms) >= self.pac_every_ms {
+            self.last_pac_ms = now;
+            let frame = self.pac_diff();
+            self.broadcast(&Sub::Pac, &frame);
         }
         self.drive_market(now);
     }
@@ -2880,13 +3075,38 @@ fn fault(status: u16) -> Response {
         .into_response()
 }
 
+/// How long a held `metaAndAssetCtxs` waits for its release at the most.
+const META_HOLD_MAX: Duration = Duration::from_secs(60);
+
 async fn info(State(shared): State<Shared>, body: Bytes) -> Response {
     delay(&shared).await;
+    // the metadata read of a dex: counted while it is open, held while a test holds its dex
+    let mut meta: Option<String> = None;
     let answer = match serde_json::from_slice::<Value>(&body) {
         Ok(request) => {
             let mut exchange = lock(&shared);
             let kind = request["type"].as_str().unwrap_or_default();
             let user = request["user"].as_str().map(str::to_ascii_lowercase);
+            let meta_refused = if kind == "metaAndAssetCtxs" {
+                let dex = request["dex"].as_str().unwrap_or_default().to_string();
+                let refused = match exchange.chaos.meta_refusals.get_mut(&dex) {
+                    Some(left) if *left > 0 => {
+                        *left -= 1;
+                        true
+                    }
+                    _ => false,
+                };
+                // the HIP-3 dexes only: the main dex is not one of those a start reads in turn
+                if !dex.is_empty() {
+                    exchange.chaos.meta_open += 1;
+                    exchange.chaos.meta_peak =
+                        exchange.chaos.meta_peak.max(exchange.chaos.meta_open);
+                    meta = Some(dex);
+                }
+                refused
+            } else {
+                false
+            };
             let failing =
                 exchange.chaos.info_http.iter().position(|(k, u, _)| {
                     (k.is_empty() || k == kind) && (u.is_none() || *u == user)
@@ -2897,7 +3117,7 @@ async fn info(State(shared): State<Shared>, body: Bytes) -> Response {
                 && request["dex"]
                     .as_str()
                     .is_some_and(|dex| exchange.chaos.dead_dexes.contains(dex));
-            let refused = if dead {
+            let refused = if dead || meta_refused {
                 Some((String::new(), None, 502))
             } else {
                 failing.and_then(|i| exchange.chaos.info_http.remove(i))
@@ -2913,6 +3133,9 @@ async fn info(State(shared): State<Shared>, body: Bytes) -> Response {
                         *exchange.coverage.info_users.entry(user).or_default() += 1;
                     }
                     drop(exchange);
+                    if meta.is_some() {
+                        lock(&shared).chaos.meta_open -= 1;
+                    }
                     let status = StatusCode::from_u16(status).unwrap_or(StatusCode::BAD_GATEWAY);
                     return (status, "refused by the test").into_response();
                 }
@@ -2932,6 +3155,13 @@ async fn info(State(shared): State<Shared>, body: Bytes) -> Response {
         }
         Err(e) => Err(format!("Failed to deserialize the JSON body: {e}")),
     };
+    if let Some(dex) = meta {
+        let held_until = Instant::now() + META_HOLD_MAX;
+        while lock(&shared).chaos.meta_held.contains(&dex) && Instant::now() < held_until {
+            tokio::time::sleep(Duration::from_millis(10)).await;
+        }
+        lock(&shared).chaos.meta_open -= 1;
+    }
     delay(&shared).await;
     match answer {
         Ok(value) => axum::Json(value).into_response(),
@@ -2941,6 +3171,10 @@ async fn info(State(shared): State<Shared>, body: Bytes) -> Response {
 
 async fn exchange(State(shared): State<Shared>, body: Bytes) -> Response {
     delay(&shared).await;
+    let arrival = lock(&shared).chaos.arrival_delay_ms;
+    if arrival > 0 {
+        tokio::time::sleep(Duration::from_millis(arrival)).await;
+    }
     let (answer, lost, hold_ms) = match serde_json::from_slice::<Value>(&body) {
         Ok(request) => {
             let mut exchange = lock(&shared);
@@ -2961,6 +3195,7 @@ async fn exchange(State(shared): State<Shared>, body: Bytes) -> Response {
                 time,
                 action: request["action"].clone(),
                 status,
+                expires_after: request["expiresAfter"].as_u64(),
                 touch,
                 answer: Value::Null,
             });
@@ -3002,6 +3237,9 @@ async fn exchange(State(shared): State<Shared>, body: Bytes) -> Response {
     }
 }
 
+/// A frame that is never written: the writer closes the socket when it comes to it.
+const KICK: &str = "\u{0}kick";
+
 async fn socket(State(shared): State<Shared>, upgrade: WebSocketUpgrade) -> Response {
     upgrade.on_upgrade(move |socket| connection(shared, socket))
 }
@@ -3016,6 +3254,10 @@ async fn connection(shared: Shared, socket: WebSocket) {
             let wait = due.saturating_sub(now_ms());
             if wait > 0 {
                 tokio::time::sleep(Duration::from_millis(wait)).await;
+            }
+            if frame == KICK {
+                let _ = sink.send(Message::Close(None)).await;
+                break;
             }
             if sink.send(Message::Text(frame)).await.is_err() {
                 break;
@@ -3170,6 +3412,9 @@ impl MockExchange {
             "orderUpdates" => Sub::OrderUpdates,
             "userFills" => Sub::UserFills,
             "userFundings" => Sub::UserFundings,
+            "pac" => Sub::Pac,
+            "fastAssetCtxs" => Sub::Fast,
+            "assetCtxs" => Sub::DexCtxs(key.to_string()),
             other => panic!("the mock does not follow subscriptions of {other}"),
         };
         lock(&self.shared)
@@ -3357,6 +3602,31 @@ impl MockExchange {
         }
     }
 
+    /// The `metaAndAssetCtxs` of the HIP-3 dex `dex` is held while `on`: the request is taken
+    /// and stays open, the answer goes out when the dex is released.
+    pub(crate) fn hold_meta(&self, dex: &str, on: bool) {
+        let mut exchange = lock(&self.shared);
+        if on {
+            exchange.chaos.meta_held.insert(dex.to_string());
+        } else {
+            exchange.chaos.meta_held.remove(dex);
+        }
+    }
+
+    /// The next `times` `metaAndAssetCtxs` reads of `dex` are answered with 502.
+    pub(crate) fn refuse_meta(&self, dex: &str, times: usize) {
+        lock(&self.shared)
+            .chaos
+            .meta_refusals
+            .insert(dex.to_string(), times);
+    }
+
+    /// `metaAndAssetCtxs` reads of HIP-3 dexes open now, and the most that were open at once.
+    pub(crate) fn meta_open(&self) -> (usize, usize) {
+        let exchange = lock(&self.shared);
+        (exchange.chaos.meta_open, exchange.chaos.meta_peak)
+    }
+
     /// `/info` requests about `user` answered so far (those refused by a test included).
     pub(crate) fn info_about(&self, user: &str) -> u64 {
         lock(&self.shared)
@@ -3522,6 +3792,27 @@ impl MockExchange {
     }
 
     /// The `/exchange` requests that arrived while the agent was forgotten.
+    /// `/exchange` requests take `ms` more to arrive (0: as usual).
+    pub(crate) fn delay_arrival(&self, ms: u64) {
+        lock(&self.shared).chaos.arrival_delay_ms = ms;
+    }
+
+    /// The exchange's clock runs `ms` ahead of this machine's (negative: behind): the `time` of
+    /// its frames and the time an `expiresAfter` is judged by.
+    pub(crate) fn skew_clock(&self, ms: i64) {
+        lock(&self.shared).chaos.clock_offset_ms = ms;
+    }
+
+    /// (actions refused for arriving after their `expiresAfter`, what they cost of the
+    /// address-based rate limit: five per action).
+    pub(crate) fn expired_refusals(&self) -> (u64, u64) {
+        let exchange = lock(&self.shared);
+        (
+            exchange.chaos.expired_refusals,
+            exchange.chaos.expired_weight,
+        )
+    }
+
     pub(crate) fn agent_gone_hits(&self) -> u64 {
         lock(&self.shared).chaos.agent_gone_hits
     }
@@ -3637,6 +3928,39 @@ impl MockExchange {
         exchange.markets[m].def.funding = dec(rate);
         exchange.last_ctx_ms = 0;
         exchange.last_dex_ms = 0;
+        exchange.last_pac_ms = 0;
+    }
+
+    /// `assetCtxs` stops answering: a subscription to it gets its response and nothing else, no
+    /// snapshot and no push. `false`: it is served again.
+    pub(crate) fn silence_asset_ctxs(&self, on: bool) {
+        lock(&self.shared).asset_ctxs = if on {
+            AssetCtxsMode::Silent
+        } else {
+            AssetCtxsMode::Serve
+        };
+    }
+
+    /// `assetCtxs` is refused: a subscription to it is answered with an `error` frame ("Invalid
+    /// subscription"), as the exchange answers a stream it does not have. `false`: it is served again.
+    pub(crate) fn refuse_asset_ctxs(&self, on: bool) {
+        lock(&self.shared).asset_ctxs = if on {
+            AssetCtxsMode::Refuse
+        } else {
+            AssetCtxsMode::Serve
+        };
+    }
+
+    /// How many subscriptions to `assetCtxs` were refused.
+    pub(crate) fn asset_ctxs_refusals(&self) -> u64 {
+        lock(&self.shared).asset_ctxs_refused
+    }
+
+    /// How often the `pac` stream pushes (the exchange: about every five seconds).
+    pub(crate) fn set_pac_every(&self, ms: u64) {
+        let mut exchange = lock(&self.shared);
+        exchange.pac_every_ms = ms;
+        exchange.last_pac_ms = 0;
     }
 
     /// Settles one hour of funding on every open position; returns what the account paid in USDC
@@ -3797,3 +4121,8 @@ fn the_prints_of_one_taker_order_carry_one_time() {
             .len()
     );
 }
+
+#[path = "mock_exchange_watch.rs"]
+mod watch;
+pub(crate) use watch::watched_row;
+use watch::WatchState;

@@ -19,6 +19,7 @@ import type { MicroAbsorption, Order } from "../types";
 import { volumeNote } from "../volume";
 import { zoneAtPrice, zoneLines, zonesFor } from "../xray";
 import { AbsorptionTag } from "./FlowSignals";
+import { BookGapNote } from "./BookGapNote";
 import { useHeight } from "./ui";
 
 const DOM_AUTO_KEY = "kerf.domAuto";
@@ -127,7 +128,7 @@ export function DomLadder(props: {
   }, [coin]);
 
   if (!ladder) {
-    return <div className="flex h-full items-center justify-center text-xs text-fg-faint">Waiting for the order book...</div>;
+    return <div className="flex h-full items-center justify-center text-read text-fg-faint">Waiting for the order book...</div>;
   }
 
   const fmtPx = (px: number) => px.toFixed(ladder.decimals);
@@ -178,24 +179,26 @@ export function DomLadder(props: {
   const volumeText = volumeNote(volume.coin === coin ? volume : null);
   return (
     <div className="flex h-full flex-col" data-dom-ladder>
-      <div className="flex h-[22px] shrink-0 items-center gap-1.5 px-2">
-        <button type="button" className="btn px-1 py-0 text-2xs" onClick={recenter} disabled={mid === null} title="Center the ladder on the middle of the spread">
+      <div className="flex h-[22px] shrink-0 items-center gap-1 px-2">
+        <button type="button" className="btn btn-sm px-0.5 text-read" onClick={recenter} disabled={mid === null} title="Center the ladder on the middle of the spread">
           Center
         </button>
-        <span className="seg-group grid-flow-col">
+        <span className="seg-group seg-group-sm grid-flow-col">
           <button
             type="button"
             aria-pressed={auto}
-            className={cx("seg px-1 py-0", auto && "seg-on")}
+            className={cx("seg px-1", auto && "seg-on")}
             onClick={() => setAuto(!auto)}
             title={auto ? "Auto-center is on: the ladder follows the mid once it leaves the middle third of the rows. Click to keep the ladder where it is." : "Auto-center is off: the ladder stays where it is (the wheel moves it). Click to follow the mid."}
           >
             Auto
           </button>
         </span>
+        {/* a side with no levels: said once, in this line (the rows below carry a price each, quoted or not) */}
+        <BookGapNote inline bids={live?.bids.length ?? 0} asks={live?.asks.length ?? 0} />
         {/* one line, three tenants: a drag's note, the depth to the row under the pointer, else the volume's note (which stays in the page for a screen reader while the readout shows) */}
         {hoverPx !== null && (
-          <span className="num min-w-0 flex-1 truncate text-right text-2xs text-fg-dim" data-hover-readout={fmtPx(hoverPx)} title="The row under the pointer: the size and the notional resting from the touch to this price, this price included">
+          <span className="num min-w-0 flex-1 truncate text-right text-read text-fg-dim" data-hover-readout={fmtPx(hoverPx)} title="The row under the pointer: the size and the notional resting from the touch to this price, this price included">
             <span className="font-semibold text-fg-strong">{fmtPx(hoverPx)}</span>
             {depth ? (
               <>
@@ -209,7 +212,7 @@ export function DomLadder(props: {
           </span>
         )}
         <span
-          className={hoverPx !== null ? "sr-only" : cx("num min-w-0 flex-1 truncate text-[9px]", drag ? "text-fg-strong" : "text-fg-faint")}
+          className={hoverPx !== null ? "sr-only" : cx("min-w-0 flex-1 truncate font-sans text-read tabular-nums", drag ? "text-fg-strong" : "text-fg-faint")}
           title={drag ? undefined : `${volumeText}\nThe volume column counts only the trades this page received from the tape stream since it began recording this market: it is not read from candles and does not include earlier trades.`}
           data-volume-note
         >
@@ -253,6 +256,7 @@ export function DomLadder(props: {
               <div
                 key={slot}
                 data-ladder-row={px}
+                data-public
                 data-row-side={side ?? "mid"}
                 style={{ height: "var(--row-ladder)" }}
                 className={cx(
@@ -264,7 +268,7 @@ export function DomLadder(props: {
                   row.best === "ask" && "bg-ask/[0.07]",
                   row.inSpread && "bg-ink-900",
                   // yours: an edge in the side's colour and a tint along the whole row
-                  row.own && (row.own.isBuy ? "bg-bid/[0.12] shadow-[inset_3px_0_0_#10b981]" : "bg-ask/[0.12] shadow-[inset_3px_0_0_#ef4444]"),
+                  row.own && (row.own.isBuy ? "bg-bid/[0.12] shadow-[inset_3px_0_0_rgb(var(--k-bid))]" : "bg-ask/[0.12] shadow-[inset_3px_0_0_rgb(var(--k-ask))]"),
                   dropping ? "bg-ink-700 outline outline-1 -outline-offset-1 outline-fg-dim" : props.oneClick ? (side === "buy" ? "hover:bg-bid/25" : side === "sell" ? "hover:bg-ask/25" : "hover:bg-ink-700") : "hover:bg-ink-700",
                 )}
                 title={
@@ -289,7 +293,7 @@ export function DomLadder(props: {
                       data-own-chip={px}
                       data-chasing={chased ? chased.side : undefined}
                       className={cx(
-                        "inline-flex min-w-0 select-none items-center gap-0.5 border px-0.5 text-[9px] font-bold leading-3",
+                        "inline-flex min-w-0 select-none items-center gap-0.5 border px-0.5 text-caption font-bold leading-3",
                         row.own.isBuy ? "border-bid/70 bg-bid/20 text-bid" : "border-ask/70 bg-ask/20 text-ask",
                         chased && "chasing-tag",
                         row.own.moveOid !== null && "cursor-grab touch-none active:cursor-grabbing",
@@ -317,20 +321,20 @@ export function DomLadder(props: {
                   )}
                   {/* armed: the row under the pointer says which side a click sends, and how much */}
                   {affordance && (
-                    <span data-click-affordance={side ?? ""} className={cx("hidden whitespace-nowrap text-[9px] font-bold leading-3 group-hover:inline", side === "buy" ? "text-bid" : "text-ask")}>
+                    <span data-click-affordance={side ?? ""} className={cx("hidden whitespace-nowrap text-read font-bold leading-3 group-hover:inline", side === "buy" ? "text-bid" : "text-ask")}>
                       {affordance}
                     </span>
                   )}
                   {absorbed && <AbsorptionTag badge={absorbed} />}
                 </span>
                 <span className="relative h-full">
-                  {row.bid > 0 && <span className="absolute inset-y-[2px] right-0 bg-bid/25" style={{ width: `${Math.min(100, (row.bid / ladder.maxSize) * 100)}%` }} />}
-                  <span className="num relative block text-right text-xs leading-[19px] text-fg">{row.bid > 0 ? fmtFixed(row.bid, szDec) : ""}</span>
+                  {row.bid > 0 && <span className="dom-depth-bid absolute inset-y-[2px] right-0" style={{ width: `${Math.min(100, (row.bid / ladder.maxSize) * 100)}%` }} />}
+                  <span className="num relative block text-right text-read leading-[19px] text-fg">{row.bid > 0 ? fmtFixed(row.bid, szDec) : ""}</span>
                 </span>
-                <span className={cx("num relative text-center text-xs group-hover:font-bold", row.best === "bid" ? "font-bold text-bid" : row.best === "ask" ? "font-bold text-ask" : row.inSpread ? "text-fg-faint group-hover:text-fg-strong" : "text-fg-dim group-hover:text-fg-strong")}>{px}</span>
+                <span className={cx("num relative text-center text-read group-hover:font-bold", row.best === "bid" ? "font-bold text-bid" : row.best === "ask" ? "font-bold text-ask" : row.inSpread ? "text-fg-faint group-hover:text-fg-strong" : "text-fg-dim group-hover:text-fg-strong")}>{px}</span>
                 <span className="relative h-full">
-                  {row.ask > 0 && <span className="absolute inset-y-[2px] left-0 bg-ask/25" style={{ width: `${Math.min(100, (row.ask / ladder.maxSize) * 100)}%` }} />}
-                  <span className="num relative block text-left text-xs leading-[19px] text-fg">{row.ask > 0 ? fmtFixed(row.ask, szDec) : ""}</span>
+                  {row.ask > 0 && <span className="dom-depth-ask absolute inset-y-[2px] left-0" style={{ width: `${Math.min(100, (row.ask / ladder.maxSize) * 100)}%` }} />}
+                  <span className="num relative block text-left text-read leading-[19px] text-fg">{row.ask > 0 ? fmtFixed(row.ask, szDec) : ""}</span>
                 </span>
                 <span
                   className="relative h-full"
@@ -338,11 +342,11 @@ export function DomLadder(props: {
                 >
                   {total > 0 && (
                     <span className="absolute inset-y-[2px] right-0 flex" style={{ width: `${Math.min(100, (total / ladder.maxVolume) * 100)}%` }}>
-                      <span className="h-full bg-bid/45" style={{ flex: row.buy }} />
-                      <span className="h-full bg-ask/45" style={{ flex: row.sell }} />
+                      <span className="dom-vol-buy h-full" style={{ flex: row.buy }} />
+                      <span className="dom-vol-sell h-full" style={{ flex: row.sell }} />
                     </span>
                   )}
-                  <span className="num relative block text-right text-xs leading-[19px] text-fg-dim">{total > 0 ? fmtFixed(total, volDec) : ""}</span>
+                  <span className="num relative block text-right text-read leading-[19px] text-fg">{total > 0 ? fmtFixed(total, volDec) : ""}</span>
                 </span>
               </div>
             );

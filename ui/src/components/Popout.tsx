@@ -9,15 +9,16 @@ import { useDeskKeys } from "../deskKeys";
 import { useBindings } from "../hotkeyBindings";
 import { paletteButtonLabel, paletteButtonTitle, popFormTitle } from "../keyTitles";
 import { startFormSync, type SyncChannel } from "../formSync";
-import { fmtTickPx } from "../format";
+import { cx, fmtTickPx } from "../format";
 import { marketName } from "../carry";
-import { popChartCoin, popName, popTitle, popWindowName, type PopRequest } from "../popout";
+import { popChartCoin, popName, popTitle, popTrades, popWindowName, type PopRequest } from "../popout";
 import { ALIVE_EVERY_MS, channelName, readPopMessage } from "../popTrack";
 import { popInterval } from "../popoutState";
 import { setLinkChoice, useLinkChoice, useLinkedCoin } from "../linkStore";
 import { LinkChip } from "./LinkChip";
 import type { CandleInterval } from "../types";
 import { getSnapshot, post, replaceMakerForm, subscribeStore, useStore } from "../store";
+import { share } from "../shareMode";
 import { toastError } from "../toast";
 import { AlertsTab } from "./AlertsTab";
 import { AnalyticsView } from "./AnalyticsView";
@@ -26,10 +27,11 @@ import { ChartWindow, MiniSeg, TimeframeSeg } from "./ChartDock";
 import { CommandPalette } from "./CommandPalette";
 import { HotkeysOverlay, LinkLostBar, ModeBanner, PopLiveChip, ToastHost } from "./DeskChrome";
 import { KerfMark } from "./KerfLogo";
+import { ShareChip, ShareCorner, useShareKey, useShareNet } from "./ShareMode";
 import { Dom } from "./MarketPanel";
 import { EmergencyBar, PanelBoundary } from "./PanelBoundary";
 import { BulkBar, PositionDialogs, useReverseToasts } from "./PositionActions";
-import { FlattenHost } from "./RiskControls";
+import { FlattenHost, KillSwitches } from "./RiskControls";
 import { PanelBody } from "./workspace/panels";
 import { workspaceCell } from "../workspace";
 import { normalise } from "../workspaceTree";
@@ -66,7 +68,7 @@ function usePopTitle(request: PopRequest, coin: string, interval: CandleInterval
 
 function Body(props: { request: PopRequest; coin: string; interval: CandleInterval }) {
   const { request } = props;
-  const waiting = <div className="flex h-full items-center justify-center text-xs text-fg-faint">Waiting for a market...</div>;
+  const waiting = <div className="flex h-full items-center justify-center text-read text-fg-faint">Waiting for a market...</div>;
   switch (request.panel) {
     case "chart":
       return <section className="panel h-full min-h-0 overflow-hidden">{props.coin ? <ChartWindow coin={props.coin} interval={props.interval} /> : waiting}</section>;
@@ -115,10 +117,11 @@ function Body(props: { request: PopRequest; coin: string; interval: CandleInterv
 function PopFormNote(props: { ready: boolean }) {
   const form = useStore((s) => s.makerForm);
   const bindings = useBindings();
-  const size =
-    form.sizing === "usd" ? `$${form.usd || "0"}` : form.sizing === "size" ? `${form.coins || "0"} coins` : form.sizing === "risk" ? `risk $${form.risk || "0"}` : `risk ${form.riskPct || "0"}% equity`;
+  const size = share.amount(
+    form.sizing === "usd" ? `$${form.usd || "0"}` : form.sizing === "size" ? `${form.coins || "0"} coins` : form.sizing === "risk" ? `risk $${form.risk || "0"}` : `risk ${form.riskPct || "0"}% equity`,
+  );
   return (
-    <span className="num min-w-0 truncate text-2xs text-fg-faint" data-pop-form={props.ready ? size : ""} title={popFormTitle(bindings)}>
+    <span className="num min-w-0 truncate text-read text-fg-faint" data-pop-form={props.ready ? size : ""} title={popFormTitle(bindings)}>
       {props.ready ? `hotkeys: ${size}` : "hotkeys wait for the desk's form"}
     </span>
   );
@@ -170,6 +173,9 @@ export function PopoutApp(props: { request: PopRequest }) {
     return true;
   });
   useDeskLink(request);
+  // share mode: the window follows the desk's (a window opened from a desk that has it on starts with it on), and is drawn again when it changes
+  useShareNet();
+  const shareKey = useShareKey();
   const selected = useStore((s) => s.state?.selected.coin ?? "");
   const ready = useStore((s) => s.state !== null && s.markets.length > 0);
   const positions = useStore((s) => s.state?.positions.filter((p) => Number(p.szi) !== 0).length) ?? 0;
@@ -232,6 +238,7 @@ export function PopoutApp(props: { request: PopRequest }) {
   });
 
   const name = useStore((s) => (coin ? marketName(coin, s.marketByCoin.get(coin)) : ""));
+  const trades = popTrades(request);
   const head: ReactNode =
     request.panel === "chart" ? (
       <>
@@ -250,15 +257,16 @@ export function PopoutApp(props: { request: PopRequest }) {
     ) : null;
 
   return (
-    <div className="flex h-full flex-col bg-ink-950" data-popout={request.panel}>
+    <div key={shareKey} className="flex h-full flex-col bg-ink-950" data-popout={request.panel}>
       <PanelBoundary name="Header" fallback={(error, retry) => <EmergencyBar error={error} retry={retry} />}>
         <ModeBanner />
         <LinkLostBar />
-        <header className="flex shrink-0 items-center gap-3 border-b border-line bg-ink-900 px-3 py-1" data-pop-header>
+        {/* a window where orders are sent or cancelled wears CANCEL ALL and FLATTEN ALL at the right of its header (on a second line when the window is narrow); one that only reads has none */}
+        <header className={cx("flex shrink-0 items-center gap-3 border-b border-line bg-ink-900 px-3 py-1", trades && "flex-wrap gap-y-1")} data-pop-header>
           <KerfMark size={14} />
           <span className="panel-title">{popName(request)}</span>
           {name && (
-            <span className="num min-w-0 truncate text-xs font-semibold text-fg" data-pop-market title={coin}>
+            <span className="num min-w-0 truncate text-read font-semibold text-fg" data-pop-market title={coin}>
               {name}
             </span>
           )}
@@ -266,8 +274,10 @@ export function PopoutApp(props: { request: PopRequest }) {
           {head}
           {(request.panel === "chart" || request.panel === "dom") && <PopFormNote ready={formReady} />}
           <span className="flex-1" />
+          <ShareChip align="right" fits={false} />
           <PopLiveChip />
-          <button type="button" className="btn shrink-0 px-2 py-0.5 text-2xs" onClick={() => setPalette(true)} title={paletteButtonTitle(bindings)}>
+          {trades && <KillSwitches compact />}
+          <button type="button" className="btn btn-sm shrink-0 px-2 text-read" onClick={() => setPalette(true)} title={paletteButtonTitle(bindings)}>
             {paletteButtonLabel(bindings)}
           </button>
         </header>
@@ -280,6 +290,7 @@ export function PopoutApp(props: { request: PopRequest }) {
       <PanelBoundary name="Notifications" fallback={() => null}>
         <ToastHost />
       </PanelBoundary>
+      <ShareCorner />
       <PanelBoundary name="Dialog" fallback={() => null}>
         <PositionDialogs />
         <FlattenHost />

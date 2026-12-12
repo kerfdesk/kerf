@@ -3,6 +3,7 @@
 // slows it with `setRtt` (`window.__KERF_SANDBOX__.rtt`). The samples are made from hashes of the clock, never from the desk's random
 // streams, so the market a seed gives does not change. No DOM, erasable TypeScript only (no parameter properties).
 
+import { RTT_HIGH_MS, RTT_SLOW_MS } from "../rttLevel.ts";
 import type { RttView } from "../types";
 import { hash01 } from "./rng.ts";
 
@@ -12,9 +13,9 @@ const PING_WINDOW = 10;
 /** fewer samples than this and a median is not told */
 const ACK_MIN = 3;
 const PING_MIN = 5;
-/** `high`: the median acknowledgement above this, or the last five pings all above the other */
-const ACK_HIGH_MS = 300;
-const PING_HIGH_MS = 200;
+/** `high`: the median acknowledgement from this figure on, or the last five pings all from the other (v1.2.3: 250-400 ms is normal outside Asia, so 600 ms) */
+const ACK_HIGH_MS = RTT_HIGH_MS;
+const PING_HIGH_MS = RTT_HIGH_MS;
 const PING_RUN = 5;
 
 const median = (values: readonly number[]): number => {
@@ -90,8 +91,8 @@ export class SimLink {
   view(): RttView {
     const ack = this.acks.length >= ACK_MIN ? tenth(median(this.acks)) : null;
     const ws = this.pings.length >= PING_MIN ? tenth(median(this.pings)) : null;
-    const slowAck = ack !== null && ack > ACK_HIGH_MS;
-    const slowPings = this.pings.length >= PING_RUN && this.pings.slice(-PING_RUN).every((ping) => ping > PING_HIGH_MS);
+    const slowAck = ack !== null && ack >= ACK_HIGH_MS;
+    const slowPings = this.pings.length >= PING_RUN && this.pings.slice(-PING_RUN).every((ping) => ping >= PING_HIGH_MS);
     const high = slowAck || slowPings;
     // the badge prints the acknowledgement when it is the slow one, else the socket's, else whichever there is
     const shown = high ? (slowAck ? ack : ws) : (ack ?? ws);
@@ -103,7 +104,7 @@ export class SimLink {
       ws_samples: this.pings.length,
       high,
       shown_ms: shownMs,
-      text: high && shownMs !== null ? `High RTT (~${shownMs} ms): Anti-Snipe & Smart Maker need a low-latency VPS (< 50 ms) to beat CEX impulses` : null,
+      text: high && shownMs !== null ? `${shownMs >= RTT_SLOW_MS ? "Slow" : "High RTT"} (~${shownMs} ms): Anti-Snipe & Smart Maker need a low-latency VPS (< 50 ms) to beat CEX impulses` : null,
     };
   }
 }

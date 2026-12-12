@@ -155,12 +155,15 @@ export function ticketMargin(input: {
   /** the market's leverage and margin mode, when the core has said them */
   leverage?: number | null;
   cross?: boolean | null;
-  plan?: { required_margin_usd: number; leverage: number; margin_ok: boolean | null } | null;
+  /** LIVE before the exchange has named the account's leverage on this market: no margin is counted at the default */
+  unread?: boolean;
+  plan?: { required_margin_usd: number | null; leverage: number | null; margin_ok: boolean | null; leverage_source?: string } | null;
 }): TicketMargin {
   const sized = Number.isFinite(input.usd) && input.usd > 0;
   if (input.spot) return { usd: sized ? input.usd : null, text: sized ? `${fmtUsd(input.usd)} in full, no leverage` : "Spot: paid in full, no leverage", tone: "dim", title: "A spot order is paid in full from the spot wallet: there is no leverage and no margin" };
   if (input.reduceOnly) return { usd: null, text: "None: reduce-only", tone: "dim", title: "A reduce-only order only shrinks a position: it takes no new margin" };
   const mode = input.cross == null ? "" : input.cross ? " cross" : " isolated";
+  if (input.unread || input.plan?.leverage_source === "unread") return { usd: null, text: "leverage unread", tone: "dim", title: "The desk is reading the account's leverage on this market from Hyperliquid: the margin is counted once it has it, never at a default" };
   if (input.plan && finite(input.plan.required_margin_usd)) {
     const short = input.plan.margin_ok === false;
     return {

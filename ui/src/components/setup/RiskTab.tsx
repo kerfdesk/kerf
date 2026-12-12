@@ -419,18 +419,18 @@ function ToxicityBlock() {
       }
       detailsLabel="What the A/B run showed"
     >
-      <div className={shown.enabled ? "grid grid-cols-4 gap-3" : "grid grid-cols-4 gap-3 opacity-60"}>
+      <div className="grid grid-cols-4 gap-3">
         <Field label="VPIN high" hint="One tick back" error={problems.vpinHigh}>
-          <NumberInput value={shown.vpinHigh} invalid={problems.vpinHigh !== null} title="VPIN at or above this, with the book against the order: one tick back" onChange={(vpinHigh) => edit({ vpinHigh })} />
+          <NumberInput value={shown.vpinHigh} dim={!shown.enabled} invalid={problems.vpinHigh !== null} title="VPIN at or above this, with the book against the order: one tick back" onChange={(vpinHigh) => edit({ vpinHigh })} />
         </Field>
         <Field label="VPIN pause" hint="Off the book" error={problems.vpinPause}>
-          <NumberInput value={shown.vpinPause} invalid={problems.vpinPause !== null} title="VPIN at or above this, with the book against the order: off the book" onChange={(vpinPause) => edit({ vpinPause })} />
+          <NumberInput value={shown.vpinPause} dim={!shown.enabled} invalid={problems.vpinPause !== null} title="VPIN at or above this, with the book against the order: off the book" onChange={(vpinPause) => edit({ vpinPause })} />
         </Field>
         <Field label="Book against" hint="Imbalance, 0 to 1" error={problems.obiAgainst}>
-          <NumberInput value={shown.obiAgainst} invalid={problems.obiAgainst !== null} title="How far the weighted book imbalance must lean against the order" onChange={(obiAgainst) => edit({ obiAgainst })} />
+          <NumberInput value={shown.obiAgainst} dim={!shown.enabled} invalid={problems.obiAgainst !== null} title="How far the weighted book imbalance must lean against the order" onChange={(obiAgainst) => edit({ obiAgainst })} />
         </Field>
         <Field label="Hold" hint={`${HOLD_MIN_S} to ${HOLD_MAX_S} s`} error={problems.hold}>
-          <NumberInput value={shown.holdS} suffix="s" invalid={problems.hold !== null} title="Seconds a step back or a pause holds at least" onChange={(holdS) => edit({ holdS })} />
+          <NumberInput value={shown.holdS} suffix="s" dim={!shown.enabled} invalid={problems.hold !== null} title="Seconds a step back or a pause holds at least" onChange={(holdS) => edit({ holdS })} />
         </Field>
       </div>
     </Block>
@@ -453,7 +453,7 @@ function DmsBlock(props: TabProps) {
       hint="If KERF stops renewing it, the exchange cancels every open order. Off at every start."
       aside={
         <>
-          <span className="num text-2xs text-fg-dim">{dmsLabel(dms)}</span>
+          <span className="num text-read text-fg-dim">{dmsLabel(dms)}</span>
           <Switch
             checked={enabled}
             label="Dead man's switch"

@@ -5,15 +5,20 @@
 //! - [`builder`]: the typed fee path; every order carries its fee stamp `{b, f}`.
 //! - [`ratelimit`]: client-side guard for Hyperliquid's request budgets.
 //! - [`hip3`]: discovery of validator perps and HIP-3 builder-deployed perps, asset ids, fees.
+//! - [`discovery`]: the same discovery read in parallel, each answer handed over as it arrives.
 //! - [`spot`]: discovery of spot (HIP-1) pairs, their asset ids, and the spot-perp link behind
 //!   Cash & Carry.
 //! - [`px`]: price / size rounding under Hyperliquid's significant-figure rules (perp and spot).
 //! - [`book`]: L2 book snapshot helpers (BBO, depth, sweep).
 //! - [`client`]: REST client for `/info` and `/exchange`.
 //! - [`endpoints`]: allow-list of the hosts this program may contact.
+//! - [`leaderboard`]: Hyperliquid's public leaderboard file, streamed and reduced to the best accounts
+//!   (the Top traders feature, opt-in, behind its own gate in [`endpoints`]).
 //! - [`funding`]: funding payments of an account (`userFunding`, the `userFundings` stream,
 //!   `cumFunding`) and the paging that reads them without gaps.
 //! - [`ws`]: WebSocket client with auto-reconnect and resubscription.
+//! - [`watch`]: other accounts' `userFills` over a WebSocket of its own (Top traders' live fills), and
+//!   the bounded queue that carries them to the desk.
 //! - [`account`]: account abstraction modes (Manual / Unified / Portfolio Margin), collateral and
 //!   spot balances.
 //! - [`candles`]: OHLCV candles from `candleSnapshot` and the `candle` stream, bounded.
@@ -24,15 +29,18 @@ pub mod book;
 pub mod builder;
 pub mod candles;
 pub mod client;
+pub mod discovery;
 pub mod endpoints;
 pub mod funding;
 pub mod hip3;
+pub mod leaderboard;
 pub mod pulse;
 pub mod px;
 pub mod ratelimit;
 pub mod reference;
 pub mod signing;
 pub mod spot;
+pub mod watch;
 pub mod ws;
 
 #[cfg(test)]
@@ -41,6 +49,8 @@ mod fuzz;
 mod mainnet_grid_tests;
 #[cfg(test)]
 mod property_tests;
+#[cfg(test)]
+mod ws_pac_tests;
 
 use serde::{Deserialize, Serialize};
 use std::fmt;

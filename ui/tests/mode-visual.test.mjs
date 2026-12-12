@@ -218,6 +218,10 @@ for (const [width, height] of VIEWPORTS) {
     assert.equal(await desk.page.evaluate(() => document.querySelector("header [data-desk-health]") !== null), true, "Desk Health, where the fee savings are, is still in the bar");
     // the same tab on PAPER keeps its quiet notes
     await session("paper", "mainnet");
+    // a fresh PAPER session: the line under the Smart Maker's button says what pressing it does; with an order in the log it is the PAPER note
+    assert.equal(await desk.exists("main [data-ticket-first-hint]"), true, "PAPER says what the first order does");
+    await desk.post("/api/order/market", { coin: "HYPE", is_buy: true, usd: 100 });
+    await desk.run(4);
     assert.equal((await liveLook()).note, 1, "PAPER keeps its line under the button");
     await desk.page.evaluate(() => {
       window.__KERF_SANDBOX__.mangle = null;
@@ -225,7 +229,7 @@ for (const [width, height] of VIEWPORTS) {
   });
 }
 
-test("LIVE on every form of the order entry says nothing under the button; SANDBOX still does, and the line stays on screen with its button", { skip }, async () => {
+test("LIVE on every form of the order entry says nothing under the button; PAPER still does, and the line stays on screen with its button; the sandbox says it once, in the bar", { skip }, async () => {
   await desk.open({ width: 1280, height: 720 });
   await desk.mainTab("Smart Maker & Ladder", "ORDER ENTRY");
   const forms = ["Smart Maker", "Scaled Ladder", "Passive TWAP", "Breakout Entry", "Iceberg"];
@@ -238,13 +242,25 @@ test("LIVE on every form of the order entry says nothing under the button; SANDB
       // the line is in the sticky block of the button, so it is on screen and uncovered from the first scroll position
       return { text: note.textContent, inButtonBlock: Boolean(note.closest(".ticket-action, [data-ticket-foot]")), visible: r.top >= 0 && r.bottom <= window.innerHeight, covered: !(top && (note.contains(top) || top.contains(note))) };
     });
-  // the sandbox: every form says SANDBOX, whole and uncovered
+  // the sandbox (v1.2.3): no line under any button, the chip in the bar says it once
+  for (const form of forms) {
+    await desk.press(`^${form}$`, "main");
+    await desk.run(4);
+    assert.equal(await seen(), null, `${form}: no caption in the sandbox`);
+  }
+  assert.equal(await desk.exists("header [data-sandbox-status]"), true, "the bar's chip is the sandbox's one mark");
+  // PAPER: every form says PAPER, whole and uncovered
+  await session("paper", "mainnet");
+  // before the session's first order the Smart Maker's line says what pressing the button does (v123-first-run.test.mjs); with one in the log it is the PAPER note
+  await desk.post("/api/order/market", { coin: "HYPE", is_buy: true, usd: 100 });
+  await desk.run(4);
+  await desk.mainTab("Smart Maker & Ladder", "ORDER ENTRY");
   for (const form of forms) {
     await desk.press(`^${form}$`, "main");
     await desk.run(4);
     const note = await seen();
     assert.ok(note, `${form}: the line under the button`);
-    assert.equal(note.text, "SANDBOX: simulated fills on a simulated market", form);
+    assert.equal(note.text, "PAPER: fills on real market data", form);
     assert.deepEqual([note.inButtonBlock, note.visible, note.covered], [true, true, false], `${form}: in the sticky block of its button, on screen, not covered`);
   }
   // LIVE: none of them says anything

@@ -29,6 +29,8 @@ import { useHealth } from "./header/useHealth";
 import { usePopover } from "./header/usePopover";
 import { useModeFacts } from "./ModeNotice";
 import { KerfLogo } from "./KerfLogo";
+import { AutoConfirmChip } from "./ProposalsChip";
+import { ShareChip } from "./ShareMode";
 import { KillSwitches, PositionStatus } from "./RiskControls";
 
 export { DMS_WARNING } from "./header/dms";
@@ -41,7 +43,7 @@ function Divider() {
 /** An icon button of the right island: a name for the screen reader and the tooltip, the key where there is one. */
 function IconButton(props: { label: string; title: string; onClick: () => void; children: ReactNode; className?: string; wide?: boolean; data?: Record<string, string> }) {
   return (
-    <button type="button" aria-label={props.label} title={props.title} onClick={props.onClick} className={cx("btn btn-ghost h-8 shrink-0 text-fg-dim hover:text-fg", props.wide ? "gap-1.5 px-2.5" : "w-8 !px-0", props.className)} {...props.data}>
+    <button type="button" aria-label={props.label} title={props.title} onClick={props.onClick} className={cx("btn btn-ghost shrink-0 text-fg-dim hover:text-fg", props.wide ? "gap-1.5 px-2.5" : "w-8 !px-0", props.className)} {...props.data}>
       {props.children}
     </button>
   );
@@ -69,10 +71,12 @@ export function TopBar(props: { onSetup: () => void; onHotkeys: () => void; onSe
 
   return (
     // LIVE is never quiet: the bar's lower edge turns amber while real orders can go out
-    <header ref={bar} data-mode={mode ?? undefined} className={cx("hdr flex h-12 shrink-0 items-center gap-2 border-b bg-ink-850 px-3", live ? "border-amber/60" : "border-line")}>
+    <header ref={bar} data-mode={mode ?? undefined} className={cx("hdr flex h-12 shrink-0 items-center gap-1.5 border-b bg-ink-850 px-2.5", live ? "border-amber/60" : "border-line")}>
       <div data-island="left" className="flex shrink-0 items-center gap-3">
         <KerfLogo />
         <ModeSwitch onSetup={props.onSetup} />
+        <AutoConfirmChip />
+        <ShareChip />
       </div>
       <div className="min-w-0 flex-1" aria-hidden="true" />
 
@@ -99,7 +103,7 @@ export function TopBar(props: { onSetup: () => void; onHotkeys: () => void; onSe
         <div className="flex shrink-0 items-center gap-0.5">
           <IconButton label="Search" title={`Search markets and commands${paletteKey}`} onClick={props.onSearch} wide className="border-line-strong">
             <SearchIcon size={15} />
-            <span className="hdr-from-1800 num text-2xs normal-case tracking-normal text-fg-dim" data-palette-key>
+            <span className="hdr-from-1800 num text-read normal-case tracking-normal text-fg-dim" data-palette-key>
               {paletteButtonLabel(bindings)}
             </span>
           </IconButton>
@@ -107,7 +111,7 @@ export function TopBar(props: { onSetup: () => void; onHotkeys: () => void; onSe
           <IconButton label="Setup" title="Setup: accounts, risk, hotkeys, feeds" onClick={props.onSetup} wide data={{ "data-setup-button": "" }}>
             <GearIcon size={15} />
             {/* the tightest level of the bar keeps the gear alone: the name stays for the screen reader and the tooltip */}
-            <span className="fit-gone-2 text-xs font-semibold uppercase tracking-[0.06em]">Setup</span>
+            <span className="fit-gone-2 text-read font-semibold uppercase tracking-[0.06em]">Setup</span>
           </IconButton>
           <IconButton label="Help and hotkeys" title={`Keyboard shortcuts (press ?) · execution hotkeys ${execHotkeys ? "ON" : "OFF"}`} onClick={props.onHotkeys}>
             <HelpIcon size={16} />

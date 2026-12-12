@@ -3,7 +3,10 @@ import { createPortal } from "react-dom";
 import { BottomPanel } from "./components/BottomPanel";
 import { ChasePanel } from "./components/ChasePanel";
 import { CommandPalette } from "./components/CommandPalette";
+import { ConnectAiHost } from "./components/ConnectAi";
 import { AgentInvalidBanner, HotkeysOverlay, LinkLostBar, ModeBanner, SessionBanner, StartupBanner, ToastHost } from "./components/DeskChrome";
+import { ProposalsToasts } from "./components/ProposalsToasts";
+import { ShareCorner, useShareKey, useShareNet } from "./components/ShareMode";
 import { ConnectWalletPage } from "./components/ConnectWalletPage";
 import { DemoLockModal } from "./components/DemoLockModal";
 import { ConnectWizardHost } from "./components/wizard/ConnectWizard";
@@ -17,6 +20,7 @@ import { EmergencyBar, PanelBoundary } from "./components/PanelBoundary";
 import { formChannel, PopoutApp } from "./components/Popout";
 import { RadarPanel } from "./components/RadarPanel";
 import { ResidualAlert } from "./components/ResidualAlert";
+import { TightNav } from "./components/TightNav";
 import { FlattenHost } from "./components/RiskControls";
 import { SetupModal } from "./components/SetupModal";
 import { useFirstRun } from "./components/setup/firstRun";
@@ -30,6 +34,7 @@ import { useDeskKeys } from "./deskKeys";
 import { isOpenEntry } from "./entry";
 import { errorText, explainError } from "./errors";
 import { cx, fmtTickPx, rounded, symbolOf } from "./format";
+import { GUARD_TAB_TIP } from "./glossary";
 import { startFormSync } from "./formSync";
 import { LABS_NAME, effectiveMainTab, isLabsMainTab, useLabs } from "./labs";
 import type { NavAction } from "./hotkeys";
@@ -41,6 +46,7 @@ import { play, useExecutionSounds } from "./sound";
 import { noteModeAnswer } from "./modeLine";
 import { startPrefs } from "./prefsStore";
 import { get, getSnapshot, onModeAnswer, onPush, post, quitEngine, reconnectNow, setTab, subscribeStore, useStore } from "./store";
+import { shareHidesAmounts } from "./shareMode";
 import { toast } from "./toast";
 import { addPanel, leaveMaximise, workspaceCell } from "./workspace";
 import { isClassic, kindForMainTab } from "./workspaceTree";
@@ -50,11 +56,11 @@ const TAB_NAMES: Record<string, string> = { radar: "Edge Radar", pairs: "Pairs /
 /** What a failed dialog leaves: the reason and a way out. */
 function DialogFailed(props: { error: Error; close: () => void }) {
   return (
-    <div className="fixed inset-0 z-[70] flex items-start justify-center bg-black/60 pt-24" role="alert">
-      <div className="panel flex max-w-[440px] flex-col gap-2 p-4 text-xs">
+    <div className="fixed inset-0 z-[70] flex items-start justify-center bg-scrim/60 pt-24" role="alert">
+      <div className="panel flex max-w-[440px] flex-col gap-2 p-4 text-read">
         <span className="break-words font-semibold text-ask">This dialog failed to draw: {errorText(props.error) || "no reason given"}</span>
         <span className="text-fg-dim">The desk behind it works. Close it and open it again; if it fails again, reload the page.</span>
-        <button type="button" className="btn self-start px-2 py-0.5" onClick={props.close}>
+        <button type="button" className="btn btn-sm self-start px-2" onClick={props.close}>
           Close
         </button>
       </div>
@@ -140,10 +146,10 @@ function QuitDialog(props: { onClose: () => void }) {
 
   // a portal and above every other dialog: nothing may stand over the button that stops the engine
   return createPortal(
-    <div data-overlay data-quit-dialog className="fixed inset-0 z-[75] flex items-start justify-center bg-black/70 pt-28" onMouseDown={() => !busy && props.onClose()}>
+    <div data-overlay data-quit-dialog className="fixed inset-0 z-[75] flex items-start justify-center bg-scrim/70 pt-28" onMouseDown={() => !busy && props.onClose()}>
       <div ref={panel} className="panel w-[480px] max-w-full bg-ink-850" role="dialog" aria-modal="true" aria-label="Quit engine" onMouseDown={(e) => e.stopPropagation()}>
-        <div className="border-b border-line px-4 py-3 text-sm font-bold uppercase tracking-[0.16em] text-fg">Quit engine?</div>
-        <div className="space-y-2.5 p-4 text-xs text-fg-dim">
+        <div className="border-b border-line px-4 py-3 text-value font-bold uppercase tracking-[0.16em] text-fg">Quit engine?</div>
+        <div className="space-y-2.5 p-4 text-read text-fg-dim">
           <div>
             <div className="label mb-1">Removed now</div>
             <ul className="space-y-0.5">
@@ -158,7 +164,7 @@ function QuitDialog(props: { onClose: () => void }) {
                 <span className="w-3 shrink-0 font-bold text-ask">×</span>
                 <span>
                   the dead man's switch is disarmed, so it can never fire later on orders you placed elsewhere
-                  <span className="block text-2xs text-fg-faint">{dmsRequirementText(dmsRequirement)}</span>
+                  <span className="block text-read text-fg-faint">{dmsRequirementText(dmsRequirement)}</span>
                 </span>
               </li>
             </ul>
@@ -187,7 +193,7 @@ function QuitDialog(props: { onClose: () => void }) {
               </li>
             </ul>
           </div>
-          <p className="text-2xs text-fg-faint">Ctrl+C in the console does exactly the same.</p>
+          <p className="text-read text-fg-faint">Ctrl+C in the console does exactly the same.</p>
           <ErrorLine message={error} />
         </div>
         <div className="flex justify-end gap-2 border-t border-line px-4 py-3">
@@ -209,11 +215,11 @@ function StoppedScreen() {
     <div className="fixed inset-0 z-[80] flex items-center justify-center bg-ink-950" role="status" data-stopped-screen>
       <div className="flex flex-col items-center text-center">
         <KerfMark size={56} />
-        <div className="mt-5 text-sm font-bold tracking-[0.2em] text-fg" data-stopped-title>
+        <div className="mt-5 text-value font-bold tracking-[0.2em] text-fg" data-stopped-title>
           KERF Stopped
         </div>
-        <div className="mt-2 text-xs text-fg-dim">Every task was stopped and the local engine has exited. You can close this tab.</div>
-        <div className="mt-1 text-2xs text-fg-faint">Start kerf.exe again to come back: this tab reconnects when you return to it.</div>
+        <div className="mt-2 text-read text-fg-dim">Every task was stopped and the local engine has exited. You can close this tab.</div>
+        <div className="mt-1 text-read text-fg-faint">Start kerf.exe again to come back: this tab reconnects when you return to it.</div>
         <button type="button" className="btn mt-4" data-stopped-reconnect title="Look for a running KERF engine now" onClick={reconnectNow}>
           Reconnect
         </button>
@@ -269,7 +275,8 @@ function useDocumentTitle() {
         const pnl = open.reduce((sum, p) => sum + (p.upnl ?? 0), 0);
         const price = px && px > 0 ? ` ${fmtTickPx(px, market?.sz_decimals ?? 2, market?.px_max_decimals)}` : "";
         const cents = rounded(pnl, 2);
-        const tail = open.length > 0 ? ` · ${cents >= 0 ? "+" : "-"}$${Math.abs(cents).toFixed(2)}` : "";
+        // share mode hides the result: the tab of a streamed window must not carry it
+        const tail = open.length > 0 && !shareHidesAmounts() ? ` · ${cents >= 0 ? "+" : "-"}$${Math.abs(cents).toFixed(2)}` : "";
         // a spot pair by its name ("HYPE/USDC"), never its coin ("@107")
         title = `${market?.kind === "spot" && market.name ? market.name : symbolOf(coin)}${price}${tail} | KERF`;
       }
@@ -311,6 +318,9 @@ function DeskApp() {
   useExecutionSounds();
   useAlertToasts();
   useDocumentTitle();
+  // share mode: the page follows the other windows of the desk, and is drawn again when the mode changes
+  useShareNet();
+  const shareKey = useShareKey();
 
   const onNav = (action: NavAction) => {
     if (action.nav === "layouts") {
@@ -378,10 +388,10 @@ function DeskApp() {
     </button>
   );
   const count = (n: number, tone: "neutral" | "alert" = "neutral") =>
-    n > 0 && <span className={cx("num ml-1.5 rounded-[3px] px-1 text-2xs font-semibold", tone === "alert" ? "pulse bg-ask text-ink-950" : "bg-ink-700 text-fg-strong")}>{n}</span>;
+    n > 0 && <span className={cx("num ml-1.5 rounded-[3px] px-1 text-read font-semibold", tone === "alert" ? "pulse bg-ask text-ink-950" : "bg-ink-700 text-fg-strong")}>{n}</span>;
 
   return (
-    <div className="flex h-full flex-col bg-ink-950" data-cockpit-root={cockpit}>
+    <div key={shareKey} className="flex h-full flex-col bg-ink-950" data-cockpit-root={cockpit}>
       <PanelBoundary name="Header" fallback={(error, retry) => <EmergencyBar error={error} retry={retry} />}>
         <TopBar onSetup={() => setSetup(true)} onHotkeys={() => setHotkeys(true)} onSearch={() => setPalette(true)} onQuit={() => setQuit(true)} />
       </PanelBoundary>
@@ -398,11 +408,11 @@ function DeskApp() {
       <PanelBoundary name="Labs modules" fallback={() => null}>
         <LabsNotice />
       </PanelBoundary>
-      <div className="flex min-h-0 flex-1 gap-[6px] p-[6px]">
+      <div className="flex min-h-0 flex-1 gap-[var(--k-gap,6px)] p-[var(--k-gap,6px)]">
         {!ready ? (
           <div className="min-w-0 flex-1" data-workspace-loading />
         ) : !classic ? (
-          <main className="flex min-w-0 flex-1 flex-col gap-[6px]">
+          <main className="flex min-w-0 flex-1 flex-col gap-[var(--k-gap,6px)]">
             <PanelBoundary name="Workspace bar" fallback={() => null}>
               <WorkspaceBar />
             </PanelBoundary>
@@ -417,9 +427,9 @@ function DeskApp() {
             <PanelBoundary name="Markets and order book">
               <MarketPanel />
             </PanelBoundary>
-            <main className="flex min-w-0 flex-1 flex-col gap-[6px]" data-classic-main>
+            <main className="flex min-w-0 flex-1 flex-col gap-[var(--k-gap,6px)]" data-classic-main>
               <div className="panel flex shrink-0 items-stretch">
-                <nav className="main-tabs flex min-w-0 flex-1 items-stretch overflow-x-auto px-1" role="tablist" aria-label="Main tabs">
+                <TightNav className="main-tabs flex min-w-0 flex-1 items-stretch overflow-x-auto px-1" role="tablist" aria-label="Main tabs">
                 {labs &&
                   tabButton(
                     "radar",
@@ -431,8 +441,8 @@ function DeskApp() {
                   )}
                 {labs && tabButton("pairs", <>Pairs / Spread {count(pairs)}</>)}
                 {tabButton("smart", <>Smart Maker &amp; Ladder {count(makers + ladders)}</>, "Post-only execution with the Anti-Snipe Shield, live book impact, exchange stops, the scaled wick-catcher ladder and the Passive TWAP")}
-                {tabButton("guard", <>HIP-3 Guard {tripped > 0 ? count(tripped, "alert") : watched > 0 && <span className="num ml-1 text-fg-faint">{watched}</span>}</>)}
-                </nav>
+                {tabButton("guard", <>HIP-3 Guard {tripped > 0 ? count(tripped, "alert") : watched > 0 && <span className="num ml-1 text-fg-faint">{watched}</span>}</>, GUARD_TAB_TIP)}
+                </TightNav>
                 <div className="flex shrink-0 items-center gap-2 border-l border-line px-2">
                   <WorkspaceControls compact />
                 </div>
@@ -457,6 +467,10 @@ function DeskApp() {
       <PanelBoundary name="Notifications" fallback={() => null}>
         <ToastHost />
       </PanelBoundary>
+      <PanelBoundary name="Agent proposals" fallback={() => null}>
+        <ProposalsToasts />
+      </PanelBoundary>
+      <ShareCorner />
       <PanelBoundary name="Dialog" fallback={(error, retry) => <DialogFailed error={error} close={() => (retry(), setSetup(false), setHotkeys(false), setPalette(false), setQuit(false))} />}>
         {setup && <SetupModal onClose={() => setSetup(false)} onQuit={() => (setSetup(false), setQuit(true))} />}
         {hotkeys && <HotkeysOverlay onClose={() => setHotkeys(false)} />}
@@ -465,6 +479,7 @@ function DeskApp() {
         <WorkspaceDialogs />
         <FlattenHost />
         <ConnectWizardHost />
+        <ConnectAiHost leaveSetup={() => setSetup(false)} />
         <DemoLockModal />
       </PanelBoundary>
     </div>

@@ -755,13 +755,13 @@ pub(crate) async fn strategies_list(State(state): State<Shared>) -> Response {
 
 pub(crate) async fn strategy_start(
     State(state): State<Shared>,
-    Json(body): Json<crate::script_runner::StartBody>,
+    Json(request): Json<crate::script_runner::StartRequest>,
 ) -> Response {
     if state.stopping.load(Ordering::SeqCst) {
         return reply(Err("the desk is shutting down".into()));
     }
     let link = state.core.read().await.link("");
-    reply(crate::script_runner::start(&state.strategies, link, body).await)
+    reply(crate::script_runner::start_as(&state.strategies, link, request.body, request.mode).await)
 }
 
 #[derive(Deserialize)]

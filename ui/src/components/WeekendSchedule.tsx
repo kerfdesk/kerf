@@ -5,6 +5,7 @@ import { post, setTab, useStore } from "../store";
 import type { Guard, WeekendMode } from "../types";
 import { checkWindow, draftOf, weekendCountdown, weekendTitle, WEEKDAYS, windowSpan, type Weekday, type WindowDraft } from "../weekend";
 import { ErrorLine, Segmented } from "./ui";
+import { Select } from "./Select";
 
 const MODES: { value: WeekendMode; label: string; title: string }[] = [
   { value: "off", label: "Off", title: "Weekend mode OFF: the calendar is ignored. The profile you pick stays in force until you pick another." },
@@ -81,7 +82,7 @@ export function WeekendChip() {
       {shown && (
         <button ref={chip} type="button" data-weekend-countdown aria-label={text} className="shrink-0 text-left leading-tight text-fg-dim hover:text-fg" title={`${text}. ${title}`} onClick={() => setTab("guard")}>
           <div className="label fit-gone-6 whitespace-nowrap">Weekend strict</div>
-          <div className="num whitespace-nowrap text-xs">{text.replace(/^WEEKEND STRICT( - )?/, "")}</div>
+          <div className="num whitespace-nowrap text-read">{text.replace(/^WEEKEND STRICT( - )?/, "")}</div>
         </button>
       )}
     </>
@@ -94,7 +95,7 @@ export function WeekendCountdown() {
   const title = useStore((s) => weekendTitle(s.state?.guard.weekend, false));
   if (!text) return null;
   return (
-    <div data-weekend-countdown-tab className="num truncate text-2xs font-semibold text-fg-dim" title={title}>
+    <div data-weekend-countdown-tab className="num truncate text-read font-semibold text-fg-dim" title={title}>
       {text}
     </div>
   );
@@ -147,17 +148,11 @@ export function WeekendSchedule(props: { guard: Guard }) {
     setDraft((current) => current && { ...current, ...patch });
   };
   const day = (value: Weekday, onChange: (day: Weekday) => void, label: string) => (
-    <select className="field px-1 py-1 text-xs" value={value} aria-label={label} title={`${label} (UTC)`} onChange={(e) => onChange(e.target.value as Weekday)}>
-      {WEEKDAYS.map((name) => (
-        <option key={name} value={name}>
-          {name}
-        </option>
-      ))}
-    </select>
+    <Select value={value} label={label} title={`${label} (UTC)`} options={WEEKDAYS.map((name) => ({ value: name, label: name }))} onChange={onChange} />
   );
   const time = (value: string, onChange: (time: string) => void, label: string) => (
     <input
-      className={cx("field px-1 py-1 text-xs", dirty && problem && "field-bad")}
+      className={cx("field px-1 text-read", dirty && problem && "field-bad")}
       value={value}
       inputMode="numeric"
       maxLength={5}
@@ -182,19 +177,19 @@ export function WeekendSchedule(props: { guard: Guard }) {
         <>
           <div className="mb-1 mt-1.5 flex items-baseline justify-between gap-2">
             <span className="label shrink-0">Window, UTC</span>
-            <span className="truncate text-2xs text-fg-faint" title="The window repeats every week. UTC only: no time zones, no daylight saving. Exchange holidays are not known: move the window by hand for one.">
+            <span className="truncate text-read text-fg-faint" title="The window repeats every week. UTC only: no time zones, no daylight saving. Exchange holidays are not known: move the window by hand for one.">
               {span ? `every week, ${span}` : "every week"}
             </span>
           </div>
           <div className="grid grid-cols-[1fr_1fr_auto_1fr_1fr_auto] items-center gap-1">
             {day(draft.startDay, (startDay) => edit({ startDay }), "Window start day")}
             {time(draft.startTime, (startTime) => edit({ startTime }), "Window start time")}
-            <span className="text-2xs text-fg-faint">to</span>
+            <span className="text-read text-fg-faint">to</span>
             {day(draft.endDay, (endDay) => edit({ endDay }), "Window end day")}
             {time(draft.endTime, (endTime) => edit({ endTime }), "Window end time")}
             <button
               type="button"
-              className="btn px-2 py-1"
+              className="btn px-2"
               disabled={!dirty || busy || !!problem || !!sent}
               title={problem ?? "Save the window. It is in force at once: a window that opens or closes over now switches the thresholds now."}
               onClick={async () => {

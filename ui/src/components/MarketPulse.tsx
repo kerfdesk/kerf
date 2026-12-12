@@ -13,7 +13,11 @@ import type { Alternative, CandleInterval, PairPoint, PulsePoint } from "../type
 import { CandlePane, ChartDock, IndicatorChips, MiniSeg, RR_BOX_MIN_PX, TimeframeSeg, drawPanelRoom, riskBoxOnChart, useChartCount } from "./ChartDock";
 import { NextFunding } from "./funding";
 import { PopButton } from "./PopButton";
-import { useHeight, useWidth } from "./ui";
+import { EmptyState, useHeight, useWidth } from "./ui";
+import { DEPTH_TIP, MARK_ORACLE_TIP, SPREAD_TIP, fundTip } from "../glossary";
+import { theme } from "../theme/theme";
+import { CHART_PX } from "../typeScale";
+import { useThemeVersion } from "../theme/useTheme";
 
 function readPref<T extends string>(key: string, allowed: readonly T[], fallback: T): T {
   try {
@@ -66,6 +70,7 @@ function imbalanceOf(p: PulsePoint): number {
 const PULSE_MIN_PX = 132;
 
 function Chart(props: { points: PulsePoint[]; width: number; /** the room the card gives it; the chart is never shorter than PULSE_MIN_PX */ room?: number }) {
+  useThemeVersion();
   const { points, width } = props;
   const plotW = Math.max(50, width - GUTTER);
   const bandH = 34;
@@ -131,8 +136,8 @@ function Chart(props: { points: PulsePoint[]; width: number; /** the room the ca
 
   if (!geometry) {
     return (
-      <div style={{ height }} className="flex items-center justify-center text-2xs text-fg-faint">
-        waiting for the first samples...
+      <div style={{ height }} className="flex items-center justify-center">
+        <EmptyState name="pulse-waiting" title="Waiting for the first samples..." hint="The chart fills in as the order book streams, within a few seconds." />
       </div>
     );
   }
@@ -143,30 +148,30 @@ function Chart(props: { points: PulsePoint[]; width: number; /** the room the ca
   return (
     <svg width={width} height={height} className="block">
       {/* row 1: spread and mark - oracle, bps */}
-      <line x1={0} x2={plotW} y1={geometry.zeroY} y2={geometry.zeroY} stroke="#27323f" strokeDasharray="2 3" />
-      <path d={geometry.divPath} fill="none" stroke="#e2e8f0" strokeWidth={1.6} />
-      <path d={geometry.spreadPath} fill="none" stroke="#8fa3ba" strokeWidth={1.6} />
-      <circle cx={geometry.lastX} cy={geometry.y(last.spread_bps)} r={2.4} fill="#8fa3ba" />
-      {last.div_bps != null && <circle cx={geometry.lastX} cy={geometry.y(last.div_bps)} r={2.4} fill="#e2e8f0" />}
-      <text x={plotW + 6} y={label(geometry.y(last.spread_bps))} fill="#8fa3ba" fontSize={10} fontFamily="ui-monospace, monospace">
+      <line x1={0} x2={plotW} y1={geometry.zeroY} y2={geometry.zeroY} stroke={theme.color("pulse-grid")} strokeDasharray="2 3" />
+      <path d={geometry.divPath} fill="none" stroke={theme.color("fg-dim")} strokeWidth={1.6} />
+      <path d={geometry.spreadPath} fill="none" stroke={theme.color("sky")} strokeWidth={1.6} />
+      <circle cx={geometry.lastX} cy={geometry.y(last.spread_bps)} r={2.4} fill={theme.color("sky")} />
+      {last.div_bps != null && <circle cx={geometry.lastX} cy={geometry.y(last.div_bps)} r={2.4} fill={theme.color("bright")} />}
+      <text x={plotW + 6} y={label(geometry.y(last.spread_bps))} fill={theme.color("sky")} fontSize={CHART_PX.label} fontFamily="ui-monospace, monospace">
         {fmtFixed(last.spread_bps, 2)}
       </text>
       {last.div_bps != null && (
-        <text x={plotW + 6} y={label(geometry.y(last.div_bps)) + (Math.abs(geometry.y(last.div_bps) - geometry.y(last.spread_bps)) < 11 ? 11 : 0)} fill="#e2e8f0" fontSize={10} fontFamily="ui-monospace, monospace">
+        <text x={plotW + 6} y={label(geometry.y(last.div_bps)) + (Math.abs(geometry.y(last.div_bps) - geometry.y(last.spread_bps)) < 11 ? 11 : 0)} fill={theme.color("bright")} fontSize={CHART_PX.label} fontFamily="ui-monospace, monospace">
           {fmtSignedBps(last.div_bps, 2).replace(/ bps$/, "")}
         </text>
       )}
       {/* row 2: depth imbalance within 10 bps */}
-      <line x1={0} x2={plotW} y1={geometry.mid} y2={geometry.mid} stroke="#27323f" />
-      <path d={geometry.posArea} fill="#10b981" fillOpacity={0.45} />
-      <path d={geometry.negArea} fill="#ef4444" fillOpacity={0.45} />
-      <text x={plotW + 6} y={geometry.mid + 3} fill={lastImbRaw >= 0 ? "#10b981" : "#ef4444"} fontSize={10} fontFamily="ui-monospace, monospace">
+      <line x1={0} x2={plotW} y1={geometry.mid} y2={geometry.mid} stroke={theme.color("pulse-grid")} />
+      <path d={geometry.posArea} fill={theme.color("bid")} fillOpacity={0.45} />
+      <path d={geometry.negArea} fill={theme.color("ask")} fillOpacity={0.45} />
+      <text x={plotW + 6} y={geometry.mid + 3} fill={lastImbRaw >= 0 ? theme.color("bid") : theme.color("ask")} fontSize={CHART_PX.label} fontFamily="ui-monospace, monospace">
         {fmtPct(lastImbRaw, 0)}
       </text>
-      <text x={0} y={height - 1} fill="#94a3b8" fontSize={9} fontFamily="ui-monospace, monospace">
+      <text x={0} y={height - 1} fill={theme.color("neutral")} fontSize={CHART_PX.label} fontFamily="ui-monospace, monospace">
         −{Math.round(geometry.span / 1000)} s
       </text>
-      <text x={plotW - 18} y={height - 1} fill="#94a3b8" fontSize={9} fontFamily="ui-monospace, monospace">
+      <text x={plotW - 18} y={height - 1} fill={theme.color("neutral")} fontSize={CHART_PX.label} fontFamily="ui-monospace, monospace">
         now
       </text>
     </svg>
@@ -179,10 +184,10 @@ function VenueHint(props: { coin: string; alternatives: Alternative[] }) {
   const best = better[0];
   if (!best) {
     return (
-      <div className="flex flex-wrap items-center gap-1.5 border-t border-line px-3 py-1 text-2xs text-fg-faint">
+      <div className="flex flex-wrap items-center gap-1.5 border-t border-line px-3 py-1 text-read text-fg-faint">
         <span>Same asset elsewhere:</span>
         {props.alternatives.slice(0, 4).map((alt) => (
-          <button key={alt.coin} className="num rounded-[3px] border border-line px-1.5 text-fg-dim hover:border-ink-600 hover:text-fg" onClick={() => post("/api/select", { coin: alt.coin }).catch(() => {})}>
+          <button key={alt.coin} className="num rounded-[3px] border border-line px-1.5 text-fg-dim hover:border-ink-600 hover:text-fg" title={fundTip(alt.coin)} onClick={() => post("/api/select", { coin: alt.coin }).catch(() => {})}>
             {alt.coin} {alt.spread_bps != null && <span className="text-fg-faint">{fmtBps(alt.spread_bps, 2)}</span>}
             <span className="text-fg-faint"> · fund {rounded(alt.funding * 100, 4).toFixed(4)}%/h</span>
           </button>
@@ -191,14 +196,14 @@ function VenueHint(props: { coin: string; alternatives: Alternative[] }) {
     );
   }
   return (
-    <div className="flex items-center gap-2 rounded-b-[5px] border-t border-line bg-ink-800 px-3 py-1.5 text-xs">
+    <div className="flex items-center gap-2 rounded-b-[5px] border-t border-line bg-ink-800 px-3 py-1.5 text-read">
       <span className="font-semibold text-fg">⇄ Better venue</span>
       <span className="num font-semibold text-fg">{best.coin}</span>
       <span className="min-w-0 flex-1 truncate text-fg-dim">
         {best.better.join(" · ")}
         {!best.same_collateral && <span className="text-amber"> · different collateral</span>}
       </span>
-      <button className="btn btn-strong px-2 py-0.5" onClick={() => post("/api/select", { coin: best.coin }).catch(() => {})}>
+      <button className="btn btn-sm btn-strong px-2" onClick={() => post("/api/select", { coin: best.coin }).catch(() => {})}>
         Switch to {symbolOf(best.coin)} on {best.dex}
       </button>
     </div>
@@ -207,6 +212,7 @@ function VenueHint(props: { coin: string; alternatives: Alternative[] }) {
 
 /** Spread of the pair with its mean and +-2 sigma band, and the Z-score as a band underneath. */
 function PairChart(props: { points: PairPoint[]; width: number }) {
+  useThemeVersion();
   const { points, width } = props;
   const plotW = Math.max(50, width - GUTTER);
   const topH = 132;
@@ -254,40 +260,40 @@ function PairChart(props: { points: PairPoint[]; width: number }) {
 
   if (!geometry) {
     return (
-      <div style={{ height }} className="flex items-center justify-center text-2xs text-fg-faint">
+      <div style={{ height }} className="flex items-center justify-center text-read text-fg-faint">
         waiting for both legs...
       </div>
     );
   }
   const { last } = geometry;
   const z = last.z ?? 0;
-  const zTone = Math.abs(z) >= 2 ? "#ef4444" : Math.abs(z) >= 1 ? "#f5b544" : "#8fa3ba";
+  const zTone = Math.abs(z) >= 2 ? theme.color("ask") : Math.abs(z) >= 1 ? theme.color("amber") : theme.color("sky");
   // round first: never "-0.0" / "-0.00"
   const zText = signedNum(z, 2);
   return (
     <svg width={width} height={height} className="block">
-      <rect x={0} y={geometry.y(geometry.mean + 2 * geometry.std)} width={plotW} height={Math.max(0, geometry.y(geometry.mean - 2 * geometry.std) - geometry.y(geometry.mean + 2 * geometry.std))} fill="#8fa3ba" fillOpacity={0.07} />
-      <line x1={0} x2={plotW} y1={geometry.y(geometry.mean)} y2={geometry.y(geometry.mean)} stroke="#8fa3ba" strokeOpacity={0.6} strokeDasharray="4 3" />
-      <path d={geometry.path} fill="none" stroke="#e2e8f0" strokeWidth={1.6} />
-      <circle cx={geometry.lastX} cy={geometry.y(last.spread_bps)} r={2.6} fill="#e2e8f0" />
-      <text x={plotW + 6} y={Math.min(topH - 2, Math.max(10, geometry.y(last.spread_bps) + 3))} fill="#e2e8f0" fontSize={10} fontFamily="ui-monospace, monospace">
+      <rect x={0} y={geometry.y(geometry.mean + 2 * geometry.std)} width={plotW} height={Math.max(0, geometry.y(geometry.mean - 2 * geometry.std) - geometry.y(geometry.mean + 2 * geometry.std))} fill={theme.color("sky")} fillOpacity={0.07} />
+      <line x1={0} x2={plotW} y1={geometry.y(geometry.mean)} y2={geometry.y(geometry.mean)} stroke={theme.color("sky")} strokeOpacity={0.6} strokeDasharray="4 3" />
+      <path d={geometry.path} fill="none" stroke={theme.color("fg-dim")} strokeWidth={1.6} />
+      <circle cx={geometry.lastX} cy={geometry.y(last.spread_bps)} r={2.6} fill={theme.color("bright")} />
+      <text x={plotW + 6} y={Math.min(topH - 2, Math.max(10, geometry.y(last.spread_bps) + 3))} fill={theme.color("bright")} fontSize={CHART_PX.label} fontFamily="ui-monospace, monospace">
         {signedNum(last.spread_bps, 1)}
       </text>
-      <text x={4} y={Math.max(10, geometry.y(geometry.mean + 2 * geometry.std) - 2)} fill="#8fa3ba" fontSize={9} fontFamily="ui-monospace, monospace">
+      <text x={4} y={Math.max(10, geometry.y(geometry.mean + 2 * geometry.std) - 2)} fill={theme.color("sky")} fontSize={CHART_PX.label} fontFamily="ui-monospace, monospace">
         +2σ
       </text>
-      <line x1={0} x2={plotW} y1={geometry.mid} y2={geometry.mid} stroke="#27323f" />
+      <line x1={0} x2={plotW} y1={geometry.mid} y2={geometry.mid} stroke={theme.color("pulse-grid")} />
       {[-2, 2].map((level) => (
-        <line key={level} x1={0} x2={plotW} y1={geometry.yz(level)} y2={geometry.yz(level)} stroke="#ef4444" strokeOpacity={0.35} strokeDasharray="2 3" />
+        <line key={level} x1={0} x2={plotW} y1={geometry.yz(level)} y2={geometry.yz(level)} stroke={theme.color("ask")} strokeOpacity={0.35} strokeDasharray="2 3" />
       ))}
       <path d={geometry.zPath} fill="none" stroke={zTone} strokeWidth={1.4} />
-      <text x={plotW + 6} y={geometry.mid + 3} fill={zTone} fontSize={10} fontFamily="ui-monospace, monospace">
+      <text x={plotW + 6} y={geometry.mid + 3} fill={zTone} fontSize={CHART_PX.label} fontFamily="ui-monospace, monospace">
         z {last.z != null ? zText : "..."}
       </text>
-      <text x={0} y={height - 1} fill="#94a3b8" fontSize={9} fontFamily="ui-monospace, monospace">
+      <text x={0} y={height - 1} fill={theme.color("neutral")} fontSize={CHART_PX.label} fontFamily="ui-monospace, monospace">
         −{Math.round(geometry.span / 1000)} s
       </text>
-      <text x={plotW - 18} y={height - 1} fill="#94a3b8" fontSize={9} fontFamily="ui-monospace, monospace">
+      <text x={plotW - 18} y={height - 1} fill={theme.color("neutral")} fontSize={CHART_PX.label} fontFamily="ui-monospace, monospace">
         now
       </text>
     </svg>
@@ -308,7 +314,7 @@ function PairPulseView() {
   const funding = last?.funding_apr_pct;
   if (!pulse.legA || !pulse.legB) {
     return (
-      <div className="panel shrink-0 px-3 py-6 text-center text-2xs text-fg-faint">
+      <div className="panel shrink-0 px-3 py-6 text-center text-read text-fg-faint">
         Pick two legs (or a preset) to see the live spread, its Z-score and the pair's net funding.
       </div>
     );
@@ -321,24 +327,24 @@ function PairPulseView() {
         </span>
         {mode === "spread" ? (
           <>
-            <span className="whitespace-nowrap text-2xs text-fg-dim" title={pulse.sameAsset ? "same underlying on two venues: the price gap A / B - 1" : "beta-weighted spread since the chart started: (A/A0 - 1) - beta (B/B0 - 1)"}>
+            <span className="whitespace-nowrap text-read text-fg-dim" title={pulse.sameAsset ? "same underlying on two venues: the price gap A / B - 1" : "beta-weighted spread since the chart started: (A/A0 - 1) - beta (B/B0 - 1)"}>
               <span className="text-fg">━</span> {pulse.sameAsset ? "gap A vs B" : `spread (β ${pulse.beta})`}{" "}
               <span className="num inline-block min-w-[10ch] text-fg">{last ? fmtSignedBps(last.spread_bps, 1) : "—"}</span>
             </span>
-            <span className="whitespace-nowrap text-2xs text-fg-dim" title="distance from the mean of the chart window, in standard deviations">
+            <span className="whitespace-nowrap text-read text-fg-dim" title="distance from the mean of the chart window, in standard deviations">
               Z-score{" "}
               <span className={cx("num inline-block min-w-[10ch]", last?.z != null && Math.abs(last.z) >= 2 ? "font-bold text-ask" : last?.z != null && Math.abs(last.z) >= 1 ? "text-amber" : "text-fg")}>
                 {last?.z != null ? signedNum(last.z, 2) : "warming up"}
               </span>
             </span>
-            <span className="whitespace-nowrap text-2xs text-fg-dim" title={pulse.longSpread ? "long A / short B: collects B's funding, pays A's" : "short A / long B: collects A's funding, pays B's"}>
+            <span className="whitespace-nowrap text-read text-fg-dim" title={pulse.longSpread ? "long A / short B: collects B's funding, pays A's" : "short A / long B: collects A's funding, pays B's"}>
               net funding{" "}
               <span className={cx("num inline-block min-w-[21ch] font-semibold", funding == null ? "text-fg" : pnlTone(funding))}>
                 {funding == null ? "—" : `${fmtPct(funding, 1)}/yr ${pnlSign(funding) >= 0 ? "(pays you)" : "(costs you)"}`}
               </span>
             </span>
             {last && (
-              <span className="num inline-block min-w-[24ch] whitespace-nowrap text-2xs text-fg-faint">
+              <span className="num inline-block min-w-[24ch] whitespace-nowrap text-read text-fg-faint">
                 A {fmtPx(last.mid_a)} · B {fmtPx(last.mid_b)}
               </span>
             )}
@@ -481,33 +487,39 @@ function MarketPulseView(props: { forced?: ChartMode; fill?: boolean }) {
       data-dense={dense ? "" : undefined}
     >
       {/* the pulse's head is one row wherever the card stands (its readings put their values under their names when the card is narrow); the candles' head of a card that does not fill its column wraps */}
-      <div className={cx("panel-hd gap-x-4", fill || mode === "pulse" ? "min-h-[28px] flex-nowrap gap-y-0 overflow-hidden py-0.5" : "flex-wrap gap-y-0.5 py-1")}>
+      <div className={cx("panel-hd gap-x-3", fill || mode === "pulse" ? "min-h-[28px] flex-nowrap gap-y-0 overflow-hidden py-0.5" : "flex-wrap gap-y-0.5 py-1")}>
         <span className={cx("panel-title", (fill || mode === "pulse") && "shrink-0")}>
           Market pulse · <span className="num">{name || "—"}</span>
         </span>
         {mode === "pulse" ? (
           <>
-            {/* each reading is its name and its value: in a narrow card the value goes under the name whole, never broken in the middle */}
-            <span className="inline-flex min-w-0 flex-wrap items-baseline gap-x-1 text-2xs text-fg-dim" data-pulse-legend="spread">
-              <span className="whitespace-nowrap">
-                <span className="text-sky">━</span> spread
+            {/* the readings share the room between the title and the Pulse / Candles switch and wrap onto a second row when it is short (the switch keeps its place at
+                the right, nothing runs under it); each reading is its name and its value: in a narrow card the value goes under the name whole, never broken in the middle */}
+            <span className="flex min-w-0 flex-1 flex-wrap items-baseline gap-x-4 gap-y-0.5" data-pulse-legends>
+              <span className="inline-flex min-w-0 flex-wrap items-baseline gap-x-1 text-read text-fg-dim" data-pulse-legend="spread" title={SPREAD_TIP}>
+                <span className="whitespace-nowrap">
+                  <span className="text-sky">━</span> spread
+                </span>
+                <span className="num inline-block min-w-[9ch] whitespace-nowrap text-fg">{fmtBps(last?.spread_bps, 2)}</span>
               </span>
-              <span className="num inline-block min-w-[10ch] whitespace-nowrap text-fg">{fmtBps(last?.spread_bps, 2)}</span>
-            </span>
-            <span className="inline-flex min-w-0 flex-wrap items-baseline gap-x-1 text-2xs text-fg-dim" data-pulse-legend="basis">
-              <span className="whitespace-nowrap">
-                <span className="text-fg">━</span> mark - oracle
+              <span className="inline-flex min-w-0 flex-wrap items-baseline gap-x-1 text-read text-fg-dim" data-pulse-legend="basis" title={MARK_ORACLE_TIP}>
+                <span className="whitespace-nowrap">
+                  <span className="text-fg-dim">━</span> mark - oracle
+                </span>
+                <span className="num inline-block min-w-[10ch] whitespace-nowrap text-fg">{last?.div_bps != null ? fmtSignedBps(last.div_bps) : "—"}</span>
               </span>
-              <span className="num inline-block min-w-[11ch] whitespace-nowrap text-fg">{last?.div_bps != null ? fmtSignedBps(last.div_bps) : "—"}</span>
-            </span>
-            <span className="inline-flex min-w-0 flex-wrap items-baseline gap-x-1 text-2xs text-fg-dim" data-pulse-legend="depth">
-              <span className="whitespace-nowrap">
-                <span className={imbalanceRaw >= 0 ? "text-bid" : "text-ask"}>▮</span> depth ±10 bps
-              </span>
-              <span className="whitespace-nowrap">
-                <span className="num inline-block min-w-[7ch] text-right text-bid">${fmtCompact(last?.bid_usd)}</span> / <span className="num inline-block min-w-[7ch] text-ask">${fmtCompact(last?.ask_usd)}</span>{" "}
-                <span className={cx("num inline-block min-w-[11ch]", imbalanceRaw >= 0 ? "text-bid" : "text-ask")}>
-                  ({fmtPct(imbalanceRaw, 0)} {imbalanceRaw >= 0 ? "bid" : "ask"})
+              <span className="inline-flex min-w-0 flex-wrap items-baseline gap-x-1 text-read text-fg-dim" data-pulse-legend="depth" data-public title={DEPTH_TIP}>
+                <span className="whitespace-nowrap">
+                  <span className={imbalanceRaw >= 0 ? "text-bid" : "text-ask"}>▮</span> depth ±10 bps
+                </span>
+                {/* the bid / ask pair and the imbalance are two pieces: the imbalance goes under the pair when a wide font leaves no room beside it */}
+                <span className="inline-flex flex-wrap items-baseline gap-x-1">
+                  <span className="whitespace-nowrap">
+                    <span className="num inline-block min-w-[7ch] text-right text-bid">${fmtCompact(last?.bid_usd)}</span> / <span className="num inline-block min-w-[7ch] text-ask">${fmtCompact(last?.ask_usd)}</span>
+                  </span>
+                  <span className={cx("num inline-block min-w-[11ch] whitespace-nowrap", imbalanceRaw >= 0 ? "text-bid" : "text-ask")}>
+                    ({fmtPct(imbalanceRaw, 0)} {imbalanceRaw >= 0 ? "bid" : "ask"})
+                  </span>
                 </span>
               </span>
             </span>

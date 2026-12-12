@@ -213,14 +213,14 @@ for (const size of SIZES) {
 
 // ---- the desk's pages, presets and tabs
 
-const BOTTOM_TABS = ["log", "orders", "positions", "basket", "stress", "analytics", "desks", "alerts", "scripts", "rules", "news"];
+const BOTTOM_TABS = ["log", "orders", "positions", "proposals", "basket", "stress", "analytics", "desks", "alerts", "scripts", "rules", "news"];
 const bottomTab = async (id) => {
   const strip = '[data-bottom-panel] [role="tablist"]';
-  if (await desk.exists(`${strip} [data-tab="${id}"]`)) await click(`${strip} [data-tab="${id}"]`);
+  if (await desk.page.evaluate((s) => document.querySelector(s)?.offsetParent != null, `${strip} [data-tab="${id}"]`)) await click(`${strip} [data-tab="${id}"]`);
   else {
     await desk.press("^More", strip);
     await appears("[data-bottom-more-menu]", "the More menu");
-    await click(`[data-bottom-more-menu] [data-tab="${id}"]`);
+    await click(`[data-bottom-more-menu] [data-more-item="${id}"]`);
   }
   await desk.run(2);
 };
@@ -264,8 +264,11 @@ for (const size of SIZES) {
   test(`${tag(size)}: the first launch: what a new user sees in the first ten seconds`, { skip }, async () => {
     await openClassic(size, { firstRun: true });
     await desk.run(4);
-    // the wizard stands over the desk as a window of its own: it is probed alone, and nothing under its veil takes a click
-    await appears("[data-connect-wizard]", "the wizard of a first launch");
+    // a first launch is the live desk on CLEAN with no dialog over it; the lime chip opens the wizard, which stands over the desk as a window of its own
+    assert.equal(await desk.exists("[data-connect-wizard]"), false, "no dialog over the first screen");
+    await click("[data-hdr-account][data-account-state=none]");
+    // the wizard is probed alone, and nothing under its veil takes a click
+    await appears("[data-connect-wizard]", "the wizard the lime chip opens");
     await look(size, "first launch", { scopes: ["[data-connect-wizard]"], probeScope: "[data-connect-wizard]" });
     const through = await desk.page.evaluate(() => {
       const under = document.querySelector("header [data-setup-button]").getBoundingClientRect();
@@ -364,10 +367,7 @@ for (const size of SIZES) {
   test(`${tag(size)}: the Connect Wallet wizard on a first launch, step by step`, { skip }, async () => {
     await openClassic(size, { firstRun: true });
     const WIZARD = "[data-connect-wizard]";
-    if (!(await desk.exists(WIZARD))) {
-      await openSetup();
-      await click("[data-open-wizard]");
-    }
+    await click("[data-hdr-account][data-account-state=none]");
     await appears(WIZARD, "the wizard");
     await look(size, "connect wizard welcome", { scopes: [WIZARD], probeScope: WIZARD, page: false });
   });

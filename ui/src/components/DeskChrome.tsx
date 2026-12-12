@@ -9,7 +9,7 @@ import { helpSections } from "../hotkeyHelp";
 import { useLabs } from "../labs";
 import { explainError } from "../errors";
 import { chipText } from "../modeLine";
-import { modeBanner } from "../notices";
+import { modeBanner, SANDBOX_CHIP_TITLE } from "../notices";
 import { parsePop } from "../popout";
 import { createCell } from "../prefs";
 import { controllerNote, TAKE_CONTROL, TAKING_CONTROL, VIEW_ONLY_BANNER } from "../sessions";
@@ -21,12 +21,14 @@ import { Banner } from "./header/Banner";
 import { LockIcon, WarnIcon } from "./header/icons";
 import { Modal } from "./header/Modal";
 import { CopyDiagnosticsButton, ReportBugButton } from "./ReportBugButton";
+import { deskLayer } from "../deskLayer";
 import { dismissToast, DISMISS_SIZE, LANE_WIDTH, placeDismiss, planToasts, toastError, useToasts, type Box, type Toast, type ToastPlan, type ToastTone } from "../toast";
 
 /**
- * The strip says PAPER or SANDBOX and names the network; before the engine's hello it says nothing,
- * and in LIVE it says nothing either: a LIVE desk is carried by the header's calm LIVE chip (and,
- * in a pop-out, by PopLiveChip), not by a full-width warning that sits over the work all day.
+ * The strip says PAPER and names the network; before the engine's hello it says nothing, and in LIVE
+ * it says nothing either: a LIVE desk is carried by the header's calm LIVE chip (and, in a pop-out, by
+ * PopLiveChip), not by a full-width warning that sits over the work all day. The sandbox has no strip:
+ * its chip in the bar (in a pop-out, PopLiveChip) says it once.
  */
 export function ModeBanner() {
   const hello = useStore((s) => s.hello);
@@ -34,7 +36,7 @@ export function ModeBanner() {
   return (
     <>
       {banner && (
-        <div data-mode-banner={banner.kind} data-network={hello?.network} title={banner.text} className="shrink-0 truncate border-b border-line bg-ink-900 px-3 py-1 text-center text-2xs font-medium text-fg-dim">
+        <div data-mode-banner={banner.kind} data-network={hello?.network} title={banner.text} className="shrink-0 truncate border-b border-line bg-ink-900 px-3 py-1 text-center text-read font-medium text-fg-dim">
           {banner.text}
         </div>
       )}
@@ -93,12 +95,12 @@ export function ShieldPausedBanner() {
       {parsePop(location.search) !== null ? (
         <span className="font-normal opacity-90">Resume them in the desk's main window.</span>
       ) : (
-        <button type="button" className="btn btn-amber h-6 px-2.5 text-2xs" disabled={busy} data-shield-banner-resume title="Resume the rule book: Anti-Snipe and every other rule fire again" onClick={resume}>
+        <button type="button" className="btn btn-sm btn-amber px-2.5 text-read" disabled={busy} data-shield-banner-resume title="Resume the rule book: Anti-Snipe and every other rule fire again" onClick={resume}>
           {busy ? "Resuming..." : "Resume"}
         </button>
       )}
       {error && (
-        <span className="basis-full text-center text-2xs font-normal text-fg" data-shield-banner-error>
+        <span className="basis-full text-center text-read font-normal text-fg" data-shield-banner-error>
           {error}
         </span>
       )}
@@ -108,11 +110,21 @@ export function ShieldPausedBanner() {
 
 /**
  * A pop-out has no header with the mode switch: in LIVE it carries this one small chip instead, a status dot and
- * the words, in the same soft amber as the header's own. Never red: red is for what went wrong.
+ * the words, in the same soft amber as the header's own. Never red: red is for what went wrong. In the sandbox it
+ * carries the sandbox's own chip, graphite and with the hollow dot of the bar's: the one place the window says it is
+ * a sandbox (the bar's chip is not in a pop-out, and the strip that said it twice is gone).
  */
 export function PopLiveChip() {
   const hello = useStore((s) => s.hello);
-  if (!hello || hello.sandbox || hello.exec_mode !== "live") return null;
+  if (hello?.sandbox === true) {
+    return (
+      <span data-sandbox-chip="pop" className="chip shrink-0 whitespace-nowrap border-line-strong text-fg-dim" title={SANDBOX_CHIP_TITLE}>
+        <span aria-hidden="true" className="h-1.5 w-1.5 shrink-0 rounded-full border border-fg-faint" />
+        Sandbox
+      </span>
+    );
+  }
+  if (!hello || hello.exec_mode !== "live") return null;
   const text = chipText("live", hello.network);
   return (
     <span data-live-chip="pop" className="chip shrink-0 whitespace-nowrap border-amber/35 bg-amber/10 text-amber" title="LIVE: every order is real, signed by your agent wallet and sent to the exchange">
@@ -161,7 +173,7 @@ export function SessionBanner() {
       action={
         <button
           type="button"
-          className="btn btn-amber h-6 px-2.5 text-2xs"
+          className="btn btn-sm btn-amber px-2.5 text-read"
           disabled={busy}
           data-take-control
           title="Makes this window the one that trades; the other window becomes view-only"
@@ -199,7 +211,7 @@ export function StartupBanner() {
       role="status"
       data={{ "data-startup-banner": "" }}
       action={
-        <button type="button" className="btn btn-amber h-6 px-2.5 text-2xs" title="Closes this note until the page is loaded again" data-startup-dismiss onClick={() => startupClosed.set(true)}>
+        <button type="button" className="btn btn-sm btn-amber px-2.5 text-read" title="Closes this note until the page is loaded again" data-startup-dismiss onClick={() => startupClosed.set(true)}>
           Dismiss
         </button>
       }
@@ -224,7 +236,7 @@ export function AgentInvalidBanner(props: { onSetup: () => void }) {
       action={
         <button
           type="button"
-          className="btn btn-strong h-6 px-2.5 text-2xs"
+          className="btn btn-sm btn-strong px-2.5 text-read"
           title="Opens Setup on Account & Mode, where the agent is approved again"
           data-agent-invalid-setup
           onClick={() => {
@@ -428,7 +440,7 @@ export function ToastHost() {
   const ticker = plan?.mode === "ticker";
   const newest = toasts[0];
   return (
-    <div data-toast-host>
+    <div data-toast-host {...deskLayer}>
       <div
         ref={stack}
         className="pointer-events-none fixed z-[46] flex flex-col gap-2"
@@ -442,37 +454,37 @@ export function ToastHost() {
             key={t.id}
             data-toast-card={t.tone}
             data-toast-id={t.id}
-            className="toast-in pointer-events-none relative flex overflow-hidden rounded-card border border-line-strong bg-elevated shadow-[0_12px_32px_rgba(0,0,0,0.55)]"
+            className="toast-in pointer-events-none relative flex overflow-hidden rounded-card border border-line-strong bg-elevated shadow-[0_12px_32px_rgba(var(--k-shadow),0.55)]"
             onClick={() => dismissToast(t.id)}
           >
             <span className={cx("w-[3px] shrink-0", TOAST_BAR[t.tone])} />
             <div className="min-w-0 flex-1 py-2 pl-3 pr-7">
               {t.title && <div className={cx("label mb-0.5", t.tone === "error" ? "!text-ask" : t.tone === "warn" ? "!text-amber" : "")}>{t.title}</div>}
               {/* an extension's alert text has no length limit: it wraps and stops at six lines, the rest in the tooltip */}
-              <div className="line-clamp-6 whitespace-pre-line break-words text-xs leading-snug text-fg" title={t.text.length > 240 ? t.text : undefined}>
+              <div className="line-clamp-6 whitespace-pre-line break-words text-read leading-snug text-fg" title={t.text.length > 240 ? t.text : undefined}>
                 {t.text}
               </div>
             </div>
-            <button type="button" aria-label="Dismiss" title="Dismiss" data-toast-dismiss className="toast-x pointer-events-auto absolute rounded-ctl text-sm leading-none text-fg-dim hover:bg-ink-700 hover:text-fg" style={{ left: spots[t.id]?.left ?? LANE_WIDTH - DISMISS_SIZE - 6, top: spots[t.id]?.top ?? 4, width: DISMISS_SIZE, height: DISMISS_SIZE }} onClick={() => dismissToast(t.id)} />
+            <button type="button" aria-label="Dismiss" title="Dismiss" data-toast-dismiss className="toast-x pointer-events-auto absolute rounded-ctl text-value leading-none text-fg-dim hover:bg-ink-700 hover:text-fg" style={{ left: spots[t.id]?.left ?? LANE_WIDTH - DISMISS_SIZE - 6, top: spots[t.id]?.top ?? 4, width: DISMISS_SIZE, height: DISMISS_SIZE }} onClick={() => dismissToast(t.id)} />
           </div>
         ))}
       </div>
       {ticker && plan && newest && (
         <div
           data-toast-ticker={newest.tone}
-          className="pointer-events-none fixed z-[46] flex items-center overflow-hidden rounded-ctl border border-line-strong bg-elevated shadow-[0_6px_18px_rgba(0,0,0,0.5)]"
+          className="pointer-events-none fixed z-[46] flex items-center overflow-hidden rounded-ctl border border-line-strong bg-elevated shadow-[0_6px_18px_rgba(var(--k-shadow),0.5)]"
           style={{ left: plan.left, top: plan.top, width: plan.width, height: 24 }}
         >
           <span className={cx("h-full w-[3px] shrink-0", TOAST_BAR[newest.tone])} />
-          <span className={cx("min-w-0 flex-1 truncate px-2 text-2xs", newest.tone === "error" ? "text-ask" : newest.tone === "warn" ? "text-amber" : "text-fg")} data-toast-ticker-text>
+          <span className={cx("min-w-0 flex-1 truncate px-2 text-read", newest.tone === "error" ? "text-ask" : newest.tone === "warn" ? "text-amber" : "text-fg")} data-toast-ticker-text>
             {oneLine(newest)}
           </span>
           {toasts.length > 1 && (
-            <span className={cx("num shrink-0 pr-1 text-2xs font-semibold", TOAST_TEXT[newest.tone])} data-toast-ticker-more title={`${toasts.length - 1} more notice${toasts.length === 2 ? "" : "s"}`}>
+            <span className={cx("num shrink-0 pr-1 text-read font-semibold", TOAST_TEXT[newest.tone])} data-toast-ticker-more title={`${toasts.length - 1} more notice${toasts.length === 2 ? "" : "s"}`}>
               +{toasts.length - 1}
             </span>
           )}
-          <button type="button" aria-label="Dismiss" title="Dismiss" data-toast-dismiss className="toast-x pointer-events-auto mr-0.5 h-5 w-5 shrink-0 rounded-ctl text-sm leading-none text-fg-dim hover:bg-ink-700 hover:text-fg" onClick={() => dismissToast(newest.id)} />
+          <button type="button" aria-label="Dismiss" title="Dismiss" data-toast-dismiss className="toast-x pointer-events-auto mr-0.5 h-5 w-5 shrink-0 rounded-ctl text-value leading-none text-fg-dim hover:bg-ink-700 hover:text-fg" onClick={() => dismissToast(newest.id)} />
         </div>
       )}
     </div>
@@ -484,11 +496,11 @@ const spaced = (keys: string) => (keys === "?" ? "?" : keys.replace(/\+(?=.)/g, 
 
 function HotkeyRow(props: { keys: string; text: string }) {
   return (
-    <div className="flex items-baseline gap-3 text-xs">
+    <div className="flex items-baseline gap-3 text-read">
       <span className="num w-36 shrink-0 whitespace-nowrap rounded-ctl border border-line-strong bg-input px-1.5 py-0.5 text-center font-semibold text-fg-strong" data-hotkey-keys>
         {spaced(props.keys)}
       </span>
-      <span className="text-fg-dim">{props.text}</span>
+      <span className="text-fg">{props.text}</span>
     </div>
   );
 }
@@ -508,7 +520,7 @@ export function HotkeysOverlay(props: { onClose: () => void; popout?: boolean })
       dataAttr="data-hotkey-help"
       footer={
         <>
-          <span className="mr-auto text-2xs text-fg-dim">Found a bug?</span>
+          <span className="mr-auto text-read text-fg-dim">Found a bug?</span>
           <ReportBugButton />
           <CopyDiagnosticsButton />
         </>
@@ -521,7 +533,7 @@ export function HotkeysOverlay(props: { onClose: () => void; popout?: boolean })
             <div key={section.group} className={cx("space-y-1.5", index > 0 && "border-t border-line pt-3")} data-hotkey-section={section.group}>
               <div className="flex items-baseline justify-between gap-3">
                 <span className="label">{section.group}</span>
-                <span className={cx("text-2xs font-semibold", trades && exec ? "text-fg-strong" : "text-fg-dim")}>{trades ? (exec ? "On" : "Off · switch on in Setup") : "Always on"}</span>
+                <span className={cx("text-read font-semibold", trades && exec ? "text-fg-strong" : "text-fg-dim")}>{trades ? (exec ? "On" : "Off · switch on in Setup") : "Always on"}</span>
               </div>
               <div className={cx("space-y-1.5", trades && !exec && "opacity-60")}>
                 {section.rows.map((row) => (
@@ -531,7 +543,7 @@ export function HotkeysOverlay(props: { onClose: () => void; popout?: boolean })
             </div>
           );
         })}
-        <div className="space-y-1 border-t border-line pt-3 text-2xs leading-snug text-fg-faint">
+        <div className="space-y-1 border-t border-line pt-3 text-read leading-snug text-fg-faint">
           {unbound > 0 && (
             <p className="text-fg-dim" data-hotkey-unbound>
               {unbound} more actions have no key: give them one in Setup, Hotkeys.

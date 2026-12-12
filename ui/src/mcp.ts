@@ -3,20 +3,21 @@
 // words and what each switch allows. No DOM and no React in here, so it is tested on its own
 // (tests/mcp.test.mjs).
 
+import { share } from "./shareMode.ts";
 import type { McpAudit, McpTool, McpView } from "./types";
 
 /** The audit log shows at most this many rows (the core keeps 200). */
 export const AUDIT_SHOWN = 200;
 
-export const NEVER_TRADES = "No tool can place, change or cancel an order. The assistant can read the desk and, with backtests allowed, run a script over history; it never trades.";
+export const NEVER_TRADES = "An agent can only propose an order: a person places it, on this page. No tool places, changes or cancels an order by itself. With Read-only off, the assistant can also propose an order, and run a script over history when backtests are allowed.";
 
-export const READ_ONLY_ON = "Read-only is on: the assistant reads market data, your journal and your risk. That is all it can do.";
+export const READ_ONLY_ON = "Read-only is on: the assistant reads market data, your journal and your risk. It cannot propose an order. That is all it can do.";
 
 /** What turning read-only off allows, in one line (it needs the start flag too). */
 export function readOnlyOffNote(backtestFlag: boolean): string {
   return backtestFlag
-    ? "Read-only is off: the assistant may also run a KERF Script backtest over a market's history (run_script_backtest). It still cannot trade."
-    : "Read-only is off, but backtests also need the desk started with --mcp-allow-backtest: run_script_backtest stays off until it is. It cannot trade either way.";
+    ? "Read-only is off: the assistant may also propose an order (propose_order) and run a KERF Script backtest over a market's history (run_script_backtest). A proposal waits for you: the assistant cannot place it."
+    : "Read-only is off: the assistant may also propose an order (propose_order). A proposal waits for you: the assistant cannot place it. Backtests also need the desk started with --mcp-allow-backtest: run_script_backtest stays off until it is.";
 }
 
 /** "3 of 6 tools on". */
@@ -40,9 +41,12 @@ export function filterAudit(audit: readonly McpAudit[], filter: string): McpAudi
   return rows.slice(0, AUDIT_SHOWN);
 }
 
-/** What the row's call was: the tool, else the method. */
+/**
+ * What the row's call was: the tool, else the method. A `proposal/<event>` row (what became of a proposal: created, confirmed, rejected...) is
+ * written by the desk, not by a call, and says its event, so a list of them can be read.
+ */
 export function auditWhat(row: McpAudit): string {
-  return row.tool ?? row.method;
+  return row.method.startsWith("proposal/") ? row.method : (row.tool ?? row.method);
 }
 
 /** "1.2 KB" for a reply's size. */
@@ -57,11 +61,22 @@ export function configText(view: Pick<McpView, "client_config">): string {
   return JSON.stringify(view.client_config, null, 2);
 }
 
+/**
+ * The stdio form's command line, as one line: the hint of its copy block, in Setup and in the Connect your AI panel. It holds the path of
+ * this desk's config, so every place that shows it comes through here (one place for whatever hides a path).
+ */
+export function stdioLine(view: Pick<McpView, "stdio">): string {
+  return `${view.stdio.command} ${view.stdio.args.join(" ")}`;
+}
+
 /** The HTTP form: the url and the header, with the token's hint in place of the token (the token itself is fetched on Copy). */
 export function httpText(view: Pick<McpView, "http" | "token_hint">, token?: string): string {
-  const shown = token ?? (view.token_hint ? view.token_hint : "<token>");
+  const shown = token ?? (view.token_hint ? share.secret(view.token_hint) : "<token>");
   return `URL: ${view.http.url}\nAuthorization: Bearer ${shown}`;
 }
+
+/** The line under the HTTP copy block's name, in Setup and in the Connect your AI panel. */
+export const HTTP_COPY_HINT = "The token is fetched when you press Copy and never stays on screen.";
 
 /** The text Copy puts on the clipboard for the HTTP form: the real token, only here. */
 export function httpClipboard(view: Pick<McpView, "http">, token: string): string {

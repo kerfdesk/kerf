@@ -142,7 +142,7 @@ async fn next_hello(
             }
         }
     };
-    tokio::time::timeout(std::time::Duration::from_secs(10), wait)
+    tokio::time::timeout(crate::test_timing::fuse_secs(10), wait)
         .await
         .expect("no such hello within 10 s")
 }

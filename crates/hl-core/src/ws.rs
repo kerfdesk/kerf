@@ -63,9 +63,21 @@ pub enum Subscription {
     },
     /// Full contexts (mark, oracle, funding, open interest, impact prices) of every market of
     /// one dex in a single message, about every 20 s. `dex: None` is the validator dex.
+    ///
+    /// Not in Hyperliquid's WebSocket documentation (checked 2026-12-10, still served on both
+    /// networks): the desk does not subscribe to it. [`Subscription::Pac`] is the documented
+    /// stream of the same contexts; the one thing this one carries and that has none are the
+    /// premium and the impact prices.
     AssetCtxs {
         dex: Option<String>,
     },
+    /// The perp contexts of every perp dex in one stream (`pac`, documented): a snapshot first,
+    /// then every few seconds one entry per market holding only the fields that changed (`{}` when
+    /// none did), dex by dex, each in that dex's universe order; raw-DEFLATE + base64 payloads.
+    /// The connection's [`BookTracker`] merges them and delivers [`WsEvent::PacCtxs`]. The
+    /// documented fields are `markPx`, `midPx`, `oraclePx`, `funding`, `openInterest`,
+    /// `dayNtlVlm`, `prevDayPx` (and `dayBaseVlm` on the wire): no `premium`, no `impactPxs`.
+    Pac,
     /// Mark and mid of every instrument on the exchange, every dex at once: a snapshot first,
     /// then about once a second only what changed (raw-DEFLATE + base64 payloads).
     FastAssetCtxs,
@@ -124,6 +136,7 @@ impl Subscription {
                 json!({ "type": "assetCtxs", "dex": dex })
             }
             Subscription::FastAssetCtxs => json!({ "type": "fastAssetCtxs" }),
+            Subscription::Pac => json!({ "type": "pac" }),
             Subscription::AllMids { dex: None } => json!({ "type": "allMids" }),
             Subscription::AllMids { dex: Some(dex) } => json!({ "type": "allMids", "dex": dex }),
             Subscription::Trades { coin } => json!({ "type": "trades", "coin": coin }),
@@ -310,6 +323,15 @@ pub enum WsEvent {
     },
     /// Changed marks / mids across every dex (the first message is a full snapshot).
     FastCtxs(Vec<(String, FastCtx)>),
+    /// The perp contexts of the dexes a `pac` frame named, each in `meta.universe` order, as the
+    /// connection holds them after merging the frame in: the whole state, not the diff, so a
+    /// market whose entry was `{}` is still current. A slot is `None` where no mark and oracle
+    /// price has been told yet. `snapshot`: the frame was the first of the connection. These
+    /// contexts have no `premium` and no impact prices: `pac` carries none.
+    PacCtxs {
+        dexes: Vec<(String, Vec<Option<AssetCtx>>)>,
+        snapshot: bool,
+    },
     Mids {
         dex: Option<String>,
         mids: HashMap<String, f64>,
@@ -331,6 +353,9 @@ pub enum WsEvent {
         interval: Option<Interval>,
         candle: Candle,
     },
+    /// A frame of a connection that only watches other accounts' fills ([`WsClient::spawn_watch`]):
+    /// no other connection ever makes this event.
+    Watch(crate::watch::WatchFrame),
 }
 
 #[derive(Debug, Clone)]
@@ -368,6 +393,8 @@ pub struct DiffLevel {
 #[derive(Debug, Clone, PartialEq)]
 pub enum Frame {
     Event(WsEvent),
+    /// One `pac` frame as decoded: `[dex, ctxs]` pairs, the entries of `ctxs` as sent.
+    Pac(Vec<(String, Vec<Value>)>),
     BookSnapshot(L2Book),
     BookDiff(L2Diff),
     Bbo {
@@ -391,6 +418,90 @@ fn inflate_base64(payload: &str) -> Option<String> {
     Some(text)
 }
 
+/// The most dexes and the most markets of one dex a `pac` mirror keeps (mainnet lists 11 dexes of up
+/// to 235 markets, testnet 296 dexes): a frame beyond them is hostile or broken, and is not kept.
+const MAX_PAC_DEXES: usize = 2_000;
+const MAX_PAC_CTXS: usize = 10_000;
+
+/// What a connection knows of the `pac` stream: the fields of every perp of every dex, merged
+/// frame by frame. The first frame after a (re)connection is a snapshot (every field of every
+/// market); later ones hold what changed. An explicit `null` is a value (no mid: the book is
+/// empty); a missing key is no news.
+#[derive(Debug, Default)]
+pub struct PacMirror {
+    dexes: Vec<(String, Vec<Value>)>,
+}
+
+impl PacMirror {
+    pub fn clear(&mut self) {
+        self.dexes.clear();
+    }
+
+    /// Merges one frame in. `None` when it named no dex that could be kept.
+    pub fn apply(&mut self, frame: Vec<(String, Vec<Value>)>) -> Option<WsEvent> {
+        let snapshot = self.dexes.is_empty();
+        let mut touched: Vec<usize> = Vec::with_capacity(frame.len());
+        for (dex, ctxs) in frame {
+            if ctxs.len() > MAX_PAC_CTXS {
+                continue;
+            }
+            let at = match self.dexes.iter().position(|(name, _)| *name == dex) {
+                Some(at) => at,
+                None if self.dexes.len() < MAX_PAC_DEXES => {
+                    self.dexes.push((dex, Vec::new()));
+                    self.dexes.len() - 1
+                }
+                None => continue,
+            };
+            let slots = &mut self.dexes[at].1;
+            for (i, ctx) in ctxs.into_iter().enumerate() {
+                // a market listed since the snapshot is appended, as the universe appends it
+                if i == slots.len() {
+                    slots.push(Value::Object(serde_json::Map::new()));
+                }
+                if let (Value::Object(changed), Value::Object(held)) = (ctx, &mut slots[i]) {
+                    for (key, value) in changed {
+                        held.insert(key, value);
+                    }
+                }
+            }
+            if !touched.contains(&at) {
+                touched.push(at);
+            }
+        }
+        if touched.is_empty() {
+            return None;
+        }
+        let dexes = touched
+            .into_iter()
+            .map(|at| {
+                let (name, slots) = &self.dexes[at];
+                (
+                    name.clone(),
+                    slots.iter().map(AssetCtx::from_wire).collect(),
+                )
+            })
+            .collect();
+        Some(WsEvent::PacCtxs { dexes, snapshot })
+    }
+}
+
+/// The `[dex, ctxs]` pairs of a decoded `pac` payload; a pair that is not one is skipped.
+fn pac_pairs(decoded: &Value) -> Option<Vec<(String, Vec<Value>)>> {
+    let pairs = decoded
+        .as_array()?
+        .iter()
+        .filter_map(|pair| {
+            let pair = pair.as_array()?;
+            Some((
+                pair.first()?.as_str()?.to_string(),
+                pair.get(1)?.as_array()?.clone(),
+            ))
+        })
+        .collect();
+    Some(pairs)
+}
+
 #[derive(Debug, Default)]
 pub struct BookTracker {
     /// The exchange book exactly as the `l2` stream defines it (snapshot + diffs): the base the
@@ -398,12 +509,20 @@ pub struct BookTracker {
     books: HashMap<String, L2Book>,
     /// The latest `bbo` of each coin: (time, bid, ask).
     bbos: HashMap<String, (u64, Option<Level>, Option<Level>)>,
+    /// The `pac` contexts, merged.
+    pac: PacMirror,
 }
 
 impl BookTracker {
     pub fn clear(&mut self) {
         self.books.clear();
         self.bbos.clear();
+        self.pac.clear();
+    }
+
+    /// The `pac` subscription was dropped: its next frame, if it is asked for again, is a snapshot.
+    pub fn forget_pac(&mut self) {
+        self.pac.clear();
     }
 
     pub fn forget(&mut self, coin: &str) {
@@ -430,6 +549,7 @@ impl BookTracker {
     pub fn apply(&mut self, frame: Frame) -> Option<WsEvent> {
         match frame {
             Frame::Event(event) => Some(event),
+            Frame::Pac(frame) => self.pac.apply(frame),
             Frame::BookSnapshot(book) => {
                 let coin = book.coin.clone();
                 self.books.insert(coin.clone(), book);
@@ -470,6 +590,8 @@ pub fn parse_message(text: &str) -> Option<WsEvent> {
     match parse_frame(text)? {
         Frame::Event(event) => Some(event),
         Frame::BookSnapshot(book) => Some(WsEvent::Book(book)),
+        // alone, a `pac` frame has nothing to merge into: it reads as a snapshot
+        Frame::Pac(frame) => PacMirror::default().apply(frame),
         _ => None,
     }
 }
@@ -527,6 +649,16 @@ pub fn parse_frame(text: &str) -> Option<Frame> {
                 .map(AssetCtx::from_wire)
                 .collect();
             Some(WsEvent::DexCtxs { dex, ctxs })
+        }
+        "pac" => {
+            // base64 raw-DEFLATE of `[[dex, [ctx, ...]], ...]`; a plain array is accepted too
+            let decoded = match &data {
+                Value::String(compressed) => {
+                    serde_json::from_str::<Value>(&inflate_base64(compressed)?).ok()?
+                }
+                other => other.clone(),
+            };
+            return pac_pairs(&decoded).map(Frame::Pac);
         }
         "fastAssetCtxs" => {
             // Mainnet sends a base64 raw-DEFLATE string; accept a plain object too.
@@ -633,13 +765,20 @@ impl WsClient {
     {
         let url = url.into();
         crate::endpoints::check_url(&url)?;
-        let (commands, receiver) = mpsc::unbounded_channel();
-        let last_rx_ms = Arc::new(AtomicU64::new(0));
-        tokio::spawn(run(url, receiver, sink, last_rx_ms.clone()));
-        Ok(WsClient {
-            commands,
-            last_rx_ms,
-        })
+        Ok(Self::start(url, sink, false))
+    }
+
+    /// A connection that only follows other accounts' `userFills` ([`crate::watch`]): its frames
+    /// come out as [`WsEvent::Watch`] (fills, the snapshot's trade ids, acknowledgements and the
+    /// exchange's refusals) beside the connection's own `Connected` / `Disconnected`. Same host
+    /// rule, same reconnect and resubscription as [`WsClient::spawn`].
+    pub fn spawn_watch<F>(url: impl Into<String>, sink: F) -> crate::Result<Self>
+    where
+        F: Fn(WsMessage) + Send + Sync + 'static,
+    {
+        let url = url.into();
+        crate::endpoints::check_url(&url)?;
+        Ok(Self::start(url, sink, true))
     }
 
     /// Tests only (feature `test-endpoints`): the same client, connected to a mock exchange at
@@ -651,13 +790,31 @@ impl WsClient {
     {
         let url = url.into();
         crate::endpoints::check_loopback_url(&url)?;
+        Ok(Self::start(url, sink, false))
+    }
+
+    /// Tests only: [`WsClient::spawn_watch`] against a mock exchange.
+    #[cfg(feature = "test-endpoints")]
+    pub fn spawn_watch_test_endpoint<F>(url: impl Into<String>, sink: F) -> crate::Result<Self>
+    where
+        F: Fn(WsMessage) + Send + Sync + 'static,
+    {
+        let url = url.into();
+        crate::endpoints::check_loopback_url(&url)?;
+        Ok(Self::start(url, sink, true))
+    }
+
+    fn start<F>(url: String, sink: F, watch: bool) -> Self
+    where
+        F: Fn(WsMessage) + Send + Sync + 'static,
+    {
         let (commands, receiver) = mpsc::unbounded_channel();
         let last_rx_ms = Arc::new(AtomicU64::new(0));
-        tokio::spawn(run(url, receiver, sink, last_rx_ms.clone()));
-        Ok(WsClient {
+        tokio::spawn(run(url, receiver, sink, last_rx_ms.clone(), watch));
+        WsClient {
             commands,
             last_rx_ms,
-        })
+        }
     }
 
     /// Idempotent: subscribing twice to the same feed is a no-op.
@@ -707,6 +864,7 @@ async fn run<F>(
     mut commands: mpsc::UnboundedReceiver<Command>,
     sink: F,
     heard: Arc<AtomicU64>,
+    watch: bool,
 ) where
     F: Fn(WsMessage) + Send + Sync + 'static,
 {
@@ -772,6 +930,9 @@ async fn run<F>(
                                     if let Subscription::L2 { coin, .. } = &subscription {
                                         tracker.forget(coin);
                                     }
+                                    if subscription == Subscription::Pac {
+                                        tracker.forget_pac();
+                                    }
                                     if let Err(e) = write.send(frame("unsubscribe", &subscription)).await {
                                         failed = Some(format!("send failed: {e}"));
                                     }
@@ -791,6 +952,10 @@ async fn run<F>(
                                     if let Some(sent) = ping_sent.take() {
                                         let rtt_ms = recv_at.duration_since(sent).as_secs_f64() * 1000.0;
                                         sink(WsMessage { event: WsEvent::Latency { rtt_ms }, recv_at });
+                                    }
+                                } else if watch {
+                                    if let Some(frame) = crate::watch::parse_watch_frame(text, crate::now_ms()) {
+                                        sink(WsMessage { event: WsEvent::Watch(frame), recv_at });
                                     }
                                 } else if let Some(event) = parse_frame(text).and_then(|frame| tracker.apply(frame)) {
                                     sink(WsMessage { event, recv_at });

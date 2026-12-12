@@ -27,6 +27,7 @@ use hl_core::book::L2Book;
 use hl_core::builder::{BuilderConfig, CertifiedOrderBatch, FeeStamp, FeeStanding, FeeTier};
 use hl_core::candles::{self, Candle, Interval};
 use hl_core::client::{sign_action, HlClient, OrderStatus};
+use hl_core::discovery::DiscoveryPart;
 use hl_core::hip3::{self, AssetCtx, DiscoverOptions, Universe};
 use hl_core::px::{self, to_f64, Round};
 use hl_core::ratelimit::{rate_limit_class, ActionClass, ActionLimiter, RateLimitClass, Verdict};
@@ -210,6 +211,8 @@ const FLATTEN_FOLLOW_MS: u64 = 30_000;
 const STALE_SOCKET_MS: u64 = 5_000;
 /// ...and a book older than this is stale if the market evidently moved without it.
 const STALE_BOOK_MS: u64 = 5_000;
+/// How long after the start a market that has shown no book yet is waited for without a warning.
+const FIRST_DATA_GRACE_MS: u64 = 15_000;
 /// A followed market whose context and book have both been silent this long is stale too.
 const STALE_SILENT_MS: u64 = 15_000;
 /// Re-synchronization with the exchange (live): soon after a network error on an order, and as a
@@ -931,6 +934,9 @@ pub enum ApiRequest {
     XrayDossier(DossierParams),
     /// One alert on a watched account's next print.
     XrayAlertNext(AlertNextParams),
+    /// Top traders: the leaderboard's best by profit, their positions and changes (opt-in).
+    TopTradersView,
+    TopTradersConfig(TopTradersParams),
     /// The fills of a market over the last days: the exchange's list for the bound account merged
     /// with this session's (answered at once; see `core_fill_history.rs`).
     FillsHistory {
@@ -973,6 +979,17 @@ pub enum ApiRequest {
     },
     /// MCP: the portfolio's risk.
     McpRisk,
+    /// MCP: add a proposal to the queue, or read the status of one's own (never confirm one).
+    McpProposal(proposals_desk::McpProposalOp),
+    /// A KERF Script strategy started in Propose mode: ask the queue for an order, read what became
+    /// of its own proposals, take one back. Never confirms or rejects one.
+    ScriptProposal(proposals_desk::ScriptProposalOp),
+    /// The desk page's side of the proposal queue: confirm, reject, read, the limits. Only the
+    /// routes behind the browser session send it.
+    Proposal(proposals_desk::ProposalOp),
+    /// The desk page's side of the theme file (`core_theme.rs`): read it, look at it again after
+    /// the page wrote it. Only the routes behind the browser session send it.
+    Theme(theme_desk::ThemeOp),
     /// Keep the computer awake while this desk runs (and the screen on).
     KeepAwake {
         on: bool,
@@ -1038,6 +1055,10 @@ pub enum ApiRequest {
     },
     /// Where the market data recording is and what it holds.
     RecordInfo,
+    /// The size of the market data ring, taken up at once (see `recorder`).
+    RecordSize {
+        bytes: u64,
+    },
     /// The L2 recording of one market: its state, start and stop (see `core_l2`).
     L2(crate::l2rec::L2Op),
     /// Every saved account of this network read from the exchange (see `core_accounts`).
@@ -1547,6 +1568,16 @@ pub enum CoreMsg {
         request: hl_engines::xray::XrayRequest,
         answer: Result<Value, hl_engines::xray::ReadError>,
     },
+    /// The leaderboard file for Top traders was checked (or the check failed).
+    TopBoard(Result<hl_core::leaderboard::Outcome, hl_core::leaderboard::FetchError>),
+    /// The live fills of the top traders are waiting in their queue (`core_toplive.rs`): one
+    /// message for any number of frames, handled with the market data, never before the desk's own.
+    TopLive,
+    /// A read of a top trader's positions came back (or failed).
+    TopRead {
+        address: Address,
+        answer: Result<Value, hl_engines::xray::ReadError>,
+    },
     /// A read of an account's dossier came back (or failed).
     Dossier {
         address: Address,
@@ -1559,6 +1590,10 @@ pub enum CoreMsg {
     },
     Api(ApiRequest, oneshot::Sender<Result<Value, String>>),
     UniverseLoaded(Result<Universe, String>),
+    /// One part of the start's discovery of the markets (`core_discovery.rs`).
+    UniversePart(Box<DiscoveryPart>),
+    /// Every request of the start's discovery has been answered or has failed.
+    UniverseDone,
     Ctxs(Vec<(String, AssetCtx)>),
     /// The loaded dexes' metadata, read again (periodic refresh).
     MetaRefreshed(Vec<hip3::Market>),
@@ -1592,6 +1627,8 @@ pub enum CoreMsg {
         reply: Reply,
         words: String,
     },
+    /// A look at `kerf-theme.toml` came back (`core_theme.rs`).
+    Theme(Box<crate::theme::Probe>),
     Onboarding {
         agent_approved: Option<bool>,
         approved_tenths: Option<u64>,
@@ -1607,6 +1644,12 @@ pub enum CoreMsg {
     BuilderDropped {
         coin: String,
         reason: String,
+    },
+    /// An order that carried an `expiresAfter` was answered: refused for it, or not (`core_expiry.rs`).
+    ExpiryAnswer {
+        expired: bool,
+        coin: String,
+        message: String,
     },
     /// This machine's clock against the exchange's, in ms (positive: ours is ahead), with the
     /// round trip of the read it was taken from.
@@ -1641,6 +1684,8 @@ pub enum CoreMsg {
     LeverageUnread {
         coin: String,
         error: String,
+        /// the exchange answered HTTP 429 (the address is over its request weight)
+        rate_limited: bool,
     },
     /// The exchange answered an `updateLeverage`.
     LeverageDone {
@@ -2409,11 +2454,16 @@ pub fn spawn(
     core.cloid_tag = tag;
     core.quiet = crate::window::is_quiet();
     core.xray = xray_desk::XrayDesk::open(core.cfg.dir(), network);
+    core.top = top_desk::TopDesk::open(core.cfg.dir());
+    // this desk's account and connections count against what the exchange allows one address
+    core.top.live.join(network.ws_url(), user);
     core.tilt = tilt_desk::TiltDesk::open(
         core.cfg.dir(),
         tilt_desk::tilt_key(network, exec_mode == ExecMode::Paper, user),
     );
     core.rule_book = rules_desk::RulesDesk::open(core.cfg.dir());
+    core.proposals = proposals_desk::ProposalDesk::open(core.cfg.dir());
+    core.proposals_recover(now_ms());
     core.crash = crash_desk::CrashDesk::open(core.cfg.dir());
     core.flat = flatten_desk::FlattenDesk::open(core.cfg.dir());
     if let Some(note) = core.rule_book.note.clone() {
@@ -2430,7 +2480,11 @@ pub fn spawn(
     ));
     core.standing = crate::standing::StandingStore::open(standing);
     core.recording_dir = Some(recording.clone());
-    core.recorder = crate::recorder::Recorder::start(recording, now_ms());
+    core.recorder = crate::recorder::Recorder::start_with(
+        recording,
+        crate::recorder::Limits::for_ring(core.cfg.recording.ring_bytes(network)),
+        now_ms(),
+    );
     core.recorder.connection(core.ws_connected, now_ms());
     if let Some(problem) = core.standing.problem().map(str::to_string) {
         core.alert(AlertLevel::Critical, "", problem);
@@ -2493,6 +2547,7 @@ fn new_core(
     Core {
         builder: cfg.builder_config(),
         guard: Hip3Guard::new(cfg.guard.clone()),
+        theme: crate::theme::Watcher::new(cfg.dir()),
         cfg,
         network,
         exec_mode,
@@ -2507,6 +2562,7 @@ fn new_core(
         user,
         universe: Universe::default(),
         universe_error: None,
+        discovery: discovery_desk::Discovery::default(),
         ws,
         ws_coarse,
         ws_radar,
@@ -2520,6 +2576,12 @@ fn new_core(
         radar_bbo: HashSet::new(),
         radar_ctx: HashSet::new(),
         radar_dexs: HashSet::new(),
+        asset_ctxs_wait_ms: None,
+        asset_ctxs_seen: false,
+        asset_ctxs_missing: false,
+        ctx_extras_ms: HashMap::new(),
+        pac_seen: false,
+        pac_silent_noted: false,
         dex_layouts: HashMap::new(),
         last_radar_ms: 0,
         last_radar_streams_ms: 0,
@@ -2553,6 +2615,10 @@ fn new_core(
         agent_gone_ms: None,
         builder_dropped_ms: 0,
         selected: String::new(),
+        start_preferred: START_MARKETS.iter().map(|c| c.to_string()).collect(),
+        start_watch: start_market::StartWatch::Off,
+        start_watch_done: false,
+        start_grace_ms: START_BOOK_GRACE_MS,
         books: HashMap::new(),
         ctxs: HashMap::new(),
         mids: HashMap::new(),
@@ -2683,6 +2749,7 @@ fn new_core(
         leverage_changed_ms: HashMap::new(),
         leverage_known_ms: HashMap::new(),
         leverage_ask: HashMap::new(),
+        leverage_retry: HashMap::new(),
         closed_oids: HashMap::new(),
         cancel_oids: HashMap::new(),
         cancel_watch: Vec::new(),
@@ -2697,10 +2764,12 @@ fn new_core(
         reference: reference_desk::RefDesk::default(),
         perp_pulse: pulse_desk::PulseDesk::default(),
         xray: xray_desk::XrayDesk::in_memory(network),
+        top: top_desk::TopDesk::in_memory(),
         dossiers: dossier_desk::DossierDesk::default(),
         fills_desk: fill_history_desk::HistoryDesk::default(),
         chase_exits: HashSet::new(),
         tilt: tilt_desk::TiltDesk::in_memory(),
+        proposals: proposals_desk::ProposalDesk::in_memory(),
         tilt_bypass: false,
         micro: micro_desk::MicroDesk::default(),
         rule_book: rules_desk::RulesDesk::in_memory(),
@@ -2743,6 +2812,7 @@ fn new_core(
         copy_tx: broadcast::channel(copy_desk::COPY_FILLS).0,
         incoming_start_position: None,
         copy_book: copy_desk::CopyBook::default(),
+        expiry: expiry_desk::ExpiryState::default(),
     }
 }
 
@@ -2782,6 +2852,8 @@ struct Core {
 
     universe: Universe,
     universe_error: Option<String>,
+    /// how far the start's discovery of the markets has come (`core_discovery.rs`)
+    discovery: discovery_desk::Discovery,
     ws: WsClient,
     /// Second connection for price-aggregated books (the guard's depth sensor). A separate
     /// socket is needed because book messages do not say which aggregation they belong to.
@@ -2796,7 +2868,21 @@ struct Core {
     radar_l2: HashSet<String>,
     radar_bbo: HashSet<String>,
     radar_ctx: HashSet<String>,
+    /// the dexes whose optional `assetCtxs` stream (premium and impact prices only) is asked for
     radar_dexs: HashSet<String>,
+    /// since when that stream is awaited without a frame (`None`: not asked, or it answered)
+    asset_ctxs_wait_ms: Option<u64>,
+    /// it has answered on this connection of the radar
+    asset_ctxs_seen: bool,
+    /// it did not answer and the log said so, once (`core_feed.rs`)
+    asset_ctxs_missing: bool,
+    /// when each market's premium and impact prices were last read from a source that has them (the
+    /// per-market stream, a REST read): the `pac` stream carries none (`core_feed.rs`)
+    ctx_extras_ms: HashMap<String, u64>,
+    /// the `pac` stream has answered on this connection of the radar
+    pac_seen: bool,
+    /// the silence of the `pac` stream was said in the log (once, until it speaks again)
+    pac_silent_noted: bool,
     /// coin names of each dex in universe order, to decode the positional `assetCtxs` stream
     dex_layouts: HashMap<String, Vec<String>>,
     last_radar_ms: u64,
@@ -2856,6 +2942,13 @@ struct Core {
     builder_dropped_ms: u64,
 
     selected: String,
+    /// the markets a desk comes up on without a choice, best first (`core_start_market.rs`)
+    start_preferred: Vec<String>,
+    /// the watch over the market picked by default, and whether it was started (once per core)
+    start_watch: start_market::StartWatch,
+    start_watch_done: bool,
+    /// how long after its first frame the start market's book is judged
+    start_grace_ms: u64,
     books: HashMap<String, L2Book>,
     ctxs: HashMap<String, AssetCtx>,
     mids: HashMap<String, f64>,
@@ -3073,6 +3166,8 @@ struct Core {
     /// Live: the last read a carry asked for, by perp: when it was sent, and why it failed if it
     /// did (`None`: answered, or no answer yet).
     leverage_ask: HashMap<String, (u64, Option<String>)>,
+    /// Live: how the reads of `leverage_ask` back off while the exchange does not answer.
+    leverage_retry: HashMap<String, spot_desk::LeverageRetry>,
     /// Orders the order stream reported closed, and when: a re-sync answer requested before that
     /// moment still lists them. Kept until a re-sync requested after the close has been applied
     /// (bounded by `CLOSED_OIDS_KEEP_MS` and `MAX_CLOSED_OIDS`).
@@ -3126,12 +3221,18 @@ struct Core {
     /// the same perp on Binance, Bybit and OKX (opt-in, see `core_pulse.rs`)
     perp_pulse: pulse_desk::PulseDesk,
     xray: xray_desk::XrayDesk,
+    /// the best traders of the public leaderboard (opt-in, see `core_toptraders.rs`)
+    top: top_desk::TopDesk,
     /// dossiers of accounts clicked in X-Ray (see `core_dossier.rs`)
     dossiers: dossier_desk::DossierDesk,
     /// the account's fills of the last days, read off the trading thread (see `core_fill_history.rs`)
     fills_desk: fill_history_desk::HistoryDesk,
     /// Tilt Guard: the day's loss limit, the losing streak's cooldown (see `core_tilt.rs`)
     tilt: tilt_desk::TiltDesk,
+    /// what agents proposed and what became of it (`core_proposals.rs`)
+    proposals: proposals_desk::ProposalDesk,
+    /// `kerf-theme.toml` next to the config: what the desk shows of it (`core_theme.rs`)
+    theme: crate::theme::Watcher,
     /// set while the desk re-places an order it already had (a moved grid): not a new entry
     tilt_bypass: bool,
     micro: micro_desk::MicroDesk,
@@ -3215,6 +3316,8 @@ struct Core {
     /// (v1.2.2) what a follower desk knows of its position beyond the account snapshot, and the
     /// copied closes it still owes
     copy_book: copy_desk::CopyBook,
+    /// (v1.2.3) the exchange's clock as its frames show it, and how `expiresAfter` has fared
+    expiry: expiry_desk::ExpiryState,
 }
 
 /// FLATTEN ALL after the press: the sweeps still to come, and the markets left to pairs that were
@@ -3348,6 +3451,7 @@ impl Core {
         }
         // tasks stopped by QUIT ENGINE end within the last second: written before the core goes
         self.journal_finished_tasks(now_ms());
+        self.proposals_stop(now_ms());
         self.funding_flush();
         // the core after this one in the process takes the markets as this one leaves them (a
         // fee tier or a lot size read since the discovery included), under the discovery's time
@@ -3401,6 +3505,9 @@ impl Core {
         }
         // Marks and mids of every market on every dex, about once a second, in one stream.
         self.ws_radar.subscribe(Subscription::FastAssetCtxs);
+        // The contexts of every market on every dex - mark, oracle, funding, open interest, volume -
+        // in one documented stream: a snapshot, then what changed every few seconds (`core_feed.rs`).
+        self.ws_radar.subscribe(Subscription::Pac);
         // The beacon of the trading socket: BTC's best bid / offer, a stream of small frames that
         // never rests on a live exchange, so its silence behind live pongs is a stalled feed and
         // not a quiet pair (`core_panic.rs`). Never `allMids` here: its 26 KB frames would stand
@@ -3423,17 +3530,14 @@ impl Core {
             }
         }
         let (client, tx) = (self.client.clone(), self.tx.clone());
-        let options = DiscoverOptions {
-            featured_dexs: self.cfg.featured_dexs.clone(),
-            load_all_up_to: 16,
-            user: self.user,
-        };
         // What the core before this one in the process read moments ago (the LIVE lock was opened
         // or closed, a setting restarted the core) is not asked for again: see `core_handover`.
         let now = now_ms();
         let key = self.handover_key();
         let markets = handover::markets(&key, now);
         let discover = markets.is_none();
+        // The clock is read beside the markets, not before them: the first prices wait for the
+        // main dex alone (`core_discovery.rs`).
         tokio::spawn(async move {
             if let Ok(rtt) = client.ping().await {
                 let _ = tx.send(CoreMsg::ApiPing(rtt));
@@ -3442,11 +3546,10 @@ impl Core {
             if let Ok((skew_ms, rtt_ms)) = client.clock_skew().await {
                 let _ = tx.send(CoreMsg::ClockSkew { skew_ms, rtt_ms });
             }
-            if discover {
-                let result = spot_desk::discover_markets(&client, &options).await;
-                let _ = tx.send(CoreMsg::UniverseLoaded(result));
-            }
         });
+        if discover {
+            self.spawn_discovery(Duration::ZERO);
+        }
         let (agent, builder) = self.onboarding_asked_for();
         match handover::onboarding(&key, agent, builder, now) {
             Some((read, read_ms)) => {
@@ -3515,6 +3618,9 @@ impl Core {
             CoreMsg::Pulse(event) => self.on_pulse(event),
             CoreMsg::Leader(event) => self.on_leader(event),
             CoreMsg::Xray { request, answer } => self.on_xray_answer(request, answer),
+            CoreMsg::TopBoard(result) => self.on_top_board(result),
+            CoreMsg::TopRead { address, answer } => self.on_top_read(address, answer),
+            CoreMsg::TopLive => self.on_top_live(),
             CoreMsg::Dossier { address, part } => self.on_dossier_part(address, part),
             CoreMsg::FillHistory { account, read } => self.on_fill_history(account, read),
             // What needs a perp is refused on a spot pair before anything starts.
@@ -3598,6 +3704,7 @@ impl Core {
                 if let Some(ask) = self.leverage_ask.get_mut(&coin) {
                     ask.1 = None;
                 }
+                self.leverage_retry.remove(&coin);
                 // A read sent before the last confirmed change still shows the old leverage; so
                 // does one sent before the read the desk already holds.
                 if self
@@ -3613,7 +3720,15 @@ impl Core {
                     self.leverage.insert(coin, setting);
                 }
             }
-            CoreMsg::LeverageUnread { coin, error } => {
+            CoreMsg::LeverageUnread {
+                coin,
+                error,
+                rate_limited,
+            } => {
+                self.leverage_retry
+                    .entry(coin.clone())
+                    .or_default()
+                    .rate_limited = rate_limited;
                 self.leverage_ask.entry(coin).or_insert((now_ms(), None)).1 = Some(error);
             }
             CoreMsg::LeverageDone {
@@ -3676,18 +3791,12 @@ impl Core {
                     format!("market discovery failed: {error}"),
                 );
                 // Try again shortly.
-                let (client, tx) = (self.client.clone(), self.tx.clone());
-                let options = DiscoverOptions {
-                    featured_dexs: self.cfg.featured_dexs.clone(),
-                    load_all_up_to: 16,
-                    user: self.user,
-                };
-                tokio::spawn(async move {
-                    tokio::time::sleep(Duration::from_secs(5)).await;
-                    let result = spot_desk::discover_markets(&client, &options).await;
-                    let _ = tx.send(CoreMsg::UniverseLoaded(result));
-                });
+                if !self.offline {
+                    self.spawn_discovery(Duration::from_secs(5));
+                }
             }
+            CoreMsg::UniversePart(part) => self.on_universe_part(*part),
+            CoreMsg::UniverseDone => self.on_universe_done(),
             CoreMsg::MetaRefreshed(markets) => self.on_meta_refreshed(markets),
             CoreMsg::MarketsRefreshed { result, reply } => self.on_markets_refreshed(result, reply),
             CoreMsg::UserFees(fees) => self.on_user_fees(fees),
@@ -3713,6 +3822,7 @@ impl Core {
                     if let Some(market) = self.universe.get_mut(&coin) {
                         market.ctx = Some(ctx);
                     }
+                    self.ctx_extras_ms.insert(coin.clone(), now);
                     self.radar.on_ctx(&coin, &ctx, false, now);
                 }
                 self.markets_dirty = true;
@@ -3720,6 +3830,7 @@ impl Core {
             CoreMsg::Account(update) => self.on_account(update),
             CoreMsg::FeeTier { result, reply } => self.on_fee_tier(result, reply),
             CoreMsg::FeeTierRefused { reply, words } => self.on_fee_tier_refused(reply, words),
+            CoreMsg::Theme(probe) => self.on_theme_probe(*probe, now_ms()),
             CoreMsg::Onboarding {
                 agent_approved,
                 approved_tenths,
@@ -3786,6 +3897,11 @@ impl Core {
             }
             CoreMsg::BuilderDropped { coin, reason } => self.on_builder_dropped(&coin, reason),
             CoreMsg::ClockSkew { skew_ms, rtt_ms } => self.on_clock_skew(skew_ms, rtt_ms),
+            CoreMsg::ExpiryAnswer {
+                expired,
+                coin,
+                message,
+            } => self.on_expiry_answer(expired, &coin, &message),
             CoreMsg::DmsAck {
                 until,
                 error,
@@ -3867,6 +3983,10 @@ impl Core {
         );
         self.universe = universe;
         self.markets_read_ms = read_ms;
+        // the discovery read the premium and the impact prices with the rest of each context
+        for market in self.universe.markets.iter().filter(|m| m.ctx.is_some()) {
+            self.ctx_extras_ms.insert(market.coin.clone(), read_ms);
+        }
         self.last_meta_ms = self.last_meta_ms.min(read_ms);
         self.last_fees_ms = self.last_fees_ms.min(read_ms);
         if self.universe.user_fees_known {
@@ -3876,25 +3996,14 @@ impl Core {
         self.universe.carry_link_by_ticker = !self.network.is_mainnet();
         self.universe.link_carry();
         self.universe_error = None;
+        // a discovery still on its way (the start's, read in parts) has nothing left to add
+        self.discovery_taken_whole();
         self.rebuild_radar();
         self.restore_entries(now_ms());
         self.restore_icebergs(now_ms());
         self.restore_alerts();
-        if self.selected.is_empty() || self.universe.get(&self.selected).is_none() {
-            let preferred = ["xyz:NVDA", "xyz:XYZ100", "BTC", "ETH"];
-            let fallback = self
-                .universe
-                .markets
-                .first()
-                .map(|m| m.coin.clone())
-                .unwrap_or_default();
-            self.selected = preferred
-                .iter()
-                .find(|c| self.universe.get(c).is_some_and(|m| !m.is_delisted))
-                .map(|c| c.to_string())
-                .unwrap_or(fallback);
-        }
-        self.tape.follow(&self.selected);
+        // (a dead market is traded for BTC once, a few seconds in: `core_start_market.rs`)
+        self.pick_start_market();
         self.resync_subscriptions();
         // Live: the exchange's view of the account (orders, recent fills) before anything else -
         // this also clears what an earlier session may have left behind.
@@ -3950,12 +4059,16 @@ impl Core {
             .iter()
             .map(|dex| (dex.clone(), self.universe.dex_layout(dex)))
             .collect();
-        // One context stream per dex that still lists something (about every 20 s each).
+        // The one optional enrichment: the `assetCtxs` stream of every dex that still lists
+        // something (about every 20 s) carries the premium and the impact prices `pac` has not.
+        // Only those are taken from it; nothing waits for it (`core_feed.rs`).
         let live: HashSet<String> = self.universe.live_dexs().into_iter().collect();
+        let mut asked = false;
         for dex in live.difference(&self.radar_dexs) {
             self.ws_radar.subscribe(Subscription::AssetCtxs {
                 dex: (!dex.is_empty()).then(|| dex.clone()),
             });
+            asked = true;
         }
         for dex in self.radar_dexs.difference(&live) {
             self.ws_radar.unsubscribe(Subscription::AssetCtxs {
@@ -3963,6 +4076,9 @@ impl Core {
             });
         }
         self.radar_dexs = live;
+        if asked && !self.asset_ctxs_seen {
+            self.expect_asset_ctxs(now);
+        }
         self.last_radar_streams_ms = 0; // choose the radar's per-market streams on the next tick
         tracing::info!(
             "radar: {} markets, {} cross-deployer groups",
@@ -4034,7 +4150,12 @@ impl Core {
     fn on_ws_radar(&mut self, event: WsEvent) {
         let now = now_ms();
         match event {
-            WsEvent::Connected => self.radar_connected = true,
+            WsEvent::Connected => {
+                self.radar_connected = true;
+                // the subscriptions are replayed: the optional stream is awaited again
+                self.asset_ctxs_seen = false;
+                self.expect_asset_ctxs(now);
+            }
             WsEvent::Disconnected(reason) => {
                 self.radar_connected = false;
                 // Book streams only speak on change: without the connection nothing says a
@@ -4060,24 +4181,14 @@ impl Core {
                     }
                 }
             }
-            WsEvent::DexCtxs { dex, ctxs } => {
-                let Some(layout) = self.dex_layouts.get(&dex) else {
-                    return;
-                };
-                for (coin, ctx) in layout.iter().zip(ctxs.iter()) {
-                    let Some(ctx) = ctx else { continue };
-                    if let Some(market) = self.universe.get_mut(coin) {
-                        market.ctx = Some(*ctx);
-                    }
-                    self.radar.on_ctx(coin, ctx, false, now);
-                }
-                self.last_dex_ctx_ms = now;
-                self.markets_dirty = true;
-            }
+            WsEvent::PacCtxs { dexes, snapshot } => self.on_pac_ctxs(dexes, snapshot, now),
+            // the optional stream: only its premium and impact prices are used (`core_feed.rs`)
+            WsEvent::DexCtxs { dex, ctxs } => self.on_asset_ctxs(&dex, &ctxs, now),
             WsEvent::AssetCtx { coin, ctx } => {
                 if let Some(market) = self.universe.get_mut(&coin) {
                     market.ctx = Some(ctx);
                 }
+                self.ctx_extras_ms.insert(coin.clone(), now);
                 self.radar.on_ctx(&coin, &ctx, true, now);
             }
             WsEvent::Book(book) => {
@@ -4427,6 +4538,10 @@ impl Core {
     fn on_ws(&mut self, event: WsEvent) {
         let now = now_ms();
         self.last_ws_rx_ms = now;
+        // the exchange stamps its frames with its own clock: what an expiry is measured in
+        if let WsEvent::Book(book) = &event {
+            self.expiry.sample(book.time_ms, now);
+        }
         // The beacon: a frame of BTC's book on this socket says the exchange's fan-out is alive.
         // On a desk that follows BTC for no other reason it says nothing else and stops here:
         // no book kept, no engine fed, nothing counted for Crash Mode.
@@ -4495,6 +4610,7 @@ impl Core {
             }
             WsEvent::Book(book) => {
                 upsert(&mut self.book_rx, &book.coin, now);
+                self.start_watch_book(&book.coin, now);
                 self.recorder.book(&book, now);
                 // the L2 recording keeps every update of its market, an `l2Book` or a `bbo` (both
                 // arrive here as a book), as `kerf record` does: until 1.2.2 only the book held
@@ -4560,6 +4676,7 @@ impl Core {
                 );
                 self.ctx_rx.insert(coin.clone(), now);
                 self.ctxs.insert(coin.clone(), ctx);
+                self.ctx_extras_ms.insert(coin.clone(), now);
                 let commands = self.guard.on_ctx(&coin, ctx.mark_px, ctx.oracle_px, now);
                 self.run_guard(commands);
                 self.ensure_coarse_sub(&coin);
@@ -4626,7 +4743,7 @@ impl Core {
                 }
             }
             // Market-wide context streams live on the radar connection.
-            WsEvent::DexCtxs { .. } | WsEvent::FastCtxs(_) => {}
+            WsEvent::DexCtxs { .. } | WsEvent::FastCtxs(_) | WsEvent::PacCtxs { .. } => {}
             WsEvent::Candle {
                 coin,
                 interval,
@@ -4822,6 +4939,8 @@ impl Core {
                 self.last_account_ms = 0; // positions may have changed: refresh soon
             }
             WsEvent::UserFundings { fundings, .. } => self.funding_on_stream(fundings),
+            // only the watch connection of Top traders makes these, and its frames go elsewhere
+            WsEvent::Watch(_) => {}
         }
     }
 
@@ -5175,6 +5294,7 @@ impl Core {
             ExecMode::Live => self.incoming_closed_pnl.take(),
             ExecMode::Paper => Some(self.journal_pnl.on_fill(&fill.coin, fill.is_buy, sz, px)),
         };
+        self.proposal_on_fill(fill, &owner, realized);
         self.tilt_fill(fill, realized, at);
         self.day_ledger_fill(fill, realized, at);
         // what the order was sent at (taker orders) and its trigger (stops), for the audit
@@ -5266,6 +5386,7 @@ impl Core {
         if let Some(journal) = self.journal.as_mut() {
             journal.append_markout(result.id, result.horizon_s, result.bps, result.usd);
         }
+        self.proposal_on_markout(result);
         self.ext_event("markout", serde_json::to_value(result).unwrap_or_default());
     }
 
@@ -5420,8 +5541,11 @@ impl Core {
         self.ladder_moves_tick(now);
         self.tilt_tick(now);
         self.xray_tick(now);
+        self.top_tick(now);
         self.dossier_tick(now);
         self.rules_tick(now);
+        self.proposals_tick(now);
+        self.theme_tick(now);
         let ids: Vec<u32> = self.brackets.keys().copied().collect();
         for id in ids {
             let commands = self
@@ -5440,6 +5564,8 @@ impl Core {
         self.poll_markouts(now);
         if now.saturating_sub(self.last_second_ms) >= SECOND_MS {
             self.last_second_ms = now;
+            self.start_market_tick(now);
+            self.asset_ctxs_tick(now);
             self.ext_tick(now);
             self.feed_funding_guards(now);
             self.feed_peer_oracles(now);
@@ -5517,6 +5643,7 @@ impl Core {
             self.request_resync_working("network error on an order");
         }
         self.cancel_watch_tick(now);
+        self.keep_selected_leverage_read(now);
         self.copy_tick(now);
         if self.flatten.is_some() {
             self.flatten_tick(now);
@@ -5545,11 +5672,10 @@ impl Core {
             self.last_radar_streams_ms = now;
             self.refresh_radar_streams(now);
         }
-        if self.markets_dirty
-            && now.saturating_sub(self.last_markets_ms) >= self.crash.gap(MARKETS_EVERY_MS)
-        {
+        if self.markets_push_due(now) {
             self.push_markets();
         }
+        self.discovery_tick(now);
         if now.saturating_sub(self.last_resync_ms) >= 1_000 {
             self.last_resync_ms = now;
             self.learn_from_engines();
@@ -5596,6 +5722,7 @@ impl Core {
             && now.saturating_sub(self.last_ctx_ms) >= CTX_REFRESH_EVERY_MS
         {
             self.last_ctx_ms = now;
+            self.note_pac_silent();
             self.refresh_ctxs();
         }
         // (one request per dex: it waits while the minute is heavy, see `v120::IP_SOFT_CEILING`)
@@ -5865,6 +5992,13 @@ impl Core {
     }
 
     fn exec(&mut self, owner: Owner, cmd: ExecCmd) {
+        // The order check comes first: a price or a size that is not above zero (a missing or
+        // non-finite number reads as zero) is refused here, before the price corridor could
+        // turn it into an order, before the rate guard counts it, before anything is noted.
+        if let Some(message) = self.bad_order_number(&cmd) {
+            self.refuse_bad_number(owner, &cmd, message);
+            return;
+        }
         let decide_us = self.origin.map(|at| at.elapsed().as_micros() as u64);
         // Every IOC is priced inside the exchange's price corridor before anything else sees it.
         let (cmd, band_asked) = self.band_gate(cmd);
@@ -6218,6 +6352,12 @@ impl Core {
                 }
                 // an IOC is remembered until its answer: refused for its price, it goes again
                 self.band_note_sent(owner, &cmd);
+                // an ordinary placement carries an expiry in the exchange's time (`core_expiry.rs`)
+                let expires_after = self.expires_after_for(owner, &cmd, now_ms());
+                let expiry_s = self.cfg.expires_after_s;
+                if expires_after.is_some() {
+                    self.expiry.sent += 1;
+                }
                 let vault = self.vault;
                 let (client, tx) = (self.client.clone(), self.tx.clone());
                 let is_cancel = cmd.is_cancel();
@@ -6249,7 +6389,11 @@ impl Core {
                         }
                         other => ExecResult::rejected(format!("unexpected status: {other:?}")),
                     };
-                    let mut answer = client.exchange_for(&agent, &action, vault.as_ref()).await;
+                    let mut answer = client
+                        .exchange_for_expiring(&agent, &action, vault.as_ref(), expires_after)
+                        .await;
+                    // an answer of the exchange's (not a lost one, not a 429): what an expiry is judged by
+                    let heard = matches!(answer, Ok(_) | Err(hl_core::Error::Exchange(_)));
                     // The emergency path: a close the exchange refused for its builder code (the
                     // approval revoked, a fee cap, a market that takes none) goes again at once
                     // without the code. Only what cannot add exposure has such a copy.
@@ -6308,6 +6452,24 @@ impl Core {
                                 ..Default::default()
                             },
                         ),
+                    };
+                    // an order that carried an expiry: refused for it (in the desk's own words), or not
+                    let result = if expires_after.is_some() {
+                        let (result, expired) = expiry_desk::relabel(result, expiry_s);
+                        if heard {
+                            let message = match &result {
+                                ExecResult::Rejected { message, .. } if expired => message.clone(),
+                                _ => String::new(),
+                            };
+                            let _ = tx.send(CoreMsg::ExpiryAnswer {
+                                expired,
+                                coin: coin.clone(),
+                                message,
+                            });
+                        }
+                        result
+                    } else {
+                        result
                     };
                     let _ = tx.send(CoreMsg::Exec(ExecDone {
                         owner,
@@ -6469,6 +6631,11 @@ impl Core {
     /// The exchange's clock against ours, read once at the start.
     fn on_clock_skew(&mut self, skew_ms: i64, rtt_ms: f64) {
         self.clock_skew_ms = Some(skew_ms);
+        // (a read slower than a second measures the network: not used for an expiry)
+        if rtt_ms < 1_000.0 {
+            self.expiry
+                .sample((now_ms() as i64 - skew_ms) as u64, now_ms());
+        }
         // a read slower than the limit itself measures the network, not the clock
         if skew_ms.abs() > CLOCK_SKEW_WARN_MS && rtt_ms < CLOCK_SKEW_WARN_MS as f64 {
             let text = format!(
@@ -6572,6 +6739,8 @@ impl Core {
                 ..
             } => {}
             ExecResult::Rejected { message, .. } if message.starts_with(RATE_GUARD) => {}
+            // refused here, never sent: says nothing of the exchange's limits
+            ExecResult::Rejected { message, .. } if message.starts_with(ORDER_CHECK) => {}
             _ => self.limiter.on_accepted(now),
         }
         let (ok, result_text) = match &done.result {
@@ -6917,6 +7086,9 @@ impl Core {
             return;
         }
         self.seen_tids.insert(fill.tid);
+        // The randomized tests keep the exact fills the core is given (the journal holds floats).
+        #[cfg(test)]
+        fuzz_tests::observe_fill(&fill);
         if self.exec_mode == ExecMode::Live {
             self.fill_window.insert(fill.tid, fill.time_ms);
         }
@@ -7304,15 +7476,32 @@ impl Core {
         }
         let changed: Vec<String> = stale.symmetric_difference(&self.stale).cloned().collect();
         for coin in stale.difference(&self.stale) {
-            tracing::warn!(
-                "{}: market data stale - passive engines paused",
-                self.display_name(coin)
-            );
+            if self.waiting_for_first_data(coin, now) {
+                // a start, not a loss: the market has shown no book yet. The engines wait for it all the same.
+                tracing::info!(
+                    "{}: waiting for its first market data - passive engines wait",
+                    self.display_name(coin)
+                );
+            } else {
+                tracing::warn!(
+                    "{}: market data stale - passive engines paused",
+                    self.display_name(coin)
+                );
+            }
         }
         self.stale = stale;
         for coin in changed {
             self.apply_pause(&coin);
         }
+    }
+
+    /// A market that has never shown a book, in the first seconds after the core started, is a
+    /// market that is still loading, not one that lost its data: its pause is said at INFO. A market
+    /// that HAD a book and lost it, or one that stays silent past [`FIRST_DATA_GRACE_MS`], is the
+    /// warning it always was.
+    fn waiting_for_first_data(&self, coin: &str, now: u64) -> bool {
+        !self.book_rx.contains_key(coin)
+            && now.saturating_sub(self.started_ms) <= FIRST_DATA_GRACE_MS
     }
 
     fn apply_pause(&mut self, coin: &str) {
@@ -8840,6 +9029,13 @@ impl Core {
             known.margin_mode = market.margin_mode;
             known.is_delisted = market.is_delisted;
             known.max_leverage = market.max_leverage;
+            // This read has the whole context, the premium and the impact prices too: the one source
+            // of them besides the per-market stream (the `pac` stream has none).
+            if let Some(ctx) = market.ctx {
+                known.ctx = Some(ctx);
+                self.ctx_extras_ms.insert(market.coin.clone(), now_ms());
+                self.radar.on_ctx(&market.coin, &ctx, false, now_ms());
+            }
             // false for a market the radar does not list (spot, delisted): nothing to update
             self.radar.update_market(RadarMarket {
                 coin: known.coin.clone(),
@@ -9639,14 +9835,45 @@ impl Core {
             .universe
             .get(&params.coin)
             .ok_or_else(|| format!("unknown market {}", params.coin))?;
-        // Without an explicit leverage, the market's own setting (the account's, or this paper
-        // session's after a change in the asset header).
-        let set = |coin: &str| f64::from(self.leverage_of(coin).0.value);
-        let leverage_of = |max: u32, asked: Option<f64>, set: f64| {
-            asked
-                .filter(|l| *l > 0.0)
-                .unwrap_or(set)
-                .min(max.max(1) as f64)
+        // Without an explicit leverage, the market's own setting (the account's as the exchange
+        // named it, or this paper session's after a change in the asset header). LIVE, before the
+        // exchange has named it, the margin is not estimated (`core_margin.rs`): the size does not
+        // depend on it. Answers the leverage to count at, and why there is none yet.
+        let now = now_ms();
+        let unread: std::cell::RefCell<Vec<String>> = Default::default();
+        let source = std::cell::Cell::new(if params.leverage.is_some_and(|l| l > 0.0) {
+            "typed"
+        } else if self.exec_mode == ExecMode::Paper {
+            "paper"
+        } else {
+            "account"
+        });
+        let leverage_for = |coin: &str, max: u32| -> f64 {
+            let ceiling = max.max(1) as f64;
+            if let Some(typed) = params.leverage.filter(|l| *l > 0.0) {
+                return typed.min(ceiling);
+            }
+            match self.account_leverage(coin, now) {
+                Ok((setting, _)) => f64::from(setting.value).min(ceiling),
+                Err(why) => {
+                    unread.borrow_mut().push(why);
+                    source.set("unread");
+                    ceiling
+                }
+            }
+        };
+        // the answer, with the margin taken out when it was counted at a guess
+        let answer = |result: Result<Value, String>| -> Result<Value, String> {
+            let mut value = result?;
+            value["leverage_source"] = json!(source.get());
+            if let Some(why) = unread.borrow().first() {
+                value["margin_usd"] = Value::Null;
+                if value.get("leverage").is_some() {
+                    value["leverage"] = Value::Null;
+                }
+                value["leverage_unread"] = json!(why);
+            }
+            Ok(value)
         };
         let builder_a = self.fee_stamp(&params.coin).rate();
         if let Some(leg_b) = params.leg_b.as_deref().filter(|b| !b.is_empty()) {
@@ -9660,10 +9887,10 @@ impl Core {
                 beta: params.beta.unwrap_or(1.0),
                 exit_fee_a: market.fees.taker + builder_a,
                 exit_fee_b: market_b.fees.taker + self.fee_stamp(leg_b).rate(),
-                leverage_a: leverage_of(market.max_leverage, params.leverage, set(&params.coin)),
-                leverage_b: leverage_of(market_b.max_leverage, params.leverage, set(leg_b)),
+                leverage_a: leverage_for(&params.coin, market.max_leverage),
+                leverage_b: leverage_for(leg_b, market_b.max_leverage),
             })?;
-            return serde_json::to_value(result).map_err(|e| e.to_string());
+            return answer(serde_json::to_value(result).map_err(|e| e.to_string()));
         }
         let price = self
             .mid_of(&params.coin)
@@ -9679,11 +9906,11 @@ impl Core {
             stop_pct: params.stop_pct,
             price,
             sz_decimals: market.sz_decimals,
-            leverage: leverage_of(market.max_leverage, params.leverage, set(&params.coin)),
+            leverage: leverage_for(&params.coin, market.max_leverage),
             entry_fee: entry,
             exit_fee: market.fees.taker + builder_a,
         })?;
-        serde_json::to_value(result).map_err(|e| e.to_string())
+        answer(serde_json::to_value(result).map_err(|e| e.to_string()))
     }
 
     /// CANCEL ALL: every engine stops quoting and pulls its own orders (so its bookkeeping stays
@@ -10363,6 +10590,23 @@ impl Core {
         }
     }
 
+    /// Brings the feeds and the page to `self.selected`, which was just set.
+    fn apply_selection(&mut self, now: u64) {
+        self.resync_subscriptions();
+        if let Some(book) = self.books.get(&self.selected).cloned() {
+            self.push_book(&book);
+        }
+        self.tape.follow(&self.selected);
+        let tape = self.tape.init_message(now);
+        self.push(tape);
+        self.xray_push(now, true);
+        self.top_push(now, true);
+        // Live: the account's leverage on this market, as the exchange has it.
+        self.read_leverage(&self.selected.clone());
+        self.push_pulse_init();
+        self.state_dirty = true;
+    }
+
     fn on_api(&mut self, request: ApiRequest) -> Result<Value, String> {
         let now = now_ms();
         match request {
@@ -10370,19 +10614,10 @@ impl Core {
                 if self.universe.get(&coin).is_none() {
                     return Err(format!("unknown market {coin}"));
                 }
+                // a market picked by hand is never traded away for the start market's sake
+                self.end_start_watch();
                 self.selected = coin;
-                self.resync_subscriptions();
-                if let Some(book) = self.books.get(&self.selected).cloned() {
-                    self.push_book(&book);
-                }
-                self.tape.follow(&self.selected);
-                let tape = self.tape.init_message(now);
-                self.push(tape);
-                self.xray_push(now, true);
-                // Live: the account's leverage on this market, as the exchange has it.
-                self.read_leverage(&self.selected.clone());
-                self.push_pulse_init();
-                self.state_dirty = true;
+                self.apply_selection(now);
                 Ok(json!({ "selected": self.selected }))
             }
             ApiRequest::ChaseStart(params) if params.split => self.router_start(&params, now),
@@ -10483,6 +10718,10 @@ impl Core {
                     commands.extend(chase.on_book(book, now));
                 }
                 self.chases.insert(id, chase);
+                // The randomized tests tell an exit on a spot market (which has no reduce-only
+                // order) from an entry by how it was started.
+                #[cfg(test)]
+                fuzz_tests::observe_chase_start(id, params.reduce_only);
                 self.resync_subscriptions();
                 self.run_cmds(Owner::Chase(id), commands);
                 Ok(json!({ "id": id }))
@@ -10600,10 +10839,28 @@ impl Core {
             ApiRequest::IcebergCancel { id } => self.iceberg_cancel(id, now),
             ApiRequest::Reverse(params) => self.reverse_start(&params, now),
             ApiRequest::ChaseClose(params) => self.chase_close_start(&params),
-            ApiRequest::OrderPlan(params) => self.order_plan(&params),
+            ApiRequest::OrderPlan(params) => {
+                // the margin of the plan is counted at the account's leverage on that market
+                if params.leverage.is_none() {
+                    self.leverage_wanted(&params.coin, now);
+                }
+                self.order_plan(&params)
+            }
             ApiRequest::PositionsBulk(params) => self.bulk_positions(&params),
             ApiRequest::Stress { shocks_pct } => self.stress_test(shocks_pct.as_deref()),
-            ApiRequest::RecordInfo => Ok(json!(self.recorder.status())),
+            ApiRequest::RecordInfo => {
+                let mut status = json!(self.recorder.status());
+                status["network"] = json!(self.network.to_string());
+                Ok(status)
+            }
+            ApiRequest::RecordSize { bytes } => {
+                self.cfg.recording.set(self.network, bytes);
+                self.recorder.set_ring_bytes(bytes);
+                self.state_dirty = true;
+                let mut status = json!(self.recorder.status());
+                status["network"] = json!(self.network.to_string());
+                Ok(status)
+            }
             ApiRequest::L2(op) => self.l2_request(op, now),
             ApiRequest::XrayView => Ok(self.xray_view(now)),
             ApiRequest::XrayConfig(config) => self.xray_configure(config),
@@ -10611,6 +10868,8 @@ impl Core {
             ApiRequest::XrayDossier(params) => self.dossier_ask(&params),
             ApiRequest::FillsHistory { coin } => self.fill_history(&coin),
             ApiRequest::XrayAlertNext(params) => self.xray_alert_next(&params),
+            ApiRequest::TopTradersView => Ok(self.top_view(now)),
+            ApiRequest::TopTradersConfig(params) => self.top_configure(params),
             ApiRequest::ChaseExit(params) => self.chase_exit_start(&params),
             ApiRequest::MarketOrder(params) => self.market_order(&params, now),
             ApiRequest::CancelLast { coin } => self.cancel_last(coin.as_deref(), now),
@@ -10632,6 +10891,10 @@ impl Core {
                 min_usd,
             } => self.mcp_whales(coin, limit, min_usd),
             ApiRequest::McpRisk => self.mcp_risk(),
+            ApiRequest::McpProposal(op) => self.proposals_mcp(op, now),
+            ApiRequest::ScriptProposal(op) => self.proposals_script(op, now),
+            ApiRequest::Proposal(op) => self.proposals_desk_op(op, now),
+            ApiRequest::Theme(op) => self.theme_op(op),
             ApiRequest::KeepAwake { on, display } => {
                 self.cfg.keep_awake = crate::config::KeepAwakeSection { on, display };
                 let view = self.keep_awake.set(on && !self.ui_muted, display);
@@ -10693,10 +10956,19 @@ impl Core {
                 self.push_pair_pulse_init();
                 Ok(json!({ "ok": true }))
             }
-            ApiRequest::Risk(params) => self.risk_size(&params),
+            ApiRequest::Risk(params) => {
+                if params.leverage.is_none() {
+                    self.leverage_wanted(&params.coin, now);
+                    if let Some(leg_b) = params.leg_b.clone().filter(|b| !b.is_empty()) {
+                        self.leverage_wanted(&leg_b, now);
+                    }
+                }
+                self.risk_size(&params)
+            }
             ApiRequest::CancelAll => {
                 // the epoch first: whatever was decided before this instant opens nothing
                 let epoch = self.panic_begin("CANCEL ALL", true, now);
+                self.proposals_clear("CANCEL ALL", now);
                 self.pause_rules_for("CANCEL ALL");
                 let mut summary = self.cancel_everything(now);
                 summary["epoch"] = json!(epoch);
@@ -10706,6 +10978,7 @@ impl Core {
                 // not said: the person's saved choice (Setup -> Risk & Execution)
                 let sell_spot = sell_spot.unwrap_or(self.flat.unwind_spot);
                 let epoch = self.panic_begin("FLATTEN ALL", true, now);
+                self.proposals_clear("FLATTEN ALL", now);
                 self.pause_rules_for("FLATTEN ALL");
                 let mut summary = self.cancel_everything(now);
                 summary["epoch"] = json!(epoch);
@@ -10910,7 +11183,9 @@ impl Core {
                     }
                 }
                 if carry {
-                    // the margin of the perp leg is counted at the account's leverage by Hyperliquid
+                    // the margin of the perp leg is counted at the account's leverage by Hyperliquid;
+                    // START is a person asking now, so the reads that backed off start over
+                    self.leverage_retry.remove(&params.leg_b);
                     self.carry_leverage_wanted(&params.leg_b, now_ms());
                     let plan = self.carry_plan(&params.leg_a, &params.leg_b, params.usd_per_leg)?;
                     if let Some(reason) = plan.reason {
@@ -11266,6 +11541,8 @@ impl Core {
             }
             ApiRequest::Resync => {
                 self.push_hello();
+                // a page that starts here is themed from its first frame
+                self.push_theme();
                 self.push_extensions();
                 self.push_markets();
                 if let Some(book) = self.books.get(&self.selected).cloned() {
@@ -11276,6 +11553,7 @@ impl Core {
                 self.push_pair_pulse_init();
                 let tape = self.tape.init_message(now);
                 self.push(tape);
+                self.top_push(now, true);
                 self.push_radar(now);
                 let rules = self.rules_view(now);
                 self.push(rules);
@@ -11303,6 +11581,10 @@ impl Core {
                 // Keep Awake belongs to the desk on screen
                 let (on, display) = (self.cfg.keep_awake.on, self.cfg.keep_awake.display);
                 self.keep_awake.set(on && !muted, display);
+                // a desk coming to the front reads the theme file again and says what it shows
+                if !muted {
+                    self.theme.wake();
+                }
                 // The desk on screen records the network's market data, one desk at a time:
                 // one that goes off screen (a switch, or another account's desk in front) hands
                 // the folder over before the next one starts writing it.
@@ -11314,7 +11596,13 @@ impl Core {
                     ));
                 } else if let Some(dir) = self.recording_dir.clone() {
                     if !self.recorder.is_on() {
-                        self.recorder = crate::recorder::Recorder::start(dir, now);
+                        self.recorder = crate::recorder::Recorder::start_with(
+                            dir,
+                            crate::recorder::Limits::for_ring(
+                                self.cfg.recording.ring_bytes(self.network),
+                            ),
+                            now,
+                        );
                         self.recorder.connection(self.ws_connected, now);
                         self.recorder.follow(&self.fine_subs, now);
                     }
@@ -11609,6 +11897,18 @@ impl Core {
                     Some(tag) => format!("ext:{tag}"),
                     None => "ext".to_string(),
                 };
+                // an extension never decides a proposal: only the desk page does
+                if matches!(
+                    inner.as_ref(),
+                    ApiRequest::Proposal(_)
+                        | ApiRequest::McpProposal(_)
+                        | ApiRequest::ScriptProposal(_)
+                ) {
+                    return Err("an extension cannot confirm or reject a proposal: a person does, at the desk".into());
+                }
+                if matches!(inner.as_ref(), ApiRequest::Theme(_)) {
+                    return Err("the theme is the desk page's: an extension cannot read or change it".into());
+                }
                 // (v1.2.2) before the start-up check nothing new starts: the desk does not know
                 // yet what the account holds
                 if let Some(message) = self.ext_startup_refusal(&inner) {
@@ -11821,12 +12121,18 @@ impl Core {
                 pct,
                 leg_b,
                 beta,
-            } => self.size_pct(&coin, pct, leg_b.as_deref(), beta),
+            } => {
+                self.leverage_wanted(&coin, now);
+                if let Some(leg_b) = leg_b.as_deref().filter(|b| !b.is_empty()) {
+                    self.leverage_wanted(leg_b, now);
+                }
+                self.size_pct(&coin, pct, leg_b.as_deref(), beta)
+            }
             ApiRequest::CancelMarket { coin } => self.cancel_market(&coin, now),
             ApiRequest::ExtScorecard => {
                 let scorecard = self.scorecard();
                 Ok(
-                    json!({ "network": self.network, "exec_mode": self.exec_mode, "uptime_ms": now.saturating_sub(self.started_ms), "scorecard": scorecard, "fills_journal": self.fill_journal.len() }),
+                    json!({ "network": self.network, "exec_mode": self.exec_mode, "uptime_ms": now.saturating_sub(self.started_ms), "scorecard": scorecard, "fills_journal": self.fill_journal.len(), "agents": self.agent_scorecards_for_ext(now) }),
                 )
             }
         }
@@ -11962,9 +12268,12 @@ impl Core {
                         value: level as u32,
                         cross: value["leverage"]["type"] != "isolated",
                     }),
-                    None => Err("the answer names no leverage".to_string()),
+                    None => Err(("the answer names no leverage".to_string(), false)),
                 },
-                Err(error) => Err(error.to_string()),
+                Err(error) => Err((
+                    error.to_string(),
+                    matches!(error, hl_core::Error::RateLimited),
+                )),
             };
             let _ = tx.send(match read {
                 Ok(setting) => CoreMsg::LeverageRead {
@@ -11973,7 +12282,7 @@ impl Core {
                     requested_ms,
                 },
                 // one line of it: the text goes into the sentence that keeps START closed
-                Err(error) => CoreMsg::LeverageUnread {
+                Err((error, rate_limited)) => CoreMsg::LeverageUnread {
                     coin,
                     error: error
                         .lines()
@@ -11982,6 +12291,7 @@ impl Core {
                         .chars()
                         .take(120)
                         .collect(),
+                    rate_limited,
                 },
             });
         });
@@ -12079,6 +12389,9 @@ impl Core {
             } else if !self.offline {
                 self.fetch_candles(&key.0, key.1);
             }
+        } else if self.candles.take_failed(&key) && !self.offline {
+            // the same watch asked for again after a failed download (Retry on the chart)
+            self.fetch_candles(&key.0, key.1);
         }
         self.push_candles_init(&key);
         Ok(json!({ "ok": true }))
@@ -12100,7 +12413,26 @@ impl Core {
 
     fn push_candles_init(&self, key: &CandleKey) {
         if let Some(series) = self.candles.series(key) {
-            self.push(json!({ "t": "candles_init", "coin": series.coin, "interval": series.interval, "candles": series.iter().collect::<Vec<_>>() }));
+            let (history, error) = self.candle_history(key);
+            self.push(json!({ "t": "candles_init", "coin": series.coin, "interval": series.interval, "candles": series.iter().collect::<Vec<_>>(), "history": history, "error": error }));
+        }
+    }
+
+    /// Where the history of a shown chart stands, for the chart's three states: `loading` (asked,
+    /// no answer yet), `ready` (answered: `candles` may be empty, a market with no trades in the
+    /// window) or `failed` (with why). An empty `candles` alone is all three.
+    fn candle_history(&self, key: &CandleKey) -> (&'static str, Option<String>) {
+        if let Some(why) = self.candles.failed(key) {
+            ("failed", Some(why.to_string()))
+        } else if self.offline {
+            (
+                "failed",
+                Some("no market data connection (offline core)".into()),
+            )
+        } else if self.candle_waiters.contains_key(key) {
+            ("loading", None)
+        } else {
+            ("ready", None)
         }
     }
 
@@ -12139,6 +12471,7 @@ impl Core {
         let waiters = self.candle_waiters.remove(&key).unwrap_or_default();
         match result {
             Ok(history) => {
+                self.start_watch_candles(&coin, history.is_empty(), now_ms());
                 let history = Arc::new(history);
                 if self.candle_cache.len() >= CANDLE_CACHE_MAX
                     && !self.candle_cache.contains_key(&key)
@@ -12154,6 +12487,7 @@ impl Core {
                 }
                 self.candle_cache
                     .insert(key.clone(), (now_ms(), history.clone()));
+                self.candles.set_failed(&key, None);
                 if let Some(series) = self.candles.series_mut(&key) {
                     series.load(history.as_ref().clone());
                     self.push_candles_init(&key);
@@ -12171,11 +12505,14 @@ impl Core {
             Err(error) => {
                 let name = self.display_name(&coin);
                 tracing::warn!("candleSnapshot {name} {interval}: {error}");
+                let why =
+                    format!("candles for {name} {interval} are not available right now: {error}");
                 for (_, reply) in waiters {
-                    let _ = reply.send(Err(format!(
-                        "candles for {name} {interval} are not available right now: {error}"
-                    )));
+                    let _ = reply.send(Err(why.clone()));
                 }
+                // the chart that waits for this history is told, and offers a retry
+                self.candles.set_failed(&key, Some(why));
+                self.push_candles_init(&key);
             }
         }
     }
@@ -12463,6 +12800,7 @@ impl Core {
                 self.ext_set.active_ids().len(),
                 self.rules.rule_count()
             ),
+            self.top_diagnostic_line(),
             "last engine errors:".to_string(),
         ];
         let errors: Vec<String> = self
@@ -12555,7 +12893,8 @@ impl Core {
             "session": self.started_ms,
             "version": env!("CARGO_PKG_VERSION"),
             "network": self.network,
-            // what a start without --network comes up on (the header's last choice)
+            // the header's last choice on file: what a LIVE start without --network is checked
+            // against (a PAPER start is on mainnet whatever it is)
             "network_saved": self.cfg.last_network,
             "exec_mode": self.exec_mode,
             "requested_mode": self.requested_mode,
@@ -12585,6 +12924,13 @@ impl Core {
                 "reference_feeds": hl_core::endpoints::reference_feeds_allowed(),
                 "reference_hosts": if hl_core::endpoints::reference_feeds_allowed() {
                     hl_core::endpoints::REFERENCE_HOSTS.to_vec()
+                } else {
+                    Vec::new()
+                },
+                // opt-in, read-only, a gate of its own (one public file of Hyperliquid's)
+                "top_traders": hl_core::endpoints::leaderboard_allowed(),
+                "top_traders_hosts": if hl_core::endpoints::leaderboard_allowed() {
+                    vec![hl_core::endpoints::LEADERBOARD_HOST]
                 } else {
                     Vec::new()
                 },
@@ -12622,6 +12968,9 @@ impl Core {
             "dexs": self.universe.dexs.iter().filter(|d| d.loaded).collect::<Vec<_>>(),
             "dex_count": self.universe.dexs.len(),
             "universe_error": self.universe_error,
+            // the HIP-3 dexes not in the list yet (still read, or failed) and what to tell the page
+            "dexs_missing": self.dexs_missing(),
+            "markets_note": self.markets_note(),
         }));
     }
 
@@ -12642,6 +12991,7 @@ impl Core {
 
     fn push_markets(&mut self) {
         self.markets_dirty = false;
+        self.discovery.push_soon = false;
         self.last_markets_ms = now_ms();
         if !self.page_attached() {
             return;
@@ -12958,6 +13308,7 @@ impl Core {
             .copied()
             .or_else(|| selected.and_then(|m| m.ctx));
         let (leverage, leverage_source) = self.leverage_of(&self.selected);
+        let leverage_source = self.leverage_source_shown(leverage_source);
         let mut message = json!({
             "t": "state",
             "now": now,
@@ -13066,8 +13417,13 @@ impl Core {
         message["flatten"] = self.flatten_view(now);
         message["feed_watchdog"] = self.watchdog.view(now, &self.beacon);
         message["clock_skew_ms"] = json!(self.clock_skew_ms);
+        message["expires_after"] = self.expiry_view(now);
         message["startup"] = json!(self.startup);
         message["agent_invalid"] = json!(self.agent_gone_ms.is_some());
+        // the leaderboard host Top traders opened, if it did (outside the macro above: it is at the
+        // limit of what `json!` expands)
+        message["leaderboard_contacted"] = json!(hl_core::endpoints::leaderboard_hosts_contacted());
+        message["proposals"] = self.proposals_view(now);
         self.state_v120(&mut message, now);
         self.push(message);
     }
@@ -13082,6 +13438,16 @@ mod v121;
 #[path = "core_v122.rs"]
 mod v122;
 pub(crate) use v122::{AGENT_NOT_APPROVED, FLATTEN_REPLY_WAIT_MS, STARTING_UP};
+
+#[path = "core_feed.rs"]
+mod ctx_feed;
+
+#[path = "core_start_market.rs"]
+mod start_market;
+use start_market::{START_BOOK_GRACE_MS, START_MARKETS};
+
+#[path = "core_discovery.rs"]
+mod discovery_desk;
 
 #[path = "core_candles.rs"]
 mod candle_watches;
@@ -13154,6 +13520,13 @@ pub use fill_history_desk::HistoryRead;
 mod xray_desk;
 pub use xray_desk::XrayWatchParams;
 
+#[path = "core_toptraders.rs"]
+mod top_desk;
+pub use top_desk::TopTradersParams;
+
+#[path = "core_toplive.rs"]
+mod top_live_desk;
+
 #[path = "core_micro.rs"]
 mod micro_desk;
 
@@ -13190,6 +13563,18 @@ pub use news_desk::NewsParams;
 
 #[path = "core_mcp.rs"]
 mod mcp_desk;
+
+#[path = "core_theme.rs"]
+mod theme_desk;
+pub use theme_desk::ThemeOp;
+
+#[path = "core_proposals.rs"]
+mod proposals_desk;
+pub use proposals_desk::{
+    clean_text, LookKind, LookParams, McpProposalOp, Origin, ProposalMethod, ProposalOp,
+    ProposalSource, ProposeParams, ScriptAsk, ScriptProposalOp, ScriptSize, CLIENT_MAX_CHARS,
+    EXPIRED as PROPOSAL_EXPIRED, MAX_TTL_S as MAX_PROPOSAL_TTL_S, NO_SUCH_PROPOSAL,
+};
 
 #[path = "core_accounts.rs"]
 mod accounts_desk;
@@ -13229,6 +13614,19 @@ mod funding_desk;
 // A desk among several, and its part in copy trading.
 #[path = "core_copy.rs"]
 mod copy_desk;
+
+// `expiresAfter` on ordinary placements only, and the clock it is measured in.
+#[path = "core_expiry.rs"]
+mod expiry_desk;
+
+// The order check at the door of `exec`: no price or size that is not above zero is sent.
+#[path = "core_numbers.rs"]
+mod numbers;
+use numbers::ORDER_CHECK;
+
+// The leverage a margin estimate counts at: the account's, or "unread" (never a flat 10x).
+#[path = "core_margin.rs"]
+mod margin_desk;
 
 #[path = "core_script.rs"]
 pub(crate) mod script_data;
@@ -13485,6 +13883,26 @@ fn synthetic_book(coin: &str, mid: f64, step: u64) -> L2Book {
 }
 
 #[cfg(test)]
+#[path = "core_start_market_tests.rs"]
+mod start_market_tests;
+
+#[cfg(test)]
+#[path = "core_feed_tests.rs"]
+mod feed_tests;
+
+#[cfg(test)]
+#[path = "mock_carry_leverage_tests.rs"]
+mod mock_carry_leverage_tests;
+
+#[cfg(test)]
+#[path = "mock_expiry_tests.rs"]
+mod mock_expiry_tests;
+
+#[cfg(test)]
+#[path = "mock_margin_tests.rs"]
+mod mock_margin_tests;
+
+#[cfg(test)]
 #[path = "core_fuzz_tests.rs"]
 mod fuzz_tests;
 
@@ -13519,6 +13937,10 @@ pub(crate) mod live_probe;
 #[cfg(test)]
 #[path = "mock_copy_tests.rs"]
 mod mock_copy_tests;
+
+#[cfg(all(test, target_os = "linux"))]
+#[path = "mock_sockets_tests.rs"]
+mod mock_sockets_tests;
 
 #[cfg(test)]
 #[path = "mock_v113_tests.rs"]
@@ -13561,6 +13983,26 @@ mod core_v121_tests;
 mod core_v122_tests;
 
 #[cfg(test)]
+#[path = "core_v123_record_tests.rs"]
+mod core_v123_record_tests;
+
+#[cfg(test)]
+#[path = "core_v123_start_tests.rs"]
+mod core_v123_start_tests;
+
+#[cfg(test)]
+#[path = "core_discovery_tests.rs"]
+mod core_discovery_tests;
+
+#[cfg(test)]
+#[path = "mock_discovery_tests.rs"]
+mod mock_discovery_tests;
+
+#[cfg(test)]
+#[path = "core_theme_tests.rs"]
+mod core_theme_tests;
+
+#[cfg(test)]
 #[path = "unified_account_tests.rs"]
 mod unified_account_tests;
 
@@ -13571,6 +14013,14 @@ mod mock_engine_tests;
 #[cfg(test)]
 #[path = "mock_xray_tests.rs"]
 mod mock_xray_tests;
+
+#[cfg(test)]
+#[path = "mock_top_traders_tests.rs"]
+mod mock_top_traders_tests;
+
+#[cfg(test)]
+#[path = "mock_top_live_tests.rs"]
+mod mock_top_live_tests;
 
 #[cfg(test)]
 #[path = "mock_strategy_tests.rs"]

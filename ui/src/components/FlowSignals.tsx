@@ -48,7 +48,7 @@ export function AbsorptionTag(props: { badge: AbsorptionBadge }) {
   return (
     <span
       data-absorption={badge.side}
-      className={cx("ml-auto shrink-0 border px-[2px] text-[8px] font-bold leading-[10px]", badge.side === "bid" ? "border-bid/60 bg-bid/15 text-bid" : "border-ask/60 bg-ask/15 text-ask")}
+      className={cx("ml-auto mr-1 shrink-0 border px-[2px] text-caption font-bold leading-[10px]", badge.side === "bid" ? "border-bid/60 bg-bid/15 text-bid" : "border-ask/60 bg-ask/15 text-ask")}
       style={{ opacity: badge.strength }}
       title={badge.title}
     >

@@ -765,6 +765,17 @@ fn random_scripts_fail_cleanly() {
 #[test]
 fn a_runaway_script_cannot_run_away() {
     use std::time::{Duration, Instant};
+    // The two time bounds below are fuses against a hang, not the proof (the proof is the operation
+    // budget, counted): KERF_TEST_FUSE_SCALE (at least 1, default 1) moves them on a slow machine,
+    // as it does every other fuse of the workspace (docs/testing.md, "Timed tests").
+    let fuse = |limit: Duration| {
+        let scale = std::env::var("KERF_TEST_FUSE_SCALE")
+            .ok()
+            .and_then(|v| v.trim().parse::<f64>().ok())
+            .filter(|v| v.is_finite() && *v >= 1.0)
+            .unwrap_or(1.0);
+        limit.mul_f64(scale)
+    };
     let bars = Bars::from_closes(&vec![100.0; MAX_BARS]);
     for source in [
         "while true { }",
@@ -787,7 +798,7 @@ fn a_runaway_script_cannot_run_away() {
             "{source:?} produced output"
         );
         assert!(
-            started.elapsed() < Duration::from_secs(2),
+            started.elapsed() < fuse(Duration::from_secs(2)),
             "{source:?} took {:?}",
             started.elapsed()
         );
@@ -811,5 +822,5 @@ fn a_runaway_script_cannot_run_away() {
         out.ops,
         out.ops_limit
     );
-    assert!(took < Duration::from_secs(20), "{took:?}");
+    assert!(took < fuse(Duration::from_secs(20)), "{took:?}");
 }

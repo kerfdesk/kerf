@@ -80,7 +80,7 @@ export function IcebergForm(props: { coin: string; market: Market | undefined; p
 
   return (
     <div className="space-y-2">
-      <div className="text-xs text-fg-dim" data-form-what>One large order shown in slices: a single visible slice rests at the price, the next one goes out when it is done.</div>
+      <div className="text-read text-fg-dim" data-form-what>One large order shown in slices: a single visible slice rests at the price, the next one goes out when it is done.</div>
       <SideSwitch
         isBuy={f.isBuy}
         onChange={(isBuy) => setForm({ isBuy })}
@@ -100,14 +100,14 @@ export function IcebergForm(props: { coin: string; market: Market | undefined; p
       </div>
       <div className="flex items-center justify-between gap-2">
         <span className="label whitespace-nowrap">Visible share</span>
-        <span className="seg-group grid-flow-col">
+        <span className="seg-group seg-group-sm grid-flow-col">
           {DISPLAY_SHARES.map((pct) => (
             <button
               key={pct}
               type="button"
               disabled={!(total > 0)}
               onClick={() => setForm({ display: String(displayShare(total, pct, szd)) })}
-              className={cx("seg num px-1.5 py-0", !(total > 0) && "cursor-not-allowed opacity-40")}
+              className={cx("seg num px-1.5", !(total > 0) && "cursor-not-allowed opacity-40")}
               title={`Show ${pct}% of the total at a time`}
             >
               {pct}%
@@ -135,7 +135,7 @@ export function IcebergForm(props: { coin: string; market: Market | undefined; p
         title={spot ? NOT_ON_SPOT : "The slices can only reduce the position of this market"}
         disabled={spot}
       />
-      {note && <div className="text-2xs text-amber">{note}</div>}
+      {note && <div className="text-read text-amber">{note}</div>}
       <TicketAction
         side={f.isBuy ? "buy" : "sell"}
         paper={props.paper}
@@ -180,10 +180,10 @@ export function IcebergCard(props: { iceberg: IcebergSnapshot; paper: boolean; n
       <div className="panel-hd flex-wrap gap-y-1 py-1.5">
         <span className="panel-title">Iceberg</span>
         <span className={cx("chip", iceberg.is_buy ? "border-bid/60 text-bid" : "border-ask/60 text-ask")}>{iceberg.is_buy ? "buy" : "sell"}</span>
-        <span className="num whitespace-nowrap text-sm font-semibold text-fg-strong" title={name !== iceberg.coin ? iceberg.coin : undefined}>
+        <span className="num whitespace-nowrap text-value font-semibold text-fg-strong" title={name !== iceberg.coin ? iceberg.coin : undefined}>
           {name}
         </span>
-        <span className="num whitespace-nowrap text-xs text-fg" title={icebergSummary(iceberg, token)}>
+        <span className="num whitespace-nowrap text-read text-fg" title={icebergSummary(iceberg, token)}>
           {iceberg.filled_sz} / {iceberg.total_sz}
         </span>
         <span className={cx("chip min-w-[76px] justify-center whitespace-nowrap", STATE_TONE[iceberg.state])} title={iceberg.reason || undefined}>
@@ -193,7 +193,7 @@ export function IcebergCard(props: { iceberg: IcebergSnapshot; paper: boolean; n
         <PlacementBadge info={placementOfTask("iceberg")} />
         {/* one unit, so a narrow card wraps it whole onto a second line */}
         <span className="ml-auto flex items-center gap-2">
-          <span className="num whitespace-nowrap text-2xs text-fg-faint">
+          <span className="num whitespace-nowrap text-read text-fg-faint">
             #{iceberg.id} · {fmtDuration(age)}
           </span>
           <button className="btn btn-ghost w-7 shrink-0 px-0" onClick={toggle} title={expanded ? "Collapse" : "Expand"} aria-expanded={expanded}>
@@ -213,10 +213,10 @@ export function IcebergCard(props: { iceberg: IcebergSnapshot; paper: boolean; n
       {expanded && (
         <div className="task-grid grid grid-cols-[minmax(0,5fr)_minmax(0,6fr)] gap-3 p-3">
           <div className="space-y-2">
-            <div className="num text-xs text-fg" title={icebergSummary(iceberg, token)}>
+            <div className="num text-read text-fg" title={icebergSummary(iceberg, token)}>
               {iceberg.is_buy ? "BUY" : "SELL"} {iceberg.total_sz} {token} at {iceberg.px}
             </div>
-            <div className="num grid grid-cols-2 gap-x-3 gap-y-0.5 text-2xs text-fg-dim">
+            <div className="num grid grid-cols-2 gap-x-3 gap-y-0.5 text-read text-fg-dim">
               <span>
                 progress <span className="text-fg">{(iceberg.progress * 100).toFixed(1)}%</span>
               </span>
@@ -234,8 +234,8 @@ export function IcebergCard(props: { iceberg: IcebergSnapshot; paper: boolean; n
                 {iceberg.reduce_only && <span className="text-fg"> · reduce-only</span>}
               </span>
             </div>
-            {iceberg.state === "crossed" && <div className="text-2xs text-amber">the market is at the price of a post-only slice: it is tried again every second until it rests</div>}
-            {iceberg.reason && <div className={cx("whitespace-pre-line text-xs", iceberg.state === "failed" ? "text-ask" : "text-fg-dim")}>{explain(iceberg.reason)}</div>}
+            {iceberg.state === "crossed" && <div className="text-read text-amber">the market is at the price of a post-only slice: it is tried again every second until it rests</div>}
+            {iceberg.reason && <div className={cx("whitespace-pre-line text-read", iceberg.state === "failed" ? "text-ask" : "text-fg-dim")}>{explain(iceberg.reason)}</div>}
             <ErrorLine message={error} />
           </div>
           <div className="rounded-ctl border border-line bg-ink-900">

@@ -300,7 +300,7 @@ test("a strategy is not started without all three limits, and the limits and the
 test("a strategy starts as a view of the desk's shape; one to a market, four at most; a stop says what became of it", () => {
   const d = desk();
   const view = d.ok("/api/script/strategy/start", START);
-  assert.deepEqual(Object.keys(view).sort(), ["actions", "coin", "entry", "evaluations", "exit", "id", "interval", "last_bar_ms", "limits", "name", "order_usd", "peak_pnl", "pnl", "position", "reason", "started_ms", "status"]);
+  assert.deepEqual(Object.keys(view).sort(), ["actions", "coin", "entry", "evaluations", "exit", "id", "interval", "last_bar_ms", "limits", "mode", "name", "order_usd", "peak_pnl", "pnl", "position", "reason", "started_ms", "status"]);
   assert.deepEqual([view.id, view.status, view.reason, view.evaluations, view.position, view.order_usd], [1, "running", null, 0, 0, 200]);
   assert.deepEqual(view.limits, LIMITS);
   assert.equal(view.last_bar_ms, Math.floor(view.started_ms / MIN) * MIN - MIN, "the bars before the start are history");
@@ -456,4 +456,190 @@ test("the entry modes go through the simulator's own engines: a Smart Maker, a s
   untilEvaluated(maker, Math.floor(m.started_ms / MIN) * MIN + MIN);
   const again = strategies(maker)[0].actions.at(-1);
   assert.equal(again.action, "skipped");
+});
+
+// ---- strategies that propose (Propose mode: crates/kerf/src/script_runner.rs, core_proposals_script.rs) ----
+
+const PROPOSE = { ...START, mode: "propose", entry: "smart_maker", exit: "chase_close", order_usd: 40 };
+/** The first bar's minute is even: it enters on that bar and leaves on the next. */
+const ALTERNATE = "enter_long(minute % 2 == 0)\nexit_long(minute % 2 == 1)";
+const queue = (d) => d.get("/api/proposals?finished=50").body.data;
+const pendingOf = (d) => queue(d).pending;
+const heldChases = (d) => d.sim.state().chases.length;
+
+test("a strategy started in Propose mode is checked in the desk's words: Smart Maker entries, Chase Close exits, no take-profit, no flatten", () => {
+  const d = desk();
+  const refusedStart = (body) => d.refused("/api/script/strategy/start", { ...PROPOSE, ...body });
+  assert.match(refusedStart({ entry: "ioc" }), /^Propose mode needs Smart Maker entries: a Scaled Entry or an IOC order cannot be a proposal.*Trade mode$/);
+  assert.match(refusedStart({ entry: "scaled" }), /Smart Maker entries/);
+  assert.match(refusedStart({ exit: "flatten" }), /^Propose mode needs Chase Close exits: FLATTEN closes at market.*Chase Exit.*Trade mode$/);
+  assert.equal(refusedStart({ mode: "autopilot" }), 'mode is "trade" or "propose"');
+  assert.match(refusedStart({ source: "enter_long(close > 0)\ntake_profit_pct(3)" }), /^the script sets take_profit_pct: a proposal carries an exchange stop but no take-profit/);
+  assert.match(refusedStart({ source: "enter_long(close > 0)\nstop_loss_pct(60)" }), /stop_loss_pct is 50% or more/);
+  assert.deepEqual(strategies(d), [], "nothing was started");
+  // a strategy that trades keeps what it was: the same body without a mode, or with the word, starts as before
+  assert.equal(d.ok("/api/script/strategy/start", { ...START, coin: "ETH" }).mode, "trade");
+  assert.equal(d.ok("/api/script/strategy/start", { ...START, coin: "SOL", mode: "trade" }).mode, "trade");
+  const view = d.ok("/api/script/strategy/start", PROPOSE);
+  assert.equal(view.mode, "propose");
+  assert.equal(view.entry, "smart_maker");
+  // it places nothing, a close included: Stop & flatten is refused, a plain stop is not
+  assert.match(d.refused("/api/script/strategy/stop", { id: view.id, flatten: true }), /places nothing itself, Stop & flatten included/);
+  assert.equal(strategies(d).find((s) => s.id === view.id).status, "running");
+  assert.equal(d.ok("/api/script/strategy/stop", { id: view.id, flatten: false }).status, "stopped");
+});
+
+test("a signal in Propose mode is a proposal of the strategy with its numbers, never an order, and one waits at a time", () => {
+  const d = desk();
+  // long enough to wait through the next bar (the default is 45 s)
+  d.ok("/api/proposals/settings", { ttl_default_s: 300 });
+  const started = d.ok("/api/script/strategy/start", { ...PROPOSE, source: "enter_long(close > 0)\nstop_loss_pct(2)" });
+  const bar = Math.floor(started.started_ms / MIN) * MIN;
+  untilEvaluated(d, bar);
+  const [waiting, ...others] = pendingOf(d);
+  assert.equal(others.length, 0);
+  assert.deepEqual([waiting.source, waiting.client, waiting.label, waiting.method, waiting.side, waiting.size_usd], ["script", "Always long", "script:Always long", "smart_maker", "buy", 40]);
+  assert.match(waiting.reason, /^Always long: enter_long on the 1m bar that closed \d{4}-\d\d-\d\d \d\d:\d\d UTC: close [\d.]+$/);
+  assert.ok(waiting.stop_px > 0 && waiting.stop_px < d.sim.byCoin.get("HYPE").mid, "the script's 2% stop is the proposal's exchange stop");
+  assert.deepEqual([positions(d).length, heldChases(d)], [0, 0], "proposed, not placed");
+  const said = strategies(d)[0].actions[0];
+  assert.deepEqual([said.action, said.ok], ["enter_long", true]);
+  assert.match(said.detail, /^proposed \$40\.00 by Smart Maker \(pr-[0-9a-f]{8}\), waiting for a person$/);
+  // the same signal on the next bar: nothing on top of the proposal that waits
+  untilEvaluated(d, bar + MIN);
+  assert.equal(pendingOf(d).length, 1);
+  assert.equal(strategies(d)[0].actions.length, 1);
+  // the person confirms: the simulator's Smart Maker starts, and the strategy says it was confirmed
+  const done = d.ok(`/api/proposals/${waiting.id}/confirm`, { double: true });
+  assert.equal(done.status, "executed");
+  assert.equal(heldChases(d), 1);
+  d.run(8);
+  assert.match(strategies(d)[0].actions.at(-1).detail, new RegExp(`^enter_long ${waiting.id} confirmed: its Smart Maker is working$`));
+  assert.equal(strategies(d)[0].actions.at(-1).action, "confirmed");
+  untilEvaluated(d, bar + 2 * MIN);
+  assert.equal(pendingOf(d).length, 0, "an entry works: no second one");
+});
+
+test("the limits of the bus refuse a strategy's proposal in the bus's words, and the strategy goes on", () => {
+  const d = desk();
+  const started = d.ok("/api/script/strategy/start", { ...PROPOSE, order_usd: 200 });
+  untilEvaluated(d, Math.floor(started.started_ms / MIN) * MIN);
+  const action = strategies(d)[0].actions[0];
+  assert.deepEqual([action.action, action.ok], ["enter_long", false]);
+  assert.match(action.detail, /^limit_per_proposal: this proposal is \$200\.00, above the \$100\.00 limit per proposal/);
+  assert.equal(strategies(d)[0].status, "running");
+  assert.deepEqual([pendingOf(d).length, heldChases(d)], [0, 0]);
+});
+
+test("a proposal nobody decides expires and is never executed; the strategy believes nothing is in flight and asks again on the next signal", () => {
+  const d = desk();
+  const started = d.ok("/api/script/strategy/start", PROPOSE);
+  const bar = Math.floor(started.started_ms / MIN) * MIN;
+  untilEvaluated(d, bar);
+  const first = pendingOf(d)[0];
+  // the default time to live is 45 s, a bar is 60 s
+  untilEvaluated(d, bar + MIN);
+  const expired = queue(d).finished.find((p) => p.id === first.id);
+  assert.deepEqual([expired.status, expired.status_reason], ["expired", "not decided within 45 s"]);
+  assert.deepEqual([positions(d).length, heldChases(d)], [0, 0], "nothing was executed");
+  const kinds = strategies(d)[0].actions.map((a) => [a.action, a.ok]);
+  assert.deepEqual(kinds, [["enter_long", true], ["expired", false], ["enter_long", true]]);
+  assert.notEqual(pendingOf(d)[0].id, first.id, "a new proposal, asked for by the new bar");
+  const late = d.post(`/api/proposals/${first.id}/confirm`, {});
+  assert.equal(late.body.ok, false);
+  assert.deepEqual([positions(d).length, heldChases(d)], [0, 0]);
+});
+
+test("a rejected entry leaves the strategy flat: the exit signal that follows proposes nothing, and a later entry asks again", () => {
+  const d = desk();
+  const started = d.ok("/api/script/strategy/start", { ...PROPOSE, source: ALTERNATE });
+  const bar = Math.floor(started.started_ms / MIN) * MIN;
+  untilEvaluated(d, bar);
+  const entry = pendingOf(d)[0];
+  assert.equal(entry.side, "buy");
+  d.ok(`/api/proposals/${entry.id}/reject`, {});
+  d.run(8);
+  const noted = strategies(d)[0].actions.at(-1);
+  assert.deepEqual([noted.action, noted.ok], ["rejected", false]);
+  assert.match(noted.detail, new RegExp(`^enter_long ${entry.id}: rejected at the desk$`));
+  // the exit signal: nothing is held, so nothing is proposed
+  untilEvaluated(d, bar + MIN);
+  assert.equal(pendingOf(d).length, 0);
+  assert.ok(queue(d).finished.every((p) => p.method === "smart_maker"), "no exit was proposed");
+  assert.ok(strategies(d)[0].actions.every((a) => a.action !== "exit_long"));
+  assert.equal(strategies(d)[0].position, 0);
+  // the next entry signal asks again
+  untilEvaluated(d, bar + 2 * MIN);
+  assert.equal(pendingOf(d).length, 1);
+  assert.equal(pendingOf(d)[0].side, "buy");
+});
+
+test("a held position is exited by a Chase Exit proposal of the whole of it, one at a time", () => {
+  const d = desk();
+  const started = d.ok("/api/script/strategy/start", { ...PROPOSE, source: ALTERNATE });
+  const bar = Math.floor(started.started_ms / MIN) * MIN;
+  untilEvaluated(d, bar);
+  d.ok(`/api/proposals/${pendingOf(d)[0].id}/confirm`, { double: true });
+  for (let i = 0; i < 400 && positions(d).length === 0; i += 1) d.run(1);
+  assert.equal(positions(d).length, 1, "the Smart Maker the person confirmed filled");
+  // the exit signal on the next bar
+  untilEvaluated(d, bar + MIN);
+  const exit = pendingOf(d)[0];
+  assert.deepEqual([exit.method, exit.side, exit.source], ["chase_exit", "sell", "script"]);
+  assert.ok(Math.abs(exit.size_usd - Math.abs(Number(positions(d)[0].szi)) * d.sim.byCoin.get("HYPE").mid) < 1, "the whole position, at the mid");
+  assert.match(exit.reason, /^Always long: exit_long on the 1m bar that closed/);
+  // the person says no: it is long still; the next exit signal asks again, and only once while it waits
+  d.ok(`/api/proposals/${exit.id}/reject`, {});
+  untilEvaluated(d, bar + 3 * MIN);
+  assert.equal(pendingOf(d).length, 1);
+  assert.notEqual(pendingOf(d)[0].id, exit.id);
+  assert.equal(strategies(d)[0].actions.filter((a) => a.action === "exit_long" && a.ok).length, 2);
+  // confirmed: the position closes
+  d.ok(`/api/proposals/${pendingOf(d)[0].id}/confirm`, { double: true });
+  for (let i = 0; i < 400 && positions(d).length > 0; i += 1) d.run(1);
+  assert.equal(positions(d).length, 0);
+});
+
+test("stopping a strategy takes back its waiting proposal; CANCEL ALL stops it and clears the queue", () => {
+  const d = desk();
+  const started = d.ok("/api/script/strategy/start", PROPOSE);
+  untilEvaluated(d, Math.floor(started.started_ms / MIN) * MIN);
+  const waiting = pendingOf(d)[0];
+  d.ok("/api/script/strategy/stop", { id: started.id, flatten: false });
+  assert.equal(pendingOf(d).length, 0);
+  const back = queue(d).finished.find((p) => p.id === waiting.id);
+  assert.equal(back.status, "cancelled");
+  assert.match(back.status_reason, /^withdrawn by the strategy/);
+  const late = d.post(`/api/proposals/${waiting.id}/confirm`, {});
+  assert.deepEqual([late.status, late.body.code], [409, "not_pending"]);
+  assert.deepEqual([positions(d).length, heldChases(d)], [0, 0]);
+  // CANCEL ALL: the strategy stops, and what it asked for is cancelled
+  const k = desk();
+  const second = k.ok("/api/script/strategy/start", PROPOSE);
+  untilEvaluated(k, Math.floor(second.started_ms / MIN) * MIN);
+  assert.equal(pendingOf(k).length, 1);
+  k.ok("/api/cancel-all", {});
+  assert.equal(strategies(k)[0].status, "stopped");
+  assert.equal(pendingOf(k).length, 0);
+  assert.ok(queue(k).finished.every((p) => p.status === "cancelled"));
+});
+
+test("at its loss limit a strategy that proposes stops and asks for the exit; it closes nothing itself", () => {
+  const d = desk();
+  const started = d.ok("/api/script/strategy/start", { ...PROPOSE, limits: { ...LIMITS, kill_on_drawdown_usd: 0.5 } });
+  untilEvaluated(d, Math.floor(started.started_ms / MIN) * MIN);
+  d.ok(`/api/proposals/${pendingOf(d)[0].id}/confirm`, { double: true });
+  for (let i = 0; i < 400 && positions(d).length === 0; i += 1) d.run(1);
+  assert.equal(positions(d).length, 1);
+  d.sim.groups.get(d.sim.byCoin.get("HYPE").group).u *= 0.95;
+  for (let i = 0; i < 400 && strategies(d)[0].status === "running"; i += 1) d.run(1);
+  const s = strategies(d)[0];
+  assert.equal(s.status, "killed");
+  assert.match(s.reason, /It places nothing itself: the position stays until you confirm the proposed exit or close it$/);
+  const exit = pendingOf(d)[0];
+  assert.deepEqual([exit.method, exit.side, exit.source, exit.ttl_s], ["chase_exit", "sell", "script", 300]);
+  assert.match(exit.reason, /^loss limit: down \$/);
+  assert.match(s.actions.find((a) => a.action === "kill").detail, /Proposed a Chase Exit of the whole position/);
+  assert.ok(s.actions.every((a) => a.action !== "flatten"), "no order of its own");
+  assert.equal(positions(d).length, 1, "the position stays until a person decides");
 });

@@ -178,7 +178,7 @@ async fn the_actions_pull_the_quote_and_the_plain_order_leave_stops_and_position
         .expect("the rule is saved");
 
     // both orders are off the exchange; the stop, the take-profit and the position are where they were
-    let pulled = tokio::time::Instant::now() + std::time::Duration::from_secs(30);
+    let pulled = tokio::time::Instant::now() + crate::test_timing::fuse_secs(30);
     while !resting(&mock).is_empty() {
         assert!(
             tokio::time::Instant::now() < pulled,

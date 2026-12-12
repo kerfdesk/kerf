@@ -14,6 +14,7 @@ import { isRiskKind } from "../riskBox";
 import { Caret } from "./workspace/menuKit";
 import type { PriceAlert } from "../types";
 import { RiskBoxPanel, type BoxPlans } from "./RiskBoxPanel";
+import { Select } from "./Select";
 
 export interface DrawingPanelProps {
   drawing: Drawing;
@@ -101,7 +102,7 @@ export function DrawingPanel(props: DrawingPanelProps) {
   const alertNow = (choice: { on?: "enter" | "exit" }) => run(() => setDrawingAlerts(host, drawing.id, props.coin, drawingName(drawing.kind), choice));
 
   return (
-    <section className={cx("space-y-1 rounded-ctl border text-2xs", props.overlay ? "absolute bottom-8 left-1.5 right-[74px] z-[5] max-h-[60%] overflow-auto border-line-strong bg-elevated px-2 py-1 shadow-[0_8px_24px_rgba(0,0,0,0.5)]" : "mx-2 mb-1 border-line bg-ink-900 px-2 py-1.5")} data-draw-panel={drawing.kind} data-draw-panel-id={drawing.id} aria-label={`Selected drawing: ${drawingName(drawing.kind)}`}>
+    <section className={cx("space-y-1 rounded-ctl border text-read", props.overlay ? "absolute bottom-8 left-1.5 right-[74px] z-[5] max-h-[60%] overflow-auto border-line-strong bg-elevated px-2 py-1 shadow-[0_8px_24px_rgba(var(--k-shadow),0.5)]" : "mx-2 mb-1 border-line bg-ink-900 px-2 py-1.5")} data-draw-panel={drawing.kind} data-draw-panel-id={drawing.id} aria-label={`Selected drawing: ${drawingName(drawing.kind)}`}>
       <div className={cx("flex flex-wrap items-center gap-y-1", props.overlay ? "gap-x-2" : "gap-x-3")}>
         <span className="label" title="The drawing selected on the chart. Delete takes it away.">
           {drawingName(drawing.kind)}
@@ -123,31 +124,31 @@ export function DrawingPanel(props: DrawingPanelProps) {
             ))}
           </span>
         )}
-        <span className="seg-group grid-flow-col" role="group" aria-label="Width">
+        <span className="seg-group seg-group-sm grid-flow-col" role="group" aria-label="Width">
           {STYLE_WIDTHS.map((width) => (
-            <button key={width} type="button" title={`${width} px`} aria-pressed={look.width === width} className={cx("seg px-1.5 py-0.5", look.width === width && "seg-on")} onClick={() => patch({ width })}>
+            <button key={width} type="button" title={`${width} px`} aria-pressed={look.width === width} className={cx("seg px-1.5", look.width === width && "seg-on")} onClick={() => patch({ width })}>
               {width}
             </button>
           ))}
         </span>
         {show.dash && (
-          <span className="seg-group grid-flow-col" role="group" aria-label="Dash">
+          <span className="seg-group seg-group-sm grid-flow-col" role="group" aria-label="Dash">
             {DASHES.map((dash) => (
-              <button key={dash} type="button" title={dash} aria-pressed={look.dash === dash} className={cx("seg px-1.5 py-0.5", look.dash === dash && "seg-on")} onClick={() => patch({ dash })}>
+              <button key={dash} type="button" title={dash} aria-pressed={look.dash === dash} className={cx("seg px-1.5", look.dash === dash && "seg-on")} onClick={() => patch({ dash })}>
                 {dash === "solid" ? "──" : dash === "dashed" ? "╌╌" : "┈┈"}
               </button>
             ))}
           </span>
         )}
         {show.label && (
-          <button type="button" className={cx("btn px-1.5 py-0", look.label && "seg-on")} aria-pressed={look.label} title={`${show.label} shown on the drawing`} onClick={() => patch({ label: !look.label })}>
+          <button type="button" className={cx("btn btn-sm px-1.5", look.label && "seg-on")} aria-pressed={look.label} title={`${show.label} shown on the drawing`} onClick={() => patch({ label: !look.label })}>
             {show.label}
           </button>
         )}
         {(drawing.kind === "trend" || drawing.kind === "channel") && (
           <span className="flex items-center gap-1" role="group" aria-label="Extend">
             <span className="label">Extend</span>
-            <span className="seg-group grid-flow-col">
+            <span className="seg-group seg-group-sm grid-flow-col">
               {(
                 [
                   [undefined, "none", "between its two ends"],
@@ -160,7 +161,7 @@ export function DrawingPanel(props: DrawingPanelProps) {
                   type="button"
                   title={title}
                   aria-pressed={drawing.extend === value}
-                  className={cx("seg px-1.5 py-0.5", drawing.extend === value && "seg-on")}
+                  className={cx("seg px-1.5", drawing.extend === value && "seg-on")}
                   onClick={() =>
                     edit((current) => {
                       const { extend: _old, ...rest } = current;
@@ -175,24 +176,24 @@ export function DrawingPanel(props: DrawingPanelProps) {
           </span>
         )}
         {drawing.kind === "hline" && (
-          <button type="button" className={cx("btn px-1.5 py-0", drawing.ray && "seg-on")} aria-pressed={drawing.ray === true} data-draw-ray title="A ray: the line starts at its candle and runs on to the right instead of across the whole chart" onClick={() => edit((current) => ({ ...current, ray: current.ray ? undefined : true }))}>
+          <button type="button" className={cx("btn btn-sm px-1.5", drawing.ray && "seg-on")} aria-pressed={drawing.ray === true} data-draw-ray title="A ray: the line starts at its candle and runs on to the right instead of across the whole chart" onClick={() => edit((current) => ({ ...current, ray: current.ray ? undefined : true }))}>
             Ray
           </button>
         )}
         {drawing.kind === "fib" && (
-          <button type="button" className={cx("btn px-1.5 py-0", drawing.extra && "seg-on")} aria-pressed={drawing.extra === true} title="Also draw 1.272 and 1.618" onClick={() => edit((current) => ({ ...current, extra: current.extra ? undefined : true }))}>
+          <button type="button" className={cx("btn btn-sm px-1.5", drawing.extra && "seg-on")} aria-pressed={drawing.extra === true} title="Also draw 1.272 and 1.618" onClick={() => edit((current) => ({ ...current, extra: current.extra ? undefined : true }))}>
             +1.272 / 1.618
           </button>
         )}
         {drawing.kind === "channel" && (
-          <button type="button" className={cx("btn px-1.5 py-0", drawing.middle && "seg-on")} aria-pressed={drawing.middle === true} title="Draw the middle line" onClick={() => edit((current) => ({ ...current, middle: current.middle ? undefined : true }))}>
+          <button type="button" className={cx("btn btn-sm px-1.5", drawing.middle && "seg-on")} aria-pressed={drawing.middle === true} title="Draw the middle line" onClick={() => edit((current) => ({ ...current, middle: current.middle ? undefined : true }))}>
             Middle
           </button>
         )}
         {drawing.kind === "note" && (
           <input
             ref={noteInput}
-            className="field min-w-[160px] flex-1 py-0.5 text-2xs"
+            className="field field-sm min-w-[160px] flex-1 text-read"
             value={drawing.text ?? ""}
             maxLength={MAX_NOTE_CHARS}
             placeholder="note text"
@@ -209,27 +210,22 @@ export function DrawingPanel(props: DrawingPanelProps) {
           <span className={cx("label", props.overlay && "sr-only")} title="Named looks you saved: apply one to this drawing, or make the look of this one what its tool starts from.">
             Look
           </span>
-          <select
-            className={cx("field py-0.5 text-2xs", props.overlay ? "max-w-[112px]" : "max-w-[140px]")}
+          <Select
+            size="sm"
+            className={props.overlay ? "max-w-[112px]" : "max-w-[140px]"}
             value={chosen}
-            aria-label="Style template"
-            onChange={(event) => {
-              const picked = findTemplate(book, event.target.value);
-              setChosen(event.target.value);
+            label="Style template"
+            options={[{ value: "", label: "template…" }, ...book.templates.map((template) => ({ value: template.name, label: template.name }))]}
+            onChange={(name) => {
+              const picked = findTemplate(book, name);
+              setChosen(name);
               if (picked) patch(picked.style);
             }}
-          >
-            <option value="">template…</option>
-            {book.templates.map((template) => (
-              <option key={template.name} value={template.name}>
-                {template.name}
-              </option>
-            ))}
-          </select>
+          />
           {chosen && (
             <button
               type="button"
-              className="btn btn-ghost px-1 py-0"
+              className="btn btn-sm btn-ghost px-1"
               title={`Delete the template ${chosen}`}
               onClick={() => {
                 setBook(removeTemplate(book, chosen));
@@ -240,13 +236,13 @@ export function DrawingPanel(props: DrawingPanelProps) {
             </button>
           )}
           {naming === null ? (
-            <button type="button" className="btn px-1.5 py-0" title="Save the look of this drawing as a named template" onClick={() => setNaming("")}>
+            <button type="button" className="btn btn-sm px-1.5" title="Save the look of this drawing as a named template" onClick={() => setNaming("")}>
               Save look
             </button>
           ) : (
             <span className="flex items-center gap-1">
               <input
-                className={cx("field w-[120px] py-0.5 text-2xs", naming !== "" && nameProblem && "field-bad")}
+                className={cx("field field-sm w-[120px] text-read", naming !== "" && nameProblem && "field-bad")}
                 value={naming}
                 autoFocus
                 placeholder="template name"
@@ -264,7 +260,7 @@ export function DrawingPanel(props: DrawingPanelProps) {
               />
               <button
                 type="button"
-                className="btn px-1.5 py-0"
+                className="btn btn-sm px-1.5"
                 disabled={nameProblem !== null}
                 title={nameProblem ?? "Save the template"}
                 onClick={() => {
@@ -275,22 +271,22 @@ export function DrawingPanel(props: DrawingPanelProps) {
               >
                 Save
               </button>
-              <button type="button" className="btn btn-ghost px-1 py-0" onClick={() => setNaming(null)}>
+              <button type="button" className="btn btn-sm btn-ghost px-1" onClick={() => setNaming(null)}>
                 cancel
               </button>
             </span>
           )}
-          <button type="button" className="btn px-1.5 py-0" title={`What a new ${drawingName(drawing.kind)} starts with: the look of this one`} onClick={() => setBook(setDefault(book, drawing.kind, look))}>
+          <button type="button" className="btn btn-sm px-1.5" title={`What a new ${drawingName(drawing.kind)} starts with: the look of this one`} onClick={() => setBook(setDefault(book, drawing.kind, look))}>
             Make default
           </button>
           {own && (
-            <button type="button" className="btn btn-ghost px-1.5 py-0" title={`Go back to the look a ${drawingName(drawing.kind)} had before you chose a default (${toolStyle(drawing.kind).color})`} onClick={() => setBook(setDefault(book, drawing.kind, null))}>
+            <button type="button" className="btn btn-sm btn-ghost px-1.5" title={`Go back to the look a ${drawingName(drawing.kind)} had before you chose a default (${toolStyle(drawing.kind).color})`} onClick={() => setBook(setDefault(book, drawing.kind, null))}>
               Reset default
             </button>
           )}
           </span>
           {props.overlay && (
-            <button type="button" className={cx("btn px-1.5 py-0", lookOpen && "btn-strong")} aria-expanded={lookOpen} data-draw-look-toggle title="Templates, and the look a new drawing of this tool starts with" onClick={() => setLookOpen((was) => !was)}>
+            <button type="button" className={cx("btn btn-sm px-1.5", lookOpen && "btn-strong")} aria-expanded={lookOpen} data-draw-look-toggle title="Templates, and the look a new drawing of this tool starts with" onClick={() => setLookOpen((was) => !was)}>
               Look
               <Caret />
             </button>
@@ -300,7 +296,7 @@ export function DrawingPanel(props: DrawingPanelProps) {
               <button
                 key={offer.action}
                 type="button"
-                className="btn px-1.5 py-0"
+                className="btn btn-sm px-1.5"
                 disabled={busy || props.alertsOff !== null}
                 data-draw-alert={offer.action}
                 title={props.alertsOff ?? `${offer.label.replace("...", "")}: ${offer.detail}`}
@@ -313,12 +309,12 @@ export function DrawingPanel(props: DrawingPanelProps) {
               <span className={cx("flex items-center gap-1", bell === "fired" ? "text-amber" : "text-fg-dim")} data-draw-bell={bell} title={bell === "fired" ? "every alert of this drawing has fired" : "an alert of this drawing is waiting"}>
                 <BellIcon filled={bell === "fired"} />
                 <span>{live.length === 1 ? (bell === "fired" ? "fired" : "waiting") : `${live.length} alerts`}</span>
-                <button type="button" className="btn btn-ghost px-1 py-0" disabled={busy} title="Remove the alerts of this drawing" onClick={() => run(() => clearDrawingAlerts(host, drawing.id))}>
+                <button type="button" className="btn btn-sm btn-ghost px-1" disabled={busy} title="Remove the alerts of this drawing" onClick={() => run(() => clearDrawingAlerts(host, drawing.id))}>
                   clear
                 </button>
               </span>
             )}
-            <button type="button" className="btn px-1.5 py-0 hover:text-ask" title="Delete this drawing (Delete)" onClick={() => props.onDelete(drawing)}>
+            <button type="button" className="btn btn-sm px-1.5 hover:text-ask" title="Delete this drawing (Delete)" onClick={() => props.onDelete(drawing)}>
               Delete
             </button>
           </span>

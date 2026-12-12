@@ -2,7 +2,7 @@
 // on every leg or a Smart Maker on every leg. The core checks every leg before it sends the first and
 // refuses the whole basket when one would be refused.
 
-import { useEffect, useMemo, useState } from "react";
+import { useEffect, useMemo, useRef, useState } from "react";
 import { DEFAULT_SLIPPAGE_BPS, MAX_LEGS, MIN_LEGS, basketBody, nextKey, planBasket, type LegDraft } from "../basket";
 import { cx, fmtSizeUsd } from "../format";
 import { createCell } from "../prefs";
@@ -51,6 +51,7 @@ export function BasketPanel() {
   const selected = useStore((s) => s.state?.selected.coin);
   const paper = useStore((s) => s.hello?.exec_mode !== "live");
   const [error, setError] = useState("");
+  const legsBox = useRef<HTMLDivElement>(null);
 
   // the first row starts on the market on screen, once
   useEffect(() => {
@@ -62,6 +63,10 @@ export function BasketPanel() {
   }, [selected, markets]);
 
   const plan = useMemo(() => planBasket(f.legs, f.total, f.maker ? null : f.slippage, markets), [f.legs, f.total, f.maker, f.slippage, markets]);
+  // a basket that has nothing in it yet (fewer than two markets named, no total, nothing sent) says what a basket is and offers the first thing to do
+  const named = f.legs.filter((leg) => leg.market.trim() !== "").length;
+  const intro = named < 2 && f.total.trim() === "" && f.result === null;
+  const firstEmpty = Math.max(0, f.legs.findIndex((leg) => leg.market.trim() === ""));
 
   const send = async () => {
     const body = basketBody(plan, f.total, f.maker, f.slippage);
@@ -79,6 +84,20 @@ export function BasketPanel() {
         ))}
       </datalist>
       <div className="flex min-w-0 flex-1 flex-col">
+        {intro && (
+          <div className="mb-1.5 flex shrink-0 flex-wrap items-center gap-x-3 gap-y-1" data-basket-intro>
+            <span className="min-w-0 flex-1 text-read text-fg-dim">A basket buys and sells 2 to 6 markets at once: name each market, give it a weight, and one total is split between them.</span>
+            <button
+              type="button"
+              className="btn btn-sm shrink-0 px-3 text-read"
+              data-basket-start
+              title="Puts the cursor in the market field of the first leg that has none"
+              onClick={() => legsBox.current?.querySelectorAll<HTMLInputElement>("[data-basket-leg] input[list]")[firstEmpty]?.focus()}
+            >
+              {firstEmpty === 0 ? "Name the first market" : "Name the next market"}
+            </button>
+          </div>
+        )}
         <div className="mb-1 grid shrink-0 grid-cols-[minmax(0,1fr)_92px_64px_78px_22px] items-center gap-1.5">
           <span className="label">
             Legs <span className="num font-normal text-fg-faint">{f.legs.length}/{MAX_LEGS}</span>
@@ -88,13 +107,13 @@ export function BasketPanel() {
           <span className="label text-right">Leg $</span>
           <span />
         </div>
-        <div className="min-h-0 flex-1 space-y-1 overflow-y-auto">
+        <div ref={legsBox} className="min-h-0 flex-1 space-y-1 overflow-y-auto">
           {f.legs.map((leg, i) => {
             const planned = plan.legs[i];
             return (
               <div key={leg.key} className="grid grid-cols-[minmax(0,1fr)_92px_64px_78px_22px] items-center gap-1.5" data-basket-leg>
                 <input
-                  className={cx("field py-0.5 text-xs", planned?.field === "market" && leg.market.trim() !== "" && "field-bad")}
+                  className={cx("field field-sm text-read", planned?.field === "market" && leg.market.trim() !== "" && "field-bad")}
                   list={MARKET_LIST}
                   value={leg.market}
                   placeholder="Market"
@@ -104,6 +123,7 @@ export function BasketPanel() {
                 />
                 <Segmented
                   small
+                  className="seg-group-sm"
                   value={leg.isBuy ? "buy" : "sell"}
                   onChange={(value) => patchLeg(leg.key, { isBuy: value === "buy" })}
                   options={[
@@ -112,7 +132,7 @@ export function BasketPanel() {
                   ]}
                 />
                 <input
-                  className={cx("field py-0.5 text-xs", planned?.field === "weight" && "field-bad")}
+                  className={cx("field field-sm text-read", planned?.field === "weight" && "field-bad")}
                   type="number"
                   inputMode="decimal"
                   step="any"
@@ -122,12 +142,12 @@ export function BasketPanel() {
                   title={planned?.field === "weight" ? (planned.problem ?? undefined) : "Share of the total relative to the other legs: 1, 1 and 2 give 25%, 25% and 50%."}
                   onChange={(event) => patchLeg(leg.key, { weight: event.target.value })}
                 />
-                <span className={cx("num text-right text-xs", planned?.field === "usd" ? "text-ask" : "text-fg-strong")} title={planned?.field === "usd" ? (planned.problem ?? undefined) : "This leg's part of the total."}>
+                <span className={cx("num text-right text-read", planned?.field === "usd" ? "text-ask" : "text-fg-strong")} title={planned?.field === "usd" ? (planned.problem ?? undefined) : "This leg's part of the total."}>
                   {planned?.usd != null ? fmtSizeUsd(planned.usd) : "—"}
                 </span>
                 <button
                   type="button"
-                  className="btn btn-ghost h-5 px-0 py-0 text-xs"
+                  className="btn btn-sm btn-ghost px-0 text-read"
                   disabled={f.legs.length <= MIN_LEGS}
                   title={f.legs.length <= MIN_LEGS ? `A basket has at least ${MIN_LEGS} legs.` : `Remove leg ${i + 1}.`}
                   aria-label={`Remove leg ${i + 1}`}
@@ -142,14 +162,14 @@ export function BasketPanel() {
         <div className="mt-1.5 flex shrink-0 items-center gap-2">
           <button
             type="button"
-            className="btn px-2 py-0 text-2xs"
+            className="btn btn-sm px-2 text-read"
             disabled={f.legs.length >= MAX_LEGS}
             title={f.legs.length >= MAX_LEGS ? `A basket has at most ${MAX_LEGS} legs.` : "Add a leg."}
             onClick={() => patch({ legs: [...f.legs, { key: nextKey(f.legs), market: "", isBuy: true, weight: "1" }] })}
           >
             + Leg
           </button>
-          <span className="min-w-0 truncate text-2xs text-fg-faint" title="The core checks every leg before it sends the first one and refuses the whole basket when one would be refused.">
+          <span className="min-w-0 truncate text-read text-fg-faint" title="The core checks every leg before it sends the first one and refuses the whole basket when one would be refused.">
             One refused leg refuses the whole basket.
           </span>
         </div>
@@ -172,7 +192,7 @@ export function BasketPanel() {
             { value: "maker", label: "Smart Maker", title: "A post-only Smart Maker on every leg: passive, one Smart Maker per leg." },
           ]}
         />
-        <ActionButton className="btn-strong w-full px-2 py-1" blocked={plan.blocked} onError={setError} onClick={send}>
+        <ActionButton className="btn-strong w-full px-2" blocked={plan.blocked} onError={setError} onClick={send}>
           Send basket
         </ActionButton>
         <ErrorLine message={error} />
@@ -182,25 +202,25 @@ export function BasketPanel() {
         <div className="w-[300px] shrink-0 overflow-y-auto border-l border-line pl-3" data-basket-result>
           <div className="mb-1 flex items-center justify-between">
             <span className="label">Sent · {f.result.how}</span>
-            <button type="button" className="btn btn-ghost px-1.5 py-0 text-2xs" onClick={() => patch({ result: null })}>
+            <button type="button" className="btn btn-sm btn-ghost px-1.5 text-read" onClick={() => patch({ result: null })}>
               Clear
             </button>
           </div>
           {f.result.answer.legs.map((leg) => (
             <div key={leg.coin} className="border-t border-line/50 py-1 first:border-t-0">
-              <div className="flex items-baseline gap-2 text-xs">
+              <div className="flex items-baseline gap-2 text-read">
                 <span className="num min-w-0 flex-1 truncate font-semibold text-fg" title={leg.name}>
                   {leg.name}
                 </span>
-                <span className={cx("text-2xs font-bold uppercase", leg.is_buy ? "text-bid" : "text-ask")}>{leg.is_buy ? "buy" : "sell"}</span>
+                <span className={cx("text-caption font-bold uppercase", leg.is_buy ? "text-bid" : "text-ask")}>{leg.is_buy ? "buy" : "sell"}</span>
                 <span className="num text-fg-dim">{fmtSizeUsd(leg.usd)}</span>
               </div>
-              <div className={cx("num text-2xs", leg.error ? "text-ask" : "text-fg-faint")}>
+              <div className={cx("num text-read", leg.error ? "text-ask" : "text-fg-faint")}>
                 {leg.error ? leg.error : `${leg.size} · ${leg.limit_px ? `IOC limit ${leg.limit_px}` : `Smart Maker #${leg.id}`}`}
               </div>
             </div>
           ))}
-          <div className="pt-1 text-2xs text-fg-faint">Fills are in the Execution log.</div>
+          <div className="pt-1 text-read text-fg-faint">Fills are in the Execution log.</div>
         </div>
       )}
     </div>

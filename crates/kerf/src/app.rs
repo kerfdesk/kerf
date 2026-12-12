@@ -1,7 +1,7 @@
 //! Launch modes, the command line and the local HTTP server.
 //!
 //! Desktop (`kerf.exe` started without arguments, e.g. by a double-click) runs the safe default,
-//! simulated execution on the network last chosen in the desk (mainnet data the first time),
+//! simulated execution on mainnet market data (`--network testnet` for testnet),
 //! opens the browser and shows fatal errors in a message box (there is no console). If a desk
 //! already runs on the same config folder, it says so, opens that one in the browser and exits.
 //!
@@ -39,19 +39,20 @@ pub enum Frontend {
     // Usage lines say `kerf` whichever file was started (kerf.exe, kerf.com, kerf-cli).
     bin_name = "kerf",
     version,
-    about = "KERF - Microstructure Execution Desk. A local, non-custodial execution terminal for Hyperliquid perps and HIP-3 markets.",
-    after_help = "Without a command KERF starts the desk with simulated (paper) execution, on the network last chosen in the desk (live mainnet data the first time)."
+    about = "KERF - Microstructure Execution Desk. A local, non-custodial execution terminal for Hyperliquid perps and HIP-3 markets.\n\nTo start the desk, run `kerf` with nothing after it. It opens in PAPER mode: simulated fills on live mainnet market data, and nothing is sent to the exchange.",
+    after_help = "A paper start always comes up on mainnet unless --network testnet says otherwise; the network picked in the desk's header applies to that session only.\n\nFour commands for testnet and development are left out of the list above: bench, approve-agent, approve-builder-fee and verify-builder. They still run, and docs/commands.md describes them."
 )]
 pub struct Cli {
-    /// Config file (default: the KERF_CONFIG variable; else a kerf.toml next to the executable,
-    /// when that folder can be written and is no system or program folder; else kerf.toml in
-    /// your user folder: %APPDATA%\kerf,~/Library/Application Support/kerf or ~/.config/kerf).
-    /// The working directory is never searched. An older hl-edge.toml is read, and saved again
-    /// as kerf.toml
+    /// Config file. Default: the KERF_CONFIG variable; else a kerf.toml next to the program when
+    /// one is already there, in a writable folder that is no system or program folder; else your
+    /// user folder (%APPDATA%\kerf, ~/Library/Application Support/kerf or ~/.config/kerf). The
+    /// working directory is never searched. An older hl-edge.toml is read and saved as kerf.toml
     #[arg(long, global = true)]
     pub config: Option<PathBuf>,
     /// Serve the running desk's MCP server over stdio, for an AI client that starts a program
-    /// (Claude Desktop and the like): read-only tools, no order (switch MCP on in Setup first)
+    /// (Claude Desktop and the like). Read-only tools by default; with May propose orders on, an
+    /// agent can propose an order that a person confirms on the desk. No tool places one. Switch
+    /// MCP on in Setup first
     #[arg(long)]
     pub mcp: bool,
     #[command(subcommand)]
@@ -60,7 +61,7 @@ pub struct Cli {
 
 #[derive(Args, Debug, Default, Clone, PartialEq)]
 pub struct RunArgs {
-    /// testnet or mainnet (default: the network last chosen in the desk, else the config's)
+    /// testnet or mainnet (default: PAPER starts on mainnet market data; a LIVE start follows `network` in kerf.toml)
     #[arg(long, value_parser = network_arg)]
     pub network: Option<Network>,
     /// Simulate execution locally against live market data
@@ -88,6 +89,12 @@ pub struct RunArgs {
     /// wins over that switch)
     #[arg(long)]
     pub allow_reference_feeds: bool,
+    /// Also read Hyperliquid's public leaderboard file (stats-data.hyperliquid.xyz, about 39 MB an
+    /// hour) for Top traders in X-Ray: the best traders by profit and their positions (read-only:
+    /// no key, no order; off unless given or switched on in Setup, which keeps the choice in
+    /// kerf.toml; this option wins over that switch)
+    #[arg(long)]
+    pub allow_top_traders: bool,
     /// Let the MCP server offer backtests of KERF Script (still only with read-only switched off
     /// in Setup -> MCP)
     #[arg(long)]
@@ -131,6 +138,7 @@ pub enum Command {
         network: Network,
     },
     /// Measure local signing and decision latency
+    #[command(hide = true)]
     Bench,
     /// Record the L2 order book and trades of a market into a file (public market data only)
     Record(crate::l2cli::RecordArgs),
@@ -158,6 +166,7 @@ pub enum Command {
         yes: bool,
     },
     /// Approve the agent wallet with the main key from $HL_MAIN_KEY (testnet helper)
+    #[command(hide = true)]
     ApproveAgent {
         /// testnet or mainnet
         #[arg(long, default_value = "testnet", value_parser = network_arg)]
@@ -168,6 +177,7 @@ pub enum Command {
         yes_mainnet: bool,
     },
     /// Approve the builder fee with the main key from $HL_MAIN_KEY (testnet helper)
+    #[command(hide = true)]
     ApproveBuilderFee {
         /// testnet or mainnet
         #[arg(long, default_value = "testnet", value_parser = network_arg)]
@@ -185,6 +195,7 @@ pub enum Command {
         print: bool,
     },
     /// Live check with one small real order, on testnet: does an order keep its builder fee after batchModify?
+    #[command(hide = true)]
     VerifyBuilder {
         /// testnet only (mainnet is refused: the check places a real order)
         #[arg(long, default_value = "testnet", value_parser = network_arg)]
@@ -207,8 +218,8 @@ fn network_arg(text: &str) -> Result<Network, String> {
         .map_err(|_| "expected testnet or mainnet".to_string())
 }
 
-/// What runs when no command is given: simulated execution, on the network last chosen in the
-/// desk (`Config::start_network`: live mainnet data until one was chosen).
+/// What runs when no command is given: simulated execution on live mainnet data
+/// (`Config::start_network`: a paper start is on mainnet unless `--network` says otherwise).
 pub fn default_run() -> RunArgs {
     RunArgs {
         paper: true,
@@ -298,8 +309,6 @@ pub fn start(frontend: Frontend) -> ExitCode {
             }
         };
     }
-    // No command at all: the desk's own choice of network applies, never a silent mainnet.
-    let bare_launch = cli.command.is_none();
     let command = resolve(cli.command);
     // The per-user folder is made before anything is opened in it (kerf.log is the first file).
     let place_lines = if matches!(command, Command::Run(_)) || writes_desk_folder(&command) {
@@ -394,21 +403,14 @@ pub fn start(frontend: Frontend) -> ExitCode {
                     let data = cfg.dir().join(crate::shell::WEBVIEW_DIR);
                     let runtime = &runtime;
                     return crate::shell::serve_in_window(settings, data, move |link| {
-                        runtime.block_on(run(
-                            cfg,
-                            args,
-                            bare_launch,
-                            frontend,
-                            lock,
-                            Opener::Window(link),
-                        ))
+                        runtime.block_on(run(cfg, args, frontend, lock, Opener::Window(link)))
                     });
                 }
                 let opener = match shown {
                     crate::window::Shown::None => Opener::Nothing,
                     _ => Opener::Browser,
                 };
-                runtime.block_on(run(cfg, args, bare_launch, frontend, lock, opener))
+                runtime.block_on(run(cfg, args, frontend, lock, opener))
             }
             Command::Init => {
                 if cfg.path.exists() {
@@ -1196,20 +1198,30 @@ fn reopen_url(cfg: &Config, address: std::net::SocketAddr, args: &RunArgs) -> Op
 }
 
 /// The network a desk starts on. `--network` applies to this run only. Without it a paper desk
-/// comes up where the header was last switched to; a LIVE one where kerf.toml says, and not at all
-/// when the header was last switched to the other network (see `Config::live_start_network`).
-fn desk_network(
-    cfg: &Config,
-    args: &RunArgs,
-    bare_launch: bool,
-    mode: ExecMode,
-) -> Result<Network> {
+/// comes up on mainnet market data (kerf.toml and the header's last choice do not count); a LIVE
+/// one where kerf.toml says, and not at all when the header was last switched to the other
+/// network (see `Config::live_start_network`).
+fn desk_network(cfg: &Config, args: &RunArgs, mode: ExecMode) -> Result<Network> {
     match mode {
         ExecMode::Live => cfg
             .live_start_network(args.network)
             .map_err(anyhow::Error::msg),
-        ExecMode::Paper => Ok(cfg.start_network(args.network, bare_launch, false)),
+        ExecMode::Paper => Ok(cfg.start_network(args.network, false)),
     }
+}
+
+/// The one line of kerf.log that says where a PAPER desk's market data comes from, and why:
+/// a paper desk on testnet is a choice (`--network`) or a LIVE start that fell back to paper,
+/// never the header's old choice.
+fn paper_market_line(network: Network, flag: Option<Network>, asked: ExecMode) -> String {
+    let why = if flag == Some(network) {
+        format!("--network {network}")
+    } else if asked == ExecMode::Live {
+        "LIVE was asked for and is not available: the network is the one a LIVE start takes".into()
+    } else {
+        "the default of a PAPER start; --network testnet gives testnet data".into()
+    };
+    format!("PAPER market data comes from {network} ({why})")
 }
 
 /// Where the desk listens: `--bind` (this run only, never written into kerf.toml by a later
@@ -1247,13 +1259,11 @@ pub(crate) enum Opener {
     Nothing,
 }
 
-/// `bare_launch`: started without a command (a double click). `frontend`: kerf.exe may have no
-/// console at all, with or without arguments. `lock`: this folder's, told the address once the
-/// desk listens. `opener`: how the desk is shown.
+/// `frontend`: kerf.exe may have no console at all, with or without arguments. `lock`: this
+/// folder's, told the address once the desk listens. `opener`: how the desk is shown.
 async fn run(
     cfg: Config,
     args: RunArgs,
-    bare_launch: bool,
     frontend: Frontend,
     lock: Option<&mut DeskLock>,
     opener: Opener,
@@ -1265,7 +1275,7 @@ async fn run(
     } else {
         cfg.exec_mode
     };
-    let network = desk_network(&cfg, &args, bare_launch, mode)?;
+    let network = desk_network(&cfg, &args, mode)?;
     let address = listen_address(args.bind.as_deref(), &cfg).map_err(anyhow::Error::msg)?;
     let url = format!("http://{address}");
 
@@ -1320,6 +1330,15 @@ async fn run(
             hl_core::endpoints::REFERENCE_HOSTS
         );
     }
+    // The same for Top traders (`--allow-top-traders` or `top_traders` in kerf.toml): the gate of
+    // the leaderboard host (`api_top_traders.rs`).
+    if args.allow_top_traders || cfg.top_traders {
+        hl_core::endpoints::allow_leaderboard();
+        tracing::warn!(
+            "Top traders ON (read-only): the public leaderboard file of {}, no key, no order",
+            hl_core::endpoints::LEADERBOARD_HOST
+        );
+    }
     let (ui, _) = tokio::sync::broadcast::channel(api::UI_CHANNEL_CAPACITY);
     // the automation API stays off unless enabled in Setup, or by `--api` for this run
     let ext = crate::ext_api::ExtRuntime::new(&cfg);
@@ -1337,6 +1356,9 @@ async fn run(
             handle.live_blockers.join("; ")
         );
     }
+    if handle.exec_mode == ExecMode::Paper {
+        tracing::info!("{}", paper_market_line(network, args.network, mode));
+    }
     let ext_enabled = ext.enabled(&cfg);
     let window_settings = cfg.window.clone();
     // the trader's choice of system notifications, for whatever shows this desk
@@ -1345,6 +1367,10 @@ async fn run(
     let state = Arc::new(api::AppState::new(cfg, handle, ui, ext, address));
     state.reference.at_start(
         args.allow_reference_feeds,
+        &state.cfg.read().unwrap_or_else(|e| e.into_inner()),
+    );
+    state.top_traders.at_start(
+        args.allow_top_traders,
         &state.cfg.read().unwrap_or_else(|e| e.into_inner()),
     );
     if args.mcp_server {
@@ -1356,6 +1382,7 @@ async fn run(
     }
     api::desks_api::spawn_desks_monitor(state.clone());
     stop_on_signals(&state);
+    reload_on_sighup(&state);
     // Dropped when this function ends: the desk has stopped, and Windows may end the session.
     #[cfg(windows)]
     let _session_end = stop_on_session_end(&state);
@@ -1573,7 +1600,8 @@ fn notify_alerts(
 const SHUTDOWN_GRACE: Duration = Duration::from_secs(10);
 
 /// Requests to stop from outside the desk: Ctrl+C, on Windows also Ctrl+Break and closing the
-/// console window, on Linux and macOS also SIGTERM (SIGHUP is left alone, for `nohup`). They are
+/// console window, on Linux and macOS also SIGTERM (SIGHUP reads the files again, see
+/// [`reload_on_sighup`]). They are
 /// listened to for as long as the process runs: Windows ends a process at once on a console event
 /// that nobody answers, and a second Ctrl+C or a closed console in the middle of the shutdown must
 /// not end KERF before its engines are stopped. Once the console is closed, Windows waits about 5 s
@@ -1654,6 +1682,48 @@ fn stop_on_signals(state: &api::Shared) {
         }
     });
 }
+
+/// SIGHUP on Linux and macOS: the desk reads `kerf-theme.toml` and `kerf.toml` again and takes up
+/// what Setup could change in the running desk (`api_reload.rs` says which, and names the keys it
+/// leaves alone in the log). A desk that was started in a terminal and has lost it - the terminal
+/// was closed, the ssh session dropped - gets the same signal as the hangup it always was, and
+/// stops the way Ctrl+C stops it (it used to be killed where it stood). Nothing on Windows.
+#[cfg(unix)]
+fn reload_on_sighup(state: &api::Shared) {
+    use api::reload_api::{hangup, on_terminal, reload_from_disk, Hangup};
+    use tokio::signal::unix::{signal, SignalKind};
+    let mut hangups = match signal(SignalKind::hangup()) {
+        Ok(hangups) => hangups,
+        Err(error) => {
+            tracing::warn!("SIGHUP cannot read the config files again ({error}): restart KERF");
+            return;
+        }
+    };
+    let started_on_terminal = on_terminal();
+    let state = state.clone();
+    tokio::spawn(async move {
+        while hangups.recv().await.is_some() {
+            match hangup(started_on_terminal, on_terminal()) {
+                Hangup::Stop => {
+                    tracing::info!("the desk's terminal is gone (SIGHUP): stopping as Ctrl+C does");
+                    request_stop(&state);
+                }
+                Hangup::Reload => {
+                    for (ok, line) in reload_from_disk(&state).await.lines() {
+                        if ok {
+                            tracing::info!("{line}");
+                        } else {
+                            tracing::warn!("{line}");
+                        }
+                    }
+                }
+            }
+        }
+    });
+}
+
+#[cfg(not(unix))]
+fn reload_on_sighup(_state: &api::Shared) {}
 
 /// What every request to stop from outside the desk does: the shutdown QUIT ENGINE starts.
 fn request_stop(state: &api::AppState) {
@@ -2093,7 +2163,7 @@ mod tests {
         let control = desk_control(&state);
         (control.stop)();
         assert!(state.stopping.load(Ordering::SeqCst));
-        let _ = tokio::time::timeout(Duration::from_secs(20), server).await;
+        let _ = tokio::time::timeout(crate::test_timing::fuse_secs(20), server).await;
         let _ = std::fs::remove_dir_all(dir);
     }
 
@@ -2223,9 +2293,9 @@ mod tests {
         assert_eq!(cli.command, None);
         match resolve(cli.command) {
             Command::Run(args) => {
-                assert_eq!(args.network, None, "no flag: the config decides");
+                assert_eq!(args.network, None, "no flag: paper means mainnet data");
                 assert_eq!(
-                    Config::default().start_network(args.network, true, false),
+                    Config::default().start_network(args.network, false),
                     Network::Mainnet,
                     "a first launch shows mainnet data"
                 );
@@ -2239,13 +2309,13 @@ mod tests {
         }
     }
 
-    /// The desk left on testnet comes back on testnet: by a double click, by `run` without a
-    /// flag, and whatever `network` says in an older kerf.toml. Only `--network` overrides it.
+    /// A PAPER desk comes up on mainnet market data every way it can be started - a double click,
+    /// `run`, `run --paper`, `run --headless` - whatever the header was last switched to and
+    /// whatever `network` says in kerf.toml. Only `--network` overrides it; LIVE is unchanged.
     #[test]
-    fn restart_keeps_the_desk_network() {
+    fn paper_restart_is_mainnet_whatever_the_header_says() {
         let start = |cfg: &Config, args: &[&str]| {
             let cli = Cli::try_parse_from(args).unwrap();
-            let bare = cli.command.is_none();
             match resolve(cli.command) {
                 Command::Run(run) => {
                     let mode = if run.live {
@@ -2255,25 +2325,45 @@ mod tests {
                     } else {
                         cfg.exec_mode
                     };
-                    desk_network(cfg, &run, bare, mode).map_err(|e| e.to_string())
+                    desk_network(cfg, &run, mode).map_err(|e| e.to_string())
                 }
                 other => panic!("{other:?}"),
             }
         };
         let network_of = |cfg: &Config, args: &[&str]| start(cfg, args).unwrap();
+        // the header was last on testnet and kerf.toml says testnet too: still mainnet for paper
         let testnet = Config {
             last_network: Some(Network::Testnet),
-            network: Network::Mainnet,
+            network: Network::Testnet,
             ..Config::default()
         };
-        assert_eq!(network_of(&testnet, &["kerf"]), Network::Testnet);
-        assert_eq!(network_of(&testnet, &["kerf", "run"]), Network::Testnet);
+        assert_eq!(network_of(&testnet, &["kerf"]), Network::Mainnet);
+        assert_eq!(network_of(&testnet, &["kerf", "run"]), Network::Mainnet);
         assert_eq!(
             network_of(&testnet, &["kerf", "run", "--paper"]),
-            Network::Testnet
+            Network::Mainnet
         );
         assert_eq!(
-            network_of(&testnet, &["kerf", "run", "--network", "mainnet"]),
+            network_of(&testnet, &["kerf", "run", "--headless"]),
+            Network::Mainnet
+        );
+        assert_eq!(
+            network_of(&testnet, &["kerf", "run", "--network", "testnet"]),
+            Network::Testnet,
+            "paper on testnet is one flag away"
+        );
+        // kerf.toml's `network` is where LIVE goes, not where paper looks
+        let toml_testnet = Config {
+            network: Network::Testnet,
+            last_network: None,
+            ..Config::default()
+        };
+        assert_eq!(
+            network_of(&toml_testnet, &["kerf", "run"]),
+            Network::Mainnet
+        );
+        assert_eq!(
+            network_of(&toml_testnet, &["kerf", "run", "--headless"]),
             Network::Mainnet
         );
         let mainnet = Config {
@@ -2305,7 +2395,7 @@ mod tests {
         assert_eq!(
             network_of(&live_toml, &["kerf"]),
             Network::Mainnet,
-            "a double click starts paper on the header's network"
+            "a double click starts paper on mainnet"
         );
         // agreeing header and kerf.toml: LIVE starts where both say
         let agreed = Config {
@@ -2316,6 +2406,31 @@ mod tests {
             network_of(&agreed, &["kerf", "run", "--live"]),
             Network::Testnet
         );
+    }
+
+    /// The log line of a PAPER start names where its market data comes from, and why.
+    #[test]
+    fn paper_start_line_names_the_market_data_network() {
+        let line = paper_market_line(Network::Mainnet, None, ExecMode::Paper);
+        assert!(
+            line.starts_with("PAPER market data comes from mainnet"),
+            "{line}"
+        );
+        assert!(line.contains("default of a PAPER start"), "{line}");
+        let line = paper_market_line(Network::Testnet, Some(Network::Testnet), ExecMode::Paper);
+        assert!(
+            line.starts_with("PAPER market data comes from testnet"),
+            "{line}"
+        );
+        assert!(line.contains("--network testnet"), "{line}");
+        let line = paper_market_line(Network::Testnet, None, ExecMode::Live);
+        assert!(line.contains("LIVE was asked for"), "{line}");
+        for line in [
+            paper_market_line(Network::Mainnet, None, ExecMode::Paper),
+            paper_market_line(Network::Testnet, Some(Network::Testnet), ExecMode::Paper),
+        ] {
+            assert!(!line.contains('\n'), "one line: {line}");
+        }
     }
 
     /// kerf.log is written whenever a desk is served, with or without arguments; the one-shot
@@ -2644,7 +2759,9 @@ mod tests {
         let mut head = Vec::new();
         while !head.ends_with(b"\r\n\r\n") {
             let mut byte = [0u8; 1];
-            match tokio::time::timeout(Duration::from_secs(10), stream.read(&mut byte)).await {
+            match tokio::time::timeout(crate::test_timing::fuse_secs(10), stream.read(&mut byte))
+                .await
+            {
                 Ok(Ok(1)) => head.push(byte[0]),
                 other => panic!("{path}: the connection ended before the answer ({other:?})"),
             }
@@ -2753,9 +2870,11 @@ mod tests {
                 let request = format!("POST /api/ext/v1/tasks/maker HTTP/1.1\r\nHost: {addr}\r\n{auth}Content-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}", body.len());
                 let _ = stream.write_all(request.as_bytes()).await;
                 let mut answer = Vec::new();
-                let _ =
-                    tokio::time::timeout(Duration::from_secs(10), stream.read_to_end(&mut answer))
-                        .await;
+                let _ = tokio::time::timeout(
+                    crate::test_timing::fuse_secs(10),
+                    stream.read_to_end(&mut answer),
+                )
+                .await;
                 String::from_utf8_lossy(&answer).to_string()
             }
             Err(_) => String::from("refused"),
@@ -3298,6 +3417,100 @@ mod tests {
         );
     }
 
+    /// `kerf --help` is read by someone who has just downloaded the program: it says how to start in
+    /// its first lines, lists the commands a person uses and leaves out the four that are for testnet
+    /// and development (they still run), and the config paragraph is short enough to read.
+    #[test]
+    fn the_help_starts_with_how_to_start() {
+        use clap::CommandFactory;
+        let mut cli = Cli::command();
+        cli.build();
+        let help = cli.render_long_help().to_string();
+        let how = help
+            .find("To start the desk, run `kerf` with nothing after it")
+            .expect("how to start");
+        let commands = help.find("Commands:").expect("the command list");
+        assert!(
+            how < commands,
+            "the way to start comes before the commands: {help}"
+        );
+        assert!(
+            help.contains("nothing is sent to the exchange"),
+            "it says it is PAPER: {help}"
+        );
+        // the list of commands: the ones a person uses are there, the four helpers are not
+        let list = &help[commands..help.find("Options:").expect("the options")];
+        for shown in ["run", "init", "scan", "doctor", "attach", "mainnet-live"] {
+            assert!(
+                list.contains(&format!("\n  {shown} ")),
+                "{shown} is listed: {list}"
+            );
+        }
+        let hidden = [
+            "bench",
+            "approve-agent",
+            "approve-builder-fee",
+            "verify-builder",
+        ];
+        for name in hidden {
+            assert!(
+                !list.contains(&format!("\n  {name} ")),
+                "{name} is left out: {list}"
+            );
+            assert!(
+                help.contains(name),
+                "the foot of the help names {name} and says it still runs: {help}"
+            );
+        }
+        assert!(help.contains("They still run"), "{help}");
+        assert!(
+            help.contains("docs/commands.md"),
+            "it says where they are described: {help}"
+        );
+        // `--mcp`: an agent may propose (a person confirms on the desk) and no tool places an order
+        let mcp = cli
+            .get_arguments()
+            .find(|arg| arg.get_id() == "mcp")
+            .and_then(|arg| arg.get_help())
+            .map(|text| text.to_string())
+            .expect("--mcp is explained");
+        assert!(
+            mcp.contains("Read-only tools by default")
+                && mcp.contains("May propose orders")
+                && mcp.contains("confirms on the desk")
+                && mcp.contains("No tool places one"),
+            "{mcp}"
+        );
+        assert!(
+            !mcp.contains("no order"),
+            "the old half-truth is gone: {mcp}"
+        );
+        // ... and they still parse and run as before
+        let parse = |args: &[&str]| Cli::try_parse_from(args).unwrap().command.unwrap();
+        assert!(matches!(parse(&["kerf", "bench"]), Command::Bench));
+        assert!(matches!(
+            parse(&["kerf", "approve-agent"]),
+            Command::ApproveAgent { .. }
+        ));
+        assert!(matches!(
+            parse(&["kerf", "approve-builder-fee"]),
+            Command::ApproveBuilderFee { .. }
+        ));
+        assert!(matches!(
+            parse(&["kerf", "verify-builder"]),
+            Command::VerifyBuilder { .. }
+        ));
+        // the config paragraph used to run to about 600 characters
+        let config = cli
+            .get_arguments()
+            .find(|arg| arg.get_id() == "config")
+            .and_then(|arg| arg.get_help())
+            .map(|text| text.to_string())
+            .expect("the config option is explained");
+        assert!(config.len() < 400, "{} characters: {config}", config.len());
+        assert!(config.contains("KERF_CONFIG") && config.contains("never searched"));
+    }
+
     fn held_by(dir: &Path) -> Option<RunningDesk> {
         match DeskLock::acquire(dir) {
             Ok(_) => None,
@@ -3418,7 +3631,7 @@ mod tests {
 
     /// Whether a line containing `marker` comes within 30 s.
     fn wait_for(lines: &std::sync::mpsc::Receiver<String>, marker: &str) -> bool {
-        let until = std::time::Instant::now() + Duration::from_secs(30);
+        let until = std::time::Instant::now() + crate::test_timing::fuse_secs(30);
         while let Some(left) = until.checked_duration_since(std::time::Instant::now()) {
             match lines.recv_timeout(left) {
                 Ok(line) if line.contains(marker) => return true,
@@ -3969,7 +4182,7 @@ mod tests {
                 answered.store(true, Ordering::SeqCst);
             })
         };
-        let served = tokio::time::timeout(Duration::from_secs(30), server).await;
+        let served = tokio::time::timeout(crate::test_timing::fuse_secs(30), server).await;
         assert!(
             matches!(served, Ok(Ok(Ok(())))),
             "the session's end did not stop the desk"

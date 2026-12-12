@@ -67,7 +67,7 @@ function Row(props: { rule: RuleView; slots: number; onEdit: () => void; onRemov
         <div className="truncate font-sans font-semibold text-fg-strong" title={rule.name}>
           {rule.name}
         </div>
-        <div className="num flex items-center gap-1.5 truncate text-2xs text-fg-faint" title={`watches ${rule.coin}`}>
+        <div className="num flex items-center gap-1.5 truncate text-read text-fg-faint" title={`watches ${rule.coin}`}>
           <span className="truncate">{name}</span>
           {newsRule && <LabsTag title="This rule listens for news: News-to-Trade is a Labs module (hidden while the switch is off), the rule itself keeps working" />}
         </div>
@@ -77,7 +77,7 @@ function Row(props: { rule: RuleView; slots: number; onEdit: () => void; onRemov
           {i < rule.triggers.length ? <TriggerChip rule={rule} index={i} /> : <span className="text-fg-faint">·</span>}
         </td>
       ))}
-      <td className="td font-sans text-2xs font-semibold uppercase tracking-[0.08em] text-fg-dim" title={rule.match === "all" ? "ALL: fires when every trigger is true." : "ANY: fires when one trigger is true."}>
+      <td className="td font-sans text-caption font-semibold uppercase tracking-[0.08em] text-fg-dim" title={rule.match === "all" ? "ALL: fires when every trigger is true." : "ANY: fires when one trigger is true."}>
         {rule.match === "all" ? "ALL" : "ANY"}
       </td>
       <td className="td">
@@ -103,7 +103,7 @@ function Row(props: { rule: RuleView; slots: number; onEdit: () => void; onRemov
           {STATUS_LABEL[state.status] ?? String(state.status).toUpperCase()}
         </span>
         {state.status === "needs_feeds" && (
-          <button type="button" className="btn ml-1 px-1.5 py-0 text-2xs normal-case tracking-normal" data-rule-feeds title="This rule reads a leading market on another venue. It never fires until the read-only market feeds are on." onClick={props.onFeeds}>
+          <button type="button" className="btn btn-sm ml-1 px-1.5 text-read normal-case tracking-normal" data-rule-feeds title="This rule reads a leading market on another venue. It never fires until the read-only market feeds are on." onClick={props.onFeeds}>
             Needs Read-Only Market Feeds: turn on
           </button>
         )}
@@ -115,13 +115,13 @@ function Row(props: { rule: RuleView; slots: number; onEdit: () => void; onRemov
       </td>
       <td className="td text-right">
         <span className="inline-flex items-center gap-1">
-          <button type="button" role="switch" aria-checked={rule.enabled} className={cx("btn px-1.5 py-0 text-2xs", rule.enabled && "btn-strong")} title={rule.enabled ? "Switch the rule off." : "Switch the rule on."} onClick={() => void toggle()}>
+          <button type="button" role="switch" aria-checked={rule.enabled} className={cx("btn btn-sm px-1.5 text-read", rule.enabled && "btn-strong")} title={rule.enabled ? "Switch the rule off." : "Switch the rule on."} onClick={() => void toggle()}>
             {rule.enabled ? "On" : "Off"}
           </button>
-          <button type="button" className="btn px-1.5 py-0 text-2xs" title="Change this rule's market, triggers, actions or limits." onClick={props.onEdit}>
+          <button type="button" className="btn btn-sm px-1.5 text-read" title="Change this rule's market, triggers, actions or limits." onClick={props.onEdit}>
             Edit
           </button>
-          <button type="button" className="btn px-1.5 py-0 text-2xs hover:text-ask" title="Remove this rule. It asks first." onClick={props.onRemove}>
+          <button type="button" className="btn btn-sm px-1.5 text-read hover:text-ask" title="Remove this rule. It asks first." onClick={props.onRemove}>
             Remove
           </button>
         </span>
@@ -157,7 +157,7 @@ function FireLog(props: { log: Fire[] }) {
             <td className="td max-w-[160px] truncate font-sans font-semibold text-fg-strong" title={fire.name}>
               {fire.name}
               {fire.paper && (
-                <span className="ml-1.5 font-mono text-2xs font-normal text-fg-faint" title="The desk was on paper: nothing went to the exchange.">
+                <span className="ml-1.5 font-mono text-read font-normal text-fg-faint" title="The desk was on paper: nothing went to the exchange.">
                   paper
                 </span>
               )}
@@ -169,7 +169,7 @@ function FireLog(props: { log: Fire[] }) {
             <td className="td">
               <span className="flex flex-wrap gap-x-3 gap-y-0.5 whitespace-normal">
                 {fire.actions.map((action, j) => (
-                  <span key={j} className={cx("text-2xs", action.ok ? "text-fg-dim" : "text-ask")} title={action.detail} data-fire-action={action.ok ? "ok" : "failed"}>
+                  <span key={j} className={cx("text-read", action.ok ? "text-fg-dim" : "text-ask")} title={action.detail} data-fire-action={action.ok ? "ok" : "failed"}>
                     <span className="font-sans font-semibold uppercase tracking-[0.05em]">{ACTION_SPECS[action.kind]?.label ?? action.kind}</span> {action.ok ? "ok" : "failed"}: {action.detail}
                   </span>
                 ))}
@@ -209,27 +209,27 @@ export function RulesTab() {
         <button
           type="button"
           disabled={busy}
-          className={cx("btn px-3 py-1 text-xs", view.paused ? "btn-strong" : "btn-ask")}
+          className={cx("btn btn-sm px-3 text-read", view.paused ? "btn-strong" : "btn-ask")}
           data-rules-pause={view.paused ? "resume" : "pause"}
           title={view.paused ? "Let the rules fire again." : "Stop every rule from firing at once. Rules keep being judged, so you can see what they would do."}
           onClick={() => void pause(!view.paused)}
         >
           {view.paused ? "Resume rules" : "Pause all rules"}
         </button>
-        <button type="button" className="btn px-3 py-1 text-xs" disabled={view.rules.length >= limits.rules} title={view.rules.length >= limits.rules ? `${limits.rules} rules is the most.` : "Make a rule: a market, its triggers and its actions."} onClick={() => setEditing(newDraft(selected))}>
+        <button type="button" className="btn btn-sm px-3 text-read" data-rule-new disabled={view.rules.length >= limits.rules} title={view.rules.length >= limits.rules ? `${limits.rules} rules is the most.` : "Make a rule: a market, its triggers and its actions."} onClick={() => setEditing(newDraft(selected))}>
           New rule
         </button>
         <PlacementBadge info={placementOfTask("rule")} />
-        <span className="num text-2xs text-fg-faint" title={`The desk keeps at most ${limits.rules} rules, each with up to ${limits.triggers} triggers and ${limits.actions} actions, on at most ${limits.coins} markets at once.`}>
+        <span className="num text-read text-fg-faint" title={`The desk keeps at most ${limits.rules} rules, each with up to ${limits.triggers} triggers and ${limits.actions} actions, on at most ${limits.coins} markets at once.`}>
           {view.rules.length} of {limits.rules} rules
         </span>
         {note && (
-          <span className="min-w-0 truncate text-xs font-semibold text-amber" data-rules-paused-note title={note}>
+          <span className="min-w-0 truncate text-read font-semibold text-amber" data-rules-paused-note title={note}>
             {note}
           </span>
         )}
         {view.hold?.holding && (
-          <span className="min-w-0 truncate text-xs font-semibold text-amber" data-rules-hold title="An Anti-Snipe Shield rule is holding the Smart Maker: quotes are pulled and nothing new is posted. Stops and positions are untouched. It resumes by itself.">
+          <span className="min-w-0 truncate text-read font-semibold text-amber" data-rules-hold title="An Anti-Snipe Shield rule is holding the Smart Maker: quotes are pulled and nothing new is posted. Stops and positions are untouched. It resumes by itself.">
             Smart Maker held {Math.max(1, Math.ceil((view.hold.left_ms ?? 0) / 1000))} s{view.hold.by ? ` · ${view.hold.by}` : ""}
           </span>
         )}
@@ -237,12 +237,12 @@ export function RulesTab() {
           {view.live ? "Desk live" : "Desk paper"}
         </span>
         <span className="flex-1" />
-        <button type="button" aria-expanded={help} className="btn btn-ghost px-2 py-0.5 text-2xs" title="When a rule fires, and what stops it from firing again at once." onClick={() => setHelp(!help)}>
+        <button type="button" aria-expanded={help} className="btn btn-sm btn-ghost px-2 text-read" title="When a rule fires, and what stops it from firing again at once." onClick={() => setHelp(!help)}>
           How a rule fires
         </button>
       </div>
       {help && (
-        <div className="shrink-0 border-b border-line bg-ink-900 px-3 py-2 text-2xs leading-snug text-fg-dim" data-rules-help>
+        <div className="shrink-0 border-b border-line bg-ink-900 px-3 py-2 text-read leading-snug text-fg-dim" data-rules-help>
           {RULES_HELP}
         </div>
       )}

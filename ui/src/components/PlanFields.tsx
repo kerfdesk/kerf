@@ -60,7 +60,7 @@ export function PlanFields(props: {
         </Field>
       </div>
       {/* its line is always there: a price that crosses a typed stop must not push the form down */}
-      <div className="min-h-[14px] text-2xs text-ask" data-plan-problem>
+      <div className="min-h-[14px] text-read text-ask" data-plan-problem>
         {props.problem}
       </div>
     </div>
@@ -78,18 +78,18 @@ export function PlanBox(props: { plan: OrderPlan | null; error: string; token: s
     const line = props.error || props.waiting;
     if (!line) return null;
     return (
-      <div data-order-plan="none" className={cx("text-2xs leading-4", props.error ? "text-ask" : "text-fg-faint")}>
+      <div data-order-plan="none" className={cx("text-read leading-4", props.error ? "text-ask" : "text-fg-faint")}>
         {line}
       </div>
     );
   }
   const rows = planRows(plan, props.token);
   return (
-    <div data-order-plan="fresh" className="num rounded-ctl border border-line-strong bg-elevated px-2 py-1.5 text-2xs">
+    <div data-order-plan="fresh" className="num rounded-ctl border border-line-strong bg-elevated px-2 py-1.5 text-read">
       <div className="flex items-baseline justify-between gap-2">
         <span className="text-fg-dim">Size</span>
-        <span className="whitespace-nowrap text-sm font-bold text-fg-strong">
-          {rows.size} <span className="text-2xs font-normal text-fg-dim">= {rows.notional}</span>
+        <span className="whitespace-nowrap text-value font-bold text-fg-strong">
+          {rows.size} <span className="text-read font-normal text-fg-dim">= {rows.notional}</span>
         </span>
       </div>
       <div className="flex justify-between gap-2 text-fg-dim">

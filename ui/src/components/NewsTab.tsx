@@ -13,7 +13,7 @@ import { ActionButton, EmptyState, ErrorLine } from "./ui";
 
 function Signing(props: { path: string }) {
   return (
-    <div className="space-y-1 border-b border-line bg-ink-900 px-3 py-2 text-2xs leading-snug text-fg-dim" data-news-signing>
+    <div className="space-y-1 border-b border-line bg-ink-900 px-3 py-2 text-read leading-snug text-fg-dim" data-news-signing>
       <div className="label">How a sender signs a headline</div>
       {signingLines(props.path).map((line) => (
         <div key={line} className="break-words">
@@ -35,7 +35,7 @@ function TestHeadline() {
     <div className="flex flex-wrap items-center gap-2 border-b border-line px-3 py-1.5" data-news-test>
       <span className="label">Test headline</span>
       <input
-        className="field min-w-[220px] flex-1 py-1 text-xs"
+        className="field min-w-[220px] flex-1 text-read"
         value={text}
         maxLength={HEADLINE_MAX + 40}
         placeholder="Spot Bitcoin ETF sees record inflow"
@@ -49,7 +49,7 @@ function TestHeadline() {
         onKeyDown={(event) => event.key === "Enter" && !problem && void document.querySelector<HTMLButtonElement>("[data-news-send]")?.click()}
       />
       <ActionButton
-        className="btn-strong px-2 py-1 text-xs"
+        className="btn-strong px-2 text-read"
         blocked={problem}
         onError={setError}
         onClick={async () => {
@@ -79,7 +79,7 @@ function ItemRow(props: { item: NewsItem; now: number; selected: string }) {
     <button
       type="button"
       disabled={!target}
-      className={cx("btn px-1.5 py-0 text-2xs", isBuy ? "btn-bid" : "btn-ask")}
+      className={cx("btn btn-sm px-1.5 text-read", isBuy ? "btn-bid" : "btn-ask")}
       data-news-side={isBuy ? "buy" : "sell"}
       title={target ? `${isBuy ? "Buy" : "Sell"} ${name(target.coin)}: opens the Smart Maker form on ${name(target.coin)} (${target.why}). Nothing is sent until you start it there.` : "This headline names no market and none is selected."}
       onClick={() => target && openMaker(target.coin, isBuy, "maker")}
@@ -102,7 +102,7 @@ function ItemRow(props: { item: NewsItem; now: number; selected: string }) {
         <span className="flex flex-wrap gap-1">
           {item.coins.length === 0 && <span className="text-fg-faint">-</span>}
           {item.coins.map((coin) => (
-            <button key={coin} type="button" className="chip border-ink-600 font-medium normal-case tracking-normal text-fg hover:border-fg-faint" data-news-coin={coin} title={`Select ${name(coin)}`} onClick={() => post("/api/select", { coin }).catch((error) => toastError(`${name(coin)} not selected`, error))}>
+            <button key={coin} type="button" className="chip chip-act border-ink-600 font-medium normal-case tracking-normal text-fg hover:border-fg-faint" data-news-coin={coin} title={`Select ${name(coin)}`} onClick={() => post("/api/select", { coin }).catch((error) => toastError(`${name(coin)} not selected`, error))}>
               {name(coin)}
             </button>
           ))}
@@ -144,7 +144,7 @@ export function NewsTab() {
   return (
     <div className="flex min-h-full flex-col" data-news-tab data-news-mode={mode}>
       {mode === "no-webhook" && (
-        <div className="shrink-0 border-b border-line px-3 py-2 text-xs" data-news-webhook-off>
+        <div className="shrink-0 border-b border-line px-3 py-2 text-read" data-news-webhook-off>
           <span className="font-semibold text-amber">Webhook off. </span>
           <span className="text-fg-dim">{WEBHOOK_OFF_TEXT}</span>
         </div>

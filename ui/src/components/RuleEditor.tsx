@@ -29,6 +29,7 @@ import { toast } from "../toast";
 import type { RulesLimits, RulesView } from "../types";
 import { ReferenceConsent } from "./setup/ReferenceConsent";
 import { ActionButton, ErrorLine, Modal, NumberInput, Segmented, Toggle } from "./ui";
+import { Select } from "./Select";
 
 /** One field of a trigger or an action, drawn from its spec. */
 function FieldInput(props: { spec: FieldSpec; value: string; onChange: (value: string) => void }) {
@@ -46,7 +47,7 @@ function FieldInput(props: { spec: FieldSpec; value: string; onChange: (value: s
             key={intent}
             type="button"
             aria-pressed={on.has(intent)}
-            className={cx("seg-group px-1.5 py-0.5 text-2xs font-semibold uppercase tracking-[0.04em]", on.has(intent) ? "seg-on" : "text-fg-dim hover:text-fg")}
+            className={cx("seg-group seg-group-sm px-1.5 text-caption font-semibold uppercase tracking-[0.04em]", on.has(intent) ? "seg-on" : "text-fg-dim hover:text-fg")}
             onClick={() => {
               const next = new Set(on);
               if (next.has(intent)) next.delete(intent);
@@ -60,7 +61,7 @@ function FieldInput(props: { spec: FieldSpec; value: string; onChange: (value: s
       </span>
     );
   }
-  return <input className="field py-1.5" value={value} title={spec.title ?? spec.label} aria-label={spec.label} placeholder={spec.placeholder} maxLength={spec.type === "time" ? 5 : 240} spellCheck={false} onChange={(event) => props.onChange(event.target.value)} />;
+  return <input className="field" value={value} title={spec.title ?? spec.label} aria-label={spec.label} placeholder={spec.placeholder} maxLength={spec.type === "time" ? 5 : 240} spellCheck={false} onChange={(event) => props.onChange(event.target.value)} />;
 }
 
 function FieldRow(props: { specs: readonly FieldSpec[]; values: Record<string, string>; onChange: (key: string, value: string) => void }) {
@@ -80,12 +81,12 @@ function ItemShell(props: { index: number; title: string; onRemove: () => void; 
   return (
     <div className="rounded-ctl border border-line bg-ink-900 p-2" data-editor-item>
       <div className="mb-1.5 flex items-center gap-2">
-        <span className="num w-4 shrink-0 text-2xs text-fg-faint">{props.index + 1}</span>
+        <span className="num w-4 shrink-0 text-read text-fg-faint">{props.index + 1}</span>
         {props.kindPicker}
-        <span className="min-w-0 flex-1 truncate text-2xs text-fg-faint" title={props.hint}>
+        <span className="min-w-0 flex-1 truncate text-read text-fg-faint" title={props.hint}>
           {props.hint}
         </span>
-        <button type="button" className="btn btn-ghost px-1.5 py-0 text-2xs" disabled={!props.removable} title={props.removable ? `Remove this ${props.title}.` : `A rule needs at least one ${props.title}.`} onClick={props.onRemove}>
+        <button type="button" className="btn btn-sm btn-ghost px-1.5 text-read" disabled={!props.removable} title={props.removable ? `Remove this ${props.title}.` : `A rule needs at least one ${props.title}.`} onClick={props.onRemove}>
           Remove
         </button>
       </div>
@@ -148,11 +149,11 @@ export function RuleEditor(props: { draft: RuleDraft; limits: RulesLimits; newsA
           <div className="grid grid-cols-[1fr_200px_auto] items-end gap-3 max-[860px]:grid-cols-1">
             <label className="block">
               <span className="label mb-0.5 block">Name</span>
-              <input className="field py-1.5" value={draft.name} maxLength={MAX_NAME_CHARS + 20} placeholder="Whale buy at the zone" aria-label="Rule name" title="What the rule is called in the list and in the fire log." onChange={(event) => set({ name: event.target.value })} />
+              <input className="field" value={draft.name} maxLength={MAX_NAME_CHARS + 20} placeholder="Whale buy at the zone" aria-label="Rule name" title="What the rule is called in the list and in the fire log." onChange={(event) => set({ name: event.target.value })} />
             </label>
             <label className="block">
               <span className="label mb-0.5 block">Market</span>
-              <input className="field py-1.5" list="rule-markets" value={draft.coin} aria-label="Market the rule watches" title="The market this rule watches, as Hyperliquid names it: BTC, ETH, xyz:NVDA, HYPE/USDC." spellCheck={false} onChange={(event) => set({ coin: event.target.value.trim() })} />
+              <input className="field" list="rule-markets" value={draft.coin} aria-label="Market the rule watches" title="The market this rule watches, as Hyperliquid names it: BTC, ETH, xyz:NVDA, HYPE/USDC." spellCheck={false} onChange={(event) => set({ coin: event.target.value.trim() })} />
               <datalist id="rule-markets">
                 {coins.slice(0, 400).map((coin) => (
                   <option key={coin} value={coin} />
@@ -176,7 +177,7 @@ export function RuleEditor(props: { draft: RuleDraft; limits: RulesLimits; newsA
           <section data-editor-triggers>
             <div className="mb-1 flex items-center justify-between">
               <span className="label">Triggers · {draft.triggers.length} of {limits.triggers}</span>
-              <button type="button" className="btn px-2 py-0.5 text-2xs" title={draft.triggers.length >= limits.triggers ? `${limits.triggers} triggers is the most a rule has.` : "Add a condition the rule watches."} disabled={draft.triggers.length >= limits.triggers} onClick={() => set({ triggers: [...draft.triggers, newTrigger("price_above")] })}>
+              <button type="button" className="btn btn-sm px-2 text-read" title={draft.triggers.length >= limits.triggers ? `${limits.triggers} triggers is the most a rule has.` : "Add a condition the rule watches."} disabled={draft.triggers.length >= limits.triggers} onClick={() => set({ triggers: [...draft.triggers, newTrigger("price_above")] })}>
                 Add trigger
               </button>
             </div>
@@ -192,14 +193,8 @@ export function RuleEditor(props: { draft: RuleDraft; limits: RulesLimits; newsA
                     onRemove={() => set({ triggers: draft.triggers.filter((_, i) => i !== index) })}
                     hint={spec.hint}
                     kindPicker={
-                      <select className="field w-[190px] py-1 text-xs" aria-label={`Trigger ${index + 1} kind`} title="What this trigger watches for." value={trigger.kind} onChange={(event) => setTrigger(index, newTrigger(event.target.value as TriggerKind))}>
-                        {/* a news trigger already in the rule stays listed, so the select shows it */}
-                        {(kinds.includes(trigger.kind) ? kinds : [...kinds, trigger.kind]).map((kind) => (
-                          <option key={kind} value={kind}>
-                            {TRIGGER_SPECS[kind].label}
-                          </option>
-                        ))}
-                      </select>
+                      // a news trigger already in the rule stays listed, so the select shows it
+                      <Select className="w-[190px]" label={`Trigger ${index + 1} kind`} title="What this trigger watches for." value={trigger.kind} options={(kinds.includes(trigger.kind) ? kinds : [...kinds, trigger.kind]).map((kind) => ({ value: kind, label: TRIGGER_SPECS[kind].label }))} onChange={(kind) => setTrigger(index, newTrigger(kind))} />
                     }
                   >
                     <FieldRow specs={spec.fields} values={trigger.values} onChange={(key, value) => setTrigger(index, { ...trigger, values: { ...trigger.values, [key]: value } })} />
@@ -212,7 +207,7 @@ export function RuleEditor(props: { draft: RuleDraft; limits: RulesLimits; newsA
           <section data-editor-actions>
             <div className="mb-1 flex items-center justify-between">
               <span className="label">Actions · {draft.actions.length} of {limits.actions}</span>
-              <button type="button" className="btn px-2 py-0.5 text-2xs" title={draft.actions.length >= limits.actions ? `${limits.actions} actions is the most a rule has.` : "Add something the rule does when it fires."} disabled={draft.actions.length >= limits.actions} onClick={() => set({ actions: [...draft.actions, newAction("alert")] })}>
+              <button type="button" className="btn btn-sm px-2 text-read" title={draft.actions.length >= limits.actions ? `${limits.actions} actions is the most a rule has.` : "Add something the rule does when it fires."} disabled={draft.actions.length >= limits.actions} onClick={() => set({ actions: [...draft.actions, newAction("alert")] })}>
                 Add action
               </button>
             </div>
@@ -228,16 +223,10 @@ export function RuleEditor(props: { draft: RuleDraft; limits: RulesLimits; newsA
                     onRemove={() => set({ actions: draft.actions.filter((_, i) => i !== index) })}
                     hint={spec.hint}
                     kindPicker={
-                      <select className="field w-[190px] py-1 text-xs" aria-label={`Action ${index + 1} kind`} title="What the rule does when it fires." value={action.kind} onChange={(event) => setAction(index, newAction(event.target.value as ActionKind))}>
-                        {ACTION_KINDS.map((kind) => (
-                          <option key={kind} value={kind}>
-                            {ACTION_SPECS[kind].label}
-                          </option>
-                        ))}
-                      </select>
+                      <Select className="w-[190px]" label={`Action ${index + 1} kind`} title="What the rule does when it fires." value={action.kind} options={ACTION_KINDS.map((kind) => ({ value: kind, label: ACTION_SPECS[kind].label }))} onChange={(kind) => setAction(index, newAction(kind))} />
                     }
                   >
-                    {spec.fields.length > 0 ? <FieldRow specs={spec.fields} values={action.values} onChange={(key, value) => setAction(index, { ...action, values: { ...action.values, [key]: value } })} /> : <div className="text-2xs text-fg-faint">Nothing to set.</div>}
+                    {spec.fields.length > 0 ? <FieldRow specs={spec.fields} values={action.values} onChange={(key, value) => setAction(index, { ...action, values: { ...action.values, [key]: value } })} /> : <div className="text-read text-fg-faint">Nothing to set.</div>}
                   </ItemShell>
                 );
               })}
@@ -253,9 +242,9 @@ export function RuleEditor(props: { draft: RuleDraft; limits: RulesLimits; newsA
               <span className="label mb-0.5 block">Fires an hour, at most</span>
               <NumberInput value={draft.maxFires} onChange={(maxFires) => set({ maxFires })} suffix="/h" step="1" />
             </label>
-            <label className={cx("block", !orders && "opacity-50")} title="The most the rule may send in any 60 minutes, in dollars. Required when an action places an order.">
+            <label className="block" title="The most the rule may send in any 60 minutes, in dollars. Required when an action places an order.">
               <span className="label mb-0.5 block">Most it may send an hour{orders ? " (required)" : ""}</span>
-              <NumberInput value={draft.maxNotional} onChange={(maxNotional) => set({ maxNotional })} suffix="USD" placeholder={orders ? "10 to 1,000,000" : "no orders"} />
+              <NumberInput value={draft.maxNotional} onChange={(maxNotional) => set({ maxNotional })} suffix="USD" dim={!orders} placeholder={orders ? "10 to 1,000,000" : "no orders"} />
             </label>
           </section>
 
@@ -265,20 +254,20 @@ export function RuleEditor(props: { draft: RuleDraft; limits: RulesLimits; newsA
             </div>
             <div className={cx("rounded-ctl border px-3 py-2", draft.live ? "border-amber/40 bg-amber/10" : "border-line bg-ink-900")} data-rule-live-switch>
               <Toggle checked={draft.live} onChange={(value) => set({ live: value })} label={`Live: ${draft.live ? "ON" : "OFF"}`} hint="Lets the rule trade real money on a live desk." title={LIVE_WARNING} />
-              <div className={cx("mt-1 text-2xs leading-snug", draft.live ? "text-amber" : "text-fg-faint")}>{live ? "This desk is LIVE. " : "This desk is on paper. "}Live lets the rule send real orders on a live desk, within its hourly cap. Off: on a live desk its order actions are skipped and an alert says what would have been sent.</div>
+              <div className={cx("mt-1 text-read leading-snug", draft.live ? "text-amber" : "text-fg-faint")}>{live ? "This desk is LIVE. " : "This desk is on paper. "}Live lets the rule send real orders on a live desk, within its hourly cap. Off: on a live desk its order actions are skipped and an alert says what would have been sent.</div>
             </div>
           </section>
 
           {readsLeader && !(props.feedsOn ?? props.newsAllowed) && (
-            <div className="flex items-center gap-2 rounded-ctl border border-amber/60 bg-amber/10 px-2.5 py-1.5 text-2xs text-amber" data-editor-needs-feeds>
+            <div className="flex items-center gap-2 rounded-ctl border border-amber/60 bg-amber/10 px-2.5 py-1.5 text-read text-amber" data-editor-needs-feeds>
               <span className="flex-1">This rule reads a leading market on another venue. It needs the read-only market feeds: it can be saved, and it never fires until they are on.</span>
-              <button type="button" className="btn shrink-0 px-2 py-0.5 text-2xs normal-case tracking-normal" onClick={() => setAsking(true)}>
+              <button type="button" className="btn btn-sm shrink-0 px-2 text-read normal-case tracking-normal" onClick={() => setAsking(true)}>
                 Turn on
               </button>
             </div>
           )}
           {problems.length > 0 && (
-            <ul className="list-disc space-y-0.5 pl-5 text-2xs text-amber" data-editor-problems>
+            <ul className="list-disc space-y-0.5 pl-5 text-read text-amber" data-editor-problems>
               {problems.map((problem) => (
                 <li key={problem}>{problem}</li>
               ))}

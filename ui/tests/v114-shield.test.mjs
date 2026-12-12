@@ -1,7 +1,7 @@
 // v1.1.4, the word "Shield" and FLATTEN ALL's spot, without a browser.
 //
 // 1. The Anti-Snipe Shield's status chip (src/shieldStatus.ts): "Shield ON" is impossible unless the feeds are on AND a preset is on AND it is
-//    armed for live; every other combination has its own honest word ("NO FEEDS", "OFF", "DRY (alerts only)").
+//    armed for live; every other combination has its own honest word ("BOOK ONLY", "OFF", "DRY (alerts only)").
 // 2. BTC shock and ETH shock agree between their words and what the core does (scope `all` for both), and the words follow a rule a person
 //    saved earlier with another scope.
 // 3. FLATTEN ALL and the spot of a carry: when spot is detected, the body of the request, the toast's words, and the sandbox's
@@ -46,7 +46,7 @@ test("Shield ON is said only with the feeds on, a preset on and armed for live: 
 });
 
 test("the four states: their words, their tones and what the tooltip says", () => {
-  assert.deepEqual(shieldStatusOf("no_feeds"), { ...shieldStatusOf("no_feeds"), state: "no_feeds", word: "NO FEEDS", label: "Shield NO FEEDS", tone: "grey" });
+  assert.deepEqual(shieldStatusOf("no_feeds"), { ...shieldStatusOf("no_feeds"), state: "no_feeds", word: "BOOK ONLY", label: "Shield BOOK ONLY", tone: "grey" });
   assert.equal(shieldStatusOf("off").label, "Shield OFF");
   assert.equal(shieldStatusOf("off").tone, "grey");
   assert.equal(shieldStatusOf("dry").label, "Shield DRY (alerts only)");
@@ -92,7 +92,7 @@ test("the facts of the block and the chip are one reading: the feeds' own answer
   assert.equal(facts.active, 1);
   assert.equal(facts.live, true);
   assert.equal(shieldStatus(facts).label, "Shield ON");
-  assert.equal(shieldStatus({ ...facts, feedsOn: false }).label, "Shield NO FEEDS");
+  assert.equal(shieldStatus({ ...facts, feedsOn: false }).label, "Shield BOOK ONLY");
   assert.equal(shieldStatus(antiSnipeFacts(book({ reference_allowed: true }, [viewOf("btc-shock", { enabled: true })]), true)).label, "Shield DRY (alerts only)");
   assert.equal(shieldStatus(antiSnipeFacts(book({ reference_allowed: true }), true)).label, "Shield OFF");
 });
@@ -108,7 +108,7 @@ test("a book that is missing, not loaded or malformed (rules: null) never throws
       assert.equal(facts.live, false);
       assert.equal(facts.found.length, SNIPE_PRESETS.length);
       const status = shieldStatus(facts);
-      assert.equal(status.state, facts.feedsOn ? "off" : "no_feeds", "nothing is on: NO FEEDS or OFF, never DRY or ON");
+      assert.equal(status.state, facts.feedsOn ? "off" : "no_feeds", "nothing is on: BOOK ONLY or OFF, never DRY or ON");
       assert.doesNotMatch(status.label, /ON$|DRY/);
     }
   }

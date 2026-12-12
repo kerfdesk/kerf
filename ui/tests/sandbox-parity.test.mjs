@@ -30,7 +30,8 @@ function desk(seed = 7, warmupTicks = 400) {
   const messages = [];
   sim.attach((message) => messages.push(message));
   const answer = (method, route, body = {}, raw) => {
-    driven.add(`${method} ${route.split("?")[0]}`);
+    // a route with a number in its path is the one route of the table (`/api/proposals/:id/confirm`)
+    driven.add(`${method} ${route.split("?")[0].replace(/^(\/api\/proposals)\/[^/]+\/(confirm|reject)$/, "$1/:id/$2").replace(/^(\/api\/look-proposals)\/[^/]+(\/(?:apply|undo))?$/, "$1/:id$2")}`);
     return sim.request(method, route, body, raw);
   };
   const ok = (route, body = {}) => {
@@ -176,7 +177,8 @@ const MATRIX = {
   "POST /api/pairs/stats": { kind: "simulated" },
   "POST /api/positions/bulk": { kind: "simulated" },
   "POST /api/positions/stress": { kind: "simulated" },
-  "GET /api/record/status": { kind: "unused", simulated: true, why: "the page reads the recording's counters from the state (state.recording)" },
+  "GET /api/record/status": { kind: "simulated" },
+  "POST /api/record/size": { kind: "simulated" },
   "POST /api/alerts": { kind: "simulated" },
   "POST /api/alerts/remove": { kind: "simulated" },
   "GET /api/record/trades": { kind: "simulated" },
@@ -256,6 +258,9 @@ const MATRIX = {
   "GET /api/fee-tier": { kind: "simulated", note: "a simulated account's 14-day volume and referral state; the rule is the core's" },
   "POST /api/referral/apply": { kind: "simulated", note: "PAPER refuses in the core's words; nothing is signed, nothing is sent" },
   "GET /api/reference-feeds": { kind: "simulated", note: "the switch flips in place; the sandbox reads no other venue" },
+  "GET /api/top-traders": { kind: "simulated", note: "a made-up leaderboard and the positions of its best, off until the switch is turned on with consent; no host is contacted" },
+  "POST /api/top-traders/config": { kind: "simulated", note: "count 1 to 50, window, alerts, and a refresh once in five minutes, with the core's words for what it refuses" },
+  "GET /api/top-traders/switch": { kind: "simulated", note: "the same path answers POST: consent_required without consent, the flag wins over a switch off; the sandbox contacts no host" },
   "POST /api/extensions/status": { kind: "simulated" },
   "POST /api/extensions/config": { kind: "refused", why: /^the sandbox runs no automation API/ },
   "POST /api/extensions/rotate-token": { kind: "refused", why: /^the sandbox runs no automation API/ },
@@ -299,6 +304,19 @@ const MATRIX = {
   "POST /api/mcp/config": { kind: "simulated" },
   "POST /api/mcp/token": { kind: "simulated" },
   "POST /api/mcp/rotate-token": { kind: "simulated" },
+  // the agents' proposals (v1.2.3): the queue the desk keeps, with the real core's rules, answered in the core's shapes and words; the agent itself is not in a browser tab, so a test (or the Setup block's test button) proposes
+  "GET /api/proposals": { kind: "simulated" },
+  "POST /api/proposals/settings": { kind: "simulated" },
+  "GET /api/proposals/scorecard": { kind: "simulated" },
+  "POST /api/proposals/:id/confirm": { kind: "simulated" },
+  "POST /api/proposals/:id/reject": { kind: "simulated" },
+  // the themes and layouts an agent proposes (v1.2.3): a queue of their own beside the orders', answered in the core's shapes and words; a theme is applied through the theme above, a layout through the layouts' save
+  "GET /api/look-proposals/:id": { kind: "simulated" },
+  "POST /api/look-proposals/:id/apply": { kind: "simulated" },
+  "POST /api/look-proposals/:id/undo": { kind: "simulated" },
+  // the theme file: kept in memory (it names no background picture, so the picture's route answers as the core does when none is named)
+  "GET /api/theme": { kind: "simulated", note: "the same path answers POST (save) and DELETE (back to the default)" },
+  "GET /api/theme/background": { kind: "simulated" },
 };
 
 /** the routes the desk's router lists, from the Rust source: the table is checked against it */
@@ -358,7 +376,9 @@ test("a route the page never sends is marked so, and a route the page sends is n
   for (const [route, row] of Object.entries(MATRIX)) {
     const [, pathOf] = route.split(" ");
     // the page names a route in quotes or in a template string, with its query after it
-    const used = sources.includes(`"${pathOf}`) || sources.includes(`\`${pathOf}`) || sources.includes(`'${pathOf}`) || sources.includes(`href="${pathOf}`);
+    // a route with a number in its path (`/api/proposals/:id/confirm`) is built by the page in a template string: `/api/proposals/${id}/confirm`
+    const built = pathOf.includes("/:") && new RegExp("[`\"']" + pathOf.replace(/[.*+?^${}()|[\]\\]/g, (c) => "\\" + c).replace(/:[a-z]+/g, "\\$\\{[^}]+\\}")).test(sources);
+    const used = built || sources.includes(`"${pathOf}`) || sources.includes(`\`${pathOf}`) || sources.includes(`'${pathOf}`) || sources.includes(`href="${pathOf}`);
     if (row.kind === "socket") assert.ok(sources.includes("/ws"), route);
     else if (row.kind === "unused") assert.ok(!used, `${route} is used by the page: it cannot be "unused" (${row.why})`);
     else assert.ok(used, `${route} is not used by the page: mark it "unused" and say why`);
@@ -423,8 +443,8 @@ test("sizing: risk, the share buttons and the order plan follow the leverage the
   const d = desk();
   // /api/risk: the formula of crates/hl-engines/src/risk.rs, at the leverage the market is set to
   const risk = d.ok("/api/risk", { coin: "HYPE", is_buy: true, risk_usd: 20, stop_pct: 1 });
-  keysOf(risk, ["size", "notional_usd", "margin_usd", "leverage", "loss_at_stop_usd", "fees_usd", "stop_px"]);
-  shaped(risk, { size: S, notional_usd: N, margin_usd: N, leverage: N, loss_at_stop_usd: N, fees_usd: N, stop_px: N });
+  keysOf(risk, ["size", "notional_usd", "margin_usd", "leverage", "leverage_source", "loss_at_stop_usd", "fees_usd", "stop_px"]);
+  shaped(risk, { size: S, notional_usd: N, margin_usd: N, leverage: N, leverage_source: S, loss_at_stop_usd: N, fees_usd: N, stop_px: N });
   assert.ok(risk.loss_at_stop_usd <= 20 && risk.loss_at_stop_usd > 19.5, "the size is the largest whose loss at the stop stays within the risk");
   assert.ok(risk.stop_px < d.mark("HYPE"), "a buy's stop is below the price");
   assert.equal(d.ok("/api/risk", { coin: "HYPE", is_buy: false, risk_usd: 20, stop_pct: 1 }).stop_px > d.mark("HYPE"), true, "a sell's stop is above");
@@ -436,7 +456,7 @@ test("sizing: risk, the share buttons and the order plan follow the leverage the
   const taker = d.ok("/api/risk", { coin: "HYPE", is_buy: true, risk_usd: 20, stop_pct: 1, maker: false });
   assert.ok(taker.fees_usd / taker.notional_usd > risk.fees_usd / risk.notional_usd, "a taker entry costs more in fees");
   const pair = d.ok("/api/risk", { coin: "ETH", leg_b: "BTC", risk_usd: 50, stop_pct: 1, beta: 0.5 });
-  keysOf(pair, ["usd_per_leg", "notional_b_usd", "margin_usd", "loss_at_stop_usd", "exit_fees_usd"]);
+  keysOf(pair, ["usd_per_leg", "notional_b_usd", "margin_usd", "leverage_source", "loss_at_stop_usd", "exit_fees_usd"]);
   assert.equal(pair.loss_at_stop_usd, 50);
   assert.ok(Math.abs(pair.notional_b_usd - pair.usd_per_leg * 0.5) < 1e-9);
   assert.equal(d.refused("/api/risk", { coin: "HYPE", risk_usd: 0, stop_pct: 1 }), "enter the dollar amount you are willing to lose");
@@ -446,14 +466,14 @@ test("sizing: risk, the share buttons and the order plan follow the leverage the
   // /api/size-pct: a share of the free margin at the market's leverage, 5% kept back
   d.ok("/api/leverage", { coin: "HYPE", leverage: 10, cross: true });
   const share = d.ok("/api/size-pct", { coin: "HYPE", pct: 50 });
-  keysOf(share, ["usd", "available_usd", "leverage", "cross", "note"]);
+  keysOf(share, ["usd", "available_usd", "leverage", "cross", "leverage_source", "note"]);
   assert.equal(share.available_usd, 100_000, "no position yet: the whole paper balance is free");
   assert.ok(Math.abs(share.usd - 100_000 * 0.95 * 0.5 * 10) < 1e-6);
   assert.equal(share.note, "50% of $100000 paper balance at 10x cross, 5% kept for fees and slippage");
   const perLeg = d.ok("/api/size-pct", { coin: "HYPE", pct: 50, leg_b: "ETH", beta: 1 });
   assert.ok(Math.abs(perLeg.usd - share.usd / 2) < 1e-6, "a pair needs margin on both legs");
   const spot = d.ok("/api/size-pct", { coin: "@107", pct: 10 });
-  assert.deepEqual({ ...spot, usd: undefined, note: undefined }, { usd: undefined, available_usd: 10_000, leverage: 1, cross: false, note: undefined });
+  assert.deepEqual({ ...spot, usd: undefined, note: undefined }, { usd: undefined, available_usd: 10_000, leverage: 1, cross: false, leverage_source: "paper", note: undefined });
   assert.match(spot.note, /^10% of \$10000 paper spot USDC, no leverage on spot, 5% kept for fees and slippage$/);
   assert.equal(d.refused("/api/size-pct", { coin: "HYPE", pct: 0 }), "the share must be between 0 and 100 %");
   assert.equal(d.refused("/api/size-pct", { coin: "HYPE", pct: 101 }), "the share must be between 0 and 100 %");
@@ -465,7 +485,7 @@ test("sizing: risk, the share buttons and the order plan follow the leverage the
 
   // /api/order/plan: the four modes; the account is the simulated one
   const plan = (body) => d.ok("/api/order/plan", { coin: "ETH", is_buy: true, ...body });
-  const planShape = { size: S, notional_usd: N, required_margin_usd: N, leverage: N, est_max_loss_usd: nullable(N), reward_usd: nullable(N), rr: nullable(N), fees_usd: N, margin_ok: nullable(B), warnings: [S], entry_px: N, entry_fee_bps: N, exit_fee_bps: N, fees_source: oneOf("account", "base") };
+  const planShape = { size: S, notional_usd: N, required_margin_usd: N, leverage: N, leverage_source: S, est_max_loss_usd: nullable(N), reward_usd: nullable(N), rr: nullable(N), fees_usd: N, margin_ok: nullable(B), warnings: [S], entry_px: N, entry_fee_bps: N, exit_fee_bps: N, fees_source: oneOf("account", "base") };
   const eth = d.mark("ETH");
   for (const body of [
     { mode: "notional_usd", value: 1000 },
@@ -961,7 +981,7 @@ test("recording: the status, the trades, the books and the flow are one tape, re
   const d = desk();
   d.run(200);
   const status = d.read("/api/record/status");
-  keysOf(status, ["on", "dir", "written", "dropped", "bytes", "ring_bytes", "segments", "first_ms", "error", "markets"]);
+  keysOf(status, ["on", "dir", "written", "dropped", "bytes", "ring_bytes", "segments", "first_ms", "error", "markets", "free_bytes", "margin_bytes", "choices", "market_day_bytes", "network"]);
   assert.equal(status.on, true);
   assert.ok(status.written > 0 && status.markets.HYPE > 0);
   const trades = d.read("/api/record/trades?coin=HYPE&limit=50");
@@ -999,6 +1019,47 @@ test("recording: the status, the trades, the books and the flow are one tape, re
   assert.equal(d.answer("GET", "/api/record/oi-profile").body.ok, false, "a read names its market");
   assert.equal(d.answer("GET", "/api/record/oi-profile?coin=HYPE&from=5&to=2").body.error, "from is after to");
   assert.equal(d.read("/api/record/oi-profile?coin=@107").intervals, 0, "a spot pair has no open interest");
+});
+
+test("recording size: the core's plan, its refusals in its words, a smaller ring says what it drops, and the size is taken up at once", () => {
+  const d = desk();
+  d.run(100);
+  const GIB = 1024 ** 3;
+  const before = d.read("/api/record/status");
+  assert.equal(before.ring_bytes, 64 * 1024 * 1024);
+  assert.deepEqual(before.choices, [64 * 1024 * 1024, GIB, 2 * GIB, 5 * GIB, 10 * GIB, 20 * GIB]);
+  assert.equal(before.margin_bytes, 2 * GIB);
+  assert.ok(before.free_bytes > 0 && before.market_day_bytes > 0);
+  // a check changes nothing, and says what the size takes
+  const checked = d.ok("/api/record/size", { bytes: 2 * GIB, check: true });
+  shaped(checked, { applied: B, plan: { bytes: N, grows_by: N, free_bytes: N, margin_bytes: N, shrink: null } });
+  assert.deepEqual([checked.applied, checked.plan.bytes, checked.plan.shrink], [false, 2 * GIB, null]);
+  assert.equal(d.read("/api/record/status").ring_bytes, 64 * 1024 * 1024);
+  // the core's words
+  assert.equal(d.refused("/api/record/size", { bytes: 10 * 1024 }), "The recording size is from 64 MiB to 20 GiB.");
+  assert.equal(d.refused("/api/record/size", { bytes: 30 * GIB }), "The recording size is from 64 MiB to 20 GiB.");
+  assert.match(d.refused("/api/record/size", {}), /^missing field `bytes`/);
+  d.sim.recording.pretend({ freeBytes: 21 * GIB });
+  assert.equal(d.refused("/api/record/size", { bytes: 20 * GIB }), "20 GiB needs up to 20 GiB more disk space and this drive has 21 GiB free; KERF keeps 2 GiB free. Pick a smaller size or free some space.");
+  d.sim.recording.pretend({ freeBytes: 120 * GIB });
+  // taken up at once
+  const taken = d.ok("/api/record/size", { bytes: 2 * GIB });
+  assert.equal(taken.applied, true);
+  assert.equal(taken.status.ring_bytes, 2 * GIB);
+  assert.equal(d.read("/api/record/status").ring_bytes, 2 * GIB);
+  assert.equal(d.sim.state().recording.ring_bytes, 2 * GIB, "the state frames say it too");
+  // a desk that has run for days: a smaller ring says what it drops, then drops it
+  const day = 86_400_000;
+  d.sim.recording.pretend({ usedBytes: 1.5 * GIB, sinceMs: d.sim.recording.host.now() - 10 * day });
+  const shrink = d.ok("/api/record/size", { bytes: GIB, check: true }).plan.shrink;
+  shaped(shrink, { bytes_now: N, drops_bytes: N, drops_segments: N, keeps_bytes: N, first_ms: N, keeps_from_ms: N });
+  assert.ok(shrink.drops_bytes > 0.4 * GIB && shrink.drops_bytes < 0.6 * GIB, JSON.stringify(shrink));
+  assert.ok(shrink.keeps_from_ms > shrink.first_ms, "the history that goes is the oldest");
+  assert.equal(d.read("/api/record/status").ring_bytes, 2 * GIB, "the check deleted nothing");
+  const used = d.read("/api/record/status").bytes;
+  d.ok("/api/record/size", { bytes: GIB });
+  assert.ok(d.read("/api/record/status").bytes <= GIB, "what was over the new size is gone");
+  assert.ok(d.read("/api/record/status").bytes < used);
 });
 
 // ---------------------------------------------------------------------------------------------
@@ -1128,6 +1189,126 @@ test("v1.1 routes: the leak audit, the fee tier, the referral code and the feeds
   const feeds = d.read("/api/reference-feeds");
   shaped(feeds, { enabled: B, source: oneOf("cli", "config", "off"), hosts: [S], restart_required: B });
   assert.equal(feeds.enabled, false, "the feeds are off until the visitor agrees");
+});
+
+test("Top traders: off until the switch is turned on with consent, then the first ranking is read, a table and its marks follow, and the settings and the flag are the core's", () => {
+  const d = desk();
+  const view = (route = "/api/top-traders") => d.read(route);
+  const status = { window: S, count: N, traders: N, read: N, period_ms: N, spacing_ms: N, budget_per_min: N, weight_per_read: N, used_last_min: N, in_flight: B, paused_until: nullable(N), stats: { reads: N, errors: N, rate_limited: N, events: N, last_error: nullable(S) } };
+  const trader = { rank: N, address: S, name: nullable(S), label: S, pnl: N, roi: N, volume: N, account_value: N, perp_value: nullable(N), read_ms: nullable(N), stale: B, error: nullable(S), positions: [{ coin: S, side: oneOf("long", "short"), szi: N, size: N, entry_px: N, mark_px: nullable(N), liquidation_px: nullable(N), unrealized_pnl: N, leverage: N, cross: B, position_value: N }], positions_total: N, exposure_usd: N, live: B, live_ms: nullable(N) };
+  const event = { id: N, t_ms: N, rank: N, address: S, name: nullable(S), coin: S, change: oneOf("opened", "increased", "reduced", "closed", "flipped"), side: oneOf("long", "short"), before_szi: N, after_szi: N, delta: N, px: N, usd: N, since_ms: nullable(N), text: S, alert: B, source: oneOf("poll", "fill"), fill_time_ms: nullable(N), dir: nullable(S), closed_pnl: nullable(N), fills: nullable(N) };
+  // the live fills (docs/api-spec.md 3.31): the state of the streams, one sentence for the panel, and the numbers behind the warning of a high number of streams
+  const live = { enabled: B, state: oneOf("off", "idle", "connecting", "on", "fallback", "unavailable"), reason: nullable(S), summary: S, streams: N, acked: N, max: N, max_setting: N, room: N, others_left: N, warning: nullable(S), allowance: N, reserve: N, desk_users: N, desk_connections: N, used: N, connection_open: B, connected: B, last_rx_ms: nullable(N), retry_at_ms: nullable(N), dropped: N, queue: { frames: N, fills: N, cap_fills: N, pushed_fills: N, dropped_fills: N, dropped_control: N }, traders: [{ rank: N, address: S, since_ms: nullable(N), acked: B, messages: N, fills: N, last_message_ms: nullable(N) }] };
+  const mark = { rank: N, address: S, label: S, name: nullable(S), side: oneOf("long", "short"), size: N, entry_px: N, liquidation_px: nullable(N), unrealized_pnl: N, leverage: N, position_value: N, read_ms: N, stale: B };
+  const source = { host: S, checks: N, downloads: N, not_modified: N, last_ok_ms: nullable(N), last_download_ms: nullable(N), next_check_ms: nullable(N), refresh_every_ms: N, bytes: N, rows: N, rows_skipped: N, took_ms: nullable(N), error: nullable({ reason: S, at_ms: N }) };
+  const shape = { t: S, enabled: B, state: oneOf("off", "loading", "ok", "stale", "no_data", "unavailable"), reason: nullable(S), last_good_ms: nullable(N), at_ms: N, network: S, settings: { count: N, window: oneOf("day", "week", "month", "all_time"), alerts: B, live_fills: B, live_max: N }, note: nullable(S), source, coin: S, traders: [trader], events: [event], marks: [mark], live: nullable(live) };
+
+  // off: the page may ask, and nothing is read or listed
+  const off = view();
+  shaped(off, shape);
+  assert.deepEqual([off.state, off.enabled, off.traders.length, off.events.length, off.marks.length, "status" in off], ["off", false, 0, 0, 0, false]);
+  assert.equal(off.live, null, "no live part while the feature is off");
+  const sw = view("/api/top-traders/switch");
+  shaped(sw, { enabled: B, source: oneOf("cli", "config", "off"), host: S, hosts: [S], url: S, restart_required: B });
+  assert.deepEqual([sw.enabled, sw.source, sw.host, sw.hosts, sw.restart_required], [false, "off", "stats-data.hyperliquid.xyz", ["stats-data.hyperliquid.xyz"], false]);
+  assert.match(d.refused("/api/top-traders/config", { refresh: true }), /Top traders is off: switch it on first/);
+
+  // on needs the person's consent, in the core's words and code; the refusal changes nothing
+  for (const body of [{ enabled: true }, { enabled: true, consent: false }]) {
+    const given = d.answer("POST", "/api/top-traders/switch", body);
+    assert.deepEqual([given.status, given.body.ok, given.body.code], [400, false, "consent_required"]);
+    assert.match(given.body.error, /needs your consent.*stats-data\.hyperliquid\.xyz.*does not document/);
+  }
+  assert.equal(view("/api/top-traders/switch").enabled, false);
+  const on = d.ok("/api/top-traders/switch", { enabled: true, consent: true });
+  assert.deepEqual([on.enabled, on.source], [true, "config"]);
+  assert.ok(d.sim.hello().zero_trust.top_traders, "the hello names the switch");
+  assert.deepEqual(d.sim.hello().zero_trust.top_traders_hosts, ["stats-data.hyperliquid.xyz"]);
+
+  // the first ranking is being read, then the table
+  assert.equal(view().state, "loading");
+  assert.equal(view().traders.length, 0);
+  d.run(80);
+  const ok = view();
+  shaped(ok, { ...shape, status });
+  assert.equal(ok.state, "ok");
+  assert.equal(ok.traders.length, 20, "20 by default");
+  assert.deepEqual(ok.traders.map((t) => t.rank), Array.from({ length: 20 }, (_, i) => i + 1));
+  assert.ok(ok.traders.every((t, i) => i === 0 || t.pnl <= ok.traders[i - 1].pnl), "ranked by the profit of the window");
+  assert.deepEqual([ok.status.budget_per_min, ok.status.weight_per_read, ok.status.spacing_ms, ok.status.period_ms], [40, 2, 3000, 60000]);
+  d.run(3000);
+  const later = view();
+  assert.ok(later.status.read >= 15, "the traders are read in turn");
+  assert.ok(later.traders.some((t) => t.positions.length > 0), "positions have been read");
+  assert.ok(later.marks.every((m) => m.entry_px > 0 && later.traders.some((t) => t.rank === m.rank)), "a mark belongs to a followed trader");
+  assert.ok(later.events.length > 0, "a position changed between two reads");
+  assert.ok(later.events.every((e) => e.text.startsWith("#" + e.rank + " ")), "an event reads like the alert");
+  assert.ok(d.messages.some((m) => m.t === "top_traders"), "the desk pushed the view");
+  assert.ok(d.sim.state().alerts.some((a) => /^#\d+ /.test(a.message)), "and announced a change as an alert");
+
+  // the live fills: four streams by default (the desk's own account uses one and three places stay free for other programs), the sentence of the desk, the fills
+  // of a streamed trader as events of their own, and the setting that is refused out of range
+  const streaming = view();
+  shaped(streaming, shape);
+  assert.deepEqual([streaming.settings.live_fills, streaming.settings.live_max], [true, 4]);
+  const l = streaming.live;
+  assert.deepEqual([l.enabled, l.state, l.streams, l.acked, l.max, l.max_setting, l.room, l.reserve, l.desk_users, l.allowance, l.others_left, l.warning], [true, "on", 4, 4, 8, 4, 4, 3, 1, 10, 5, null]);
+  assert.match(l.summary, /^4 of 4 live \(the setting\); the rest are read every 60 s: the exchange allows 10 streamed accounts per IP and this desk uses 5\.$/);
+  assert.equal(streaming.traders.filter((t) => t.live).length, 4, "four traders are followed live");
+  assert.ok(streaming.traders.filter((t) => t.live).every((t) => t.live_ms > 0) && streaming.traders.filter((t) => !t.live).every((t) => t.live_ms === null), "a stream has a last message, a polled trader none");
+  assert.deepEqual(l.traders.map((t) => t.rank), streaming.traders.filter((t) => t.live).map((t) => t.rank));
+  const filled = streaming.events.filter((e) => e.source === "fill");
+  assert.ok(filled.length > 0, "a fill of a streamed trader is an event");
+  assert.ok(filled.every((e) => /^(Open|Close) (Long|Short)$|^(Long|Short) > (Long|Short)$/.test(e.dir) && e.fills >= 1 && e.fill_time_ms > 0 && e.since_ms >= 0 && e.fill_time_ms <= e.t_ms && Number.isFinite(e.closed_pnl)), "the exchange's own words, the fill's time, how many fills, how long after");
+  assert.ok(streaming.events.filter((e) => e.source === "poll").every((e) => e.dir === null && e.fill_time_ms === null && e.fills === null), "a change seen between two reads has none of it");
+  assert.equal(new Set(streaming.events.map((e) => e.id)).size, streaming.events.length);
+  // 0 follows none, 5 to 8 carry the desk's warning (10 - its accounts - the streams), the rest of the setting is the core's bound and words
+  assert.deepEqual(d.ok("/api/top-traders/config", { live_max: 0 }).settings.live_max, 0);
+  assert.deepEqual([view().live.state, view().live.streams, view().live.warning, view().traders.filter((t) => t.live).length], ["off", 0, null, 0]);
+  assert.match(view().live.summary, /^No trader is followed live \(the setting is 0\): every trader is read every \d+ s\.$/);
+  d.ok("/api/top-traders/config", { live_max: 7 });
+  assert.deepEqual([view().live.max_setting, view().live.warning, view().live.others_left, view().live.reserve], [7, "Other programs on this IP address will have 2 streamed accounts left.", 2, 1]);
+  d.sim.top.setDeskUsers(3);
+  assert.equal(view().live.warning, "Other programs on this IP address will have 1 streamed account left.");
+  d.sim.top.setDeskUsers(1);
+  for (const bad of [9, -1, 4.5, "4", null, "many"]) assert.match(d.refused("/api/top-traders/config", { live_max: bad }), /^Top traders can follow 0 to 8 traders live: live_max is a whole number from 0 to 8$/, JSON.stringify(bad));
+  assert.equal(view().settings.live_max, 7, "a refusal changes nothing");
+  d.ok("/api/top-traders/config", { live_max: 4, live_fills: false });
+  assert.deepEqual([view().live.enabled, view().live.state, view().settings.live_fills, view().live.summary.startsWith("Live fills are off:")], [false, "off", false, true]);
+  assert.match(d.refused("/api/top-traders/config", { live_fills: "yes" }), /live_fills/);
+  d.ok("/api/top-traders/config", { live_fills: true });
+  d.sim.top.setLiveFailure("Hyperliquid refused a subscription: treated as no room, the traders are polled");
+  assert.deepEqual([view().live.state, view().live.streams], ["fallback", 0]);
+  assert.match(view().live.summary, /^Live fills are paused, every trader is read every 60 s: Hyperliquid refused a subscription.* Next try in \d+ min\.$/);
+  d.sim.top.setLiveFailure(null);
+
+  // the settings: the core's bounds and words
+  assert.deepEqual(d.ok("/api/top-traders/config", { count: 7, window: "day", alerts: false }), { settings: { count: 7, window: "day", alerts: false, live_fills: true, live_max: 4 } });
+  assert.equal(view().traders.length, 7);
+  assert.match(d.refused("/api/top-traders/config", { count: 0 }), /at least 1 and at most 50/);
+  assert.match(d.refused("/api/top-traders/config", { count: 51 }), /at least 1 and at most 50/);
+  assert.match(d.refused("/api/top-traders/config", { window: "year" }), /unknown variant "year"/);
+  d.ok("/api/top-traders/config", { refresh: true });
+  assert.match(d.refused("/api/top-traders/config", { refresh: true }), /less than 5 minutes ago/);
+
+  // failures say why and when it was good; testnet says it is not there
+  d.sim.top.setFailure("the leaderboard host answered HTTP 503");
+  const stale = view();
+  assert.deepEqual([stale.state, stale.reason, stale.source.error.reason], ["stale", "the leaderboard host answered HTTP 503", "the leaderboard host answered HTTP 503"]);
+  assert.ok(stale.last_good_ms > 0 && stale.traders.length > 0, "the ranking last read stays");
+  d.sim.top.setFailure(null);
+  d.sim.top.setNetwork("testnet");
+  assert.deepEqual([view().state, view().traders.length, "status" in view()], ["unavailable", 0, false]);
+  d.sim.top.setNetwork("mainnet");
+
+  // the flag wins over the switch
+  d.sim.top.setSource("cli");
+  assert.equal(view("/api/top-traders/switch").source, "cli");
+  assert.match(d.refused("/api/top-traders/switch", { enabled: false }, 409), /--allow-top-traders, which wins over this switch/);
+  d.sim.top.setSource("off");
+  const closed = d.ok("/api/top-traders/switch", { enabled: false });
+  assert.deepEqual([closed.enabled, closed.source], [false, "off"]);
+  assert.deepEqual([view().state, view().traders.length], ["off", 0], "off again: nothing is listed");
 });
 
 test("layouts: saved by name, listed with their time, replaced by the same name, removed", () => {
@@ -2647,10 +2828,11 @@ test("rules: a condition that turns true fires once, the log keeps what each act
 test("MCP: the panel's view with the server off, the read-only switch, and the plain refusals of what a web page cannot run", () => {
   const d = desk();
   const view = d.read("/api/mcp");
-  shaped(view, { enabled: B, read_only: B, backtest_flag: B, tools: [{ name: S, title: S, description: S, enabled: B, why_off: nullable(S) }], http: { url: S }, stdio: { command: S, args: [S] }, client_config: { mcpServers: ANY }, token_hint: nullable(S), clients: [{ name: S, version: S, transport: oneOf("stdio", "http"), last_ms: N }], audit: [{ t_ms: N, client: S, transport: oneOf("stdio", "http"), method: S, tool: nullable(S), args: S, ok: B, error: nullable(S), ms: N, bytes: N }] });
+  shaped(view, { enabled: B, read_only: B, backtest_flag: B, tools: [{ name: S, title: S, description: S, enabled: B, why_off: nullable(S) }], http: { url: S }, stdio: { command: S, args: [S] }, client_config: { mcpServers: ANY }, token_hint: nullable(S), clients: [{ name: S, version: S, transport: oneOf("stdio", "http"), last_ms: N }], audit: [{ t_ms: N, client: S, transport: oneOf("stdio", "http", "core", "desk", "auto_paper"), method: S, tool: nullable(S), args: S, ok: B, error: nullable(S), ms: N, bytes: N }] });
   // the simulated desk was started with --mcp-allow-backtest, so read-only is the one switch left for the backtest tool
   assert.deepEqual([view.enabled, view.read_only, view.backtest_flag], [false, true, true]);
-  assert.deepEqual(view.tools.map((tool) => tool.name), ["get_market_microstructure", "get_orderflow_profile", "get_whale_activity", "analyze_trade_journal", "get_portfolio_risk", "run_script_backtest"]);
+  // the eleven tools of the real core, in its order: six that read (one runs a backtest), the three of the agents' proposals and the two that propose a theme or a layout
+  assert.deepEqual(view.tools.map((tool) => tool.name), ["get_market_microstructure", "get_orderflow_profile", "get_whale_activity", "analyze_trade_journal", "get_portfolio_risk", "run_script_backtest", "propose_order", "get_proposals", "get_agent_scorecard", "propose_theme", "propose_layout"]);
   assert.ok(view.tools.every((tool) => tool.enabled === false && tool.why_off === "MCP is off"));
   assert.deepEqual(view.clients.concat(view.audit), [], "nothing is simulated as if it ran");
   assert.equal(d.ok("/api/mcp/config", { read_only: false }).read_only, false);
@@ -2664,7 +2846,7 @@ test("Keep Awake: the state says it is not available in a browser, and the switc
   const d = desk();
   const awake = d.sim.state().keep_awake;
   shaped(awake, { on: B, display: B, active: B, method: nullable(S), error: nullable(S) });
-  assert.deepEqual([awake.on, awake.active, awake.method, awake.error], [false, false, null, "not available in the browser sandbox"]);
+  assert.deepEqual([awake.on, awake.active, awake.method, awake.error], [false, false, null, "not available in the browser"]);
   assert.match(d.refused("/api/keep-awake", { on: true }), /^Keep Awake is not available in the browser sandbox/);
   const off = d.ok("/api/keep-awake", { on: false });
   shaped(off, { on: B, display: B, active: B, method: nullable(S), error: nullable(S) });
@@ -2899,6 +3081,87 @@ test("the execution log: GET /api/exec-log answers { rows, total } newest first,
   assert.equal(d.read("/api/exec-log?limit=1").rows[0].seq, answer.rows[0].seq);
   const state = d.sim.state();
   assert.deepEqual([state.exec_log_total, state.exec_log.map((row) => row.seq)], [answer.total, answer.rows.map((row) => row.seq)], "the state carries the newest rows of the same log");
+});
+
+test("agent proposals: the queue, the limits, a confirm and a reject, the scorecard, and the refusals answer in the core's shapes and words", () => {
+  const d = desk();
+  const PROPOSAL = { id: S, source: oneOf("mcp", "script", "plugin"), client: S, label: S, coin: S, name: S, side: oneOf("buy", "sell"), size_usd: N, method: oneOf("smart_maker", "limit", "chase_exit"), limit_px: nullable(N), stop_px: nullable(N), reason: S, ttl_s: N, created_ms: N, expires_ms: N, needs_double_confirm: B, status: oneOf("pending", "executed", "failed", "rejected", "expired", "cancelled"), status_reason: nullable(S), decided_ms: nullable(N), decided_by: nullable(oneOf("desk", "auto_paper")), mid_at_proposal: nullable(N), mid_at_decision: nullable(N), time_to_decision_ms: nullable(N), estimate: ANY, mode: oneOf("paper", "live"), network: S, warnings: [S], execution: ANY, fills: { count: N, usd: N, fee_usd: N } };
+  const FEED = { pending: [PROPOSAL], finished: [PROPOSAL], finished_total: N, seq: N, mode: oneOf("paper", "live"), auto_confirm_active: B, bots_paused: B, settings: { max_usd_per_proposal: N, max_usd_per_hour: N, max_pending: N, double_confirm_usd: N, double_confirm_is_default: B, auto_confirm_paper: B, ttl_default_s: N }, used: { hour_usd: N, pending: N }, ttl: { default_s: N, min_s: N, max_s: N }, note: nullable(S) };
+  // an agent proposes (the sandbox has no agent in a tab: a test is the agent), the page reads the queue
+  const first = d.sim.proposals.propose({ coin: "BTC", side: "buy", size_usd: 20, client: "claude", reason: "the book leans bid" });
+  const feed = d.read("/api/proposals?finished=5");
+  shaped(feed, FEED);
+  assert.deepEqual([feed.pending.length, feed.pending[0].id, feed.pending[0].label, feed.used], [1, first.id, "mcp:claude", { hour_usd: 20, pending: 1, look_pending: 0 }]);
+  // the limits: whole or not at all, in the core's words; a close is not held to the dollar limits
+  const settings = d.ok("/api/proposals/settings", { max_usd_per_proposal: 200, ttl_default_s: 90 });
+  shaped(settings, FEED.settings);
+  assert.deepEqual([settings.max_usd_per_proposal, settings.ttl_default_s], [200, 90]);
+  assert.match(d.refused("/api/proposals/settings", { bogus: 1 }), /^unknown setting 'bogus'/);
+  assert.match(d.refused("/api/proposals/settings", { max_usd_per_hour: 100 }), /^the limit per hour cannot be smaller than the limit per proposal$/);
+  assert.equal(d.read("/api/proposals").settings.max_usd_per_proposal, 200, "a refused change changes nothing");
+  // a confirm starts the order form's own request; a second one, and an unknown id, are refused with the core's codes
+  const done = d.ok(`/api/proposals/${first.id}/confirm`, { double: true });
+  shaped(done, PROPOSAL);
+  assert.deepEqual([done.status, done.decided_by], ["executed", "desk"]);
+  assert.match(d.refused(`/api/proposals/${first.id}/confirm`, {}, 409), /^not_pending: /);
+  assert.match(d.refused("/api/proposals/pr-00000000/confirm", {}, 404), /^not_found: /);
+  assert.match(d.refused("/api/proposals/pr-00000000/reject", {}, 404), /^not_found: /);
+  // a reject
+  const second = d.sim.proposals.propose({ coin: "ETH", side: "buy", size_usd: 30, client: "claude" });
+  const no = d.ok(`/api/proposals/${second.id}/reject`, {});
+  assert.deepEqual([no.status, no.decided_by, no.status_reason], ["rejected", "desk", "rejected at the desk"]);
+  assert.deepEqual(d.read("/api/proposals?finished=5").finished.map((p) => p.status), ["rejected", "executed"], "newest first");
+  // the Agent Scorecard of every agent
+  const card = d.read("/api/proposals/scorecard?range=7d");
+  shaped(card, { mode: oneOf("paper", "live"), network: S, range: S, since_ms: N, now_ms: N, truncated: B, store: { kept: N, limit: N, full: B, oldest_ms: nullable(N) }, marks_available: B, rows: [{ key: S, label: S, source: S, client: S, counts: { proposed: N, executed: N, rejected: N, expired: N, cancelled: N, failed: N, refused_limits: N }, executed: ANY, shadow: ANY }] });
+  assert.equal(d.answer("GET", "/api/proposals/scorecard?range=never").status, 400);
+});
+
+test("themes and layouts an agent proposes: a queue of their own, read, applied and taken back by the page's routes, in the core's shapes and words", () => {
+  const d = desk();
+  const LOOK = { id: S, kind: oneOf("theme", "layout"), source: S, client: S, label: S, title: S, reason: S, ttl_s: N, created_ms: N, expires_ms: N, expires_in_ms: nullable(N), status: oneOf("pending", "applied", "rejected", "expired", "cancelled", "refused"), status_reason: nullable(S), decided_ms: nullable(N), decided_by: nullable(S), mode: S, summary: ANY, applied: ANY, can_undo: B };
+  const theme = d.sim.proposals.mcpProposeLook("theme", { theme: { name: "Dusk", colors: { canvas: "#101018", accent: "#c49bff" } }, reason: "calmer" }, "claude");
+  assert.match(theme.proposal_id, /^th-/);
+  const feed = d.read("/api/proposals?finished=5");
+  shaped(feed.looks, { pending: [LOOK], finished: [LOOK], finished_total: N });
+  assert.deepEqual([feed.pending.length, feed.looks.pending.length, feed.used.look_pending, feed.looks.pending[0].payload], [0, 1, 1, undefined], "not an order, and the push is a description");
+  const read = d.read(`/api/look-proposals/${theme.proposal_id}`);
+  shaped(read, { id: S, kind: S, title: S, reason: S, client: S, payload: ANY, expires_in_ms: N });
+  assert.equal(read.payload.colors.accent, "#c49bff");
+  assert.match(d.refused("/api/look-proposals/th-00000000", {}, 404), /^not_found: /);
+  const done = d.ok(`/api/look-proposals/${theme.proposal_id}/apply`, {});
+  shaped(done, { proposal: LOOK, changed: B, backed_up: B, can_undo: B });
+  assert.deepEqual([done.proposal.status, done.proposal.decided_by, done.changed], ["applied", "desk", true]);
+  assert.equal(d.read("/api/theme").theme.colors.accent, "#c49bff");
+  assert.match(d.refused(`/api/look-proposals/${theme.proposal_id}/apply`, {}, 409), /^not_pending: /);
+  assert.equal(d.ok(`/api/look-proposals/${theme.proposal_id}/undo`, {}).proposal.applied.undone_ms > 0, true);
+  assert.equal(d.read("/api/theme").source, "default");
+  assert.match(d.refused(`/api/look-proposals/${theme.proposal_id}/undo`, {}, 409), /^not_undoable: /);
+  // a layout: applied with the name and the layout the page read, as a new one; a name that is taken waits
+  const layout = d.sim.proposals.mcpProposeLook("layout", { layout: { v: 1, tab: "smart" }, name: "Beside" }, "claude");
+  d.ok("/api/layouts/save", { name: "Mine", layout: { v: 1, tab: "radar" } });
+  assert.match(d.refused(`/api/look-proposals/${layout.proposal_id}/apply`, { name: "mine", layout: { v: 1 } }, 409), /^name_taken: /);
+  const saved = d.ok(`/api/look-proposals/${layout.proposal_id}/apply`, { name: "claude: Beside", layout: { v: 1, tab: "smart" } });
+  shaped(saved, { proposal: LOOK, saved_as: S, layouts: ANY });
+  assert.deepEqual(d.read("/api/layouts").layouts.map((l) => l.name), ["Mine", "claude: Beside"]);
+  // a reject is the orders' route
+  const third = d.sim.proposals.mcpProposeLook("theme", { theme: { name: "Third" } }, "claude");
+  assert.equal(d.ok(`/api/proposals/${third.proposal_id}/reject`, {}).status, "rejected");
+});
+
+test("the theme: the file in memory answers its route and, naming no picture, the picture's route answers as the core does then", () => {
+  const d = desk();
+  const view = d.read("/api/theme");
+  shaped(view, { theme: ANY, problems: [ANY], file: S, source: oneOf("file", "default"), rev: N });
+  assert.equal(view.source, "default");
+  const saved = d.ok("/api/theme", { theme: { name: "night", colors: { accent: "#7ab" } } });
+  assert.deepEqual([saved.saved, saved.source, saved.theme.name], [true, "file", "night"]);
+  const refusedColour = d.answer("POST", "/api/theme", { theme: { colors: { accent: "blue" } } });
+  assert.deepEqual([refusedColour.status, refusedColour.body.ok, refusedColour.body.code], [400, false, "theme_invalid"]);
+  // the picture a theme names comes from its own route; this theme names none, so the core's words for that case
+  const picture = d.answer("GET", "/api/theme/background");
+  assert.deepEqual([picture.status, picture.body.ok, picture.body.code, picture.body.error], [404, false, "not_found", "not_found: the theme names no background image"]);
+  assert.equal(d.answer("DELETE", "/api/theme").body.data.source, "default");
 });
 
 test("every route the table calls simulated was driven above, and answered", () => {

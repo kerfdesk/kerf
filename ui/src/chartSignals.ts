@@ -9,6 +9,7 @@ import { BOTTOM_MARGIN, COLORS, FONT } from "./chartDesk";
 import { logicalX } from "./chartFlow";
 import { fmtFixed, pxDecimals } from "./format";
 import { absorptionLines, absorptionMarks, markAt, MARK_SIZE, type AbsorptionMark } from "./microflow";
+import { theme } from "./theme/theme";
 import { oiBars, oiRowAt, oiRowLines, OI_KINDS, type OiBars } from "./oiProfile";
 import type { MicroAbsorption, RecordOiProfile } from "./types";
 import type { WhaleVwap } from "./whale";
@@ -16,9 +17,9 @@ import type { WhaleVwap } from "./whale";
 type Target = Parameters<IPrimitivePaneRenderer["draw"]>[0];
 
 /** The colour of the Whale VWAP line. */
-export const WHALE_COLOR = "#ffa96b";
-const BID = "16,185,129";
-const ASK = "239,68,68";
+const whaleColor = () => theme.color("whale");
+const bidRgb = () => theme.channels("bid");
+const askRgb = () => theme.channels("ask");
 
 export interface SignalView {
   candles: readonly { t: number }[];
@@ -251,7 +252,7 @@ export class SignalLayer implements ISeriesPrimitive<Time> {
     const endX = until > last.t ? this.xOf(until) : null;
     if (run.length > 0 && lastY != null && endX != null && endX > run[run.length - 1][0]) run.push([endX, lastY]);
     flush();
-    ctx.strokeStyle = WHALE_COLOR;
+    ctx.strokeStyle = whaleColor();
     ctx.lineWidth = 1.5;
     ctx.globalAlpha = 0.95;
     for (const points of this.path) {
@@ -271,7 +272,7 @@ export class SignalLayer implements ISeriesPrimitive<Time> {
       ctx.globalAlpha = 0.9;
       ctx.fillRect(x - w, lastY - 14, w, 12);
       ctx.globalAlpha = 1;
-      ctx.fillStyle = WHALE_COLOR;
+      ctx.fillStyle = whaleColor();
       ctx.textAlign = "right";
       ctx.textBaseline = "middle";
       ctx.fillText(text, x - 4, lastY - 7.5);
@@ -281,7 +282,7 @@ export class SignalLayer implements ISeriesPrimitive<Time> {
   /** A triangle at the time and price of each absorption: pointing up from a bid that held (support), down from an ask (resistance). */
   private drawMarks(ctx: CanvasRenderingContext2D) {
     for (const mark of this.marks) {
-      const rgb = mark.event.side === "bid" ? BID : ASK;
+      const rgb = mark.event.side === "bid" ? bidRgb() : askRgb();
       const half = MARK_SIZE / 2;
       ctx.beginPath();
       if (mark.up) {
@@ -294,9 +295,9 @@ export class SignalLayer implements ISeriesPrimitive<Time> {
         ctx.lineTo(mark.x + half, mark.y - half + 1);
       }
       ctx.closePath();
-      ctx.fillStyle = `rgba(${rgb},${0.55 + 0.4 * mark.alpha})`;
+      ctx.fillStyle = theme.withChannels(rgb, 0.55 + 0.4 * mark.alpha);
       ctx.fill();
-      ctx.strokeStyle = "rgba(5,7,10,0.9)";
+      ctx.strokeStyle = theme.rgba("canvas", 0.9);
       ctx.lineWidth = 1;
       ctx.stroke();
     }

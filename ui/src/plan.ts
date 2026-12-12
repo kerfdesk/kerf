@@ -149,7 +149,7 @@ export function planRows(plan: OrderPlan, token: string): PlanRows {
   return {
     size: `${plan.size} ${token}`,
     notional: fmtSizeUsd(plan.notional_usd),
-    margin: `${fmtSizeUsd(plan.required_margin_usd)} at ${fmtFixed(plan.leverage, plan.leverage % 1 === 0 ? 0 : 1)}x`,
+    margin: plan.required_margin_usd == null || plan.leverage == null ? "leverage unread" : `${fmtSizeUsd(plan.required_margin_usd)} at ${fmtFixed(plan.leverage, plan.leverage % 1 === 0 ? 0 : 1)}x`,
     loss: plan.est_max_loss_usd == null ? "no stop-loss" : fmtUsd(plan.est_max_loss_usd),
     reward: plan.reward_usd == null ? "-" : fmtUsd(plan.reward_usd),
     rr: plan.rr == null ? "-" : `${fmtFixed(plan.rr, 2)} : 1`,

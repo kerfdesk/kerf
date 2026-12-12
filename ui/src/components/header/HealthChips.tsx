@@ -26,7 +26,7 @@ export function HealthChips(props: { chips: readonly HealthChip[]; onSetup: () =
           data-tone={chip.tone}
           // the selectors of the guards that had a badge of their own in the bar
           {...chip.attrs}
-          className={cx("chip h-6 shrink-0 whitespace-nowrap", CHIP_TONE[chip.tone])}
+          className={cx("chip chip-act shrink-0 whitespace-nowrap", CHIP_TONE[chip.tone])}
           title={`${chip.title}\nClick for ${chip.setup ? "its setting" : "Desk Health"}.`}
           onClick={() => {
             if (!chip.setup) return props.onOpenHealth();

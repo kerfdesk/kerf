@@ -8,6 +8,7 @@
 import { memo, useCallback, useEffect, useMemo, useRef, useState, type FormEvent, type KeyboardEvent } from "react";
 import { isSpot } from "../carry";
 import { xrayIntentPref, xrayRiskPref, xrayStopPref, xrayViewPref } from "../deskPrefs";
+import { useFitSegments } from "../fitSegments";
 import { cx, fmtAvgPx, fmtClock, fmtCompact, fmtFixed, fmtSizeUsd, fmtTickPx, fmtUsd, shortAddr, symbolOf } from "../format";
 import { createPref, readPref } from "../prefs";
 import { toast, toastError } from "../toast";
@@ -44,6 +45,7 @@ import { TAPE_CHOICE_KEY, WHALES_TITLE, filterTape, heatShare, hiddenLine, large
 import type { LinkPanel } from "../links";
 import { EmptyState, ErrorLine, Toggle, useWidth } from "./ui";
 import { DOSSIER_CLICK_HINT, WalletDossier } from "./WalletDossier";
+import { TopView } from "./TopTradersPanel";
 
 const NO_ROWS: XrayRow[] = [];
 const NO_WHALES: XrayWhale[] = [];
@@ -101,7 +103,7 @@ function ActionBadge(props: { action: TapeAction | null; estimated: boolean; tit
       data-xray-estimated={props.estimated || undefined}
       className={cx(
         props.quiet,
-        "num relative inline-flex h-[15px] w-[62px] shrink-0 items-center justify-center whitespace-nowrap border text-[9px] font-bold uppercase leading-none",
+        "num relative inline-flex h-[15px] w-[62px] shrink-0 items-center justify-center whitespace-nowrap border text-caption font-bold uppercase leading-none",
         action ? BADGE_TONES[action.tone] : "border-dashed border-line font-normal tracking-[0.2em] text-fg-faint",
         props.estimated && "border-dashed",
       )}
@@ -119,7 +121,7 @@ const ROW_GAP = 6;
 const TIME_W = 46;
 const BADGE_W = 62;
 const COLUMNS: Record<RowMode, { time: boolean; price: boolean; side: number; who: number }> = {
-  wide: { time: true, price: true, side: 76, who: 76 },
+  wide: { time: true, price: true, side: 86, who: 76 },
   normal: { time: true, price: true, side: 60, who: 44 },
   compact: { time: true, price: false, side: 60, who: 52 },
   tiny: { time: false, price: false, side: 60, who: 40 },
@@ -168,7 +170,7 @@ const XrayLine = memo(
     return (
       <div
         tabIndex={0}
-        className="relative flex cursor-pointer items-center gap-1.5 border-b border-line/40 px-2 outline-none hover:bg-ink-800/60 focus-visible:bg-ink-800/60 focus-visible:shadow-[inset_0_0_0_1px_#94a3b8]"
+        className="relative flex cursor-pointer items-center gap-1.5 border-b border-line/40 px-2 hover:bg-ink-800/60 focus-visible:bg-ink-800/60 focus-visible:-outline-offset-2"
         style={{ height: "calc(var(--row-tape) + 4px)" }}
         data-xray-row={row.id}
         data-xray-action={action?.id ?? "unread"}
@@ -179,41 +181,41 @@ const XrayLine = memo(
       >
         <span aria-hidden="true" className={cx("pointer-events-none absolute inset-y-0 left-0 transition-[width] duration-150 ease-out", row.buy ? "bg-bid/[0.17]" : "bg-ask/[0.17]")} style={{ width: `${(props.share * 100).toFixed(1)}%` }} data-xray-heat={row.buy ? "buy" : "sell"} />
         {columns.time && (
-          <span className={cx(quiet, "num relative shrink-0 text-2xs text-fg-faint")} style={{ width: TIME_W }}>
+          <span className={cx(quiet, "num relative shrink-0 text-read text-fg-faint")} style={{ width: TIME_W }}>
             {fmtClock(row.t_ms)}
           </span>
         )}
         <ActionBadge action={action} estimated={estimated} title={badgeTitle} quiet={quiet} />
-        <span className={cx(quiet, "num relative shrink-0 whitespace-nowrap text-sm font-semibold", row.buy ? "text-bid" : "text-ask")} style={{ width: columns.side }} data-xray-size>
+        <span className={cx(quiet, "num relative shrink-0 whitespace-nowrap text-value font-semibold", row.buy ? "text-bid" : "text-ask")} style={{ width: columns.side }} data-xray-size>
           {wide ? (
-            <span className="font-sans text-[9px] font-bold tracking-[0.04em]">{row.buy ? "BUY" : "SELL"} </span>
+            <span className="font-sans text-read font-bold tracking-[0.04em]">{row.buy ? "BUY" : "SELL"} </span>
           ) : (
-            <span aria-hidden="true" className="text-[7px]">
+            <span aria-hidden="true" className="text-read">
               {row.buy ? "▲" : "▼"}{" "}
             </span>
           )}
           {fmtPrintUsd(row.usd)}
         </span>
         {columns.price ? (
-          <span className={cx("xray-quiet num relative min-w-0 flex-1 truncate text-right text-xs", row.source === "read" ? "text-fg-faint" : "text-fg")} data-xray-px>
-            {other && <span className="text-2xs text-fg-dim">{symbol} </span>}
+          <span className={cx("xray-quiet num relative min-w-0 flex-1 truncate text-right text-read", row.source === "read" ? "text-fg-faint" : "text-fg")} data-xray-px>
+            {other && <span className="text-read text-fg-dim">{symbol} </span>}
             {row.source === "read" && "~"}
             {fmtAvgPx(row.px, props.sz, props.pxMax)}
           </span>
         ) : (
           <span className="min-w-0 flex-1" />
         )}
-        <span className={cx("num relative shrink-0 truncate text-2xs", row.tag || named ? "text-fg" : "text-fg-dim")} style={{ width: columns.who }} title={`${named ? `${named.label}${named.kind === "mine" ? " (your tag)" : ""}\n` : ""}${row.taker}\n${DOSSIER_CLICK_HINT}`} data-xray-who data-xray-named={named?.kind}>
+        <span className={cx("num relative shrink-0 truncate text-read", row.tag || named ? "text-fg" : "text-fg-dim")} style={{ width: columns.who }} title={`${named ? `${named.label}${named.kind === "mine" ? " (your tag)" : ""}\n` : ""}${row.taker}\n${DOSSIER_CLICK_HINT}`} data-xray-who data-xray-named={named?.kind}>
           {walletWord(row, wide, named)}
         </span>
         {/* what a pointer that rests on the row (or the keyboard) is offered: the two ways to act on the order and, where the row has the room, the other side of it.
             It takes the place of the price (of the time, the word and the size on a row with no price), which is hidden meanwhile and never of the account; a click
             on it anywhere but a button is a click on the row */}
-        <span className="xray-actions absolute inset-y-0 items-center justify-end gap-1" style={actionsBox(mode)} data-xray-actions>
+        <span className="xray-actions absolute inset-y-0 items-center justify-end gap-0.5" style={actionsBox(mode)} data-xray-actions>
           {row.maker && (
             <button
               type="button"
-              className="xray-vs num shrink-0 px-1 text-[9px] text-fg-dim hover:text-fg hover:underline"
+              className="xray-vs num shrink-0 px-1 text-read text-fg-dim hover:text-fg hover:underline"
               onClick={(event) => (event.stopPropagation(), props.onOpen(row.maker as string))}
               title={`the largest account on the other side: ${makerNamed ? `${makerNamed.label}, ` : ""}${row.maker}\n${DOSSIER_CLICK_HINT}`}
               data-xray-maker
@@ -221,10 +223,10 @@ const XrayLine = memo(
               vs {makerNamed ? makerNamed.label : shortAddr(row.maker)}
             </button>
           )}
-          <button type="button" className="btn h-4 shrink-0 px-[3px] py-0 text-[9px] leading-none" onClick={(event) => (event.stopPropagation(), void followRow(row, "mirror"))} title={what("mirror")} data-xray-follow="mirror">
+          <button type="button" className="btn btn-sm shrink-0 px-[2px] text-read normal-case leading-none tracking-normal" onClick={(event) => (event.stopPropagation(), void followRow(row, "mirror"))} title={what("mirror")} data-xray-follow="mirror">
             Mirror
           </button>
-          <button type="button" className="btn h-4 shrink-0 px-[3px] py-0 text-[9px] leading-none" onClick={(event) => (event.stopPropagation(), void followRow(row, "fade"))} title={what("fade")} data-xray-follow="fade">
+          <button type="button" className="btn btn-sm shrink-0 px-[2px] text-read normal-case leading-none tracking-normal" onClick={(event) => (event.stopPropagation(), void followRow(row, "fade"))} title={what("fade")} data-xray-follow="fade">
             Fade
           </button>
         </span>
@@ -245,21 +247,22 @@ const XrayLine = memo(
     a.mode === b.mode,
 );
 
-function StatusLine(props: { now: number }) {
+/** `dossierOpen`: an account's dossier is over the list. In the sandbox it carries its own "simulated account" band, so the line leaves its mark to it (the sandbox says it at most twice on one screen: the bar's chip and one mark). */
+function StatusLine(props: { now: number; dossierOpen: boolean }) {
   const status = useStore((s) => s.xray?.status ?? null);
   const note = useStore((s) => s.xray?.note ?? null);
   const sandbox = useStore((s) => s.hello?.sandbox === true);
-  if (!status) return <div className="shrink-0 border-t border-line px-2 py-0.5 text-2xs text-fg-faint">Waiting for X-Ray...</div>;
+  if (!status) return <div className="shrink-0 border-t border-line px-2 py-0.5 text-read text-fg-faint">Waiting for X-Ray...</div>;
   const left = pauseLeft(status.paused_until, props.now);
   const stats = status.stats;
   return (
-    <div className="mt-1.5 shrink-0 overflow-hidden border-t border-line bg-ink-900/70 px-2 pb-1 pt-1.5 text-2xs leading-[13px]" data-xray-status>
+    <div className="mt-1.5 shrink-0 overflow-hidden border-t border-line bg-ink-900/70 px-2 pb-1 pt-1.5 text-read leading-[13px]" data-xray-status>
       {note && (
         <div className="truncate text-amber" title={note} data-xray-note>
           Settings file set aside: {note}
         </div>
       )}
-      <div className="num flex items-center gap-x-2 whitespace-nowrap text-fg-faint">
+      <div className="num flex flex-wrap items-center gap-x-2 whitespace-nowrap text-fg-faint">
         {!status.enabled ? (
           <span className="text-amber" title="X-Ray is switched off: nothing is read. Switch it on in WALLETS, Settings.">
             X-Ray off
@@ -270,16 +273,16 @@ function StatusLine(props: { now: number }) {
           </span>
         ) : (
           <span title={`${status.used_last_min} of the ${status.budget_per_min} weight a minute X-Ray may use (each read counts ${status.weight_per_read}; Hyperliquid allows ${HOST_WEIGHT_PER_MIN.toLocaleString("en-US")} a minute per IP, shared with trading)`}>
-            {status.used_last_min}/{status.budget_per_min} weight
+            Using {status.used_last_min} of {status.budget_per_min} a minute
           </span>
         )}
-        <span title="accounts waiting for a read">queue {status.queue}</span>
-        <span title={`${stats.reads} account reads, ${stats.vault_reads} vault reads, ${status.profiles} accounts known`}>reads {stats.reads}</span>
-        <span className={stats.rate_limited > 0 ? "text-amber" : undefined} title="HTTP 429 answers X-Ray met">
-          429 x{stats.rate_limited}
+        <span title="accounts waiting for a read">{status.queue} waiting</span>
+        <span title={`${stats.reads} account reads, ${stats.vault_reads} vault reads, ${status.profiles} accounts known`}>{stats.reads} read</span>
+        <span className={stats.rate_limited > 0 ? "text-amber" : undefined} title="Times Hyperliquid answered HTTP 429 (too many requests) to X-Ray's reads">
+          {stats.rate_limited} rate-limited
         </span>
         {status.in_flight && <span title="a read is on its way">...</span>}
-        {sandbox && (
+        {sandbox && !props.dossierOpen && (
           <span className="ml-auto shrink-0 font-bold uppercase tracking-[0.06em] text-amber" title="The sandbox makes up every account, order and position here: nothing on this tape is real" data-xray-simulated>
             Simulated
           </span>
@@ -299,14 +302,14 @@ function SizeChips() {
   const serverMin = useStore((s) => s.xray?.config.min_print_usd ?? 0);
   const [choice, change] = useTapeChoice();
   return (
-    <span className="seg-group ml-auto grid-flow-col" role="group" aria-label="Smallest order shown" data-xray-sizes>
+    <span className="seg-group seg-group-sm ml-auto grid-flow-col" role="group" aria-label="Smallest order shown" data-xray-sizes>
       {sizeChips(choice, serverMin).map((chip) => (
         <button
           key={chip.id}
           type="button"
           aria-pressed={chip.on}
           disabled={chip.disabled}
-          className={cx("seg num px-1 py-0 text-[10px]", chip.on && "seg-on", chip.disabled && "cursor-not-allowed opacity-40 hover:text-fg-dim")}
+          className={cx("seg num px-1 text-caption", chip.on && "seg-on", chip.disabled && "cursor-not-allowed opacity-40 hover:text-fg-dim")}
           onClick={() => change({ size: chip.usd ?? "all" })}
           title={chip.title}
           data-xray-size-chip={chip.id}
@@ -326,7 +329,7 @@ function CustomSize() {
   return (
     <span className="relative ml-auto w-[54px] shrink-0">
       <input
-        className={cx("field h-[18px] py-0 pl-3.5 pr-1 text-2xs", on && "border-ink-600 text-fg-strong")}
+        className={cx("field field-sm pl-3.5 pr-1 text-read", on && "border-ink-600 text-fg-strong")}
         type="number"
         inputMode="decimal"
         min={0}
@@ -339,7 +342,7 @@ function CustomSize() {
         title={`A size of your own: orders under it are hidden. X-Ray itself only sends orders of at least ${fmtUsd(serverMin, 0)} (and $1,000 for a watched wallet), so a lower value shows nothing more: change that limit in WALLETS, Settings. Esc clears the field.`}
         data-xray-size-custom
       />
-      <span className="pointer-events-none absolute left-1.5 top-1/2 -translate-y-1/2 text-2xs text-fg-faint">$</span>
+      <span className="pointer-events-none absolute left-1.5 top-1/2 -translate-y-1/2 text-read text-fg-faint">$</span>
     </span>
   );
 }
@@ -364,18 +367,22 @@ function TapeView(props: { coin: string; szd: number; pxMax: number; mode: RowMo
   const shown = useMemo(() => filterTape(rows, choice, intent, serverMin, watched), [rows, choice, intent, serverMin, watched]);
   // the bars are measured against the largest order in view
   const largest = useMemo(() => largestUsd(shown), [shown]);
+  // the four intent filters are one group that cannot wrap inside itself: in a narrow panel and a wide font its text steps down until the line holds it
+  const filters = useRef<HTMLDivElement>(null);
+  const intentGroup = useRef<HTMLSpanElement>(null);
+  useFitSegments(intentGroup, INTENT_FILTERS.map((filter) => filter.label).join("|"), filters);
   const fmtRisk = `Risk $${risk || "?"} with a ${stop || "?"}% stop`;
   return (
     <>
-      <div className="flex min-h-[22px] shrink-0 flex-wrap items-center gap-x-1.5 gap-y-0.5 px-2 pb-0.5" data-xray-filters>
-        <span className="seg-group grid-flow-col" role="group" aria-label="Intent filter">
+      <div ref={filters} className="flex min-h-[22px] shrink-0 flex-wrap items-center gap-x-1.5 gap-y-0.5 px-2 pb-0.5" data-xray-filters>
+        <span ref={intentGroup} className="seg-group seg-group-sm seg-fit grid-flow-col" role="group" aria-label="Intent filter">
           {INTENT_FILTERS.map((filter) => (
-            <button key={filter.id} type="button" aria-pressed={intent === filter.id} className={cx("seg px-1 py-0 text-[10px]", intent === filter.id && "seg-on")} onClick={() => xrayIntentPref.set(filter.id)} title={filter.title}>
+            <button key={filter.id} type="button" aria-pressed={intent === filter.id} className={cx("seg px-1 text-caption", intent === filter.id && "seg-on")} onClick={() => xrayIntentPref.set(filter.id)} title={filter.title}>
               {filter.label}
             </button>
           ))}
         </span>
-        <button type="button" aria-pressed={choice.whales} className={cx("btn h-[18px] shrink-0 px-1 py-0 text-[10px]", choice.whales && "btn-strong")} onClick={() => change({ whales: !choice.whales })} title={WHALES_TITLE} data-xray-whales>
+        <button type="button" aria-pressed={choice.whales} className={cx("btn btn-sm shrink-0 px-1 text-read", choice.whales && "btn-strong")} onClick={() => change({ whales: !choice.whales })} title={WHALES_TITLE} data-xray-whales>
           Whales
         </button>
         <CustomSize />
@@ -454,32 +461,32 @@ function WalletLine(props: { whale: XrayWhale; coin: string; szd: number; pxMax:
     <div className="border-b border-line/50 px-2 py-[3px]" data-xray-wallet={whale.address} title={`${whale.address}${whale.positions > 0 ? `\n${whale.positions} open position${whale.positions === 1 ? "" : "s"}, the largest ${fmtUsd(whale.largest_usd, 0)}` : ""}`}>
       <div className="flex h-4 items-center gap-1.5">
         {kind ? (
-          <span className="num shrink-0 border border-ink-600 px-0.5 text-2xs font-bold leading-3 text-fg-dim" title={member ? `a member account of the vault ${props.vaultName ?? shortAddr(whale.vault)}` : whale.kind === "vault" ? "a vault: its member accounts are read through it" : "a wallet you watch"}>
+          <span className="num shrink-0 border border-ink-600 px-0.5 text-caption font-bold leading-3 text-fg-dim" title={member ? `a member account of the vault ${props.vaultName ?? shortAddr(whale.vault)}` : whale.kind === "vault" ? "a vault: its member accounts are read through it" : "a wallet you watch"}>
             {kind}
           </span>
         ) : (
-          <span className="shrink-0 border border-line px-0.5 text-2xs leading-3 text-fg-faint" title="Found by the scanner, not watched">
+          <span className="shrink-0 border border-line px-0.5 text-caption leading-3 text-fg-faint" title="Found by the scanner, not watched">
             FOUND
           </span>
         )}
-        <button type="button" className="num min-w-0 flex-1 truncate text-left text-xs text-fg hover:underline" onClick={() => props.onOpen(whale.address)} title={`${whale.address}\n${DOSSIER_CLICK_HINT}`} data-xray-wallet-open>
+        <button type="button" className="num min-w-0 flex-1 truncate text-left text-read text-fg hover:underline" onClick={() => props.onOpen(whale.address)} title={`${whale.address}\n${DOSSIER_CLICK_HINT}`} data-xray-wallet-open>
           {name}
         </button>
-        <span className="num shrink-0 text-2xs text-fg-dim" title="account value at the last read">
+        <span className="num shrink-0 text-read text-fg-dim" title="account value at the last read">
           {whale.account_value === null ? "—" : `$${fmtCompact(whale.account_value)}`}
         </span>
         {props.onRemove && (
-          <button type="button" className="shrink-0 px-1 text-xs leading-none text-fg-dim hover:text-ask" onClick={props.onRemove} title={`Stop watching ${name}`} aria-label={`Stop watching ${name}`}>
+          <button type="button" className="shrink-0 px-1 text-read leading-none text-fg-dim hover:text-ask" onClick={props.onRemove} title={`Stop watching ${name}`} aria-label={`Stop watching ${name}`}>
             ×
           </button>
         )}
         {props.onWatch && (
-          <button type="button" className="btn h-4 shrink-0 px-1.5 py-0 text-[10px] leading-none" onClick={props.onWatch} title="Watch this account: it is read every minute and its position changes show on the tape">
+          <button type="button" className="btn btn-sm shrink-0 px-1.5 text-read leading-none" onClick={props.onWatch} title="Watch this account: it is read every minute and its position changes show on the tape">
             Watch
           </button>
         )}
       </div>
-      <div className="num flex h-4 items-center gap-1.5 text-2xs text-fg-dim">
+      <div className="num flex h-4 items-center gap-1.5 text-read text-fg-dim">
         {member && <span className="shrink-0 text-fg-faint">{props.vaultName ?? shortAddr(whale.vault)}</span>}
         <span className={cx("min-w-0 flex-1 truncate", whale.position ? (whale.position.szi > 0 ? "text-bid" : "text-ask") : "text-fg-faint")} title={whale.position ? positionOf(whale, props.szd, props.pxMax) : `no position on ${symbolOf(props.coin)} at the last read`}>
           {whale.position ? positionOf(whale, props.szd, props.pxMax) : whale.read_ms === null ? "not read yet" : `no position on ${symbolOf(props.coin)}`}
@@ -551,27 +558,27 @@ function Settings(props: { config: XrayConfig }) {
       <div className="grid grid-cols-2 gap-2">
         <label className="block">
           <span className="label mb-1 block">Min print $</span>
-          <input className="field py-0.5 text-xs" type="number" min={1000} step="any" value={draft.minPrint} onChange={(e) => setDraft({ ...draft, minPrint: e.target.value })} aria-label="Smallest taker order X-Ray looks into, USD" title="A taker order this large (USD) is looked into: at least $1,000" />
+          <input className="field field-sm text-read" type="number" min={1000} step="any" value={draft.minPrint} onChange={(e) => setDraft({ ...draft, minPrint: e.target.value })} aria-label="Smallest taker order X-Ray looks into, USD" title="A taker order this large (USD) is looked into: at least $1,000" />
         </label>
         <label className="block">
           <span className="label mb-1 block">Min position $</span>
-          <input className="field py-0.5 text-xs" type="number" min={10000} step="any" value={draft.minPosition} onChange={(e) => setDraft({ ...draft, minPosition: e.target.value })} aria-label="Smallest position that makes an account a whale, USD" title="An account with a position this large is followed as a whale: at least $10,000" />
+          <input className="field field-sm text-read" type="number" min={10000} step="any" value={draft.minPosition} onChange={(e) => setDraft({ ...draft, minPosition: e.target.value })} aria-label="Smallest position that makes an account a whale, USD" title="An account with a position this large is followed as a whale: at least $10,000" />
         </label>
       </div>
       <label className="block" title={`The weight a minute X-Ray may use for its reads. Each read counts 20. Hyperliquid allows ${HOST_WEIGHT_PER_MIN.toLocaleString("en-US")} a minute per IP, shared with your trading: X-Ray yields to it and pauses after any HTTP 429.`}>
         <span className="label mb-1 flex items-baseline justify-between">
           <span>Budget</span>
-          <span className="num text-2xs normal-case text-fg-dim" data-xray-budget>
+          <span className="num text-read normal-case text-fg-dim" data-xray-budget>
             {draft.budget} weight a minute · {Math.round(draft.budget / 20)} reads
           </span>
         </span>
-        <input type="range" className="w-full accent-slate-300" min={MIN_BUDGET} max={MAX_BUDGET} step={10} value={draft.budget} onChange={(e) => setDraft({ ...draft, budget: Number(e.target.value) })} aria-label="Reads budget, weight a minute" />
-        <span className="block text-2xs text-fg-faint">of {HOST_WEIGHT_PER_MIN.toLocaleString("en-US")} a minute shared with trading</span>
+        <input type="range" className="w-full accent-ink-300" min={MIN_BUDGET} max={MAX_BUDGET} step={10} value={draft.budget} onChange={(e) => setDraft({ ...draft, budget: Number(e.target.value) })} aria-label="Reads budget, weight a minute" />
+        <span className="block text-read text-fg-faint">of {HOST_WEIGHT_PER_MIN.toLocaleString("en-US")} a minute shared with trading</span>
       </label>
       <div>
         <div className="label mb-1 flex items-baseline justify-between">
           <span>Scan markets</span>
-          <span className="num text-2xs normal-case text-fg-faint">
+          <span className="num text-read normal-case text-fg-faint">
             {draft.scan.length} of {SCAN_MARKETS_CAP}
           </span>
         </div>
@@ -588,7 +595,7 @@ function Settings(props: { config: XrayConfig }) {
         </div>
       </div>
       <ErrorLine message={error || (dirty ? (problem ?? "") : "")} />
-      <button type="submit" className="btn btn-strong w-full py-1 text-xs" disabled={busy || !dirty}>
+      <button type="submit" className="btn btn-strong w-full text-read" disabled={busy || !dirty}>
         Save settings
       </button>
       <div className="label">Mirror and Fade</div>
@@ -596,16 +603,16 @@ function Settings(props: { config: XrayConfig }) {
         <label className="block" title="The loss at the stop that sizes the Smart Maker of Mirror and Fade, USD: the form's own Risk $ sizing">
           <span className="label mb-1 flex justify-between">
             <span>Risk $</span>
-            {riskProblem && <span className="text-2xs normal-case text-ask">{riskProblem}</span>}
+            {riskProblem && <span className="text-read normal-case text-ask">{riskProblem}</span>}
           </span>
-          <input className={cx("field py-0.5 text-xs", riskProblem && "field-bad")} type="number" min={1} step="any" value={risk} onChange={(e) => xrayRiskPref.set(e.target.value)} aria-label="Mirror and Fade risk, USD" placeholder={String(DEFAULT_RISK_USD)} />
+          <input className={cx("field field-sm text-read", riskProblem && "field-bad")} type="number" min={1} step="any" value={risk} onChange={(e) => xrayRiskPref.set(e.target.value)} aria-label="Mirror and Fade risk, USD" placeholder={String(DEFAULT_RISK_USD)} />
         </label>
         <label className="block" title="How far from the price the stop goes, in percent: the exchange stop sent with the Smart Maker">
           <span className="label mb-1 flex justify-between">
             <span>Stop %</span>
-            {stopProblem && <span className="text-2xs normal-case text-ask">{stopProblem}</span>}
+            {stopProblem && <span className="text-read normal-case text-ask">{stopProblem}</span>}
           </span>
-          <input className={cx("field py-0.5 text-xs", stopProblem && "field-bad")} type="number" min={MIN_STOP_PCT} max={MAX_STOP_PCT} step="any" value={stop} onChange={(e) => xrayStopPref.set(e.target.value)} aria-label="Mirror and Fade stop distance, percent" placeholder={String(DEFAULT_STOP_PCT)} />
+          <input className={cx("field field-sm text-read", stopProblem && "field-bad")} type="number" min={MIN_STOP_PCT} max={MAX_STOP_PCT} step="any" value={stop} onChange={(e) => xrayStopPref.set(e.target.value)} aria-label="Mirror and Fade stop distance, percent" placeholder={String(DEFAULT_STOP_PCT)} />
         </label>
       </div>
     </form>
@@ -661,12 +668,12 @@ function AddWallet(props: { listed: { address: string }[]; network: string }) {
         <div className="set-card-title">Watch a wallet or a vault</div>
         <div className="set-card-hint">Its position changes show on the tape.</div>
       </div>
-      <input className={cx("field py-0.5 text-xs", problem && "field-bad")} value={address} onChange={(e) => (setAddress(e.target.value), setError(""))} placeholder="0x... (40 hex digits)" aria-label="Address to watch" spellCheck={false} autoComplete="off" />
+      <input className={cx("field field-sm text-read", problem && "field-bad")} value={address} onChange={(e) => (setAddress(e.target.value), setError(""))} placeholder="0x... (40 hex digits)" aria-label="Address to watch" spellCheck={false} autoComplete="off" />
       <div className="flex gap-1.5">
-        <input className="field min-w-0 flex-1 py-0.5 text-xs" value={label} onChange={(e) => setLabel(e.target.value)} placeholder="label" maxLength={32} aria-label="Label of the watched account" />
-        <span className="seg-group grid-flow-col">
+        <input className="field field-sm min-w-0 flex-1 text-read" value={label} onChange={(e) => setLabel(e.target.value)} placeholder="label" maxLength={32} aria-label="Label of the watched account" />
+        <span className="seg-group seg-group-sm grid-flow-col">
           {(["whale", "vault"] as const).map((value) => (
-            <button key={value} type="button" aria-pressed={kind === value} className={cx("seg px-1.5 py-0 text-[10px]", kind === value && "seg-on")} onClick={() => setKind(value)} title={value === "vault" ? "a vault: its member accounts are read through it" : "a single wallet"}>
+            <button key={value} type="button" aria-pressed={kind === value} className={cx("seg px-1.5 text-caption", kind === value && "seg-on")} onClick={() => setKind(value)} title={value === "vault" ? "a vault: its member accounts are read through it" : "a single wallet"}>
               {value === "vault" ? "Vault" : "Whale"}
             </button>
           ))}
@@ -674,11 +681,11 @@ function AddWallet(props: { listed: { address: string }[]; network: string }) {
       </div>
       <ErrorLine message={error || problem || ""} />
       <div className="flex gap-1.5">
-        <button type="submit" className="btn btn-strong flex-1 py-1 text-xs" disabled={busy || address.trim() === ""}>
+        <button type="submit" className="btn btn-strong flex-1 text-read" disabled={busy || address.trim() === ""}>
           Watch
         </button>
         {hlp && (
-          <button type="button" className="btn shrink-0 px-2 py-1 text-xs" disabled={busy} onClick={() => void add({ address: HLP_VAULT, label: "HLP", kind: "vault" })} title="Hyperliquid's own liquidity vault (HLP) and its member accounts: they take the other side of the liquidations">
+          <button type="button" className="btn shrink-0 px-2 text-read" disabled={busy} onClick={() => void add({ address: HLP_VAULT, label: "HLP", kind: "vault" })} title="Hyperliquid's own liquidity vault (HLP) and its member accounts: they take the other side of the liquidations">
             Add HLP
           </button>
         )}
@@ -731,13 +738,13 @@ function WalletsView(props: { coin: string; szd: number; pxMax: number; onOpen: 
   return (
     <div className="min-h-0 flex-1 overflow-y-auto" data-xray-wallets>
       {note && (
-        <div className="truncate px-2 py-0.5 text-2xs text-amber" title={note}>
+        <div className="truncate px-2 py-0.5 text-read text-amber" title={note}>
           Settings file set aside: {note}
         </div>
       )}
       <div className="label flex items-baseline justify-between px-2 pt-1.5">
         <span>Watching</span>
-        <span className="num text-2xs normal-case text-fg-faint">{config.watch.length}</span>
+        <span className="num text-read normal-case text-fg-faint">{config.watch.length}</span>
       </div>
       {listed.length === 0 ? (
         <EmptyState className="!h-auto !min-h-0 py-3" name="watching" title="Nothing watched yet" hint="A watched wallet is read every minute and its position changes show on the tape, even on markets X-Ray does not follow." />
@@ -746,7 +753,7 @@ function WalletsView(props: { coin: string; szd: number; pxMax: number; onOpen: 
       )}
       <div className="label flex items-baseline justify-between px-2 pt-2">
         <span>Found by the scanner</span>
-        <span className="num text-2xs normal-case text-fg-faint">{found.length}</span>
+        <span className="num text-read normal-case text-fg-faint">{found.length}</span>
       </div>
       {found.length === 0 ? (
         <EmptyState className="!h-auto !min-h-0 py-3" name="found" title="No large account found yet" hint={`An account with a position of ${fmtSizeUsd(config.min_position_usd)} or more shows up here once it is read.`} />
@@ -788,26 +795,34 @@ export function XrayArea(props: { coin: string; szd: number; pxMax?: number; lin
     // after the list is on screen again
     if (back) requestAnimationFrame(() => back.isConnected && back.focus({ preventScroll: true }));
   }, []);
-  const show = (next: "tape" | "wallets") => {
+  const show = (next: "tape" | "wallets" | "top") => {
     xrayViewPref.set(next);
     opener.current = null;
     setDossier(null);
   };
   return (
-    <div ref={measure} className="relative flex h-full min-h-0 flex-col" data-xray data-xray-view={view}>
+    <div ref={measure} className="relative flex h-full min-h-0 flex-col" data-xray data-public data-xray-view={view}>
       <div className="flex min-h-[26px] shrink-0 flex-wrap items-center gap-x-1.5 gap-y-0.5 px-2 pb-0.5 pt-1" data-xray-header>
-        <span className="seg-group grid-flow-col" role="group" aria-label="X-Ray view">
-          <button type="button" aria-pressed={view === "tape"} className={cx("seg px-2 py-0 text-[10px]", view === "tape" && "seg-on")} onClick={() => show("tape")} title="The large taker orders with the account behind each and what it did with its position">
+        {/* three views: the buttons are as snug as the size chips beside them (px-1), so that the header of a 350 px card, the width of the Scalper preset at 1280x720, keeps the chips on its one row */}
+        <span className="seg-group seg-group-sm grid-flow-col" role="group" aria-label="X-Ray view">
+          <button type="button" aria-pressed={view === "tape"} className={cx("seg px-1 text-caption", view === "tape" && "seg-on")} onClick={() => show("tape")} title="The large taker orders with the account behind each and what it did with its position">
             Tape
           </button>
-          <button type="button" aria-pressed={view === "wallets"} className={cx("seg px-2 py-0 text-[10px]", view === "wallets" && "seg-on")} onClick={() => show("wallets")} title="Watched wallets and vaults, the large accounts found, and X-Ray's settings">
+          <button type="button" aria-pressed={view === "wallets"} className={cx("seg px-1 text-caption", view === "wallets" && "seg-on")} onClick={() => show("wallets")} title="Watched wallets and vaults, the large accounts found, and X-Ray's settings">
             Wallets
+          </button>
+          <button type="button" aria-pressed={view === "top"} className={cx("seg px-1 text-caption", view === "top" && "seg-on")} onClick={() => show("top")} title="The best traders of Hyperliquid's leaderboard by profit, what they hold and what they do with it (opt-in: one more public file, asked first)" data-xray-view-top>
+            Top
           </button>
         </span>
         {view === "tape" ? (
           <SizeChips />
+        ) : view === "top" ? (
+          <span className="min-w-0 flex-1 truncate text-right text-read text-fg-faint" title="Top traders: the leaderboard's best by profit and their positions, read by the desk. Other people's public numbers, not a recommendation">
+            Leaderboard
+          </span>
         ) : (
-          <span className="min-w-0 flex-1 truncate text-right text-2xs text-fg-faint" title="X-Ray shows what Hyperliquid's public trades and account reads say: the accounts X-Ray has read, not the whole market">
+          <span className="min-w-0 flex-1 truncate text-right text-read text-fg-faint" title="X-Ray shows what Hyperliquid's public trades and account reads say: the accounts X-Ray has read, not the whole market">
             Read by X-Ray
           </span>
         )}
@@ -815,11 +830,11 @@ export function XrayArea(props: { coin: string; szd: number; pxMax?: number; lin
       <div className="relative flex min-h-0 flex-1 flex-col" data-xray-body>
         {/* under the dossier the list keeps its place and its scroll, and takes no focus: what is covered is not reached with Tab */}
         <div className={cx("flex min-h-0 flex-1 flex-col", dossier && "invisible")} aria-hidden={dossier ? true : undefined}>
-          {view === "tape" ? <TapeView coin={props.coin} szd={props.szd} pxMax={pxMax} mode={rowMode(width)} onOpen={open} /> : <WalletsView coin={props.coin} szd={props.szd} pxMax={pxMax} onOpen={open} />}
+          {view === "tape" ? <TapeView coin={props.coin} szd={props.szd} pxMax={pxMax} mode={rowMode(width)} onOpen={open} /> : view === "top" ? <TopView coin={props.coin} szd={props.szd} pxMax={pxMax} wide={width >= 380} onOpen={open} /> : <WalletsView coin={props.coin} szd={props.szd} pxMax={pxMax} onOpen={open} />}
         </div>
-        {dossier && isAddress(dossier) && <WalletDossier key={dossier.toLowerCase()} address={dossier} coin={props.coin} linkPanel={props.linkPanel} back={view === "tape" ? "Tape" : "Wallets"} onClose={close} onOpen={open} />}
+        {dossier && isAddress(dossier) && <WalletDossier key={dossier.toLowerCase()} address={dossier} coin={props.coin} linkPanel={props.linkPanel} back={view === "tape" ? "Tape" : view === "top" ? "Top" : "Wallets"} onClose={close} onOpen={open} />}
       </div>
-      <StatusLine now={now} />
+      <StatusLine now={now} dossierOpen={Boolean(dossier && isAddress(dossier))} />
     </div>
   );
 }

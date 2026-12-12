@@ -14,6 +14,8 @@ import { fileURLToPath } from "node:url";
 import { findBrowser, launch, serve } from "./browser.mjs";
 import { probeLayout } from "./layout-probe.mjs";
 import { pressTool } from "./chart-tools.mjs";
+import { chooseIn, optionsIn } from "./select-drive.mjs";
+import { fuse } from "./timed.mjs";
 
 const UI = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "..");
 const browser = findBrowser();
@@ -533,12 +535,9 @@ test("charts: one, two or four, each with its own market and timeframe, the firs
     "the first has the card's timeframe, the second its own",
   );
   // another market and timeframe for the second
-  const other = await page.evaluate((current) => [...document.querySelectorAll('[data-chart-cell-header="1"] select option')].map((o) => o.value).find((v) => v !== current && v !== "HYPE" && v !== "ETH" && !v.startsWith("@") && !v.includes(":")), markets[1]);
-  await page.evaluate((value) => {
-    const select = document.querySelector('[data-chart-cell-header="1"] select');
-    Object.getOwnPropertyDescriptor(HTMLSelectElement.prototype, "value").set.call(select, value);
-    select.dispatchEvent(new Event("change", { bubbles: true }));
-  }, other);
+  const current = markets[1];
+  const other = (await optionsIn(page, '[data-chart-cell-header="1"] [data-select]')).map((o) => o.value).find((v) => v !== current && v !== "HYPE" && v !== "ETH" && !v.startsWith("@") && !v.includes(":"));
+  await chooseIn(page, '[data-chart-cell-header="1"] [data-select]', other);
   await page.click(() => [...document.querySelectorAll('[data-chart-cell-header="1"] button')].find((b) => b.textContent.trim().toLowerCase() === "1h"));
   await page.waitFor((coin) => document.querySelectorAll("main [data-axis-rows]")[1]?.dataset.chartMarket === coin && Boolean(document.querySelectorAll("main [data-axis-rows]")[1].dataset.axisRows), { args: [other], what: "the second chart on its new market" });
   assert.ok((await requests("/api/candles/watch")).some((r) => r.body.coin === other && r.body.interval === "1h" && r.body.connection != null && r.ok));
@@ -589,7 +588,7 @@ test("pairs: the candles of leg A are the same chart, with the same studies and 
   await page.waitFor(() => /PAIR/i.test(document.querySelector("main").innerText), { what: "the Pairs tab" });
   // the Pairs form watches its own legs and posts them again whenever its inputs settle (its beta
   // statistics arrive a moment later): the watch of ETH / BTC is sent until the chart shows it
-  const until = Date.now() + 25_000;
+  const until = Date.now() + fuse(25_000);
   const legA = (selector) => Boolean(document.querySelector(selector)?.dataset.axisRows) && document.querySelector(selector).dataset.chartMarket === "ETH";
   for (;;) {
     await post("/api/pairs/watch", { leg_a: "ETH", leg_b: "BTC", long_spread: true, beta: 1 });

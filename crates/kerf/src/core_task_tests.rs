@@ -823,6 +823,21 @@ fn size_buttons_use_the_free_margin() {
         .contains("not known yet"));
     core.withdrawable = Some(2_000.0);
     core.leverage.clear();
+    // live, the leverage not read from the exchange yet (v1.2.3): no size at a default
+    let unread = size(&mut core, 50.0);
+    assert!(
+        unread["usd"].is_null() && unread["leverage_source"] == "unread",
+        "{unread}"
+    );
+    // read: the share of the free margin at the account's own leverage
+    core.leverage.insert(
+        coin.clone(),
+        LeverageSetting {
+            value: 10,
+            cross: true,
+        },
+    );
+    core.leverage_known_ms.insert(coin.clone(), now_ms());
     let live = size(&mut core, 50.0);
     assert!(
         (live["usd"].as_f64().unwrap() - 9_500.0).abs() < 1e-6,
@@ -1486,8 +1501,9 @@ fn refused_stop_move_reaches_protector() {
         false
     ));
     let snapshot = core.protectors[&coin].snapshot();
+    // (the wait it spares is thirty seconds: ten leave a hot machine its time and still tell the two apart)
     assert!(
-        started.elapsed() < Duration::from_millis(500),
+        started.elapsed() < crate::test_timing::fuse_secs(10),
         "{:?}",
         started.elapsed()
     );

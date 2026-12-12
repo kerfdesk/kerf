@@ -704,8 +704,12 @@ test("export and import: a layout or all of them as a JSON file, a file picked o
   await press("^Layouts", "[data-workspace-bar]");
   await press("^Manage layouts", "[data-layouts-menu]");
   await desk.page.waitFor(() => document.querySelectorAll("[data-manager-row]").length === 2);
+  // (an export asks first what goes into the file, and goes back to the manager when it is done)
   await press("^Export$", '[data-manager-row="Flow"]');
+  await desk.page.waitFor(() => document.querySelector('[data-ws-dialog="export"]') !== null, { what: "the export dialog" });
+  await press("^Export 1 layout$", '[data-ws-dialog="export"]');
   await desk.page.waitFor(() => window.__files.length === 1, { what: "the file" });
+  await desk.page.waitFor(() => document.querySelector('[data-ws-dialog="manager"]') !== null, { what: "back in the manager" });
   const one = JSON.parse(await desk.page.evaluate(() => window.__files[0].text()));
   assert.equal(one.kerf_layouts, 1);
   assert.equal(typeof one.exported_ms, "number");
@@ -713,7 +717,10 @@ test("export and import: a layout or all of them as a JSON file, a file picked o
   assert.equal(one.layouts[0].layout.v, 2);
   assert.equal(await desk.page.evaluate(() => window.__downloads.at(-1)), "kerf-layout-flow.json");
   await press("^Export all$", '[data-ws-dialog="manager"]');
+  await desk.page.waitFor(() => document.querySelector('[data-ws-dialog="export"]') !== null, { what: "the export dialog" });
+  await press("^Export 2 layouts$", '[data-ws-dialog="export"]');
   await desk.page.waitFor(() => window.__files.length === 2);
+  await desk.page.waitFor(() => document.querySelector('[data-ws-dialog="manager"]') !== null, { what: "back in the manager" });
   const all = JSON.parse(await desk.page.evaluate(() => window.__files[1].text()));
   assert.deepEqual(all.layouts.map((l) => l.name), ["Flow", "Old"]);
   assert.match(await desk.page.evaluate(() => window.__downloads.at(-1)), /^kerf-layouts-\d{4}-\d{2}-\d{2}\.json$/);

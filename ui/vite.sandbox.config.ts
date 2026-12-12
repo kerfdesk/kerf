@@ -10,6 +10,8 @@ export default defineConfig({
     outDir: "dist-sandbox",
     emptyOutDir: true,
     sourcemap: false,
+    // a font is never inlined as a data: URI (the page's font-src is 'self'): the shipped faces (src/fonts.css) are files of assets/
+    assetsInlineLimit: (file: string) => (file.endsWith(".woff2") ? false : undefined),
     // the desk and its simulated core (src/demo, with the script engine as text) in one file: 2478 kB, about 9% of room
     chunkSizeWarningLimit: 2700,
     rollupOptions: { input: "sandbox.html" },

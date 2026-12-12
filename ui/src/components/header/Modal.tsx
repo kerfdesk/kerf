@@ -1,6 +1,7 @@
 // The dialog of the desk's chrome in the v1.2.1 language (DESIGN.md 5): a veil, a `.modal` card with a header (its name and a close
 // button), a body that scrolls alone when it is taller than the window, and a foot with Cancel on the left of the one main button.
-// It closes on Esc and on a click on the veil, keeps the focus inside, and starts on Cancel. `ConfirmModal` is the confirm / cancel
+// It closes on Esc and on a click on the veil, keeps the focus inside (its own controls, then CANCEL ALL and FLATTEN ALL of the page behind,
+// which the veil leaves open: killPass.ts), and starts on Cancel. `ConfirmModal` is the confirm / cancel
 // pair with a busy state and the error of a refusal, the shape `ConfirmDialog` of ui.tsx has: the FLATTEN ALL dialogs use it.
 
 import { useEffect, useId, useRef, useState, type ReactNode } from "react";
@@ -9,8 +10,7 @@ import { cx } from "../../format";
 import { explainError } from "../../errors";
 import { ErrorLine } from "../ui";
 import { CloseIcon } from "./icons";
-
-const FOCUSABLE = 'button:not(:disabled), input:not(:disabled), select:not(:disabled), textarea:not(:disabled), a[href], [tabindex]:not([tabindex="-1"])';
+import { isKillSwitch, trapTab, useKillPass } from "./killPass";
 
 export function Modal(props: {
   /** the name of the dialog: its header and its accessible name */
@@ -28,11 +28,16 @@ export function Modal(props: {
   padded?: boolean;
   /** marks the veil for the page's own selectors */
   dataAttr?: string;
+  /** CANCEL ALL and FLATTEN ALL of the page stay open over the veil and are the last two stops of the focus (default); false for the FLATTEN ALL question itself */
+  killSwitches?: boolean;
 }) {
   const bodyId = useId();
   const panel = useRef<HTMLDivElement>(null);
-  const latest = useRef({ locked: props.locked === true, onClose: props.onClose });
-  latest.current = { locked: props.locked === true, onClose: props.onClose };
+  const veil = useRef<HTMLDivElement>(null);
+  const kill = props.killSwitches !== false;
+  const latest = useRef({ locked: props.locked === true, onClose: props.onClose, kill });
+  latest.current = { locked: props.locked === true, onClose: props.onClose, kill };
+  useKillPass(veil, kill);
 
   useEffect(() => {
     const before = document.activeElement as HTMLElement | null;
@@ -51,16 +56,10 @@ export function Modal(props: {
         event.stopImmediatePropagation();
         if (!latest.current.locked) latest.current.onClose();
       } else if (event.key === "Enter") {
-        // Enter on Cancel or on the close button presses it; anywhere else it does nothing: Enter never confirms
+        // Enter on Cancel, on the close button or on one of the two kill switches presses it; anywhere else it does nothing: Enter never confirms
         const at = document.activeElement as HTMLElement | null;
-        if (!at || !(at.hasAttribute("data-modal-cancel") || at.hasAttribute("data-modal-close"))) event.preventDefault();
-      } else if (event.key === "Tab") {
-        event.preventDefault();
-        const items = Array.from(panel.current?.querySelectorAll<HTMLElement>(FOCUSABLE) ?? []);
-        if (items.length === 0) return;
-        const at = items.indexOf(document.activeElement as HTMLElement);
-        items[at < 0 ? 0 : (at + (event.shiftKey ? -1 : 1) + items.length) % items.length].focus();
-      }
+        if (!at || !(at.hasAttribute("data-modal-cancel") || at.hasAttribute("data-modal-close") || (latest.current.kill && isKillSwitch(at)))) event.preventDefault();
+      } else trapTab(event, panel.current, latest.current.kill);
     };
     window.addEventListener("keydown", onKey, true);
     return () => window.removeEventListener("keydown", onKey, true);
@@ -69,6 +68,7 @@ export function Modal(props: {
   // a portal: the header is a size container, and a fixed box inside one is laid out against it, not against the window
   return createPortal(
     <div
+      ref={veil}
       data-overlay
       {...(props.dataAttr ? { [props.dataAttr]: "" } : {})}
       className="modal-veil z-[65] pb-6 pt-[12vh]"
@@ -89,7 +89,7 @@ export function Modal(props: {
       >
         <div className="modal-hd">
           <span className="modal-title">{props.title}</span>
-          <button type="button" data-modal-close aria-label="Close" title="Close (Esc)" className="btn btn-ghost ml-auto h-7 w-7 shrink-0 !px-0" disabled={props.locked} onClick={props.onClose}>
+          <button type="button" data-modal-close aria-label="Close" title="Close (Esc)" className="btn btn-icon btn-ghost ml-auto shrink-0" disabled={props.locked} onClick={props.onClose}>
             <CloseIcon size={14} />
           </button>
         </div>
@@ -107,10 +107,14 @@ export function Modal(props: {
  * Cancel on the left, the main button on the right. `onConfirm` runs the action: the dialog closes when it resolves and shows what
  * went wrong when it rejects (the dialog stays, the main button is there to try again).
  */
-export function ConfirmModal(props: { title: string; confirmLabel: string; danger?: boolean; onConfirm: () => Promise<unknown>; onClose: () => void; children: ReactNode; width?: number; dataAttr?: string; confirmData?: string }) {
+export function ConfirmModal(props: { title: string; confirmLabel: string; danger?: boolean; onConfirm: () => Promise<unknown>; onClose: () => void; children: ReactNode; width?: number; dataAttr?: string; confirmData?: string; killSwitches?: boolean }) {
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState("");
+  const flying = useRef(false);
   const run = async () => {
+    // the lock is taken in the press itself: a second press that arrives before the dialog has drawn `busy` sends nothing
+    if (flying.current) return;
+    flying.current = true;
     setBusy(true);
     setError("");
     try {
@@ -118,6 +122,7 @@ export function ConfirmModal(props: { title: string; confirmLabel: string; dange
       props.onClose();
     } catch (e) {
       setError(explainError(e));
+      flying.current = false;
       setBusy(false);
     }
   };
@@ -128,6 +133,7 @@ export function ConfirmModal(props: { title: string; confirmLabel: string; dange
       locked={busy}
       width={props.width}
       dataAttr={props.dataAttr}
+      killSwitches={props.killSwitches}
       footer={
         <>
           <button type="button" data-modal-cancel className="btn" disabled={busy} onClick={props.onClose}>

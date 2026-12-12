@@ -6,7 +6,7 @@
 import { dmsLabel, dmsShortLabel } from "../../notices";
 import { awakeChip } from "../../keepAwake";
 import { killCheckChip, rateChip, staleFeedChip } from "../../rateGuard";
-import { recordingChip } from "../../recording";
+import { fullRingChip, recordingChip } from "../../recording";
 import type { TiltChip, TiltRoom } from "../../tilt";
 import type { FeedWatchdogView, KeepAwake, PanicView, RateGuard, RecordingStatus, State } from "../../types";
 
@@ -32,7 +32,7 @@ export interface HealthChip {
 export const API_WARN = 0.7;
 export const API_ALARM = 0.9;
 
-/** A recording at this share of its ring is at its cap: the oldest segment is about to go. */
+/** A recording at this share of its ring is full: the oldest segment goes as new ones are written. By design, so it is a neutral chip that says how much history the ring keeps, never a warning. */
 export const REC_CAP = 0.95;
 
 const RANK: Record<HealthTone, number> = { alarm: 0, warn: 1, info: 2 };
@@ -109,17 +109,14 @@ export function healthChips(input: HealthInput): HealthChip[] {
   const rec = input.recording;
   const chip = recordingChip(rec);
   if (rec && chip) {
-    const capped = rec.on && rec.ring_bytes > 0 && rec.bytes >= rec.ring_bytes * REC_CAP;
-    if (chip.tone !== "ok" || capped) {
-      out.push({
-        id: "rec",
-        label: capped && chip.tone === "ok" ? "REC AT CAP" : chip.label,
-        short: capped && chip.tone === "ok" ? "REC FULL" : chip.short,
-        tone: chip.tone === "error" ? "alarm" : "warn",
-        title: capped && chip.tone === "ok" ? `The recording is at its cap: the oldest segment goes as new ones are written.\n${chip.title}` : chip.title,
-        counts: true,
-        attrs: { "data-recording": "", "data-tone": chip.tone },
-      });
+    const full = rec.on && rec.ring_bytes > 0 && rec.bytes >= rec.ring_bytes * REC_CAP;
+    if (chip.tone !== "ok") {
+      // a real problem: records were dropped (the recording has gaps) or the recorder failed or stopped (the disk is short, the folder cannot be written)
+      out.push({ id: "rec", label: chip.label, short: chip.short, tone: chip.tone === "error" ? "alarm" : "warn", title: chip.title, counts: true, attrs: { "data-recording": "", "data-tone": chip.tone } });
+    } else if (full) {
+      // a full ring that works: neutral, and it does not count as something that needs the eye
+      const kept = fullRingChip(rec, chip, input.now);
+      out.push({ id: "rec", label: kept.label, short: kept.short, tone: "info", title: kept.title, counts: false, attrs: { "data-recording": "", "data-tone": "ok", "data-recording-full": "" } });
     }
   }
 

@@ -89,6 +89,10 @@ export interface ZeroTrust {
   reference_feeds?: boolean;
   /** the public market-data hosts that option opens; empty without it */
   reference_hosts?: string[];
+  /** Top traders (opt-in) is on, by the switch in Setup or the --allow-top-traders flag (an older core sends none) */
+  top_traders?: boolean;
+  /** the leaderboard host that option opens; empty without it */
+  top_traders_hosts?: string[];
 }
 
 export interface Hello {
@@ -142,6 +146,10 @@ export interface Hello {
   dexs: { name: string; full_name: string; index: number; loaded: boolean }[];
   dex_count: number;
   universe_error: string | null;
+  /** v1.2.3: the HIP-3 dexes whose market list has not loaded (still being read, or failed): empty once the list is whole (an older core sends none) */
+  dexs_missing?: string[];
+  /** v1.2.3: one sentence about a market list that is not whole ("Still reading the xyz dex"); null once it is (an older core sends none) */
+  markets_note?: string | null;
   /** set only by the website's sandbox (ui/src/demo): a simulated core on simulated market data */
   sandbox?: boolean;
 }
@@ -156,8 +164,12 @@ export interface Book {
   asks: BookLevel[];
 }
 
-/** One trade of the tape: [time ms, price, size, aggressor]. "B": the buyer took, "A": the seller. */
-export type TapePrint = [number, string, string, "B" | "A"];
+/**
+ * One trade of the tape: [time ms, price, size, aggressor, key]. "B": the buyer took, "A": the seller. The key is an
+ * opaque number that names the account that took (the same one on every print of it, in no way its address); a core
+ * that does not know the parties sends no key, and such a print is a row of its own.
+ */
+export type TapePrint = [number, string, string, "B" | "A", number?];
 
 /** Aggressive buy and sell notional of one window, USD. */
 export interface CvdWindow {
@@ -1197,11 +1209,16 @@ export interface LadderPreview {
   risk: { risk_usd: number; total_usd: number; target_usd: number; avg_entry_px: number; stop_px: number; loss_usd: number; fees_usd: number } | null;
 }
 
+/** Whose leverage a margin estimate is counted at: "unread" is LIVE before the exchange has named the account's. */
+export type LeverageSource = "account" | "paper" | "typed" | "unread";
+
 export interface RiskSize {
   size: string;
   notional_usd: number;
-  margin_usd: number;
-  leverage: number;
+  /** null while the account's leverage on the market is unread */
+  margin_usd: number | null;
+  leverage: number | null;
+  leverage_source?: LeverageSource;
   loss_at_stop_usd: number;
   fees_usd: number;
   stop_px: number;
@@ -1210,17 +1227,20 @@ export interface RiskSize {
 export interface PairRiskSize {
   usd_per_leg: number;
   notional_b_usd: number;
-  margin_usd: number;
+  margin_usd: number | null;
+  leverage_source?: LeverageSource;
   loss_at_stop_usd: number;
   exit_fees_usd: number;
 }
 
 /** A share of the available margin as an order size (`usd` is per leg for a pair). */
 export interface PctSize {
-  usd: number;
+  /** null while the account's leverage is unread: no size is offered then, and `note` says so */
+  usd: number | null;
   available_usd: number;
-  leverage: number;
-  cross: boolean;
+  leverage: number | null;
+  cross: boolean | null;
+  leverage_source?: LeverageSource;
   note: string;
 }
 
@@ -1510,6 +1530,8 @@ export interface State {
   pulse?: PulseView;
   /** headlines for the NEWS tab and the news trigger of the rules (an older core sends none) */
   news?: NewsView;
+  /** v1.2.3: what AI agents proposed and what became of it; an older core sends none */
+  proposals?: ProposalsFeed;
 }
 
 /** An absorption at the touch: a level took the aggressive flow of `hit_usd` while it showed `shown_usd` and held. */
@@ -1724,7 +1746,7 @@ export interface ExtSelfTest {
 export interface LeverageView {
   value: number;
   cross: boolean;
-  source: "account" | "paper" | "default";
+  source: "account" | "paper" | "default" | "unread";
   max: number | null;
   /** false on markets that allow isolated margin only (onlyIsolated / strictIsolated / noCross) */
   cross_allowed: boolean;
@@ -1745,8 +1767,12 @@ export type PlanMode = "notional_usd" | "size" | "risk_usd" | "risk_pct_equity";
 export interface OrderPlan {
   size: string;
   notional_usd: number;
-  required_margin_usd: number;
-  leverage: number;
+  /** null while the account's leverage on the market is unread (`leverage_source`), with `margin_ok` */
+  required_margin_usd: number | null;
+  leverage: number | null;
+  leverage_source?: LeverageSource;
+  /** why the leverage is unread, in the words to show */
+  leverage_unread?: string;
   /** the loss if the stop fills, fees and the slippage buffer included; null without a stop */
   est_max_loss_usd: number | null;
   reward_usd: number | null;
@@ -2178,9 +2204,36 @@ export interface RecordBooks {
   truncated: boolean;
 }
 
-/** `GET /api/record/status`: `state.recording` and the trades held per market. */
+/** `GET /api/record/status`: `state.recording` and the trades held per market, with what Setup's size control needs (every one optional: an older core sends none). */
 export interface RecordStatus extends RecordingStatus {
   markets: Record<string, number>;
+  /** the disk left on the drive of the recording folder (null: not known) */
+  free_bytes?: number | null;
+  /** the disk the desk keeps free when it fills a ring of this size */
+  margin_bytes?: number;
+  /** the sizes the desk offers, in bytes */
+  choices?: number[];
+  /** what one busy market (BTC) adds to the recording in a day, in bytes: Setup's "about N days" is made from it */
+  market_day_bytes?: number;
+  network?: "mainnet" | "testnet";
+}
+
+/** What a smaller ring would drop: its oldest segments, said before they go. */
+export interface RecordShrink {
+  bytes_now: number;
+  drops_bytes: number;
+  drops_segments: number;
+  keeps_bytes: number;
+  /** the start of the oldest history now, and of the oldest that stays */
+  first_ms: number | null;
+  keeps_from_ms: number | null;
+}
+
+/** `POST /api/record/size` (`check: true` changes nothing): what the size takes, and what it drops. */
+export interface RecordSizeAnswer {
+  applied: boolean;
+  plan: { bytes: number; grows_by: number; free_bytes: number | null; margin_bytes: number; shrink: RecordShrink | null };
+  status?: RecordingStatus;
 }
 
 /** One account of `POST /api/accounts/overview`; a figure the exchange did not give is `null`, never 0. */
@@ -3063,7 +3116,7 @@ export interface ShieldLeader {
 /** v1.2.0 (`state.shield`, `rules.shield`): the one source of truth of the Anti-Snipe Shield's status. */
 export interface ShieldView {
   state: ShieldCoreState;
-  /** the chip: "Shield NO FEEDS" | "Shield OFF" | "Shield PAUSED" | "Shield DRY (alerts only)" | "Shield DEGRADED (fallback)" | "Shield DEGRADED (feed down)" | "Shield ON" */
+  /** the chip: "Shield BOOK ONLY" | "Shield OFF" | "Shield PAUSED" | "Shield DRY (alerts only)" | "Shield DEGRADED (fallback)" | "Shield DEGRADED (feed down)" | "Shield ON" */
   label: string;
   /** one sentence for the tooltip */
   reason: string;
@@ -3076,7 +3129,7 @@ export interface ShieldView {
   leaders: ShieldLeader[];
 }
 
-/** v1.2.0 (`state.rtt`): the round trips to the exchange. `high`: too slow for Anti-Snipe and the Smart Maker to beat a CEX impulse. */
+/** v1.2.0 (`state.rtt`): the round trips to the exchange. `high`: too slow for Anti-Snipe and the Smart Maker to beat a CEX impulse (display only: v1.2.3 says it from 600 ms, src/rttLevel.ts). */
 export interface RttView {
   /** median of the last (up to 20) exchange acknowledgements, ms; null with fewer than 3 */
   ack_p50_ms: number | null;
@@ -3084,11 +3137,11 @@ export interface RttView {
   /** median of the last (up to 10) pings of the trading socket, ms; null with fewer than 5 */
   ws_p50_ms: number | null;
   ws_samples: number;
-  /** ack_p50 above 300 ms, or the last 5 socket pings all above 200 ms */
+  /** ack_p50 from 600 ms, or the last 5 socket pings all from 600 ms (v1.2.2 and before: above 300 ms / above 200 ms) */
   high: boolean;
   /** the figure the badge prints, ms */
   shown_ms: number | null;
-  /** "High RTT (~980 ms): Anti-Snipe & Smart Maker need a low-latency VPS (< 50 ms) to beat CEX impulses" */
+  /** "High RTT (~980 ms): Anti-Snipe & Smart Maker need a low-latency VPS (< 50 ms) to beat CEX impulses"; "Slow (~1250 ms): ..." from 1000 ms */
   text: string | null;
 }
 
@@ -3199,7 +3252,8 @@ export interface McpClient {
 export interface McpAudit {
   t_ms: number;
   client: string;
-  transport: "stdio" | "http";
+  /** `stdio` or `http` for a call of a client; `core`, `desk` or `auto_paper` for a `proposal/<event>` row the desk wrote */
+  transport: "stdio" | "http" | "core" | "desk" | "auto_paper";
   method: string;
   tool: string | null;
   args: string;
@@ -3212,6 +3266,8 @@ export interface McpAudit {
 export interface McpView {
   enabled: boolean;
   read_only: boolean;
+  /** "May propose themes and layouts": on unless a person switched it off; a core of 1.2.2 sends none */
+  propose_look?: boolean;
   /** the desk was started with --mcp-allow-backtest */
   backtest_flag: boolean;
   tools: McpTool[];
@@ -3395,4 +3451,373 @@ export interface SubAccountRow extends SubAccountInfo {
 export interface SubAccountsBalances {
   master: string;
   sub_accounts: SubAccountRow[];
+}
+
+// Agent proposals (v1.2.3): an AI agent over MCP proposes an order, a person confirms it on the desk page. The shapes are the core's
+// (crates/kerf/src/core_proposals.rs, the wire contract of stream B); every field the page reads is optional on the wire, an older
+// core sends none of it.
+
+export type ProposalStatus = "pending" | "executed" | "failed" | "rejected" | "expired" | "cancelled";
+export type ProposalMethod = "smart_maker" | "limit" | "chase_exit";
+
+/** The cost of the order as the desk judges it when it is proposed (the order form's maker-versus-market line). */
+export interface ProposalEstimate {
+  available?: boolean;
+  note?: string;
+  mid?: number;
+  touch_px?: number;
+  expected_px?: number;
+  fee_bps?: number;
+  fee_usd?: number;
+  slippage_bps?: number;
+  market_slippage_bps?: number;
+  market_cost_bps?: number;
+  maker_cost_bps?: number;
+  savings_vs_market_usd?: number;
+  half_spread_bps?: number;
+  book_complete?: boolean;
+  basis?: string;
+}
+
+/** What a confirmed proposal became: the task of the desk (Smart Maker, CHASE EXIT) or the client order id of a 1-click limit. */
+export interface ProposalExecution {
+  task_id?: number | null;
+  task_label?: string | null;
+  fill_owner?: string | null;
+  cloid?: string | null;
+  started_ms?: number;
+}
+
+export interface ProposalFills {
+  count?: number;
+  maker_count?: number;
+  sz?: number;
+  usd?: number;
+  avg_px?: number | null;
+  fee_usd?: number;
+  builder_fee_usd?: number;
+  first_ms?: number | null;
+  last_ms?: number | null;
+}
+
+export interface Proposal {
+  id: string;
+  /** `mcp` today; `script` and `plugin` are reserved */
+  source?: string;
+  /** the name the source gave itself: untrusted text, shown as text */
+  client?: string;
+  /** `mcp:<client>` */
+  label?: string;
+  coin: string;
+  name?: string;
+  side: "buy" | "sell";
+  size_usd: number;
+  method: ProposalMethod;
+  limit_px?: number | null;
+  stop_px?: number | null;
+  /** the agent's words: untrusted text, shown as text and nothing else */
+  reason?: string;
+  ttl_s?: number;
+  created_ms: number;
+  expires_ms: number;
+  expires_in_ms?: number | null;
+  needs_double_confirm?: boolean;
+  status: ProposalStatus;
+  status_reason?: string | null;
+  decided_ms?: number | null;
+  decided_by?: "desk" | "auto_paper" | null;
+  mid_at_proposal?: number | null;
+  mid_at_decision?: number | null;
+  time_to_decision_ms?: number | null;
+  estimate?: ProposalEstimate;
+  mode?: string;
+  network?: string;
+  warnings?: string[];
+  execution?: ProposalExecution | null;
+  fills?: ProposalFills;
+}
+
+/** The limits of the proposal queue (changed from the desk page only). */
+export interface ProposalSettings {
+  max_usd_per_proposal: number;
+  max_usd_per_hour: number;
+  max_pending: number;
+  /** the effective size above which a confirm needs two presses */
+  double_confirm_usd: number;
+  double_confirm_is_default?: boolean;
+  auto_confirm_paper: boolean;
+  /** how long a proposal waits when the agent names no time, seconds */
+  ttl_default_s?: number;
+}
+
+/** `state.proposals` and the answer of `GET /api/proposals`. */
+export interface ProposalsFeed {
+  /** oldest first */
+  pending: Proposal[];
+  /** newest first */
+  finished: Proposal[];
+  finished_total?: number;
+  seq?: number;
+  mode?: "paper" | "live";
+  /** `auto_confirm_paper` is on and the desk is PAPER */
+  auto_confirm_active?: boolean;
+  /** PAUSE BOTS is on: no proposal is taken and none can be confirmed */
+  bots_paused?: boolean;
+  settings?: ProposalSettings;
+  used?: { hour_usd: number; pending: number; look_pending?: number };
+  ttl?: { default_s: number; min_s: number; max_s: number };
+  note?: string | null;
+  /** the themes and layouts agents proposed (v1.2.3): not orders, kept apart from them; read by src/lookProposals.ts, which trusts none of it */
+  looks?: unknown;
+}
+
+// Themes and layouts an agent proposes (v1.2.3, crates/kerf/src/core_proposals_look.rs): a person previews and applies them, nothing is confirmed.
+export type LookKind = "theme" | "layout";
+export type LookStatus = "pending" | "applied" | "rejected" | "expired" | "cancelled" | "refused";
+
+/** What the notice shows of a theme (the colours that tell most) or a layout (the panels it holds, before the page has read it itself). */
+export interface LookSummary {
+  swatches?: { token: string; color: string }[];
+  colors?: number;
+  chart_colors?: number;
+  author?: string | null;
+  fonts?: boolean;
+  shape?: boolean;
+  borders?: boolean;
+  panel_opacity?: boolean;
+  background_image?: boolean;
+  effects?: boolean;
+  panels?: string[];
+  classic?: boolean;
+  tab?: string | null;
+  bytes?: number;
+}
+
+export interface LookProposal {
+  id: string;
+  kind: LookKind;
+  source: string;
+  /** the name the agent gave itself: untrusted text, shown as text */
+  client: string;
+  /** `mcp:<client>` */
+  label?: string;
+  /** the theme's name or the layout's title: plain words, untrusted */
+  title: string;
+  reason: string;
+  ttl_s: number;
+  created_ms: number;
+  expires_ms: number;
+  expires_in_ms?: number | null;
+  status: LookStatus;
+  status_reason?: string | null;
+  decided_ms?: number | null;
+  decided_by?: "desk" | null;
+  mode?: string;
+  summary: LookSummary;
+  applied?: { saved_as?: string | null; backed_up?: boolean; changed?: boolean; undone_ms?: number | null } | null;
+  /** the desk can still take the theme back (one step, to the earlier theme) */
+  can_undo?: boolean;
+}
+
+export interface LooksFeed {
+  pending: LookProposal[];
+  finished: LookProposal[];
+  finished_total: number;
+}
+
+// ---- the Agent Scorecard (v1.2.3): `GET /api/proposals/scorecard`, and `agents` in the automation API's scorecard answer.
+// Every field of it is optional on the wire (a core of 1.2.2 sends none); a number the core cannot know is null and has a `why`.
+
+export type AgentScorecardMode = "paper" | "live";
+export type AgentScorecardRange = "session" | "24h" | "7d" | "all";
+
+/** A measure added up over fills: dollars and volume-weighted bps on the notional it covers. Null when nothing was measured. */
+export interface AgentMeasure {
+  /** fills for a markout, proposals for a slippage */
+  n: number;
+  usd: number | null;
+  bps: number | null;
+  notional: number;
+}
+
+export interface AgentCounts {
+  proposed: number;
+  pending: number;
+  /** a person confirmed (the ones a guard then refused are in `failed` too) */
+  confirmed_desk: number;
+  /** the PAPER auto-confirm confirmed */
+  confirmed_auto: number;
+  executed: number;
+  failed: number;
+  rejected: number;
+  expired: number;
+  cancelled: number;
+  refused_limits: number;
+}
+
+export interface AgentSpread {
+  n: number;
+  median_ms: number | null;
+  p90_ms: number | null;
+}
+
+export interface AgentOpen {
+  proposals: number;
+  usd_at_entry: number;
+  /** mark-to-market of what is still open, no fees; null when a price is missing */
+  mark_usd: number | null;
+  /** left the position by an order that is neither the agent's own nor a Chase Exit proposal of the same agent (a click, a rule, another agent), at the entry price */
+  closed_elsewhere_usd: number;
+  /** closed by the same agent's own Chase Exit proposals, at the entry price (1.2.3; a core before it sends none: 0) */
+  closed_by_own_exit_usd: number;
+  why: string | null;
+}
+
+export interface AgentExecuted {
+  proposals: number;
+  with_fills: number;
+  size_usd: number;
+  filled_usd: number;
+  fill_ratio: number | null;
+  volume_usd: number;
+  /** a COST: positive is paid */
+  fees_usd: number;
+  builder_fee_usd: number;
+  realized_usd: number | null;
+  /** realized minus fees; positive made money */
+  pnl_usd: number | null;
+  pnl_why: string | null;
+  open: AgentOpen;
+  net_usd: number | null;
+  /** positive: the price moved the fill's way */
+  markout_5s: AgentMeasure;
+  markout_30s: AgentMeasure;
+  /** a COST against the mid when it was proposed: positive is worse */
+  slippage_vs_mid: AgentMeasure;
+  slippage_vs_limit: AgentMeasure;
+}
+
+export interface AgentHorizon {
+  measured: number;
+  waiting: number;
+  unknown: number;
+  /** had the proposed size been filled at the mid at the decision: positive made money; no fees, no slippage */
+  pnl_usd: number | null;
+  bps: number | null;
+  why: string | null;
+}
+
+export interface AgentShadowSum {
+  count: number;
+  h30s: AgentHorizon;
+  h5m: AgentHorizon;
+}
+
+export interface AgentRow {
+  key: string;
+  /** `mcp:<name>`: UNTRUSTED text, drawn as text */
+  label: string;
+  source: string;
+  client: string;
+  first_ms: number | null;
+  last_ms: number | null;
+  counts: AgentCounts;
+  confirm_ms: AgentSpread;
+  reject_ms: AgentSpread;
+  executed: AgentExecuted;
+  shadow: { all: AgentShadowSum; rejected: AgentShadowSum };
+}
+
+export interface AgentScorecardFeed {
+  mode: AgentScorecardMode;
+  network: string;
+  range: AgentScorecardRange;
+  since_ms: number;
+  now_ms: number;
+  /** the store is full and the range reaches back past its oldest proposal */
+  truncated: boolean;
+  store: { kept: number; limit: number; full: boolean; oldest_ms: number | null };
+  /** this desk runs in `mode`, so what is open can be marked to market */
+  marks_available: boolean;
+  rows: AgentRow[];
+}
+
+// --- kerf-theme.toml (the core validates the file; the page applies what comes: see briefs/C3-contract.md) ---
+
+/** a colour the core checked: `#rrggbb` or `#rrggbbaa`, lower case */
+export type ThemeColour = string;
+
+export interface ThemeFont {
+  /** plain font names, in order of preference; the page quotes every name that is not monospace, sans-serif or system-ui */
+  family?: string[];
+  /** 9 to 20 */
+  size_px?: number;
+  /** 300, 400, 500, 600, 700 or 800 */
+  weight?: number;
+}
+
+/** The theme as the core validated it. Every key is optional: `{}` is the default look. */
+export interface ThemeFile {
+  /** at most 60 characters, drawn as text */
+  name?: string;
+  author?: string;
+  /** token name (`[a-z][a-z0-9-]{0,39}`, at most 128) -> colour; the page owns the list of names and reports the ones it does not know */
+  colors?: Record<string, ThemeColour>;
+  chart?: Record<string, ThemeColour>;
+  fonts?: { numbers?: ThemeFont; labels?: ThemeFont; headings?: ThemeFont };
+  /** 0 to 16 each */
+  shape?: { radius_card_px?: number; radius_control_px?: number; gap_px?: number };
+  borders?: {
+    /** 0 to 3 */
+    width_px?: number;
+    color?: ThemeColour;
+    gradient?: [ThemeColour, ThemeColour];
+  };
+  /** 0.5 to 1 */
+  panels?: { opacity?: number };
+  background?: {
+    /** a file name in the config folder, never a path: load it from `GET /api/theme/background?v=<rev>` */
+    image?: string;
+    /** 0 to 0.95 */
+    dim?: number;
+    /** 0 to 24 */
+    blur_px?: number;
+  };
+  effects?: { animations?: boolean; price_flash?: boolean };
+}
+
+export interface ThemeProblem {
+  /** error: the value was left out (or the file is not TOML); warning: nothing known was lost */
+  level: "error" | "warning";
+  /** 1-based line in the file; absent for a posted theme */
+  line?: number;
+  /** `section.key`, or "" for the file as a whole; drawn as text */
+  key: string;
+  /** what was written, at most 40 characters; drawn as text */
+  value: string;
+  why: string;
+}
+
+/** `GET /api/theme`'s data, and the push without `t`. */
+export interface ThemeData {
+  theme: ThemeFile;
+  problems: ThemeProblem[];
+  /** where kerf-theme.toml is (it may not exist), for display */
+  file: string;
+  /** "file": a kerf-theme.toml exists (the last good theme stays while it is broken); "default": none */
+  source: "file" | "default";
+  /** changes with every message that differs from the one before: the key for the background image's URL */
+  rev: number;
+}
+
+/** `{"t": "theme"}`: pushed when what is shown changes and after every page's hello. It replaces the previous theme, it does not patch it. */
+export interface ThemeMessage extends ThemeData {
+  t: "theme";
+}
+
+/** The answer of `POST /api/theme` (`{"theme": ThemeFile}`) and `DELETE /api/theme`. */
+export interface ThemeSaved extends ThemeData {
+  saved?: boolean;
+  backed_up?: boolean;
+  removed?: boolean;
 }

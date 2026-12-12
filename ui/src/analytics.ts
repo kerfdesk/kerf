@@ -6,6 +6,7 @@
 // with its extension, so node --test loads this module as it is
 import { fmtCompact, fmtFixed, fmtSignedUsd, fmtUsd } from "./format.ts";
 import { JOURNAL_RANGES } from "./journal.ts";
+import { theme, type TokenName } from "./theme/theme.ts";
 import type { Analytics, AnalyticsDay, AnalyticsMetrics, JournalRange } from "./types";
 
 export const ANALYTICS_RANGES = JOURNAL_RANGES;
@@ -258,13 +259,21 @@ export interface DayShade {
   alpha: number;
 }
 
-export function dayShade(net: number, scale: number): DayShade {
+/** How much of its tint a day of a neighbouring month keeps. The cell is not faded: its figures stay legible, so the tint alone says "not this month". */
+export const OUTSIDE_TINT = 0.4;
+
+export function dayShade(net: number, scale: number, inMonth = true): DayShade {
   const tone = toneOf(net);
-  if (tone === "flat" || tone === "none") return { tone, alpha: 0.14 };
-  return { tone, alpha: Number((0.14 + 0.48 * Math.min(1, Math.abs(net) / (scale > 0 ? scale : 1))).toFixed(3)) };
+  const keep = inMonth ? 1 : OUTSIDE_TINT;
+  if (tone === "flat" || tone === "none") return { tone, alpha: Number((0.14 * keep).toFixed(3)) };
+  // 0.14 to 0.26: the day's figure on it (green, or the soft red) keeps 4.5:1; a stronger tint made it unreadable
+  return { tone, alpha: Number(((0.14 + 0.12 * Math.min(1, Math.abs(net) / (scale > 0 ? scale : 1))) * keep).toFixed(3)) };
 }
 
-export const SHADE_RGB: Record<Tone, string> = { pos: "16, 185, 129", neg: "239, 68, 68", flat: "148, 163, 184", none: "148, 163, 184" };
+const SHADE_TOKEN: Record<Tone, TokenName> = { pos: "bid", neg: "ask", flat: "neutral", none: "neutral" };
+
+/** The background of a calendar cell: the tone's colour at the day's alpha (read when the cell is drawn: the page's own style says `rgba(239, 68, 68, 0.3)`). */
+export const shadeColor = (tone: Tone, alpha: number): string => theme.rgba(SHADE_TOKEN[tone], alpha);
 
 /** A day's net in a cell too small for more than five characters: +12.5, -1.2K, +0.003. */
 export function cellNet(value: number): string {
@@ -543,7 +552,7 @@ export type CardOp =
   | { op: "text"; x: number; y: number; text: string; font: string; fill: string; align?: "left" | "right" | "center" }
   | { op: "path"; points: [number, number][]; stroke: string; width: number; dash?: number[] };
 
-const CARD_COLORS = { surface: "#0b0f15", header: "#0f151f", line: "#1b2330", text: "#f1f5f9", dim: "#b6c2d1", faint: "#94a3b8", pos: "#10b981", neg: "#ef4444", amber: "#f5b544" };
+const CARD_COLORS = theme.palette({ surface: "panel", header: "ink-800", line: "chart-sep", text: "fg", dim: "fg-dim", faint: "neutral", pos: "bid", neg: "ask", amber: "amber" });
 const SANS = '"Segoe UI", system-ui, -apple-system, sans-serif';
 const MONO = '"Cascadia Mono", Consolas, ui-monospace, monospace';
 

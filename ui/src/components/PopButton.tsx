@@ -22,7 +22,7 @@ export function PopButton(props: {
     <button
       type="button"
       data-pop-button={props.request?.panel ?? ""}
-      className={cx("btn text-2xs", props.icon ? "h-[18px] w-[22px] px-0 py-0" : "px-1.5 py-0", props.className)}
+      className={cx("btn btn-sm text-read", props.icon ? "btn-icon" : "px-1.5", props.className)}
       disabled={reason !== null}
       aria-label={props.icon ? "Pop out" : undefined}
       title={reason ?? props.title ?? "Pop out into a window of its own"}

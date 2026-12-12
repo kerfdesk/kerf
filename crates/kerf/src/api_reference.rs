@@ -49,7 +49,7 @@ impl ReferenceSwitch {
         }
     }
 
-    fn set(&self, on: bool) {
+    pub(super) fn set(&self, on: bool) {
         match &self.gate {
             Gate::Process => hl_core::endpoints::set_reference_feeds(on),
             #[cfg(test)]
@@ -65,7 +65,7 @@ impl ReferenceSwitch {
         }
     }
 
-    fn cli(&self) -> bool {
+    pub(super) fn cli(&self) -> bool {
         self.cli.load(Ordering::SeqCst)
     }
 

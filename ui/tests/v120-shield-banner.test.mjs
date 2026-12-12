@@ -145,7 +145,7 @@ for (const size of SIZES) {
 }
 
 test("no banner while the Shield is OFF (feeds on, no Anti-Snipe rule) or has no feeds: there is nothing to resume, whatever paused the rules", { skip }, async () => {
-  // no feeds: the chip says NO FEEDS
+  // no feeds: the chip says BOOK ONLY
   await desk.open({ width: 1920, height: 1080 });
   await GOT_IT();
   await desk.mainTab("Smart Maker", "ORDER ENTRY");

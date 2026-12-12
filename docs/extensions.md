@@ -139,7 +139,7 @@ Base URL `http://127.0.0.1:8787/api/ext/v1`. Schemas, examples and every status 
 | GET | `/radar?class=all\|hip3\|crypto&min_volume_usd=` | Read-Only or Trade | the live Edge Radar |
 | GET | `/state` | Read-Only or Trade | positions, orders, running tasks, connection, account |
 | GET | `/markets?coin=&class=&type=perp\|spot\|all` | Read-Only or Trade | tick and lot sizes, leverage, margin mode, fees |
-| GET | `/scorecard` | Read-Only or Trade | the session's Execution Scorecard |
+| GET | `/scorecard` | Read-Only or Trade | the session's Execution Scorecard, and `agents`: the Agent Scorecard of every AI agent that proposed orders |
 | GET | `/candles?coin=&interval=1m\|5m\|15m\|1h&limit=` | Read-Only or Trade | OHLCV candles |
 | WS | `/stream?topics=` | Read-Only or Trade | live events |
 | POST | `/intents` | Trade | what a bot wants: a Smart Maker, a chase exit, a scaled ladder or a TWAP, idempotent by `client_id` ([below](#intents-what-a-bot-wants)) |
@@ -159,7 +159,7 @@ Activity Log.
 `GET /capabilities`: check `exec_mode` (`paper` or `live`) before you send anything that trades.
 
 ```json
-{ "ok": true, "data": { "schema": "kerf.ext.v1", "version": "1.2.2", "network": "testnet", "exec_mode": "paper",
+{ "ok": true, "data": { "schema": "kerf.ext.v1", "version": "1.2.3", "network": "testnet", "exec_mode": "paper",
   "scope": "read", "modules": ["weekend-dislocation-alert"],
   "events": ["fill", "markout", "toxic_retreat", "guard_trip", "radar_signal", "funding_flip", "alert", "intent", "bots"],
   "limits": { "max_order_usd": 5000.0, "allowed_coins": [], "read_per_s": 20.0, "read_burst": 40.0, "trade_per_s": 5.0,
@@ -174,7 +174,7 @@ request of yours reaches Hyperliquid). `fees_bps.builder` is the rate KERF's fee
 account now: 0.5 bps (0.2 on a HIP-3 growth-mode market) at the Standard tier, 0.2 or 0.1 at Pro and
 Desk, and 0.0 where the account's referral to the code `KERF` waives it (the order then carries no
 `builder` field). The tier follows the account's 14-day volume, read every 10 minutes
-(README, "Fees"). `tick_size` is the price step at the current price
+([fees.md](fees.md#fees), "Fees"). `tick_size` is the price step at the current price
 (Hyperliquid's tick depends on the price level), `lot_size` the size step; `leverage` is the one in
 force (`source`: `account`, `paper` or `default`). HIP-3 markets are named `dex:SYMBOL`; an unknown
 name answers `404 unknown_market`. `type` picks what is listed: `perp` (the default: validator and
@@ -223,6 +223,12 @@ book plus the taker fee; this is what the exchange's own TWAP does), `twap_saved
 real fills saved against that, net of every fee, and `twap_saved_bps` the same in bps of
 `twap_usd` (`null` until a slice has filled). These savings are already inside the fee and impact
 totals; they are not an extra amount.
+`agents` (1.2.3) is the Agent Scorecard of the desk's own mode (PAPER and LIVE are never added): `{"mode", "network",
+"ranges": {"session", "24h", "7d", "all"}, "notes"}`, each range a card per agent that proposed orders over MCP or
+from a strategy in Propose mode: how many were proposed and confirmed, how long decisions took, what executed
+(fill ratio, volume, fees, P&L after fees with what is still open marked apart, markouts, slippage) and what a
+proposal that was not executed would have been worth. The agents are named as the desk names them (`mcp:<client>`,
+`script:<name>`). The fields are read-only data; no route here proposes, confirms or rejects anything.
 
 `GET /candles?coin=BTC&interval=5m&limit=200`: the newest `limit` candles (default 200,
 clamped to 1-360), oldest first, as `{t, o, h, l, c, v, n}`; `source` says where they came from:
@@ -289,6 +295,11 @@ $10 minimum. Nonces, exchange limits, reconnects and the local book are KERF's.
   minutes.
 - `DELETE /intents/{id}` cancels what rests; a position it built and its exchange stop stay.
 
+In LIVE, the order an intent, a signal or a task opens or adds with (a Smart Maker quote, a ladder rung, a TWAP or
+iceberg slice, an entry) carries an `expiresAfter` of 30 s of exchange time (`expires_after_s` in `kerf.toml`, 0 turns
+it off): Hyperliquid refuses it when it arrives later, and the desk shows `KERF expiry: ...` and does not send it
+again (the engine places a new one). Closes, cancels, stops and `flatten_all` never carry one.
+
 ### PAUSE BOTS
 
 `POST /pause` (the page's PAUSE BOTS button is the same): the tasks the API started - intents and
@@ -306,7 +317,8 @@ in `bots.pause` of `GET /state`, in the `bots` event, at the end of the `message
 `409 bots_paused`, in the `reason` of each intent it holds, and beside RESUME BOTS on the page.
 `reason` is `requested` (the button, or `POST /pause`), `startup_check` (the desk went LIVE
 onto an account that already held a position, a resting order or an exchange stop - compare
-them with what you expect, then resume), `kill_switch` (CANCEL ALL or FLATTEN ALL was pressed)
+them with what you expect, then resume), `kill_switch` (CANCEL ALL or FLATTEN ALL was pressed; since 1.2.3 this hold is also put on when the API is off but an AI agent may propose, MCP on and Read-only off, so
+that a pressed kill switch holds the proposals the same way)
 or `agent_gone` (Hyperliquid no longer accepts the agent wallet). KERF never resumes by itself.
 The start-up check counts only what was on the exchange before this session: an order the
 session placed itself is not a find (before v1.2.2 a bot that sent an intent within three seconds
@@ -347,7 +359,7 @@ never silently drops a stop.
 | `offset_ticks` | integer | maker, `passive_twap`, `pair_open` | default 0 joins the best price; negative steps in front of the queue (never crossing), positive rests deeper; -5 to 20 |
 | `slice_usd` | number > 0 | maker, `pair_open` | iceberg: the visible size per order |
 | `stealth` | boolean | maker | Stealth Randomization of the iceberg slices (needs `slice_usd`) |
-| `zero_overfill` | boolean | maker | default `false`; Strict Zero-Overfill: re-prices by cancel, final status and a new order unless no fill on its way could over-fill (see "Safety and recovery" in the README) |
+| `zero_overfill` | boolean | maker | default `false`; Strict Zero-Overfill: re-prices by cancel, final status and a new order unless no fill on its way could over-fill (see "Safety and recovery" in [safety-and-recovery.md](safety-and-recovery.md)) |
 | `shield` | boolean | maker, `passive_twap`, `pair_open` | the anti-toxic flow shield (on by default) |
 
 "Maker" is `maker_buy` / `maker_sell`. Exactly one of `size_usd` and `max_risk_usd` for the five
@@ -639,7 +651,7 @@ Smart Maker is started in the desk and shows in `tasks.split`.
 The Passive TWAP has run with real orders on Hyperliquid Testnet (two slices, the catch-up IOC
 landing exactly on the target) and in paper mode on mainnet data; split routing has run in paper
 mode and in tests only. Neither has traded with real funds on mainnet (see "What is and is not
-verified" in the README).
+verified" in [verification.md](verification.md#what-is-and-is-not-verified)).
 
 ## The event stream: `WS /api/ext/v1/stream?topics=fill,markout`
 
@@ -806,6 +818,19 @@ Presets show up in the preset lists of their screens, marked with ⊕:
 - `ladders`: `{ "name", "is_buy", "orders", "start_bps", "end_bps", "profile", "skew", "total_usd" | "risk_usd", "tp_bps" }` for Scaled Ladder;
 - `guard_profiles`: `{ "name", "config": { ...any Guard thresholds... } }` for HIP-3 Guard (the
   user's auto-cancel and protective-mode switches are kept; unknown keys are refused when loading).
+
+## Upgrading from 1.2.2
+
+Nothing to change in existing scripts: 1.2.3 only adds to `kerf.ext.v1`.
+
+- `GET /scorecard` has one more field, `agents` (the Agent Scorecard, above). A client that rejects unknown fields has
+  to learn it.
+- In LIVE the orders that open or add carry `expiresAfter` (30 s); a late order is refused with `KERF expiry`. Set
+  `expires_after_s = 0` in `kerf.toml` to turn it off.
+- A margin estimate in LIVE counts at the leverage the exchange named for the account on that market; until it is read the
+  answer says `leverage unread` instead of counting 10x, and the size from a share of the free margin is not offered.
+  A size you give, or one from a dollar risk, is never held up by it.
+- An order with a price or a size of zero is refused before it is signed, in every mode.
 
 ## Upgrading from 1.0.0
 

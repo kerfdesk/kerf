@@ -1,4 +1,4 @@
-// Quick start: three paths, each as numbered steps with commands to copy. Every label is the text of the v1.2.1 interface
+// Quick start: three paths, each as numbered steps with commands to copy. Every label is the text of the v1.2.3 interface
 // (ui/src/components/wizard/*, ui/src/connectWizard.ts, ui/src/components/setup/LiveStep.tsx and UnlockLiveDialog.tsx, ui/src/setupSteps.ts
 // mainLabel, ui/src/components/header/ModeSwitch.tsx and AccountSelector.tsx); every command and file name was read from
 // crates/kerf/src/app.rs, cli.rs, keystore.rs, .github/workflows/release.yml and Dockerfile.headless / docs/reproducible-build.md.
@@ -53,7 +53,7 @@ const PATHS: QPath[] = [
         ],
       },
       {
-        blocks: ["On the first start the Connect Wallet wizard opens over the desk. Choose `Try Paper Mode Now`: real market data, no wallet. `Esc` closes the wizard and the desk stays in PAPER."],
+        blocks: ["The first start shows the live PAPER desk at once, on BTC, with no dialog over it: real market data, no wallet. The lime `Connect Wallet` button in the top bar opens the wallet wizard when you want one."],
       },
       {
         blocks: [
@@ -72,7 +72,7 @@ const PATHS: QPath[] = [
     lead: "LIVE sends real orders. Start on a small account: an isolated sub-account with $50 to $200 is a sensible first one. The desk needs a trade-only agent key made on your machine, and two signatures from your main wallet.",
     steps: [
       {
-        blocks: ["Open the Connect Wallet wizard. The `Connect Wallet` button in the top bar opens it (it also opens by itself on the first start). In Setup -> Account & Mode the same wizard is the button `Open the Connect Wallet wizard`."],
+        blocks: ["Open the Connect Wallet wizard. The `Connect Wallet` button in the top bar opens it, and so does the `LIVE` side of the mode switch while a wallet or the trading agent is missing. In Setup -> Account & Mode the same wizard is the button `Open the Connect Wallet wizard`."],
       },
       { blocks: ["Step 1 of the wizard, `Start`: choose `Connect Hyperliquid Wallet`. The other card is `Try Paper Mode Now`."] },
       {
@@ -94,12 +94,12 @@ const PATHS: QPath[] = [
       },
       {
         blocks: [
-          "The wizard says `Waiting for your wallet...`, then `1 of 2  Agent approved`, `2 of 2  Builder fee approved` and `Connected ✓`, and closes. The desk is still in PAPER. `Already approved? Check status` reads both approvals from Hyperliquid whenever you want.",
+          "The wizard says `Waiting for your wallet...`, then `1 of 2  Agent approved`, `2 of 2  Builder fee approved` and `Connected ✓`. The desk is still in PAPER and the wizard stays on that step: `Go LIVE` opens the last check, and `Done` closes the wizard. `Already approved? Check status` reads both approvals from Hyperliquid whenever you want.",
         ],
       },
       {
         blocks: [
-          "Switch to LIVE with the `LIVE` side of the `PAPER` / `LIVE` switch in the top bar, or with step 3, `Go Live`, in Setup -> Account & Mode. On testnet one confirmation is enough. On mainnet the LIVE lock is closed until you open it: the button `Unlock & Go Live on Mainnet` opens a dialog with your account and what is available, the limits in force (Tilt Guard, the hotkey order cap, leverage), two ticks, and the word `LIVE` to type. No file to edit, no restart.",
+          "Switch to LIVE with `Go LIVE` in the wizard, with the `LIVE` side of the `PAPER` / `LIVE` switch in the top bar, or with step 3, `Go Live`, in Setup -> Account & Mode. On testnet one confirmation is enough. On mainnet the LIVE lock is closed until you open it: the `LIVE` side of the switch, `Go LIVE` in the wizard and the button `Unlock & Go Live on Mainnet` all lead to the last step of the Connect Wallet window, with your account and what is available, the limits in force (Tilt Guard, the hotkey order cap, leverage), two ticks, and the word `LIVE` to type. No file to edit, no restart.",
         ],
       },
       {

@@ -30,11 +30,11 @@ export function capsOf(text: string): string[] {
 
 function KeyCaps(props: { text: string; className?: string }) {
   const caps = capsOf(props.text);
-  if (caps.length === 0) return <span className="text-2xs text-fg-dim">No key</span>;
+  if (caps.length === 0) return <span className="text-read text-fg-dim">No key</span>;
   return (
     <span className={cx("inline-flex flex-wrap items-center gap-0.5", props.className)} data-key-caps={props.text}>
       {caps.map((cap, index) => (
-        <kbd key={index} className="num rounded-[3px] border border-ink-600 bg-input px-1.5 py-px text-2xs font-semibold text-fg-strong">
+        <kbd key={index} className="num rounded-[3px] border border-ink-600 bg-input px-1.5 py-px text-read font-semibold text-fg-strong">
           {cap}
         </kbd>
       ))}
@@ -93,19 +93,19 @@ function Row(props: {
     >
       <div className="flex items-center gap-3">
         <div className="min-w-0 flex-1">
-          <div className="truncate text-xs font-semibold text-fg-strong" title={action.label}>
+          <div className="truncate text-read font-semibold text-fg-strong" title={action.label}>
             {action.label}
           </div>
           {/* what the key does, whole: a long one takes a second line instead of ending in an ellipsis */}
-          <div className="text-xs leading-snug text-fg-dim" data-hotkey-what>
+          <div className="text-read leading-snug text-fg-dim" data-hotkey-what>
             {what}
           </div>
         </div>
         <div className="flex w-[196px] shrink-0 items-center justify-end gap-1 text-right" data-hotkey-binding>
           {props.recording ? (
-            <span className="inline-flex items-center gap-0.5 text-2xs text-fg" data-hotkey-recording>
+            <span className="inline-flex items-center gap-0.5 text-read text-fg" data-hotkey-recording>
               {props.held.map((cap) => (
-                <kbd key={cap} className="num rounded-[3px] border border-ink-600 bg-input px-1.5 py-px text-2xs font-semibold text-fg-strong">
+                <kbd key={cap} className="num rounded-[3px] border border-ink-600 bg-input px-1.5 py-px text-read font-semibold text-fg-strong">
                   {cap}
                 </kbd>
               ))}
@@ -116,39 +116,39 @@ function Row(props: {
           )}
         </div>
         <div className="flex w-[132px] shrink-0 justify-end gap-1">
-          <button type="button" className={cx("btn !px-2 !py-0.5", props.recording && "btn-strong")} data-hotkey-record onClick={props.onRecord} title={props.recording ? "Esc cancels, Backspace clears the binding" : `Record a new key for ${action.label}`}>
+          <button type="button" className={cx("btn btn-sm !px-2", props.recording && "btn-strong")} data-hotkey-record onClick={props.onRecord} title={props.recording ? "Esc cancels, Backspace clears the binding" : `Record a new key for ${action.label}`}>
             {props.recording ? "Cancel" : "Record"}
           </button>
-          <button type="button" className="btn !px-2 !py-0.5" data-hotkey-reset disabled={isDefault && !shared} onClick={props.onReset} title={action.default ? `Back to ${action.default}` : "Back to no key"}>
+          <button type="button" className="btn btn-sm !px-2" data-hotkey-reset disabled={isDefault && !shared} onClick={props.onReset} title={action.default ? `Back to ${action.default}` : "Back to no key"}>
             Reset
           </button>
         </div>
       </div>
-      {props.recording && <div className="mt-1 text-xs text-fg-dim">Press the combination. Esc cancels, Backspace removes the key of this action.</div>}
+      {props.recording && <div className="mt-1 text-read text-fg-dim">Press the combination. Esc cancels, Backspace removes the key of this action.</div>}
       {altShift && (
-        <div className="mt-1 text-xs text-amber" data-hotkey-altshift>
+        <div className="mt-1 text-read text-amber" data-hotkey-altshift>
           {ALT_SHIFT_NOTE}
         </div>
       )}
       {props.problem && (
-        <div className="mt-1 text-xs text-ask" data-hotkey-problem role="alert">
+        <div className="mt-1 text-read text-ask" data-hotkey-problem role="alert">
           {props.problem}
         </div>
       )}
       {shared && !incoming && (
-        <div className="mt-1 text-xs text-amber" data-hotkey-conflict>
+        <div className="mt-1 text-read text-amber" data-hotkey-conflict>
           {props.pending ? `${printCombo(props.pending.combo)} would also be the key of ${ACTIONS.find((candidate) => candidate.id === props.pending?.id)?.label}.` : `The same key as ${props.conflictWith.map((id) => ACTIONS.find((candidate) => candidate.id === id)?.label).join(", ")}.`}
         </div>
       )}
       {incoming && props.pending && (
-        <div className="mt-1 flex flex-wrap items-center gap-2 text-xs text-amber" data-hotkey-conflict data-hotkey-pending>
+        <div className="mt-1 flex flex-wrap items-center gap-2 text-read text-amber" data-hotkey-conflict data-hotkey-pending>
           <span className="min-w-0 flex-1">
             <span className="num font-semibold">{printCombo(props.pending.combo)}</span> is the key of {props.pending.holders.map((holder) => holder.label).join(", ")}. Replace takes it from {props.pending.holders.length === 1 ? "that action" : "those actions"}; nothing is saved until you choose.
           </span>
-          <button type="button" className="btn btn-strong !px-2 !py-0.5" data-hotkey-replace onClick={() => props.onResolve(true)}>
+          <button type="button" className="btn btn-sm btn-strong !px-2" data-hotkey-replace onClick={() => props.onResolve(true)}>
             Replace
           </button>
-          <button type="button" className="btn !px-2 !py-0.5" data-hotkey-cancel onClick={() => props.onResolve(false)}>
+          <button type="button" className="btn btn-sm !px-2" data-hotkey-cancel onClick={() => props.onResolve(false)}>
             Cancel
           </button>
         </div>
@@ -172,7 +172,7 @@ function ExecSwitch(props: { checked: boolean; onChange: (checked: boolean) => v
       title={`Execution hotkeys: ${props.checked ? "ON" : "OFF"}. ${props.hint}`}
       data-exec-hotkeys-toggle
       onClick={() => props.onChange(!props.checked)}
-      className="group flex h-6 shrink-0 items-center rounded-full focus-visible:outline focus-visible:outline-1 focus-visible:outline-offset-2 focus-visible:outline-fg-faint"
+      className="group target-sm flex shrink-0 items-center rounded-full"
     >
       <span className={cx("flex h-[18px] w-8 items-center rounded-full border px-0.5 transition-colors", props.checked ? "sw-on justify-end" : "sw-off justify-start", !props.checked && "group-hover:border-fg-faint")}>
         <span className={cx("h-3 w-3 rounded-full", props.checked ? "sw-knob-on" : "sw-knob-off")} />
@@ -186,7 +186,7 @@ function KeysNote() {
   const [open, setOpen] = useState(() => readPref(KEYS_NOTE_PREF, "") !== "1");
   if (!open) return null;
   return (
-    <div className="flex flex-wrap items-center gap-3 rounded-card border border-amber/40 bg-amber/10 px-4 py-2.5 text-xs text-fg" data-hotkey-v120-note role="note">
+    <div className="flex flex-wrap items-center gap-3 rounded-card border border-amber/40 bg-amber/10 px-4 py-2.5 text-read text-fg" data-hotkey-v120-note role="note">
       <span className="min-w-0 flex-1">
         Since v1.2.0 the keys that trade use Ctrl+Alt instead of Alt+Shift, because Windows switches the keyboard layout with Alt+Shift. Close 25 / 50 / 75 / 100% have no default key now: bind your own below.
       </span>
@@ -362,7 +362,7 @@ export function HotkeyEditor() {
           <StateWord on={execHotkeys} />
           <ExecSwitch checked={execHotkeys} onChange={setExecHotkeys} hint="The keys that trade (the Trading and Positions groups below) do nothing while this is off. The chart and navigation keys never wait for it." hintId={hintId} />
         </div>
-        <div className="flex flex-wrap items-center gap-x-4 gap-y-1 border-t border-line px-4 py-2.5 text-xs text-fg-dim" data-hotkey-always-on>
+        <div className="flex flex-wrap items-center gap-x-4 gap-y-1 border-t border-line px-4 py-2.5 text-read text-fg-dim" data-hotkey-always-on>
           <span className="label">Always on</span>
           <span className="inline-flex items-center gap-1.5">
             Cancel All <KeyCaps text={cancelAllKey} />
@@ -376,7 +376,7 @@ export function HotkeyEditor() {
       <KeysNote />
       <div className="flex flex-wrap items-center gap-2">
         <input className="field min-w-[200px] flex-1" placeholder="Filter the actions: buy, close, chart, Alt+1..." aria-label="Filter the hotkeys" data-hotkey-filter value={filter} onChange={(event) => setFilter(event.target.value)} />
-        <span className="text-xs text-fg-dim" data-hotkey-count>
+        <span className="text-read text-fg-dim" data-hotkey-count>
           {changed === 0 ? "Every key is the default" : `${changed} changed`}
         </span>
         <ConfirmButton

@@ -22,7 +22,7 @@ const PILL_GLYPH: Record<StepStatus, string> = { ready: "✓", action: "●", lo
 export function StatusPill(props: { status: StepStatus; word: string; data?: Record<string, string> }) {
   const data = Object.fromEntries(Object.entries(props.data ?? {}).map(([name, value]) => [`data-${name}`, value]));
   return (
-    <span className={cx("inline-flex shrink-0 items-center gap-1 whitespace-nowrap rounded-full px-2 py-0.5 text-2xs font-semibold leading-4", PILL_TONE[props.status], props.status === "checking" && "pulse")} data-pill={props.status} {...data}>
+    <span className={cx("inline-flex shrink-0 items-center gap-1 whitespace-nowrap rounded-full px-2 py-0.5 text-read font-semibold leading-4", PILL_TONE[props.status], props.status === "checking" && "pulse")} data-pill={props.status} {...data}>
       <span aria-hidden>{PILL_GLYPH[props.status]}</span>
       {props.word}
     </span>
@@ -38,14 +38,14 @@ export function ProblemBlock(props: { problem: Problem; onRetry?: () => void; re
   return (
     <div className={cx("flex items-start gap-3 rounded-card bg-ask/[0.07] px-4 py-3", props.className)} role="alert" data-problem={problem.kind}>
       <div className="min-w-0 flex-1 space-y-0.5">
-        <p className="text-xs font-semibold leading-snug text-ask" data-problem-title>
+        <p className="text-read font-semibold leading-snug text-ask" data-problem-title>
           {problem.title}
         </p>
-        <p className="text-xs leading-snug text-fg" data-problem-fix>
+        <p className="text-read leading-snug text-fg" data-problem-fix>
           {problem.fix}
         </p>
         {problem.detail && (
-          <p className="break-words text-2xs leading-snug text-fg-faint" data-problem-detail>
+          <p className="break-words text-read leading-snug text-fg-faint" data-problem-detail>
             {problem.detail}
           </p>
         )}
@@ -69,7 +69,7 @@ export function RunWords(props: { steps: StepState[]; upTo?: StepState["id"] }) 
   const running = props.steps.find((step) => step.status === "running" && STEP_ORDER.indexOf(step.id) <= last);
   if (!running) return null;
   return (
-    <p className="flex items-center gap-2 text-xs text-fg" role="status" data-run-line>
+    <p className="flex items-center gap-2 text-read text-fg" role="status" data-run-line>
       <span className="pulse text-fg-dim" aria-hidden>
         …
       </span>

@@ -64,7 +64,7 @@ export function useFocusOpen(ids: readonly string[], open: () => void): void {
 /** The chevron of a disclosure: it turns a quarter when the fold is open. */
 function Chevron(props: { open: boolean }) {
   return (
-    <span className={cx("inline-block w-3 shrink-0 text-center text-xs leading-none text-fg-dim transition-transform", props.open && "rotate-90")} aria-hidden>
+    <span className={cx("inline-block w-3 shrink-0 text-center text-read leading-none text-fg-dim transition-transform", props.open && "rotate-90")} aria-hidden>
       ▸
     </span>
   );
@@ -81,12 +81,12 @@ export function Details(props: { id?: string; label?: string; holds?: readonly s
   const label = props.label ?? "Details";
   return (
     <div className={props.className} data-details={props.id ?? ""} data-details-open={open ? "1" : "0"}>
-      <button type="button" className="flex items-center gap-1.5 rounded-ctl py-0.5 text-xs font-medium text-fg-dim hover:text-fg-strong focus-visible:outline focus-visible:outline-1 focus-visible:outline-offset-2 focus-visible:outline-fg-faint" aria-expanded={open} title={`${open ? "Hide" : "Show"}: ${label}`} data-details-toggle onClick={() => setOpen(!open)}>
+      <button type="button" className="target-sm flex items-center gap-1.5 rounded-ctl text-read font-medium text-fg-dim hover:text-fg-strong" aria-expanded={open} title={`${open ? "Hide" : "Show"}: ${label}`} data-details-toggle onClick={() => setOpen(!open)}>
         <Chevron open={open} />
         {label}
       </button>
       {(open || !props.lazy) && (
-        <div hidden={!open} className={cx("mt-2 space-y-2 text-xs leading-relaxed text-fg-dim", props.bodyClassName)} data-details-body>
+        <div hidden={!open} className={cx("mt-2 space-y-2 text-read leading-relaxed text-fg-dim", props.bodyClassName)} data-details-body>
           {props.children}
         </div>
       )}
@@ -108,7 +108,7 @@ export function AdvancedFold(props: { id?: string; label?: string; holds?: reado
   const label = props.label ?? "Advanced";
   return (
     <div className={props.className} data-advanced-fold={props.id ?? ""} data-advanced-open={open ? "1" : "0"}>
-      <button type="button" className="flex items-center gap-1.5 rounded-ctl py-0.5 text-xs font-medium text-fg-dim hover:text-fg-strong focus-visible:outline focus-visible:outline-1 focus-visible:outline-offset-2 focus-visible:outline-fg-faint" aria-expanded={open} title={`${open ? "Hide" : "Show"}: ${label}`} data-advanced-toggle onClick={() => setPicked({ level, open: !open })}>
+      <button type="button" className="target-sm flex items-center gap-1.5 rounded-ctl text-read font-medium text-fg-dim hover:text-fg-strong" aria-expanded={open} title={`${open ? "Hide" : "Show"}: ${label}`} data-advanced-toggle onClick={() => setPicked({ level, open: !open })}>
         <Chevron open={open} />
         {label}
       </button>
@@ -122,7 +122,7 @@ export function AdvancedFold(props: { id?: string; label?: string; holds?: reado
 /** ON or OFF (or the word a card has for its state), where the eye looks for it: bright when on, quiet when off. */
 export function StateWord(props: { on: boolean; children?: ReactNode; warn?: boolean; className?: string }) {
   return (
-    <span className={cx("whitespace-nowrap text-2xs font-bold uppercase tracking-[0.12em]", props.warn ? "text-amber" : props.on ? "text-fg-strong" : "text-fg-faint", props.className)} data-state={props.on ? "on" : "off"}>
+    <span className={cx("whitespace-nowrap text-caption font-bold uppercase tracking-[0.12em]", props.warn ? "text-amber" : props.on ? "text-fg-strong" : "text-fg-faint", props.className)} data-state={props.on ? "on" : "off"}>
       {props.children ?? (props.on ? "On" : "Off")}
     </span>
   );
@@ -139,7 +139,7 @@ export function Switch(props: { checked: boolean; onChange: (checked: boolean) =
       aria-disabled={props.disabled || undefined}
       title={props.title ?? `${props.label}: ${props.checked ? "on" : "off"}`}
       onClick={() => !props.disabled && props.onChange(!props.checked)}
-      className={cx("group flex h-6 shrink-0 items-center rounded-full focus-visible:outline focus-visible:outline-1 focus-visible:outline-offset-2 focus-visible:outline-fg-faint", props.disabled && "cursor-not-allowed")}
+      className={cx("group target-sm flex shrink-0 items-center rounded-full", props.disabled && "cursor-not-allowed")}
     >
       <span className={cx("flex h-[18px] w-8 items-center rounded-full border px-0.5 transition-colors", props.checked ? "sw-on justify-end" : "sw-off justify-start", props.disabled ? "opacity-40" : !props.checked && "group-hover:border-fg-faint")}>
         <span className={cx("h-3 w-3 rounded-full", props.checked ? "sw-knob-on" : "sw-knob-off")} />
@@ -172,11 +172,11 @@ export function Group(props: { id: string; title: string; hint?: ReactNode; chil
   return (
     <section data-setup-group={props.id} aria-label={props.title} className={props.className}>
       <div className="mb-3 flex items-center gap-3">
-        <h2 className="shrink-0 text-[11px] font-bold uppercase leading-4 tracking-[0.16em] text-fg-dim" data-setup-group-title>
+        <h2 className="shrink-0 text-read font-bold uppercase leading-4 tracking-[0.16em] text-fg-dim" data-setup-group-title>
           {props.title}
         </h2>
         <span className="h-px min-w-4 flex-1 bg-line" aria-hidden />
-        {props.hint && <span className="min-w-0 truncate text-xs text-fg-faint">{props.hint}</span>}
+        {props.hint && <span className="min-w-0 truncate text-read text-fg-faint">{props.hint}</span>}
       </div>
       <div className={CARD_GAP}>{props.children}</div>
     </section>
@@ -242,7 +242,7 @@ export function Block(props: {
         </div>
         {props.aside && <div className="flex shrink-0 flex-wrap items-center justify-end gap-2.5">{props.aside}</div>}
       </div>
-      {props.children && <div className="space-y-3 border-t border-line px-4 py-3.5 text-xs text-fg-dim empty:hidden">{props.children}</div>}
+      {props.children && <div className="space-y-3 border-t border-line px-4 py-3.5 text-read text-fg-dim empty:hidden">{props.children}</div>}
       {props.advanced && (
         <AdvancedFold id={props.id ?? props.row} holds={[...(props.id ? [props.id] : []), ...(props.advancedHolds ?? [])]} className="border-t border-line px-4 py-2">
           {props.advanced}
@@ -266,7 +266,7 @@ export function Fold(props: { id: string; title: string; hint: ReactNode; aside?
   useFocusOpen([props.id, ...(props.holds ?? [])], () => setOpen(true));
   return (
     <section data-setup-control={props.id} data-fold-open={open ? "1" : "0"} data-setting-card className={cx(CARD, props.stripe && STRIPE[props.stripe])}>
-      <button type="button" className="flex min-h-[52px] w-full items-center gap-3 rounded-card px-4 py-3 text-left hover:bg-ink-750 focus-visible:outline focus-visible:outline-1 focus-visible:-outline-offset-2 focus-visible:outline-fg-faint" aria-expanded={open} title={`${open ? "Fold" : "Unfold"}: ${props.title}`} data-fold-toggle onClick={() => setOpen(!open)}>
+      <button type="button" className="flex min-h-[52px] w-full items-center gap-3 rounded-card px-4 py-3 text-left hover:bg-ink-750 focus-visible:-outline-offset-2" aria-expanded={open} title={`${open ? "Fold" : "Unfold"}: ${props.title}`} data-fold-toggle onClick={() => setOpen(!open)}>
         <Chevron open={open} />
         <span className="min-w-0 flex-1">
           <span className={cx("block", NAME)} data-setting-name>
@@ -278,7 +278,7 @@ export function Fold(props: { id: string; title: string; hint: ReactNode; aside?
         </span>
         {props.aside && <span className="flex shrink-0 items-center gap-2.5">{props.aside}</span>}
       </button>
-      {open && <div className="space-y-3 border-t border-line px-4 py-3.5 text-xs text-fg-dim">{props.children}</div>}
+      {open && <div className="space-y-3 border-t border-line px-4 py-3.5 text-read text-fg-dim">{props.children}</div>}
     </section>
   );
 }
@@ -306,8 +306,8 @@ export function Tag(props: { children: ReactNode; title?: string; tone?: keyof t
  */
 export function Callout(props: { children: ReactNode; data?: string; className?: string }) {
   return (
-    <div role="note" className={cx("flex items-start gap-2.5 rounded-ctl border border-amber/50 bg-amber/10 px-3 py-2.5 text-xs leading-snug text-fg", props.className)} data-callout={props.data ?? "amber"}>
-      <span className="mt-px inline-flex h-4 w-4 shrink-0 items-center justify-center rounded-full border border-amber/70 text-[10px] font-bold leading-none text-amber" aria-hidden>
+    <div role="note" className={cx("flex items-start gap-2.5 rounded-ctl border border-amber/50 bg-amber/10 px-3 py-2.5 text-read leading-snug text-fg", props.className)} data-callout={props.data ?? "amber"}>
+      <span className="mt-px inline-flex h-4 w-4 shrink-0 items-center justify-center rounded-full border border-amber/70 text-read font-bold leading-none text-amber" aria-hidden>
         !
       </span>
       <div className="min-w-0 flex-1">{props.children}</div>
@@ -317,7 +317,7 @@ export function Callout(props: { children: ReactNode; data?: string; className?:
 
 /** A line of small print: the technical text of a Details. */
 export function Note(props: { children: ReactNode; className?: string }) {
-  return <p className={cx("text-xs leading-relaxed text-fg-dim", props.className)}>{props.children}</p>;
+  return <p className={cx("text-read leading-relaxed text-fg-dim", props.className)}>{props.children}</p>;
 }
 
 /** A line to copy (a command, an address) with its Copy button. */
@@ -325,7 +325,7 @@ export function CopyLine(props: { text: string; what: string; className?: string
   const [copied, setCopied] = useState(false);
   return (
     <div className={cx("flex items-center gap-2", props.className)}>
-      <code className="num min-w-0 flex-1 truncate rounded-ctl border border-line-strong bg-input px-2 py-1.5 text-xs text-fg-strong" title={props.text} data-copy-line={props.mark ?? ""}>
+      <code className="num min-w-0 flex-1 truncate rounded-ctl border border-line-strong bg-input px-2 py-1.5 text-read text-fg-strong" title={props.text} data-copy-line={props.mark ?? ""}>
         {props.text}
       </code>
       <button
@@ -350,16 +350,16 @@ export function CopyLine(props: { text: string; what: string; className?: string
 }
 
 /** The one main button of a tab: the lime of the one primary action of a screen that has no market side. */
-export const MAIN_BUTTON = "btn btn-lime px-5 py-2 text-xs";
+export const MAIN_BUTTON = "btn btn-lime px-5 text-read";
 
 /** The other buttons of the first screen: graphite, the same `.btn` as every button of Setup. */
-export const SOFT_BUTTON = "btn px-4 py-2";
+export const SOFT_BUTTON = "btn px-4";
 
 /** A button inside a table row or a dense list: the same look, one step shorter. */
-export const ROW_BUTTON = "btn !px-2 !py-0.5";
+export const ROW_BUTTON = "btn btn-sm !px-2";
 
 /** A path, an address or a token in a box of its own: an input's surface, never a card. */
-export const CODE_BOX = "num rounded-ctl border border-line-strong bg-input px-2.5 py-1.5 text-xs text-fg-strong";
+export const CODE_BOX = "num rounded-ctl border border-line-strong bg-input px-2.5 py-1.5 text-read text-fg-strong";
 
 /** One setting inside the body of a card: its name and a few words on the left, its control on the right (`lead` puts a switch before the name). */
 export function Line(props: { label: ReactNode; hint?: ReactNode; lead?: ReactNode; error?: string | null; className?: string; /** the control on the right; a line that is only a switch and its words has none */ children?: ReactNode; /** width of the control column */ control?: string }) {
@@ -367,10 +367,10 @@ export function Line(props: { label: ReactNode; hint?: ReactNode; lead?: ReactNo
     <div className={cx("flex items-center gap-3 py-1.5", props.className)}>
       {props.lead}
       <div className="min-w-0 flex-1">
-        <div className="text-xs font-semibold text-fg" data-setting-name>
+        <div className="text-read font-semibold text-fg" data-setting-name>
           {props.label}
         </div>
-        {props.error ? <div className="text-2xs leading-snug text-ask">{props.error}</div> : props.hint && <div className="text-2xs leading-snug text-fg-faint" data-setting-hint>{props.hint}</div>}
+        {props.error ? <div className="text-read leading-snug text-ask">{props.error}</div> : props.hint && <div className="text-read leading-snug text-fg-faint" data-setting-hint>{props.hint}</div>}
       </div>
       {props.children != null && <div className={cx("shrink-0", props.control ?? "w-[150px]")}>{props.children}</div>}
     </div>

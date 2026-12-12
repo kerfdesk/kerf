@@ -350,6 +350,7 @@ fn a_leaders_quote_fires_the_rule_and_the_desk_reacts_in_milliseconds() {
     );
     while page.try_recv().is_ok() {}
     // 16 bps: this quote fires it
+    let machine = crate::test_timing::Calibration::begin();
     let started = Instant::now();
     core.on_leader(quote(60_096.0));
     let reaction = started.elapsed();
@@ -397,11 +398,13 @@ fn a_leaders_quote_fires_the_rule_and_the_desk_reacts_in_milliseconds() {
         "reaction: quote -> cancel and hold requests built: {us} us (whole call {} us)",
         reaction.as_micros()
     );
-    assert!(
-        reaction < Duration::from_millis(50),
-        "the quote's handling took {reaction:?}"
+    // 50 ms as it stands on the gate machine, and times its slowness anywhere else
+    machine.within("the quote's handling", reaction, Duration::from_millis(50));
+    machine.within(
+        "the reaction the rule measured itself",
+        Duration::from_micros(us),
+        Duration::from_millis(50),
     );
-    assert!(us < 50_000, "{us} us");
     // the rule fires once: more of the same move does not fire again, and the cooldown holds
     core.on_leader(quote(60_300.0));
     assert_eq!(core.rule_book.book.log().count(), 1);

@@ -7,7 +7,8 @@
 // simulator's paper engine. No DOM, erasable TypeScript only.
 
 import { MAX_SOURCE_BYTES, scriptNameProblem, stripSchemaLine } from "../scriptFile.ts";
-import type { BacktestConfigIn, SavedScript, ScriptMarket, ScriptOutput, StrategyAction, StrategyEntry, StrategyExit, StrategyLimits, StrategyStatus, StrategyView } from "../scriptTypes.ts";
+import type { BacktestConfigIn, SavedScript, ScriptMarket, ScriptOutput, StrategyAction, StrategyEntry, StrategyExit, StrategyLimits, StrategyMode, StrategyStatus, StrategyView } from "../scriptTypes.ts";
+import type { ScriptAsk, ScriptStatus } from "./proposals.ts";
 import type { BarInterval, Candle, Dataset } from "../types";
 import type { Bars } from "./importer.ts";
 import { hash01, mulberry32 } from "./rng.ts";
@@ -94,6 +95,12 @@ export interface ScriptHost {
   /** closes the position of the market through the simulated engines */
   leave(coin: string, mode: StrategyExit): string;
   flatten(coin: string): string;
+  /** Propose mode: the desk's proposal queue (./proposals.ts). A strategy that proposes places nothing, so it never calls `enter`, `leave` or `flatten`. */
+  propose?(ask: ScriptAsk): { id: string; status: string; task_id: number | null };
+  /** what became of a proposal of the strategy's own (null: the desk has none such) */
+  proposalOf?(name: string, id: string): ScriptStatus | null;
+  /** the strategy takes back a proposal of its own that still waits */
+  withdraw?(name: string, id: string, why: string): void;
   /** an imported file (`POST /api/import`) by its id; refuses one that is not there */
   dataset(id: string): { dataset: Dataset; bars: Bars };
 }
@@ -191,6 +198,15 @@ export function backtestConfig(s: BacktestConfigIn, takerBps: number, builderBps
   };
 }
 
+/** A proposal of a strategy that proposes and has not seen the end of. */
+interface Ask {
+  id: string;
+  barMs: number;
+  action: string;
+  /** the desk's task, once a person confirmed it */
+  task: number | null;
+}
+
 interface Strategy {
   view: StrategyView;
   source: string;
@@ -198,6 +214,11 @@ interface Strategy {
   settings: { stop_loss_pct?: number; take_profit_pct?: number; order_usd?: number };
   /** times of the entries and exits it made, for its trades an hour */
   trades: number[];
+  /** Propose mode: the entry it asked for, and the exit it asked for (each is waiting for a person, or its task still works) */
+  entryAsk: Ask | null;
+  exitAsk: Ask | null;
+  /** the last evaluation's bar and close, as a proposal says them */
+  evidence: string;
 }
 
 const lower = (name: string) => name.replace(/[A-Z]/g, (letter) => letter.toLowerCase());
@@ -658,6 +679,12 @@ export class SimScripts {
     const limits = this.limits(body.limits);
     const entry = body.entry;
     const exit = body.exit;
+    if (body.mode !== undefined && body.mode !== "trade" && body.mode !== "propose") this.host.refuse(`mode is "trade" or "propose"`);
+    const mode: StrategyMode = body.mode === "propose" ? "propose" : "trade";
+    if (mode === "propose") {
+      if (entry !== "smart_maker") this.host.refuse("Propose mode needs Smart Maker entries: a Scaled Entry or an IOC order cannot be a proposal (a proposal is a Smart Maker, a post-only limit or a Chase Exit). Pick Smart Maker, or run the strategy in Trade mode");
+      if (exit !== "chase_close") this.host.refuse("Propose mode needs Chase Close exits: FLATTEN closes at market, which a proposal cannot ask for. Pick Chase Close (it is proposed as a Chase Exit, a passive close that never goes to market), or run the strategy in Trade mode");
+    }
     if (entry !== "smart_maker" && entry !== "scaled" && entry !== "ioc") this.host.refuse(`entry is "smart_maker", "scaled" or "ioc"`);
     if (exit !== "chase_close" && exit !== "flatten") this.host.refuse(`exit is "chase_close" or "flatten"`);
     const order = body.order_usd === undefined || body.order_usd === null ? null : Number(body.order_usd);
@@ -673,6 +700,10 @@ export class SimScripts {
     const inputs = this.inputs(body);
     const out = engine.call({ op: "run", source, bars: built.bars, inputs }) as unknown as ScriptOutput;
     if (out.error) this.host.refuse(`the script does not run: ${out.error.line}:${out.error.col}: ${out.error.message}`);
+    if (mode === "propose") {
+      if (out.settings.take_profit_pct !== undefined && out.settings.take_profit_pct !== null) this.host.refuse("the script sets take_profit_pct: a proposal carries an exchange stop but no take-profit. Take it out of the script and let exit_long / exit_short close the trade, or run the strategy in Trade mode");
+      if (typeof out.settings.stop_loss_pct === "number" && out.settings.stop_loss_pct >= 50) this.host.refuse("the script's stop_loss_pct is 50% or more: a proposal's stop is below 50%");
+    }
     const running = this.strategies.filter((s) => s.view.status === "running");
     if (running.length >= MAX_STRATEGIES) this.host.refuse(`at most ${MAX_STRATEGIES} strategies run at once`);
     if (running.some((s) => s.view.coin === coin)) this.host.refuse("a strategy already trades this market");
@@ -683,6 +714,9 @@ export class SimScripts {
       inputs,
       settings: out.settings,
       trades: [],
+      entryAsk: null,
+      exitAsk: null,
+      evidence: "",
       view: {
         id: Math.max(0, ...this.strategies.map((s) => s.view.id)) + 1,
         name,
@@ -692,6 +726,7 @@ export class SimScripts {
         exit,
         limits,
         order_usd: order ?? out.settings.order_usd ?? null,
+        mode,
         status: "running",
         reason: null,
         started_ms: now,
@@ -714,6 +749,7 @@ export class SimScripts {
     const strategy = this.strategies.find((s) => s.view.id === id);
     if (!strategy) this.host.refuse(`there is no strategy ${String(body.id)}`);
     const s = strategy as Strategy;
+    if (body.flatten === true && s.view.mode === "propose") this.host.refuse("a strategy in Propose mode places nothing itself, Stop & flatten included: stop it, then close the position with CHASE EXIT or FLATTEN on the desk");
     if (s.view.status === "running") this.end(s, "stopped", body.flatten === true ? "stopped by you; its position was flattened" : "stopped by you; its position stays", body.flatten === true);
     return this.view(s);
   }
@@ -728,8 +764,13 @@ export class SimScripts {
     if (s.view.actions.length > ACTIONS_KEPT) s.view.actions.shift();
   }
 
-  private end(s: Strategy, status: StrategyStatus, reason: string, flatten: boolean) {
-    if (flatten && this.host.position(s.view.coin).szi !== 0) {
+  private end(s: Strategy, status: StrategyStatus, reason: string, flatten: boolean, keepAsk = false) {
+    // a strategy that proposes takes back what it asked for (not the loss limit's own exit proposal) and closes nothing itself
+    if (s.view.mode === "propose") {
+      for (const ask of [s.entryAsk, keepAsk ? null : s.exitAsk]) if (ask) this.host.withdraw?.(s.view.name, ask.id, "the strategy ended");
+      s.entryAsk = null;
+      if (!keepAsk) s.exitAsk = null;
+    } else if (flatten && this.host.position(s.view.coin).szi !== 0) {
       try {
         this.note(s, s.view.last_bar_ms, "flatten", this.host.flatten(s.view.coin), true);
       } catch (error) {
@@ -754,6 +795,11 @@ export class SimScripts {
     const now = this.host.now();
     if (this.tickNo % 4 === 0) {
       this.refresh(s);
+      if (view.mode === "propose") this.reconcile(s);
+      if (view.peak_pnl - view.pnl >= view.limits.kill_on_drawdown_usd && view.mode === "propose") {
+        this.killAsk(s);
+        return;
+      }
       if (view.peak_pnl - view.pnl >= view.limits.kill_on_drawdown_usd) {
         this.note(s, view.last_bar_ms, "kill", `P&L $${view.pnl.toFixed(2)} is $${(view.peak_pnl - view.pnl).toFixed(2)} below its best of $${view.peak_pnl.toFixed(2)}: flattening`, true);
         this.end(s, "killed", `lost $${(view.peak_pnl - view.pnl).toFixed(2)} from its best P&L: the position was flattened and the strategy stopped`, true);
@@ -780,8 +826,112 @@ export class SimScripts {
       return;
     }
     const raised = (list: number[]) => list.includes(last);
+    if (view.mode === "propose") s.evidence = this.evidence(out, last, Number(built.bars.close[last]), barMs, span);
     this.act(s, barMs, { enterLong: raised(out.signals.enter_long), exitLong: raised(out.signals.exit_long), enterShort: raised(out.signals.enter_short), exitShort: raised(out.signals.exit_short) });
     this.refresh(s);
+  }
+
+  // ---- Propose mode: what a strategy asks the queue, and how it follows what became of it (crates/kerf/src/script_runner.rs)
+
+  /** The signal's numbers, as a proposal says them: the bar, its close and what the script plots. */
+  private evidence(out: ScriptOutput, last: number, close: number, barMs: number, span: number): string {
+    const closed = new Date(barMs + span).toISOString().slice(0, 16).replace("T", " ");
+    const plots = out.plots
+      .filter((plot) => plot.kind === "line" || plot.kind === "histogram")
+      .map((plot) => [plot.name, plot.values[last]] as const)
+      .filter((pair): pair is readonly [string, number] => typeof pair[1] === "number" && Number.isFinite(pair[1]))
+      .slice(0, 4)
+      .map(([name, value]) => `, ${name} ${value.toFixed(4)}`)
+      .join("");
+    return `bar that closed ${closed} UTC: close ${close}${plots}`;
+  }
+
+  private reason(s: Strategy, action: string): string {
+    return `${s.view.name}: ${action} on the ${s.view.interval} ${s.evidence}`;
+  }
+
+  private proposedWords(what: string, got: { id: string; status: string }): string {
+    return `proposed ${what} (${got.id}), ${got.status === "executed" ? "confirmed at once by the PAPER auto-confirm" : "waiting for a person"}`;
+  }
+
+  private withdrawEntry(s: Strategy) {
+    if (!s.entryAsk) return;
+    this.host.withdraw?.(s.view.name, s.entryAsk.id, "the strategy no longer wants it");
+    s.entryAsk = null;
+  }
+
+  private askEntry(s: Strategy, barMs: number, action: string, usd: number) {
+    try {
+      const got = this.host.propose!({ name: s.view.name, coin: s.view.coin, side: action === "enter_long" ? "buy" : "sell", size_usd: usd, method: "smart_maker", ...(s.settings.stop_loss_pct ? { stop_pct: s.settings.stop_loss_pct } : {}), reason: this.reason(s, action) });
+      s.trades.push(this.host.now());
+      s.entryAsk = { id: got.id, barMs, action, task: got.task_id };
+      this.note(s, barMs, action, this.proposedWords(`$${usd.toFixed(2)} by Smart Maker`, got), true);
+    } catch (error) {
+      this.note(s, barMs, action, (error as Error).message, false);
+    }
+  }
+
+  private askExit(s: Strategy, barMs: number, action: string, skip: (action: string, why: string) => void) {
+    if (s.exitAsk) return skip(action, "an exit it asked for is still waiting or working");
+    const busy = this.host.busy(s.view.coin);
+    if (busy) return skip(action, busy);
+    if (!this.tradeBudget(s)) return skip(action, `at most ${s.view.limits.max_trades_per_hour} trades an hour`);
+    this.withdrawEntry(s);
+    try {
+      const got = this.host.propose!({ name: s.view.name, coin: s.view.coin, side: this.host.position(s.view.coin).szi < 0 ? "buy" : "sell", whole_position: true, method: "chase_exit", reason: this.reason(s, action) });
+      s.trades.push(this.host.now());
+      s.exitAsk = { id: got.id, barMs, action, task: got.task_id };
+      this.note(s, barMs, action, this.proposedWords("a Chase Exit of the whole position", got), true);
+    } catch (error) {
+      this.note(s, barMs, action, (error as Error).message, false);
+    }
+  }
+
+  /** The loss limit of a strategy that proposes: it stops, and asks for the exit with the longest time a proposal may wait. It closes nothing itself. */
+  private killAsk(s: Strategy) {
+    const { view } = s;
+    const down = (view.peak_pnl - view.pnl).toFixed(2);
+    this.withdrawEntry(s);
+    if (s.exitAsk) this.host.withdraw?.(view.name, s.exitAsk.id, "the loss limit stopped the strategy");
+    s.exitAsk = null;
+    const lead = `down $${down} from its best ($${view.peak_pnl.toFixed(2)}): stopped`;
+    let ok = true;
+    let detail = `${lead}, it holds no position`;
+    const szi = this.host.position(view.coin).szi;
+    if (szi !== 0) {
+      try {
+        const got = this.host.propose!({ name: view.name, coin: view.coin, side: szi < 0 ? "buy" : "sell", whole_position: true, method: "chase_exit", ttl_seconds: 300, reason: `loss limit: down $${down} from its best ($${view.peak_pnl.toFixed(2)}), the limit is $${view.limits.kill_on_drawdown_usd.toFixed(2)}. The strategy has stopped; this closes its position` });
+        s.exitAsk = { id: got.id, barMs: view.last_bar_ms, action: "kill", task: got.task_id };
+        detail = `${lead}. Proposed a Chase Exit of the whole position (${got.id}): confirm it on the desk to close`;
+      } catch (error) {
+        ok = false;
+        detail = `${lead}, no exit proposed (${(error as Error).message}); the position stays until you close it`;
+      }
+    }
+    this.note(s, view.last_bar_ms, "kill", detail, ok);
+    this.end(s, "killed", `lost $${down} from its best, the limit is $${view.limits.kill_on_drawdown_usd.toFixed(2)}. It places nothing itself: the position stays until you confirm the proposed exit or close it`, false, true);
+  }
+
+  /** On every poll the proposals the strategy has in flight are read from the queue, and what it believes follows: confirmed and working, or never happened. */
+  private reconcile(s: Strategy) {
+    const read = (ask: Ask | null, what: string): Ask | null => {
+      if (!ask) return null;
+      const got = this.host.proposalOf?.(s.view.name, ask.id) ?? null;
+      if (!got) {
+        this.note(s, ask.barMs, "cancelled", `${ask.action} ${ask.id}: the desk no longer holds it`, false);
+        return null;
+      }
+      if (got.status === "pending") return ask;
+      if (got.status === "executed") {
+        if (ask.task === null) this.note(s, ask.barMs, "confirmed", `${ask.action} ${ask.id} confirmed: its ${what} is working`, true);
+        // it filled or ended: the position says which, and nothing is in flight
+        return got.task_active ? { ...ask, task: got.task_id } : null;
+      }
+      this.note(s, ask.barMs, got.status === "failed" ? "refused" : got.status, `${ask.action} ${ask.id}: ${got.status_reason ?? "it ended"}`, false);
+      return null;
+    };
+    s.entryAsk = read(s.entryAsk, "Smart Maker");
+    s.exitAsk = read(s.exitAsk, "Chase Exit");
   }
 
   private tradeBudget(s: Strategy): boolean {
@@ -794,7 +944,9 @@ export class SimScripts {
     const { view } = s;
     const position = () => this.host.position(view.coin).szi;
     const skip = (action: string, why: string) => this.note(s, barMs, "skipped", `${action}: ${why}`, false);
+    const propose = view.mode === "propose";
     const leave = (action: string) => {
+      if (propose) return this.askExit(s, barMs, action, skip);
       const busy = this.host.busy(view.coin);
       if (busy) return skip(action, busy);
       if (!this.tradeBudget(s)) return skip(action, `at most ${view.limits.max_trades_per_hour} trades an hour`);
@@ -811,6 +963,12 @@ export class SimScripts {
     if (long && (want.exitLong || (want.enterShort && !want.exitShort))) leave(want.exitLong ? "exit_long" : "exit_short");
     else if (short && (want.exitShort || (want.enterLong && !want.exitLong))) leave(want.exitShort ? "exit_short" : "exit_long");
     const entering = want.enterLong && !want.exitLong ? "enter_long" : want.enterShort && !want.exitShort ? "enter_short" : null;
+    if (propose && s.entryAsk) {
+      // an entry it asked for waits: an exit of its side, or the other side's entry, ends it; the same signal asks for nothing on top of it
+      const longAsk = s.entryAsk.action === "enter_long";
+      if (longAsk ? want.exitLong || (want.enterShort && !want.exitShort) : want.exitShort || (want.enterLong && !want.exitLong)) this.withdrawEntry(s);
+      else return;
+    }
     if (!entering || (want.enterLong && want.enterShort)) return;
     if (position() !== 0) return skip(entering, "the position is still open");
     const busy = this.host.busy(view.coin);
@@ -819,6 +977,7 @@ export class SimScripts {
     if (usd < MIN_ORDER_USD) return skip(entering, "the order is under $10");
     if (usd > view.limits.max_notional_usd) return skip(entering, `$${usd} would pass the max notional of $${view.limits.max_notional_usd}`);
     if (!this.tradeBudget(s)) return skip(entering, `at most ${view.limits.max_trades_per_hour} trades an hour`);
+    if (propose) return this.askEntry(s, barMs, entering, usd);
     const stop = { ...(s.settings.stop_loss_pct ? { stop_pct: s.settings.stop_loss_pct } : {}), ...(s.settings.take_profit_pct ? { tp_pct: s.settings.take_profit_pct } : {}) };
     try {
       this.note(s, barMs, entering, this.host.enter(view.coin, entering === "enter_long", usd, view.entry, stop), true);

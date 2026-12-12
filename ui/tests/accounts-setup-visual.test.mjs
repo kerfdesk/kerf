@@ -150,6 +150,12 @@ const press = async (pattern, scope = "") => {
   await page.click(findButton, pattern, scope);
   await frames();
 };
+/** the ways that are not the wizard are folded where a wallet is at hand (the entry card of Account & Mode): unfolds them */
+const openManual = async () => {
+  await page.waitFor(() => document.querySelector("[data-manual-way]") !== null, { what: "the entry card" });
+  if (await page.evaluate(() => document.querySelector("[data-manual-way]").dataset.manualOpen === "0")) await page.click(() => document.querySelector("[data-manual-toggle]"));
+  await frames();
+};
 /** whether a button like this is on screen */
 const present = (pattern, scope = "") => page.evaluate(`Boolean((${findButton})(${JSON.stringify(pattern)}, ${JSON.stringify(scope)}))`);
 /** a button of the webhook's row (its Details have to be open: the address, the secret, the window and the examples are in them) */
@@ -245,10 +251,11 @@ test("Setup on the sandbox: how the desk is shown, the wallet step that cannot r
   await openDesk();
   await openSetup("workspace");
   const shown = await clip("[data-desk-window]");
-  assert.equal(shown, "shown in: browser | this build has no window of its own: it shows the desk in your browser.");
+  // (v1.2.3, design review DR-15: the notifications block above says once that this desk runs in a browser tab; this box no longer says it again)
+  assert.equal(shown, "shown in: browser");
   await goTab("account");
   // no wallet extension in this page, and the sandbox has none to connect: step 1 says so and the public address is the way in
-  assert.match(await clip("[data-wallet-connect]"), /the sandbox has no wallet to connect\. paste any address/);
+  assert.match(await clip("[data-wallet-connect]"), /there is no wallet to connect here\. paste any address: nothing is signed or sent\./);
   // its button opens the one modal of the lockdown (tests/demo-lock-visual.test.mjs walks it): no wallet is asked for anything
   assert.equal(await present("^Connect browser wallet"), true, "its button is there");
   await press("^Connect browser wallet");
@@ -415,7 +422,8 @@ test("the wallet steps in a page with a wallet: step 1 connects and saves the ac
   })()`;
   await openDesk({ wallet: true, setup: empty });
   await openSetup();
-  const stepBox = (id) => `section[data-step="${id}"]`;
+  await openManual();
+  const stepBox = (id) => `[data-step="${id}"]`;
   assert.match(await clip("[data-wallet-connect]"), /^browser wallet \| metamask or rabby: one click reads your address and saves it\. nothing is signed in this step\./);
   // step 1: Connect Wallet reads the address and saves it as the account, and stops there: the approvals are step 2's
   await press("^Connect Browser Wallet \\(1-Click\\)$", stepBox("wallet"));
@@ -469,6 +477,7 @@ test("the desk's own window has no wallet extension: the button has the desk ope
   await openSetup("workspace");
   assert.equal(await clip("[data-desk-window]"), "shown in: own window | the window could not be opened: webview2 is missing, so the desk is in your browser.");
   await goTab("account");
+  await openManual();
   assert.match(await clip("[data-wallet-connect]"), /your wallet extension lives in your browser, not in this window\. the button opens a one-time wallet page there; this window follows along\./);
   assert.equal(await present("^Connect Browser Wallet"), false, "a wallet exists in the test page, but this is the native window");
   assert.equal(await present("^Open Setup in your browser$"), false);
@@ -503,8 +512,9 @@ test("when the desk cannot open the wallet page, the window says it has no walle
     })()`,
   });
   await openSetup();
+  await openManual();
   await press("^Connect Wallet in Your Browser$");
-  await page.waitFor(() => document.querySelector('section[data-step="wallet"] [data-problem]') !== null, { what: "the refusal" });
+  await page.waitFor(() => document.querySelector('[data-step="wallet"] [data-problem]') !== null, { what: "the refusal" });
   const shown = await page.evaluate(() => document.querySelector('section[data-step="wallet"] [data-problem]').innerText.replace(/\s+/g, " "));
   assert.match(shown, /^The wallet page did not open Press the button again\. If it keeps failing, open Setup in a browser that has MetaMask or Rabby\. KERF is shutting down/);
   assert.equal(await page.evaluate(() => document.querySelector("[data-connect-notice]") !== null), false, "no notice of a page that did not open");
@@ -777,7 +787,7 @@ test("the wallet page is the one-click flow alone: no desk around it, one lime b
   const ready = await clip("[data-connect-wallet]");
   assert.match(ready, /^kerf \| connect wallet \| mainnet \| connect your wallet and approve two things, in this order\. your private key never leaves your wallet\. \|/);
   assert.match(ready, /approve the trading agent \| 1 of 2 \| lets kerf place and cancel orders for you\. it can never withdraw\./);
-  assert.match(ready, /approve the builder fee \| 2 of 2 \| allows kerf's builder fee on your orders\. without it hyperliquid rejects them\./);
+  assert.match(ready, /approve the builder fee \| 2 of 2 \| allows kerf's builder fee, at most 0\.5 bps\. without it hyperliquid rejects orders\./);
   assert.match(ready, /connect wallet & approve$/);
   assert.equal(await page.evaluate(() => [...document.querySelectorAll("button")].filter((b) => b.classList.contains("btn-lime")).length), 1, "the one main button of the screen");
 

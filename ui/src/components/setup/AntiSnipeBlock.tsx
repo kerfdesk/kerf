@@ -98,7 +98,7 @@ function PresetRow(props: { preset: SnipePreset; rule: RuleView | undefined; liv
         </div>
       </Line>
       {on && state && (
-        <div className={cx("pb-1.5 pl-[44px] text-2xs", waiting ? "text-amber" : "text-fg-dim")} data-snipe-state={state.status}>
+        <div className={cx("pb-1.5 pl-[44px] text-read", waiting ? "text-amber" : "text-fg-dim")} data-snipe-state={state.status}>
           {STATUS_LABEL[state.status] ?? String(state.status).toUpperCase()} · {state.detail}
         </div>
       )}
@@ -156,7 +156,7 @@ export function AntiSnipeBlock(props: TabProps) {
       }
     >
       {holding && (
-        <div className="rounded-ctl border border-amber/50 bg-amber/10 px-3 py-2 text-xs text-amber" data-snipe-holding>
+        <div className="rounded-ctl border border-amber/50 bg-amber/10 px-3 py-2 text-read text-amber" data-snipe-holding>
           Smart Maker held for {Math.max(1, Math.ceil((holding.left_ms ?? 0) / 1000))} s{holding.by ? ` by ${holding.by}` : ""}: quotes pulled, stops and positions untouched.
         </div>
       )}

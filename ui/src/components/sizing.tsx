@@ -122,9 +122,9 @@ export function SizePct(props: { coin: string; legB?: string; beta?: number; onU
         <span className="label whitespace-nowrap">Quick size</span>
         {props.extra}
       </span>
-      <span className="seg-group grid-flow-col">
+      <span className="seg-group seg-group-sm grid-flow-col">
         {SIZE_PCTS.map((pct) => (
-          <button key={pct} type="button" disabled={off || busy} onClick={() => void pick(pct)} className={cx("seg num px-1.5 py-0", off && "cursor-not-allowed opacity-40")}>
+          <button key={pct} type="button" disabled={off || busy} onClick={() => void pick(pct)} className={cx("seg num px-1.5", off && "cursor-not-allowed opacity-40")}>
             {pct}%
           </button>
         ))}

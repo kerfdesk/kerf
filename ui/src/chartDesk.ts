@@ -15,55 +15,61 @@ import { LABEL_H, LAYER_PRIORITY, MERGED_ID, MERGE_FULL_ROOM, layoutLabels, merg
 import { magnetPrice } from "./chartNav";
 import { fitPlate, plateReadings, type ExitFees, type PlateTone } from "./chartTrade";
 import { fmtFixed, pxDecimals } from "./format";
+import { VENUE_COLORS } from "./theme/palette";
+import { theme } from "./theme/theme";
+import { CHART_PX, chartFont } from "./typeScale";
 
 import type { Candle } from "./types";
 
 type Target = Parameters<IPrimitivePaneRenderer["draw"]>[0];
 
-export const COLORS = {
-  up: "#10b981",
-  down: "#ef4444",
-  grid: "#151d29",
-  axis: "#94a3b8",
-  text: "#b6c2d1",
-  cross: "#64748b",
-  last: "#e2e8f0",
-  entry: "#f1f5f9",
-  tagBg: "#0f151f",
-  grip: "#1e293b",
-};
+/** The chart's own colours: each reads its token when it is asked for, so a theme reaches a chart that is already open. */
+export const COLORS = theme.palette({
+  up: "candle-up",
+  down: "candle-down",
+  grid: "chart-grid",
+  axis: "neutral",
+  text: "fg-dim",
+  cross: "ink-500",
+  last: "bright",
+  entry: "fg",
+  tagBg: "ink-800",
+  grip: "ink-700",
+  wickUp: "wick-up",
+  wickDown: "wick-down",
+});
 
 export const TONE: Record<LevelTone, { color: string; dash: number[] }> = {
-  entry: { color: COLORS.entry, dash: [6, 4] },
-  sl: { color: COLORS.down, dash: [6, 4] },
-  tp: { color: COLORS.up, dash: [6, 4] },
-  buy: { color: COLORS.up, dash: [2, 3] },
-  sell: { color: COLORS.down, dash: [2, 3] },
+  entry: { get color() { return COLORS.entry; }, dash: [6, 4] },
+  sl: { get color() { return COLORS.down; }, dash: [6, 4] },
+  tp: { get color() { return COLORS.up; }, dash: [6, 4] },
+  buy: { get color() { return COLORS.up; }, dash: [2, 3] },
+  sell: { get color() { return COLORS.down; }, dash: [2, 3] },
   // a level the desk watches, not an order
-  trigger: { color: COLORS.axis, dash: [2, 5] },
+  trigger: { get color() { return COLORS.axis; }, dash: [2, 5] },
   // where an armed Auto-BE will put the stop: a level the desk will move an order to, not an order
-  be: { color: COLORS.axis, dash: [6, 4] },
+  be: { get color() { return COLORS.axis; }, dash: [6, 4] },
   // a conditional entry's level: watched by the desk, its order goes out only at the cross
-  breakout: { color: "#cbd5e1", dash: [10, 3, 2, 3] },
+  breakout: { get color() { return theme.color("chart-breakout"); }, dash: [10, 3, 2, 3] },
   // an end of a scaled ladder's grid
-  ladder: { color: "#a9b8ca", dash: [4, 2, 1, 2] },
+  ladder: { get color() { return theme.color("chart-ladder"); }, dash: [4, 2, 1, 2] },
 };
 
 // what is not an order: an alert waiting, one that fired, another venue's price, a line the user drew
 const MARK_LOOK: Record<MarkKind, { color: string; dash: number[]; width: number; tag: boolean; edge: boolean }> = {
-  alert: { color: "#f5b544", dash: [8, 3], width: 1, tag: true, edge: true },
-  fired: { color: "#8c7a52", dash: [1, 3], width: 1, tag: true, edge: true },
-  reference: { color: "#8fa3ba", dash: [3, 3], width: 1, tag: false, edge: false },
-  line: { color: "#7aa2cf", dash: [], width: 1, tag: true, edge: true },
+  alert: { get color() { return theme.color("amber"); }, dash: [8, 3], width: 1, tag: true, edge: true },
+  fired: { get color() { return theme.color("chart-fired"); }, dash: [1, 3], width: 1, tag: true, edge: true },
+  reference: { get color() { return theme.color("sky"); }, dash: [3, 3], width: 1, tag: false, edge: false },
+  line: { get color() { return theme.color("series-blue"); }, dash: [], width: 1, tag: true, edge: true },
 };
-const STALE_COLOR = "#566272";
+const staleColor = () => theme.color("chart-stale");
 
 /** The venues' own colours and initials, for the one tag that stands for several reference quotes (a muted shade of each venue's brand colour). */
 const VENUES: Record<string, { short: string; color: string }> = {
-  Binance: { short: "BIN", color: "#e0b43c" },
-  Coinbase: { short: "CB", color: "#5b8def" },
-  Bybit: { short: "BYB", color: "#e8943a" },
-  OKX: { short: "OKX", color: "#e5e7eb" },
+  Binance: { short: "BIN", color: VENUE_COLORS.Binance },
+  Coinbase: { short: "CB", color: VENUE_COLORS.Coinbase },
+  Bybit: { short: "BYB", color: VENUE_COLORS.Bybit },
+  OKX: { short: "OKX", color: VENUE_COLORS.OKX },
 };
 
 /** Width of the price axis. */
@@ -76,8 +82,10 @@ export const TOP_MARGIN = 0.07;
 export const READOUT_PX = 36;
 /** Where the chart's readout stands when the page has not said (its backdrop runs the width of the room once the readout wraps): no name is laid over it. */
 const READOUT_W = 460;
-export const FONT = '10px "JetBrains Mono", "Cascadia Mono", Consolas, ui-monospace, monospace';
-const PLACE_FONT = '8.5px "JetBrains Mono", "Cascadia Mono", Consolas, ui-monospace, monospace';
+export const FONT = chartFont(CHART_PX.label);
+/** The small tags of other layers on the axis: their boxes are measured at SMALL_SCALE of FONT. */
+export const TAG_FONT = chartFont(CHART_PX.tag);
+const PLACE_FONT = chartFont(CHART_PX.place);
 const GRAB_W = 56; // the stretch of a movable line next to the axis that carries its grip
 /** How far above or below a movable line a press takes hold of it, CSS px: at its grip next to the axis, and along the rest of it. */
 export const GRAB_H = 8;
@@ -210,7 +218,22 @@ interface EdgeOp {
   text: string;
   color: string;
   alpha: number;
+  /** stands at the top edge (a level above the range) rather than the foot */
+  up: boolean;
 }
+
+/** An arrow tag at an edge as drawn, for the test hook `window.__KERF_CHART_LABELS__.edges()`: its box on the pane in CSS px (the backdrop the canvas fills) and which edge it stands at. */
+export interface EdgeTag {
+  text: string;
+  x: number;
+  y: number;
+  w: number;
+  h: number;
+  up: boolean;
+}
+
+/** The backdrop of an edge tag, around the row `y` its words are drawn on: 2 px either side of the words, EDGE_ROW tall. */
+const edgeBox = (op: EdgeOp): EdgeTag => ({ text: op.text, x: op.x - 2, y: op.y - EDGE_ROW / 2, w: widthOf(op.text) + 4, h: EDGE_ROW, up: op.up });
 
 /** A mark's label as drawn, for the pointer to find its cross. */
 export interface MarkBox {
@@ -339,7 +362,7 @@ function markMeta(mark: ChartMark, fmtPx: (px: number) => string): LabelMeta {
     const known = VENUES[venue];
     // the price as the tag writes it: the word after the venue's name
     const price = mark.label.startsWith(`${venue} `) ? (mark.label.slice(venue.length + 1).split(" ")[0] ?? "") : "";
-    return { key: mark.id, layer: "reference", rank: 0, quote: { venue, short: known?.short ?? venue.slice(0, 3).toUpperCase(), price: price || fmtPx(mark.px), color: mark.stale ? STALE_COLOR : (known?.color ?? MARK_LOOK.reference.color) } };
+    return { key: mark.id, layer: "reference", rank: 0, quote: { venue, short: known?.short ?? venue.slice(0, 3).toUpperCase(), price: price || fmtPx(mark.px), color: mark.stale ? staleColor() : (known?.color ?? MARK_LOOK.reference.color) } };
   }
   return { key: mark.id, layer: "drawing", rank: mark.kind === "alert" ? 0 : 1 };
 }
@@ -363,6 +386,11 @@ export class DeskLayer implements ISeriesPrimitive<Time> {
   avoid: (() => Rect[]) | null = null;
   /** the boxes of the page's own text over the canvas (the chart's readout and its info line, with a backdrop): no label stands under one, or it would be drawn pale */
   readout: (() => Rect[]) | null = null;
+  /**
+   * Where the pane's free room for the arrow tags at its edges runs, measured on the page: `top` is where the readout ends (its rows, however many the
+   * Pro metrics and the width make of them), `foot` where the credit at the bottom begins. Null (no page): the room the readout of two rows has.
+   */
+  bounds: (() => { top: number; foot: number }) | null = null;
   /** switched off by the tests that compare the chart with and without its lines (see `ChartView.probePaint`): the price lines, leaders and grips are left out */
   paintLines = true;
   /** where the labels that stood off their price were last frame (their tops), and whether the reference tags were merged: the layout keeps its choices */
@@ -395,6 +423,15 @@ export class DeskLayer implements ISeriesPrimitive<Time> {
   /** Asks the chart to draw the layer again. */
   refresh() {
     this.update?.();
+  }
+
+  /** The arrow tags at the edges as the last frame drew them, in CSS px on the pane (what `window.__KERF_CHART_LABELS__.edges()` reports). */
+  edgeDump(): EdgeTag[] {
+    const round = (value: number) => Math.round(value * 10) / 10;
+    return this.frame.edges.map((op) => {
+      const box = edgeBox(op);
+      return { ...box, x: round(box.x), y: round(box.y), w: round(box.w) };
+    });
   }
 
   /** Every label of the last frame as the layout put it, in CSS px on the chart (what `window.__KERF_CHART_LABELS__` reports). */
@@ -588,19 +625,22 @@ export class DeskLayer implements ISeriesPrimitive<Time> {
       addTag(y, fmt(level.px), TONE[level.tone].color, false, meta);
     };
     // off the chart: an arrow tag at the edge, so a far stop is never silently missing (the top
-    // one under the readout row, which would cover it). Several off one edge stand in a row, and
-    // a full row continues one row further in.
+    // one under the readout, which would cover it: its rows are measured, not assumed, and the
+    // foot one above the credit). Several off one edge stand in a row, and a full row continues
+    // one row further in.
+    const room = this.bounds?.() ?? { top: 0, foot: Infinity };
     const edge = (name: string, px: number, color: string, alpha: number, up: boolean) => {
-      const text = `${up ? "▲" : "▼"} ${name} ${fmt(px)}`;
+      // an alert's name ends in the cross that removes it, which only a line on the chart carries: at the edge it would be a dead glyph
+      const text = `${up ? "▲" : "▼"} ${name.replace(/ ×$/, "")} ${fmt(px)}`;
       const w = widthOf(text);
-      let y = up ? 24 + view.headInset : priceH - 9;
+      let y = up ? Math.max(24 + view.headInset, room.top + 2 + EDGE_ROW / 2) : Math.min(priceH - 9, room.foot - 3 - EDGE_ROW / 2);
       let x = labelX(edgeBoxes, y, w, 6, EDGE_ROW, 10);
       while (x + w > width - 4 && (up ? y + EDGE_ROW < priceH / 2 : y - EDGE_ROW > priceH / 2)) {
         y += up ? EDGE_ROW : -EDGE_ROW;
         x = labelX(edgeBoxes, y, w, 6, EDGE_ROW, 10);
       }
       edgeBoxes.push({ x, y, w });
-      edges.push({ x, y, text, color, alpha });
+      edges.push({ x, y, text, color, alpha, up });
     };
     const inside = (y: number) => y >= INSET && y <= priceH - INSET;
 
@@ -647,7 +687,7 @@ export class DeskLayer implements ISeriesPrimitive<Time> {
       const given = MARK_LOOK[mark.kind];
       // a line the user drew has the look they gave it
       const look = mark.look ? { ...given, color: mark.look.color, dash: mark.look.dash, width: mark.look.width } : given;
-      const color = mark.stale ? STALE_COLOR : look.color;
+      const color = mark.stale ? staleColor() : look.color;
       const y = yOf(mark.px);
       if (y == null) continue;
       if (!inside(y)) {
@@ -710,7 +750,7 @@ export class DeskLayer implements ISeriesPrimitive<Time> {
     if (view.ghost && !held && point) {
       const y = yOf(view.ghost.px);
       if (y != null && y >= INSET && y <= priceH - INSET) {
-        const color = !view.ghost.ok ? "#f5b544" : view.ghost.side === "buy" ? COLORS.up : COLORS.down;
+        const color = !view.ghost.ok ? theme.color("amber") : view.ghost.side === "buy" ? COLORS.up : COLORS.down;
         const w = Math.ceil(widthOf(view.ghost.text)) + 12;
         ghostOp = { y: Math.round(y) + 0.5, x: Math.max(2, Math.min(width - w - 4, point.x + 14)), w, text: view.ghost.text, color, dash: view.ghost.stop ? [8, 3, 2, 3] : [4, 3] };
       }
@@ -895,7 +935,7 @@ export class DeskLayer implements ISeriesPrimitive<Time> {
     ctx.fillRect(op.textX, ly - 7, op.textW, 14);
     ctx.strokeStyle = op.color;
     ctx.strokeRect(op.textX + 0.5, ly - 6.5, op.textW - 1, 13);
-    ctx.fillStyle = op.chasing ? "#05070a" : op.color;
+    ctx.fillStyle = op.chasing ? theme.color("canvas") : op.color;
     if (op.chasing) {
       ctx.beginPath();
       ctx.arc(op.textX + 2 + CHASE_DOT / 2, ly, 2.5, 0, Math.PI * 2);
@@ -1168,9 +1208,9 @@ export class DeskLayer implements ISeriesPrimitive<Time> {
             ctx.fillRect(1, tag.y - 7, w - 2, 14);
             ctx.strokeStyle = tag.color;
             ctx.strokeRect(1.5, tag.y - 6.5, w - 3, 13);
-            ctx.fillStyle = tag.filled ? "#05070a" : tag.color;
+            ctx.fillStyle = tag.filled ? theme.color("canvas") : tag.color;
             ctx.textAlign = "left";
-            if (tag.small) ctx.font = FONT.replace(/^10px /, "9px ");
+            if (tag.small) ctx.font = TAG_FONT;
             ctx.fillText(tag.text, 5, tag.y + 0.5);
             if (tag.small) ctx.font = FONT;
           }

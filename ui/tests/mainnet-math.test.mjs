@@ -3,14 +3,19 @@
 // crates/hl-core/src/mainnet_grid_tests.rs), and the liquidation estimate of the R:R box on the positions of public
 // accounts, whose `liquidationPx` is the exchange's own answer.
 import assert from "node:assert/strict";
-import { readFileSync } from "node:fs";
+import { existsSync, readFileSync } from "node:fs";
 import { test } from "node:test";
 import { snapPx, tickAt } from "../src/chart.ts";
 import { pxDecimals } from "../src/format.ts";
 import { cutSize, liquidationPx, riskLive } from "../src/rrLive.ts";
 
 const grid = JSON.parse(readFileSync(new URL("../../crates/hl-core/src/testdata/mainnet_grid_2026_12_02.json", import.meta.url), "utf8"));
-const positions = JSON.parse(readFileSync(new URL("./data/mainnet-positions-2026-12-02.json", import.meta.url), "utf8")).positions;
+// The positions of public accounts are a snapshot kept out of git on purpose (tests/data/ is ignored), so a machine that is not the author's does not
+// have the file, and the two tests that read it are skipped there with the reason. The data is never committed or copied.
+const POSITIONS = new URL("./data/mainnet-positions-2026-12-02.json", import.meta.url);
+const havePositions = existsSync(POSITIONS);
+const positions = havePositions ? JSON.parse(readFileSync(POSITIONS, "utf8")).positions : [];
+const skipPositions = havePositions ? false : "tests/data/mainnet-positions-2026-12-02.json is a snapshot kept out of git on purpose: it is only on the machine that took it";
 const maxDecimals = (market) => (market.kind === "spot" ? 8 : 6);
 
 test("every price resting on a mainnet book is on the page's grid and is left where it is", () => {
@@ -73,7 +78,7 @@ const marginOf = (p) => ({
   otherMaintenanceUsd: p.otherMaintenanceUsd,
 });
 
-test("the liquidation rule gives the exchange's own liquidationPx for live mainnet positions", () => {
+test("the liquidation rule gives the exchange's own liquidationPx for live mainnet positions", { skip: skipPositions }, () => {
   let cross = 0;
   let isolated = 0;
   for (const p of positions) {
@@ -98,7 +103,7 @@ test("the liquidation rule gives the exchange's own liquidationPx for live mainn
   assert.ok(cross >= 20 && isolated >= 10, `${cross} cross, ${isolated} isolated`);
 });
 
-test("a box that adds to an open cross position is liquidated where the exchange would liquidate the sum", () => {
+test("a box that adds to an open cross position is liquidated where the exchange would liquidate the sum", { skip: skipPositions }, () => {
   let checked = 0;
   for (const p of positions.filter((row) => row.cross)) {
     const szi = Number(p.szi);

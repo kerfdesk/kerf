@@ -5,7 +5,7 @@
 //     (Keep Awake, the recorder, the rate guard) are rows of Desk Health and the bar keeps the ones that are active or need attention;
 //   - the chart's legends, with every study on, are one row of chips that covers a small part of the candles,
 //     and the words are there on hover or a click: they stacked over a short chart;
-//   - the bottom panel's eleven tabs are all reachable without scrolling sideways: Scripts, Rules and News
+//   - the bottom panel's twelve tabs are all reachable without scrolling sideways: Scripts, Rules and News
 //     were hidden behind a scroll at 1280x720;
 //   - the three cockpit modes with every layer on hold at the three sizes, every new control has its tooltip and
 //     the new badges are readable (WCAG AA) on the dark theme.
@@ -267,7 +267,7 @@ test("a legend that says the recording is off or dropped records is amber on its
 
 // the bottom panel's tabs
 
-const TABS = ["log", "orders", "positions", "basket", "stress", "analytics", "desks", "alerts", "scripts", "rules", "news"];
+const TABS = ["log", "orders", "positions", "proposals", "basket", "stress", "analytics", "desks", "alerts", "scripts", "rules", "news"];
 
 /** counts as a long session has them: the log in the hundreds, rules, headlines */
 async function longSession() {
@@ -292,7 +292,7 @@ const strip = () =>
     return { scroll: [list.scrollWidth, list.clientWidth], scrollLeft: list.scrollLeft, tabs, more: more && more.offsetParent !== null ? more.innerText.replace(/\s+/g, " ").trim() : null };
   });
 
-test("all eleven bottom tabs are reachable without scrolling sideways at three sizes: the ones that do not fit are in a More menu with their counts, and a tab chosen there takes its place in the strip", { skip }, async () => {
+test("all twelve bottom tabs are reachable without scrolling sideways at three sizes: the ones that do not fit are in a More menu with their counts, and a tab chosen there takes its place in the strip", { skip }, async () => {
   let moreSeen = 0;
   for (const [width, height] of VIEWPORTS) {
     const at = `${width}x${height}`;
@@ -302,14 +302,15 @@ test("all eleven bottom tabs are reachable without scrolling sideways at three s
     await desk.press("^Positions", '[data-bottom-panel] [role="tablist"]');
     await desk.run(2);
     const shown = await strip();
-    assert.deepEqual(shown.tabs.map((t) => t.id), TABS, `${at}: the eleven tabs, in order`);
+    assert.deepEqual(shown.tabs.map((t) => t.id), TABS, `${at}: the twelve tabs, in order (PROPOSALS, v1.2.3, stands after Positions)`);
     assert.ok(shown.scroll[0] <= shown.scroll[1], `${at}: the strip does not scroll (${shown.scroll.join(" in ")})`);
     assert.equal(shown.scrollLeft, 0);
     const hiddenIds = shown.tabs.filter((t) => !t.shown).map((t) => t.id);
     // v1.2.1: the bulk buttons stand in the tab row only where the row holds them and every tab; in a narrower row they are a line of
     // their own under the strip (shown once a position is open), so choosing Positions no longer sends half the tabs into the More menu
+    // (v1.2.3: with PROPOSALS as the twelfth tab the row holds all of them and the bulk buttons only above 1920 px: see the test after this one)
     const bulkInRow = await desk.exists('[data-bottom-panel] [role="tablist"] [data-bulk-bar]');
-    assert.equal(bulkInRow, width >= 1920, `${at}: the bulk buttons are in the row at 1920 px only`);
+    assert.equal(bulkInRow, false, `${at}: the bulk buttons are a line of their own, so the strip holds its twelve tabs`);
     const onLog = await (async () => {
       await desk.press("^Execution log", '[data-bottom-panel] [role="tablist"]');
       await desk.run(2);
@@ -363,6 +364,21 @@ test("all eleven bottom tabs are reachable without scrolling sideways at three s
     await desk.probe(`${at} · the tab strip`);
   }
   assert.ok(moreSeen > 0, "the More menu was opened at one size at least: the counts of a long session do not fit a 1280 px row");
+});
+
+test("the bulk buttons stand in the tab row only where it holds every tab beside them (a 2560 px window), and the strip is the same on every tab", { skip }, async () => {
+  await desk.open({ width: 2560, height: 1440 });
+  await longSession();
+  const hidden = async () => (await strip()).tabs.filter((t) => !t.shown).map((t) => t.id);
+  await desk.press("^Positions", '[data-bottom-panel] [role="tablist"]');
+  await desk.run(2);
+  assert.equal(await desk.exists('[data-bottom-panel] [role="tablist"] [data-bulk-bar]'), true, "in the row at 2560 px");
+  assert.deepEqual(await hidden(), [], "with every tab");
+  assert.equal((await strip()).more, null);
+  await desk.press("^Execution log", '[data-bottom-panel] [role="tablist"]');
+  await desk.run(2);
+  assert.deepEqual(await hidden(), [], "and the strip is the same on the log");
+  await desk.probe("2560 · the tab strip");
 });
 
 test("the tab that is chosen from the palette or a hotkey is never behind the More menu, and the strip is measured again when the window changes", { skip }, async () => {

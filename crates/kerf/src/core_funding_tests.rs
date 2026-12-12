@@ -1221,7 +1221,8 @@ fn fuzz_episode(seed: u64, steps: usize) -> (usize, usize) {
     (model.checked, model.shared)
 }
 
-/// One seed of 1,500 steps by default; `KERF_FUZZ_SEEDS=8 KERF_FUZZ_STEPS=20000` for a long run.
+/// One seed of 1,500 steps by default; `KERF_FUZZ_SEEDS=8 KERF_FUZZ_STEPS=20000` for a long run,
+/// `KERF_FUZZ_FIRST=<n>` starting at its n-th seed (to split a long run over processes).
 #[test]
 fn funding_desk_fuzz() {
     let seeds: u64 = std::env::var("KERF_FUZZ_SEEDS")
@@ -1232,8 +1233,12 @@ fn funding_desk_fuzz() {
         .ok()
         .and_then(|v| v.parse().ok())
         .unwrap_or(1_500);
+    let first: u64 = std::env::var("KERF_FUZZ_FIRST")
+        .ok()
+        .and_then(|v| v.parse().ok())
+        .unwrap_or(0);
     let (mut checked, mut shared) = (0, 0);
-    for seed in 0..seeds {
+    for seed in first..first + seeds {
         let (c, s) = fuzz_episode(
             0xF0AD_1A6E ^ seed.wrapping_mul(0x9E37_79B9_7F4A_7C15),
             steps,

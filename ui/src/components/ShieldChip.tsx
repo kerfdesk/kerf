@@ -1,4 +1,4 @@
-// The status chip of the Anti-Snipe Shield ("Shield NO FEEDS / OFF / PAUSED / DRY (alerts only) / DEGRADED (...) / ON"), next to the
+// The status chip of the Anti-Snipe Shield ("Shield BOOK ONLY / OFF / PAUSED / DRY (alerts only) / DEGRADED (...) / ON"), next to the
 // Anti-Snipe on / off readout of the forms that print one. The word Shield alone always means the Anti-Snipe Shield. Since v1.2.0 the
 // core judges the Shield and the chip prints its words and nothing else (src/shieldStatus.ts maps the object to a tone, a tooltip and a
 // click; a core older than v1.2.0 sends none and the page's own v1.1.4 computation stands in).
@@ -8,7 +8,7 @@
 // button: the READY TO EXECUTE cards that carry it are summaries with no button (the ticket's one action button is the only place an
 // order starts from).
 
-import { useEffect, useMemo, useState } from "react";
+import { useEffect, useMemo, useRef, useState } from "react";
 import { setupRequest } from "../deskActions";
 import { cx } from "../format";
 import { useReferenceFeeds } from "../referenceFeeds";
@@ -61,6 +61,8 @@ const CHIP = "chip shrink-0 whitespace-nowrap normal-case tracking-normal";
 export function ShieldChip(props: { className?: string }) {
   const status = useShieldStatus();
   const [busy, setBusy] = useState(false);
+  // taken in the press itself (a second press may arrive before a render has drawn `busy`): one press resumes the rules once
+  const flying = useRef(false);
   if (typeof location !== "undefined" && parsePop(location.search) !== null) {
     const where = status.resume ? "Resume the rules in the desk's main window." : "Change it in Setup, Risk & Execution, Anti-Snipe Shield, in the desk's main window.";
     return (
@@ -71,9 +73,13 @@ export function ShieldChip(props: { className?: string }) {
   }
   if (status.resume) {
     const resume = () => {
-      if (busy) return;
+      if (flying.current || busy) return;
+      flying.current = true;
       setBusy(true);
-      void resumeRules().finally(() => setBusy(false));
+      void resumeRules().finally(() => {
+        flying.current = false;
+        setBusy(false);
+      });
     };
     return (
       <button type="button" data-shield-chip={status.state} aria-disabled={busy || undefined} className={cx(CHIP, "cursor-pointer", TONE[status.tone], busy && "opacity-60", props.className)} title={status.title} onClick={resume}>

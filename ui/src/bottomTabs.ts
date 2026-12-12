@@ -56,3 +56,18 @@ export function moreLabel(hidden: readonly MoreRow[]): string {
 export function moreTitle(hidden: readonly MoreRow[]): string {
   return hidden.length === 0 ? "More tabs" : `More tabs: ${hidden.map(moreRowText).join(", ")}`;
 }
+
+/**
+ * The PROPOSALS tab (v1.2.3): the orders AI agents have proposed. Pending ones on top, then what became of the decided ones. Its count is how
+ * many wait for a decision. It is offered while the desk sends `state.proposals` (a core before 1.2.3 has no such tab to show).
+ */
+export const PROPOSALS_TAB = {
+  id: "proposals",
+  label: "Proposals",
+  hint: "Orders an AI agent proposed: confirm or reject them here, and see what became of the ones you decided.",
+} as const;
+
+/** Whether the strip offers the PROPOSALS tab: the core says it has a proposal queue (even an empty one). */
+export function proposalsTabOffered(feed: unknown): boolean {
+  return typeof feed === "object" && feed !== null;
+}

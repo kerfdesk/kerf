@@ -14,9 +14,9 @@ import type { CandleInterval } from "../types";
 /** A neutral segmented switch (graphite, like the dock's own). */
 export function Choice<T extends string>(props: { value: T; options: { value: T; label: string; title?: string }[]; onChange: (value: T) => void; label?: string }) {
   return (
-    <span className="seg-group grid-flow-col" role="group" aria-label={props.label}>
+    <span className="seg-group seg-group-sm grid-flow-col" role="group" aria-label={props.label}>
       {props.options.map((option) => (
-        <button key={option.value} type="button" title={option.title} aria-pressed={props.value === option.value} className={cx("seg px-1.5 py-0.5", props.value === option.value && "seg-on")} onClick={() => props.onChange(option.value)}>
+        <button key={option.value} type="button" title={option.title} aria-pressed={props.value === option.value} className={cx("seg px-1.5", props.value === option.value && "seg-on")} onClick={() => props.onChange(option.value)}>
           {option.label}
         </button>
       ))}
@@ -31,13 +31,13 @@ export function ReplayToggle(props: { slot: number; coin: string; interval: Cand
   const session = useReplay(props.slot);
   const on = session != null;
   return (
-    <span className="seg-group grid-flow-col">
+    <span className="seg-group seg-group-sm grid-flow-col">
       <button
         type="button"
         aria-pressed={on}
         disabled={!on && !props.coin}
         title={on ? "Exit the replay: the chart goes back to the live market" : TOGGLE_TITLE}
-        className={cx("seg px-1.5 py-0.5", on && "seg-on")}
+        className={cx("seg px-1.5", on && "seg-on")}
         data-replay-toggle={props.slot}
         onClick={() => (on ? exitReplay(props.slot) : enterReplay(props.slot, props.coin, props.interval))}
       >
@@ -114,7 +114,7 @@ export function ReplayFrame(props: { session: ReplaySession | null; children: Re
       }}
     >
       {props.children}
-      <div className="num pointer-events-none absolute right-[72px] top-0.5 z-[3] flex items-center gap-1.5 rounded-[2px] border border-amber/60 bg-ink-850/90 px-1.5 text-2xs font-semibold leading-[16px] text-amber" data-replay-badge>
+      <div className="num pointer-events-none absolute right-[72px] top-0.5 z-[3] flex items-center gap-1.5 rounded-[2px] border border-amber/60 bg-ink-850/90 px-1.5 text-read font-semibold leading-[16px] text-amber" data-replay-badge>
         <span className="uppercase tracking-[0.1em]">Replay</span>
         {stamp && <span>{stamp} UTC</span>}
         {picking && <span className="uppercase">· pick a start bar</span>}
@@ -123,7 +123,7 @@ export function ReplayFrame(props: { session: ReplaySession | null; children: Re
   );
 }
 
-const stepButton = "btn px-1.5 py-0.5";
+const stepButton = "btn btn-sm px-1.5";
 
 /** The row that plays a replay. */
 export function ReplayBar(props: { session: ReplaySession }) {
@@ -150,7 +150,7 @@ export function ReplayBar(props: { session: ReplaySession }) {
   const typed = parseUtcStamp(session.startText);
   const hint = typed != null ? localHint(typed) : run && data ? localHint(data.bars[run.cursor].t) : "";
   return (
-    <div className="flex flex-wrap items-center gap-x-3 gap-y-1 px-2 pb-1 text-2xs" data-replay-bar={slot}>
+    <div className="flex flex-wrap items-center gap-x-3 gap-y-1 px-2 pb-1 text-read" data-replay-bar={slot}>
       <span className="chip border-amber/60 bg-amber/10 text-amber" title="This chart shows the market's history up to the cursor. Orders go to the Replay Paper account, never to the exchange.">
         Replay
       </span>
@@ -178,7 +178,7 @@ export function ReplayBar(props: { session: ReplaySession }) {
               Pick bar
             </button>
             <input
-              className="field w-[132px] px-1.5 py-0.5 text-2xs"
+              className="field field-sm w-[132px] px-1.5 text-read"
               aria-label="Replay start, UTC"
               placeholder="2026-11-28 14:30"
               value={session.startText}
@@ -216,7 +216,7 @@ export function ReplayBar(props: { session: ReplaySession }) {
           </span>
         </>
       )}
-      <button type="button" className="btn ml-auto px-1.5 py-0.5" onClick={() => exitReplay(slot)} title="Back to the live market">
+      <button type="button" className="btn btn-sm ml-auto px-1.5" onClick={() => exitReplay(slot)} title="Back to the live market">
         Exit replay
       </button>
       {session.startError && (

@@ -53,7 +53,7 @@ export function CopyButton(props: { text: string; label?: string; title?: string
   return (
     <button
       type="button"
-      className="rounded-ctl px-1.5 text-xs font-semibold text-fg-dim underline decoration-ink-500 underline-offset-2 hover:text-fg-strong"
+      className="rounded-ctl px-1.5 text-read font-semibold text-fg-dim underline decoration-ink-500 underline-offset-2 hover:text-fg-strong"
       title={props.title ?? `Copy ${props.text}`}
       data-wizard-copy={props.data}
       onClick={() =>
@@ -76,8 +76,8 @@ export function CopyButton(props: { text: string; label?: string; title?: string
 export function StepHeading(props: { title: string; children: ReactNode }) {
   return (
     <div data-wizard-heading>
-      <h2 className="text-xl font-semibold leading-tight text-fg-strong">{props.title}</h2>
-      <p className="mt-1.5 text-sm leading-relaxed text-fg-dim">{props.children}</p>
+      <h2 className="text-hero font-semibold leading-tight text-fg-strong">{props.title}</h2>
+      <p className="mt-1.5 text-value leading-relaxed text-fg-dim">{props.children}</p>
     </div>
   );
 }
@@ -90,18 +90,18 @@ export function WizProblem(props: { problem: Problem; onRetry?: () => void; clas
   const { problem } = props;
   return (
     <div className={cx("flex items-start gap-3 rounded-card border border-ask/30 bg-ask/[0.08] px-4 py-3", props.className)} role="alert" data-wizard-problem={props.data ?? problem.kind}>
-      <span className="mt-px shrink-0 text-sm font-bold leading-snug text-ask" aria-hidden>
+      <span className="mt-px shrink-0 text-value font-bold leading-snug text-ask" aria-hidden>
         !
       </span>
       <div className="min-w-0 flex-1 space-y-0.5">
-        <p className="text-sm font-semibold leading-snug text-ask" data-wizard-problem-title>
+        <p className="text-value font-semibold leading-snug text-ask" data-wizard-problem-title>
           {problem.title}
         </p>
-        <p className="text-xs leading-snug text-fg" data-wizard-problem-fix>
+        <p className="text-read leading-snug text-fg" data-wizard-problem-fix>
           {problem.fix}
         </p>
         {problem.detail && (
-          <p className="break-words text-xs leading-snug text-fg-faint" data-wizard-problem-detail>
+          <p className="break-words text-read leading-snug text-fg-faint" data-wizard-problem-detail>
             {problem.detail}
           </p>
         )}
@@ -124,7 +124,7 @@ function SignatureItem(props: { kind: SignatureKind; n: number; of: number; titl
     <li className="flex items-start gap-3.5 px-4 py-2.5" data-wizard-signature={props.kind} data-state={state}>
       <span
         className={cx(
-          "num mt-px flex h-7 w-7 shrink-0 items-center justify-center rounded-full border text-xs font-bold",
+          "num mt-px flex h-7 w-7 shrink-0 items-center justify-center rounded-full border text-read font-bold",
           state === "done" && "border-bid/50 bg-bid/[0.14] text-bid",
           state === "sign" && "border-accent bg-accent-soft text-fg-strong",
           state === "waiting" && "border-line-strong text-fg-dim",
@@ -136,17 +136,17 @@ function SignatureItem(props: { kind: SignatureKind; n: number; of: number; titl
       </span>
       <div className="min-w-0 flex-1">
         <div className="flex flex-wrap items-baseline gap-x-2.5">
-          <span className="text-sm font-semibold text-fg-strong">{props.title}</span>
-          <span className="num text-xs text-fg-faint" data-wizard-signature-count>
+          <span className="text-value font-semibold text-fg-strong">{props.title}</span>
+          <span className="num text-read text-fg-faint" data-wizard-signature-count>
             {props.n} of {props.of}
           </span>
         </div>
-        <p className="mt-0.5 text-xs leading-snug text-fg-dim" data-wizard-signature-reason>
+        <p className="mt-0.5 text-read leading-snug text-fg-dim" data-wizard-signature-reason>
           {props.reason}
         </p>
       </div>
       <span
-        className={cx("shrink-0 whitespace-nowrap pt-0.5 text-xs font-semibold", state === "done" && "text-bid", state === "sign" && "text-accent", state === "waiting" && "text-fg-faint", state === "failed" && "text-ask")}
+        className={cx("shrink-0 whitespace-nowrap pt-0.5 text-read font-semibold", state === "done" && "text-bid", state === "sign" && "text-accent", state === "waiting" && "text-fg-faint", state === "failed" && "text-ask")}
         data-wizard-signature-state
       >
         {state === "done" ? "Done ✓" : SIGNATURE_STATE_WORDS[state]}
@@ -170,18 +170,18 @@ export function SignatureCard(props: { facts: ConnectFacts; run: Partial<Record<
     <div className="set-card overflow-hidden" data-wizard-signatures>
       <div className="flex min-h-[44px] items-center gap-2.5 border-b border-line px-4 py-2.5" role="status" aria-live="polite" data-wizard-progress data-phase={phase}>
         {props.connected ? (
-          <span className="text-sm font-semibold text-bid">{CONNECTED_WORDS}</span>
+          <span className="text-value font-semibold text-bid">{CONNECTED_WORDS}</span>
         ) : idle ? (
-          <span className="text-sm font-semibold text-fg-dim">{idleWords(progress.total)}</span>
+          <span className="text-value font-semibold text-fg-dim">{idleWords(progress.total)}</span>
         ) : progress.phase === "waiting" ? (
           <>
             <span className="pulse h-2 w-2 shrink-0 rounded-full bg-accent" aria-hidden />
-            <span className="text-sm font-semibold text-fg-strong">{progress.words}</span>
+            <span className="text-value font-semibold text-fg-strong">{progress.words}</span>
           </>
         ) : (
           <>
-            <span className="num rounded-full bg-accent-soft px-2 py-0.5 text-xs font-bold text-fg-strong">{progress.count}</span>
-            <span className="text-sm font-semibold text-fg-strong">{progress.label}</span>
+            <span className="num rounded-full bg-accent-soft px-2 py-0.5 text-read font-bold text-fg-strong">{progress.count}</span>
+            <span className="text-value font-semibold text-fg-strong">{progress.label}</span>
           </>
         )}
       </div>

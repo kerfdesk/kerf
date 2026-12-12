@@ -25,6 +25,15 @@ export interface PopRequest {
 /** The kinds of panel that open in a window through the generic `panel` request: the ones the windows above do not already stand for. */
 export const POP_KINDS: readonly PanelKind[] = ["order", "xray", "footprint", "derivs", "pulse", "rules", "script", "radar", "pairs", "guard", "markets"];
 
+/** The windows where a person sends or cancels orders: each carries CANCEL ALL and FLATTEN ALL in its header (v1.2.3). A window that only reads carries none. */
+const TRADING_PANELS: readonly PopPanel[] = ["chart", "dom", "positions", "orders"];
+const TRADING_KINDS: readonly PanelKind[] = ["order", "pairs", "script"];
+
+/** Whether this window is one where orders are sent or cancelled (Order Entry, Positions, Open orders, the DOM ladder, the chart, Pairs / Spread, the Script strategies). */
+export function popTrades(request: PopRequest): boolean {
+  return request.panel === "panel" ? request.kind !== undefined && TRADING_KINDS.includes(request.kind) : TRADING_PANELS.includes(request.panel);
+}
+
 /** What the panel is called in the window's header and title. */
 export const POP_TITLES: Record<PopPanel, string> = {
   chart: "Chart",

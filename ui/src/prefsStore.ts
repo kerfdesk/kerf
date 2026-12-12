@@ -68,6 +68,8 @@ export interface PrefsStore {
   start(io: PrefsIo): void;
   /** the section as it is now (undefined: none was ever saved, or the store has not heard yet) */
   get(name: string): Section | undefined;
+  /** what the very first read found, before this page changed anything: the names of the sections, and whether the core answered at all (null until the first read is over) */
+  firstRead(): { names: readonly string[]; answered: boolean } | null;
   /** whether the first read is over (it also ends when the core could not answer: the defaults then stand) */
   ready(): boolean;
   /** keeps a section and saves it after the delay; resolves with the problem of a section the core would refuse, or null */
@@ -84,6 +86,7 @@ export function createPrefsStore(): PrefsStore {
   let io: PrefsIo | null = null;
   let sections: Sections = {};
   let loaded = false;
+  let first: { names: readonly string[]; answered: boolean } | null = null;
   let version = 0;
   let inFlight: Promise<unknown>[] = [];
   const pending = new Map<string, Pending>();
@@ -144,16 +147,19 @@ export function createPrefsStore(): PrefsStore {
       Promise.resolve(next.get("/api/prefs")).then(
         (reply) => {
           loaded = true;
+          first = { names: Object.keys(parsePrefs(reply)), answered: true };
           apply(reply);
         },
         () => {
           // no answer (an older core has no such route): the defaults stand, the page still works
           loaded = true;
+          first = { names: [], answered: false };
           changed();
         },
       );
     },
     get: (name) => sections[name],
+    firstRead: () => first,
     ready: () => loaded,
     save(name, value) {
       const problem = sectionProblem(name, value, Object.keys(sections));

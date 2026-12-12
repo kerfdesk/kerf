@@ -25,7 +25,7 @@ function ScaleBar(props: { view: FeeTierView }) {
           <span key={mark.at} className="absolute top-1/2 h-3 w-px -translate-y-1/2 bg-ink-600" style={{ left: `${mark.at}%`, marginLeft: mark.at === 100 ? -1 : 0 }} aria-hidden />
         ))}
       </div>
-      <div className="relative mt-1.5 h-4 text-2xs text-fg-dim">
+      <div className="relative mt-1.5 h-4 text-read text-fg-dim">
         <span className="absolute left-0">$0</span>
         {scale.marks.map((mark) => (
           <span key={mark.at} className={cx("absolute whitespace-nowrap", mark.at === 100 ? "right-0" : "-translate-x-1/2")} style={mark.at === 100 ? undefined : { left: `${mark.at}%` }} data-fee-mark={mark.tier}>
@@ -70,12 +70,12 @@ export function FeeTierCard() {
             {rateLine(view)}
           </p>
         </div>
-        <span className="shrink-0 rounded-full bg-panel px-2.5 py-0.5 text-xs font-semibold text-fg-strong" data-fee-tier={view.tier}>
+        <span className="shrink-0 rounded-full bg-panel px-2.5 py-0.5 text-read font-semibold text-fg-strong" data-fee-tier={view.tier}>
           {TIER_NAMES[view.tier]}
         </span>
       </header>
       <div className="space-y-1.5">
-        <p className="text-xs text-fg" data-fee-volume>
+        <p className="text-read text-fg" data-fee-volume>
           {volumeLine(view)}
           {view.stale && view.simulated !== true && <span className="text-fg-dim"> The last read is old: the numbers may be behind.</span>}
         </p>
@@ -85,10 +85,10 @@ export function FeeTierCard() {
       <div className="flex items-center gap-3 border-t border-line pt-3.5" data-fee-referral={referral.state}>
         <div className="min-w-0 flex-1">
           <div className="flex flex-wrap items-center gap-2">
-            <span className="text-xs font-semibold text-fg">Referral code {KERF_REFERRAL_CODE}</span>
+            <span className="text-read font-semibold text-fg">Referral code {KERF_REFERRAL_CODE}</span>
             <StatusPill status={referral.good ? "ready" : referral.state === "none" || referral.state === "paper" ? "locked" : "action"} word={referral.badge} data={{ "referral-badge": referral.state }} />
           </div>
-          <p className="mt-0.5 text-xs leading-snug text-fg-dim" data-referral-text>
+          <p className="mt-0.5 text-read leading-snug text-fg-dim" data-referral-text>
             {referral.text}
           </p>
         </div>
@@ -99,7 +99,7 @@ export function FeeTierCard() {
         )}
       </div>
       {problem && <ProblemBlock problem={problem} />}
-      <p className="text-xs leading-snug text-fg-dim" data-referral-link>
+      <p className="text-read leading-snug text-fg-dim" data-referral-link>
         Or bind it on Hyperliquid itself: <ExternalLink url={KERF_REFERRAL_URL}>{KERF_REFERRAL_URL}</ExternalLink>. {REFERRAL_PERK}
       </p>
       <Details plain id="fee-rules" label="How the fee works" className="border-t border-line pt-2" bodyClassName="space-y-1.5">

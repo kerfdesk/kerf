@@ -54,7 +54,7 @@ function AdaptiveNote(props: { coin: string; isBuy: boolean; adaptive: AdaptiveF
   const line = useStore((s) => (config && s.book && s.book.coin === props.coin ? previewLine(config, previewAdaptive(s.book, props.isBuy, config, evenGap, pace), evenSlice) : config ? previewLine(config, null, evenSlice) : ""));
   if (!config) return null;
   return (
-    <div data-adaptive-preview className="rounded-ctl border border-line bg-ink-900 px-2 py-1.5 text-2xs leading-snug text-fg-dim" title={ADAPTIVE_HELP}>
+    <div data-adaptive-preview className="rounded-ctl border border-line bg-ink-900 px-2 py-1.5 text-read leading-snug text-fg-dim" title={ADAPTIVE_HELP}>
       {line}
     </div>
   );
@@ -64,10 +64,10 @@ function Estimate(props: { preview: TwapPreview | null }) {
   const p = props.preview;
   const usd = p?.est_saved_usd ?? null;
   return (
-    <div className="num rounded-ctl border border-line bg-ink-900 px-2 py-1.5 text-2xs" title={ESTIMATE_HINT}>
+    <div className="num rounded-ctl border border-line bg-ink-900 px-2 py-1.5 text-read" title={ESTIMATE_HINT}>
       <div className="label whitespace-nowrap">Est. Savings vs Native HL TWAP</div>
-      <div className={cx("mt-0.5 whitespace-nowrap text-sm font-bold", usd == null ? "text-fg-faint" : usd >= 0 ? "text-bid" : "text-amber")}>
-        {fmtSignedUsd(usd)} {usd != null && <span className="text-2xs font-normal">({fmtSignedBps(p?.est_saved_bps, 1)})</span>}
+      <div className={cx("mt-0.5 whitespace-nowrap text-value font-bold", usd == null ? "text-fg-faint" : usd >= 0 ? "text-bid" : "text-amber")}>
+        {fmtSignedUsd(usd)} {usd != null && <span className="text-read font-normal">({fmtSignedBps(p?.est_saved_bps, 1)})</span>}
       </div>
       {p && (
         <div className="mt-0.5 text-fg-dim">
@@ -144,7 +144,7 @@ export function TwapForm(props: { coin: string; market: Market | undefined; pric
 
   return (
     <div className="space-y-2">
-      <div className="text-xs text-fg-dim" data-form-what>Post-only slices spread over a set time. What a slice leaves unfilled is worked with the next ones.</div>
+      <div className="text-read text-fg-dim" data-form-what>Post-only slices spread over a set time. What a slice leaves unfilled is worked with the next ones.</div>
       <SideSwitch isBuy={isBuy} onChange={setSide} />
       <Field label="Size" hint={size > 0 ? `~ ${fmtFixed(size, szd)} ${coin}` : undefined} error={problems.size}>
         <NumberInput value={usd} onChange={(value) => setTwapForm({ usd: value })} suffix="USD" invalid={!!problems.size} />
@@ -153,7 +153,7 @@ export function TwapForm(props: { coin: string; market: Market | undefined; pric
       <div>
         <div className="mb-1 flex items-baseline justify-between gap-2">
           <span className="label">Duration</span>
-          {problems.duration && <span className="text-2xs text-ask">{problems.duration}</span>}
+          {problems.duration && <span className="text-read text-ask">{problems.duration}</span>}
         </div>
         <div className="grid grid-cols-[1fr_88px] gap-2">
           <Segmented small value={Number(duration)} onChange={(minutes) => setTwapForm({ duration: String(minutes) })} options={DURATION_PRESETS.map(([label, value]) => ({ value, label }))} />
@@ -190,7 +190,7 @@ export function TwapForm(props: { coin: string; market: Market | undefined; pric
             <NumberInput value={maxSpread} onChange={(value) => setTwapForm({ maxSpread: value })} suffix="bps" placeholder="off" invalid={!!problems.spread} />
           </Field>
         </div>
-        {tuningProblem && <div className="text-2xs text-ask">{tuningProblem}</div>}
+        {tuningProblem && <div className="text-read text-ask">{tuningProblem}</div>}
         <Toggle checked={randomize} onChange={(value) => setTwapForm({ randomize: value })} label="Randomize" hint="+-20% timing, +-15% size" />
         <Field label={isBuy ? "Max buy price (cap)" : "Min sell price (floor)"} hint="Price Guard" error={problems.guard}>
           <PriceInput id="twap-guard" label="Price Guard" value={priceGuard} onChange={(value) => setTwapForm({ priceGuard: value })} placeholder="off" />
@@ -204,7 +204,7 @@ export function TwapForm(props: { coin: string; market: Market | undefined; pric
               </button>
             ))}
           </div>
-          <div className="mt-1 text-2xs text-fg-faint">{MODES.find((m) => m.value === mode)?.hint}</div>
+          <div className="mt-1 text-read text-fg-faint">{MODES.find((m) => m.value === mode)?.hint}</div>
         </div>
         <AdaptiveFields adaptive={adaptive} onChange={(patch) => setTwapForm({ adaptive: { ...adaptive, ...patch } })} />
         <OffsetField value={offset} onChange={(value) => setTwapForm({ offset: value })} />
@@ -236,7 +236,7 @@ function AdaptiveLast(props: { twap: TwapSnapshot }) {
   if (!twap.adaptive) return null;
   const lines = lastSliceLines(twap.adaptive, twap.adaptive_last);
   return (
-    <div data-adaptive-last className="num rounded-ctl border border-line bg-ink-900 px-2 py-1 text-2xs text-fg-dim" title={ADAPTIVE_HELP}>
+    <div data-adaptive-last className="num rounded-ctl border border-line bg-ink-900 px-2 py-1 text-read text-fg-dim" title={ADAPTIVE_HELP}>
       <div className="label">Adaptive Slice · last slice</div>
       {lines.length === 0 ? <div className="text-fg-faint">no slice released yet</div> : lines.map((line, i) => <div key={i} className={line.startsWith("raised") ? "text-amber" : undefined}>{line}</div>)}
     </div>
@@ -257,7 +257,7 @@ export function TwapCard(props: { twap: TwapSnapshot; paper: boolean }) {
       <div className="panel-hd flex-wrap gap-y-1 py-1.5">
         <span className="panel-title">Passive TWAP</span>
         <span className={cx("chip", twap.is_buy ? "border-bid/60 text-bid" : "border-ask/60 text-ask")}>{twap.is_buy ? "buy" : "sell"}</span>
-        <span className="num whitespace-nowrap text-sm font-semibold text-fg-strong">{twap.router.coins.join(" + ")}</span>
+        <span className="num whitespace-nowrap text-value font-semibold text-fg-strong">{twap.router.coins.join(" + ")}</span>
         <span className={cx("chip min-w-[76px] justify-center whitespace-nowrap", ROUTE_TONE[twap.phase] ?? "border-line text-fg-dim")}>
           {twap.phase === "working" && <span className="pulse h-1.5 w-1.5 rounded-full bg-fg-strong" />}
           {twap.phase}
@@ -266,7 +266,7 @@ export function TwapCard(props: { twap: TwapSnapshot; paper: boolean }) {
         <PlacementBadge info={placementOfTask("twap")} />
         {/* one unit, so a narrow card wraps it whole onto a second line */}
         <span className="ml-auto flex items-center gap-2">
-          <span className="num text-2xs text-fg-faint">#{twap.id}</span>
+          <span className="num text-read text-fg-faint">#{twap.id}</span>
           <button className="btn btn-ghost w-7 shrink-0 px-0" onClick={toggle} title={open ? "Collapse" : "Expand"} aria-expanded={open}>
             {open ? "−" : "+"}
           </button>
@@ -289,7 +289,7 @@ export function TwapCard(props: { twap: TwapSnapshot; paper: boolean }) {
 
       {/* folded: what it has filled, where its schedule is and what it waits for, on one line */}
       {!open && (
-        <div className="num flex flex-wrap items-baseline gap-x-4 gap-y-0.5 px-3 py-1 text-2xs text-fg-dim" data-twap-strip>
+        <div className="num flex flex-wrap items-baseline gap-x-4 gap-y-0.5 px-3 py-1 text-read text-fg-dim" data-twap-strip>
           <span>
             filled{" "}
             <span className="text-fg">
@@ -323,7 +323,7 @@ export function TwapCard(props: { twap: TwapSnapshot; paper: boolean }) {
         <div className="task-grid grid grid-cols-[minmax(0,5fr)_minmax(0,6fr)] gap-3 p-3">
           <div className="space-y-2">
             <Saved savings={twap.savings} />
-            <div className="num grid grid-cols-2 gap-x-3 gap-y-0.5 text-2xs text-fg-dim">
+            <div className="num grid grid-cols-2 gap-x-3 gap-y-0.5 text-read text-fg-dim">
               <span>
                 filled{" "}
                 <span className="text-fg">
@@ -385,7 +385,7 @@ export function TwapCard(props: { twap: TwapSnapshot; paper: boolean }) {
             </div>
             <AdaptiveLast twap={twap} />
             {twap.router.split && <VenueRows router={twap.router} szd={szd} />}
-            {twap.reason && <div className={cx("whitespace-pre-line text-xs", twap.outcome === "failed" ? "text-ask" : "text-fg-dim")}>{explain(twap.reason)}</div>}
+            {twap.reason && <div className={cx("whitespace-pre-line text-read", twap.outcome === "failed" ? "text-ask" : "text-fg-dim")}>{explain(twap.reason)}</div>}
             <ErrorLine message={error} />
           </div>
           <div className="rounded-ctl border border-line bg-ink-900">

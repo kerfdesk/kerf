@@ -18,6 +18,7 @@ import {
 } from "./layouts.ts";
 import { isCockpitChoice, type CockpitChoice } from "./cockpit.ts";
 import { DEFAULT_RISK_USD, DEFAULT_STOP_PCT, isIntentFilter, type IntentFilter } from "./xray.ts";
+import { DEFAULT_GROUPING, isTapeGrouping, type TapeGrouping } from "./tape.ts";
 import type { CandleInterval } from "./types";
 
 const isText = (value: string): value is string => typeof value === "string";
@@ -36,12 +37,16 @@ export const domViewPref = createPref<DomView>("kerf.domView", "book", isDomView
 export const MARKET_TAB_KEY = "kerf.market.tab";
 export const marketTabPref = createPref<MarketTab>(MARKET_TAB_KEY, "hip3", isMarketTab);
 /** X-Ray in the order book card: the tape of large orders or the wallets. */
-export const xrayViewPref = createPref<"tape" | "wallets">("kerf.xray.view", "tape", (value): value is "tape" | "wallets" => value === "tape" || value === "wallets");
+export type XrayView = "tape" | "wallets" | "top";
+export const xrayViewPref = createPref<XrayView>("kerf.xray.view", "tape", (value): value is XrayView => value === "tape" || value === "wallets" || value === "top");
 /** What the X-Ray tape shows besides its size and whales-only choice (a versioned JSON in src/xrayTape.ts): the kind of order. */
 export const xrayIntentPref = createPref<IntentFilter>("kerf.xray.intent", "all", (value): value is IntentFilter => isIntentFilter(value));
 /** What Mirror and Fade risk, in dollars, and how far from the price their exchange stop is, in percent. */
 export const xrayRiskPref = createPref<string>("kerf.xray.riskUsd", String(DEFAULT_RISK_USD), isText);
 export const xrayStopPref = createPref<string>("kerf.xray.stopPct", String(DEFAULT_STOP_PCT), isText);
+
+/** The tape's rows: one per print, or one per aggressor and moment (see `TapeGrouping` in src/tape.ts). */
+export const tapeGroupingPref = createPref<TapeGrouping>("kerf.tape.grouping", DEFAULT_GROUPING, isTapeGrouping);
 
 // the size from which a print counts as a whale (empty: the tape shows every print and the Whale VWAP counts from $25k): the tape's minimum and the chart's Whale VWAP share it
 export const whaleMinUsdPref = createPref<string>("kerf.whale.minUsd", "", isText);

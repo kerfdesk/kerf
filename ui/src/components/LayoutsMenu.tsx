@@ -10,7 +10,7 @@ import { useBindings } from "../hotkeyBindings";
 import { layoutsButtonTitle } from "../keyTitles";
 import { isLabsPreset, useLabs } from "../labs";
 import { hotkeyLetter } from "../hotkeys";
-import { applyNamed, applyPreset, closeLayoutsMenu, layoutsMenu, loadLayouts, removeSaved, saveCurrent, savedLayouts, toggleLayoutsMenu, currentLayout } from "../layoutStore";
+import { applyNamed, applyPreset, closeLayoutsMenu, layoutsMenu, loadLayouts, openExport, pendingImport, readImportFile, removeSaved, saveCurrent, savedLayouts, toggleLayoutsMenu, currentLayout } from "../layoutStore";
 import { findSaved, nameProblem, PRESETS, saveProblem } from "../layouts";
 import { toastError } from "../toast";
 import { applyWorkspace, BUILT_IN, openLayoutsManager, reservedProblem, resetWorkspace, shownName, workspaceCell } from "../workspace";
@@ -50,6 +50,7 @@ function Popover(props: { anchor: HTMLElement | null }) {
   const [asking, setAsking] = useState<{ kind: "replace" | "remove"; name: string } | null>(null);
   const root = useRef<HTMLDivElement>(null);
   const field = useRef<HTMLInputElement>(null);
+  const picker = useRef<HTMLInputElement>(null);
   const [at, setAt] = useState<{ top: number; right: number } | null>(null);
   const current = workspaceCell.use();
   const labs = useLabs();
@@ -148,7 +149,7 @@ function Popover(props: { anchor: HTMLElement | null }) {
           >
             <input
               ref={field}
-              className={cx("field py-1 text-xs", problem && "field-bad")}
+              className={cx("field text-read", problem && "field-bad")}
               value={name}
               maxLength={80}
               placeholder="Name"
@@ -161,12 +162,12 @@ function Popover(props: { anchor: HTMLElement | null }) {
                 setError("");
               }}
             />
-            <button type="submit" className="btn btn-strong shrink-0 px-2 py-1 text-xs" title={problem ?? (exists ? "A layout of this name is saved: it asks before replacing it" : "Save the tab, the charts, the panels and the market as they are now")}>
+            <button type="submit" className="btn btn-strong shrink-0 px-2 text-read" title={problem ?? (exists ? "A layout of this name is saved: it asks before replacing it" : "Save the tab, the charts, the panels and the market as they are now")}>
               {exists ? "Replace" : "Save"}
             </button>
           </form>
-          {(error || problem) && <div className="mt-1.5">{error ? <ErrorLine message={error} /> : <div className="text-2xs text-ask">{problem}</div>}</div>}
-          <div className="mt-1 text-2xs text-fg-dim">The workspace and its panels, the charts, bottom panel, market list, order book and market.</div>
+          {(error || problem) && <div className="mt-1.5">{error ? <ErrorLine message={error} /> : <div className="text-read text-ask">{problem}</div>}</div>}
+          <div className="mt-1 text-read text-fg-dim">The workspace and its panels, the charts, bottom panel, market list, order book and market.</div>
         </div>
         <div className="shrink-0 border-b border-line px-1 py-1.5">
           <div className="label px-2 pb-1">Workspaces</div>
@@ -190,21 +191,21 @@ function Popover(props: { anchor: HTMLElement | null }) {
                   {on ? "✓ " : ""}
                   {entry.name}
                 </span>
-                <span className="min-w-0 truncate text-2xs text-fg-faint">{MENU_BRIEF[entry.name] ?? entry.hint}</span>
+                <span className="min-w-0 truncate text-read text-fg-faint">{MENU_BRIEF[entry.name] ?? entry.hint}</span>
               </button>
             );
           })}
         </div>
         <div className="flex min-h-[64px] shrink flex-col border-b border-line px-1 py-1.5">
           <div className="label shrink-0 px-2 pb-1">Saved · {list.items.length}</div>
-          {list.items.length === 0 && <div className="px-2 pb-1 text-xs text-fg-dim">{list.loaded ? "No saved layouts yet." : "Loading the saved layouts..."}</div>}
+          {list.items.length === 0 && <div className="px-2 pb-1 text-read text-fg-dim">{list.loaded ? "No saved layouts yet." : "Loading the saved layouts..."}</div>}
           <div className="min-h-0 max-h-[170px] overflow-y-auto">
             {list.items.map((item) => (
               <div key={item.name} className="group flex items-center gap-1 px-1 hover:bg-ink-700" data-layout-row={item.name}>
                 <button
                   type="button"
                   role="menuitem"
-                  className="min-w-0 flex-1 truncate rounded-ctl px-1 py-1 text-left text-xs text-fg outline-none focus-visible:shadow-[inset_0_0_0_1px_#38bdf8]"
+                  className="min-w-0 flex-1 truncate rounded-ctl px-1 py-1 text-left text-read text-fg focus-visible:-outline-offset-2"
                   title={`Apply "${item.name}" (saved ${new Date(item.saved_ms).toLocaleString("en-US")})`}
                   onClick={() => {
                     closeLayoutsMenu();
@@ -213,10 +214,10 @@ function Popover(props: { anchor: HTMLElement | null }) {
                 >
                   {item.name}
                 </button>
-                <button type="button" role="menuitem" className="btn btn-ghost shrink-0 px-1.5 py-0 text-2xs" title={`Replace "${item.name}" with the page as it is now`} onClick={() => setAsking({ kind: "replace", name: item.name })}>
+                <button type="button" role="menuitem" className="btn btn-sm btn-ghost shrink-0 px-1.5 text-read" title={`Replace "${item.name}" with the page as it is now`} onClick={() => setAsking({ kind: "replace", name: item.name })}>
                   Replace
                 </button>
-                <button type="button" role="menuitem" className="btn btn-ghost shrink-0 px-1.5 py-0 text-2xs" title={`Remove "${item.name}"`} onClick={() => setAsking({ kind: "remove", name: item.name })}>
+                <button type="button" role="menuitem" className="btn btn-sm btn-ghost shrink-0 px-1.5 text-read" title={`Remove "${item.name}"`} onClick={() => setAsking({ kind: "remove", name: item.name })}>
                   Remove
                 </button>
               </div>
@@ -239,15 +240,52 @@ function Popover(props: { anchor: HTMLElement | null }) {
               }}
             >
               <span className="text-fg">{preset.name}</span>
-              <span className="min-w-0 truncate text-2xs text-fg-faint">{MENU_BRIEF[preset.name] ?? preset.hint}</span>
+              <span className="min-w-0 truncate text-read text-fg-faint">{MENU_BRIEF[preset.name] ?? preset.hint}</span>
             </button>
           ))}
+        </div>
+        <div className="flex shrink-0 flex-wrap items-center gap-1.5 border-b border-line px-2 py-1.5">
+          <button
+            type="button"
+            role="menuitem"
+            className="btn btn-sm px-2 text-read"
+            data-layouts-export
+            title="Make a layouts file of this screen or of saved layouts, to keep or to post: the arrangement only, never an account or a balance"
+            onClick={() => {
+              closeLayoutsMenu();
+              openExport({ screen: true, names: [] });
+            }}
+          >
+            Export layouts...
+          </button>
+          <button type="button" role="menuitem" className="btn btn-sm px-2 text-read" data-layouts-import title="Read a layouts file (JSON) from KERF: you see what is in it before anything is saved" onClick={() => picker.current?.click()}>
+            Import layouts...
+          </button>
+          <input
+            ref={picker}
+            type="file"
+            accept=".json,application/json"
+            className="hidden"
+            aria-label="Layouts file"
+            data-layouts-file
+            tabIndex={-1}
+            onChange={(event) => {
+              const file = event.target.files?.[0];
+              event.target.value = "";
+              if (!file) return;
+              void readImportFile(file).then((read) => {
+                pendingImport.set({ fileName: file.name, read });
+                closeLayoutsMenu();
+                openLayoutsManager();
+              });
+            }}
+          />
         </div>
         <div className="flex shrink-0 items-center gap-1.5 px-2 py-1.5">
           <button
             type="button"
             role="menuitem"
-            className="btn px-2 py-0.5 text-2xs"
+            className="btn btn-sm px-2 text-read"
             data-layouts-manage
             title="Rename, duplicate, delete, export and import layouts"
             onClick={() => {
@@ -260,7 +298,7 @@ function Popover(props: { anchor: HTMLElement | null }) {
           <button
             type="button"
             role="menuitem"
-            className="btn px-2 py-0.5 text-2xs"
+            className="btn btn-sm px-2 text-read"
             data-layouts-reset
             title="Back to CLASSIC, the fixed page (asks first); saved layouts stay"
             onClick={() => {
@@ -313,7 +351,7 @@ export function LayoutsMenu() {
         aria-haspopup="menu"
         aria-expanded={open}
         data-layouts-button
-        className={cx("btn px-2 py-0.5 text-2xs", open && "btn-strong")}
+        className={cx("btn btn-sm px-2 text-read", open && "btn-strong")}
         title={layoutsButtonTitle(bindings)}
         onClick={toggleLayoutsMenu}
       >

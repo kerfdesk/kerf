@@ -8,6 +8,8 @@ export default defineConfig({
     outDir: "dist",
     emptyOutDir: true,
     sourcemap: false,
+    // a font is never inlined as a data: URI (the page's font-src is 'self'): the shipped faces (src/fonts.css) are files of assets/
+    assetsInlineLimit: (file: string) => (file.endsWith(".woff2") ? false : undefined),
     // the desk's own code is one file: 1100 kB with the rules, the MCP panel, the cockpit modes, the links and the import, 1394 kB with
     // the free workspace, Setup in five tabs, the Whale Dossier, Tilt Guard and the chart's navigation. It grew by many parts, not one:
     // the components are 58% of it and the largest single module (the chart) is 47 kB of source. Setup (about 170 kB with the
@@ -25,7 +27,11 @@ export default defineConfig({
     // the R:R box's one sizing object with the defaults that fit the account, the folded task line, and the sandbox's shield and link
     // simulation (it is in the same file, because /demo is this desk on a simulated core). About 3900 lines of source were added in
     // 60 files. The limit has about 11% of room over the size now.
-    chunkSizeWarningLimit: 2100,
+    // 2166 kB with v1.2.3, again many parts and no single one: the proposals (notices, the tab, the review and its limits), the Agent
+    // Scorecard, Connect your AI, strategies that propose, the theme (tokens, six palettes, Appearance, the contrast rules), share
+    // mode with its net over the page and the canvases, layout files with their review, the TAPE by aggressor and the recording
+    // block, and the same again for the simulated core, which is in the same file. The limit has about 10% of room over the size now.
+    chunkSizeWarningLimit: 2400,
     // the libraries apart from the desk's own code: each file stays under the limit, and a new
     // build of the desk leaves the libraries' files (and their cache) as they were
     rollupOptions: {

@@ -184,7 +184,7 @@ order ever fill without the fee:
    cancel + new `order` (which carries the code), for itself and for every later chase.
 2. `RepriceMode::CancelReplace` costs two requests instead of one.
 
-First thing to check on a funded testnet account: `kerf verify-builder --network testnet` (README,
+First thing to check on a funded testnet account: `kerf verify-builder --network testnet` ([getting-started.md](getting-started.md#live-on-testnet),
 "Live on testnet"). It re-prices a builder-coded order with `batchModify`, gets the modified order
 filled (passively if possible, otherwise with one more `batchModify` using `always_place` into an
 IOC, section 3.4) and compares its `builderFee` with a control fill of a plain `order`.
@@ -442,6 +442,10 @@ paper exchange answers batches the same way (unit-tested). `doctor` (2026-11-21)
 recovered our signer from a three-order post-only `order` with client ids and a builder code, from
 a reduce-only post-only take-profit, and from a three-element `cancel`.
 
+A price or a size that is zero, missing, not a number or out of range never reaches `sign_action`: `Core::exec`
+refuses it before anything is signed (`KERF order check: <market> - the price is 0 ... nothing was sent`, naming
+the order of a batch), and `sign_action_expiring` in `hl-core` refuses the same for any other caller.
+
 ### 3.7 Exchange-side stops: trigger orders and `cancelByCloid` - **[doc]**, signature format verified **[live]**
 
 A stop-loss that lives on Hyperliquid is an ordinary `order` whose type is a trigger:
@@ -470,7 +474,9 @@ distance from the average entry. Later fills (debounced 1 s) place a resized sto
 the old one only once the new one rests, so the position is never unprotected; a rejected
 replacement keeps the old stop; when the position is gone (stop or take-profit fired, closed by
 hand, flattened) every leg is canceled. A cancel that is refused or unanswered is sent again, and a
-leg found missing at a re-sync is placed again. Set SL in the positions table does the same for a
+leg found missing at a re-sync is placed again. A cancel answered "never placed" is not believed
+while the placement of that leg is still on its way, or while a retry cancel is due: a cancel can
+overtake its own placement, and the retry decides. Set SL in the positions table does the same for a
 position held already and then follows the account's position. Stops are not canceled when a task
 is stopped, when KERF exits or by CANCEL ALL: protecting the position is their purpose.
 
@@ -888,17 +894,32 @@ stale data, the $10 minimum), a close through the positions table's, a cancel th
 `/api/cancel-market`'s. `fuzz_rule_limits_hold` drives random rules over random facts and checks
 that no limit is ever passed.
 
-### 3.19 The MCP server - read-only
+### 3.19 The MCP server: reads, and proposals a person confirms
 
 JSON-RPC 2.0 over `POST /mcp` (protocol versions 2025-06-18, 2025-03-26, 2024-11-05; the client's
-when spoken, else the newest), one JSON answer per request, no server-sent stream. Tools:
+when spoken, else the newest), one JSON answer per request, no server-sent stream (`GET` and
+`DELETE` answer 405). The route is outside the browser session: it takes the bearer token of
+`kerf-mcp.token`. Tools (eleven):
 `get_market_microstructure` (follows an unfollowed market for 10 minutes, at most four),
 `get_orderflow_profile` (the recording: delta by minute, POC and 70 % value area, the open interest
-profile, coverage), `get_whale_activity`, `analyze_trade_journal`, `get_portfolio_risk`, and
-`run_script_backtest` only with `--mcp-allow-backtest` and read-only off. Every tool's schema is
-closed (`additionalProperties: false`), answers are cut to 256 KiB, every call is audited. A tool
-that ran and failed answers `isError: true` with the reason; an unknown tool or a tool not offered
-answers JSON-RPC error -32602.
+profile, coverage), `get_whale_activity`, `analyze_trade_journal`, `get_portfolio_risk`,
+`run_script_backtest` only with `--mcp-allow-backtest` and read-only off, and, only with read-only
+off, `propose_order`, `get_proposals` and `get_agent_scorecard` (3.29), and, with read-only off and the
+switch "May propose themes and layouts" on (it is on unless a person switched it off), `propose_theme` and
+`propose_layout` (3.32). No tool places, changes or
+cancels an order: an agent can only propose, and a person confirms on the desk's own page, which
+no MCP token reaches. Every tool's schema is closed (`additionalProperties: false`), answers are cut to
+256 KiB, every call is audited. A tool that ran and failed answers `isError: true` with the reason
+(a refusal of `propose_order` is `<code>: <words>`); an unknown tool or a tool not offered answers
+JSON-RPC error -32602.
+
+Sessions. `initialize` answers an `Mcp-Session-Id` header (a random 128-bit hex id) and the client
+sends it back on every later request; a request is attributed to the name (`clientInfo.name`,
+cleaned, at most 40 characters) its session gave, never to whoever initialized last. An id the
+desk does not know (never made, idle for 6 hours, evicted: the desk keeps the 64 most recently used,
+or the desk was restarted) answers HTTP 404 and the client initializes again. A request with no
+session id is still served, as `unknown (no session)`. `kerf --mcp` is one client, one session: it
+opens a new one by itself on a 404.
 
 ### 3.20 Imported bars
 
@@ -1073,7 +1094,7 @@ only prints it: `state.shield` (the same object in `rules.shield`) =
 `{"state", "label", "reason", "rules_on", "rules_armed", "paused_by", "degraded", "leaders"}`.
 An Anti-Snipe rule is an enabled rule with a `reference_move` trigger and a `cancel_makers` or a
 `pause_smart_maker` action. The first of these that holds is the state: `no_feeds`
-(`Shield NO FEEDS`: the read-only market feeds are off), `off` (`Shield OFF`: no such rule is
+(`Shield BOOK ONLY`: the read-only market feeds are off), `off` (`Shield OFF`: no such rule is
 enabled), `paused` (`Shield PAUSED`: the rule book is paused - CANCEL ALL, FLATTEN ALL, the dead
 man's switch, a rule, a person; `paused_by` says who, and `POST /api/rules/pause
 {"paused": false}` resumes), `dry` (`Shield DRY (alerts only)`: no enabled rule is armed for a
@@ -1106,6 +1127,398 @@ three times at most, reduce-only and without a builder code like the first.
 `state.price_corridor` =
 `{"band_pct", "drift_pct", "clamped", "resent", "narrowed": [{"coin", ...}]}`.
 
+### 3.29 Agent proposals and the Agent Scorecard - KERF's own queue, no request of its own to Hyperliquid
+
+An agent (MCP `propose_order`) or a KERF Script strategy started in Propose mode (`POST
+/api/script/strategy/start` with `"mode": "propose"`) can only put a proposal in the desk's queue.
+Nothing is sent to Hyperliquid until a person confirms it through the desk page's session; the
+confirm runs the request of the order form for the method, so every guard of a click applies
+(3.6, 3.7, the HIP-3 Guard, stale data, Tilt Guard 3.22, the $10 minimum, the spot guards, PAUSE
+BOTS). A proposal leaves the queue once, as `executed` (the desk started the order or task),
+`failed` (a guard refused the confirm), `rejected`, `expired`, or `cancelled` (PAUSE BOTS, CANCEL
+ALL, FLATTEN ALL, the desk stopping, or the desk having died while it waited).
+
+Methods: `smart_maker` (the order form's Smart Maker, with an optional `stop_price` that becomes the
+exchange stop of what fills; on a perp only), `limit` (a post-only order at `limit_price`, the 1-click
+path: refused while 1-click is locked) and `chase_exit` (a reduce-only passive close of `size_usd` of
+the position; `side` is the closing side). There is no market method. A `chase_exit` is held to
+neither dollar limit and is capped to the position.
+
+Limits, in `kerf-proposals.json` and changed only by `POST /api/proposals/settings` from the desk page:
+`max_usd_per_proposal` 100 (10 to 100000), `max_usd_per_hour` 500 (10 to 1000000, not below the
+first; the sum of every proposal of the last 60 minutes that was not rejected), `max_pending` 10 (1 to
+50), `double_confirm_usd` (1 to 1000000; none = half the per-proposal limit; a size above it needs
+`{"double": true}` on the confirm), `auto_confirm_paper` (false) and `ttl_default_s` (45, 5 to 300). One
+waiting proposal per agent and market. A refusal names the limit (`limit_per_proposal`,
+`limit_per_hour`, `limit_pending`, `limit_one_per_market`) and its value.
+
+Auto-confirm is PAPER only. `proposals_propose` confirms at once only when `auto_confirm_paper` is on and
+the core's mode is PAPER, and `proposals_confirm` refuses `auto_paper` again when it is not: a LIVE desk
+with the setting on leaves every proposal pending for a person.
+
+The kill switches hold the queue. CANCEL ALL and FLATTEN ALL cancel what waits and put the bots on
+PAUSE BOTS with reason `kill_switch` when the automation API is on or an agent may propose (MCP on,
+read-only off); a new proposal is then refused `bots_paused` until RESUME BOTS. While a FLATTEN ALL run is
+closing positions a confirm is refused `flattening` and a proposal that would be confirmed at once is not
+taken.
+
+Routes (all behind the browser session, `x-kerf-connection` view-only windows may read and reject but not
+confirm or change the settings; no token of the MCP server, the automation API or the webhook reaches
+them):
+
+| route | body | answer |
+| --- | --- | --- |
+| `GET /api/proposals?finished=N` | | `state.proposals` with `finished` up to N (default 50, at most 300) |
+| `POST /api/proposals/<id>/confirm` | `{"double"?: true}` | the proposal, `executed`; 404 `not_found`, 410 `expired`, 409 `not_pending`, `double_confirm_required`, `refused` (a guard refused: it is `failed` now), `bots_paused`, `flattening`, `view_only`, `shutting_down` |
+| `POST /api/proposals/<id>/reject` | `{}` | the proposal, `rejected`; 404, 409 `not_pending`; also rejects a theme or layout proposal (3.32) |
+| `POST /api/proposals/settings` | any of the six settings above | the settings; 400 names the bad key and nothing changes |
+| `GET /api/proposals/scorecard?range=session\|24h\|7d\|all&mode=paper\|live` | | the Agent Scorecard (below); defaults 7d and the desk's own mode |
+
+`state.proposals`, in every state push: `{"pending": [...], "finished": [...last 20], "finished_total",
+"seq", "mode", "auto_confirm_active", "bots_paused", "settings", "used": {"hour_usd", "pending"}, "ttl":
+{"default_s", "min_s", "max_s"}, "note"}`. A proposal carries `id` (`pr-` and 8 hex digits), `source`
+(`mcp` or `script`), `client` (the agent's cleaned name, at most 40 characters), `label` (`mcp:<name>` or
+`script:<name>`), `coin`, `side`, `size_usd`, `method`, `limit_px`, `stop_px`, `reason` (the agent's words,
+control characters stripped, at most 280 characters: untrusted, show as text), `ttl_s`, `created_ms`,
+`expires_ms`, `status`, `status_reason`, `decided_ms`, `decided_by` (`desk` or `auto_paper`), `estimate`
+(mid, fee and slippage of the method), `warnings`, `execution` (`task_id` or `cloid`) and `fills`.
+
+Audit. Every call of `propose_order` and every outcome is a row of `kerf-mcp-audit.jsonl`:
+`proposal/created`, `/confirmed` (the yes, written before the outcome), `/executed`, `/failed`,
+`/rejected`, `/expired`, `/cancelled`, `/settings`; the Execution Log has a `proposal` row for each. The rows of a theme or
+layout proposal are `proposal/created`, `/applied`, `/refused`, `/rejected`, `/expired`, `/cancelled` and `/undone`, with the tool
+`propose_theme` or `propose_layout` (3.32).
+
+Files next to the config: `kerf-proposals.json` (the limits), `kerf-proposals-log.json` (the last 300
+finished proposals with their fills, and the last 500 proposals a limit refused), and
+`kerf-proposals-pending-<pid>-<core>.json` (what waits, written when the queue changes and removed when
+it is empty): a desk that was killed leaves it, and the next start finishes each proposal in it as
+`cancelled` ("cancelled: the desk stopped before it was decided"); it never goes back into the queue.
+
+Agent Scorecard (`agent_scorecard.rs`): one card for each agent (`source` and `client`) per mode and range;
+PAPER and LIVE are never added. `rows[]` has `counts` (proposed, pending, confirmed_desk, confirmed_auto,
+executed, failed, rejected, expired, cancelled, refused_limits), `confirm_ms` and `reject_ms` (`n`,
+`median_ms`, `p90_ms`), `executed` (proposals, fill ratio, `volume_usd`, `fees_usd`, `realized_usd`,
+`pnl_usd`, `open` with `usd_at_entry`, `mark_usd`, `closed_elsewhere_usd`, `closed_by_own_exit_usd`,
+`net_usd`, markouts at 5 s and 30 s, slippage against the mid and against a limit price) and `shadow` (the
+proposed size valued at the mid 30 s and 5 min after a decision that did not run it, without fees or
+slippage). A number that cannot be known is `null`, never zero. Only the fills of the order a proposal
+started and its exchange stop are attributed, by the task of this session (engine ids restart) or, for a
+`limit`, by its client order id. The same cards are `agents` in `GET /api/ext/v1/scorecard` (read scope; for
+the desk's mode, over `session`, `24h`, `7d` and `all`), and `get_agent_scorecard` returns the caller's own row.
+
+### 3.30 `expiresAfter` on ordinary placements - **[doc]** + the mock exchange, the exchange's refusal wording **[open]**
+
+An action can be signed with an `expiresAfter` (a time in milliseconds): the exchange refuses it when it
+arrives later. What Hyperliquid's documentation says of it (exchange endpoint, "Expires After",
+https://hyperliquid.gitbook.io/hyperliquid-docs/for-developers/api/exchange-endpoint, read 2026-12-11): "Some actions
+support an optional field `expiresAfter` which is a timestamp in milliseconds after which the action will be rejected.
+User-signed actions such as Core USDC transfer do not support the `expiresAfter` field. Note that actions consume 5x
+the usual address-based rate limit when canceled due to a stale `expiresAfter` field." So a refusal for it costs five
+times the usual of the address-based limit, the one that allows one request per USDC traded since the address began,
+after a first buffer of 10,000 (rate limits page, .../rate-limits-and-user-limits, which does not mention
+`expiresAfter` itself). The documentation does not say what the exchange answers, or whether the cost is counted per
+order of a batch; the mock exchange counts per order. KERF signs one on LIVE placements that are worth nothing once late, and on nothing else.
+Decided in one function (`core_expiry.rs::expiry_of`): a ticket's limit or market order, a Smart Maker's
+quote and modify, a ladder rung, a split, TWAP or iceberg slice, a conditional entry and a copy that opens
+carry `exchange time + expires_after_s` (`kerf.toml`, 30; 0 turns it off). Cancels (CANCEL ALL too), exchange
+stops and take-profits, every reduce-only order, any order that reduces the position it meets, a spot sell,
+FLATTEN ALL and the guard's closes, a pair's or a carry's legs, a reverse, a re-sync's cleanup, leverage and
+margin updates, the dead man's switch and the referral carry none. The body omits `expiresAfter` when there is
+none. The exchange's time is this machine's clock plus the offset measured from the `time` of the book
+frames (the newest of the last 20 s); with no frame for 15 s, or a difference above 5 s, no expiry is sent.
+A refusal that says "expire" or "stale" (and not "agent" or "wallet") is shown as `KERF expiry: ...` and is
+not sent again by the desk; two in a row switch the expiry off for the session. Hyperliquid does
+not document the words of that refusal; the acceptance run of v1.2.3 saw `Action already expired` (HTTP 200,
+`status: err`) for a cancel signed with an expiry in the past, which the rule above matches. `state.expires_after`:
+`{"seconds", "on", "stopped", "offset_ms", "sent", "refused"}` (`on` is true in LIVE only). In that run the
+exchange took a post-only order, a Smart Maker re-price and a market order that carried the expiry.
+The signing is checked against an independent computation of the msgpack and the hash with `expiresAfter`
+(`hl-core/src/testdata/expires_after_vector.mjs`); the official SDK's tests have no vector for it.
+
+### 3.31 Top traders: the leaderboard's best by profit, and their positions - **[doc]** `clearinghouseState` + **[live]** the file, opt-in
+
+The ranking comes from a file that is **not part of Hyperliquid's documented API**: `GET
+https://stats-data.hyperliquid.xyz/Mainnet/leaderboard` (a static file behind a CDN: no API weight, no
+authentication, `ETag` and `Last-Modified`, no compression, 304 for a conditional request). **[live]**
+2026-12-11: 39,042,296 bytes, 40,163+ rows, made once an hour at about :55. Its shape, as KERF reads it:
+`{"leaderboardRows": [{"ethAddress": "0x...", "accountValue": "56918364.17", "windowPerformances":
+[["day", {"pnl": "382677.52", "roi": "0.0070501507", "vlm": "1046120688.73"}], ["week", ...], ["month", ...],
+["allTime", ...]], "prize": 0, "displayName": null}, ...]}`; numbers are strings (numbers are accepted too),
+`roi` is a ratio, `displayName` is set by the account itself (1,269 of 40,163; some are e-mail addresses,
+which KERF drops), the rows are in no useful order. Unknown fields and windows are ignored. KERF relies on
+`leaderboardRows`, `ethAddress`, `accountValue` and, per window, `pnl`, `roi` and `vlm`; it does not rely on
+anything else. A body that is not JSON, ends early, has no `leaderboardRows` list, is larger than 80 MiB or
+takes longer than 150 s, or in which more than one row in twenty does not read (given up on after 200 rows
+if half of them do not) gives **no data** with the reason, never a guess; the previous ranking is kept up to 6
+hours, marked `stale`.
+
+Opt-in: off until the switch is on (`top_traders` in `kerf.toml`, `POST /api/top-traders/switch` with
+`"consent": true`, or `--allow-top-traders`); the host is behind `check_leaderboard_url` (section 7). Mainnet only.
+
+**Ranking.** The file is asked for every 20 minutes as a conditional request (`If-None-Match`,
+`If-Modified-Since`; 304 costs a few hundred bytes), and again 2, 4, 8, ... 60 minutes after a failure. Per
+window the 50 accounts with the best profit are kept, among those with a profit in the window, an account value
+of at least $10,000 and some volume in the last month. The desk follows the first `count` (1 to 50, default 20)
+of the chosen `window` (`day`, `week` (default), `month`, `all_time`).
+
+**Positions and the budget.** `clearinghouseState` of the validator dex (weight 2) for one trader at a time,
+one read at most every 3 seconds: 20 reads and **40 weight a minute at the most, whatever the number of
+traders**; each trader is read once in `max(60 s, 3 s x count)` (20 traders once a minute = 40 weight; 50 once in
+150 s = 40 weight). HIP-3 dexes are not read (one more read per dex and trader). Every read goes through the
+desk's client, so the process-wide request meter (`state.rate_guard.ip_429.weight_60s`, `by_kind`) counts it;
+a read waits while that meter plus 2 would pass 800 (`IP_SOFT_CEILING`), for 60 s after any HTTP 429 of the
+desk's own requests, 1 s while the rate guard backs off, and 30 s (doubling to 10 minutes) after a 429 of its
+own. A read that fails is tried again after 30 s (doubling). The first read of a trader is a baseline: it
+raises no event.
+
+**Events.** Between two reads of one trader a position that appeared (`opened`), grew (`increased`), shrank
+(`reduced`), is gone (`closed`) or changed side (`flipped`) is an event if it moved at least $1,000 and, for
+`increased` / `reduced`, 2 % of the position. Alerts of the X-Ray kind (`AlertLevel::Info`, the execution log
+row `xray`, the signal sound only for the market on screen): `#3 BobbyBigSize opened LONG BTC 12.4 at 47,100`
+(the name, else the short address; the price is the entry for an opened or flipped position, otherwise the mark
+of the read). At most 6 a minute and 20 in ten minutes, 3 a minute per trader, one a minute per trader and market, none for a change
+found after more than 10 minutes without a read; what the limits leave out is counted and said once in 5
+minutes as one line. Every event is listed whether it was announced or not (`alert` says which).
+
+**Live fills (WebSocket), and what the exchange documents of them.** Polling sees a change up to a minute late,
+as the difference of two reads. For a few of the followed traders (4 by default, at most 8 by a setting that warns) the desk also follows their fills as they
+are made, over the `userFills` subscription of Hyperliquid's WebSocket API; the poll goes on for all of them and
+confirms what the stream said. Quoted from Hyperliquid's documentation (read 2026-12-11):
+
+- Subscriptions (https://hyperliquid.gitbook.io/hyperliquid-docs/for-developers/api/websocket/subscriptions):
+  "`userFills`: Subscription message: `{ "type": "userFills", "user": "<address>" }`", "Optional parameter:
+  `aggregateByTime: bool`" (not used), "Data format: `WsUserFills`" - `{ isSnapshot?: boolean; user: string;
+  fills: Array<WsFill> }`, a `WsFill` carrying `coin`, `px`, `sz`, `side`, `time`, "`startPosition: string`",
+  "`dir: string; // used for frontend display`", `closedPnl`, `hash`, `oid`, `crossed`, `fee`, "`tid: number; //
+  unique trade id`", an optional `liquidation`. The message names the address and nothing else: the page documents
+  no signature or key for any subscription, and "To subscribe to the account data associated with a master or
+  sub-account, you must pass in the actual address of that account. A common pitfall is to use an agent wallet's
+  address which leads to an empty result." `userEvents` (`channel: "user"`) carries fills too, but with funding,
+  liquidations and cancels in the same union; `userFills` is the fills alone and is what is used.
+- Snapshots: "The subscription ack provides a snapshot of previous data for time series data (e.g. user fills).
+  These snapshot messages are tagged with `isSnapshot: true` and can be ignored if the previous messages were
+  already processed." and "For the streaming user endpoints such as `WsUserFills`,`WsUserFundings` the first message
+  has `isSnapshot: true` and the following streaming updates have `isSnapshot: false`." (the field may also be
+  absent on a streaming message: KERF reads absent as false).
+- Rate limits and user limits (https://hyperliquid.gitbook.io/hyperliquid-docs/for-developers/api/rate-limits-and-user-limits):
+  "The following rate limits apply per IP address:" ... "Maximum of 10 websocket connections", "Maximum of 30 new
+  websocket connections per minute", "Maximum of 1000 websocket subscriptions", "**Maximum of 10 unique users across
+  user-specific websocket subscriptions**", "Maximum of 2000 messages sent to Hyperliquid per minute across all
+  websocket connections". The REST limits (1,200 weight a minute, 2 for `clearinghouseState`) are unchanged by
+  streams: a subscription costs no request weight.
+- Websocket (https://hyperliquid.gitbook.io/hyperliquid-docs/for-developers/api/websocket): "Important: all
+  automated users should handle disconnects from the server side and gracefully reconnect. Disconnection from API
+  servers may happen periodically and without announcement. Missed data during the reconnect will be present in the
+  snapshot ack on reconnect." Timeouts and heartbeats (.../websocket/timeouts-and-heartbeats): "The server will
+  close any connection if it hasn't sent a message to it in the last 60 seconds", answered by the desk's ping every
+  2 seconds.
+
+The exchange does not document what it answers to the eleventh unique user. The desk takes any `error` frame after
+a subscription for a refusal (the mock exchange of the tests words one as `Cannot track more than 10 total users`;
+that wording is a guess, the handling does not depend on it).
+
+**The budget of unique users.** The allowance is the IP address's, shared by every program on it. What the desk
+uses of it: each desk of the process (at most 3: section 7, "Three WebSocket connections") follows one account with
+`orderUpdates` + `userFills` (+ `userFundings` in LIVE), so up to 3 unique users; a copied leader and its followers are
+desks like any other, there is no stream of their own; sub-accounts and X-Ray / dossier reads use REST only. Other
+desks of the same address and other programs are invisible from here. So
+
+```
+streams  = min(live_max, 10 - accounts the desks of this process use now - reserve)     (never negative; re-worked every 50 ms tick)
+reserve  = 3 while live_max <= 4 (the default is 4), 1 for live_max 5 to 8
+left     = 10 - accounts the desks use - streams                                        (what other programs on the address keep)
+```
+
+`live_max` is a setting (0 to 8, default 4, kept with `live_fills` in `kerf-top-traders.json`; `POST /api/top-traders/config`
+takes `"live_max": n` and refuses anything but a whole number from 0 to 8 with HTTP 400 and the sentence "Top traders can
+follow 0 to 8 traders live: live_max is a whole number from 0 to 8"). A trader often runs a bot or another program on the same
+address with subscriptions of its own, and the allowance is shared, so by default at least three places stay free for them;
+a person who asks for 5 to 8 takes more of the ten, is warned (`live.warning`) and keeps one place. The rule as a table, each
+cell the streams and what is left for others (rows: `live_max`; columns: the unique accounts the desks of this process follow):
+
+| `live_max` | reserve | 0 accounts | 1 account | 2 accounts | 3 accounts |
+|---|---|---|---|---|---|
+| 0 | 3 | 0 / 10 | 0 / 9 | 0 / 8 | 0 / 7 |
+| 1 | 3 | 1 / 9 | 1 / 8 | 1 / 7 | 1 / 6 |
+| 2 | 3 | 2 / 8 | 2 / 7 | 2 / 6 | 2 / 5 |
+| 3 | 3 | 3 / 7 | 3 / 6 | 3 / 5 | 3 / 4 |
+| **4 (default)** | 3 | 4 / 6 | 4 / 5 | 4 / 4 | 4 / 3 |
+| 5 | 1 | 5 / 5 | 5 / 4 | 5 / 3 | 5 / 2 |
+| 6 | 1 | 6 / 4 | 6 / 3 | 6 / 2 | 6 / 1 |
+| 7 | 1 | 7 / 3 | 7 / 2 | 7 / 1 | 6 / 1 |
+| 8 | 1 | 8 / 2 | 8 / 1 | 7 / 1 | 6 / 1 |
+
+(`crates/hl-engines/src/toptraders_live_tests.rs` holds the same table. Three accounts are three desks: the third column is what a third desk
+that starts after the streams are open leaves them, see below.) The streams need a connection of their own: the desks hold 3
+connections each and may hold 9 of the 10 (one is left for another tool), so the stream's connection is opened only while the
+desks and it fit in 9: with three desks running there is none to spare, whatever `live_max` says, and the traders are polled
+(`live.state` `unavailable`).
+The desk's own streams always win: a desk that starts (a copier's follower, an account switch) makes the room
+shrink at the next tick and the worst ranked streams are given up at once (one desk that starts finds its place in
+the reserve even before that, so the exchange never sees more than 10). The streams are opened only while the
+feature is on, the setting `live_fills` is on, the desk is the one on screen and on mainnet.
+
+**Which traders.** The best ranked among those holding a position on a market the desk follows (the selected one and
+those its engines work on), then the best ranked among those holding any position; at most `room` of them. A place
+is kept through changes of the ranking and of the market on screen: it goes to a better trader only after 5
+minutes and only to one in a better tier or at least 3 ranks better, and places change hands at most once a
+minute; a trader who closed everything keeps the place until someone waits for it. When the room shrinks the
+worst go first, at once.
+
+**What a fill becomes.** The fills of one market in one message are one change (`startPosition` of the first,
+`startPosition +- size` of the last, the volume-weighted price): an event of `source: "fill"` with the fill's own price,
+`dir`, the realised profit and how long after the fill the desk heard of it (`since_ms`), through the same dust rule
+(at least $1,000 and 2 % of the position; small slices add up from where the run began), the same alert gate (6 a
+minute, 20 in ten minutes, 3 a minute per trader, one per trader and market, none for a fill more than 10 minutes old)
+and the same alert text as a polled change. The same change is never listed twice: the engine keeps, for each streamed
+trader and market, the position as the newest news of either source has it. A fill that ends where a read already
+put the position is "told by the poll" (counted), a read that finds the position where a fill left it is "told by
+the stream", a read that finds it elsewhere reports only the part nobody told, as a `poll` event. The snapshot that
+follows every subscription - and every reconnect - is never news: its trade ids are remembered (so a fill that comes
+again is recognised) and that is all.
+
+**Isolation and drops.** The frames go from the connection task to the core through a bounded queue (at most 4,000
+fills, drop-oldest, counted in `live.dropped`) and as one message at a time into the market-data lane of the core's
+inbox: a CANCEL ALL, an answer of the exchange or a fill of the desk's own account is handled before any of it (proved
+by counting, `mock_top_live_tests.rs`), and a flood is at most 256 fills of work per message. What was dropped is
+found by the next read.
+
+**Falling back to polling.** A refusal of a subscription, no answer to one within 15 s, a 429 on the connection's
+handshake, or a connection that dropped 6 times in 10 minutes: all the streams are given up (the connection is
+closed, its unique users freed), every trader is polled inside the same 40 weight a minute, `live.state` is
+`fallback` with the reason, and the next try is 10 minutes later, then 20, 40, 60 (back to 10 after streams were well
+for 10 minutes). It is never retried in a loop. With the feature off, or `live_fills` off, nothing of this exists
+and polling is exactly what it was.
+
+`GET /api/top-traders` (and the push `{"t": "top_traders"}`: on change at most every 2 s, at least every 10 s,
+at once after `/api/select`, `Resync` and a change of the settings): `{"t", "enabled", "state": "off" | "loading" |
+"ok" | "stale" | "no_data" | "unavailable", "reason", "last_good_ms", "at_ms", "network", "settings": {"count",
+"window", "alerts", "live_fills", "live_max"}, "note", "source": {"host", "checks", "downloads", "not_modified", "last_ok_ms",
+"last_download_ms", "next_check_ms", "refresh_every_ms", "bytes", "rows", "rows_skipped", "took_ms", "error":
+{"reason", "at_ms"} | null}, "coin", "status": {"window", "count", "traders", "read", "period_ms", "spacing_ms",
+"budget_per_min": 40, "weight_per_read": 2, "used_last_min", "in_flight", "paused_until", "stats": {"reads",
+"errors", "rate_limited", "events", "last_error"}}, "traders": [{"rank", "address", "name", "label", "pnl", "roi",
+"volume", "account_value", "perp_value", "read_ms", "stale", "error", "positions": [{"coin", "side", "szi",
+"size", "entry_px", "mark_px", "liquidation_px", "unrealized_pnl", "leverage", "cross", "position_value"}] (the
+largest 8), "positions_total", "exposure_usd", "live", "live_ms"}], "events": [{"id", "t_ms", "rank", "address", "name", "coin",
+"change", "side", "before_szi", "after_szi", "delta", "px", "usd", "since_ms", "text", "alert",
+"source", "fill_time_ms", "dir", "closed_pnl", "fills"}] (newest first, at most 60), "live", "marks": [{"rank", "address", "label", "name", "side", "size", "entry_px", "liquidation_px",
+"unrealized_pnl", "leverage", "position_value", "read_ms", "stale"}]}`. `marks` are the followed traders'
+positions on `coin` (the selected market), in rank order. With `state` `off` or `unavailable` (the desk is on
+testnet) `status` is absent and the lists are empty. `stale` on a trader or a mark: the read is older than three
+periods. The body is bounded: at most 50 traders with 8 positions each, 60 events, 50 marks (about 150 KB at
+the worst, a few KB with a handful of positions). Names are the accounts' own, cleaned (no control
+characters, 32 characters, none that contains `@`); addresses are public. State the page cannot get from this: the
+settings are kept in `kerf-top-traders.json` next to the config (`schema_version` 1,
+`{"count", "window", "alerts", "live_fills", "live_max"}`; a file without `live_fills` reads as on, one without `live_max` as 4, and one with a
+`live_max` above 8 starts the desk on the defaults, and `note` says why); the switch is `top_traders` in `kerf.toml`.
+
+*Added in 1.2.3 (all of them new, none of the above changed).* `settings.live_fills` (bool, default true: follow a few
+traders live once the feature is on) and `settings.live_max` (integer 0 to 8, default 4: how many; 0 follows none and
+`live.state` is `off`). `traders[].live` (bool: a `userFills` stream is open for this trader; otherwise
+they are only polled) and `traders[].live_ms` (the last message of that stream, the desk's clock, or null). Each of
+`events[]` has `source` (`"poll"`: two reads of the positions; `"fill"`: the live stream) and, for `fill`, `fill_time_ms`
+(the exchange's time of the last fill), `dir` (the exchange's own "Open Long", "Close Short", "Long > Short", ...),
+`closed_pnl` (realised profit, USD) and `fills` (how many fills the change is made of); for those `since_ms` is how
+long after the fill the desk heard of it, not the time between two reads; the other four are null for `poll`. The
+view has a `live` object, `null` while the feature is off or unavailable:
+
+```
+"live": {
+  "enabled": bool,            // settings.live_fills
+  "state": "off" | "idle" | "connecting" | "on" | "fallback" | "unavailable",
+  "reason": string | null,    // why not (idle / fallback / unavailable), in words
+  "summary": string,          // one sentence for the panel, e.g. "3 of 4 live; the rest are read every 60 s: the exchange
+                              //   allows 10 streamed accounts per IP and this desk uses 4." It names the setting when the
+                              //   setting is what stops more: "4 of 4 live (the setting); the rest are ..."
+  "streams": n, "acked": n,   // streams asked for / acknowledged by the exchange
+  "max": 8,                   // the ceiling of the setting
+  "max_setting": n,           // settings.live_max
+  "room": n,                  // what may be streamed now: min(live_max, 10 - desk_users - reserve)
+  "others_left": n,           // 10 - desk_users - room: the streamed accounts other programs on this IP keep when every
+                              //   stream the setting allows is open (what the formula gives, not the momentary count)
+  "warning": string | null,   // null while live_max <= 4; above it exactly "Other programs on this IP address will have N
+                              //   streamed account(s) left." with N = others_left ("1 streamed account", "2 streamed accounts")
+  "allowance": 10, "reserve": n /* 3 up to live_max 4, 1 above */, "desk_users": n, "desk_connections": n,
+  "used": n,                  // desk_users + streams: the unique users this desk occupies
+  "connection_open": bool, "connected": bool, "last_rx_ms": ms | null,   // the stream's own socket
+  "retry_at_ms": ms | null,   // fallback: the next try
+  "dropped": n,               // fills the queue let go of (the oldest) when it was full
+  "queue": {"frames", "fills", "cap_fills", "pushed_fills", "dropped_fills", "dropped_control"},
+  "counters": {"connections_opened", "connections_closed", "connects", "disconnects", "subscribed", "unsubscribed",
+               "fallbacks", "frames", "handled_fills", "fills", "events", "snapshots", "repeated", "told_by_poll",
+               "told_by_stream", "unattributed"},
+  "traders": [{"rank", "address", "since_ms", "acked", "messages", "fills", "last_message_ms"}]   // one per stream
+}
+```
+
+`state`: `off` (the setting `live_fills` is off, or `live_max` is 0), `idle` (nothing to stream yet: no followed trader holds a position), `connecting`
+(asked, not yet acknowledged), `on`, `fallback` (refused / 429 / dropping: polled, `retry_at_ms` says until when) and
+`unavailable` (no room or no connection to spare: polled). In every state but `on` the traders without a stream are read
+by polling inside the same 40 weight a minute; `summary` says so in words. `POST /api/top-traders/config` takes
+`"live_fills": bool` and `"live_max": n` (a whole number from 0 to 8; anything else is refused with HTTP 400 and changes nothing)
+beside the other settings; a change of either is applied at the next tick: a smaller `live_max` gives the worst ranked
+streams up at once, a larger one subscribes the next best.
+
+### 3.32 Themes and layouts an agent proposes - KERF's own queue, no request of its own to Hyperliquid
+
+`propose_theme` and `propose_layout` (MCP, 3.19) ask the person at the desk for a look. They ride the proposal bus of 3.29 - the
+queue, the time to live, PAUSE BOTS / CANCEL ALL / FLATTEN ALL, the audit rows, the Execution Log - but they are not orders and are
+kept apart from them, by type: a theme or layout proposal has no market, size or fill, so the dollar limits, the hourly sum and the
+Agent Scorecard never see it. It does count toward `max_pending` (orders and looks wait in one queue of that length) and one waits for each
+agent and kind (`limit_one_per_kind`). Its id is `th-` or `ly-` and 8 hex digits; its time to live is 5 to 300 s, as an order's.
+
+Who is offered the tools. Both are listed (and callable) only when MCP is on, Read-only is off AND the switch "May propose themes and
+layouts" is on: `POST /api/mcp/config {"propose_look": bool}`, saved in `kerf-mcp.json`, on by default. The switch can only take tools
+away: it never offers one that Read-only withholds, and turning it off leaves `propose_order` alone. A call while a tool is not offered
+answers JSON-RPC -32602 with the reason and makes no proposal.
+
+What is refused at the call (`isError: true`, `<code>: <words>`; nothing is made, and no limit of the Agent Scorecard is touched):
+
+- a theme goes through `theme::validate`, the validation of `POST /api/theme` and of the theme file: the refusal is the same words
+  (`theme_invalid: <key>: <why>`) for a colour that is not one, a number out of its range, a token name, a font name, a section that
+  holds too many names, a background image that is not a plain file name of the config folder (a URL, a path, a folder, a drive) or is not
+  there or not an image. A proposal is stricter in one way: a key or section the desk does not know is refused (a file only leaves it
+  out, with a warning). A theme is at most 64 KiB;
+- a layout goes through `layouts::check_import`, which mirrors what the page's import (`readImport`) refuses, in its words: no `v`
+  (`this layout has no version`), a newer format, a name that is empty, over 40 characters or has control characters, a layout that is not
+  an object or is over 128 KiB, a workspace of more than 120 parts or 10 levels, a file that nests deeper than 48 levels. What an import
+  leaves out - a panel of a kind this desk does not have - is left out again at apply, and script code is never taken (`charts.scripts`
+  is removed from the proposal at the call). `crates/kerf/src/testdata/layout_proposal_cases.json` holds the cases; the core's test and
+  `ui/tests/v123-look-proposals.test.mjs` both run them, so the two sides cannot drift apart;
+- text an agent writes (the reason, a theme's name and author, a layout's title) is plain words: `bad_look: <field> is plain words` for a
+  `<` or `>`. Control and invisible characters are dropped, the reason is cut at 280;
+- the closed schemas: an argument or a key of the theme that is not listed is refused by name before the core looks at it.
+
+A theme never carries a URL the desk would fetch: the only thing it can name outside itself is `[background] image`, a plain image file
+that must already be in the config folder, which the desk checks (and checks again when it is applied). The page's preview never
+shows the picture (the page can only fetch the picture of the applied theme); the card says so.
+
+Deciding, by the desk page's routes (behind the browser session; a view-only window may read and reject, not apply):
+
+| route | body | answer |
+| --- | --- | --- |
+| `GET /api/look-proposals/<id>` | | `{"id", "kind", "title", "reason", "client", "payload", "expires_in_ms"}`: what a proposal that waits holds (the state push carries a description only); 404 `not_found`, 410 `expired`, 409 `not_pending` |
+| `POST /api/look-proposals/<id>/apply` | a theme: `{}`; a layout: `{"name", "layout"}` - the name and the layout the page read with its own import | a theme: `{"proposal", "changed", "backed_up", "can_undo"}`, written by `theme::save` (the bytes Setup writes; the earlier file kept as `kerf-theme.toml.bak`; every window repaints); a layout: `{"proposal", "saved_as", "layouts"}`, saved by `layouts::save_new` as a NEW layout (409 `name_taken` if the name exists: the proposal waits on). 409 `not_applied` when the desk's own check refuses at apply (the proposal is then `refused` with the reason), `bad_look`, `view_only` |
+| `POST /api/look-proposals/<id>/undo` | `{}` | `{"proposal"}`: one step back for an applied theme: the file and its `.bak` change places, only while the theme file is exactly what the proposal wrote; 409 `undo_refused`, `not_undoable` |
+| `POST /api/proposals/<id>/reject` | `{}` | the proposal, `rejected` |
+
+Nothing applies a look but a person's request on these routes: not auto-confirm (`ProposalOp::Confirm` of a look answers `not_an_order`),
+not the clock, not an MCP token, an automation-API token or a webhook.
+
+Status for the agent. `get_proposals` lists an agent's own orders and looks together (what waits oldest first, then what was decided newest
+first); each row has `kind` (`order`, `theme` or `layout`). A look row: `id`, `kind`, `status` (`pending`, `applied`, `rejected`, `expired`,
+`cancelled`, `refused` with `status_reason`), `title`, `created_ms`, `expires_ms`, `expires_in_s`, `decided_ms`, `decided_by` (`desk`), `saved_as`
+(a layout) and `undone`.
+
+`state.proposals.looks`: `{"pending": [...], "finished": [...last 20], "finished_total"}`; `used.look_pending` counts what waits. A row has
+`id`, `kind`, `source`, `client`, `label`, `title`, `reason` (untrusted: show as text), `ttl_s`, `created_ms`, `expires_ms`, `status`,
+`status_reason`, `decided_ms`, `decided_by`, `mode`, `network`, `summary` (a theme: `swatches` of the main colours and what else it changes;
+a layout: `panels`), `applied` (`saved_as`, `backed_up`, `changed`, `undone_ms`) and `can_undo`. The payload is never in the push, in a file or in the
+audit; the finished record keeps only this small description. Files: `kerf-proposals-log.json` also holds the decided looks (the last 100) and
+`kerf-proposals-pending-*.json` the ones that wait (a desk that died leaves them; the next start finishes each as `cancelled`, never applied).
+
 ## 4. WebSocket feeds: what is actually fast (**[live]**, 20 s samples on mainnet)
 
 | Subscription | Observed cadence | Notes |
@@ -1114,12 +1527,18 @@ three times at most, reduce-only and without a builder code like the first.
 | `{"type":"l2","c":C}` | ~550 ms | snapshot (`{"s":...}`), then diffs: `{"u":{c,t,l,r}}` (testnet) or `{"c":"<base64 raw DEFLATE>"}` (mainnet). Apply: remove indexes `r`, then upsert levels `l`. Optional `"s": nSigFigs`. used |
 | `{"type":"l2Book","coin":C}` | several seconds (2-3 pushes per 20 s) | legacy snapshot feed; the docs still say 0.5 s. The subscription ack shows an undocumented `"fast": false`. not used |
 | `{"type":"activeAssetCtx","coin":C}` | ~1 s | mark, oracle, funding. used |
+| `{"type":"pac"}` | a snapshot, then every few seconds the changed fields of each market | **[doc]** the perp contexts of every perp dex in one stream, in universe order dex by dex: `data` is base64 raw-DEFLATE of `[[dex, [ctx...]], ...]`; after the snapshot a ctx holds only the fields that changed (`{}` when none did). Fields: `markPx`, `midPx`, `oraclePx`, `funding`, `openInterest`, `dayNtlVlm`, `prevDayPx` (and `dayBaseVlm`): no `premium`, no `impactPxs`. used: the one source of mark, oracle, mid, funding, open interest, volume and their freshness for every market; after a minute without a frame the desk reads `metaAndAssetCtxs` once a minute until it speaks again |
 | `{"type":"trades","coin":C}` | per trade | used: paper fills, the trade tape, the Smart Maker's re-price rule (3.2) |
 | `{"type":"allMids","dex":D}` | ~1 s | deprecated in favor of `fastAssetCtxs`, still served. not used: v1.1.3 followed it on the trading socket as the STALE_FEED beacon, v1.1.4 follows `{"type":"bbo","coin":"BTC"}` instead (a frame is 145 bytes against 26 KB; measured on mainnet 2026-12-03: `allMids` 2 frames in 25 s, 12.5 s apart; BTC `bbo` 278 frames, longest gap 0.57 s) |
 | `{"type":"fastAssetCtxs"}` | ~1 s | `data` is base64 raw-DEFLATE of `{coin: {markPx?, midPx?}}`: the first message is a snapshot of every instrument on every dex (1,939 on mainnet, 4,384 on testnet, spot and outcome tokens included), then only changed fields. A `dex` parameter is ignored ("Already subscribed"). used: mids of every market, radar |
-| `{"type":"assetCtxs","dex":D}` | ~20 s | `{dex, ctxs: [PerpsAssetCtx...]}`, positional like `meta.universe` (delisted markets keep their slot); first message right after subscribing. used: radar, market list |
+| `{"type":"assetCtxs","dex":D}` | ~20 s | `{dex, ctxs: [PerpsAssetCtx...]}`, positional like `meta.universe` (delisted markets keep their slot); first message right after subscribing. Not in the WebSocket documentation (still served on 2026-12-10). optional: the desk takes only the premium and the impact prices from it (never a mark, a mid, a funding rate or a freshness) and says once in kerf.log when it does not answer |
 | `{"type":"allDexsAssetCtxs"}` | ~30 s | `{ctxs: [[dex, [ctx...]], ...]}` for every dex, 126 KB per message on mainnet. not used (per-dex `assetCtxs` is faster and scales with the loaded dexs) |
 | `orderUpdates`, `userFills` | on event | `userFills` starts with a snapshot (`isSnapshot: true`); fills carry `cloid`, `fee`, `builderFee`. used |
+
+A market's data is as fresh as the frame it came in: a `{}` entry of a `pac` diff says "unchanged", and the market
+counts as read. The premium and the impact prices that `pac` lacks come from `activeAssetCtx` of a market the desk
+follows, from the REST reads of `metaAndAssetCtxs`, and from `assetCtxs` when it answers; one of them is kept for 90 s
+and then shown as absent.
 
 The terminal maintains each book from `l2` and overlays every `bbo` update on top, so engines see
 the top of book ~80 ms after it changes instead of waiting for the next book push.
@@ -1166,7 +1585,7 @@ Evidence:
   `--network mainnet` to mainnet in its signing domain. The exchange answers "User or API Wallet
   0x... does not exist" / "Must deposit before performing actions. User: 0x..." and the address
   it names is the one it recovered from our signature. It matched our key for all 22 request
-  formats on testnet, and on mainnet on 2026-12-02. The README lists them under "What is and is
+  formats on testnet, and on mainnet on 2026-12-02. [verification.md](verification.md) lists them under "What is and is
   not verified".
 
 ---
@@ -1224,11 +1643,27 @@ Evidence:
   packet).
 - Three WebSocket connections to the same host: trading (books, contexts and trades of the markets
   being traded, user streams, the prints of X-Ray's scan markets), the guard's aggregated books,
-  and the radar (market-wide contexts, books of its watch list). About 200 subscriptions in total,
+  and the radar (market-wide contexts, books of its watch list), and, only while Top traders follows traders live
+  (3.31), a fourth that holds the `userFills` of 4 of them by default (`live_max`, at most 8). About 200 subscriptions in total,
   against a limit of 1,000 per IP.
+- REST reads (`info`, `exchange`) go over HTTP/1.1: the host answers no HTTP/2, so each read in flight
+  together is a connection of its own. The client keeps at most four of them idle
+  (`IDLE_CONNECTIONS_PER_HOST` in `hl-core`, beside an idle timeout of 90 s) and gives up the rest of a
+  burst as it comes back, so a started desk holds 7 connections to the host (its 3 WebSockets and at
+  most 4 idle HTTP ones) and three desks 21. The limit of 10 connections per IP address (3.31, "Rate
+  limits and user limits") counts WebSockets only.
 - X-Ray (3.14) reads other accounts' public positions from the same API host (`clearinghouseState`,
   `vaultDetails`) under a budget of its own of at most 240 of the IP's 1,200 weight a minute; no
   other host, and nothing about the user's own account leaves the desk with it.
+- Top traders (3.31), off until switched on in Setup, in the Top view of X-Ray or with the chart's Top button (each opens a dialog that names the host and asks first) or started with
+  `--allow-top-traders`, and only then: one more outgoing `GET`, to
+  `https://stats-data.hyperliquid.xyz/Mainnet/leaderboard` (a static public file that Hyperliquid does not
+  document, about 39 MB, asked for conditionally every 20 minutes), behind a gate of its own
+  (`check_leaderboard_url`: that one address, `https` only, no redirect, the switch asked before every
+  request); the two-host list and the reference hosts are not changed by it. The positions it reads come
+  from the API host above under 40 weight a minute. `hello.zero_trust.top_traders` and `top_traders_hosts`
+  say whether it is on and which host it opens; `state.leaderboard_contacted` lists the host once it was
+  asked; the bug-report diagnostics have a `top traders:` line.
 - Incoming: `127.0.0.1:8787` only. A request whose `Host` is missing or not this machine, or whose
   `Origin` is not the desk's own page (exact port), is refused (403). The desk's endpoints and its
   WebSocket also need the browser session (section 9). The local automation API (`/api/ext/v1`)
@@ -1335,7 +1770,8 @@ and the UI's WebSocket `/ws`, need the session cookie:
 | `POST /api/positions/reverse` | `{"coin", "slippage_bps"?: (default 50, at most 500), "keep_stop"?: bool}` | `{"id", "stop_carried"}`: a reduce-only IOC closes the position within the cap, then an IOC opens the other side for the size the close actually filled (read from its fills, not from the request); less than $10 is not reopened. `keep_stop` moves the position's exchange stop (and take-profit) to the new side at the same percent distances. One reverse per market at a time; CANCEL ALL and FLATTEN ALL stop one that has not opened yet. `state.reverses[]`: `id`, `coin`, `was_long`, `position_sz`, `closed_sz`, `opened_sz`, `state` (`closing`, `opening`, `done`, `failed`), `reason`, `started_ms`, `events`. |
 | `POST /api/positions/bulk` | `{"action": "close_losers" \| "close_winners" \| "trim", "fraction"?: (trim, between 0 and 1), "maker"?: bool}` | `{"action", "closed": [{"coin", "name", "upnl", "result"}], "skipped": [{"coin", "name", "why"}]}`. Close Losers / Close Winners close every perp position whose unrealized P&L is below / above zero, Trim the same share of every one, each as `/api/positions/close` would (so a partial close below $10 is skipped for that market only). A leg of a running pair or carry, and a market with a reverse or a chase close working, are skipped with the reason. |
 | `POST /api/positions/stress` | `{"shocks_pct"?: [..]}` (1-12 moves between -100 and +1000; none: -5, -10, -15, -25, +15) | `{"account_value_usd", "scenarios": [{"shock_pct", "pnl_change_usd", "account_value_after_usd", "cross_equity_after_usd", "cross_maintenance_after_usd", "cross_margin_ratio", "cross_liquidated", "positions": [{"coin", "pnl_change_usd", "notional_after_usd", "isolated_equity_after_usd", "liquidated"}]}], "cross_liquidation_shock_pct", "positions": [{"coin", "name", "cross", "margin", "margin_from", "max_leverage"}], "maintenance_rule"}`. Every perp mark moved by the same percent. Maintenance margin is half of the initial margin at the market's maximum leverage (`notional / (2 x max leverage)`); the cross positions share the account's equity outside the isolated ones and are liquidated below their total maintenance; an isolated position is liquidated when its own margin plus P&L falls below its own. An isolated position's margin is read back from the exchange's liquidation price (equity equals maintenance there), on paper from the notional at entry over the leverage. `cross_liquidation_shock_pct` is the move at which the cross part would be liquidated (both sides are linear in the move), left out when no move above -100% does it. Refused until the account's value has been read. |
-| `GET /api/record/status` | | `{"on", "dir", "written", "dropped", "bytes", "ring_bytes", "segments", "first_ms", "error", "markets": {coin: trades}}`: the local market data recording of this network (also `state.recording` without `markets`). Every public trade of the markets the desk follows (full book + trades subscriptions) and their books once a second, in a ring of segment files of at most 64 MiB under `<config folder>/recording/<network>/`. The core hands records to a writer thread through a bounded queue and never waits: what does not fit is dropped and counted (`dropped`). |
+| `GET /api/record/status` | | `{"on", "dir", "written", "dropped", "bytes", "ring_bytes", "segments", "first_ms", "error", "network", "markets": {coin: trades}, "free_bytes", "margin_bytes", "choices", "market_day_bytes"}`: the local market data recording of this network (also `state.recording` without `markets`). Every public trade of the markets the desk follows (full book + trades subscriptions) and their books once a second, in a ring of segment files under `<config folder>/recording/<network>/`. The core hands records to a writer thread through a bounded queue and never waits: what does not fit is dropped and counted (`dropped`). The ring is 64 MiB unless the person chose more: `[recording] mainnet_gb` / `testnet_gb` in `kerf.toml` (64 MiB, or 1, 2, 5, 10, 20 GiB; any number of GiB from 0.0625 to 20 is read), per network. Each segment (the ring divided in 16, 4 to 16 MiB) has a small `.idx` summary beside it, written when it is closed or first read, so the reads below take only the part of the ring they ask for; a 1.2.2 ring opens as it is. `free_bytes` is the drive's free space, `margin_bytes` what the desk keeps free (2 GiB, or a twentieth of the ring when that is more), `choices` the sizes Setup offers, `market_day_bytes` what one busy market adds a day (106,000,000 bytes, 101 MiB). Every size the core says in words is binary: `64 MiB`, `1.5 GiB` (the ring is counted in powers of two). |
+| `POST /api/record/size` | `{"bytes", "check"?: true}` | `{"applied", "plan": {"bytes", "grows_by", "free_bytes", "margin_bytes", "shrink"}, "status"?}`: sets the ring of this network (64 MiB to 20 GiB), writes `[recording]` into `kerf.toml` and takes it up at once. `check: true` changes nothing and says what it would take and, when the size is under what the ring holds, what would go (`shrink`: how many bytes and from when to when). Refused in words when the drive cannot hold it (free space below the growth plus the margin) or the size is out of range. |
 | `GET /api/record/trades` | `?coin=&from=&to=&limit=` (ms; default the last 24 h, 50,000 trades, the newest kept) | `{"coin", "from_ms", "to_ms", "trades": [[t_ms, px, sz, "B" \| "A"]], "coverage": {"intervals": [[from, to]], "first_ms"}, "dropped", "truncated"}`. `coverage` is when the desk recorded this market: from following it (and the connection up) to no longer following it, the connection going down, the last heartbeat of a session, or now while it records; `first_ms` is the market's first trade the ring holds. `dropped`: records lost in the range (the data has holes there). |
 | `GET /api/record/books` | `?coin=&from=&to=&step=&limit=` (`step` ms, at least 1000) | `{"coin", "from_ms", "to_ms", "step_ms", "books": [{"t_ms", "bids": [[px, sz]], "asks": [[px, sz]]}], "coverage", "truncated"}`: recorded books, 20 levels a side, the first of each step. |
 | `GET /api/record/flow` | `?coin=&from=&to=&interval=&bucket=` (`interval` ms, default 60,000; `bucket` a price step, 0 for none) | `{"coin", "from_ms", "to_ms", "interval_ms", "bucket", "bars": [{"t_ms", "buy", "sell", "buy_usd", "sell_usd", "trades", "levels": [[level, buy, sell]]}], "profile": [[level, buy, sell]], "coverage", "dropped", "truncated"}`: the recorded trades summed by bar (aggressive buys and sells, in coins and USD) and by price bucket (`level` is its lower edge): the delta (CVD), the footprint and the volume profile come from this and from nothing else. At most 5,000 bars. |
@@ -1348,14 +1784,14 @@ and the UI's WebSocket `/ws`, need the session cookie:
 | `GET /api/rules`, push `{"t":"rules"}` | - | `{"schema_version", "paused", "paused_reason", "live", "news_allowed", "limits": {"rules": 32, "triggers": 6, "actions": 4, "coins": 8}, "rules": [rule + "state": {"status": "armed"\|"cooling"\|"capped"\|"off"\|"paused"\|"no_data", "detail", "now", "truth", "readings", "last_fired_ms", "fires_hour", "notional_hour"}], "log": [{"t_ms", "rule_id", "name", "coin", "why", "paper", "actions": [{"kind", "ok", "detail"}]}]}` (3.18). |
 | `POST /api/rules/save` `{"rule"}`, `/remove` `{"id"}`, `/enable` `{"id", "enabled"}`, `/pause` `{"paused"}` | rule: `{"id"?, "name", "enabled"?, "coin", "match": "all"\|"any", "triggers": [{"kind", ...}], "actions": [{"kind", ...}], "cooldown_s"? (60), "max_fires_per_hour"? (4), "max_notional_usd"?, "live"? (false)}` | the rules object; refused with the reason (3.18). Pausing runs during a shutdown too. |
 | `POST /mcp` | JSON-RPC 2.0, `Authorization: Bearer <kerf-mcp.token>` | MCP (Streamable HTTP, one JSON answer): `initialize`, `ping`, `tools/list`, `tools/call`, an empty `resources/list`, -32601 for any other method; 403 while off, 401 without the token, 202 for a notification (3.19). `GET` / `DELETE`: 405. |
-| `GET /api/mcp`, `POST /api/mcp/config` `{"enabled"?, "read_only"?}`, `/api/mcp/token`, `/api/mcp/rotate-token` | - | `{"enabled", "read_only", "backtest_flag", "tools": [{"name", "title", "description", "enabled", "why_off"}], "http": {"url"}, "stdio": {"command", "args"}, "client_config", "token_hint", "clients", "audit": [{"t_ms", "client", "transport", "method", "tool", "args", "ok", "error", "ms", "bytes"}]}`; the token only from `/api/mcp/token`. |
+| `GET /api/mcp`, `POST /api/mcp/config` `{"enabled"?, "read_only"?, "propose_look"?}`, `/api/mcp/token`, `/api/mcp/rotate-token` | - | `{"enabled", "read_only", "propose_look", "backtest_flag", "tools": [{"name", "title", "description", "enabled", "why_off"}], "http": {"url"}, "stdio": {"command", "args"}, "client_config", "token_hint", "clients", "audit": [{"t_ms", "client", "transport", "method", "tool", "args", "ok", "error", "ms", "bytes"}]}`; the token only from `/api/mcp/token`. `read_only: false` also turns on `propose_order`, `get_proposals` and `get_agent_scorecard` (their `why_off` while it is true says so), and `propose_theme` and `propose_layout` too unless `propose_look` (3.32) is false; `audit` lists the rows the MCP endpoint wrote and the `proposal/*` rows the core wrote (3.29), newest first, the last 200. |
 | `POST /api/keep-awake` `{"on", "display"?}`, `state.keep_awake` | - | `{"on", "display", "active", "method", "error"}`; saved as `[keep_awake]` in kerf.toml. |
 | `POST /api/import?name=&format=csv\|parquet` (raw body, 64 MiB), `GET /api/import`, `POST /api/import/remove` `{"id"}` | - | `{"dataset": {"id", "name", "format", "bars", "first_ms", "last_ms", "interval_ms", "columns", "skipped_rows", "imported_ms", "has_volume", "has_flow"}}`; the list with `limits` (3.20). `/api/script/run\|backtest\|bars` take `"dataset": "<id>"`. |
 | `state.pulse` | - | `{"allowed": false}` without `--allow-reference-feeds`; else `{"coin", "venues": [{"venue", "symbol", "kind", "mid", "mark", "basis_bps", "funding_1h_bps", "funding_interval_h", "next_funding_ms", "oi_usd", "volume_24h_usd", "state", "reason", "host", "age_ms"}], "aggregate": {"mid_median", "hl_premium_bps", "funding_1h_bps_weighted", "hl_funding_minus_others_bps", "oi_total_usd", "hl_oi_share", "venues_live"}, "none_reason", "note"}` (3.21). |
 | `POST /api/hook/v1/news` (signed like the signals webhook), `POST /api/news/test` (the page), `state.news` | `{"headline", "source"?, "url"?, "coins"?, "id"?}` | `{"id", "duplicate"}`; `state.news`: `{"allowed", "webhook": {"path", "enabled"}, "items": [{"id", "t_ms", "source", "headline", "url", "coins", "matched": [{"rule_id", "name"}]}]}` (3.21). |
 | `GET /api/record/oi-profile` | `?coin=&from=&to=&bucket=` | `{"coin", "from_ms", "to_ms", "bucket", "levels": [{"level", "new_longs", "new_shorts", "longs_closing", "shorts_closing", "volume"}], "totals", "intervals", "unplaced_oi", "skipped", "coverage", "truncated"}` (coins): where open interest was added or taken out (3.17), from the recording only. |
 | `state.reference` | started with `--allow-reference-feeds` only | `{"allowed": false}` normally. With the option: `{"allowed": true, "coin", "quotes": [{"source", "venue", "symbol", "scale", "perp", "bid", "ask", "mid", "basis_bps", "age_ms", "stale", "state", "reason", "host"}], "none_reason", "error", "note"}`: the selected perp of Hyperliquid's own dex on Binance (the spot `<COIN>USDT` book ticker; for a `k` market the USD-M perp `1000<COIN>USDT`, which quotes the same thousand tokens, because the spot pair moves in steps of about 30 bps at PEPE's price) and Coinbase (`<COIN>-USD` ticker, times 1000 for a `k` market), read-only, in Hyperliquid's units, `basis_bps` Hyperliquid's mid against the venue's. `state`: `live` (a quote of the last 10 s), `connecting`, `waiting` (connected, no quote yet), `absent` (the venue does not list it: Coinbase answers "not a valid product", Binance sends no quote for 20 s; a quote later makes it live again), `blocked` (every endpoint answered 451/403: not from this region; tried again every 10 minutes), `down` (the connection failed or dropped; `reason` says why and when it tries again). `host` is the endpoint read (`data-stream.binance.vision` after a regional refusal of `stream.binance.com`). `none_reason` says why a market has no reference (a HIP-3 market, a spot pair). `state.reference_contacted` lists the reference hosts connected to; `hello.zero_trust.reference_feeds` / `reference_hosts` say whether the option is on. The allow-list of Hyperliquid hosts is unchanged. |
-| `state.rtt` | | v1.2.0. `{"ack_p50_ms", "ack_samples", "ack_source": "ack" \| "api", "ws_p50_ms", "ws_samples", "high", "shown_ms", "text"}`: the median of the last (up to 20) acknowledgements of the desk's own order actions (before there are three, of its plain reads), and of the last (up to 10) pings of the trading socket. `high`: the median acknowledgement is above 300 ms, or the last five pings were all above 200 ms; then `text` is `High RTT (~X ms): Anti-Snipe & Smart Maker need a low-latency VPS (< 50 ms) to beat CEX impulses` and the page shows an amber badge by the Shield chip and in the Smart Maker form. It warns and blocks nothing. |
+| `state.rtt` | | v1.2.0. `{"ack_p50_ms", "ack_samples", "ack_source": "ack" \| "api", "ws_p50_ms", "ws_samples", "high", "shown_ms", "text"}`: the median of the last (up to 20) acknowledgements of the desk's own order actions (before there are three, of its plain reads), and of the last (up to 10) pings of the trading socket. `high`: the median acknowledgement is 600 ms or more, or the last five pings were all 600 ms or more (before 1.2.3: above 300 ms and above 200 ms); then `text` is `High RTT (~X ms): Anti-Snipe & Smart Maker need a low-latency VPS (< 50 ms) to beat CEX impulses` (`Slow (~X ms): ...` from 1000 ms) and the page shows an amber badge by the Shield chip, in the Smart Maker form and in the header's connection. 250 to 400 ms is normal outside Asia and is shown without a warning. It warns and blocks nothing. |
 | `state.stuck_exits[]` | | v1.2.0. `{"coin", "what": "Chase Exit" \| "Chase + IOC" \| "reduce-only close", "id", "since_ms", "szi", "why": "STALE_FEED" \| "no answer from the exchange" \| ..., "auto", "text"}`: a closing engine whose market data stalled (for 1.5 s; at once when the feed watchdog names a `STALE_FEED`) or whose request waited 5 s for its answer while the position is open. Raised with a critical alert; the page shows a banner with `Escalate to IOC` (the row's own 100 % close, which takes the passive order off first) and `Flatten`. `auto`: a Chase + IOC that may escalate is finished by the desk itself - the moment the feed is back the distance is judged on the book as it stands and the rest goes out as a reduce-only IOC. The row goes when the position is flat or the engine works again. Also raised when a CHASE EXIT or a reduce-only Smart Maker ends as done with a rest it could not post - under the $10 a resting order needs - and that rest is the whole position (`why`: the engine's own last line, "finished: the remaining ... is below the exchange's $10 minimum"); a Chase + IOC in that place raises nothing and closes the rest by its reduce-only IOC. A rest left by the exit of a share is not listed. |
 | `state.positions[]` | | `coin`, `szi`, `entry_px`, `mark_px`, `notional`, `upnl`, `realized`, `margin_used`, `liquidation_px`, `leverage`, `cross`, `adl_index`, `adl_rank`, `be`. `be` (v1.2.0) = `{"stop_px", "buffer_bps", "ok", "problem"}`: where `POST /api/positions/breakeven` would put the stop right now (the entry plus the round trip's fees at the account's own tier and the funding since the position opened, on the price grid; 7.0 bps for a Standard taker round trip), whether it can be set, and why not in the words the request refuses with - the BE button prints these and computes nothing. `adl_index` is Hyperliquid's auto-deleveraging index `(mark / entry) x (notional / account value)` (a short's price ratio taken as `entry / mark`); the exchange deleverages the users in profit with the highest index first and does not publish the queue, so `adl_rank` ranks the account's own positions in profit by it (1 = first). |
 | `POST /api/basket` | `{"legs": [{"coin", "is_buy", "weight"?: (default 1)}], "total_usd", "maker"?: bool, "slippage_bps"?: 1-500 (default 50)}` | `{"legs": [{"coin", "name", "is_buy", "usd", "size", "limit_px" \| "id" \| "error"}]}`: 2 to 6 distinct markets, `total_usd` split by weight; an IOC on each leg `slippage_bps` through the touch, or (`maker`) a Smart Maker on each. Every leg is checked first (the HIP-3 Guard, stale data, the $10 minimum, spot sells within the free tokens) and the basket is refused whole when one leg would be. |
@@ -1368,7 +1804,7 @@ and the UI's WebSocket `/ws`, need the session cookie:
 | `POST /api/order/plan` | `{"coin", "is_buy", "mode": "notional_usd" \| "size" \| "risk_usd" \| "risk_pct_equity", "value", "entry_px"?, "stop_px"?, "tp_px"?, "maker"?: (default true), "slippage_bps"?: (default 5), "leverage"?}` | `{"size", "notional_usd", "required_margin_usd", "leverage", "est_max_loss_usd", "reward_usd", "rr", "fees_usd", "margin_ok", "warnings", "entry_px", "entry_fee_bps", "exit_fee_bps", "fees_source": "account" \| "base"}`: the order form's preview, nothing sent. The risk modes size from the stop: loss per coin = \|entry - stop\| + entry x entry fee + stop x (exit fee + slippage buffer), size = risk / loss per coin, rounded down to the lot. Fees are the account's own rates (`userFees`) plus the builder fee once they are read, the base rates before. Refused above the market's maximum leverage, for a stop on the wrong side or for a spot pair; warned below $10, when the margin is not free, when the stop is near the liquidation at that leverage and for a take-profit on the losing side. |
 | `GET /api/journal?range=session\|7d\|30d\|all` | - | The Execution Journal of this network, mode and account: `{"range", "from_ms", "network", "account", "mode", "rows", "total", "file", "skipped_lines", "dropped_writes"}`. A row is `{"coin", "name", "trades", "volume_usd", "maker_pct", "saved_vs_taker_usd", "saved_vs_twap_usd", "fees_usd", "builder_fees_usd", "realized_pnl_usd", "funding_usd", "net_pnl_usd", "markout_5s_bps", "markout_30s_bps"}` (`total.coin` is `*`; net = realized PnL - fees + funding, the builder fee is part of the fees; a market paid funding in the range has a row also without a fill; 3.13). `file`: `{"name", "bytes", "records", "limit_bytes"}`. The file (`kerf-journal-<network>-<account>.jsonl` next to the config, `kerf-journal-<network>-paper-<account>.jsonl` in paper mode) is read off the trading thread. |
 | `GET /api/journal.csv?range=...` | - | The journal's fills and funding payments of the range as an RFC 4180 download (CRLF; a text cell starting with `=`, `+`, `-`, `@`, a tab or CR gets a leading apostrophe). A payment is a `FUNDING` row per owner with its dollars in `funding_usd` (3.13); `GET /api/session.csv` has the same rows. |
-| `POST /api/session` | `{"network"?, "exec_mode"?, "expect_network"?}` | `{"network", "exec_mode", "mode", "mode_reason", "live_ready", "live_blockers", "network_saved"?, "save_error"?}`: restarts the core on another network or mode (refused while anything runs). `mode` is `"live"` or `"paper"`, `mode_reason` why the desk is in PAPER (`null` in LIVE), `live_ready` whether the LIVE switch would work right now (an account address and a usable agent key are in place, Hyperliquid has not answered that the agent is not approved for the account, and LIVE is allowed on this network); `live_blockers` lists what stands in the way. Since v1.2.2 an agent the exchange does not list for the account is one of them (`the agent wallet is not approved on Hyperliquid yet (approve it in Setup, step 2, then Check status)`): the desk asks Hyperliquid once before it answers a switch, `hello` carries the line as soon as the read says so and drops it when the agent is approved, and a switch to LIVE is refused with it (`LIVE is not possible yet: ...`). An approval that could not be read blocks nothing. The same four fields are in the `hello` message and in the answer of every other switch (`/api/onboarding/account`, `/api/onboarding/agent`, `/api/accounts/select`, `/api/desks/start`). A network chosen here is saved for the next paper start in `kerf.network` next to the config (`network_saved`; `save_error` when it could not be written: the switch happened anyway). A switch to the other network comes up in PAPER, whatever the mode was. Going LIVE needs `expect_network`, the network the page shows, equal to the engine's (`network mismatch: ...` otherwise), and no network change in the same request. |
+| `POST /api/session` | `{"network"?, "exec_mode"?, "expect_network"?}` | `{"network", "exec_mode", "mode", "mode_reason", "live_ready", "live_blockers", "network_saved"?, "save_error"?}`: restarts the core on another network or mode (refused while anything runs). `mode` is `"live"` or `"paper"`, `mode_reason` why the desk is in PAPER (`null` in LIVE), `live_ready` whether the LIVE switch would work right now (an account address and a usable agent key are in place, Hyperliquid has not answered that the agent is not approved for the account, and LIVE is allowed on this network); `live_blockers` lists what stands in the way. Since v1.2.2 an agent the exchange does not list for the account is one of them (`the agent wallet is not approved on Hyperliquid yet (approve it in Setup, step 2, then Check status)`): the desk asks Hyperliquid once before it answers a switch, `hello` carries the line as soon as the read says so and drops it when the agent is approved, and a switch to LIVE is refused with it (`LIVE is not possible yet: ...`). An approval that could not be read blocks nothing. The same four fields are in the `hello` message and in the answer of every other switch (`/api/onboarding/account`, `/api/onboarding/agent`, `/api/accounts/select`, `/api/desks/start`). A network chosen here is saved in `kerf.network` next to the config (`network_saved`; `save_error` when it could not be written: the switch happened anyway). A PAPER start never reads it: without `--network` PAPER comes up on mainnet market data. A LIVE start without `--network` takes `network` from `kerf.toml` and is refused when this file says the header was last switched to the other network. A switch to the other network comes up in PAPER, whatever the mode was. Going LIVE needs `expect_network`, the network the page shows, equal to the engine's (`network mismatch: ...` otherwise), and no network change in the same request. |
 | `POST /api/live/unlock` | `{"confirm": "LIVE", "expect_network": "mainnet", "expect_account", "go_live"?}` | Opens the mainnet lock from the desk's own page: writes `allow_mainnet_live = true` into the active `kerf.toml` (atomically) and, with `go_live`, switches the desk to LIVE in the same call, without a restart. Answers like `/api/session` plus `"allow_mainnet_live": true`; a fresh `hello` follows. `confirm` is the word the user typed, `expect_network` and `expect_account` what the page showed when they confirmed. Refusals: `type LIVE to confirm: ...`, `network mismatch: ...`, `the mainnet lock is only unlocked on mainnet: ...`, `no account is set: ...`, `account mismatch: ...`, `Stop active engines before switching account ...` (with `go_live`: the core is replaced), a config written by a newer KERF. A new core that cannot start puts the lock back as it was. With `go_live` and something else still in the way (no agent key), the lock is open, the desk stays in PAPER and `mode_reason` says why. Not part of the automation API or MCP. |
 | `POST /api/live/lock` | `{}` | Closes the lock: `allow_mainnet_live = false` on file. A desk that is LIVE on mainnet comes back in PAPER (a new core, refused while anything runs, like the PAPER switch); a PAPER or testnet desk keeps its core. Same answer, `"allow_mainnet_live": false`. |
 | `POST /api/accounts/preview` | `{"address"}` | `{"address", "network", "role": {"kind": "master" \| "sub" \| "unsupported" \| "unknown", "master"?, "reason"?}, "balance": {"collateral_usd", "available_usd"} \| null, "mode_label", "saved", "name", "active", "scope", "read_ms"}`: what Hyperliquid says of an address before it is saved (`userRole`, `userAbstraction`, `clearinghouseState`, `spotClearinghouseState`; validator perps and spot only). A figure that could not be read is `null`, never zero. Refusal: `"<x>" is not an account address (0x followed by 40 hex digits)`. |
@@ -1382,6 +1818,9 @@ and the UI's WebSocket `/ws`, need the session cookie:
 | `GET /api/tilt`, `POST /api/tilt/config` | - / the `config` object | Tilt Guard (3.22): `{"schema_version": 1, "mode": "off" \| "soft" \| "hard", "paper", "note", "config", "day": {"start_ms", "ends_ms", "net_usd", "limit_usd", "start_equity", "trades", "wins", "losses"}, "streak": {"losses", "max"}, "revenge": {"active", "until_ms", "base_usd", "max_entry_usd", "coin"}, "lock": null \| {"kind": "daily_loss" \| "loss_streak", "reason", "since_ms", "until_ms", "left_ms", "enforced"}, "blocked", "last_block"}`, also `state.tilt`. |
 | `POST /api/xray/dossier` | `{"address", "refresh"?}` | `{"address", "state": "ready" \| "loading" \| "waiting" \| "failed", "retry_ms", "errors", "budget", "dossier"}`: the dossier of one account (3.23). Answered at once from memory when it is under a minute old; otherwise the reads start and each part follows as a push `{"t": "dossier", ...}`. |
 | `POST /api/xray/alert-next` | `{"address", "on", "label"?}` | `{"address", "alert_next", "config"}`: one alert (with the signal sound) on that account's next print on a market X-Ray follows; the flag then clears itself. Arming an account that is not watched adds it to the watch list. |
+| `GET /api/top-traders` | | Top traders (3.31): the best traders of the leaderboard by profit, their positions, the changes between reads and, for the selected market, their entries and liquidation prices (`marks`); the same body the desk pushes as `{"t": "top_traders"}`. `state: "off"` (and empty lists) until the switch is on. |
+| `POST /api/top-traders/config` | `{"count"?: 1-50, "window"?: "day" \| "week" \| "month" \| "all_time", "alerts"?: bool, "live_fills"?: bool, "live_max"?: 0-8, "refresh"?: true}` | `{"settings": {"count", "window", "alerts", "live_fills", "live_max"}}`, kept in `kerf-top-traders.json`. A new list is made from the ranking in hand, with no new download. `refresh` asks for the leaderboard now (at most once in 5 minutes; refused while the switch is off). A `count` outside 1-50 answers HTTP 400. `live_fills` switches the live `userFills` streams of a few traders on and off (3.31); turning it off closes them at the next tick. `live_max` is how many (default 4); a number outside 0-8, or not a whole number, answers HTTP 400. |
+| `GET /api/top-traders/switch`, `POST /api/top-traders/switch` | `{"enabled", "consent"}` | `{"enabled", "source": "cli" \| "config" \| "off", "host", "hosts": ["stats-data.hyperliquid.xyz"], "url", "restart_required": false}`: the switch of Top traders, as `/api/reference-feeds` is the switch of the reference feeds. Turning on without `"consent": true` answers HTTP 400 `{"ok": false, "code": "consent_required", "error"}`. Saved as `top_traders` in `kerf.toml` first, then applied in the running desk; `--allow-top-traders` wins (`source: "cli"`, turning off is refused in words). |
 | `POST /api/window/show` | | `{"shown": true}`: brings the desk's own window to the front (a second launch asks this with the stored session); `409` when the desk is shown in the browser. |
 | `POST /api/window/browser` | `{"page"?: "setup"}` | `{"opened": true}`: opens the desk, signed in, in the system browser (with `setup`: at `/#setup`, where Setup opens): a browser wallet's extension lives there, never in the desk's own window. |
 | `POST /api/onboarding/connect-link` | `{"open"?: bool}` (default `true`) | `{"opened": true, "expires_s": 600, "page": "/connect-wallet"}`: the desk's own window has no wallet extension, so the desk opens a one-time link `http://127.0.0.1:<port>/connect-wallet?token=<64 hex>` in the system browser (the page that asked never sees the token). With `"open": false` (v1.2.1, the wizard's `Copy Link`) the desk opens nothing and the answer is `{"opened": false, "expires_s", "page", "url"}`: the one-time address itself, to paste into the browser that has the wallet. At most 4 links wait at once. |
@@ -1402,7 +1841,13 @@ and the UI's WebSocket `/ws`, need the session cookie:
 | `GET /api/script/library` | | `{"library": [{"id", "name", "kind": "indicator" \| "strategy", "about", "source"}], "functions", "series", "statements", "schema_version", "limits"}`: the 18 scripts that come with the desk and the names the language knows. |
 | `POST /api/script/bars` | `{"coin", "interval", "bars"?, "spread"?}` | The bars a script runs over: `{"time", "open", "high", "low", "close", "volume", "buy_vol", "sell_vol", "oi", "funding", "mark", "oracle", "market", "closed"}` (Bar Replay plays them). |
 | `GET /api/scripts`, `POST /api/scripts/save`, `POST /api/scripts/remove` | `{"name", "source"}` / `{"name"}` | `{"scripts": [{"name", "source", "saved_ms", "problem"?}]}`: scripts kept as `<config folder>/scripts/<name>.kerf`, plain text whose first line is `// schema_version: 1`; a file of a newer schema is listed with its `problem`. Names are 1-48 letters, digits, spaces, `-` and `_` (the file's name; another letter case is the same script). |
-| `GET /api/script/strategies`, `POST /api/script/strategy/start`, `POST /api/script/strategy/stop` | start: `{"name", "source", "coin", "interval", "inputs"?, "limits": {"max_notional_usd", "max_trades_per_hour", "kill_on_drawdown_usd"}, "entry": "smart_maker" \| "scaled" \| "ioc", "exit": "chase_close" \| "flatten", "order_usd"?}`; stop: `{"id", "flatten"?}` | `{"strategies": [..]}` / the strategy: `{"id", "name", "coin", "interval", "entry", "exit", "limits", "order_usd", "status": "running" \| "stopped" \| "killed" \| "failed", "reason", "started_ms", "last_bar_ms", "evaluations", "pnl", "peak_pnl", "position", "actions": [{"t_ms", "bar_ms", "action", "detail", "ok"}]}`. A strategy runs a script against the account, by explicit start only, and is refused without all three limits (largest position $10-$1,000,000, 1-60 trades an hour, a loss from its best P&L above $0), when its script does not run on the market, when four run or one trades that market, for a spot pair, and while the market has a position already (it would be taken for the strategy's own). It is evaluated once per bar that closed after its start, two seconds after the close, on the closed bars only, and acts through the desk's engines and checks: Smart Maker, Scaled Entry (five post-only orders to 50 bps from the touch) or an IOC within 30 bps (sized at the bar's close, clipped to the largest position) to enter, with the script's stop and target placed on the exchange; Chase Close or FLATTEN to leave; an entry against the position closes it first and enters once it is flat. Its P&L is estimated from its market's position (unrealized, and the share of it taken as the position shrank): down `kill_on_drawdown_usd` from its best, it flattens the market and stops (`killed`). CANCEL ALL, FLATTEN ALL and QUIT stop every strategy; positions stay unless stopped with `flatten`. |
+| `GET /api/script/strategies`, `POST /api/script/strategy/start`, `POST /api/script/strategy/stop` | start: `{"name", "source", "coin", "interval", "inputs"?, "limits": {"max_notional_usd", "max_trades_per_hour", "kill_on_drawdown_usd"}, "entry": "smart_maker" \| "scaled" \| "ioc", "exit": "chase_close" \| "flatten", "order_usd"?, "mode"?: "trade" (default) \| "propose"}`; stop: `{"id", "flatten"?}` | `{"strategies": [..]}` / the strategy: `{"id", "name", "coin", "interval", "entry", "exit", "limits", "order_usd", "status": "running" \| "stopped" \| "killed" \| "failed", "reason", "started_ms", "last_bar_ms", "evaluations", "pnl", "peak_pnl", "position", "actions": [{"t_ms", "bar_ms", "action", "detail", "ok"}]}`. A strategy runs a script against the account, by explicit start only, and is refused without all three limits (largest position $10-$1,000,000, 1-60 trades an hour, a loss from its best P&L above $0), when its script does not run on the market, when four run or one trades that market, for a spot pair, and while the market has a position already (it would be taken for the strategy's own). It is evaluated once per bar that closed after its start, two seconds after the close, on the closed bars only, and acts through the desk's engines and checks: Smart Maker, Scaled Entry (five post-only orders to 50 bps from the touch) or an IOC within 30 bps (sized at the bar's close, clipped to the largest position) to enter, with the script's stop and target placed on the exchange; Chase Close or FLATTEN to leave; an entry against the position closes it first and enters once it is flat. Its P&L is estimated from its market's position (unrealized, and the share of it taken as the position shrank): down `kill_on_drawdown_usd` from its best, it flattens the market and stops (`killed`). CANCEL ALL, FLATTEN ALL and QUIT stop every strategy; positions stay unless stopped with `flatten`. In `propose` mode the strategy places nothing: each order it would place is a proposal (3.29) named `script:<name>`; it can propose a Smart Maker entry (its `stop_loss_pct` becomes the exchange stop, fixed when proposed) and a Chase Exit of the whole position, and is refused at the start with a Scaled Entry, an IOC entry, a FLATTEN exit, a `take_profit_pct` or a `stop_loss_pct` of 50 % or more. At its loss limit it stops and proposes a Chase Exit of the whole position (300 s) instead of flattening; `stop` with `flatten` is refused for it. The route needs the controlling window (409 `view_only` from another), in both modes; the strategy's view carries `mode`. |
+| `GET /api/proposals`, `POST /api/proposals/<id>/confirm`, `POST /api/proposals/<id>/reject`, `POST /api/proposals/settings`, `GET /api/proposals/scorecard` | see 3.29 | The queue of agent proposals, their decisions, the limits and the Agent Scorecard. Desk page session only: no MCP, automation-API or webhook token reaches them. |
+| `GET /api/theme` | | `{"theme", "problems", "file", "source", "rev"}`: the look the desk shows (validated; `{}` is the default), what is wrong in `kerf-theme.toml` (`level`, `line`, `key`, `value`, `why`; at most 40), the file's path, `"file"` or `"default"`, and a revision for the picture's cache. The same object is the `{"t": "theme"}` message on `/ws`, sent when what is shown changes and after every `hello`. |
+| `POST /api/theme` | `{"theme": {...}}` (at most 128 KiB) | A starter palette chosen in Setup: validated like the file; any error answers 400 `theme_invalid` with `problems` and writes nothing; otherwise `kerf-theme.toml` is written atomically, the old one kept as `kerf-theme.toml.bak`, and the answer is `GET /api/theme`'s plus `"saved": true`, `"backed_up"`. |
+| `DELETE /api/theme` | | Back to the default look: the file is renamed to `kerf-theme.toml.bak` (never deleted); `GET /api/theme`'s answer plus `"removed"`. |
+| `GET /api/look-proposals/<id>`, `POST /api/look-proposals/<id>/apply`, `POST /api/look-proposals/<id>/undo` | `apply` of a layout: `{"name", "layout"}` | Themes and layouts an agent proposes (3.32): read what a proposal that waits holds, apply it (a person's click; a theme is written by the save of `POST /api/theme`, a layout saved as a NEW layout), take an applied theme back one step. Rejecting is `POST /api/proposals/<id>/reject`. Behind the browser session; a view-only window may read, not apply. |
+| `GET /api/theme/background` | | The picture the shown theme names (`background.image`; a plain file name in the config folder, `.png`, `.jpg`, `.jpeg` or `.webp`, 1 byte to 8 MiB, checked by its first bytes at every request). Never taken from the request. A fixed content type, `X-Content-Type-Options: nosniff`, `Cache-Control: no-store`, `Content-Security-Policy: default-src 'none'; sandbox`; 404 when the theme names none. |
 | `hello.window` | | `{"shown": "native" \| "browser" \| "none", "native_built", "note", "notify_mode": "off" \| "critical" \| "all", "notifications"}`: how this desk is shown. `notify_mode` (v1.2.1): the choice of `POST /api/window/notifications`; `notifications`: whether a system notification can come from this desk right now (its own window is up, the system accepted the sender, the choice is not `off`). `native_built`: this binary carries the window (Windows and macOS builds with the default `native-window` feature); `note`: why the window could not be opened (then the browser shows the desk). |
 | `POST /api/dms` | `{"on": bool}` | the dead man's switch on or off for this session (`state.dms.enabled`); off at every start and every switch of mode, network or account. On, it is armed while a Smart Maker or Pairs task runs live (3.5). When it fires, the exchange removes ALL open orders of the account, exchange stop-losses and take-profits included, leaving a leveraged position unprotected. Unknown fields are refused. |
 | `POST /api/guard/weekend` | `{"mode"?: "off" \| "on" \| "auto", "start"?: "Fri 20:45", "end"?: "Sun 22:15"}` | `{"ok", "config", "settings", "weekend"}`: the HIP-3 Guard's weekend mode and the weekly window of `auto`, in UTC (a weekday, three letters or more of its English name, and a 24-hour time; no time zones, no daylight saving). What is left out stays. In force at once and saved in `[guard]` of kerf.toml (`weekend_mode`, `weekend_start`, `weekend_end`). Refused with the reason, changing nothing: a time that is not one (`weekend window start: "Fri 25:00" is not a weekday and a UTC time: write it like "Fri 20:45" ...`), an empty window (`the weekend window is empty: ...`), an empty request, an unknown field. `config` is what is in force, `settings` the user's own settings (what kerf.toml keeps), `weekend` as `state.guard.weekend`: `{"mode", "start", "end", "strict", "next_change_ms", "weekday", "weekday_profile"}` (`strict`: WEEKEND STRICT in force by the mode; `next_change_ms`: under `auto`, the next boundary by the core's clock, `null` before its first reading; `weekday`: the user's own settings, in force whenever WEEKEND STRICT is not). `/api/guard/profile` and `/api/guard/config` answer the same. |
@@ -1429,10 +1874,10 @@ and the UI's WebSocket `/ws`, need the session cookie:
 | `POST /api/copy/followers/add` | `{"address", "name"?}` | The answer of `GET /api/copy`: saves the account if it is not saved (never switching the desk to it) and adds it as a follower switched off, at a fixed 1x with no cap. Refused: while copying runs (checked first, nothing saved), a text that is not an address, the leader itself, a follower already in, and an eighth follower. |
 | `POST /api/copy/preview` | `{"config"?, "example"?: {"coin", "is_buy", "sz", "start_position"?}}` | What each follower would do with the leader's last fill (or the example), without sending anything: each follower's own desk works the order out as for a real one, and the row says what it would send, what it cut or skipped and why (the cap, its own limits, under $10). `config` defaults to the saved settings. `config.group` in `POST /api/copy/config` is `{"daily_loss_usd"?, "flatten_on_breach": true}`, the shared daily loss limit of the leader and the followers. |
 | `POST /api/copy/flatten-all` | | FLATTEN ALL ACCOUNTS: copying stops, then every desk of the group (the running copy's, else the saved settings', else every desk that runs) cancels and flattens, in parallel, each through its own guards. `{"t_ms", "reason", "flattened", "accounts": [one outcome per account]}`. It runs as a task of its own: closing the page does not cut it short. |
-| `GET /api/crash-mode`, `POST /api/crash-mode` | `{"mode": "auto" \| "off"}` | `{"on", "since_ms", "rate", "baseline", "enter_at", "override", "slowdown", "starts", "events"}`: Crash Mode (README, "Crash Mode and the Anti-Snipe Shield"); `state.crash_mode` carries the same, and `{"t": "crash"}` is pushed the moment it starts or ends. The override is kept in the `crash` section of `kerf-prefs.json`. |
+| `GET /api/crash-mode`, `POST /api/crash-mode` | `{"mode": "auto" \| "off"}` | `{"on", "since_ms", "rate", "baseline", "enter_at", "override", "slowdown", "starts", "events"}`: Crash Mode ([features.md](features.md#crash-mode-and-the-anti-snipe-shield)); `state.crash_mode` carries the same, and `{"t": "crash"}` is pushed the moment it starts or ends. The override is kept in the `crash` section of `kerf-prefs.json`. |
 | `POST /api/bots/pause`, `/resume`, `/cancel` | `{}`, `{}`, `{"id"}` | The page's side of PAUSE BOTS and of cancelling a bot's task (the same engine as `/api/ext/v1/pause`, `/resume` and `DELETE /intents/{id}`, [extensions.md](extensions.md)); `{"t": "bots"}` is pushed when the tasks change. |
 | `GET /api/l2/status`, `/recordings`, `/replay` | | The L2 Replay Lab: whether a recording runs and its numbers, the recordings in `recordings/` (market, length, size, drops), and the replay job with its progress and result. |
-| `POST /api/l2/record/start`, `/record/stop`, `/recordings/delete`, `/open-folder`, `/replay/start`, `/replay/cancel` | `{"coin"?, "minutes"?}` (default: the selected market, 30), `{}`, `{"name"}`, `{}`, `{"name", "params"?, "compare_latency"?}`, `{}` | Record, stop, delete (refused while it is written), show the folder, start a replay on a worker thread (`compare_latency` runs the same tape at 0, 50 and 200 ms) and cancel it. Caps and the format are in the README, "L2 Replay Lab". |
+| `POST /api/l2/record/start`, `/record/stop`, `/recordings/delete`, `/open-folder`, `/replay/start`, `/replay/cancel` | `{"coin"?, "minutes"?}` (default: the selected market, 30), `{}`, `{"name"}`, `{}`, `{"name", "params"?, "compare_latency"?}`, `{}` | Record, stop, delete (refused while it is written), show the folder, start a replay on a worker thread (`compare_latency` runs the same tape at 0, 50 and 200 ms) and cancel it. Caps and the format are in [features.md](features.md#l2-replay-lab), "L2 Replay Lab". |
 
 The Extensions status (also the answer of `POST /api/extensions/status`, `/reload` and
 `/module {id, on}`): `enabled`, `listening`, `max_order_usd`, `allowed_coins`, `trade_token`,
@@ -1443,12 +1888,16 @@ The Extensions status (also the answer of `POST /api/extensions/status`, `/reloa
 Chart messages on the UI's WebSocket `/ws`:
 
 ```
-{"t": "candles_init", "coin": "BTC", "interval": "5m", "candles": [{t, o, h, l, c, v, n}, ...]}
+{"t": "candles_init", "coin": "BTC", "interval": "5m", "candles": [{t, o, h, l, c, v, n}, ...], "history": "loading" | "ready" | "failed", "error": null | "<why>"}
 {"t": "candle", "coin": "BTC", "interval": "5m", "cs": [prev, last]}
 ```
 
 `candles_init` comes on every watch and again when the history arrives (`"coin": ""` and no
-candles once stopped). Every tab hears every tab's chart; a tab keeps only the market and
+candles once stopped). `history` says where the download of the chart's history stands: `loading` (asked, no
+answer yet), `ready` (answered, possibly with no candles: a market nobody traded) or `failed` (`error` says
+why: the exchange refused, HTTP 429, a timeout); a failure is pushed to the chart, and watching the same market
+and interval again after one downloads again (the page's Retry). Both fields are optional on the wire: a core
+of 1.2.2 sends neither. Every tab hears every tab's chart; a tab keeps only the market and
 interval it asked for. `candle` at most every 250 ms while the stream updates the candle being
 built. `cs` holds the last two candles, so a candle that closed between two pushes still gets its
 final update. A candle is `{t, o, h, l, c, v, n}`: open time (ms), prices, base volume, number of
@@ -1479,14 +1928,19 @@ Spot and Cash & Carry on the UI's WebSocket `/ws`:
 The trade tape of the selected market (ORDER BOOK -> TAPE):
 
 ```
-{"t": "tape_init", "coin": "BTC", "prints": [[t_ms, "px", "sz", "B" | "A"], ...], "cvd": Cvd}
+{"t": "tape_init", "coin": "BTC", "prints": [[t_ms, "px", "sz", "B" | "A"(, key)?], ...], "cvd": Cvd}
 {"t": "tape", "coin": "BTC", "prints": [...new ones...], "cvd": Cvd}
 Cvd = {"m1": {"buy": usd, "sell": usd}, "m5": {"buy": usd, "sell": usd}}
 ```
 
 `tape_init` comes when a market is selected and when a browser connects: at most 200 prints,
 oldest first. `tape` at most 5 times a second with the prints since the last message (or only the
-delta, when old volume left its window). `"B"`: the buyer was the aggressor. The core keeps 200
+delta, when old volume left its window). `"B"`: the buyer was the aggressor. A print has a fifth element, `key`, when the trades stream names the
+parties: an unsigned 32-bit number, a per-run salted hash of the aggressor's address (the buyer of a "B"
+print, the seller of an "A" one). It is the same for the same account during one run of the desk and for no
+other; it is never the address and says nothing across runs. The page groups the prints of one market order
+(the same time, the same side, the same key) into one row (`Aggressor`, the default; `Trade` keeps one row for
+each print); a core of 1.2.2 sends four elements and the page shows a row per print. The core keeps 200
 prints, five minutes of one-second buckets and 1,024 trade ids against replays.
 
-`hello` carries `network_saved`: the network a start without `--network` comes up on.
+`hello` carries `network_saved`: the header's last choice on file (`kerf.network`), which a LIVE start without `--network` is checked against. A PAPER start without `--network` is always on mainnet market data.

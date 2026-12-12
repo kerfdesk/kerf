@@ -316,16 +316,28 @@ impl Core {
             let pressed_on = self.hot_dexs(now);
             self.panic.floor_id = self.next_engine_id;
             self.panic.logged.clear();
-            if self.ext_flags.is_api_on() && !self.ext_flags.is_paused() {
+            // what the kill switch holds: the automation API, and the proposal bus of a desk where
+            // an agent may propose (MCP on, Read-only off); the person lets both in again with the
+            // one RESUME BOTS
+            let held = match (
+                self.ext_flags.is_api_on(),
+                self.ext_flags.agents_may_propose(),
+            ) {
+                (true, true) => Some("the automation API and the agents' proposals"),
+                (true, false) => Some("the automation API"),
+                (false, true) => Some("the agents' proposals"),
+                (false, false) => None,
+            };
+            if let Some(held) = held.filter(|_| !self.ext_flags.is_paused()) {
                 self.ext_pause_because(
                     "kill_switch",
-                    format!("{reason} was pressed: the kill switch holds the automation API until RESUME BOTS"),
+                    format!("{reason} was pressed: the kill switch holds {held} until RESUME BOTS"),
                     now,
                 );
                 self.alert(
                     AlertLevel::Info,
                     "",
-                    format!("{reason}: the automation API is on PAUSE BOTS - press RESUME BOTS to let bots trade again"),
+                    format!("{reason}: PAUSE BOTS is on, holding {held} - press RESUME BOTS to let them work again"),
                 );
             }
             self.panic.sweep = Some(Sweep {

@@ -6,6 +6,7 @@ import { FIB_ALERT_DEFAULT, removalNote } from "../drawingAlerts";
 import { fibExtLevels, fibLevels, ratioText } from "../drawingGeometry";
 import type { Drawing } from "../drawings";
 import { fmtTickPx } from "../format";
+import { Check } from "./Check";
 import { ConfirmDialog } from "./ui";
 
 /** The levels a Fibonacci has, to choose from. */
@@ -23,13 +24,12 @@ export function FibAlertDialog(props: { drawing: Drawing; szDecimals: number; px
   return (
     <ConfirmDialog title="Alerts on Fibonacci levels" confirmLabel={`Set ${chosen.length} alert${chosen.length === 1 ? "" : "s"}`} onConfirm={() => (chosen.length > 0 ? props.onSet(chosen) : Promise.reject(new Error("Tick at least one level.")))} onClose={props.onClose}>
       <div>One price alert on each level you tick. The desk refuses a level the price is already at.</div>
-      <div className="grid grid-cols-2 gap-x-4 gap-y-1" data-fib-levels>
+      <div className="grid grid-cols-2 gap-x-4" data-fib-levels>
         {levels.map((line) => (
-          <label key={line.ratio} className="flex cursor-pointer items-center gap-2">
-            <input type="checkbox" checked={chosen.includes(line.ratio)} onChange={() => toggle(line.ratio)} />
+          <Check key={line.ratio} checked={chosen.includes(line.ratio)} onChange={() => toggle(line.ratio)} textClass="flex gap-2">
             <span className="num text-fg">{ratioText(line.ratio)}</span>
             <span className="num text-fg-dim">{fmtTickPx(line.px, props.szDecimals, props.pxMax)}</span>
-          </label>
+          </Check>
         ))}
       </div>
     </ConfirmDialog>
@@ -42,10 +42,9 @@ export function RemoveDrawingDialog(props: { drawing: Drawing; count: number; on
   return (
     <ConfirmDialog title="Delete drawing" confirmLabel="Delete drawing" danger onConfirm={() => props.onRemove(withAlerts)} onClose={props.onClose}>
       <div>{removalNote(props.count)}</div>
-      <label className="flex cursor-pointer items-center gap-2 text-fg">
-        <input type="checkbox" checked={withAlerts} onChange={(event) => setWithAlerts(event.target.checked)} data-remove-alerts />
+      <Check className="text-fg" checked={withAlerts} onChange={setWithAlerts} data={{ "remove-alerts": true }}>
         Remove {props.count === 1 ? "the alert" : "the alerts"} too
-      </label>
+      </Check>
       <div className="text-fg-faint">Without the tick the {props.count === 1 ? "alert stays" : "alerts stay"} in the ALERTS tab and fire as set, with no drawing to show them.</div>
     </ConfirmDialog>
   );

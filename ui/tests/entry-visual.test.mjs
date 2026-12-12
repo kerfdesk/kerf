@@ -130,7 +130,7 @@ test("breakout entry: armed from the form, its line dragged on the chart, the ca
   await post("/api/select", { coin: "HYPE" });
   await run(4);
   await openForm();
-  assert.match(await page.evaluate(() => document.querySelector("main [data-exec-note]")?.parentElement?.innerText ?? ""), /^Local trigger, fires only while this desk runs · SANDBOX/);
+  assert.match(await page.evaluate(() => document.querySelector("main [data-exec-line]")?.innerText ?? ""), /^Local trigger, fires only while this desk runs$/);
   await press("^\\+0\\.25%$", "main");
   await press("^Attach Exchange Stop", "main");
   await page.waitFor(() => Boolean(document.querySelector('main [data-entry-preview="fresh"]')), { what: "the preview of the entry" });

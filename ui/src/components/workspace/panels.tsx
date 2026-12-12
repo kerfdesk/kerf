@@ -8,10 +8,10 @@ import { marketName } from "../../carry";
 import { candleIntervalPref } from "../../deskPrefs";
 import { cx, fmtBps, fmtCompact, fmtPct, fmtSignedBps, fmtTickPx } from "../../format";
 import { isSpot } from "../../carry";
-import { PANEL_TITLES, panelsOfKind, stackOf, type PanelKind } from "../../workspaceTree";
+import { isShown, PANEL_TITLES, panelsOfKind, stackOf, type PanelKind, type Workspace } from "../../workspaceTree";
 import { isLabsPanelKind, pulseViewFor, useLabs } from "../../labs";
 import { LabsPlaceholder } from "../Labs";
-import { setPanelState, workspaceCell } from "../../workspace";
+import { poppedPanels, setPanelState, workspaceCell } from "../../workspace";
 import { useStore } from "../../store";
 import { AnalyticsTab } from "../AnalyticsView";
 import { BottomPanel } from "../BottomPanel";
@@ -30,9 +30,10 @@ import { RulesTab } from "../RulesTab";
 import { ReplayLabPage } from "../ReplayLab";
 import { ScriptsTab } from "../ScriptsTab";
 import { XrayArea } from "../XrayPanel";
+import { MarketText } from "../MarketText";
 
 /** The tabs of the Positions & Orders panel: the bottom panel's, less the ones that have a panel of their own (Analytics, Scripts, Rules, News). */
-export const POSITIONS_TABS = ["positions", "orders", "log", "basket", "stress", "alerts", "desks"] as const;
+export const POSITIONS_TABS = ["positions", "proposals", "orders", "log", "basket", "stress", "alerts", "desks"] as const;
 
 /** The chart slots the panels that draw one chart of their own use (scripts, spreads and replays are kept per slot): the last two, after the dock's own. */
 const FOOTPRINT_SLOT = 3;
@@ -87,7 +88,7 @@ function SoloChart(props: { slot: number }) {
   const { coin, market } = useSelectedMarket();
   const interval = candleIntervalPref.use();
   const tools = useTools();
-  if (!coin) return <div className="flex h-full items-center justify-center text-xs text-fg-faint">Waiting for a market...</div>;
+  if (!coin) return <div className="flex h-full items-center justify-center text-read text-fg-faint">Waiting for a market...</div>;
   return (
     <div ref={tools.measure} className="relative flex h-full min-h-0 flex-col" data-chart-box>
       <ChartStrip name={market?.name || coin} single tools={tools} />
@@ -98,11 +99,15 @@ function SoloChart(props: { slot: number }) {
   );
 }
 
-function Stat(props: { label: string; value: ReactNode; title?: string; tone?: string }) {
+function Stat(props: { label: string; value: ReactNode; title?: string; tone?: string; /** a value of several figures that must be read whole: it breaks onto a second line instead of being cut */ wrap?: boolean }) {
+  const text = typeof props.value === "string" || typeof props.value === "number" ? String(props.value) : "";
   return (
-    <div className="min-w-0" title={props.title ?? (typeof props.value === "string" || typeof props.value === "number" ? `${props.label}: ${props.value}` : props.label)}>
+    <div className="min-w-0" title={props.title ?? (text ? `${props.label}: ${text}` : props.label)}>
       <div className="label truncate">{props.label}</div>
-      <div className={cx("num truncate text-xs", props.tone ?? "text-fg")}>{props.value}</div>
+      {/* a value the card has no room for is cut with an ellipsis and says its whole text on hover (the cut box's own tooltip) */}
+      <div className={cx("num text-read", props.wrap ? "break-words" : "truncate", props.tone ?? "text-fg")} title={text ? (props.title ? `${text}: ${props.title}` : `${props.label}: ${text}`) : undefined}>
+        {props.value}
+      </div>
     </div>
   );
 }
@@ -112,7 +117,7 @@ export function StatsCard() {
   const { coin, market, name } = useSelectedMarket();
   const ctx = useStore((s) => s.state?.selected.ctx);
   const mid = useStore((s) => s.mids[coin]);
-  if (!coin || !market) return <div className="px-3 py-3 text-xs text-fg-faint">Waiting for a market...</div>;
+  if (!coin || !market) return <div className="px-3 py-3 text-read text-fg-faint">Waiting for a market...</div>;
   const spot = isSpot(market);
   const price = mid && mid > 0 ? mid : market.mark;
   const change = market.prev_day > 0 ? (price / market.prev_day - 1) * 100 : 0;
@@ -124,7 +129,7 @@ export function StatsCard() {
   const szd = market.sz_decimals;
   const pxMax = market.px_max_decimals;
   return (
-    <div className="grid gap-x-4 gap-y-2 border-b border-line px-3 py-2" style={{ gridTemplateColumns: "repeat(auto-fill, minmax(104px, 1fr))" }} data-stats-card>
+    <div className="grid gap-x-4 gap-y-2 border-b border-line px-3 py-2" style={{ gridTemplateColumns: "repeat(auto-fill, minmax(104px, 1fr))" }} data-stats-card data-public>
       <Stat label="Market" value={name} title={spot ? `spot ${coin}` : market.hip3 ? `HIP-3 market of ${market.dex}` : "validator perp"} />
       <Stat label="Price" value={fmtTickPx(price, szd, pxMax)} />
       <Stat label="24 h" value={fmtPct(change, 2)} tone={change >= 0 ? "text-bid" : "text-ask"} title="against the previous day's close" />
@@ -137,7 +142,7 @@ export function StatsCard() {
       <Stat label="Funding a year" value={spot ? "—" : fmtPct(funding * 24 * 365 * 100, 1)} title="the hourly rate carried over a year, simple" />
       <Stat label="Next funding" value={spot ? "—" : <NextFunding />} />
       <Stat label={spot ? "Tokens" : "Max leverage"} value={spot ? "spot" : `${market.max_leverage}x`} />
-      <Stat label="Fees t / m / b" value={`${market.taker_bps.toFixed(2)} / ${market.maker_bps.toFixed(2)} / ${market.builder_bps.toFixed(2)}`} title="taker, maker and this terminal's builder fee, in bps" />
+      <Stat label="Fees t / m / b" wrap value={`${market.taker_bps.toFixed(2)} / ${market.maker_bps.toFixed(2)} / ${market.builder_bps.toFixed(2)}`} title="taker, maker and this terminal's builder fee, in bps" />
       <Stat label="Tick · lot" value={`${fmtTickPx(price / 10 ** 5, szd, pxMax)} · ${(10 ** -szd).toFixed(szd)}`} />
       <Stat label="OI cap" value={market.oi_cap_usd ? `$${fmtCompact(market.oi_cap_usd)}` : "—"} title="the open interest cap the deployer published" />
       <Stat label="Asset id" value={market.asset_id} />
@@ -157,8 +162,15 @@ function DerivsPanel() {
   );
 }
 
+/** A DOM panel of the window is on screen (shown in its tab stack, not popped out, not covered by a maximised panel): its veil carries the words of a stale feed. */
+function domOnScreen(ws: Workspace, popped: readonly string[]): boolean {
+  return Object.keys(ws.panels).some((id) => ws.panels[id]?.kind === "dom" && isShown(ws, id) && !popped.includes(id) && (!ws.maximised || ws.maximised === id));
+}
+
 /** The X-Ray Tape panel: the large taker orders and the accounts behind them, or the trade tape. */
 function XrayTapePanel(props: { id: string }) {
+  const popped = poppedPanels.use();
+  const quiet = domOnScreen(workspaceCell.use().ws, popped);
   const state = workspaceCell.use().ws.panels[props.id];
   const view = state?.view === "tape" ? "tape" : "xray";
   const { coin, market, stale } = useSelectedMarket();
@@ -166,21 +178,21 @@ function XrayTapePanel(props: { id: string }) {
   return (
     <div className="flex h-full min-h-0 flex-col" data-xray-panel={view}>
       <div className="flex shrink-0 items-center gap-2 border-b border-line px-2 py-1">
-        <span className="seg-group grid-flow-col">
-          <button type="button" aria-pressed={view === "xray"} className={cx("seg px-1.5 py-0.5", view === "xray" && "seg-on")} onClick={() => set("xray")} title="X-Ray: the large taker orders with the account behind each and what it did with its position, Mirror and Fade, watched wallets and vaults">
+        <span className="seg-group seg-group-sm grid-flow-col">
+          <button type="button" aria-pressed={view === "xray"} className={cx("seg px-1.5", view === "xray" && "seg-on")} onClick={() => set("xray")} title="X-Ray: the large taker orders with the account behind each and what it did with its position, Mirror and Fade, watched wallets and vaults">
             X-Ray
           </button>
-          <button type="button" aria-pressed={view === "tape"} className={cx("seg px-1.5 py-0.5", view === "tape" && "seg-on")} onClick={() => set("tape")} title="Tape: the last trades, newest on top, with the buy / sell split of the last 1 and 5 minutes">
+          <button type="button" aria-pressed={view === "tape"} className={cx("seg px-1.5", view === "tape" && "seg-on")} onClick={() => set("tape")} title="Tape: the last trades, newest on top, with the buy / sell split of the last 1 and 5 minutes">
             Tape
           </button>
         </span>
-        <span className="num min-w-0 truncate text-2xs text-fg-dim">{coin ? marketName(coin, market) : "—"}</span>
+        {coin ? <MarketText name={marketName(coin, market)} className="num text-read text-fg-dim" /> : <span className="num text-read text-fg-dim">—</span>}
       </div>
       <div className="relative min-h-0 flex-1 overflow-hidden" data-dom-extra={view === "tape" ? "tape" : "xray"}>
         {!coin ? (
-          <div className="flex h-full items-center justify-center text-xs text-fg-faint">Waiting for a market...</div>
+          <div className="flex h-full items-center justify-center text-read text-fg-faint">Waiting for a market...</div>
         ) : view === "tape" ? (
-          <TapeArea coin={coin} szd={market?.sz_decimals ?? 2} pxMax={market?.px_max_decimals} stale={stale} />
+          <TapeArea coin={coin} szd={market?.sz_decimals ?? 2} pxMax={market?.px_max_decimals} stale={stale} quiet={quiet} />
         ) : (
           <XrayArea coin={coin} szd={market?.sz_decimals ?? 2} pxMax={market?.px_max_decimals} />
         )}

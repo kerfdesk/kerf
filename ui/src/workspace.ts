@@ -70,8 +70,8 @@ export const focusedPanel = createCell<string | null>(null);
 /** The panels that are in a window of their own now: their place shows a placeholder until the window is closed or they are brought back. */
 export const poppedPanels = createCell<readonly string[]>([]);
 
-/** The dialogs of the workspace: the layouts manager, Save As and the factory reset. */
-export type WorkspaceDialog = "manager" | "save" | "reset";
+/** The dialogs of the workspace: the layouts manager, Save As, the factory reset and the export of layouts as a file. */
+export type WorkspaceDialog = "manager" | "save" | "reset" | "export";
 export const workspaceDialog = createCell<WorkspaceDialog | null>(null);
 
 /** The room each stack of the screen has now, in px, kept by the workspace view for the Add Panel button. */

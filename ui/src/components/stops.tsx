@@ -78,7 +78,7 @@ export function LadderRows(props: { rows: RungDraft[]; onChange: (rows: RungDraf
     <div className={cx("space-y-1", !props.compact && "col-span-2")} data-tp-ladder>
       {rows.map((row, i) => (
         <div key={i} className="grid grid-cols-[14px_minmax(0,1fr)_minmax(0,1fr)_16px] items-center gap-1.5">
-          <span className="num text-2xs text-fg-faint">{i + 1}</span>
+          <span className="num text-read text-fg-faint">{i + 1}</span>
           <div title={`rung ${i + 1}: distance of its take-profit from the average entry, in % toward profit`}>
             <NumberInput value={row.distance} onChange={(distance) => edit(i, { distance })} suffix="+%" placeholder="dist" invalid={typeof rungs === "string" && rungs.startsWith(`rung ${i + 1}:`)} />
           </div>
@@ -91,15 +91,15 @@ export function LadderRows(props: { rows: RungDraft[]; onChange: (rows: RungDraf
         </div>
       ))}
       <div className="flex items-center justify-between gap-2">
-        <button type="button" className="btn shrink-0 px-1.5 py-0 text-2xs" disabled={rows.length >= MAX_RUNGS} title={rows.length >= MAX_RUNGS ? `at most ${MAX_RUNGS} rungs` : "Add a rung further out"} onClick={() => props.onChange([...rows, nextRow(rows)])}>
+        <button type="button" className="btn btn-sm shrink-0 px-1.5 text-read" disabled={rows.length >= MAX_RUNGS} title={rows.length >= MAX_RUNGS ? `at most ${MAX_RUNGS} rungs` : "Add a rung further out"} onClick={() => props.onChange([...rows, nextRow(rows)])}>
           + rung
         </button>
         {problem ? (
-          <span className="min-w-0 truncate text-2xs text-ask" title={problem}>
+          <span className="min-w-0 truncate text-read text-ask" title={problem}>
             {problem}
           </span>
         ) : (
-          <span className="num min-w-0 truncate text-2xs text-fg-faint" title="share of the position the rungs close; the rest stays under the stop">
+          <span className="num min-w-0 truncate text-read text-fg-faint" title="share of the position the rungs close; the rest stays under the stop">
             {Math.round(used * 100) / 100}% closed by rungs
           </span>
         )}
@@ -142,15 +142,15 @@ export function ExchangeStopFields(props: {
           {props.riskStopPct != null ? (
             <div>
               <div className="label mb-1">Stop</div>
-              <div className="num border border-line bg-ink-950 px-2 py-1.5 text-sm text-fg" title="Max-risk sizing assumes this stop, so the exchange stop enforces it">
-                {props.riskStopPct}% <span className="text-2xs text-fg-faint">= max risk</span>
+              <div className="num border border-line bg-ink-950 px-2 py-1.5 text-value text-fg" title="Max-risk sizing assumes this stop, so the exchange stop enforces it">
+                {props.riskStopPct}% <span className="text-read text-fg-faint">= max risk</span>
               </div>
             </div>
           ) : (
             <div>
               <div className="mb-1 flex items-center justify-between">
                 <span className="label">Stop</span>
-                <span className="flex border border-line text-[9px] font-bold uppercase">
+                <span className="flex border border-line text-caption font-bold uppercase">
                   {(["pct", "px"] as const).map((mode) => (
                     <button
                       key={mode}
@@ -172,7 +172,7 @@ export function ExchangeStopFields(props: {
               <span className="label" title="Take profit">
                 TP
               </span>
-              <span className="flex border border-line text-[9px] font-bold uppercase">
+              <span className="flex border border-line text-caption font-bold uppercase">
                 {(["pct", "ladder"] as const).map((mode) => (
                   <button
                     key={mode}
@@ -188,7 +188,7 @@ export function ExchangeStopFields(props: {
               </span>
             </div>
             {ladder ? (
-              <div className="num truncate border border-line bg-ink-950 px-2 py-1.5 text-sm text-fg" title="each rung is its own reduce-only take-profit on Hyperliquid; the stop shrinks after each one fills">
+              <div className="num truncate border border-line bg-ink-950 px-2 py-1.5 text-value text-fg" title="each rung is its own reduce-only take-profit on Hyperliquid; the stop shrinks after each one fills">
                 {rows.length} rung{rows.length === 1 ? "" : "s"}
               </div>
             ) : (

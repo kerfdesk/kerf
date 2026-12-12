@@ -90,14 +90,14 @@ function PreviewBox(props: { preview: { data: EntryPreview | null; error: string
   const p = props.preview.data;
   if (!p) {
     return (
-      <div data-entry-preview="none" className="text-2xs leading-4 text-fg-faint">
+      <div data-entry-preview="none" className="text-read leading-4 text-fg-faint">
         {props.preview.error ? <span className="text-ask">{explain(props.preview.error)}</span> : "Set the level and the size to see the capped price."}
       </div>
     );
   }
   const order = props.trigger === "exchange" ? "market" : props.style === "ioc" ? "IOC" : "limit";
   return (
-    <div data-entry-preview="fresh" className="num min-h-[58px] space-y-0.5 rounded-ctl border border-ink-600 bg-ink-800 px-2 py-1.5 text-2xs text-fg-dim" title="The core's numbers for this entry right now. The order is priced from the level, never from the price of the moment.">
+    <div data-entry-preview="fresh" className="num min-h-[58px] space-y-0.5 rounded-ctl border border-ink-600 bg-ink-800 px-2 py-1.5 text-read text-fg-dim" title="The core's numbers for this entry right now. The order is priced from the level, never from the price of the moment.">
       <div className="flex items-baseline justify-between gap-2">
         <span className="whitespace-nowrap">
           {order} {p.is_buy ? "≤" : "≥"} <span className="text-fg">{p.limit_px}</span>
@@ -173,7 +173,7 @@ export function EntryForm(props: { coin: string; market: Market | undefined; pap
 
   return (
     <div className="space-y-2">
-      <div className="text-xs text-fg-dim">
+      <div className="text-read text-fg-dim">
         {onExchange ? "One capped market order when the mark crosses a level. The trigger rests on Hyperliquid from the moment it is armed." : "One capped order when the price crosses a level. A local trigger: nothing rests on Hyperliquid before the cross."}
       </div>
       <SideSwitch
@@ -185,11 +185,12 @@ export function EntryForm(props: { coin: string; market: Market | undefined; pap
       <Field label="Trigger level" hint={price ? `${watched} ${fmtTickPx(price, szd, pxMax)}` : undefined} error={level.trim() === "" ? null : problems.level} title={`The ${watched} has to cross this price ${cross} for the entry to fire`}>
         <PriceInput id="entry-level" label="Breakout level" value={level} onChange={setLevel} placeholder={price ? `${cross === "up" ? "above" : "below"} ${fmtTickPx(price, szd, pxMax)}` : "price"} suffix="px" />
       </Field>
-      <div className="flex items-center justify-between gap-2">
+      {/* the steps go under the label when a wide font leaves them no room on its line */}
+      <div className="flex flex-wrap items-center justify-between gap-x-2 gap-y-1">
         <span className="label whitespace-nowrap">From the {spot ? "mid" : "mark"}</span>
-        <span className="seg-group grid-flow-col">
+        <span className="seg-group seg-group-sm grid-flow-col">
           {LEVEL_STEPS.map((pct) => (
-            <button key={pct} type="button" disabled={!price} onClick={() => price && setLevel(levelAt(price, cross, pct, szd, pxMax))} className={cx("seg num px-1.5 py-0", !price && "cursor-not-allowed opacity-40")} title={`Put the level ${pct}% ${cross === "up" ? "above" : "below"} the ${watched}`}>
+            <button key={pct} type="button" disabled={!price} onClick={() => price && setLevel(levelAt(price, cross, pct, szd, pxMax))} className={cx("seg num px-1.5", !price && "cursor-not-allowed opacity-40")} title={`Put the level ${pct}% ${cross === "up" ? "above" : "below"} the ${watched}`}>
               {cross === "up" ? "+" : "-"}
               {pct}%
             </button>
@@ -198,7 +199,7 @@ export function EntryForm(props: { coin: string; market: Market | undefined; pap
       </div>
       <div>
         <Segmented small value={cross} onChange={(value) => setForm({ cross: value })} options={[directionOption("up"), directionOption("down")]} />
-        <div className={cx("mt-1 text-2xs", isNatural(f.isBuy, cross) ? "text-fg-faint" : "text-amber")}>{directionText(f.isBuy, cross)}</div>
+        <div className={cx("mt-1 text-read", isNatural(f.isBuy, cross) ? "text-fg-faint" : "text-amber")}>{directionText(f.isBuy, cross)}</div>
       </div>
       <div data-entry-trigger={trigger}>
         <div className="label mb-1">Trigger</div>
@@ -212,7 +213,7 @@ export function EntryForm(props: { coin: string; market: Market | undefined; pap
           ]}
         />
         {onExchange && (
-          <div data-entry-notice className="mt-1 rounded-ctl border border-amber/50 bg-amber/10 px-2 py-1 text-2xs leading-snug text-amber">
+          <div data-entry-notice className="mt-1 rounded-ctl border border-amber/50 bg-amber/10 px-2 py-1 text-read leading-snug text-amber">
             {preview.data?.notice ?? EXCHANGE_TRIGGER_NOTICE}
           </div>
         )}
@@ -295,7 +296,7 @@ export function EntryForm(props: { coin: string; market: Market | undefined; pap
               <>
                 <AutoBeFields draft={f.protect} onChange={(patch) => setForm({ protect: { ...f.protect, ...patch } })} noTakeProfit={stop !== null && !stop.tp_pct && !stop.tp_px && !stop.tp_ladder?.length} />
                 {!problems.protect && (
-                  <div className="num text-2xs text-fg-dim" data-protect-preview>
+                  <div className="num text-read text-fg-dim" data-protect-preview>
                     {breakevenPreview(f.protect, { entry: null, isLong: f.isBuy, feeBps: market ? market.taker_bps + market.builder_bps : null, szDecimals: szd, pxMaxDecimals: pxMax })} {breakevenWhen(f.protect)}
                   </div>
                 )}
@@ -313,7 +314,7 @@ export function EntryForm(props: { coin: string; market: Market | undefined; pap
                 </Field>
               </div>
             )}
-            {problems.protect && <div className="text-2xs text-ask">{problems.protect}</div>}
+            {problems.protect && <div className="text-read text-ask">{problems.protect}</div>}
           </>
         )}
       </Disclosure>
@@ -383,10 +384,10 @@ export function EntryCard(props: { entry: EntrySnapshot; paper: boolean; now: nu
           </span>
         )}
         <span className={cx("chip", entry.is_buy ? "border-bid/60 text-bid" : "border-ask/60 text-ask")}>{entry.is_buy ? "buy" : "sell"}</span>
-        <span className="num whitespace-nowrap text-sm font-semibold text-fg-strong" title={entry.name !== entry.coin ? entry.coin : undefined}>
+        <span className="num whitespace-nowrap text-value font-semibold text-fg-strong" title={entry.name !== entry.coin ? entry.coin : undefined}>
           {entry.name}
         </span>
-        <span className="num whitespace-nowrap text-xs text-fg" title={`the ${entry.trigger} has to cross ${entry.level} ${entry.cross}`}>
+        <span className="num whitespace-nowrap text-read text-fg" title={`the ${entry.trigger} has to cross ${entry.level} ${entry.cross}`}>
           {entry.cross === "up" ? "▲" : "▼"} {entry.level}
         </span>
         <span className={cx("chip min-w-[76px] justify-center whitespace-nowrap", STATE_TONE[entry.state])} title={entry.reason || hint || undefined}>
@@ -397,7 +398,7 @@ export function EntryCard(props: { entry: EntrySnapshot; paper: boolean; now: nu
         <PlacementBadge info={placementOfEntry(entry)} />
         {/* one unit, so a narrow card wraps it whole onto a second line */}
         <span className="ml-auto flex items-center gap-2">
-          <span className="num whitespace-nowrap text-2xs text-fg-faint">
+          <span className="num whitespace-nowrap text-read text-fg-faint">
             #{entry.id} · {fmtDuration(age)}
           </span>
           <button className="btn btn-ghost w-7 shrink-0 px-0" onClick={toggle} title={expanded ? "Collapse" : "Expand"} aria-expanded={expanded}>
@@ -418,10 +419,10 @@ export function EntryCard(props: { entry: EntrySnapshot; paper: boolean; now: nu
       {expanded && (
         <div className="task-grid grid grid-cols-[minmax(0,5fr)_minmax(0,6fr)] gap-3 p-3">
           <div className="space-y-2">
-            <div className="num text-xs text-fg" title={entrySummary(entry)}>
+            <div className="num text-read text-fg" title={entrySummary(entry)}>
               {entry.is_buy ? "BUY" : "SELL"} {entry.total_sz} when the {entry.trigger} crosses {entry.cross} {entry.level}
             </div>
-            <div className="num grid grid-cols-2 gap-x-3 gap-y-0.5 text-2xs text-fg-dim">
+            <div className="num grid grid-cols-2 gap-x-3 gap-y-0.5 text-read text-fg-dim">
               <span className="truncate" title={orderText(entry)}>
                 order <span className="text-fg">{exchange ? "market" : entry.style === "ioc" ? "IOC" : "limit"}</span> {entry.is_buy ? "≤" : "≥"} <span className="text-fg">{entry.limit_px}</span> · {entry.cap_bps} bps
               </span>
@@ -480,12 +481,12 @@ export function EntryCard(props: { entry: EntrySnapshot; paper: boolean; now: nu
               )}
             </div>
             {hint && (
-              <div data-entry-notice={entry.state === "armed" ? "armed" : undefined} className="text-2xs text-amber">
+              <div data-entry-notice={entry.state === "armed" ? "armed" : undefined} className="text-read text-amber">
                 {hint}
               </div>
             )}
-            {entry.reason && <div className={cx("whitespace-pre-line text-xs", BAD.includes(entry.state) ? "text-ask" : "text-fg-dim")}>{explain(entry.reason)}</div>}
-            {entry.partial && <div className="text-2xs text-fg-dim">partly filled: the exchange stop covers {entry.filled_sz}, what found nothing within the cap is not chased</div>}
+            {entry.reason && <div className={cx("whitespace-pre-line text-read", BAD.includes(entry.state) ? "text-ask" : "text-fg-dim")}>{explain(entry.reason)}</div>}
+            {entry.partial && <div className="text-read text-fg-dim">partly filled: the exchange stop covers {entry.filled_sz}, what found nothing within the cap is not chased</div>}
             <ErrorLine message={error} />
           </div>
           <div className="rounded-ctl border border-line bg-ink-900">

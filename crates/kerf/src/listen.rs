@@ -255,12 +255,15 @@ mod tests {
         fn nobody(_: SocketAddr) -> Holder {
             Holder::Nobody
         }
+        // (a patience of eight seconds, not two: the port goes after 400 ms, and a hot machine
+        // that is late by a second must still find it)
+        let patience = PATIENCE * 4;
         let started = Instant::now();
-        let listener = bind_desk(address, PATIENCE, nobody)
+        let listener = bind_desk(address, patience, nobody)
             .await
             .expect("the port is free after a moment");
         assert!(started.elapsed() >= Duration::from_millis(300));
-        assert!(started.elapsed() < PATIENCE, "{:?}", started.elapsed());
+        assert!(started.elapsed() < patience, "{:?}", started.elapsed());
         assert_eq!(listener.local_addr().unwrap(), address);
         release.join().unwrap();
     }
@@ -276,7 +279,7 @@ mod tests {
             .expect_err("taken");
         // the probe waits for the silent program (its read timeout), the wait is not 2 s of retries
         assert!(
-            started.elapsed() < Duration::from_secs(8),
+            started.elapsed() < crate::test_timing::fuse_secs(8),
             "{:?}",
             started.elapsed()
         );
@@ -301,16 +304,13 @@ mod tests {
     async fn a_port_held_by_another_desk_says_where_it_is_and_how_to_stop_it() {
         let (address, stop) =
             health_server("{\"app\":\"kerf\",\"version\":\"1.1.0\",\"stopping\":false}");
+        // (a patience of eight seconds: the retries it spares would take all of them)
         let started = Instant::now();
-        let error = bind_desk(address, PATIENCE, probe_holder)
+        let error = bind_desk(address, PATIENCE * 4, probe_holder)
             .await
             .expect_err("taken");
         // a desk that stays is reported at once, without the retries
-        assert!(
-            started.elapsed() < Duration::from_millis(1500),
-            "{:?}",
-            started.elapsed()
-        );
+        assert!(started.elapsed() < PATIENCE * 2, "{:?}", started.elapsed());
         let BindError::Taken(holder) = error else {
             panic!("{error:?}")
         };

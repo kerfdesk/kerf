@@ -5,15 +5,17 @@
 // All of them are the desk's shared dialog (`Modal`, `ConfirmDialog` of components/ui.tsx): Esc and a click on the veil close
 // one, the body scrolls on its own when it is taller than the window, and nothing in it is a scroller of its own.
 
-import { useEffect, useRef, useState, type DragEvent } from "react";
+import { useEffect, useMemo, useRef, useState, type DragEvent } from "react";
 import { explainError } from "../../errors";
 import { cx } from "../../format";
-import { applyNamed, currentLayout, duplicateSaved, exportLayouts, importLayouts, loadLayouts, removeSaved, renameSaved, saveCurrent } from "../../layoutStore";
-import { planImport, readImport, type ImportPlan, type ImportRead } from "../../layoutFile";
+import { applyImportedTheme, applyNamed, currentLayout, currentTheme, drawingsOf, duplicateSaved, exportFile, exportPick, importDrawings, importLayouts, loadLayouts, openExport, pendingImport, readImportFile, removeSaved, renameSaved, saveCurrent, screenEntry } from "../../layoutStore";
+import { drawingCount, planImport, themeSummary, type FileLayout, type ImportPlan, type ImportRead } from "../../layoutFile";
 import { cleanName, findSaved, layoutSummary, MAX_NAME_CHARS, nameProblem, renameProblem, saveProblem } from "../../layouts";
+import type { ThemeFile } from "../../types";
 import { factoryReset, reservedProblem, resetWorkspace, saveWorkspaceAs, savedLayouts, shownName, workspaceCell, workspaceDialog } from "../../workspace";
 import { panelCount } from "../../workspaceTree";
 import { toastError } from "../../toast";
+import { Check } from "../Check";
 import { ConfirmButton, ConfirmDialog, EmptyState, ErrorLine, Modal } from "../ui";
 
 const when = (ms: number) => new Date(ms).toLocaleString("en-US", { month: "short", day: "numeric", hour: "2-digit", minute: "2-digit", hour12: false });
@@ -110,7 +112,7 @@ function SaveAsDialog(props: { onClose: () => void }) {
           <span className="label mb-1 block">Name</span>
           <input
             ref={field}
-            className={cx("field py-1 text-xs", problem && "field-bad")}
+            className={cx("field text-read", problem && "field-bad")}
             value={name}
             maxLength={80}
             placeholder={current ? `${current} copy` : "My workspace"}
@@ -125,9 +127,9 @@ function SaveAsDialog(props: { onClose: () => void }) {
             }}
           />
         </label>
-        <p className="text-2xs text-fg-faint">Saves the screen as it is: the panels and where they are, the charts, the bottom panel, the market list, the order book and the market. There is no limit on how many layouts you keep.</p>
-        {(error || problem) && (error ? <ErrorLine message={error} /> : <div className="text-2xs text-ask">{problem}</div>)}
-        {exists && !problem && <div className="text-2xs text-amber">A layout called {exists.name} is saved: saving asks before it is replaced.</div>}
+        <p className="text-read text-fg-faint">Saves the screen as it is: the panels and where they are, the charts, the bottom panel, the market list, the order book and the market. There is no limit on how many layouts you keep.</p>
+        {(error || problem) && (error ? <ErrorLine message={error} /> : <div className="text-read text-ask">{problem}</div>)}
+        {exists && !problem && <div className="text-read text-amber">A layout called {exists.name} is saved: saving asks before it is replaced.</div>}
       </form>
     </Modal>
   );
@@ -151,6 +153,101 @@ function ResetDialog(props: { onClose: () => void }) {
       </p>
       <p>Your saved layouts are kept. The charts' own choices (studies, drawings) are not touched.</p>
     </ConfirmDialog>
+  );
+}
+
+// the export of layouts as a file
+
+/** The question before a layouts file is made: what goes into it, and the two things that are in it only when asked for. */
+function ExportDialog(props: { onClose: () => void }) {
+  const list = savedLayouts.use();
+  const start = useRef(exportPick.get());
+  const [screenOn, setScreenOn] = useState(start.current.screen);
+  const [names, setNames] = useState<string[]>(start.current.names);
+  const [withDrawings, setWithDrawings] = useState(false);
+  const [withTheme, setWithTheme] = useState(false);
+  const [theme, setTheme] = useState<ThemeFile | null>(null);
+  const [busy, setBusy] = useState(false);
+  const [error, setError] = useState("");
+  const screen = useMemo(() => screenEntry(), []);
+  useEffect(() => {
+    void loadLayouts();
+    let live = true;
+    void currentTheme().then((found) => live && setTheme(found));
+    return () => {
+      live = false;
+    };
+  }, []);
+  const chosen: FileLayout[] = [...(screenOn ? [screen] : []), ...list.items.filter((item) => names.includes(item.name)).map((item) => ({ name: item.name, layout: item.layout }))];
+  const drawings = useMemo(() => drawingsOf(chosen), [chosen.length, screenOn, names.join("\n")]);
+  const markets = Object.keys(drawings).length;
+  const toggle = (name: string) => setNames((now) => (now.includes(name) ? now.filter((n) => n !== name) : [...now, name]));
+  const go = async () => {
+    setBusy(true);
+    setError("");
+    try {
+      const done = await exportFile(chosen, { drawings: withDrawings, theme: withTheme && theme !== null });
+      if (done.left.length > 0) setError(`Left out: ${done.left.join("; ")}`);
+      if (done.count > 0 && done.left.length === 0) props.onClose();
+    } catch (e) {
+      toastError("Layouts not exported", e);
+      setError(explainError(e));
+    }
+    setBusy(false);
+  };
+  return (
+    <Modal
+      title="Export layouts"
+      width={520}
+      data={{ "ws-dialog": "export" }}
+      busy={busy}
+      onClose={props.onClose}
+      footer={
+        <>
+          <button type="button" className="btn" onClick={props.onClose}>
+            Cancel
+          </button>
+          <button type="button" className="btn btn-strong" data-export-go disabled={busy || chosen.length === 0} onClick={() => void go()}>
+            {chosen.length === 1 ? "Export 1 layout" : `Export ${chosen.length} layouts`}
+          </button>
+        </>
+      }
+    >
+      <div className="space-y-2.5 text-read">
+        <p className="text-fg-dim" data-export-promise>
+          A layouts file holds the arrangement: the panels and where they are, the charts and their timeframes, the studies, the panel links, the bottom panel, the order book and the market. It never holds an account, an address, a key, a balance or the code of a script (a script goes by its name).
+        </p>
+        <div>
+          <div className="label mb-1">What goes into the file</div>
+          <div className="max-h-[180px] space-y-0.5 overflow-y-auto rounded-ctl border border-line bg-ink-900 px-2 py-1.5">
+            <Check className="text-fg" textClass="truncate" rowData={{ "export-pick": "screen" }} checked={screenOn} onChange={setScreenOn}>
+              <span className="font-semibold text-fg-strong">{screen.name}</span> <span className="text-fg-faint">the screen as it is now</span>
+            </Check>
+            {list.items.map((item) => (
+              <Check key={item.name} className="text-fg" textClass="truncate" rowData={{ "export-pick": item.name }} checked={names.includes(item.name)} onChange={() => toggle(item.name)}>
+                <span title={item.name}>{item.name}</span>
+              </Check>
+            ))}
+            {list.items.length === 0 && <div className="text-read text-fg-faint">{list.loaded ? "No saved layouts." : "Loading the saved layouts..."}</div>}
+          </div>
+        </div>
+        <div className="space-y-1.5">
+          <Check top className="text-fg" rowData={{ "export-drawings": true }} checked={withDrawings} onChange={setWithDrawings}>
+            Include my drawings
+            <span className="block text-read text-fg-faint">
+              {markets > 0 ? `${drawingCount(drawings)} on ${markets} market${markets === 1 ? "" : "s"} these layouts name.` : "No drawings on the markets these layouts name."} Drawings are price levels and the text of notes. R:R boxes stay out: they carry the risk they are sized by.
+            </span>
+          </Check>
+          {theme && (
+            <Check top className="text-fg" rowData={{ "export-theme": true }} checked={withTheme} onChange={setWithTheme}>
+              Include the theme
+              <span className="block text-read text-fg-faint">{themeSummary(theme)}. A background image does not travel: it is a file of your config folder.</span>
+            </Check>
+          )}
+        </div>
+        {error && <ErrorLine message={error} />}
+      </div>
+    </Modal>
   );
 }
 
@@ -208,7 +305,7 @@ function Row(props: { name: string; layout: Record<string, unknown>; savedMs: nu
     <div className="flex items-center gap-3 border-b border-line px-4 py-2" data-manager-row={name}>
       <div className="min-w-0 flex-1">
         {renaming === null ? (
-          <div className="truncate text-xs font-semibold text-fg-strong" title={name}>
+          <div className="truncate text-read font-semibold text-fg-strong" title={name}>
             {name}
           </div>
         ) : (
@@ -219,7 +316,7 @@ function Row(props: { name: string; layout: Record<string, unknown>; savedMs: nu
             }}
           >
             <input
-              className="field py-0.5 text-xs"
+              className="field field-sm text-read"
               autoFocus
               value={renaming}
               maxLength={80}
@@ -244,7 +341,7 @@ function Row(props: { name: string; layout: Record<string, unknown>; savedMs: nu
             />
           </form>
         )}
-        <div className="truncate text-2xs text-fg-dim" title={`${summary} · saved ${new Date(props.savedMs).toLocaleString("en-US")}`}>
+        <div className="truncate text-read text-fg-dim" title={`${summary} · saved ${new Date(props.savedMs).toLocaleString("en-US")}`}>
           {summary} · saved {when(props.savedMs)}
         </div>
       </div>
@@ -253,7 +350,7 @@ function Row(props: { name: string; layout: Record<string, unknown>; savedMs: nu
           <>
             <button
               type="button"
-              className="btn btn-strong px-2 py-0.5 text-2xs"
+              className="btn btn-sm btn-strong px-2 text-read"
               disabled={busy}
               data-manager-apply
               title={`Apply "${name}": the screen becomes this layout`}
@@ -264,25 +361,25 @@ function Row(props: { name: string; layout: Record<string, unknown>; savedMs: nu
             >
               Apply
             </button>
-            <button type="button" className="btn px-2 py-0.5 text-2xs" disabled={busy} data-manager-rename title={`Give "${name}" another name`} onClick={() => setRenaming(name)}>
+            <button type="button" className="btn btn-sm px-2 text-read" disabled={busy} data-manager-rename title={`Give "${name}" another name`} onClick={() => setRenaming(name)}>
               Rename
             </button>
-            <button type="button" className="btn px-2 py-0.5 text-2xs" disabled={busy} data-manager-duplicate title={`Save a copy of "${name}"`} onClick={() => void run("Layout not copied", () => duplicateSaved(name))}>
+            <button type="button" className="btn btn-sm px-2 text-read" disabled={busy} data-manager-duplicate title={`Save a copy of "${name}"`} onClick={() => void run("Layout not copied", () => duplicateSaved(name))}>
               Duplicate
             </button>
-            <button type="button" className="btn px-2 py-0.5 text-2xs" disabled={busy} data-manager-export title={`Export "${name}" as a JSON file`} onClick={() => exportLayouts(name)}>
+            <button type="button" className="btn btn-sm px-2 text-read" disabled={busy} data-manager-export title={`Export "${name}" as a layouts file: the arrangement only, never an account or a balance`} onClick={() => openExport({ screen: false, names: [name], back: true })}>
               Export
             </button>
-            <ConfirmButton className="px-2 py-0.5 text-2xs" confirmLabel="Delete it?" title={`Delete "${name}": asks once more`} disabled={busy} onConfirm={() => removeSaved(name)} onError={props.onError}>
+            <ConfirmButton className="btn-sm px-2 text-read" confirmLabel="Delete it?" title={`Delete "${name}": asks once more`} disabled={busy} onConfirm={() => removeSaved(name)} onError={props.onError}>
               Delete
             </ConfirmButton>
           </>
         ) : (
           <>
-            <button type="button" className="btn btn-strong px-2 py-0.5 text-2xs" disabled={busy} data-manager-rename-save onClick={() => void submitRename()}>
+            <button type="button" className="btn btn-sm btn-strong px-2 text-read" disabled={busy} data-manager-rename-save onClick={() => void submitRename()}>
               Rename
             </button>
-            <button type="button" className="btn px-2 py-0.5 text-2xs" onClick={() => setRenaming(null)}>
+            <button type="button" className="btn btn-sm px-2 text-read" onClick={() => setRenaming(null)}>
               Cancel
             </button>
           </>
@@ -293,13 +390,24 @@ function Row(props: { name: string; layout: Record<string, unknown>; savedMs: nu
 }
 
 /** What importing a file would do, said before it does it: which layouts are new, which replace one that is saved. */
-function ImportReview(props: { fileName: string; read: ImportRead; plan: ImportPlan | null; busy: boolean; onImport: () => void; onCancel: () => void }) {
+function ImportReview(props: {
+  fileName: string;
+  read: ImportRead;
+  plan: ImportPlan | null;
+  busy: boolean;
+  withDrawings: boolean;
+  withTheme: boolean;
+  onDrawings: (on: boolean) => void;
+  onTheme: (on: boolean) => void;
+  onImport: () => void;
+  onCancel: () => void;
+}) {
   const { read, plan } = props;
   if (!read.ok) {
     return (
       <div className="space-y-1.5 border-b border-line bg-ink-900 px-4 py-2" data-manager-import-error>
         <ErrorLine message={`${props.fileName}: ${read.error}`} />
-        <button type="button" className="btn px-2 py-0.5 text-2xs" onClick={props.onCancel}>
+        <button type="button" className="btn btn-sm px-2 text-read" onClick={props.onCancel}>
           Dismiss
         </button>
       </div>
@@ -308,10 +416,10 @@ function ImportReview(props: { fileName: string; read: ImportRead; plan: ImportP
   const replaced = plan?.items.filter((item) => item.replaces !== null) ?? [];
   return (
     <div className="space-y-1.5 border-b border-line bg-ink-900 px-4 py-2" data-manager-import-review>
-      <div className="text-xs text-fg">
+      <div className="text-read text-fg">
         <span className="font-semibold">{props.fileName}</span> holds {read.items.length} layout{read.items.length === 1 ? "" : "s"} that can be imported:
       </div>
-      <ul className="space-y-0.5 text-2xs">
+      <ul className="space-y-0.5 text-read">
         {plan?.items.map((item) => (
           <li key={item.name} className="flex items-baseline gap-2" data-import-item={item.name}>
             <span className="min-w-0 flex-1 truncate text-fg">{item.name}</span>
@@ -320,19 +428,46 @@ function ImportReview(props: { fileName: string; read: ImportRead; plan: ImportP
         ))}
       </ul>
       {read.skipped.length > 0 && (
-        <ul className="space-y-0.5 text-2xs text-amber" data-import-skipped>
+        <ul className="space-y-0.5 text-read text-amber" data-import-skipped>
           {read.skipped.map((line) => (
             <li key={line}>left out: {line}</li>
           ))}
         </ul>
       )}
-      {plan?.problem && <div className="text-2xs text-ask">{plan.problem}</div>}
-      {replaced.length > 0 && !plan?.problem && <div className="text-2xs text-amber">Importing replaces {replaced.length === 1 ? "one saved layout" : `${replaced.length} saved layouts`} of the same name.</div>}
+      {read.notes.length > 0 && (
+        <ul className="space-y-0.5 text-read text-amber" data-import-notes>
+          {read.notes.map((line) => (
+            <li key={line}>{line}</li>
+          ))}
+        </ul>
+      )}
+      {read.drawings && (
+        <Check top className="text-read text-fg" rowData={{ "import-drawings": true }} checked={props.withDrawings} onChange={props.onDrawings}>
+          Also add the drawings of the file: {drawingCount(read.drawings)} on {Object.keys(read.drawings).length} market{Object.keys(read.drawings).length === 1 ? "" : "s"} ({Object.keys(read.drawings).slice(0, 6).join(", ")}). They are added to yours; nothing of yours is removed.
+          {read.drawingNotes.map((line) => (
+            <span key={line} className="block text-amber">
+              {line}
+            </span>
+          ))}
+        </Check>
+      )}
+      {read.theme && (
+        <Check top className="text-read text-fg" rowData={{ "import-theme": true }} checked={props.withTheme} onChange={props.onTheme}>
+          Also apply the theme of the file: {themeSummary(read.theme)}. It replaces your theme file; the one you have now is kept as kerf-theme.toml.bak.
+          {read.themeNotes.map((line) => (
+            <span key={line} className="block text-amber">
+              {line}
+            </span>
+          ))}
+        </Check>
+      )}
+      {plan?.problem && <div className="text-read text-ask">{plan.problem}</div>}
+      {replaced.length > 0 && !plan?.problem && <div className="text-read text-amber">Importing replaces {replaced.length === 1 ? "one saved layout" : `${replaced.length} saved layouts`} of the same name.</div>}
       <div className="flex gap-2">
-        <button type="button" className={cx("btn px-2 py-0.5 text-2xs", replaced.length > 0 ? "btn-ask" : "btn-strong")} disabled={props.busy || Boolean(plan?.problem)} data-manager-import-confirm onClick={props.onImport}>
+        <button type="button" className={cx("btn btn-sm px-2 text-read", replaced.length > 0 ? "btn-ask" : "btn-strong")} disabled={props.busy || Boolean(plan?.problem)} data-manager-import-confirm onClick={props.onImport}>
           {replaced.length > 0 ? `Replace ${replaced.length} and import ${read.items.length}` : `Import ${read.items.length}`}
         </button>
-        <button type="button" className="btn px-2 py-0.5 text-2xs" onClick={props.onCancel}>
+        <button type="button" className="btn btn-sm px-2 text-read" onClick={props.onCancel}>
           Cancel
         </button>
       </div>
@@ -352,20 +487,29 @@ function Manager(props: { onClose: () => void }) {
   const [review, setReview] = useState<{ fileName: string; read: ImportRead } | null>(null);
   const [busy, setBusy] = useState(false);
   const [over, setOver] = useState(false);
+  const [withDrawings, setWithDrawings] = useState(false);
+  const [withTheme, setWithTheme] = useState(false);
   const picker = useRef<HTMLInputElement>(null);
+  const waiting = pendingImport.use();
   useEffect(() => {
     void loadLayouts();
   }, []);
+  // a file picked from the Layouts menu arrives here already read
+  useEffect(() => {
+    if (!waiting) return;
+    setReview(waiting);
+    setWithDrawings(false);
+    setWithTheme(false);
+    pendingImport.set(null);
+  }, [waiting]);
 
   const plan = review?.read.ok ? planImport(review.read.items, list.items) : null;
   const take = async (file: File | undefined) => {
     if (!file) return;
     setError("");
-    try {
-      setReview({ fileName: file.name, read: readImport(await file.text()) });
-    } catch (e) {
-      setReview({ fileName: file.name, read: { ok: false, error: `the file could not be read (${explainError(e)})` } });
-    }
+    setWithDrawings(false);
+    setWithTheme(false);
+    setReview({ fileName: file.name, read: await readImportFile(file) });
   };
   const onDrop = (event: DragEvent) => {
     event.preventDefault();
@@ -386,8 +530,8 @@ function Manager(props: { onClose: () => void }) {
       }}
       footer={
         <>
-          <span className="mr-auto min-w-0 truncate text-2xs text-fg-faint">Or drop a layouts file on the list.</span>
-          <button type="button" className="btn" data-manager-export-all disabled={list.items.length === 0} onClick={() => exportLayouts()} title="Export every saved layout as one JSON file">
+          <span className="mr-auto min-w-0 truncate text-read text-fg-faint">Or drop a layouts file on the list.</span>
+          <button type="button" className="btn" data-manager-export-all disabled={list.items.length === 0} onClick={() => openExport({ screen: false, names: list.items.map((item) => item.name), back: true })} title="Export every saved layout as one layouts file (the arrangement only)">
             Export all
           </button>
           <button type="button" className="btn btn-strong" data-manager-import onClick={() => picker.current?.click()} title="Pick a layouts file (JSON) exported by KERF; you are asked before a layout of the same name is replaced">
@@ -408,18 +552,18 @@ function Manager(props: { onClose: () => void }) {
         </>
       }
     >
-      <div className="flex flex-wrap items-center gap-x-3 gap-y-1 border-b border-line px-4 py-2.5 text-xs" data-manager-current>
+      <div className="flex flex-wrap items-center gap-x-3 gap-y-1 border-b border-line px-4 py-2.5 text-read" data-manager-current>
         <span className="label">This workspace</span>
         <span className="num min-w-0 truncate font-semibold text-fg-strong">
           {name ?? "Custom"}
           {name && changed && <span className="font-normal text-fg-faint"> · changed</span>}
         </span>
-        <span className="num text-2xs text-fg-faint">{panelCount(ws) > 0 ? `${panelCount(ws)} panels` : "the fixed page"}</span>
+        <span className="num text-read text-fg-faint">{panelCount(ws) > 0 ? `${panelCount(ws)} panels` : "the fixed page"}</span>
         <span className="flex-1" />
-        <button type="button" className="btn px-2 py-0.5 text-2xs" data-manager-save-as onClick={saveWorkspaceAs} title="Save the screen as it is under a name of your own">
+        <button type="button" className="btn btn-sm px-2 text-read" data-manager-save-as onClick={saveWorkspaceAs} title="Save the screen as it is under a name of your own">
           Save As...
         </button>
-        <button type="button" className="btn px-2 py-0.5 text-2xs" data-manager-reset onClick={resetWorkspace} title="Back to CLASSIC, the fixed page (asks first); saved layouts stay">
+        <button type="button" className="btn btn-sm px-2 text-read" data-manager-reset onClick={resetWorkspace} title="Back to CLASSIC, the fixed page (asks first); saved layouts stay">
           Reset to factory...
         </button>
       </div>
@@ -429,15 +573,27 @@ function Manager(props: { onClose: () => void }) {
           read={review.read}
           plan={plan}
           busy={busy}
+          withDrawings={withDrawings}
+          withTheme={withTheme}
+          onDrawings={setWithDrawings}
+          onTheme={setWithTheme}
           onCancel={() => setReview(null)}
           onImport={() => {
-            if (!plan) return;
+            if (!plan || !review?.read.ok) return;
+            const { drawings, theme } = review.read;
             setBusy(true);
-            void importLayouts(plan.items).then((done) => {
-              setBusy(false);
-              if (done.refused.length === 0) setReview(null);
-              else setError(done.refused.join("; "));
-            });
+            void importLayouts(plan.items)
+              .then(async (done) => {
+                // what the person ticked after reading what it is: the drawings are added, the theme is applied
+                if (withDrawings && drawings) importDrawings(drawings);
+                if (withTheme && theme) await applyImportedTheme(theme).catch((e: unknown) => toastError("Theme not applied", e));
+                return done;
+              })
+              .then((done) => {
+                setBusy(false);
+                if (done.refused.length === 0) setReview(null);
+                else setError(done.refused.join("; "));
+              });
           }}
         />
       )}
@@ -478,6 +634,7 @@ export function WorkspaceDialogs() {
   const close = () => workspaceDialog.set(null);
   if (open === "save") return <SaveAsDialog onClose={close} />;
   if (open === "manager") return <Manager onClose={close} />;
+  if (open === "export") return <ExportDialog onClose={() => workspaceDialog.set(exportPick.get().back ? "manager" : null)} />;
   if (open === "reset") return <ResetDialog onClose={close} />;
   return null;
 }

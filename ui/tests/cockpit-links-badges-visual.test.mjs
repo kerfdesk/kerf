@@ -10,6 +10,7 @@ import { after, before, test } from "node:test";
 import { VIEWPORTS, skip, startDesk } from "./desk-page.mjs";
 import { chartBasePx } from "../src/cockpit.ts";
 import { viewportClass } from "../src/workspaceTree.ts";
+import { chooseIn } from "./select-drive.mjs";
 
 let desk;
 
@@ -205,7 +206,7 @@ test("every panel is Blue by default and follows the selected market as it alway
 test("a colour joins panels: the chart that joins Lime gives it its market, a market chosen in one moves the others, a card that follows another market than the one the desk streams says so and offers to stream it", { skip }, async () => {
   await desk.open({ prefs: { "kerf.pulseChart": "candles", "kerf.chart.layout": "4" } });
   await desk.mainTab("Smart Maker & Ladder", "ORDER ENTRY");
-  const coinOf = (index) => desk.page.evaluate((i) => document.querySelector(`[data-chart-cell-header="${i}"] select`)?.value ?? document.querySelector(`[data-chart-cell-header="${i}"] .num`).textContent.trim(), index);
+  const coinOf = (index) => desk.page.evaluate((i) => document.querySelector(`[data-chart-cell-header="${i}"] [data-select]`)?.dataset.value ?? document.querySelector(`[data-chart-cell-header="${i}"] .num`).textContent.trim(), index);
   const second = await coinOf(1);
   await chooseLink("chart1", "lime");
   assert.equal(await link("chart1"), "lime");
@@ -213,11 +214,7 @@ test("a colour joins panels: the chart that joins Lime gives it its market, a ma
   await chooseLink("chart2", "lime");
   assert.equal(await coinOf(2), second, "the next chart that joins moves to the colour's market");
   // a market chosen in a Lime chart: the other Lime chart follows, a Blue panel does not
-  await desk.page.evaluate(() => {
-    const select = document.querySelector('[data-chart-cell-header="1"] select');
-    Object.getOwnPropertyDescriptor(HTMLSelectElement.prototype, "value").set.call(select, "SOL");
-    select.dispatchEvent(new Event("change", { bubbles: true }));
-  });
+  await chooseIn(desk.page, '[data-chart-cell-header="1"] [data-select]', "SOL");
   await desk.run(4);
   assert.equal(await coinOf(1), "SOL");
   assert.equal(await coinOf(2), "SOL", "every Lime chart follows");
@@ -264,28 +261,24 @@ test("the chips are remembered by the window, and a colour that moves in another
     other.onmessage = (event) => window.__heard.push(event.data);
     other.postMessage({ kind: "market", color: "violet", coin: "ETH" });
   }, name);
-  await desk.page.waitFor(() => document.querySelector('[data-chart-cell-header="1"] select')?.value === "ETH", { what: "the chart to follow the other window" });
+  await desk.page.waitFor(() => document.querySelector('[data-chart-cell-header="1"] [data-select]')?.dataset.value === "ETH", { what: "the chart to follow the other window" });
   assert.equal(JSON.parse(await desk.stored("kerf.links")).markets.violet, "ETH", "kept");
   // this window moves it too: the other one hears it
   await desk.page.evaluate(() => (window.__heard.length = 0));
-  await desk.page.evaluate(() => {
-    const select = document.querySelector('[data-chart-cell-header="1"] select');
-    Object.getOwnPropertyDescriptor(HTMLSelectElement.prototype, "value").set.call(select, "DOGE");
-    select.dispatchEvent(new Event("change", { bubbles: true }));
-  });
+  await chooseIn(desk.page, '[data-chart-cell-header="1"] [data-select]', "DOGE");
   await desk.page.waitFor(() => window.__heard.some((m) => m.kind === "market"), { what: "the message" });
   assert.deepEqual(await desk.page.evaluate(() => window.__heard.filter((m) => m.kind === "market")), [{ kind: "market", color: "violet", coin: "DOGE" }]);
   // a message that is not ours changes nothing
   await desk.page.evaluate(() => window.__other.postMessage({ kind: "market", color: "blue", coin: "XRP" }));
   await desk.run(2);
-  assert.equal(await desk.page.evaluate(() => document.querySelector('[data-chart-cell-header="1"] select').value), "DOGE");
+  assert.equal(await desk.page.evaluate(() => document.querySelector('[data-chart-cell-header="1"] [data-select]').dataset.value), "DOGE");
   // a reload keeps the chips of this window
   await desk.page.goto(`${desk.server.url}/?seed=42&frozen=1`);
   await desk.page.waitFor(() => Boolean(window.__KERF_SANDBOX__?.desk()) && document.querySelectorAll('nav[aria-label="Main tabs"] [role="tab"]').length === 4, { what: "the desk again" });
   await desk.run(8);
   await desk.mainTab("Smart Maker & Ladder", "ORDER ENTRY");
   assert.equal(await link("chart1"), "violet", "the chip came back");
-  assert.equal(await desk.page.evaluate(() => document.querySelector('[data-chart-cell-header="1"] select').value), "DOGE", "and the colour's market");
+  assert.equal(await desk.page.evaluate(() => document.querySelector('[data-chart-cell-header="1"] [data-select]').dataset.value), "DOGE", "and the colour's market");
 });
 
 test("a pop-out window has a chip of its own: Follow desk is Blue and Pinned is no link, another colour follows that colour, and its chips are kept apart from the desk page's", { skip }, async () => {

@@ -2,7 +2,7 @@
 
 The product site for KERF: the product page and `/demo`, the interactive sandbox. Vite + React +
 TypeScript + Tailwind CSS, built to a fully static `dist/`. Neither page makes a network request
-of its own: no web fonts, CDNs or remote images, and no analytics code in this repository. The
+of its own: no fonts, scripts or images from another host (the sandbox carries the two fonts of the terminal, Inter and JetBrains Mono, as files of its own), no CDNs, and no analytics code in this repository. The
 published site does measure page views and load times: Cloudflare Web Analytics is switched on
 for the site in Cloudflare, which adds its script to the HTML at its edge (no cookies; see "The
 Content-Security-Policy" below). That is the website only: the KERF application has no
@@ -32,6 +32,10 @@ resolved from here for those files too (`resolve.dedupe` in `vite.config.ts`, `p
 real Content-Security-Policy, serve `dist/` with any static server that adds that header, or look
 at a Cloudflare Pages preview deployment.
 
+A commit that changes only the site must not carry `[skip ci]` (or `[ci skip]`) in its message:
+Cloudflare Pages skips such a commit and the site is not deployed. To spare GitHub Actions a run
+for it, write `[skip actions]`, which only GitHub Actions honours.
+
 ## Where things live
 
 | File | What |
@@ -51,8 +55,8 @@ at a Cloudflare Pages preview deployment.
 
 Before a release, check in `src/config.ts`: `GITHUB_REPO_URL`, `VERSION`, `RELEASE_STATUS` (what
 that release is, in a sentence or two; it is written for one version and names the version itself, not
-through `VERSION`, so `tests/demo.test.mjs` fails after a version bump until it is written again; for v1.2.2
-it is where its acceptance run on mainnet stands) and
+through `VERSION`, so `tests/demo.test.mjs` fails after a version bump until it is written again; for v1.2.3
+it is where its run with real orders on mainnet stands) and
 `METRICS` (from `kerf bench` and the test suite of that release). The lines of `METRICS` that
 change with every build (the test count, the fuzz steps) end with `// FINAL`:
 set them, and the version in the comment above `METRICS`, from the last build. The binary's size is
@@ -118,7 +122,9 @@ page cannot, so the server switch stays off here; the Inspector's calls go throu
 transport as every other request of the page (`POST /mcp` in `ui/src/demo/transport.ts`, answered by
 `ui/src/demo/mcp.ts`, nothing leaves the page) and the simulator answers the same JSON-RPC messages
 the desk's server does, with the same tool names and closed input schemas, from the simulated
-market, journal, risk and recording. The panel says "sandbox: answered by the simulator" and the
+market, journal, risk and recording. The sandbox also has a simulated agent queue with the real core's rules (limits, time to
+live, double confirm, PAPER auto-confirm, PAUSE BOTS / CANCEL ALL / FLATTEN ALL clearing it): "Send a test proposal" in Setup, or
+`propose_order` from the Inspector, shows the notice and the PROPOSALS tab. The panel says "sandbox: answered by the simulator" and the
 calls are in its audit log (a row, with the calls folded under Details). `tests/site-audit.test.mjs` walks it
 under the real policy.
 

@@ -81,10 +81,10 @@ export const FEATURES: Feature[] = [
           text: "Pick a market and look at `ORDER ENTRY`. It opens on the `Maker` tab, which is the Smart Maker. Choose `Buy / Long` or `Sell / Short`, type a size in USD and press the button at the foot. `Advanced execution` holds `Max chase`, `Iceberg slice` and the `Anti-Snipe Shield` switch.",
         },
         {
-          text: "For a Chase Exit open the `Positions` tab. Each row has `25%`, `50%`, `75%` and `100%` (close at market, reduce-only) and `Chase Exit`. Switch `+IOC` on to make it `Chase + IOC`: the box that appears is the escalation in bps (2 to 500).",
+          text: "For a Chase Exit open the `Positions` tab and press `More` on the position's row: it holds `Chase Exit` (and the `25%` and `75%` closes at market, reduce-only; `Close` and `50%` are on the row itself). Switch `+IOC` on to make it `Chase + IOC`: the box that appears is the escalation in bps (2 to 500).",
         },
         {
-          text: "For real orders open `Connect wallet`: it opens by itself on the first start, and later from `Setup` → `Account & Mode`. Choose `Connect Hyperliquid Wallet`, paste your public address, press `Continue`.",
+          text: "For real orders press the `Connect wallet` button in the top bar. It is also in `Setup` → `Account & Mode`, and `LIVE` opens it while a wallet or the trading agent is missing. Choose `Connect Hyperliquid Wallet`, paste your public address, press `Continue`.",
         },
         {
           text:
@@ -112,7 +112,7 @@ export const FEATURES: Feature[] = [
       "Per order, the `Anti-Snipe Shield` switch pulls a Smart Maker quote back when the book turns against it, and quotes again after. It needs no feed.",
       "Presets: when BTC or ETH moves fast on Binance or Coinbase, the desk pulls its resting maker quotes and holds the Smart Maker for 5 to 10 s. Stops and positions are never touched.",
       "The feeds are read-only (`fstream.binance.com` for Binance), optional, and off until you agree.",
-      "The `Shield` chip states the core's own status: `ON`, `PAUSED`, `DEGRADED`, `DRY (alerts only)`, `OFF` or `NO FEEDS`.",
+      "The `Shield` chip states the core's own status: `ON`, `PAUSED`, `DEGRADED`, `DRY (alerts only)`, `OFF` or `BOOK ONLY`.",
     ],
     enable: {
       label: "How to enable",
@@ -134,7 +134,7 @@ export const FEATURES: Feature[] = [
           text: "On a live desk a preset only alerts what it would have done until `Armed for a live desk` is on.",
         },
         {
-          text: "Read the `Shield` chip beside `ORDER ENTRY`. `NO FEEDS` means the feeds are off, `DRY (alerts only)` means a live desk that is not armed. A click on the chip resumes the rules while it says `PAUSED`; in every other state it opens this block.",
+          text: "Read the `Shield` chip beside `ORDER ENTRY`. `BOOK ONLY` means the feeds are off, `DRY (alerts only)` means a live desk that is not armed. A click on the chip resumes the rules while it says `PAUSED`; in every other state it opens this block.",
         },
       ],
     },
@@ -217,10 +217,10 @@ export const FEATURES: Feature[] = [
   {
     id: "mcp",
     title: "Local MCP bridge",
-    problem: "You want an AI assistant to read your order flow, journal and risk. You do not want it anywhere near your orders.",
+    problem: "You want an AI assistant to read your order flow, journal and risk, and perhaps to suggest an order. You do not want it able to place one.",
     does: [
-      "MCP (Model Context Protocol) is how an AI client such as Claude Desktop or Cursor calls local tools. KERF serves six: order book and flow, whales, journal, risk and a script backtest.",
-      "No tool can place, change or cancel an order. A backtest runs on history only, and only with `--mcp-allow-backtest` and `Read-only` off in Setup.",
+      "MCP (Model Context Protocol) is how an AI client such as Claude Desktop or Cursor calls local tools. KERF serves eleven: order book and flow, whales, journal, risk, a script backtest, and five for proposals.",
+      "No tool can place, change or cancel an order. With `Read-only` off an assistant can propose one: it waits on the desk, and only you confirm it, with a key or a button. A backtest runs on history only, and only with `--mcp-allow-backtest` and `Read-only` off in Setup.",
       "Off until you switch it on. Every call needs a token and is written to an audit log.",
       "It talks to `127.0.0.1` only.",
     ],
@@ -228,13 +228,13 @@ export const FEATURES: Feature[] = [
       label: "How to connect",
       steps: [
         { text: "Start the desk and leave it running: the stdio command talks to a running desk." },
-        { text: "Open `Setup` → `Feeds & MCP` and switch `MCP server` on. Leave `Read-only` on. Or start the desk with `kerf run --mcp-server` for one run." },
+        { text: "On a PAPER desk open `Connect your AI` in Desk Health and press `Turn on`: it switches the server on and lets an assistant propose. Or open `Setup` → `Feeds & MCP` and switch `MCP server` on. Leave `Read-only` on to let an assistant read; switch it off to let it propose orders too. Or start the desk with `kerf run --mcp-server` for one run." },
         {
           text: "In the `Claude Desktop / stdio` row press `Copy`. It writes this block with this machine's real paths in place of the two names in angle brackets:",
           code: { lang: "json", label: "MCP client block for Claude Desktop and similar clients", text: MCP_CLIENT_BLOCK },
         },
         { text: "Paste it into the MCP servers configuration of your client. For a client that speaks HTTP, `Copy` in the `HTTP` row puts the URL and the bearer token on the clipboard." },
-        { text: "Check it in `Setup` → `Feeds & MCP`: the `Inspector` runs a tool by hand, and the `Audit log` lists every call, yours and the assistant's." },
+        { text: "Check it with `Connect your AI` in Desk Health: `Test connection` says what the assistant can and cannot do. In `Setup` → `Feeds & MCP` the `Inspector` runs a tool by hand, and the `Audit log` lists every call, yours and the assistant's." },
       ],
     },
     docs: { label: "Details in the docs", href: "/docs#mcp" },

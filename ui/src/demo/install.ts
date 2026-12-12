@@ -8,6 +8,8 @@
 // Experimental / Labs modules on (Script, News-to-Trade, Pairs / Spread, Edge Radar): they are off by default, here as on a real desk; the tests
 // that exercise those modules open the sandbox with it (tests/desk-page.mjs, `labs`). ?account=1 binds
 // the preset `Simulated account` (the /demo page's default too; ?account=0 refuses it): no wallet is ever needed to walk Setup.
+// The market the desk opens on is BTC, as a fresh desk's is (crates/kerf/src/core_start_market.rs): what a visitor of /demo sees first. ?coin=ETH opens
+// another. A page with a fixed seed (?seed=42, every fixture of the tests and of the site's own audits) keeps HYPE, the market they are written on.
 
 import { createSandbox } from "./transport.ts";
 import type { Sandbox } from "./transport.ts";
@@ -42,6 +44,10 @@ export const sandbox: Sandbox = createSandbox({
   bots: params.get("bots") === "1",
   wow,
   account: presetAccountWanted(location.search, location.pathname),
+  // ?theme=0: a core of 1.2.2, which has no theme file (the tests of the Appearance card use it)
+  theme: params.get("theme") !== "0",
+  // in a pop-out window `coin` is the WINDOW's market (popout.ts), not the desk's: the desk behind it stays where the rules above put it
+  coin: (params.has("pop") ? null : params.get("coin")) ?? (params.has("seed") ? undefined : "BTC"),
 });
 
 const scope = globalThis as { __KERF_TRANSPORT__?: unknown; __KERF_SANDBOX__?: Sandbox };

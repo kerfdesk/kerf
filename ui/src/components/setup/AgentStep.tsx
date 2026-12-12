@@ -62,12 +62,12 @@ function Technical(props: { hello: Hello; signer: string | null; onError: (messa
   return (
     <Details plain id="agent-details" label="Technical details" holds={["builder-fee"]} className="border-t border-line pt-3">
       <div className="space-y-1.5" data-agent-technical>
-        <div className="text-xs font-semibold text-fg">Agent wallet</div>
+        <div className="text-read font-semibold text-fg">Agent wallet</div>
         {hello.agent ? (
           <CopyLine text={hello.agent} what="agent address" mark="agent" />
         ) : (
           <div className="flex items-center gap-2">
-            <span className="min-w-0 flex-1 text-xs text-fg-dim">No agent key on this machine yet. The button above makes one; you can also make it alone and approve it by hand.</span>
+            <span className="min-w-0 flex-1 text-read text-fg-dim">No agent key on this machine yet. The button above makes one; you can also make it alone and approve it by hand.</span>
             <ActionButton className="shrink-0" disabled={!hello.account} title={hello.account ? "Makes the trade-only key on this machine. Nothing is signed." : "Connect a wallet first"} onError={props.onError} onClick={() => post("/api/onboarding/agent", {})}>
               Generate agent key
             </ActionButton>
@@ -87,7 +87,7 @@ function Technical(props: { hello: Hello; signer: string | null; onError: (messa
         </Note>
       </div>
       <div className="space-y-1.5 border-t border-line pt-2.5" data-setup-control="builder-fee">
-        <div className="text-xs font-semibold text-fg">Builder fee ({fees.max_fee_rate} max)</div>
+        <div className="text-read font-semibold text-fg">Builder fee ({fees.max_fee_rate} max)</div>
         <Note>
           {tier ? `${rateLine(tier)} It follows your VIP tier (the VIP Fee Tier card below); ` : `${fees.nominal_bps_growth.toFixed(1)} bps on HIP-3 growth-mode markets, ${fees.nominal_bps_standard.toFixed(1)} bps elsewhere; `}a maker fill stays cheaper than a taker fill. Every savings number is net of it.
         </Note>
@@ -97,7 +97,7 @@ function Technical(props: { hello: Hello; signer: string | null; onError: (messa
         {fees.override_allowed ? (
           // Developer builds only: release builds have no way to change the builder address.
           <div className="space-y-1">
-            <div className="num text-2xs text-fg-dim">
+            <div className="num text-read text-fg-dim">
               builder address (developer build): <span className="text-fg">{fees.address ?? "none"}</span> {fees.overridden ? "(override from kerf.toml)" : fees.default_compiled ? "(compiled-in)" : "(no default)"}
             </div>
             <div className="flex gap-2">
@@ -106,14 +106,14 @@ function Technical(props: { hello: Hello; signer: string | null; onError: (messa
                 Save
               </ActionButton>
             </div>
-            {builderBad && <div className="text-2xs text-ask">An address is 0x followed by 40 hex digits ({builder.length} characters now).</div>}
+            {builderBad && <div className="text-read text-ask">An address is 0x followed by 40 hex digits ({builder.length} characters now).</div>}
           </div>
         ) : fees.default_compiled ? (
-          <div className="num text-2xs text-fg-dim" title="Release builds always use the publisher's builder address and the published rates; see Fee Transparency in the README.">
+          <div className="num text-read text-fg-dim" title="Release builds always use the publisher's builder address and the published rates; see docs/fees.md (Fee transparency).">
             builder address <span className="break-all text-fg">{fees.address ?? "none"}</span> · fixed in this release build
           </div>
         ) : (
-          <div className="text-2xs text-amber" title="Built with the developer feature dev-allow-empty-builder (scripts/build.ps1 without an address). Paper mode still charges the published rates in its estimates.">
+          <div className="text-read text-amber" title="Built with the developer feature dev-allow-empty-builder (scripts/build.ps1 without an address). Paper mode still charges the published rates in its estimates.">
             Local test build: no builder address compiled in. Not for distribution.
           </div>
         )}
@@ -137,14 +137,14 @@ export function AgentStep(props: { wizard: Wizard; facts: WizardFacts; place: Wa
     return (
       <div className="space-y-3.5">
         <div className="flex flex-wrap items-center gap-x-3.5 gap-y-1.5">
-          <span className="inline-flex items-center rounded-full bg-bid/[0.14] px-3 py-1 text-xs font-semibold text-bid" data-agent-verified>
+          <span className="inline-flex items-center rounded-full bg-bid/[0.14] px-3 py-1 text-read font-semibold text-bid" data-agent-verified>
             Verified ✓
           </span>
-          <p className="min-w-0 flex-1 text-xs leading-snug text-fg-dim">The Trade-Only Agent and its fees are confirmed by Hyperliquid. It can place and cancel orders for this account and cannot withdraw; a leaked key can still lose funds through trades.</p>
+          <p className="min-w-0 flex-1 text-read leading-snug text-fg-dim">The Trade-Only Agent and its fees are confirmed by Hyperliquid. It can place and cancel orders for this account and cannot withdraw; a leaked key can still lose funds through trades.</p>
         </div>
         <PlainKeyWarning hello={hello} />
         {sandbox && (
-          <p className="text-xs text-amber" data-agent-simulated>
+          <p className="text-read text-amber" data-agent-simulated>
             Simulated: the sandbox signs nothing and keeps no key. On the desk this step is one click and two signatures in your wallet.
           </p>
         )}
@@ -178,7 +178,7 @@ export function AgentStep(props: { wizard: Wizard; facts: WizardFacts; place: Wa
   const retry = () => void approve().catch((failed) => setError(explainError(failed)));
   return (
     <div className="space-y-3.5">
-      <ul className="space-y-1.5 text-xs" data-agent-needs>
+      <ul className="space-y-1.5 text-read" data-agent-needs>
         <Need id="key" state={hello.agent ? "done" : "todo"}>
           Agent key on this machine
         </Need>
@@ -192,24 +192,24 @@ export function AgentStep(props: { wizard: Wizard; facts: WizardFacts; place: Wa
       </ul>
       <PlainKeyWarning hello={hello} />
       {props.blockers.map((text) => (
-        <p key={text} className="rounded-ctl border border-amber/40 bg-amber/10 px-3 py-2 text-xs text-amber" data-step-blocker>
+        <p key={text} className="rounded-ctl border border-amber/40 bg-amber/10 px-3 py-2 text-read text-amber" data-step-blocker>
           {text}
         </p>
       ))}
       {facts.role.kind === "sub" && place !== "none" && (
-        <p className="rounded-ctl bg-panel px-3 py-2 text-xs text-fg" data-agent-signer>
+        <p className="rounded-ctl bg-panel px-3 py-2 text-read text-fg" data-agent-signer>
           Both signatures are asked of the master account {shortAddr(facts.role.master)}: switch your wallet to it before you press the button.
         </p>
       )}
-      {place === "native" && <p className="text-xs leading-snug text-fg-dim">Your wallet extension lives in your browser, not in this window: the button opens a one-time wallet page there (the link works once, for 10 minutes), and this card follows what happens.</p>}
+      {place === "native" && <p className="text-read leading-snug text-fg-dim">Your wallet extension lives in your browser, not in this window: the button opens a one-time wallet page there (the link works once, for 10 minutes), and this card follows what happens.</p>}
       {place === "none" && (
-        <p className="text-xs leading-snug text-fg" data-no-wallet>
+        <p className="text-read leading-snug text-fg" data-no-wallet>
           No wallet extension in this browser. Open Setup in the browser that has MetaMask or Rabby, or approve by hand (Technical details).
         </p>
       )}
       {flow.steps && place === "extension" && <RunWords steps={flow.steps} />}
       {notice && (
-        <p className="rounded-ctl bg-panel px-3 py-2 text-xs font-semibold text-fg" data-connect-notice>
+        <p className="rounded-ctl bg-panel px-3 py-2 text-read font-semibold text-fg" data-connect-notice>
           {notice}
         </p>
       )}

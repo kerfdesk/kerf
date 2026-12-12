@@ -98,7 +98,8 @@ fn covered(mock: &MockExchange, pivot: &str) -> bool {
 /// The exchange holds exactly one stop of the whole position and these take-profits.
 async fn resting(mock: &MockExchange, pivot: &str, stop: &str, rungs: &[(&str, &str)]) {
     let rungs: Vec<Leg> = rungs.iter().map(|(px, sz)| (d(px), d(sz))).collect();
-    let deadline = Instant::now() + super::super::mock_exchange_tests::WAIT;
+    let deadline =
+        Instant::now() + crate::test_timing::fuse(super::super::mock_exchange_tests::WAIT);
     loop {
         let position = mock.position(COIN);
         let (stops, resting) = legs(mock, pivot);

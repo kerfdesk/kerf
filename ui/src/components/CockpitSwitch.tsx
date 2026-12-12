@@ -10,14 +10,14 @@ import { clickMode } from "../layoutStore";
 export function CockpitSwitch() {
   const mode = cockpitPref.use();
   return (
-    <span className="seg-group shrink-0 grid-flow-col" role="group" aria-label="Cockpit mode" data-cockpit-switch data-cockpit={mode}>
+    <span className="seg-group seg-group-sm shrink-0 grid-flow-col" role="group" aria-label="Cockpit mode" data-cockpit-switch data-cockpit={mode}>
       {MODES.map((spec) => (
         <button
           key={spec.id}
           type="button"
           aria-pressed={mode === spec.id}
           data-cockpit-mode={spec.id}
-          className={cx("seg px-1.5 py-0.5", mode === spec.id && "seg-on")}
+          className={cx("seg px-1.5", mode === spec.id && "seg-on")}
           title={mode === spec.id ? `${spec.label}: ${spec.hint} Click again to go back to your own layout.` : `${spec.label}: ${spec.hint} Your layout comes back when you leave the mode.`}
           onClick={() => clickMode(spec.id)}
         >

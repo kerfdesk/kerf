@@ -7,6 +7,7 @@
 import type { ChartLevel } from "./chart.ts";
 import type { ChasingMark } from "./chasing.ts";
 import { fmtCompact } from "./format.ts";
+import { ownLabel } from "./shareMode.ts";
 import type { Order } from "./types";
 
 /**
@@ -29,5 +30,5 @@ export function ordersLessChased<T extends Pick<Order, "coin" | "owner" | "is_bu
 export function chasingLevels(coin: string, marks: readonly ChasingMark[]): ChartLevel[] {
   return marks
     .filter((mark) => mark.coin === coin && mark.px > 0)
-    .map((mark) => ({ px: mark.px, label: `${mark.label} $${fmtCompact(mark.px * mark.sz)}`, tone: mark.side === "bid" ? ("buy" as const) : ("sell" as const), chasing: mark.side, placement: "local" as const }));
+    .map((mark) => ({ px: mark.px, label: ownLabel(mark.label, `$${fmtCompact(mark.px * mark.sz)}`), tone: mark.side === "bid" ? ("buy" as const) : ("sell" as const), chasing: mark.side, placement: "local" as const }));
 }

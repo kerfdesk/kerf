@@ -112,7 +112,7 @@ export function stackRows<T extends { y: number; labelY: number }>(rows: T[], to
  * thing the Walls button is for. After them the whales' liquidation prices, then the previous day's range, the POC, and last
  * the value area and the walls after the biggest.
  */
-export const RAIL_PRIO = { ghost: -1, leadWall: -1, liq: 0, liqOffScale: 1, previousDay: 1, poc: 2, valueArea: 3, wall: 3 } as const;
+export const RAIL_PRIO = { ghost: -1, leadWall: -1, liq: 0, liqOffScale: 1, previousDay: 1, top: 2, poc: 2, valueArea: 3, wall: 3 } as const;
 
 /** The tags a rail of `rows` rows keeps (the lowest `prio` first, the higher price first among equals) and how many it left out. */
 export function pickRail<T extends { prio: number; y: number }>(items: readonly T[], rows: number): { kept: T[]; dropped: number } {

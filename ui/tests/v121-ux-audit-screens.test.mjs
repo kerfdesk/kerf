@@ -257,6 +257,8 @@ async function visit({ size, query = "", setup = "" }) {
   await page.evaluate(() => {
     localStorage.clear();
     sessionStorage.clear();
+    // a desk that was started before (the settings say so): a first start opens no dialog and puts the desk on CLEAN (1.2.3)
+    localStorage.setItem("kerf.sandbox.prefs", JSON.stringify({ schema_version: 1, sections: { setup: { v: 1, tab: "account", level: "basic", welcomed: true } } }));
   });
   await page.goto(`${desk.server.url}/?seed=42&frozen=1${query}`);
   await page.waitFor(() => Boolean(window.__KERF_SANDBOX__?.desk()) && (document.querySelector('nav[aria-label="Main tabs"] [role="tab"]') !== null || document.querySelector("[data-connect-wallet]") !== null), { what: "the desk on its simulated core" });
@@ -270,6 +272,8 @@ async function visit({ size, query = "", setup = "" }) {
 /** the wizard of an account that is not set up, on its address step (the wallet card chosen) */
 async function wizardAddress(size, query = "&real=1") {
   await visit({ size, query, setup: EMPTY_DESK });
+  // the wizard is the one the lime chip of the top bar opens
+  await click("[data-hdr-account][data-account-state=none]");
   await waitStep("mode");
   await click("[data-wizard-choice=wallet]");
   await waitStep("address");
@@ -499,11 +503,11 @@ for (const size of SIZES) {
 
 const bottomTab = async (id) => {
   const strip = '[data-bottom-panel] [role="tablist"]';
-  if (await desk.exists(`${strip} [data-tab="${id}"]`)) await click(`${strip} [data-tab="${id}"]`);
+  if (await desk.page.evaluate((s) => document.querySelector(s)?.offsetParent != null, `${strip} [data-tab="${id}"]`)) await click(`${strip} [data-tab="${id}"]`);
   else {
     await desk.press("^More", strip);
     await appears("[data-bottom-more-menu]", "the More menu");
-    await click(`[data-bottom-more-menu] [data-tab="${id}"]`);
+    await click(`[data-bottom-more-menu] [data-more-item="${id}"]`);
   }
   await desk.run(2);
 };

@@ -11,6 +11,7 @@ import { mkdirSync } from "node:fs";
 import path from "node:path";
 import { after, before, test } from "node:test";
 import { skip, startDesk } from "./desk-page.mjs";
+import { allowed, modeLine, slownessOf } from "./timed.mjs";
 
 let desk;
 
@@ -75,8 +76,11 @@ const selected = () =>
   });
 const toasts = () => desk.count('[role="status"] > div');
 
-test("the palette opens focused in the frame of the key, and typing is answered within a frame's reach", { skip }, async () => {
+test("the palette opens focused in the frame of the key, and typing is answered within a frame's reach", { skip }, async (t) => {
   await desk.open({ width: 1536, height: 864 });
+  // the limits below (60, 30 and 120 ms) are held as they stand on the gate machine (KERF_TIMED_TESTS=1) and times the slowness of this machine
+  // anywhere else (a fixed probe in this page, before and after; timed.mjs)
+  const slowBefore = await slownessOf(desk.page);
   const opens = [];
   for (let i = 0; i < 7; i += 1) {
     opens.push(
@@ -96,7 +100,9 @@ test("the palette opens focused in the frame of the key, and typing is answered 
   assert.ok(opens.every((o) => o.synchronous), `in the page and focused in the first frame after the key: ${JSON.stringify(opens)}`);
   assert.ok(opens.every((o) => o.closed), "the key closes it again");
   const painted = opens.map((o) => o.painted).sort((a, b) => a - b);
-  assert.ok(painted[3] < 60, `opened and painted in ${painted.map((ms) => ms.toFixed(1)).join(", ")} ms (the median has to be under 60: a headless browser on a busy machine)`);
+  const slow = Math.max(slowBefore, await slownessOf(desk.page));
+  t.diagnostic(`opened and painted in ${painted.map((ms) => ms.toFixed(1)).join(", ")} ms (${modeLine(slow)})`);
+  assert.ok(painted[3] < allowed(60, slow), `opened and painted in ${painted.map((ms) => ms.toFixed(1)).join(", ")} ms (the median has to be under ${allowed(60, slow).toFixed(0)})`);
   // typing: each letter of a query changes the list; the time from the input event to the updated list
   await openPalette();
   const typing = await desk.page.evaluate(async (selector) => {
@@ -116,8 +122,9 @@ test("the palette opens focused in the frame of the key, and typing is answered 
     return { times, total, rows: document.querySelectorAll("[data-overlay] [data-command]").length, first: document.querySelector("[data-overlay] [data-command]")?.dataset.command };
   }, INPUT);
   const sorted = typing.times.slice().sort((a, b) => a - b);
-  assert.ok(sorted[Math.floor(sorted.length / 2)] < 30, `a letter was answered in ${typing.times.map((ms) => ms.toFixed(1)).join(", ")} ms (the median has to be under 30, the search itself is under 8: tests/palette-nav.test.mjs)`);
-  assert.ok(Math.max(...typing.times) < 120, `the slowest letter took ${Math.max(...typing.times).toFixed(1)} ms`);
+  t.diagnostic(`a letter was answered in ${typing.times.map((ms) => ms.toFixed(1)).join(", ")} ms`);
+  assert.ok(sorted[Math.floor(sorted.length / 2)] < allowed(30, slow), `a letter was answered in ${typing.times.map((ms) => ms.toFixed(1)).join(", ")} ms (the median has to be under ${allowed(30, slow).toFixed(0)}, the search itself is under 8: tests/palette-nav.test.mjs)`);
+  assert.ok(Math.max(...typing.times) < allowed(120, slow), `the slowest letter took ${Math.max(...typing.times).toFixed(1)} ms`);
   assert.ok(typing.rows < typing.total, `the list got shorter while typing: ${typing.total} to ${typing.rows}`);
   assert.equal(typing.first, "tilt-toggle");
   await key("Escape");
@@ -302,7 +309,7 @@ test("the pointer selects a row only when it really moves: a list that scrolls u
   assert.deepEqual(desk.page.errors, []);
 });
 
-test("Unlock Live Mode opens Setup the way the top bar's LIVE does (the unlock dialog when the lock is all that is left); Go LIVE and Lock to PAPER follow the simulated lock", { skip }, async () => {
+test("Unlock Live Mode opens the Connect Wallet window the way the top bar's LIVE does (its last step when the lock is all that is left); Go LIVE and Lock to PAPER follow the simulated lock", { skip }, async () => {
   await desk.open({ width: 1536, height: 864 });
   // the commands and the dialog are the real desk's: the sandbox of /demo opens its lockdown modal instead (tests/demo-lock-visual.test.mjs)
   await desk.asRealDesk();
@@ -321,27 +328,27 @@ test("Unlock Live Mode opens Setup the way the top bar's LIVE does (the unlock d
   assert.ok(lockOff, "found by its name");
   assert.equal(lockOff.off, true);
   assert.match(lockOff.text, /already in PAPER, with the mainnet lock closed/);
-  // no account yet: the lock is not what stands in the way, so the row says where it goes and Setup opens on the step that is missing
+  // no account yet: the lock is not what stands in the way, so the row says where it goes and the Connect Wallet wizard opens (the door the top bar's LIVE goes through)
   const missing = await first("unlock");
-  assert.match(missing.text, /opens Setup on the step that is missing$/);
+  assert.match(missing.text, /opens Connect Wallet on the step that is missing$/);
   await key("Enter");
   await waitClosed();
-  await desk.page.waitFor(() => Boolean(document.querySelector("[data-setup]")) && document.querySelector('[data-setup-tab-button][aria-selected="true"]')?.dataset.setupTabButton === "account", { what: "Setup on Account & Mode" });
-  await desk.page.waitFor(() => Boolean(document.querySelector('[data-setup-control="mode"]')), { what: "the Go Live step on the page" });
+  await desk.page.waitFor(() => Boolean(document.querySelector("[data-connect-wizard]")), { what: "the Connect Wallet wizard" });
   assert.equal(await desk.exists("[data-unlock-dialog]"), false, "no dialog while a step before it needs something");
+  assert.equal(await desk.exists("[data-setup]"), false, "and not Setup's twin of the wizard");
   await desk.key("Escape");
-  await desk.page.waitFor(() => !document.querySelector("[data-setup]"), { what: "Setup closed" });
+  await desk.page.waitFor(() => !document.querySelector("[data-connect-wizard]"), { what: "the wizard closed" });
   // an account and its agent in place, the mainnet lock the one thing left: the row opens the unlock dialog, as the top bar's LIVE does, and unlocks nothing by itself
   const address = "0x00000000000000000000000000000000000000c9";
   await desk.post("/api/onboarding/account", { address });
   await desk.run(2);
   await desk.clearRequests();
   await search("unlock");
-  await desk.page.waitFor(() => /opens the unlock dialog in Setup · asks first/.test(document.querySelector('[data-command="go-live"]')?.textContent ?? ""), { what: "the row that promises the dialog" });
+  await desk.page.waitFor(() => /opens the last check in Connect Wallet · asks first/.test(document.querySelector('[data-command="go-live"]')?.textContent ?? ""), { what: "the row that promises the dialog" });
   await key("Enter");
   await waitClosed();
-  await desk.page.waitFor(() => Boolean(document.querySelector("[data-unlock-dialog]")), { what: "the unlock dialog of step 3" });
-  assert.equal(await desk.page.evaluate(() => document.querySelector('[data-setup-tab-button][aria-selected="true"]').dataset.setupTabButton), "account");
+  await desk.page.waitFor(() => Boolean(document.querySelector("[data-unlock-dialog]")) && document.querySelector("[data-connect-wizard]")?.dataset.wizardStep === "live", { what: "the last step of the wizard" });
+  assert.equal(await desk.exists("[data-setup]"), false, "Setup is not opened: the last check is a step of the wizard");
   assert.equal(await desk.page.evaluate(() => document.querySelector("[data-unlock-confirm]").disabled), true, "two ticks and the word LIVE are still to be given in the dialog");
   assert.equal((await desk.requests("/api/live/unlock")).length, 0, "the palette sent no unlock");
   await shot("palette-unlock-dialog");

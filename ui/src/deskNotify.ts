@@ -45,7 +45,7 @@ export function notifySummary(mode: NotifyMode): string {
  */
 export function notifyBlocker(window: WindowView | null | undefined): string | null {
   if (!window) return null;
-  if (window.shown !== "native") return "Windows notifications come from the KERF window. This desk runs in a browser tab, so none are sent here. Your choice is saved for the window.";
+  if (window.shown !== "native") return "Windows notifications come from the KERF window, so a desk in a browser tab sends none; your choice is saved for the window.";
   if (notifyModeOf(window) !== "off" && !window.notifications) return "Windows did not accept KERF as a notification sender, so none are shown. Check Windows Settings, System, Notifications.";
   return null;
 }

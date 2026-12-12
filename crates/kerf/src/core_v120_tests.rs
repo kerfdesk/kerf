@@ -334,7 +334,7 @@ fn no_feeds_off_and_dry_and_the_preset_row_agrees_with_the_chip() {
     let (mut core, mut rx, _page, leader, alt) = desk();
     // the feeds are off
     core.leaders_sync_as(false);
-    assert_eq!(shield(&core)["label"], "Shield NO FEEDS");
+    assert_eq!(shield(&core)["label"], "Shield BOOK ONLY");
     core.leaders_sync_as(true);
     assert_eq!(shield(&core)["label"], "Shield OFF");
     let saved = core
@@ -372,20 +372,20 @@ fn no_feeds_off_and_dry_and_the_preset_row_agrees_with_the_chip() {
     // the feeds go off: NO FEEDS, the row needs feeds, no leader is listed
     core.leaders_sync_as(false);
     let view = core.rules_view(now_ms());
-    assert_eq!(view["shield"]["label"], "Shield NO FEEDS");
+    assert_eq!(view["shield"]["label"], "Shield BOOK ONLY");
     assert_eq!(view["shield"]["leaders"], json!([]));
     assert_eq!(view["rules"][0]["state"]["status"], "needs_feeds");
 }
 
 #[test]
-fn rtt_is_high_on_a_slow_median_ack_or_five_slow_pings_and_says_the_owners_sentence() {
+fn rtt_is_high_from_600_ms_on_a_slow_median_ack_or_five_slow_pings_and_says_the_owners_sentence() {
     // too few measurements: nothing is claimed
     let none = rtt_view(&[900.0, 950.0], &[], &[250.0; 4]);
     assert_eq!(none["high"], false, "{none}");
     assert_eq!(none["ack_p50_ms"], Value::Null);
     assert_eq!(none["ws_p50_ms"], Value::Null);
     assert_eq!(none["text"], Value::Null);
-    // the median acknowledgement above 300 ms
+    // the median acknowledgement from 600 ms
     let slow = rtt_view(
         &[980.0, 1_020.0, 310.0, 990.0, 975.0],
         &[40.0; 6],
@@ -400,29 +400,54 @@ fn rtt_is_high_on_a_slow_median_ack_or_five_slow_pings_and_says_the_owners_sente
         slow["text"],
         "High RTT (~980 ms): Anti-Snipe & Smart Maker need a low-latency VPS (< 50 ms) to beat CEX impulses"
     );
-    // exactly 300 is not above it; one slow ack among fast ones is not a median
-    assert_eq!(rtt_view(&[300.0; 5], &[], &[])["high"], false);
+    // 250-400 ms is a normal link outside Asia: neutral. 599 is not high, 600 is; 999 says
+    // "High RTT", 1000 says "Slow"; one slow ack among fast ones is not a median
+    assert_eq!(rtt_view(&[301.0; 5], &[], &[])["high"], false);
+    assert_eq!(rtt_view(&[599.0; 5], &[], &[])["high"], false);
+    assert_eq!(rtt_view(&[599.0; 5], &[], &[])["text"], Value::Null);
+    let at_600 = rtt_view(&[600.0; 5], &[], &[]);
+    assert_eq!(at_600["high"], true, "{at_600}");
+    assert!(at_600["text"]
+        .as_str()
+        .unwrap()
+        .starts_with("High RTT (~600 ms)"));
+    let at_999 = rtt_view(&[999.0; 5], &[], &[]);
+    assert!(at_999["text"]
+        .as_str()
+        .unwrap()
+        .starts_with("High RTT (~999 ms)"));
+    let at_1000 = rtt_view(&[1_000.0; 5], &[], &[]);
+    assert_eq!(at_1000["high"], true);
+    assert!(at_1000["text"]
+        .as_str()
+        .unwrap()
+        .starts_with("Slow (~1000 ms)"));
     assert_eq!(
         rtt_view(&[20.0, 25.0, 2_000.0, 30.0], &[], &[])["high"],
         false
     );
     // before the desk sent any order: the plain reads of the API stand in
-    let reads = rtt_view(&[], &[410.0, 420.0, 400.0], &[]);
+    let reads = rtt_view(&[], &[610.0, 620.0, 600.0], &[]);
     assert_eq!(
         (&reads["high"], &reads["ack_source"]),
         (&json!(true), &json!("api"))
     );
-    assert_eq!(reads["shown_ms"], 410.0);
-    // five pings in a row above 200 ms, whatever the acks say
-    let pings = rtt_view(&[40.0; 5], &[], &[50.0, 230.0, 260.0, 240.0, 250.0, 235.0]);
+    assert_eq!(reads["shown_ms"], 610.0);
+    // five pings in a row from 600 ms, whatever the acks say
+    let pings = rtt_view(&[40.0; 5], &[], &[50.0, 630.0, 660.0, 640.0, 650.0, 635.0]);
     assert_eq!(pings["high"], true, "{pings}");
-    assert_eq!(pings["shown_ms"], 240.0);
+    assert_eq!(pings["shown_ms"], 640.0);
     assert!(pings["text"]
         .as_str()
         .unwrap()
-        .starts_with("High RTT (~240 ms)"));
+        .starts_with("High RTT (~640 ms)"));
+    // five pings in a row below it, however far above the old 200 ms: nothing
+    assert_eq!(
+        rtt_view(&[40.0; 5], &[], &[230.0, 260.0, 240.0, 250.0, 599.0])["high"],
+        false
+    );
     // four slow and one fast among the last five: not a run
-    let broken = rtt_view(&[40.0; 5], &[], &[230.0, 260.0, 240.0, 150.0, 235.0]);
+    let broken = rtt_view(&[40.0; 5], &[], &[630.0, 660.0, 640.0, 150.0, 635.0]);
     assert_eq!(broken["high"], false, "{broken}");
     assert_eq!(broken["shown_ms"], 40.0);
 }
@@ -434,7 +459,7 @@ fn the_state_carries_the_round_trip_and_old_measurements_expire() {
     let (mut core, _rx, mut page, _leader, _alt) = desk();
     let now = now_ms();
     for _ in 0..5 {
-        core.on_ws(WsEvent::Latency { rtt_ms: 260.0 });
+        core.on_ws(WsEvent::Latency { rtt_ms: 640.0 });
     }
     core.handle(CoreMsg::ApiPing(45.0));
     core.push_state(now);
@@ -443,7 +468,7 @@ fn the_state_carries_the_round_trip_and_old_measurements_expire() {
     assert_eq!(state["rtt"]["ws_samples"], 5);
     assert_eq!(
         state["rtt"]["text"],
-        "High RTT (~260 ms): Anti-Snipe & Smart Maker need a low-latency VPS (< 50 ms) to beat CEX impulses"
+        "High RTT (~640 ms): Anti-Snipe & Smart Maker need a low-latency VPS (< 50 ms) to beat CEX impulses"
     );
     // eleven minutes later the same pings are history
     let later = core.rtt.view(now + 11 * 60_000);

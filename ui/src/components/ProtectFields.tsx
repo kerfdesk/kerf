@@ -25,14 +25,14 @@ export function AutoBeFields(props: { draft: ProtectDraft; onChange: (patch: Par
       <div className="grid grid-cols-[1fr_108px] items-center gap-2" title={TRIGGER_TITLE}>
         <span className="flex min-w-0 items-center justify-between gap-1">
           <span className="label truncate">Trigger</span>
-          <span className="seg-group shrink-0 grid-flow-col" role="group" aria-label="Trigger unit">
+          <span className="seg-group seg-group-sm shrink-0 grid-flow-col" role="group" aria-label="Trigger unit">
             {UNITS.map((unit) => (
               <button
                 key={unit.value}
                 type="button"
                 title={unit.title}
                 aria-pressed={draft.triggerUnit === unit.value}
-                className={cx("seg px-1.5 py-0", draft.triggerUnit === unit.value && "seg-on")}
+                className={cx("seg px-1.5", draft.triggerUnit === unit.value && "seg-on")}
                 onClick={() => draft.triggerUnit !== unit.value && onChange({ triggerUnit: unit.value, trigger: triggerInUnit(draft, unit.value) })}
               >
                 {unit.label}
@@ -49,11 +49,11 @@ export function AutoBeFields(props: { draft: ProtectDraft; onChange: (patch: Par
         hint={draft.afterTp1 ? (alone ? "the first take-profit alone fires it" : "or the profit above, whichever comes first") : undefined}
         title={AFTER_TP1_TITLE}
       />
-      {draft.afterTp1 && props.noTakeProfit && <div className="text-2xs text-amber">no take-profit is set: After TP1 waits for one</div>}
+      {draft.afterTp1 && props.noTakeProfit && <div className="text-read text-amber">no take-profit is set: After TP1 waits for one</div>}
       <label className="block" title={OFFSET_TITLE}>
         <span className="mb-1 flex items-baseline justify-between gap-2">
           <span className="label">Offset</span>
-          <span className="text-2xs text-fg-faint">bps beyond fee BE</span>
+          <span className="text-read text-fg-faint">bps beyond fee BE</span>
         </span>
         <NumberInput value={draft.offset} onChange={(offset) => onChange({ offset })} suffix="bps" placeholder="0 = fee breakeven" />
       </label>

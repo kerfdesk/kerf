@@ -62,6 +62,8 @@ export interface KeyContext {
   oneClick?: boolean;
   /** the book of the selected market has a best bid and a best ask */
   hasBook?: boolean;
+  /** how many orders an AI agent proposed are waiting for a decision (absent: none) */
+  proposals?: number;
   /**
    * The Smart Maker form this window holds is the desk page's own. A pop-out waits until the desk
    * page has sent its form: until then a buy or sell would go out with a size nobody typed.
@@ -99,6 +101,8 @@ function needProblem(need: Need, ctx: KeyContext): string | null {
       return ctx.sizeUsd > 0 ? null : "no size in the Smart Maker form";
     case "book":
       return ctx.hasBook ? null : "no order book for this market yet";
+    case "proposal":
+      return (ctx.proposals ?? 0) > 0 ? null : "no agent proposal is waiting";
   }
 }
 

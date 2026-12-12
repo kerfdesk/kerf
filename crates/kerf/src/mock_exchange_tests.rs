@@ -14,6 +14,8 @@ use std::sync::Mutex;
 
 /// The longest one step of the run may take. A loaded CI machine is slow, not stuck: no step waits
 /// on a timer of more than five seconds (the account snapshot, a pair settling on the fill stream).
+/// It is a fuse against a hang and nothing else, and goes through `test_timing::fuse` like every
+/// other (`KERF_TEST_FUSE_SCALE`); the polls below look every 50 ms and give up only at the fuse.
 pub(super) const WAIT: Duration = Duration::from_secs(30);
 
 /// A LIVE testnet desk whose clients talk to the mock, built from `Links` like `spawn` builds one,
@@ -44,6 +46,18 @@ impl LiveDesk {
         user: Address,
         agent: Wallet,
         dir: PathBuf,
+    ) -> LiveDesk {
+        Self::start_tweaked(mock, user, agent, dir, |_| {})
+    }
+
+    /// [`Self::start_in`] with `tweak` applied to the core before it runs (a setting of the core
+    /// itself that no config or request reaches: the markets a desk prefers at its start).
+    pub(super) fn start_tweaked(
+        mock: &MockExchange,
+        user: Address,
+        agent: Wallet,
+        dir: PathBuf,
+        tweak: impl FnOnce(&mut Core),
     ) -> LiveDesk {
         let defaults = Config::default();
         let testnet = AccountSection {
@@ -99,6 +113,7 @@ impl LiveDesk {
             false,
             Some(&user.to_hex()),
         ));
+        tweak(&mut core);
         let copy = core.copy_tx.clone();
         let epoch = core.panic.epoch.clone();
         let task = tokio::spawn(core.run(rx));
@@ -138,7 +153,7 @@ impl LiveDesk {
         wait: Duration,
         check: impl Fn(&Value) -> bool,
     ) -> Value {
-        let deadline = Instant::now() + wait;
+        let deadline = Instant::now() + crate::test_timing::fuse(wait);
         loop {
             let state = self.state();
             if check(&state) {
@@ -182,7 +197,7 @@ where
     F: FnMut() -> Fut,
     Fut: std::future::Future<Output = Option<T>>,
 {
-    let deadline = Instant::now() + WAIT;
+    let deadline = Instant::now() + crate::test_timing::fuse(WAIT);
     loop {
         if let Some(value) = probe().await {
             return value;
@@ -923,6 +938,7 @@ async fn live_carry_round_trip_reconciles_with_the_exchange() {
         "orderUpdates",
         "userFills",
         "fastAssetCtxs",
+        "pac",
         "assetCtxs",
     ] {
         assert!(
@@ -931,6 +947,13 @@ async fn live_carry_round_trip_reconciles_with_the_exchange() {
             coverage.subscriptions
         );
     }
+    // (1.2.3) the contexts come from the documented `pac` stream; `assetCtxs` (not in the docs) is
+    // asked for as an optional source of the premium and the impact prices, and nothing else
+    assert!(
+        coverage.subscriptions.contains_key("pac"),
+        "{:?}",
+        coverage.subscriptions
+    );
     for kind in ["order", "batchModify", "cancel", "scheduleCancel"] {
         assert!(
             coverage.actions.contains_key(kind),

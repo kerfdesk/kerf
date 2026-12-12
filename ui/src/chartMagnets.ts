@@ -7,6 +7,7 @@
 import type { IChartApi, IPrimitivePaneRenderer, IPrimitivePaneView, ISeriesApi, ISeriesPrimitive, SeriesAttachedParameter, Time } from "lightweight-charts";
 import { BOTTOM_MARGIN, COLORS, FONT } from "./chartDesk";
 import { fmtTickPx } from "./format";
+import { theme } from "./theme/theme";
 import { bandAt, magnetBands, offPaneNotes, type MagnetBand } from "./magnets.ts";
 import { zoneLines } from "./xray.ts";
 import type { XrayMagnet } from "./types";
@@ -14,8 +15,9 @@ import type { XrayMagnet } from "./types";
 type Target = Parameters<IPrimitivePaneRenderer["draw"]>[0];
 
 /** The colors of a zone: longs are liquidated below the price, shorts above (a direction, so green and red). */
-const LONG = "239,68,68";
-const SHORT = "16,185,129";
+// longs are liquidated below the price (red), shorts above (green)
+const longRgb = () => theme.channels("ask");
+const shortRgb = () => theme.channels("bid");
 
 export interface MagnetPaint {
   zones: readonly XrayMagnet[];
@@ -93,11 +95,11 @@ export class MagnetLayer implements ISeriesPrimitive<Time> {
       draw: (target: Target) =>
         target.useMediaCoordinateSpace(({ context: ctx, mediaSize }) => {
           for (const band of this.bands) {
-            const rgb = band.zone.side === "long" ? LONG : SHORT;
-            ctx.fillStyle = `rgba(${rgb},${band.alpha})`;
+            const rgb = band.zone.side === "long" ? longRgb() : shortRgb();
+            ctx.fillStyle = theme.withChannels(rgb, band.alpha);
             ctx.fillRect(0, band.top, mediaSize.width, band.height);
             // the edges, so a thin zone reads as a line and a thick one as a box
-            ctx.fillStyle = `rgba(${rgb},${Math.min(0.9, band.alpha + 0.25)})`;
+            ctx.fillStyle = theme.withChannels(rgb, Math.min(0.9, band.alpha + 0.25));
             ctx.fillRect(0, band.top, mediaSize.width, 1);
             if (band.height > 3) ctx.fillRect(0, band.top + band.height - 1, mediaSize.width, 1);
           }
@@ -111,8 +113,8 @@ export class MagnetLayer implements ISeriesPrimitive<Time> {
       draw: (target: Target) =>
         target.useMediaCoordinateSpace(({ context: ctx, mediaSize }) => {
           const edges: [string, number, string][] = [];
-          if (this.off.above) edges.push([this.off.above, 10, SHORT]);
-          if (this.off.below) edges.push([this.off.below, mediaSize.height * (1 - BOTTOM_MARGIN) - 10, LONG]);
+          if (this.off.above) edges.push([this.off.above, 10, shortRgb()]);
+          if (this.off.below) edges.push([this.off.below, mediaSize.height * (1 - BOTTOM_MARGIN) - 10, longRgb()]);
           if (this.bands.length === 0 && edges.length === 0) return;
           ctx.save();
           ctx.font = FONT;
@@ -130,7 +132,7 @@ export class MagnetLayer implements ISeriesPrimitive<Time> {
             ctx.globalAlpha = 0.9;
             ctx.fillRect(x - w, y - 6, w, 12);
             ctx.globalAlpha = 1;
-            ctx.fillStyle = `rgba(${rgb},0.95)`;
+            ctx.fillStyle = theme.withChannels(rgb, 0.95);
             ctx.fillText(text, x - 4, y + 0.5);
           }
           for (const band of this.bands) {
@@ -141,7 +143,7 @@ export class MagnetLayer implements ISeriesPrimitive<Time> {
             ctx.globalAlpha = 0.9;
             ctx.fillRect(x - w, band.labelY - 6, w, 12);
             ctx.globalAlpha = 1;
-            ctx.fillStyle = band.zone.side === "long" ? "#f08a8a" : "#5fd0a6";
+            ctx.fillStyle = band.zone.side === "long" ? theme.color("loss-soft") : theme.color("gain-soft");
             ctx.fillText(text, x - 4, band.labelY + 0.5);
           }
           const tip = this.tip();

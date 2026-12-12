@@ -18,7 +18,7 @@ export function Hero() {
           The engine is native Rust and runs on your machine or your own server. It fills as a maker instead of paying the taker fee, steps its quotes back from toxic flow, and shows what each trade really cost.
         </p>
 
-        <div className="mt-5 flex flex-col gap-2 sm:mt-6 sm:flex-row sm:items-center">
+        <div className="mt-5 flex flex-col gap-2 sm:mt-6 sm:flex-row sm:flex-wrap sm:items-center">
           <Ext href={RELEASES_URL} className="btn btn-lg btn-lime">
             Download Latest Release
           </Ext>

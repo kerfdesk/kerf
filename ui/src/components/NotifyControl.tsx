@@ -43,7 +43,7 @@ export function NotifySwitch(props: { compact?: boolean; className?: string }) {
             title={option.title}
             aria-pressed={mode === option.value}
             data-notify-option={option.value}
-            className={cx("seg whitespace-nowrap", props.compact ? "px-1.5 py-1 text-2xs" : "py-1.5 text-xs", mode === option.value && "seg-on")}
+            className={cx("seg whitespace-nowrap", props.compact ? "px-1.5 text-read" : "text-read", mode === option.value && "seg-on")}
             onClick={() => choose(option.value)}
           >
             {option.label}
@@ -51,7 +51,7 @@ export function NotifySwitch(props: { compact?: boolean; className?: string }) {
         ))}
       </div>
       {error && (
-        <div className="mt-1 text-2xs text-ask" role="alert" data-notify-error>
+        <div className="mt-1 text-read text-ask" role="alert" data-notify-error>
           {error}
         </div>
       )}
@@ -75,20 +75,21 @@ export function NotifySettings() {
   return (
     <div className="space-y-2" data-notify-settings>
       <NotifySwitch />
-      <div className="text-xs text-fg-dim" data-notify-summary>
+      <div className="text-read text-fg-dim" data-notify-summary>
         {notifySummary(mode)}
       </div>
+      {/* a plain fact about where the desk runs is not a warning: only a window that Windows refused is amber */}
       {blocker && (
-        <div className="text-xs text-amber" data-notify-blocker>
+        <div className={cx("text-read", window?.shown === "native" ? "text-amber" : "text-fg-dim")} data-notify-blocker>
           {blocker}
         </div>
       )}
       <div className="flex flex-wrap items-center gap-3">
-        <button type="button" className="btn px-3 py-1.5 text-xs" disabled={test.busy || !canTestNotification(window)} title={canTestNotification(window) ? "Shows one Windows notification now, in any mode" : "Only the KERF window can send one"} onClick={sendTest} data-notify-test>
+        <button type="button" className="btn px-3 text-read" disabled={test.busy || !canTestNotification(window)} title={canTestNotification(window) ? "Shows one Windows notification now, in any mode" : "Only the KERF window can send one"} onClick={sendTest} data-notify-test>
           Send a test notification
         </button>
         {test.note && (
-          <span className={cx("text-xs", test.failed ? "text-ask" : "text-fg-dim")} role="status" data-notify-test-note>
+          <span className={cx("text-read", test.failed ? "text-ask" : "text-fg-dim")} role="status" data-notify-test-note>
             {test.note}
           </span>
         )}

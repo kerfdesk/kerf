@@ -4,6 +4,7 @@
 // the desk's rows into markers, finds the one under a pointer and writes the words of their tooltips. No DOM and no
 // React in here, so it is tested on its own (tests/chart-markers.test.mjs).
 
+import { hideAmount, ownLabel } from "./shareMode.ts";
 import type { ExecLog, XrayRow } from "./types";
 
 export interface Bubble {
@@ -183,14 +184,15 @@ export function fillsFrom(log: readonly ExecLog[] | undefined, coin: string): Ow
   return out;
 }
 
-const signedUsd = (value: number) => `${value >= 0 ? "+" : "-"}$${Math.abs(value).toFixed(Math.abs(value) >= 10 ? 0 : 2)}`;
+const usdText = (value: number) => `${value >= 0 ? "+" : "-"}$${Math.abs(value).toFixed(Math.abs(value) >= 10 ? 0 : 2)}`;
+const signedUsd = (value: number) => hideAmount(usdText(value));
 
 /**
  * "+5s +0.8 / +30s -1.3": the markout of a fill as the arrow's label, "…" while a markout is not measured yet. A fill of the
  * exchange's history has none: its label is the P&L it closed, nothing when it closed none.
  */
 export function markoutLabel(fill: Pick<OwnFill, "m5" | "m30" | "past">): string {
-  if (fill.past) return fill.past.pnl !== 0 ? signedUsd(fill.past.pnl) : "";
+  if (fill.past) return fill.past.pnl !== 0 ? ownLabel("CLOSED", usdText(fill.past.pnl), true) : "";
   const one = (value: number | null) => (value == null ? "…" : `${value >= 0 ? "+" : "-"}${Math.abs(value).toFixed(Math.abs(value) >= 10 ? 0 : 1)}`);
   return `+5s ${one(fill.m5)} / +30s ${one(fill.m30)}`;
 }
@@ -199,7 +201,7 @@ export function markoutLabel(fill: Pick<OwnFill, "m5" | "m30" | "past">): string
 export function fillLines(fill: OwnFill, fmtPx: (px: number) => string, compactUsd: (usd: number) => string, clock: (t: number) => string): string[] {
   const head = `${fill.buy ? "Bought" : "Sold"} ${compactUsd(fill.usd)} @ ${fmtPx(fill.px)} · ${fill.liquidity}`;
   if (fill.past) {
-    const booked = [fill.past.dir, fill.past.pnl !== 0 ? `closed ${signedUsd(fill.past.pnl)}` : "", `fee $${fill.past.fee.toFixed(Math.abs(fill.past.fee) >= 10 ? 0 : 2)}`].filter((part) => part !== "");
+    const booked = [fill.past.dir, fill.past.pnl !== 0 ? `closed ${signedUsd(fill.past.pnl)}` : "", `fee ${hideAmount(`$${fill.past.fee.toFixed(Math.abs(fill.past.fee) >= 10 ? 0 : 2)}`)}`].filter((part) => part !== "");
     return [head, clock(fill.t), `${booked.join(" · ")} · from the exchange's history`];
   }
   return [head, clock(fill.t), `markout ${markoutLabel(fill)} bps`];

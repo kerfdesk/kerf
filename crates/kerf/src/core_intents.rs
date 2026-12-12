@@ -53,6 +53,9 @@ pub struct ExtFlags {
     pub api_on: AtomicBool,
     /// PAUSE BOTS
     pub paused: AtomicBool,
+    /// an agent may propose orders: MCP is on and its Read-only switch is off (`McpRuntime` keeps
+    /// this current), so the kill switches hold the proposal bus the way they hold the API
+    pub agents_propose: AtomicBool,
     /// why it is on (kept here, beside the flag: the hold outlives a core, and so does its reason)
     why: std::sync::Mutex<Option<PauseNote>>,
     intents: AtomicU64,
@@ -65,6 +68,12 @@ impl ExtFlags {
 
     pub fn is_api_on(&self) -> bool {
         self.api_on.load(std::sync::atomic::Ordering::SeqCst)
+    }
+
+    /// An agent may propose orders (MCP on, Read-only off).
+    pub fn agents_may_propose(&self) -> bool {
+        self.agents_propose
+            .load(std::sync::atomic::Ordering::SeqCst)
     }
 
     /// Why PAUSE BOTS is on (None: it is off, or it was switched on by a KERF before 1.2.2).

@@ -25,7 +25,7 @@ export function LeggingRisk(props: { carry: boolean }) {
   return (
     <div className="flex items-center gap-2" data-legging-row>
       <LeggingRiskBadge />
-      <span className="min-w-0 text-2xs leading-snug text-fg-faint">{props.carry ? "The spot can fill before its perp hedge is on." : "Leg A can fill before its hedge on leg B is on."}</span>
+      <span className="min-w-0 text-read leading-snug text-fg-faint">{props.carry ? "The spot can fill before its perp hedge is on." : "Leg A can fill before its hedge on leg B is on."}</span>
     </div>
   );
 }

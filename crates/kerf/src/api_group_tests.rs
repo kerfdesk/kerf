@@ -293,7 +293,7 @@ async fn flatten_all_accounts_stops_the_copy_and_reports_every_account() {
             tokio::time::sleep(std::time::Duration::from_millis(100)).await;
         }
     };
-    let listed = tokio::time::timeout(std::time::Duration::from_secs(15), seen)
+    let listed = tokio::time::timeout(crate::test_timing::fuse_secs(15), seen)
         .await
         .expect("every desk holds the position");
     for desk in listed["data"]["desks"].as_array().unwrap() {

@@ -70,22 +70,64 @@ const looks = () =>
 
 // the table
 
-test("where the table fits it is the table it always was: the classic page and a wide panel", { skip }, async () => {
+test("where the table fits it is the table: the classic page and a wide panel (v1.2.3: the row's actions are a column of the table where the panel is about 1050 px wide, under its numbers where it is about 810 px, a card each under that)", { skip }, async () => {
   for (const [width, height] of SIZES) {
     await openPositions({ width, height });
     const now = await looks();
+    // the classic page's bottom panel is 1572, 1092 and 932 px wide at these windows: the table in all three, the last with its actions under the numbers
     assert.equal(now.kind, "table", `classic ${width}x${height}`);
     assert.equal(now.sideways, false);
     assert.ok(now.contentWidth <= now.boxWidth + 1);
     const heads = await desk.page.evaluate(() => [...document.querySelectorAll("[data-positions-table] th")].map((th) => th.textContent.trim()));
-    assert.deepEqual(heads, ["Market", "Size", "Entry", "Mark", "Notional", "Unrealized / realized (net)", "ADL (est.)", "Exchange stop", "Close"]);
+    const stacked = await desk.exists("[data-positions-table][data-stacked]");
+    assert.deepEqual(heads, ["Market", "Size", "Entry", "Mark", "Notional", "P&L", "ADL (est.)", "Exchange stop", ...(stacked ? [] : ["Actions"])]);
+    assert.equal(stacked, width === 1280, `classic ${width}x${height}: the actions are under the numbers only where the room is short`);
     await desk.probe(`classic ${width}x${height}`);
   }
-  // CLEAN at 1920x1080 gives the panel room for it
-  await openPositions({ layout: "clean", width: 1920, height: 1080 });
+  // CLEAN at 2560x1440 gives the panel room for it
+  await openPositions({ layout: "clean", width: 2560, height: 1440 });
   const clean = await looks();
   assert.equal(clean.kind, "table");
   assert.equal(clean.sideways, false);
+});
+
+test("between the two forms the actions of a row stand on a line under its numbers; narrower still, a card each", { skip }, async () => {
+  await openPositions({ width: 1920, height: 1080 });
+  const width = (w) =>
+    desk.page.evaluate((value) => {
+      const el = document.querySelector("[data-positions-table], [data-positions-cards]").parentElement;
+      el.style.width = value;
+      el.style.flex = "none";
+    }, w);
+  assert.equal(await desk.exists("[data-positions-table]:not([data-stacked])"), true, "the whole table in a wide panel");
+  await width("900px");
+  await desk.frame();
+  await desk.frame();
+  let now = await looks();
+  assert.equal(now.kind, "table", "a table at 900 px");
+  assert.equal(now.sideways, false);
+  const stacked = await desk.page.evaluate(() => {
+    const table = document.querySelector("[data-positions-table]");
+    const row = table.querySelector("[data-position-row='HYPE']");
+    const bar = table.querySelector("[data-position-bar='HYPE']");
+    return { stacked: table.hasAttribute("data-stacked"), under: bar ? bar.getBoundingClientRect().top >= row.getBoundingClientRect().bottom - 1 : false, actions: [...bar.querySelectorAll("button")].map((b) => b.dataset.act ?? ""), heads: [...table.querySelectorAll("th")].length };
+  });
+  assert.equal(stacked.stacked, true);
+  assert.equal(stacked.under, true, "the bar is under the row's numbers");
+  assert.deepEqual(stacked.actions, ["close", "close-50", "move-sl", "be", "protect", "more"]);
+  assert.equal(stacked.heads, 8, "no column of actions");
+  await shot("positions-stacked-900");
+  await width("600px");
+  await desk.frame();
+  await desk.frame();
+  now = await looks();
+  assert.equal(now.kind, "cards", "cards at 600 px");
+  assert.equal(now.sideways, false);
+  await width("1500px");
+  await desk.frame();
+  await desk.frame();
+  assert.equal(await desk.exists("[data-positions-table]:not([data-stacked])"), true, "and the whole table again when the room is there");
+  assert.deepEqual(desk.page.errors, []);
 });
 
 test("in a panel too narrow for the table the positions are cards, and nothing scrolls sideways", { skip }, async () => {
@@ -131,9 +173,13 @@ test("a card has every figure and control of the row", { skip }, async () => {
   assert.match(card.stop, /TP \d/);
   assert.match(card.stop, /ARMED/);
   assert.ok(card.buttons.includes("×"), "the stop can be removed");
-  // the close controls of the row: 25 / 50 / 75 / 100, Chase Exit, the stop, breakeven, protect, reverse
-  assert.equal(card.closeShares, 4);
-  for (const word of [/^25%/, /^50%/, /^75%/, /^100%/, /^Chase/, /^Move SL$|^Set SL$/, /^BE$/, /^Protect|^Trail|^Arm/i, /Reverse/i]) assert.ok(card.buttons.some((b) => word.test(b)), `a button for ${word}: ${card.buttons.join(" | ")}`);
+  // the controls of the row: Close and 50 % on its bar with the stop, breakeven and protect buttons, and in its More popover the other shares, Chase Exit and Reverse
+  assert.equal(card.closeShares, 2);
+  for (const word of [/^Close$/, /^50%/, /^Move SL$|^Set SL$/, /^BE$/, /^Protect|^Trail|^Arm/i]) assert.ok(card.buttons.some((b) => word.test(b)), `a button for ${word}: ${card.buttons.join(" | ")}`);
+  await desk.page.click(() => document.querySelector("[data-position-card='HYPE'] [data-more]"));
+  await desk.page.waitFor(() => document.querySelector("[data-position-card='HYPE'] [data-more-menu]") !== null, { what: "the popover of the card" });
+  const folded = await desk.page.evaluate(() => [...document.querySelectorAll("[data-position-card='HYPE'] [data-more-menu] button")].map((b) => b.textContent.trim()));
+  for (const word of [/^25%/, /^75%/, /^Chase/, /Reverse/i]) assert.ok(folded.some((b) => word.test(b)), `a button for ${word} in the popover: ${folded.join(" | ")}`);
   // the table's header words are in the card as its labels, nothing is lost
   assert.ok(!/NaN|undefined|\[object/.test(card.text));
 });

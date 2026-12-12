@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
-import { REPRICE_OVERFILL_NOTE, STRICT_OVERFILL_NOTE, alertToast, cancelMarketDone, demoNote, demoStarted, dmsLabel, execNote, hotkeyNotice, hotkeyTitle, modeBanner, oneClickPlaced, repriceLabel, sessionSwitches, sliceHint } from "../src/notices.ts";
+import { REPRICE_OVERFILL_NOTE, STRICT_OVERFILL_NOTE, alertToast, cancelMarketDone, demoNote, demoStarted, dmsLabel, execNote, firstOrderHint, hotkeyNotice, hotkeyTitle, modeBanner, oneClickPlaced, repriceLabel, sessionSwitches, sliceHint } from "../src/notices.ts";
 
 test("the dead man's switch chip says OFF once the user turned it off, whatever the exchange said before", () => {
   const dms = (extra = {}) => ({ enabled: true, armed: false, error: null, unavailable: null, held_for_stop: false, ...extra });
@@ -97,9 +97,9 @@ test("the Paper Demo and a 1-click order on a spot pair are named by the pair", 
   for (const text of [demo, oneClickPlaced(true, 100, "@107", markets, "1")]) assert.ok(!text.includes("@107"), text);
 });
 
-test("the note under every order button says PAPER or SANDBOX, and nothing in LIVE (the header's chip says LIVE, calmly)", () => {
-  assert.equal(execNote(true), "PAPER: simulated fills on real market data");
-  assert.equal(execNote(true, false, "mainnet"), "PAPER: simulated fills on real market data");
+test("the note under every order button says PAPER, and nothing in the sandbox or in LIVE (the header's chips say those, once)", () => {
+  assert.equal(execNote(true), "PAPER: fills on real market data");
+  assert.equal(execNote(true, false, "mainnet"), "PAPER: fills on real market data");
   // v1.1.2: no red caption under the submit button of a LIVE desk, on any network
   assert.equal(execNote(false), "");
   assert.equal(execNote(false, false, "mainnet"), "");
@@ -120,14 +120,14 @@ test("PAPER never reads like LIVE: no 'live' or 'orders' in a paper text, and a 
   assert.ok(modeBanner({ exec_mode: "paper", network: "mainnet" }).text.includes("MAINNET"));
 });
 
-test("the PAPER and SANDBOX strips stay; nothing is claimed before the engine says, and LIVE has none", () => {
+test("the PAPER strip stays; nothing is claimed before the engine says, and LIVE and the sandbox have none (the sandbox's chip says it once)", () => {
   assert.equal(modeBanner(null), null);
   assert.equal(modeBanner(undefined), null);
   assert.equal(modeBanner({ exec_mode: "live", network: "mainnet" }), null);
   assert.deepEqual(modeBanner({ exec_mode: "paper", network: "testnet" }), { kind: "paper", text: "PAPER on TESTNET market data - simulated fills, nothing is sent to the exchange" });
-  // the sandbox's strip wins, whatever mode its simulated desk is in
-  assert.equal(modeBanner({ exec_mode: "live", network: "mainnet", sandbox: true }).kind, "sandbox");
-  assert.match(modeBanner({ exec_mode: "paper", network: "testnet", sandbox: true }).text, /^Sandbox - simulated market data/);
+  // v1.2.3: the sandbox has no strip, whatever mode its simulated desk is in: its chip in the bar says it once
+  assert.equal(modeBanner({ exec_mode: "live", network: "mainnet", sandbox: true }), null);
+  assert.equal(modeBanner({ exec_mode: "paper", network: "testnet", sandbox: true }), null);
 });
 
 test("the header lights no network or mode and offers no switch before the engine's hello", () => {
@@ -137,9 +137,25 @@ test("the header lights no network or mode and offers no switch before the engin
 });
 
 test("the sandbox never claims live data under its buttons", () => {
-  // the website's sandbox runs the paper desk on a simulated market
-  assert.equal(execNote(true, true), "SANDBOX: simulated fills on a simulated market");
-  assert.equal(execNote(false, true), "SANDBOX: simulated fills on a simulated market");
+  // the website's sandbox runs the paper desk on a simulated market, and says so once, in the bar's chip: no caption under a button
+  assert.equal(execNote(true, true), "");
+  assert.equal(execNote(false, true), "");
   assert.ok(!/live/i.test(execNote(true, true)) && !/live/i.test(demoNote(true)));
   assert.equal(demoNote(), "simulated on real market data · nothing is sent");
+});
+
+test("the line under the ticket's button says what pressing it does until the session has an order, on a PAPER desk only", () => {
+  const WORDS = "Press the button: a PAPER order, nothing is sent.";
+  assert.equal(firstOrderHint(true, false, 0), WORDS);
+  // an order, a fill, a cancel or a proposal in the log: the desk has been used
+  assert.equal(firstOrderHint(true, false, 1), "");
+  assert.equal(firstOrderHint(true, false, 40), "");
+  // the desk has not said yet: no guess
+  assert.equal(firstOrderHint(true, false, null), "");
+  // a LIVE desk's first order is real: "a PAPER order" would be false there, so there is no such line at all
+  assert.equal(firstOrderHint(false, false, 0), "");
+  // the sandbox's chip says what it is
+  assert.equal(firstOrderHint(true, true, 0), "");
+  assert.doesNotMatch(WORDS, /—|robust|seamless/);
+  assert.ok(WORDS.length <= 56, "it fits the ticket's foot on one line");
 });

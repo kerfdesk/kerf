@@ -41,7 +41,8 @@ export function riskContext(input: RiskContextInput): RiskContext | null {
   // what the account has free to margin (the core's figure of the account's mode), to the cent: the box judges its order's margin against it
   const withdrawable = toNumber(state?.session.withdrawable);
   const freeUsd = withdrawable === null ? null : Math.round(withdrawable * 100) / 100;
-  const leverage = open?.leverage ?? selected?.value ?? null;
+  // the header's leverage before the exchange has named it ("unread") is a guess: no margin is counted at it
+  const leverage = open?.leverage ?? (selected && selected.source !== "unread" ? selected.value : null);
   const cross = open?.cross ?? selected?.cross ?? true;
   // the maintenance margin the other positions hold back from a cross account: their value over twice their market's top leverage
   let others = 0;

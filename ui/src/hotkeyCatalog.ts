@@ -327,8 +327,9 @@ export type ActionGroup = "Trading" | "Positions" | "Chart" | "Navigation";
  * - `form` the Smart Maker form of this window is the desk page's own, or has arrived from it
  * - `size` the form holds a size above zero
  * - `book` the book of the market has a best bid and a best ask
+ * - `proposal` an order an AI agent proposed is waiting for a decision
  */
-export type Need = "market" | "fresh" | "position" | "one_click" | "form" | "size" | "book";
+export type Need = "market" | "fresh" | "position" | "one_click" | "form" | "size" | "book" | "proposal";
 
 /**
  * Where a key is heard.
@@ -447,6 +448,11 @@ const TRADING: ActionSpec[] = [
   spec({ id: "toggle_one_click", label: "Arm / disarm 1-click", what: "Unlocks or locks 1-click trading in the order book", group: "Trading", default: "", sends: true }),
   spec({ id: "size_half", label: "Halve the size", what: "Halves the size of the Smart Maker form (the key repeats while held)", group: "Trading", default: "", repeats: true }),
   spec({ id: "size_double", label: "Double the size", what: "Doubles the size of the Smart Maker form (the key repeats while held)", group: "Trading", default: "", repeats: true }),
+  // v1.2.3: the two keys of an AI agent's proposal; they act on the oldest one that waits. Ctrl+Alt like the passive orders (a confirm starts a passive order); Y and N are far
+  // apart on the keyboard, and neither is a key a hand hits by reflex with Ctrl and Alt held. The confirm follows the Execution hotkeys switch like every key that sends an order;
+  // the reject sends nothing and works whatever the switch says. Neither is heard in a pop-out window (the toast is the desk page's).
+  spec({ id: "proposal_confirm", label: "Confirm agent proposal", what: "Confirms the oldest order an AI agent proposed that is waiting for you; a size above the double-confirm limit needs the key twice within 3 seconds", group: "Trading", default: "Ctrl+Alt+O", needs: ["proposal", "fresh"], sends: true, deskOnly: true }),
+  spec({ id: "proposal_reject", label: "Reject agent proposal", what: "Rejects the oldest order an AI agent proposed that is waiting for you. Always on: it sends nothing", group: "Trading", default: "Ctrl+Alt+I", gate: "always", needs: ["proposal"], deskOnly: true }),
 ];
 
 const POSITIONS: ActionSpec[] = [
@@ -498,6 +504,10 @@ const NAVIGATION: ActionSpec[] = [
   spec({ id: "palette", label: "Command palette", what: "Search any market or run any command of the desk (Cmd+K too)", group: "Navigation", default: "Ctrl+K", gate: "free", overlay: "toggle", inFields: true }),
   spec({ id: "hotkey_help", label: "Hotkey list", what: "Shows or hides the list of the hotkeys. Always on", group: "Navigation", default: "?", gate: "always", overlay: "toggle" }),
   spec({ id: "open_setup", label: "Setup", what: "Opens Setup", group: "Navigation", default: "Ctrl+,", gate: "free", deskOnly: true }),
+  // v1.2.3: share mode hides the addresses, balances and sizes so the screen can be shown. Alt+V ("veil"): an Alt letter like the chart's keys, far from every key that trades (every Ctrl+Alt
+  // letter is a passive order, a proposal or a probe of the tests, and Ctrl+Shift is the market orders and the panic keys). It sends nothing, so the Execution hotkeys switch does not matter,
+  // and it is heard behind a dialog (Setup shows addresses) and in a pop-out window.
+  spec({ id: "toggle_share", label: "Share mode", what: "Hides addresses, account names, balances and sizes on the screen so it can be shown; again: shows them. Orders and the safety keys work as always", group: "Navigation", default: "Alt+V", gate: "free", overlay: "always" }),
 ];
 
 function ordinal(n: number): string {

@@ -8,6 +8,7 @@ import { cx } from "../../format";
 import { AWAKE_HINT, AWAKE_SCREEN_HINT, awakeSetting } from "../../keepAwake";
 import { LABS_MODULES, LABS_NAME, setLabs, useLabs } from "../../labs";
 import { LINK_COLORS, LINK_LABEL, LINK_PANELS } from "../../links";
+import { PRO_NAME, PRO_WHAT, setPro, useProMetrics } from "../../pro";
 import { setLinkChoice } from "../../linkStore";
 import { setSoundEnabled, testAudio, useSoundEnabled } from "../../sound";
 import { useStore } from "../../store";
@@ -16,6 +17,8 @@ import { openLayoutsManager } from "../../workspace";
 import { setKeepAwake } from "../KeepAwake";
 import { NotifySettings } from "../NotifyControl";
 import { EmptyState, Segmented, Toggle } from "../ui";
+import { AppearanceBlock } from "./AppearanceBlock";
+import { RecordingBlock } from "./RecordingBlock";
 import { Block, GROUPS_GAP, Group, Note, StateWord, Switch, Tag, shows, type TabProps } from "./shared";
 
 const SHOWN_IN = { native: "Own window", browser: "Browser", none: "Nothing (--headless)" } as const;
@@ -27,7 +30,6 @@ const sentence = (text: string): string => (text ? `${text[0].toUpperCase()}${te
 function NotificationsBlock() {
   const shown = useStore((s) => s.hello?.window.shown);
   const note = useStore((s) => s.hello?.window.note);
-  const nativeBuilt = useStore((s) => s.hello?.window.native_built);
   return (
     <Block
       id="notifications"
@@ -42,14 +44,13 @@ function NotificationsBlock() {
     >
       <NotifySettings />
       {shown ? (
-        <div className="mt-3 space-y-1 rounded-ctl border border-line-strong bg-input px-3 py-2 text-xs text-fg-dim" data-desk-window>
+        <div className="mt-3 space-y-1 rounded-ctl border border-line-strong bg-input px-3 py-2 text-read text-fg-dim" data-desk-window>
           <div className="flex flex-wrap items-baseline gap-x-6">
             <span>
               Shown in: <span className="font-semibold text-fg-strong">{SHOWN_IN[shown]}</span>
             </span>
           </div>
           {note && <div className="text-amber">{sentence(note)}</div>}
-          {!nativeBuilt && <div>This build has no window of its own: it shows the desk in your browser.</div>}
         </div>
       ) : (
         <EmptyState name="no-window" title="The desk has not said where it is shown yet" />
@@ -77,6 +78,30 @@ function DensityBlock() {
         />
       }
       details={<Note>Compact makes the table rows, the tape and the DOM ladder shorter and the panel headers thinner, so more of each fits on a small screen. It applies to every window of the desk.</Note>}
+    />
+  );
+}
+
+/** The Pro switch: the advanced microstructure readouts are drawn or not (what the engines compute does not change). */
+function ProBlock() {
+  const pro = useProMetrics();
+  return (
+    <Block
+      id="pro"
+      title={PRO_NAME}
+      hint="Show the advanced microstructure readouts: OBI and VPIN on the order book card and the chart, and the reference quotes. They appear or go at once, with no reload."
+      aside={
+        <>
+          <StateWord on={pro} />
+          <Switch checked={pro} onChange={setPro} label={`${PRO_NAME}: ${pro ? "ON" : "OFF"}`} title={pro ? "Hide the Pro metrics" : "Show the Pro metrics"} />
+        </>
+      }
+      details={
+        <>
+          <Note>What the switch shows: {PRO_WHAT}. Off, they are not drawn and take no room: the order book has their rows. It changes what is on screen only: the desk computes them either way, and the guards, the rules and the alerts that name them keep their words.</Note>
+          <Note>A new settings folder starts with this off; a desk that was used before keeps its numbers (it starts with this on). Also in the command palette: Toggle Pro metrics.</Note>
+        </>
+      }
     />
   );
 }
@@ -224,14 +249,14 @@ function PanelLinkingBlock() {
         {LINK_COLORS.map((color) => (
           <li key={color} className="flex items-center gap-2.5" data-link-meaning={color}>
             <span className={cx("h-2.5 w-2.5 shrink-0 rounded-full", DOT[color])} />
-            <span className="w-16 shrink-0 text-xs font-semibold text-fg-strong">{LINK_LABEL[color]}</span>
-            <span className="min-w-0 flex-1 text-xs text-fg-dim">{MEANING[color]}</span>
+            <span className="w-16 shrink-0 text-read font-semibold text-fg-strong">{LINK_LABEL[color]}</span>
+            <span className="min-w-0 flex-1 text-read text-fg-dim">{MEANING[color]}</span>
           </li>
         ))}
         <li className="flex items-center gap-2.5" data-link-meaning="none">
           <span className="h-2.5 w-2.5 shrink-0 rounded-full border border-fg-faint" />
-          <span className="w-16 shrink-0 text-xs font-semibold text-fg-strong">No link</span>
-          <span className="min-w-0 flex-1 text-xs text-fg-dim">The panel keeps a market of its own.</span>
+          <span className="w-16 shrink-0 text-read font-semibold text-fg-strong">No link</span>
+          <span className="min-w-0 flex-1 text-read text-fg-dim">The panel keeps a market of its own.</span>
         </li>
       </ul>
     </Block>
@@ -247,6 +272,8 @@ export function WorkspaceTab(props: TabProps & { close: () => void }) {
         {shows(level, "layouts") && <LayoutsBlock close={props.close} />}
         {shows(level, "panel-linking") && <PanelLinkingBlock />}
         {shows(level, "density") && <DensityBlock />}
+        {shows(level, "pro") && <ProBlock />}
+        {shows(level, "appearance") && <AppearanceBlock />}
       </Group>
       <Group id="sound-alerts" title="Sound & Notifications">
         {shows(level, "sounds") && <SoundsBlock />}
@@ -254,6 +281,7 @@ export function WorkspaceTab(props: TabProps & { close: () => void }) {
       </Group>
       <Group id="system" title="System">
         {shows(level, "keep-awake") && <KeepAwakeBlock />}
+        {shows(level, "recording") && <RecordingBlock />}
       </Group>
     </div>
   );

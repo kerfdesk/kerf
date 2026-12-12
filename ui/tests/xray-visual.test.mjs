@@ -195,8 +195,8 @@ test("X-RAY: the switch, the palette, the tape and the wallets, at three sizes, 
     assert.match(first.badge, /^(OPEN LONG|ADD LONG|OPEN SHORT|ADD SHORT|CLOSE|REDUCE|FLIP|LIQ|VAULT|···)$/, `${at}: the badge is one of the words`);
     assert.doesNotMatch(first.text, /MIRROR|FADE/i, `${at}: the actions are not on every row`);
     assert.match(first.title, /taker 0x[0-9a-f]{40}/, "the tooltip has the whole address");
-    // the status line: the weight used of the budget, the queue, the reads and the 429 count
-    assert.match(await text("[data-xray-status]"), /^\d+\/200 weight queue \d+ reads \d+ 429 x0/);
+    // the status line: the budget used, the queue, the reads and the rate-limit count (v1.2.3, design review DR-11: in a trader's words, the same facts)
+    assert.match(await text("[data-xray-status]"), /^Using \d+ of 200 a minute \d+ waiting \d+ read \d+ rate-limited/);
     // WALLETS
     await press("^Wallets$");
     await page.waitFor(() => Boolean(document.querySelector("[data-xray-wallets]")), { what: "the wallets" });
@@ -476,7 +476,7 @@ test("WALLETS: the settings are the desk's own, the budget slider says what it s
   assert.deepEqual([saved.body.min_print_usd, saved.body.budget_per_min, saved.body.scan_markets, saved.body.enabled], [50_000, 120, ["BTC", "ETH", "HYPE", "SOL", "XRP", "DOGE"], true]);
   assert.deepEqual(saved.body.watch, []);
   await run(2);
-  assert.match(await text("[data-xray-status]"), /\/120 weight/, "the status line follows the budget");
+  assert.match(await text("[data-xray-status]"), /^Using \d+ of 120 a minute/, "the status line follows the budget");
   // a limit the desk would refuse is said before it is sent
   await typeInto("input[aria-label='Smallest taker order X-Ray looks into, USD']", "500");
   assert.match(await text("[data-xray-settings]"), /the print size to look into is at least \$1,000/);
@@ -498,7 +498,7 @@ test("the status line says what the scanner is doing: paused after HTTP 429 with
   await page.evaluate(() => window.__KERF_SANDBOX__.desk().xray.rateLimit(30_000));
   await post("/api/select", { coin: "HYPE" });
   await frame();
-  assert.match(await text("[data-xray-status]"), /^paused after HTTP 429: \d+ s queue \d+ reads \d+ 429 x1/i);
+  assert.match(await text("[data-xray-status]"), /^paused after HTTP 429: \d+ s \d+ waiting \d+ read 1 rate-limited/i);
   assert.match(await text("[data-xray-error]"), /HTTP 429/);
   await probe("paused");
   await run(280);

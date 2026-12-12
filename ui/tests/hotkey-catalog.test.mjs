@@ -52,6 +52,9 @@ const BRIEF_DEFAULTS = {
   toggle_one_click: "",
   size_half: "",
   size_double: "",
+  // v1.2.3: the two keys of an AI agent's proposal, on the Ctrl+Alt letters no other default and no other test uses
+  proposal_confirm: "Ctrl+Alt+O",
+  proposal_reject: "Ctrl+Alt+I",
   tf_1: "1",
   tf_2: "2",
   tf_3: "3",
@@ -96,6 +99,8 @@ const BRIEF_DEFAULTS = {
   palette: "Ctrl+K",
   hotkey_help: "?",
   open_setup: "Ctrl+,",
+  // v1.2.3: share mode, the one key that hides the addresses, balances and sizes
+  toggle_share: "Alt+V",
 };
 
 test("the catalogue holds 35 actions or more, each with an id, a label, what it does and a group, and no id twice", () => {
@@ -123,7 +128,7 @@ test("every default of the brief is the catalogue's default, and the catalogue h
   assert.deepEqual(mine, BRIEF_DEFAULTS);
   assert.deepEqual(defaultBindings(), BRIEF_DEFAULTS);
   // the product page and Setup say how many keys there are: this is the number they are written from (the page's own test reads it)
-  assert.equal(ACTIONS.length, 66);
+  assert.equal(ACTIONS.length, 69);
 });
 
 test("every kept default is kept: Ctrl+Alt+B/S, Ctrl+Shift+B/S/X/F, ?, Ctrl+K, Alt+1..4, Alt+A, Alt+L, Alt+P, Ctrl+Alt+1..9, Alt+R", () => {

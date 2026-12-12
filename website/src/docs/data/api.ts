@@ -293,7 +293,7 @@ export const ROUTE_GROUPS: RouteGroup[] = [
   {
     id: "mcp-http",
     title: "MCP over HTTP",
-    lead: "The MCP server answers on the same port. It is off by default, read-only and takes its own token, not the two above. The MCP section below shows how to connect a client.",
+    lead: "The MCP server answers on the same port. It is off by default, reads the desk unless Read-only is switched off, and takes its own token, not the two above. The MCP section below shows how to connect a client.",
     routes: [
       {
         method: "POST",
@@ -343,6 +343,27 @@ export const ROUTE_GROUPS: RouteGroup[] = [
         auth: "session",
         body: "",
         what: "CANCEL ALL. Script strategies are stopped too.",
+      },
+      {
+        method: "GET",
+        path: "/api/proposals",
+        auth: "session",
+        body: "",
+        what: "The queue of agent proposals: the ones waiting and the last finished ones, with the limits. Confirming or rejecting one is a request of the page too, and no MCP, automation-API or webhook token can send it.",
+      },
+      {
+        method: "POST",
+        path: "/api/proposals/settings",
+        auth: "session",
+        body: '{"max_usd_per_proposal": 100, "max_usd_per_hour": 500, "max_pending": 10, "auto_confirm_paper": false}',
+        what: "The limits of agent proposals, and the PAPER auto-confirm. Every key is optional; a value out of its bounds is refused with the limit named.",
+      },
+      {
+        method: "GET",
+        path: "/api/proposals/scorecard",
+        auth: "session",
+        body: "",
+        what: "The Agent Scorecard of the Execution Scorecard's Agents mode, for `range` (`session`, `24h`, `7d` or `all`) and `mode` (`paper` or `live`). PAPER and LIVE are never added together.",
       },
     ],
   },
@@ -418,8 +439,8 @@ export const API_EXAMPLES: ApiExample[] = [
 export const MCP: McpDoc = {
   lead: [
     "MCP (Model Context Protocol) is how an AI client such as Claude Desktop or Cursor calls tools on your machine.",
-    "KERF's MCP server is off by default and read-only. Its tools read the desk: the order book's microstructure, the order flow KERF recorded, X-Ray's large orders and accounts, the journal's analytics and the portfolio's risk.",
-    "No tool places, changes or cancels an order. `run_script_backtest` only runs a script over history, and only when you allow it. Every call needs a token, and every call is written to an audit log.",
+    "KERF's MCP server is off by default and read-only until you switch Read-only off. Its tools read the desk: the order book's microstructure, the order flow KERF recorded, X-Ray's large orders and accounts, the journal's analytics and the portfolio's risk.",
+    "No tool places, changes or cancels an order. With Read-only off an agent can propose one order at a time. A proposal waits on the desk and only a person confirms it, on the desk's own page, which no MCP token reaches. `run_script_backtest` only runs a script over history, and only when you allow it. Every call needs a token, and every call is written to an audit log.",
   ],
   steps: [
     {
@@ -428,7 +449,7 @@ export const MCP: McpDoc = {
       lang: "sh",
     },
     {
-      text: "Keep `Read-only` on (the default). `run_script_backtest` stays off until the desk is started with `--mcp-allow-backtest` and `Read-only` is switched off.",
+      text: "Keep `Read-only` on (the default) to let an assistant read. Switch it off to let it propose orders too. `run_script_backtest` stays off until the desk is started with `--mcp-allow-backtest` and `Read-only` is switched off.",
     },
     {
       text: "In the same tab, the row `Claude Desktop / stdio` has a `Copy` button. It writes this block with this machine's real paths: the full path of the running `kerf` program and of `kerf.toml`.",
@@ -445,6 +466,9 @@ export const MCP: McpDoc = {
       text: "Test a tool with the `Inspector` block of the same tab: choose a tool, fill its arguments and press `Run`. It calls the same endpoint, with the same token and audit log, as a client does.",
     },
     {
+      text: "A client names itself in `initialize`, and the desk answers with an `Mcp-Session-Id` header. Send it back on every later request: the name that session gave is the name on its proposals. A request without one is served as `unknown (no session)`, and a desk that does not know the id answers 404, so connect again.",
+    },
+    {
       text: "The HTTP form is `POST http://127.0.0.1:8787/mcp` with `Authorization: Bearer <token>`. The `HTTP` row has a `Copy` button for the URL and the real token. The token is in `kerf-mcp.token` next to `kerf.toml`. `Rotate token` makes a new one. For example:",
       code: [
         "MCP_TOKEN_FILE=/path/to/kerf-mcp.token",
@@ -454,7 +478,7 @@ export const MCP: McpDoc = {
       lang: "sh",
     },
     {
-      text: "Every call is written to `kerf-mcp-audit.jsonl` next to the config (1 MiB, then one older file). The last 200 calls show in Setup under `Audit log`, with the client that made them.",
+      text: "Every call is written to `kerf-mcp-audit.jsonl` next to the config (1 MiB, then one older file), and so is what became of each proposal. The last 200 rows show in Setup under `Audit log`, with the client that made them.",
     },
   ],
   tools: [
@@ -481,6 +505,26 @@ export const MCP: McpDoc = {
     {
       name: "run_script_backtest",
       what: "Runs a KERF Script strategy over a market's candles and answers trades, net P&L after fees and funding, win rate, profit factor and drawdown. History only: it never places an order. Offered only with `--mcp-allow-backtest` and `Read-only` switched off. Arguments: `source`, `coin`, `interval`, `bars`, `inputs`, `config`.",
+    },
+    {
+      name: "propose_order",
+      what: "Proposes one order to the person at the desk. It does not place it: the proposal waits on the desk, and only a person confirms it with a key or a button. Offered only with `Read-only` switched off. Arguments: `coin`, `side`, `size_usd`, `method` (`smart_maker`, `limit` or `chase_exit`), `limit_price`, `stop_price`, `reason`, `ttl_seconds` (5 to 300).",
+    },
+    {
+      name: "get_proposals",
+      what: "The status of the proposals this agent made: pending, executed, rejected, expired, cancelled or failed. Status only: an agent cannot confirm, reject or change a proposal. Offered only with `Read-only` switched off. Arguments: `id`, `limit` (1 to 50).",
+    },
+    {
+      name: "propose_theme",
+      what: "Proposes a look for the desk (a theme) to the person at the desk. It does not change the look: the proposal waits on the desk. The person previews it on the page (a preview saves nothing) and applies it or rejects it. An applied one is written to `kerf-theme.toml` by the save Setup uses, with the earlier file kept as `kerf-theme.toml.bak` and one click back. It is checked at the call as a theme file is, and refused with the reason (and for a key the desk does not know). It is never an order and never counts toward the dollar limits or the scorecard. Offered only with `Read-only` switched off and `May propose themes and layouts` on. Arguments: `theme`, `reason`, `ttl_seconds`.",
+    },
+    {
+      name: "propose_layout",
+      what: "Proposes an arrangement of the desk (a layout) to the person at the desk. It does not change the screen: the person sees the panels it holds and applies it, which saves it as a new layout of its own, never over one of theirs. It is checked at the call as the page's layout import checks a file, and refused with the reason. It is never an order. Offered only with `Read-only` switched off and `May propose themes and layouts` on. Arguments: `layout`, `name`, `reason`, `ttl_seconds`.",
+    },
+    {
+      name: "get_agent_scorecard",
+      what: "How this agent's proposals did: confirmed, rejected, expired, the P&L after fees of what executed, and what a proposal that was not executed would have made. Only the caller's own row, for one mode and range. Offered only with `Read-only` switched off. Arguments: `range`, `mode`.",
     },
   ],
 };

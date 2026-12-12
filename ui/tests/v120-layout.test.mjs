@@ -163,7 +163,9 @@ test("the PERP PULSE card is one line with its three readings; a click on Show o
   await desk.page.waitFor(() => document.querySelector("[data-perp-pulse]").dataset.pulseOpen === "yes" && document.querySelectorAll("[data-pulse-venue]").length === 5, { what: "the five venues" });
   assert.equal(await desk.stored("kerf.perpPulse"), "open");
   assert.ok(await desk.exists("[data-pulse-aggregate]"), "the aggregate line is back");
-  assert.match(await desk.text("[data-perp-pulse] .panel-hd"), /^PERP PULSE · HYPE SIMULATED Read-only, no key/, "the title, the label and the note, as they were");
+  // v1.2.3 (audit, v123-fix-visual): the sandbox says it is one once, in the bar's chip, so the card carries no SIMULATED label of its own here (a desk that is
+  // not the sandbox still labels simulated venues: v123-fix-visual)
+  assert.match(await desk.text("[data-perp-pulse] .panel-hd"), /^PERP PULSE · HYPE Read-only, no key/, "the title and the note, as they were; no label of its own in the sandbox");
   const open = await read();
   assert.ok(open.height >= 150, `the chart still has ${open.height} px with the card open`);
   // the choice is remembered across a reload of the page
@@ -357,12 +359,26 @@ for (const size of SIZES) {
     await desk.dismissToasts();
     await desk.page.click(() => [...document.querySelectorAll("[data-task-list] [data-chase-card]")].at(-1).querySelector("button:last-of-type"));
     await desk.page.waitFor(() => document.querySelectorAll("[data-chase-card]").length === 7, { what: "the oldest task dismissed" });
-    // Hide folds the list again
+    // Hide folds the list again. Every frame from the click on is looked at: the "+N more tasks" / "Back to the first task" row of a box that held eight cards goes in the very commit that
+    // leaves it one (it stood for two or three frames more, with the chart 24 px short, until the box counted the cards out of its view: a slow machine saw it in the picture of the test)
+    await desk.page.evaluate(() => {
+      window.__tasksAfterHide = [];
+      const look = () => {
+        window.__tasksAfterHide.push({ cards: document.querySelectorAll("[data-task-list] [data-chase-card]").length, row: document.querySelector("[data-task-more]") !== null, chart: Math.round(document.querySelector("[data-chart-market]").getBoundingClientRect().height) });
+        if (window.__tasksAfterHide.length < 30) requestAnimationFrame(look);
+      };
+      requestAnimationFrame(look);
+    });
     await foldButton("Hide");
     await desk.page.waitFor(() => document.querySelectorAll("[data-task-list] [data-chase-card]").length === 1, { what: "the list folded" });
+    await desk.page.waitFor(() => window.__tasksAfterHide.length >= 30, { what: "thirty frames after the click" });
+    const frames = await desk.page.evaluate(() => window.__tasksAfterHide);
+    const lingering = frames.filter((frame) => frame.cards === 1 && frame.row);
+    assert.deepEqual(lingering, [], `${at}: no frame shows the one card with a row under it that has nothing to bring up (${JSON.stringify(frames.slice(0, 8))})`);
     await desk.settled();
     const folded = await taskList();
     assert.deepEqual({ ids: folded.cards.map((card) => card.id), fold: folded.fold.text, scrolls: folded.scrolls }, { ids: [ids.at(-1)], fold: "+6 earlier finished tasks", scrolls: false });
+    assert.equal(await desk.exists("[data-task-more]"), false, "no row under a box of one card");
     assert.equal((await read()).height, two.height, "the chart is back where it was");
     // Dismiss all: the list is empty, the fold is gone, the chart has the room back
     await foldButton("Dismiss all");

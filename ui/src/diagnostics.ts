@@ -146,8 +146,10 @@ function versionEnd(text: string, start: number): number {
  *
  * The twin of `mask_amounts` in crates/kerf/src/core.rs, written as the same scan (no regular expression) so the two cannot differ, and
  * pinned by the same vectors (crates/kerf/src/testdata/amount_vectors.json).
+ *
+ * `token` is what a masked number becomes (`#` in a report); share mode (src/shareMode.ts) writes its own dots there.
  */
-export function maskAmounts(text: string): string {
+export function maskAmounts(text: string, token = "#"): string {
   let out = "";
   let from = 0;
   let at = 0;
@@ -186,7 +188,7 @@ export function maskAmounts(text: string): string {
     if (decimal) end = runEnd(text, end + 1, isDigit);
     const inWord = at > 0 && (isAlnum(text[at - 1]) || text[at - 1] === "_");
     if (dollar || (!inWord && (decimal || whole >= 4))) {
-      out += `${text.slice(from, start)}#`;
+      out += `${text.slice(from, start)}${token}`;
       from = end;
     }
     at = end;

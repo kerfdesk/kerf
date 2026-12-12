@@ -5,8 +5,8 @@
 //         segment changes and when the window is resized, without taking the focus and without undoing a scroll of the person's own
 //      3. the WORKSPACE row names the built-in workspace the screen is (and lights its mode), Custom only after the person rearranged it
 //   B. 1. a markout label near the right edge of the chart stands on the left of its arrow, whole inside the pane
-//      2. the CLOSE column of a position: the protecting buttons and the closing / reversing ones are two groups with a gap; Reverse is a group
-//         away from BE and still asks first with 1-click locked (and does not with it unlocked)
+//      2. the actions of a position's row (v1.2.3): Close, 50 %, Move SL, BE, Protect and More on one line; Reverse, in the popover, is away from BE
+//         and still asks first with 1-click locked (and does not with it unlocked)
 //
 // KERF_SHOTS=<folder> saves a screenshot of each. Needs Chrome, Chromium or Edge (CHROME_PATH names another one); skipped without one.
 import assert from "node:assert/strict";
@@ -332,59 +332,56 @@ test("a markout label near the right edge of the chart stands on the left of its
   }
 });
 
-// B2. the CLOSE column of the positions table
-
-const gapBetween = (a, b) => Math.max(0, a.left - b.right, b.left - a.right, a.top - b.bottom, b.top - a.bottom);
+// B2. the actions of a position's row (v1.2.3: the row's bar and its More popover; it was the CLOSE column of two groups with a gap)
 
 for (const [width, height] of SIZES) {
-  test(`POSITIONS ${width}x${height}: the protecting buttons and the closing ones are two groups with a gap, Reverse is a group away from BE and asks first unless 1-click is unlocked`, { skip }, async () => {
+  test(`POSITIONS ${width}x${height}: the bar holds Close, 50 %, the stop buttons and More on one line; Reverse is in the popover, away from BE, and asks first unless 1-click is unlocked`, { skip }, async () => {
     await openWorkspace(width, height);
     await desk.post("/api/order/market", { coin: "HYPE", is_buy: true, usd: 1000 });
     await desk.run(30);
     await desk.bottomTab("^Positions");
-    await desk.page.waitFor(() => document.querySelector("[data-close-cell]") !== null, { what: "the close controls of the position" });
+    await desk.page.waitFor(() => document.querySelector("[data-close-cell]") !== null, { what: "the actions of the position" });
     await desk.settled();
     const at = `${width}x${height}`;
     const geo = await desk.page.evaluate(() => {
       const rect = (el) => {
         const r = el.getBoundingClientRect();
-        return { left: r.left, top: r.top, right: r.right, bottom: r.bottom };
+        return { left: r.left, top: r.top, right: r.right, bottom: r.bottom, height: r.height };
       };
       const cell = document.querySelector("[data-close-cell]");
-      const protect = cell.querySelector('[data-close-group="protect"]');
-      const close = cell.querySelector('[data-close-group="close"]');
+      const buttons = [...cell.querySelectorAll("button")];
       const be = cell.querySelector("[data-breakeven]");
-      const reverse = cell.querySelector("[data-reverse]");
-      const labels = (el) => [...el.querySelectorAll("button")].map((b) => b.textContent.trim());
       return {
-        groups: [...cell.querySelectorAll("[data-close-group]")].map((el) => el.dataset.closeGroup),
-        nested: protect.contains(close) || close.contains(protect),
-        parentsAreTheCell: protect.parentElement === cell && close.parentElement === cell,
-        protectLabels: labels(protect),
-        closeLabels: labels(close),
-        beInProtect: protect.contains(be),
-        reverseInClose: close.contains(reverse),
-        reverseNotInProtect: !protect.contains(reverse),
-        percentInClose: [...cell.querySelectorAll("[data-close-share]")].every((el) => close.contains(el)),
-        protectRect: rect(protect),
-        closeRect: rect(close),
+        labels: buttons.map((b) => b.textContent.trim()),
+        acts: buttons.map((b) => b.dataset.act ?? ""),
+        tops: buttons.map((b) => Math.round(b.getBoundingClientRect().top)),
+        shares: [...cell.querySelectorAll("[data-close-share]")].map((el) => el.dataset.closeShare),
+        reverseInBar: cell.querySelector("[data-reverse]") !== null,
         be: rect(be),
-        reverse: rect(reverse),
       };
     });
-    assert.deepEqual(geo.groups, ["protect", "close"], `${at}: two groups, the protecting one first`);
-    assert.equal(geo.nested, false, `${at}: separate containers`);
-    assert.equal(geo.parentsAreTheCell, true, `${at}: side by side in the cell`);
-    assert.ok(geo.beInProtect && geo.reverseInClose && geo.reverseNotInProtect && geo.percentInClose, `${at}: BE with the stop and Protect; Reverse and the shares with the closes (${JSON.stringify(geo)})`);
-    assert.ok(geo.protectLabels.some((t) => /^(Set|Move) SL$/.test(t)) && geo.protectLabels.includes("BE") && geo.protectLabels.some((t) => /^Protect|^Trail|^Arm/i.test(t)), `${at}: protecting buttons: ${geo.protectLabels.join(" | ")}`);
-    assert.ok(["25%", "50%", "75%", "100%"].every((t) => geo.closeLabels.includes(t)) && geo.closeLabels.some((t) => /^Reverse$/i.test(t)), `${at}: closing buttons: ${geo.closeLabels.join(" | ")}`);
-    assert.ok(gapBetween(geo.protectRect, geo.closeRect) >= 8, `${at}: the groups are a gap apart (${gapBetween(geo.protectRect, geo.closeRect)} px)`);
-    const gap = gapBetween(geo.be, geo.reverse);
-    assert.ok(gap >= 24, `${at}: BE and Reverse are ${gap.toFixed(1)} px apart: ${JSON.stringify([geo.be, geo.reverse])}`);
-    await shot(`close-column-${at}`);
+    assert.deepEqual(geo.acts, ["close", "close-50", "move-sl", "be", "protect", "more"], `${at}: the bar's buttons: ${geo.labels.join(" | ")}`);
+    assert.ok(/^(Set|Move) SL$/.test(geo.labels[2]) && geo.labels[3] === "BE" && /^Protect|^Trail|^Arm/i.test(geo.labels[4]), `${at}: the stop, breakeven and protect buttons: ${geo.labels.join(" | ")}`);
+    assert.deepEqual(geo.shares, ["1", "0.5"], `${at}: Close (the whole position) and 50 %`);
+    assert.equal(geo.reverseInBar, false, `${at}: Reverse is not on the bar`);
+    assert.ok(Math.max(...geo.tops) - Math.min(...geo.tops) <= 2, `${at}: one line (${geo.tops})`);
+    await shot(`actions-${at}`);
 
-    // Reverse asks first with 1-click locked: a confirmation, and nothing is sent until it is confirmed
-    const reverseButton = () => document.querySelector("[data-close-cell] [data-reverse]");
+    // Reverse is in the popover; it asks first with 1-click locked: a confirmation, and nothing is sent until it is confirmed
+    const openMore = async () => {
+      await desk.page.click(() => document.querySelector("[data-close-cell] [data-more]"));
+      await desk.page.waitFor(() => document.querySelector("[data-more-menu] [data-reverse]") !== null, { what: "Reverse in the popover" });
+    };
+    const reverseButton = () => document.querySelector("[data-more-menu] [data-reverse]");
+    await openMore();
+    const apart = await desk.page.evaluate(() => {
+      const r = document.querySelector("[data-more-menu] [data-reverse]").getBoundingClientRect();
+      const b = document.querySelector("[data-close-cell] [data-breakeven]").getBoundingClientRect();
+      const pop = document.querySelector("[data-more-menu]").getBoundingClientRect();
+      return { gap: Math.max(0, r.left - b.right, b.left - r.right, r.top - b.bottom, b.top - r.bottom), inside: pop.left >= 0 && pop.right <= innerWidth && pop.top >= 0 && pop.bottom <= innerHeight };
+    });
+    assert.ok(apart.gap >= 24, `${at}: BE and Reverse are ${apart.gap.toFixed(1)} px apart`);
+    assert.equal(apart.inside, true, `${at}: the popover is inside the window`);
     await desk.clearRequests();
     await desk.page.click(reverseButton);
     await desk.page.waitFor(() => document.querySelectorAll('[role="dialog"]').length === 1, { what: "the confirmation of Reverse" });
@@ -397,6 +394,7 @@ for (const [width, height] of SIZES) {
     // 1-click unlocked: no confirmation, the request goes out at once
     await desk.post("/api/oneclick/arm", { on: true });
     await desk.run(2);
+    await openMore();
     await desk.page.click(reverseButton);
     await desk.page.waitFor(() => window.__KERF_SANDBOX__.requests.some((r) => r.path === "/api/positions/reverse"), { what: "the reverse of an unlocked desk" });
     assert.equal(await desk.count('[role="dialog"]'), 0, `${at}: no confirmation with 1-click unlocked`);

@@ -12,6 +12,7 @@ import { alertBody, alertProblem, alertTime, distancePct, resolveMarket, sortAle
 import { post, priceOf, useStore } from "../store";
 import { toast, toastError } from "../toast";
 import type { PriceAlert } from "../types";
+import { ScrollFadeBox } from "./ScrollFade";
 import { ActionButton, EmptyState, ErrorLine, PriceInput, Segmented } from "./ui";
 
 const WAYS: { value: WayChoice; label: string; title: string }[] = [
@@ -38,7 +39,7 @@ function AlertFormPanel() {
     <div className="flex w-[286px] shrink-0 flex-col gap-1.5 px-3 py-2" data-alert-form>
       <div className="grid grid-cols-[minmax(0,1fr)_minmax(0,1fr)] gap-1.5">
         <input
-          className={cx("field py-1 text-xs", text.trim() && !coin && "field-bad")}
+          className={cx("field text-read", text.trim() && !coin && "field-bad")}
           list="kerf-alert-markets"
           value={text}
           placeholder="Market"
@@ -55,13 +56,16 @@ function AlertFormPanel() {
           <option key={market.coin} value={market.name || market.coin} />
         ))}
       </datalist>
-      <Segmented small value={way} onChange={setWay} options={WAYS} />
-      <input className="field py-1 text-xs" value={note} maxLength={120} placeholder="Note (optional)" aria-label="Alert note" title="A reminder shown with the alert, up to 120 characters." onChange={(event) => setNote(event.target.value)} />
-      <div className="flex items-center gap-2">
+      {/* the way and the action share a row: three rows of fields and the button stand whole in the 138 px a tab's body has under the stuck-exit banner (the form scrolls
+          on its own only when the panel is shorter than that) */}
+      <div className="flex items-center gap-1.5">
+        <div className="min-w-0 flex-1">
+          <Segmented small value={way} onChange={setWay} options={WAYS} />
+        </div>
         <ActionButton
-          className="btn-strong px-3 py-1"
+          className="btn-strong shrink-0 px-3"
           blocked={problem && `Alert: ${problem}.`}
-          title="Raise an alert once the price reaches this level."
+          title="Raise an alert once the price reaches this level. Click a price in the order book to fill the price field."
           onError={setError}
           onClick={async () => {
             const answer = await post<{ id: number; way: "up" | "down" }>("/api/alerts", alertBody(form));
@@ -73,10 +77,8 @@ function AlertFormPanel() {
         >
           Set alert
         </ActionButton>
-        <span className="min-w-0 truncate text-2xs text-fg-faint" title="Click a price in the order book to fill the price field.">
-          Click the book to fill the price.
-        </span>
       </div>
+      <input className="field text-read" value={note} maxLength={120} placeholder="Note (optional)" aria-label="Alert note" title="A reminder shown with the alert, up to 120 characters." onChange={(event) => setNote(event.target.value)} />
       {error && <ErrorLine message={error} />}
     </div>
   );
@@ -130,7 +132,7 @@ function AlertRow(props: { alert: PriceAlert; now: number }) {
       <td className="td text-right">
         <button
           type="button"
-          className="btn px-1.5 py-0 text-2xs hover:text-ask"
+          className="btn btn-sm px-1.5 text-read hover:text-ask"
           disabled={busy}
           aria-label={`Remove the alert on ${name}`}
           title="Remove this alert."
@@ -200,9 +202,9 @@ export function AlertsTab() {
       <div className="min-h-0 shrink-0 overflow-y-auto">
         <AlertFormPanel />
       </div>
-      <div className="min-h-0 min-w-0 flex-1 overflow-auto">
+      <ScrollFadeBox className="min-h-0 min-w-0 flex-1 overflow-auto">
         <AlertList />
-      </div>
+      </ScrollFadeBox>
     </div>
   );
 }

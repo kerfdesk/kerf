@@ -13,6 +13,8 @@ import { newsMode, NEWS_OFF_TEXT } from "../../news";
 import { KERF_CLIENT_PY } from "../../quickStart";
 import { PULSE_OFF_TEXT, pulseMode } from "../../pulse";
 import { setReferenceFeeds, useReferenceFeedsRead } from "../../referenceFeeds";
+import { TOP_HOST } from "../../topTraders";
+import { useTopSwitch } from "../../topTradersStore";
 import { DEFAULT_FEED_HOSTS, FEEDS_COMMAND, FEEDS_SWITCH_NAME, changeToast, switchWords } from "../../referenceFeedsText";
 import { openSetupOn } from "../../setupTab";
 import { leaderIsWeak, leaderLine } from "../../shieldStatus";
@@ -24,6 +26,7 @@ import { McpPanel } from "../McpPanel";
 import { ReportBugButton } from "../ReportBugButton";
 import { ErrorLine } from "../ui";
 import { ReferenceConsent } from "./ReferenceConsent";
+import { TopTradersBlock } from "./TopTradersBlock";
 import { Block, CopyLine, GROUPS_GAP, Group, Note, StateWord, Switch, Tag, shows, type TabProps } from "./shared";
 
 /** The command that starts the desk with the reference feeds on, the pro way: the flag wins over the switch of this page. */
@@ -46,6 +49,10 @@ function ZeroTrustBlock() {
   const lockOk = zt.lock_holds && foreign.length === 0 && refForeign.length === 0;
   const repo = zt.repo_url.replace(/\/+$/, "");
   const refOn = zt.reference_feeds === true || (feeds !== null && feeds.enabled && !feeds.restart_required);
+  // Top traders (opt-in): the leaderboard host, named while it is on (the hello says so at connect; the switch's own answer until the next hello)
+  const topFacts = useTopSwitch().view;
+  const topOn = zt.top_traders === true || (topFacts !== null && topFacts.enabled);
+  const topHosts = zt.top_traders_hosts?.length ? zt.top_traders_hosts : (topFacts?.hosts ?? [TOP_HOST]);
   return (
     <Block
       id="zero-trust"
@@ -65,7 +72,7 @@ function ZeroTrustBlock() {
       }
       hint={
         <>
-          Direct connection to Hyperliquid (<span className="num text-fg">api.hyperliquid*.xyz</span>), plus optional public CEX feeds (Binance, Coinbase) for the Anti-Snipe Shield. Telemetry: <span className="num text-fg">{zt.telemetry}</span>.
+          Direct connection to Hyperliquid (<span className="num text-fg">api.hyperliquid*.xyz</span>), plus optional public CEX feeds (Binance, Coinbase) for the Anti-Snipe Shield{topOn ? <>, plus, while Top traders is on, the leaderboard file of <span className="num text-fg">{topHosts.join(", ")}</span></> : null}. Telemetry: <span className="num text-fg">{zt.telemetry}</span>.
         </>
       }
       aside={
@@ -82,15 +89,20 @@ function ZeroTrustBlock() {
       detailsLabel="Technical details"
       details={
         <div className="space-y-1.5">
-          <div className="num text-xs text-fg-dim" data-allowed-hosts title={`Allowed hosts: ${zt.allowed_hosts.join(", ")}`}>
+          <div className="num text-read text-fg-dim" data-allowed-hosts title={`Allowed hosts: ${zt.allowed_hosts.join(", ")}`}>
             Allowed hosts: <span className="text-fg">{zt.allowed_hosts.length > 0 ? zt.allowed_hosts.join(", ") : "none"}</span>
           </div>
-          <div className="num text-xs text-fg-dim">
+          <div className="num text-read text-fg-dim">
             Connected so far: <span className="text-fg">{contacted && contacted.length > 0 ? contacted.join(", ") : "none"}</span>
             {foreign.length > 0 && <span className="text-ask"> · unexpected: {foreign.join(", ")}</span>} · your main key is never asked for: approvals are signed in your browser wallet
           </div>
+          {topOn && (
+            <div className="num border-t border-line pt-1.5 text-read text-fg-dim" data-top-traders-hosts title="Hyperliquid's own public leaderboard file, read-only. It is not part of the documented API. The Hyperliquid allow-list above is unchanged.">
+              <span className="font-bold uppercase tracking-wider text-fg-strong">Top traders · read-only</span> · allowed: <span className="text-fg">{topHosts.join(", ")}</span>
+            </div>
+          )}
           {refOn && (
-            <div className="num border-t border-line pt-1.5 text-xs text-fg-dim" data-reference-hosts title="Binance, Coinbase, Bybit and OKX public market data, no key, no order. The Hyperliquid allow-list above is unchanged.">
+            <div className="num border-t border-line pt-1.5 text-read text-fg-dim" data-reference-hosts title="Binance, Coinbase, Bybit and OKX public market data, no key, no order. The Hyperliquid allow-list above is unchanged.">
               <span className="font-bold uppercase tracking-wider text-fg-strong">Reference feeds · read-only</span> · allowed: <span className="text-fg">{refHosts.length > 0 ? refHosts.join(", ") : "none"}</span> · connected so far:{" "}
               {refContacted && refContacted.length > 0 ? refContacted.join(", ") : "none"}
               {refForeign.length > 0 && <span className="text-ask"> · unexpected: {refForeign.join(", ")}</span>}
@@ -99,10 +111,10 @@ function ZeroTrustBlock() {
         </div>
       }
     >
-      <p className="text-xs leading-relaxed text-fg-dim" data-check-yourself>
+      <p className="text-read leading-relaxed text-fg-dim" data-check-yourself>
         {CHECK_YOURSELF}
       </p>
-      <p className="text-xs leading-relaxed text-fg-dim">The agent key cannot withdraw. A leaked key can still lose funds through trades.</p>
+      <p className="text-read leading-relaxed text-fg-dim">The agent key cannot withdraw. A leaked key can still lose funds through trades.</p>
     </Block>
   );
 }
@@ -175,7 +187,7 @@ function ReferenceFeedsBlock() {
       }
     >
       {words.lock && (
-        <p className="text-xs leading-snug text-fg-dim" data-reference-lock>
+        <p className="text-read leading-snug text-fg-dim" data-reference-lock>
           {words.lock}
         </p>
       )}
@@ -184,7 +196,7 @@ function ReferenceFeedsBlock() {
           {leaders.map((feed) => {
             const weak = leaderIsWeak(feed);
             return (
-              <p key={`${feed.venue}-${feed.coin}`} className={cx("num text-xs leading-snug", weak ? "text-amber" : "text-fg-dim")} data-leader-line={feed.state} data-leader-weak={weak ? "1" : "0"} title={feed.reason ?? undefined}>
+              <p key={`${feed.venue}-${feed.coin}`} className={cx("num text-read leading-snug", weak ? "text-amber" : "text-fg-dim")} data-leader-line={feed.state} data-leader-weak={weak ? "1" : "0"} title={feed.reason ?? undefined}>
                 {leaderLine(feed)}
               </p>
             );
@@ -210,7 +222,7 @@ function PerpPulseBlock() {
         mode === "unknown"
           ? "This desk is older than the Perp Pulse: it has none."
           : simulated
-            ? "Hyperliquid's premium and funding against the other venues'. Simulated in the sandbox; a real desk needs the read-only market feeds (the switch above)."
+            ? "Hyperliquid's premium and funding against the other venues'. On here without the switch above; a real desk needs the read-only market feeds."
             : "Hyperliquid's premium and funding against the other venues'. Needs the read-only market feeds (the switch above)."
       }
       aside={
@@ -333,7 +345,8 @@ function QuickStartBlock() {
           <Note>
             <span className="num">python kerf_client.py</span> places a $50 Smart Maker intent on BTC and shows it fill; <span className="num">pause</span>, <span className="num">resume</span>, <span className="num">flatten</span> and <span className="num">stream</span> are the other commands. It is also in the examples folder, and docs/extensions.md describes every endpoint.
           </Note>
-          <pre className="num max-h-56 overflow-auto rounded-ctl border border-line-strong bg-input p-2.5 text-2xs leading-snug text-fg"  data-quick-start-code tabIndex={0} aria-label={`kerf_client.py, ${lines} lines`}>
+          {/* a listing: it scrolls sideways on purpose (long lines of code are never wrapped), and the keyboard reaches it (tabIndex) */}
+          <pre className="num max-h-56 overflow-auto rounded-ctl border border-line-strong bg-input p-2.5 text-read leading-snug text-fg" data-quick-start-code data-scroll-x tabIndex={0} aria-label={`kerf_client.py, ${lines} lines`}>
             {KERF_CLIENT_PY}
           </pre>
         </div>
@@ -366,7 +379,7 @@ function AboutBlock() {
             </ExternalButton>
           </>
         ) : (
-          <span className="text-xs text-fg-dim">No repository link in this build.</span>
+          <span className="text-read text-fg-dim">No repository link in this build.</span>
         )
       }
     />
@@ -399,6 +412,7 @@ export function FeedsTab(props: TabProps & { onQuit: () => void }) {
       <Group id="market-feeds" title="Market Feeds" hint="Where the desk reads from.">
         {shows(level, "zero-trust") && <ZeroTrustBlock />}
         {shows(level, "reference-feeds") && <ReferenceFeedsBlock />}
+        {shows(level, "top-traders") && <TopTradersBlock />}
         {shows(level, "perp-pulse") && <PerpPulseBlock />}
         {labs && shows(level, "news-to-trade") && <NewsBlock />}
       </Group>
@@ -406,7 +420,7 @@ export function FeedsTab(props: TabProps & { onQuit: () => void }) {
         {shows(level, "extensions") && <ExtensionsTab level={level} />}
         {shows(level, "quick-start") && <QuickStartBlock />}
       </Group>
-      <Group id="mcp" title="MCP server" hint="Lets an AI assistant read the desk.">
+      <Group id="mcp" title="MCP server" hint="Lets an AI assistant read the desk and propose orders.">
         {shows(level, "mcp") && (
           <div data-setup-control="mcp">
             <McpPanel />

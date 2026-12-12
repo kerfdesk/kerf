@@ -47,7 +47,7 @@ export function PositionQuick(props: { coin: string }) {
             data-quick-close={percentOf(fraction)}
             aria-disabled={problem !== null}
             disabled={sending}
-            className={cx("btn bg-ink-850/90 px-1.5 py-0 text-2xs", problem !== null && "cursor-not-allowed opacity-40")}
+            className={cx("btn bg-ink-850/90 px-1.5 py-0 text-read", problem !== null && "cursor-not-allowed opacity-40")}
             title={problem ?? quickCloseTitle(way, fraction, oneClick)}
             onClick={() => {
               if (problem !== null) return;
@@ -62,7 +62,7 @@ export function PositionQuick(props: { coin: string }) {
         type="button"
         data-quick-flip
         disabled={reversing || spot}
-        className="btn bg-ink-850/90 px-1.5 py-0 text-2xs"
+        className="btn bg-ink-850/90 px-1.5 py-0 text-read"
         title={`Flip: reverse the ${szi > 0 ? "long" : "short"} (close it and open the other side for the size closed). ${oneClick ? "1-click is unlocked: it goes at once." : "It asks first."}`}
         onClick={() => {
           // the table's dialog may not be on this screen: the cluster brings its own

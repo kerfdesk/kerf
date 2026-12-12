@@ -99,32 +99,32 @@ export function SubAccountsBlock() {
         <span className="panel-title" title="The sub-accounts of the connected wallet: each trades through the master's agent, so one click is enough to put it into the Multi-Account Desk">
           Sub-accounts
         </span>
-        <span className="num text-2xs text-fg-faint" data-sub-summary>
+        <span className="num text-read text-fg-faint" data-sub-summary>
           {summaryOf(live)}
         </span>
-        <span className="min-w-0 flex-1 truncate text-2xs text-fg-faint" title={ADD_TITLE}>
+        <span className="min-w-0 flex-1 truncate text-read text-fg-faint" title={ADD_TITLE}>
           of {shortAddr(master)} · one click adds one as a follower, switched off
         </span>
       </div>
       <div className="divide-y divide-line border border-line">
         {views.map((view) => (
           <div key={view.address} className="flex items-center gap-2 px-2 py-1" data-sub={view.address}>
-            <span className="min-w-0 max-w-[260px] flex-1 truncate font-sans text-xs font-semibold text-fg" title={view.name}>
+            <span className="min-w-0 max-w-[260px] flex-1 truncate font-sans text-read font-semibold text-fg" title={view.name}>
               {view.name}
             </span>
-            <span className="num shrink-0 text-2xs text-fg-faint" title={view.address}>
+            <span className="num shrink-0 text-read text-fg-faint" title={view.address}>
               {view.short}
             </span>
-            <span className="num ml-auto shrink-0 whitespace-nowrap text-xs text-fg-dim" title={view.equityTitle} data-sub-equity>
+            <span className="num ml-auto shrink-0 whitespace-nowrap text-read text-fg-dim" title={view.equityTitle} data-sub-equity>
               {view.equity}
             </span>
             <span className="flex w-[196px] shrink-0 justify-end">
               {view.action.kind === "in_desk" ? (
-                <span className="whitespace-nowrap font-sans text-2xs font-bold uppercase tracking-wider text-fg-strong" data-sub-state="in-desk">
+                <span className="whitespace-nowrap font-sans text-caption font-bold uppercase tracking-wider text-fg-strong" data-sub-state="in-desk">
                   {IN_DESK_WORDS} ✓
                 </span>
               ) : (
-                <ActionButton className="whitespace-nowrap px-2 py-0 text-2xs" blocked={view.action.kind === "blocked" ? view.action.why : null} title={ADD_TITLE} onError={setError} onClick={() => add(view.address)}>
+                <ActionButton className="btn-sm whitespace-nowrap px-2 text-read" blocked={view.action.kind === "blocked" ? view.action.why : null} title={ADD_TITLE} onError={setError} onClick={() => add(view.address)}>
                   Add to Multi-Account Desk
                 </ActionButton>
               )}

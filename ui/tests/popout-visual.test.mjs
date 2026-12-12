@@ -535,6 +535,8 @@ test("layouts: Save as..., apply, replace and remove, each asking the core, the 
     bottom: { tab: "analytics", height: "standard" },
     market: { tab: "crypto", favorites: false },
     dom: { view: "dom" },
+    // the look of the desk (v1.2.3): written out whole, so applying the layout on another desk gives the same screen
+    look: { density: "comfortable", studies: "", links: { choices: {}, markets: {}, own: {} }, tape: { grouping: "aggressor", whale_min_usd: "" } },
     // the page is on CLASSIC: its workspace is the empty tree
     workspace: { root: null, panels: {} },
   });
@@ -758,6 +760,13 @@ const popFacts = () =>
     bottomPanel: Boolean(document.querySelector("[data-bottom-panel]")),
     banner: document.querySelector("[data-mode-banner]")?.getAttribute("data-mode-banner") ?? null,
     bannerText: document.querySelector("[data-mode-banner]")?.innerText ?? "",
+    sandboxChip: document.querySelector("[data-sandbox-chip='pop']")?.innerText.trim() ?? null,
+    sandboxWords: (() => {
+      let n = 0;
+      const walker = document.createTreeWalker(document.body, NodeFilter.SHOW_TEXT);
+      for (let t = walker.nextNode(); t; t = walker.nextNode()) if (/\b(sandbox|simulated)\b/i.test(t.nodeValue) && !t.parentElement.closest("script, style")) n += 1;
+      return n;
+    })(),
     header: document.querySelector("[data-pop-header]")?.innerText.replace(/\s+/g, " ").trim() ?? "",
     popout: document.querySelector("[data-popout]")?.getAttribute("data-popout") ?? null,
     title: document.title,
@@ -766,7 +775,7 @@ const popFacts = () =>
     scrollH: document.documentElement.scrollHeight,
   }));
 
-test("pop-out: a chart shows the chart alone, with the PAPER / LIVE strip, its market and a timeframe switch", { skip }, async () => {
+test("pop-out: a chart shows the chart alone, with the PAPER / LIVE strip (the sandbox's chip in its header), its market and a timeframe switch", { skip }, async () => {
   await open({ query: "&pop=chart&coin=ETH&interval=5m" });
   await page.waitFor(() => Boolean(document.querySelector("[data-chart-market='ETH']")), { what: "the chart of ETH" });
   await run(4);
@@ -776,9 +785,11 @@ test("pop-out: a chart shows the chart alone, with the PAPER / LIVE strip, its m
   assert.equal(facts.markets, false, "no market list");
   assert.equal(facts.layoutsButton, false);
   assert.equal(facts.bottomPanel, false);
-  assert.equal(facts.banner, "sandbox", "the strip stays");
-  assert.match(facts.bannerText, /Sandbox - simulated market data/i);
-  assert.match(facts.header, /^Chart ETH 1m 5m 15m 30m 1h 4h Follow desk Pinned hotkeys wait for the desk's form Ctrl K$/i);
+  // v1.2.3: the sandbox's strip is gone, its chip in the pop-out's header says it once
+  assert.equal(facts.banner, null, "no strip in the sandbox");
+  assert.equal(facts.sandboxChip, "SANDBOX", "the sandbox's chip is in the header");
+  assert.equal(facts.sandboxWords, 1, "and it is the one place the window says sandbox or simulated");
+  assert.match(facts.header, /^Chart ETH 1m 5m 15m 30m 1h 4h Follow desk Pinned hotkeys wait for the desk's form SANDBOX (?:CANCEL ALL FLATTEN ALL )?Ctrl K$/i);
   assert.equal(facts.pops, 0, "no pop-out button in a pop-out");
   assert.match(facts.title, /^ETH [\d,.]+ · 5m \| KERF$/);
   assert.equal(await page.evaluate(() => document.querySelector("[data-chart-cell-header]")), null);
@@ -856,9 +867,10 @@ test("pop-out: the DOM ladder alone, on the market asked for; the desk's selecti
   assert.equal(facts.popout, "dom");
   assert.equal(facts.tabs, 0);
   assert.equal(facts.markets, false);
-  assert.match(facts.header, /^DOM ladder ETH hotkeys wait for the desk's form Ctrl K$/i);
+  assert.match(facts.header, /^DOM ladder ETH hotkeys wait for the desk's form SANDBOX (?:CANCEL ALL FLATTEN ALL )?Ctrl K$/i);
   assert.match(facts.title, /^ETH [\d,.]+ · DOM \| KERF$/);
-  assert.equal(facts.banner, "sandbox");
+  assert.equal(facts.banner, null, "no strip in the sandbox");
+  assert.equal(facts.sandboxChip, "SANDBOX");
   // no Book / Tape switch, no pop-out of itself
   assert.equal(await page.evaluate(() => [...document.querySelectorAll("button")].some((b) => /^(Book|Tape)$/.test(b.textContent.trim()))), false);
   assert.equal(facts.pops, 0);
@@ -867,11 +879,11 @@ test("pop-out: the DOM ladder alone, on the market asked for; the desk's selecti
 });
 
 for (const [panel, marker, header] of [
-  ["positions", () => document.body.innerText.includes("No open positions"), /^Positions Close losers Close winners Trim 25% Trim 50% Ctrl K$/i],
-  ["orders", () => document.body.innerText.includes("No open orders"), /^Open orders Ctrl K$/i],
-  ["log", () => Boolean(document.querySelector("section.panel table")) || /No orders sent yet/i.test(document.body.innerText) || document.body.innerText.length > 100, /^Execution log Ctrl K$/i],
-  ["analytics", () => Boolean(document.querySelector("[data-analytics-view]")), /^Analytics Ctrl K$/i],
-  ["alerts", () => Boolean(document.querySelector("[data-alert-form]")), /^Price alerts Ctrl K$/i],
+  ["positions", () => document.body.innerText.includes("No open positions"), /^Positions Close losers Close winners Trim 25% Trim 50% SANDBOX (?:CANCEL ALL FLATTEN ALL )?Ctrl K$/i],
+  ["orders", () => document.body.innerText.includes("No open orders"), /^Open orders SANDBOX (?:CANCEL ALL FLATTEN ALL )?Ctrl K$/i],
+  ["log", () => Boolean(document.querySelector("section.panel table")) || /No orders sent yet/i.test(document.body.innerText) || document.body.innerText.length > 100, /^Execution log SANDBOX Ctrl K$/i],
+  ["analytics", () => Boolean(document.querySelector("[data-analytics-view]")), /^Analytics SANDBOX Ctrl K$/i],
+  ["alerts", () => Boolean(document.querySelector("[data-alert-form]")), /^Price alerts SANDBOX Ctrl K$/i],
 ]) {
   test(`pop-out: ${panel} alone, live, with the strip, a header and no desk around it`, { skip }, async () => {
     await open({ query: `&pop=${panel}` });
@@ -881,7 +893,8 @@ for (const [panel, marker, header] of [
     assert.equal(facts.tabs, 0);
     assert.equal(facts.markets, false);
     assert.equal(facts.bottomPanel, false);
-    assert.equal(facts.banner, "sandbox");
+    assert.equal(facts.banner, null, "no strip in the sandbox");
+    assert.equal(facts.sandboxChip, "SANDBOX");
     assert.match(facts.header, header);
     assert.equal(facts.pops, 0, "no pop-out button in a pop-out window");
     assert.match(facts.title, new RegExp(`^${{ positions: "Positions", orders: "Open orders", log: "Execution log", analytics: "Analytics", alerts: "Price alerts" }[panel]} \\| KERF$`));
@@ -904,7 +917,10 @@ test("pop-out: positions follow the core live; a position opened on the desk sho
   await page.waitFor(() => window.__KERF_SANDBOX__.requests.some((r) => r.path === "/api/positions/close"), { what: "the close from the pop-out" });
   assert.deepEqual((await requests("/api/positions/close"))[0].body, { coin: "HYPE", fraction: 0.5, maker: false });
   // Reverse asks first, in a dialog of this window
-  await page.click(() => [...document.querySelectorAll("section.panel table button")].find((b) => b.textContent.trim() === "Reverse"));
+  // Reverse is in the row's More popover since v1.2.3
+  await page.click(() => document.querySelector("section.panel table [data-more]"));
+  await page.waitFor(() => document.querySelector("[data-more-menu] [data-reverse]") !== null, { what: "Reverse in the popover" });
+  await page.click(() => document.querySelector("[data-more-menu] [data-reverse]"));
   await page.waitFor(() => /^REVERSE HYPE\s/.test(document.querySelector('[role="dialog"]')?.innerText ?? ""), { what: "the reverse confirmation" });
   await press("^Cancel$", '[role="dialog"]');
   assert.deepEqual(page.errors, []);

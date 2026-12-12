@@ -5,19 +5,21 @@ import { rememberLevels, type BookMemory } from "../book";
 import { chasingByPrice, chasingMarks, type ChasingMark } from "../chasing";
 import { clickAffordance, depthTo, oneClickChip } from "../dom";
 import { isSpot, marketName, spotTokens } from "../carry";
-import { MARKET_TAB_KEY, cockpitPref, domViewPref, favoritesOnlyPref, marketTabPref, whaleMinUsdPref } from "../deskPrefs";
+import { MARKET_TAB_KEY, cockpitPref, domViewPref, favoritesOnlyPref, marketTabPref, tapeGroupingPref, whaleMinUsdPref } from "../deskPrefs";
 import { domExtra, domExtraPx, keepsQuickSize, showsFlowStrip } from "../cockpit";
 import { useLinkedCoin } from "../linkStore";
 import { LinkChip } from "./LinkChip";
 import type { DomView, MarketTab } from "../layouts";
 import { cx, fmtBps, fmtClock, fmtCompact, fmtFixed, fmtPct, fmtSignedBps, fmtSignedUsd, fmtSizeUsd, fmtTick, fmtTickPx, fmtUsd, pnlTone, pxDecimals, sizeDecimals, symbolOf } from "../format";
+import { share } from "../shareMode";
 import { ONE_CLICK_NOTE, oneClickPlaced } from "../notices";
 import { MIN_ORDER_USD } from "../order";
 import { barOpacity } from "../magnets";
 import { flash, getSnapshot, post, sendPrice, usePriceTargetLabel, useStore } from "../store";
 import { lockNow, useEntryLock } from "../tiltStore";
-import { LARGE_FLOOR_USD, LARGE_MEDIAN_MULT, autoLargeUsd, columnDecimals, countAtLeast, cvdSplit, fmtDelta, fmtPrintUsd, tapeRowCount, tapeRows, userLargeUsd, type TapeRow } from "../tape";
+import { LARGE_FLOOR_USD, LARGE_MEDIAN_MULT, autoLargeFrom, columnDecimals, cvdSplit, fmtDelta, fmtPrintUsd, tapeRowCount, tapeUnits, unitRows, unitsAtLeast, userLargeUsd, type TapeRow } from "../tape";
 import { tapeRowPx, useDensity } from "../density";
+import { missingDexLines, startNote } from "../marketsNote";
 import { toast, toastError } from "../toast";
 import type { BookLevel, CvdWindow, LeverageView, Market, MarketsRefreshAnswer, Order, Position, State, TapePrint, XrayMagnet } from "../types";
 import { useTicketOnScreen } from "../ticketPresence";
@@ -28,23 +30,28 @@ import type { MicroAbsorption } from "../types";
 import { ReferenceQuotes } from "./DeskChips";
 import { DomLadder } from "./DomLadder";
 import { LeverageButton } from "./LeverageButton";
+import { useProMetrics } from "../pro";
 import { BookSignals } from "./BookSignals";
 import { AbsorptionTag } from "./FlowSignals";
+import { BookGapNote } from "./BookGapNote";
+import { MarketText } from "./MarketText";
 import { PopButton } from "./PopButton";
-import { CloseShares, CloseSharesIdle } from "./PositionActions";
+import { CloseOne, CloseOneIdle } from "./PositionActions";
 
 import { XrayArea } from "./XrayPanel";
 import { ISO_ADL_HINT } from "./RadarPanel";
 import { WhaleFilter } from "./WhaleFilter";
-import { EmptyState, useHeight, useWidth } from "./ui";
+import { EmptyState, useAmountField, useHeight, useWidth } from "./ui";
 import { revealScrollTop } from "../workspaceLayout";
+import { LEVERAGE_TIP, MARK_ORACLE_TIP, SPREAD_TIP, tickLotTip } from "../glossary";
+import { useOpenFocus } from "./popFocus";
 
 /**
  * The position's place in the card, on a perp: its line and the row of close buttons under it. It is there with and
  * without a position, so the book under it never moves when one opens or closes.
  */
 const POSITION_LINE_PX = 16;
-const CLOSE_ROW_PX = 22;
+const CLOSE_ROW_PX = 24;
 /** The second line of the 1-click strip (the note of what a click does, and what the last one did). */
 const ONE_CLICK_NOTE_PX = 16;
 
@@ -113,7 +120,7 @@ function Star(props: { on: boolean; coin: string; label: string }) {
   return (
     <button
       type="button"
-      className={cx("flex h-4 w-4 items-center justify-center rounded-[3px] text-[11px] leading-none", props.on ? "text-fg-strong" : "text-fg-faint opacity-0 hover:text-fg group-hover:opacity-100 focus-visible:opacity-100")}
+      className={cx("target-sm -my-1 flex w-[var(--ctl-h-sm)] items-center justify-center rounded-[3px] text-read leading-none", props.on ? "text-fg-strong" : "text-fg-faint opacity-0 hover:text-fg group-hover:opacity-100 focus-visible:opacity-100")}
       title={props.on ? "Remove from favorites" : "Add to favorites (pinned on top)"}
       aria-label={props.on ? `Remove ${props.label} from favorites` : `Add ${props.label} to favorites`}
       aria-pressed={props.on}
@@ -155,7 +162,7 @@ function MarketRow(props: { market: Market; mid: number | undefined; selected: b
       <Star on={props.starred} coin={market.coin} label={name} />
       <span className="min-w-0">
         <span className="flex items-center gap-1.5">
-          <span className={cx("num truncate text-xs font-semibold", props.selected ? "text-fg-strong" : "text-fg")} data-market-name title={spot ? `${name} (spot ${market.coin})` : undefined}>
+          <span className={cx("num truncate text-read font-semibold", props.selected ? "text-fg-strong" : "text-fg")} data-market-name title={spot ? `${name} (spot ${market.coin})` : undefined}>
             {tokens ? (
               <>
                 {tokens.base}
@@ -165,20 +172,20 @@ function MarketRow(props: { market: Market; mid: number | undefined; selected: b
               symbolOf(market.coin)
             )}
           </span>
-          {market.hip3 && <span className="text-2xs font-medium uppercase tracking-wider text-fg-faint">{market.dex}</span>}
+          {market.hip3 && <span className="text-caption font-medium uppercase tracking-wider text-fg-faint">{market.dex}</span>}
           {market.growth_mode && (
-            <span className="rounded-[2px] border border-ink-600 px-[3px] text-[8px] font-bold leading-[11px] text-fg-dim" title={`Growth mode: taker ${fmtFixed(market.taker_bps, 2)} bps / maker ${fmtFixed(market.maker_bps, 2)} bps`}>
+            <span className="rounded-[2px] border border-ink-600 px-[3px] text-caption font-bold leading-[11px] text-fg-dim" title={`Growth mode: taker ${fmtFixed(market.taker_bps, 2)} bps / maker ${fmtFixed(market.maker_bps, 2)} bps`}>
               G
             </span>
           )}
         </span>
-        <span className="num block text-2xs text-fg-faint">
+        <span className="num block text-read text-fg-faint">
           ${fmtCompact(market.volume)}
           {!spot && ` · ${market.max_leverage}x`}
         </span>
       </span>
-      <span className={cx("num truncate text-right text-xs", props.selected ? "text-fg-strong" : "text-fg")}>{fmtTickPx(price, market.sz_decimals, market.px_max_decimals)}</span>
-      <span className={cx("num text-right text-2xs", change >= 0 ? "text-bid" : "text-ask")}>{fmtPct(change, 2)}</span>
+      <span className={cx("num truncate text-right text-read", props.selected ? "text-fg-strong" : "text-fg")}>{fmtTickPx(price, market.sz_decimals, market.px_max_decimals)}</span>
+      <span className={cx("num text-right text-read", change >= 0 ? "text-bid" : "text-ask")}>{fmtPct(change, 2)}</span>
     </div>
   );
 }
@@ -229,6 +236,9 @@ export function MarketList(props: {
   const mids = useStore((s) => s.mids);
   const selected = useStore((s) => s.state?.selected.coin ?? "");
   const hello = useStore((s) => s.hello);
+  // a list that is not whole says so (the start no longer waits for every dex): one sentence over the rows, a line per missing dex in the HIP-3 class
+  const listNote = startNote(hello?.markets_note);
+  const missingDexes = missingDexLines(hello?.dexs_missing, hello?.markets_note);
   const openMarket = useStore((s) => s.marketByCoin.get(s.state?.selected.coin ?? ""));
   const starred = useWatchlist();
   // the segment and the favorites switch are the page's own arrangement (src/deskPrefs.ts): a layout sets them
@@ -246,8 +256,13 @@ export function MarketList(props: {
   const onlyStarred = favoritesOnlyPref.use() === "on";
   const setOnlyStarred = (on: boolean) => favoritesOnlyPref.set(on ? "on" : "off");
   const [query, setQuery] = useState("");
+  // typing looks in every class (BTC is a Crypto market, the list may be on HIP-3); a class pressed after typing narrows the search to it until the text changes
+  const [narrowed, setNarrowed] = useState(false);
+  const searchAll = query.trim() !== "" && !narrowed;
   // Refresh markets: the core reads every dex's listings now, past its ten-minute cache; its answer is one line under the search field for a few seconds
   const [reading, setReading] = useState(false);
+  // taken in the press itself (a render may not have drawn `reading` yet when a second press arrives), so one press reads the listings once
+  const reads = useRef(false);
   const [note, setNote] = useState<{ text: string; warn: boolean } | null>(null);
   useEffect(() => {
     if (!note) return;
@@ -255,7 +270,8 @@ export function MarketList(props: {
     return () => clearTimeout(timer);
   }, [note]);
   const refresh = () => {
-    if (reading) return;
+    if (reads.current || reading) return;
+    reads.current = true;
     setReading(true);
     setNote(null);
     post<MarketsRefreshAnswer>("/api/markets/refresh")
@@ -264,7 +280,10 @@ export function MarketList(props: {
         // the core refuses in words (a read already running, no exchange, no room in the request budget): they are shown as they are
         (error: Error) => setNote({ text: error.message.split("\n")[0] || "The markets were not read.", warn: true }),
       )
-      .finally(() => setReading(false));
+      .finally(() => {
+        reads.current = false;
+        setReading(false);
+      });
   };
 
   const counts = useMemo(() => {
@@ -276,13 +295,13 @@ export function MarketList(props: {
     const q = query.trim().toLowerCase();
     const stars = new Set(starred);
     return markets
-      .filter((m) => (onlyStarred ? stars.has(m.coin) : tabOf(m) === tab))
+      .filter((m) => (onlyStarred ? stars.has(m.coin) : searchAll || tabOf(m) === tab))
       // a spot pair is found by its name too ("hype" finds HYPE/USDC, the coin "@107")
       .filter((m) => !q || m.coin.toLowerCase().includes(q) || (m.name ?? "").toLowerCase().includes(q))
       // favorites first, then by volume
       .sort((a, b) => Number(stars.has(b.coin)) - Number(stars.has(a.coin)) || b.volume - a.volume)
       .slice(0, 120);
-  }, [markets, tab, query, starred, onlyStarred]);
+  }, [markets, tab, query, starred, onlyStarred, searchAll]);
   const stars = useMemo(() => new Set(starred), [starred]);
   const [boxRef, boxHeight] = useHeight<HTMLElement>();
   const short = boxHeight > 0 && boxHeight < SHORT_LIST_PX;
@@ -327,14 +346,14 @@ export function MarketList(props: {
     return () => observer.disconnect();
   }, []);
   const segment = (value: MarketTab, label: string, title: string) => (
-    <button type="button" aria-pressed={!onlyStarred && tab === value} data-market-class={value} className={cx("seg flex items-center justify-center gap-1 px-1 text-center", short ? "py-0" : "py-0.5", !onlyStarred && tab === value && "seg-on")} onClick={() => (setTab(value), setOnlyStarred(false))} title={title}>
-      {label} <span className="num font-normal text-fg-faint">{counts[value]}</span>
+    <button type="button" aria-pressed={!onlyStarred && !searchAll && tab === value} data-market-class={value} className={cx("seg flex items-center justify-center gap-1 px-1 text-center", !onlyStarred && !searchAll && tab === value && "seg-on")} onClick={() => (setTab(value), setOnlyStarred(false), setNarrowed(true))} title={title}>
+      {label} <span className={cx("num font-normal", !onlyStarred && !searchAll && tab === value ? "text-fg-dim" : "text-fg-faint")}>{counts[value]}</span>
     </button>
   );
 
   // the class of the markets: three equal segments, the open one lit
   const classes = (
-    <span className={cx("seg-group seg-even", !short && "w-full")} role="group" aria-label="Market class" data-market-classes>
+    <span className={cx("seg-group seg-group-sm seg-even", !short && "w-full")} role="group" aria-label="Market class" data-market-classes>
       {segment("hip3", "HIP-3", "HIP-3 builder-deployed perps: stocks, indices, commodities, FX")}
       {segment("crypto", "Crypto", "Validator-operated crypto perps")}
       {segment("spot", "Spot", "HIP-1 spot tokens against USDC: no leverage, no shorts")}
@@ -345,7 +364,7 @@ export function MarketList(props: {
     <button
       type="button"
       data-markets-refresh
-      className={cx("btn btn-ghost h-6 shrink-0 gap-1 px-1.5 py-0 text-2xs normal-case tracking-normal", reading ? "text-fg" : "text-fg-dim")}
+      className={cx("btn btn-sm btn-ghost shrink-0 gap-1 px-1.5 text-read normal-case tracking-normal", reading ? "text-fg" : "text-fg-dim")}
       disabled={reading}
       aria-busy={reading}
       aria-label="Refresh markets"
@@ -365,7 +384,7 @@ export function MarketList(props: {
         <span className="panel-title" title={`${markets.length} markets loaded`}>
           Markets
         </span>
-        <span className={cx("num text-2xs text-fg-faint", short && "hidden")} data-markets-count>
+        <span className={cx("num text-read text-fg-faint", short && "hidden")} data-markets-count>
           {markets.length}
           {/* in a workspace panel the title is in the panel's own bar and this head starts with the count: it says what it counts */}
           <span className="markets-count-word"> markets</span>
@@ -375,21 +394,26 @@ export function MarketList(props: {
       </div>
       {!short && <div className="shrink-0 border-b border-line px-2 pb-2 pt-2">{classes}</div>}
       <div className={cx("flex gap-1.5", short ? "p-1" : "px-2 pb-2 pt-2", !note && "border-b border-line")}>
-        <input className={cx("field", short ? "py-0.5" : "py-1")} placeholder="Search market..." value={query} onChange={(e) => setQuery(e.target.value)} aria-label="Search market" />
+        <input className="field field-sm" placeholder="Search market..." value={query} onChange={(e) => (setQuery(e.target.value), setNarrowed(false))} aria-label="Search market" />
         <button
           type="button"
-          className={cx("btn shrink-0 px-2 text-xs", short ? "py-0.5" : "py-1", onlyStarred && "btn-strong")}
+          className={cx("btn btn-sm shrink-0 px-2 text-read", onlyStarred && "btn-strong")}
           aria-pressed={onlyStarred}
           onClick={() => setOnlyStarred(!onlyStarred)}
           title={onlyStarred ? "Showing favorites only. Click for every market." : `Favorites only (${starred.length}). Star a market with ☆ on its row.`}
         >
-          ★ <span className="num text-2xs font-normal text-fg-dim">{starred.length}</span>
+          ★ <span className="num text-read font-normal text-fg-dim">{starred.length}</span>
         </button>
         {short && refreshButton}
       </div>
       {note && (
-        <div role="status" data-markets-refresh-note={note.warn ? "warn" : "ok"} title={note.text} className={cx("shrink-0 truncate border-b border-line px-2 pb-1.5 text-2xs", note.warn ? "text-amber" : "text-fg-dim")}>
+        <div role="status" data-markets-refresh-note={note.warn ? "warn" : "ok"} title={note.text} className={cx("shrink-0 truncate border-b border-line px-2 pb-1.5 text-read", note.warn ? "text-amber" : "text-fg-dim")}>
           {note.text}
+        </div>
+      )}
+      {listNote && rows.length > 0 && (
+        <div role="status" data-markets-note title={listNote} className="shrink-0 break-words border-b border-line px-2 pb-1.5 text-read text-fg-dim">
+          {listNote}
         </div>
       )}
       <div className="relative min-h-0 flex-1">
@@ -397,32 +421,71 @@ export function MarketList(props: {
           ref={listRef}
           className="h-full overflow-y-auto pb-3"
           data-market-list
+          data-public
           onScroll={(event) => {
             // a scroll that is not the one the list made itself is the person's
             if (Math.abs(event.currentTarget.scrollTop - reveal.current.set) > 1) reveal.current.user = true;
           }}
         >
+          {tab === "hip3" && !onlyStarred && !searchAll && missingDexes.length > 0 && rows.length > 0 && (
+            <div role="status" data-markets-dexes-missing className="space-y-0.5 border-b border-line px-2 py-1.5 text-read text-amber">
+              {missingDexes.map((line, i) => (
+                <div key={line} data-dex-missing={hello?.dexs_missing?.[i]} className="truncate" title={line}>
+                  {line}
+                </div>
+              ))}
+            </div>
+          )}
           {rows.map((market) => (
             <MemoRow key={market.coin} market={market} mid={mids[market.coin]} selected={market.coin === selected} starred={stars.has(market.coin)} dense={short} />
           ))}
           {rows.length === 0 &&
             (markets.length === 0 ? (
-              <EmptyState name="markets" title={hello?.universe_error ? "The markets did not load" : "Loading markets..."} hint={hello?.universe_error ?? "They appear here as soon as Hyperliquid answers."} />
+              <EmptyState
+                name="markets"
+                title={hello?.universe_error ? "The markets did not load" : "Loading markets..."}
+                hint={
+                  <>
+                    {hello?.universe_error ?? "They appear here as soon as Hyperliquid answers."}
+                    {listNote && !hello?.universe_error && (
+                      <span className="mt-1 block" data-markets-note>
+                        {listNote}
+                      </span>
+                    )}
+                  </>
+                }
+              />
             ) : onlyStarred ? (
               <EmptyState name="markets" title="No favorites yet" hint="Star a market with ☆ on its row." />
             ) : query.trim() !== "" ? (
               <EmptyState
                 name="markets"
                 title={`No market matches "${query.trim()}"`}
-                hint="Check the spelling, or look in another class."
+                hint={searchAll ? "Check the spelling." : "Check the spelling, or look in another class."}
                 action={
-                  <button type="button" className="btn" data-markets-clear-search onClick={() => setQuery("")}>
+                  <button type="button" className="btn" data-markets-clear-search onClick={() => (setQuery(""), setNarrowed(false))}>
                     Clear search
                   </button>
                 }
               />
             ) : tab === "hip3" && counts.hip3 === 0 ? (
-              <EmptyState name="markets" title="No HIP-3 markets on this network" hint="Switch the network, or pick another class." />
+              missingDexes.length > 0 ? (
+                <EmptyState
+                  name="markets"
+                  title="The HIP-3 markets are still loading"
+                  hint={
+                    <span data-markets-dexes-missing className="block space-y-0.5">
+                      {missingDexes.map((line, i) => (
+                        <span key={line} data-dex-missing={hello?.dexs_missing?.[i]} className="block">
+                          {line}
+                        </span>
+                      ))}
+                    </span>
+                  }
+                />
+              ) : (
+                <EmptyState name="markets" title="No HIP-3 markets on this network" hint="Switch the network, or pick another class." />
+              )
             ) : tab === "spot" && counts.spot === 0 ? (
               <EmptyState name="markets" title="No spot markets on this network" hint="Switch the network, or pick another class." />
             ) : (
@@ -448,7 +511,7 @@ function BookLeverage(props: { coin: string; view: LeverageView | undefined; liv
   if (!ticket) return <LeverageButton coin={props.coin} view={props.view} live={props.live} />;
   if (!props.view || !props.coin) return null;
   return (
-    <span className="num shrink-0 whitespace-nowrap px-1 text-2xs font-semibold text-fg-dim" data-leverage-readout title="Change it in ORDER ENTRY">
+    <span className="num shrink-0 whitespace-nowrap px-1 text-read font-semibold text-fg-dim" data-leverage-readout title={LEVERAGE_TIP}>
       {props.view.value}x · {props.view.cross ? "Cross" : "Isolated"}
     </span>
   );
@@ -486,13 +549,13 @@ const LEFT_VIEWS: readonly { view: DomView; label: string; title: string }[] = [
 /** The tabs of the narrow column: BOOK | DOM | TAPE | X-RAY | MARKETS. `view` is the card's view on show, or null while the list is. */
 function LeftTabs(props: { view: DomView | null; onView: (view: DomView) => void; onMarkets: () => void }) {
   return (
-    <span className="seg-group seg-even w-full min-w-0" role="group" aria-label="Left column" data-left-tabs>
+    <span className="seg-group seg-group-sm seg-even w-full min-w-0" role="group" aria-label="Left column" data-left-tabs>
       {LEFT_VIEWS.map((item) => (
-        <button key={item.view} type="button" aria-pressed={props.view === item.view} data-left-tab={item.view} title={item.title} className={cx("seg px-1 py-0.5", props.view === item.view && "seg-on")} onClick={() => props.onView(item.view)}>
+        <button key={item.view} type="button" aria-pressed={props.view === item.view} data-left-tab={item.view} title={item.title} className={cx("seg px-1", props.view === item.view && "seg-on")} onClick={() => props.onView(item.view)}>
           {item.label}
         </button>
       ))}
-      <button type="button" aria-pressed={props.view === null} data-left-tab="markets" title="The market list: HIP-3, crypto and spot, favorites, search" className={cx("seg px-1 py-0.5", props.view === null && "seg-on")} onClick={props.onMarkets}>
+      <button type="button" aria-pressed={props.view === null} data-left-tab="markets" title="The market list: HIP-3, crypto and spot, favorites, search" className={cx("seg px-1", props.view === null && "seg-on")} onClick={props.onMarkets}>
         Markets
       </button>
     </span>
@@ -531,6 +594,8 @@ function MarketChips(props: { className?: string }) {
   const room = Math.max(0, Math.min(6, Math.floor((width - 24 - Math.min(96, 30 + name.length * 7)) / 46)));
   const pinned = useMemo(() => pinnedMarkets(markets, starred, selected).slice(0, room), [markets, starred, selected, room]);
   const close = useCallback(() => setOpen(false), []);
+  // the keyboard goes to the search of the list when it opens and back to the chip when it closes (popFocus.ts)
+  useOpenFocus(open, popover, anchor, { first: "input" });
   // the list is under the chip, inside the window; it goes when the market has changed, on Esc and on a press outside it
   useEffect(() => close(), [selected, close]);
   useLayoutEffect(() => {
@@ -562,22 +627,23 @@ function MarketChips(props: { className?: string }) {
   }, [open, anchor, close]);
   return (
     <div ref={boxRef} className={cx("flex min-w-0 items-center gap-1", props.className)} data-market-chips>
-      <button ref={setAnchor} type="button" aria-haspopup="dialog" aria-expanded={open} data-market-switch title="The open market. Click for the whole market list: HIP-3, crypto and spot, favorites, search" className={cx("btn h-5 shrink-0 gap-1 px-1.5 py-0 text-2xs normal-case tracking-normal", open && "btn-strong")} onClick={() => setOpen((was) => !was)}>
-        <span className="num font-semibold text-fg-strong" data-market-switch-name>
-          {name}
+      {/* the open market takes the room that is left (a long name is cut in its middle, the whole name is the tooltip); the pinned chips and the controls next to the row keep theirs */}
+      <button ref={setAnchor} type="button" aria-haspopup="dialog" aria-expanded={open} data-market-switch title={`The open market: ${name}. Click for the whole market list: HIP-3, crypto and spot, favorites, search`} className={cx("btn btn-sm min-w-0 gap-1 px-1.5 text-read normal-case tracking-normal", open && "btn-strong")} onClick={() => setOpen((was) => !was)}>
+        <span className="num flex min-w-0 font-semibold text-fg-strong" data-market-switch-name>
+          <MarketText name={name} title={`The open market: ${name}. Click for the whole market list: HIP-3, crypto and spot, favorites, search`} />
         </span>
-        <span aria-hidden className="text-fg-faint">
+        <span aria-hidden className="shrink-0 text-fg-faint">
           ▾
         </span>
       </button>
-      <span className="flex min-w-0 items-center gap-1 overflow-hidden" data-market-pinned>
+      <span className="flex shrink-0 items-center gap-1 overflow-hidden" data-market-pinned>
         {pinned.map((market) => (
           <button
             key={market.coin}
             type="button"
             data-pinned-market={market.coin}
             title={`${marketName(market.coin, market)} - one click to open it`}
-            className="btn h-5 shrink-0 px-1.5 py-0 text-2xs normal-case tracking-normal text-fg-dim"
+            className="btn btn-sm shrink-0 px-1.5 text-read normal-case tracking-normal text-fg-dim"
             onClick={() => post("/api/select", { coin: market.coin }).catch((e: Error) => toastError(`${marketName(market.coin, market)} not selected`, e))}
           >
             {isSpot(market) ? (spotTokens(market)?.base ?? symbolOf(market.coin)) : symbolOf(market.coin)}
@@ -586,7 +652,7 @@ function MarketChips(props: { className?: string }) {
       </span>
       {open &&
         createPortal(
-          <div ref={popover} data-overlay data-market-popover role="dialog" aria-label="Markets" className="pop-in fixed z-[60] flex h-[420px] w-[310px] flex-col overflow-hidden rounded-card border border-line-strong bg-panel shadow-[0_24px_64px_rgba(0,0,0,0.65)]" style={{ left: at?.left ?? -9999, top: at?.top ?? -9999 }}>
+          <div ref={popover} data-overlay data-market-popover role="dialog" aria-label="Markets" className="pop-in fixed z-[60] flex h-[420px] w-[310px] flex-col overflow-hidden rounded-card border border-line-strong bg-panel shadow-[0_24px_64px_rgba(var(--k-shadow),0.65)]" style={{ left: at?.left ?? -9999, top: at?.top ?? -9999 }}>
             <MarketList bare />
           </div>,
           document.body,
@@ -693,6 +759,7 @@ function BookSide(props: {
           <div
             key={slot}
             data-book-row={px}
+            data-public
             data-book-side={bid ? "bid" : "ask"}
             onMouseMove={() => props.onHover({ bid, slot })}
             onClick={(event) => (props.oneClick ? props.onOneClick(px, bid, event.currentTarget) : props.onPick(px, event.currentTarget))}
@@ -706,7 +773,7 @@ function BookSide(props: {
               // locked, a click only copies the price, and the pointer says so
               props.oneClick ? "cursor-pointer" : "cursor-copy",
               // yours: an edge in the side's colour along the row
-              own && (own.isBuy ? "shadow-[inset_3px_0_0_#10b981]" : "shadow-[inset_3px_0_0_#ef4444]"),
+              own && (own.isBuy ? "shadow-[inset_3px_0_0_rgb(var(--k-bid))]" : "shadow-[inset_3px_0_0_rgb(var(--k-ask))]"),
               props.oneClick ? (bid ? "hover:bg-bid/25" : "hover:bg-ask/25") : "hover:bg-ink-700",
             )}
             title={(props.oneClick ? `left click: post-only ${bid ? "BUY" : "SELL"} at ${px} · right click: cancel yours at ${px}` : "1-click is off: a click copies this price (or sends it to the active price field). No order is sent.") + (zone ? `\n${zoneTip}` : "") + (absorbed ? `\n${absorbed.title}` : "")}
@@ -732,7 +799,7 @@ function BookSide(props: {
                 <span
                   data-own-chip={px}
                   data-chasing={chased ? chased.side : undefined}
-                  className={cx("inline-flex min-w-0 items-center gap-0.5 border px-0.5 text-[9px] font-bold leading-3", own.isBuy ? "border-bid/70 bg-bid/20 text-bid" : "border-ask/70 bg-ask/20 text-ask", chased && "chasing-tag")}
+                  className={cx("inline-flex min-w-0 items-center gap-0.5 border px-0.5 text-caption font-bold leading-3", own.isBuy ? "border-bid/70 bg-bid/20 text-bid" : "border-ask/70 bg-ask/20 text-ask", chased && "chasing-tag")}
                   title={`${chased ? `${chased.label}: ${chased.exit ? "Chase Exit" : "Smart Maker"} #${chased.id} is moving this order with the best ${chased.side} (re-quoted ${chased.requotes}x so far)\n` : ""}${own.count} order${own.count === 1 ? "" : "s"} of yours at ${px}: ${own.isBuy ? "buy" : "sell"} ${fmtUsd(own.usd)}`}
                 >
                   <span className="truncate">
@@ -761,21 +828,21 @@ function BookSide(props: {
                 </span>
               )}
               {markers.map((marker) => (
-                <span key={marker} className={cx("shrink-0 border px-0.5 text-[9px] font-bold leading-3", MARKER_TONE[marker].tag)} title={MARKER_TITLE[marker]}>
+                <span key={marker} className={cx("shrink-0 border px-0.5 text-caption font-bold leading-3", MARKER_TONE[marker].tag)} title={MARKER_TITLE[marker]}>
                   {own ? MARKER_SHORT[marker] : marker}
                 </span>
               ))}
               {/* armed: the row under the pointer says which side a click sends, and how much */}
               {affordance && (
-                <span data-click-affordance={bid ? "buy" : "sell"} className={cx("hidden whitespace-nowrap text-[9px] font-bold leading-3 group-hover:inline", bid ? "text-bid" : "text-ask")}>
+                <span data-click-affordance={bid ? "buy" : "sell"} className={cx("hidden whitespace-nowrap text-read font-bold leading-3 group-hover:inline", bid ? "text-bid" : "text-ask")}>
                   {affordance}
                 </span>
               )}
               {absorbed && <AbsorptionTag badge={absorbed} />}
             </span>
-            <span className={cx("num relative text-xs group-hover:font-bold", bid ? "text-bid" : "text-ask")}>{fmtFixed(row.px, props.pxDec)}</span>
-            <span className={cx("num relative text-right text-xs", isWall ? "font-bold text-fg" : "text-fg")}>{fmtFixed(row.sz, props.szDec)}</span>
-            <span className="num relative text-right text-xs text-fg-dim">{fmtFixed(row.cumulative, props.cumDec)}</span>
+            <span className={cx("num relative text-read group-hover:font-bold", bid ? "text-bid" : "text-ask")}>{fmtFixed(row.px, props.pxDec)}</span>
+            <span className={cx("num relative text-right text-read", isWall ? "font-bold text-fg" : "text-fg")}>{fmtFixed(row.sz, props.szDec)}</span>
+            <span className="num relative text-right text-read text-fg-dim">{fmtFixed(row.cumulative, props.cumDec)}</span>
           </div>
         );
       })}
@@ -839,18 +906,28 @@ function writePref(key: string, value: string) {
 
 const TAPE_ONE_CLICK_HINT = "1-click orders go where you click a price in the book or the DOM ladder: switch to BOOK or DOM to place or cancel them. 1-click stays on meanwhile.";
 
-/** Frozen market data: what is under it stays readable but cannot be mistaken for live. */
-function StaleVeil(props: { reason: string; onClick?: () => void }) {
+/**
+ * Frozen market data: what is under it stays readable but cannot be mistaken for live. The words are one card with a solid
+ * surface, so no digit of the book shows through them; it sits at the top, over the farthest levels, and leaves the touch
+ * and the spread readable. `quiet`: another panel of the window (the DOM) already says it, so this one only dims its
+ * numbers and says nothing twice.
+ */
+function StaleVeil(props: { reason: string; onClick?: () => void; quiet?: boolean }) {
   return (
     <div
-      className="stale-veil absolute inset-0 z-20 flex cursor-not-allowed flex-col items-center justify-center gap-1.5 px-4 text-center"
+      className="stale-veil absolute inset-0 z-20 flex cursor-not-allowed flex-col items-center justify-start px-2 pt-1.5 text-center"
       title={`Stale data: ${props.reason}. Engines pause new entries and 1-click is blocked until the book is live again.`}
       onClick={props.onClick}
       onContextMenu={(event) => event.preventDefault()}
+      data-stale-veil={props.quiet ? "quiet" : "words"}
     >
-      <span className="rounded-ctl border border-amber bg-ink-950/90 px-2.5 py-0.5 text-xs font-bold uppercase tracking-[0.24em] text-amber">Stale data</span>
-      <span className="bg-ink-950/85 px-2 py-0.5 text-2xs text-fg-dim">{props.reason}</span>
-      <span className="bg-ink-950/85 px-2 py-0.5 text-2xs text-fg-faint">New entries are paused and 1-click is blocked until the data is live again.</span>
+      {!props.quiet && (
+        <div className="flex max-w-full flex-col items-center gap-0.5 rounded-card border border-amber bg-ink-950 px-3 py-1.5" data-stale-note data-covers>
+          <span className="text-read font-bold uppercase tracking-[0.24em] text-amber">Stale data</span>
+          <span className="text-read text-fg">{props.reason}</span>
+          <span className="text-read text-fg-dim">New entries are paused and 1-click is blocked until the data is live again.</span>
+        </div>
+      )}
     </div>
   );
 }
@@ -945,7 +1022,7 @@ function BookArea(props: {
         <span className="label">Price</span>
         {depth ? (
           // over the two labels on the right, in their line: nothing moves
-          <span className="num col-span-2 truncate text-right text-2xs leading-[14px] text-fg-dim" data-hover-readout={hoverPx?.toFixed(pxDec)} title="The row under the pointer: the size and the notional resting from the touch to this price, this price included">
+          <span className="num col-span-2 truncate text-right text-read leading-[14px] text-fg-dim" data-hover-readout={hoverPx?.toFixed(pxDec)} title="The row under the pointer: the size and the notional resting from the touch to this price, this price included">
             Σ <span className={depth.side === "bid" ? "text-bid" : "text-ask"}>{fmtFixed(depth.sz, cumDec)}</span> · <span className="font-semibold text-fg-strong">${fmtCompact(depth.usd)}</span>
           </span>
         ) : (
@@ -958,20 +1035,22 @@ function BookArea(props: {
       {live ? (
         <div className="relative">
           {props.stale && <StaleVeil reason={props.stale} onClick={props.onStaleClick} />}
+          <BookGapNote bids={bids.length} asks={asks.length} height={levels * LEVEL_PX} />
           <BookSide rows={asks} side={side.ask} height={levels * LEVEL_PX} {...sideProps} />
           {/* the spread, the mark and its gap to the oracle: three equal columns, each centred, the value brighter than its name */}
           <div className="grid h-[46px] grid-cols-3 items-center gap-2 border-y border-line-strong bg-elevated px-2 py-1.5" data-book-spread>
-            <div className="text-center">
+            <div className="text-center" title={SPREAD_TIP}>
               <div className="label">Spread</div>
-              <div className="num text-sm font-semibold text-fg-strong">{fmtBps(spreadBps, 2)}</div>
+              <div className="num text-value font-semibold text-fg-strong">{fmtBps(spreadBps, 2)}</div>
             </div>
             <div className="text-center">
               <div className="label">Mark</div>
-              <div className="num text-sm text-fg-strong">{ctx ? fmtFixed(ctx.mark, pxDec) : "—"}</div>
+              <div className="num text-value text-fg-strong">{ctx ? fmtFixed(ctx.mark, pxDec) : "—"}</div>
             </div>
-            <div className="text-center" title={ctx ? `Oracle ${fmtFixed(ctx.oracle, pxDec)}` : undefined}>
-              <div className="label whitespace-nowrap">Mark - Oracle</div>
-              <div className={cx("num text-sm font-semibold", divTone === "text-fg" ? "text-fg-strong" : divTone)}>{divBps != null ? fmtSignedBps(divBps, 1) : "—"}</div>
+            <div className="text-center" title={`${ctx ? `Oracle ${fmtFixed(ctx.oracle, pxDec)}. ` : ""}${MARK_ORACLE_TIP}`}>
+              {/* the longest of the three names, in a third of the card: a little tighter, so that a wide font keeps it whole */}
+              <div className="label whitespace-nowrap tracking-[0.04em]">Mark - Oracle</div>
+              <div className={cx("num text-value font-semibold", divTone === "text-fg" ? "text-fg-strong" : divTone)}>{divBps != null ? fmtSignedBps(divBps, 1) : "—"}</div>
             </div>
           </div>
           <BookSide rows={bids} side={side.bid} height={levels * LEVEL_PX} {...sideProps} />
@@ -997,7 +1076,7 @@ function CvdBar(props: { label: string; window: CvdWindow | undefined }) {
       className="grid h-3.5 grid-cols-[18px_1fr_60px] items-center gap-1.5"
       title={`last ${props.label}: aggressive buys ${fmtUsd(buy, 0)}, aggressive sells ${fmtUsd(split.total - buy, 0)}, net ${fmtDelta(split.net)}`}
     >
-      <span className="num text-2xs text-fg-faint">{props.label}</span>
+      <span className="num text-read text-fg-faint">{props.label}</span>
       <div className="flex h-1 overflow-hidden rounded-full bg-ink-700">
         {split.buyShare != null && (
           <>
@@ -1006,37 +1085,75 @@ function CvdBar(props: { label: string; window: CvdWindow | undefined }) {
           </>
         )}
       </div>
-      <span className={cx("num text-right text-2xs", net > 0 ? "text-bid" : net < 0 ? "text-ask" : "text-fg-dim")}>{fmtDelta(split.net)}</span>
+      <span className={cx("num text-right text-read", net > 0 ? "text-bid" : net < 0 ? "text-ask" : "text-fg-dim")}>{fmtDelta(split.net)}</span>
     </div>
   );
 }
 
 // memoized on content: a print on screen never changes, newer ones only push it down
+// the time column is 8 characters of the numbers font ("12:34:56"), 0.6 em each: in em, so a bigger base size (--k-fs-step) does not clip it. Rows and head say text-read: that is the em
+const TAPE_COLS = "grid-cols-[4.9em_1fr_1fr_60px]";
+/** the grouped view adds the number of fills between the price and the size */
+const TAPE_COLS_GROUPED = "grid-cols-[4.9em_minmax(0,1.4fr)_30px_minmax(0,1fr)_60px]";
+
+/** What a grouped row says when it holds more than one print: the order, its fills and the levels it swept. */
+function groupTitle(row: TapeRow, pxDec: number): string {
+  const side = row.buy ? "buyer" : "seller";
+  const fills = row.fills ?? 1;
+  if (fills < 2) return "";
+  const range = row.pxLo !== undefined && row.pxHi !== undefined ? `, swept ${fmtFixed(Number(row.pxLo), pxDec)} to ${fmtFixed(Number(row.pxHi), pxDec)}` : "";
+  return `${side} took ${row.sz} in ${fills} fills (one aggressor, one moment) @ ${row.px} average${range} · ${fmtUsd(row.usd)}`;
+}
+
 const TapeLine = memo(
-  function TapeLine(props: { row: TapeRow; pxDec: number }) {
+  function TapeLine(props: { row: TapeRow; pxDec: number; grouped: boolean }) {
     const { row } = props;
+    const fills = row.fills ?? 1;
+    const swept = row.pxLo !== undefined && row.pxHi !== undefined;
     return (
       <div
         // h-4 is the Comfortable height; the style says the density's (--row-tape) and wins
         style={{ height: "var(--row-tape)" }}
-        className={cx("grid h-4 grid-cols-[56px_1fr_1fr_60px] items-center gap-1 px-2", row.large && "bg-ink-700/80")}
-        title={`${row.buy ? "buyer" : "seller"} took ${row.sz} @ ${row.px} · ${fmtUsd(row.usd)}${row.large ? " · large print" : ""}`}
+        className={cx("grid h-4 items-center gap-1 px-2 text-read", props.grouped ? TAPE_COLS_GROUPED : TAPE_COLS, row.large && "bg-ink-700/80")}
+        data-tape-row
+        data-public
+        data-side={row.buy ? "B" : "A"}
+        data-fills={props.grouped ? fills : undefined}
+        data-range={swept ? `${row.pxLo} ${row.pxHi}` : undefined}
+        title={groupTitle(row, props.pxDec) || `${row.buy ? "buyer" : "seller"} took ${row.sz} @ ${row.px} · ${fmtUsd(row.usd)}${row.large ? " · large print" : ""}`}
       >
-        <span className="num text-2xs text-fg-faint">{fmtClock(row.t_ms)}</span>
-        <span className={cx("num truncate text-xs", row.buy ? "text-bid" : "text-ask")}>{fmtFixed(Number(row.px), props.pxDec)}</span>
-        <span className="num truncate text-right text-xs text-fg">{row.sz}</span>
-        <span className={cx("num truncate text-right text-xs", row.large ? "font-semibold text-fg-strong" : "text-fg-dim")}>{fmtPrintUsd(row.usd)}</span>
+        <span className="num text-read text-fg-faint">{fmtClock(row.t_ms)}</span>
+        <span className={cx("num truncate text-read", row.buy ? "text-bid" : row.large ? "text-ask-soft" : "text-ask")}>
+          {fmtFixed(Number(row.px), props.pxDec)}
+          {/* a sweep of several levels: how wide it was, in the price's own units (the tip has both ends) */}
+          {swept && (
+            <span className="ml-1 text-read text-fg-dim" data-tape-range-width>
+              {`\u0394${fmtFixed(Number(row.pxHi) - Number(row.pxLo), props.pxDec)}`}
+            </span>
+          )}
+        </span>
+        {props.grouped && (
+          <span className="num text-right text-read text-fg-dim" data-tape-fills>
+            {`x${fills}`}
+          </span>
+        )}
+        <span className="num truncate text-right text-read text-fg">{row.sz}</span>
+        <span className={cx("num truncate text-right text-read", row.large ? "font-semibold text-fg-strong" : "text-fg-dim")}>{fmtPrintUsd(row.usd)}</span>
       </div>
     );
   },
   (a, b) =>
     a.pxDec === b.pxDec &&
+    a.grouped === b.grouped &&
     a.row.key === b.row.key &&
     a.row.t_ms === b.row.t_ms &&
     a.row.px === b.row.px &&
     a.row.sz === b.row.sz &&
     a.row.buy === b.row.buy &&
-    a.row.large === b.row.large,
+    a.row.large === b.row.large &&
+    a.row.fills === b.row.fills &&
+    a.row.pxLo === b.row.pxLo &&
+    a.row.pxHi === b.row.pxHi,
 );
 
 /**
@@ -1044,7 +1161,7 @@ const TapeLine = memo(
  * then the newest prints on top, as many as fit. It re-renders when a tape message arrives, never
  * on book frames; BOOK mode does not mount it.
  */
-export const TapeArea = memo(function TapeArea(props: { coin: string; szd: number; pxMax?: number; stale: string | undefined }) {
+export const TapeArea = memo(function TapeArea(props: { coin: string; szd: number; pxMax?: number; stale: string | undefined; /** the DOM beside it already says the data is stale: only dim the numbers */ quiet?: boolean }) {
   const tape = useStore((s) => s.tape);
   const [largeText, setLargeTextState] = useState(() => readPref(TAPE_LARGE_KEY, ""));
   const setLargeText = (text: string) => {
@@ -1056,7 +1173,11 @@ export const TapeArea = memo(function TapeArea(props: { coin: string; szd: numbe
   const ours = tape.coin === props.coin;
   const prints = ours ? tape.prints : NO_PRINTS;
   const first = ours ? tape.first : 0;
-  const auto = useMemo(() => autoLargeUsd(prints), [prints]);
+  const grouping = tapeGroupingPref.use();
+  const grouped = grouping === "aggressor";
+  // the rows of the view: one per print, or one per aggressor and moment; the large mark and the whale filter read their notional
+  const units = useMemo(() => tapeUnits({ prints, first }, grouping), [prints, first, grouping]);
+  const auto = useMemo(() => autoLargeFrom(units.map((unit) => unit.usd)), [units]);
   const largeFrom = userLargeUsd(largeText) ?? auto;
   // the whale filter: prints under the size are not listed (the chart's Whale VWAP counts from the same size)
   const minUsd = whaleFilterUsd(whaleMinUsdPref.use());
@@ -1064,40 +1185,58 @@ export const TapeArea = memo(function TapeArea(props: { coin: string; szd: numbe
   useDensity();
   const count = tapeRowCount(listHeight, tapeRowPx());
   // a message that only moved the CVD keeps `prints`: the list is not rebuilt
-  const rows = useMemo(() => tapeRows({ prints, first }, count, largeFrom, minUsd), [prints, first, count, largeFrom, minUsd]);
-  const passing = useMemo(() => countAtLeast(prints, minUsd), [prints, minUsd]);
+  const rows = useMemo(() => unitRows(units, count, largeFrom, minUsd), [units, count, largeFrom, minUsd]);
+  const passing = useMemo(() => unitsAtLeast(units, minUsd), [units, minUsd]);
   const pxDec = useMemo(() => Math.max(columnDecimals(rows.map((row) => row.px)), rows.length > 0 ? pxDecimals(Number(rows[0].px), props.szd, props.pxMax) : 0), [rows, props.szd, props.pxMax]);
   return (
-    <div className="flex h-full flex-col">
-      <div className="flex h-6 shrink-0 items-center gap-1.5 px-2 pt-1">
-        <span className="label">Large from</span>
-        <div className="relative w-[88px]">
+    <div className="flex h-full flex-col" data-tape-area>
+      {/* one line while it fits; in a narrow panel the switch goes to a line of its own */}
+      <div className="flex min-h-6 shrink-0 flex-wrap items-center gap-x-1.5 gap-y-1 px-2 pt-1" data-tape-head>
+        <span className="label whitespace-nowrap">Large from</span>
+        {/* 76 px when the line has room, down to 60 where a wider font needs it: the label, the field and the switch stay on one line (a field of 60 px has 40 px of text, so its hint is "~43.7K", six characters; the tooltip says the empty field is the automatic threshold) */}
+        <div className="relative min-w-[60px] max-w-[76px] flex-[1_1_60px]">
           <input
-            className="field h-[18px] py-0 pl-3.5 pr-1 text-2xs"
+            className="field field-sm pl-3.5 pr-1 text-read"
             type="number"
             inputMode="decimal"
             min={0}
             step="any"
             value={largeText}
-            placeholder={`auto ${fmtCompact(auto)}`}
+            placeholder={`~${fmtCompact(auto)}`}
             onChange={(event) => setLargeText(event.target.value)}
             aria-label="Large print threshold in USD"
-            title={`A print of at least this notional gets a shaded row. Empty = auto: ${LARGE_MEDIAN_MULT} x the median notional of the ${prints.length} buffered prints, never below ${fmtUsd(LARGE_FLOOR_USD, 0)} (now ${fmtUsd(auto, 0)}).`}
+            title={`${grouped ? "A row" : "A print"} of at least this notional gets a shaded row. Empty = auto: ${LARGE_MEDIAN_MULT} x the median notional of the ${units.length} buffered ${grouped ? "rows" : "prints"}, never below ${fmtUsd(LARGE_FLOOR_USD, 0)} (now ${fmtUsd(auto, 0)}).`}
           />
-          <span className="pointer-events-none absolute left-1.5 top-1/2 -translate-y-1/2 text-2xs text-fg-faint">$</span>
+          <span className="pointer-events-none absolute left-1.5 top-1/2 -translate-y-1/2 text-read text-fg-faint">$</span>
         </div>
+        <span className="seg-group seg-group-sm seg-even ml-auto shrink-0" role="group" aria-label="Rows of the tape" data-tape-grouping>
+          <button type="button" aria-pressed={!grouped} data-tape-grouping-option="trade" className={cx("seg px-1", !grouped && "seg-on")} onClick={() => tapeGroupingPref.set("trade")} title="One row for every print.">
+            Trade
+          </button>
+          <button
+            type="button"
+            aria-pressed={grouped}
+            data-tape-grouping-option="aggressor"
+            className={cx("seg px-1", grouped && "seg-on")}
+            onClick={() => tapeGroupingPref.set("aggressor")}
+            title="One row for the prints of one aggressor at one moment: a market order that swept several resting orders reads as one row. The delta and the 200 prints the desk keeps are the same."
+          >
+            Aggressor
+          </button>
+        </span>
       </div>
-      <WhaleFilter held={prints.length} shown={passing} />
+      <WhaleFilter held={units.length} shown={passing} unit={grouped ? "rows" : "prints"} />
       {/* frozen data veils the numbers, not the threshold field */}
       <div className="relative flex min-h-0 flex-1 flex-col">
-        {props.stale && <StaleVeil reason={props.stale} />}
+        {props.stale && <StaleVeil reason={props.stale} quiet={props.quiet} />}
         <div className="shrink-0 space-y-0.5 px-2 py-1">
           <CvdBar label="1m" window={ours ? tape.cvd.m1 : undefined} />
           <CvdBar label="5m" window={ours ? tape.cvd.m5 : undefined} />
         </div>
-        <div className="grid h-4 shrink-0 grid-cols-[56px_1fr_1fr_60px] items-center gap-1 px-2">
+        <div className={cx("grid h-4 shrink-0 items-center gap-1 px-2 text-read", grouped ? TAPE_COLS_GROUPED : TAPE_COLS)} data-tape-cols>
           <span className="label">Time</span>
-          <span className="label">Price</span>
+          <span className="label">{grouped ? "Avg price" : "Price"}</span>
+          {grouped && <span className="label text-right">Fills</span>}
           <span className="label text-right">Size</span>
           <span className="label text-right">Notional</span>
         </div>
@@ -1107,7 +1246,7 @@ export const TapeArea = memo(function TapeArea(props: { coin: string; szd: numbe
           ) : rows.length === 0 && minUsd > 0 ? (
             <EmptyState
               name="tape-filter"
-              title={<span data-whale-empty>{`No print of ${usdShort(minUsd)} or more among the last ${prints.length} the tape holds`}</span>}
+              title={<span data-whale-empty>{`No print of ${usdShort(minUsd)} or more among the last ${units.length} the tape holds`}</span>}
               hint="Lower the minimum to see smaller prints."
               action={
                 <button type="button" className="btn" data-whale-show-all onClick={() => whaleMinUsdPref.set("")}>
@@ -1116,7 +1255,7 @@ export const TapeArea = memo(function TapeArea(props: { coin: string; szd: numbe
               }
             />
           ) : (
-            rows.map((row) => <TapeLine key={row.key} row={row} pxDec={pxDec} />)
+            rows.map((row) => <TapeLine key={row.key} row={row} pxDec={pxDec} grouped={grouped} />)
           )}
         </div>
       </div>
@@ -1163,6 +1302,8 @@ export function Dom(props: {
   const awayName = useStore((s) => (selected ? marketName(selected.coin, s.marketByCoin.get(selected.coin)) : ""));
   // the reference quotes under the title take a few rows: the book gets that much fewer levels
   const referenceOn = useStore((s) => s.state?.reference?.allowed === true);
+  // the OBI and VPIN strip and the reference quotes are Pro metrics: with the switch off they are not drawn and the book has their rows
+  const pro = useProMetrics();
   const strip = props.fill ? props.strip !== false : showsFlowStrip(mode) || Boolean(props.popout);
   const extraKind = fits ? null : domExtra(mode);
   const viewportH = typeof window === "undefined" ? 800 : window.innerHeight;
@@ -1170,7 +1311,7 @@ export function Dom(props: {
   // the position's line and its close buttons have their place on a perp with and without a position, the book's
   // imbalance bar has its row in every layout, and the 1-click strip its second line: the book gets that much fewer levels
   const positionSlot = !isSpot(market);
-  const windowLevels = useDomLevels((referenceOn && strip ? 48 : 0) + SIGNALS_ROW_PX + extraPx + (positionSlot ? CLOSE_ROW_PX : 0) + ONE_CLICK_NOTE_PX);
+  const windowLevels = useDomLevels((referenceOn && strip && pro ? 48 : 0) + (pro ? SIGNALS_ROW_PX : 0) + extraPx + (positionSlot ? CLOSE_ROW_PX : 0) + ONE_CLICK_NOTE_PX);
   // in a panel the levels are what its book area has room for
   const [areaRef, areaHeight] = useHeight<HTMLDivElement>();
   const levels = props.fill ? Math.max(1, Math.min(24, Math.floor((areaHeight - BOOK_HEAD_PX - SPREAD_PX) / (2 * LEVEL_PX)))) : windowLevels;
@@ -1275,6 +1416,7 @@ export function Dom(props: {
   // while a hard Tilt Guard lock runs the 1-click strip says so (what only reduces a position still goes)
   const entryLock = useEntryLock();
   const quickNumber = Number(quickUsd);
+  const quickField = useAmountField(quickUsd);
   const quickProblem = !(quickNumber > 0) ? "enter a size" : quickNumber < MIN_ORDER_USD ? `min $${MIN_ORDER_USD}` : null;
   const onOneClick = (px: string, isBuy: boolean, element: HTMLElement) => {
     flash(element);
@@ -1334,7 +1476,7 @@ export function Dom(props: {
       onPointerDownCapture={(event) => (pressedAt.current = { x: event.clientX, y: event.clientY })}
     >
       {tick && (
-        <span key={tick.n} data-copied-tick className="copied-tick pointer-events-none absolute z-30 whitespace-nowrap rounded-[3px] border border-ink-600 bg-ink-800 px-1 text-[9px] font-semibold leading-[14px] text-fg-strong shadow-[0_2px_8px_rgba(0,0,0,0.6)]" style={{ left: tick.x, top: tick.y }}>
+        <span key={tick.n} data-copied-tick className="copied-tick pointer-events-none absolute z-30 whitespace-nowrap rounded-[3px] border border-ink-600 bg-ink-800 px-1 text-read font-semibold leading-[14px] text-fg-strong shadow-[0_2px_8px_rgba(var(--k-shadow),0.6)]" style={{ left: tick.x, top: tick.y }}>
           {tick.text}
         </span>
       )}
@@ -1350,22 +1492,22 @@ export function Dom(props: {
         </>
       )}
       {!props.column && (
-      <div className="panel-hd">
-        {/* the BOOK | DOM | TAPE switch names the view: the title keeps the room for the market */}
+      <div className="panel-hd flex-wrap gap-y-1 py-1">
+        {/* the BOOK | DOM | TAPE switch names the view: the market's name keeps its width, and it is the leverage that goes to a second row when the card is narrow */}
         {props.chips ? (
           <MarketChips className="min-w-0 flex-1" />
         ) : (
           <>
-            <span className="panel-title min-w-0 truncate" title={coin ? `Order book, DOM ladder, tape and X-Ray of ${name}${spot ? ` (spot ${coin})` : ""}` : undefined}>
-              {coin ? <span className="num">{name}</span> : "Order book"}
+            <span className="panel-title flex min-w-0 max-w-full shrink-0" title={coin ? `Order book, DOM ladder, tape and X-Ray of ${name}${spot ? ` (spot ${coin})` : ""}` : undefined}>
+              {coin ? <MarketText name={name} className="num" title={`Order book, DOM ladder, tape and X-Ray of ${name}${spot ? ` (spot ${coin})` : ""}`} /> : "Order book"}
             </span>
             <span className="flex-1" />
           </>
         )}
         {!props.popout && (
-          <span className="seg-group seg-even shrink-0" data-dom-views>
+          <span className="seg-group seg-group-sm seg-even shrink-0" data-dom-views>
             {offered.includes("book") && (
-              <button type="button" aria-pressed={view === "book"} className={cx("seg px-0.5 py-0.5", view === "book" && "seg-on")} onClick={() => setView("book")} title="Order book: depth, your orders and stops, click a price, 1-click">
+              <button type="button" aria-pressed={view === "book"} className={cx("seg px-0.5", view === "book" && "seg-on")} onClick={() => setView("book")} title="Order book: depth, your orders and stops, click a price, 1-click">
                 Book
               </button>
             )}
@@ -1373,7 +1515,7 @@ export function Dom(props: {
               <button
                 type="button"
                 aria-pressed={dom}
-                className={cx("seg px-0.5 py-0.5", dom && "seg-on")}
+                className={cx("seg px-0.5", dom && "seg-on")}
                 onClick={() => setView("dom")}
                 title="DOM ladder: the tick grid around the mid with bid and ask size, your orders (drag one to another price) and the volume traded at each price since this page began recording"
               >
@@ -1381,12 +1523,12 @@ export function Dom(props: {
               </button>
             )}
             {offered.includes("tape") && (
-              <button type="button" aria-pressed={tape} className={cx("seg px-0.5 py-0.5", tape && "seg-on")} onClick={() => setView("tape")} title="Tape: the last trades, newest on top, with the buy / sell split of the last 1 and 5 minutes">
+              <button type="button" aria-pressed={tape} className={cx("seg px-0.5", tape && "seg-on")} onClick={() => setView("tape")} title="Tape: the last trades, newest on top, with the buy / sell split of the last 1 and 5 minutes">
                 Tape
               </button>
             )}
             {offered.includes("xray") && (
-              <button type="button" aria-pressed={xray} className={cx("seg px-0.5 py-0.5", xray && "seg-on")} onClick={() => setView("xray")} title="X-Ray: the large taker orders with the account behind each and what it did with its position, Mirror and Fade, watched wallets and vaults. Liquidation magnets: Studies on the chart" data-view="xray">
+              <button type="button" aria-pressed={xray} className={cx("seg px-0.5", xray && "seg-on")} onClick={() => setView("xray")} title="X-Ray: the large taker orders with the account behind each and what it did with its position, Mirror and Fade, watched wallets and vaults. Liquidation magnets: Studies on the chart" data-view="xray">
                 X-Ray
               </button>
             )}
@@ -1395,7 +1537,7 @@ export function Dom(props: {
         {!spot && !away && <BookLeverage coin={coin} view={selected?.leverage} live={liveMode} />}
       </div>
       )}
-      <BookSignals coin={coin} flow={strip} />
+      {pro && <BookSignals coin={coin} flow={strip} />}
       <div className="space-y-1 border-b border-line px-2 pb-2 pt-1.5">
         <div className="flex flex-wrap items-center gap-1.5">
           {/* the card's link: the market its book, DOM, tape and X-Ray follow (the header has no room left for it) */}
@@ -1412,13 +1554,13 @@ export function Dom(props: {
             </span>
           )}
           {market && (
-            <span className="ml-auto whitespace-nowrap text-2xs text-fg-faint" title="All-in exchange fees for your tier: taker / maker">
+            <span className="ml-auto whitespace-nowrap text-read text-fg-faint" title="All-in exchange fees for your tier: taker / maker">
               Fees <span className="num text-fg-dim">{fmtFixed(market.taker_bps, 2)} / {fmtFixed(market.maker_bps, 2)} bps</span>
             </span>
           )}
         </div>
         {market && (
-          <div className="whitespace-nowrap text-2xs text-fg-faint" title={`Tick: the price step at the current price. Lot: the size step. Asset id ${market.asset_id}.`}>
+          <div className="whitespace-nowrap text-read text-fg-faint" title={tickLotTip(market.asset_id, spot)}>
             Tick <span className="num text-fg-dim">{refPx > 0 ? fmtTick(refPx, szd, pxMax) : "—"}</span> · Lot <span className="num text-fg-dim">{(10 ** -szd).toFixed(szd)}</span> ·{" "}
             {spot ? (
               "Spot, no leverage"
@@ -1429,15 +1571,15 @@ export function Dom(props: {
             )}
           </div>
         )}
-        {/* the position and its close buttons: two lines that are there with and without a position, so nothing under them moves when one opens or closes */}
+        {/* the position and its close button: two lines that are there with and without a position, so nothing under them moves when one opens or closes */}
         {positionSlot && (
           <div ref={slotRef} data-position-slot={position ? "open" : "flat"} data-position-line={twoLines ? "two" : "one"} className="close-slot" style={{ minHeight: POSITION_LINE_PX + CLOSE_ROW_PX }}>
-            <div ref={lineRef} className={cx("num flex items-center gap-x-1.5 whitespace-nowrap text-2xs", twoLines ? "flex-wrap content-center" : "overflow-hidden")} style={twoLines ? { minHeight: POSITION_LINE_PX * 2 } : { height: POSITION_LINE_PX }}>
+            <div ref={lineRef} className={cx("num flex items-center gap-x-1 whitespace-nowrap text-read", twoLines ? "flex-wrap content-center" : "overflow-hidden")} style={twoLines ? { minHeight: POSITION_LINE_PX * 2 } : { height: POSITION_LINE_PX }}>
               {position ? (
                 <>
                   <span className={Number(position.szi) > 0 ? "font-bold text-bid" : "font-bold text-ask"}>{Number(position.szi) > 0 ? "LONG" : "SHORT"}</span>
                   <span className="text-fg">
-                    {position.szi.replace("-", "")} @ {fmtTickPx(position.entry_px, szd)}
+                    {share.amount(position.szi.replace("-", ""))} @ {fmtTickPx(position.entry_px, szd)}
                   </span>
                   <span className={pnlTone(position.upnl)}>{fmtSignedUsd(position.upnl)}</span>
                   <span className={cx("text-fg-faint", twoLines && "hidden")}>·</span>
@@ -1453,13 +1595,13 @@ export function Dom(props: {
                 </>
               )}
             </div>
-            {/* one line where the card is wide enough; the buttons are the same with and without a position, so they wrap alike */}
+            {/* the close of the position, one button with and without a position (the other shares, Chase Exit and Reverse are on its row in the Positions tab) */}
             <div className="flex items-center" style={{ minHeight: CLOSE_ROW_PX }}>
-              {position ? <CloseShares position={position} dense /> : <CloseSharesIdle name={name} />}
+              {position ? <CloseOne position={position} /> : <CloseOneIdle name={name} />}
             </div>
           </div>
         )}
-        {strip && <ReferenceQuotes />}
+        {strip && pro && <ReferenceQuotes />}
       </div>
       {/* the 1-click strip: its switch and size on one line, what a click does (and what the last one did) on the second; both lines are always there */}
       <div className="border-b border-line/60 px-2 py-1" data-one-click-strip={oneClick ? "armed" : "off"}>
@@ -1470,7 +1612,7 @@ export function Dom(props: {
             aria-pressed={oneClick}
             onClick={toggleOneClick}
             // the desk's button: armed it is the amber of a live-money state, locked it is the plain graphite one
-            className={cx("btn h-[22px] shrink-0 whitespace-nowrap px-2 py-0 text-2xs", oneClick ? "!border-amber !bg-amber/15 !text-amber hover:!bg-amber/25" : "text-fg-dim hover:text-fg")}
+            className={cx("btn btn-sm shrink-0 whitespace-nowrap px-2 text-read", oneClick ? "!border-amber !bg-amber/15 !text-amber hover:!bg-amber/25" : "text-fg-dim hover:text-fg")}
             title={
               oneClick
                 ? `1-click trading is ARMED (${liveMode ? "LIVE: real orders on Hyperliquid" : "PAPER: simulated"}): a left click on a price posts a post-only order of ${quickNumber > 0 ? fmtSizeUsd(quickNumber) : "the size next to this switch"} with the builder code and no confirmation, a right click cancels yours at that price. It locks again at every start of KERF. Click to lock it now.`
@@ -1487,7 +1629,7 @@ export function Dom(props: {
             // kept in TAPE mode, disabled: the row and the card keep their height
             <div className="relative w-[64px] shrink-0" title={noPrices ? TAPE_ONE_CLICK_HINT : undefined}>
               <input
-                className={cx("field py-0.5 pl-4 text-xs disabled:cursor-not-allowed disabled:opacity-40", quickProblem && !noPrices && "field-bad")}
+                className={cx("field field-sm pl-4 text-read disabled:cursor-not-allowed disabled:opacity-40", quickProblem && !noPrices && "field-bad")}
                 type="number"
                 step="any"
                 min={MIN_ORDER_USD}
@@ -1495,21 +1637,22 @@ export function Dom(props: {
                 disabled={noPrices}
                 aria-label="1-click size in USD"
                 onChange={(e) => setQuickUsd(e.target.value)}
+                {...quickField}
                 title={noPrices ? TAPE_ONE_CLICK_HINT : quickProblem ? `1-click size: ${quickProblem} - Hyperliquid refuses orders below $${MIN_ORDER_USD}` : "size of every 1-click order, in USD"}
               />
-              <span className="pointer-events-none absolute left-1.5 top-1/2 -translate-y-1/2 text-2xs text-fg-faint">$</span>
+              <span className="pointer-events-none absolute left-1.5 top-1/2 -translate-y-1/2 text-read text-fg-faint">$</span>
             </div>
           ) : (
             // SCALPER keeps the size where it can be typed while 1-click is locked
             keepQuick && (
               <div className="relative w-[64px] shrink-0" data-quick-size>
-                <input className="field py-0.5 pl-4 text-xs" type="number" step="any" min={MIN_ORDER_USD} value={quickUsd} onChange={(e) => setQuickUsd(e.target.value)} aria-label="1-click size in USD" title="The size of every 1-click order. 1-click is locked: arm it to place orders at this size." />
-                <span className="pointer-events-none absolute left-1.5 top-1/2 -translate-y-1/2 text-2xs text-fg-faint">$</span>
+                <input className="field field-sm pl-4 text-read" type="number" step="any" min={MIN_ORDER_USD} value={quickUsd} onChange={(e) => setQuickUsd(e.target.value)} {...quickField} aria-label="1-click size in USD" title="The size of every 1-click order. 1-click is locked: arm it to place orders at this size." />
+                <span className="pointer-events-none absolute left-1.5 top-1/2 -translate-y-1/2 text-read text-fg-faint">$</span>
               </div>
             )
           )}
           {oneClick && (
-            <span data-one-click-mode={liveMode ? "live" : "paper"} className={cx("whitespace-nowrap font-sans text-[9px] font-bold uppercase tracking-[0.14em]", liveMode ? "text-amber" : "text-fg-faint")} title={liveMode ? "LIVE: a click sends a real order to Hyperliquid" : "PAPER: a click places a simulated order"}>
+            <span data-one-click-mode={liveMode ? "live" : "paper"} className={cx("whitespace-nowrap font-sans text-caption font-bold uppercase tracking-[0.14em]", liveMode ? "text-amber" : "text-fg-faint")} title={liveMode ? "LIVE: a click sends a real order to Hyperliquid" : "PAPER: a click places a simulated order"}>
               {liveMode ? "live" : "paper"}
             </span>
           )}
@@ -1517,16 +1660,16 @@ export function Dom(props: {
         <div className="flex items-center overflow-hidden" style={{ height: ONE_CLICK_NOTE_PX }}>
           {oneClick ? (
             noPrices ? (
-              <span data-card-note className={cx("min-w-0 truncate text-2xs", picked?.error ? "text-ask" : "text-amber")} title={picked?.text ?? TAPE_ONE_CLICK_HINT}>
+              <span data-card-note className={cx("min-w-0 truncate text-read", picked?.error ? "text-ask" : "text-amber")} title={picked?.text ?? TAPE_ONE_CLICK_HINT}>
                 {picked?.text ?? "1-click: in BOOK or DOM view"}
               </span>
             ) : (
-              <span data-card-note className={cx("min-w-0 truncate text-2xs", picked?.error || quickProblem || entryLock ? "text-ask" : picked ? "text-fg-strong" : "text-amber")} title={picked?.text ?? entryLock?.reason ?? (quickProblem ? `1-click size: ${quickProblem}` : "left click posts a post-only order at the price, right click cancels yours there")}>
+              <span data-card-note className={cx("min-w-0 truncate text-read", picked?.error || quickProblem || entryLock ? "text-ask" : picked ? "text-fg-strong" : "text-amber")} title={picked?.text ?? entryLock?.reason ?? (quickProblem ? `1-click size: ${quickProblem}` : "left click posts a post-only order at the price, right click cancels yours there")}>
                 {picked?.text ?? (entryLock ? `${entryLock.label} · exits open` : quickProblem ? `size: ${quickProblem}` : "L: post-only · R: cancel")}
               </span>
             )
           ) : (
-            <span data-card-note className={cx("min-w-0 truncate text-2xs", picked?.error ? "text-ask" : picked ? "text-fg-strong" : "text-fg-dim")} title={picked?.text ?? (noPrices ? "click prices in BOOK or DOM view" : target ? `locked: a click on a price sends it to ${target}. No order is sent.` : "locked: a click on a price copies it. No order is sent.")}>
+            <span data-card-note className={cx("min-w-0 truncate text-read", picked?.error ? "text-ask" : picked ? "text-fg-strong" : "text-fg-dim")} title={picked?.text ?? (noPrices ? "click prices in BOOK or DOM view" : target ? `locked: a click on a price sends it to ${target}. No order is sent.` : "locked: a click on a price copies it. No order is sent.")}>
               {picked?.text ?? (noPrices ? "click prices in BOOK or DOM view" : target ? `locked · click a price -> ${target}` : "locked · click a price to copy it")}
             </span>
           )}
@@ -1597,7 +1740,7 @@ export function Dom(props: {
         </div>
         {extraKind && dom && !away && (
           <div className="relative min-h-0 flex-1 overflow-hidden border-t border-line" data-dom-extra={extraKind}>
-            {extraKind === "tape" ? <TapeArea coin={coin} szd={szd} pxMax={pxMax} stale={stale} /> : <XrayArea coin={coin} szd={szd} pxMax={pxMax} linkPanel={props.popout ? "pop" : "book"} />}
+            {extraKind === "tape" ? <TapeArea coin={coin} szd={szd} pxMax={pxMax} stale={stale} quiet /> : <XrayArea coin={coin} szd={szd} pxMax={pxMax} linkPanel={props.popout ? "pop" : "book"} />}
           </div>
         )}
       </div>

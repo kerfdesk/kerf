@@ -32,6 +32,7 @@ import {
   type Workspace,
 } from "../../workspaceTree";
 import { useStore } from "../../store";
+import { useThemeVersion } from "../../theme/useTheme.ts";
 import { panelHintFor, useLabs } from "../../labs";
 import { SANDBOX_POP_TITLE } from "../../popout";
 import { PanelBoundary } from "../PanelBoundary";
@@ -91,11 +92,11 @@ const BackIcon = () => (
 function PopPlaceholder(props: { id: string; title: string }) {
   return (
     <div className="flex h-full flex-col items-center justify-center gap-2 px-4 text-center" data-ws-popped={props.id}>
-      <span className="text-xs text-fg-dim">
+      <span className="text-read text-fg-dim">
         <span className="font-semibold text-fg">{props.title}</span> is in a window of its own.
       </span>
-      <span className="text-2xs text-fg-faint">Closing that window brings it back here.</span>
-      <button type="button" className="btn px-2 py-1 text-2xs" data-ws-bring-back={props.id} onClick={() => bringBack(props.id)} title={`Close the window of ${props.title} and show it here again`}>
+      <span className="text-read text-fg-faint">Closing that window brings it back here.</span>
+      <button type="button" className="btn px-2 text-read" data-ws-bring-back={props.id} onClick={() => bringBack(props.id)} title={`Close the window of ${props.title} and show it here again`}>
         Popped out - bring back
       </button>
     </div>
@@ -107,10 +108,10 @@ function TooSmall(props: { id: string; kind: PanelKind; title: string }) {
   const want = PANEL_MIN[props.kind];
   return (
     <div className="flex h-full flex-col items-center justify-center gap-1 overflow-hidden px-2 text-center" data-ws-too-small={props.id}>
-      <span className="text-2xs text-fg-dim">
+      <span className="text-read text-fg-dim">
         <span className="font-semibold text-fg">{props.title}</span> needs more room
       </span>
-      <button type="button" className="btn px-2 py-0.5 text-2xs" title={`${props.title} needs about ${want.w} x ${want.h} px to draw: drag a divider, or maximise the panel (double-click its header)`} onClick={() => setWorkspace(toggleMaximise(workspaceCell.get().ws, props.id))}>
+      <button type="button" className="btn btn-sm px-2 text-read" title={`${props.title} needs about ${want.w} x ${want.h} px to draw: drag a divider, or maximise the panel (double-click its header)`} onClick={() => setWorkspace(toggleMaximise(workspaceCell.get().ws, props.id))}>
         Maximise
       </button>
     </div>
@@ -188,7 +189,7 @@ function StackFrame(props: FrameProps) {
                 data-ws-tab={id}
                 aria-label={label}
                 title={`${label}: ${panelHintFor(ws.panels[id].kind, PANEL_HINTS[ws.panels[id].kind], labs)}${stack.panels.length > 1 ? " (drag the tab to move it to another panel)" : ""}`}
-                className={cx("ws-tab focus-visible:outline-accent", on && "ws-tab-on")}
+                className={cx("ws-tab", on && "ws-tab-on")}
                 onPointerDown={(event) => props.actions.beginDrag(event, id)}
                 onClick={() => act(activate(workspaceCell.get().ws, id))}
               >
@@ -203,7 +204,7 @@ function StackFrame(props: FrameProps) {
           <button
             type="button"
             data-ws-btn="pop"
-            className="ws-btn h-[22px] w-[22px] focus-visible:outline-accent"
+            className="ws-btn"
             disabled={sandbox}
             aria-label={popped ? `Bring ${title} back` : `Pop out ${title}`}
             title={popTitle}
@@ -214,7 +215,7 @@ function StackFrame(props: FrameProps) {
           <button
             type="button"
             data-ws-btn="maximise"
-            className="ws-btn h-[22px] w-[22px] focus-visible:outline-accent"
+            className="ws-btn"
             aria-pressed={maximised}
             aria-label={maximised ? `Restore ${title}` : `Maximise ${title}`}
             title={maximised ? `Restore ${title} to its place (Esc, when the execution hotkeys are off, or double-click the header)` : `Maximise ${title}: it fills the workspace (double-click the header)`}
@@ -225,7 +226,7 @@ function StackFrame(props: FrameProps) {
           <button
             type="button"
             data-ws-btn="close"
-            className="ws-btn h-[22px] w-[22px] focus-visible:outline-accent"
+            className="ws-btn"
             disabled={lone}
             aria-label={`Close ${title}`}
             title={lone ? "The last panel stays: a workspace is never empty" : `Close ${title} (Add Panel brings it back)`}
@@ -298,7 +299,9 @@ export function WorkspaceView() {
 
   // every panel has the least room of its kind before the shares of the tree are given out: a layout saved on a larger window still draws
   const mins = useMemo(() => panelMins(ws.panels), [ws.panels]);
-  const geometry = useMemo(() => layoutOf(ws.root, size.w, size.h, undefined, mins), [ws.root, size.w, size.h, mins]);
+  // the gap between panels is the theme's (a theme change lays the panels out again)
+  const themeVersion = useThemeVersion();
+  const geometry = useMemo(() => layoutOf(ws.root, size.w, size.h, undefined, mins), [ws.root, size.w, size.h, mins, themeVersion]);
   const everyStack = useMemo(() => stacks(ws), [ws]);
   // the room each stack has: a panel added by the menu goes where there is room for it
   useEffect(() => {
@@ -540,10 +543,10 @@ export function WorkspaceView() {
               data-ws-drop={drag.drop.zone}
               data-ws-drop-target={drag.drop.target}
             >
-              <span className="rounded-ctl border border-ink-600 bg-ink-800/90 px-2 py-0.5 text-2xs font-semibold uppercase tracking-[0.08em] text-fg">{drag.drop.target === "screen" ? `Screen edge: ${drag.drop.zone}` : ZONE_WORDS[drag.drop.zone]}</span>
+              <span className="rounded-ctl border border-ink-600 bg-ink-800/90 px-2 py-0.5 text-caption font-semibold uppercase tracking-[0.08em] text-fg">{drag.drop.target === "screen" ? `Screen edge: ${drag.drop.zone}` : ZONE_WORDS[drag.drop.zone]}</span>
             </div>
           )}
-          <span className="absolute whitespace-nowrap rounded-ctl border border-ink-600 bg-ink-700 px-2 py-0.5 text-2xs font-semibold uppercase tracking-[0.08em] text-fg-strong shadow-[0_8px_24px_rgba(0,0,0,0.5)]" style={{ left: drag.x + 12, top: drag.y + 12 }} data-ws-ghost>
+          <span className="absolute whitespace-nowrap rounded-ctl border border-ink-600 bg-ink-700 px-2 py-0.5 text-caption font-semibold uppercase tracking-[0.08em] text-fg-strong shadow-[0_8px_24px_rgba(var(--k-shadow),0.5)]" style={{ left: drag.x + 12, top: drag.y + 12 }} data-ws-ghost>
             {panelTitle(ws, drag.panelId, labs)}
           </span>
         </div>

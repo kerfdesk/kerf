@@ -11,12 +11,15 @@ import { findWalls, WallTracker, wallsReason, type Wall } from "./liquidity.ts";
 import { ghostReason, GhostSeries, pickQuote, type GhostQuote } from "./leadLag.ts";
 import { keyLevels, type KeyLevelSet, type LevelBar } from "./keyLevels.ts";
 import { liqReason, whaleLiqTags, type LiqTag, type Namer } from "./whaleLiq.ts";
+import { chartLines, topReason, type ChartLine, type TopTradersView } from "./topTraders.ts";
 import type { Book, Candle, ExecLog, ReferenceView, Xray } from "./types";
 
 /** What the page knows now, read when the chart asks. */
 export interface OverlayFeed {
   book: Book | null;
   xray: Xray | null;
+  /** Top traders (opt-in): the desk's last view of it, null before the first */
+  top: TopTradersView | null;
   reference: ReferenceView | undefined;
   execLog: readonly ExecLog[] | undefined;
   /** Hyperliquid's mid of the chart's market, if known */
@@ -66,6 +69,8 @@ export class OverlayEngine {
   readonly ghost = new GhostSeries();
   wallsNow: { walls: Wall[]; threshold: number; median: number; levels: number; bookCoin: string | null } | null = null;
   liq: { tags: LiqTag[]; whales: number; xrayCoin: string | null } | null = null;
+  /** the lines of the followed traders on this market (src/topTraders.ts `chartLines`), null while the overlay is off */
+  top: { lines: ChartLine[]; state: string } | null = null;
   ghostQuote: GhostQuote | null = null;
   ghostWhy: string | null = null;
   bubbles: Bubble[] = [];
@@ -99,7 +104,7 @@ export class OverlayEngine {
 
   /** Whether any overlay needs the store's changes (the chart listens only then). */
   static wantsStore(settings: OverlaySettings): boolean {
-    return settings.walls.on || settings.liq.on || settings.ghost.on || settings.bubbles.on || settings.fills.on;
+    return settings.walls.on || settings.liq.on || settings.ghost.on || settings.bubbles.on || settings.fills.on || settings.top.on;
   }
 
   /** Forgets everything: another market, or every overlay turned off. */
@@ -108,6 +113,7 @@ export class OverlayEngine {
     this.ghost.clear();
     this.wallsNow = null;
     this.liq = null;
+    this.top = null;
     this.ghostQuote = null;
     this.ghostWhy = null;
     this.bubbles = [];
@@ -162,6 +168,15 @@ export class OverlayEngine {
       const why = liqReason({ xrayCoin: feed.xray?.coin ?? null, coin: input.market, whales, shown: tags.length, minUsd: settings.liq.minUsd });
       if (why) notes.push(why);
     } else this.liq = null;
+
+    // Top traders: the entry and the liquidation price of each followed trader who holds this market
+    if (settings.top.on) {
+      const view = feed.top;
+      const lines = chartLines(view, input.market, (mark) => this.io.namer(mark.address).named ? this.io.namer(mark.address).label : mark.label);
+      this.top = { lines, state: view?.state ?? "waiting" };
+      const why = topReason(view, input.market, lines.length);
+      if (why) notes.push(why);
+    } else this.top = null;
 
     // the ghost line
     if (settings.ghost.on) {
@@ -227,6 +242,7 @@ export class OverlayEngine {
       this.wallsNow ? Math.round(this.wallsNow.threshold) : "",
       this.wallsNow?.walls.map((wall) => `${wall.side}${wall.px}:${Math.round(wall.usd)}`).join(",") ?? "",
       this.liq?.tags.map((tag) => `${tag.address}${tag.px}`).join(",") ?? "",
+      this.top ? `${this.top.state}:${this.top.lines.map((line) => `${line.kind}${line.px}${line.text}${line.stale ? "s" : ""}`).join(",")}` : "",
       lastGhost ? `${lastGhost.t}:${lastGhost.px}` : "",
       this.ghostQuote ? `${this.ghostQuote.venue}${this.ghostQuote.gapBps?.toFixed(1)}${this.ghostQuote.stale}` : "",
       this.bubbles.length,

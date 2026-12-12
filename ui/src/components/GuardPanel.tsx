@@ -27,14 +27,14 @@ function Gauge(props: { label: string; value: number | null; display: string; wa
     <div>
       <div className="flex items-baseline justify-between">
         <span className="label">{props.label}</span>
-        <span className={cx("num text-sm font-semibold", text)}>{props.display}</span>
+        <span className={cx("num text-value font-semibold", text)}>{props.display}</span>
       </div>
       <div className="relative mt-1 h-1.5 bg-ink-900">
         <div className={cx("absolute inset-y-0 left-0 transition-all duration-300", tone)} style={{ width: `${ratio * 100}%` }} />
         {props.warn != null && <div className="absolute inset-y-[-2px] w-px bg-amber/70" style={{ left: `${(props.warn / scale) * 100}%` }} />}
         <div className="absolute inset-y-[-2px] w-px bg-ask" style={{ left: `${(props.trip / scale) * 100}%` }} />
       </div>
-      {props.detail && <div className="num mt-0.5 text-2xs text-fg-faint">{props.detail}</div>}
+      {props.detail && <div className="num mt-0.5 text-read text-fg-faint">{props.detail}</div>}
     </div>
   );
 }
@@ -51,11 +51,11 @@ function OracleStop(props: { coin: GuardCoin; name: string }) {
         <span className="label shrink-0">Oracle-anchored stop</span>
         <PlacementBadge info={placementOfTask("guard-stop")} />
         {stop ? (
-          <span className="num text-xs text-amber">
+          <span className="num text-read text-amber">
             armed @ {fmtPx(stop.stop_px)} for the {stop.is_long ? "long" : "short"} {stop.manual ? "(yours)" : "(protective mode)"}
           </span>
         ) : (
-          <span className="text-2xs text-fg-faint">{position === 0 ? "Needs an open position on this market" : "Not armed"}</span>
+          <span className="text-read text-fg-faint">{position === 0 ? "Needs an open position on this market" : "Not armed"}</span>
         )}
         <span className="flex-1" />
         <div className="w-28">
@@ -70,7 +70,7 @@ function OracleStop(props: { coin: GuardCoin; name: string }) {
           </ActionButton>
         )}
       </div>
-      <div className="mt-0.5 text-2xs text-fg-faint">Fires only when the oracle price crosses the level, so a one-print squeeze of the last price in a thin weekend book cannot trigger it.</div>
+      <div className="mt-0.5 text-read text-fg-faint">Fires only when the oracle price crosses the level, so a one-print squeeze of the last price in a thin weekend book cannot trigger it.</div>
       <ErrorLine message={error} />
     </div>
   );
@@ -86,7 +86,7 @@ function PeerOracleLine(props: { coin: GuardCoin; config: GuardConfig }) {
   const near = config.cross_deployer && dev != null && Math.abs(dev) >= config.cross_deployer_trip_pct * 0.6;
   return (
     <div
-      className="num flex flex-wrap items-baseline gap-x-2 border-t border-line px-3 py-1.5 text-2xs text-fg-dim"
+      className="num flex flex-wrap items-baseline gap-x-2 border-t border-line px-3 py-1.5 text-read text-fg-dim"
       title="Cross-Deployer Oracle Guard: one deployer's oracle failing shows up as it moving away from the other deployers of the same asset. Listings quoted in another unit (unit mismatch) are never compared."
     >
       <span className="label">Deployer oracle</span>
@@ -123,7 +123,7 @@ function CoinCard(props: { coin: GuardCoin; config: GuardConfig }) {
   return (
     <div className={cx("panel", coin.status === "tripped" && "border-ask")}>
       <div className="flex items-center gap-2 border-b border-line px-3 py-2">
-        <span className="min-w-0 truncate text-sm font-bold text-fg" title={name !== coin.coin ? coin.coin : undefined}>
+        <span className="min-w-0 truncate text-value font-bold text-fg" title={name !== coin.coin ? coin.coin : undefined}>
           {name}
         </span>
         <span className={cx("chip", STATUS_TONE[coin.status])}>
@@ -132,7 +132,7 @@ function CoinCard(props: { coin: GuardCoin; config: GuardConfig }) {
         </span>
         {coin.reduce_only && <span className="chip border-ask/60 text-ask">reduce-only</span>}
         <span className="flex-1" />
-        {Number(coin.position) !== 0 && <span className="num text-2xs text-fg-dim">position {coin.position}</span>}
+        {Number(coin.position) !== 0 && <span className="num text-read text-fg-dim">position {coin.position}</span>}
         <ActionButton className="btn-ghost" onError={setError} onClick={() => post("/api/guard/drill", { coin: coin.coin })} title="Raise a test alert (does not touch orders)">
           Drill
         </ActionButton>
@@ -165,7 +165,7 @@ function CoinCard(props: { coin: GuardCoin; config: GuardConfig }) {
         />
       </div>
       <PeerOracleLine coin={coin} config={config} />
-      {coin.reasons.length > 0 && <div className="border-t border-ask/40 bg-ask/10 px-3 py-1.5 text-xs text-ask">{coin.reasons.join(" · ")}</div>}
+      {coin.reasons.length > 0 && <div className="border-t border-ask/40 bg-ask/10 px-3 py-1.5 text-read text-ask">{coin.reasons.join(" · ")}</div>}
       <OracleStop coin={coin} name={name} />
       {error && (
         <div className="px-3 pb-2">
@@ -355,11 +355,11 @@ export function GuardPanel() {
       <section className="panel flex w-[310px] shrink-0 flex-col">
         <div className="panel-hd">
           <span className="panel-title">HIP-3 Guard</span>
-          <span className="num min-w-0 truncate text-2xs text-fg-dim">{selectedName || "-"}</span>
+          <span className="num min-w-0 truncate text-read text-fg-dim">{selectedName || "-"}</span>
         </div>
         <div className="min-h-0 flex-1 space-y-3 overflow-y-auto p-3">
           <div>
-            <div className="mt-0.5 text-xs text-fg-dim">Watches oracle divergence, book depth and spread on the markets you add. On a trip the two switches below decide what happens to your orders there.</div>
+            <div className="mt-0.5 text-read text-fg-dim">Watches oracle divergence, book depth and spread on the markets you add. On a trip the two switches below decide what happens to your orders there.</div>
           </div>
           <ActionButton className="btn-lime w-full" disabled={!selected || watching} onError={setError} onClick={() => post("/api/guard/watch", { coin: selected, on: true })}>
             {watching ? `Watching ${selectedName}` : `Watch ${selectedName || "market"}`}
@@ -367,7 +367,7 @@ export function GuardPanel() {
           <div>
             <div className="mb-1 flex items-baseline justify-between">
               <span className="label">Protection profile</span>
-              {!active && <span className="text-2xs font-semibold uppercase tracking-wider text-amber">custom</span>}
+              {!active && <span className="text-caption font-semibold uppercase tracking-wider text-amber">custom</span>}
             </div>
             {/* each column at least as wide as its label (WEEKEND STRICT), the rest of the row shared */}
             <div className="seg-group w-full grid-cols-[repeat(3,minmax(max-content,1fr))]">
@@ -381,7 +381,7 @@ export function GuardPanel() {
                     title={weekendHint(profile, underneath, weekend)}
                     onClick={() => void applyProfile(profile.key)}
                     aria-pressed={on}
-                    className={cx("seg px-1 py-1 text-[10px]", on && "seg-on", underneath && "border-dashed border-ink-600")}
+                    className={cx("seg px-1 text-caption", on && "seg-on", underneath && "border-dashed border-ink-600")}
                   >
                     {profile.label}
                   </button>
@@ -392,10 +392,10 @@ export function GuardPanel() {
               // the weekend mode decides what is in force: say what, and why
               <div className="mt-1" data-weekend-in-force>
                 <WeekendCountdown />
-                <div className="text-2xs text-fg-faint">{inForceText(guard)}</div>
+                <div className="text-read text-fg-faint">{inForceText(guard)}</div>
               </div>
             ) : (
-              <div className="mt-1 text-2xs text-fg-faint">{active ? active.hint : "Custom thresholds are in force - pick a profile to go back to a preset."}</div>
+              <div className="mt-1 text-read text-fg-faint">{active ? active.hint : "Custom thresholds are in force - pick a profile to go back to a preset."}</div>
             )}
             {(extProfiles ?? []).length > 0 && (
               <div className="mt-1.5 flex flex-wrap gap-1">
@@ -403,7 +403,7 @@ export function GuardPanel() {
                   <button
                     key={`${preset.module}-${preset.name}`}
                     type="button"
-                    className="num max-w-full truncate border border-dashed border-line px-1.5 py-0.5 text-2xs font-semibold text-fg-dim transition-colors hover:text-fg"
+                    className="num max-w-full truncate border border-dashed border-line px-1.5 py-0.5 text-read font-semibold text-fg-dim transition-colors hover:text-fg"
                     title={`${preset.name} - extension preset (${preset.module ?? "local module"}): ${Object.entries(preset.config).map(([k, v]) => `${k} = ${v}`).join(", ")} - your switches are kept`}
                     onClick={() => {
                       const now = latest();
@@ -467,7 +467,7 @@ export function GuardPanel() {
             </ActionButton>
           </Disclosure>
           <ErrorLine message={error} />
-          <div className="num text-2xs text-fg-dim">Trips this session: {guard.trips}</div>
+          <div className="num text-read text-fg-dim">Trips this session: {guard.trips}</div>
         </div>
       </section>
       <div className="flex min-w-0 flex-1 flex-col gap-[6px]">

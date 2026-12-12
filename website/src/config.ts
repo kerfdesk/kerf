@@ -5,7 +5,7 @@ export const GITHUB_REPO_URL = "https://github.com/kerfdesk/kerf";
 export const RELEASES_URL = `${GITHUB_REPO_URL}/releases/latest`;
 /** owner/name, as `gh attestation verify --repo` wants it. */
 export const GITHUB_REPO_SLUG = GITHUB_REPO_URL.replace("https://github.com/", "");
-export const VERSION = "v1.2.2";
+export const VERSION = "v1.2.3";
 /** The interactive sandbox: the terminal's interface on a simulated market, a page of this site. */
 export const DEMO_PATH = "/demo";
 
@@ -15,8 +15,8 @@ export const repoFile = (path: string): string => `${GITHUB_REPO_URL}/blob/main/
 export const repoDir = (path: string): string => `${GITHUB_REPO_URL}/tree/main/${path}`;
 
 // Shown in the quick start: what this release is. It is written for one version and names it itself (no ${VERSION}),
-// so a new version has to rewrite it (tests/demo.test.mjs). What was and was not run with real orders: README, "What is and is not verified".
-export const RELEASE_STATUS = "v1.2.2 passed its acceptance run with real orders on Hyperliquid mainnet (2026-12-09, minimum sizes): an agent key the exchange has not approved is refused LIVE, a Chase Exit counts its fills, a Cash & Carry of UETH against the ETH perp counts its margin at the account's leverage, read from Hyperliquid, and its Funding Guard waits for both legs, a ladder of two GTC limits goes out as one request, and in the emergency drill FLATTEN ALL closed the open position. The run made 8 fills, cost under $0.05 and left no open order and no perp position. It passed on the fourth build of the day: two earlier runs did not pass in full, a third passed and was repeated after one more fix, in copy trading, which the run itself does not reach (one account) and tests on a local exchange check. The changelog has the record.";
+// so a new version has to rewrite it (tests/demo.test.mjs). What was and was not run with real orders: docs/verification.md, "What is and is not verified".
+export const RELEASE_STATUS = "v1.2.3 passed its acceptance run with real orders on Hyperliquid mainnet on 2026-12-11 (minimum sizes, about $0.23 in all, no HTTP 429 answer): agent proposals in LIVE, the 30 s expiry of ordinary orders, margin at the account's leverage and a two-leg Cash & Carry. An AI agent or a strategy can only propose an order, and nothing is sent until you confirm it on the desk (in LIVE never by itself). Before the run a release candidate held a 4-hour PAPER run on Linux with memory flat at 54 to 56 MB and 0 errors. The changelog has the record.";
 
 // Measured with `kerf bench` (three runs on a quiet machine, the median, v1.1.0); the fuzz total is that of v1.1.0 too.
 // The microsecond figures are the engine's own overhead, on top of the network and never instead of
@@ -37,7 +37,7 @@ export const METRICS = {
   crashCancelAllMs: 50,
   // The binary's size is not stated here. It is entered from the artifacts release.yml publishes, never from a local
   // build: binarySizeBytes (the file's bytes) and binarySizeMib (bytes / 2^20, one decimal; tests/calc.test.mjs).
-  rustTests: 2073, // FINAL: cargo test --workspace --locked of v1.2.2 (a debug build)
+  rustTests: 2450, // FINAL: cargo test --workspace --locked of v1.2.3 (a debug build on Windows)
   fuzzSteps: "37M+", // FINAL
   fuzzBudgetOverruns: 0,
   fuzzPanics: 0,
@@ -59,7 +59,7 @@ export interface MarketRates {
   assumedSpreadBps: number;
 }
 
-// Base-tier exchange fees from docs/api-spec.md, section 1.4, and the README fee table.
+// Base-tier exchange fees from docs/api-spec.md, section 1.4, and the fee table of docs/fees.md.
 const GROWTH: MarketRates = { takerBps: 0.9, makerBps: 0.3, kerfBuilderBps: 0.2, assumedSpreadBps: 1.0 };
 const STANDARD: MarketRates = { takerBps: 4.5, makerBps: 1.5, kerfBuilderBps: 0.5, assumedSpreadBps: 0.2 };
 // "Mixed" is half the volume on each of the two.
@@ -92,7 +92,7 @@ export const FEES = {
 
 /**
  * KERF's builder fee by the account's 14-day volume on Hyperliquid (Volume-Tiered VIP), as
- * crates/hl-core/src/builder.rs has it and the README's "Fees" states it. The calculator models the Standard tier only.
+ * crates/hl-core/src/builder.rs has it and docs/fees.md, "Fees", states it. The calculator models the Standard tier only.
  */
 export const VIP = {
   referralCode: "KERF",

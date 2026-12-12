@@ -11,6 +11,7 @@ import { fmtCompact } from "../../format";
 import { openSetupOn } from "../../setupTab";
 import { post, useStore } from "../../store";
 import { toast } from "../../toast";
+import { openConnectWizard } from "../../wizardStore";
 import type { OpenFolderAnswer } from "../../types";
 import { AccountsPanel } from "../AccountsPanel";
 import { LeverageButton } from "../MarketPanel";
@@ -19,13 +20,13 @@ import { SubAccountsBlock } from "../SubAccountsBlock";
 import { ActionButton, ConfirmDialog, EmptyState, ErrorLine } from "../ui";
 import { lockMainnet } from "./LiveStep";
 import { Block, CopyLine, Fold, GROUPS_GAP, Group, Note, StateWord, Switch, type TabProps } from "./shared";
-import { UnlockLiveDialog } from "./UnlockLiveDialog";
 
-/** The flags `kerf run` takes, as the README documents them. */
+/** The flags `kerf run` takes, as docs/commands.md documents them. */
 export const START_FLAGS: readonly { command: string; what: string }[] = [
   { command: "kerf run --network mainnet", what: "The network to start on (mainnet or testnet). Without it, the one you last chose in the desk." },
   { command: "kerf run --paper", what: "Start in PAPER, whatever the desk was in when it closed." },
   { command: "kerf run --allow-reference-feeds", what: "Also read the public market data of Binance, Bybit, OKX and Coinbase, read-only. The same as the switch in Feeds & MCP, and it wins over it." },
+  { command: "kerf run --allow-top-traders", what: "Also read Hyperliquid's public leaderboard file (stats-data.hyperliquid.xyz, about 39 MB an hour) for Top traders in X-Ray, read-only. The same as the switch in Feeds & MCP, and it wins over it." },
   { command: "kerf run --browser", what: "Show the desk in the system browser instead of its own window." },
   { command: "kerf run --headless", what: "Show nothing: no window and no browser. `kerf attach` opens one at any time (`--print` prints the sign-in link)." },
   { command: "kerf run --headless --api --paper", what: "A daemon for bots: the local automation API is on for this run, with no click in Setup (`--mcp-server` does the same for MCP). The tokens stay mandatory." },
@@ -36,7 +37,7 @@ function SavedAccounts() {
   if (!hello) return null;
   const site = hello.network === "mainnet" ? "https://app.hyperliquid.xyz" : "https://app.hyperliquid-testnet.xyz";
   return (
-    <Fold id="saved-accounts" title="Saved accounts and sub-accounts" hint="Switch, remove or add wallets, and find the sub-accounts of a master." aside={<span className="num text-xs font-semibold text-fg">{hello.accounts.length}</span>}>
+    <Fold id="saved-accounts" title="Saved accounts and sub-accounts" hint="Switch, remove or add wallets, and find the sub-accounts of a master." aside={<span className="num text-read font-semibold text-fg">{hello.accounts.length}</span>}>
       <AccountsPanel notice={false} />
       <SubAccountsBlock />
       <Note>
@@ -55,7 +56,7 @@ function RotateAgent(props: TabProps) {
   return (
     <Fold id="rotate-agent" title="Rotate the agent key" hint="Makes a new trade-only key and drops the old one. Approve the new key in step 2.">
       <div className="flex items-center gap-3">
-        <span className="min-w-0 flex-1 text-xs leading-snug text-fg-dim">Nothing may be running while the key is replaced. Orders KERF has resting stay on the exchange.</span>
+        <span className="min-w-0 flex-1 text-read leading-snug text-fg-dim">Nothing may be running while the key is replaced. Orders KERF has resting stay on the exchange.</span>
         <button type="button" className="btn shrink-0" disabled={!hello.agent} title={hello.agent ? "Replace the agent key" : "There is no agent key to rotate yet"} onClick={() => setAsking(true)}>
           Rotate agent key
         </button>
@@ -91,9 +92,9 @@ function FeeTier() {
   if (!hello) return null;
   const fees = hello.fees;
   return (
-    <Fold id="fee-tier" title="Fee tier in every estimate" hint="The taker and maker rates every estimate is priced with." aside={fees && <span className="num text-xs text-fg-dim">{`${fees.taker_bps.toFixed(2)} / ${fees.maker_bps.toFixed(2)} bps`}</span>}>
+    <Fold id="fee-tier" title="Fee tier in every estimate" hint="The taker and maker rates every estimate is priced with." aside={fees && <span className="num text-read text-fg-dim">{`${fees.taker_bps.toFixed(2)} / ${fees.maker_bps.toFixed(2)} bps`}</span>}>
       {fees ? (
-        <p className="text-xs text-fg-dim" data-testid="fee-tier">
+        <p className="text-read text-fg-dim" data-testid="fee-tier">
           Fees in every estimate:{" "}
           <span className="num text-fg">
             taker {fees.taker_bps.toFixed(2)} / maker {fees.maker_bps.toFixed(2)} bps
@@ -115,7 +116,7 @@ function KeyStorage() {
   return (
     <Fold id="key-storage" title="Where the agent key is stored" hint="Where the trade-only key is kept, and whether it is encrypted.">
       {hello.agent && hello.agent_key_store ? (
-        <p className="text-xs text-fg-dim" data-testid="agent-key-store">
+        <p className="text-read text-fg-dim" data-testid="agent-key-store">
           Key kept in: <span className={hello.agent_key_encrypted ? "text-fg" : "text-amber"}>{hello.agent_key_store}</span>
           {!hello.agent_key_encrypted && " - set a credential store or KERF_VAULT_PASSWORD and restart to encrypt it"}
         </p>
@@ -142,7 +143,7 @@ function Leverage() {
       ) : (
         <div className="flex items-center gap-3">
           <LeverageButton coin={selected.coin} view={selected.leverage} live={live} />
-          <span className="min-w-0 flex-1 text-xs text-fg-dim">Leverage and cross or isolated margin. {live && !sandbox ? "Updates leverage on Hyperliquid for this market." : "Simulated in this paper session."}</span>
+          <span className="min-w-0 flex-1 text-read text-fg-dim">Leverage and cross or isolated margin. {live && !sandbox ? "Updates leverage on Hyperliquid for this market." : "Simulated in this paper session."}</span>
         </div>
       )}
     </Fold>
@@ -151,7 +152,6 @@ function Leverage() {
 
 function MainnetLock() {
   const hello = useStore((s) => s.hello);
-  const [unlocking, setUnlocking] = useState(false);
   const [error, setError] = useState("");
   if (!hello) return null;
   const open = hello.allow_mainnet_live === true;
@@ -176,7 +176,8 @@ function MainnetLock() {
             onChange={(next) => {
               setError("");
               if (next) {
-                if (!blockInSandbox("unlock")) setUnlocking(true);
+                // the same last check as Go LIVE, with the lock alone: the desk stays in PAPER
+                if (!blockInSandbox("unlock")) openConnectWizard("live", { goLive: false });
               }
               else
                 lockMainnet().then(
@@ -198,7 +199,6 @@ function MainnetLock() {
     >
       {blocked && <Note>{blocked}</Note>}
       <ErrorLine message={error} />
-      {unlocking && <UnlockLiveDialog goLive={false} onClose={() => setUnlocking(false)} />}
     </Block>
   );
 }
@@ -210,7 +210,7 @@ function StartFlags() {
         {START_FLAGS.map((flag) => (
           <li key={flag.command} className="grid grid-cols-[minmax(0,1fr)_minmax(0,1.1fr)] items-center gap-3">
             <CopyLine text={flag.command} what="command" mark="flag" />
-            <span className="text-xs leading-snug text-fg-dim">{flag.what}</span>
+            <span className="text-read leading-snug text-fg-dim">{flag.what}</span>
           </li>
         ))}
       </ul>
@@ -228,7 +228,7 @@ function ApiTokens() {
         <button type="button" className="btn" onClick={() => openSetupOn("feeds", "mcp")}>
           MCP server token
         </button>
-        <span className="min-w-0 flex-1 text-xs text-fg-dim">A token is shown, copied or rotated there. This tab holds none.</span>
+        <span className="min-w-0 flex-1 text-read text-fg-dim">A token is shown, copied or rotated there. This tab holds none.</span>
       </div>
     </Fold>
   );
@@ -240,7 +240,7 @@ function ConfigFolder() {
   if (!hello) return null;
   return (
     <Fold id="config-folder" title="Config file and diagnostics" hint="Where the settings file is, and a report with no keys or balances for a bug ticket.">
-      <div className="num break-all rounded-ctl border border-line-strong bg-input px-2.5 py-1.5 text-xs text-fg-strong" title="The config file this desk reads and writes" data-config-path>
+      <div className="num break-all rounded-ctl border border-line-strong bg-input px-2.5 py-1.5 text-read text-fg-strong" title="The config file this desk reads and writes" data-config-path>
         {hello.config_path}
       </div>
       <div className="flex flex-wrap items-center gap-2">
@@ -267,7 +267,7 @@ function ConfigFolder() {
 export function AccountAdvanced(props: TabProps) {
   return (
     <div className={GROUPS_GAP} data-account-advanced>
-      <div className="flex items-center gap-3 border-t border-line pt-6 text-2xs font-semibold uppercase tracking-[0.2em] text-fg-dim" data-advanced-divider>
+      <div className="flex items-center gap-3 border-t border-line pt-6 text-caption font-semibold uppercase tracking-[0.2em] text-fg-dim" data-advanced-divider>
         Advanced settings
       </div>
       <Group id="accounts-keys" title="Accounts & Keys" hint="Wallets, the agent key and where it lives.">

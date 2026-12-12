@@ -6,6 +6,8 @@
 import { createContext, useContext, useEffect, useState, type ReactNode } from "react";
 import { createPortal } from "react-dom";
 import { cx } from "../../format";
+import { firstOrderHint } from "../../notices";
+import { useStore } from "../../store";
 import { ActionButton, ErrorLine, ExecNote } from "../ui";
 
 /** The box in the foot of the ticket that holds the action (null: no ticket around, the action stands where the form drew it). */
@@ -37,6 +39,8 @@ export function TicketAction(props: {
   before?: ReactNode;
   /** the line of where the order goes stays under the reason (the forms whose line says what the order does: a trigger, a grid) */
   keepNote?: boolean;
+  /** the default form of the ticket (the Smart Maker): until the session has an order, its line says what pressing the button does */
+  firstOrder?: boolean;
   className?: string;
   children: ReactNode;
 }) {
@@ -45,6 +49,10 @@ export function TicketAction(props: {
   // an answer is about the form as it stood: gone when the side or the reason changes
   useEffect(() => setAnswer(""), [props.side, props.reason]);
   const off = props.reason !== null || props.locked === true;
+  // until the session has an order, the line under the button says what pressing it does (a form with a line of its own keeps it)
+  const orders = useStore((s) => (s.state ? (s.state.exec_log_total ?? s.state.exec_log?.length ?? null) : null));
+  const sandbox = useStore((s) => s.hello?.sandbox === true);
+  const hint = props.firstOrder && !props.before ? firstOrderHint(props.paper, sandbox, orders) : "";
   const body = (
     <div data-ticket-action className="space-y-1">
       {/* keyed by the side: the button is the colour of its side from its first frame, never a green that fades to red */}
@@ -60,6 +68,15 @@ export function TicketAction(props: {
           props.onError?.(message);
         }}
         onClick={props.onClick}
+        // the words say it is on its way; the label it replaces stays in the box (unseen) so the button keeps its size and nothing under it moves
+        busyLabel={
+          <span className="relative inline-grid" data-busy-label>
+            <span className="invisible col-start-1 row-start-1" aria-hidden="true">
+              {props.children}
+            </span>
+            <span className="col-start-1 row-start-1 flex items-center justify-center">Sending...</span>
+          </span>
+        }
       >
         {props.children}
       </ActionButton>
@@ -67,13 +84,19 @@ export function TicketAction(props: {
       {/* one line, always there: the reason or where the order goes, so the button never moves when the reason comes or goes */}
       <div className="flex min-h-[16px] flex-col items-center justify-center gap-0.5" data-ticket-line>
         {props.reason !== null && (
-          <div className="text-center text-2xs leading-4 text-amber" data-ticket-refusal role="status">
+          <div className="text-center text-read leading-4 text-amber" data-ticket-refusal role="status">
             {props.reason}
           </div>
         )}
         {(props.reason === null || props.keepNote) && (
           <div className="w-full">
-            <ExecNote paper={props.paper} before={props.before} />
+            {hint ? (
+              <div className="text-center text-read text-fg-dim" data-ticket-first-hint>
+                {hint}
+              </div>
+            ) : (
+              <ExecNote paper={props.paper} before={props.before} />
+            )}
           </div>
         )}
       </div>

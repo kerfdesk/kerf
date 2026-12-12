@@ -9,7 +9,8 @@ import { createCell } from "../prefs";
 import { crossLiquidationText, DEFAULT_SHOCKS_TEXT, marginSourceText, parseShocks, stressBody, stressRows } from "../stress";
 import { post, useStore } from "../store";
 import type { StressAnswer } from "../types";
-import { ActionButton, EmptyState, ErrorLine } from "./ui";
+import { ScrollFadeBox } from "./ScrollFade";
+import { ActionButton, EmptyState, ErrorLine, useWidth } from "./ui";
 
 interface StressForm {
   shocks: string;
@@ -21,6 +22,9 @@ interface StressForm {
 // kept here, not in the panel: the last answer survives a switch to another tab of the bottom panel
 const form = createCell<StressForm>({ shocks: "", answer: null, at: 0 });
 const patch = (change: Partial<StressForm>) => form.set({ ...form.get(), ...change });
+
+/** A panel narrower than this (px) draws the stress table without the two figures the ratio is made of. */
+const NARROW_BELOW_PX = 900;
 
 export function StressPanel() {
   const f = form.use();
@@ -43,14 +47,18 @@ export function StressPanel() {
   }, []);
 
   const answer = f.answer;
+  // a panel of a workspace is narrow (about 660 px at 1366): the table then keeps what the answer is read from (the move, the P&L, the account after
+  // it, the ratio and what it liquidates) and leaves out the two figures the ratio is made of (the cross equity and maintenance, in the tooltip of Ratio)
+  const [boxRef, boxWidth] = useWidth<HTMLDivElement>(1000);
+  const narrow = boxWidth < NARROW_BELOW_PX;
   const rows = answer ? stressRows(answer, (coin) => nameOf(coin, markets)) : [];
   const cross = answer ? crossLiquidationText(answer) : null;
   return (
-    <div className="flex h-full min-h-0 flex-col gap-1.5 p-2" data-stress>
+    <div ref={boxRef} className="flex h-full min-h-0 flex-col gap-1.5 p-2" data-stress={narrow ? "narrow" : ""}>
       <div className="flex shrink-0 items-center gap-2">
         <span className="label shrink-0">Moves</span>
         <input
-          className={cx("field w-[230px] py-0.5 text-xs", parsed.problem && "field-bad")}
+          className={cx("field field-sm w-[230px] text-read", parsed.problem && "field-bad")}
           value={f.shocks}
           placeholder={DEFAULT_SHOCKS_TEXT}
           aria-label="Stress test moves in percent"
@@ -58,17 +66,17 @@ export function StressPanel() {
           onChange={(event) => patch({ shocks: event.target.value })}
           onKeyDown={(event) => event.key === "Enter" && void run().then(() => setError(""), (e: Error) => setError(e.message))}
         />
-        <ActionButton className="btn-strong px-2 py-0.5 text-2xs" blocked={parsed.problem} onError={setError} onClick={run}>
+        <ActionButton className="btn-sm btn-strong px-2 text-read" blocked={parsed.problem} onError={setError} onClick={run}>
           Run
         </ActionButton>
-        <span className="min-w-0 flex-1 truncate text-2xs text-fg-faint" title="Every mark moves by the same percent. Maintenance margin is half of the initial margin at the market's maximum leverage.">
+        <span className="min-w-0 flex-1 truncate text-read text-fg-faint" title="Every mark moves by the same percent. Maintenance margin is half of the initial margin at the market's maximum leverage.">
           {answer ? `Account ${fmtUsd(answer.account_value_usd)} · as of ${fmtClock(f.at)}` : "Every perp mark moves by the same percent."}
         </span>
       </div>
       {error && <ErrorLine message={error} />}
       {answer ? (
         <div className="flex min-h-0 flex-1 gap-3">
-          <div className="min-w-0 flex-1 overflow-auto">
+          <ScrollFadeBox className="min-w-0 flex-1 overflow-auto">
             <table className="w-full">
               <thead>
                 <tr>
@@ -81,13 +89,17 @@ export function StressPanel() {
                   <th className="th text-right" title="The whole account after the move: cross equity plus what the isolated positions keep.">
                     Account after
                   </th>
-                  <th className="th text-right" title="The equity the cross positions share after the move.">
-                    Cross equity
-                  </th>
-                  <th className="th text-right" title="Maintenance margin of the cross positions after the move.">
-                    Cross maint.
-                  </th>
-                  <th className="th text-right" title="Maintenance over equity. 100% or more is liquidation.">
+                  {!narrow && (
+                    <>
+                      <th className="th text-right" title="The equity the cross positions share after the move.">
+                        Cross equity
+                      </th>
+                      <th className="th text-right" title="Maintenance margin of the cross positions after the move.">
+                        Cross maint.
+                      </th>
+                    </>
+                  )}
+                  <th className="th text-right" title={narrow ? "Maintenance over equity of the cross positions after the move. 100% or more is liquidation. A wider panel also shows the two figures it is made of." : "Maintenance over equity. 100% or more is liquidation."}>
                     Ratio
                   </th>
                   <th className="th" title="What the move liquidates.">
@@ -101,31 +113,35 @@ export function StressPanel() {
                     <td className={cx("td font-semibold", row.liquidated ? "text-ask" : "text-fg-strong")}>{row.label}</td>
                     <td className={cx("td text-right", row.pnl > 0 ? "text-bid" : row.pnl < 0 ? "text-ask" : "text-fg-dim")}>{row.pnlText}</td>
                     <td className="td text-right">{row.accountAfter}</td>
-                    <td className="td text-right">{row.crossEquity}</td>
-                    <td className="td text-right">{row.crossMaintenance}</td>
+                    {!narrow && (
+                      <>
+                        <td className="td text-right">{row.crossEquity}</td>
+                        <td className="td text-right">{row.crossMaintenance}</td>
+                      </>
+                    )}
                     <td className={cx("td text-right", row.liquidated && "text-ask")}>{row.ratio}</td>
-                    <td className={cx("td font-sans text-2xs font-bold uppercase tracking-wider", row.liquidated ? "text-ask" : "text-fg-faint")}>{row.liquidated ? row.status : "no"}</td>
+                    <td className={cx("td font-sans text-caption font-bold uppercase tracking-wider", row.liquidated ? "text-ask" : "text-fg-faint")}>{row.liquidated ? row.status : "no"}</td>
                   </tr>
                 ))}
               </tbody>
             </table>
-          </div>
-          <div className="w-[250px] shrink-0 space-y-1.5 overflow-y-auto border-l border-line pl-3 text-xs">
+          </ScrollFadeBox>
+          <div className={cx("shrink-0 space-y-1.5 overflow-y-auto border-l border-line pl-3 text-read", narrow ? "w-[200px]" : "w-[250px]")}>
             <div className="flex items-baseline justify-between gap-2" title={cross?.title}>
               <span className="label">Cross liquidated at</span>
               <span className="num font-semibold text-fg">{cross?.text}</span>
             </div>
-            <div className="text-2xs leading-snug text-fg-faint">Maintenance margin: {answer.maintenance_rule}.</div>
+            <div className="text-read leading-snug text-fg-faint">Maintenance margin: {answer.maintenance_rule}.</div>
             {answer.positions.length === 0 ? (
-              <div className="text-2xs text-fg-faint">No perp positions, so the moves change nothing.</div>
+              <div className="text-read text-fg-faint">No perp positions, so the moves change nothing.</div>
             ) : (
               answer.positions.map((position) => (
                 <div key={position.coin} className="border-t border-line/50 pt-1 first:border-t-0" title={`${position.name}: maximum leverage ${position.max_leverage}x`}>
                   <div className="flex items-baseline justify-between gap-2">
                     <span className="num min-w-0 truncate font-semibold text-fg">{position.name}</span>
-                    <span className="text-2xs font-bold uppercase tracking-wider text-fg-dim">{position.cross ? "cross" : "isolated"}</span>
+                    <span className="text-caption font-bold uppercase tracking-wider text-fg-dim">{position.cross ? "cross" : "isolated"}</span>
                   </div>
-                  <div className="num text-2xs text-fg-faint">{marginSourceText(position)}</div>
+                  <div className="num text-read text-fg-faint">{marginSourceText(position)}</div>
                 </div>
               ))
             )}

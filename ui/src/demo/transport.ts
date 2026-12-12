@@ -17,6 +17,10 @@ export interface SandboxOptions {
   wow?: boolean;
   /** the preset `Simulated account` is bound from the start (the public demo's default, ./wow.ts `presetAccountWanted`) */
   account?: boolean;
+  /** `false`: the core is one of 1.2.2, which has no theme file (`?theme=0`) */
+  theme?: boolean;
+  /** the market the desk opens on (`?coin=BTC`); see ./install.ts for what the address decides */
+  coin?: string;
 }
 
 export interface SandboxRequest {
@@ -63,6 +67,21 @@ export interface Sandbox {
   stuckExit(spec: { coin: string; what?: "Chase Exit" | "Chase + IOC" | "reduce-only close"; auto?: boolean; why?: string } | null): unknown;
   /** v1.2.0 test hook: spot in the virtual wallet that no Cash & Carry pair opened (`giveSpot("HYPE", 0.0252)`). */
   giveSpot(coin: string, sz: number): void;
+  /**
+   * v1.2.3 test hook: the core pushes this `theme` message as it is, whatever it says (a file edited by hand: the last good theme with its problems,
+   * a value a hostile file would carry). The simulated core's own theme is not changed.
+   */
+  theme(message: Record<string, unknown>): void;
+  /**
+   * v1.2.3 test hook: the fake agent proposes an order, as the MCP tool `propose_order` does on the real desk (the same checks and the same
+   * refusals, thrown as `<code>: <words>`; with Auto-confirm in PAPER on it is confirmed at once). Answers the proposal's row.
+   */
+  propose(spec: { coin: string; side: "buy" | "sell"; size_usd: number; method?: "smart_maker" | "limit" | "chase_exit"; limit_price?: number; stop_price?: number; reason?: string; ttl_seconds?: number; client?: string }): unknown;
+  /**
+   * v1.2.3 test hook: the fake agent proposes a theme or a layout, as the MCP tools `propose_theme` / `propose_layout` do on the real desk (the same checks and
+   * refusals, thrown as `<code>: <words>`). `args` are the tool's arguments (`theme` or `layout`, `name`, `reason`, `ttl_seconds`); answers the agent's row.
+   */
+  proposeLook(kind: "theme" | "layout", args: Record<string, unknown>, client?: string | null): unknown;
 }
 
 /** The bytes of a request's body that is not JSON: a file the page sends as it is. */
@@ -99,6 +118,9 @@ export function createSandbox(options: SandboxOptions = {}): Sandbox {
     rtt: (options) => (desk ?? starting()).setRtt(options),
     stuckExit: (spec) => (desk ?? starting()).setStuckExit(spec),
     giveSpot: (coin, sz) => (desk ?? starting()).giveSpot(coin, sz),
+    theme: (message) => (desk ?? starting()).pushTheme(message),
+    propose: (spec) => (desk ?? starting()).propose(spec),
+    proposeLook: (kind, args, client) => (desk ?? starting()).proposeLook(kind, args, client),
     run: (ticks) => {
       for (let i = 0; i < ticks && desk && !desk.stopped; i += 1) desk.tick();
     },
@@ -115,7 +137,7 @@ export function createSandbox(options: SandboxOptions = {}): Sandbox {
           visit += 1;
           // a fixed seed gives the same market on every connection; without one each visit differs
           const seed = options.seed ?? (Math.floor(Date.now() / 1000) ^ (visit * 2_654_435_761)) >>> 0;
-          const core = new DemoDesk({ seed, now: Date.now(), bots: options.bots, account: options.account });
+          const core = new DemoDesk({ seed, now: Date.now(), bots: options.bots, account: options.account, theme: options.theme, coin: options.coin });
           desk = core;
           // the wow start's box goes on the chart before the page opens one (the chart reads its drawings when it is made)
           if (options.wow) {
@@ -208,14 +230,14 @@ export function createSandbox(options: SandboxOptions = {}): Sandbox {
   }
 
   /** `/mcp`: the simulated MCP endpoint. POST only, like the real one; a body that is not JSON is a parse error. */
-  function mcp(method: string, rawBody: unknown, headers?: HeadersInit): { status: number; json(): Promise<unknown> } {
+  function mcp(method: string, rawBody: unknown, headers?: HeadersInit): { status: number; json(): Promise<unknown>; headers: { get(name: string): string | null } } {
     let message: unknown = null;
-    let answer: { status: number; body: unknown };
+    let answer: { status: number; body: unknown; session?: string };
     if (method !== "POST") answer = { status: 405, body: { jsonrpc: "2.0", id: null, error: { code: -32001, message: "this MCP server answers POST only: it never opens a stream of its own" } } };
     else {
       try {
         message = typeof rawBody === "string" ? JSON.parse(rawBody) : null;
-        answer = desk ? desk.mcpRpc(message) : { status: 503, body: { jsonrpc: "2.0", id: null, error: { code: -32001, message: "the simulated engine is starting" } } };
+        answer = desk ? desk.mcpRpc(message, new Headers(headers).get("mcp-session-id")) : { status: 503, body: { jsonrpc: "2.0", id: null, error: { code: -32001, message: "the simulated engine is starting" } } };
       } catch {
         answer = { status: 400, body: { jsonrpc: "2.0", id: null, error: { code: -32700, message: "not JSON" } } };
       }
@@ -223,7 +245,9 @@ export function createSandbox(options: SandboxOptions = {}): Sandbox {
     const failed = (answer.body as { error?: { message?: string } } | null)?.error;
     sandbox.requests.push({ method, path: "/mcp", body: message, ok: !failed, error: failed?.message, headers: Object.fromEntries(new Headers(headers).entries()) });
     if (sandbox.requests.length > 400) sandbox.requests.shift();
-    return { status: answer.status, json: () => Promise.resolve(answer.body) };
+    // the session id of an initialize is the `Mcp-Session-Id` header of the real transport
+    const given = answer.session ?? null;
+    return { status: answer.status, json: () => Promise.resolve(answer.body), headers: { get: (name: string) => (name.toLowerCase() === "mcp-session-id" ? given : null) } };
   }
 
   function respond(method: string, path: string, body: unknown, raw?: Uint8Array) {

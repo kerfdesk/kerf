@@ -82,6 +82,16 @@ pub(crate) fn scale() -> u64 {
         .max(1)
 }
 
+/// The episode a run of the bracket fuzzers starts at (`FUZZ_FIRST_EPISODE`): the seeds are a
+/// bijection of the episode number, so `FUZZ_SCALE=200 FUZZ_FIRST_EPISODE=6000` is the second
+/// fifth of a `FUZZ_SCALE=1000` run and the five can run side by side.
+pub(crate) fn first_episode() -> u64 {
+    std::env::var("FUZZ_FIRST_EPISODE")
+        .ok()
+        .and_then(|v| v.parse().ok())
+        .unwrap_or(0)
+}
+
 /// The episode to trace (`FUZZ_REPLAY`, hex seed), if any.
 pub(crate) fn trace_seed() -> Option<u64> {
     std::env::var("FUZZ_REPLAY")
@@ -3358,7 +3368,8 @@ fn run_bracket(
 ) -> (Violations, u64, String) {
     let mut all = Violations::default();
     let mut total = 0;
-    for e in 0..episodes {
+    let first = first_episode();
+    for e in first..first + episodes {
         let seed = seed0 ^ (e.wrapping_mul(0x9E37_79B9_7F4A_7C15));
         let mut sim = BracketSim::new(seed, timing, faults);
         for i in 0..steps {
@@ -3398,6 +3409,34 @@ fn fuzz_bracket_faults() {
     println!("{rep}");
     assert!(steps >= 30_000 * scale(), "{steps}");
     assert_clean(&v, &rep);
+}
+
+/// One episode of `fuzz_bracket_faults` by its seed, as a plain test: any violation fails it.
+fn replay_bracket_faults(seed: u64) {
+    let mut sim = BracketSim::new(seed, StreamTiming::Racy, BRACKET_FAULTS);
+    for i in 0..1_000 {
+        sim.step();
+        if i % 500 == 499 {
+            sim.settle_and_check();
+        }
+    }
+    sim.settle_and_check();
+    let rep = sim.v.report(&sim.tag, 1_000, 1, "");
+    assert_clean(&sim.v, &rep);
+}
+
+/// A take-profit left on the exchange after the position was gone (found at `FUZZ_SCALE=1000`):
+/// a cancel that overtook its placement said "never placed" after the second cancel got no answer.
+#[test]
+fn bracket_seed_1c23f74e2fb15321_leaves_no_take_profit_behind() {
+    replay_bracket_faults(0x1c23_f74e_2fb1_5321);
+}
+
+/// A second stop, 100 times the position, left next to the real one: the placement's answer was
+/// lost, and the cancel that had overtaken it said "never placed" (found at `FUZZ_SCALE=1000`).
+#[test]
+fn bracket_seed_2fb926614bbf9db8_leaves_one_stop_of_the_position_size() {
+    replay_bracket_faults(0x2fb9_2661_4bbf_9db8);
 }
 
 #[test]

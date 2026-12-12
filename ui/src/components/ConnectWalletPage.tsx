@@ -46,11 +46,11 @@ export function ConnectWalletPage() {
 
   let body;
   if (!hello || !facts) {
-    body = <p className="text-sm text-fg-dim">{link === "closed" ? "KERF is not running. Start it again, then press Connect Wallet in its window." : "Connecting to KERF..."}</p>;
+    body = <p className="text-value text-fg-dim">{link === "closed" ? "KERF is not running. Start it again, then press Connect Wallet in its window." : "Connecting to KERF..."}</p>;
   } else if (sandbox) {
     body = (
       <div className="space-y-4" data-demo-lock-page>
-        <p className="text-sm leading-relaxed text-fg">{DEMO_LOCK_TEXT}</p>
+        <p className="text-value leading-relaxed text-fg">{DEMO_LOCK_TEXT}</p>
         <ExternalButton url={downloadUrl(hello)} title="The latest KERF release: the native binary, with your own wallet" className="btn-lime">
           Download KERF
         </ExternalButton>
@@ -60,15 +60,15 @@ export function ConnectWalletPage() {
     body = (
       <>
         <div className="flex items-center gap-4">
-          <span className="flex h-12 w-12 shrink-0 items-center justify-center rounded-full border border-bid/50 bg-bid/[0.14] text-xl font-bold text-bid" aria-hidden>
+          <span className="flex h-12 w-12 shrink-0 items-center justify-center rounded-full border border-bid/50 bg-bid/[0.14] text-hero font-bold text-bid" aria-hidden>
             ✓
           </span>
           <div className="min-w-0">
             <div data-connect-done>
-              <p className="text-lg font-semibold leading-snug text-fg-strong">{CONNECT_DONE_TITLE}</p>
-              <p className="mt-0.5 text-sm font-semibold leading-snug text-fg">{CONNECT_DONE_NEXT}</p>
+              <p className="text-hero-sm font-semibold leading-snug text-fg-strong">{CONNECT_DONE_TITLE}</p>
+              <p className="mt-0.5 text-value font-semibold leading-snug text-fg">{CONNECT_DONE_NEXT}</p>
             </div>
-            <p className="mt-1 text-sm leading-snug text-fg-dim">
+            <p className="mt-1 text-value leading-snug text-fg-dim">
               The account, the trading agent and the builder fee are set up on {hello.network}. Your private key stayed in your wallet.
             </p>
           </div>
@@ -85,13 +85,13 @@ export function ConnectWalletPage() {
   } else {
     body = (
       <>
-        <p className="text-sm leading-relaxed text-fg-dim">
+        <p className="text-value leading-relaxed text-fg-dim">
           Connect your wallet and approve {facts.builder.active ? "two things" : "one thing"}, in this order. Your private key never leaves your wallet.
         </p>
         <SignatureCard facts={facts} run={run} asking={false} started={flow.running || steps !== null} connected={false} />
         {failure && failedLabel && <WizProblem problem={humanProblem(failureMessage(failure))} />}
         <ActionButton
-          className="btn-lime w-full py-3 text-sm"
+          className="btn-lime w-full text-value"
           onError={setError}
           busyLabel="Working..."
           onClick={flow.run}
@@ -112,8 +112,8 @@ export function ConnectWalletPage() {
           <div className="modal-hd">
             <KerfMark size={26} className="shrink-0" />
             <div className="min-w-0 flex-1 leading-tight">
-              <div className="text-[15px] font-extrabold tracking-[0.28em] text-fg">KERF</div>
-              <div className="text-2xs font-medium uppercase tracking-[0.16em] text-fg-dim">Connect wallet</div>
+              <div className="text-hero-sm font-extrabold tracking-[0.28em] text-fg">KERF</div>
+              <div className="text-caption font-medium uppercase tracking-[0.16em] text-fg-dim">Connect wallet</div>
             </div>
             {hello && <NetworkBadge network={hello.network} />}
           </div>

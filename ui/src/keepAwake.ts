@@ -5,7 +5,7 @@
 
 import type { KeepAwake } from "./types";
 
-export const SANDBOX_AWAKE = "not available in the browser sandbox";
+export const SANDBOX_AWAKE = "not available in the browser";
 
 export interface AwakeChip {
   label: string;

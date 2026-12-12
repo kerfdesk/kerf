@@ -12,8 +12,8 @@ export type BannerTone = "warn" | "danger" | "note";
 /** The frame of each tone. Danger is the red tint of the palette with level-1 text: the sentence is read, the glyph says what kind it is. */
 export const BANNER_FRAME: Record<BannerTone, string> = {
   warn: "banner-warn",
-  danger: "flex shrink-0 flex-wrap items-center justify-center gap-x-3 gap-y-1 border-b border-ask/60 bg-ask/15 px-3 py-1.5 font-sans text-xs font-medium text-fg",
-  note: "flex shrink-0 flex-wrap items-center justify-center gap-x-2 gap-y-0.5 border-b border-line bg-ink-900 px-3 py-1 font-sans text-2xs text-fg-dim",
+  danger: "flex shrink-0 flex-wrap items-center justify-center gap-x-3 gap-y-1 border-b border-ask/60 bg-ask/15 px-3 py-1 font-sans text-read font-medium text-fg",
+  note: "flex shrink-0 flex-wrap items-center justify-center gap-x-2 gap-y-0.5 border-b border-line bg-ink-900 px-3 py-1 font-sans text-read text-fg-dim",
 };
 
 /** The glyph's colour on each frame. */

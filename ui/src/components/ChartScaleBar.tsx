@@ -53,8 +53,11 @@ export function scaleBarRoom(paneHeight: number): number {
   return Math.floor(paneHeight * BOTTOM_MARGIN) - 6;
 }
 
-/** The two shapes of the bar: four icons in two rows of two, or in one row where the room under the price area is too short for two. */
-export const SCALE_BAR_GRID_ROOM = 46;
+/**
+ * The two shapes of the bar: four icons in two rows of two, each button 24 px high (the least a click may land on: the bar was 24 px for the two rows, 12 px a button), or in one
+ * row where the room under the price area is too short for two rows of 24 px and their frame. A button of the row is 13 px wide, as high as the bar: the price axis column is 66 px wide.
+ */
+export const SCALE_BAR_GRID_ROOM = 52;
 
 /**
  * The four buttons (Auto, Fit, Reset, Lock) in the price axis column, in the free stretch at the foot of the main pane: the axis
@@ -74,7 +77,7 @@ export function ChartScaleBar(props: { nav: NavSnapshot | null; bottom: number; 
       aria-pressed={pressed}
       aria-label={label}
       title={title}
-      className={cx("seg inline-flex items-center justify-center px-0 py-0 text-2xs leading-[14px]", grid ? "h-[18px] w-[28px]" : "h-[18px] w-[13px]", pressed && "seg-on")}
+      className={cx("seg inline-flex items-center justify-center px-0 text-caption leading-[14px]", grid ? "h-6 w-[28px]" : "w-[13px]", pressed && "seg-on")}
       onMouseDown={(event) => event.stopPropagation()}
       onClick={() => props.onCommand(command)}
     >
@@ -83,7 +86,7 @@ export function ChartScaleBar(props: { nav: NavSnapshot | null; bottom: number; 
   );
   return (
     <div className="pointer-events-none absolute right-0 z-[3] flex justify-center" style={{ bottom: props.bottom, width: GUTTER }} data-chart-scalebar-box>
-      <span className={cx("seg-group pointer-events-auto bg-ink-850/90", grid ? "grid-cols-2" : "grid-flow-col")} data-chart-scalebar={grid ? "grid" : "row"} role="group" aria-label="Chart scale">
+      <span className={cx("seg-group seg-group-sm pointer-events-auto bg-ink-850/90", grid ? "grid-cols-2" : "grid-flow-col")} data-chart-scalebar={grid ? "grid" : "row"} role="group" aria-label="Chart scale">
         {button("auto", "Auto", "auto", AUTO_TITLE, nav?.auto ?? true)}
         {button("fit", "Fit", "fit", FIT_TITLE)}
         {button("reset", "Reset", "reset", resetTitle(resetKey))}
@@ -144,10 +147,10 @@ function Gesture(props: { children: ReactNode; text: string }) {
 export function ChartHint(props: { onClose: () => void }) {
   return (
     <div className="pointer-events-none absolute left-1/2 top-1/2 z-[5] -translate-x-1/2 -translate-y-1/2" data-chart-hint>
-      <div className="pointer-events-none w-[300px] max-w-[calc(100vw-16px)] rounded-[3px] border border-ink-600 bg-ink-850/95 px-2.5 py-1.5 text-2xs leading-[15px] text-fg-dim shadow-[0_8px_22px_rgba(0,0,0,0.55)]">
+      <div className="pointer-events-none w-[300px] max-w-[calc(100vw-16px)] rounded-[3px] border border-ink-600 bg-ink-850/95 px-2.5 py-1.5 text-read leading-[15px] text-fg-dim shadow-[0_8px_22px_rgba(var(--k-shadow),0.55)]">
         <div className="mb-1 flex items-center justify-between gap-2">
           <span className="font-semibold text-fg">Moving the chart</span>
-          <button type="button" data-chart-hint-ok className="btn pointer-events-auto px-2 py-0 text-2xs" onMouseDown={(event) => event.stopPropagation()} onClick={props.onClose}>
+          <button type="button" data-chart-hint-ok className="btn btn-sm pointer-events-auto px-2 text-read" onMouseDown={(event) => event.stopPropagation()} onClick={props.onClose}>
             Got it
           </button>
         </div>

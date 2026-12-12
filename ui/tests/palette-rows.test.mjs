@@ -8,6 +8,7 @@ import { arrange, buildCommands, marketEntries, score } from "../src/commands.ts
 import { FLOW_VIEWS } from "../src/flow.ts";
 import { ACTIONS, defaultBindings, withBinding } from "../src/hotkeyCatalog.ts";
 import { SETUP_CONTROLS, SETUP_TABS } from "../src/setupSearch.ts";
+import { allowed, modeLine, slownessNode } from "./timed.mjs";
 
 const state = (extra = {}) => ({
   popout: null,
@@ -267,7 +268,9 @@ test("search: the exact ticker comes first among the markets; the exact ticker b
   assert.equal(arrange(all, "bct", [])[0].id, "market:BTC", "a transposed ticker");
 });
 
-test("search over a full market list is instant: a few thousand rows rank in a few milliseconds", () => {
+test("search over a full market list is instant: a few thousand rows rank in a few milliseconds", (t) => {
+  // the 12 ms is held as it stands on the gate machine (KERF_TIMED_TESTS=1) and times the slowness of this machine anywhere else (timed.mjs)
+  const slowBefore = slownessNode();
   const markets = Array.from({ length: 2500 }, (_, i) => ({ coin: i % 3 === 0 ? `xyz:T${i}` : `COIN${i}`, dex: i % 3 === 0 ? "xyz" : "", hip3: i % 3 === 0, mark: 10 + i, sz_decimals: 2, volume: 1e9 - i * 1e5, kind: "perp" }));
   const all = [...build().entries, ...marketEntries(markets, async () => {})];
   assert.ok(all.length > 2600);
@@ -283,5 +286,7 @@ test("search over a full market list is instant: a few thousand rows rank in a f
     }
   }
   const each = (performance.now() - started) / rounds;
-  assert.ok(each < 12, `a keystroke over ${all.length} rows took ${each.toFixed(2)} ms: it has to fit a frame (16 ms) with room for the page`);
+  const slow = Math.max(slowBefore, slownessNode());
+  t.diagnostic(`${each.toFixed(2)} ms a keystroke (${modeLine(slow)})`);
+  assert.ok(each < allowed(12, slow), `a keystroke over ${all.length} rows took ${each.toFixed(2)} ms: it has to fit a frame (16 ms) with room for the page`);
 });

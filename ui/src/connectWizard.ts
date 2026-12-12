@@ -47,8 +47,8 @@ export function isConnected(facts: ConnectFacts): boolean {
   return !!facts.account && !!facts.agent && facts.agentApproved === true && feeApproved(facts.builder);
 }
 
-/** `connected`: everything is in place, the wizard says so; it is not a step. */
-export type OpenStep = WizardStepId | "connected";
+/** `connected`: everything is in place, the wizard says so; `live`: the last check before mainnet LIVE (two ticks and the word LIVE). Neither is one of the three steps of the header. */
+export type OpenStep = WizardStepId | "connected" | "live";
 
 /**
  * The step the wizard opens on when nobody asked for one: no account -> the first step (Paper or a wallet); an account whose agent
@@ -59,12 +59,31 @@ export function openStepFor(facts: ConnectFacts): OpenStep {
   return isConnected(facts) ? "connected" : "approve";
 }
 
+/** What the first start looks at. */
+export interface FirstStartFacts {
+  sandbox: boolean;
+  account: string | null;
+  agent: string | null;
+  welcomed: boolean;
+  prefsReady: boolean;
+}
+
 /**
- * Whether the first start opens the wizard by itself: once, on a desk that has no account and no agent key and has never shown
- * the wizard. Never in the sandbox (a visitor of the website has not asked for a dialog), and only once the saved settings were read.
+ * Whether this is a first start: once, on a desk that has no account and no agent key and has never been welcomed. Never in the
+ * sandbox (a visitor of the website has not asked for anything to change), and only once the saved settings were read.
  */
-export function opensWizardByItself(facts: { sandbox: boolean; account: string | null; agent: string | null; welcomed: boolean; prefsReady: boolean }): boolean {
+export function isFirstStart(facts: FirstStartFacts): boolean {
   return facts.prefsReady && !facts.sandbox && !facts.account && !facts.agent && !facts.welcomed;
+}
+
+/**
+ * What a first start does. It opens no dialog: the person sees the live desk, and the CONNECT WALLET chip in the top bar is the way in.
+ * It remembers that the desk was welcomed (so this happens once), and puts the desk on the CLEAN workspace (the chart large, the order
+ * entry and the positions) when nothing of the person's is saved yet: a saved workspace, or one that is not the factory page, is never touched.
+ */
+export function firstStartPlan(facts: FirstStartFacts & { workspaceReady: boolean; workspaceSaved: boolean; factoryPage: boolean }): { welcome: boolean; clean: boolean } {
+  const welcome = isFirstStart(facts);
+  return { welcome, clean: welcome && facts.workspaceReady && !facts.workspaceSaved && facts.factoryPage };
 }
 
 // ---- the public address, while it is typed ----
@@ -156,15 +175,30 @@ export interface SignatureRow {
 }
 
 export const SIGNATURE_TITLES: Record<SignatureKind, string> = { approveAgent: "Approve the trading agent", approveBuilderFee: "Approve the builder fee" };
+/** What the fee's card says while the desk has not told its rate: it says so, it shows no number. */
+const FEE_UNKNOWN = "Allows KERF's builder fee. The rate is not known yet. Without it Hyperliquid rejects orders.";
 export const SIGNATURE_REASONS: Record<SignatureKind, string> = {
   approveAgent: "Lets KERF place and cancel orders for you. It can never withdraw.",
-  approveBuilderFee: "Allows KERF's builder fee on your orders. Without it Hyperliquid rejects them.",
+  approveBuilderFee: FEE_UNKNOWN,
 };
 
+const bpsText = (bps: number): string => `${Number.isInteger(bps * 10) ? bps.toFixed(1) : String(bps)} bps`;
+
+/**
+ * The reason line of the fee's signature: the most the person approves, from the desk's own hello (`max_fee_bps`, never a number kept in the
+ * page). The fee charged is that or less (the HIP-3 growth rate and the volume tiers are lower). A desk that has not said a rate gets the line
+ * without one. The line is one line wide: a second one pushes step 3 past a 720 px window.
+ */
+export function feeReason(builder: Pick<ConnectFacts["builder"], "max_fee_bps">): string {
+  const max = builder.max_fee_bps;
+  if (typeof max !== "number" || !Number.isFinite(max) || max <= 0) return FEE_UNKNOWN;
+  return `Allows KERF's builder fee, at most ${bpsText(max)}. Without it Hyperliquid rejects orders.`;
+}
+
 /** The signatures this build asks, in order: the agent, then the builder fee when this build charges one. */
-export function signatureRows(builderActive: boolean): SignatureRow[] {
-  const kinds: SignatureKind[] = builderActive ? ["approveAgent", "approveBuilderFee"] : ["approveAgent"];
-  return kinds.map((kind, index) => ({ kind, n: index + 1, of: kinds.length, title: SIGNATURE_TITLES[kind], reason: SIGNATURE_REASONS[kind] }));
+export function signatureRows(builder: ConnectFacts["builder"]): SignatureRow[] {
+  const kinds: SignatureKind[] = builder.active ? ["approveAgent", "approveBuilderFee"] : ["approveAgent"];
+  return kinds.map((kind, index) => ({ kind, n: index + 1, of: kinds.length, title: SIGNATURE_TITLES[kind], reason: kind === "approveBuilderFee" ? feeReason(builder) : SIGNATURE_REASONS[kind] }));
 }
 
 export type SignatureState = "done" | "sign" | "waiting" | "failed";
@@ -180,7 +214,7 @@ export type RunStatus = "pending" | "running" | "done" | "skipped" | "failed";
  * the browser) the first signature that is not done is the one asked for once the page was opened (`asking`), else all wait.
  */
 export function signatureStates(facts: ConnectFacts, run: Partial<Record<SignatureKind, RunStatus>> | null, asking: boolean): { row: SignatureRow; state: SignatureState }[] {
-  const rows = signatureRows(facts.builder.active);
+  const rows = signatureRows(facts.builder);
   const shown: Record<SignatureKind, boolean> = { approveAgent: facts.agentApproved === true, approveBuilderFee: feeApproved(facts.builder) && facts.builder.approved_tenths !== null };
   let first = true;
   return rows.map((row) => {
@@ -258,6 +292,10 @@ export function checkWords(answer: OnboardingCheckAnswer, builderActive: boolean
 
 /** Where PAPER and LIVE are switched once the wizard is done. */
 export const MODE_HINT = "Afterwards, switch between PAPER and LIVE with the switch in the top bar. LIVE always asks you to confirm first.";
+
+/** The Connected step's way on: what the button does and what is safe about it, in two plain sentences. */
+export const GO_LIVE_LABEL = "Go LIVE";
+export const GO_LIVE_HINT = "Go LIVE opens a last check: your account and limits, two ticks and the word LIVE. Nothing is sent before you confirm there. The trading key can place and cancel orders, never withdraw.";
 
 /** What the link says once it was handed to the system browser (the link works once). */
 export function linkNotice(expiresSeconds: number): string {

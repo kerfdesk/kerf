@@ -95,6 +95,35 @@ jobs:
           # the developer feature still gives a local test build, whatever is expected
           KERF_BUILDER_ADDRESS="" cargo check --release --locked -p kerf --features dev-allow-empty-builder
 
+  # The UI tests again, this time with a real browser: in the job above CHROME_PATH points nowhere, so every
+  # test that drives the page is skipped there. Chrome is the runner's own; the two fonts are the first of the
+  # desk's font stack, so the page is laid out as on a Linux desktop that has them. The pixel layer of the
+  # visual gate has no baselines here and skips itself. Not required for a release yet: a red run shows in the
+  # list and blocks nothing.
+  ui-browser:
+    runs-on: ubuntu-latest
+    continue-on-error: true
+    timeout-minutes: 90
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+      - name: Install the two fonts the desk asks for first
+        run: |
+          sudo apt-get update -q
+          sudo apt-get install -y -q fonts-inter fonts-jetbrains-mono
+          fc-cache -f
+      - name: Build the UI and run its tests in Chrome
+        working-directory: ui
+        run: |
+          export CHROME_PATH="$(command -v google-chrome || command -v google-chrome-stable || command -v chromium-browser || command -v chromium)"
+          test -n "$CHROME_PATH"
+          "$CHROME_PATH" --version
+          npm ci --no-audit --no-fund
+          npm run build
+          node --test --test-concurrency=3 "tests/*.test.mjs"
+
   # The desk's own window (crates/kerf/src/shell.rs) is compiled only for Windows and macOS:
   # clippy and the tests there, and the binary says it carries the window. On Windows the WebView2
   # bindings are vendor/webview2-com-sys, whose loader is Rust code: no part of Microsoft's

@@ -273,7 +273,7 @@ fn a_full_queue_drops_frames_and_the_file_says_how_many() {
     // can keep the writer from its 20 ms look for a long time, so this waits for that, not for a
     // fixed time.
     let recorded = 5 * 3 + 1;
-    let deadline = std::time::Instant::now() + Duration::from_secs(30);
+    let deadline = std::time::Instant::now() + crate::test_timing::fuse_secs(30);
     loop {
         let status = rec.status(t_last);
         if status.books + status.dropped >= recorded {

@@ -1,87 +1,29 @@
-// The MCP section of Setup: KERF serves a local MCP server so an AI assistant can read the desk, never
-// trade. Each part is one row (Setup's Block): the switch (off by default), the read-only switch (on by default), the tools
+// The MCP section of Setup: KERF serves a local MCP server so an AI assistant can read the desk and, with read-only off, propose an
+// order that a person confirms (never place one). Each part is one row (Setup's Block): the switch (off by default), the read-only switch (on by default), the tools
 // and why one is off, the two ways to connect (Claude Desktop over stdio, HTTP with a bearer token), the clients that called
 // and the audit log of every call, and the Inspector that tries a tool from the page. The technical text folds under Details.
-// The page asks the desk every 2 s while it is shown; the token is fetched only when its Copy button is pressed (or for one
-// call of the Inspector) and never stays on screen or in the page.
+// The page asks the desk every 2 s while it is shown (src/mcpStore.ts, the one copy Connect your AI shares); the token is fetched only when its Copy
+// button is pressed (or for one call of the Inspector) and never stays on screen or in the page. The first card opens the Connect your AI panel.
 
-import { useCallback, useEffect, useRef, useState } from "react";
+import { useCallback, useState } from "react";
+import { entryMark } from "../connectAi";
+import { openConnectAi } from "../connectAiStore";
 import { cx, fmtTime } from "../format";
-import { NEVER_TRADES, READ_ONLY_ON, auditWhat, bytesText, configText, filterAudit, filterChoices, httpClipboard, httpText, lastSeenText, readOnlyOffNote, toolsSummary, whyOffText } from "../mcp";
-import { get, post, useStore } from "../store";
-import { toast, toastError } from "../toast";
+import { HTTP_COPY_HINT, NEVER_TRADES, READ_ONLY_ON, auditWhat, bytesText, configText, filterAudit, filterChoices, httpText, lastSeenText, readOnlyOffNote, stdioLine, toolsSummary, whyOffText } from "../mcp";
+import { configureMcp, httpClipboardNow, setMcpView, useMcp } from "../mcpStore";
+import { share } from "../shareMode";
+import { post, useStore } from "../store";
+import { toast } from "../toast";
 import type { McpView } from "../types";
+import { CopyBlock } from "./McpCopy";
 import { McpInspector } from "./McpInspector";
+import { ProposalsSettings } from "./ProposalsSettings";
 import { Block, StateWord, Switch } from "./setup/shared";
 import { ConfirmDialog, EmptyState, ErrorLine } from "./ui";
-
-const POLL_MS = 2000;
-
-/** The desk's MCP state, read now and every 2 s while the section is on screen. */
-function useMcp(): { view: McpView | null; error: string; set: (view: McpView) => void; refresh: () => void } {
-  const [view, setView] = useState<McpView | null>(null);
-  const [error, setError] = useState("");
-  const alive = useRef(true);
-  const read = useCallback((force = false) => {
-    if (!force && typeof document !== "undefined" && document.hidden) return;
-    get<McpView>("/api/mcp")
-      .then((next) => {
-        if (!alive.current) return;
-        setView(next);
-        setError("");
-      })
-      .catch((e: Error) => alive.current && setError(e.message));
-  }, []);
-  useEffect(() => {
-    alive.current = true;
-    read();
-    const timer = setInterval(read, POLL_MS);
-    return () => {
-      alive.current = false;
-      clearInterval(timer);
-    };
-  }, [read]);
-  // after a call of the Inspector: its row is in the audit log now, not 2 s from now
-  const refresh = useCallback(() => read(true), [read]);
-  return { view, error, set: setView, refresh };
-}
-
-/** One way to connect an assistant: its Copy button on the row, the text it copies folded under Details. */
-function CopyBlock(props: { title: string; hint: string; text: string; onCopy: () => Promise<string>; id: string }) {
-  const [state, setState] = useState<"idle" | "copied" | "failed">("idle");
-  return (
-    <Block
-      row={`mcp-copy-${props.id}`}
-      data={{ "mcp-copy": props.id }}
-      title={props.title}
-      hint={<span title={props.hint}>{props.hint}</span>}
-      aside={
-        <button
-          type="button"
-          className="btn"
-          title={`Copy ${props.title.toLowerCase()} to the clipboard`}
-          onClick={async () => {
-            try {
-              await navigator.clipboard.writeText(await props.onCopy());
-              setState("copied");
-            } catch (error) {
-              setState("failed");
-              toastError("Not copied", error);
-            }
-            setTimeout(() => setState("idle"), 2500);
-          }}
-        >
-          {state === "copied" ? "Copied" : state === "failed" ? "Not copied" : "Copy"}
-        </button>
-      }
-      detailsLabel="What is copied"
-      details={<pre className="num max-h-[160px] overflow-auto whitespace-pre rounded-ctl border border-line-strong bg-input px-3 py-2 text-2xs leading-snug text-fg">{props.text}</pre>}
-    />
-  );
-}
+import { Select } from "./Select";
 
 export function McpPanel() {
-  const { view, error, set, refresh } = useMcp();
+  const { view, error, refresh } = useMcp();
   const sandbox = useStore((s) => s.hello?.sandbox === true);
   const [filter, setFilter] = useState("all");
   const [change, setChange] = useState("");
@@ -92,12 +34,12 @@ export function McpPanel() {
     async (patch: { enabled?: boolean; read_only?: boolean }) => {
       setChange("");
       try {
-        set(await post<McpView>("/api/mcp/config", patch));
+        await configureMcp(patch);
       } catch (e) {
         setChange((e as Error).message);
       }
     },
-    [set],
+    [],
   );
 
   if (!view) {
@@ -108,13 +50,30 @@ export function McpPanel() {
     );
   }
   const rows = filterAudit(view.audit, filter);
+  // the word of the first card is the entry's word in Desk Health (what an assistant could do now), without the count of proposals that wait
+  const mark = entryMark(view, { sandbox, unreadable: false, waiting: 0 });
   const choices = filterChoices(view.tools, view.audit);
   return (
     <div className="space-y-3" data-mcp-panel data-mcp-enabled={view.enabled ? "1" : "0"}>
       <Block
+        row="mcp-connect"
+        title="Connect your AI"
+        hint="Three steps: switch it on, copy the block for your assistant, test the connection. The switches below are the same ones."
+        aside={
+          <>
+            <StateWord on={view.enabled} warn={sandbox}>
+              {mark.word}
+            </StateWord>
+            <button type="button" className="btn btn-strong" data-mcp-connect-open title="Open the Connect your AI panel: switch, copy, test" onClick={openConnectAi}>
+              Open
+            </button>
+          </>
+        }
+      />
+      <Block
         row="mcp-server"
         title="MCP server"
-        hint={sandbox ? "Lets an AI assistant read the desk through a local server. Not available in the browser sandbox." : view.enabled ? "Answering on this machine only. An assistant can read the desk and never trade." : "Lets an AI assistant read the desk through a local server. Off by default."}
+        hint={sandbox ? "Lets an AI assistant read the desk through a local server. Not available in the browser." : view.enabled ? "Answering on this machine only. An assistant can read the desk and propose orders; it never places one." : "Lets an AI assistant read the desk through a local server. Off by default."}
         data={{ "mcp-switch": "enabled" }}
         aside={
           <>
@@ -123,15 +82,15 @@ export function McpPanel() {
           </>
         }
         details={
-          <div className="text-xs text-fg-dim" data-mcp-never>
-            <span className="font-semibold text-fg">KERF serves a local MCP server so an AI assistant can read the desk. </span>
+          <div className="text-read text-fg-dim" data-mcp-never>
+            <span className="font-semibold text-fg">KERF serves a local MCP server so an AI assistant can read the desk and propose orders. </span>
             {NEVER_TRADES}
           </div>
         }
       >
         {sandbox && (
-          <div className="rounded-ctl border border-amber/40 bg-amber/10 px-3 py-2 text-xs font-semibold text-amber" data-mcp-sandbox>
-            An MCP server is a part of the desk (kerf.exe) and listens on your machine: it does not run in this browser sandbox. The paths below are examples.
+          <div className="rounded-ctl border border-amber/40 bg-amber/10 px-3 py-2 text-read font-semibold text-amber" data-mcp-sandbox>
+            An MCP server is a part of the desk (kerf.exe) and listens on your machine: it does not run in this browser. The paths below are examples.
           </div>
         )}
         <ErrorLine message={change} />
@@ -140,7 +99,7 @@ export function McpPanel() {
       <Block
         row="mcp-read-only"
         title="Read-only"
-        hint={view.read_only ? "On by default: the assistant reads market data and your account's state, and nothing else." : "Off: the assistant may also run a backtest."}
+        hint={view.read_only ? "On by default: the assistant reads market data and your account's state, and nothing else." : "Off: the assistant may also propose orders and run a backtest."}
         data={{ "mcp-switch": "read-only" }}
         aside={
           <>
@@ -149,25 +108,27 @@ export function McpPanel() {
           </>
         }
         details={
-          <div className="text-xs leading-relaxed text-fg-dim" data-mcp-read-only-note>
+          <div className="text-read leading-relaxed text-fg-dim" data-mcp-read-only-note>
             {view.read_only ? READ_ONLY_ON : readOnlyOffNote(view.backtest_flag)}
           </div>
         }
       />
+
+      <ProposalsSettings mcp={view} sandbox={sandbox} />
 
       <Block
         row="mcp-tools"
         data={{ "mcp-tools": "" }}
         title="Tools"
         hint="What an assistant may call, and why one is off."
-        aside={<span className="num text-xs text-fg-dim">{toolsSummary(view.tools)}</span>}
+        aside={<span className="num text-read text-fg-dim">{toolsSummary(view.tools)}</span>}
         details={
           <ul>
             {view.tools.map((tool) => (
               <li key={tool.name} className="flex items-baseline gap-2 border-b border-line py-1.5 last:border-b-0" data-mcp-tool={tool.name} data-enabled={tool.enabled ? "1" : "0"} title={whyOffText(tool)}>
                 <span className={cx("chip shrink-0", tool.enabled ? "border-ink-600 bg-ink-700 text-fg-strong" : "border-line-strong text-fg-dim")}>{tool.enabled ? "on" : "off"}</span>
-                <span className="num shrink-0 text-xs text-fg">{tool.name}</span>
-                <span className="min-w-0 flex-1 truncate text-xs text-fg-dim">{tool.enabled ? tool.title : (tool.why_off ?? "Switched off")}</span>
+                <span className="num shrink-0 text-read text-fg">{tool.name}</span>
+                <span className="min-w-0 flex-1 truncate text-read text-fg-dim">{tool.enabled ? tool.title : (tool.why_off ?? "Switched off")}</span>
               </li>
             ))}
           </ul>
@@ -177,21 +138,12 @@ export function McpPanel() {
 
       <McpInspector view={view} sandbox={sandbox} onCalled={refresh} />
 
-      <CopyBlock id="stdio" title="Claude Desktop / stdio" hint={`${view.stdio.command} ${view.stdio.args.join(" ")}`} text={configText(view)} onCopy={async () => configText(view)} />
-      <CopyBlock
-        id="http"
-        title="HTTP"
-        hint="The token is fetched when you press Copy and never stays on screen."
-        text={httpText(view)}
-        onCopy={async () => {
-          const { token } = await post<{ token: string }>("/api/mcp/token");
-          return httpClipboard(view, token);
-        }}
-      />
+      <CopyBlock id="stdio" title="Claude Desktop / stdio" hint={stdioLine(view)} text={configText(view)} onCopy={async () => configText(view)} />
+      <CopyBlock id="http" title="HTTP" hint={HTTP_COPY_HINT} text={httpText(view)} onCopy={() => httpClipboardNow(view)} />
       <Block
         row="mcp-token"
         title="Token"
-        hint={`The token (${view.token_hint || "none yet"}) is never shown in full.`}
+        hint={`The token (${view.token_hint ? share.secret(view.token_hint) : "none yet"}) is never shown in full.`}
         aside={
           <button type="button" className="btn" disabled={sandbox} title={sandbox ? "not available in the browser sandbox" : "Make a new token: every client that holds the old one stops working"} onClick={() => setRotating(true)}>
             Rotate token
@@ -233,13 +185,7 @@ export function McpPanel() {
         details={
           view.audit.length === 0 ? undefined : (
             <div className="space-y-2">
-              <select className="field w-[240px]" aria-label="Show the calls of one tool" title="Show the calls of one tool only" value={filter} onChange={(event) => setFilter(event.target.value)}>
-                {choices.map((choice) => (
-                  <option key={choice.value} value={choice.value}>
-                    {choice.label}
-                  </option>
-                ))}
-              </select>
+              <Select className="w-[240px]" label="Show the calls of one tool" title="Show the calls of one tool only" value={filter} options={choices} onChange={setFilter} />
               {rows.length === 0 ? (
                 <EmptyState name="no-call" title="No call of this tool" hint="Choose another tool in the list." />
               ) : (
@@ -280,7 +226,7 @@ export function McpPanel() {
           danger
           onClose={() => setRotating(false)}
           onConfirm={async () => {
-            set(await post<McpView>("/api/mcp/rotate-token"));
+            setMcpView(await post<McpView>("/api/mcp/rotate-token"));
             toast("MCP token rotated: copy the new one before connecting a client again", "ok");
           }}
         >

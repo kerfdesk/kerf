@@ -9,6 +9,7 @@
 import assert from "node:assert/strict";
 import { after, before, test } from "node:test";
 import { VIEWPORTS, skip, startDesk } from "./desk-page.mjs";
+import { chooseIn, optionsIn } from "./select-drive.mjs";
 
 let desk;
 
@@ -31,22 +32,11 @@ const openMcp = async () => {
   await desk.page.waitFor(() => Boolean(document.querySelector("[data-mcp-inspector-tool]")), { what: "the Inspector's tools" });
   await desk.run(2);
 };
-/** a choice in a select of the page */
-const choose = async (selector, value) => {
-  await desk.page.evaluate(
-    (s, v) => {
-      const select = document.querySelector(s);
-      Object.getOwnPropertyDescriptor(HTMLSelectElement.prototype, "value").set.call(select, v);
-      select.dispatchEvent(new Event("change", { bubbles: true }));
-    },
-    selector,
-    value,
-  );
-  await desk.frame();
-};
+/** a choice in a Select of the page */
+const choose = (selector, value) => chooseIn(desk.page, selector, value);
 const field = (name) => `${INSPECTOR} [data-mcp-field="${name}"]`;
 const rpcCalls = () => desk.requests("/mcp");
-const toolNames = () => desk.page.evaluate(() => [...document.querySelectorAll("[data-mcp-inspector-tool] option")].map((o) => o.value));
+const toolNames = async () => (await optionsIn(desk.page, "[data-mcp-inspector-tool]")).map((o) => o.value);
 const run = async () => {
   const before = (await rpcCalls()).length;
   await desk.press("^Run$", INSPECTOR);
@@ -59,7 +49,7 @@ test("in the sandbox the Inspector is labelled as answered by the simulator, lis
     const at = `${width}x${height}`;
     await desk.open({ width, height });
     await openMcp();
-    assert.equal(await desk.text("[data-mcp-inspector-note]"), "Sandbox: answered by the simulator", `${at}: it says what answers`);
+    assert.equal(await desk.text("[data-mcp-inspector-note]"), "Answered by the simulator", `${at}: it says what answers`);
     assert.equal(await desk.page.evaluate(() => document.querySelector("[data-mcp-inspector]").dataset.mcpInspectorMode), "sandbox");
     assert.equal(await desk.page.evaluate(() => document.querySelector('[data-mcp-switch="enabled"] [role="switch"]').getAttribute("aria-checked")), "false", `${at}: the server switch stays off`);
     assert.deepEqual(await toolNames(), ["get_market_microstructure", "get_orderflow_profile", "get_whale_activity", "analyze_trade_journal", "get_portfolio_risk"], `${at}: read-only is on, so no backtest`);
@@ -69,14 +59,14 @@ test("in the sandbox the Inspector is labelled as answered by the simulator, lis
     assert.deepEqual((await rpcCalls()).map((r) => r.headers.authorization), [undefined, undefined], `${at}: no token in the sandbox: there is no server to hold one`);
     assert.equal((await desk.requests("/api/mcp/token")).length, 0, `${at}: and none was asked for`);
     // the fields of the first tool, from its schema: coin is required, levels has its range and default
-    assert.deepEqual(await desk.page.evaluate(() => [...document.querySelectorAll("[data-mcp-field]")].map((el) => [el.dataset.mcpField, el.value])), [["coin", ""], ["levels", "10"]], `${at}: the form`);
+    assert.deepEqual(await desk.page.evaluate(() => [...document.querySelectorAll("[data-mcp-field]")].map((el) => [el.dataset.mcpField, el.hasAttribute("data-select") ? el.dataset.value : el.value])), [["coin", ""], ["levels", "10"]], `${at}: the form`);
     assert.match(await desk.text(`${INSPECTOR} [data-mcp-inspector-fields]`), /^coin required levels from 1 to 20, default 10$/, `${at}: what each field asks`);
     assert.match(await desk.page.evaluate(() => document.querySelector('[data-mcp-field="levels"]').title), /^book levels a side - integer · from 1 to 20, default 10 · optional$/, `${at}: and its tooltip`);
     assert.match(await desk.text("[data-mcp-inspector-about]"), /^Order book imbalance, VPIN, absorptions and spread/);
     // another tool has another form: a choice of a few words is a select, a number that may be anything has no default
     await choose("[data-mcp-inspector-tool]", "analyze_trade_journal");
-    assert.deepEqual(await desk.page.evaluate(() => [...document.querySelectorAll("[data-mcp-field]")].map((el) => [el.dataset.mcpField, el.tagName, el.value])), [["range", "SELECT", "30d"], ["coin", "INPUT", ""]]);
-    assert.deepEqual(await desk.page.evaluate(() => [...document.querySelectorAll('[data-mcp-field="range"] option')].map((o) => o.value)), ["", "session", "7d", "30d", "all"], `${at}: an optional choice can be left unset`);
+    assert.deepEqual(await desk.page.evaluate(() => [...document.querySelectorAll("[data-mcp-field]")].map((el) => (el.hasAttribute("data-select") ? [el.dataset.mcpField, "SELECT", el.dataset.value] : [el.dataset.mcpField, el.tagName, el.value]))), [["range", "SELECT", "30d"], ["coin", "INPUT", ""]]);
+    assert.deepEqual((await optionsIn(desk.page, '[data-mcp-field="range"]')).map((o) => o.value), ["", "session", "7d", "30d", "all"], `${at}: an optional choice can be left unset`);
     await choose("[data-mcp-inspector-tool]", "get_portfolio_risk");
     assert.match(await desk.text(INSPECTOR), /This tool takes no arguments\./, `${at}: a tool with none says so`);
     await desk.probe(`${at} · the Inspector`, SETUP);
@@ -88,15 +78,15 @@ test("a form that cannot be sent is refused on the page, field by field, and sen
   await openMcp();
   const before = (await rpcCalls()).length;
   await desk.press("^Run$", INSPECTOR);
-  assert.equal(await desk.text(`${INSPECTOR} [data-mcp-inspector-problems]`), "coin: is required");
+  assert.equal(await desk.text(`${INSPECTOR} [data-mcp-inspector-problems]`), "coin is required");
   assert.equal(await desk.page.evaluate(() => document.querySelector('[data-mcp-field="coin"]').getAttribute("aria-invalid")), "true", "the field is marked");
   await desk.typeInto(field("coin"), "BTC");
   await desk.typeInto(field("levels"), "99");
   await desk.press("^Run$", INSPECTOR);
-  assert.equal(await desk.text(`${INSPECTOR} [data-mcp-inspector-problems]`), "levels: must be from 1 to 20");
+  assert.equal(await desk.text(`${INSPECTOR} [data-mcp-inspector-problems]`), "levels must be from 1 to 20");
   await desk.typeInto(field("levels"), "2.5");
   await desk.press("^Run$", INSPECTOR);
-  assert.equal(await desk.text(`${INSPECTOR} [data-mcp-inspector-problems]`), "levels: must be a whole number");
+  assert.equal(await desk.text(`${INSPECTOR} [data-mcp-inspector-problems]`), "levels must be a whole number");
   assert.equal((await rpcCalls()).length, before, "nothing was sent");
   assert.ok(!(await desk.exists("[data-mcp-result]")));
   await desk.probe("the refusal", SETUP);
@@ -178,10 +168,12 @@ test("run_script_backtest is offered only when read-only is switched off, and ru
   await openMcp();
   assert.ok(!(await toolNames()).includes("run_script_backtest"));
   await desk.press("Read-only", '[data-mcp-switch="read-only"]');
-  await desk.page.waitFor(() => [...document.querySelectorAll("[data-mcp-inspector-tool] option")].some((o) => o.value === "run_script_backtest"), { what: "the backtest tool in the list" });
+  // the list is read by opening it: the tools are in it when the desk's view has them on
+  for (let tries = 0; tries < 40 && !(await toolNames()).includes("run_script_backtest"); tries += 1) await desk.run(1);
+  assert.ok((await toolNames()).includes("run_script_backtest"), "the backtest tool is in the list");
   assert.deepEqual((await rpcCalls()).map((r) => r.body.method), ["initialize", "tools/list", "initialize", "tools/list"], "the list is read again when the switch changes");
   await choose("[data-mcp-inspector-tool]", "run_script_backtest");
-  assert.deepEqual(await desk.page.evaluate(() => [...document.querySelectorAll("[data-mcp-field]")].map((el) => [el.dataset.mcpField, el.tagName, el.value])), [["source", "TEXTAREA", ""], ["coin", "INPUT", ""], ["interval", "SELECT", "15m"], ["bars", "INPUT", "500"], ["inputs", "TEXTAREA", ""], ["config", "TEXTAREA", ""]]);
+  assert.deepEqual(await desk.page.evaluate(() => [...document.querySelectorAll("[data-mcp-field]")].map((el) => (el.hasAttribute("data-select") ? [el.dataset.mcpField, "SELECT", el.dataset.value] : [el.dataset.mcpField, el.tagName, el.value]))), [["source", "TEXTAREA", ""], ["coin", "INPUT", ""], ["interval", "SELECT", "15m"], ["bars", "INPUT", "500"], ["inputs", "TEXTAREA", ""], ["config", "TEXTAREA", ""]]);
   await desk.typeInto(field("source"), "enter_long(close > sma(close, 5))\nexit_long(close < sma(close, 5))");
   await desk.typeInto(field("coin"), "BTC");
   await choose(field("interval"), "5m");
@@ -197,8 +189,65 @@ test("run_script_backtest is offered only when read-only is switched off, and ru
   // JSON that is not JSON is refused on the page, with the parser's words
   await desk.typeInto(field("config"), "{use_funding: false}");
   await desk.press("^Run$", INSPECTOR);
-  assert.match(await desk.text(`${INSPECTOR} [data-mcp-inspector-problems]`), /^config: is not valid JSON \(/);
+  assert.match(await desk.text(`${INSPECTOR} [data-mcp-inspector-problems]`), /^config is not valid JSON: /);
   await desk.probe("the backtest form", SETUP);
+});
+
+test("propose_theme: the theme is a box of JSON under its own words and keys, JSON that does not parse is refused on the page and sends nothing, and a good one goes as an object and is proposed (or refused by the desk in the desk's words)", { skip }, async () => {
+  for (const [width, height] of VIEWPORTS) {
+    const at = `${width}x${height}`;
+    await desk.open({ width, height, coin: "BTC" });
+    await desk.run(200);
+    await openMcp();
+    await desk.press("Read-only", '[data-mcp-switch="read-only"]');
+    for (let tries = 0; tries < 40 && !(await toolNames()).includes("propose_theme"); tries += 1) await desk.run(1);
+    assert.ok((await toolNames()).includes("propose_theme"), `${at}: the tool is offered once read-only is off`);
+    await choose("[data-mcp-inspector-tool]", "propose_theme");
+    // the form: the theme is a box of JSON (not a line), the whole row, with the schema's words and its keys under it
+    assert.deepEqual(await desk.page.evaluate(() => [...document.querySelectorAll("[data-mcp-field]")].map((el) => [el.dataset.mcpField, el.tagName])), [["theme", "TEXTAREA"], ["reason", "TEXTAREA"], ["ttl_seconds", "INPUT"]], `${at}: the fields (the reason may be 280 characters: a box too)`);
+    assert.match(await desk.text('[data-mcp-field-about="theme"]'), /^the theme, as the theme file holds it .* - keys: name, author, colors, chart, fonts, shape, borders, panels, background, effects \(no others\)$/, `${at}: its words and its keys are in view`);
+    const wide = await desk.page.evaluate(() => {
+      const label = document.querySelector('[data-mcp-field="theme"]').closest("label").getBoundingClientRect();
+      const row = document.querySelector("[data-mcp-inspector-fields]").getBoundingClientRect();
+      return { label: label.width, row: row.width, rows: document.querySelector('[data-mcp-field="theme"]').rows };
+    });
+    assert.ok(wide.label >= wide.row - 1, `${at}: the box has the whole row (${wide.label} of ${wide.row})`);
+    assert.equal(wide.rows, 6, `${at}: and room for a theme`);
+    assert.equal(await desk.page.evaluate(() => document.querySelector('[data-mcp-field="theme"]').getAttribute("placeholder")), "{ }");
+    const calls = (await rpcCalls()).length;
+    // empty: required
+    await desk.press("^Run$", INSPECTOR);
+    assert.equal(await desk.text(`${INSPECTOR} [data-mcp-inspector-problems]`), "theme is required");
+    // not JSON: refused on the page, the parser's words under the field, nothing sent
+    await desk.typeInto(field("theme"), "{name: 'Dusk', colors: {bg: #101820}}");
+    await desk.press("^Run$", INSPECTOR);
+    assert.match(await desk.text(`${INSPECTOR} [data-mcp-inspector-problems]`), /^theme is not valid JSON: \S/, `${at}: refused`);
+    // under the box the line names its argument too: the box above it is the only other place the name stands, and a person reading the red line alone has no subject
+    assert.match(await desk.text('[data-mcp-field-problem="theme"]'), /^theme is not valid JSON: .+$/, `${at}: and said under the box, with the argument's name`);
+    assert.equal(await desk.page.evaluate(() => document.querySelector('[data-mcp-field="theme"]').getAttribute("aria-invalid")), "true");
+    await desk.typeInto(field("theme"), '["Dusk"]');
+    await desk.press("^Run$", INSPECTOR);
+    assert.equal(await desk.text(`${INSPECTOR} [data-mcp-inspector-problems]`), "theme must be a JSON object, like {}", `${at}: a list is not a theme`);
+    assert.equal((await rpcCalls()).length, calls, `${at}: nothing was sent`);
+    assert.ok(!(await desk.exists("[data-mcp-result]")));
+    await desk.probe(`${at} · a theme that is not JSON`, SETUP);
+    // good: the object goes as an object, and the desk proposes it
+    await desk.typeInto(field("theme"), '{"name": "Dusk", "colors": {"bg": "#101820"}, "effects": {"animations": false}}');
+    await desk.typeInto(field("reason"), "easier on the eyes at night");
+    await run();
+    const sent = (await rpcCalls()).at(-1);
+    assert.deepEqual(sent.body.params, { name: "propose_theme", arguments: { theme: { name: "Dusk", colors: { bg: "#101820" }, effects: { animations: false } }, reason: "easier on the eyes at night" } }, `${at}: the theme went as an object, not as text`);
+    assert.equal(typeof sent.body.params.arguments.theme, "object");
+    assert.equal(await desk.page.evaluate(() => document.querySelector("[data-mcp-result]").dataset.mcpOutcome), "ok", await desk.text("[data-mcp-text]"));
+    assert.ok(!(await desk.exists("[data-mcp-inspector-problems]")), `${at}: no problem line is left`);
+    await desk.probe(`${at} · a theme proposed`, SETUP);
+    // what the page does not judge, the desk does: a key it does not know comes back as the tool's own refusal, in its words
+    await desk.typeInto(field("theme"), '{"nope": 1}');
+    await run();
+    assert.equal(await desk.page.evaluate(() => document.querySelector("[data-mcp-result]").dataset.mcpOutcome), "tool-error");
+    assert.match(await desk.text("[data-mcp-text]"), /nope/, `${at}: the desk names the key`);
+    assert.equal(page_errors(), 0);
+  }
 });
 
 test("as on a real desk: the token comes from the page's own route for each call, rides in the Authorization header, and is never on the screen or kept; a tool the desk's view says is off is not offered; with the server off there is nothing to run", { skip }, async () => {

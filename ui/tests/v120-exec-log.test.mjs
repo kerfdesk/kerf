@@ -15,6 +15,7 @@ import { mkdirSync } from "node:fs";
 import path from "node:path";
 import { after, before, test } from "node:test";
 import { skip, sleep, startDesk } from "./desk-page.mjs";
+import { fuse } from "./timed.mjs";
 
 const SIZES = [
   [1920, 1080],
@@ -130,8 +131,8 @@ for (const size of SIZES) {
     assert.equal(all.length, 1000, `every row is reachable (${JSON.stringify(scrolled)})`);
     assert.equal(new Set(all).size, 1000, "no row twice");
     assert.deepEqual(all, Array.from({ length: 1000 }, (_, i) => top - i), "newest first, a thousand consecutive rows down from the newest: the oldest are gone");
-    assert.ok(scrolled.worst < 1000, `no frame stalls the page for a second while the log is scrolled: worst gap ${scrolled.worst} ms`);
-    assert.ok(scrolled.ms < 10_000, `a thousand rows in ${scrolled.ms} ms`);
+    assert.ok(scrolled.worst < fuse(1000), `no frame stalls the page for a second while the log is scrolled: worst gap ${scrolled.worst} ms`);
+    assert.ok(scrolled.ms < fuse(10_000), `a thousand rows in ${scrolled.ms} ms`);
     assert.equal(await desk.count("[data-log-more]"), 0, "nothing more to load");
     await shot(`log-${at}-1000-rows`);
     await sim(() => { document.querySelector("[data-exec-log]").parentElement.scrollTop = 0; });
@@ -149,17 +150,32 @@ for (const size of SIZES) {
     await desk.page.waitFor((seq) => Number(document.querySelector("[data-log-row]")?.dataset.logRow) === seq, { args: [pushed[0].seq], what: "the core's newest row on top" });
     assert.equal((await drawn())[0], pushed[0].seq, "the newest row is on top");
     assert.equal(await desk.count(`[data-log-row="${fill.seq}"]`), 1, "the new row is there once");
-    const waiting = await sim((seq) => document.querySelector(`[data-log-row="${seq}"]`).querySelectorAll("td")[6].textContent.trim(), fill.seq);
-    assert.equal(waiting, "...", "the +5 s markout is being measured");
-    // the markout arrives later: the same row, in place
-    await desk.page.waitFor(
-      (seq) => {
-        window.__KERF_SANDBOX__.run(20);
-        const cell = document.querySelector(`[data-log-row="${seq}"]`)?.querySelectorAll("td")[6]?.textContent.trim();
-        return cell && cell !== "..." ? cell : null;
-      },
-      { args: [fill.seq], what: "the +5 s markout filled in", timeout: 20_000 },
-    );
+    // v1.2.3: a table narrower than 1240 px leaves the four timing columns (+5 s, +30 s, Decide, Sign) out; the wide one has them
+    const markoutColumn = await sim(() => [...document.querySelectorAll("[data-exec-log] thead th")].some((th) => th.textContent.trim() === "+5s"));
+    assert.equal(markoutColumn, width >= 1920, `the +5 s column is in the table of ${at} only if it is wide`);
+    if (markoutColumn) {
+      const waiting = await sim((seq) => document.querySelector(`[data-log-row="${seq}"]`).querySelectorAll("td")[6].textContent.trim(), fill.seq);
+      assert.equal(waiting, "...", "the +5 s markout is being measured");
+      // the markout arrives later: the same row, in place
+      await desk.page.waitFor(
+        (seq) => {
+          window.__KERF_SANDBOX__.run(20);
+          const cell = document.querySelector(`[data-log-row="${seq}"]`)?.querySelectorAll("td")[6]?.textContent.trim();
+          return cell && cell !== "..." ? cell : null;
+        },
+        { args: [fill.seq], what: "the +5 s markout filled in", timeout: 20_000 },
+      );
+    } else {
+      // the narrow table has no cell for it: the core's row still gets its markout, and the row stays the one row
+      await desk.page.waitFor(
+        (seq) => {
+          window.__KERF_SANDBOX__.run(20);
+          const row = window.__KERF_SANDBOX__.desk().state().exec_log.find((r) => r.seq === seq);
+          return row && row.m5_bps != null;
+        },
+        { args: [fill.seq], what: "the +5 s markout measured by the core", timeout: 20_000 },
+      );
+    }
     assert.equal(await desk.count(`[data-log-row="${fill.seq}"]`), 1, "the same row, not a second one");
     assert.equal((await readsOfLog()).length, reads, "no read of the log for a row or its markout");
     assert.match(await logTab(), /^EXECUTION LOG 1000$/i);
@@ -325,11 +341,17 @@ for (const size of SIZES) {
       assert.equal(long.result.cut, true, "the longest answer is cut");
       assert.equal(long.result.lines, 2, "after its second line");
     } else {
-      // a narrow table keeps every row at one line (two would not make the texts whole, and the panel is short): all rows are as tall as the shortest
+      // a narrow table keeps every row at one line (two would not make the texts whole, and the panel is short): all rows are as tall as the shortest,
+      // but for a stop or a take-profit of the desk (v1.2.3): its line ends with its limit price and "reduce-only", the part a line cuts, so it takes the lines it needs
       const heights = [];
-      for (const seq of [14, 13, 12, 11, 10, 9, 8, 7, 6]) heights.push((await cellsOf(seq)).height);
-      assert.ok(Math.max(...heights) - Math.min(...heights) <= 1, `every row is one line tall: ${JSON.stringify(heights)}`);
-      for (const seq of [14, 13, 12]) assert.equal((await cellsOf(seq)).detail.cut, true, `row ${seq}: a long ORDER / EVENT is cut at ${at}, with its whole text in the tooltip`);
+      for (const seq of [14, 12, 11, 10, 9, 8, 7, 6]) heights.push((await cellsOf(seq)).height);
+      assert.ok(Math.max(...heights) - Math.min(...heights) <= 1, `every other row is one line tall: ${JSON.stringify(heights)}`);
+      for (const seq of [14, 12]) assert.equal((await cellsOf(seq)).detail.cut, true, `row ${seq}: a long ORDER / EVENT is cut at ${at}, with its whole text in the tooltip`);
+      const trigger = await cellsOf(13);
+      assert.equal(trigger.detail.text, T_STOP);
+      assert.equal(trigger.detail.cut, false, `row 13: the stop reads whole at ${at}, limit price and reduce-only too (${trigger.detail.scrollHeight} px of text in ${trigger.detail.clientHeight})`);
+      assert.ok(trigger.detail.lines >= 2, `in as many lines as it needs: ${trigger.detail.lines}`);
+      assert.ok(trigger.height > Math.min(...heights), "so its row is taller than a row of one line");
     }
     await shot(`log-${at}-result`);
 

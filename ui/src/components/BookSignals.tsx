@@ -45,21 +45,22 @@ export function BookSignals(props: { coin: string; flow: boolean }) {
         aria-label={share.known ? `Order book imbalance: bids ${share.bidText}, asks ${share.askText}` : "Order book imbalance: not known yet"}
       >
         {/* the two shares: the bids from the left edge, the asks from the right one */}
-        <span data-obi-bid-fill className={cx("absolute inset-y-0 left-0 bg-bid/60 transition-[width] duration-200 ease-out", share.side === "bid" && "bg-bid/80")} style={{ width: share.known ? `${share.bidPct}%` : "0%" }} />
-        <span data-obi-ask-fill className={cx("absolute inset-y-0 right-0 bg-ask/60 transition-[width] duration-200 ease-out", share.side === "ask" && "bg-ask/80")} style={{ width: share.known ? `${share.askPct}%` : "0%" }} />
+        {/* the fills are the obi-bid / obi-ask tokens (a theme darkens them for its figures); the white figures read at 4.5:1 on the emerald only up to 60 %, so the bid side is 60 % leading and 50 % otherwise */}
+        <span data-obi-bid-fill className={cx("absolute inset-y-0 left-0 transition-[width] duration-200 ease-out", share.side === "bid" ? "bg-obi-bid/60" : "bg-obi-bid/50")} style={{ width: share.known ? `${share.bidPct}%` : "0%" }} />
+        <span data-obi-ask-fill className={cx("absolute inset-y-0 right-0 bg-obi-ask/60 transition-[width] duration-200 ease-out", share.side === "ask" && "bg-obi-ask/80")} style={{ width: share.known ? `${share.askPct}%` : "0%" }} />
         {/* the middle: an even book puts both fills here */}
         <span className="absolute inset-y-0 left-1/2 w-px -translate-x-1/2 bg-ink-950/70" aria-hidden="true" />
         {share.known ? (
           <>
-            <span data-obi-bid-text className={cx("num absolute inset-y-0 left-1 flex items-center text-2xs leading-none", share.side === "bid" ? "font-bold text-fg-strong" : "text-fg")}>
+            <span data-obi-bid-text className={cx("num absolute inset-y-0 left-1 flex items-center text-read leading-none text-fg-strong", share.side === "bid" && "font-bold")}>
               {share.bidText}
             </span>
-            <span data-obi-ask-text className={cx("num absolute inset-y-0 right-1 flex items-center text-2xs leading-none", share.side === "ask" ? "font-bold text-fg-strong" : "text-fg")}>
+            <span data-obi-ask-text className={cx("num absolute inset-y-0 right-1 flex items-center text-read leading-none text-fg-strong", share.side === "ask" && "font-bold")}>
               {share.askText}
             </span>
           </>
         ) : (
-          <span data-obi-text className="num absolute inset-0 flex items-center justify-center text-2xs leading-none text-fg-faint">
+          <span data-obi-text className="num absolute inset-0 flex items-center justify-center text-read leading-none text-fg-faint">
             —
           </span>
         )}
@@ -68,16 +69,16 @@ export function BookSignals(props: { coin: string; flow: boolean }) {
         <>
           <span className="label">VPIN</span>
           <VpinMeter micro={micro} width={40} />
-          <span data-vpin-text className={cx("num inline-block w-[26px] shrink-0 text-right text-2xs", gauge.tone === "high" || gauge.tone === "extreme" ? "text-amber" : "text-fg-dim")}>
+          <span data-vpin-text className={cx("num inline-block w-[4ch] shrink-0 text-right text-read", gauge.tone === "high" || gauge.tone === "extreme" ? "text-amber" : "text-fg-dim")}>
             {gauge.text}
           </span>
-          <span data-vpin-buckets-text className="num inline-block w-[30px] shrink-0 text-2xs text-fg-faint" title="full buckets of volume VPIN stands on">
+          <span data-vpin-buckets-text className="num inline-block w-[5ch] shrink-0 text-read text-fg-faint" title="full buckets of volume VPIN stands on">
             {gauge.buckets}
           </span>
           {/* its place is kept while nothing is absorbing: the bar does not change its width when the badge comes and goes */}
           <span className="flex w-[24px] shrink-0 justify-end">
             {absorbing && (
-              <span data-absorbing={absorbing} className={cx("border px-0.5 text-[9px] font-bold leading-3", absorbing === "bid" ? "border-bid/60 bg-bid/15 text-bid" : "border-ask/60 bg-ask/15 text-ask")} title={`The ${absorbing} absorbed the flow in the last 5 s: ${absorbing === "bid" ? "sells were taken at the best bid (support)" : "buys were taken at the best ask (resistance)"}`}>
+              <span data-absorbing={absorbing} className={cx("border px-0.5 text-caption font-bold leading-3", absorbing === "bid" ? "border-bid/60 bg-bid/15 text-bid" : "border-ask/60 bg-ask/15 text-ask")} title={`The ${absorbing} absorbed the flow in the last 5 s: ${absorbing === "bid" ? "sells were taken at the best bid (support)" : "buys were taken at the best ask (resistance)"}`}>
                 ABS
               </span>
             )}

@@ -154,10 +154,10 @@ test("no account: step 1 is the only one that is open, the two after it are Lock
     // v1.2.1: one style for every button of the desk: the buttons of a card are the shared .btn, in capitals as the desk's other buttons
     assert.equal(await desk.page.evaluate(() => [...document.querySelectorAll("[data-setup-tab=account] section[data-step] button.btn")].every((b) => getComputedStyle(b).textTransform === "uppercase")), true, `${at}: the buttons of a card are the shared .btn`);
     assert.match(await textOf("[data-key-stays]"), /^Only the public address is needed - your private key never leaves your wallet\.$/);
-    assert.match(await textOf("[data-skip-paper]"), /^Explore in PAPER Mode \((Simulated|Live) Data\)$/);
+    assert.match(await textOf("[data-skip-paper]"), /^Explore in PAPER Mode( \(Live Data\))?$/);
     // two equal options side by side: the browser wallet and the public address; the sandbox has no wallet extension and says so
     assert.deepEqual(await desk.page.evaluate(() => [...document.querySelectorAll("[data-wallet-options] > div")].map((el) => Math.round(el.getBoundingClientRect().width))).then((w) => w[0] === w[1]), true, `${at}: the two options are equal`);
-    assert.match(await textOf("[data-wallet-connect]"), /The sandbox has no wallet to connect\. Paste any address: the account is simulated and nothing is signed or sent\./);
+    assert.match(await textOf("[data-wallet-connect]"), /There is no wallet to connect here\. Paste any address: nothing is signed or sent\./);
     assert.equal(await desk.page.evaluate(() => document.querySelector("[data-wallet-connect] button").textContent.trim()), "Connect Browser Wallet (1-Click)");
     assert.equal(await desk.page.evaluate(() => document.querySelector("[data-address-field]").placeholder), "Paste Public Address (0x...)");
     // the discreet link is under the options, and nothing in the tab is in capitals but the buttons' own network switch
@@ -433,7 +433,7 @@ test("step 3 in every mode: the lock closed, the lock open in PAPER, LIVE, testn
   // Go Live asks the one question; Cancel changes nothing
   await desk.press("^Go Live on MAINNET$", "[data-setup-tab=account]");
   await desk.page.waitFor(() => /Switch to LIVE execution on MAINNET\?/.test(document.body.innerText), { what: "the one-question confirmation" });
-  await desk.press("^Cancel$", "[aria-modal=true]");
+  await desk.press("^Cancel$", "[aria-modal=true]:not([data-setup-panel])");
   assert.equal((await desk.requests("/api/session")).filter((r) => r.body?.exec_mode === "live").length, 0, "nothing was sent");
   // Lock mainnet LIVE: POST /api/live/lock, the lock closed, PAPER
   await desk.clearRequests();
@@ -596,7 +596,8 @@ test("LIVE is reached from the dialog without a restart or a reload of the page,
     await desk.clearRequests();
     await desk.page.click(() => document.querySelector("[data-unlock-confirm]"));
     await desk.page.waitFor(() => document.querySelector("[data-live-kind]")?.dataset.liveKind === "live", { what: "LIVE" });
-    assert.equal(await desk.exists("[data-unlock-dialog]"), false, "the dialog is gone");
+    // the dialog is taken down a task after the page draws the new state
+    await desk.page.waitFor(() => document.querySelector("[data-unlock-dialog]") === null, { what: "the dialog to close" });
     assert.deepEqual((await desk.requests("/api/live/unlock")).map((r) => [r.body.confirm, r.body.expect_network, r.body.expect_account, r.body.go_live, r.ok]), [["LIVE", "mainnet", ADDRESS, true, true]]);
     assert.deepEqual(await desk.page.evaluate(() => [window.__MARK__, window.__ORIGIN__]), mark, `${at}: the same page: nothing was reloaded`);
     assert.equal(await desk.page.evaluate(() => performance.getEntriesByType("navigation").length), 1);
@@ -637,37 +638,41 @@ test("LIVE is reached from the dialog without a restart or a reload of the page,
   }
 });
 
-test("the top bar's LIVE: with the mainnet lock as the one thing left it opens Setup on step 3 with the unlock dialog; the PAPER switch keeps working and leaves the lock open", { skip }, async () => {
+test("the top bar's LIVE: with the mainnet lock as the one thing left it opens the last step of the Connect Wallet window (Setup is not opened); the PAPER switch keeps working and leaves the lock open", { skip }, async () => {
   await desk.open({ width: 1920, height: 1080 });
   await realDesk();
   // no account: LIVE is the way to the first step that needs something, not a dead end
   const headerLive = () => desk.page.evaluate(() => { const b = [...document.querySelectorAll("header button")].find((x) => /^live( · \w+)?$/i.test(x.textContent.trim())); return b ? { title: b.title, disabled: b.disabled } : null; });
-  assert.match((await headerLive()).title, /^Not available yet: .*Click to open Setup, step 1 \(Wallet\)\.$/);
+  assert.match((await headerLive()).title, /^Not available yet: .*Click to connect your wallet\.$/);
   await desk.press("^LIVE( · MAINNET| · TESTNET)?$", "header");
-  await desk.page.waitFor(() => document.querySelector("[data-setup]") !== null && document.querySelector("[data-setup-tab=account]")?.dataset.wizardCurrent === "wallet", { what: "Setup on step 1" });
+  // one door: the Connect Wallet wizard walks the first step, Setup's twin of it is not opened
+  await desk.page.waitFor(() => document.querySelector("[data-connect-wizard]")?.dataset.wizardStep === "mode", { what: "the wizard on its first step" });
+  assert.equal(await desk.exists("[data-setup]"), false, "not Setup");
   assert.equal(await desk.exists("[data-unlock-dialog]"), false);
+  await desk.key("Escape");
+  await desk.page.waitFor(() => document.querySelector("[data-connect-wizard]") === null, { what: "the wizard closed" });
+  await openSetup();
   await useAccount();
   await closeSetup();
   // everything but the lock is ready: LIVE says what a click does, and does it
-  assert.match((await headerLive()).title, /^Mainnet LIVE is locked on this desk\. Click to unlock it in Setup, step 3: one confirmation, no file to edit, no restart\.$/);
+  assert.match((await headerLive()).title, /^Mainnet LIVE is locked on this desk\. Click to unlock it: the last check of the Connect Wallet window, two ticks and the word LIVE, no file to edit, no restart\.$/);
   await desk.clearRequests();
   await desk.press("^LIVE( · MAINNET| · TESTNET)?$", "header");
-  await desk.page.waitFor(() => document.querySelector("[data-setup]") !== null && document.querySelector("[data-unlock-dialog]") !== null, { what: "Setup with the unlock dialog" });
-  assert.equal(await desk.page.evaluate(() => document.querySelector("[data-setup-tab=account]").dataset.wizardCurrent), "live");
+  await desk.page.waitFor(() => document.querySelector("[data-connect-wizard]")?.dataset.wizardStep === "live" && document.querySelector("[data-unlock-dialog]") !== null, { what: "the wizard's last step" });
+  assert.equal(await desk.exists("[data-setup]"), false, "the last check is a step of the wizard: Setup is not opened");
   assert.equal((await desk.requests("/api/session")).length, 0, "no switch was tried, and no tooltip dead end");
-  // one dialog for one request: Esc closes it, a second click on LIVE opens it again
+  // one door for one request: Esc closes it, a second click on LIVE opens it again
   await desk.key("Escape");
-  await desk.page.waitFor(() => document.querySelector("[data-unlock-dialog]") === null, { what: "the dialog closed" });
-  await closeSetup();
+  await desk.page.waitFor(() => document.querySelector("[data-connect-wizard]") === null, { what: "the wizard closed" });
   await desk.press("^LIVE( · MAINNET| · TESTNET)?$", "header");
-  await desk.page.waitFor(() => document.querySelector("[data-unlock-dialog]") !== null, { what: "the dialog again" });
+  await desk.page.waitFor(() => document.querySelector("[data-unlock-dialog]") !== null, { what: "the last step again" });
   await desk.page.click(() => document.querySelector('[data-unlock-tick="0"]'));
   await desk.page.click(() => document.querySelector('[data-unlock-tick="1"]'));
   await desk.typeInto("[data-unlock-word]", "LIVE");
   await desk.page.click(() => document.querySelector("[data-unlock-confirm]"));
-  await desk.page.waitFor(() => document.querySelector("[data-live-kind]")?.dataset.liveKind === "live", { what: "LIVE from the top bar's dialog" });
+  await desk.page.waitFor(() => window.__KERF_SANDBOX__.desk().hello().exec_mode === "live", { what: "LIVE from the top bar's last step" });
+  await desk.page.waitFor(() => document.querySelector("[data-connect-wizard]") === null, { what: "the wizard to close" });
   assert.equal(await desk.page.evaluate(() => /LIVE · MAINNET/.test(document.querySelector("header").innerText)), true);
-  await closeSetup();
   // the PAPER switch of the bar: PAPER, the lock left open
   await desk.press("^PAPER$", "header");
   await desk.page.waitFor(() => window.__KERF_SANDBOX__.desk().hello().exec_mode === "paper", { what: "PAPER" });
@@ -676,35 +681,34 @@ test("the top bar's LIVE: with the mainnet lock as the one thing left it opens S
   assert.match((await headerLive()).title, /^Switch to LIVE: real orders, signed by your agent wallet \(asks first\)$/);
   await desk.press("^LIVE( · MAINNET| · TESTNET)?$", "header");
   await desk.page.waitFor(() => /Switch to LIVE execution on MAINNET\?/.test(document.body.innerText), { what: "the one-question confirmation" });
-  await desk.press("^Cancel$", "[aria-modal=true]");
+  await desk.press("^Cancel$", "[aria-modal=true]:not([data-setup-panel])");
   assert.equal(await desk.exists("[data-setup]"), false);
   assert.deepEqual(desk.page.errors, []);
 });
 
-test("the first start: a desk with no account that never showed the wizard opens the Connect Wallet wizard (not Setup) by itself, once; Open full Setup leads to Setup, where Explore in PAPER Mode closes it and nothing comes back", { skip }, async () => {
+test("the first start: a desk with no account that was never welcomed shows the live desk on CLEAN with no dialog over it, once; the CONNECT WALLET chip opens the wizard, where Open full Setup leads to Setup and Explore in PAPER Mode closes it", { skip }, async () => {
   // the sandbox does not do it by itself; its address can ask for it
   await desk.open({ width: 1440, height: 900, firstRun: true });
-  await desk.page.waitFor(() => document.querySelector("[data-connect-wizard]") !== null, { what: "the wizard, opened by itself" });
-  assert.equal(await desk.exists("[data-setup]"), false, "not Setup: the wizard is the first start");
-  assert.equal(await desk.page.evaluate(() => document.querySelector("[data-connect-wizard]").dataset.wizardStep), "mode", "on its first step");
+  assert.equal(await desk.exists("[data-connect-wizard]"), false, "no wizard over the first screen");
+  assert.equal(await desk.exists("[data-setup]"), false, "no Setup either");
+  assert.equal(await desk.page.evaluate(() => document.querySelector("[data-cockpit-switch]").dataset.cockpit), "clean", "the desk is on the CLEAN workspace");
   const setupPrefs = () => desk.page.evaluate(() => JSON.parse(localStorage.getItem("kerf.sandbox.prefs") || "{}").sections?.setup);
   await desk.page.waitFor(() => JSON.parse(localStorage.getItem("kerf.sandbox.prefs") || "{}").sections?.setup?.welcomed === true, { what: "the first start remembered" });
   assert.equal((await setupPrefs()).welcomed, true, "remembered in the settings section `setup`");
   assert.equal((await setupPrefs()).v, 1, "versioned");
-  await desk.probe("the first start", "[data-connect-wizard]");
-  // closing and opening the page again: it stays closed
-  await desk.key("Escape");
-  await desk.page.waitFor(() => document.querySelector("[data-connect-wizard]") === null, { what: "the wizard closed" });
+  await desk.probe("the first start");
+  // the same page again: it stays as it is
   await desk.page.goto(`${desk.server.url}/?seed=42&frozen=1&firstrun=1`);
-  await desk.page.waitFor(() => Boolean(window.__KERF_SANDBOX__?.desk()) && document.querySelectorAll('nav[aria-label="Main tabs"] [role="tab"]').length === 4, { what: "the desk again" });
+  await desk.page.waitFor(() => Boolean(window.__KERF_SANDBOX__?.desk()) && document.querySelector("[data-workspace]") !== null, { what: "the desk again" });
   await desk.run(8);
-  assert.equal(await desk.exists("[data-setup]") || (await desk.exists("[data-connect-wizard]")), false, "it does not reopen by itself after it was shown");
+  assert.equal(await desk.exists("[data-setup]") || (await desk.exists("[data-connect-wizard]")), false, "no dialog comes by itself");
   // the default desk of the tests and of /demo never does it
   await desk.open({ width: 1440, height: 900 });
   assert.equal(await desk.exists("[data-setup]") || (await desk.exists("[data-connect-wizard]")), false);
-  // Open full Setup leaves the wizard for Setup on Account & Mode; Explore in PAPER Mode there: Setup closes, a toast says the desk is in PAPER on simulated data, the wizard does not reopen
+  // the chip opens the wizard; Open full Setup leaves the wizard for Setup on Account & Mode; Explore in PAPER Mode there: Setup closes, a toast says the desk is in PAPER on simulated data, the wizard does not reopen
   await desk.open({ width: 1440, height: 900, firstRun: true });
-  await desk.page.waitFor(() => document.querySelector("[data-connect-wizard]") !== null, { what: "the wizard, opened by itself" });
+  await desk.press("^Connect Wallet$", "header");
+  await desk.page.waitFor(() => document.querySelector("[data-connect-wizard]")?.dataset.wizardStep === "mode", { what: "the wizard, opened by its chip" });
   await desk.press("^Open full Setup$", "[data-connect-wizard]");
   await desk.page.waitFor(() => document.querySelector("[data-setup]") !== null && document.querySelector("[data-connect-wizard]") === null, { what: "Setup, opened from the wizard" });
   assert.equal(await desk.page.evaluate(() => document.querySelector('[data-setup-tab-button][aria-selected="true"]').dataset.setupTabButton), "account");
@@ -712,12 +716,13 @@ test("the first start: a desk with no account that never showed the wizard opens
   await desk.press("^Explore in PAPER Mode", "[data-setup]");
   await desk.page.waitFor(() => document.querySelector("[data-setup]") === null, { what: "Setup closed by Skip" });
   assert.match(await desk.page.evaluate(() => document.body.innerText), /PAPER mode on the sandbox's simulated market: nothing is sent anywhere/);
-  await desk.page.waitFor(() => JSON.parse(localStorage.getItem("kerf.sandbox.prefs") || "{}").sections?.setup?.welcomed === true, { what: "Skip remembered" });
+  await desk.page.waitFor(() => JSON.parse(localStorage.getItem("kerf.sandbox.prefs") || "{}").sections?.setup?.welcomed === true, { what: "Explore in PAPER Mode remembered" });
   assert.equal((await setupPrefs()).welcomed, true);
   assert.equal(await desk.page.evaluate(() => window.__KERF_SANDBOX__.desk().hello().exec_mode), "paper", "the desk is in PAPER");
   await desk.run(30);
   assert.equal(await desk.exists("[data-setup]"), false);
-  // a desk that has an account does not open it at all
+  await desk.page.waitFor(() => JSON.parse(localStorage.getItem("kerf.sandbox.prefs") || "{}").sections?.setup?.welcomed === true, { what: "the welcome remembered" });
+  // a desk that has an account does not do any of it
   await desk.open({ width: 1440, height: 900 });
   await desk.post("/api/onboarding/account", { address: ADDRESS });
   await desk.page.evaluate(() => localStorage.setItem("kerf.sandbox.prefs", JSON.stringify({ v: 1, sections: {} })));
@@ -752,13 +757,15 @@ test("Advanced adds, below the three steps, folded sections with one line each; 
     assert.equal(await desk.page.evaluate((s) => document.querySelector(`${s} [role=switch]`).getAttribute("aria-checked"), lockRow), "false");
     await desk.page.click((s) => document.querySelector(`${s} [role=switch]`), lockRow);
     await desk.page.waitFor(() => document.querySelector("[data-unlock-dialog]") !== null, { what: "the dialog of the switch" });
-    assert.equal((await textOf("[data-unlock-dialog] .modal-title")).toLowerCase(), "unlock mainnet live", "the lock alone, not the one that goes LIVE");
+    assert.equal((await textOf("[data-unlock-dialog] [data-wizard-heading] h2")).toLowerCase(), "unlock mainnet live", "the lock alone, not the one that goes LIVE");
     await desk.page.click(() => document.querySelector('[data-unlock-tick="0"]'));
     await desk.page.click(() => document.querySelector('[data-unlock-tick="1"]'));
     await desk.typeInto("[data-unlock-word]", "LIVE");
     await desk.clearRequests();
     await desk.page.click(() => document.querySelector("[data-unlock-confirm]"));
     await desk.page.waitFor(() => document.querySelector("[data-mainnet-lock]")?.dataset.mainnetLock === "open" || document.querySelector('[data-setup-control="mainnet-lock"]')?.dataset.mainnetLock === "open", { what: "the lock open" });
+    // the desk's answer is drawn a task before the dialog is taken down, and a click in between lands on its veil: the switch is clicked when the dialog is gone
+    await desk.page.waitFor(() => document.querySelector("[data-unlock-dialog]") === null, { what: "the dialog to close" });
     assert.deepEqual((await desk.requests("/api/live/unlock")).map((r) => r.body.go_live), [false]);
     assert.equal(await desk.page.evaluate(() => window.__KERF_SANDBOX__.desk().hello().exec_mode), "paper", "the desk stays in PAPER");
     assert.deepEqual((await wizard()).strong.map((b) => b.text), ["Go Live on MAINNET"]);
@@ -773,6 +780,7 @@ test("Advanced adds, below the three steps, folded sections with one line each; 
       "kerf run --network mainnet",
       "kerf run --paper",
       "kerf run --allow-reference-feeds",
+      "kerf run --allow-top-traders",
       "kerf run --browser",
       "kerf run --headless",
       "kerf run --headless --api --paper",
@@ -780,7 +788,7 @@ test("Advanced adds, below the three steps, folded sections with one line each; 
     // the config path and its folder: a browser has none
     await desk.page.click(() => document.querySelector('[data-setup-control="config-folder"] [data-fold-toggle]'));
     await desk.page.waitFor(() => document.querySelector("[data-config-path]") !== null, { what: "the config path" });
-    assert.equal(await textOf("[data-config-path]"), "sandbox (nothing is stored)");
+    assert.equal(await textOf("[data-config-path]"), "memory only (nothing is stored)");
     await desk.press("^Open config folder$", '[data-setup-control="config-folder"]');
     await desk.page.waitFor(() => /opening the config folder: the browser sandbox has no config folder/.test(document.querySelector('[data-setup-control="config-folder"]').innerText), { what: "the sandbox's refusal" });
     // there is no way to type a private key anywhere on the tab
@@ -816,10 +824,10 @@ test("Feeds & MCP and Risk & Execution are rows, not walls: a name, one line, th
         assert.ok(row.lines <= 2, `${at} · ${tab}: "${row.title}" has ${row.lines} lines under its name`);
         assert.ok(row.details === null || row.details === "0", `${at} · ${tab}: "${row.title}" has its Details folded`);
       }
-      // no wall: the tab has no paragraph of more than two lines outside a Details
+      // no wall: the tab has no paragraph of more than two lines outside a Details (the hint lines were the 10 px class, text-2xs; they are text-read now, so: a faint line of text that holds no other element)
       const walls = await desk.page.evaluate(() => {
         const body = document.querySelector("[data-setup-body]");
-        return [...body.querySelectorAll("p, .text-2xs")]
+        return [...body.querySelectorAll("p, .text-read.text-fg-faint:not(:has(*))")]
           .filter((el) => el.offsetParent !== null && !el.closest("[data-details-body]") && el.getBoundingClientRect().height > 0)
           .map((el) => ({ text: el.innerText.slice(0, 50), lines: Math.round(el.getBoundingClientRect().height / parseFloat(getComputedStyle(el).lineHeight)) }))
           .filter((el) => el.lines > 3);

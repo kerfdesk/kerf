@@ -1,16 +1,22 @@
 // Setup in five tabs - Account & Mode, Risk & Execution, Hotkeys, Workspace, Feeds & MCP - under a search over every
 // setting and a Basic / Advanced switch. The tab and the level are remembered (src/setupTab.ts). A search hit in a control that
 // Basic hides turns Advanced on, scrolls to the control and lights it for a moment. The tabs are in ./setup/.
+// It is a modal dialog for the keyboard (v1.2.3): the focus moves into it (on the search) when it opens, Tab goes round its controls and then
+// CANCEL ALL and FLATTEN ALL of the page behind it (which its veil leaves open: header/killPass.ts), Esc closes it, and the focus goes back to
+// the button that opened it. The desk's hotkeys are silent behind it (its veil is a `data-overlay`) and in any field of it.
 
 import { useEffect, useMemo, useRef, useState } from "react";
 import { cx } from "../format";
 import { SETUP_TABS, groupHits, searchSetup, setupControlsFor, tabLabel, type SetupLevel, type SetupTabId } from "../setupSearch";
 import { useLabs } from "../labs";
+import { recordingKey } from "../hotkeyBindings";
 import { openSetupOn, saveSetupPrefs, setupFocus, setupTitleWord, useSetupPrefs } from "../setupTab";
 import { SetupLevelProvider, focusShown } from "./setup/shared";
 import { useStore } from "../store";
 import { ErrorLine } from "./ui";
 import { CloseIcon } from "./header/icons";
+import { trapTab, useKillPass } from "./header/killPass";
+import { restoreFocus } from "./popFocus";
 import { HotkeyEditor } from "./HotkeyEditor";
 import { AccountTab } from "./setup/AccountTab";
 import { FeedsTab } from "./setup/FeedsTab";
@@ -36,16 +42,34 @@ export function SetupModal(props: { onClose: () => void; onQuit: () => void }) {
   const [browserNotice, setBrowserNotice] = useState("");
   const body = useRef<HTMLDivElement>(null);
   const search = useRef<HTMLInputElement>(null);
+  const veil = useRef<HTMLDivElement>(null);
+  const panel = useRef<HTMLDivElement>(null);
   const labs = useLabs();
   const hits = useMemo(() => searchSetup(query, setupControlsFor(labs)), [query, labs]);
   const groups = useMemo(() => groupHits(hits), [hits]);
 
-  // Esc closes Setup (a dialog or the key recorder inside it has taken its own Esc already); Ctrl+F is the search
+  // the two kill switches of the page stay open over the veil
+  useKillPass(veil);
+  // the focus moves in when Setup opens (on the search, where a person starts) and goes back to the button that opened it when it closes; with
+  // no such button on the page any more (the palette, a hotkey or the first-run start opened it) it goes to SETUP in the bar
+  const shown = Boolean(hello);
+  useEffect(() => {
+    if (!shown) return;
+    const before = document.activeElement;
+    search.current?.focus({ preventScroll: true });
+    return () => restoreFocus(before, () => document.querySelector<HTMLElement>("[data-setup-button]"));
+  }, [shown]);
+
+  // Esc closes Setup (a dialog or the key recorder inside it has taken its own Esc already); Ctrl+F is the search; Tab goes round the dialog
+  // and the two kill switches (a dialog on top of Setup, and the key recorder, take their own Tab first: they have said so with preventDefault)
   const queryRef = useRef(query);
   queryRef.current = query;
   useEffect(() => {
     const onKey = (event: KeyboardEvent) => {
+      // the Connect Wallet window over Setup (its last check opens from Setup's step 3) has the keys: its Esc closes it and Setup stays
+      if (document.querySelector("[data-connect-wizard]") !== null) return;
       if (event.key === "Escape" && !event.defaultPrevented) props.onClose();
+      else if (event.key === "Tab" && !event.defaultPrevented && !recordingKey.get()) trapTab(event, panel.current, true);
       else if ((event.ctrlKey || event.metaKey) && !event.altKey && event.key.toLowerCase() === "f") {
         event.preventDefault();
         search.current?.focus();
@@ -107,8 +131,9 @@ export function SetupModal(props: { onClose: () => void; onQuit: () => void }) {
   const listed = groups.flatMap((group) => group.hits);
 
   return (
-    <div data-overlay data-setup className="modal-veil z-50 !items-start py-4" onMouseDown={props.onClose}>
-      <div className="modal flex h-[min(860px,calc(100vh-32px))] w-[960px]" role="region" aria-label="Setup" onMouseDown={(e) => e.stopPropagation()}>
+    <div ref={veil} data-overlay data-setup className="modal-veil z-50 !items-start pb-4 pt-14" onMouseDown={props.onClose}>
+      {/* below the bar (56 px): the dialog does not lie over CANCEL ALL and FLATTEN ALL, which stay open above the veil */}
+      <div ref={panel} data-setup-panel className="modal flex h-[min(860px,calc(100vh-72px))] w-[960px] outline-none" role="dialog" aria-modal="true" aria-label="Setup" tabIndex={-1} onMouseDown={(e) => e.stopPropagation()}>
         <div className="modal-hd relative">
           <h2 className="modal-title shrink-0">
             Setup · <span className={network === "mainnet" && !hello.sandbox ? "text-amber" : "text-fg-dim"} data-setup-title-word>{titleWord}</span>
@@ -116,7 +141,7 @@ export function SetupModal(props: { onClose: () => void; onQuit: () => void }) {
           <div className="relative min-w-0 flex-1">
             <input
               ref={search}
-              className="field py-1.5 font-sans"
+              className="field font-sans"
               placeholder="Search every setting: leverage, agent key, density..."
               aria-label="Search Setup"
               data-setup-search
@@ -141,8 +166,8 @@ export function SetupModal(props: { onClose: () => void; onQuit: () => void }) {
               }}
             />
             {query.trim() !== "" && (
-              <div className="absolute left-0 right-0 top-full z-20 mt-1 max-h-[46vh] overflow-y-auto rounded-card border border-line-strong bg-elevated shadow-[0_16px_40px_rgba(0,0,0,0.6)]" role="listbox" aria-label="Setup search results" data-setup-results>
-                {listed.length === 0 && <div className="px-3 py-4 text-center text-xs text-fg-dim">Nothing in Setup matches "{query}".</div>}
+              <div className="absolute left-0 right-0 top-full z-20 mt-1 max-h-[46vh] overflow-y-auto rounded-card border border-line-strong bg-elevated shadow-[0_16px_40px_rgba(var(--k-shadow),0.6)]" role="listbox" aria-label="Setup search results" data-setup-results>
+                {listed.length === 0 && <div className="px-3 py-4 text-center text-read text-fg-dim">Nothing in Setup matches "{query}".</div>}
                 {groups.map((group) => (
                   <div key={group.tab}>
                     <div className="label sticky top-0 bg-elevated px-3 pb-0.5 pt-2">{tabLabel(group.tab)}</div>
@@ -159,13 +184,13 @@ export function SetupModal(props: { onClose: () => void; onQuit: () => void }) {
                           onMouseEnter={() => setAt(index)}
                           onMouseDown={(event) => event.preventDefault()}
                           onClick={() => goTo(hits.indexOf(hit))}
-                          className={cx("flex w-full items-baseline justify-between gap-3 px-3 py-1.5 text-left", index === at ? "bg-ink-700 shadow-[inset_3px_0_0_#38bdf8]" : "hover:bg-ink-800")}
+                          className={cx("flex w-full items-baseline justify-between gap-3 px-3 py-1.5 text-left", index === at ? "bg-ink-700 shadow-[inset_3px_0_0_rgb(var(--k-accent))]" : "hover:bg-ink-800")}
                         >
                           <span className="min-w-0 flex-1">
-                            <span className="block truncate text-xs font-medium text-fg-strong">{hit.control.label}</span>
-                            <span className="block truncate text-2xs text-fg-dim">{hit.control.help}</span>
+                            <span className="block truncate text-read font-medium text-fg-strong">{hit.control.label}</span>
+                            <span className="block truncate text-read text-fg-dim">{hit.control.help}</span>
                           </span>
-                          {hidden && <span className="shrink-0 text-2xs font-bold uppercase tracking-wider text-amber">Advanced</span>}
+                          {hidden && <span className="shrink-0 text-caption font-bold uppercase tracking-wider text-amber">Advanced</span>}
                         </button>
                       );
                     })}
@@ -182,14 +207,14 @@ export function SetupModal(props: { onClose: () => void; onQuit: () => void }) {
                 aria-pressed={level === value}
                 data-level={value}
                 title={value === "basic" ? "Basic: the settings most people need" : "Advanced: every setting. The search finds Advanced settings in Basic too, and switches to Advanced for them"}
-                className={cx("seg seg-accent px-3 py-1 text-xs", level === value && "seg-on")}
+                className={cx("seg seg-accent px-3 text-read", level === value && "seg-on")}
                 onClick={() => setLevel(value)}
               >
                 {value === "basic" ? "Basic" : "Advanced"}
               </button>
             ))}
           </div>
-          <button className="btn btn-ghost -mr-1 h-7 w-7 shrink-0 !px-0" onClick={props.onClose} aria-label="Close" title="Close Setup (Esc)" data-setup-close>
+          <button className="btn btn-icon btn-ghost -mr-1 shrink-0" onClick={props.onClose} aria-label="Close" title="Close Setup (Esc)" data-setup-close>
             <CloseIcon size={14} />
             <span className="sr-only">Close</span>
           </button>
@@ -213,7 +238,7 @@ export function SetupModal(props: { onClose: () => void; onQuit: () => void }) {
         {(browserNotice || error) && (
           <div className="modal-ft !block shrink-0 space-y-2 !justify-start" data-setup-foot>
             {browserNotice && (
-              <div className="rounded-ctl border border-line-strong bg-elevated px-3 py-2 text-xs font-semibold text-fg-strong" data-approval-notice>
+              <div className="rounded-ctl border border-line-strong bg-elevated px-3 py-2 text-read font-semibold text-fg-strong" data-approval-notice>
                 {browserNotice}
               </div>
             )}

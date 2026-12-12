@@ -291,14 +291,14 @@ for (const size of SIZES) {
     // a close asks first: a market close of a share
     await desk.bottomTab("^Positions");
     await desk.run(2);
-    await desk.page.click(() => document.querySelector('[data-position-row="HYPE"] [data-close-share="0.5"], [data-position-card="HYPE"] [data-close-share="0.5"]'));
+    await desk.page.click(() => document.querySelector('[data-close-shares="HYPE"] [data-close-share="0.5"]'));
     await desk.page.waitFor(() => document.querySelectorAll(".modal").length === 1, { what: "the close dialog" });
     await check("close", true);
     await shot(`${at}-dialog-close`);
     await desk.key("Escape");
     await closed();
     // ... and a click on the veil does the same
-    await desk.page.click(() => document.querySelector('[data-position-row="HYPE"] [data-close-share="0.5"], [data-position-card="HYPE"] [data-close-share="0.5"]'));
+    await desk.page.click(() => document.querySelector('[data-close-shares="HYPE"] [data-close-share="0.5"]'));
     await desk.page.waitFor(() => document.querySelectorAll(".modal").length === 1, { what: "the close dialog again" });
     await desk.page.mouse("mouseMoved", 4, 4);
     await desk.page.mouse("mousePressed", 4, 4);

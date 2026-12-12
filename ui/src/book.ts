@@ -59,3 +59,17 @@ export function obiShare(obi: number | null | undefined): ObiShare {
   const askPct = 100 - bidPct;
   return { bidPct, askPct, bidText: `${bidPct}%`, askText: `${askPct}%`, side: bidPct > askPct ? "bid" : bidPct < askPct ? "ask" : "flat", known: true };
 }
+
+/** What a book with a missing side says: which half is blank and the words for it. `null` when both sides have levels. */
+export interface BookGap {
+  kind: "empty" | "asks" | "bids";
+  text: string;
+}
+
+/** The one-line note for a book with no bids, no asks or neither (a dead market): the spread alone reads "-" and the blank half says nothing else. */
+export function bookGap(bids: number, asks: number): BookGap | null {
+  if (bids === 0 && asks === 0) return { kind: "empty", text: "No book yet" };
+  if (asks === 0) return { kind: "asks", text: "No asks" };
+  if (bids === 0) return { kind: "bids", text: "No bids" };
+  return null;
+}

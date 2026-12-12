@@ -19,6 +19,13 @@ type Violations = BTreeMap<String, (u64, String)>;
 thread_local! {
     /// Set while a randomized run watches the wire (other tests are not observed).
     static WIRE: RefCell<Option<Violations>> = const { RefCell::new(None) };
+    /// Every fill the core was given (first sight of its trade id) while a run asks to keep them,
+    /// as the exchange made them: decimals, where the session journal holds floats.
+    static FILLS: RefCell<Option<Vec<Fill>>> = const { RefCell::new(None) };
+    /// The chases that were started as an exit (`reduce_only`), by engine id, whoever started them
+    /// (a request, a bot's request, a rule). On a perp the wire says so; a spot market has no
+    /// reduce-only order, the engine drops the flag, and only this tells the exit from an entry.
+    static CHASE_EXITS: RefCell<HashSet<u32>> = RefCell::new(HashSet::new());
 }
 
 fn violate(violations: &mut Violations, kind: &str, example: String) {
@@ -32,6 +39,36 @@ pub(super) fn observe_wire(core: &Core, owner: Owner, cmd: &ExecCmd, action: &Ac
             check_wire(core, owner, cmd, action, violations);
         }
     });
+}
+
+/// Called by `Core::route_fill` (tests only) for every fill it takes in.
+pub(super) fn observe_fill(fill: &Fill) {
+    FILLS.with(|fills| {
+        if let Some(fills) = fills.borrow_mut().as_mut() {
+            fills.push(fill.clone());
+        }
+    });
+}
+
+/// Starts (or, with `false`, ends) keeping the fills the core takes in on this thread.
+pub(super) fn keep_fills(on: bool) {
+    FILLS.with(|fills| *fills.borrow_mut() = on.then(Vec::new));
+}
+
+/// The fills kept since the last call, in the order the paper exchange made them (its trade ids
+/// count up; the core is told of some of them at once and of others through its queue).
+pub(super) fn take_fills() -> Vec<Fill> {
+    let mut taken = FILLS.with(|fills| fills.borrow_mut().as_mut().map(std::mem::take));
+    let fills = taken.get_or_insert_with(Vec::new);
+    fills.sort_by_key(|fill| fill.tid);
+    std::mem::take(fills)
+}
+
+/// Called by the chase start (tests only), with the engine id and whether it was started as an exit.
+pub(super) fn observe_chase_start(id: u32, exit: bool) {
+    if exit && WIRE.with(|wire| wire.borrow().is_some()) {
+        CHASE_EXITS.with(|exits| exits.borrow_mut().insert(id));
+    }
 }
 
 /// What may reach the wire: every placement with its tier's builder fee; nothing that adds
@@ -136,6 +173,14 @@ fn check_wire(core: &Core, owner: Owner, cmd: &ExecCmd, action: &Action, v: &mut
         }
         _ => None,
     };
+    // A chase the user started to exit a spot holding sells tokens it has: no exposure is added,
+    // and it is the one start that does not wait for fresh data (new entries need live data, exits
+    // are always allowed: `Core::require_fresh`). A perp's exit shows as reduce-only on the wire
+    // and is not an entry above; this is the same exit on a market that cannot say so.
+    let spot_exit = matches!(owner, Owner::Chase(id)
+        if core.universe.get(coin).is_some_and(|m| m.is_spot())
+            && CHASE_EXITS.with(|exits| exits.borrow().contains(&id)));
+    let entry = entry.filter(|_| !spot_exit);
     if let Some(cloid) = entry {
         let leg = parse_cloid(&cloid).map(|(_, leg, _)| leg);
         match owner {
@@ -252,18 +297,56 @@ fn with_tif(cmd: &ExecCmd) -> ExecCmd {
     }
 }
 
+/// The fuzzer's own books of what the paper exchange filled, kept exactly. The journal the core
+/// keeps holds every size as an f64 (it is for the screen and the CSV), and the run asks for
+/// billions of units, at a price that crashed to its floor a dollar amount as many: above 2^33 one
+/// unit in the last place of an f64 is 2^-19, so a position that is flat to the decimal reads two
+/// of those off when its fills are summed as floats. The paper position is a `Decimal`
+/// (`PaperExchange::apply_position`, the only writer of `szi`), so the check is made on the
+/// decimals the exchange itself filled (`keep_fills`): no tolerance, a millionth of a unit
+/// missing is seen.
+#[derive(Default)]
+struct Routed {
+    /// Every fill the core was given that the journal has not been compared with yet, by trade
+    /// id: its coin and its size, negative for a sell.
+    made: HashMap<u64, (String, Decimal)>,
+    /// What the fills the core was given add up to, per coin.
+    sums: HashMap<String, Decimal>,
+}
+
 /// Paper bookkeeping once the core drained its queue: each position equals the fills routed to
-/// the engines (read from the session journal), and every resting order or stop of ours is
-/// claimed by the engine that placed it (paper mode has no re-sync to cancel an orphan).
-fn check_state(
-    core: &Core,
-    routed: &mut HashMap<String, f64>,
-    last_tid: &mut u64,
-    v: &mut Violations,
-) {
+/// the engines (read from the session journal, whose every record must be a fill the paper
+/// exchange made, of the size it made), and every resting order or stop of ours is claimed by the
+/// engine that placed it (paper mode has no re-sync to cancel an orphan).
+fn check_state(core: &Core, routed: &mut Routed, last_tid: &mut u64, v: &mut Violations) {
+    for fill in take_fills() {
+        let signed = if fill.is_buy { fill.sz } else { -fill.sz };
+        routed.made.insert(fill.tid, (fill.coin, signed));
+    }
     for record in core.fill_journal.iter().filter(|r| r.tid > *last_tid) {
-        *routed.entry(record.coin.clone()).or_default() +=
-            if record.is_buy { record.sz } else { -record.sz };
+        let Some((coin, signed)) = routed.made.remove(&record.tid) else {
+            violate(
+                v,
+                "journal fill the paper exchange never made",
+                format!("{} tid {}", record.coin, record.tid),
+            );
+            continue;
+        };
+        if coin != record.coin
+            || record.is_buy != (signed > Decimal::ZERO)
+            || record.sz != to_f64(signed.abs())
+        {
+            violate(
+                v,
+                "journal fill differs from the paper exchange's",
+                format!(
+                    "tid {}: journal {} {} {}, paper {coin} {signed}",
+                    record.tid, record.coin, record.is_buy, record.sz
+                ),
+            );
+        }
+        let sum = routed.sums.entry(coin).or_default();
+        *sum = sum.checked_add(signed).unwrap_or(*sum);
     }
     *last_tid = core
         .fill_journal
@@ -272,7 +355,10 @@ fn check_state(
         .max()
         .unwrap_or(0)
         .max(*last_tid);
+    // what the journal has passed is settled: only fills the core has not journaled yet stay
+    routed.made.retain(|tid, _| *tid > *last_tid);
     let coins: HashSet<String> = routed
+        .sums
         .keys()
         .cloned()
         .chain(core.paper.positions().keys().cloned())
@@ -286,15 +372,15 @@ fn check_state(
             }
             continue;
         }
-        let held = to_f64(core.paper.position(&coin));
-        let sum = routed.get(&coin).copied().unwrap_or(0.0);
-        if (held - sum).abs() > 1e-6 * held.abs().max(1.0) {
+        let held = core.paper.position(&coin);
+        let sum = routed.sums.get(&coin).copied().unwrap_or_default();
+        if held != sum {
             violate(
                 v,
                 "paper position != sum of the fills routed to the engines",
                 format!("{coin}: paper {held}, routed {sum}"),
             );
-            routed.insert(coin, held);
+            routed.sums.insert(coin, held);
         }
     }
     // the spot wallet is never short: no token below zero, no hold above what is there
@@ -1258,7 +1344,17 @@ fn ctx(rng: &mut Rng, mid: f64) -> AssetCtx {
     }
 }
 
-/// One seed by default; `KERF_FUZZ_SEEDS=8 KERF_FUZZ_STEPS=100000` for a long run.
+/// One seed by default; `KERF_FUZZ_SEEDS=8 KERF_FUZZ_STEPS=100000` for a long run. A run is not
+/// the same twice: the core reads the real clock (market data goes stale after seconds, orders
+/// requote after milliseconds, engines time out) and keeps its markets in hash maps, whose
+/// iteration order differs from one run of the process to the next, so a seed that failed may pass
+/// on a replay, and a seed that passed alone may fail after another in the same process. No clock
+/// can be handed to the core without changing every place that reads it, so the invariants must
+/// hold on every course a run takes; they are checked on exact numbers (see `Routed`) for that
+/// reason.
+/// `KERF_FUZZ_SEED=<hex>` runs the one seed a failure names (as printed, `0x` or not) and nothing
+/// else; `KERF_FUZZ_FIRST=<n>` starts a long run at its n-th seed, so that a run can be split over
+/// several processes.
 #[test]
 fn random_api_sequences_stay_bounded() {
     let seeds: u64 = std::env::var("KERF_FUZZ_SEEDS")
@@ -1269,12 +1365,322 @@ fn random_api_sequences_stay_bounded() {
         .ok()
         .and_then(|v| v.parse().ok())
         .unwrap_or(24_000);
-    for seed in 0..seeds {
-        fuzz_run(
-            0x5EED_CAFE ^ seed.wrapping_mul(0x9E37_79B9_7F4A_7C15),
-            steps,
-        );
+    let first: u64 = std::env::var("KERF_FUZZ_FIRST")
+        .ok()
+        .and_then(|v| v.parse().ok())
+        .unwrap_or(0);
+    let only = std::env::var("KERF_FUZZ_SEED")
+        .ok()
+        .and_then(|v| u64::from_str_radix(v.trim_start_matches("0x"), 16).ok());
+    let seeds: Vec<u64> = match only {
+        Some(seed) => vec![seed],
+        None => (first..first + seeds)
+            .map(|n| 0x5EED_CAFE ^ n.wrapping_mul(0x9E37_79B9_7F4A_7C15))
+            .collect(),
+    };
+    for seed in seeds {
+        fuzz_run(seed, steps);
     }
+}
+
+/// The flat position the fuzzer found with 2^-19 left in its sum (seed 0xfa8cfc372ff1e747, 60,000
+/// steps): the paper exchange's position is a decimal and exact, the f64 sum of the same fills (the
+/// journal holds floats) is not. Fills of billions of units go in and out of one coin; the paper
+/// ends at exactly zero, the float sum two units in the last place away from it, which is more than
+/// the millionth the check once allowed. The check keeps the fills' decimals, so it sees no
+/// difference there and still sees a millionth of a unit that the core was given short.
+#[test]
+fn a_flat_paper_position_is_flat_in_the_check_where_the_float_sum_of_its_fills_is_not() {
+    keep_fills(true);
+    let (mut core, mut rx, _ui) = offline_core(4);
+    let market = core.universe.markets[0].clone();
+    let coin = market.coin.clone();
+    let fees = PaperFees {
+        taker: 0.00045,
+        maker: 0.00015,
+        builder: 0.0001,
+        spot: false,
+    };
+    let book = L2Book::from_wire(json!({
+        "coin": coin, "time": 1,
+        "levels": [[{"px": "1", "sz": "9000000000", "n": 1}], [{"px": "1.001", "sz": "9000000000", "n": 1}]]
+    }))
+    .unwrap();
+    // one fill of the paper exchange: its position moves, nothing else has heard of it yet
+    let trade = |core: &mut Core, seq: u64, size: &str, is_buy: bool| -> Fill {
+        let cmd = ExecCmd::Place {
+            req_id: seq,
+            coin: coin.clone(),
+            asset: market.asset_id,
+            is_buy,
+            px: Decimal::from_str(if is_buy { "1.001" } else { "1" }).unwrap(),
+            sz: Decimal::from_str(size).unwrap(),
+            tif: Tif::Ioc,
+            reduce_only: false,
+            cloid: make_cloid(1, 0, seq),
+        };
+        let (_, mut fills) = core.paper.execute(&cmd, Some(&book), fees, 1_000);
+        assert_eq!(fills.len(), 1, "{size}");
+        assert_eq!(fills[0].sz, Decimal::from_str(size).unwrap());
+        // no engine owns it: the core journals it and nothing else reacts
+        let mut fill = fills.remove(0);
+        fill.cloid = None;
+        fill
+    };
+    let (mut routed, mut last_tid, mut violations) = (Routed::default(), 0u64, Violations::new());
+    let (mut float_sum, mut peak) = (0.0f64, 0.0f64);
+    let sizes = [
+        ("3434364439.034990", true),
+        ("1684890160.410842", true),
+        ("2386083283.292319", true),
+        ("7487604.299223", false),
+        ("482992164.814139", false),
+        ("7014858113.624789", false),
+    ];
+    for (n, (size, is_buy)) in sizes.into_iter().enumerate() {
+        let fill = trade(&mut core, n as u64 + 1, size, is_buy);
+        float_sum += to_f64(fill.sz) * if is_buy { 1.0 } else { -1.0 };
+        peak = peak.max(float_sum.abs());
+        core.tx.send(CoreMsg::PaperFill(fill)).unwrap();
+        pump(&mut core, &mut rx);
+        check_state(&core, &mut routed, &mut last_tid, &mut violations);
+    }
+    assert!(peak > 7e9, "{peak}");
+    assert_eq!(core.fill_journal.len(), sizes.len());
+    assert_eq!(
+        core.paper.position(&coin),
+        Decimal::ZERO,
+        "the book is exact"
+    );
+    assert!(
+        float_sum.abs() > 1e-6,
+        "the sum of the same fills in f64 is off by {float_sum}: the old check read this as a broken position"
+    );
+    assert!(violations.is_empty(), "{violations:?}");
+    // what it does not allow is a fill the core was given a millionth short, at any size
+    let mut short = trade(&mut core, 7, "20", true);
+    short.sz -= Decimal::new(1, 6);
+    core.tx.send(CoreMsg::PaperFill(short)).unwrap();
+    pump(&mut core, &mut rx);
+    check_state(&core, &mut routed, &mut last_tid, &mut violations);
+    assert_eq!(
+        violations.keys().map(String::as_str).collect::<Vec<_>>(),
+        vec!["paper position != sum of the fills routed to the engines"],
+        "{violations:?}"
+    );
+    keep_fills(false);
+}
+
+/// What the fuzzer found with seeds 0x736ae31d30abd4f3 and 0x35e2aa2b909b034 (60,000 steps): a chase
+/// selling a spot holding placed its first order while the market data connection was down. New
+/// entries need live data and exits are always allowed (`Core::require_fresh`): started while the
+/// feed is down, an entry chase is refused and an exit chase - `reduce_only` - starts and quotes
+/// at once from the book it has (it is not told it is paused: only a chase that exists when the
+/// market goes stale is). This pins that rule as it stands.
+#[test]
+fn an_exit_chase_may_start_on_stale_data_where_an_entry_chase_may_not() {
+    let (mut core, mut rx, _ui) = offline_core(8);
+    let coin = core.universe.markets[0].coin.clone();
+    core.on_ws(WsEvent::Book(synthetic_book(&coin, 10.0, 1)));
+    let params = |reduce_only| ChaseParams {
+        coin: coin.clone(),
+        is_buy: true,
+        usd: Some(500.0),
+        size: None,
+        offset_ticks: 0,
+        max_chase_bps: 50.0,
+        slice_usd: None,
+        reduce_only,
+        min_requote_ms: None,
+        shield_enabled: None,
+        exchange_stop: None,
+        stealth: false,
+        split: false,
+        zero_overfill: false,
+        toxicity: None,
+    };
+    // a chase on the market, so that its data is followed: when it goes silent the market is stale
+    // and the chase waits
+    let first = core.on_api(ApiRequest::ChaseStart(params(false))).unwrap();
+    pump(&mut core, &mut rx);
+    core.on_ws(WsEvent::Disconnected("drill".into()));
+    pump(&mut core, &mut rx);
+    assert!(core.stale.contains(&coin));
+    let first = first["id"].as_u64().unwrap() as u32;
+    assert_eq!(core.chases[&first].snapshot().phase, "paused");
+    // an entry waits for live data
+    let entry = core.on_api(ApiRequest::ChaseStart(params(false)));
+    assert!(entry.unwrap_err().contains("stale"));
+    assert_eq!(core.chases.len(), 1, "no entry chase was made");
+    // an exit does not, and it is not held either: it starts on the book it has
+    let exit = core.on_api(ApiRequest::ChaseStart(params(true))).unwrap();
+    pump(&mut core, &mut rx);
+    let exit = exit["id"].as_u64().unwrap() as u32;
+    let phase = core.chases[&exit].snapshot().phase;
+    assert_ne!(phase, "paused", "the exit chase quotes: {phase}");
+}
+
+/// The other half: a spot market has no reduce-only order, so the engine drops the flag and the
+/// exit's passive sell reaches the wire as a plain post-only sell. The fuzzer's wire check knows
+/// such an exit only from how the chase was started (`CHASE_EXITS`).
+#[test]
+fn a_spot_exit_chase_sends_a_plain_post_only_sell() {
+    let spec = MarketSpec {
+        coin: "@1".into(),
+        asset_id: 10_001,
+        sz_decimals: 2,
+        taker_fee: 0.0007,
+        maker_fee: 0.0004,
+        spot: true,
+    };
+    let mut config = ChaseConfig::new("@1", false, Decimal::from_str("0.5").unwrap());
+    config.reduce_only = true;
+    let mut chase = MakerChase::new(9, config, spec, 1_000);
+    let book = L2Book::from_wire(json!({
+        "coin": "@1", "time": 1,
+        "levels": [[{"px": "40", "sz": "5", "n": 1}], [{"px": "40.5", "sz": "5", "n": 1}]]
+    }))
+    .unwrap();
+    let cmds = chase.on_book(&book, 1_000);
+    assert!(
+        matches!(
+            cmds.as_slice(),
+            [ExecCmd::Place {
+                is_buy: false,
+                tif: Tif::Alo,
+                reduce_only: false,
+                ..
+            }]
+        ),
+        "{cmds:?}"
+    );
+}
+
+/// The two halves together, through the core and the wire check: an exit chase on a spot holding,
+/// started while the feed is down, puts a plain post-only sell on the wire (the market has no
+/// reduce-only order), and the wire check knows it for the exit it is - no "passive entry on a
+/// stale market" - where a chase that was not started as an exit is still held to the rule.
+#[test]
+fn the_wire_check_knows_a_spot_exit_chase_on_stale_data_from_an_entry() {
+    let (mut core, mut rx, _ui) = offline_core(4);
+    let perp = core.universe.markets[0].clone();
+    let spot = hip3::Market {
+        coin: "@1".into(),
+        kind: hip3::MarketKind::Spot,
+        name: format!("{}/USDC", perp.coin),
+        base: perp.coin.clone(),
+        quote: "USDC".into(),
+        dex: hl_core::spot::SPOT_DEX.into(),
+        dex_index: 0,
+        index_in_meta: 1,
+        asset_id: hl_core::spot::spot_asset_id(1),
+        max_leverage: 1,
+        is_hip3: false,
+        growth_mode: false,
+        fees: hip3::FeeRates {
+            taker: 0.0007,
+            maker: 0.0004,
+        },
+        ctx: Some(AssetCtx::spot(10.02, Some(10.02), 2_000_000.0, 10.0)),
+        ..perp
+    };
+    core.universe.add_spot(vec![spot]);
+    core.on_ws(WsEvent::Book(synthetic_book("@1", 10.02, 3)));
+    // tokens to sell: a taker buy of the pair
+    let req_id = core.next_manual_req();
+    core.exec(
+        Owner::Manual,
+        ExecCmd::Place {
+            req_id,
+            coin: "@1".into(),
+            asset: hl_core::spot::spot_asset_id(1),
+            is_buy: true,
+            px: Decimal::from_str("10.5").unwrap(),
+            sz: Decimal::from_str("20").unwrap(),
+            tif: Tif::Ioc,
+            reduce_only: false,
+            cloid: make_cloid(0, ONE_CLICK_LEG, req_id),
+        },
+    );
+    pump(&mut core, &mut rx);
+    assert!(core.paper.spot_token("@1").available() > Decimal::from(10));
+    // the feed goes silent: the market is stale and its engines wait
+    core.selected = "@1".into();
+    core.book_rx.insert("@1".into(), now_ms() - 20_000);
+    core.ctx_rx.remove("@1");
+    core.refresh_stale(now_ms());
+    assert!(core.stale.contains("@1") && core.staleness("@1", now_ms()).is_some());
+
+    WIRE.with(|wire| *wire.borrow_mut() = Some(Violations::new()));
+    CHASE_EXITS.with(|exits| exits.borrow_mut().clear());
+    let chase = |reduce_only: bool| ChaseParams {
+        coin: "@1".into(),
+        is_buy: false,
+        usd: None,
+        size: Some(10.0),
+        offset_ticks: 0,
+        max_chase_bps: 50.0,
+        slice_usd: None,
+        reduce_only,
+        min_requote_ms: None,
+        shield_enabled: None,
+        exchange_stop: None,
+        stealth: false,
+        split: false,
+        zero_overfill: false,
+        toxicity: None,
+    };
+    // a sell that is not an exit waits for live data like any entry
+    assert!(core
+        .on_api(ApiRequest::ChaseStart(chase(false)))
+        .unwrap_err()
+        .contains("stale"));
+    // an exit starts at once, on the book it has
+    let exit = core.on_api(ApiRequest::ChaseStart(chase(true))).unwrap();
+    pump(&mut core, &mut rx);
+    let exit = exit["id"].as_u64().unwrap() as u32;
+    let sells: Vec<_> = core
+        .paper
+        .orders()
+        .filter(|o| o.coin == "@1" && parse_cloid(&o.cloid).is_some_and(|(id, _, _)| id == exit))
+        .collect();
+    assert_eq!(sells.len(), 1, "the exit chase quoted: {sells:?}");
+    assert!(
+        !sells[0].is_buy && !sells[0].reduce_only,
+        "a plain sell on the wire, as a spot market has no other: {:?}",
+        sells[0]
+    );
+    let wire = WIRE
+        .with(|wire| wire.borrow_mut().take())
+        .unwrap_or_default();
+    assert!(wire.is_empty(), "{wire:?}");
+
+    // the same order from a chase nobody started as an exit is what the rule is for
+    let held = core.books.get("@1").and_then(|b| b.best_ask()).unwrap().px;
+    let other = ExecCmd::Place {
+        req_id: 1,
+        coin: "@1".into(),
+        asset: hl_core::spot::spot_asset_id(1),
+        is_buy: false,
+        px: held,
+        sz: Decimal::from_str("1").unwrap(),
+        tif: Tif::Alo,
+        reduce_only: false,
+        cloid: make_cloid(exit + 1, 0, 1),
+    };
+    let mut violations = Violations::new();
+    let dummy = Action::ScheduleCancel { time: None };
+    check_wire(
+        &core,
+        Owner::Chase(exit + 1),
+        &other,
+        &dummy,
+        &mut violations,
+    );
+    assert!(
+        violations.contains_key("passive entry on a stale or guard-held market"),
+        "{violations:?}"
+    );
 }
 
 fn fuzz_run(seed: u64, steps: u64) {
@@ -1335,8 +1741,10 @@ fn fuzz_run(seed: u64, steps: u64) {
         Address::from_hex("0x8c967E73E7B15087c42A10D344cFf4c96D877f1D").unwrap(),
     );
     WIRE.with(|wire| *wire.borrow_mut() = Some(Violations::new()));
+    CHASE_EXITS.with(|exits| exits.borrow_mut().clear());
+    keep_fills(true);
     let mut state_violations = Violations::new();
-    let (mut routed, mut last_tid) = (HashMap::new(), 0u64);
+    let (mut routed, mut last_tid) = (Routed::default(), 0u64);
     let coins: Vec<String> = core
         .universe
         .markets
@@ -1510,6 +1918,7 @@ fn fuzz_run(seed: u64, steps: u64) {
     core.on_tick();
     pump(&mut core, &mut rx);
     check_state(&core, &mut routed, &mut last_tid, &mut state_violations);
+    keep_fills(false);
     let mut violations = WIRE
         .with(|wire| wire.borrow_mut().take())
         .unwrap_or_default();

@@ -275,8 +275,9 @@ impl Core {
         // is sent, and on the first tick the start's tasks (the markets, the role) may not have
         // sent theirs yet - weighed then, a heavy minute let the read through or not by chance.
         // Once the markets are read, the discovery's weight is on the meter (as for the metadata
-        // refresh and `userFees` of `on_tick`)
-        if self.universe.markets.is_empty() {
+        // refresh and `userFees` of `on_tick`): the start reads them in parts, and the read waits
+        // for the last (`core_discovery.rs`)
+        if self.universe.markets.is_empty() || self.discovery_running() {
             return;
         }
         // the two reads (40 of weight) wait while the minute is heavy: looked at again next tick

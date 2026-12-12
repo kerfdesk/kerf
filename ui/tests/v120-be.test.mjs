@@ -376,10 +376,13 @@ for (const size of SIZES) {
     await openPosition(true);
     await giveBe(null);
     await desk.bottomTab("^Positions");
+    // v1.2.3: Chase Exit, its +IOC switch and its reason are in the row's More popover, which stays open for the whole walk (a switch and a field do not close it)
+    await desk.page.click(() => document.querySelector("[data-bottom-panel] [data-more]"));
+    await desk.page.waitFor(() => document.querySelector("[data-bottom-panel] [data-more-menu]") !== null, { what: "the popover" });
     const field = '[data-bottom-panel] input[aria-label^="Escalate"]';
     const state = () =>
       sim(() => {
-        const group = document.querySelector("[data-bottom-panel] [data-close-shares]");
+        const group = document.querySelector("[data-bottom-panel] [data-more-menu]");
         const button = group.querySelector("[data-chase-exit]");
         const reason = group.querySelector("[data-chase-reason]");
         const box = group.getBoundingClientRect();

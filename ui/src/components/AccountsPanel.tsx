@@ -132,8 +132,8 @@ function figureClass(text: string, column: AccountColumn, account: AccountGlance
 
 function RoleTag() {
   const role = useStore((s) => s.hello?.account_role.kind);
-  if (role === "master") return <span className="shrink-0 border border-line px-1 text-[9px] leading-3 text-fg-dim">MASTER</span>;
-  if (role === "sub") return <span className="shrink-0 border border-line px-1 text-[9px] leading-3 text-fg">SUB</span>;
+  if (role === "master") return <span className="shrink-0 border border-line px-1 text-caption leading-3 text-fg-dim">MASTER</span>;
+  if (role === "sub") return <span className="shrink-0 border border-line px-1 text-caption leading-3 text-fg">SUB</span>;
   return null;
 }
 
@@ -151,32 +151,32 @@ function AccountRow(props: { account: AccountGlance; columns: number; onError: (
             </span>
             {on && <RoleTag />}
           </div>
-          <div className="num pl-3 text-2xs text-fg-dim" title={account.address}>
+          <div className="num pl-3 text-read text-fg-dim" title={account.address}>
             {shortAddr(account.address)}
           </div>
         </td>
         {COLUMNS.map(({ column }) => {
           const text = cellText(account, column);
           return (
-            <td key={column} className={cx("td num px-1.5 text-right text-2xs", figureClass(text, column, account))} title={(column === "positions" ? null : (standInNote(account, column) ?? exactText(figureValue(account, column), column === "unrealized_pnl"))) ?? undefined}>
+            <td key={column} className={cx("td num px-1.5 text-right text-read", figureClass(text, column, account))} title={(column === "positions" ? null : (standInNote(account, column) ?? exactText(figureValue(account, column), column === "unrealized_pnl"))) ?? undefined}>
               {text}
             </td>
           );
         })}
         <td className="td px-1.5 text-right">
           {on ? (
-            <span className="font-sans text-2xs font-bold uppercase tracking-wider text-fg-strong">active</span>
+            <span className="font-sans text-caption font-bold uppercase tracking-wider text-fg-strong">active</span>
           ) : (
             <span className="inline-flex gap-1">
               <ActionButton
-                className="px-1.5 py-0 text-2xs"
+                className="btn-sm px-1.5 text-read"
                 title={`Show ${account.name}: it becomes the account on screen. The desk that leaves the screen goes on in the background while it has work.`}
                 onError={props.onError}
                 onClick={() => switchAccount(account)}
               >
                 Switch
               </ActionButton>
-              <ConfirmButton className="btn-ghost px-1.5 py-0 text-2xs" confirmLabel="Confirm" title="Forget this saved account (nothing happens to the account itself)" onError={props.onError} onConfirm={() => post("/api/accounts/remove", { address: account.address })}>
+              <ConfirmButton className="btn-sm btn-ghost px-1.5 text-read" confirmLabel="Confirm" title="Forget this saved account (nothing happens to the account itself)" onError={props.onError} onConfirm={() => post("/api/accounts/remove", { address: account.address })}>
                 Remove
               </ConfirmButton>
             </span>
@@ -185,7 +185,7 @@ function AccountRow(props: { account: AccountGlance; columns: number; onError: (
       </tr>
       {account.error && (
         <tr>
-          <td colSpan={props.columns} className="whitespace-normal break-words px-2 pb-1.5 pl-5 text-2xs text-ask" data-account-error>
+          <td colSpan={props.columns} className="whitespace-normal break-words px-2 pb-1.5 pl-5 text-read text-ask" data-account-error>
             × could not be read: {account.error}
           </td>
         </tr>
@@ -206,13 +206,13 @@ function Totals(props: { accounts: AccountGlance[] }) {
   };
   return (
     <tr className="bg-ink-800" data-account-totals>
-      <td className="td border-ink-600 font-sans text-2xs font-semibold uppercase tracking-wider text-fg-dim">
+      <td className="td border-ink-600 font-sans text-caption font-semibold uppercase tracking-wider text-fg-dim">
         Total <span className="font-normal normal-case tracking-normal text-fg-faint">· {readText(totals)}</span>
       </td>
       {COLUMNS.map(({ column }) => (
         <td
           key={column}
-          className={cx("td num border-ink-600 px-1.5 text-right text-2xs font-semibold", shown[column] === "—" ? "text-fg-faint" : "text-fg-strong")}
+          className={cx("td num border-ink-600 px-1.5 text-right text-read font-semibold", shown[column] === "—" ? "text-fg-faint" : "text-fg-strong")}
           title={(column === "positions" ? null : exactText(totals[column], column === "unrealized_pnl")) ?? undefined}
         >
           {shown[column]}
@@ -230,7 +230,7 @@ function Totals(props: { accounts: AccountGlance[] }) {
 function SubFigures(props: { sub: SubAccountInfo }) {
   const shown = glanceFigures(props.sub);
   return (
-    <span className="num shrink-0 whitespace-nowrap text-2xs text-fg-dim">
+    <span className="num shrink-0 whitespace-nowrap text-read text-fg-dim">
       value{" "}
       <span className="text-fg" title={shown.note ?? undefined}>
         {moneyText(shown.value)}
@@ -275,12 +275,12 @@ function SubAccounts(props: { found: SubAccountsAnswer; saved: string[]; onSaved
   return (
     <div className="overflow-hidden rounded-ctl border border-line-strong" data-subaccounts>
       <div className="flex items-center gap-2 border-b border-line bg-panel px-3 py-1.5">
-        <span className="min-w-0 flex-1 truncate font-sans text-2xs font-semibold uppercase tracking-wider text-fg-dim" title={props.found.master}>
+        <span className="min-w-0 flex-1 truncate font-sans text-caption font-semibold uppercase tracking-wider text-fg-dim" title={props.found.master}>
           Sub-accounts of {shortAddr(props.found.master)} · {subs.length} found
         </span>
         {open.length > 0 && (
           <ActionButton
-            className="px-2 py-0 text-2xs"
+            className="btn-sm px-2 text-read"
             onClick={async () => {
               let saved = 0;
               for (const sub of open) if (await save(sub)) saved += 1;
@@ -303,22 +303,22 @@ function SubAccounts(props: { found: SubAccountsAnswer; saved: string[]; onSaved
               <div key={sub.address} className="px-2 py-1">
                 <div className="flex items-center gap-2">
                   <input
-                    className={cx("field w-40 shrink-0 py-0.5 text-xs", error && "field-bad")}
+                    className={cx("field field-sm w-40 shrink-0 text-read", error && "field-bad")}
                     aria-label={`Name for ${sub.address}`}
                     value={nameOf(sub)}
                     disabled={isSaved}
                     onChange={(e) => setNames((current) => ({ ...current, [key(sub.address)]: e.target.value }))}
                   />
-                  <span className="num min-w-0 flex-1 truncate text-2xs text-fg-dim" title={sub.address}>
+                  <span className="num min-w-0 flex-1 truncate text-read text-fg-dim" title={sub.address}>
                     {shortAddr(sub.address)}
                   </span>
                   <SubFigures sub={sub} />
                   <span className="flex w-16 shrink-0 justify-end">
                     {isSaved ? (
-                      <span className="font-sans text-2xs font-bold uppercase tracking-wider text-fg-strong">saved ✓</span>
+                      <span className="font-sans text-caption font-bold uppercase tracking-wider text-fg-strong">saved ✓</span>
                     ) : (
                       <ActionButton
-                        className="px-1.5 py-0 text-2xs"
+                        className="btn-sm px-1.5 text-read"
                         onClick={async () => {
                           if (await save(sub)) props.onSaved();
                         }}
@@ -328,7 +328,7 @@ function SubAccounts(props: { found: SubAccountsAnswer; saved: string[]; onSaved
                     )}
                   </span>
                 </div>
-                {error && <div className="break-words pt-0.5 text-2xs text-ask">× {error.split("\n")[0]}</div>}
+                {error && <div className="break-words pt-0.5 text-read text-ask">× {error.split("\n")[0]}</div>}
               </div>
             );
           })}
@@ -361,7 +361,7 @@ export function AccountsPanel(props: { notice?: boolean } = {}) {
     {account && props.notice !== false && <ModeNotice className="mb-2" />}
     <div className="space-y-2" data-accounts-panel>
       <div className="flex items-center gap-2">
-        <span className="num min-w-0 flex-1 truncate text-2xs text-fg-dim" aria-live="polite">
+        <span className="num min-w-0 flex-1 truncate text-read text-fg-dim" aria-live="polite">
           {overview ? `${readAtText(overview.read_ms)} · every ${ACCOUNTS_REFRESH_MS / 1000} s while this is open` : loading ? "Reading the accounts..." : "Not read yet"}
           {loading && overview && " · reading..."}
         </span>
@@ -376,7 +376,16 @@ export function AccountsPanel(props: { notice?: boolean } = {}) {
         >
           Find sub-accounts
         </ActionButton>
-        <button type="button" className="btn" disabled={loading} onClick={() => void load()}>
+        {/* aria-disabled, not disabled: a button that is disabled while it has the keyboard drops the focus to the page behind the window (a press of it, or the read every 30 s,
+            started while it was the focus), and the focus trap of the window then starts again from its first control */}
+        <button
+          type="button"
+          className={cx("btn", loading && "cursor-not-allowed opacity-40")}
+          aria-disabled={loading || undefined}
+          onClick={() => {
+            if (!loading) void load();
+          }}
+        >
           Refresh
         </button>
       </div>
@@ -415,7 +424,7 @@ export function AccountsPanel(props: { notice?: boolean } = {}) {
       <ErrorLine message={error} />
       <ErrorLine message={actionError} />
       {overview && (
-        <p className="text-xs text-fg-dim" data-accounts-scope>
+        <p className="text-read text-fg-dim" data-accounts-scope>
           {overview.scope}
           {skipped && ` ${skipped}`}
         </p>

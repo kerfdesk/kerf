@@ -3,6 +3,12 @@
 //! `POST /mcp` of the desk running on the same config (its address from the config, its token
 //! from `kerf-mcp.token`); each answer is written to stdout as one line. Nothing else ever goes to
 //! stdout. It talks to 127.0.0.1 only, with plain HTTP/1.1 over a local socket.
+//!
+//! The bridge is ONE client, so it is one MCP session: the `Mcp-Session-Id` the desk answers
+//! `initialize` with is sent back on every later line, which is what makes the desk name this
+//! client by what it said in its own `initialize`. A desk that forgot the session (it expired,
+//! or the desk started again) answers 404; the bridge then replays the client's `initialize`
+//! (and its `initialized` notice) and asks again once, so the client behind it never notices.
 
 use std::io::{BufRead, Write};
 use std::net::SocketAddr;
@@ -11,7 +17,7 @@ use std::path::Path;
 use serde_json::{json, Value};
 use tokio::io::{AsyncReadExt, AsyncWriteExt};
 
-use crate::mcp::{MCP_PATH, TRANSPORT_HEADER};
+use crate::mcp::{MCP_PATH, SESSION_HEADER, TRANSPORT_HEADER};
 
 /// The largest answer read from the desk.
 const MAX_ANSWER_BYTES: usize = 4 * 1024 * 1024;
@@ -27,6 +33,34 @@ pub fn desk_addr(bind: &str) -> Result<SocketAddr, String> {
         ));
     }
     Ok(addr)
+}
+
+/// What the bridge keeps of its one session with the desk.
+#[derive(Debug, Default)]
+pub struct Bridge {
+    /// the id the desk gave the last `initialize` that went through
+    session: Option<String>,
+    /// the client's own `initialize` line, kept so a forgotten session can be opened again
+    initialize: Option<String>,
+}
+
+impl Bridge {
+    /// The id of the session the desk gave the bridge's client, once its `initialize` went through.
+    pub fn session(&self) -> Option<&str> {
+        self.session.as_deref()
+    }
+}
+
+/// The session id an answer's headers carry (`Mcp-Session-Id`), if any.
+pub fn parse_session(raw: &[u8]) -> Option<String> {
+    let split = raw.windows(4).position(|w| w == b"\r\n\r\n")?;
+    let head = std::str::from_utf8(&raw[..split]).ok()?;
+    head.split("\r\n").skip(1).find_map(|line| {
+        let (name, value) = line.split_once(':')?;
+        (name.trim().eq_ignore_ascii_case(SESSION_HEADER))
+            .then(|| value.trim().to_string())
+            .filter(|value| !value.is_empty())
+    })
 }
 
 /// An HTTP/1.1 answer: status and body (a chunked body is put back together).
@@ -87,13 +121,22 @@ fn dechunk(mut body: &[u8]) -> Result<Vec<u8>, String> {
     }
 }
 
-/// One message to the desk; the answer's status and body.
-async fn post(addr: SocketAddr, token: &str, body: &str) -> Result<(u16, Vec<u8>), String> {
+/// One message to the desk, in the bridge's session when it has one; the answer's status, body and
+/// the session id the answer named.
+async fn post(
+    addr: SocketAddr,
+    token: &str,
+    body: &str,
+    session: Option<&str>,
+) -> Result<(u16, Vec<u8>, Option<String>), String> {
     let mut stream = tokio::net::TcpStream::connect(addr)
         .await
         .map_err(|_| format!("no KERF desk answers on {addr}: start the desk first"))?;
+    let session_line = session
+        .map(|id| format!("{SESSION_HEADER}: {id}\r\n"))
+        .unwrap_or_default();
     let request = format!(
-        "POST {MCP_PATH} HTTP/1.1\r\nHost: {addr}\r\nAuthorization: Bearer {token}\r\nContent-Type: application/json\r\nAccept: application/json, text/event-stream\r\n{TRANSPORT_HEADER}: stdio\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}",
+        "POST {MCP_PATH} HTTP/1.1\r\nHost: {addr}\r\nAuthorization: Bearer {token}\r\nContent-Type: application/json\r\nAccept: application/json, text/event-stream\r\n{TRANSPORT_HEADER}: stdio\r\n{session_line}Content-Length: {}\r\nConnection: close\r\n\r\n{body}",
         body.len()
     );
     stream
@@ -115,12 +158,49 @@ async fn post(addr: SocketAddr, token: &str, body: &str) -> Result<(u16, Vec<u8>
             return Err("the desk's answer is larger than 4 MiB".into());
         }
     }
-    parse_answer(&raw)
+    let (status, body) = parse_answer(&raw)?;
+    Ok((status, body, parse_session(&raw)))
+}
+
+/// The notice a client sends once its `initialize` was answered; the bridge says it again to a
+/// session it had to open anew.
+const INITIALIZED: &str = r#"{"jsonrpc":"2.0","method":"notifications/initialized"}"#;
+
+/// Sends one line in the bridge's session. An `initialize` starts a session: the id the desk
+/// answers with is kept for every line after it.
+async fn send(
+    addr: SocketAddr,
+    token: &str,
+    line: &str,
+    bridge: &mut Bridge,
+) -> Result<(u16, Vec<u8>), String> {
+    let opens = is_initialize(line);
+    let session = if opens {
+        None
+    } else {
+        bridge.session.as_deref()
+    };
+    let (status, body, given) = post(addr, token, line, session).await?;
+    if opens {
+        bridge.session = if status == 200 { given } else { None };
+    }
+    Ok((status, body))
+}
+
+fn is_initialize(line: &str) -> bool {
+    serde_json::from_str::<Value>(line)
+        .ok()
+        .is_some_and(|v| v["method"] == "initialize")
 }
 
 /// What the client gets for one line: the desk's answer, or an error in the request's name (a
 /// notification gets nothing).
-pub async fn relay(addr: SocketAddr, token: Option<&str>, line: &str) -> Option<String> {
+pub async fn relay(
+    addr: SocketAddr,
+    token: Option<&str>,
+    line: &str,
+    bridge: &mut Bridge,
+) -> Option<String> {
     let id = serde_json::from_str::<Value>(line)
         .ok()
         .and_then(|v| v.get("id").cloned())
@@ -136,7 +216,23 @@ pub async fn relay(addr: SocketAddr, token: Option<&str>, line: &str) -> Option<
             "MCP has no token yet: switch MCP on in the desk (Setup -> MCP), then start this client again".into(),
         );
     };
-    match post(addr, token, line).await {
+    if is_initialize(line) {
+        bridge.initialize = Some(line.to_string());
+    }
+    let mut answer = send(addr, token, line, bridge).await;
+    // the desk forgot the session (it expired, or the desk started again): open another with the
+    // client's own initialize, say initialized again, and ask once more
+    if matches!(answer, Ok((404, _))) && bridge.session.is_some() && !is_initialize(line) {
+        if let Some(initialize) = bridge.initialize.clone() {
+            bridge.session = None;
+            let reopened = matches!(send(addr, token, &initialize, bridge).await, Ok((200, _)));
+            if reopened && bridge.session.is_some() {
+                let _ = send(addr, token, INITIALIZED, bridge).await;
+                answer = send(addr, token, line, bridge).await;
+            }
+        }
+    }
+    match answer {
         Ok((202, _)) => None,
         Ok((_, body)) if !body.is_empty() => {
             let text = String::from_utf8_lossy(&body).trim().to_string();
@@ -165,6 +261,7 @@ pub fn run(dir: &Path, bind: &str) -> anyhow::Result<()> {
         .build()?;
     let stdin = std::io::stdin();
     let mut stdout = std::io::stdout();
+    let mut bridge = Bridge::default();
     for line in stdin.lock().lines() {
         let line = line?;
         let line = line.trim();
@@ -172,7 +269,7 @@ pub fn run(dir: &Path, bind: &str) -> anyhow::Result<()> {
             continue;
         }
         let token = crate::config::load_mcp_token(dir);
-        if let Some(answer) = runtime.block_on(relay(addr, token.as_deref(), line)) {
+        if let Some(answer) = runtime.block_on(relay(addr, token.as_deref(), line, &mut bridge)) {
             writeln!(stdout, "{answer}")?;
             stdout.flush()?;
         }
@@ -213,20 +310,36 @@ mod tests {
         // nothing listens on this port
         let addr: SocketAddr = "127.0.0.1:9".parse().unwrap();
         let ask = r#"{"jsonrpc":"2.0","id":7,"method":"tools/list"}"#;
+        let mut bridge = Bridge::default();
         let answer: Value =
-            serde_json::from_str(&relay(addr, Some("t"), ask).await.unwrap()).unwrap();
+            serde_json::from_str(&relay(addr, Some("t"), ask, &mut bridge).await.unwrap()).unwrap();
         assert_eq!(answer["id"], 7);
         assert!(answer["error"]["message"]
             .as_str()
             .unwrap()
             .contains("start the desk"));
-        let answer: Value = serde_json::from_str(&relay(addr, None, ask).await.unwrap()).unwrap();
+        let answer: Value =
+            serde_json::from_str(&relay(addr, None, ask, &mut bridge).await.unwrap()).unwrap();
         assert!(answer["error"]["message"]
             .as_str()
             .unwrap()
             .contains("switch MCP on"));
         // a notification gets nothing back, whatever happened
         let note = r#"{"jsonrpc":"2.0","method":"notifications/initialized"}"#;
-        assert!(relay(addr, Some("t"), note).await.is_none());
+        assert!(relay(addr, Some("t"), note, &mut bridge).await.is_none());
+    }
+
+    #[test]
+    fn the_session_id_is_read_from_the_answers_headers() {
+        let named = b"HTTP/1.1 200 OK\r\ncontent-type: application/json\r\nMcp-Session-Id: 0a1b2c\r\ncontent-length: 2\r\n\r\n{}";
+        assert_eq!(parse_session(named).as_deref(), Some("0a1b2c"));
+        let lower = b"HTTP/1.1 200 OK\r\nmcp-session-id:  abc \r\ncontent-length: 0\r\n\r\n";
+        assert_eq!(parse_session(lower).as_deref(), Some("abc"));
+        let none = b"HTTP/1.1 200 OK\r\ncontent-length: 0\r\n\r\n";
+        assert_eq!(parse_session(none), None);
+        assert_eq!(parse_session(b"garbage"), None);
+        // a body that mentions the header is not a header
+        let body = b"HTTP/1.1 200 OK\r\ncontent-length: 20\r\n\r\nmcp-session-id: nope";
+        assert_eq!(parse_session(body), None);
     }
 }

@@ -54,7 +54,7 @@ function ScriptEditor(props: { value: string; errorLine: number | null; onChange
   });
   return (
     <div className="relative flex min-h-[72px] flex-1 overflow-hidden rounded-ctl border border-line bg-ink-900" data-script-editor>
-      <div className="w-10 shrink-0 select-none overflow-hidden border-r border-line bg-ink-850 text-right text-2xs text-fg-faint" aria-hidden="true">
+      <div className="w-10 shrink-0 select-none overflow-hidden border-r border-line bg-ink-850 text-right text-read text-fg-faint" aria-hidden="true">
         <div style={{ transform: `translateY(${-top}px)`, paddingTop: PAD_PX }}>
           {Array.from({ length: lines }, (_, i) => (
             <div key={i} className={cx("num pr-1.5", props.errorLine === i + 1 && "bg-ask/20 text-ask")} style={{ height: LINE_PX, lineHeight: `${LINE_PX}px` }}>
@@ -67,8 +67,8 @@ function ScriptEditor(props: { value: string; errorLine: number | null; onChange
         {props.errorLine !== null && <div className="pointer-events-none absolute inset-x-0 bg-ask/15" style={{ top: PAD_PX + (props.errorLine - 1) * LINE_PX - top, height: LINE_PX }} data-error-line-bar />}
         <textarea
           ref={props.areaRef}
-          className="absolute inset-0 h-full w-full resize-none overflow-auto whitespace-pre bg-transparent px-2 font-mono text-fg outline-none"
-          style={{ lineHeight: `${LINE_PX}px`, paddingTop: PAD_PX, paddingBottom: PAD_PX, fontSize: 11 }}
+          className="absolute inset-0 h-full w-full resize-none overflow-auto whitespace-pre bg-transparent px-2 font-mono text-read text-fg outline-none"
+          style={{ lineHeight: `${LINE_PX}px`, paddingTop: PAD_PX, paddingBottom: PAD_PX }}
           wrap="off"
           spellCheck={false}
           autoCapitalize="off"
@@ -114,6 +114,8 @@ function LibraryColumn() {
     load();
   };
   const builtins = library.data?.library ?? [];
+  // when every request fails the library and the saved list fail with the same words: they are said once, in the library's error line
+  const savedNote = saved.error ? (library.status === "error" && library.error === saved.error ? "Not read either: same error as above." : saved.error) : "Nothing saved yet. Save writes a .kerf file next to the desk's config.";
   const group = (kind: BuiltinScript["kind"], title: string) => (
     <>
       <div className="label px-2 pb-0.5 pt-1.5">{title}</div>
@@ -121,8 +123,10 @@ function LibraryColumn() {
         .filter((script) => script.kind === kind)
         .map((script) => (
           <button key={script.id} type="button" className={cx("block w-full px-2 py-0.5 text-left hover:bg-ink-800", editor.origin.kind === "builtin" && editor.origin.id === script.id && "bg-ink-750")} title={script.about} onClick={() => open(`b:${script.id}`, () => openInEditor({ kind: "builtin", id: script.id }, script.name, script.source))} data-library-item={script.id}>
-            <span className="block truncate text-xs text-fg">{script.name}</span>
-            <span className="block truncate text-2xs text-fg-faint">{script.about}</span>
+            <span className="block truncate text-read text-fg">{script.name}</span>
+            <span className="block truncate text-read text-fg-faint" title={script.about}>
+              {script.about}
+            </span>
           </button>
         ))}
     </>
@@ -130,14 +134,14 @@ function LibraryColumn() {
   return (
     <div className="flex min-h-0 flex-col overflow-y-auto border-r border-line" data-script-library>
       {pending && (
-        <div className="border-b border-amber/40 bg-amber/10 px-2 py-1 text-2xs text-amber" data-library-warning>
+        <div className="border-b border-amber/40 bg-amber/10 px-2 py-1 text-read text-amber" data-library-warning>
           The editor holds changes that are not saved. Click again to replace them, or Save first.
         </div>
       )}
       {library.status === "error" && (
         <div className="space-y-1 p-2">
           <ErrorLine message={library.error} />
-          <button type="button" className="btn px-1.5 py-0 text-2xs" onClick={() => void loadLibrary()}>
+          <button type="button" className="btn btn-sm px-1.5 text-read" onClick={() => void loadLibrary()}>
             Try again
           </button>
         </div>
@@ -146,11 +150,11 @@ function LibraryColumn() {
       {builtins.length > 0 && group("indicator", "Indicators")}
       {builtins.length > 0 && group("strategy", "Strategies")}
       <div className="label px-2 pb-0.5 pt-1.5">My scripts</div>
-      {saved.items.length === 0 && <div className="px-2 pb-2 text-2xs text-fg-faint">{saved.error || "Nothing saved yet. Save writes a .kerf file next to the desk's config."}</div>}
+      {saved.items.length === 0 && <div className="px-2 pb-2 text-read text-fg-faint">{savedNote}</div>}
       {saved.items.map((script: SavedScript) => (
         <button key={script.name} type="button" className={cx("block w-full px-2 py-0.5 text-left hover:bg-ink-800", editor.origin.kind === "saved" && editor.origin.name === script.name && "bg-ink-750")} onClick={() => (script.problem ? toast(`${script.name}: ${script.problem}`, "warn", "Scripts") : open(`s:${script.name}`, () => openInEditor({ kind: "saved", name: script.name }, script.name, script.source)))} title={script.name} data-saved-item={script.name}>
-          <span className={cx("block truncate text-xs", script.problem ? "text-fg-faint" : "text-fg")}>{script.name}</span>
-          {script.problem && <span className="block truncate text-2xs text-amber" title={script.problem}>{script.problem}</span>}
+          <span className={cx("block truncate text-read", script.problem ? "text-fg-faint" : "text-fg")}>{script.name}</span>
+          {script.problem && <span className="block truncate text-read text-amber" title={script.problem}>{script.problem}</span>}
         </button>
       ))}
     </div>
@@ -191,12 +195,12 @@ function Toolbar(props: { areaRef: RefObject<HTMLTextAreaElement>; output: Scrip
 
   return (
     <div className="flex flex-wrap items-center gap-1 border-b border-line px-2 py-1" data-script-toolbar>
-      <ActionButton className="btn-lime px-2 py-0.5 text-xs" onClick={runEditor} title="Run the script on the chart's market and timeframe (Ctrl+Enter)" onError={(message) => message && toast(message, "error", "Script")}>
+      <ActionButton className="btn-sm btn-lime px-2 text-read" onClick={runEditor} title="Run the script on the chart's market and timeframe (Ctrl+Enter)" onError={(message) => message && toast(message, "error", "Script")}>
         Run
       </ActionButton>
       <button
         type="button"
-        className="btn px-1.5 py-0.5 text-2xs"
+        className="btn btn-sm px-1.5 text-read"
         title={charts.length > 0 ? `Draw this script on chart ${active + 1}${chartLabel(active) ? ` (${chartLabel(active)})` : ""}. A chart holds up to 4 scripts.` : "No chart is on show. Open Market Pulse on Candles."}
         disabled={charts.length === 0}
         onClick={() => {
@@ -209,7 +213,7 @@ function Toolbar(props: { areaRef: RefObject<HTMLTextAreaElement>; output: Scrip
       {origin.kind === "chart" && (
         <button
           type="button"
-          className="btn px-1.5 py-0.5 text-2xs"
+          className="btn btn-sm px-1.5 text-read"
           title="Put this text and these inputs back on the chart the script came from."
           onClick={() => {
             updateChartScript(origin.chart, origin.uid, editor.source, editor.inputs);
@@ -219,10 +223,10 @@ function Toolbar(props: { areaRef: RefObject<HTMLTextAreaElement>; output: Scrip
           Update chart
         </button>
       )}
-      <button type="button" className="btn px-1.5 py-0.5 text-2xs" title="Save the script as a .kerf file next to the desk's config." onClick={() => (setNaming(savedName ?? nameForSaving(editor.name)), setError(""))}>
+      <button type="button" className="btn btn-sm px-1.5 text-read" title="Save the script as a .kerf file next to the desk's config." onClick={() => (setNaming(savedName ?? nameForSaving(editor.name)), setError(""))}>
         Save
       </button>
-      <button type="button" className="btn px-1.5 py-0.5 text-2xs" title="Open a .kerf file. Its first line says the schema it is written in." onClick={() => file.current?.click()}>
+      <button type="button" className="btn btn-sm px-1.5 text-read" title="Open a .kerf file. Its first line says the schema it is written in." onClick={() => file.current?.click()}>
         Import
       </button>
       <input
@@ -246,7 +250,7 @@ function Toolbar(props: { areaRef: RefObject<HTMLTextAreaElement>; output: Scrip
       />
       <button
         type="button"
-        className="btn px-1.5 py-0.5 text-2xs"
+        className="btn btn-sm px-1.5 text-read"
         title="Download the script as <name>.kerf, with the schema line first."
         onClick={() => downloadText(fileNameOf(nameForSaving(editor.name) || "script"), writeScriptFile(editor.source))}
       >
@@ -254,7 +258,7 @@ function Toolbar(props: { areaRef: RefObject<HTMLTextAreaElement>; output: Scrip
       </button>
       {savedName && (
         <ConfirmButton
-          className="px-1.5 py-0.5 text-2xs"
+          className="btn-sm px-1.5 text-read"
           confirmLabel="Delete it?"
           title={`Delete the saved script ${savedName}. Its file is removed.`}
           onConfirm={async () => {
@@ -268,7 +272,7 @@ function Toolbar(props: { areaRef: RefObject<HTMLTextAreaElement>; output: Scrip
         </ConfirmButton>
       )}
       <StrategyStart disabled={!signals} source={editor.source} output={props.output} />
-      <span className="ml-auto flex items-center gap-1.5 text-2xs text-fg-faint" data-script-target>
+      <span className="ml-auto flex items-center gap-1.5 text-read text-fg-faint" data-script-target>
         {charts.length > 1 && <MiniSeg value={String(active)} onChange={(value) => activeChartCell.set(Number(value))} options={charts.map((index) => ({ value: String(index), label: String(index + 1), title: `chart ${index + 1}: ${chartLabel(index)}` }))} />}
         <span className="num" title="The market and timeframe a run uses: the chart the pointer was last on.">
           {target.coin ? `${target.coin} ${target.interval}` : "No market"}
@@ -282,15 +286,15 @@ function Toolbar(props: { areaRef: RefObject<HTMLTextAreaElement>; output: Scrip
             save(naming).catch((e: Error) => setError(e.message));
           }}
         >
-          <input className="field w-48 py-0.5 text-xs" autoFocus value={naming} placeholder="script name" aria-label="Name of the script" onChange={(event) => setNaming(event.target.value)} onKeyDown={(event) => event.key === "Escape" && (event.stopPropagation(), setNaming(null))} />
-          <button type="submit" className="btn btn-strong px-2 py-0.5 text-2xs">
+          <input className="field field-sm w-48 text-read" autoFocus value={naming} placeholder="script name" aria-label="Name of the script" onChange={(event) => setNaming(event.target.value)} onKeyDown={(event) => event.key === "Escape" && (event.stopPropagation(), setNaming(null))} />
+          <button type="submit" className="btn btn-sm btn-strong px-2 text-read">
             Save as {naming.trim() || "..."}
           </button>
-          <button type="button" className="btn px-1.5 py-0.5 text-2xs" onClick={() => setNaming(null)}>
+          <button type="button" className="btn btn-sm px-1.5 text-read" onClick={() => setNaming(null)}>
             Cancel
           </button>
-          {saved.items.some((s) => s.name.toLowerCase() === naming.trim().toLowerCase()) && <span className="text-2xs text-amber">replaces the saved script of this name</span>}
-          {error && <span className="text-2xs text-ask">{error}</span>}
+          {saved.items.some((s) => s.name.toLowerCase() === naming.trim().toLowerCase()) && <span className="text-read text-amber">replaces the saved script of this name</span>}
+          {error && <span className="text-read text-ask">{error}</span>}
         </form>
       )}
     </div>
@@ -313,11 +317,11 @@ function EditorColumn() {
         <ScriptEditor value={editor.source} errorLine={error ? error.line : null} onChange={setSource} onRun={() => void runEditor()} areaRef={area} />
         {run.error && <ErrorLine message={run.error} />}
         {error && (
-          <div className="num rounded-ctl border border-ask/40 bg-ask/10 px-2 py-0.5 text-2xs text-ask" data-script-error>
+          <div className="num rounded-ctl border border-ask/40 bg-ask/10 px-2 py-0.5 text-read text-ask" data-script-error>
             {error.line}:{error.col} {error.message}
           </div>
         )}
-        <div className="num flex flex-wrap items-center gap-x-3 text-2xs text-fg-faint" data-script-status>
+        <div className="num flex flex-wrap items-center gap-x-3 text-read text-fg-faint" data-script-status>
           {run.busy && <span>Running...</span>}
           {output && !error && (
             <>
@@ -365,28 +369,28 @@ function InputsPane() {
           <div className="flex items-center justify-between">
             <span className="label">Inputs</span>
             {Object.keys(editor.inputs).length > 0 && (
-              <button type="button" className="text-2xs text-fg-faint hover:text-fg" onClick={resetInputs}>
+              <button type="button" className="text-read text-fg-faint hover:text-fg" onClick={resetInputs}>
                 Reset
               </button>
             )}
           </div>
           {output.inputs.map((input) => (
             <label key={input.name} className="grid grid-cols-[1fr_110px] items-center gap-2" title={`default ${input.default}`}>
-              <span className="num truncate text-xs text-fg-dim">{input.name}</span>
+              <span className="num truncate text-read text-fg-dim">{input.name}</span>
               <NumberInput value={String(editor.inputs[input.name] ?? input.value)} onChange={(text) => Number.isFinite(Number(text)) && text.trim() !== "" && setInput(input.name, Number(text))} />
             </label>
           ))}
         </div>
       ) : (
-        <div className="text-2xs text-fg-faint">The script has no inputs (an `input name = 14` line makes one).</div>
+        <div className="text-read text-fg-faint">The script has no inputs (an `input name = 14` line makes one).</div>
       )}
       <div>
         <div className="label">Draws ({output.pane === "price" ? "on the price chart" : "in a pane under it"})</div>
-        {output.plots.length === 0 && <div className="text-2xs text-fg-faint">Nothing</div>}
+        {output.plots.length === 0 && <div className="text-read text-fg-faint">Nothing</div>}
         {output.plots.map((plot, i) => {
           const last = plot.kind === "marker" ? null : lastOf(plot.values);
           return (
-            <div key={i} className="flex items-center gap-1.5 text-2xs">
+            <div key={i} className="flex items-center gap-1.5 text-read">
               <span className="h-1.5 w-1.5 shrink-0 rounded-full" style={{ background: plot.color }} />
               <span className="truncate text-fg-dim">{plot.name}</span>
               <span className="text-fg-faint">{plot.kind}</span>
@@ -399,7 +403,7 @@ function InputsPane() {
         <div>
           <div className="label">Alerts</div>
           {output.alerts.map((alert, i) => (
-            <div key={i} className="flex justify-between gap-2 text-2xs">
+            <div key={i} className="flex justify-between gap-2 text-read">
               <span className="truncate text-fg-dim">{alert.name}</span>
               <span className="num text-fg">{alert.bars.length}x</span>
             </div>
@@ -408,7 +412,7 @@ function InputsPane() {
       )}
       <div>
         <div className="label">Signals</div>
-        <div className="num flex flex-wrap gap-x-3 text-2xs text-fg-dim">
+        <div className="num flex flex-wrap gap-x-3 text-read text-fg-dim">
           {counts.map(([name, count]) => (
             <span key={name}>
               {name} <span className="text-fg">{count}</span>
@@ -416,7 +420,7 @@ function InputsPane() {
           ))}
         </div>
         {(output.settings.stop_loss_pct || output.settings.take_profit_pct || output.settings.order_usd) && (
-          <div className="num text-2xs text-fg-faint">
+          <div className="num text-read text-fg-faint">
             {output.settings.order_usd ? `order $${output.settings.order_usd} ` : ""}
             {output.settings.stop_loss_pct ? `stop ${output.settings.stop_loss_pct}% ` : ""}
             {output.settings.take_profit_pct ? `target ${output.settings.take_profit_pct}%` : ""}
@@ -436,7 +440,7 @@ function ReferencePane() {
       <div className="label px-2 pb-0.5 pt-1.5">{title}</div>
       <div className="flex flex-wrap gap-1 px-2">
         {list.map((name) => (
-          <button key={name} type="button" className="rounded-[3px] border border-line bg-ink-900 px-1 font-mono text-2xs text-fg-dim hover:text-fg" title={`Insert ${name}${suffix} at the cursor`} onClick={() => insertIntoEditor(`${name}${suffix}`)}>
+          <button key={name} type="button" className="rounded-[3px] border border-line bg-ink-900 px-1 font-mono text-read text-fg-dim hover:text-fg" title={`Insert ${name}${suffix} at the cursor`} onClick={() => insertIntoEditor(`${name}${suffix}`)}>
             {name}
           </button>
         ))}

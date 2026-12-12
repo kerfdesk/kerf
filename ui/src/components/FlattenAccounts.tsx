@@ -22,7 +22,7 @@ export function FlattenAccountsButton(props: { targets: readonly FlattenTarget[]
   const title = `Stops copying, then cancels every order and closes every position of ${count} account${count === 1 ? "" : "s"} at once, each through its own desk and guards (click twice):\n${props.targets.map(targetLine).join("\n")}`;
   return (
     <ConfirmButton
-      className="btn-sell px-3 py-1 font-bold tracking-wide"
+      className="btn-sell px-3 font-bold tracking-wide"
       confirmLabel={`Confirm: flatten ${count} account${count === 1 ? "" : "s"}?`}
       title={title}
       busy={busy}
@@ -53,7 +53,7 @@ export function FlattenAccountsAsked(props: { targets: readonly FlattenTarget[] 
         {flattenWarning(props.targets).map((line) => (
           <p key={line}>{line}</p>
         ))}
-        <ul className="space-y-0.5 rounded-ctl border border-line-strong bg-input px-3 py-2 text-xs text-fg">
+        <ul className="space-y-0.5 rounded-ctl border border-line-strong bg-input px-3 py-2 text-read text-fg">
           {props.targets.map((target) => (
             <li key={target.address}>{targetLine(target)}</li>
           ))}
@@ -70,8 +70,8 @@ export function GroupReportView(props: { report: GroupReport }) {
   const { report } = props;
   return (
     <div className="space-y-1 rounded-ctl border border-line-strong bg-input px-3 py-2" data-group-report>
-      <div className="text-xs font-semibold text-fg-strong">{reportHeadline(report)}</div>
-      <ul className="space-y-0.5 text-2xs">
+      <div className="text-read font-semibold text-fg-strong">{reportHeadline(report)}</div>
+      <ul className="space-y-0.5 text-read">
         {report.accounts.map((account) => {
           const line = outcomeLine(account);
           return (

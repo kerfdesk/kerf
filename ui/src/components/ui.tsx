@@ -1,11 +1,16 @@
-import { Children, createContext, isValidElement, useCallback, useContext, useEffect, useId, useRef, useState, type ReactNode, type RefObject } from "react";
+import { Children, createContext, isValidElement, useCallback, useContext, useEffect, useId, useRef, useState, type InputHTMLAttributes, type ReactNode, type RefObject } from "react";
 import { createPortal } from "react-dom";
 import { explain, explainError } from "../errors";
 import { cx, fmtFixed, fmtMicros, fmtMs, fmtTime, rounded } from "../format";
 import { execNote } from "../notices";
+import { MASK, isAmountUnit, useShare } from "../shareMode";
 import { clearPriceTarget, post, setPriceTarget, useStore } from "../store";
 import type { EngineEvent, Network, Timing } from "../types";
 import { CloseIcon } from "./header/icons";
+import { theme } from "../theme/theme";
+import { CHART_PX } from "../typeScale";
+import { useThemeVersion } from "../theme/useTheme";
+import { isKillSwitch, trapTab, useKillPass } from "./header/killPass";
 
 /**
  * Width of an element, kept up to date with a ResizeObserver. A callback ref, because the element
@@ -93,16 +98,16 @@ function holdsGroup(node: ReactNode): boolean {
 export function Field(props: { label: string; hint?: string; children: ReactNode; className?: string; /** shown instead of the hint, in red */ error?: string | null; /** tooltip of the whole field */ title?: string }) {
   const Box = holdsGroup(props.children) ? "div" : "label";
   return (
-    <Box className={cx("block", props.className)} title={props.title}>
+    <Box className={cx("block", props.className)} title={props.title} data-field={props.label}>
       <div className="mb-1 flex items-baseline justify-between gap-2">
         <span className="label">{props.label}</span>
         {props.error ? (
-          <span className="truncate text-2xs text-ask" title={props.error}>
+          <span className="truncate text-read leading-[14px] text-ask" title={props.error}>
             {props.error}
           </span>
         ) : (
           props.hint && (
-            <span className="truncate text-2xs text-fg-faint" title={props.title ? undefined : props.hint} data-field-hint>
+            <span className="truncate text-read leading-[14px] text-fg-faint" title={props.title ? undefined : props.hint} data-field-hint>
               {props.hint}
             </span>
           )
@@ -148,7 +153,7 @@ export function Segmented<T extends string | number>(props: {
             onClick={() => !option.disabled && props.onChange(option.value)}
             className={cx(
               "seg",
-              props.small ? "px-1 py-1" : "py-1.5 text-xs",
+              props.small ? "px-1" : "text-read",
               props.stacked && "px-1 leading-tight",
               on && !option.tone && "seg-on",
               on && option.tone === "bid" && "border-bid/60 bg-bid/15 text-bid hover:text-bid",
@@ -178,6 +183,8 @@ export function Toggle(props: {
   size?: "setup";
 }) {
   const setup = props.size === "setup";
+  // the whole row is the target: 24 px at the least (`target-sm`, the small control of the scale), the track and the words inside it. The track stands level with the first line of a
+  // hint (the row is taller than 24 then) and in the middle of a row that has none; its own drawing is the size it was
   // ON is the knob on the right of the bright lime track, OFF the knob on the left of the dark one (`sw-on` / `sw-off`, src/index.css): the same classes as every switch of the app
   return (
     <button
@@ -188,12 +195,12 @@ export function Toggle(props: {
       aria-checked={props.checked}
       aria-disabled={props.disabled || undefined}
       onClick={() => !props.disabled && props.onChange(!props.checked)}
-      className={cx("group flex w-full items-start gap-2 text-left", props.disabled && "cursor-not-allowed")}
+      className={cx("group target-sm flex w-full gap-2 text-left", props.hint ? "items-start" : "items-center", props.disabled && "cursor-not-allowed")}
     >
       <span
         className={cx(
           "flex shrink-0 items-center rounded-full border px-0.5 transition-colors",
-          setup ? "h-[18px] w-8" : "mt-0.5 h-4 w-7",
+          setup ? "h-[18px] w-8" : cx("h-4 w-7", props.hint && "mt-0.5"),
           props.checked ? "sw-on justify-end" : "sw-off justify-start",
           props.disabled ? "opacity-40" : !props.checked && "group-hover:border-fg-faint",
         )}
@@ -202,8 +209,8 @@ export function Toggle(props: {
       </span>
       {(props.label || props.hint) && (
         <span>
-          {props.label && <span className={cx("block text-xs font-medium", props.disabled ? "text-fg-faint" : "text-fg")}>{props.label}</span>}
-          {props.hint && <span className="block text-2xs text-fg-faint">{props.hint}</span>}
+          {props.label && <span className={cx("block text-read font-medium", props.disabled ? "text-fg-faint" : "text-fg")}>{props.label}</span>}
+          {props.hint && <span className="block text-read text-fg-faint">{props.hint}</span>}
         </span>
       )}
     </button>
@@ -242,7 +249,7 @@ export function TimingReadout(props: { timing: Timing; paper?: boolean }) {
   const { decide_us, sign_us, ack_ms } = props.timing;
   if (decide_us == null && sign_us == null && ack_ms == null) return null;
   return (
-    <span className="num text-2xs text-fg-faint">
+    <span className="num text-read text-fg-faint">
       {decide_us != null && <span title="market data frame read -> order handed to the signer">ws→cmd {fmtMicros(decide_us)}</span>}
       {sign_us != null && <span title="msgpack + keccak + EIP-712 + secp256k1"> · sign {fmtMicros(sign_us)}</span>}
       {ack_ms != null ? (
@@ -283,9 +290,9 @@ export function EventFeed(props: { events: EngineEvent[]; paper?: boolean; class
         const avoided = event.kind === "shield" && event.text.includes("confirmed");
         return (
           <div key={`${event.t_ms}-${index}`} className="flex items-baseline gap-2 border-t border-line/50 px-2 py-[3px] first:border-t-0">
-            <span className="num shrink-0 text-2xs text-fg-faint">{fmtTime(event.t_ms)}</span>
-            <span className={cx("w-14 shrink-0 text-2xs font-semibold uppercase tracking-wider", avoided ? "text-fg-strong" : (KIND_TONE[event.kind] ?? "text-fg-dim"))}>{event.kind}</span>
-            <span className={cx("num min-w-0 flex-1 truncate text-xs", avoided ? "text-fg-strong" : "text-fg")} title={explain(event.text)}>
+            <span className="num shrink-0 text-read text-fg-faint">{fmtTime(event.t_ms)}</span>
+            <span className={cx("w-14 shrink-0 text-caption font-semibold uppercase tracking-wider", avoided ? "text-fg-strong" : (KIND_TONE[event.kind] ?? "text-fg-dim"))}>{event.kind}</span>
+            <span className={cx("num min-w-0 flex-1 truncate text-read", avoided ? "text-fg-strong" : "text-fg")} title={explain(event.text)}>
               {event.text}
             </span>
             <TimingReadout timing={event} paper={props.paper} />
@@ -303,13 +310,14 @@ export function Spark(props: {
   lines?: { value: number; color: string; label?: string }[];
   format?: (value: number) => string;
 }) {
+  useThemeVersion();
   const [ref, width] = useWidth<HTMLDivElement>();
   const height = props.height ?? 120;
   const values = props.values;
   const format = props.format ?? ((v: number) => v.toFixed(3));
   if (values.length < 2) {
     return (
-      <div ref={ref} style={{ height }} className="flex items-center justify-center text-2xs text-fg-faint">
+      <div ref={ref} style={{ height }} className="flex items-center justify-center text-read text-fg-faint">
         collecting data...
       </div>
     );
@@ -329,16 +337,16 @@ export function Spark(props: {
   const path = values.map((v, i) => `${i === 0 ? "M" : "L"}${x(i).toFixed(1)},${y(v).toFixed(1)}`).join(" ");
   const last = values[values.length - 1];
   const up = last >= 0;
-  const color = up ? "#22c55e" : "#ef4444";
+  const color = up ? theme.color("spark-up") : theme.color("ask");
   return (
     <div ref={ref} style={{ height }} className="relative">
       <svg width={width} height={height} className="block">
-        <line x1={0} x2={width - 46} y1={y(0)} y2={y(0)} stroke="#27323f" strokeDasharray="2 3" />
+        <line x1={0} x2={width - 46} y1={y(0)} y2={y(0)} stroke={theme.color("pulse-grid")} strokeDasharray="2 3" />
         {guides.map((guide, i) => (
           <g key={i}>
             <line x1={0} x2={width - 46} y1={y(guide.value)} y2={y(guide.value)} stroke={guide.color} strokeOpacity={0.6} strokeDasharray="4 3" />
             {guide.label && (
-              <text x={4} y={y(guide.value) - 3} fill={guide.color} fontSize={9} fontFamily="ui-monospace, monospace">
+              <text x={4} y={y(guide.value) - 3} fill={guide.color} fontSize={CHART_PX.label} fontFamily="ui-monospace, monospace">
                 {guide.label}
               </text>
             )}
@@ -347,12 +355,17 @@ export function Spark(props: {
         <path d={`${path} L${x(values.length - 1).toFixed(1)},${y(0).toFixed(1)} L0,${y(0).toFixed(1)} Z`} fill={color} fillOpacity={0.08} />
         <path d={path} fill="none" stroke={color} strokeWidth={1.5} />
         <circle cx={x(values.length - 1)} cy={y(last)} r={2.5} fill={color} />
-        <text x={width - 42} y={Math.min(height - 3, Math.max(10, y(last) + 3))} fill={color} fontSize={10} fontFamily="ui-monospace, monospace">
+        <text x={width - 42} y={Math.min(height - 3, Math.max(10, y(last) + 3))} fill={color} fontSize={CHART_PX.label} fontFamily="ui-monospace, monospace">
           {format(last)}
         </text>
       </svg>
     </div>
   );
+}
+
+/** `{ name: "x" }` as `{ "data-name": "x" }`, for a component that takes more data-* attributes by their name. */
+function dataAttributes(data: Record<string, string> | undefined): Record<string, string> {
+  return Object.fromEntries(Object.entries(data ?? {}).map(([name, value]) => [`data-${name}`, value]));
 }
 
 export function ActionButton(props: {
@@ -373,24 +386,37 @@ export function ActionButton(props: {
   busyLabel?: ReactNode;
   /** the button's id, for what has to find it on the page (focus after a prefill) */
   id?: string;
+  /** more data-* attributes, by the part after "data-" (what a test or a style finds the button by) */
+  data?: Record<string, string>;
 }) {
   const [own, setBusy] = useState(false);
   const busy = own || !!props.busy;
   const blocked = props.blocked || null;
+  // The lock of a press is taken in the press itself, not read from a render: a second press that reaches the page before React has drawn the first
+  // one's busy state (a script, a key held down, two clicks in one tick) still finds it taken, so one press sends one request.
+  const flying = useRef(false);
   return (
     <button
       type="button"
       id={props.id}
       // a button that is off says why in its own title first (a Tilt Guard lock), then what blocks a click
       title={props.disabled && props.title ? props.title : (blocked ?? props.title)}
-      disabled={props.disabled || busy}
-      aria-disabled={blocked ? true : undefined}
+      // on its way the button is held but not `disabled`: a disabled button that has the keyboard loses it (the focus falls to the page), and a person who pressed
+      // Enter on it must still be on it when the action is done. The press is ignored below (the `flying` lock), and it looks busy, not pressable (index.css, .btn[data-busy])
+      disabled={props.disabled}
+      aria-disabled={blocked || busy ? true : undefined}
+      aria-busy={busy || undefined}
+      data-busy={busy || undefined}
+      {...dataAttributes(props.data)}
       className={cx("btn", props.className, blocked && "cursor-not-allowed opacity-40")}
       onClick={async () => {
+        // already on its way (a second press, Enter held down): nothing is sent twice
+        if (flying.current || busy) return;
         if (blocked) {
           props.onError?.(blocked);
           return;
         }
+        flying.current = true;
         setBusy(true);
         try {
           await props.onClick();
@@ -398,6 +424,7 @@ export function ActionButton(props: {
         } catch (error) {
           props.onError?.(explainError(error));
         } finally {
+          flying.current = false;
           setBusy(false);
         }
       }}
@@ -416,9 +443,9 @@ export function ErrorLine(props: { message: string }) {
   const [first, ...rest] = props.message.split("\n");
   return (
     // an exchange's answer can hold a long unbroken token: it wraps inside the form, never widens it
-    <div data-error-line className="break-words rounded-ctl border border-ask/40 bg-ask/10 px-2 py-1 text-xs text-ask">
+    <div data-error-line className="break-words rounded-ctl border border-ask/40 bg-ask/10 px-2 py-1 text-read text-ask">
       {first}
-      {rest.length > 0 && <div className="mt-0.5 whitespace-pre-line text-2xs opacity-80">{rest.join("\n")}</div>}
+      {rest.length > 0 && <div className="mt-0.5 whitespace-pre-line text-read opacity-80">{rest.join("\n")}</div>}
     </div>
   );
 }
@@ -430,7 +457,7 @@ export function ErrorLine(props: { message: string }) {
 export function FoldedNotes(props: { notes: readonly { text: string; tone: "bad" | "warn" }[] }) {
   if (props.notes.length === 0) return null;
   return (
-    <div className="space-y-0.5 px-3 pb-1 pt-0.5 text-2xs" data-folded-notes>
+    <div className="space-y-0.5 px-3 pb-1 pt-0.5 text-read" data-folded-notes>
       {props.notes.map((note, i) => {
         const text = explain(note.text);
         return (
@@ -441,6 +468,17 @@ export function FoldedNotes(props: { notes: readonly { text: string; tone: "bad"
       })}
     </div>
   );
+}
+
+/**
+ * The attributes a field of an amount takes while share mode hides amounts (src/shareMode.ts): dots in a field nobody is typing in, the number it
+ * holds while it has the focus. Spread it into the `<input>` after its own `value` and `type`; `value` is the field's text.
+ */
+export function useAmountField(value: string, enabled = true): InputHTMLAttributes<HTMLInputElement> {
+  const state = useShare();
+  const [focused, setFocused] = useState(false);
+  const hidden = enabled && state.on && state.amounts && !focused && value !== "";
+  return { onFocus: () => setFocused(true), onBlur: () => setFocused(false), ...(hidden ? { type: "text", value: MASK, readOnly: true } : {}) };
 }
 
 export function NumberInput(props: {
@@ -455,23 +493,32 @@ export function NumberInput(props: {
   title?: string;
   /** greyed and not editable (a value that does not apply in the mode that is on) */
   disabled?: boolean;
+  /** does not apply now (a limit that is off) but still editable: the input is dimmed, its unit label is not (the label and the hint around it stay at their own ink) */
+  dim?: boolean;
 }) {
+  // Share mode: a field of an amount (its unit is dollars or a coin) shows dots until it has the focus, and what is typed while it has it
+  const state = useShare();
+  const [focused, setFocused] = useState(false);
+  const hidden = state.on && state.amounts && !focused && props.value !== "" && isAmountUnit(props.suffix);
   return (
     <div className="relative">
       <input
-        className={cx("field pr-10", props.invalid && "field-bad", props.disabled && "cursor-not-allowed opacity-50")}
+        className={cx("field pr-10", props.invalid && "field-bad", props.disabled && "cursor-not-allowed opacity-50", props.dim && !props.disabled && "opacity-50")}
         disabled={props.disabled}
         aria-invalid={props.invalid || undefined}
         title={props.title}
         aria-label={props.title}
-        type="number"
+        type={hidden ? "text" : "number"}
         inputMode="decimal"
         step={props.step ?? "any"}
-        value={props.value}
+        value={hidden ? MASK : props.value}
+        readOnly={hidden || undefined}
         placeholder={props.placeholder}
+        onFocus={() => setFocused(true)}
+        onBlur={() => setFocused(false)}
         onChange={(event) => props.onChange(event.target.value)}
       />
-      {props.suffix && <span className="pointer-events-none absolute right-2 top-1/2 -translate-y-1/2 text-2xs uppercase tracking-wider text-fg-faint">{props.suffix}</span>}
+      {props.suffix && <span className="pointer-events-none absolute right-2 top-1/2 -translate-y-1/2 text-caption uppercase tracking-wider text-fg-faint">{props.suffix}</span>}
     </div>
   );
 }
@@ -493,6 +540,8 @@ export function PriceInput(props: {
   const wrapper = useRef<HTMLDivElement>(null);
   const latest = useRef(props);
   latest.current = props;
+  // the price of an order of the person's: dots in share mode while the field is not being typed in
+  const hide = useAmountField(props.value);
   const claim = () =>
     setPriceTarget({
       id: props.id,
@@ -517,10 +566,14 @@ export function PriceInput(props: {
         step="any"
         value={props.value}
         placeholder={props.placeholder}
-        onFocus={claim}
         onChange={(event) => props.onChange(event.target.value)}
+        {...hide}
+        onFocus={(event) => {
+          hide.onFocus?.(event);
+          claim();
+        }}
       />
-      {props.suffix && <span className="pointer-events-none absolute right-2 top-1/2 -translate-y-1/2 text-2xs uppercase tracking-wider text-fg-faint">{props.suffix}</span>}
+      {props.suffix && <span className="pointer-events-none absolute right-2 top-1/2 -translate-y-1/2 text-caption uppercase tracking-wider text-fg-faint">{props.suffix}</span>}
     </div>
   );
 }
@@ -542,6 +595,8 @@ export function ConfirmButton(props: {
   const [armed, setArmed] = useState(false);
   const [own, setBusy] = useState(false);
   const busy = own || !!props.busy;
+  // taken in the confirming press itself, as in ActionButton: a press that arrives before the next render finds it taken
+  const flying = useRef(false);
   useEffect(() => {
     if (!armed) return;
     const timer = setTimeout(() => setArmed(false), 3000);
@@ -551,14 +606,22 @@ export function ConfirmButton(props: {
     <button
       type="button"
       title={props.title}
-      disabled={props.disabled || busy}
+      // held while the confirmed action is on its way, but not `disabled` (as ActionButton, and for the same reason: FLATTEN ALL is pressed from the keyboard,
+      // and the person who confirmed it with Enter must still be on the button when it is done); presses are ignored below, and it looks busy, not pressable
+      disabled={props.disabled}
+      aria-disabled={busy ? true : undefined}
+      aria-busy={busy || undefined}
+      data-busy={busy || undefined}
       className={cx("btn whitespace-nowrap", props.className, armed && "pulse")}
       onClick={async () => {
+        // on its way: a press neither arms the button again nor confirms twice
+        if (flying.current || busy) return;
         if (!armed) {
           setArmed(true);
           return;
         }
         setArmed(false);
+        flying.current = true;
         setBusy(true);
         try {
           await props.onConfirm();
@@ -566,11 +629,16 @@ export function ConfirmButton(props: {
         } catch (error) {
           props.onError?.(explainError(error));
         } finally {
+          flying.current = false;
           setBusy(false);
         }
       }}
     >
-      {busy && props.busyLabel ? props.busyLabel : armed ? props.confirmLabel : props.children}
+      {/* the question of the second click is usually the longest word the button says: an unseen copy of it (the ::after, so it is no text of the button)
+          holds the button's width from the first click, whatever font draws it, and nothing around the button shifts when it asks */}
+      <span className="inline-grid justify-items-center after:invisible after:col-start-1 after:row-start-1 after:h-0 after:overflow-hidden after:content-[attr(data-twin)]" data-twin={props.confirmLabel}>
+        <span className="col-start-1 row-start-1">{busy && props.busyLabel ? props.busyLabel : armed ? props.confirmLabel : props.children}</span>
+      </span>
     </button>
   );
 }
@@ -583,7 +651,7 @@ export function NetworkBadge(props: { network: Network; className?: string }) {
   return (
     <span
       className={cx(
-        "shrink-0 rounded-[3px] border px-1 font-sans text-[9px] font-bold uppercase leading-[14px] tracking-[0.12em]",
+        "shrink-0 rounded-[3px] border px-1 font-sans text-caption font-bold uppercase leading-[14px] tracking-[0.12em]",
         props.network === "mainnet" ? "border-amber/60 bg-amber/15 text-amber" : "border-ink-600 bg-ink-900 text-fg",
         props.className,
       )}
@@ -592,9 +660,6 @@ export function NetworkBadge(props: { network: Network; className?: string }) {
     </span>
   );
 }
-
-/** What can take the focus inside a dialog: the Tab key goes round these and never out of it. */
-const FOCUSABLE = 'button:not(:disabled), input:not(:disabled):not([type="hidden"]), select:not(:disabled), textarea:not(:disabled), a[href], [tabindex]:not([tabindex="-1"])';
 
 /**
  * The shell of every dialog of the desk (v1.2.1): a card (`.modal`) over the dimmed page (`.modal-veil`) with a header (its name, a badge
@@ -623,6 +688,8 @@ export function Modal(props: {
   guardEnter?: boolean;
   /** the layer, as a class (the dialog of a dialog is above its parent) */
   layer?: string;
+  /** CANCEL ALL and FLATTEN ALL of the page stay open over the veil and are the last two stops of the focus (default; header/killPass.ts) */
+  killSwitches?: boolean;
   /**
    * The header's close button says Close (the default). `false` draws the word instead of typing it, as the toast's cross is drawn: the
    * dialog's text is then its title, its body and its foot alone (a question whose words are read or matched as one block).
@@ -635,9 +702,11 @@ export function Modal(props: {
 }) {
   const bodyId = useId();
   const panel = useRef<HTMLDivElement>(null);
+  const veil = useRef<HTMLDivElement>(null);
   const close = useRef<HTMLButtonElement>(null);
   const latest = useRef(props);
   latest.current = props;
+  useKillPass(veil, props.killSwitches !== false);
 
   useEffect(() => {
     const before = document.activeElement as HTMLElement | null;
@@ -653,15 +722,11 @@ export function Modal(props: {
         event.stopImmediatePropagation();
         if (!now.busy) now.onClose();
       } else if (event.key === "Enter") {
-        // Enter on the first-focused button does what that button does; anywhere else it does nothing (when guarded)
-        if (now.guardEnter && document.activeElement !== (now.initialFocus?.current ?? close.current)) event.preventDefault();
-      } else if (event.key === "Tab") {
-        // the focus stays inside: the buttons and the fields of the dialog
-        event.preventDefault();
-        const items = Array.from(panel.current?.querySelectorAll<HTMLElement>(FOCUSABLE) ?? []).filter((el) => el.offsetParent !== null);
-        if (items.length === 0) return;
-        const at = items.indexOf(document.activeElement as HTMLElement);
-        items[at < 0 ? 0 : (at + (event.shiftKey ? -1 : 1) + items.length) % items.length].focus();
+        // Enter on the first-focused button does what that button does; anywhere else it does nothing (when guarded): the two kill switches are buttons of their own
+        if (now.guardEnter && document.activeElement !== (now.initialFocus?.current ?? close.current) && !(now.killSwitches !== false && isKillSwitch(document.activeElement))) event.preventDefault();
+      } else {
+        // the focus stays inside: the buttons and the fields of the dialog, then CANCEL ALL and FLATTEN ALL of the page behind it
+        trapTab(event, panel.current, now.killSwitches !== false);
       }
     };
     window.addEventListener("keydown", onKey, true);
@@ -673,6 +738,7 @@ export function Modal(props: {
   // A portal: the header is a size container, and a fixed box inside one is laid out against it, not against the window.
   return createPortal(
     <div
+      ref={veil}
       data-overlay
       className={cx("modal-veil pb-6 pt-[8vh]", props.layer ?? "z-[65]")}
       onMouseDown={(event) => {
@@ -697,7 +763,7 @@ export function Modal(props: {
           {props.badge}
           <span className="flex-1" />
           {/* the one close of every window: the drawn cross. `closeText`: its word is also in the text of the window, for whoever reads it */}
-          <button ref={close} type="button" className="btn btn-ghost -mr-1 h-7 w-7 shrink-0 !px-0" aria-label="Close" title="Close (Esc)" disabled={props.busy} onClick={props.onClose} data-modal-close>
+          <button ref={close} type="button" className="btn btn-icon btn-ghost -mr-1 shrink-0" aria-label="Close" title="Close (Esc)" disabled={props.busy} onClick={props.onClose} data-modal-close>
             <CloseIcon size={14} />
             {props.closeText === false ? null : <span className="sr-only">Close</span>}
           </button>
@@ -730,8 +796,12 @@ export function ConfirmDialog(props: {
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState("");
   const cancel = useRef<HTMLButtonElement>(null);
+  const flying = useRef(false);
 
   const run = async () => {
+    // the lock is taken in the press itself: a second press that arrives before the dialog has drawn `busy` sends nothing
+    if (flying.current) return;
+    flying.current = true;
     setBusy(true);
     setError("");
     try {
@@ -739,6 +809,7 @@ export function ConfirmDialog(props: {
       props.onClose();
     } catch (e) {
       setError(explainError(e));
+      flying.current = false;
       setBusy(false);
     }
   };
@@ -777,14 +848,14 @@ export function FeeEdge(props: { taker: number; maker: number; builder: number; 
   // round first: an edge of -0.001 bps is "+0.00", not "-0.00"
   const edge = rounded(props.taker - all, 2);
   return (
-    <div className={cx("num rounded-ctl border px-2 py-1.5 text-2xs", edge >= 0 ? "border-line bg-ink-900" : "border-amber/40 bg-amber/[0.07]")}>
+    <div className={cx("num rounded-ctl border px-2 py-1.5 text-read", edge >= 0 ? "border-line bg-ink-900" : "border-amber/40 bg-amber/[0.07]")}>
       <div className="flex items-baseline justify-between gap-2">
         <span className="min-w-0 text-fg-dim">
           <span className="whitespace-nowrap">maker {fmtFixed(props.maker, 2)}</span> <span className="whitespace-nowrap">+ builder {fmtFixed(props.builder, 2)}</span>
           {props.simulated && <span className="whitespace-nowrap text-fg-faint"> (sim)</span>} <span className="whitespace-nowrap">= {fmtFixed(all, 2)}</span>{" "}
           <span className="whitespace-nowrap">vs taker {fmtFixed(props.taker, 2)}</span>
         </span>
-        <span className={cx("shrink-0 whitespace-nowrap text-xs font-bold", edge >= 0 ? "text-bid" : "text-amber")}>
+        <span className={cx("shrink-0 whitespace-nowrap text-read font-bold", edge >= 0 ? "text-bid" : "text-amber")}>
           {edge >= 0 ? "+" : ""}
           {edge.toFixed(2)} bps
         </span>
@@ -835,10 +906,10 @@ export function Disclosure(props: { id: string; title: string; summary: ReactNod
   return (
     <div className="rounded-ctl border border-line bg-ink-900/70">
       <button type="button" onClick={toggle} className="flex w-full items-start gap-2 rounded-ctl px-2 py-1.5 text-left hover:bg-ink-800" aria-expanded={open} title={`${open ? "Fold" : "Unfold"}: ${props.title}`}>
-        <span className={cx("inline-block w-2 text-2xs leading-4 text-fg-dim transition-transform", open && "rotate-90")}>▸</span>
+        <span className={cx("inline-block w-2 text-read leading-4 text-fg-dim transition-transform", open && "rotate-90")}>▸</span>
         <span className="min-w-0 flex-1">
           <span className="label block whitespace-nowrap">{props.title}</span>
-          {!open && (props.wrap ? <span className="num block break-words text-2xs text-fg-faint" data-disclosure-summary>{props.summary}</span> : <Truncated className="num text-2xs text-fg-faint">{props.summary}</Truncated>)}
+          {!open && (props.wrap ? <span className="num block break-words text-read text-fg-faint" data-disclosure-summary>{props.summary}</span> : <Truncated className="num text-read text-fg-faint">{props.summary}</Truncated>)}
         </span>
       </button>
       {open && <div className="space-y-2 border-t border-line p-2">{props.children}</div>}
@@ -847,20 +918,21 @@ export function Disclosure(props: { id: string; title: string; summary: ReactNod
 }
 
 /**
- * The line under an order button that says where the order goes: PAPER and SANDBOX say so (useful,
- * and quiet). LIVE says nothing here: the header's LIVE chip is the one calm indication, and a red
- * caption under every button of every form only nagged. What a form puts `before` the note stays,
- * on its own and without the dangling separator.
+ * The line under an order button that says where the order goes: PAPER says so (useful, and quiet).
+ * LIVE says nothing here: the header's LIVE chip is the one calm indication, and a red caption under
+ * every button of every form only nagged. The sandbox says nothing either: its chip in the bar is the
+ * one place it says it is a sandbox. What a form puts `before` the note stays, on its own and without
+ * the dangling separator.
  */
 export function ExecNote(props: { paper: boolean; before?: ReactNode }) {
   const sandbox = useStore((s) => s.hello?.sandbox);
   const network = useStore((s) => s.hello?.network);
   const live = !props.paper && !sandbox;
   const note = execNote(props.paper, sandbox, network);
-  const before = live && typeof props.before === "string" ? props.before.replace(/\s*·\s*$/, "") : props.before;
+  const before = !note && typeof props.before === "string" ? props.before.replace(/\s*·\s*$/, "") : props.before;
   if (!note && !before) return null;
   return (
-    <div className="text-center text-2xs text-fg-faint" data-exec-line={sandbox ? "sandbox" : live ? "live" : "paper"}>
+    <div className="text-center text-read text-fg-faint" data-exec-line={sandbox ? "sandbox" : live ? "live" : "paper"}>
       {before}
       {note && (
         <span data-exec-note={sandbox ? "sandbox" : "paper"}>
@@ -874,14 +946,14 @@ export function ExecNote(props: { paper: boolean; before?: ReactNode }) {
 /** "SIZE (USD) | MAX RISK ($)" switch shared by the Smart Maker, Ladder and Pairs forms. */
 export function SizingSwitch(props: { value: "usd" | "risk"; onChange: (value: "usd" | "risk") => void }) {
   return (
-    <div className="seg-group grid-flow-col">
+    <div className="seg-group seg-group-sm grid-flow-col">
       {(
         [
           ["usd", "Size (USD)"],
           ["risk", "Max risk ($)"],
         ] as const
       ).map(([value, label]) => (
-        <button key={value} type="button" aria-pressed={props.value === value} onClick={() => props.onChange(value)} className={cx("seg px-2 py-0.5", props.value === value && "seg-on")}>
+        <button key={value} type="button" aria-pressed={props.value === value} onClick={() => props.onChange(value)} className={cx("seg px-2", props.value === value && "seg-on")}>
           {label}
         </button>
       ))}

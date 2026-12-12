@@ -5,7 +5,8 @@
 // tick, has a hole where the reconnect drill held the market data back, and starts later once the
 // bounded memory has dropped the oldest records. No DOM, erasable TypeScript only.
 
-import type { FlowBar, FlowLevel, OiLevel, RecordBooks, RecordCoverage, RecordFlow, RecordOiProfile, RecordStatus, RecordTrades, RecordedBook, RecordingStatus } from "../types";
+import { REC_BUSY_MARKET_DAY_BYTES, REC_CHOICES, diskRefusal, marginBytes, sizeWords } from "../recording.ts";
+import type { FlowBar, FlowLevel, OiLevel, RecordBooks, RecordCoverage, RecordFlow, RecordOiProfile, RecordSizeAnswer, RecordStatus, RecordTrades, RecordedBook, RecordingStatus } from "../types";
 
 /** One simulated print as the desk's tape has it. */
 export interface RecordedPrint {
@@ -53,7 +54,10 @@ const MIN_INTERVAL_MS = 1_000;
 /** a drop mark counts for a read that ends this long before it (the real writer's flush) */
 const DROP_MARGIN_MS = 1_000;
 const RING_BYTES = 64 * 1024 * 1024;
+const RING_BYTES_MAX = 20 * 1024 * 1024 * 1024;
 const SEGMENT_BYTES = 4 * 1024 * 1024;
+/** the disk the sandbox says is free on the recording's drive (a test changes it with `pretend`) */
+const SANDBOX_FREE_BYTES = 120 * 1024 * 1024 * 1024;
 const TRADE_BYTES = 38;
 const BOOK_BYTES = 620;
 
@@ -94,6 +98,12 @@ export class SimRecording {
 
   private host: RecordingHost;
   private records: number;
+  /** the size of the ring (`POST /api/record/size`): memory is what holds the sandbox's recording, so this only changes what the page is told */
+  private ringBytes = RING_BYTES;
+  /** test hook (`pretend`): the history a desk that has run for days would hold, since when, and the disk left */
+  private extraBytes = 0;
+  private extraSince: number | null = null;
+  private freeBytes = SANDBOX_FREE_BYTES;
 
   /** `records`: how many trades and books one market keeps before the oldest go */
   constructor(host: RecordingHost, records = MAX_RECORDS) {
@@ -221,7 +231,50 @@ export class SimRecording {
       const count = this.held.get(coin)!.trades.length;
       if (count > 0) markets[coin] = count;
     }
-    return { ...this.state(), markets };
+    return { ...this.state(), markets, free_bytes: this.freeBytes, margin_bytes: marginBytes(this.ringBytes), choices: [...REC_CHOICES], market_day_bytes: REC_BUSY_MARKET_DAY_BYTES, network: "mainnet" };
+  }
+
+  /** Test hook: this desk holds `usedBytes` more of history since `sinceMs` (a ring that filled over days), and `freeBytes` of disk are left. */
+  pretend(spec: { usedBytes?: number; sinceMs?: number; freeBytes?: number }) {
+    if (spec.usedBytes !== undefined) this.extraBytes = Math.max(0, spec.usedBytes);
+    if (spec.sinceMs !== undefined) this.extraSince = spec.sinceMs;
+    if (spec.freeBytes !== undefined) this.freeBytes = Math.max(0, spec.freeBytes);
+  }
+
+  private realBytes(): number {
+    let trades = 0;
+    let books = 0;
+    for (const held of this.held.values()) {
+      trades += held.trades.length;
+      books += held.books.length;
+    }
+    return trades * TRADE_BYTES + books * BOOK_BYTES;
+  }
+
+  /** `POST /api/record/size`: the core's checks and words (recorder_size.rs); `check` changes nothing. */
+  size(body: Record<string, unknown>): RecordSizeAnswer {
+    const bytes = Number(body.bytes);
+    if (body.bytes === undefined || !Number.isFinite(bytes)) this.host.refuse("missing field `bytes`: the size of the ring");
+    if (bytes < RING_BYTES || bytes > RING_BYTES_MAX) this.host.refuse(`The recording size is from ${sizeWords(RING_BYTES)} to ${sizeWords(RING_BYTES_MAX)}.`);
+    const now = this.host.now();
+    const used = this.realBytes() + this.extraBytes;
+    const why = diskRefusal(bytes, used, this.freeBytes);
+    if (why) this.host.refuse(`${why} Pick a smaller size or free some space.`);
+    const state = this.state();
+    const first = state.first_ms ?? now;
+    let shrink = null;
+    if (used > bytes) {
+      const drops = used - bytes;
+      shrink = { bytes_now: used, drops_bytes: drops, drops_segments: Math.ceil(drops / SEGMENT_BYTES), keeps_bytes: bytes, first_ms: first, keeps_from_ms: Math.round(first + ((now - first) * drops) / used) };
+    }
+    const plan = { bytes, grows_by: Math.max(0, bytes - used), free_bytes: this.freeBytes, margin_bytes: marginBytes(bytes), shrink };
+    if (body.check === true) return { applied: false, plan };
+    this.ringBytes = bytes;
+    if (shrink) {
+      this.extraBytes = Math.max(0, Math.min(this.extraBytes, bytes - this.realBytes()));
+      this.extraSince = shrink.keeps_from_ms;
+    }
+    return { applied: true, plan, status: this.state() };
   }
 
   /** `state.recording`: the same counters without the markets */
@@ -235,14 +288,15 @@ export class SimRecording {
       const at = this.firstOf(held);
       if (at !== null && (first === null || at < first)) first = at;
     }
-    const bytes = trades * TRADE_BYTES + books * BOOK_BYTES;
+    const bytes = trades * TRADE_BYTES + books * BOOK_BYTES + this.extraBytes;
+    if (this.extraBytes > 0 && this.extraSince !== null) first = first === null ? this.extraSince : Math.min(first, this.extraSince);
     return {
       on: true,
-      dir: "sandbox (memory only, gone with this page)",
+      dir: "memory only, gone with this page",
       written: this.written,
       dropped: this.marks.reduce((sum, mark) => sum + mark.count, 0),
       bytes,
-      ring_bytes: RING_BYTES,
+      ring_bytes: this.ringBytes,
       segments: bytes > 0 ? Math.ceil(bytes / SEGMENT_BYTES) : 0,
       first_ms: first,
       error: null,

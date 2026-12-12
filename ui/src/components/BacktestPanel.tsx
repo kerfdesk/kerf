@@ -11,7 +11,8 @@ import { ImportPanel } from "./ImportPanel";
 import { MiniSeg } from "./ChartDock";
 import { CurveChart } from "./CurveChart";
 import { ReplayLab } from "./ReplayLab";
-import { ActionButton, EmptyState, ErrorLine, Toggle } from "./ui";
+import { isAmountUnit } from "../shareMode";
+import { ActionButton, EmptyState, ErrorLine, Toggle, useAmountField } from "./ui";
 
 const stamp = (ms: number) => {
   const d = new Date(ms);
@@ -20,12 +21,14 @@ const stamp = (ms: number) => {
 };
 
 function Setting(props: { label: string; title?: string; value: string; onChange: (value: string) => void; placeholder?: string; suffix?: string; invalid?: boolean }) {
+  // a size or a balance of the backtest ("Order $", "Start equity $") is dots in share mode while the field is not being typed in
+  const hide = useAmountField(props.value, isAmountUnit(props.suffix) || /\$$/.test(props.label));
   return (
     <label className="block" title={props.title}>
       <span className="label">{props.label}</span>
       <div className="relative">
-        <input className={cx("field px-1.5 py-0.5 text-xs", props.suffix && "pr-9", props.invalid && "field-bad")} type="number" inputMode="decimal" step="any" value={props.value} placeholder={props.placeholder} onChange={(event) => props.onChange(event.target.value)} aria-invalid={props.invalid || undefined} />
-        {props.suffix && <span className="pointer-events-none absolute right-1.5 top-1/2 -translate-y-1/2 text-2xs uppercase tracking-wider text-fg-faint">{props.suffix}</span>}
+        <input className={cx("field field-sm px-1.5 text-read", props.suffix && "pr-9", props.invalid && "field-bad")} type="number" inputMode="decimal" step="any" value={props.value} placeholder={props.placeholder} onChange={(event) => props.onChange(event.target.value)} aria-invalid={props.invalid || undefined} {...hide} />
+        {props.suffix && <span className="pointer-events-none absolute right-1.5 top-1/2 -translate-y-1/2 text-caption uppercase tracking-wider text-fg-faint">{props.suffix}</span>}
       </div>
     </label>
   );
@@ -80,7 +83,7 @@ export function BacktestPanel() {
         </span>
       </div>
       {form.fees === "account" ? (
-        <div className="num text-2xs text-fg-faint" data-backtest-fees>
+        <div className="num text-read text-fg-faint" data-backtest-fees>
           {market ? `taker ${market.taker_bps} + builder ${market.builder_bps} bps (${market.fees_source === "account" ? "your account" : market.imported ? "default rates: an imported file belongs to no market of your account" : "base rates"})` : "The market's fees are read when the test runs."}
         </div>
       ) : (
@@ -90,30 +93,30 @@ export function BacktestPanel() {
         </div>
       )}
       <div className="flex items-center gap-2">
-        <ActionButton className="btn-strong px-2 py-0.5 text-xs" blocked={blocked} onClick={() => runBacktest(form)} busy={state.busy} busyLabel="Testing..." title={BACKTEST_RULES}>
+        <ActionButton className="btn-sm btn-strong px-2 text-read" blocked={blocked} onClick={() => runBacktest(form)} busy={state.busy} busyLabel="Testing..." title={BACKTEST_RULES}>
           Run backtest
         </ActionButton>
-        <span className="text-2xs text-fg-faint" title={BACKTEST_RULES}>
+        <span className="text-read text-fg-faint" title={BACKTEST_RULES}>
           Next-bar fills, fees, slippage, funding
         </span>
       </div>
-      {blocked && !signals && <div className="text-2xs text-fg-faint">{blocked}</div>}
+      {blocked && !signals && <div className="text-read text-fg-faint">{blocked}</div>}
       <ErrorLine message={state.error} />
       {answer && !answer.output.ok && answer.output.error && (
-        <div className="num rounded-ctl border border-ask/40 bg-ask/10 px-2 py-0.5 text-2xs text-ask">
+        <div className="num rounded-ctl border border-ask/40 bg-ask/10 px-2 py-0.5 text-read text-ask">
           {answer.output.error.line}:{answer.output.error.col} {answer.output.error.message}
         </div>
       )}
       {report && curves && rows && (
         <div className="space-y-2" data-backtest-report>
-          <div className="num text-2xs text-fg-faint" data-backtest-subject>
+          <div className="num text-read text-fg-faint" data-backtest-subject>
             {state.script} · {state.imported ? `${state.imported} (imported)` : `${state.coin} ${state.interval}`} · {answer?.output.bars} bars
           </div>
           <div className="grid grid-cols-3 gap-px overflow-hidden rounded-ctl border border-line bg-line" data-backtest-metrics>
             {metricCells(report.metrics).map((cell) => (
               <div key={cell.id} className="bg-ink-900 px-1.5 py-1" title={cell.title} data-metric={cell.id}>
                 <div className="label truncate">{cell.label}</div>
-                <div className={cx("num truncate text-xs", cell.tone === "bid" ? "text-bid" : cell.tone === "ask" ? "text-ask" : "text-fg")}>{cell.value}</div>
+                <div className={cx("num truncate text-read", cell.tone === "bid" ? "text-bid" : cell.tone === "ask" ? "text-ask" : "text-fg")}>{cell.value}</div>
               </div>
             ))}
           </div>
@@ -122,7 +125,7 @@ export function BacktestPanel() {
           <div className="flex flex-wrap items-center gap-2">
             <button
               type="button"
-              className="btn px-1.5 py-0.5 text-2xs"
+              className="btn btn-sm px-1.5 text-read"
               disabled={!answer?.csv}
               onClick={() => answer?.csv && downloadText(csvName(state.script, state.imported ?? state.coin, state.interval ?? ""), answer.csv, "text/csv")}
               title="The trades as a CSV file (times in UTC)."
@@ -158,19 +161,19 @@ export function BacktestPanel() {
                 <tbody>
                   {rows.rows.map((row, i) => (
                     <tr key={i} className="hover:bg-ink-800/60">
-                      <td className={cx("td !px-1 !text-2xs font-semibold", row.side === "long" ? "text-bid" : "text-ask")}>{row.side === "long" ? "Long" : "Short"}</td>
-                      <td className="td !px-1 !text-2xs text-fg-dim">{stamp(row.entry)}</td>
-                      <td className="td !px-1 text-right !text-2xs text-fg">
+                      <td className={cx("td !px-1 font-semibold", row.side === "long" ? "text-bid" : "text-ask")}>{row.side === "long" ? "Long" : "Short"}</td>
+                      <td className="td !px-1 text-fg-dim">{stamp(row.entry)}</td>
+                      <td className="td !px-1 text-right text-fg">
                         {Number(row.entryPx.toPrecision(6))} / {Number(row.exitPx.toPrecision(6))}
                       </td>
-                      <td className={cx("td !px-1 text-right !text-2xs", row.pnl > 0 ? "text-bid" : row.pnl < 0 ? "text-ask" : "text-fg-dim")}>{fmtPnl(row.pnl)}</td>
-                      <td className="td !px-1 text-right !text-2xs text-fg-dim">{row.bars}</td>
-                      <td className="td !px-1 text-right !text-2xs text-fg-faint">{row.reason}</td>
+                      <td className={cx("td !px-1 text-right", row.pnl > 0 ? "text-bid" : row.pnl < 0 ? "text-ask" : "text-fg-dim")}>{fmtPnl(row.pnl)}</td>
+                      <td className="td !px-1 text-right text-fg-dim">{row.bars}</td>
+                      <td className="td !px-1 text-right text-fg-faint">{row.reason}</td>
                     </tr>
                   ))}
                 </tbody>
               </table>
-              {rows.more > 0 && <div className="pt-1 text-2xs text-fg-faint">{rows.more} more. The CSV has every trade, and the newest {TRADE_ROWS} are shown.</div>}
+              {rows.more > 0 && <div className="pt-1 text-read text-fg-faint">{rows.more} more. The CSV has every trade, and the newest {TRADE_ROWS} are shown.</div>}
             </div>
           )}
         </div>

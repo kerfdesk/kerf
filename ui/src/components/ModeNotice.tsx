@@ -26,18 +26,18 @@ export function ModeNotice(props: { className?: string }) {
   if (!facts || !network) return null;
   const live = facts.mode === "live";
   return (
-    <div className={cx("space-y-1.5 border bg-ink-950 px-2 py-1.5 text-xs", live ? "border-amber/60" : "border-line", props.className)} data-mode-notice={facts.mode} data-live-ready={facts.ready ? "yes" : "no"}>
+    <div className={cx("space-y-1.5 border bg-ink-950 px-2 py-1.5 text-read", live ? "border-amber/60" : "border-line", props.className)} data-mode-notice={facts.mode} data-live-ready={facts.ready ? "yes" : "no"}>
       <div className={cx(live ? "font-bold text-amber" : "text-fg")} data-mode-line>
         {modeLine(facts, network)}
       </div>
       {!live && facts.ready && (
         <div className="flex flex-wrap items-center gap-2">
-          <ActionButton className="btn-strong px-2 py-1 text-2xs font-bold uppercase tracking-[0.1em]" onError={setError} onClick={async () => {
+          <ActionButton className="btn-strong px-2 text-caption font-bold uppercase tracking-[0.1em]" onError={setError} onClick={async () => {
               if (!blockInSandbox("live")) setAsking(true);
             }} title="Switches this desk to LIVE after you confirm: real orders, signed by your agent wallet. No restart.">
             {goLiveLabel(network)}
           </ActionButton>
-          <span className="text-2xs text-fg-faint">asks first</span>
+          <span className="text-read text-fg-faint">asks first</span>
         </div>
       )}
       {!live && !facts.ready && facts.blockers.length > 0 && (
@@ -49,7 +49,7 @@ export function ModeNotice(props: { className?: string }) {
                 <span className="w-3 shrink-0 text-center">○</span>
                 <span className="min-w-0">
                   {blocker.text}
-                  <span className="block text-2xs text-fg-faint">To do: {blocker.todo}</span>
+                  <span className="block text-read text-fg-faint">To do: {blocker.todo}</span>
                 </span>
               </li>
             );

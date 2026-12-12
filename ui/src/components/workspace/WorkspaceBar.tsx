@@ -44,11 +44,11 @@ export function WorkspaceBar() {
   return (
     <div className="panel flex shrink-0 items-center gap-3 px-2 py-1" data-workspace-bar>
       <span className="label">Workspace</span>
-      <span className="num min-w-0 truncate text-sm font-semibold text-fg-strong" data-workspace-name={name ?? ""} data-workspace-mode={mode ?? ""} title={name ? `${name}${changed ? ", changed since it was applied" : ""}` : "your own arrangement: Layouts > Save the current layout keeps it"}>
+      <span className="num min-w-0 truncate text-value font-semibold text-fg-strong" data-workspace-name={name ?? ""} data-workspace-mode={mode ?? ""} title={name ? `${name}${changed ? ", changed since it was applied" : ""}` : "your own arrangement: Layouts > Save the current layout keeps it"}>
         {name ?? "Custom"}
         {name && changed && <span className="font-normal text-fg-faint"> · changed</span>}
       </span>
-      <span className="num shrink-0 text-2xs text-fg-faint">
+      <span className="num shrink-0 text-read text-fg-faint">
         {count} panel{count === 1 ? "" : "s"}
       </span>
       <span className="min-w-0 flex-1" />

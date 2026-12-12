@@ -504,8 +504,8 @@ test("rules, news, the MCP panel and Keep Awake are commands: each opens or does
   assert.deepEqual(on.calls.at(-1), ["keepAwake", true, false]);
   // the sandbox cannot do it, and the row says so in place of its hint
   const sandbox = build({ sandbox: true });
-  assert.equal(byId(sandbox.entries, "awake:toggle").disabled, "not available in the browser sandbox");
-  assert.equal(byId(sandbox.entries, "awake:screen").disabled, "not available in the browser sandbox");
+  assert.equal(byId(sandbox.entries, "awake:toggle").disabled, "not available in the browser");
+  assert.equal(byId(sandbox.entries, "awake:screen").disabled, "not available in the browser");
   // an older desk that sends no Keep Awake
   assert.match(byId(build({ awake: undefined }).entries, "awake:toggle").disabled, /older than Keep Awake/);
 });

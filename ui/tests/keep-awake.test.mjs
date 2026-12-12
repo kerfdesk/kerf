@@ -24,7 +24,7 @@ test("the chip: nothing while it is off or in the sandbox, AWAKE while the syste
 
 test("Setup's switch: its state, the sandbox's plain refusal and a note that follows the state", () => {
   assert.deepEqual(awakeSetting(undefined, true), { checked: false, displayChecked: false, disabled: true, note: SANDBOX_AWAKE });
-  assert.equal(SANDBOX_AWAKE, "not available in the browser sandbox");
+  assert.equal(SANDBOX_AWAKE, "not available in the browser");
   assert.equal(awakeSetting(undefined, false).disabled, true);
   const off = awakeSetting({ on: false, display: false, active: false, method: null, error: null }, false);
   assert.deepEqual([off.checked, off.disabled], [false, false]);

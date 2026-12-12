@@ -1,6 +1,6 @@
 // The default hotkeys of the release named in src/config.ts, as the Docs page shows them.
 // The truth is ui/src/hotkeyCatalog.ts (every action, its default key, its group, when it works): tests/docs.test.mjs loads that
-// file and checks that this list holds every one of its 66 actions exactly once, with the same default key, label and gate.
+// file and checks that this list holds every one of its 69 actions exactly once, with the same default key, label and gate.
 // No imports on purpose: Node loads this file as it is.
 
 /** `exec`: only while "Execution hotkeys" is switched on. `always`: heard behind a dialog too. `free`: the switch does not matter. */
@@ -29,7 +29,7 @@ export const HOTKEY_GROUPS: HotkeyGroup[] = [
   {
     id: "trading",
     title: "Trading",
-    lead: "These keys send or cancel orders. They work only while `Execution hotkeys` is on (Setup -> Risk & Execution, off by default). Cancel All is the one that works either way.",
+    lead: "These keys send or cancel orders. They work only while `Execution hotkeys` is on (Setup -> Risk & Execution, off by default). Cancel All and Reject agent proposal are the two that work either way.",
     rows: [
       { ids: ["buy_maker"], keys: "Ctrl+Alt+B", action: "Buy (Smart Maker)", what: "Smart Maker buy at the best bid, with the size and tuning of the Smart Maker form.", gate: "exec" },
       { ids: ["sell_maker"], keys: "Ctrl+Alt+S", action: "Sell (Smart Maker)", what: "Smart Maker sell at the best ask, the same way.", gate: "exec" },
@@ -49,6 +49,8 @@ export const HOTKEY_GROUPS: HotkeyGroup[] = [
       { ids: ["toggle_one_click"], keys: "", action: "Arm / disarm 1-click", what: "Unlocks or locks 1-click trading in the order book.", gate: "exec" },
       { ids: ["size_half"], keys: "", action: "Halve the size", what: "Halves the size of the Smart Maker form. The key repeats while held.", gate: "exec" },
       { ids: ["size_double"], keys: "", action: "Double the size", what: "Doubles the size of the Smart Maker form. The key repeats while held.", gate: "exec" },
+      { ids: ["proposal_confirm"], keys: "Ctrl+Alt+O", action: "Confirm agent proposal", what: "Confirms the oldest order an AI agent or a strategy proposed that waits for you. A size above the double-confirm limit needs the key twice within 3 seconds. Not heard in a pop-out window.", gate: "exec" },
+      { ids: ["proposal_reject"], keys: "Ctrl+Alt+I", action: "Reject agent proposal", what: "Rejects the oldest proposal that waits for you. It sends nothing, so it works whatever the Execution switch says.", gate: "always" },
     ],
   },
   {
@@ -69,14 +71,14 @@ export const HOTKEY_GROUPS: HotkeyGroup[] = [
         ids: ["quick_close_25"],
         keys: "Ctrl+Alt+A",
         action: "Quick Close 25%",
-        what: "Closes 25% the way the quick buttons do: a passive Chase Exit, or at market when the switch next to +IOC in the positions table says so.",
+        what: "Closes 25% the way the quick buttons do: a passive Chase Exit, or at market when the Chart's 25% / 50% buttons switch in the More popover of a position's row says so.",
         gate: "exec",
       },
       {
         ids: ["quick_close_50"],
         keys: "Ctrl+Alt+D",
         action: "Quick Close 50%",
-        what: "Closes 50% the way the quick buttons do: a passive Chase Exit, or at market when the switch next to +IOC in the positions table says so.",
+        what: "Closes 50% the way the quick buttons do: a passive Chase Exit, or at market when the Chart's 25% / 50% buttons switch in the More popover of a position's row says so.",
         gate: "exec",
       },
       { ids: ["reverse"], keys: "", action: "Reverse Position", what: "Reverses the position on the current market. Asks first, unless 1-click is unlocked.", gate: "exec" },
@@ -137,6 +139,7 @@ export const HOTKEY_GROUPS: HotkeyGroup[] = [
       { ids: ["open_analytics"], keys: "Alt+A", action: "Analytics", what: "Analytics, in the bottom panel.", gate: "free" },
       { ids: ["layouts_menu"], keys: "Alt+L", action: "Layouts", what: "The layouts menu: save, apply and remove layouts.", gate: "free" },
       { ids: ["pop_out_chart"], keys: "Alt+P", action: "Pop out the chart", what: "Pops the main chart out into a window of its own.", gate: "free" },
+      { ids: ["toggle_share"], keys: "Alt+V", action: "Share mode", what: "Hides addresses, account names, paths and, by default, balances, P&L and sizes on the screen, so it can be shown; again: shows them. Heard behind a dialog and in a pop-out window. Orders and the safety keys work as always.", gate: "free" },
       {
         ids: ["account_1", "account_2", "account_3", "account_4", "account_5", "account_6", "account_7", "account_8", "account_9"],
         keys: "Ctrl+Alt+1 to Ctrl+Alt+9",

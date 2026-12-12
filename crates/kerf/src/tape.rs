@@ -2,13 +2,19 @@
 //!
 //! Fed from the public `trades` stream the core already follows for its engines. Everything is
 //! bounded: 200 prints, five minutes of one-second buckets, a short memory of trade ids.
+//!
+//! A print carries an opaque key of its aggressor when the stream names the parties. The page
+//! groups the prints of one market order (same time, same side, same key) into one row; the
+//! address itself never leaves this module.
 
 use hl_core::ws::Trade;
 use hl_engines::BoundedSet;
 use rust_decimal::Decimal;
 use serde::Serialize;
 use serde_json::{json, Value};
+use std::collections::hash_map::RandomState;
 use std::collections::VecDeque;
+use std::hash::BuildHasher;
 
 /// Prints kept, here and in the browser.
 pub const TAPE_KEEP: usize = 200;
@@ -25,16 +31,24 @@ struct Print {
     sz: Decimal,
     /// the buyer was the aggressor
     buy: bool,
+    /// the aggressor, as a salted hash of its address (`None`: the stream did not name it)
+    taker: Option<u32>,
 }
 
 impl Print {
+    /// `[time, price, size, side]`, and a fifth element, the aggressor's key, only when there is one:
+    /// a page that does not know it (an older core) reads four and shows one row per print.
     fn wire(&self) -> Value {
-        json!([
-            self.t_ms,
-            hl_core::px::wire(self.px),
-            hl_core::px::wire(self.sz),
-            if self.buy { "B" } else { "A" }
-        ])
+        let mut row = vec![
+            json!(self.t_ms),
+            json!(hl_core::px::wire(self.px)),
+            json!(hl_core::px::wire(self.sz)),
+            json!(if self.buy { "B" } else { "A" }),
+        ];
+        if let Some(key) = self.taker {
+            row.push(json!(key));
+        }
+        Value::Array(row)
     }
 }
 
@@ -68,6 +82,9 @@ pub struct Tape {
     seen: BoundedSet<u64>,
     /// the delta last sent, to send it again only when it changed
     sent_cvd: Cvd,
+    /// the salt of the aggressor keys: random for each run, so a key says "the same account as
+    /// the other prints with this key" on this tape and nothing else
+    salt: RandomState,
 }
 
 impl Default for Tape {
@@ -85,7 +102,14 @@ impl Tape {
             buckets: VecDeque::new(),
             seen: BoundedSet::new(SEEN_TIDS),
             sent_cvd: Cvd::default(),
+            salt: RandomState::new(),
         }
+    }
+
+    /// The opaque key of the account that took liquidity in `trade`.
+    fn taker_key(&self, trade: &Trade) -> Option<u32> {
+        let taker = trade.aggressor()?;
+        Some(self.salt.hash_one(taker.0) as u32)
     }
 
     #[cfg(test)]
@@ -127,11 +151,13 @@ impl Tape {
         if self.prints.len() >= TAPE_KEEP {
             self.prints.pop_front();
         }
+        let taker = self.taker_key(trade);
         self.prints.push_back(Print {
             t_ms: trade.time,
             px: trade.px,
             sz: trade.sz,
             buy,
+            taker,
         });
         self.unsent = (self.unsent + 1).min(TAPE_KEEP);
 
@@ -488,5 +514,86 @@ mod tests {
         // the same trade id on another market is another trade
         tape.on_trade(&trade("ETH", "A", "1700", "1", 1_100, 1), 1_100);
         assert_eq!(tape.len(), 1);
+    }
+
+    fn party(n: u8) -> hl_core::signing::Address {
+        let mut bytes = [0u8; 20];
+        bytes[19] = n;
+        bytes[0] = 0xab;
+        hl_core::signing::Address(bytes)
+    }
+
+    /// `users` is `[buyer, seller]`; the aggressor is the buyer of a "B" print and the seller of an "A" one.
+    fn named(side: &str, time: u64, tid: u64, buyer: u8, seller: u8) -> Trade {
+        let mut t = trade("BTC", side, "60000", "0.1", time, tid);
+        t.users = Some([party(buyer), party(seller)]);
+        t
+    }
+
+    #[test]
+    fn a_print_carries_the_key_of_its_aggressor_and_never_the_address() {
+        let mut tape = Tape::new();
+        tape.follow("BTC");
+        // one market order of account 1 sweeps the resting orders of 2 and 3 at one moment
+        tape.on_trade(&named("B", 1_000, 1, 1, 2), 1_000);
+        tape.on_trade(&named("B", 1_000, 2, 1, 3), 1_000);
+        // account 4 sells into account 1's resting bid at the same moment: another aggressor
+        tape.on_trade(&named("A", 1_000, 3, 1, 4), 1_000);
+        // account 1 takes liquidity on the sell side too: the same key as its buy
+        tape.on_trade(&named("A", 1_001, 4, 5, 1), 1_001);
+        // a print whose parties the stream did not name has no key at all
+        tape.on_trade(&trade("BTC", "B", "60000", "0.1", 1_002, 5), 1_002);
+        let init = tape.init_message(1_100);
+        let prints = init["prints"].as_array().unwrap();
+        let key = |i: usize| prints[i].as_array().unwrap().get(4).cloned();
+        assert_eq!(prints[0].as_array().unwrap().len(), 5);
+        assert!(key(0).is_some());
+        assert_eq!(key(0), key(1), "the same buyer took both fills");
+        assert_ne!(key(0), key(2), "the seller 4 took the third");
+        assert_eq!(key(3), key(0), "account 1 is the same key as a seller");
+        assert_eq!(key(4), None, "no parties: four elements, as before");
+        assert_eq!(prints[4].as_array().unwrap().len(), 4);
+        // the address, in any case, is nowhere in what the browser is sent
+        let text = init.to_string().to_lowercase();
+        for n in 1..=5u8 {
+            assert!(
+                !text.contains(&party(n).to_hex().to_lowercase()),
+                "address {n} leaked"
+            );
+        }
+        // the key of a later message is the key of the first: the page groups across messages
+        tape.on_trade(&named("B", 1_000, 6, 1, 7), 1_200);
+        let update = tape.update_message(1_300).unwrap();
+        assert_eq!(update["prints"][0][4], prints[0][4]);
+    }
+
+    #[test]
+    fn keys_do_not_change_the_prints_or_the_delta() {
+        // the same stream, named and not: the same prints and the same delta (the page's grouping
+        // only changes how the rows are drawn)
+        let (mut named_tape, mut plain) = (Tape::new(), Tape::new());
+        named_tape.follow("BTC");
+        plain.follow("BTC");
+        for i in 0..300u64 {
+            let side = if i % 3 == 0 { "A" } else { "B" };
+            let t = 10_000 + (i / 3) * 10;
+            let n = named(side, t, i, (i % 7) as u8, (i % 5) as u8 + 10);
+            let mut p = n.clone();
+            p.users = None;
+            named_tape.on_trade(&n, t);
+            plain.on_trade(&p, t);
+        }
+        assert_eq!(named_tape.cvd(11_000), plain.cvd(11_000));
+        assert_eq!(named_tape.len(), TAPE_KEEP);
+        assert_eq!(plain.len(), TAPE_KEEP);
+        let strip = |tape: &mut Tape| -> Vec<Value> {
+            tape.init_message(11_000)["prints"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .map(|p| Value::Array(p.as_array().unwrap()[..4].to_vec()))
+                .collect()
+        };
+        assert_eq!(strip(&mut named_tape), strip(&mut plain));
     }
 }

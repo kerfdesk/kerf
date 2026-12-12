@@ -24,6 +24,7 @@ import { findButton, skip, sleep, startDesk } from "./desk-page.mjs";
 import { pressTool } from "./chart-tools.mjs";
 import { LABEL_H, LABEL_GAP, LAYER_PRIORITY, MERGED_ID, MERGE_FULL_ROOM, layoutLabels, leaderOf, mergeReferences, mergedText, touches } from "../src/chartLabelLayout.ts";
 import { limitReading, plateReadings, pnlPlateTone } from "../src/chartTrade.ts";
+import { fuse } from "./timed.mjs";
 
 // ---- 1. the layout on its own
 
@@ -415,7 +416,7 @@ async function buildScene(width, height, { box = true, refs = [1, -2] } = {}) {
 
 /** The labels as the last frame laid them out, once there are at least `count` of them (the plan and the quotes reach the chart a frame after the state). */
 async function laidOut(count, what) {
-  const stop = Date.now() + 6000;
+  const stop = Date.now() + fuse(6000);
   for (;;) {
     const found = await labels();
     if (found && found.length >= count) return found;
@@ -761,7 +762,7 @@ test("a click on the R:R box's grey EXECUTE asks for nothing; a click on a live 
   await setField("Risk", 0.03);
   await desk.page.waitFor(() => /below Hyperliquid's \$10 minimum order/.test(document.querySelector("[data-rr-execute-reason]")?.textContent ?? ""), { what: "the reason under EXECUTE" });
   const execute = async (enabled) => {
-    const stop = Date.now() + 6000;
+    const stop = Date.now() + fuse(6000);
     for (;;) {
       const button = (await chartBoxes())?.buttons.find((b) => b.action === "execute");
       if (button && button.enabled === enabled) return button;

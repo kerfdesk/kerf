@@ -86,7 +86,7 @@ test("the warm-up is not recorded: the recording starts at the first tick", () =
   const d = desk();
   assert.deepEqual(d.read("/api/record/status"), {
     on: true,
-    dir: "sandbox (memory only, gone with this page)",
+    dir: "memory only, gone with this page",
     written: 0,
     dropped: 0,
     bytes: 0,
@@ -95,6 +95,12 @@ test("the warm-up is not recorded: the recording starts at the first tick", () =
     first_ms: null,
     error: null,
     markets: {},
+    // what Setup's size control reads (1.2.3): the disk the sandbox says is free, the rule's margin, the sizes offered, the measured day of one busy market
+    free_bytes: 120 * 1024 ** 3,
+    margin_bytes: 2 * 1024 ** 3,
+    choices: [64 * 1024 ** 2, 1024 ** 3, 2 * 1024 ** 3, 5 * 1024 ** 3, 10 * 1024 ** 3, 20 * 1024 ** 3],
+    market_day_bytes: 106_000_000,
+    network: "mainnet",
   });
   const before = d.read("/api/record/flow?coin=HYPE&interval=1000");
   assert.deepEqual([before.bars, before.profile, before.coverage.intervals, before.coverage.first_ms], [[], [], [], null]);
@@ -406,9 +412,9 @@ test("the status counts what is held and state.recording carries the same withou
   d.run(1200);
   const status = d.read("/api/record/status");
   const recording = d.sim.state().recording;
-  const { markets, ...counters } = status;
+  const { markets, free_bytes, margin_bytes, choices, market_day_bytes, network, ...counters } = status;
   assert.deepEqual(recording, counters);
-  assert.deepEqual(Object.keys(status), ["on", "dir", "written", "dropped", "bytes", "ring_bytes", "segments", "first_ms", "error", "markets"]);
+  assert.deepEqual(Object.keys(status), ["on", "dir", "written", "dropped", "bytes", "ring_bytes", "segments", "first_ms", "error", "markets", "free_bytes", "margin_bytes", "choices", "market_day_bytes", "network"]);
   assert.equal(status.on, true);
   assert.equal(status.error, null);
   assert.equal(status.ring_bytes, 64 * 1024 * 1024);
@@ -597,6 +603,10 @@ test("64 alerts are kept at once, fired ones included, and the note is cut to 12
   assert.equal(d.refused(d.post("/api/alerts", { coin: "NOPE", px: 5 })), "unknown market NOPE");
 });
 
+// What every connection is sent when it starts, besides what it asked for: its number and the desk's look (the `theme` message: a
+// window of the page is themed from its first frame, as the real core's resync does). Nothing else comes unasked.
+const AT_START = ["connection", "theme"];
+
 test("a further connection has its own number and one candle chart of its own", () => {
   const d = desk();
   const side = [];
@@ -604,7 +614,8 @@ test("a further connection has its own number and one candle chart of its own", 
   const id = d.sim.attachSide((message) => side.push(message));
   const second = d.sim.attachSide((message) => other.push(message));
   assert.ok(id > 1 && second === id + 1, "numbers from the same count as the page's own connection");
-  assert.deepEqual(side, [{ t: "connection", id }], "it hears its number and nothing else");
+  assert.deepEqual(side.map((message) => message.t), AT_START, "it hears its number and the desk's look, and nothing else");
+  assert.deepEqual(side[0], { t: "connection", id });
   d.ok("/api/candles/watch", { coin: "BTC", interval: "5m", connection: id });
   d.ok("/api/candles/watch", { coin: "ETH", interval: "1h", connection: second });
   const init = (list) => list.filter((message) => message.t === "candles_init");
@@ -631,7 +642,7 @@ test("a further connection has its own number and one candle chart of its own", 
     "the page's own chart hears only its own market",
   );
   assert.deepEqual(
-    side.map((message) => message.t).filter((t) => t !== "candle" && t !== "candles_init" && t !== "connection"),
+    side.map((message) => message.t).filter((t) => t !== "candle" && t !== "candles_init" && !AT_START.includes(t)),
     [],
     "nothing but candles reaches a further connection",
   );
@@ -674,19 +685,21 @@ test("a further socket of the sandbox is a connection of the same desk, and clos
   const side = await connect();
   assert.equal(sandbox.desk(), desk, "no new desk for a further socket");
   assert.deepEqual(side.events, ["open"]);
-  assert.deepEqual(side.heard, [{ t: "connection", id: 2 }]);
+  assert.deepEqual(side.heard.map((message) => message.t), AT_START);
+  assert.deepEqual(side.heard[0], { t: "connection", id: 2 });
   assert.equal(typeof side.socket.close, "function");
   const further = await connect();
-  assert.deepEqual(further.heard, [{ t: "connection", id: 3 }]);
+  assert.deepEqual(further.heard.map((message) => message.t), AT_START);
+  assert.deepEqual(further.heard[0], { t: "connection", id: 3 });
   sandbox.post("/api/candles/watch", { coin: "ETH", interval: "5m", connection: 2 });
   sandbox.post("/api/candles/watch", { coin: "SOL", interval: "1m", connection: 3 });
   sandbox.run(8);
   assert.deepEqual(
     side.heard.map((message) => message.t),
-    ["connection", "candles_init", "candle", "candle"],
+    [...AT_START, "candles_init", "candle", "candle"],
   );
-  assert.equal(side.heard[1].coin, "ETH");
-  assert.equal(further.heard[1].coin, "SOL");
+  assert.equal(side.heard[2].coin, "ETH");
+  assert.equal(further.heard[2].coin, "SOL");
   assert.ok(primary.heard.every((message) => message.t !== "candles_init"), "the page's own connection asked for no chart");
   side.socket.close();
   assert.deepEqual(side.events, ["open", "close"]);

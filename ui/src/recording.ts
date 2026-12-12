@@ -7,6 +7,7 @@ import { fmtMs, fmtPx, fmtSignedBps, fmtSpan } from "./format.ts";
 import type { RecordingStatus, ReferenceQuote, ReferenceView } from "./types";
 
 const MIB = 1024 * 1024;
+const GIB = 1024 * MIB;
 
 /** Bytes in MiB with one decimal: 12.3. */
 export function mib(bytes: number): string {
@@ -18,6 +19,15 @@ function ringMib(bytes: number): string {
   return String(Number((bytes / MIB).toFixed(1)));
 }
 
+/** A size in the chip: MiB while it is under a gibibyte, GiB from there ("1.4", "2 GiB"). */
+function chipUsed(bytes: number, ring: number): string {
+  return ring >= GIB ? (bytes / GIB).toFixed(1) : mib(bytes);
+}
+
+function chipRing(bytes: number): string {
+  return bytes >= GIB ? sizeWords(bytes) : `${ringMib(bytes)} MiB`;
+}
+
 export type ChipTone = "ok" | "warn" | "error";
 
 export interface RecordingChip {
@@ -26,6 +36,16 @@ export interface RecordingChip {
   short: string;
   tone: ChipTone;
   title: string;
+}
+
+/** How long a recording has been kept: "45 min", "18 h", "3.2 d", "12 d". */
+export function keptWords(ms: number): string {
+  const minutes = Math.max(0, ms) / 60_000;
+  if (minutes < 60) return `${Math.max(1, Math.round(minutes))} min`;
+  const hours = minutes / 60;
+  if (hours < 24) return `${Math.round(hours)} h`;
+  const days = hours / 24;
+  return days < 10 ? `${Number(days.toFixed(1))} d` : `${Math.round(days)} d`;
 }
 
 function localStamp(ms: number): string {
@@ -39,6 +59,20 @@ function localStamp(ms: number): string {
  * when it is off because it failed: then the chip says so and carries the reason. Dropped records
  * or an error make it stand out.
  */
+/**
+ * A ring that is full is how a recording of a fixed size works: the oldest segment goes as new ones are written. It is no warning. The chip
+ * of a full ring is neutral and says what the ring holds, the history it keeps ("REC 3.2 d"); amber and red stay for dropped records and errors.
+ */
+export function fullRingChip(rec: RecordingStatus, chip: RecordingChip, now: number): RecordingChip {
+  const kept = rec.first_ms != null ? keptWords(now - rec.first_ms) : null;
+  return {
+    label: kept ? `REC ${kept}` : "REC full",
+    short: "REC",
+    tone: "ok",
+    title: `The recording is full, as designed: the oldest segment goes as new ones are written.${kept && rec.first_ms != null ? ` It keeps the last ${kept} of the followed markets, since ${localStamp(rec.first_ms)}.` : ""}\n${chip.title}`,
+  };
+}
+
 export function recordingChip(rec: RecordingStatus | null | undefined): RecordingChip | null {
   if (!rec) return null;
   if (!rec.on && !rec.error) return null;
@@ -46,7 +80,7 @@ export function recordingChip(rec: RecordingStatus | null | undefined): Recordin
   if (rec.on) {
     lines.push(rec.first_ms != null ? `Recording the followed markets since ${localStamp(rec.first_ms)}` : "Recording the followed markets: nothing written yet");
     lines.push(`${rec.written.toLocaleString("en-US")} records written · ${rec.dropped.toLocaleString("en-US")} dropped · ${rec.segments} segment${rec.segments === 1 ? "" : "s"}`);
-    lines.push(`${mib(rec.bytes)} of ${ringMib(rec.ring_bytes)} MiB used: the oldest segment goes when the ring is full`);
+    lines.push(`${rec.ring_bytes >= GIB ? `${sizeWords(rec.bytes)} of ${sizeWords(rec.ring_bytes)}` : `${mib(rec.bytes)} of ${ringMib(rec.ring_bytes)} MiB`} used: the oldest segment goes when the ring is full`);
   } else {
     lines.push("The market data recording is off");
   }
@@ -54,11 +88,77 @@ export function recordingChip(rec: RecordingStatus | null | undefined): Recordin
   lines.push(`Folder: ${rec.dir || "—"}`);
   if (rec.error) lines.push(`Error: ${rec.error}`);
   return {
-    label: rec.on ? `REC ${mib(rec.bytes)}/${ringMib(rec.ring_bytes)} MiB` : "REC off",
+    label: rec.on ? `REC ${chipUsed(rec.bytes, rec.ring_bytes)}/${chipRing(rec.ring_bytes)}` : "REC off",
     short: rec.on ? (rec.error || rec.dropped > 0 ? "REC !" : "REC") : "REC off",
     tone: rec.error ? "error" : rec.dropped > 0 ? "warn" : "ok",
     title: lines.join("\n"),
   };
+}
+
+// the size of the ring (Setup, Workspace, Market data recording)
+
+/** The sizes Setup offers when the core does not say: 64 MiB, the ring the desk always had, and 1, 2, 5, 10 and 20 GiB. */
+export const REC_CHOICES: readonly number[] = [64 * MIB, GIB, 2 * GIB, 5 * GIB, 10 * GIB, 20 * GIB];
+export const REC_DEFAULT_BYTES = 64 * MIB;
+/** One busy market (BTC) adds about this to the recording in a day: measured on mainnet in the week to 2026-12-09 (about 106 million bytes; its book once a second is 49 million of them). */
+export const REC_BUSY_MARKET_DAY_BYTES = 106_000_000;
+/** The disk the desk keeps free when it fills a ring: 2 GiB, or a twentieth of the ring when that is more (the core's own rule, recorder_size.rs). */
+export function marginBytes(ringBytes: number): number {
+  return Math.max(2 * GIB, ringBytes / 20);
+}
+
+/** "64 MiB", "1 GiB", "1.5 GiB": a size in the words Setup uses (the sizes are powers of two; the words are the ones a person uses for them). */
+export function sizeWords(bytes: number): string {
+  if (!Number.isFinite(bytes) || bytes < 0) return "0 MiB";
+  if (bytes >= GIB) {
+    const gb = bytes / GIB;
+    return Math.abs(gb - Math.round(gb)) < 0.05 ? `${Math.round(gb)} GiB` : `${gb.toFixed(1)} GiB`;
+  }
+  return `${Math.round(bytes / MIB)} MiB`;
+}
+
+/** Why the desk would not take `wanted` bytes, or `null` when the disk can hold it (the core checks the same, and says the same). */
+export function diskRefusal(wanted: number, used: number, free: number | null | undefined): string | null {
+  if (free == null || !Number.isFinite(free)) return null;
+  const growsBy = Math.max(0, wanted - used);
+  const margin = marginBytes(wanted);
+  if (free >= growsBy + margin) return null;
+  return `${sizeWords(wanted)} needs up to ${sizeWords(growsBy)} more disk space and this drive has ${sizeWords(free)} free; KERF keeps ${sizeWords(margin)} free.`;
+}
+
+/** How many days of one busy market (and of `markets` of them) a ring of this size holds. */
+export function daysOf(bytes: number, dayBytes: number = REC_BUSY_MARKET_DAY_BYTES, markets = 1): number {
+  return bytes / (dayBytes * Math.max(1, markets));
+}
+
+function daysWords(days: number): string {
+  if (days < 1) return `${Math.max(1, Math.round(days * 24))} hours`;
+  return days < 10 ? `${Number(days.toFixed(1))} days` : `${Math.round(days)} days`;
+}
+
+/** The honest hint of a size: what it holds of the market that fills a ring fastest, and of five of them. */
+export function sizeHint(bytes: number, dayBytes: number = REC_BUSY_MARKET_DAY_BYTES): string {
+  return `${sizeWords(bytes)} holds about ${daysWords(daysOf(bytes, dayBytes))} of one busy market such as BTC (about ${Math.round(dayBytes / MIB)} MiB a day), or ${daysWords(daysOf(bytes, dayBytes, 5))} of five.`;
+}
+
+/** Every size the desk offers with the reason the disk refuses it (`null`: it can be chosen). */
+export function sizeOptions(status: { choices?: number[]; bytes: number; free_bytes?: number | null } | null | undefined): { bytes: number; label: string; refused: string | null }[] {
+  const choices = status?.choices?.length ? status.choices : REC_CHOICES;
+  return choices.map((bytes) => ({ bytes, label: sizeWords(bytes), refused: diskRefusal(bytes, status?.bytes ?? 0, status?.free_bytes) }));
+}
+
+/** The history a smaller ring drops, in words: from when to when, and about how long. */
+export function historyWords(shrink: { first_ms: number | null; keeps_from_ms: number | null }): string {
+  const { first_ms: from, keeps_from_ms: to } = shrink;
+  if (from == null || to == null || to <= from) return "";
+  const days = (to - from) / 86_400_000;
+  return `from ${localStamp(from)} to ${localStamp(to)} (about ${daysWords(days)})`;
+}
+
+/** What the dialog says before a smaller ring deletes its oldest segments. */
+export function shrinkSentence(shrink: { drops_bytes: number; drops_segments: number; keeps_bytes: number; first_ms: number | null; keeps_from_ms: number | null }, newBytes: number): string {
+  const history = historyWords(shrink);
+  return `The oldest ${sizeWords(shrink.drops_bytes)} of the recording go${history ? `: the history ${history}` : ""}. The newest ${sizeWords(Math.min(shrink.keeps_bytes, newBytes))} stay. This cannot be undone.`;
 }
 
 // reference feeds

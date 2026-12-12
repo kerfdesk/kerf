@@ -52,6 +52,8 @@ async function openDesk({ width = 1920, height = 1080, hotkeys = false, bindings
   await page.goto(`${server.url}/?seed=42&frozen=1`);
   await page.evaluate((on, saved) => {
     localStorage.clear();
+    // v1.2.3: from three positions each is one line with its details behind a click; these tests read the table's columns of three, so they keep every position whole
+    localStorage.setItem("kerf.positionsCompact", "off");
     if (on) localStorage.setItem("kerf.hotkeys", "on");
     // keys given by hand (Reverse Position has no default key since v1.1.4)
     if (saved) localStorage.setItem("kerf.sandbox.prefs", JSON.stringify({ schema_version: 1, sections: { hotkeys: { v: 2, bindings: saved } } }));
@@ -92,9 +94,29 @@ const ROW = `(coin) => {
   return [...panel.querySelectorAll("tbody tr")].find((tr) => tr.querySelector("td")?.innerText.trim().startsWith(coin));
 }`;
 const rowText = (coin) => page.evaluate(`((${ROW})(${JSON.stringify(coin)}))?.innerText.split(/\\s+/).join(" ") ?? ""`);
-const rowButtons = (coin) => page.evaluate(`[...((${ROW})(${JSON.stringify(coin)}))?.querySelectorAll("button") ?? []].map((b) => b.textContent.trim())`);
-// the table's own buttons: the share buttons at market (25 / 50 / 75 / 100 % and Chase Exit, `data-close-shares`) carry the same words and are tested in partial-close-visual
-const clickInRow = (coin, pattern) => page.click(new Function("c", "p", `const row = (${ROW})(c); return [...row.querySelectorAll("button")].find((b) => new RegExp(p, "i").test(b.textContent.trim()) && !b.disabled && !b.closest("[data-close-shares]"));`), coin, pattern);
+const readRowButtons = (coin) => page.evaluate(`[...((${ROW})(${JSON.stringify(coin)}))?.querySelectorAll("button") ?? []].map((b) => b.textContent.trim())`);
+const moreOpen = (coin) => page.evaluate((c) => document.querySelector(`[data-more-menu="${c}"]`) !== null, coin);
+const toggleMore = async (coin) => {
+  const was = await moreOpen(coin);
+  await page.click((c) => document.querySelector(`[data-more="${c}"]`), coin);
+  await page.waitFor((c, open) => (document.querySelector(`[data-more-menu="${c}"]`) !== null) === open, { args: [coin, !was], what: "the More popover" });
+};
+/** a row's buttons: the ones on the bar, then (v1.2.3) the ones in its More popover, opened and closed again */
+const rowButtons = async (coin) => {
+  const own = await readRowButtons(coin);
+  if (!(await page.evaluate((c) => document.querySelector(`[data-more="${c}"]`) !== null, coin))) return own;
+  const was = await moreOpen(coin);
+  if (!was) await toggleMore(coin);
+  const all = await readRowButtons(coin);
+  if (!was) await toggleMore(coin);
+  return all;
+};
+// the table's own buttons: Close and 50 % on the bar are tested in partial-close-visual; a button of the popover is opened for first (it asks and sends as the old row's did)
+const findInRow = new Function("c", "p", `const row = (${ROW})(c); return [...row.querySelectorAll("button")].find((b) => new RegExp(p, "i").test(b.textContent.trim()) && !b.disabled && !b.closest("[data-close-shares]"));`);
+const clickInRow = async (coin, pattern) => {
+  if (!(await page.evaluate(`Boolean((${findInRow})(${JSON.stringify(coin)}, ${JSON.stringify(pattern)}))`))) await toggleMore(coin);
+  return page.click(findInRow, coin, pattern);
+};
 
 /** The text of every toast on screen. */
 const toasts = () => page.evaluate(() => [...document.querySelectorAll('[role="status"] .toast-in')].map((t) => t.innerText.replace(/\s+/g, " ")));
@@ -223,7 +245,7 @@ test("positions table: margin mode, margin and the ADL rank sit on the row, and 
   assert.ok(await page.evaluate(() => /Hyperliquid ranks the users in profit/.test([...document.querySelectorAll("th")].find((th) => th.innerText.trim().toLowerCase() === "adl (est.)").title)), "the column header says it is an estimate and what the rank is");
   // the old controls are where they were
   const buttons = await rowButtons("HYPE");
-  for (const pattern of ["^25%$", "^50%$", "^100%$", "^Move SL|^Set SL", "^BE$", "^Protect$", "^Reverse$"]) assert.ok(buttons.some((b) => new RegExp(pattern, "i").test(b)), `no ${pattern} in the row: ${buttons.join(" | ")}`);
+  for (const pattern of ["^25%$", "^50%$", "^Close$", "^75%$", "^Chase Exit", "^Move SL|^Set SL", "^BE$", "^Protect$", "^Reverse$"]) assert.ok(buttons.some((b) => new RegExp(pattern, "i").test(b)), `no ${pattern} in the row (or its popover): ${buttons.join(" | ")}`);
   const seen = await page.evaluate(scanScreen);
   assert.deepEqual([...seen.bad, ...seen.loose.map((l) => `not tabular ${l}`)], []);
   assert.deepEqual(page.errors, []);
@@ -259,7 +281,7 @@ test("reverse: the button asks first, Keep stop travels in the request, the row 
   assert.match(dialog, /^REVERSE HYPE Close the long [\d.]+ and open a short for the size the close fills\./);
   assert.match(dialog, /A reduce-only IOC closes the position within 50 bps of the touch/);
   assert.match(dialog, /Keep the stop/);
-  assert.match(dialog, /SANDBOX: simulated fills on a simulated market/);
+  assert.doesNotMatch(dialog, /simulated fills on a simulated market/, "the sandbox says it once, in the bar: no line in the dialog");
   assert.equal((await requests("/api/positions/reverse")).length, 0, "nothing is sent before the confirmation");
   // the focus starts on Cancel; Esc closes it and sends nothing
   assert.equal(await page.evaluate(() => document.activeElement?.textContent.trim()), "Cancel");
@@ -361,17 +383,18 @@ test("reverse: the core's refusal is shown in the dialog, and a reverse that fai
 
 test("one set of close controls: the old Maker | Mkt | Chase switch and its three buttons are gone; what they did is in the share buttons, Chase Exit and its +IOC switch", { skip }, async () => {
   await positionsDesk();
-  const header = await page.evaluate(() => [...document.querySelectorAll("section.panel thead th")].find((th) => th.textContent.trim() === "Close")?.textContent.trim() ?? null);
-  assert.equal(header, "Close", "the column is called Close and holds no switch");
+  const header = await page.evaluate(() => [...document.querySelectorAll("section.panel thead th")].find((th) => th.textContent.trim() === "Actions")?.textContent.trim() ?? null);
+  assert.equal(header, "Actions", "the column is called Actions and holds no switch");
   assert.equal(await hasButton("^Maker$", "[data-bottom-panel]"), false, "no Maker button");
   assert.equal(await hasButton("^Mkt$", "[data-bottom-panel]"), false, "no Mkt button");
   assert.equal(await hasButton("^Chase$", "[data-bottom-panel]"), false, "no Chase button");
   for (const coin of ["HYPE", "ETH", "SOL"]) {
     const row = await rowButtons(coin);
-    // two groups (v1.1.4): the stop, breakeven and protect buttons, then the closing ones: one 25 / 50 / 75 / 100 % group, Chase Exit and its switch, and reverse
-    assert.deepEqual(row.filter((b) => /^\d+%$/.test(b)), ["25%", "50%", "75%", "100%"], coin);
-    assert.ok(row.findIndex((b) => /^(Move|Set) SL$/.test(b)) < row.indexOf("25%") && row.indexOf("BE") < row.indexOf("25%") && row.indexOf("25%") < row.findIndex((b) => /^Reverse$/i.test(b)), `${coin}: the protecting buttons come first, Reverse last: ${row.join(" | ")}`);
-    assert.equal(row.filter((b) => /^\d+%$/.test(b)).length, 4, `${coin}: four percentage buttons, no second group: ${row.join(" | ")}`);
+    // v1.2.3: the bar holds Close (the whole position) and 50 %, then the stop, breakeven and protect buttons; the popover the other two shares, Chase Exit and its switch, and Reverse
+    assert.deepEqual(row.filter((b) => /^\d+%$/.test(b)), ["50%", "25%", "75%"], coin);
+    assert.ok(row.includes("Close"), `${coin}: Close, the whole position: ${row.join(" | ")}`);
+    const at = (pattern) => row.findIndex((b) => pattern.test(b));
+    assert.ok(at(/^Close$/) < at(/^50%$/) && at(/^50%$/) < at(/^(Move|Set) SL$/) && at(/^(Move|Set) SL$/) < at(/^BE$/) && at(/^BE$/) < at(/^Protect|^Trail|^BE ARMED|^Arm/i) && at(/^25%$/) < at(/^Chase Exit/) && at(/^Chase Exit/) < at(/^Reverse$/i), `${coin}: Close, 50 %, the stop buttons, then the popover's: ${row.join(" | ")}`);
     assert.ok(row.some((b) => /^Chase Exit/.test(b)) && row.includes("+IOC"), `${coin}: Chase Exit and +IOC: ${row.join(" | ")}`);
     for (const pattern of ["^Move SL|^Set SL", "^BE$", "^Protect$", "^Reverse$"]) assert.ok(row.some((b) => new RegExp(pattern, "i").test(b)), `${coin}: no ${pattern}: ${row.join(" | ")}`);
   }
@@ -380,11 +403,24 @@ test("one set of close controls: the old Maker | Mkt | Chase switch and its thre
 
 test("chase close: the +IOC switch next to Chase Exit asks for the escalation, sends it with the share, and a bad threshold sends nothing", { skip }, async () => {
   await positionsDesk();
-  const group = 'section.panel tbody [data-close-shares="HYPE"]';
-  const chip = () => page.evaluate((g) => ({ on: document.querySelector(`${g} [data-chase-fallback]`)?.getAttribute("aria-pressed"), word: document.querySelector(`${g} [data-chase-exit]`)?.textContent.replace(/\s+/g, " ").trim() }), group);
-  const escalation = () => document.querySelector('section.panel tbody [data-close-shares="HYPE"] input[aria-label^="Escalate"]');
-  const field = () => page.evaluate(() => document.querySelector('section.panel tbody [data-close-shares="HYPE"] input[aria-label^="Escalate"]')?.value ?? null);
-  const click = (selector) => page.click((s) => document.querySelector(s), selector);
+  // Chase Exit and its +IOC switch are in the row's More popover: opened when a step needs it (a click elsewhere closes it)
+  const group = '[data-more-menu="HYPE"]';
+  const ensureOpen = async () => {
+    if (!(await moreOpen("HYPE"))) await toggleMore("HYPE");
+  };
+  const chip = async () => {
+    await ensureOpen();
+    return page.evaluate((g) => ({ on: document.querySelector(`${g} [data-chase-fallback]`)?.getAttribute("aria-pressed"), word: document.querySelector(`${g} [data-chase-exit]`)?.textContent.replace(/\s+/g, " ").trim() }), group);
+  };
+  const escalation = () => document.querySelector('[data-more-menu="HYPE"] input[aria-label^="Escalate"]');
+  const field = async () => {
+    await ensureOpen();
+    return page.evaluate(() => document.querySelector('[data-more-menu="HYPE"] input[aria-label^="Escalate"]')?.value ?? null);
+  };
+  const click = async (selector) => {
+    if (selector.startsWith(group)) await ensureOpen();
+    return page.click((s) => document.querySelector(s), selector);
+  };
   // off: Chase Exit as it was, no field
   assert.deepEqual(await chip(), { on: "false", word: "Chase Exit 100%" });
   assert.equal(await field(), null, "the field is only there with the switch on");
@@ -403,7 +439,7 @@ test("chase close: the +IOC switch next to Chase Exit asks for the escalation, s
   assert.equal((await requests("/api/positions/chase-close")).length, 0);
   // a good one: the share chosen last (50%), asked first because 1-click is locked
   await typeInto(escalation, "25");
-  await click(`${group} [data-close-share="0.5"]`);
+  await click('section.panel tbody [data-position-row="HYPE"] [data-close-share="0.5"]');
   await page.waitFor(() => document.querySelectorAll('[role="dialog"]').length === 1, { what: "the question of the share" });
   await press("^Cancel$", '[role="dialog"]');
   assert.deepEqual(await chip(), { on: "true", word: "Chase + IOC 50%" });
@@ -434,6 +470,7 @@ test("chase close: the +IOC switch next to Chase Exit asks for the escalation, s
   assert.equal((await state()).chases.find((c) => c.id === chase.id).outcome, "canceled");
   assert.ok((await state()).exec_log.some((row) => row.kind === "escalate"));
   // the switch's tooltip says what it does; off again: Chase Exit never goes to market, and the field is gone
+  await ensureOpen();
   assert.match(await page.evaluate((g) => document.querySelector(`${g} [data-chase-fallback]`).title, group), /^The fallback is on: Chase Exit is passive like Chase Exit; once the book has run 25 bps against the position/);
   await click(`${group} [data-chase-fallback]`);
   await run(1);
@@ -468,7 +505,7 @@ test("bulk: the confirmation lists what it would close, the choice of maker or m
   const dialog = (await dialogs())[0];
   assert.match(dialog, /^CLOSE LOSERS Closes every perp position whose unrealized P&L is below zero, with reduce-only Smart Makers/);
   assert.match(dialog, /1 position to close · unrealized -\$[\d,.]+ · 1 left alone/);
-  assert.match(dialog, /SANDBOX: simulated fills on a simulated market/);
+  assert.doesNotMatch(dialog, /simulated fills on a simulated market/, "the sandbox says it once, in the bar: no line in the dialog");
   // Cancel sends nothing
   await press("^Cancel$", '[role="dialog"]');
   await page.waitFor(() => document.querySelectorAll('[role="dialog"]').length === 0);
@@ -501,7 +538,9 @@ test("bulk: with nothing open the buttons wait; with nothing to act on it says s
   await openDesk();
   await bottomTab("Positions");
   const disabled = () => page.evaluate(() => ["Close losers", "Close winners", "Trim 25%", "Trim 50%"].map((l) => [...document.querySelectorAll("[data-bulk-bar] button")].find((b) => b.textContent.trim() === l)?.disabled));
-  assert.deepEqual(await disabled(), [true, true, true, true]);
+  // (v1.2.3: with PROPOSALS the twelve tabs and the four buttons no longer share one row at 1920 px, so the buttons are the line under the strip, drawn
+  // once a position is open; in a row that holds them beside every tab, a 2560 px window, they stand in it and wait, disabled)
+  assert.deepEqual(await disabled(), [null, null, null, null], "no buttons yet: the page reads a missing one as null");
   await openPosition("SOL", true, 2000);
   await jump("SOL", 0.98);
   await run(40);
@@ -1214,13 +1253,20 @@ test("layout: the positions table, the basket, the stress test, the DOM ladder a
     if (cut) defects.push(`${at} · DOM ladder: the volume note is cut off: "${cut}"`);
     await press("^Book$");
     await probe(`${at} · BOOK`);
-    // the positions table with its one set of close controls, and with the +IOC fallback of Chase Exit on (its threshold field in the row)
+    // the positions table with its one set of controls, and with the More popover open with the +IOC fallback of Chase Exit on (its threshold field in the popover)
     await bottomTab("Positions");
     await probe(`${at} · positions`);
-    await page.evaluate(() => document.querySelector("section.panel tbody [data-chase-fallback]").click());
+    await page.click(() => document.querySelector("section.panel tbody [data-more]"));
+    await page.waitFor(() => document.querySelector("[data-more-menu]") !== null, { what: "the popover" });
+    await page.evaluate(() => document.querySelector("[data-more-menu] [data-chase-fallback]").click());
     await run(1);
+    // the popover is a layer over the page: the layout probe looks at the page under it, so it is closed first (+IOC stays on)
+    await page.click(() => document.querySelector("section.panel tbody [data-more]"));
     await probe(`${at} · positions, +IOC on`);
-    await page.evaluate(() => document.querySelector("section.panel tbody [data-chase-fallback]").click());
+    await page.click(() => document.querySelector("section.panel tbody [data-more]"));
+    await page.waitFor(() => document.querySelector("[data-more-menu] [data-chase-fallback]") !== null, { what: "the popover again" });
+    await page.evaluate(() => document.querySelector("[data-more-menu] [data-chase-fallback]").click());
+    await page.click(() => document.querySelector("section.panel tbody [data-more]"));
     // the tabs of the bottom panel
     await bottomTab("Basket");
     if (!basketFilled) {

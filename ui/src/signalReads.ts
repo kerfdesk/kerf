@@ -10,6 +10,7 @@ import { mergeSpans } from "./flow.ts";
 import { oiBucket, oiCoverageNote, oiLegend, oiNeedsRead, oiProfileUrl, type OiLoaded } from "./oiProfile.ts";
 import type { RecordOiProfile, RecordTrades } from "./types";
 import { WHALE_READ_LIMIT, whaleAnchor, whaleLegend, whaleNeedsRead, whaleValueText, whaleVwap, type WhaleLoaded, type WhaleVwap } from "./whale.ts";
+import { theme } from "./theme/theme.ts";
 
 /** One line of a legend: words, with a swatch of the layer's colour in front when it has one. */
 export interface LegendItem {
@@ -201,7 +202,7 @@ export class SignalReads {
     if (input.whale) {
       const value = this.whaleError ? this.whaleError : whaleValueText(this.whale, pxText);
       const vwap = this.whale && this.whale.prints > 0 && !this.whaleError ? pxText(this.whale.vwap as number) : null;
-      out.push({ id: "whale", items: [{ text: whaleLegend(input.whaleUsd), color: "#ffa96b" }, { text: value }], chip: { text: vwap ? `Whale VWAP ${vwap}` : `Whale VWAP: ${this.whaleError ?? (this.whale ? "none recorded" : "reading...")}`, swatches: ["#ffa96b"] } });
+      out.push({ id: "whale", items: [{ text: whaleLegend(input.whaleUsd), color: theme.color("whale") }, { text: value }], chip: { text: vwap ? `Whale VWAP ${vwap}` : `Whale VWAP: ${this.whaleError ?? (this.whale ? "none recorded" : "reading...")}`, swatches: [theme.color("whale")] } });
     }
     return out;
   }

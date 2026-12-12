@@ -218,8 +218,18 @@ pub(super) const COPY_OWED_MS: u64 = 60_000;
 /// that agrees with the fill, or a later one, replaces the stream's position at once.
 const COPY_STATE_GRACE_MS: u64 = 2_000;
 /// While a close is owed the account is read this often (every 5 s otherwise): the snapshot is
-/// what tells a desk that saw none of its own fills where it stands.
+/// what tells a desk that saw none of its own fills where it stands. The extra read is held back
+/// while the exchange is pushing back (HTTP 429 to anything this desk sent, the rate guard's
+/// backoff) and while the IP address's minute is heavy: it waits, the debt does not.
 const COPY_OWED_READ_MS: u64 = 1_000;
+/// A close the exchange refused with HTTP 429 (or the rate guard refused locally) is sent again
+/// no sooner than this; the rate guard spaces the tries further while it pushes back.
+const COPY_REFUSED_RETRY_MS: u64 = 1_000;
+/// After a 429 the extra account read pauses this long, doubling with each further 429 up to
+/// `COPY_READ_PAUSE_MAX_MS`; thirty quiet seconds start it over.
+const COPY_READ_PAUSE_MS: u64 = 1_000;
+const COPY_READ_PAUSE_MAX_MS: u64 = 10_000;
+const COPY_READ_QUIET_MS: u64 = 30_000;
 
 /// What a follower desk knows of its own position on a market beyond the account snapshot.
 ///
@@ -252,6 +262,37 @@ pub(super) struct CopyBook {
     checked_ms: u64,
     /// when the account was last asked for on their behalf
     read_ms: u64,
+    /// the newest HTTP 429 of the client already counted for the pause of that read
+    seen_429_ms: u64,
+    /// how many 429s in a row the pause has doubled for, and until when the read is paused
+    read_pause_level: u32,
+    read_pause_until_ms: u64,
+    /// tests only: the debt's deadline in place of `COPY_OWED_MS`
+    #[cfg(test)]
+    owed_ms_for_tests: Option<u64>,
+}
+
+impl CopyBook {
+    /// How long a close may stay owed.
+    fn owed_ms(&self) -> u64 {
+        #[cfg(test)]
+        if let Some(ms) = self.owed_ms_for_tests {
+            return ms;
+        }
+        COPY_OWED_MS
+    }
+}
+
+/// Why a copied order was sent, kept with it so that a close the exchange refused for its rate
+/// limit can go back into the debt as it was: the slippage cap it was asked with, the line it
+/// carries in the log, when the close was first wanted (the debt's deadline counts from it,
+/// however many tries the limit takes) and how many times the limit has refused it so far.
+#[derive(Debug, Clone)]
+struct CopyWhy {
+    slippage_bps: f64,
+    source: String,
+    since_ms: u64,
+    refusals: u32,
 }
 
 #[derive(Debug, Clone, Copy)]
@@ -312,6 +353,7 @@ struct UnsettledCopy {
     answered: Option<(Option<Decimal>, u64)>,
     /// what the stream has shown of it
     seen: Decimal,
+    why: CopyWhy,
 }
 
 impl UnsettledCopy {
@@ -333,9 +375,36 @@ struct OwedClose {
     since_ms: u64,
     slippage_bps: f64,
     source: String,
+    /// the last refusal for the rate limit that sent a close back into this debt, and how many
+    /// there were: past the deadline such a debt is not sent again, it is said
+    refused: Option<(String, u32)>,
+    /// not sent before this (a refused close waits a moment before it is tried again)
+    not_before_ms: u64,
+}
+
+/// The words of a rate-limit refusal in an answer: the exchange's HTTP 429 or the rate guard's own
+/// refusal, one error for a whole batch counting for each of its orders.
+fn rate_limited(result: &ExecResult) -> Option<String> {
+    match result {
+        ExecResult::Rejected {
+            kind: RejectKind::RateLimited,
+            message,
+        } => Some(message.clone()),
+        ExecResult::Batch(items) if !items.is_empty() => {
+            let all = items.iter().all(|r| rate_limited(r).is_some());
+            all.then(|| items.first().and_then(rate_limited)).flatten()
+        }
+        _ => None,
+    }
 }
 
 impl Core {
+    /// Tests only: the debt's deadline, in place of `COPY_OWED_MS`.
+    #[cfg(test)]
+    pub(super) fn copy_owed_deadline_for_tests(&mut self, ms: u64) {
+        self.copy_book.owed_ms_for_tests = Some(ms);
+    }
+
     /// One line of the desks list.
     pub(super) fn desk_summary(&self) -> Value {
         let positions: Vec<Value> = self
@@ -632,11 +701,17 @@ impl Core {
             self.tilt_gate(&p.coin, p.is_buy, None, Some(size * to_f64(limit)), now)?;
         }
         let mut sent = Vec::new();
+        let why = CopyWhy {
+            slippage_bps: p.slippage_bps,
+            source: p.source.clone(),
+            since_ms: now,
+            refusals: 0,
+        };
         for (sz, reduce_only) in [(reduce, true), (open, false)] {
             if sz.is_zero() {
                 continue;
             }
-            self.copy_place(&p.coin, asset, p.is_buy, limit, sz, reduce_only, now);
+            self.copy_place(&p.coin, asset, p.is_buy, limit, sz, reduce_only, now, &why);
             sent.push(json!({
                 "size": px::wire(sz),
                 "reduce_only": reduce_only,
@@ -680,6 +755,7 @@ impl Core {
         sz: Decimal,
         reduce_only: bool,
         now: u64,
+        why: &CopyWhy,
     ) {
         let req_id = self.next_manual_req();
         let cloid = make_cloid(0, 9, req_id);
@@ -695,6 +771,7 @@ impl Core {
                     sent_ms: now,
                     answered: None,
                     seen: Decimal::ZERO,
+                    why: why.clone(),
                 },
             );
         }
@@ -768,40 +845,98 @@ impl Core {
         source: &str,
         now: u64,
     ) {
-        if self.exec_mode == ExecMode::Paper || sz <= Decimal::ZERO {
+        let why = CopyWhy {
+            slippage_bps,
+            source: source.to_string(),
+            since_ms: now,
+            refusals: 0,
+        };
+        if !self.owe_into(coin, is_buy, sz, &why, None) {
             return;
         }
+        // the account is read at once: the position is what the close waits for (unless the
+        // exchange is pushing back: the next tick's read waits for that to pass)
+        if self.copy_read_allowed(now) {
+            self.last_account_ms = 0;
+        }
+        self.copy_book.read_ms = now;
+        self.copy_book.checked_ms = 0;
+    }
+
+    /// Adds `sz` to what is owed on `coin` (netted as in [`Core::copy_owe`]). `refused`: the
+    /// words of the rate-limit refusal that sends a close back, and when: the debt keeps the
+    /// deadline of the first try, remembers the refusal and waits a moment before it is sent
+    /// again. `false`: nothing is owed (paper, or no size).
+    fn owe_into(
+        &mut self,
+        coin: &str,
+        is_buy: bool,
+        sz: Decimal,
+        why: &CopyWhy,
+        refused: Option<(&str, u64)>,
+    ) -> bool {
+        if self.exec_mode == ExecMode::Paper || sz <= Decimal::ZERO {
+            return false;
+        }
+        let fresh = |sz: Decimal| OwedClose {
+            is_buy,
+            sz,
+            since_ms: why.since_ms,
+            slippage_bps: why.slippage_bps,
+            source: why.source.clone(),
+            refused: None,
+            not_before_ms: 0,
+        };
         let entry = self
             .copy_book
             .owed
             .entry(coin.to_string())
-            .or_insert_with(|| OwedClose {
-                is_buy,
-                sz: Decimal::ZERO,
-                since_ms: now,
-                slippage_bps,
-                source: source.to_string(),
-            });
+            .or_insert_with(|| fresh(Decimal::ZERO));
         if entry.is_buy == is_buy {
             entry.sz += sz;
+            // the older of the two wants: a close that was refused keeps the time it was first wanted
+            entry.since_ms = entry.since_ms.min(why.since_ms);
         } else if entry.sz > sz {
             entry.sz -= sz;
         } else {
-            *entry = OwedClose {
-                is_buy,
-                sz: sz - entry.sz,
-                since_ms: now,
-                slippage_bps,
-                source: source.to_string(),
-            };
+            *entry = fresh(sz - entry.sz);
+        }
+        if let Some((message, now)) = refused {
+            let before = entry.refused.as_ref().map_or(0, |(_, tries)| *tries);
+            entry.refused = Some((message.to_string(), before.max(why.refusals) + 1));
+            entry.not_before_ms = now + COPY_REFUSED_RETRY_MS;
         }
         if entry.sz.is_zero() {
             self.copy_book.owed.remove(coin);
         }
-        // the account is read at once: the position is what the close waits for
-        self.last_account_ms = 0;
-        self.copy_book.read_ms = now;
-        self.copy_book.checked_ms = 0;
+        true
+    }
+
+    /// Whether the extra read of the account that a debt asks for every second may go now. Not
+    /// while the exchange pushes back: after an HTTP 429 to anything this desk sent (the limit is
+    /// the IP address's, whichever request it was) the read pauses, one second, doubling with each
+    /// further 429 up to ten, and starts over after thirty quiet seconds; nor while the rate guard
+    /// itself is backing off; nor while the address's minute has no room for it
+    /// (`ip_room_for`, the same ceiling the reads that can wait keep). Only the extra read waits:
+    /// the debt is looked at every tick, and the account is still read every five seconds.
+    fn copy_read_allowed(&mut self, now: u64) -> bool {
+        let last = self.client.last_rate_limited_ms();
+        let book = &mut self.copy_book;
+        if last > book.seen_429_ms {
+            book.seen_429_ms = last;
+            book.read_pause_level = (book.read_pause_level + 1).min(8);
+            let pause =
+                (COPY_READ_PAUSE_MS << (book.read_pause_level - 1)).min(COPY_READ_PAUSE_MAX_MS);
+            book.read_pause_until_ms = now + pause;
+        } else if book.read_pause_level > 0 && now.saturating_sub(last) >= COPY_READ_QUIET_MS {
+            book.read_pause_level = 0;
+        }
+        if now < self.copy_book.read_pause_until_ms || self.limiter.is_backing_off(now) {
+            return false;
+        }
+        // 2 of weight for each hot dex and 2 for the spot wallet
+        let cost = 2 * (self.hot_dexs(now).len().max(1) as u32 + 1);
+        self.ip_room_for(cost)
     }
 
     /// A fill of this account on the stream (live): where it left the position, and what it
@@ -884,9 +1019,61 @@ impl Core {
             _ => true,
         };
         if over {
-            self.copy_book.unsettled.remove(&req_id);
+            if let Some(order) = self.copy_book.unsettled.remove(&req_id) {
+                // refused for the rate limit - by the exchange (HTTP 429) or by the rate guard
+                // here - it never reached the matching engine: a close goes back into the debt
+                if let Some(message) = rate_limited(result) {
+                    self.copy_refused_by_limit(order, message, now);
+                }
+            }
         }
         self.copy_book.checked_ms = 0;
+    }
+
+    /// A copied order that was refused for the rate limit. An order that opens is not tried again
+    /// (a late open is worse than none); one that closes goes back into the debt with the
+    /// deadline of its first try, is sent again through the rate guard (which holds it while it
+    /// pushes back) and is capped to what the account holds when it goes, as ever.
+    fn copy_refused_by_limit(&mut self, order: UnsettledCopy, message: String, now: u64) {
+        let side = if order.is_buy { "BUY" } else { "SELL" };
+        if !order.reduce_only {
+            self.log_exec(
+                "copy",
+                "copy",
+                &order.coin,
+                format!("{}: {side} {} IOC that opens", order.why.source, px::wire(order.sz)),
+                format!(
+                    "refused for the rate limit ({message}) - an open is not tried again: a late open is worse than none"
+                ),
+                false,
+                Timing::default(),
+            );
+            return;
+        }
+        let left = (order.sz - order.seen).max(Decimal::ZERO);
+        if !self.owe_into(
+            &order.coin,
+            order.is_buy,
+            left,
+            &order.why,
+            Some((&message, now)),
+        ) {
+            return;
+        }
+        let owed_ms = self.copy_book.owed_ms();
+        self.log_exec(
+            "copy",
+            "copy",
+            &order.coin,
+            format!("{}: {side} {} reduce-only", order.why.source, px::wire(left)),
+            format!(
+                "refused for the rate limit ({message}) - back in the debt: sent again through the rate guard until {} s after the leader closed, never more than the account holds",
+                owed_ms / 1000
+            ),
+            false,
+            Timing::default(),
+        );
+        self.state_dirty = true;
     }
 
     /// The account's positions on `dexs` were replaced by a state asked for at `requested_ms`.
@@ -924,23 +1111,31 @@ impl Core {
     /// that could not be sent in `COPY_OWED_MS` is said loudly - the account may hold a position
     /// its leader no longer has.
     pub(super) fn copy_tick(&mut self, now: u64) {
-        let book = &mut self.copy_book;
-        if book.unsettled.is_empty() && book.owed.is_empty() {
+        if self.copy_book.unsettled.is_empty() && self.copy_book.owed.is_empty() {
             return;
         }
-        if now.saturating_sub(book.checked_ms) < COPY_OWED_RETRY_MS {
+        if now.saturating_sub(self.copy_book.checked_ms) < COPY_OWED_RETRY_MS {
             return;
         }
-        book.checked_ms = now;
-        book.unsettled.retain(|_, u| match u.answered {
-            Some((_, at)) => now.saturating_sub(at) < COPY_SETTLE_MS,
-            None => now.saturating_sub(u.sent_ms) < COPY_ANSWER_MS,
+        self.copy_book.checked_ms = now;
+        // a close the rate guard still holds is on its way: it keeps counting until it is sent
+        // and answered, so that it is neither forgotten nor sent a second time
+        let held: HashSet<u64> = self.deferred.iter().map(|held| held.cmd.req_id()).collect();
+        self.copy_book.unsettled.retain(|id, u| {
+            held.contains(id)
+                || match u.answered {
+                    Some((_, at)) => now.saturating_sub(at) < COPY_SETTLE_MS,
+                    None => now.saturating_sub(u.sent_ms) < COPY_ANSWER_MS,
+                }
         });
-        if !book.owed.is_empty() && now.saturating_sub(book.read_ms) >= COPY_OWED_READ_MS {
-            book.read_ms = now;
+        if !self.copy_book.owed.is_empty()
+            && now.saturating_sub(self.copy_book.read_ms) >= COPY_OWED_READ_MS
+            && self.copy_read_allowed(now)
+        {
+            self.copy_book.read_ms = now;
             self.last_account_ms = 0;
         }
-        let coins: Vec<String> = book.owed.keys().cloned().collect();
+        let coins: Vec<String> = self.copy_book.owed.keys().cloned().collect();
         for coin in coins {
             let Some(owed) = self.copy_book.owed.get(&coin).cloned() else {
                 continue;
@@ -950,12 +1145,26 @@ impl Core {
                 self.copy_book.owed.remove(&coin);
                 continue;
             }
-            let expired = now.saturating_sub(owed.since_ms) >= COPY_OWED_MS;
+            // a close the exchange refused for its rate limit waits a moment
+            if now < owed.not_before_ms {
+                continue;
+            }
+            let expired = now.saturating_sub(owed.since_ms) >= self.copy_book.owed_ms();
             let (position, settled) = self.copy_view(&coin);
             let closable = self.copy_closable(&coin, owed.is_buy, position);
             let mut send = owed.sz.min(closable);
             let mut why_not: Option<String> = None;
             let mut small = false;
+            // Past its deadline a close that the rate limit kept refusing is not sent once
+            // more into it: the debt is dropped and said below, as one that could not be sent.
+            if expired && !send.is_zero() {
+                if let Some((message, tries)) = &owed.refused {
+                    why_not = Some(format!(
+                        "the exchange refused it for its rate limit {tries} time(s), the last time with: {message}"
+                    ));
+                    send = Decimal::ZERO;
+                }
+            }
             if !send.is_zero() {
                 match self.copy_close_now(&coin, &owed, send, closable, now) {
                     Ok(true) => {}
@@ -1007,7 +1216,7 @@ impl Core {
                     format!(
                         "COPY: a close of {} {name} copied from the leader could not be sent in {} s ({reason}) - this account may hold a position its leader has closed: check it, FLATTEN ALL closes it",
                         px::wire(left),
-                        COPY_OWED_MS / 1000
+                        self.copy_book.owed_ms() / 1000
                     ),
                 );
             } else if let Some(entry) = self.copy_book.owed.get_mut(&coin) {
@@ -1039,7 +1248,13 @@ impl Core {
         }
         self.require_fresh(coin, now)?;
         let limit = self.ioc_limit_at(coin, owed.is_buy, owed.slippage_bps)?;
-        self.copy_place(coin, asset, owed.is_buy, limit, send, true, now);
+        let why = CopyWhy {
+            slippage_bps: owed.slippage_bps,
+            source: owed.source.clone(),
+            since_ms: owed.since_ms,
+            refusals: owed.refused.as_ref().map_or(0, |(_, tries)| *tries),
+        };
+        self.copy_place(coin, asset, owed.is_buy, limit, send, true, now, &why);
         let side = if owed.is_buy { "BUY" } else { "SELL" };
         self.log_exec(
             "copy",
@@ -1375,6 +1590,12 @@ mod tests {
                 sent_ms: 1_000,
                 answered: None,
                 seen: Decimal::ZERO,
+                why: CopyWhy {
+                    slippage_bps: 30.0,
+                    source: "test".into(),
+                    since_ms: 1_000,
+                    refusals: 0,
+                },
             },
         );
         cloid
@@ -1844,5 +2065,336 @@ mod tests {
             vec![(2, today + 60_000, -2.2), (3, today + 7 * 3_600_000, -0.05)],
             "yesterday's, and the session's own (counted live), are left out"
         );
+    }
+
+    // ----- (v1.2.3) a copied close refused for the rate limit, and the reads a debt asks for ---
+
+    /// [`desk_holding`] with a live book on SOAK2, so that a close can be priced and sent.
+    fn desk_with_book(positions: &[(&str, &str)]) -> Core {
+        let mut core = desk_holding(positions);
+        core.on_ws(WsEvent::Book(super::super::synthetic_book(
+            "SOAK2", 24.6, 3,
+        )));
+        core
+    }
+
+    fn limited(message: &str) -> ExecResult {
+        ExecResult::Rejected {
+            kind: RejectKind::RateLimited,
+            message: message.into(),
+        }
+    }
+
+    /// A close the exchange refused with HTTP 429 never reached the matching engine: it goes back
+    /// into the debt with the time it was first wanted, waits a moment, and is sent again - never
+    /// more than the account holds. The line of the execution log says so.
+    #[test]
+    fn a_close_refused_for_the_rate_limit_goes_back_into_the_debt() {
+        let mut core = desk_with_book(&[("SOAK2", "1")]);
+        close_on_its_way(&mut core, 7, "SOAK2", "0.6");
+        core.copy_order_answered(7, &limited("HTTP 429: rate limited"), 2_000);
+        assert!(
+            core.copy_book.unsettled.is_empty(),
+            "the answer ends the order"
+        );
+        let owed = core.copy_book.owed["SOAK2"].clone();
+        assert_eq!(
+            (owed.is_buy, owed.sz, owed.since_ms, owed.not_before_ms),
+            (false, d("0.6"), 1_000, 2_000 + COPY_REFUSED_RETRY_MS),
+            "owed as it was wanted at 1 s, not before the pause"
+        );
+        assert_eq!(owed.slippage_bps, 30.0);
+        assert_eq!(owed.refused.as_ref().map(|(_, tries)| *tries), Some(1));
+        let said: Vec<String> = core.exec_log.iter().map(|e| e.result.clone()).collect();
+        assert!(
+            said.iter().any(|r| r.contains(
+                "refused for the rate limit (HTTP 429: rate limited) - back in the debt"
+            )),
+            "{said:?}"
+        );
+        // not before the pause
+        core.copy_tick(2_000 + COPY_OWED_RETRY_MS);
+        assert_eq!(core.copy_book.owed["SOAK2"].sz, d("0.6"));
+        assert!(core.copy_book.unsettled.is_empty());
+        // then it goes: the debt is sent (an order on its way again), at most what the account holds
+        core.copy_tick(2_000 + COPY_REFUSED_RETRY_MS);
+        assert!(core.copy_book.owed.is_empty(), "{:?}", core.copy_book.owed);
+        let again: Vec<_> = core.copy_book.unsettled.values().collect();
+        assert_eq!(again.len(), 1);
+        assert_eq!(
+            (again[0].sz, again[0].reduce_only, again[0].why.since_ms),
+            (d("0.6"), true, 1_000)
+        );
+        // refused again: back in the debt, the older time kept, the tries counted
+        let id = *core.copy_book.unsettled.keys().next().unwrap();
+        core.copy_order_answered(id, &limited("HTTP 429: rate limited"), 4_000);
+        let owed = core.copy_book.owed["SOAK2"].clone();
+        assert_eq!((owed.sz, owed.since_ms), (d("0.6"), 1_000));
+        assert_eq!(owed.refused.as_ref().map(|(_, tries)| *tries), Some(2));
+        // the rate guard's own refusal and a whole batch's one error count the same
+        let id = core.copy_book.owed.len() as u64 + 20;
+        core.copy_book.owed.clear();
+        close_on_its_way(&mut core, id, "SOAK2", "0.3");
+        core.copy_order_answered(
+            id,
+            &limited("KERF rate guard: backoff - retry in 900 ms"),
+            5_000,
+        );
+        assert_eq!(core.copy_book.owed["SOAK2"].sz, d("0.3"));
+        core.copy_book.owed.clear();
+        close_on_its_way(&mut core, id + 1, "SOAK2", "0.2");
+        let batch = ExecResult::Batch(vec![
+            limited("HTTP 429: rate limited"),
+            limited("HTTP 429: rate limited"),
+        ]);
+        core.copy_order_answered(id + 1, &batch, 6_000);
+        assert_eq!(core.copy_book.owed["SOAK2"].sz, d("0.2"));
+        // an answer that is not about the limit puts nothing back
+        core.copy_book.owed.clear();
+        close_on_its_way(&mut core, id + 2, "SOAK2", "0.2");
+        let refused = ExecResult::Rejected {
+            kind: RejectKind::NoLiquidity,
+            message: "Order could not immediately match".into(),
+        };
+        core.copy_order_answered(id + 2, &refused, 7_000);
+        assert!(core.copy_book.owed.is_empty());
+    }
+
+    /// An order that opens is not tried again after a 429: a late open is worse than none. The
+    /// line says so.
+    #[test]
+    fn an_open_refused_for_the_rate_limit_is_not_tried_again() {
+        let mut core = desk_holding(&[]);
+        close_on_its_way(&mut core, 7, "SOAK2", "1");
+        core.copy_book.unsettled.get_mut(&7).unwrap().reduce_only = false;
+        core.copy_order_answered(7, &limited("HTTP 429: rate limited"), 2_000);
+        assert!(core.copy_book.owed.is_empty());
+        assert!(core.copy_book.unsettled.is_empty());
+        let said: Vec<String> = core.exec_log.iter().map(|e| e.result.clone()).collect();
+        assert!(
+            said.iter()
+                .any(|r| r.contains("an open is not tried again: a late open is worse than none")),
+            "{said:?}"
+        );
+    }
+
+    /// Past its deadline a close that the rate limit kept refusing is not sent once more into it:
+    /// it is dropped and said, as a close that could not be sent. A position that is gone ends the
+    /// debt quietly, deadline or not.
+    #[test]
+    fn a_close_refused_until_its_deadline_is_dropped_and_said() {
+        let mut core = desk_with_book(&[("SOAK2", "1")]);
+        close_on_its_way(&mut core, 7, "SOAK2", "1");
+        core.copy_order_answered(7, &limited("HTTP 429: rate limited"), 2_000);
+        // up to the deadline it is still tried
+        core.copy_tick(1_000 + COPY_OWED_MS - 1);
+        assert_eq!(
+            core.copy_book.unsettled.len(),
+            1,
+            "sent again before the deadline"
+        );
+        let id = *core.copy_book.unsettled.keys().next().unwrap();
+        core.copy_order_answered(
+            id,
+            &limited("HTTP 429: rate limited"),
+            1_000 + COPY_OWED_MS - 1,
+        );
+        assert!(core.alerts.is_empty());
+        // at the deadline: nothing is sent, the debt is dropped, the desk says so
+        core.copy_tick(1_000 + COPY_OWED_MS + 2 * COPY_REFUSED_RETRY_MS);
+        assert!(core.copy_book.owed.is_empty());
+        assert!(
+            core.copy_book.unsettled.is_empty(),
+            "nothing was sent past the deadline"
+        );
+        let said: Vec<&str> = core.alerts.iter().map(|a| a.message.as_str()).collect();
+        assert!(
+            said.iter().any(|m| m.starts_with("COPY: a close of 1 ")
+                && m.contains("could not be sent in 60 s")
+                && m.contains("refused it for its rate limit 2 time(s)")
+                && m.contains("may hold a position its leader has closed")),
+            "{said:?}"
+        );
+        // the position gone before the deadline: no alarm
+        let mut core = desk_holding(&[]);
+        close_on_its_way(&mut core, 7, "SOAK2", "1");
+        core.copy_order_answered(7, &limited("HTTP 429: rate limited"), 2_000);
+        core.copy_tick(1_000 + COPY_OWED_MS + 2 * COPY_REFUSED_RETRY_MS);
+        assert!(core.copy_book.owed.is_empty());
+        assert!(core.alerts.is_empty(), "{:?}", core.alerts);
+    }
+
+    /// A close the rate guard holds is still on its way: it is not forgotten after
+    /// `COPY_ANSWER_MS` while it waits, so that its answer - a 429 again - finds it.
+    #[test]
+    fn a_close_the_rate_guard_holds_keeps_counting_while_it_waits() {
+        let mut core = desk_holding(&[("SOAK2", "1")]);
+        close_on_its_way(&mut core, 9, "SOAK2", "1");
+        let held = ExecCmd::Place {
+            req_id: 9,
+            coin: "SOAK2".into(),
+            asset: 0,
+            is_buy: false,
+            px: d("24"),
+            sz: Decimal::ONE,
+            tif: Tif::Ioc,
+            reduce_only: true,
+            cloid: make_cloid(0, 9, 9),
+        };
+        core.deferred.push_back(Deferred {
+            due_ms: u64::MAX,
+            owner: Owner::Manual,
+            cmd: held,
+        });
+        core.copy_tick(1_000 + COPY_ANSWER_MS + COPY_OWED_RETRY_MS);
+        assert_eq!(
+            core.copy_book.unsettled.len(),
+            1,
+            "held, so still on its way"
+        );
+        core.deferred.clear();
+        core.copy_tick(1_000 + COPY_ANSWER_MS + 2 * COPY_OWED_RETRY_MS);
+        assert!(
+            core.copy_book.unsettled.is_empty(),
+            "once it is gone it stops counting"
+        );
+    }
+
+    /// The read is asked for when a tick leaves `last_account_ms` at 0 (`on_tick` makes it): the
+    /// times at which `copy_tick` asked for one between `from` and `to`, `on_read` told of each.
+    fn reads(
+        core: &mut Core,
+        from: u64,
+        to: u64,
+        mut on_read: impl FnMut(&mut Core, u64),
+    ) -> Vec<u64> {
+        let mut at = Vec::new();
+        let mut now = from;
+        while now <= to {
+            core.last_account_ms = 123;
+            core.copy_tick(now);
+            if core.last_account_ms == 0 {
+                at.push(now);
+                on_read(core, now);
+            }
+            now += COPY_OWED_RETRY_MS;
+        }
+        at
+    }
+
+    /// A debt that stays: the account was never read, so the position cannot settle. The core has
+    /// a client of its own (a host nobody else counts weight on, nothing listens there).
+    fn owing() -> Core {
+        static PORT: std::sync::atomic::AtomicU16 = std::sync::atomic::AtomicU16::new(20_000);
+        let port = PORT.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+        let mut core = desk_holding(&[]);
+        core.client = Arc::new(
+            hl_core::client::HlClient::with_test_endpoint(
+                Network::Mainnet,
+                &format!("http://127.0.0.1:{port}"),
+            )
+            .unwrap(),
+        );
+        core.copy_book.states.clear();
+        core.copy_book.owed.insert(
+            "SOAK2".into(),
+            OwedClose {
+                is_buy: false,
+                sz: Decimal::ONE,
+                since_ms: 10_000,
+                slippage_bps: 30.0,
+                source: "test".into(),
+                refused: None,
+                not_before_ms: 0,
+            },
+        );
+        core.copy_book.owed_ms_for_tests = Some(1_000_000);
+        core
+    }
+
+    /// The extra read of the account that a debt asks for every second: one a second while the
+    /// exchange is quiet; while the rate guard pushes back it waits as long as the guard says
+    /// (1 s, then 2, 4, 8 - the guard doubles with each 429), and the debt is looked at all the
+    /// same; and not at all while the address's minute has no room for it. Before v1.2.3 it was
+    /// one a second whatever the exchange said.
+    #[test]
+    fn the_extra_account_read_of_a_debt_pauses_while_the_guard_pushes_back() {
+        let quiet = reads(&mut owing(), 10_000, 30_000, |_, _| {});
+        assert_eq!(quiet.len(), 21, "one a second: {quiet:?}");
+        // every read is answered with a 429 the guard is told of
+        let mut pushed = owing();
+        let at = reads(&mut pushed, 10_000, 30_000, |core, now| {
+            core.limiter.on_rate_limited(now);
+        });
+        // t=10 s, the 429 stops it for 1 s, the next 429 for 2 s, then 4 s, then 8 s
+        let gaps: Vec<u64> = at.windows(2).map(|w| w[1] - w[0]).collect();
+        assert_eq!(at.len(), 5, "{at:?}");
+        assert!(
+            gaps.windows(2)
+                .all(|g| g[1] >= g[0] * 2 - COPY_OWED_RETRY_MS),
+            "{gaps:?}"
+        );
+        assert!(
+            gaps.iter()
+                .zip([1_000u64, 2_000, 4_000, 8_000])
+                .all(|(g, least)| *g >= least),
+            "{gaps:?}"
+        );
+        // the debt itself is still there and still looked at on every tick
+        assert_eq!(pushed.copy_book.owed.len(), 1);
+        // the address's minute with no room: no extra read at all, however long it waits
+        let mut crowded = owing();
+        hl_core::client::ip_weight::note(&crowded.client.host(), 800, now_ms());
+        assert!(!crowded.ip_room_for(4));
+        let none = reads(&mut crowded, 10_000, 30_000, |_, _| {});
+        assert!(none.is_empty(), "{none:?}");
+        assert_eq!(
+            crowded.copy_book.owed.len(),
+            1,
+            "it waits, the debt is not skipped"
+        );
+    }
+
+    /// The exchange answers the account reads themselves with HTTP 429 (the limit is the IP
+    /// address's, whichever request gets it): the read that a debt asks for waits, after its second
+    /// of cadence, one second more, then two, then four after each 429, and starts at one second
+    /// again after thirty quiet ones.
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn the_extra_account_read_of_a_debt_pauses_after_an_http_429_of_a_read() {
+        let user = hl_core::signing::Wallet::random().address();
+        let agent = hl_core::signing::Wallet::random();
+        let mock =
+            crate::mock_exchange::MockExchange::start(&user.to_hex(), &agent.address().to_hex())
+                .await;
+        mock.fail_info("exchangeStatus", None, 429, 3);
+        let mut core = owing();
+        core.client = Arc::new(
+            hl_core::client::HlClient::with_test_endpoint(Network::Mainnet, &mock.api_url).unwrap(),
+        );
+        let client = core.client.clone();
+        // each read the desk asks for gets a 429 from the exchange, as a ping stands for here
+        let mut at = Vec::new();
+        let mut now = 10_000u64;
+        while now <= 30_000 && at.len() < 4 {
+            core.last_account_ms = 123;
+            core.copy_tick(now);
+            if core.last_account_ms == 0 {
+                at.push(now);
+                let _ = client.ping().await;
+            }
+            now += COPY_OWED_RETRY_MS;
+        }
+        let gaps: Vec<u64> = at.windows(2).map(|w| w[1] - w[0]).collect();
+        // 3 refused reads, then the exchange answers: each 429 is seen when the next read is due
+        // (a second after the last) and pauses it 1 s, 2 s, 4 s more
+        assert_eq!(at.len(), 4, "{at:?}");
+        assert!(
+            gaps.iter()
+                .zip([2_000u64, 3_000, 5_000])
+                .all(|(g, least)| *g >= least && *g <= least + 2 * COPY_OWED_RETRY_MS),
+            "{gaps:?}"
+        );
+        assert_eq!(client.ip_429_counts().0, 3);
+        assert_eq!(core.copy_book.owed.len(), 1, "the debt is not skipped");
     }
 }

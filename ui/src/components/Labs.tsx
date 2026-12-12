@@ -40,7 +40,7 @@ export function LabsNotice() {
       <span className="min-w-0" data-labs-notice-text>
         {labsRunningText(running)}
       </span>
-      <button type="button" className="btn btn-amber !py-0.5" data-labs-show title={`Switch ${LABS_NAME} on: the hidden tabs and panels come back at once`} onClick={() => setLabs(true)}>
+      <button type="button" className="btn btn-sm btn-amber" data-labs-show title={`Switch ${LABS_NAME} on: the hidden tabs and panels come back at once`} onClick={() => setLabs(true)}>
         Show Labs modules
       </button>
     </div>

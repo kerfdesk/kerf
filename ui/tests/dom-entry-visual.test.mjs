@@ -355,10 +355,12 @@ test("the imbalance is one bar: the bid share on the left in the bid colour, the
           rightSide: box.right - right.getBoundingClientRect().right,
           leftBg: getComputedStyle(left).backgroundColor,
           rightBg: getComputedStyle(right).backgroundColor,
-          bidBg: probe("bg-bid/60"),
-          askBg: probe("bg-ask/60"),
-          bidBg80: probe("bg-bid/80"),
-          askBg80: probe("bg-ask/80"),
+          // v1.2.3: the fills are the obi-bid / obi-ask tokens (a theme re-colours them; in the default look they are the bid and ask colours); the bid
+          // share is a step dimmer (60 % leading, 50 % otherwise) so the figures on it keep 4.5:1; the ask share is as it was (80 % leading, 60 % otherwise)
+          bidBg: probe("bg-obi-bid/60"),
+          bidBg50: probe("bg-obi-bid/50"),
+          askBg: probe("bg-obi-ask/60"),
+          askBg80: probe("bg-obi-ask/80"),
           transition: getComputedStyle(left).transitionProperty,
           box: [box.left, box.top, box.width, box.height].map((v) => Math.round(v * 10) / 10),
           stripHeight: strip.getBoundingClientRect().height,
@@ -393,7 +395,7 @@ test("the imbalance is one bar: the bid share on the left in the bid colour, the
       assert.equal(now.side, side);
       assert.equal(now.bidText, `${bid}%`);
       assert.equal(now.askText, `${ask}%`);
-      assert.equal(now.leftBg, side === "bid" ? now.bidBg80 : now.bidBg, `${view}: the bid share is in the bid colour`);
+      assert.equal(now.leftBg, side === "bid" ? now.bidBg : now.bidBg50, `${view}: the bid share is in the bid colour`);
       assert.equal(now.rightBg, side === "ask" ? now.askBg80 : now.askBg, `${view}: the ask share is in the ask colour`);
       boxes.push(now.box);
       assert.equal(now.stripHeight, 22);
@@ -517,8 +519,9 @@ test("the card keeps its geometry when a position opens and closes: its line and
     assert.ok(flat.slot, "the slot is there without a position");
     assert.equal(await desk.page.evaluate(() => document.querySelector("[data-position-slot]").dataset.positionSlot), "flat");
     const idle = await desk.page.evaluate(() => ({ text: document.querySelector("[data-position-slot]").innerText.replace(/\s+/g, " ").trim(), off: [...document.querySelectorAll("[data-position-slot] [data-close-shares-idle] button")].filter((b) => b.disabled).length, title: document.querySelector("[data-close-shares-idle] button").title }));
-    assert.match(idle.text, /^FLAT no position on HYPE 25% 50% 75% 100% (CHASE EXIT|CHASE) 100% \+IOC$/);
-    assert.equal(idle.off, 5, "the five close buttons are off, the +IOC switch is a setting");
+    // v1.2.3: one close button (the other shares, Chase Exit and Reverse are on the position's row in the Positions tab)
+    assert.match(idle.text, /^FLAT no position on HYPE CLOSE 100%$/);
+    assert.equal(idle.off, 1, "the close button is off");
     assert.match(idle.title, /^No position on HYPE: there is nothing to close$/);
 
     await desk.post("/api/order/market", { coin: "HYPE", is_buy: true, usd: 2000 });
@@ -527,8 +530,8 @@ test("the card keeps its geometry when a position opens and closes: its line and
     const open = await geometry();
     assert.deepEqual(open, flat, `${view}: a position opened and nothing under it moved`);
     const text = await desk.text("[data-position-slot]");
-    assert.match(text, /^LONG [\d.,]+ @ [\d.,]+ [+\-−]\$[\d.,]+ · SL — 25% 50% 75% 100% (CHASE EXIT|CHASE) 100% \+IOC$/);
-    assert.equal(await desk.page.evaluate(() => [...document.querySelectorAll("[data-position-slot] [data-close-share]")].filter((b) => !b.disabled).length), 4, "the four shares are on");
+    assert.match(text, /^LONG [\d.,]+ @ [\d.,]+ [+\-−]\$[\d.,]+ · SL — CLOSE 100%$/);
+    assert.equal(await desk.page.evaluate(() => [...document.querySelectorAll("[data-position-slot] [data-close-share]")].filter((b) => !b.disabled).length), 1, "the close is on");
 
     await desk.post("/api/positions/close", { coin: "HYPE", fraction: 1 });
     await desk.run(16);
@@ -538,7 +541,7 @@ test("the card keeps its geometry when a position opens and closes: its line and
   }
 });
 
-test("a Chase Exit started from the card's row turns its button into a cancel of the same width, so the row never wraps differently", { skip }, async () => {
+test("a Chase Exit that works puts a Cancel chase button beside Close in the card's slot, and the slot is as tall as it was", { skip }, async () => {
   await openCard("classic", { view: "dom" });
   await desk.post("/api/order/market", { coin: "HYPE", is_buy: true, usd: 2000 });
   await desk.run(8);

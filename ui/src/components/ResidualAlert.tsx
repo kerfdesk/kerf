@@ -123,19 +123,19 @@ export function ResidualAlert() {
         })}
         {rows.length > SHOWN_ROWS && <li className="text-fg-dim">+{rows.length - SHOWN_ROWS} more</li>}
       </ul>
-      <span className="min-w-0 text-2xs text-fg-dim" data-residual-why>
+      <span className="min-w-0 text-read text-fg-dim" data-residual-why>
         {dust ? DUST_WHY : flatten.residual_cap_pct > 0 ? `The book did not take it within ${flatten.residual_cap_pct} % of the price at the press.` : "The book did not take it inside the cap."}
       </span>
       {!dust && (
         <span className="ml-auto flex shrink-0 items-center gap-2">
           {error && (
-            <span className="max-w-[420px] truncate text-2xs font-semibold text-fg" title={error} data-residual-error>
+            <span className="max-w-[420px] truncate text-read font-semibold text-fg" title={error} data-residual-error>
               {error}
             </span>
           )}
           <button
             type="button"
-            className="btn btn-sell h-6 whitespace-nowrap px-2.5"
+            className="btn btn-sm btn-sell whitespace-nowrap px-2.5"
             disabled={closing}
             title={`Closes ${rows.length === 1 ? "this position" : "these positions"} now with reduce-only IOC orders capped at ${cap} % of the touch. It adds no exposure.`}
             data-force-flatten

@@ -19,6 +19,7 @@ import { NOTE_HEIGHT, drawingHandles, noteWidth, toolPoints, type DrawPoint, typ
 import { fmtFixed, pxDecimals } from "./format";
 import { boxLevels, isRiskKind, rMultiple, rText } from "./riskBox";
 import type { Candle } from "./types";
+import { theme } from "./theme/theme";
 
 type Target = Parameters<IPrimitivePaneRenderer["draw"]>[0];
 
@@ -111,7 +112,7 @@ interface PanelPlan {
 }
 
 const HANDLE = 3.5;
-const BELL = "#f5b544";
+const bellColor = () => theme.color("amber");
 
 /** The draft of a tool as a drawing to draw: what the clicks and the pointer make of it so far. */
 export function draftAsDrawing(draft: DraftDrawing): Drawing | null {
@@ -249,7 +250,7 @@ export class DrawLayer implements ISeriesPrimitive<Time> {
     ctx.fillRect(x, y - 7, w, 14);
     ctx.strokeStyle = color;
     ctx.strokeRect(x + 0.5, y - 6.5, w - 1, 13);
-    ctx.fillStyle = filled ? "#05070a" : color;
+    ctx.fillStyle = filled ? theme.color("canvas") : color;
     ctx.textAlign = "left";
     ctx.fillText(text, x + 4, y + 0.5);
     return w;
@@ -260,8 +261,8 @@ export class DrawLayer implements ISeriesPrimitive<Time> {
     ctx.save();
     ctx.setLineDash([]);
     ctx.lineWidth = 1.25;
-    ctx.strokeStyle = BELL;
-    ctx.fillStyle = BELL;
+    ctx.strokeStyle = bellColor();
+    ctx.fillStyle = bellColor();
     ctx.beginPath();
     ctx.moveTo(cx - 5, cy + 3.5);
     ctx.lineTo(cx + 5, cy + 3.5);
@@ -277,7 +278,7 @@ export class DrawLayer implements ISeriesPrimitive<Time> {
     }
     ctx.beginPath();
     ctx.arc(cx, cy + 5.8, 1.3, 0, Math.PI * 2);
-    ctx.fillStyle = BELL;
+    ctx.fillStyle = bellColor();
     ctx.fill();
     ctx.restore();
   }
@@ -664,7 +665,7 @@ export class DrawLayer implements ISeriesPrimitive<Time> {
     const kind = drawing.kind === "long" ? "long" : "short";
     const sideColor = kind === "long" ? COLORS.up : COLORS.down;
     this.panelText[drawing.id] = lines.map((line) => line.map((part) => part.text).join(""));
-    const tone: Record<Tone, string> = { head: sideColor, gain: "#5fd0a6", loss: "#f08a8a", warn: "#f5b544", dim: COLORS.axis, plain: COLORS.text };
+    const tone: Record<Tone, string> = { head: sideColor, gain: theme.color("gain-soft"), loss: theme.color("loss-soft"), warn: theme.color("amber"), dim: COLORS.axis, plain: COLORS.text };
     const paneW = this.paneW || 1e6;
     const paneH = this.paneH || 1e6;
     // on whole pixels across, like the names of the box's levels: the slot's place comes from the time axis
@@ -693,11 +694,11 @@ export class DrawLayer implements ISeriesPrimitive<Time> {
     for (const [action, text, bx, bw, enabled, title] of buttons) {
       const hot = this.view.hotButton === `${drawing.id}:${action}`;
       const filled = action === "execute" && enabled;
-      ctx.fillStyle = filled ? (hot ? "#ffffff" : sideColor) : hot ? COLORS.grip : COLORS.tagBg;
+      ctx.fillStyle = filled ? (hot ? theme.color("fg-strong") : sideColor) : hot ? COLORS.grip : COLORS.tagBg;
       ctx.fillRect(bx, by, bw, rowH);
       ctx.strokeStyle = enabled ? sideColor : COLORS.cross;
       ctx.strokeRect(bx + 0.5, by + 0.5, bw - 1, rowH - 1);
-      ctx.fillStyle = filled ? "#05070a" : enabled ? sideColor : COLORS.cross;
+      ctx.fillStyle = filled ? theme.color("canvas") : enabled ? sideColor : COLORS.cross;
       ctx.textAlign = "center";
       ctx.fillText(text, bx + bw / 2, by + rowH / 2 + 0.5);
       this.buttons.push({ id: drawing.id, action, x: bx, y: by, w: bw, h: rowH, enabled, hint: title });
@@ -879,8 +880,5 @@ export class DrawLayer implements ISeriesPrimitive<Time> {
 
 /** A color of the form `#rrggbb` at an opacity, for a canvas. */
 export function withAlpha(color: string, alpha: number): string {
-  const hex = /^#([0-9a-f]{6})$/i.exec(color)?.[1];
-  if (!hex) return color;
-  const n = parseInt(hex, 16);
-  return `rgba(${(n >> 16) & 255},${(n >> 8) & 255},${n & 255},${alpha})`;
+  return theme.withAlpha(color, alpha);
 }

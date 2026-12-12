@@ -4,9 +4,9 @@
 // read leniently: a value of the wrong kind is the default, never an error. No DOM and no React in here, so it is
 // tested on its own (tests/chart-overlays.test.mjs); the store around it is src/chartOverlayStore.ts.
 
-export type OverlayId = "walls" | "liq" | "ghost" | "bubbles" | "fills" | "levels";
+export type OverlayId = "walls" | "liq" | "ghost" | "bubbles" | "fills" | "levels" | "top";
 
-export const OVERLAY_IDS: readonly OverlayId[] = ["walls", "liq", "ghost", "bubbles", "fills", "levels"];
+export const OVERLAY_IDS: readonly OverlayId[] = ["walls", "liq", "ghost", "bubbles", "fills", "levels", "top"];
 
 /** How a wall is told from an ordinary level: a dollar size, or a multiple of the median level of the book. */
 export type WallMode = "usd" | "median";
@@ -21,6 +21,8 @@ export interface OverlaySettings {
   bubbles: { on: boolean; minUsd: number };
   fills: { on: boolean };
   levels: { on: boolean };
+  /** the entries and liquidation prices of Top traders (opt-in, X-Ray) on this market */
+  top: { on: boolean };
 }
 
 /** The bounds each threshold is held to, so a typo cannot make the chart draw nothing or everything. */
@@ -40,6 +42,7 @@ export const DEFAULT_OVERLAYS: OverlaySettings = {
   bubbles: { on: false, minUsd: 100_000 },
   fills: { on: false },
   levels: { on: false },
+  top: { on: false },
 };
 
 const isObject = (value: unknown): value is Record<string, unknown> => typeof value === "object" && value !== null && !Array.isArray(value);
@@ -86,6 +89,7 @@ export function parseOverlays(text: string | null | undefined): OverlaySettings 
     bubbles: { on: flag(bubbles.on, d.bubbles.on), minUsd: amount(bubbles.minUsd, d.bubbles.minUsd, LIMITS.bubbleUsd.min, LIMITS.bubbleUsd.max) },
     fills: { on: flag(part("fills").on, d.fills.on) },
     levels: { on: flag(part("levels").on, d.levels.on) },
+    top: { on: flag(part("top").on, d.top.on) },
   };
 }
 
@@ -120,6 +124,7 @@ export const OVERLAY_INFO: Record<OverlayId, { label: string; title: string }> =
   bubbles: { label: "Whales", title: "Whale Bubbles: a circle for each large market hit X-Ray saw on this market; click a circle with a known wallet to open its dossier" },
   fills: { label: "Fills", title: "My Fills: your own fills as arrows at the time and price they were made, with their +5s / +30s markout" },
   levels: { label: "Levels", title: "Auto Key Levels (L): the previous UTC day's high and low, the Asia / London / New York ranges and the point of control and value area of the visible range" },
+  top: { label: "Top", title: "Top traders: the entry price (a line) and the liquidation price (a dashed line) of the best traders of Hyperliquid's leaderboard on this market, with their rank and name. Off until you switch Top traders on: it reads one more public file, and asks first" },
 };
 
 /**

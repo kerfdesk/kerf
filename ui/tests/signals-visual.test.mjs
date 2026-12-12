@@ -262,6 +262,9 @@ test("an absorption is a badge on the row of its price, in the book and in the l
   assert.ok(/text-ask/.test(ask.cls) && /text-bid/.test(bid.cls), "the colour of the side that held");
   assert.ok(ask.opacity > 0.9 && ask.opacity <= 1, `a fresh one is strong: ${ask.opacity}`);
   assert.ok(ask.rowTitle.includes("Absorption at the best ask"), "the whole row says it too");
+  // the badge stands clear of the price beside it: it was flush against the first digit of the price on a narrow book
+  const gaps = await page.evaluate(() => [...document.querySelectorAll("aside [data-absorption]")].map((el) => { const price = el.closest(".group").querySelector("span.num"); return Math.round((price.getBoundingClientRect().left - el.getBoundingClientRect().right) * 10) / 10; }));
+  assert.ok(gaps.length >= 2 && gaps.every((gap) => gap >= 3.5), `the badge is 4 px clear of the price: ${gaps}`);
   const best = await page.evaluate(() => window.__KERF_SANDBOX__.desk().byCoin.get("HYPE").ask);
   assert.ok(Math.abs(Number(ask.price.replace(/,/g, "")) - best) < 0.1);
   // the strip says which side took the flow
@@ -292,7 +295,8 @@ test("an absorption is a badge on the row of its price, in the book and in the l
 test("TAPE: a minimum size with presets of $10k, $25k and $100k and a custom one, remembered, and the empty list says why", { skip }, async () => {
   for (const [width, height] of VIEWPORTS) {
     const at = `${width}x${height}`;
-    await openDesk({ width, height, prefs: { "kerf.domView": "tape" } });
+    // one row for every print (the grouped view, the default since v1.2.3, has a Fills column of its own and its rows are sweeps): the size and the notional are the cells this test reads
+    await openDesk({ width, height, prefs: { "kerf.domView": "tape", "kerf.tape.grouping": "trade" } });
     await runFor(1_200);
     await page.waitFor(() => document.querySelectorAll("[data-whale-filter]").length === 1, { what: "the filter" });
     const sizes = () =>

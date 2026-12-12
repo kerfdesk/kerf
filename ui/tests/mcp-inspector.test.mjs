@@ -16,9 +16,12 @@ import {
   fieldsOf,
   initialDraft,
   initializeParams,
+  inspectorChannel,
+  jsonAbout,
   leafText,
   offered,
   outcomeOf,
+  problemSentence,
   problemsLine,
   rpcFailure,
   rpcRequest,
@@ -83,7 +86,7 @@ test("the form starts at the schema's defaults, and a form that is only filled i
   assert.deepEqual(draft, { coin: "", levels: "10" });
   const empty = buildArguments(microstructure, fields, draft);
   assert.deepEqual(empty, { ok: false, problems: [{ field: "coin", message: "is required" }] });
-  assert.equal(problemsLine(empty.problems), "coin: is required");
+  assert.equal(problemsLine(empty.problems), "coin is required");
   const done = buildArguments(microstructure, fields, { ...draft, coin: "BTC" });
   assert.deepEqual(done, { ok: true, args: { coin: "BTC", levels: 10 } });
   // an optional field left empty is left out, not sent as an empty string: the tool's own default stands
@@ -116,14 +119,14 @@ test("an enum takes only its choices, an object field is read as JSON and must b
   assert.deepEqual(buildArguments(backtest, fields, form({})), { ok: true, args: { source: "plot_line('x', close)", coin: "BTC", interval: "15m", bars: 500 } });
   assert.deepEqual(buildArguments(backtest, fields, form({ interval: "2m" })).problems, [{ field: "interval", message: "must be one of 1m, 5m, 15m, 30m, 1h" }]);
   assert.deepEqual(buildArguments(backtest, fields, form({ inputs: '{"n": 5}', config: '{"use_funding": false}' })).args, { source: "plot_line('x', close)", coin: "BTC", interval: "15m", bars: 500, inputs: { n: 5 }, config: { use_funding: false } });
-  assert.match(buildArguments(backtest, fields, form({ inputs: "{n: 5}" })).problems[0].message, /^is not valid JSON \(/);
+  assert.match(buildArguments(backtest, fields, form({ inputs: "{n: 5}" })).problems[0].message, /^is not valid JSON: /);
   assert.deepEqual(buildArguments(backtest, fields, form({ inputs: "[1, 2]" })).problems, [{ field: "inputs", message: "must be a JSON object, like {}" }]);
   assert.deepEqual(buildArguments(backtest, fields, form({ config: "5" })).problems, [{ field: "config", message: "must be a JSON object, like {}" }]);
   // the script is text as it is typed: not trimmed, not turned into anything
   assert.equal(buildArguments(backtest, fields, form({ source: "  a\nb  " })).args.source, "  a\nb  ");
   const all = buildArguments(backtest, fields, { ...initialDraft(fields), bars: "49", inputs: "x" });
   assert.deepEqual(all.problems.map((p) => p.field), ["source", "coin", "bars", "inputs"]);
-  assert.equal(problemsLine(all.problems), "source: is required (and 3 more)");
+  assert.equal(problemsLine(all.problems), "source is required (and 3 more)");
   // a required choice that is not made says so; a boolean is true or false
   const needed = { type: "object", properties: { side: { type: "string", enum: ["buy", "sell"] }, on: { type: "boolean" } }, required: ["side", "on"] };
   const needFields = fieldsOf(needed);
@@ -197,7 +200,7 @@ test("the size and the time of a call are said short; the tree of an answer says
 
 test("the sandbox's simulator offers the same tools with schemas the form can draw: every property has a field, and the fields make valid arguments", () => {
   const sim = new DemoDesk({ seed: 42, now: 1_795_800_000_000, warmupTicks: 100 });
-  // read-only off: the backtest is offered as well, and `tools/list` names the six tools of the desk
+  // read-only off: the backtest and the two proposal tools are offered as well, and `tools/list` names the eight tools of the desk
   sim.request("POST", "/api/mcp/config", { read_only: false });
   const listed = toolsOf(sim.mcpRpc({ jsonrpc: "2.0", id: 1, method: "tools/list" }).body);
   assert.deepEqual(listed.map((t) => t.name), SANDBOX_TOOLS.map((t) => t.name));
@@ -208,7 +211,147 @@ test("the sandbox's simulator offers the same tools with schemas the form can dr
     assert.deepEqual(fields.map((f) => f.name), Object.keys(tool.inputSchema.properties ?? {}), tool.name);
     // a form with every required field given and nothing else makes arguments the schema accepts
     const draft = initialDraft(fields);
-    for (const field of fields.filter((f) => f.required)) draft[field.name] = field.name === "coin" ? "BTC" : "x";
-    assert.equal(buildArguments(tool.inputSchema, fields, draft).ok, true, tool.name);
+    // (an argument that is a structure is a box of JSON: what a person types there is JSON of the shape the schema asks for)
+    for (const field of fields.filter((f) => f.required)) draft[field.name] = field.name === "coin" ? "BTC" : field.kind === "enum" ? field.options[0] : field.kind === "number" || field.kind === "integer" ? "20" : field.kind === "json" ? (field.jsonType === "array" ? "[]" : "{}") : "x";
+    const built = buildArguments(tool.inputSchema, fields, draft);
+    assert.equal(built.ok, true, `${tool.name}: ${built.ok ? "" : problemsLine(built.problems)}`);
+    // and a tool that takes a structure sends it as one
+    for (const field of fields.filter((f) => f.required && f.kind === "json")) assert.deepEqual(built.args[field.name], field.jsonType === "array" ? [] : {}, `${tool.name}: ${field.name} goes as JSON, not as text`);
   }
+});
+
+test("an argument that is a structure the form has no fields for (a theme, a layout) is a box of JSON that says what the schema says of it: its words, its keys, the keys it needs", () => {
+  const sim = new DemoDesk({ seed: 42, now: 1_795_800_000_000, warmupTicks: 100 });
+  sim.request("POST", "/api/mcp/config", { read_only: false });
+  const tools = toolsOf(sim.mcpRpc({ jsonrpc: "2.0", id: 1, method: "tools/list" }).body);
+  const theme = fieldsOf(tools.find((t) => t.name === "propose_theme").inputSchema);
+  assert.deepEqual(theme.map((f) => [f.name, f.kind, f.required]), [["theme", "json", true], ["reason", "text", false], ["ttl_seconds", "integer", false]]);
+  const [box] = theme;
+  assert.deepEqual([box.jsonType, box.wide, box.long], ["object", true, false], "an object with keys of its own gets the whole row and a tall box");
+  assert.match(box.description, /^the theme, as the theme file holds it/);
+  assert.equal(box.shape, "keys: name, author, colors, chart, fonts, shape, borders, panels, background, effects (no others)", "every key the form cannot draw a field for is named, and that there are no others");
+  assert.equal(jsonAbout(box), `${box.description} - ${box.shape}`, "the words under the box: the schema's own, then the shape");
+  assert.equal(fieldHint(box), `${box.description} - JSON · required`, "the tooltip says it is JSON");
+  assert.equal(box.initial, "", "nothing is made up for a person to send");
+  // a layout names the key it needs
+  const layout = fieldsOf(tools.find((t) => t.name === "propose_layout").inputSchema)[0];
+  assert.deepEqual([layout.name, layout.kind, layout.jsonType, layout.wide], ["layout", "json", "object", false], "no keys named: a small box");
+  assert.match(layout.shape, /^needs v$/);
+  assert.match(jsonAbout(layout), /^the layout member of one entry of a KERF layouts export file.* - needs v$/);
+  // a list, an object of numbers by name, a structure with no one type: each a box, each says what it can
+  const odd = fieldsOf({ type: "object", properties: { list: { type: "array", items: { type: "string" }, description: "names" }, inputs: { type: "object", additionalProperties: { type: "number" } }, any: { anyOf: [{ type: "string" }, { type: "number" }] } } });
+  assert.deepEqual(odd.map((f) => [f.kind, f.jsonType, f.shape, f.wide]), [["json", "array", "a list of strings", false], ["json", "object", "any key, each value a number", false], ["json", "", "", false]]);
+  assert.equal(jsonAbout(odd[0]), "names - a list of strings");
+  assert.equal(jsonAbout(odd[2]), "", "nothing to say: no line under it");
+  // a field that is not JSON has no shape
+  assert.deepEqual(fieldsOf(microstructure).map((f) => [f.jsonType, f.shape, f.wide]), [["", "", false], ["", "", false]]);
+});
+
+test("a box of JSON is read before anything is sent: JSON that does not parse is refused with the parser's words, JSON of another shape says which, and what is good goes as an object, a list or a number, never as text", () => {
+  const sim = new DemoDesk({ seed: 42, now: 1_795_800_000_000, warmupTicks: 100 });
+  sim.request("POST", "/api/mcp/config", { read_only: false });
+  const schema = toolsOf(sim.mcpRpc({ jsonrpc: "2.0", id: 1, method: "tools/list" }).body).find((t) => t.name === "propose_theme").inputSchema;
+  const fields = fieldsOf(schema);
+  const form = (theme, patch = {}) => ({ ...initialDraft(fields), theme, ...patch });
+  // not JSON: the field's name and why
+  for (const bad of ["{name: 'Dusk'}", '{"name": "Dusk"', "Dusk", '{"name": "Dusk",}', "{'a':1}"]) {
+    const built = buildArguments(schema, fields, form(bad));
+    assert.equal(built.ok, false, bad);
+    assert.equal(built.problems.length, 1, bad);
+    assert.equal(built.problems[0].field, "theme");
+    assert.match(built.problems[0].message, /^is not valid JSON: .+$/, bad);
+    // the line names the argument, then says what is wrong with it in the parser's own words
+    assert.match(problemsLine(built.problems), /^theme is not valid JSON: \S/);
+    assert.equal(problemSentence(built.problems[0]), `theme ${built.problems[0].message}`);
+  }
+  // JSON, but not an object: a list, a number, a string, null
+  for (const wrong of ["[1, 2]", "5", '"Dusk"', "null", "true"]) assert.deepEqual(buildArguments(schema, fields, form(wrong)).problems, [{ field: "theme", message: "must be a JSON object, like {}" }], wrong);
+  // required and empty
+  assert.deepEqual(buildArguments(schema, fields, form("")).problems, [{ field: "theme", message: "is required" }]);
+  assert.deepEqual(buildArguments(schema, fields, form("  \n ")).problems, [{ field: "theme", message: "is required" }], "white space is nothing");
+  // good: an object, with the structure inside it as typed
+  const text = '{"name": "Dusk", "colors": {"bg": "#101820"}, "shape": {"gap_px": 4}, "effects": {"animations": false}}';
+  const built = buildArguments(schema, fields, form(text, { reason: "easier on the eyes at night", ttl_seconds: "60" }));
+  assert.equal(built.ok, true);
+  assert.equal(typeof built.args.theme, "object");
+  assert.deepEqual(built.args, { theme: { name: "Dusk", colors: { bg: "#101820" }, shape: { gap_px: 4 }, effects: { animations: false } }, reason: "easier on the eyes at night", ttl_seconds: 60 });
+  // what goes on the wire is an object inside the arguments
+  assert.equal(JSON.stringify(callParams("propose_theme", built.args).arguments.theme).startsWith("{"), true);
+  assert.equal(typeof JSON.parse(JSON.stringify(rpcRequest(9, "tools/call", callParams("propose_theme", built.args)))).params.arguments.theme, "object");
+  // the page does not judge what is inside: the desk does (a key it does not know, a colour that is not one comes back as the tool's own refusal)
+  assert.equal(buildArguments(schema, fields, form('{"nope": 1}')).ok, true);
+  // a list is read as a list
+  const listed = { type: "object", properties: { names: { type: "array", items: { type: "string" } } } };
+  const listFields = fieldsOf(listed);
+  assert.deepEqual(buildArguments(listed, listFields, { names: '["a", "b"]' }), { ok: true, args: { names: ["a", "b"] } });
+  assert.deepEqual(buildArguments(listed, listFields, { names: '{"a": 1}' }).problems, [{ field: "names", message: "must be a JSON list, like []" }]);
+  // a structure with no one type takes any JSON that parses
+  const free = { type: "object", properties: { v: { anyOf: [{ type: "string" }, { type: "number" }] } } };
+  assert.deepEqual(buildArguments(free, fieldsOf(free), { v: "7" }), { ok: true, args: { v: 7 } });
+  assert.deepEqual(buildArguments(free, fieldsOf(free), { v: '"seven"' }), { ok: true, args: { v: "seven" } });
+});
+
+test("the Inspector's channel keeps the session `initialize` opened, sends it with every later call, and on a 404 opens a new one once and asks again", async () => {
+  // a desk that names a session for each initialize and answers 404 to an id it does not know
+  const desk = { known: new Set(), made: 0, calls: [] };
+  const post = async (request, session) => {
+    desk.calls.push([request.method, session]);
+    if (request.method === "initialize") {
+      desk.made += 1;
+      desk.known.add(`s${desk.made}`);
+      return { status: 200, body: { result: {} }, session: `s${desk.made}` };
+    }
+    if (session !== null && !desk.known.has(session)) return { status: 404, body: { error: { message: "no such MCP session" } }, session: null };
+    return { status: 200, body: { result: { method: request.method } }, session: null };
+  };
+  const channel = inspectorChannel(post);
+  assert.equal(channel.session, null, "no session before initialize");
+  assert.equal((await channel.send(rpcRequest(1, "initialize", initializeParams()))).status, 200);
+  assert.equal(channel.session, "s1");
+  await channel.send(rpcRequest(2, "tools/list"));
+  await channel.send(rpcRequest(3, "tools/call", callParams("get_portfolio_risk", {})));
+  assert.deepEqual(desk.calls, [["initialize", null], ["tools/list", "s1"], ["tools/call", "s1"]], "an initialize carries no id; every later call carries it");
+  // the desk forgets the session (idle too long, or restarted): one new initialize, then the call again, and the caller never sees the 404
+  desk.known.clear();
+  desk.calls.length = 0;
+  const answer = await channel.send(rpcRequest(4, "tools/call", callParams("get_portfolio_risk", {})));
+  assert.deepEqual([answer.status, answer.body.result.method], [200, "tools/call"]);
+  assert.deepEqual(desk.calls, [["tools/call", "s1"], ["initialize", null], ["tools/call", "s2"]]);
+  assert.equal(channel.session, "s2");
+  // an initialize while a session is held opens a fresh one and does not send the old id
+  desk.calls.length = 0;
+  await channel.send(rpcRequest(5, "initialize", initializeParams()));
+  assert.deepEqual(desk.calls, [["initialize", null]]);
+  assert.equal(channel.session, "s3");
+});
+
+test("the Inspector's channel asks again only once: a desk that keeps answering 404 gets the 404 back, and a refused initialize leaves no session", async () => {
+  const calls = [];
+  const refuses = inspectorChannel(async (request, session) => {
+    calls.push([request.method, session]);
+    return request.method === "initialize" ? { status: 200, body: { result: {} }, session: "s" } : { status: 404, body: { error: { message: "no such MCP session" } }, session: null };
+  });
+  await refuses.send(rpcRequest(1, "initialize", initializeParams()));
+  calls.length = 0;
+  const gone = await refuses.send(rpcRequest(2, "tools/list"));
+  assert.equal(gone.status, 404, "the second 404 is the answer");
+  assert.deepEqual(calls, [["tools/list", "s"], ["initialize", null], ["tools/list", "s"]], "one new session, one more try, no loop");
+  // MCP off in the desk (403): initialize leaves no session, so nothing is sent and nothing is retried
+  const off = [];
+  const closed = inspectorChannel(async (request, session) => {
+    off.push([request.method, session]);
+    return { status: 403, body: { error: { message: "MCP is off in this desk" } }, session: null };
+  });
+  assert.equal((await closed.send(rpcRequest(1, "initialize", initializeParams()))).status, 403);
+  assert.equal(closed.session, null);
+  assert.equal((await closed.send(rpcRequest(2, "tools/list"))).status, 403);
+  assert.deepEqual(off, [["initialize", null], ["tools/list", null]]);
+  // a 404 for a client that holds no session is not a forgotten session: no initialize is made up
+  const lone = [];
+  const bare = inspectorChannel(async (request, session) => {
+    lone.push([request.method, session]);
+    return { status: 404, body: { error: { message: "x" } }, session: null };
+  });
+  assert.equal((await bare.send(rpcRequest(1, "tools/list"))).status, 404);
+  assert.deepEqual(lone, [["tools/list", null]]);
 });

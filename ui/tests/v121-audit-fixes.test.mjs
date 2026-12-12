@@ -195,6 +195,8 @@ const ticketAndBottom = () =>
       scrolled: form.scrollTop,
       inSight: i.top >= f.top - 0.5 && i.bottom <= f.bottom + 0.5 && i.height > 10,
       bottom: Math.round(document.querySelector("[data-bottom-panel]").getBoundingClientRect().height),
+      form: Math.round(f.height),
+      page: document.documentElement.scrollHeight <= window.innerHeight + 1,
     };
   });
 
@@ -213,7 +215,10 @@ test("1280x720: the view-only banner takes its room from the bottom panel and th
   assert.equal(under.scrolled, 0, "the form is at its top");
   assert.equal(under.inSight, true, "the SIZE field is in sight under the banner");
   assert.ok(under.bottom >= 150, `the bottom panel keeps 150 px: ${under.bottom}`);
-  assert.ok(plain.bottom - under.bottom >= banner - 8, `the bottom panel gave the banner's ${banner} px: ${plain.bottom} -> ${under.bottom}`);
+  // The banner's room comes out of the bottom panel and of what the column above it had left over. Before v1.2.3 the sandbox's own strip under the bar
+  // left that column no slack at 1280x720, so the bottom panel gave all of it; with the strip gone (the bar's chip is the one mark) some of it is slack.
+  assert.ok(plain.bottom - under.bottom + (plain.form - under.form) >= banner - 8, `the banner's ${banner} px came out of the bottom panel (${plain.bottom} -> ${under.bottom}) and the form's slack (${plain.form} -> ${under.form})`);
+  assert.equal(under.page, true, "the page does not scroll under the banner");
   assert.deepEqual(errors(), []);
 });
 
@@ -261,7 +266,7 @@ test("Setup, Feeds & MCP in the sandbox: the Perp Pulse is Simulated and News-to
   });
   assert.equal(feeds.on, false, "the read-only feeds are off in a fresh sandbox");
   assert.equal(feeds.pulse, "Simulated", "the pulse is drawn by the sandbox, and says so");
-  assert.match(feeds.pulseHint, /Simulated in the sandbox; a real desk needs the read-only market feeds/);
+  assert.match(feeds.pulseHint, /On here without the switch above; a real desk needs the read-only market feeds\.$/);
   assert.equal(feeds.newsHint, "The signed webhook is off: only the test headline puts one in.");
   assert.deepEqual(errors(), []);
 });
@@ -287,7 +292,9 @@ for (const [size, top] of [
   [[1920, 1080], 194],
 ]) {
   test(`${tag(size)}: the Connect Wallet card hangs ${top} px from the top and ends above the window's edge`, { skip }, async () => {
-    await openClassic(size, { firstRun: true });
+    await openClassic(size);
+    // a first start opens no dialog (1.2.3): the card is the one the lime chip opens
+    await click("[data-hdr-account][data-account-state=none]");
     await appears("[data-connect-wizard]", "the wizard");
     await desk.settled();
     const cardTop = () => desk.page.evaluate(() => Math.round(document.querySelector("[data-connect-wizard]").firstElementChild.getBoundingClientRect().top));

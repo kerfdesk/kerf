@@ -8,6 +8,7 @@ import { INTERVALS, parseCells, type CellConfig } from "./chart.ts";
 import { formatFlow, parseFlow } from "./flow.ts";
 import { EMPTY_BOOK, formatBook, parseBook, type StyleBook } from "./drawingStyle.ts";
 import { CHART_SLOTS, parseChartScripts, type ChartScript } from "./scriptChart.ts";
+import { captureLook, readLook, type LayoutLook } from "./layoutLook.ts";
 import { parseSpreads, type SpreadConfig } from "./spread.ts";
 import type { CandleInterval } from "./types";
 import { CLASSIC, captureWorkspace, isClassic, parseWorkspace, type Workspace } from "./workspaceTree.ts";
@@ -25,7 +26,7 @@ export const CHART_LAYOUTS = ["1", "2", "4"] as const;
 export type ChartLayout = (typeof CHART_LAYOUTS)[number];
 export const CHART_MODES = ["pulse", "candles"] as const;
 export type ChartMode = (typeof CHART_MODES)[number];
-export const BOTTOM_TABS = ["log", "orders", "positions", "basket", "stress", "analytics", "alerts", "desks", "scripts", "rules", "news"] as const;
+export const BOTTOM_TABS = ["log", "orders", "positions", "basket", "stress", "analytics", "alerts", "desks", "scripts", "rules", "news", "proposals"] as const;
 export type BottomTabId = (typeof BOTTOM_TABS)[number];
 export const BOTTOM_HEIGHTS = ["standard", "tall"] as const;
 export type BottomHeight = (typeof BOTTOM_HEIGHTS)[number];
@@ -77,6 +78,8 @@ export interface LayoutV1 {
   market?: { tab?: MarketTab; favorites?: boolean };
   /** the order book card: the book, the DOM ladder, the tape or X-Ray */
   dom?: { view?: DomView };
+  /** the density, the studies, the panel links and the tape's settings (layoutLook.ts); a layout of 1.2.2 has none and leaves them as they are */
+  look?: LayoutLook;
 }
 
 /**
@@ -121,6 +124,8 @@ export interface LayoutView {
   marketTab: MarketTab;
   favorites: boolean;
   domView: DomView;
+  /** the look (density, studies, links, tape); absent: the layout names none of it */
+  look?: LayoutLook;
   /** the screen as panels; absent: the layout is a version 1 layout, which is on CLASSIC */
   workspace?: Workspace;
 }
@@ -153,6 +158,7 @@ function captureFields(view: LayoutView): Omit<LayoutV1, "v"> {
     bottom: { tab: view.bottomTab, height: view.bottomHeight },
     market: { tab: view.marketTab, favorites: view.favorites },
     dom: { view: view.domView },
+    ...(view.look ? { look: captureLook(view.look) } : {}),
   };
 }
 
@@ -201,6 +207,8 @@ export function readLayout(raw: unknown): { ok: true; layout: StoredLayout } | {
     layout.dom = {};
     if (isDomView(raw.dom.view)) layout.dom.view = raw.dom.view;
   }
+  const look = readLook(raw.look);
+  if (look) layout.look = look;
   if (layout.v === 2 && isObject(raw.workspace)) layout.workspace = captureWorkspace(parseWorkspace(raw.workspace));
   return { ok: true, layout };
 }
@@ -228,6 +236,8 @@ export interface LayoutSetters {
   marketTab(tab: MarketTab): void;
   favorites(on: boolean): void;
   domView(view: DomView): void;
+  /** the look: density, studies, panel links and tape settings, every part of it (a part the layout does not name goes back to its default) */
+  look?(look: LayoutLook): void;
   /** the screen: a version 2 layout's panels, CLASSIC for a layout that has none (every version 1 layout) */
   workspace?(ws: Workspace): void;
 }
@@ -286,6 +296,10 @@ export function applyLayout(raw: unknown, set: LayoutSetters, hasMarket: (coin: 
   if (layout.dom?.view) {
     set.domView(layout.dom.view);
     applied.push("order book");
+  }
+  if (layout.look && set.look) {
+    set.look(layout.look);
+    applied.push("look");
   }
   if (set.workspace) {
     const workspace = layoutWorkspace(layout);

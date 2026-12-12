@@ -17,6 +17,7 @@ import { CHART, doubleClick, drag, modClick, parts, priceAt, read, wheel } from 
 import { Desk, sleep } from "../../ui/tests/desk-page.mjs";
 import { press as pressKey } from "../../ui/tests/key-press.mjs";
 // what the desk says in words, read from the desk's own modules: the walk checks the page against them, it does not copy them
+import { ACTIONS } from "../../ui/src/hotkeyCatalog.ts";
 import { mainLabel, STEP_TITLES } from "../../ui/src/setupSteps.ts";
 import { ACTION_WORDS } from "../../ui/src/xrayTape.ts";
 
@@ -265,7 +266,16 @@ async function tradingOnTheChart(desk) {
 // ---------------------------------------------------------------------------------------------
 // positions: the partial closes and Chase Exit
 
+// Close (the whole position) and 50 % are on the row; the other shares and Chase Exit are in the row's More popover (v1.2.3)
 const tableGroup = (coin) => `section.panel tbody [data-close-shares="${coin}"]`;
+// a Chase Exit that works says so on the row's bar (Cancel chase), beside the Close and 50 % group
+const barGroup = (coin) => `section.panel tbody [data-close-cell="${coin}"]`;
+const moreGroup = (coin) => `section.panel tbody [data-more-menu="${coin}"]`;
+async function openMore(desk, coin) {
+  if (await desk.exists(moreGroup(coin))) return;
+  await desk.page.click((c) => document.querySelector(`[data-more="${c}"]`), coin);
+  await desk.page.waitFor((c) => document.querySelector(`[data-more-menu="${c}"]`) !== null, { args: [coin], what: "the More popover" });
+}
 
 async function partialCloses(desk) {
   // the Smart Maker page and the Positions tab of the bottom panel hold the buttons
@@ -274,14 +284,18 @@ async function partialCloses(desk) {
   const size = async () => Math.abs(Number((await desk.state()).positions.find((p) => p.coin === "HYPE")?.szi ?? 0));
   assert.ok((await size()) > 0, "the long on HYPE from the chart's walk");
   const buttons = await desk.page.evaluate((group) => [...document.querySelector(group).querySelectorAll("button")].map((b) => b.textContent.trim()), tableGroup("HYPE"));
-  assert.deepEqual(buttons.slice(0, 4), ["25%", "50%", "75%", "100%"]);
-  assert.ok(buttons.some((b) => /^Chase Exit/.test(b)), `Chase Exit is there: ${buttons.join(" | ")}`);
-  assert.ok(!buttons.some((b) => /^(Maker|Mkt|Chase)$/.test(b)), "one set of close buttons: no second row of percentages");
+  assert.deepEqual(buttons, ["Close", "50%"], "the row: Close and 50 %");
+  await openMore(desk, "HYPE");
+  const folded = await desk.page.evaluate((group) => [...document.querySelector(group).querySelectorAll("button")].map((b) => b.textContent.trim()), moreGroup("HYPE"));
+  assert.deepEqual(folded.slice(0, 2), ["25%", "75%"], "the popover: the other shares");
+  assert.ok(folded.some((b) => /^Chase Exit/.test(b)), `Chase Exit is there: ${folded.join(" | ")}`);
+  assert.ok(![...buttons, ...folded].some((b) => /^(Maker|Mkt|Chase)$/.test(b)), "one set of close buttons: no second row of percentages");
   // 1-click is unlocked: a share goes at once, at market, reduce-only
   await desk.clearRequests();
   const held = await size();
   await desk.dismissToasts();
-  await desk.page.click((g) => document.querySelector(`${g} [data-close-share="0.25"]`), tableGroup("HYPE"));
+  await openMore(desk, "HYPE");
+  await desk.page.click((g) => document.querySelector(`${g} [data-close-share="0.25"]`), moreGroup("HYPE"));
   await desk.page.waitFor(() => window.__KERF_SANDBOX__.requests.some((r) => r.path === "/api/positions/close" && r.ok), { what: "the 25% close" });
   assert.deepEqual((await desk.requests("/api/positions/close"))[0].body, { coin: "HYPE", fraction: 0.25, maker: false });
   await desk.run(6);
@@ -291,7 +305,8 @@ async function partialCloses(desk) {
     const before = await size();
     assert.ok(before > 0, `something left to close ${word} of`);
     await desk.dismissToasts();
-    await desk.page.click((g, f) => document.querySelector(`${g} [data-close-share="${f}"]`), tableGroup("HYPE"), share);
+    if (share === 0.75) await openMore(desk, "HYPE");
+    await desk.page.click((g, f) => document.querySelector(`${g} [data-close-share="${f}"]`), share === 0.75 ? moreGroup("HYPE") : tableGroup("HYPE"), share);
     await desk.page.waitFor((f) => window.__KERF_SANDBOX__.requests.some((r) => r.path === "/api/positions/close" && r.body.fraction === f && r.ok), { args: [share], what: `the ${word} close` });
     assert.deepEqual((await desk.requests("/api/positions/close"))[0].body, { coin: "HYPE", fraction: share, maker: false });
     await desk.run(6);
@@ -303,13 +318,15 @@ async function partialCloses(desk) {
   await desk.page.waitFor(() => window.__KERF_SANDBOX__.desk().state().positions.some((p) => p.coin === "ETH"), { what: "a short on ETH" });
   await desk.clearRequests();
   await desk.dismissToasts();
-  await desk.page.click((g) => document.querySelector(`${g} [data-chase-exit]`), tableGroup("ETH"));
+  // Chase Exit is in the row's More popover; while it works the row's bar says Cancel chase
+  await openMore(desk, "ETH");
+  await desk.page.click((g) => document.querySelector(`${g} [data-chase-exit]`), moreGroup("ETH"));
   await desk.page.waitFor(() => window.__KERF_SANDBOX__.requests.some((r) => r.path === "/api/positions/chase-exit" && r.ok), { what: "the Chase Exit" }).catch(async (error) => {
     throw new Error(`${error.message}: ${JSON.stringify(await desk.page.evaluate(() => ({ asked: window.__KERF_SANDBOX__.requests.map((r) => [r.path, r.ok, r.error]), dialogs: [...document.querySelectorAll('[role="dialog"]')].map((d) => d.innerText.slice(0, 120)), oneClick: window.__KERF_SANDBOX__.desk().state().one_click })))}`);
   });
   assert.deepEqual((await desk.requests("/api/positions/chase-exit"))[0].body, { coin: "ETH", fraction: 0.75 }, "Chase Exit starts with the share chosen last");
-  await desk.page.waitFor((g) => document.querySelector(`${g} [data-chase-exit-cancel]`) !== null, { args: [tableGroup("ETH")], what: "the row to say Chase Exit works" });
-  assert.match(await desk.text(`${tableGroup("ETH")} [data-chase-exit-cancel]`), /Chase Exit working - cancel/i);
+  await desk.page.waitFor((g) => document.querySelector(`${g} [data-chase-exit-cancel]`) !== null, { args: [barGroup("ETH")], what: "the row to say Chase Exit works" });
+  assert.match(await desk.text(`${barGroup("ETH")} [data-chase-exit-cancel]`), /Cancel chase/i);
   // its task has the CHASE EXIT badge, reduce-only, LOCAL
   // The toast that says the exit started comes a frame after the row has changed, in the corner where the last row's buttons are: a
   // click there would only dismiss it. A person waits for it or clicks it away; so does the walk, until the button is what a click meets.
@@ -324,21 +341,23 @@ async function partialCloses(desk) {
       const at = document.elementFromPoint(r.left + r.width / 2, r.top + r.height / 2);
       return at === button || button.contains(at);
     },
-    { args: [tableGroup("ETH")], what: "the cancel button free of the toast" },
+    { args: [barGroup("ETH")], what: "the cancel button free of the toast" },
   );
-  await desk.page.click((g) => document.querySelector(`${g} [data-chase-exit-cancel]`), tableGroup("ETH"));
-  await desk.page.waitFor((g) => document.querySelector(`${g} [data-chase-exit]`) !== null, { args: [tableGroup("ETH")], what: "the button back after the cancel" }).catch(async (error) => {
+  await desk.page.click((g) => document.querySelector(`${g} [data-chase-exit-cancel]`), barGroup("ETH"));
+  await desk.page.waitFor((g) => document.querySelector(`${g} [data-chase-exit-cancel]`) === null, { args: [barGroup("ETH")], what: "the cancel button gone after the cancel" }).catch(async (error) => {
     // what the click met, when the button does not come back
     const seen = await desk.page.evaluate((g) => {
       const el = document.querySelector(`${g} [data-chase-exit-cancel]`);
       const r = el?.getBoundingClientRect();
       const at = r ? document.elementFromPoint(r.left + r.width / 2, r.top + r.height / 2) : null;
       return { asked: window.__KERF_SANDBOX__.requests.map((q) => [q.path, q.ok, q.error]), rect: r && [Math.round(r.left), Math.round(r.top), Math.round(r.width), Math.round(r.height)], hit: at && `${at.tagName} ${at.textContent.trim().slice(0, 60)}`, viewport: [innerWidth, innerHeight] };
-    }, tableGroup("ETH"));
+    }, barGroup("ETH"));
     throw new Error(`${error.message}: ${JSON.stringify(seen)}`);
   });
-  // the +IOC fallback is a switch next to it, off
-  assert.equal(await desk.page.evaluate((g) => document.querySelector(`${g} [data-chase-fallback]`).getAttribute("aria-pressed"), tableGroup("ETH")), "false");
+  // Chase Exit is back in the More popover, and the +IOC fallback is a switch next to it, off
+  await openMore(desk, "ETH");
+  await desk.page.waitFor((g) => document.querySelector(`${g} [data-chase-exit]`) !== null, { args: [moreGroup("ETH")], what: "Chase Exit back in More after the cancel" });
+  assert.equal(await desk.page.evaluate((g) => document.querySelector(`${g} [data-chase-fallback]`).getAttribute("aria-pressed"), moreGroup("ETH")), "false");
 }
 
 // ---------------------------------------------------------------------------------------------
@@ -436,8 +455,8 @@ async function orderTicket(desk) {
     table: document.querySelectorAll("section.panel tbody [data-close-share]").length,
   }));
   assert.equal(closes.ticket, 0, "the ticket has no close buttons");
-  assert.ok(closes.book >= 4, `the order book card has the closes of the position: ${closes.book}`);
-  assert.ok(closes.table >= 4, `so has the positions table: ${closes.table}`);
+  assert.ok(closes.book >= 1, `the order book card has the close of the position: ${closes.book}`);
+  assert.ok(closes.table >= 2, `the positions table has Close and 50 %: ${closes.table}`);
   // the order book card: the imbalance bar with both shares, and the 1-click chip, which says what it does and takes a press
   const book = await page.evaluate(() => ({
     bar: document.querySelector("[data-obi-bar]")?.getAttribute("aria-label") ?? "",
@@ -492,9 +511,10 @@ async function tiltGuard(desk) {
   await desk.typeInto('[data-tilt-limit="streak"] input[type="number"]', "1");
   await desk.clearRequests();
   await desk.page.click(() => document.querySelector("[data-tilt-save]"));
-  await desk.page.waitFor(() => document.querySelectorAll('[role="dialog"]').length === 1, { what: "Hard asks once" });
-  assert.match(await desk.page.evaluate(() => document.querySelector('[role="dialog"]').innerText.replace(/\s+/g, " ")), /A hard lock cannot be lifted from the desk until it ends/i);
-  await desk.press("^Turn on Hard$", '[role="dialog"]');
+  // Setup is itself a modal dialog now (role="dialog", data-setup-panel): the question is the one dialog that is not Setup's own panel
+  await desk.page.waitFor(() => document.querySelectorAll('[role="dialog"]:not([data-setup-panel])').length === 1, { what: "Hard asks once" });
+  assert.match(await desk.page.evaluate(() => document.querySelector('[role="dialog"]:not([data-setup-panel])').innerText.replace(/\s+/g, " ")), /A hard lock cannot be lifted from the desk until it ends/i);
+  await desk.press("^Turn on Hard$", '[role="dialog"]:not([data-setup-panel])');
   await desk.page.waitFor(() => document.querySelector("[data-tilt-mode]")?.dataset.tiltMode === "hard", { what: "Hard" });
   assert.equal((await desk.requests("/api/tilt/config"))[0].body.max_consecutive_losses, 1);
   await closeSetup(desk);
@@ -739,7 +759,7 @@ async function setup(desk) {
   // and put back: Backspace clears, Reset puts the default
   await desk.page.click(() => document.querySelector('[data-hotkey-row="tf_3"] [data-hotkey-reset]'));
   await desk.page.waitFor(() => document.querySelector('[data-hotkey-row="tf_3"]')?.dataset.hotkeyKey === "3", { what: "the default back" });
-  assert.equal(await desk.page.evaluate(() => document.querySelectorAll("[data-hotkey-row]").length), 66, "every action of the catalogue is a row");
+  assert.equal(await desk.page.evaluate(() => document.querySelectorAll("[data-hotkey-row]").length), ACTIONS.length, "every action of the catalogue is a row");
   await closeSetup(desk);
 }
 
@@ -859,7 +879,7 @@ async function setupWizard(desk) {
   await desk.palette("unlock live");
   let rows = await desk.paletteRows();
   assert.equal(rows[0].id, "go-live", `the first row of the search: ${rows.map((r) => r.id).join(", ")}`);
-  assert.match(rows[0].text, /Unlock Live Mode.*opens the unlock dialog in Setup · asks first/, "the row says what the desk does; the sandbox's answer is its modal");
+  assert.match(rows[0].text, /Unlock Live Mode.*opens the last check in Connect Wallet · asks first/, "the row says what the desk does; the sandbox's answer is its modal");
   assert.equal(rows[0].off, false);
   await desk.clearRequests();
   await desk.key("Enter");

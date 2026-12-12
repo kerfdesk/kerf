@@ -11,7 +11,7 @@ import { leaderEquityLine, parsePreview, previewTitle, rowReasons, rowSummary, V
 import { sizeForUsd } from "../order";
 import { post, useStore } from "../store";
 import type { CopyPreview as Preview, PreviewVerdict } from "../types";
-import { ActionButton, ErrorLine, Segmented } from "./ui";
+import { ActionButton, ErrorLine, Segmented, useAmountField } from "./ui";
 
 const VERDICT_TONE: Record<PreviewVerdict, string> = {
   sends: "border-ink-600 text-fg-strong",
@@ -33,6 +33,7 @@ export function CopyPreview(props: { draft: CopyDraft }) {
   const [source, setSource] = useState<Source>("last");
   const [side, setSide] = useState<"buy" | "sell">("buy");
   const [usd, setUsd] = useState("100");
+  const usdField = useAmountField(usd);
   const [preview, setPreview] = useState<Preview | null>(null);
   const [error, setError] = useState("");
   const marketName = coin ? nameOf(coin, marketByCoin) : "";
@@ -84,29 +85,29 @@ export function CopyPreview(props: { draft: CopyDraft }) {
                 { value: "sell", label: "Sell", tone: "ask" },
               ]}
             />
-            <label className="flex items-center gap-1 text-2xs text-fg-faint">
+            <label className="flex items-center gap-1 text-read text-fg-faint">
               <span>$</span>
-              <input className="field w-[80px] py-0.5 text-xs" type="number" inputMode="decimal" min="0" step="any" aria-label="Size of the example in USD" value={usd} onChange={(event) => setUsd(event.target.value)} />
+              <input className="field field-sm w-[80px] text-read" type="number" inputMode="decimal" min="0" step="any" aria-label="Size of the example in USD" value={usd} onChange={(event) => setUsd(event.target.value)} {...usdField} />
               <span className="num text-fg-dim">of {marketName || "-"}</span>
             </label>
           </>
         )}
-        <ActionButton className="px-2 py-0.5 text-2xs" title="Asks each follower's desk what it would send for this trade: nothing is sent" onError={(message) => setError(message)} onClick={show}>
+        <ActionButton className="btn-sm px-2 text-read" title="Asks each follower's desk what it would send for this trade: nothing is sent" onError={(message) => setError(message)} onClick={show}>
           Show what each follower would do
         </ActionButton>
       </div>
       <ErrorLine message={error} />
       {preview && (
         <div className="space-y-1" data-preview-result>
-          <div className="num text-2xs text-fg-dim" data-preview-title>
+          <div className="num text-read text-fg-dim" data-preview-title>
             {previewTitle(preview, preview.fill.coin ? nameOf(preview.fill.coin, marketByCoin) : "")}
           </div>
           {props.draft.followers.some((row) => row.enabled && row.mode === "equity") && (
-            <div className="text-2xs text-fg-faint" data-preview-equity>
+            <div className="text-read text-fg-faint" data-preview-equity>
               {leaderEquityLine(preview.leader_equity)}
             </div>
           )}
-          <div className="text-2xs text-fg-faint" data-preview-stagger>
+          <div className="text-read text-fg-faint" data-preview-stagger>
             Copy Stagger: {staggerLine(stagger.value, stagger.enabled)}
           </div>
           <div className="overflow-x-auto border border-line">
@@ -127,7 +128,7 @@ export function CopyPreview(props: { draft: CopyDraft }) {
                       <span className={cx("chip py-0", VERDICT_TONE[row.verdict])}>{VERDICT_WORDS[row.verdict]}</span>
                     </td>
                     <td className="td whitespace-normal break-words align-top text-fg">{rowSummary(row, preview.fill.is_buy)}</td>
-                    <td className="td min-w-[220px] whitespace-normal break-words align-top font-sans text-2xs text-fg-dim" data-preview-why>
+                    <td className="td min-w-[220px] whitespace-normal break-words align-top font-sans text-read text-fg-dim" data-preview-why>
                       {rowReasons(row).map((line) => (
                         <div key={line}>{line}</div>
                       ))}

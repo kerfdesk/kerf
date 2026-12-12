@@ -64,6 +64,7 @@ pub mod shield;
 pub mod smart_router;
 pub mod stress;
 pub mod tilt;
+pub mod toptraders;
 pub mod tp_ladder;
 pub mod venue;
 pub mod xray;

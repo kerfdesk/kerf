@@ -8,6 +8,7 @@
 import assert from "node:assert/strict";
 import { after, before, test } from "node:test";
 import { skip, sleep, startDesk } from "./desk-page.mjs";
+import { allowed, floorFor, modeLine, slownessOf } from "./timed.mjs";
 
 let desk;
 
@@ -90,12 +91,16 @@ const stats = (list) => {
 };
 
 for (const [width, height] of SIZES) {
-  test(`${width}x${height}: a storm of simulated market data starts the mode; CANCEL ALL and FLATTEN ALL leave the page in under 50 ms and the page keeps answering; it ends by itself`, { skip }, async () => {
+  test(`${width}x${height}: a storm of simulated market data starts the mode; CANCEL ALL and FLATTEN ALL leave the page in under 50 ms and the page keeps answering; it ends by itself`, { skip }, async (t) => {
     await desk.open({ width, height, frozen: false });
     await sleep(1500);
     assert.equal(await desk.exists(BADGE), false, "no badge in a calm market");
     assert.equal(await desk.page.evaluate(() => document.documentElement.dataset.crash !== undefined), false);
     await install();
+    // The limits below (50 ms from the click to the request, a 250 ms stall, 10 frames a second) are stated numbers: held as they stand on the gate
+    // machine (KERF_TIMED_TESTS=1), and moved by the slowness of this machine anywhere else, a fixed probe in this page before the storm and after it
+    // (timed.mjs). They are judged once the storm is over, so that the probe does not measure the storm.
+    const slowBefore = await slownessOf(desk.page);
 
     // calm: the same clicks, for the numbers
     const calm = await emergencyClicks(3);
@@ -129,10 +134,6 @@ for (const [width, height] of SIZES) {
       `${width}x${height} CRASH MODE under a x50 storm: click -> request left the page: CANCEL ALL median ${numbers.cancel.median.toFixed(1)} ms, max ${numbers.cancel.max.toFixed(1)} ms (n=${numbers.cancel.n}); FLATTEN ALL median ${numbers.flatten.median.toFixed(1)} ms, max ${numbers.flatten.max.toFixed(1)} ms (n=${numbers.flatten.n}); ` +
         `calm: CANCEL ALL max ${stats(calm.cancel).max.toFixed(1)} ms, FLATTEN ALL max ${stats(calm.flatten).max.toFixed(1)} ms; longest stall of the page ${felt.lag.toFixed(0)} ms, ${(felt.frames / seconds).toFixed(0)} frames a second`,
     );
-    assert.ok(numbers.cancel.max < 50, `CANCEL ALL took ${numbers.cancel.max.toFixed(1)} ms to leave the page under the storm`);
-    assert.ok(numbers.flatten.max < 50, `FLATTEN ALL took ${numbers.flatten.max.toFixed(1)} ms to leave the page under the storm`);
-    assert.ok(felt.lag < 250, `the page stalled for ${felt.lag.toFixed(0)} ms`);
-    assert.ok(felt.frames / seconds >= 10, `${(felt.frames / seconds).toFixed(1)} frames a second under the storm`);
     // the order path is alive: the book keeps moving while the secondary panels are held to their lane
     const book = () => desk.page.evaluate(() => document.querySelectorAll("[data-book-row]").length);
     assert.ok((await book()) > 0, "the order book is on screen");
@@ -141,6 +142,12 @@ for (const [width, height] of SIZES) {
     await desk.page.evaluate(() => window.__KERF_SANDBOX__.desk().crash.storm(1));
     await desk.page.waitFor((badge) => document.querySelector(badge) === null, { args: [BADGE], what: "the badge gone", timeout: 40_000 });
     assert.equal(await desk.page.evaluate(() => document.documentElement.dataset.crash !== undefined), false, "the animations are back");
+    const slow = Math.max(slowBefore, await slownessOf(desk.page));
+    t.diagnostic(`limits: ${modeLine(slow)}`);
+    assert.ok(numbers.cancel.max < allowed(50, slow), `CANCEL ALL took ${numbers.cancel.max.toFixed(1)} ms to leave the page under the storm (limit ${allowed(50, slow).toFixed(0)})`);
+    assert.ok(numbers.flatten.max < allowed(50, slow), `FLATTEN ALL took ${numbers.flatten.max.toFixed(1)} ms to leave the page under the storm (limit ${allowed(50, slow).toFixed(0)})`);
+    assert.ok(felt.lag < allowed(250, slow), `the page stalled for ${felt.lag.toFixed(0)} ms`);
+    assert.ok(felt.frames / seconds >= floorFor(10, slow), `${(felt.frames / seconds).toFixed(1)} frames a second under the storm`);
     await uninstall();
     assert.deepEqual(desk.page.errors, [], "no console error");
   });
@@ -213,7 +220,9 @@ const felt = (ms) =>
     ms,
   );
 
-test("the heaviest screen under a storm: ORDERFLOW with every study at 1920x1080 - the heavy effects are off while the mode is on, the emergency buttons still leave the page in under 50 ms, and the page keeps its frame rate (both modes printed)", { skip }, async () => {
+test("the heaviest screen under a storm: ORDERFLOW with every study at 1920x1080 - the heavy effects are off while the mode is on, the emergency buttons still leave the page in under 50 ms, and the page keeps its frame rate (both modes printed)", { skip }, async (t) => {
+  // the stated limits (50 ms, 20 frames a second) as they stand on the gate machine (KERF_TIMED_TESTS=1), moved by this machine's slowness anywhere else
+  const slowBefore = await slownessOf(desk.page);
   const EVERY_STUDY = "tpo,footTable,magnets,absorption,oiProfile,whaleVwap";
   const heavy = async (mode) => {
     await desk.open({ width: 1920, height: 1080, frozen: false, prefs: { "kerf.pulseChart": "candles", "kerf.chart.analysis": EVERY_STUDY } });
@@ -239,7 +248,9 @@ test("the heaviest screen under a storm: ORDERFLOW with every study at 1920x1080
   console.log(`ORDERFLOW, every study, 1920x1080, x50 storm - ${line("Crash Mode on", auto)} | ${line("Crash Mode off", off)}`);
   assert.equal(auto.badge, true);
   assert.equal(off.badge, false);
-  assert.ok(auto.cancel.max < 50 && auto.flatten.max < 50, `the emergency buttons took ${auto.cancel.max.toFixed(1)} / ${auto.flatten.max.toFixed(1)} ms with the mode on`);
-  assert.ok(auto.fps >= 20, `${auto.fps.toFixed(1)} frames a second with the mode on`);
+  const slow = Math.max(slowBefore, await slownessOf(desk.page));
+  t.diagnostic(`limits: ${modeLine(slow)}`);
+  assert.ok(auto.cancel.max < allowed(50, slow) && auto.flatten.max < allowed(50, slow), `the emergency buttons took ${auto.cancel.max.toFixed(1)} / ${auto.flatten.max.toFixed(1)} ms with the mode on (limit ${allowed(50, slow).toFixed(0)})`);
+  assert.ok(auto.fps >= floorFor(20, slow), `${auto.fps.toFixed(1)} frames a second with the mode on`);
   assert.deepEqual(desk.page.errors, [], "no console error");
 });

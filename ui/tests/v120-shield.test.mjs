@@ -20,7 +20,7 @@ const CONNECTING = { venue: "Binance", coin: "ETH", state: "connecting", host: n
 
 /** the object of a core, for each state */
 const VIEWS = {
-  no_feeds: { state: "no_feeds", label: "Shield NO FEEDS", reason: "The read-only market feeds are off: no Anti-Snipe rule can read a leading venue.", rules_on: 0, rules_armed: 0, paused_by: null, degraded: null, leaders: [] },
+  no_feeds: { state: "no_feeds", label: "Shield BOOK ONLY", reason: "The read-only market feeds are off: no Anti-Snipe rule can read a leading venue.", rules_on: 0, rules_armed: 0, paused_by: null, degraded: null, leaders: [] },
   off: { state: "off", label: "Shield OFF", reason: "The feeds are on, but no Anti-Snipe rule is switched on.", rules_on: 0, rules_armed: 0, paused_by: null, degraded: null, leaders: [] },
   paused: { state: "paused", label: "Shield PAUSED", reason: "The rules are paused.", rules_on: 2, rules_armed: 2, paused_by: "CANCEL ALL", degraded: null, leaders: [BINANCE, COINBASE] },
   dry: { state: "dry", label: "Shield DRY (alerts only)", reason: "Watching, but no enabled rule is armed for a live desk: on a live desk they only alert.", rules_on: 1, rules_armed: 0, paused_by: null, degraded: null, leaders: [BINANCE] },
@@ -32,7 +32,7 @@ const VIEWS = {
 // ---- 1. the mapper ----
 
 test("the six states and both DEGRADED labels: the chip's words are the core's, verbatim", () => {
-  const labels = { no_feeds: "Shield NO FEEDS", off: "Shield OFF", paused: "Shield PAUSED", dry: "Shield DRY (alerts only)", degraded_fallback: "Shield DEGRADED (fallback)", degraded_down: "Shield DEGRADED (feed down)", on: "Shield ON" };
+  const labels = { no_feeds: "Shield BOOK ONLY", off: "Shield OFF", paused: "Shield PAUSED", dry: "Shield DRY (alerts only)", degraded_fallback: "Shield DEGRADED (fallback)", degraded_down: "Shield DEGRADED (feed down)", on: "Shield ON" };
   for (const [name, view] of Object.entries(VIEWS)) {
     const status = shieldStatusFromCore(view);
     assert.equal(status.label, labels[name], name);
@@ -43,7 +43,7 @@ test("the six states and both DEGRADED labels: the chip's words are the core's, 
   assert.equal(shieldStatusFromCore({ ...VIEWS.dry, label: "Shield DRY, whatever the core says" }).label, "Shield DRY, whatever the core says");
 });
 
-test("the tones: ON green, PAUSED amber with its own red edge, DRY and DEGRADED amber, OFF and NO FEEDS grey; green only for ON", () => {
+test("the tones: ON green, PAUSED amber with its own red edge, DRY and DEGRADED amber, OFF and BOOK ONLY grey; green only for ON", () => {
   const tone = (name) => shieldStatusFromCore(VIEWS[name]).tone;
   assert.equal(tone("on"), "green");
   assert.equal(tone("paused"), "paused", "paused is not dry: it has a tone of its own");
@@ -107,20 +107,20 @@ test("state.shield first, then rules.shield; an older core (neither) gets the v1
   assert.equal(shieldStatusNow(undefined, rulesView, facts()).label, "Shield ON", "else rules.shield");
   assert.equal(shieldStatusNow(null, undefined, facts()).source, "page");
   // the page's own computation: no feeds, nothing on, a preset on but not armed
-  assert.equal(shieldStatusNow(undefined, undefined, facts([], false)).label, "Shield NO FEEDS");
+  assert.equal(shieldStatusNow(undefined, undefined, facts([], false)).label, "Shield BOOK ONLY");
   assert.equal(shieldStatusNow(undefined, undefined, facts([])).label, "Shield OFF");
   const dry = { name: SNIPE_PRESETS[0].name, enabled: true, live: false };
   assert.equal(shieldStatusNow(undefined, undefined, facts([dry])).label, "Shield DRY (alerts only)");
   assert.equal(shieldStatusNow(undefined, undefined, facts([{ ...dry, live: true }])).label, "Shield ON");
   // the core's object is never mixed with the page's: with it, the page's facts do not matter
   assert.equal(shieldStatusNow(VIEWS.dry, undefined, facts([{ ...dry, live: true }])).label, "Shield DRY (alerts only)");
-  assert.equal(shieldStatusNow(VIEWS.no_feeds, undefined, facts([{ ...dry, live: true }], true)).label, "Shield NO FEEDS");
+  assert.equal(shieldStatusNow(VIEWS.no_feeds, undefined, facts([{ ...dry, live: true }], true)).label, "Shield BOOK ONLY");
 });
 
 test("an object the page cannot print (no state, an unknown state, no words) counts as none: the old computation stands in, nothing throws", () => {
   for (const junk of [null, undefined, {}, "on", 7, { state: "on" }, { label: "Shield ON" }, { state: "maybe", label: "Shield MAYBE" }, { state: "on", label: "" }, { state: "on", label: 3 }]) {
     assert.equal(isShieldView(junk), false, JSON.stringify(junk));
-    assert.equal(shieldStatusNow(junk, junk, facts([], false)).label, "Shield NO FEEDS", JSON.stringify(junk));
+    assert.equal(shieldStatusNow(junk, junk, facts([], false)).label, "Shield BOOK ONLY", JSON.stringify(junk));
   }
   assert.equal(isShieldView(VIEWS.on), true);
   // a junk state.shield does not hide a good rules.shield

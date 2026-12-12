@@ -101,7 +101,7 @@ test("the defaults are the table of v1.2.0, exactly, and nothing else of the cat
   assert.equal(defaults.palette, "Ctrl+K");
   assert.equal(defaults.hotkey_help, "?");
   assert.equal(defaults.open_setup, "Ctrl+,");
-  assert.equal(ACTIONS.length, 66, "no action was added or taken away");
+  assert.equal(ACTIONS.length, 69, "no action was added or taken away: the two keys of an agent's proposal and the share mode key (v1.2.3) are the only new ones");
 });
 
 test("invariants: no default holds Alt and Shift together, no action that sends has a default on a digit, every key is unique and passes the editor's own checks", () => {

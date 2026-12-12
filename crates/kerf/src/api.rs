@@ -142,6 +142,8 @@ pub struct AppState {
     folder_opener: fn(&std::path::Path) -> Result<(), String>,
     /// The switch of the reference feeds (`api_reference.rs`).
     pub reference: reference_api::ReferenceSwitch,
+    /// The switch of Top traders, the leaderboard host's gate (`api_top_traders.rs`).
+    pub top_traders: top_traders_api::TopTradersSwitch,
     /// The pages connected to this desk, and the one that controls it.
     pub ui_sessions: UiSessions,
 }
@@ -174,6 +176,8 @@ const CONTROLLER_ONLY: &[&str] = &[
     "/api/copy/start",
     "/api/copy/config",
     "/api/script/run",
+    // a strategy starts trading (or, in Propose mode, asking): stopping one is a cancel and stays open
+    "/api/script/strategy/start",
     "/api/rules/save",
     "/api/rules/enable",
     "/api/alerts",
@@ -302,6 +306,8 @@ impl AppState {
         addr: SocketAddr,
     ) -> Self {
         let mcp = crate::mcp::McpRuntime::open(&cfg.dir());
+        // the kill switches hold the proposal bus of a desk where an agent may propose
+        mcp.attach(ext.flags.clone());
         AppState {
             mcp,
             cfg: RwLock::new(cfg),
@@ -322,6 +328,7 @@ impl AppState {
             opener: crate::app::open_in_browser,
             folder_opener: crate::app::open_folder,
             reference: reference_api::ReferenceSwitch::process(),
+            top_traders: top_traders_api::TopTradersSwitch::process(),
             ui_sessions: UiSessions::default(),
         }
     }
@@ -501,6 +508,12 @@ pub fn router(state: Shared) -> Router {
         .route("/api/xray/watch", post(xray_watch))
         .route("/api/xray/dossier", post(xray_dossier))
         .route("/api/xray/alert-next", post(xray_alert_next))
+        .route("/api/top-traders", get(top_traders_api::view_get))
+        .route("/api/top-traders/config", post(top_traders_api::config_set))
+        .route(
+            "/api/top-traders/switch",
+            get(top_traders_api::switch_get).post(top_traders_api::switch_set),
+        )
         .route("/api/positions/chase-exit", post(position_chase_exit))
         .route("/api/order/market", post(order_market))
         .route("/api/orders/cancel-last", post(order_cancel_last))
@@ -556,7 +569,8 @@ pub fn router(state: Shared) -> Router {
         .route("/api/pairs/stats", post(pair_stats))
         .route("/api/positions/bulk", post(positions_bulk))
         .route("/api/positions/stress", post(positions_stress))
-        .route("/api/record/status", get(record_status))
+        .route("/api/record/status", get(record_api::status))
+        .route("/api/record/size", post(record_api::set_size))
         .route("/api/alerts", post(alert_add))
         .route("/api/alerts/remove", post(alert_remove))
         .route("/api/record/trades", get(record_trades))
@@ -637,6 +651,28 @@ pub fn router(state: Shared) -> Router {
         .route("/api/analytics", get(analytics))
         .route("/api/analytics/tca", get(tca_api::tca))
         .route("/api/analytics.csv", get(analytics_csv))
+        .route("/api/proposals", get(proposals_api::view))
+        .route("/api/proposals/settings", post(proposals_api::settings))
+        .route("/api/proposals/scorecard", get(proposals_api::scorecard))
+        .route("/api/proposals/:id/confirm", post(proposals_api::confirm))
+        .route("/api/proposals/:id/reject", post(proposals_api::reject))
+        .route("/api/look-proposals/:id", get(proposals_api::look_read))
+        .route(
+            "/api/look-proposals/:id/apply",
+            post(proposals_api::look_apply),
+        )
+        .route(
+            "/api/look-proposals/:id/undo",
+            post(proposals_api::look_undo),
+        )
+        .route(
+            "/api/theme",
+            get(theme_api::view)
+                .post(theme_api::save)
+                .delete(theme_api::reset)
+                .layer(theme_api::body_limit()),
+        )
+        .route("/api/theme/background", get(theme_api::background))
         .merge(crate::ext_api::ui_router())
         .merge(crate::ext_api::hook_router())
         .merge(crate::mcp::router())
@@ -2066,27 +2102,6 @@ async fn alert_remove(State(state): State<Shared>, Json(body): Json<IdBody>) -> 
     ask(&state, ApiRequest::AlertRemove { id: body.id }).await
 }
 
-async fn record_status(State(state): State<Shared>) -> Response {
-    let info = state
-        .core
-        .read()
-        .await
-        .request(ApiRequest::RecordInfo)
-        .await;
-    let info = match info {
-        Ok(info) => info,
-        Err(error) => return reply(Err(error)),
-    };
-    let dir = std::path::PathBuf::from(info["dir"].as_str().unwrap_or_default());
-    let markets = tokio::task::spawn_blocking(move || crate::recorder::recorded_markets(&dir))
-        .await
-        .map_err(|e| e.to_string())
-        .and_then(|read| read.map_err(|e| e.to_string()));
-    let mut answer = info;
-    answer["markets"] = json!(markets.unwrap_or_default());
-    reply(Ok(answer))
-}
-
 /// `?coin=&from=&to=&limit=&step=`: times in ms (default the last 24 hours), `step` the books'
 /// spacing in ms.
 #[derive(Deserialize)]
@@ -3314,8 +3329,9 @@ struct SessionBody {
     expect_network: Option<Network>,
 }
 
-/// The header's network and mode switches. A network chosen here is remembered for the next
-/// start (see `Config::start_network`).
+/// The header's network and mode switches. A network chosen here holds for this session; it is
+/// also kept on file, and a LIVE start without `--network` is refused when it disagrees with
+/// kerf.toml (see `Config::live_start_network`). A PAPER start does not follow it.
 async fn session(State(state): State<Shared>, Json(body): Json<SessionBody>) -> Response {
     let (current, current_mode) = {
         let core = state.core.read().await;
@@ -3550,9 +3566,9 @@ async fn config_open_folder(State(state): State<Shared>) -> Response {
     reply((state.folder_opener)(&shown).map(|()| json!({ "path": shown.display().to_string() })))
 }
 
-/// Saves the network just chosen in the header for the next start and tells the running core
-/// what is on file now (it started from the config as it was). Answers what the next start will
-/// use, and why the save failed if it did.
+/// Saves the network just chosen in the header (the LIVE start checks it; a PAPER start does not
+/// follow it) and tells the running core what is on file now (it started from the config as it
+/// was). Answers what is on file, and why the save failed if it did.
 async fn remember_network(
     state: &Shared,
     core: &CoreHandle,
@@ -4062,7 +4078,29 @@ pub(crate) fn offline_state(cfg: Config, addr: SocketAddr) -> Shared {
     let ext = crate::ext_api::ExtRuntime::new(&cfg);
     let core = crate::core::spawn_offline(ext.link());
     let (ui, _) = tokio::sync::broadcast::channel(UI_CHANNEL_CAPACITY);
-    let mut state = AppState::new(cfg, core, ui, ext, addr);
+    offline_desk(AppState::new(cfg, core, ui, ext, addr))
+}
+
+/// `offline_state` whose core knows the config folder (`cfg.path`): what a route that writes next to
+/// the config (the theme, the layouts, the proposals' own files) is tested with, in a folder of the
+/// test's own and not in the folder the tests run in.
+#[cfg(test)]
+pub(crate) fn offline_state_in(cfg: Config, addr: SocketAddr) -> Shared {
+    let ext = crate::ext_api::ExtRuntime::new(&cfg);
+    let (ui, _) = tokio::sync::broadcast::channel(UI_CHANNEL_CAPACITY);
+    let core = crate::core::spawn_offline_as(
+        cfg.clone(),
+        Network::Testnet,
+        ExecMode::Paper,
+        ui.clone(),
+        ext.link(),
+    )
+    .expect("an offline core");
+    offline_desk(AppState::new(cfg, core, ui, ext, addr))
+}
+
+#[cfg(test)]
+fn offline_desk(mut state: AppState) -> Shared {
     // a switch of account, network or mode starts another offline core, never a real one
     state.spawn_core = crate::core::spawn_offline_as;
     // nothing opens a browser in a test
@@ -4091,10 +4129,20 @@ pub(crate) static OPENED: std::sync::Mutex<Vec<String>> = std::sync::Mutex::new(
 mod crash_api;
 #[path = "api_l2.rs"]
 mod l2_api;
+#[path = "api_proposals.rs"]
+mod proposals_api;
+#[path = "api_record.rs"]
+mod record_api;
 #[path = "api_reference.rs"]
 mod reference_api;
+#[path = "api_reload.rs"]
+pub(crate) mod reload_api;
 #[path = "api_tca.rs"]
 mod tca_api;
+#[path = "api_theme.rs"]
+mod theme_api;
+#[path = "api_top_traders.rs"]
+mod top_traders_api;
 
 #[cfg(test)]
 #[path = "api_r3_tests.rs"]
@@ -4284,8 +4332,14 @@ mod tests {
     /// sandbox allows are evaluating at once (each runs on the blocking pool until its operation
     /// budget ends it, seconds in a debug build) while CANCEL ALL is pressed: the core answers at
     /// once, with every script still running.
+    ///
+    /// The 250 ms is held as it stands where timing can be trusted (`KERF_TIMED_TESTS=1`, the gate
+    /// machine) and times the slowness of the machine anywhere else (`test_timing::Calibration`);
+    /// what holds on every machine is that the answer comes while a script still runs, which a
+    /// press that waited for the scripts could not manage.
     #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
     async fn cancel_all_does_not_wait_for_running_scripts() {
+        let machine = crate::test_timing::Calibration::begin();
         let state = offline_state(Config::default(), "127.0.0.1:8787".parse().unwrap());
         let bars = kerf_script::Bars::from_closes(&vec![100.0; kerf_script::MAX_BARS]);
         let mut heavy = String::from("let a0 = close\n");
@@ -4317,8 +4371,8 @@ mod tests {
             slowest = slowest.max(took);
             assert!(answer.is_ok(), "{answer:?}");
             assert!(
-                took < std::time::Duration::from_millis(250),
-                "CANCEL ALL took {took:?} beside the scripts"
+                scripts.iter().any(|s| !s.is_finished()),
+                "CANCEL ALL was answered after every script had ended: the test proved nothing"
             );
         }
         let still_running = scripts.iter().filter(|s| !s.is_finished()).count();
@@ -4326,6 +4380,13 @@ mod tests {
         assert!(
             still_running > 0,
             "the scripts were over before the press: the test proved nothing"
+        );
+        // (judged once the presses are over: the probe of the machine's speed is work of its own, and
+        // the scripts must still be running at every press)
+        machine.within(
+            "CANCEL ALL beside the scripts, the slowest of five",
+            slowest,
+            std::time::Duration::from_millis(250),
         );
         for script in scripts {
             let out = script.await.unwrap();
@@ -4982,8 +5043,8 @@ mod tests {
             .contains("only approveAgent"));
     }
 
-    /// The network picked in the header is on file at once, kerf.toml created if need be, and the
-    /// running core is told what the next start will use.
+    /// The network picked in the header is on file at once (kerf.toml is left alone), and the
+    /// running core is told what is on file.
     #[tokio::test]
     async fn header_network_choice_is_saved() {
         let state = offline_state(temp_config("remember"), "127.0.0.1:8787".parse().unwrap());
@@ -4995,9 +5056,9 @@ mod tests {
         let on_file = Config::load(&path).unwrap();
         assert_eq!(on_file.last_network, Some(Network::Testnet));
         assert_eq!(
-            on_file.start_network(None, true, false),
-            Network::Testnet,
-            "a double click comes back on testnet"
+            on_file.start_network(None, false),
+            Network::Mainnet,
+            "a paper start does not follow the header's choice: mainnet data"
         );
         let told = core
             .request(ApiRequest::NetworkSaved(remembered))
@@ -5038,7 +5099,7 @@ mod tests {
                 }
             }
         };
-        tokio::time::timeout(std::time::Duration::from_secs(10), wait)
+        tokio::time::timeout(crate::test_timing::fuse_secs(10), wait)
             .await
             .expect("no such hello within 10 s")
     }
@@ -5478,10 +5539,9 @@ mod tests {
         let hello = next_hello(&mut feed, |h| h["network_saved"] == "testnet").await;
         assert_eq!(hello["network"], "testnet");
         assert_eq!(
-            Config::load(&path)
-                .unwrap()
-                .start_network(None, true, false),
-            Network::Testnet
+            Config::load(&path).unwrap().start_network(None, false),
+            Network::Mainnet,
+            "the choice is on file, but a paper start does not follow it"
         );
         // A mode change alone leaves the remembered network alone.
         let (status, _) = post_json(&state, "/api/session", json!({ "exec_mode": "paper" })).await;
@@ -5685,7 +5745,7 @@ mod tests {
         );
         let mut listener = ui.subscribe();
         let _ = state.core.read().await.request(ApiRequest::Resync).await;
-        let pushed = tokio::time::timeout(std::time::Duration::from_secs(2), listener.recv()).await;
+        let pushed = tokio::time::timeout(crate::test_timing::fuse_secs(2), listener.recv()).await;
         assert!(
             matches!(pushed, Ok(Ok(_))),
             "the old core went silent after a failed switch"
@@ -5978,7 +6038,7 @@ mod tests {
             "Shift+B"
         );
         let pushed = loop {
-            let text = tokio::time::timeout(std::time::Duration::from_secs(2), window.recv())
+            let text = tokio::time::timeout(crate::test_timing::fuse_secs(2), window.recv())
                 .await
                 .expect("the windows are told")
                 .unwrap();
@@ -6544,5 +6604,142 @@ mod tests {
         assert_eq!(status, StatusCode::BAD_REQUEST, "{run}");
         assert!(!run["error"].as_str().unwrap_or_default().is_empty());
         let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// A strategy started in Propose mode is checked before anything is read: what a proposal cannot
+    /// be is refused with the reason, a mode that does not exist is refused, and a body with no mode
+    /// is what it always was (it reaches the same check as before).
+    #[tokio::test]
+    async fn a_strategy_that_proposes_is_checked_before_anything_is_read() {
+        let cfg = temp_config("strategy-mode");
+        let dir = cfg.dir();
+        let state = offline_state(cfg, "127.0.0.1:8787".parse().unwrap());
+        let body = |mode: Option<&str>, entry: &str, exit: &str| {
+            let mut body = json!({ "name": "x", "source": "enter_long(close > 0)", "coin": "BTC",
+                "interval": "1m", "entry": entry, "exit": exit });
+            if let Some(mode) = mode {
+                body["mode"] = json!(mode);
+            }
+            body
+        };
+        let start = "/api/script/strategy/start";
+        // an IOC entry and a FLATTEN exit cannot be proposals: the reason names what to pick
+        let (status, refused) =
+            post_json(&state, start, body(Some("propose"), "ioc", "chase_close")).await;
+        assert_eq!(status, StatusCode::BAD_REQUEST, "{refused}");
+        let words = refused["error"].as_str().unwrap();
+        assert!(
+            words.contains("Smart Maker") && words.contains("Trade mode"),
+            "{words}"
+        );
+        let (status, refused) = post_json(
+            &state,
+            start,
+            body(Some("propose"), "smart_maker", "flatten"),
+        )
+        .await;
+        assert_eq!(status, StatusCode::BAD_REQUEST, "{refused}");
+        let words = refused["error"].as_str().unwrap();
+        assert!(
+            words.contains("FLATTEN") && words.contains("Chase Exit"),
+            "{words}"
+        );
+        // a mode that does not exist is not guessed
+        let (status, _) = post_json(
+            &state,
+            start,
+            body(Some("autopilot"), "smart_maker", "chase_close"),
+        )
+        .await;
+        assert!(status.is_client_error(), "{status}");
+        // Propose with the modes a proposal can be, and Trade (named or not), reach the next check:
+        // the three limits, which this body leaves out
+        for mode in [Some("propose"), Some("trade"), None] {
+            let (status, refused) =
+                post_json(&state, start, body(mode, "smart_maker", "chase_close")).await;
+            assert_eq!(status, StatusCode::BAD_REQUEST, "{mode:?}: {refused}");
+            assert!(
+                refused["error"].as_str().unwrap().contains("three limits"),
+                "{mode:?}: {refused}"
+            );
+        }
+        // an IOC entry in Trade mode is what it always was: not refused for its mode
+        let (_, trade) = post_json(&state, start, body(Some("trade"), "ioc", "flatten")).await;
+        assert!(
+            trade["error"].as_str().unwrap().contains("three limits"),
+            "{trade}"
+        );
+        let (_, strategies) = get_json(&state, "/api/script/strategies").await;
+        assert!(strategies["data"]["strategies"]
+            .as_array()
+            .unwrap()
+            .is_empty());
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// A window that does not control the desk cannot start a strategy, in either mode (a strategy
+    /// that trades places orders; one that proposes fills the page's queue with them), and gets the
+    /// standard refusal before anything is read. Stopping one stays open to every window.
+    #[tokio::test]
+    async fn a_view_only_window_cannot_start_a_strategy_in_either_mode() {
+        let state = offline_state(Config::default(), "127.0.0.1:8787".parse().unwrap());
+        let cookie = state.session.cookie_header();
+        let post = |path: &'static str, connection: u64, body: Value| {
+            let (state, cookie) = (state.clone(), cookie.clone());
+            async move {
+                let response = router(state)
+                    .oneshot(
+                        Request::builder()
+                            .method("POST")
+                            .uri(path)
+                            .header(HOST, "127.0.0.1:8787")
+                            .header(COOKIE, cookie)
+                            .header(CONTENT_TYPE, "application/json")
+                            .header(CONNECTION_HEADER, connection.to_string())
+                            .body(Body::from(body.to_string()))
+                            .unwrap(),
+                    )
+                    .await
+                    .unwrap();
+                let status = response.status();
+                let bytes = axum::body::to_bytes(response.into_body(), 1 << 16)
+                    .await
+                    .unwrap();
+                (status, String::from_utf8_lossy(&bytes).to_string())
+            }
+        };
+        state.ui_sessions.opened(7);
+        state.ui_sessions.opened(9);
+        assert!(state.ui_sessions.is_view_only(9) && !state.ui_sessions.is_view_only(7));
+        let start = "/api/script/strategy/start";
+        assert!(CONTROLLER_ONLY.contains(&start));
+        let body = |mode: Option<&str>| {
+            let mut body = json!({ "name": "x", "source": "enter_long(close > 0)", "coin": "BTC",
+                "interval": "1m", "entry": "smart_maker", "exit": "chase_close",
+                "limits": { "max_notional_usd": 100, "max_trades_per_hour": 4, "kill_on_drawdown_usd": 5 } });
+            if let Some(mode) = mode {
+                body["mode"] = json!(mode);
+            }
+            body
+        };
+        for mode in [None, Some("trade"), Some("propose")] {
+            let (status, text) = post(start, 9, body(mode)).await;
+            assert_eq!(status, StatusCode::CONFLICT, "{mode:?}: {text}");
+            assert!(
+                text.contains(VIEW_ONLY) && text.contains("Take Control Here"),
+                "{mode:?}: {text}"
+            );
+            // the controller is not refused for its window: the strategy's own checks answer
+            let (status, text) = post(start, 7, body(mode)).await;
+            assert_ne!(status, StatusCode::CONFLICT, "{mode:?}: {text}");
+        }
+        // nothing was started by the refused ones, and stopping stays open to the window
+        let (status, text) = post("/api/script/strategy/stop", 9, json!({ "id": 1 })).await;
+        assert_ne!(status, StatusCode::CONFLICT, "{text}");
+        let (_, strategies) = get_json(&state, "/api/script/strategies").await;
+        assert!(strategies["data"]["strategies"]
+            .as_array()
+            .unwrap()
+            .is_empty());
     }
 }

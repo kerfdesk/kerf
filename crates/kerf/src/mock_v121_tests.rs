@@ -12,7 +12,7 @@
 use super::mock_chaos_tests::{
     critical_alerts, d, desk_on, flatten_state, ready, shown_position, stop, until,
 };
-use super::mock_exchange_tests::LiveDesk;
+use super::mock_exchange_tests::{wait_for, LiveDesk};
 use super::*;
 use crate::mock_exchange::{MockExchange, HIP3_DEX, HIP3_STANDARD_COIN, MORE_DEXES};
 
@@ -261,12 +261,31 @@ fn listed(markets: &Value, coin: &str) -> bool {
 /// answer names them, and a second request finds nothing new.
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn refresh_markets_finds_a_listing_made_after_the_start() {
-    let (mock, desk) = desk_on(&["ETH"]).await;
     let all_markets = || ApiRequest::ExtMarkets {
         coin: None,
         class: hl_engines::radar::RadarClass::All,
         kind: MarketsKind::All,
     };
+    // Not [`desk_on`]: its readiness probe is a carry preview, and since 1.2.3 a carry preview
+    // reads the account's leverage on the perp (`activeAssetData`, 20 of weight a read). This
+    // test sends two discoveries (100 and 140) inside the start's own minute, and both have to
+    // fit under the soft ceiling of the request meter (800): with the preview's reads the second
+    // stood at 797 to 801, one account poll deciding it. Without them it stands 40 lower.
+    let user = Wallet::random().address();
+    let agent = Wallet::random();
+    let mock = MockExchange::start(&user.to_hex(), &agent.address().to_hex()).await;
+    let desk = LiveDesk::start(&mock, user, agent);
+    {
+        let (handle, exchange) = (&desk.handle, &mock);
+        wait_for("the markets and the account's role", || async move {
+            let markets = handle.request(all_markets()).await.ok()?;
+            let known = markets["markets"].as_array().map_or(0, Vec::len);
+            (known > 0 && exchange.coverage().info.contains_key("userRole")).then_some(())
+        })
+        .await;
+    }
+    desk.state_where("the start-up check", |s| s["startup"]["clean"].is_boolean())
+        .await;
     let before = desk.handle.request(all_markets()).await.unwrap();
     let known = before["markets"].as_array().map_or(0, Vec::len);
     assert!(

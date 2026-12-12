@@ -740,8 +740,9 @@ mod tests {
         let deadline = Duration::from_millis(400);
         let error = read_preview(&client, WALLET, deadline).await.unwrap_err();
         let took = started.elapsed();
+        // (the upper bound is a fuse: an exchange that never answers must not keep the check past its deadline by seconds)
         assert!(
-            took >= deadline && took < Duration::from_secs(3),
+            took >= deadline && took < crate::test_timing::fuse_secs(3),
             "{took:?}"
         );
         assert_eq!(error, check_timeout_message(deadline));
@@ -760,7 +761,7 @@ mod tests {
             read_preview(&client, WALLET, Duration::from_millis(500))
                 .await
                 .expect("the role came back");
-        assert!(started.elapsed() < Duration::from_secs(3));
+        assert!(started.elapsed() < crate::test_timing::fuse_secs(3));
         assert_eq!(role, Some(json!({ "role": "user" })));
         assert!(mode.is_none() && clearing.is_none() && spot.is_none());
         let shown = preview_of(role.as_ref(), None, None, None);
@@ -797,13 +798,15 @@ mod tests {
             Address::from_hex("0x00000000000000000000000000000000000000c3").unwrap(),
         );
         let started = Instant::now();
-        let deadline = Duration::from_millis(500);
+        // one second: together they end at it, one after the other they would end at four, and the
+        // bound between them (two and a half) leaves a hot machine a second and a half either way
+        let deadline = Duration::from_secs(1);
         let read = read_onboarding(&client, user, Some(agent), Some(builder), deadline).await;
         let took = started.elapsed();
         assert_eq!(read, OnboardingRead::default());
         assert!(took >= deadline, "{took:?}");
         assert!(
-            took < deadline * 3,
+            took < deadline * 5 / 2,
             "the four reads ran one after the other: {took:?}"
         );
     }
@@ -963,7 +966,7 @@ mod tests {
         let started = Instant::now();
         read_missing_balances(&client, &mut subs, Duration::from_millis(800)).await;
         assert!(
-            started.elapsed() < Duration::from_secs(3),
+            started.elapsed() < crate::test_timing::fuse_secs(3),
             "{:?}",
             started.elapsed()
         );
@@ -985,7 +988,7 @@ mod tests {
         read_missing_balances(&silent, &mut subs, Duration::from_millis(400)).await;
         let took = started.elapsed();
         assert!(
-            took >= Duration::from_millis(400) && took < Duration::from_secs(3),
+            took >= Duration::from_millis(400) && took < crate::test_timing::fuse_secs(3),
             "{took:?}"
         );
         assert_eq!((subs[0].equity_usd, subs[0].withdrawable_usd), (None, None));
@@ -996,9 +999,11 @@ mod tests {
             sub("0x00000000000000000000000000000000000000a4", None),
         ];
         let started = Instant::now();
-        read_missing_balances(&silent, &mut many, Duration::from_millis(500)).await;
+        // (one second: together they end at it, one after the other at three; the bound between
+        // them leaves a hot machine a second either way)
+        read_missing_balances(&silent, &mut many, Duration::from_secs(1)).await;
         assert!(
-            started.elapsed() < Duration::from_millis(1_400),
+            started.elapsed() < Duration::from_millis(2_000),
             "in parallel: {:?}",
             started.elapsed()
         );

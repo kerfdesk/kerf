@@ -29,11 +29,12 @@ import {
 } from "../replaySession";
 import { get } from "../store";
 import type { RecordTrades } from "../types";
+import { Check } from "./Check";
 import { Choice } from "./ReplayBar";
-import { ErrorLine } from "./ui";
+import { ErrorLine, useAmountField } from "./ui";
 
-const fieldClass = "field px-1.5 py-0.5 text-2xs";
-const smallButton = "btn px-1.5 py-0.5";
+const fieldClass = "field field-sm px-1.5 text-read";
+const smallButton = "btn btn-sm px-1.5";
 
 function Stat(props: { label: string; value: string; tone?: number; title?: string }) {
   const tone = props.tone == null || Math.round(props.tone * 100) === 0 ? "text-fg" : props.tone > 0 ? "text-bid" : "text-ask";
@@ -60,14 +61,23 @@ function Section(props: { title: string; hint?: string; children: ReactNode; cla
 /** A price typed as text while it has the focus (so "2." stays), the number otherwise. */
 function PxField(props: { value: number; onValue: (value: number) => void; label: string; invalid?: boolean }) {
   const [text, setText] = useState<string | null>(null);
+  // the price of an order of the replay's account: dots in share mode while the field is not being typed in
+  const hide = useAmountField(text ?? String(props.value));
   return (
     <input
       className={cx(fieldClass, "w-[88px]", props.invalid && "field-bad")}
       inputMode="decimal"
       aria-label={props.label}
       value={text ?? String(props.value)}
-      onFocus={() => setText(String(props.value))}
-      onBlur={() => setText(null)}
+      {...hide}
+      onFocus={(event) => {
+        hide.onFocus?.(event);
+        setText(String(props.value));
+      }}
+      onBlur={(event) => {
+        hide.onBlur?.(event);
+        setText(null);
+      }}
       onChange={(event) => {
         setText(event.target.value);
         const value = Number(event.target.value);
@@ -127,7 +137,7 @@ function Book(props: { session: ReplaySession; account: PaperAccount }) {
               {order.kind === "limit" && order.px != null ? ` limit ${order.size} at ${fmt(order.px)}` : ` market ${order.size}`}
               {order.reduceOnly ? " reduce only" : ""}
               {order.exits ? ` · SL ${order.exits.stop != null ? fmt(order.exits.stop) : "none"} · ${order.exits.rungs.length} TP` : ""}
-              <button type="button" className="btn btn-ghost px-1 py-0" aria-label={`Cancel the ${order.side} order`} title="Cancel the order" onClick={() => cancelPaperOrder(session.slot, order.id)}>
+              <button type="button" className="btn btn-sm btn-ghost px-1" aria-label={`Cancel the ${order.side} order`} title="Cancel the order" onClick={() => cancelPaperOrder(session.slot, order.id)}>
                 x
               </button>
             </span>
@@ -143,7 +153,7 @@ function Book(props: { session: ReplaySession; account: PaperAccount }) {
         {fills.length === 0 ? (
           <span className="text-fg-faint">No trades yet. A market order fills at the open of the next bar, a limit order when a bar trades through it.</span>
         ) : (
-          <table className="text-2xs">
+          <table className="text-read">
             <thead>
               <tr className="text-left text-fg-faint">
                 <th className="pr-5 font-medium">Bar (UTC)</th>
@@ -242,6 +252,10 @@ function BarTape(props: { session: ReplaySession }) {
 
 export function ReplayPaper(props: { session: ReplaySession }) {
   const { session } = props;
+  // the balance and the order size are amounts of the person's: dots in share mode while the field is not being typed in
+  const balanceField = useAmountField(session.balanceText ?? "");
+  const sizeField = useAmountField(session.ticket?.size ?? "");
+  const riskField = useAmountField(session.risk?.amount ?? "");
   const { slot, data, run } = session;
   if (session.status !== "ready" || !data || !run) return null;
   const bar = data.bars[run.cursor];
@@ -258,14 +272,14 @@ export function ReplayPaper(props: { session: ReplaySession }) {
   const fmt = (px: number) => fmtTickPx(px, session.szDecimals, session.pxMaxDecimals);
   const unitHint = ticket.unit === "usd" ? "1000" : "0.5";
   return (
-    <div className="mt-1 space-y-2 rounded-ctl border border-line bg-ink-900/60 p-2 text-2xs" data-replay-paper={slot}>
+    <div className="mt-1 space-y-2 rounded-ctl border border-line bg-ink-900/60 p-2 text-read" data-replay-paper={slot}>
       <div className="flex flex-wrap items-center gap-x-4 gap-y-1" data-replay-account>
         <span className="label" title="An account of its own for this replay: not the journal, not the analytics, not the desk's paper mode. Fees are the market's taker and maker rates plus the builder fee; leverage is capped at 20x of the equity.">
           Replay Paper
         </span>
         <label className="flex items-center gap-1" title={flat ? "The balance the account starts with (changes only while it is flat)" : "The balance changes only while the account is flat: nothing open, nothing resting"}>
           <span className="label">Balance $</span>
-          <input className={cx(fieldClass, "w-[84px]", balanceBad && "field-bad")} inputMode="decimal" aria-label="Replay Paper starting balance" value={session.balanceText} disabled={!flat} onChange={(event) => setBalanceText(slot, event.target.value)} />
+          <input className={cx(fieldClass, "w-[84px]", balanceBad && "field-bad")} inputMode="decimal" aria-label="Replay Paper starting balance" value={session.balanceText} disabled={!flat} onChange={(event) => setBalanceText(slot, event.target.value)} {...balanceField} />
         </label>
         <Stat label="Equity" value={fmtUsd(sum.equity)} title="Balance plus the open position's PnL at the close of the cursor's bar" />
         <Stat label="uPnL" value={fmtSignedUsd(sum.unrealized)} tone={sum.unrealized} title="The open position at the close of the cursor's bar, before fees" />
@@ -280,12 +294,11 @@ export function ReplayPaper(props: { session: ReplaySession }) {
       <div className="flex flex-wrap gap-x-5 gap-y-2">
         <Section title="Order" hint={end ? "last bar: nothing can fill" : undefined}>
           <div className="flex flex-wrap items-center gap-1.5">
-            <input className={cx(fieldClass, "w-[88px]")} inputMode="decimal" aria-label="Order size" placeholder={unitHint} value={ticket.size} onChange={(event) => setTicket(slot, { size: event.target.value })} />
+            <input className={cx(fieldClass, "w-[88px]")} inputMode="decimal" aria-label="Order size" placeholder={unitHint} value={ticket.size} onChange={(event) => setTicket(slot, { size: event.target.value })} {...sizeField} />
             <Choice label="Size unit" value={ticket.unit} onChange={(unit) => setTicket(slot, { unit })} options={[{ value: "usd", label: "$", title: "the size in dollars" }, { value: "coin", label: session.name, title: "the size in coins" }]} />
-            <label className="flex items-center gap-1 text-fg-dim" title="The order only reduces the position, and is dropped once there is nothing left to reduce">
-              <input type="checkbox" checked={ticket.reduceOnly} onChange={(event) => setTicket(slot, { reduceOnly: event.target.checked })} />
+            <Check className="gap-1 text-fg-dim" title="The order only reduces the position, and is dropped once there is nothing left to reduce" checked={ticket.reduceOnly} onChange={(reduceOnly) => setTicket(slot, { reduceOnly })}>
               Reduce only
-            </label>
+            </Check>
           </div>
           <div className="flex flex-wrap items-center gap-1.5">
             <button type="button" className={cx(smallButton, "btn-bid")} disabled={end} onClick={() => placeFromTicket(slot, "market", "buy")} title="Fills at the open of the next bar, taker fee">
@@ -323,10 +336,9 @@ export function ReplayPaper(props: { session: ReplaySession }) {
             </div>
           ))}
           <div className="flex flex-wrap items-center gap-1.5">
-            <label className="flex items-center gap-1 text-fg-dim" title="The stop and the take-profits typed here go with the next market or limit order">
-              <input type="checkbox" checked={ticket.attach} onChange={(event) => setTicket(slot, { attach: event.target.checked })} />
+            <Check className="gap-1 text-fg-dim" title="The stop and the take-profits typed here go with the next market or limit order" checked={ticket.attach} onChange={(attach) => setTicket(slot, { attach })}>
               Go with the next order
-            </label>
+            </Check>
             <button type="button" className={smallButton} disabled={!account.position} onClick={() => applyTicketExits(slot)} title={account.position ? "Put the stop and the take-profits typed here on the open position" : "There is no position: they go with the next order"}>
               Set on position
             </button>
@@ -363,7 +375,7 @@ export function ReplayPaper(props: { session: ReplaySession }) {
               ))}
               <div className="flex flex-wrap items-center gap-1.5">
                 <span className="w-[40px] text-fg-dim">Risk</span>
-                <input className={cx(fieldClass, "w-[64px]")} inputMode="decimal" aria-label="Risk amount" value={session.risk.amount} onChange={(event) => setRisk(slot, { amount: event.target.value })} />
+                <input className={cx(fieldClass, "w-[64px]")} inputMode="decimal" aria-label="Risk amount" value={session.risk.amount} onChange={(event) => setRisk(slot, { amount: event.target.value })} {...riskField} />
                 <Choice label="Risk unit" value={session.risk.mode} onChange={(mode) => setRisk(slot, { mode })} options={[{ value: "usd", label: "$", title: "dollars" }, { value: "pct", label: "% bal", title: "percent of the account's equity" }]} />
                 <Choice label="Entry order" value={session.risk.entryKind} onChange={(entryKind) => setRisk(slot, { entryKind })} options={[{ value: "limit", label: "Limit", title: "a limit order at the entry line, maker fee" }, { value: "market", label: "Market", title: "a market order: fills at the open of the next bar, the entry line only sizes it" }]} />
               </div>

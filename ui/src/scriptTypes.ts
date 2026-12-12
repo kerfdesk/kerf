@@ -198,6 +198,8 @@ export interface SavedScript {
 export type StrategyEntry = "smart_maker" | "scaled" | "ioc";
 export type StrategyExit = "chase_close" | "flatten";
 export type StrategyStatus = "running" | "stopped" | "killed" | "failed";
+/** How a strategy acts on its signals: it places its orders itself, or it proposes them for a person to confirm. */
+export type StrategyMode = "trade" | "propose";
 
 export interface StrategyLimits {
   max_notional_usd: number;
@@ -222,6 +224,8 @@ export interface StrategyView {
   exit: StrategyExit;
   limits: StrategyLimits;
   order_usd: number | null;
+  /** optional on the wire: a core of 1.2.2 sends none, and its strategies all trade */
+  mode?: StrategyMode;
   status: StrategyStatus;
   reason: string | null;
   started_ms: number;
@@ -243,4 +247,6 @@ export interface StrategyStartBody {
   entry: StrategyEntry;
   exit: StrategyExit;
   order_usd?: number;
+  /** left out: trade (what a core of 1.2.2 does, and what a body without it has always meant) */
+  mode?: StrategyMode;
 }

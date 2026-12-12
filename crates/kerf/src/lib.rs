@@ -15,6 +15,7 @@ pub mod desks_group;
 pub mod ext_api;
 pub mod extensions;
 pub mod import;
+mod ip_slots;
 pub mod journal;
 pub mod keep_awake;
 pub mod keystore;
@@ -44,6 +45,9 @@ mod shell;
 mod standing;
 mod tape;
 pub mod tca;
+#[cfg(test)]
+mod test_timing;
+pub mod theme;
 mod verify;
 pub mod window;
 pub mod zstd;

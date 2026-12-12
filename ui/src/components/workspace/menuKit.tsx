@@ -2,13 +2,13 @@
 // row, one focus ring, one caret, and the keys of a menu (the arrows move, Home and End jump, Enter picks, Esc closes). A menu
 // is a stand-alone list over the page: this file only says how it looks and how the keys move inside it.
 
-import { useEffect } from "react";
+import { useOpenFocus } from "../popFocus";
 
 /** The surface of a menu: elevated, the stronger border, the radius of a control, a shadow that lifts it off the card behind it. */
-export const MENU_PANEL = "rounded-ctl border border-line-strong bg-elevated shadow-[0_12px_32px_rgba(0,0,0,0.55)]";
+export const MENU_PANEL = "rounded-ctl border border-line-strong bg-elevated shadow-[0_12px_32px_rgba(var(--k-shadow),0.55)]";
 
 /** A row of a menu: level 1 text, a lighter surface on hover and a clear accent ring for the keyboard. Its alignment is the caller's. */
-export const MENU_ITEM = "flex w-full px-3 py-1 text-left text-xs text-fg outline-none hover:bg-ink-700 focus-visible:bg-ink-700 focus-visible:shadow-[inset_0_0_0_1px_#38bdf8] aria-disabled:cursor-not-allowed aria-disabled:text-fg-faint aria-disabled:hover:bg-transparent";
+export const MENU_ITEM = "target-sm flex w-full px-3 py-1 text-left text-read text-fg hover:bg-ink-700 focus-visible:bg-ink-700 focus-visible:-outline-offset-2 aria-disabled:cursor-not-allowed aria-disabled:text-fg-faint aria-disabled:hover:bg-transparent";
 
 /** A row of a menu with a mark or a glyph before its name. */
 export const MENU_ROW = `${MENU_ITEM} items-center gap-2`;
@@ -44,18 +44,9 @@ export function menuKey(root: HTMLElement | null, event: { key: string; target?:
   return true;
 }
 
-/** Puts the keyboard on the first row of a menu when it opens (and gives it back to `anchor` when it closes with the focus inside it). */
+/** Puts the keyboard on the first row of a menu when it opens (and gives it back to `anchor` when it closes: popFocus.ts). */
 export function useMenuFocus(root: HTMLElement | null, anchor: HTMLElement | null) {
-  useEffect(() => {
-    if (!root) return;
-    const first = menuItemsOf(root)[0];
-    first?.focus({ preventScroll: true });
-    return () => {
-      // closed by Esc or a pick: the keyboard goes back to the button that opened it, unless it already went somewhere else
-      const active = document.activeElement;
-      if (anchor?.isConnected && (!active || active === document.body || root.contains(active))) anchor.focus({ preventScroll: true });
-    };
-  }, [root, anchor]);
+  useOpenFocus(root !== null, root, anchor, { first: (menu) => menuItemsOf(menu)[0] });
 }
 
 /** The caret of a menu button: a drawn triangle, so the button's text is its name alone. */

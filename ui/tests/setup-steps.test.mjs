@@ -23,6 +23,7 @@ import {
   isAddress,
   isLockBlocker,
   liveKind,
+  liveDoor,
   liveSwitchClick,
   liveSwitchTitle,
   mainLabel,
@@ -411,13 +412,29 @@ test("the top bar's LIVE: the switch when nothing stands in the way, the unlock 
   assert.equal(liveSwitchClick(facts({ account: null, role: { kind: "unknown" }, blockers: ["account address is not set"] })), "setup");
   assert.equal(liveSwitchClick(facts({ allowMainnetLive: true, blockers: [NEWER] })), "setup");
   // the tooltip says what a click does: no dead end, no file to edit
-  assert.match(liveSwitchTitle(facts()), /^Mainnet LIVE is locked on this desk\. Click to unlock it in Setup, step 3/);
+  assert.match(liveSwitchTitle(facts()), /^Mainnet LIVE is locked on this desk\. Click to unlock it: the last check of the Connect Wallet window, two ticks and the word LIVE/);
   assert.doesNotMatch(liveSwitchTitle(facts()), /kerf\.toml|restart the desk|allow_mainnet_live = true/);
   assert.match(liveSwitchTitle(facts({ allowMainnetLive: true, blockers: [] })), /^Switch to LIVE: real orders, signed by your agent wallet \(asks first\)/);
   const noKey = liveSwitchTitle(facts({ agent: null, agentApproved: null, blockers: [NO_KEY, LOCK] }));
   assert.match(noKey, /^Not available yet: /);
-  assert.match(noKey, /Click to open Setup, step 2 \(Trade-Only Agent\)\.$/);
-  assert.match(liveSwitchTitle(facts({ account: null, role: { kind: "unknown" }, blockers: [] })), /Click to open Setup, step 1 \(Wallet\)\.$/);
+  assert.match(noKey, /Click to approve the trading agent\.$/);
+  assert.match(liveSwitchTitle(facts({ account: null, role: { kind: "unknown" }, blockers: [] })), /Click to connect your wallet\.$/);
+  // what is left for Setup keeps its words
+  assert.match(liveSwitchTitle(facts({ allowMainnetLive: true, blockers: [NEWER] })), /Click to open Setup, step 3 \(Go Live\)\.$/);
+});
+
+test("the top bar's LIVE has one door: the wizard while the wallet or the trading agent is missing, the unlock dialog when only the lock is left, the plain switch, Setup for the rest", () => {
+  assert.equal(liveDoor(facts()), "unlock");
+  assert.equal(liveDoor(facts({ allowMainnetLive: true, blockers: [] })), "switch");
+  assert.equal(liveDoor(facts({ network: "testnet", blockers: [] })), "switch");
+  assert.equal(liveDoor(facts({ agent: null, agentApproved: null, blockers: [NO_KEY, LOCK] })), "wizard", "no agent key: the wizard's approval step");
+  assert.equal(liveDoor(facts({ account: null, role: { kind: "unknown" }, blockers: ["account address is not set"] })), "wizard", "no account: the wizard's first step");
+  assert.equal(liveDoor(facts({ allowMainnetLive: true, blockers: [NEWER] })), "setup", "a blocker the wizard does not walk is Setup's");
+  // the wizard door is the old Setup door's replacement, never an addition: whatever liveSwitchClick sends to Setup goes to the wizard or to Setup
+  for (const f of [facts({ agent: null, agentApproved: null, blockers: [NO_KEY] }), facts({ account: null, role: { kind: "unknown" }, blockers: [] }), facts({ allowMainnetLive: true, blockers: [NEWER] })]) {
+    assert.equal(liveSwitchClick(f), "setup");
+    assert.ok(["wizard", "setup"].includes(liveDoor(f)));
+  }
 });
 
 test("what is wrong with an address is said as far as it is typed, and an empty field or a whole address says nothing", () => {

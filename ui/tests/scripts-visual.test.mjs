@@ -13,7 +13,7 @@ import os from "node:os";
 import path from "node:path";
 import { after, before, test } from "node:test";
 import { fileURLToPath } from "node:url";
-import { findBrowser, launch, serve } from "./browser.mjs";
+import { findBrowser, launch, pressBottomTab, serve } from "./browser.mjs";
 import { probeLayout } from "./layout-probe.mjs";
 
 const UI = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "..");
@@ -89,6 +89,11 @@ const press = async (pattern, scope = "") => {
   await page.click(findButton, pattern, scope);
   await frames();
 };
+// a tab of the bottom panel is in the strip or, in a font or a window that needs more room, in its More menu
+const bottomTab = async (pattern) => {
+  await pressBottomTab(page, findButton, pattern);
+  await frames();
+};
 const clickSelector = async (selector) => {
   await page.click((sel) => document.querySelector(sel), selector);
   await frames();
@@ -126,7 +131,7 @@ async function clearToasts() {
 const editorText = () => page.evaluate(() => document.querySelector('[data-script-editor] textarea').value);
 
 async function openScripts() {
-  await press("^Scripts$");
+  await bottomTab("^Scripts$");
   await page.waitFor(() => document.querySelectorAll("[data-library-item]").length === 18, { what: "the library: the engine compiled and answered" });
   await frames();
 }
@@ -440,7 +445,8 @@ test("a strategy: the dialog starts it only with the three limits, the chip coun
   assert.equal(await exists("[data-strategies-chip]"), false);
   await clickSelector("[data-strategy-start]");
   await page.waitFor(() => document.querySelector("[data-strategies-chip]") !== null, { what: "the chip" });
-  assert.equal(await page.evaluate(() => document.querySelector("[data-strategies-chip]").innerText.trim()), "1 STRATEGY");
+  // the long word while the bar has room for it, the short one (1 STRAT) when the font in use needs the room: the chip counts the strategy either way
+  assert.match(await page.evaluate(() => document.querySelector("[data-strategies-chip]").innerText.trim()), /^1 STRAT(EGY)?$/);
   assert.equal(await page.evaluate(() => document.querySelector("[data-strategies-chip]").dataset.live), "0");
   const start = (await requests("/api/script/strategy/start")).pop();
   assert.deepEqual(start.body.limits, { max_notional_usd: 500, max_trades_per_hour: 6, kill_on_drawdown_usd: 40 });
@@ -452,7 +458,7 @@ test("a strategy: the dialog starts it only with the three limits, the chip coun
   await page.waitFor(() => /enter_long/.test(document.querySelector("[data-strategy]")?.innerText ?? ""), { timeout: 10_000, what: "its action" });
   await page.waitFor(() => window.__KERF_SANDBOX__.desk().inspect().fills > 0, { what: "a fill of the paper engine" });
   // the chip opens the tab on the strategies, from another tab of the bottom panel
-  await press("^Alerts");
+  await bottomTab("^Alerts");
   await clickSelector("[data-strategies-chip]");
   await page.waitFor(() => document.querySelector("[data-strategies]") !== null, { what: "the strategies" });
   // stop and flatten: two clicks

@@ -1305,7 +1305,7 @@ checksum = "7f24254aa9a54b5c858eaee2f5bccdb46aaf0e486a595ed5fd8f86ba55232a70"
 
 [[package]]
 name = "hl-core"
-version = "1.2.2"
+version = "1.2.3"
 dependencies = [
  "base64 0.22.1",
  "flate2",
@@ -1328,7 +1328,7 @@ dependencies = [
 
 [[package]]
 name = "hl-engines"
-version = "1.2.2"
+version = "1.2.3"
 dependencies = [
  "hl-core",
  "rust_decimal",
@@ -1637,7 +1637,7 @@ dependencies = [
 
 [[package]]
 name = "kerf"
-version = "1.2.2"
+version = "1.2.3"
 dependencies = [
  "anyhow",
  "argon2",
@@ -1672,7 +1672,7 @@ dependencies = [
 
 [[package]]
 name = "kerf-script"
-version = "1.2.2"
+version = "1.2.3"
 dependencies = [
  "serde",
  "serde_json",
@@ -1680,7 +1680,7 @@ dependencies = [
 
 [[package]]
 name = "kerf-script-wasm"
-version = "1.2.2"
+version = "1.2.3"
 dependencies = [
  "kerf-script",
  "serde",

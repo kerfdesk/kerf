@@ -7,7 +7,6 @@ use super::*;
 use crate::config::DEFAULT_CONFIG_FILE;
 use hl_engines::hip3_guard::{GuardProfile, WeekTime, WeekendMode};
 use std::path::{Path, PathBuf};
-use std::time::Duration;
 use tokio::io::{AsyncReadExt, AsyncWriteExt};
 
 const DAY: u64 = 86_400_000;
@@ -42,8 +41,11 @@ impl Desk {
         );
         stream.write_all(request.as_bytes()).await.unwrap();
         let mut response = Vec::new();
-        let _ =
-            tokio::time::timeout(Duration::from_secs(10), stream.read_to_end(&mut response)).await;
+        let _ = tokio::time::timeout(
+            crate::test_timing::fuse_secs(10),
+            stream.read_to_end(&mut response),
+        )
+        .await;
         let text = String::from_utf8_lossy(&response).to_string();
         let status = text
             .split_whitespace()
@@ -71,7 +73,7 @@ impl Desk {
                 }
             }
         };
-        tokio::time::timeout(Duration::from_secs(10), wait)
+        tokio::time::timeout(crate::test_timing::fuse_secs(10), wait)
             .await
             .expect("no such state frame within 10 s")
     }

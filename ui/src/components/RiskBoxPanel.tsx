@@ -19,7 +19,7 @@ import { lockNow } from "../tiltStore";
 import { toast, toastError } from "../toast";
 import type { EntryPreview, OrderPlan } from "../types";
 import { isPooled, positiveNumber, roundedEquity, setAmbientPooled, toNumber, unifiedLiquidation, usableEquity } from "../unifiedAccount";
-import { ConfirmDialog } from "./ui";
+import { ConfirmDialog, useAmountField } from "./ui";
 
 /** The plans of an R:R box: what the stop costs and what each target wins, asked again while the box stands and the price moves. */
 export interface BoxPlans {
@@ -96,6 +96,8 @@ export function useBoxPlans(stored: Drawing | null, coin: string, enabled: boole
 /** A number the user types: kept as typed until it reads as a number, then handed on. */
 function NumField(props: { label: string; /** what a screen reader calls a field that shows no label */ aria?: string; value: number; onCommit: (value: number) => void; suffix?: string; title?: string; invalid?: boolean; width?: string }) {
   const [text, setText] = useState(String(props.value));
+  // an entry, a stop, a target or the risk in dollars: the order's own numbers are dots in share mode while the field is not being typed in (a share in % is not)
+  const hide = useAmountField(text, props.suffix !== "%");
   const last = useRef(props.value);
   useEffect(() => {
     if (props.value !== last.current && Number(text) !== props.value) setText(String(props.value));
@@ -107,7 +109,7 @@ function NumField(props: { label: string; /** what a screen reader calls a field
       <span className="label whitespace-nowrap">{props.label}</span>
       <span className="relative inline-block">
         <input
-          className={cx("field num py-0.5 pl-1.5 text-2xs", props.suffix ? "pr-5" : "pr-1.5", props.width ?? "w-[78px]", props.invalid && "field-bad")}
+          className={cx("field field-sm num pl-1.5 text-read", props.suffix ? "pr-5" : "pr-1.5", props.width ?? "w-[78px]", props.invalid && "field-bad")}
           type="number"
           inputMode="decimal"
           step="any"
@@ -119,8 +121,9 @@ function NumField(props: { label: string; /** what a screen reader calls a field
             const value = Number(event.target.value);
             if (event.target.value.trim() !== "" && Number.isFinite(value)) props.onCommit(value);
           }}
+          {...hide}
         />
-        {props.suffix && <span className="pointer-events-none absolute right-1.5 top-1/2 -translate-y-1/2 text-[9px] uppercase tracking-wider text-fg-faint">{props.suffix}</span>}
+        {props.suffix && <span className="pointer-events-none absolute right-1.5 top-1/2 -translate-y-1/2 text-caption uppercase tracking-wider text-fg-faint">{props.suffix}</span>}
       </span>
     </label>
   );
@@ -189,6 +192,8 @@ export function RiskBoxPanel(props: { drawing: Drawing; host: DrawingHost; coin:
   const [problem, setProblem] = useState("");
   const [asking, setAsking] = useState<Frozen | null>(null);
   const [busy, setBusy] = useState(false);
+  // taken in the press itself: a second press that arrives before `busy` is drawn places nothing
+  const flying = useRef(false);
   if (!levels || !drawing.rr) return null;
   const rr = drawing.rr;
   const tick = tickAt(levels.entry, szDecimals, pxMax);
@@ -235,10 +240,15 @@ export function RiskBoxPanel(props: { drawing: Drawing; host: DrawingHost; coin:
     }
     const frozen: Frozen = { drawing, plan, numbers, route };
     if (oneClick) {
+      if (flying.current) return;
+      flying.current = true;
       setBusy(true);
       place(frozen)
         .catch((error: unknown) => toastError(`R:R ${kind} not placed`, error))
-        .finally(() => setBusy(false));
+        .finally(() => {
+          flying.current = false;
+          setBusy(false);
+        });
     } else setAsking(frozen);
   };
 
@@ -249,14 +259,14 @@ export function RiskBoxPanel(props: { drawing: Drawing; host: DrawingHost; coin:
           <span className="label" title="The loss at the stop the size is worked out for: in dollars, or in % of the account's equity">
             Risk
           </span>
-          <span className="seg-group grid-flow-col">
+          <span className="seg-group seg-group-sm grid-flow-col">
             {(
               [
                 ["usd", "$", "risk in dollars"],
                 ["pct", "% eq", "risk in % of the account's equity"],
               ] as const
             ).map(([mode, label, title]) => (
-              <button key={mode} type="button" title={title} aria-pressed={risk.mode === mode} className={cx("seg px-1.5 py-0.5", risk.mode === mode && "seg-on")} onClick={() => setRisk({ mode, value: mode === risk.mode ? risk.value : mode === "pct" ? 1 : adapted && sized.equity != null ? Math.max(0.01, Math.round(((sized.equity * risk.value) / 100) * 100) / 100) : 50 })}>
+              <button key={mode} type="button" title={title} aria-pressed={risk.mode === mode} className={cx("seg px-1.5", risk.mode === mode && "seg-on")} onClick={() => setRisk({ mode, value: mode === risk.mode ? risk.value : mode === "pct" ? 1 : adapted && sized.equity != null ? Math.max(0.01, Math.round(((sized.equity * risk.value) / 100) * 100) / 100) : 50 })}>
                 {label}
               </button>
             ))}
@@ -280,7 +290,7 @@ export function RiskBoxPanel(props: { drawing: Drawing; host: DrawingHost; coin:
         ))}
         <button
           type="button"
-          className="btn px-1.5 py-0 text-2xs"
+          className="btn btn-sm px-1.5 text-read"
           disabled={rr.targets.length >= MAX_TARGETS}
           title={rr.targets.length >= MAX_TARGETS ? `at most ${MAX_TARGETS} targets` : "Add a target further out, sharing the position"}
           onClick={() => {
@@ -292,11 +302,11 @@ export function RiskBoxPanel(props: { drawing: Drawing; host: DrawingHost; coin:
         </button>
       </div>
       {adapted && (
-        <div className="text-2xs text-fg-faint" data-rr-risk-adapted title="Until you set a risk of your own, a box is sized by a share of this account's equity: type a risk above to keep it">
+        <div className="text-read text-fg-faint" data-rr-risk-adapted title="Until you set a risk of your own, a box is sized by a share of this account's equity: type a risk above to keep it">
           {adaptedRiskText(adapted, sized.equity)}
         </div>
       )}
-      <div className="num flex flex-wrap items-baseline gap-x-3 gap-y-0.5 text-2xs text-fg-dim" data-rr-numbers>
+      <div className="num flex flex-wrap items-baseline gap-x-3 gap-y-0.5 text-read text-fg-dim" data-rr-numbers>
         {numbers && plan && words ? (
           <>
             <span data-rr-size>
@@ -306,7 +316,14 @@ export function RiskBoxPanel(props: { drawing: Drawing; host: DrawingHost; coin:
               notional <span className="text-fg">{words.notional}</span>
             </span>
             <span title={numbers.marginOk === false ? "the free margin does not cover this size" : undefined}>
-              margin <span className={numbers.marginOk === false ? "text-amber" : "text-fg"}>{fmtSizeUsd(numbers.marginUsd)}</span> at {numbers.leverage % 1 === 0 ? numbers.leverage.toFixed(0) : numbers.leverage.toFixed(1)}x
+              margin{" "}
+              {numbers.marginUsd == null || numbers.leverage == null ? (
+                <span className="text-fg" title={plan?.leverage_unread}>leverage unread</span>
+              ) : (
+                <>
+                  <span className={numbers.marginOk === false ? "text-amber" : "text-fg"}>{fmtSizeUsd(numbers.marginUsd)}</span> at {numbers.leverage % 1 === 0 ? numbers.leverage.toFixed(0) : numbers.leverage.toFixed(1)}x
+                </>
+              )}
             </span>
             {free !== null && (
               <span data-rr-free title="What the account has free to margin a new position now: the core's figure of the account's mode (a unified account's is its spot USDC less the margin held)">
@@ -346,15 +363,15 @@ export function RiskBoxPanel(props: { drawing: Drawing; host: DrawingHost; coin:
         )}
       </div>
       {warnings.length > 0 && (
-        <div className="text-2xs text-amber" data-rr-warnings>
+        <div className="text-read text-amber" data-rr-warnings>
           {warnings.join(" · ")}
         </div>
       )}
-      {problem && <div className="text-2xs text-amber">{problem}</div>}
+      {problem && <div className="text-read text-amber">{problem}</div>}
       <div className="flex flex-wrap items-center gap-2">
         <button
           type="button"
-          className="btn btn-strong px-3 py-1"
+          className="btn btn-strong px-3"
           disabled={reason !== null || busy}
           aria-disabled={reason !== null || busy ? true : undefined}
           data-rr-execute
@@ -371,11 +388,11 @@ export function RiskBoxPanel(props: { drawing: Drawing; host: DrawingHost; coin:
         later, and the whole panel - EXECUTE and the fields - moved 18 px down under the pointer.
       */}
       {reason !== null ? (
-        <div className={cx("text-2xs", numbers && reason === numbers.problem ? "text-amber" : "text-fg-faint")} data-rr-execute-reason role="status">
+        <div className={cx("text-read", numbers && reason === numbers.problem ? "text-amber" : "text-fg-faint")} data-rr-execute-reason role="status">
           {reason}
         </div>
       ) : (
-        <div className="min-w-0 text-2xs text-fg-faint" data-rr-execute-route title={routeText(route, kind, fmt(levels.entry))}>
+        <div className="min-w-0 text-read text-fg-faint" data-rr-execute-route title={routeText(route, kind, fmt(levels.entry))}>
           {route.kind === "maker" ? "at the touch: Smart Maker, stop and targets on Hyperliquid" : `${route.cross === "up" ? "rises through" : "falls through"} ${fmt(levels.entry)}: a level entry, stop and targets on Hyperliquid`}
         </div>
       )}
@@ -407,7 +424,7 @@ export function FrozenNumbers(props: { frozen: Frozen; name: string; fmt: (px: n
       <div className="space-y-0.5 rounded-ctl border border-line bg-ink-900 px-3 py-2">
         {row("Entry", fmt(levels.entry))}
         {row("Size", `${words.size} ${name} · ${words.notional}`)}
-        {row("Margin", `${fmtSizeUsd(plan.required_margin_usd)} at ${plan.leverage}x`, plan.margin_ok === false ? "text-amber" : undefined)}
+        {row("Margin", plan.required_margin_usd == null || plan.leverage == null ? "leverage unread" : `${fmtSizeUsd(plan.required_margin_usd)} at ${plan.leverage}x`, plan.margin_ok === false ? "text-amber" : undefined)}
         {row("Stop (on the exchange)", `${fmt(levels.stop)} · ${rText(-1)}`, "text-ask")}
         {row("Est. Max Loss", numbers.maxLossUsd == null ? "—" : fmtUsd(numbers.maxLossUsd), "text-ask")}
         {numbers.rows.map((r) => row(`Target ${r.n} · ${r.share}% of the position`, `${fmt(r.px)} · ${rText(r.r)}${r.rewardUsd == null ? "" : ` · ${fmtUsd(r.rewardUsd)}`}`, "text-bid"))}

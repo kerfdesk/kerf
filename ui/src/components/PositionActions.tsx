@@ -3,17 +3,19 @@
 // their confirmation and the core's answer. The command palette and the Reverse Position hotkey (no default key since v1.2.0) ask for both
 // from outside, through `requestReverse` and `requestBulk`.
 
-import { useEffect, useId, useRef, useState } from "react";
+import { useEffect, useId, useRef, useState, type ReactNode } from "react";
 import { nameOf } from "../carry";
 import { bulkBody, bulkLabel, bulkNothing, bulkPreview, bulkSentence, bulkSummary, BULK_CHOICES, type BulkChoice } from "../bulk";
 import { CHASE_EXIT_NOTE, chaseCloseAsk, chaseCloseBody, chaseCloseToast, chaseExitAsk, chaseExitBody, chaseExitProblem, chaseExitToast, chaseExitWorking, chaseFallbackNote, closeAsk, closeBody, closeShare, closeShares, closeToast, DEFAULT_ESCALATE_BPS, escalationProblem, MAX_ESCALATE_BPS, MIN_ESCALATE_BPS, parseShare, sharePercent } from "../closing";
 import { cx, fmtFixed, fmtPnlUsd, pnlTone } from "../format";
+import { hideAmount } from "../shareMode";
 import { createCell, createPref } from "../prefs";
 import { percentOf, quickClosePref, quickCloseRequest, quickWayLabel, quickWayTitle, type QuickWay } from "../quickClose";
 import { REVERSE_NOTE, newlyFinished, reverseBody, reverseNeedsConfirm, reverseProgress, reverseToast, reverseWorking } from "../reverse";
 import { getSnapshot, post, useStore } from "../store";
 import { toast, toastError } from "../toast";
 import type { BulkAnswer, ChaseCloseAnswer, Position } from "../types";
+import { Check } from "./Check";
 import { ConfirmDialog, ExecNote, Modal, Segmented } from "./ui";
 
 // close a position by a share
@@ -93,7 +95,7 @@ export function CloseDialog(props: { request: CloseRequest }) {
   const szd = market?.sz_decimals ?? 2;
   const szi = position ? Number(position.szi) : 0;
   const share = closeShare(Math.abs(szi), position?.mark_px ?? market?.mark ?? null, szd, fraction);
-  const sizeText = fmtFixed(share.size, szd);
+  const sizeText = hideAmount(fmtFixed(share.size, szd));
   const escalate = escalatePref.use();
   const ask = kind === "chase" ? chaseExitAsk({ name, szi, sizeText, share }) : kind === "chase_ioc" ? chaseCloseAsk({ name, szi, sizeText, share, escalateText: escalate }) : closeAsk({ name, szi, upnl: position?.upnl ?? null, sizeText, share });
   const problem = !position ? "There is no position on this market any more: the core will refuse." : kind === "close" ? share.reason : chaseExitProblem(share) ?? (kind === "chase_ioc" ? escalationProblem(escalate) : null);
@@ -114,16 +116,16 @@ export function CloseDialog(props: { request: CloseRequest }) {
 }
 
 /**
- * Five one-click buttons for an open position: 25, 50, 75 and 100 % at market (a reduce-only IOC) and Chase Exit (a
- * reduce-only Smart Maker that follows the best bid or ask, never at market, for the share chosen last; its switch +IOC lets what is
- * left go as a reduce-only IOC once the book has run the set bps against the position). A click asks first
- * with the size and the estimated proceeds, unless 1-click trading is unlocked: then it goes at once. A share the core would
- * refuse (a partial close, or what it leaves, under $10) is off, with the reason as its tooltip. While a Chase Exit works on
- * the market the button says so and cancels it. Closing is never held back by the Tilt Guard.
- * `dense`: one line that never wraps, for the row of the order book card (the escalation field loses its unit word).
+ * What the close controls of one position share, wherever they are drawn (the row's bar, its "More" popover, the order book card's one button):
+ * the state they read, the four shares as the core would accept them, why Chase Exit is off, and the click that asks first or sends at once
+ * (1-click unlocked). The component that calls it draws `dialog`: the confirmation belongs to the control that asked, and a popover that closes
+ * on the click must not take it along.
+ *
+ * A share the core would refuse (a partial close, or what it leaves, under $10) is off, with the reason as its tooltip. While a Chase Exit
+ * works on the market the button says so and cancels it. Closing is never held back by the Tilt Guard.
  */
-export function CloseShares(props: { position: Position; className?: string; dense?: boolean }) {
-  const coin = props.position.coin;
+export function useCloseControls(position: Position) {
+  const coin = position.coin;
   const owner = useId();
   const market = useStore((s) => s.marketByCoin.get(coin));
   const name = useStore((s) => nameOf(coin, s.marketByCoin));
@@ -136,14 +138,14 @@ export function CloseShares(props: { position: Position; className?: string; den
   const asked = closeAsked.use();
   const [sending, setSending] = useState(false);
   const szd = market?.sz_decimals ?? 2;
-  const szi = Number(props.position.szi);
-  const mark = props.position.mark_px ?? market?.mark ?? null;
+  const szi = Number(position.szi);
+  const mark = position.mark_px ?? market?.mark ?? null;
   const shares = closeShares(Math.abs(szi), mark, szd);
   const exitShare = closeShare(Math.abs(szi), mark, szd, parseShare(chosen));
   const exitProblem = chaseExitProblem(exitShare);
   const spot = market?.kind === "spot";
   const fallbackProblem = fallback ? escalationProblem(escalate) : null;
-  // why the Chase Exit / Chase + IOC button is off (null: it is on): in its tooltip, and (v1.2.0) as words next to it, where the table has the room
+  // why the Chase Exit / Chase + IOC button is off (null: it is on): in its tooltip, and as words next to it where there is room
   const chaseReason = spot ? "CHASE EXIT closes a perp position" : reversing ? "A reverse is working on this market" : (exitProblem ?? fallbackProblem);
   const go = (fraction: number, kind: "close" | "chase" | "chase_ioc") => {
     lastShare.set(parseShare(fraction));
@@ -157,79 +159,128 @@ export function CloseShares(props: { position: Position; className?: string; den
       .finally(() => setSending(false));
   };
   const how = oneClick ? "1-click is unlocked: it goes at once." : "It asks first.";
+  const dialog = asked && asked.owner === owner ? <CloseDialog request={asked} /> : null;
+  return { coin, name, szd, shares, exitShare, exitProblem, fallbackProblem, fallback, escalate, working, reversing, spot, sending, chaseReason, how, go, dialog };
+}
+export type CloseControls = ReturnType<typeof useCloseControls>;
+
+/**
+ * One share button of a position: 25, 50, 75 or 100 % at market (a reduce-only IOC). The 100 % one is the close of the position: it is the one
+ * button of the order book card, and the first of the row's bar. A click asks first with the size and the estimated proceeds, unless 1-click
+ * trading is unlocked: then it goes at once.
+ */
+export function ShareButton(props: { controls: CloseControls; fraction: number; label?: ReactNode; className?: string }) {
+  const { controls: c } = props;
+  const share = c.shares.find((entry) => entry.fraction === props.fraction);
+  if (!share) return null;
   return (
-    <span className={cx(props.dense ? "flex" : "inline-flex", "flex-wrap items-center", props.dense ? "gap-[3px] [&_button]:whitespace-nowrap [&_button]:px-1" : "gap-1", props.className)} data-close-shares={coin}>
-      {shares.map((share) => (
-        <button
-          key={share.fraction}
-          type="button"
-          disabled={!share.ok || sending}
-          data-close-share={share.fraction}
-          onClick={() => go(share.fraction, "close")}
-          className={cx("btn relative px-1.5 py-0 text-2xs", share.fraction === 1 && "border-ask/50 text-ask")}
-          aria-label={`Close ${share.percent}% at market`}
-          title={share.ok ? `Close ${share.percent}% at market: a reduce-only IOC for ${fmtFixed(share.size, szd)} ${name}, about $${Math.round(share.usd).toLocaleString("en-US")}. ${how}` : (share.reason ?? undefined)}
-        >
-          {share.percent}%
-        </button>
-      ))}
-      {working ? (
-        <button
-          type="button"
-          className="btn border-amber/60 px-1.5 py-0 text-2xs text-amber"
-          data-chase-exit-cancel={working.id}
-          onClick={() => post("/api/chase/cancel", { id: working.id }).catch((error) => toastError(`${name}: Chase Exit not canceled`, error))}
-          title={`Chase Exit #${working.id} is working on ${name}: ${CHASE_EXIT_NOTE}. Click to cancel it.`}
-        >
-          {props.dense ? "Cancel chase" : "Chase Exit working - cancel"}
-        </button>
-      ) : (
-        <button
-          type="button"
-          className="btn px-1.5 py-0 text-2xs"
-          disabled={exitProblem !== null || fallbackProblem !== null || spot || reversing || sending}
-          data-chase-exit={fallback ? "ioc" : ""}
-          onClick={() => go(exitShare.fraction, fallback ? "chase_ioc" : "chase")}
-          title={chaseReason ?? (fallback ? `Chase + IOC ${exitShare.percent}% (the share chosen last): ${chaseFallbackNote(escalate)}. ${how}` : `Chase Exit ${exitShare.percent}% (the share chosen last): ${CHASE_EXIT_NOTE}. ${how}`)}
-        >
-          {fallback ? <>Chase<span className="close-long"> + IOC</span></> : <>Chase<span className="close-long"> Exit</span></>} <span className="num font-normal opacity-70">{exitShare.percent}%</span>
-        </button>
-      )}
+    <button
+      type="button"
+      disabled={!share.ok || c.sending}
+      data-close-share={share.fraction}
+      data-act={share.fraction === 1 ? "close" : `close-${share.percent}`}
+      onClick={() => c.go(share.fraction, "close")}
+      className={cx("btn relative px-1.5 py-0 text-read", share.fraction === 1 && "border-ask/50 text-ask", props.className)}
+      aria-label={`Close ${share.percent}% at market`}
+      title={share.ok ? `Close ${share.percent}% at market: a reduce-only IOC for ${fmtFixed(share.size, c.szd)} ${c.name}, about $${Math.round(share.usd).toLocaleString("en-US")}. ${c.how}` : (share.reason ?? undefined)}
+    >
+      {props.label ?? `${share.percent}%`}
+    </button>
+  );
+}
+
+/** Chase Exit of the share chosen last (a reduce-only Smart Maker that follows the touch, never at market), or, while one works, its cancel. */
+export function ChaseExitButton(props: { controls: CloseControls; className?: string; /** the short words of a bar with little room */ short?: boolean }) {
+  const { controls: c } = props;
+  if (c.working) {
+    return (
       <button
         type="button"
-        aria-pressed={fallback}
-        data-chase-fallback={fallback ? "on" : "off"}
-        className={cx("btn px-1.5 py-0 text-2xs", fallback && "border-amber/60 text-amber")}
-        onClick={() => fallbackPref.set(fallback ? "off" : "on")}
-        title={fallback ? `The fallback is on: Chase Exit is ${chaseFallbackNote(escalate)}. Click to turn it off: Chase Exit then never goes to market.` : "Off: Chase Exit never goes to market (no taker fee, no promise of a fill). On: once the book has run the set bps against the position, what is left goes as a reduce-only IOC at market. Click to turn it on."}
+        className={cx("btn border-amber/60 px-1.5 py-0 text-read text-amber", props.className)}
+        data-chase-exit-cancel={c.working.id}
+        data-act="chase-cancel"
+        onClick={() => post("/api/chase/cancel", { id: c.working?.id }).catch((error) => toastError(`${c.name}: Chase Exit not canceled`, error))}
+        title={`Chase Exit #${c.working.id} is working on ${c.name}: ${CHASE_EXIT_NOTE}. Click to cancel it.`}
+      >
+        {props.short ? "Cancel chase" : "Chase Exit working - cancel"}
+      </button>
+    );
+  }
+  return (
+    <button
+      type="button"
+      className={cx("btn px-1.5 py-0 text-read", props.className)}
+      disabled={c.exitProblem !== null || c.fallbackProblem !== null || c.spot || c.reversing || c.sending}
+      data-chase-exit={c.fallback ? "ioc" : ""}
+      data-act="chase-exit"
+      onClick={() => c.go(c.exitShare.fraction, c.fallback ? "chase_ioc" : "chase")}
+      title={c.chaseReason ?? (c.fallback ? `Chase + IOC ${c.exitShare.percent}% (the share chosen last): ${chaseFallbackNote(c.escalate)}. ${c.how}` : `Chase Exit ${c.exitShare.percent}% (the share chosen last): ${CHASE_EXIT_NOTE}. ${c.how}`)}
+    >
+      {c.fallback ? "Chase + IOC" : "Chase Exit"} <span className="num font-normal opacity-70">{c.exitShare.percent}%</span>
+    </button>
+  );
+}
+
+/** The +IOC switch of Chase Exit and, while it is on, the field of its escalation in bps. */
+export function ChaseFallback(props: { controls: CloseControls }) {
+  const { controls: c } = props;
+  return (
+    <>
+      <button
+        type="button"
+        aria-pressed={c.fallback}
+        data-chase-fallback={c.fallback ? "on" : "off"}
+        data-act="chase-fallback"
+        className={cx("btn px-1.5 py-0 text-read", c.fallback && "border-amber/60 text-amber")}
+        onClick={() => fallbackPref.set(c.fallback ? "off" : "on")}
+        title={c.fallback ? `The fallback is on: Chase Exit is ${chaseFallbackNote(c.escalate)}. Click to turn it off: Chase Exit then never goes to market.` : "Off: Chase Exit never goes to market (no taker fee, no promise of a fill). On: once the book has run the set bps against the position, what is left goes as a reduce-only IOC at market. Click to turn it on."}
       >
         +IOC
       </button>
-      {!props.dense && <QuickWaySwitch />}
-      {fallback && (
-        <span className="inline-flex items-center gap-1 text-2xs text-fg-faint">
+      {c.fallback && (
+        <span className="inline-flex items-center gap-1 text-read text-fg-faint">
           <input
-            className={cx("field py-0 text-2xs", props.dense ? "w-10 px-1" : "w-12", fallbackProblem && "field-bad")}
+            className={cx("field w-12 py-0 text-read", c.fallbackProblem && "field-bad")}
             type="number"
             inputMode="decimal"
             step="any"
             min={MIN_ESCALATE_BPS}
             max={MAX_ESCALATE_BPS}
-            value={escalate}
+            value={c.escalate}
             aria-label="Escalate to an IOC after this many bps against the position"
-            title={fallbackProblem ?? `Once the book has run this many bps against the position (${MIN_ESCALATE_BPS} to ${MAX_ESCALATE_BPS}), the passive close stops and the rest goes as a reduce-only IOC`}
+            title={c.fallbackProblem ?? `Once the book has run this many bps against the position (${MIN_ESCALATE_BPS} to ${MAX_ESCALATE_BPS}), the passive close stops and the rest goes as a reduce-only IOC`}
             onChange={(event) => escalatePref.set(event.target.value)}
           />
-          {!props.dense && "bps"}
+          bps
         </span>
       )}
-      {/* a button that is off says why in words next to it, not only in a tooltip a disabled button may not show (the book card's one-line row has no room: its tooltip stays) */}
-      {!props.dense && !working && chaseReason && (
-        <span data-chase-reason className="w-0 min-w-full basis-full whitespace-normal text-left text-2xs leading-tight text-amber">
-          {fallback ? "Chase + IOC" : "Chase Exit"} is off: {chaseReason}
-        </span>
-      )}
-      {asked && asked.owner === owner && <CloseDialog request={asked} />}
+    </>
+  );
+}
+
+/**
+ * The close of the position on the order book card, one button: all the shares, Chase Exit, Reverse and the stops are on the position's row in the
+ * Positions tab (one owner for each action). While a Chase Exit works the button that cancels it stands beside it, so a passive close is never out
+ * of sight.
+ */
+export function CloseOne(props: { position: Position }) {
+  const c = useCloseControls(props.position);
+  return (
+    <span className="flex flex-wrap items-center gap-1" data-close-shares={c.coin} data-pos-controls>
+      <ShareButton controls={c} fraction={1} label="Close 100%" className="h-6" />
+      {c.working && <ChaseExitButton controls={c} short className="h-6" />}
+      {c.dialog}
+    </span>
+  );
+}
+
+/** The same button while there is no position on the market: off, in its place, so the book under it never moves when one opens or closes. */
+export function CloseOneIdle(props: { name: string }) {
+  return (
+    <span className="flex flex-wrap items-center gap-1" data-close-shares-idle data-pos-controls>
+      <button type="button" disabled className="btn h-6 border-ask/50 px-1.5 py-0 text-read text-ask" aria-label="Close 100% at market" title={`No position on ${props.name}: there is nothing to close`}>
+        Close 100%
+      </button>
     </span>
   );
 }
@@ -238,44 +289,9 @@ export function CloseShares(props: { position: Position; className?: string; den
 export function QuickWaySwitch() {
   const way = quickClosePref.use();
   return (
-    <button type="button" aria-pressed={way === "market"} data-quick-way={way} className={cx("btn px-1.5 py-0 text-2xs", way === "market" && "border-amber/60 text-amber")} onClick={() => quickClosePref.set(way === "chase" ? "market" : "chase")} title={quickWayTitle(way)}>
+    <button type="button" aria-pressed={way === "market"} data-quick-way={way} data-act="quick-way" className={cx("btn px-1.5 py-0 text-read", way === "market" && "border-amber/60 text-amber")} onClick={() => quickClosePref.set(way === "chase" ? "market" : "chase")} title={quickWayTitle(way)}>
       {quickWayLabel(way)}
     </button>
-  );
-}
-
-/**
- * The row of the card's close buttons while there is no position on the market: the same buttons, in the
- * same places, off. The row exists with and without a position, so the book under it never moves when
- * one opens or closes. The +IOC switch is a setting of the desk, not of a position: it still works.
- */
-export function CloseSharesIdle(props: { name: string }) {
-  const chosen = lastShare.use();
-  const fallback = fallbackPref.use() === "on";
-  const escalate = escalatePref.use();
-  const none = `No position on ${props.name}: there is nothing to close`;
-  return (
-    <span className="flex flex-wrap items-center gap-[3px] [&_button]:whitespace-nowrap [&_button]:px-1" data-close-shares-idle>
-      {[25, 50, 75, 100].map((percent) => (
-        <button key={percent} type="button" disabled className={cx("btn px-1.5 py-0 text-2xs", percent === 100 && "border-ask/50 text-ask")} aria-label={`Close ${percent}% at market`} title={none}>
-          {percent}%
-        </button>
-      ))}
-      <button type="button" disabled className="btn px-1.5 py-0 text-2xs" title={none}>
-        {fallback ? <>Chase<span className="close-long"> + IOC</span></> : <>Chase<span className="close-long"> Exit</span></>} <span className="num font-normal opacity-70">{sharePercent(chosen)}%</span>
-      </button>
-      <button
-        type="button"
-        aria-pressed={fallback}
-        data-chase-fallback={fallback ? "on" : "off"}
-        className={cx("btn px-1.5 py-0 text-2xs", fallback && "border-amber/60 text-amber")}
-        onClick={() => fallbackPref.set(fallback ? "off" : "on")}
-        title={fallback ? `The fallback is on: Chase Exit is ${chaseFallbackNote(escalate)}. Click to turn it off: Chase Exit then never goes to market.` : "Off: Chase Exit never goes to market (no taker fee, no promise of a fill). On: once the book has run the set bps against the position, what is left goes as a reduce-only IOC at market. Click to turn it on."}
-      >
-        +IOC
-      </button>
-      {fallback && <input className="field w-10 px-1 py-0 text-2xs" value={escalate} readOnly disabled aria-label="Escalate to an IOC after this many bps against the position" title={none} />}
-    </span>
   );
 }
 
@@ -337,32 +353,38 @@ export function KeepStopToggle() {
       role="switch"
       aria-checked={on}
       onClick={() => keepStopPref.set(on ? "off" : "on")}
-      className={cx("flex items-center gap-1 font-sans text-2xs", on ? "text-fg" : "text-fg-faint hover:text-fg")}
+      className={cx("target-sm flex items-center gap-1 font-sans text-read", on ? "text-fg" : "text-fg-faint hover:text-fg")}
       title={on ? "A reverse moves the exchange stop and take-profit to the new side, at the same distances from the entry. Click to reverse without a stop." : "A reverse leaves the new position without a stop. Click to move the exchange stop with it."}
     >
-      <span className={cx("flex h-3 w-3 items-center justify-center rounded-[2px] border text-[9px] leading-none", on ? "border-ink-600 bg-ink-700 text-fg-strong" : "border-line bg-ink-900")}>{on ? "✓" : ""}</span>
+      <span className={cx("flex h-3 w-3 items-center justify-center rounded-[2px] border text-read leading-none", on ? "border-ink-600 bg-ink-700 text-fg-strong" : "border-line bg-ink-900")}>{on ? "✓" : ""}</span>
       Keep stop
     </button>
   );
 }
 
-/** The Reverse cell of a position's row: the button, or what the reverse working on it is doing. */
+/** What the reverse working on a market is doing, in words (null: none works): it is said on the row itself, with the popover that holds the button closed. */
+export function ReverseStatus(props: { coin: string }) {
+  const stage = useStore((s) => reverseWorking(s.state?.reverses, props.coin)?.state ?? null);
+  if (!stage) return null;
+  return (
+    <span className="pulse num text-read text-fg-dim" data-reverse-status title="A reverse is working on this market: the close first, then the opposite order">
+      {reverseProgress({ state: stage })}
+    </span>
+  );
+}
+
+/** The Reverse button of a position's row (in the row's popover): the button, or what the reverse working on it is doing. */
 export function ReverseCell(props: { position: Position }) {
   const coin = props.position.coin;
   const oneClick = useStore((s) => s.state?.one_click ?? false);
   const stage = useStore((s) => reverseWorking(s.state?.reverses, coin)?.state ?? null);
-  if (stage) {
-    return (
-      <span className="pulse num text-2xs text-fg-dim" title="A reverse is working on this market: the close first, then the opposite order">
-        {reverseProgress({ state: stage })}
-      </span>
-    );
-  }
+  if (stage) return <ReverseStatus coin={coin} />;
   return (
     <button
       type="button"
-      className="btn px-1.5 py-0 text-2xs"
+      className="btn px-1.5 py-0 text-read"
       data-reverse={coin}
+      data-act="reverse"
       title={`Reverse the ${Number(props.position.szi) > 0 ? "long" : "short"}: close it and open the other side for the size closed. ${oneClick ? "1-click is unlocked: it goes at once." : "It asks first."}`}
       onClick={() => requestReverse(coin, reverseNeedsConfirm(oneClick))}
     >
@@ -382,7 +404,7 @@ export function ReverseDialog(props: { coin: string; /** closes it (the dialog o
       <p>
         {position && long !== null ? (
           <>
-            Close the <span className={long ? "font-semibold text-bid" : "font-semibold text-ask"}>{long ? "long" : "short"}</span> <span className="num text-fg">{position.szi.replace("-", "")}</span> and open a{" "}
+            Close the <span className={long ? "font-semibold text-bid" : "font-semibold text-ask"}>{long ? "long" : "short"}</span> <span className="num text-fg">{hideAmount(position.szi.replace("-", ""))}</span> and open a{" "}
             <span className={long ? "font-semibold text-ask" : "font-semibold text-bid"}>{long ? "short" : "long"}</span> for the size the close fills.
           </>
         ) : (
@@ -390,13 +412,10 @@ export function ReverseDialog(props: { coin: string; /** closes it (the dialog o
         )}
       </p>
       <p className="text-fg-faint">{REVERSE_NOTE}</p>
-      <label className="flex cursor-pointer items-start gap-2 rounded-ctl border border-line bg-ink-900 px-2 py-1.5 text-fg">
-        <input type="checkbox" className="mt-0.5 accent-slate-300" checked={keep} onChange={(event) => keepStopPref.set(event.target.checked ? "on" : "off")} />
-        <span>
-          Keep the stop
-          <span className="block text-2xs text-fg-faint">{keep ? "The exchange stop and take-profit move to the new side at the same distances from the entry." : "The new position has no stop."}</span>
-        </span>
-      </label>
+      <Check top className="rounded-ctl border border-line bg-ink-900 px-2 py-1.5 text-fg" checked={keep} onChange={(on) => keepStopPref.set(on ? "on" : "off")}>
+        Keep the stop
+        <span className="block text-read text-fg-faint">{keep ? "The exchange stop and take-profit move to the new side at the same distances from the entry." : "The new position has no stop."}</span>
+      </Check>
       <ExecNote paper={paper} />
     </ConfirmDialog>
   );
@@ -424,13 +443,13 @@ export function requestBulk(choice: BulkChoice) {
 /** The bulk buttons of the positions tab's header. */
 export function BulkBar(props: { positions: number; /** a line of its own (a narrow bottom panel): the buttons keep their whole names */ line?: boolean }) {
   return (
-    <div className="ml-auto flex shrink-0 items-center gap-1 pr-1" data-bulk-bar>
+    <div className="ml-auto flex shrink-0 items-center gap-1 pr-1" data-bulk-bar data-pos-controls>
       {BULK_CHOICES.map(({ choice, label }) => (
         <button
           key={label}
           type="button"
           disabled={props.positions === 0}
-          className="btn shrink-0 whitespace-nowrap px-1.5 py-0 text-2xs"
+          className="btn shrink-0 whitespace-nowrap px-1.5 py-0 text-read"
           title={props.positions === 0 ? "No open positions." : `${label}: asks first, with the list of what it would close.`}
           onClick={() => requestBulk(choice)}
         >
@@ -485,7 +504,7 @@ function BulkDialog(props: { choice: BulkChoice }) {
         {preview.rows.map((row) => (
           <div key={row.coin} className={cx("flex items-baseline gap-2 border-t border-line/50 px-2 py-1 first:border-t-0", row.leftAlone && "opacity-60")} title={row.leftAlone ?? undefined}>
             <span className="num w-24 shrink-0 truncate font-semibold text-fg">{row.name}</span>
-            <span className={cx("w-12 shrink-0 text-2xs font-bold uppercase", row.long ? "text-bid" : "text-ask")}>{row.long ? "long" : "short"}</span>
+            <span className={cx("w-12 shrink-0 text-caption font-bold uppercase", row.long ? "text-bid" : "text-ask")}>{row.long ? "long" : "short"}</span>
             <span className="num min-w-0 flex-1 truncate text-fg-dim">{row.size}</span>
             <span className={cx("num shrink-0", pnlTone(row.upnl))}>{row.upnl == null ? "—" : fmtPnlUsd(row.upnl)}</span>
           </div>
@@ -545,7 +564,7 @@ function BulkResultDialog(props: { answer: BulkAnswer }) {
             ))
           )}
         </div>
-        <div className="text-2xs text-fg-faint">{answer.closed.length > 0 ? `Unrealized P&L of what is closing: ${fmtPnlUsd(answer.closed.reduce((sum, row) => sum + (row.upnl ?? 0), 0))}.` : ""}</div>
+        <div className="text-read text-fg-faint">{answer.closed.length > 0 ? `Unrealized P&L of what is closing: ${fmtPnlUsd(answer.closed.reduce((sum, row) => sum + (row.upnl ?? 0), 0))}.` : ""}</div>
       </div>
     </Modal>
   );

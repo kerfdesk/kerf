@@ -14,7 +14,7 @@ import { AccountsDialog } from "../AccountsPanel";
 import { CaretIcon, CheckIcon } from "./icons";
 import { menuItems, usePopover, walkMenu } from "./usePopover";
 
-const ITEM = "outline-none focus-visible:outline focus-visible:outline-1 focus-visible:-outline-offset-1 focus-visible:outline-fg-faint";
+const ITEM = "focus-visible:-outline-offset-2";
 
 export function AccountSelector(props: { onSetup: () => void }) {
   const hello = useStore((s) => s.hello);
@@ -25,6 +25,8 @@ export function AccountSelector(props: { onSetup: () => void }) {
   const menu = useRef<HTMLDivElement>(null);
   const [overview, setOverview] = useState(false);
   const [busy, setBusy] = useState(false);
+  // taken in the press itself: a second press that arrives before `busy` is drawn switches nothing
+  const flying = useRef(false);
   const [error, setError] = useState("");
   useEffect(() => {
     if (!pop.open) {
@@ -52,6 +54,8 @@ export function AccountSelector(props: { onSetup: () => void }) {
   const agentState = !hello.agent ? "none" : agentOk ? "ok" : hello.agent_approved === false ? "pending" : "unknown";
   const agentWords = { none: "Not set up", ok: "Approved on chain", pending: "Not approved yet", unknown: "Approval not verified yet" }[agentState];
   const select = async (address: string, name: string) => {
+    if (flying.current) return;
+    flying.current = true;
     setBusy(true);
     setError("");
     try {
@@ -61,18 +65,19 @@ export function AccountSelector(props: { onSetup: () => void }) {
       // a refusal of the core (a switch while the network changes, a full list of desks) is shown in full
       setError(explainError(e));
     } finally {
+      flying.current = false;
       setBusy(false);
     }
   };
   const roleTag =
     role.kind === "master" ? (
-      <span className="shrink-0 rounded-[3px] border border-line-strong px-1 text-[9px] leading-3 text-fg-dim">MASTER</span>
+      <span className="shrink-0 rounded-[3px] border border-line-strong px-1 text-caption leading-3 text-fg-dim">MASTER</span>
     ) : role.kind === "sub" ? (
-      <span className="shrink-0 rounded-[3px] border border-line-strong px-1 text-[9px] leading-3 text-fg" title={`sub-account of ${role.master}`}>
+      <span className="shrink-0 rounded-[3px] border border-line-strong px-1 text-caption leading-3 text-fg" title={`sub-account of ${role.master}`}>
         SUB
       </span>
     ) : role.kind === "unsupported" ? (
-      <span className="shrink-0 rounded-[3px] border border-ask/60 px-1 text-[9px] leading-3 text-ask" title={role.reason}>
+      <span className="shrink-0 rounded-[3px] border border-ask/60 px-1 text-caption leading-3 text-ask" title={role.reason}>
         NOT TRADABLE
       </span>
     ) : null;
@@ -85,7 +90,7 @@ export function AccountSelector(props: { onSetup: () => void }) {
             type="button"
             data-hdr-account
             data-account-state="none"
-            className="btn btn-lime h-7 shrink-0 whitespace-nowrap px-3"
+            className="btn btn-lime shrink-0 whitespace-nowrap px-3"
             aria-haspopup="dialog"
             aria-expanded={wizard.open}
             title="Connect a wallet or enter a public address: Paper trading needs none, Live trading needs a wallet and a trade-only agent"
@@ -102,7 +107,7 @@ export function AccountSelector(props: { onSetup: () => void }) {
               aria-expanded={pop.open}
               aria-label="Saved accounts"
               title="Saved accounts: pick one to trade with"
-              className="btn btn-ghost h-7 w-7 shrink-0 !px-0 text-fg-dim hover:text-fg"
+              className="btn btn-icon btn-ghost shrink-0 text-fg-dim hover:text-fg"
               onClick={pop.toggle}
             >
               <CaretIcon size={12} />
@@ -117,7 +122,7 @@ export function AccountSelector(props: { onSetup: () => void }) {
           data-account-state={agentState === "ok" ? "ready" : "needs-agent"}
           aria-haspopup="menu"
           aria-expanded={pop.open}
-          className="flex h-7 max-w-full items-center gap-2 rounded-ctl border border-transparent px-2 text-left hover:border-line-strong hover:bg-ink-800"
+          className="flex h-8 max-w-full items-center gap-2 rounded-ctl border border-transparent px-2 text-left hover:border-line-strong hover:bg-ink-800"
           title={`${current ? `${current.name} (${hello.account})\n` : ""}${hello.account ? "" : "No account is active. "}Trading account: switch between your saved accounts and sub-accounts.\nAgent wallet: ${hello.agent ? `${shortAddr(hello.agent)} · ${agentWords}` : agentWords}${modeLine ? `\n${modeLine}` : ""}${emptyNote ? `\n${emptyNote}` : ""}${balance?.note ? `\n${balance.note}` : ""}`}
           onKeyDown={(event) => {
             if (!pop.open && (event.key === "ArrowDown" || event.key === "ArrowUp")) {
@@ -127,20 +132,20 @@ export function AccountSelector(props: { onSetup: () => void }) {
           }}
           onClick={pop.toggle}
         >
-          {role.kind === "sub" && <span className="rounded-[3px] border border-line-strong px-1 text-[9px] leading-3 text-fg">SUB</span>}
+          {role.kind === "sub" && <span className="rounded-[3px] border border-line-strong px-1 text-caption leading-3 text-fg">SUB</span>}
           {role.kind === "unsupported" && (
-            <span className="rounded-[3px] border border-ask/60 px-1 text-[9px] leading-3 text-ask" title={role.reason}>
+            <span className="rounded-[3px] border border-ask/60 px-1 text-caption leading-3 text-ask" title={role.reason}>
               NOT TRADABLE
             </span>
           )}
-          <span className="flex min-w-0 items-baseline gap-1.5 whitespace-nowrap text-xs">
+          <span className="flex min-w-0 items-baseline gap-1.5 whitespace-nowrap text-read">
             {/* a long name gives way to the room there is; the address is a value and never does */}
             <span className="fit-long-2 min-w-0 max-w-[150px] truncate font-semibold text-fg-strong">{current?.name ?? "Account"}</span>
             <span className="fit-short-2 min-w-0 max-w-[104px] truncate font-semibold text-fg-strong">{current?.name ?? "Account"}</span>
             <span className="num fit-gone-2 shrink-0 text-fg-dim">{shortAddr(hello.account)}</span>
           </span>
           {agentState !== "ok" && (
-            <span data-agent data-agent-state={agentState} className="shrink-0 whitespace-nowrap rounded-[3px] border border-amber/60 bg-amber/10 px-1.5 text-[10px] font-semibold leading-4 text-amber">
+            <span data-agent data-agent-state={agentState} className="shrink-0 whitespace-nowrap rounded-[3px] border border-amber/60 bg-amber/10 px-1.5 text-read font-semibold leading-4 text-amber">
               {/* the tightest level of the bar keeps the sign alone: the words are in the tooltip and in the menu */}
               <span className="fit-long-2">{agentState === "none" ? "No agent" : agentState === "pending" ? "Approve agent" : "Agent ?"}</span>
               <span className="fit-short-2">!</span>
@@ -150,24 +155,24 @@ export function AccountSelector(props: { onSetup: () => void }) {
         </button>
       )}
       {pop.open && (
-        <div ref={menu} data-overlay role="menu" aria-label={`Accounts on ${hello.network}`} onKeyDown={(event) => walkMenu(event, menu.current)} className="absolute left-0 top-full z-50 mt-2 w-80 rounded-card border border-line-strong bg-elevated shadow-[0_16px_40px_rgba(0,0,0,0.55)]">
+        <div ref={menu} data-overlay role="menu" aria-label={`Accounts on ${hello.network}`} onKeyDown={(event) => walkMenu(event, menu.current)} className="absolute left-0 top-full z-50 mt-2 w-80 rounded-card border border-line-strong bg-elevated shadow-[0_16px_40px_rgba(var(--k-shadow),0.55)]">
           <div className="label border-b border-line px-3 py-2">Accounts on {hello.network}</div>
           {modeLine && (
-            <div className="border-b border-line px-3 py-1.5 text-2xs text-fg-dim" title="Standard: separate perps and spot balances, margin per perp dex. Unified / Portfolio Margin: one balance per collateral token, shared by spot and every perp dex.">
+            <div className="border-b border-line px-3 py-1.5 text-read text-fg-dim" title="Standard: separate perps and spot balances, margin per perp dex. Unified / Portfolio Margin: one balance per collateral token, shared by spot and every perp dex.">
               {modeLine}
             </div>
           )}
           {emptyNote && (
-            <div role="note" className="border-b border-line px-3 py-1.5 text-2xs text-amber" data-perps-empty>
+            <div role="note" className="border-b border-line px-3 py-1.5 text-read text-amber" data-perps-empty>
               {emptyNote}
             </div>
           )}
           {priority && (
-            <div role="note" className="border-b border-line px-3 py-1.5 text-2xs text-amber" title={priority.full} data-mode-priority>
+            <div role="note" className="border-b border-line px-3 py-1.5 text-read text-amber" title={priority.full} data-mode-priority>
               {priority.short}
             </div>
           )}
-          {hello.accounts.length === 0 && <div className="px-3 py-2 text-2xs text-fg-faint">No saved accounts yet. Add one in Setup.</div>}
+          {hello.accounts.length === 0 && <div className="px-3 py-2 text-read text-fg-faint">No saved accounts yet. Add one in Setup.</div>}
           {hello.accounts.map((saved) => {
             const on = saved.address.toLowerCase() === active;
             return (
@@ -178,7 +183,7 @@ export function AccountSelector(props: { onSetup: () => void }) {
                 data-menu-item
                 aria-current={on ? "true" : undefined}
                 aria-disabled={busy || on || undefined}
-                className={cx("flex w-full items-center justify-between gap-2 px-3 py-2 text-left text-xs", ITEM, on ? "bg-ink-700 text-fg-strong" : "text-fg hover:bg-ink-800 focus-visible:bg-ink-800", busy && !on && "cursor-wait")}
+                className={cx("flex w-full items-center justify-between gap-2 px-3 py-2 text-left text-read", ITEM, on ? "bg-ink-700 text-fg-strong" : "text-fg hover:bg-ink-800 focus-visible:bg-ink-800", busy && !on && "cursor-wait")}
                 onClick={() => {
                   if (!busy && !on) void select(saved.address, saved.name);
                 }}
@@ -188,26 +193,26 @@ export function AccountSelector(props: { onSetup: () => void }) {
                   <span className="min-w-0 truncate">{saved.name}</span>
                   {on && roleTag}
                 </span>
-                <span className="num shrink-0 text-2xs text-fg-dim">{shortAddr(saved.address)}</span>
+                <span className="num shrink-0 text-read text-fg-dim">{shortAddr(saved.address)}</span>
               </button>
             );
           })}
           {error && (
-            <div role="alert" className="whitespace-pre-wrap break-words border-t border-ask/40 bg-ask/10 px-3 py-1.5 text-2xs leading-snug text-ask">
+            <div role="alert" className="whitespace-pre-wrap break-words border-t border-ask/40 bg-ask/10 px-3 py-1.5 text-read leading-snug text-ask">
               {error}
             </div>
           )}
           <div className="flex items-center justify-between gap-3 border-t border-line px-3 py-2" data-agent-row>
             <div className="min-w-0">
               <div className="label">Agent wallet</div>
-              <div className={cx("num truncate text-xs", agentOk ? "text-fg-strong" : "text-amber")}>{hello.agent ? `${shortAddr(hello.agent)} · ${agentWords}` : agentWords}</div>
+              <div className={cx("num truncate text-read", agentOk ? "text-fg-strong" : "text-amber")}>{hello.agent ? `${shortAddr(hello.agent)} · ${agentWords}` : agentWords}</div>
             </div>
             {!agentOk && (
               <button
                 type="button"
                 role="menuitem"
                 data-menu-item
-                className={cx("btn btn-amber h-7 shrink-0 px-2.5", ITEM)}
+                className={cx("btn btn-amber shrink-0 px-2.5", ITEM)}
                 onClick={() => {
                   pop.setOpen(false);
                   openConnectWizard();
@@ -221,7 +226,7 @@ export function AccountSelector(props: { onSetup: () => void }) {
             type="button"
             role="menuitem"
             data-menu-item
-            className={cx("w-full border-t border-line px-3 py-2 text-left text-2xs font-semibold uppercase tracking-wider text-fg-dim hover:text-fg focus-visible:text-fg", ITEM)}
+            className={cx("w-full border-t border-line px-3 py-2 text-left text-caption font-semibold uppercase tracking-wider text-fg-dim hover:text-fg focus-visible:text-fg", ITEM)}
             title="Value, margin, open positions and P&L of every saved account"
             onClick={() => {
               pop.setOpen(false);
@@ -234,7 +239,7 @@ export function AccountSelector(props: { onSetup: () => void }) {
             type="button"
             role="menuitem"
             data-menu-item
-            className={cx("w-full rounded-b-card border-t border-line px-3 py-2 text-left text-2xs font-semibold uppercase tracking-wider text-fg-dim hover:text-fg focus-visible:text-fg", ITEM)}
+            className={cx("w-full rounded-b-card border-t border-line px-3 py-2 text-left text-caption font-semibold uppercase tracking-wider text-fg-dim hover:text-fg focus-visible:text-fg", ITEM)}
             onClick={() => {
               pop.setOpen(false);
               props.onSetup();

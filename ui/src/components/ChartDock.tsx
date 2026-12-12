@@ -12,6 +12,7 @@ import { chartPrefs, showChartTips } from "../chartNav";
 import { chartSyncPref, syncTitle, toggleSync, useChartsOnScreen } from "../chartSync";
 import type { ChartSignals, ChartView, FootSnapshot, MenuRequest } from "../chartView";
 import { useSideCandles } from "../chartFeed";
+import { chartNote, networkName, sentence, useChartLoad, type ChartNote, type FeedWait } from "../chartLoad";
 import { DRAWING_KINDS, drawingName, type Drawing, type DrawingKind } from "../drawings";
 import { DEFAULT_ENTRY_FORM, entryArmedText, entryBlocked, entryLevels, entryRequest } from "../entry";
 import { exitFeesOf, moveAsk, moveCanceled, popoutForm, shiftPlan, type ShiftContext } from "../chartTrade";
@@ -33,8 +34,8 @@ import { belowPaneCount } from "../scriptChart";
 import { activeChartCell, registerChart, tradeMarksFor, tradesOnChartCell, useChartScripts } from "../scriptStore";
 import type { PopRequest } from "../popout";
 import { paperMenu } from "../replayPaper";
-import { moveReplayLine, onPicked, runPaperMenu, type ReplaySession } from "../replaySession";
-import { ensureXray, getSnapshot, openMaker, post, sendPrice, setMakerForm, useStore, watchCandles } from "../store";
+import { moveReplayLine, onPicked, reloadReplay, runPaperMenu, type ReplaySession } from "../replaySession";
+import { ensureXray, getSnapshot, openMaker, post, retryCandles, sendPrice, setMakerForm, useStore, watchCandles } from "../store";
 import { lockNow } from "../tiltStore";
 import { toast, toastError } from "../toast";
 import type { Candle, CandleInterval, MicroAbsorption } from "../types";
@@ -80,8 +81,10 @@ import { PositionQuick } from "./PositionQuick";
 import { ChartInfo } from "./ChartInfo";
 import { ReplayBar, ReplayFrame, ReplayToggle, replayChartNote, useReplayLevels, useReplaySlot } from "./ReplayBar";
 import { ReplayPaper } from "./ReplayPaper";
+import { useProMetrics } from "../pro";
 import { useMicro } from "./FlowSignals";
 import { useHeight } from "./ui";
+import { Select } from "./Select";
 import { useBindings, useKeyTip } from "../hotkeyBindings";
 import { intervalOptions } from "../keyTitles";
 import { MENU_ITEM, MENU_PANEL, menuItemsOf, menuKey } from "./workspace/menuKit";
@@ -103,9 +106,9 @@ export function TimeframeSeg(props: { value: CandleInterval; onChange: (value: C
 // neutral segmented switch for chart modes and intervals (graphite, never a color)
 export function MiniSeg<T extends string>(props: { value: T; options: { value: T; label: string; title?: string }[]; onChange: (value: T) => void }) {
   return (
-    <span className="seg-group grid-flow-col">
+    <span className="seg-group seg-group-sm grid-flow-col">
       {props.options.map((option) => (
-        <button key={option.value} type="button" title={option.title} aria-pressed={props.value === option.value} className={cx("seg px-1.5 py-0.5", props.value === option.value && "seg-on")} onClick={() => props.onChange(option.value)}>
+        <button key={option.value} type="button" title={option.title} aria-pressed={props.value === option.value} className={cx("seg px-1.5", props.value === option.value && "seg-on")} onClick={() => props.onChange(option.value)}>
           {option.label}
         </button>
       ))}
@@ -161,14 +164,14 @@ export function IndicatorChips() {
   const on = useIndicators();
   const studies = useStudies();
   return (
-    <span className="seg-group grid-flow-col">
+    <span className="seg-group seg-group-sm grid-flow-col">
       {INDICATORS.map((indicator) => (
-        <button key={indicator.id} type="button" title={indicator.title} aria-pressed={on[indicator.id]} className={cx("seg px-1.5 py-0.5", on[indicator.id] && "seg-on")} onClick={() => toggleIndicator(indicator.id)}>
+        <button key={indicator.id} type="button" title={indicator.title} aria-pressed={on[indicator.id]} className={cx("seg px-1.5", on[indicator.id] && "seg-on")} onClick={() => toggleIndicator(indicator.id)}>
           {indicator.label}
         </button>
       ))}
       {STUDIES.map((study) => (
-        <button key={study.id} type="button" title={study.title} aria-pressed={studies[study.id]} className={cx("seg px-1.5 py-0.5", studies[study.id] && "seg-on")} onClick={() => toggleStudy(study.id)}>
+        <button key={study.id} type="button" title={study.title} aria-pressed={studies[study.id]} className={cx("seg px-1.5", studies[study.id] && "seg-on")} onClick={() => toggleStudy(study.id)}>
           {study.label}
         </button>
       ))}
@@ -367,7 +370,7 @@ function ChartMenu(props: { menu: MenuState; onPick: (item: MenuRow) => void; on
   }, [props]);
   return createPortal(
     <div ref={ref} data-overlay data-chart-menu role="menu" aria-label="Chart menu" className={cx("fixed z-[60] w-[260px] py-1", MENU_PANEL)} style={{ left: at.left, top: at.top }} onKeyDown={(event) => menuKey(ref.current, event)}>
-      <div className="num border-b border-line px-3 pb-1 text-2xs text-fg-faint">
+      <div className="num border-b border-line px-3 pb-1 text-read text-fg-faint">
         at {props.menu.pxText}
         {props.menu.replay ? " · Replay Paper, never the exchange" : ""}
       </div>
@@ -386,8 +389,8 @@ function ChartMenu(props: { menu: MenuState; onPick: (item: MenuRow) => void; on
           }}
         >
           <span>{item.label}</span>
-          {item.detail && item.enabled && <span className="text-2xs text-fg-faint">{item.detail}</span>}
-          {item.why && !item.enabled && <span className="whitespace-normal text-2xs text-amber">{item.why}</span>}
+          {item.detail && item.enabled && <span className="text-read text-fg-faint">{item.detail}</span>}
+          {item.why && !item.enabled && <span className="whitespace-normal text-read text-amber">{item.why}</span>}
         </button>
       ))}
     </div>,
@@ -407,7 +410,7 @@ const NO_MARKS: ChartMark[] = [];
 const NO_ABSORPTIONS: readonly MicroAbsorption[] = [];
 
 /** The chart of one market and interval, its candles given: levels, marks, studies, flow views, drawings, the menu. */
-function ChartBody(props: { coin: string; interval: CandleInterval; items: Candle[]; error?: string; height?: number; popout?: boolean; /** a chart of the workspace: `height` is all the room it has, the panes under the candles come out of it */ fit?: boolean; /** the least height of the candles when `fit` (the panel's own is FIT_MIN_PX) */ floor?: number; /** which chart of the dock this is: the first is 0 (scripts are kept per chart) */ chart?: number; /** the Bar Replay of this chart while it has one: `items` are then its bars up to the cursor */ replay?: ReplaySession | null; /** the live market's candles while the chart replays: the scripts keep reading those */ live?: Candle[]; /** the chart shows the spread of its market and another one: `items` are the bars of that spread */ spread?: SpreadConfig | null }) {
+function ChartBody(props: { coin: string; interval: CandleInterval; items: Candle[]; /** what the chart says while it has no candle: loading, no trades, or an error with Retry */ note?: ChartNote | null; height?: number; popout?: boolean; /** a chart of the workspace: `height` is all the room it has, the panes under the candles come out of it */ fit?: boolean; /** the least height of the candles when `fit` (the panel's own is FIT_MIN_PX) */ floor?: number; /** which chart of the dock this is: the first is 0 (scripts are kept per chart) */ chart?: number; /** the Bar Replay of this chart while it has one: `items` are then its bars up to the cursor */ replay?: ReplaySession | null; /** the live market's candles while the chart replays: the scripts keep reading those */ live?: Candle[]; /** the chart shows the spread of its market and another one: `items` are the bars of that spread */ spread?: SpreadConfig | null }) {
   const { coin, interval } = props;
   const spread = props.spread ?? null;
   const chartIndex = props.chart ?? 0;
@@ -457,6 +460,8 @@ function ChartBody(props: { coin: string; interval: CandleInterval; items: Candl
   const readingCoin = useStore((s) => s.state?.selected.coin ?? "");
   const whaleUsd = whaleThreshold(whaleMinUsdPref.use());
   const micro = useMicro(coin);
+  // the OBI and VPIN readout of the legend is a Pro metric: with the switch off it is not drawn
+  const pro = useProMetrics();
   const ownAbsorptions = absorptionLog.coin === coin;
   const absorptionNote = !analysis.absorption || ownAbsorptions ? undefined : readingCoin !== coin ? `absorption: the desk reads the selected market only (${readingCoin || "none"})` : "absorption: waiting for the desk's first reading of this market";
   const signals = useMemo<ChartSignals | undefined>(
@@ -796,7 +801,7 @@ function ChartBody(props: { coin: string; interval: CandleInterval; items: Candl
         levels={replay ? replayLines : spread ? pairLevels : levels}
         marks={replay || spread ? NO_MARKS : marks}
         height={height}
-        loading={props.error}
+        note={props.note}
         indicators={indicators}
         studies={studies}
         flow={spread ? NO_FLOW : flow}
@@ -820,7 +825,7 @@ function ChartBody(props: { coin: string; interval: CandleInterval; items: Candl
         magnets={magnets}
         magnetsNote={magnetsOn ? (magnetNote(magnetStateNow) ?? undefined) : undefined}
         signals={signals}
-        micro={replay || spread ? undefined : micro}
+        micro={replay || spread || !pro ? undefined : micro}
         analysisTool={spread ? null : analysisTool}
         onAnalysisToolDone={() => analysisToolCell.set(null)}
         spot={spread ? false : isSpot}
@@ -912,6 +917,27 @@ function MoveDialog(props: { coin: string; name: string; ask: { move: LevelMove;
   );
 }
 
+/**
+ * What a chart without candles says, whichever feed loads them: the desk's own stream, a further chart's connection (both come
+ * as `feed`), a spread's bars or a replay's. Loading, no trades (the answer came and holds none: the market and the network are
+ * named), or the reason with Retry. A chart with candles says nothing.
+ */
+function useChartNote(input: { coin: string; interval: CandleInterval; count: number; feed: FeedWait & { refusal?: string }; retry: () => void; spread: SpreadConfig | null; spreadBars: ReturnType<typeof useSpreadCandles>; replay: ReplaySession | null }): ChartNote | null {
+  const { coin, interval, spread, spreadBars, replay } = input;
+  const name = useStore((s) => s.marketByCoin.get(coin)?.name) || coin;
+  const network = networkName(useStore((s) => s.hello?.network));
+  const own = useChartLoad({ key: `${coin}|${interval}`, count: input.count, name, ...input.feed });
+  // a spread's bars come from the desk's own answer: the answer, a refusal, or nothing yet
+  const bars = useChartLoad({ key: `${coin}|${interval}|spread`, count: spreadBars.items.length, history: spreadBars.error ? "failed" : spreadBars.answered ? "ready" : "loading", why: spreadBars.error, asked: spreadBars.asked, name: "this spread" });
+  if (replay) {
+    // a replay reads its bars once, on request: it says how many, and a refusal (too few bars included) can be asked again
+    if (replay.status === "error") return { kind: "error", text: sentence(replay.error), retry: () => reloadReplay(replay.slot) };
+    return replay.shown.length === 0 && replay.status === "loading" ? { kind: "loading", text: sentence(replayChartNote(replay) ?? "") } : null;
+  }
+  if (spread) return chartNote(bars, { name: "this spread", loading: "Loading the bars of the spread...", empty: "No bars of this spread in this window.", retry: spreadBars.retry });
+  return chartNote(own, { name, network, retry: input.retry });
+}
+
 /** The chart that follows the selected market (or the pair's leg A), on the desk's own candle stream. */
 function PrimaryChart(props: { coin: string; interval: CandleInterval; height?: number; popout?: boolean; fit?: boolean; floor?: number; /** the chart of the dock this is, where it can be replayed */ slot?: number }) {
   const feed = useStore((s) => s.candles);
@@ -931,12 +957,20 @@ function PrimaryChart(props: { coin: string; interval: CandleInterval; height?: 
   const chosen = useSpreadConfig(props.slot ?? 0);
   const spread = props.slot !== undefined && !props.popout ? chosen : null;
   const spreadBars = useSpreadCandles(props.coin, props.interval, spread);
-  const items = feed.coin === props.coin && feed.interval === props.interval ? feed.items : [];
+  // what the feed holds is the chart's own only when it is this market and interval: the one before is never shown (nor what it said of its history)
+  const own = feed.coin === props.coin && feed.interval === props.interval;
+  const items = own ? feed.items : [];
   const replay = useReplaySlot(spread ? undefined : props.slot, props.coin, props.interval);
+  const retry = () => {
+    const { coin, interval } = props;
+    setError(null);
+    retryCandles(coin, interval).catch((e: Error) => setError({ coin, interval, message: e.message }));
+  };
+  const note = useChartNote({ coin: props.coin, interval: props.interval, count: items.length, feed: { refusal: watchProblem(error, props.coin, props.interval), history: own ? feed.history : undefined, why: own ? feed.why : undefined, asked: own ? feed.asked : undefined }, retry, spread, spreadBars, replay });
   return (
     <>
       {replay && <ReplayBar session={replay} />}
-      <ChartBody coin={props.coin} interval={props.interval} items={spread ? spreadBars.items : replay ? replay.shown : items} live={spread ? spreadBars.items : items} replay={replay} error={spread ? spreadBars.error : replay ? replayChartNote(replay) : watchProblem(error, props.coin, props.interval)} height={props.height} popout={props.popout} fit={props.fit} spread={spread} floor={props.floor} />
+      <ChartBody coin={props.coin} interval={props.interval} items={spread ? spreadBars.items : replay ? replay.shown : items} live={spread ? spreadBars.items : items} replay={replay} note={note} height={props.height} popout={props.popout} fit={props.fit} spread={spread} floor={props.floor} />
       {replay && <ReplayPaper session={replay} />}
     </>
   );
@@ -946,13 +980,14 @@ function PrimaryChart(props: { coin: string; interval: CandleInterval; height?: 
 function SideChart(props: { coin: string; interval: CandleInterval; height?: number; fit?: boolean; floor?: number; chart: number }) {
   const spread = useSpreadConfig(props.chart);
   // a chart of a spread asks the desk for the bars of the two markets, not for the candles of one
-  const { items, error } = useSideCandles(spread ? "" : props.coin, props.interval);
+  const { items, error, history, why, asked, retry } = useSideCandles(spread ? "" : props.coin, props.interval);
   const spreadBars = useSpreadCandles(props.coin, props.interval, spread);
   const replay = useReplaySlot(spread ? undefined : props.chart, props.coin, props.interval);
+  const note = useChartNote({ coin: props.coin, interval: props.interval, count: items.length, feed: { refusal: error, history, why, asked }, retry, spread, spreadBars, replay });
   return (
     <>
       {replay && <ReplayBar session={replay} />}
-      <ChartBody coin={props.coin} interval={props.interval} items={spread ? spreadBars.items : replay ? replay.shown : items} live={spread ? spreadBars.items : items} replay={replay} error={spread ? spreadBars.error : replay ? replayChartNote(replay) : error} height={props.height} fit={props.fit} chart={props.chart} spread={spread} floor={props.floor} />
+      <ChartBody coin={props.coin} interval={props.interval} items={spread ? spreadBars.items : replay ? replay.shown : items} live={spread ? spreadBars.items : items} replay={replay} note={note} height={props.height} fit={props.fit} chart={props.chart} spread={spread} floor={props.floor} />
       {replay && <ReplayPaper session={replay} />}
     </>
   );
@@ -993,7 +1028,7 @@ function MoreTools(props: { tool: DrawingKind | null }) {
   const armed = (props.tool !== null && extras.some((drawing) => drawing.kind === props.tool)) || analysis === "frvp";
   return (
     <>
-      <button ref={setAnchor} type="button" aria-haspopup="menu" aria-expanded={open} data-strip-more title="More tools: channel, note, Fibonacci retracement and extension, a short R:R box, the fixed range volume profile" className={cx("btn px-1.5 py-0.5", (open || armed) && "border-ink-500 text-fg")} onClick={() => setOpen((was) => !was)}>
+      <button ref={setAnchor} type="button" aria-haspopup="menu" aria-expanded={open} data-strip-more title="More tools: channel, note, Fibonacci retracement and extension, a short R:R box, the fixed range volume profile" className={cx("btn btn-sm px-1.5", (open || armed) && "border-ink-500 text-fg")} onClick={() => setOpen((was) => !was)}>
         More ▾
       </button>
       {open && anchor && (
@@ -1051,7 +1086,7 @@ export function ChartTools(props: { layout?: boolean; pop?: PopRequest | null; /
   const stack = props.stack === true;
   return (
     <div
-      className={cx(stack ? "flex flex-col items-start gap-2 px-3 text-2xs [&>*]:!ml-0 [&>*]:flex-wrap [&>*>.label:first-child]:w-[76px] [&>*>.label:first-child]:shrink-0" : "flex flex-wrap items-center gap-x-3 gap-y-1 px-2 pb-1 text-2xs")}
+      className={cx(stack ? "flex flex-col items-start gap-2 px-3 text-caption [&>*]:!ml-0 [&>*]:flex-wrap [&>*>.label:first-child]:w-[76px] [&>*>.label:first-child]:shrink-0" : "flex flex-wrap items-center gap-x-3 gap-y-1 px-2 pb-1 text-read")}
       data-chart-tools
       data-chart-tools-stack={stack ? "" : undefined}
     >
@@ -1060,7 +1095,7 @@ export function ChartTools(props: { layout?: boolean; pop?: PopRequest | null; /
         <span className="label" title="The six drawing tools. M turns the wick magnet on and off; Ctrl held turns it over for a click.">
           Draw
         </span>
-        <span className="seg-group grid-flow-col">
+        <span className="seg-group seg-group-sm grid-flow-col">
           {MAIN_TOOLS.map((item) => {
             if (item === "avwap") return <AnalysisToolButton key="avwap" tool="avwap" label="AVWAP" onChoose={() => toolCell.set(null)} />;
             const drawing = DRAWING_KINDS.find((one) => one.kind === item);
@@ -1072,7 +1107,7 @@ export function ChartTools(props: { layout?: boolean; pop?: PopRequest | null; /
                 data-draw-tool={drawing.kind}
                 title={`${drawing.title} (Esc lets go of the tool; select a drawing and press Delete)`}
                 aria-pressed={tool === drawing.kind}
-                className={cx("seg px-1.5 py-0.5", tool === drawing.kind && "seg-on")}
+                className={cx("seg px-1.5", tool === drawing.kind && "seg-on")}
                 onClick={() => {
                   analysisToolCell.set(null);
                   toolCell.set(tool === drawing.kind ? null : drawing.kind);
@@ -1093,9 +1128,9 @@ export function ChartTools(props: { layout?: boolean; pop?: PopRequest | null; /
         <span className="label" title="Drawn from the desk's own recording of trades and books, never from the candles.">
           Flow
         </span>
-        <span className="seg-group grid-flow-col">
+        <span className="seg-group seg-group-sm grid-flow-col">
           {FLOW_VIEWS.filter((view) => view.id !== "cvd").map((view) => (
-            <button key={view.id} type="button" title={view.title} aria-pressed={flow[view.id]} className={cx("seg px-1.5 py-0.5", flow[view.id] && "seg-on")} onClick={() => toggleFlow(view.id)}>
+            <button key={view.id} type="button" title={view.title} aria-pressed={flow[view.id]} className={cx("seg px-1.5", flow[view.id] && "seg-on")} onClick={() => toggleFlow(view.id)}>
               {view.label}
             </button>
           ))}
@@ -1149,7 +1184,7 @@ function SyncToggle() {
   const key = useKeyTip("toggle_sync");
   if (charts < 2) return null;
   return (
-    <button type="button" data-chart-sync={choice} aria-pressed={choice === "on"} className={cx("btn px-1.5 py-0.5", choice === "on" && "border-ink-500 text-fg")} title={`${syncTitle(choice, charts)}${key}`} onClick={() => toggleSync()}>
+    <button type="button" data-chart-sync={choice} aria-pressed={choice === "on"} className={cx("btn btn-sm px-1.5", choice === "on" && "border-ink-500 text-fg")} title={`${syncTitle(choice, charts)}${key}`} onClick={() => toggleSync()}>
       Sync
     </button>
   );
@@ -1162,13 +1197,14 @@ function OpenInTv() {
   const url = tradingViewUrl(coin);
   if (!url) {
     return (
-      <span className="btn cursor-default px-1.5 py-0.5 opacity-40" title={coin ? `${name}: a HIP-3 market or a spot pair has no TradingView index chart` : "no market selected"} data-open-in-tv="none">
+      // inactive, so it is one: a disabled button (the .btn:disabled look, out of the tab order, announced as unavailable) with the reason in its tooltip, not a faded span
+      <button type="button" className="btn btn-sm px-1.5" disabled title={coin ? `${name}: a HIP-3 market or a spot pair has no TradingView index chart` : "no market selected"} data-open-in-tv="none">
         Open in TV
-      </span>
+      </button>
     );
   }
   return (
-    <ExternalButton className="px-1.5 py-0.5" url={url} title={`${name} on TradingView (its CRYPTO index chart)`}>
+    <ExternalButton className="btn-sm px-1.5" url={url} title={`${name} on TradingView (its CRYPTO index chart)`}>
       Open in TV
     </ExternalButton>
   );
@@ -1191,19 +1227,13 @@ function CellHeader(props: { index: number; coin: string; selected: string; inte
   }, [markets, props.coin]);
   return (
     <>
-    <div className="flex flex-wrap items-center gap-x-2 gap-y-0.5 px-1 pb-0.5 text-2xs" data-chart-cell-header={props.index}>
+    <div className="flex flex-wrap items-center gap-x-2 gap-y-0.5 px-1 pb-0.5 text-read" data-chart-cell-header={props.index}>
       {props.index === 0 ? (
         <span className="num text-fg" title="This chart follows the selected market.">
           {name || "—"}
         </span>
       ) : (
-        <select className="field max-w-[170px] px-1 py-0.5 text-2xs" value={props.coin} aria-label={`Market of chart ${props.index + 1}`} onChange={(event) => props.onCoin(event.target.value)}>
-          {options.map((market) => (
-            <option key={market.coin} value={market.coin}>
-              {market.name || market.coin}
-            </option>
-          ))}
-        </select>
+        <Select size="sm" className="max-w-[170px]" value={props.coin} label={`Market of chart ${props.index + 1}`} options={options.map((market) => ({ value: market.coin, label: market.name || market.coin }))} onChange={props.onCoin} />
       )}
       <LinkChip panel={CELL_PANEL[props.index]} coin={props.coin} />
       <TimeframeSeg value={props.interval} onChange={props.onInterval} />

@@ -62,7 +62,7 @@ test("the Shield is one pure function: the states in their order of precedence, 
   const rule = (live = true, enabled = true, venue = "binance") => ({ enabled, live, triggers: [MOVE(venue, "BTC")], actions: [{ kind: "cancel_makers", scope: "all" }] });
   const leader = (venue, coin) => leaderOf(venue, coin, "direct");
   const view = (patch) => shieldView({ feedsOn: true, paused: false, pausedBy: null, rules: [rule()], leader, ...patch });
-  assert.deepEqual([view({ feedsOn: false, paused: true, rules: [] }).state, view({ feedsOn: false }).label], ["no_feeds", "Shield NO FEEDS"], "no feeds beats everything");
+  assert.deepEqual([view({ feedsOn: false, paused: true, rules: [] }).state, view({ feedsOn: false }).label], ["no_feeds", "Shield BOOK ONLY"], "no feeds beats everything");
   assert.deepEqual([view({ rules: [] }).state, view({ rules: [] }).label], ["off", "Shield OFF"]);
   assert.equal(view({ rules: [rule(true, false)] }).state, "off", "a rule that is off is no Anti-Snipe rule");
   // a rule without a leading market or without a hold or cancel action is no Anti-Snipe rule either
@@ -73,7 +73,7 @@ test("the Shield is one pure function: the states in their order of precedence, 
   assert.deepEqual([paused.state, paused.label, paused.paused_by], ["paused", "Shield PAUSED", "CANCEL ALL"]);
   assert.equal(view({ paused: true, pausedBy: "CANCEL ALL", rules: [rule(false)] }).state, "paused", "paused beats dry");
   assert.equal(view({ paused: true, pausedBy: null }).paused_by, "the desk");
-  // who paused is said by the paused state only: with the feeds off the chip says NO FEEDS and names nobody
+  // who paused is said by the paused state only: with the feeds off the chip says BOOK ONLY and names nobody
   assert.equal(view({ feedsOn: false, paused: true, pausedBy: "CANCEL ALL" }).paused_by, null);
   assert.equal(view({ paused: false, pausedBy: "CANCEL ALL" }).paused_by, null, "not paused: nobody paused it");
   const dry = view({ rules: [rule(false)] });
@@ -86,7 +86,7 @@ test("the Shield is one pure function: the states in their order of precedence, 
   for (const state of [paused, dry, on]) assert.ok(state.reason.length > 10 && !state.reason.includes("\n"));
   // the sentences are the core's, word for word (crates/hl-engines/src/shield.rs)
   const DOES = "When a leader moves fast, the desk cancels its resting makers and holds the Smart Maker for a few seconds; stops and positions are never touched.";
-  assert.equal(view({ feedsOn: false }).reason, "Anti-Snipe Shield: not watching. Its rules read the public quotes of the leading venues, and the read-only market feeds are off, so no rule can fire.");
+  assert.equal(view({ feedsOn: false }).reason, "Anti-Snipe Shield: the book only. Its rules read the public quotes of the leading venues, and the read-only market feeds are off, so no rule can fire.");
   assert.equal(view({ rules: [] }).reason, "Anti-Snipe Shield: the feeds are on, but no Anti-Snipe rule is switched on.");
   assert.equal(paused.reason, "Anti-Snipe Shield: PAUSED by CANCEL ALL - the rules do not fire. Click to resume.");
   assert.equal(dry.reason, 'Anti-Snipe Shield: watching and acting on this paper desk, but no rule is armed for a live desk: there the rules would only alert. Switch on "Armed for a live desk".');
@@ -146,7 +146,7 @@ test("the Shield end to end on a DemoDesk: no feeds, off, dry, on, CANCEL ALL pa
   const d = desk();
   const shield = () => d.sim.state().shield;
   // no feeds first: the sandbox's switch starts off
-  assert.deepEqual([shield().state, shield().label, shield().leaders], ["no_feeds", "Shield NO FEEDS", []]);
+  assert.deepEqual([shield().state, shield().label, shield().leaders], ["no_feeds", "Shield BOOK ONLY", []]);
   d.feedsOn();
   assert.deepEqual([shield().state, shield().label, shield().rules_on], ["off", "Shield OFF", 0]);
   // a preset is on, not armed for live: dry, and the rule says so in its own words
@@ -199,7 +199,7 @@ test("the Shield end to end on a DemoDesk: no feeds, off, dry, on, CANCEL ALL pa
   // the feeds off: no feeds again, no leaders, nothing degraded
   d.sim.setLeader({ venue: "binance", mode: "down" });
   d.ok("/api/reference-feeds", { enabled: false });
-  assert.deepEqual([shield().state, shield().label, shield().leaders, shield().degraded], ["no_feeds", "Shield NO FEEDS", [], null]);
+  assert.deepEqual([shield().state, shield().label, shield().leaders, shield().degraded], ["no_feeds", "Shield BOOK ONLY", [], null]);
   assert.deepEqual(d.read("/api/rules").leaders.feeds, []);
   assert.equal(d.read("/api/rules").rules[0].state.status, "needs_feeds");
 });
@@ -441,33 +441,41 @@ test("state.rtt: the simulated link is fast; the hook makes the acknowledgement 
   assert.deepEqual([fast.high, fast.text, fast.ack_samples, fast.ws_samples], [false, null, 20, 10]);
   assert.ok(fast.ack_p50_ms > 50 && fast.ack_p50_ms < 200 && fast.ws_p50_ms > 20 && fast.ws_p50_ms < 80, JSON.stringify(fast));
   assert.equal(fast.shown_ms, Math.round(fast.ack_p50_ms), "the badge's figure is the acknowledgement");
-  // the acknowledgement above 300 ms
+  // the acknowledgement from 600 ms (v1.2.3: 250-400 ms is a normal link outside Asia, and neutral)
   d.sim.setRtt({ ack_ms: 980 });
   assert.deepEqual([rtt().high, rtt().ack_p50_ms, rtt().shown_ms], [true, 980, 980]);
   assert.equal(rtt().text, "High RTT (~980 ms): Anti-Snipe & Smart Maker need a low-latency VPS (< 50 ms) to beat CEX impulses");
   assert.equal(d.sim.state().api_rtt_ms, 980, "the state's own acknowledgement time follows");
   d.run(40);
   assert.equal(rtt().high, true, "it stays while the link stays slow");
-  d.sim.setRtt({ ack_ms: 300 });
-  assert.equal(rtt().high, false, "300 ms is not above 300 ms");
   d.sim.setRtt({ ack_ms: 301 });
-  assert.equal(rtt().high, true);
-  assert.match(rtt().text, /^High RTT \(~301 ms\)/);
+  assert.deepEqual([rtt().high, rtt().text], [false, null], "301 ms is a normal link outside Asia: neutral");
+  d.sim.setRtt({ ack_ms: 599 });
+  assert.equal(rtt().high, false, "599 ms is below 600 ms");
+  d.sim.setRtt({ ack_ms: 600 });
+  assert.equal(rtt().high, true, "600 ms is high");
+  assert.match(rtt().text, /^High RTT \(~600 ms\)/);
+  d.sim.setRtt({ ack_ms: 999 });
+  assert.match(rtt().text, /^High RTT \(~999 ms\)/, "999 ms is still High RTT");
+  d.sim.setRtt({ ack_ms: 1000 });
+  assert.match(rtt().text, /^Slow \(~1000 ms\)/, "1000 ms says Slow");
   d.sim.setRtt({ ack_ms: 612.6 });
   assert.match(rtt().text, /^High RTT \(~613 ms\)/, "the rounded figure");
   // back to the fast link
   d.sim.setRtt({ ack_ms: null });
   assert.deepEqual([rtt().high, rtt().text], [false, null]);
-  // the socket: five pings above 200 ms
+  // the socket: five pings from 600 ms
+  d.sim.setRtt({ ws_ms: 650 });
+  assert.deepEqual([rtt().high, rtt().ws_p50_ms, rtt().shown_ms], [true, 650, 650], "the socket is the slow one, so its figure is the one shown");
+  assert.match(rtt().text, /^High RTT \(~650 ms\): /);
+  assert.equal(d.sim.state().ws.rtt_ms, 650);
+  d.sim.setRtt({ ws_ms: 599 });
+  assert.equal(rtt().high, false, "599 ms is below 600 ms");
   d.sim.setRtt({ ws_ms: 250 });
-  assert.deepEqual([rtt().high, rtt().ws_p50_ms, rtt().shown_ms], [true, 250, 250], "the socket is the slow one, so its figure is the one shown");
-  assert.match(rtt().text, /^High RTT \(~250 ms\): /);
-  assert.equal(d.sim.state().ws.rtt_ms, 250);
-  d.sim.setRtt({ ws_ms: 200 });
-  assert.equal(rtt().high, false, "200 ms is not above 200 ms");
+  assert.equal(rtt().high, false, "250 ms is a normal link outside Asia");
   // both slow: the acknowledgement is what is shown
-  d.sim.setRtt({ ack_ms: 400, ws_ms: 260 });
-  assert.deepEqual([rtt().high, rtt().shown_ms], [true, 400]);
+  d.sim.setRtt({ ack_ms: 700, ws_ms: 660 });
+  assert.deepEqual([rtt().high, rtt().shown_ms], [true, 700]);
   d.sim.setRtt(null);
   assert.deepEqual([rtt().high, rtt().text, rtt().ack_samples], [false, null, 20]);
   assert.throws(() => d.sim.setRtt({ ack_ms: -5 }), /ack_ms is a number of milliseconds above 0/);

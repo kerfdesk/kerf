@@ -209,7 +209,7 @@ impl L2Recorder {
         let held = folder_bytes(dir);
         if held >= limits.folder_bytes {
             return Err(format!(
-                "the folder of recordings holds {} MB, at its cap of {} MB: delete a recording first",
+                "the folder of recordings holds {} MiB, at its cap of {} MiB: delete a recording first",
                 held >> 20,
                 limits.folder_bytes >> 20
             ));

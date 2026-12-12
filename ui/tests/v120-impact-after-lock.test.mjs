@@ -12,6 +12,13 @@
 // while it has no book is what the page's transport returns while they are held: the v1.2.0 core's `pending`, or an older core's HTTP 400 (a page
 // that asked then would log it: the test counts the asks, and there are none).
 //
+// The three seconds are the page's own clock (`performance.now()`), and a test that lets real seconds pass between its steps lets a hot machine
+// decide whether the ticket asks "before" or "after" them. So the test owns that clock (timed.mjs, `installVirtualClock`): it is frozen while the
+// scenario is set up, moved by hand (`advance`) over the two and a half seconds and over the last half second, and the real time that passes in
+// between only gives the page's timers (a look every 250 ms, an ask every second) the turns they need. The one real-time check left is "asked as
+// the book arrived, within a quarter of a second, not at the next whole second": it is held to 900 ms on the gate machine and to 900 ms times the
+// slowness of this machine (a fixed probe in the same page, before and after) anywhere else.
+//
 // In headless Chrome at 1280x720 and 1920x1080; every test fails on any pageerror / console.error. KERF_SHOTS=<folder> saves screenshots. Needs
 // Chrome, Chromium or Edge (CHROME_PATH names another one); skipped without one.
 import assert from "node:assert/strict";
@@ -19,12 +26,15 @@ import { mkdirSync } from "node:fs";
 import path from "node:path";
 import { after, before, test } from "node:test";
 import { skip, sleep, startDesk } from "./desk-page.mjs";
+import { allowed, installVirtualClock, modeLine, slownessOf } from "./timed.mjs";
 
 let desk;
 
 before(async () => {
   if (skip) return;
   desk = await startDesk("v120-impact");
+  // every document of the page gets the clock the test moves (running as the real one until a test freezes it)
+  await installVirtualClock(desk.page);
 });
 
 after(async () => {
@@ -64,7 +74,7 @@ async function impactLog(answer) {
     transport.fetch = (route, init) => {
       if (route !== "/api/impact") return real(route, init);
       const held = window.__impact.held;
-      window.__impact.asks.push({ at: Math.round(performance.now()), held });
+      window.__impact.asks.push({ at: Math.round(performance.now()), real: Date.now(), held });
       if (held) {
         const why = "no order book for this market yet";
         const refused = window.__impact.answer === "refused";
@@ -104,7 +114,13 @@ const sendBook = async () => {
   });
   await desk.run(4);
 };
-/** Real time passes (the ticket asks on the wall clock) while the simulated core ticks. */
+/** The page's clock (performance.now(), the one the ticket's three seconds are counted on): held, moved by hand, let go. */
+const clock = {
+  freeze: () => desk.page.evaluate(() => window.__vclock.freeze()),
+  advance: (ms) => desk.page.evaluate((by) => window.__vclock.advance(by), ms),
+  thaw: () => desk.page.evaluate(() => window.__vclock.thaw()),
+};
+/** Real time passes (the ticket's timers run on it) while the simulated core ticks. */
 const pass = async (ms) => {
   for (let left = ms; left > 0; left -= 200) {
     await sleep(Math.min(200, left));
@@ -125,7 +141,7 @@ for (const size of SIZES) {
   const [width, height] = size;
   const at = `${width}x${height}`;
 
-  test(`${at}: the LIVE lock closes and the switched core's book comes a moment after its hello: the ticket asks for no book impact until it has (an older core would answer 400), shows "waiting", then asks and shows the figure`, { skip }, async () => {
+  test(`${at}: the LIVE lock closes and the switched core's book comes a moment after its hello: the ticket asks for no book impact until it has (an older core would answer 400), shows "waiting", then asks and shows the figure`, { skip }, async (t) => {
     // v1.2.1: Book impact is inside the Advanced execution row, folded by default: this test opens it
     await desk.open({ width, height, frozen: false, prefs: { "kerf.open.maker-advanced": "1" } });
     await desk.mainTab("Smart Maker & Ladder", "ORDER ENTRY");
@@ -136,25 +152,34 @@ for (const size of SIZES) {
     await pass(1300);
     assert.ok((await log()).asks.length >= 1, "the ticket asks once a second while the core has the book");
     await holdBook();
+    // from here the page's clock is the test's: the switched core lists its markets at this instant, and two and a half seconds of it go by
+    await clock.freeze();
     await desk.post("/api/live/lock");
     await listMarkets();
     await desk.run(6);
     const before = (await log()).asks.length;
     // the page has the switched core's hello and markets, and no book of it yet
-    await pass(2400);
+    await clock.advance(2400);
+    await pass(1300);
     assert.deepEqual(await asksSince(before), [], "no ask before the core of this session has sent the book");
     assert.equal((await log()).statuses.filter((s) => s === 400).length, 0, "so no answer with status 400");
     const waiting = await box();
     assert.equal(waiting?.state, "waiting", `the ticket waits: ${JSON.stringify(waiting)}`);
     assert.match(waiting.text, /waiting for the order book/i, "and says what for, not a figure measured against the book of the core before");
-    // (no screenshot here: saving one takes the test past the three seconds after which the ticket asks anyway - the next test has the frame)
+    // (no screenshot here: the next test has the frame)
     // the book arrives: the figure is asked for within a quarter of a second, not at the next whole second
-    const released = await desk.page.evaluate(() => Math.round(performance.now()));
+    const slowBefore = await slownessOf(desk.page);
+    const released = await desk.page.evaluate(() => Date.now());
     await sendBook();
     await fresh("the book impact after the switched core's book arrived");
     const asked = await asksSince(before);
     assert.ok(asked.length >= 1 && asked.every((a) => a.held === false), JSON.stringify(asked));
-    assert.ok(asked[0].at - released < 900, `asked as the book arrived: ${asked[0].at - released} ms after it`);
+    const late = asked[0].real - released;
+    const limit = allowed(900, Math.max(slowBefore, await slownessOf(desk.page)));
+    t.diagnostic(`the figure was asked ${late} ms after the book arrived (limit ${Math.round(limit)} ms, ${modeLine(limit / 900)})`);
+    assert.ok(late < limit, `asked as the book arrived: ${late} ms after it`);
+    // the page's clock runs again from where the test left it
+    await clock.thaw();
     await pass(2200);
     const final = await log();
     assert.ok(final.asks.length - before - asked.length >= 1, "and once a second from then on");
@@ -172,13 +197,16 @@ for (const size of SIZES) {
     await impactLog("pending");
     await goLive();
     await holdBook();
+    await clock.freeze();
     await desk.post("/api/live/lock");
     await listMarkets();
     await desk.run(6);
     const before = (await log()).asks.length;
-    // three seconds after the switched core listed its markets the ticket asks anyway, and is told "not yet"
-    await pass(2400);
+    // three seconds (of the page's clock) after the switched core listed its markets the ticket asks anyway, and is told "not yet"
+    await clock.advance(2400);
+    await pass(1300);
     assert.deepEqual(await asksSince(before), [], "not within the three seconds");
+    await clock.advance(700);
     await desk.page.waitFor((n) => window.__impact.asks.length > n, { args: [before], what: "the ask after the three seconds", timeout: 6000 });
     await pass(400);
     const asked = await asksSince(before);
@@ -189,6 +217,7 @@ for (const size of SIZES) {
     assert.equal(waiting?.state, "waiting", JSON.stringify(waiting));
     assert.match(waiting.text, /waiting for the order book/i, `"not yet" is no error to show: ${waiting.text}`);
     await shot(`e-${at}-14-impact-waiting`);
+    await clock.thaw();
     await sendBook();
     await fresh("the book impact after the book arrived");
     assert.deepEqual(errors(), [], "no console error");

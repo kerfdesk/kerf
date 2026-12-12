@@ -1,0 +1,330 @@
+{
+ "note": "The cases a layout that comes from outside (an agent's proposal) and the page's import must agree on. Run by crates/kerf/src/layouts.rs (check_import) and by ui/tests/v123-look-proposals.test.mjs (readImport of the same entry in a file). layout_gen: blob n = {v:1, blob: n 'x'} (17 + n bytes); nest levels L = {v:1, deep: L lists inside each other, the innermost empty}; panels n = a version 2 workspace whose root splits into n panels p0..; tree levels L = a version 2 workspace of L splits inside each other above one panel; wide-and-deep = a version 2 workspace whose root splits into a chain of 11 splits above a panel FIRST and then 120 panels (refused for its parts, because the tree is walked from the last child); tree-v1 levels L = the tree of L levels in a version 1 layout (a version 1 layout's workspace is not looked at). expect ok: the import takes the layout. reason: the page's words, after the layout's name.",
+ "cases": [
+  {
+   "id": "a version 1 layout",
+   "name": "Scalping",
+   "layout": {
+    "v": 1,
+    "tab": "smart",
+    "charts": {
+     "layout": "2"
+    }
+   },
+   "expect": "ok"
+  },
+  {
+   "id": "a version 2 layout with a workspace",
+   "name": "Beside",
+   "layout": {
+    "v": 2,
+    "tab": "smart",
+    "workspace": {
+     "root": {
+      "type": "split",
+      "dir": "row",
+      "children": [
+       {
+        "type": "panel",
+        "id": "p1"
+       },
+       {
+        "type": "panel",
+        "id": "p2"
+       }
+      ]
+     },
+     "panels": {
+      "p1": {
+       "kind": "chart"
+      },
+      "p2": {
+       "kind": "order"
+      }
+     }
+    }
+   },
+   "expect": "ok"
+  },
+  {
+   "id": "no name given by the caller is not looked at here",
+   "name": "Case",
+   "layout": {
+    "v": 1
+   },
+   "expect": "ok"
+  },
+  {
+   "id": "a panel of a kind this desk does not have is left out, not refused",
+   "name": "Odd",
+   "layout": {
+    "v": 2,
+    "workspace": {
+     "root": {
+      "type": "panel",
+      "id": "p1"
+     },
+     "panels": {
+      "p1": {
+       "kind": "hologram"
+      }
+     }
+    }
+   },
+   "expect": "ok"
+  },
+  {
+   "id": "script code is dropped, not refused",
+   "name": "Scripted",
+   "layout": {
+    "v": 1,
+    "charts": {
+     "scripts": [
+      [
+       {
+        "name": "x",
+        "code": "buy()"
+       }
+      ]
+     ]
+    }
+   },
+   "expect": "ok"
+  },
+  {
+   "id": "unknown fields are ignored",
+   "name": "Extra",
+   "layout": {
+    "v": 1,
+    "whatever": {
+     "a": 1
+    },
+    "tab": "nowhere"
+   },
+   "expect": "ok"
+  },
+  {
+   "id": "a version written as 2.0",
+   "name": "Float",
+   "layout": {
+    "v": 2
+   },
+   "expect": "ok"
+  },
+  {
+   "id": "a name of exactly 40 characters",
+   "name": "nnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnn",
+   "layout": {
+    "v": 1
+   },
+   "expect": "ok"
+  },
+  {
+   "id": "a name with surrounding white space",
+   "name": "  Padded  ",
+   "layout": {
+    "v": 1
+   },
+   "expect": "ok"
+  },
+  {
+   "id": "no version",
+   "name": "Case",
+   "layout": {
+    "tab": "smart"
+   },
+   "expect": "refused",
+   "reason": "this layout has no version"
+  },
+  {
+   "id": "a version that is not a number",
+   "name": "Case",
+   "layout": {
+    "v": "2"
+   },
+   "expect": "refused",
+   "reason": "this layout has no version"
+  },
+  {
+   "id": "a version of zero",
+   "name": "Case",
+   "layout": {
+    "v": 0
+   },
+   "expect": "refused",
+   "reason": "this layout has no version"
+  },
+  {
+   "id": "a version with a fraction",
+   "name": "Case",
+   "layout": {
+    "v": 1.5
+   },
+   "expect": "refused",
+   "reason": "this layout has no version"
+  },
+  {
+   "id": "a newer format",
+   "name": "Case",
+   "layout": {
+    "v": 3
+   },
+   "expect": "refused",
+   "reason": "this layout was saved by a newer KERF (format 3); this one reads format 2"
+  },
+  {
+   "id": "an empty name",
+   "name": "",
+   "layout": {
+    "v": 1
+   },
+   "expect": "refused",
+   "reason": "give the layout a name"
+  },
+  {
+   "id": "a name of white space",
+   "name": "   ",
+   "layout": {
+    "v": 1
+   },
+   "expect": "refused",
+   "reason": "give the layout a name"
+  },
+  {
+   "id": "a name of 41 characters",
+   "name": "nnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnn",
+   "layout": {
+    "v": 1
+   },
+   "expect": "refused",
+   "reason": "a layout's name is at most 40 characters"
+  },
+  {
+   "id": "a name with a control character",
+   "name": "a\u0007b",
+   "layout": {
+    "v": 1
+   },
+   "expect": "refused",
+   "reason": "a layout's name has no control characters"
+  },
+  {
+   "id": "a layout that is a list",
+   "name": "Case",
+   "layout": [
+    1,
+    2
+   ],
+   "expect": "refused",
+   "reason": "it holds no layout object"
+  },
+  {
+   "id": "a layout that is text",
+   "name": "Case",
+   "layout": "x",
+   "expect": "refused",
+   "reason": "it holds no layout object"
+  },
+  {
+   "id": "a layout that is nothing",
+   "name": "Case",
+   "layout": null,
+   "expect": "refused",
+   "reason": "it holds no layout object"
+  },
+  {
+   "id": "the layout limit, exactly",
+   "name": "Case",
+   "layout_gen": {
+    "kind": "blob",
+    "n": 131055
+   },
+   "expect": "ok"
+  },
+  {
+   "id": "one byte over the layout limit",
+   "name": "Case",
+   "layout_gen": {
+    "kind": "blob",
+    "n": 131056
+   },
+   "expect": "refused",
+   "reason": "this layout is 131073 bytes; a layout holds at most 131072"
+  },
+  {
+   "id": "nesting at the limit of the file",
+   "name": "Case",
+   "layout_gen": {
+    "kind": "nest",
+    "levels": 44
+   },
+   "expect": "ok"
+  },
+  {
+   "id": "nesting past the limit of the file",
+   "name": "Case",
+   "layout_gen": {
+    "kind": "nest",
+    "levels": 45
+   },
+   "expect": "refused",
+   "reason": "this file nests deeper than 48 levels: it is not a KERF layouts file"
+  },
+  {
+   "id": "a workspace of 120 parts",
+   "name": "Case",
+   "layout_gen": {
+    "kind": "panels",
+    "n": 119
+   },
+   "expect": "ok"
+  },
+  {
+   "id": "a workspace of 121 parts",
+   "name": "Case",
+   "layout_gen": {
+    "kind": "panels",
+    "n": 120
+   },
+   "expect": "refused",
+   "reason": "its workspace has more than 120 parts"
+  },
+  {
+   "id": "a workspace 10 levels deep",
+   "name": "Case",
+   "layout_gen": {
+    "kind": "tree",
+    "levels": 10
+   },
+   "expect": "ok"
+  },
+  {
+   "id": "a workspace 11 levels deep",
+   "name": "Case",
+   "layout_gen": {
+    "kind": "tree",
+    "levels": 11
+   },
+   "expect": "refused",
+   "reason": "its workspace nests deeper than 10 levels"
+  },
+  {
+   "id": "a workspace too big both ways is refused for the part count",
+   "name": "Case",
+   "layout_gen": {
+    "kind": "wide-and-deep"
+   },
+   "expect": "refused",
+   "reason": "its workspace has more than 120 parts"
+  },
+  {
+   "id": "a version 1 layout does not look at a workspace",
+   "name": "Case",
+   "layout_gen": {
+    "kind": "tree-v1",
+    "levels": 11
+   },
+   "expect": "ok"
+  }
+ ]
+}

@@ -18,8 +18,8 @@ const DIST = path.join(UI, "dist");
 const browser = findBrowser();
 const skip = !browser
   ? "no Chrome, Chromium or Edge on this machine (set CHROME_PATH to run the browser tests)"
-  : !existsSync(path.join(DIST, "index.html"))
-    ? "ui/dist is not built (npm run build)"
+  : !existsSync(path.join(DIST, "index.html")) || !existsSync(path.join(DIST, "assets"))
+    ? "ui/dist is not built (npm run build; the stub page a binary build leaves has no assets)"
     : false;
 
 /** a place as a stack writes it: the file's name, its line and its column */

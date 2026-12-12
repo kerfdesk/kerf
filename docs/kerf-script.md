@@ -144,3 +144,14 @@ acts only through the desk's engines, with all their checks (the HIP-3 Guard, th
 reduce-only exits): Smart Maker, Scaled Entry or a capped IOC to enter (the script's stop and
 target go on the exchange), Chase Close or FLATTEN to leave. CANCEL ALL, FLATTEN ALL and QUIT stop
 every strategy. A script that fails on a new bar stops its strategy; it does not trade on a guess.
+
+A strategy can be started in one of two modes. `Trade` is what is described above. In `Propose` it places nothing: each
+order it would place is a proposal in the desk's queue, named `script:<name>`, which you confirm or reject on the desk
+(the notice under the header, the PROPOSALS tab, `Ctrl+Alt+O` / `Ctrl+Alt+I`); in PAPER the `Auto-confirm in PAPER` switch can
+confirm it at once, in LIVE it always waits for you. It can propose a Smart Maker entry (the script's `stop_loss_pct`
+becomes an exchange stop at a price fixed when it is proposed) and a Chase Exit of the whole position. A Scaled Entry, an IOC
+entry, a FLATTEN exit, `take_profit_pct` and a `stop_loss_pct` of 50 % or more are refused at the start in Propose mode, with
+the reason. A proposal that is rejected, expires or is cancelled leaves the strategy flat and it asks again on a later signal,
+one at a time; at its loss limit it stops and proposes a Chase Exit of the whole position. The limits of the queue (a proposal's
+size, the hour, the waiting ones) and the limits of the strategy apply together. Starting a strategy needs the window that
+controls the desk.

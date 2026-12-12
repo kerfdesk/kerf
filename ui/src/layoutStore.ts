@@ -12,17 +12,26 @@ import { formatBook, parseBook } from "./drawingStyle.ts";
 import { formatFlow, parseFlow } from "./flow";
 import { formatChartScripts, parseChartScripts } from "./scriptChart.ts";
 import { formatSpreads, parseSpreads } from "./spread.ts";
-import { bottomHeightPref, candleIntervalPref, chartCellsPref, chartFlowPref, chartLayoutPref, chartScriptsPref, chartModePref, chartSpreadsPref, cockpitOwnPref, cockpitPref, domViewPref, drawStylesPref, favoritesOnlyPref, marketTabPref } from "./deskPrefs";
+import { bottomHeightPref, candleIntervalPref, chartCellsPref, chartFlowPref, chartLayoutPref, chartScriptsPref, chartModePref, chartSpreadsPref, cockpitOwnPref, cockpitPref, domViewPref, drawStylesPref, favoritesOnlyPref, marketTabPref, tapeGroupingPref, whaleMinUsdPref } from "./deskPrefs";
+import { currentDensity, saveDensity } from "./density";
+import { addDrawing, loadDrawings, saveDrawings, drawingsKey, type Drawing } from "./drawings.ts";
+import { linksCell, setLinkState } from "./linkStore";
+import { EMPTY_LINKS } from "./links.ts";
 import { afterClick, type CockpitMode } from "./cockpit.ts";
 import { downloadText } from "./download";
-import { applyLayout, captureLayout, cleanName, findSaved, isBottomTab, isChartLayout, isDomView, PRESETS, type LayoutSetters, type LayoutV2, type Preset } from "./layouts.ts";
-import { buildFile, copyName, fileNameFor, fileText, type FileLayout } from "./layoutFile.ts";
+import { applyLayout, captureLayout, cleanName, findSaved, isBottomTab, isChartLayout, isDomView, MAX_FILE_BYTES, PRESETS, readLayout, type LayoutSetters, type LayoutV2, type Preset } from "./layouts.ts";
+import type { LayoutLook } from "./layoutLook.ts";
+import { DEFAULT_GROUPING } from "./tape.ts";
+import { buildFile, cleanTheme, copyName, drawingCount, exportable, fileDrawingsFrom, fileNameFor, fileText, readImport, type FileDrawings, type FileLayout, type ImportRead } from "./layoutFile.ts";
 import { createCell, getBottomTab, setBottomTab, subscribeBottomTab } from "./prefs";
 import { prefsStore } from "./prefsStore";
 import { getSnapshot, get, post, setTab, subscribeStore } from "./store";
+import { explainError } from "./errors";
+import { saveTheme } from "./theme/themeApi";
+import { themeState } from "./theme/themeStore";
 import { toast, toastError } from "./toast";
-import type { LayoutsAnswer } from "./types";
-import { addPanel, builtInName, layoutsMenu, savedLayouts, setPanelState, setWorkspace, setWorkspaceHost, workspaceCell, type SavedLayouts } from "./workspace";
+import type { LayoutsAnswer, ThemeFile } from "./types";
+import { addPanel, builtInName, layoutsMenu, savedLayouts, setPanelState, setWorkspace, setWorkspaceHost, shownName, workspaceCell, workspaceDialog, type SavedLayouts } from "./workspace";
 import { CLASSIC, captureWorkspace, isClassic, kindForBottomTab, kindForMainTab, panelIds, parseWorkspace, presetOfName, presetWorkspace, PRESET_NAMES, refitPreset, statesToApply, viewportClass, withLiveState, type PanelKind, type Workspace } from "./workspaceTree";
 
 export { layoutsMenu, savedLayouts };
@@ -92,8 +101,19 @@ export function currentLayout(): LayoutV2 {
     marketTab: marketTabPref.get(),
     favorites: favoritesOnlyPref.get() === "on",
     domView: domViewPref.get(),
+    look: currentLook(),
     workspace: withLiveState(ws, liveValues()),
   });
+}
+
+/** The look of the page now: the density, the studies on, the panel links of this window and the tape's settings. Every part is written out, so applying it on another desk gives the same screen. */
+function currentLook(): LayoutLook {
+  return {
+    density: currentDensity(),
+    studies: formatAnalysisChoice(parseAnalysisChoice(analysisChoicePref.get())),
+    links: linksCell.get(),
+    tape: { grouping: tapeGroupingPref.get(), whale_min_usd: whaleMinUsdPref.get() },
+  };
 }
 
 // the screen
@@ -143,6 +163,14 @@ const setters: LayoutSetters = {
   marketTab: (tab) => marketTabPref.set(tab),
   favorites: (on) => favoritesOnlyPref.set(on ? "on" : "off"),
   domView: (view) => domViewPref.set(view),
+  // a part the layout does not name goes back to its default: the screen is the layout's, not the layout's over what was there
+  look: (look) => {
+    saveDensity(look.density ?? "comfortable");
+    analysisChoicePref.set(look.studies ?? "");
+    setLinkState(look.links ?? EMPTY_LINKS);
+    tapeGroupingPref.set(look.tape?.grouping ?? DEFAULT_GROUPING);
+    whaleMinUsdPref.set(look.tape?.whale_min_usd ?? "");
+  },
   workspace: (ws) => putWorkspace(ws, appliedName),
 };
 
@@ -296,16 +324,85 @@ export async function duplicateSaved(name: string): Promise<string> {
   return copy;
 }
 
-/** Hands the user one saved layout (or all of them, with no name) as a JSON file. */
+// the layouts file: what goes out and what comes in (the allow-list and the reading are in layoutFile.ts)
+
+/** What an export may add to the layouts: the drawings of the markets they name, and the theme. Both are the person's choice. */
+export interface ExportOptions {
+  drawings?: boolean;
+  theme?: boolean;
+}
+
+/** The markets a layout names: its own and the ones of its charts. */
+export function marketsOf(layout: unknown): string[] {
+  const read = readLayout(layout);
+  if (!read.ok) return [];
+  const out = new Set<string>();
+  if (read.layout.coin) out.add(read.layout.coin);
+  for (const cell of read.layout.charts?.cells ?? []) if (cell.coin) out.add(cell.coin);
+  return [...out];
+}
+
+/** The drawings of the markets the layouts name, as this desk keeps them, in the form a file carries (no R:R boxes, no alert links). */
+export function drawingsOf(items: readonly { layout: unknown }[]): FileDrawings {
+  const coins = [...new Set(items.flatMap((item) => marketsOf(item.layout)))];
+  return fileDrawingsFrom(coins.map((coin) => ({ coin, drawings: loadDrawings(coin) })));
+}
+
+/**
+ * The theme the desk shows now, for the export dialog's "include the theme": what the page's own theme store holds (the core's validated message, src/theme/themeStore.ts),
+ * and only when it is the person's theme file (the default look is nobody's to share); null for a core of 1.2.2, which has no theme file. Reduced again to the
+ * values a layouts file may carry (`cleanTheme`: colours, fonts by name, shape, borders; no file name, no path, no text that is CSS).
+ */
+export async function currentTheme(): Promise<ThemeFile | null> {
+  const now = themeState.get();
+  if (!now.supported || now.data?.source !== "file") return null;
+  return cleanTheme(now.data.theme).theme;
+}
+
+/**
+ * Applies a theme that came in a file. The page does not do it by itself: it is called after the review has shown what the theme is and
+ * the person has asked for it. It goes the way a starter palette of Setup goes (`saveTheme`, `POST /api/theme`): the file's theme was reduced by `cleanTheme` on reading,
+ * the core validates it again (a value it refuses is said in its words and nothing is applied), keeps the file that was there as kerf-theme.toml.bak, and
+ * pushes the theme to every window, which repaint from the validated message. Text of a file is never put into a style of the page.
+ */
+export async function applyImportedTheme(theme: ThemeFile): Promise<void> {
+  const saved = await saveTheme(cleanTheme(theme).theme ?? {});
+  const left = saved.problems?.length ?? 0;
+  toast(`Theme ${theme.name ? JSON.stringify(theme.name) : "of the file"} applied${left > 0 ? `: the engine left ${left} value${left === 1 ? "" : "s"} out` : ""}`, left > 0 ? "warn" : "ok");
+}
+
+/** The screen as it is now, as an entry of a layouts file (named as the screen is, or "My workspace"; never the name of a saved layout, which the file could not hold twice). */
+export function screenEntry(): FileLayout {
+  const taken = savedLayouts.get().items;
+  let name = cleanName(shownName(workspaceCell.get()) ?? "My workspace");
+  if (findSaved(taken, name)) name = `${Array.from(name).slice(0, 31).join("")} (screen)`;
+  return { name, layout: JSON.parse(JSON.stringify(currentLayout())) as Record<string, unknown> };
+}
+
+/** Hands the user these layouts as a JSON file. Resolves with how many went into it and why any did not. */
+export async function exportFile(items: readonly FileLayout[], options: ExportOptions = {}): Promise<{ count: number; left: string[]; drawings: number; theme: boolean }> {
+  const made = exportable(items);
+  if (made.items.length === 0) {
+    toast(items.length === 0 ? "Nothing to export" : "No layout can be exported", "warn");
+    return { count: 0, left: made.left, drawings: 0, theme: false };
+  }
+  const drawings = options.drawings ? drawingsOf(made.items) : null;
+  const theme = options.theme ? await currentTheme() : null;
+  const now = Date.now();
+  downloadText(fileNameFor(made.items, now), fileText(buildFile(made.items, now, { drawings, theme })), "application/json");
+  const extra = [drawings && drawingCount(drawings) > 0 ? `${drawingCount(drawings)} drawings` : "", theme ? "the theme" : ""].filter(Boolean).join(" and ");
+  toast(`${made.items.length === 1 ? `Layout "${made.items[0].name}"` : `${made.items.length} layouts`}${extra ? ` with ${extra}` : ""} exported as a file`, "ok");
+  return { count: made.items.length, left: made.left, drawings: drawingCount(drawings), theme: theme !== null };
+}
+
+/** Hands the user one saved layout (or all of them, with no name) as a JSON file: the layouts only. */
 export function exportLayouts(name?: string): number {
   const items = name === undefined ? savedLayouts.get().items : savedLayouts.get().items.filter((item) => findSaved([item], name));
   if (items.length === 0) {
     toast(name === undefined ? "No layouts are saved: nothing to export" : `No layout is called "${name}"`, "warn");
     return 0;
   }
-  const now = Date.now();
-  downloadText(fileNameFor(items, now), fileText(buildFile(items, now)), "application/json");
-  toast(`${items.length === 1 ? `Layout "${items[0].name}"` : `${items.length} layouts`} exported as a file`, "ok");
+  void exportFile(items);
   return items.length;
 }
 
@@ -325,6 +422,47 @@ export async function importLayouts(items: readonly FileLayout[]): Promise<{ sav
   if (saved.length > 0) toast(saved.length === 1 ? `Layout "${saved[0]}" imported` : `${saved.length} layouts imported`, "ok");
   if (refused.length > 0) toast(`Not imported: ${refused.join("; ")}`, "error", "Layouts");
   return { saved, refused };
+}
+
+/**
+ * Puts the drawings of a file on the charts of this desk: added to what each market has (a drawing of the same id is replaced, so the same file twice
+ * draws nothing twice; past the limit of a market the oldest go first). The charts that show the market take them at once.
+ */
+export function importDrawings(drawings: FileDrawings): { markets: number; drawings: number } {
+  let markets = 0;
+  let count = 0;
+  for (const [coin, list] of Object.entries(drawings)) {
+    const merged = list.reduce<Drawing[]>((all, drawing) => addDrawing(all, drawing), loadDrawings(coin));
+    if (!saveDrawings(coin, merged)) continue;
+    markets += 1;
+    count += list.length;
+    // the charts listen for another window's change of a market's drawings: this is the same news
+    if (typeof window !== "undefined" && typeof StorageEvent === "function") window.dispatchEvent(new StorageEvent("storage", { key: drawingsKey(coin) }));
+  }
+  if (count > 0) toast(`${count} drawing${count === 1 ? "" : "s"} added on ${markets} market${markets === 1 ? "" : "s"}`, "ok");
+  return { markets, drawings: count };
+}
+
+/** Reads a picked or dropped file for the import. The size is looked at before the file is read: a file past the core's limit is refused unread. */
+export async function readImportFile(file: File): Promise<ImportRead> {
+  if (file.size > MAX_FILE_BYTES) return { ok: false, error: `this file is ${file.size} bytes; the saved layouts hold at most ${MAX_FILE_BYTES} together` };
+  try {
+    return readImport(await file.text());
+  } catch (e) {
+    return { ok: false, error: `the file could not be read (${explainError(e)})` };
+  }
+}
+
+/** The file the user picked from the Layouts menu: the manager opens on its review. */
+export const pendingImport = createCell<{ fileName: string; read: ImportRead } | null>(null);
+
+/** What the export dialog starts with ticked: the screen as it is, and the saved layouts by name. */
+export const exportPick = createCell<{ screen: boolean; names: string[]; /** opened from the layouts manager: closing it goes back there */ back?: boolean }>({ screen: true, names: [] });
+
+/** Opens the export dialog. */
+export function openExport(pick: { screen: boolean; names: string[]; back?: boolean }): void {
+  exportPick.set(pick);
+  workspaceDialog.set("export");
 }
 
 // what the panels need when they are opened

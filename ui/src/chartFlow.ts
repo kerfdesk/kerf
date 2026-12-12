@@ -13,6 +13,7 @@ import { FOOTPRINT_ROW_PX, FOOTPRINT_SLOT_PX, gapsIn, heatShade, sizeText, type 
 import { fmtFixed, pxDecimals } from "./format";
 import { deltaLabels, profileRowPx, type DeltaLabel } from "./profileDelta";
 import type { Candle } from "./types";
+import { theme } from "./theme/theme";
 
 type Target = Parameters<IPrimitivePaneRenderer["draw"]>[0];
 
@@ -53,10 +54,11 @@ export function emptyFlowView(): FlowLayerView {
 }
 
 const SHADES = 14;
-const BID_SHADES = Array.from({ length: SHADES }, (_, i) => `rgba(16,185,129,${(0.05 + (0.5 * (i + 1)) / SHADES).toFixed(3)})`);
-const ASK_SHADES = Array.from({ length: SHADES }, (_, i) => `rgba(239,68,68,${(0.05 + (0.5 * (i + 1)) / SHADES).toFixed(3)})`);
+const bidShades = theme.memo(() => Array.from({ length: SHADES }, (_, i) => theme.rgba("bid", (0.05 + (0.5 * (i + 1)) / SHADES).toFixed(3))));
+const askShades = theme.memo(() => Array.from({ length: SHADES }, (_, i) => theme.rgba("ask", (0.05 + (0.5 * (i + 1)) / SHADES).toFixed(3))));
 
-const clock = (t: number) => {
+/** The clock time of a moment, "16:43" (the recording's start in the chart's header row, and the page's own words for it). */
+export const clock = (t: number) => {
   const d = new Date(t);
   const pad = (n: number) => String(n).padStart(2, "0");
   return `${pad(d.getHours())}:${pad(d.getMinutes())}`;
@@ -76,11 +78,11 @@ export function drawDeltaLabels(ctx: CanvasRenderingContext2D, labels: readonly 
   ctx.textBaseline = "middle";
   ctx.lineJoin = "round";
   ctx.lineWidth = 2.5;
-  ctx.strokeStyle = "rgba(5,7,10,0.88)";
+  ctx.strokeStyle = theme.rgba("canvas", 0.88);
   // every outline first, so that the outline of one number never covers the digits of the row beside it
   for (const label of labels) ctx.strokeText(label.text, x, label.y + 0.5);
   for (const label of labels) {
-    ctx.fillStyle = label.tone === "buy" ? "#bff0dc" : "#f6c3c3";
+    ctx.fillStyle = label.tone === "buy" ? theme.color("flow-buy-ink") : theme.color("flow-sell-ink");
     ctx.fillText(label.text, x, label.y + 0.5);
   }
   ctx.restore();
@@ -174,15 +176,14 @@ export class FlowLayer implements ISeriesPrimitive<Time> {
       const bottom = series.priceToCoordinate(cell.level);
       if (top == null || bottom == null || bottom < 0 || top > height) continue;
       const shade = Math.min(SHADES - 1, Math.floor(heatShade(cell.usd, heat.scale) * SHADES));
-      ctx.fillStyle = (cell.bid ? BID_SHADES : ASK_SHADES)[shade];
+      ctx.fillStyle = (cell.bid ? bidShades() : askShades())[shade];
       ctx.fillRect(x0, top, Math.max(1, x1 - x0), Math.max(1, bottom - top));
     }
   }
 
-  // the stretches the recording did not cover, shaded, and a marker where it starts
+  // the stretches the recording did not cover, shaded, and a line where it starts. What it says in words ("recorded from 16:43") is on the info line of the chart's header, under
+  // the legend (CandleChart.tsx): a word drawn here, in the price area, was struck through by the entry and alert lines and crossed by a wick (design review DR-10)
   private drawCoverage(ctx: CanvasRenderingContext2D, width: number, height: number) {
-    // under the chart's legend (the OHLC line and the row of chips lie over the top 44 px of the pane), or at the middle of a pane too short for that
-    const tagTop = Math.min(46, Math.max(4, Math.round(height / 2) - 18));
     const { coverage, start } = this.view;
     const now = this.now();
     if (!coverage) return;
@@ -190,21 +191,12 @@ export class FlowLayer implements ISeriesPrimitive<Time> {
     if (!times) return;
     const from = times[0];
     const to = Math.min(times[1], now > 0 ? now : times[1]);
-    ctx.fillStyle = "rgba(100,116,139,0.10)";
-    ctx.textAlign = "center";
-    ctx.textBaseline = "middle";
+    ctx.fillStyle = theme.rgba("ink-500", 0.10);
     for (const [a, b] of gapsIn(coverage, from, to)) {
       const x0 = Math.max(0, this.xOf(a) ?? 0);
       const x1 = Math.min(width, this.xOf(b) ?? width);
       if (x1 - x0 < 2) continue;
       ctx.fillRect(x0, 0, x1 - x0, height);
-      if (x1 - x0 >= 96) {
-        ctx.fillStyle = COLORS.axis;
-        ctx.globalAlpha = 0.7;
-        ctx.fillText("not recorded", (x0 + x1) / 2, tagTop + 24);
-        ctx.globalAlpha = 1;
-        ctx.fillStyle = "rgba(100,116,139,0.10)";
-      }
     }
     if (start != null && start >= from && start <= to) {
       const x = this.xOf(start);
@@ -218,17 +210,6 @@ export class FlowLayer implements ISeriesPrimitive<Time> {
         ctx.stroke();
         ctx.setLineDash([]);
         ctx.globalAlpha = 1;
-        const text = `recorded from ${clock(start)}`;
-        const w = ctx.measureText(text).width + 8;
-        // to the left of the line, over the stretch that was not recorded: the profile's own labels (VAH, POC, VAL) are on its right
-        const left = x - 4 - w >= 2 ? x - 4 - w : Math.min(x + 4, Math.max(2, width - w - 2));
-        ctx.fillStyle = COLORS.tagBg;
-        ctx.fillRect(left, tagTop, w, 14);
-        ctx.strokeStyle = COLORS.axis;
-        ctx.strokeRect(left + 0.5, tagTop + 0.5, w - 1, 13);
-        ctx.fillStyle = COLORS.text;
-        ctx.textAlign = "left";
-        ctx.fillText(text, left + 4, tagTop + 7.5);
       }
     }
   }
@@ -260,17 +241,17 @@ export class FlowLayer implements ISeriesPrimitive<Time> {
         if (top == null || bottom == null || bottom < 0 || top > priceH) continue;
         const h = bottom - top;
         const mix = Math.min(1, Math.abs(cell.delta) / (bar.maxTotal || 1));
-        ctx.fillStyle = cell.delta >= 0 ? `rgba(16,185,129,${(0.1 + 0.5 * mix).toFixed(3)})` : `rgba(239,68,68,${(0.1 + 0.5 * mix).toFixed(3)})`;
+        ctx.fillStyle = cell.delta >= 0 ? theme.rgba("bid", (0.1 + 0.5 * mix).toFixed(3)) : theme.rgba("ask", (0.1 + 0.5 * mix).toFixed(3));
         const y = top + (h > 3 ? 0.5 : 0);
         const rowH = Math.max(1, h - (h > 3 ? 1 : 0));
         ctx.fillRect(left + gap, y, slot - 2 * gap, rowH);
         // a diagonal imbalance of 300% or more lights the half of the cell it is on: the selling on the left, the buying on the right
         if (cell.sellImbalance) {
-          ctx.fillStyle = "rgba(239,68,68,0.55)";
+          ctx.fillStyle = theme.rgba("ask", 0.55);
           ctx.fillRect(left + gap, y, half, rowH);
         }
         if (cell.buyImbalance) {
-          ctx.fillStyle = "rgba(16,185,129,0.55)";
+          ctx.fillStyle = theme.rgba("bid", 0.55);
           ctx.fillRect(left + gap + half, y, half, rowH);
         }
         if (cell.poc) {
@@ -282,11 +263,11 @@ export class FlowLayer implements ISeriesPrimitive<Time> {
           const mid = (top + bottom) / 2 + 0.5;
           ctx.textAlign = "right";
           ctx.font = cell.sellImbalance ? `bold ${FONT}` : FONT;
-          ctx.fillStyle = cell.sellImbalance ? "#fecaca" : COLORS.text;
+          ctx.fillStyle = cell.sellImbalance ? theme.color("imb-sell-ink") : COLORS.text;
           ctx.fillText(sizeText(cell.sell), cx - 3, mid);
           ctx.textAlign = "left";
           ctx.font = cell.buyImbalance ? `bold ${FONT}` : FONT;
-          ctx.fillStyle = cell.buyImbalance ? "#a7f3d0" : COLORS.text;
+          ctx.fillStyle = cell.buyImbalance ? theme.color("imb-buy-ink") : COLORS.text;
           ctx.fillText(sizeText(cell.buy), cx + 3, mid);
           ctx.font = FONT;
         }
@@ -298,13 +279,13 @@ export class FlowLayer implements ISeriesPrimitive<Time> {
         if (top == null || bottom == null || bottom < 0 || top > priceH) continue;
         const buy = run.side === "buy";
         const zoneX = buy ? left + gap + half : left + gap;
-        ctx.strokeStyle = buy ? "#34d399" : "#f87171";
+        ctx.strokeStyle = buy ? theme.color("buy-hover") : theme.color("ask-soft");
         ctx.lineWidth = 1.25;
         ctx.setLineDash([3, 2]);
         ctx.strokeRect(zoneX + 0.5, top + 0.5, half - 1, Math.max(1, bottom - top - 1));
         ctx.setLineDash([]);
         ctx.lineWidth = 1;
-        ctx.fillStyle = buy ? "#34d399" : "#f87171";
+        ctx.fillStyle = buy ? theme.color("buy-hover") : theme.color("ask-soft");
         ctx.fillRect(buy ? left + slot - gap - 3 : left + gap, top + 0.5, 3, Math.max(1, bottom - top - 1));
         if (writes) {
           ctx.textAlign = buy ? "right" : "left";
@@ -315,7 +296,7 @@ export class FlowLayer implements ISeriesPrimitive<Time> {
       }
       // under the candle: its delta and the highest and lowest point the running delta reached
       if (writes) {
-        const lines: { text: string; color: string }[] = [{ text: `\u0394 ${signedSize(bar.delta)}`, color: bar.delta >= 0 ? "#6ee7b7" : "#fca5a5" }];
+        const lines: { text: string; color: string }[] = [{ text: `\u0394 ${signedSize(bar.delta)}`, color: bar.delta >= 0 ? theme.color("delta-pos") : theme.color("delta-neg") }];
         if (extra?.swing) {
           lines.push({ text: `\u25B2 ${signedSize(extra.swing.max)}`, color: COLORS.text });
           lines.push({ text: `\u25BC ${signedSize(extra.swing.min)}`, color: COLORS.text });
@@ -323,7 +304,7 @@ export class FlowLayer implements ISeriesPrimitive<Time> {
         ctx.textAlign = "center";
         lines.forEach((line, i) => {
           const y = priceH + 4 + i * 11;
-          ctx.fillStyle = "rgba(15,21,31,0.78)";
+          ctx.fillStyle = theme.rgba("ink-800", 0.78);
           ctx.fillRect(left + gap, y - 5, slot - 2 * gap, 11);
           ctx.fillStyle = line.color;
           ctx.fillText(line.text, cx, y + 0.5);
@@ -352,9 +333,9 @@ export class FlowLayer implements ISeriesPrimitive<Time> {
       const sell = total - buy;
       const value = insideValue(row.level);
       const h = Math.max(1, bottom - top - (bottom - top > 3 ? 1 : 0));
-      ctx.fillStyle = value ? "rgba(16,185,129,0.55)" : "rgba(16,185,129,0.26)";
+      ctx.fillStyle = value ? theme.rgba("bid", 0.55) : theme.rgba("bid", 0.26);
       ctx.fillRect(edge - buy, top + 0.5, buy, h);
-      ctx.fillStyle = value ? "rgba(239,68,68,0.55)" : "rgba(239,68,68,0.26)";
+      ctx.fillStyle = value ? theme.rgba("ask", 0.55) : theme.rgba("ask", 0.26);
       ctx.fillRect(edge - buy - sell, top + 0.5, sell, h);
     }
     // the point of control runs across the chart; the value area's edges run along the bars. Only the lines are in the pane:
@@ -384,7 +365,7 @@ export class FlowLayer implements ISeriesPrimitive<Time> {
     if (profile.valueHigh != null) mark(profile.valueHigh, COLORS.axis, [2, 3], "high");
     if (profile.valueLow != null) mark(profile.valueLow, COLORS.axis, [2, 3], "low");
     // last, so it is on top where the value area is only a row or two tall
-    if (profile.poc != null) mark(profile.poc + profile.bucket / 2, "#f5b544", [6, 3], "poc");
+    if (profile.poc != null) mark(profile.poc + profile.bucket / 2, theme.color("amber"), [6, 3], "poc");
   }
 
   /**
@@ -409,7 +390,7 @@ export class FlowLayer implements ISeriesPrimitive<Time> {
     const out: { y: number; text: string; color: string }[] = [];
     if (profile.valueHigh != null && highY != null) out.push({ y: clamp(pocY != null ? Math.min(highY, pocY - PROFILE_TAG_GAP) : highY), text: `VAH ${text(profile.valueHigh)}`, color: COLORS.axis });
     if (profile.valueLow != null && lowY != null) out.push({ y: clamp(pocY != null ? Math.max(lowY, pocY + PROFILE_TAG_GAP) : lowY), text: `VAL ${text(profile.valueLow)}`, color: COLORS.axis });
-    if (poc != null && pocY != null) out.push({ y: clamp(pocY), text: `POC ${text(poc)}`, color: "#f5b544" });
+    if (poc != null && pocY != null) out.push({ y: clamp(pocY), text: `POC ${text(poc)}`, color: theme.color("amber") });
     return out;
   }
 

@@ -88,7 +88,8 @@ impl NonceSource {
     }
 }
 
-/// Signs an L1 action and assembles the `/exchange` request body. Pure CPU work, no I/O.
+/// Signs an L1 action and assembles the `/exchange` request body. Pure CPU work, no I/O. The
+/// action has no expiry: see [`sign_action_expiring`].
 pub fn sign_action(
     wallet: &Wallet,
     action: &Action,
@@ -96,15 +97,39 @@ pub fn sign_action(
     nonce: u64,
     network: Network,
 ) -> Result<SignedAction> {
+    sign_action_expiring(wallet, action, vault_address, nonce, None, network)
+}
+
+/// [`sign_action`] with `expires_after` (ms, the exchange's clock): the exchange rejects the
+/// action if it arrives after that time, and its documentation says that actions "consume 5x the
+/// usual address-based rate limit when canceled due to a stale `expiresAfter` field" (exchange
+/// endpoint, "Expires After"). The expiry is part of what is signed and is sent next to `nonce` as
+/// `expiresAfter`, as the official SDK does; without one the key is absent from the body.
+pub fn sign_action_expiring(
+    wallet: &Wallet,
+    action: &Action,
+    vault_address: Option<&Address>,
+    nonce: u64,
+    expires_after: Option<u64>,
+    network: Network,
+) -> Result<SignedAction> {
+    // The last gate before a signature: an order whose price or size is zero (a missing or
+    // non-finite number reads as zero) is never signed, whoever built it.
+    if let Some(bad) = action.bad_number() {
+        return Err(Error::Invalid(format!("order not signed: {bad}")));
+    }
     let started = Instant::now();
-    let signature = sign_l1_action(wallet, action, vault_address, nonce, None, network)?;
+    let signature = sign_l1_action(wallet, action, vault_address, nonce, expires_after, network)?;
     let sign_us = started.elapsed().as_micros() as u64;
-    let body = json!({
+    let mut body = json!({
         "action": action,
         "nonce": nonce,
         "signature": signature,
         "vaultAddress": vault_address.map(|a| a.to_hex()),
     });
+    if let Some(expires_after) = expires_after {
+        body["expiresAfter"] = json!(expires_after);
+    }
     Ok(SignedAction {
         body,
         nonce,
@@ -354,6 +379,18 @@ pub fn prefers_ipv4() -> bool {
             .is_ok_and(|v| v == "1" || v.eq_ignore_ascii_case("true"))
 }
 
+/// Idle connections one client keeps per host. The exchange's API host answers HTTP/1.1 only (it
+/// does not take up HTTP/2 when offered, checked 2026-12-11) and this client does not offer it, so
+/// every read in flight at the same moment is a connection of its own, with its own TCP and TLS
+/// handshake. A start reads a dozen things at once (the clock, the dex list, the main dex, up to
+/// eight more dexes, the fee rates), and an overview of ten accounts twenty; without a bound the
+/// client kept every one of them open until the pool's idle sweep (it runs once per idle timeout,
+/// 90 seconds: a connection went 90 to 180 seconds after its last use) for each desk (an account
+/// each) of the process. The steady state of a desk needs three or four at most (the
+/// account read of every five seconds, a chart's candles, the keep-warm read), so that many stay
+/// warm and the rest of a burst is given up when it comes back.
+pub const IDLE_CONNECTIONS_PER_HOST: usize = 4;
+
 pub struct HlClient {
     http: reqwest::Client,
     network: Network,
@@ -398,6 +435,7 @@ impl HlClient {
         builder
             .tcp_nodelay(true)
             .pool_idle_timeout(Duration::from_secs(90))
+            .pool_max_idle_per_host(IDLE_CONNECTIONS_PER_HOST)
             .tcp_keepalive(Duration::from_secs(30))
             .connect_timeout(Duration::from_secs(8))
             .timeout(Duration::from_secs(15))
@@ -566,8 +604,21 @@ impl HlClient {
         action: &Action,
         vault: Option<&Address>,
     ) -> Result<(ExchangeResponse, ExecTiming)> {
+        self.exchange_for_expiring(wallet, action, vault, None)
+            .await
+    }
+
+    /// [`Self::exchange_for`] with an expiry in the exchange's time (see [`sign_action_expiring`]).
+    pub async fn exchange_for_expiring(
+        &self,
+        wallet: &Wallet,
+        action: &Action,
+        vault: Option<&Address>,
+        expires_after: Option<u64>,
+    ) -> Result<(ExchangeResponse, ExecTiming)> {
         let nonce = self.next_nonce(&wallet.address());
-        let signed = sign_action(wallet, action, vault, nonce, self.network)?;
+        let signed =
+            sign_action_expiring(wallet, action, vault, nonce, expires_after, self.network)?;
         let sent = Instant::now();
         let raw = self.post_json("/exchange", &signed.body).await?;
         let ack_ms = sent.elapsed().as_secs_f64() * 1000.0;
@@ -829,6 +880,84 @@ mod tests {
         };
         let signed = sign_action(&wallet, &cancel, None, 1235, Network::Testnet).unwrap();
         assert_eq!(signed.body["action"]["cancels"][0]["o"], 9);
+    }
+
+    /// An expiry is signed (it changes the hash, so the signature recovers to the signer only with
+    /// it) and sent as `expiresAfter` next to the nonce; without one the key is not in the body.
+    #[test]
+    fn an_expiry_is_signed_and_sent_next_to_the_nonce() {
+        use crate::signing::{action_hash, l1_signing_digest, recover_signer};
+        let wallet = Wallet::from_hex(crate::signing::tests::TEST_KEY).unwrap();
+        let action = Action::Cancel {
+            cancels: vec![CancelWire { a: 3, o: 9 }],
+        };
+        let plain = sign_action(&wallet, &action, None, 77, Network::Mainnet).unwrap();
+        assert!(plain.body.get("expiresAfter").is_none(), "{}", plain.body);
+        let expiring = sign_action_expiring(
+            &wallet,
+            &action,
+            None,
+            77,
+            Some(1_700_000_030_000),
+            Network::Mainnet,
+        )
+        .unwrap();
+        assert_eq!(expiring.body["expiresAfter"], 1_700_000_030_000u64);
+        assert_eq!(expiring.body["nonce"], 77);
+        assert_ne!(plain.body["signature"], expiring.body["signature"]);
+        let digest = |expires| {
+            l1_signing_digest(
+                &action_hash(&action, None, 77, expires).unwrap(),
+                Network::Mainnet,
+            )
+        };
+        let part = |key: &str| -> [u8; 32] {
+            let hex = expiring.body["signature"][key].as_str().unwrap();
+            hex::decode(hex.trim_start_matches("0x"))
+                .unwrap()
+                .try_into()
+                .unwrap()
+        };
+        let signature = crate::signing::Signature {
+            r: part("r"),
+            s: part("s"),
+            v: expiring.body["signature"]["v"].as_u64().unwrap() as u8,
+        };
+        assert_eq!(
+            recover_signer(&digest(Some(1_700_000_030_000)), &signature).unwrap(),
+            wallet.address()
+        );
+        assert_ne!(
+            recover_signer(&digest(None), &signature).unwrap(),
+            wallet.address(),
+            "the signature holds the expiry"
+        );
+    }
+
+    /// The signer is the last gate: an order whose price or size reads as zero is not signed.
+    #[test]
+    fn an_order_with_a_zero_price_or_size_is_not_signed() {
+        let wallet = Wallet::from_hex(crate::signing::tests::TEST_KEY).unwrap();
+        let place = |px: Decimal, sz: Decimal| Action::Order {
+            orders: vec![OrderWire::limit(1, true, px, sz, Tif::Gtc, false, None)],
+            grouping: crate::actions::Grouping::Na,
+            builder: None,
+        };
+        let one = Decimal::ONE;
+        let nan = crate::px::from_f64(f64::NAN);
+        assert!(sign_action(&wallet, &place(one, one), None, 1, Network::Testnet).is_ok());
+        for (what, action) in [
+            ("a NaN price", place(nan, one)),
+            ("a zero price", place(Decimal::ZERO, one)),
+            ("a zero size", place(one, Decimal::ZERO)),
+        ] {
+            match sign_action(&wallet, &action, None, 1, Network::Testnet) {
+                Err(Error::Invalid(why)) => {
+                    assert!(why.starts_with("order not signed: the "), "{what}: {why}")
+                }
+                other => panic!("{what}: {other:?}"),
+            }
+        }
     }
 
     /// The keep-warm clock: a client that has sent nothing is not "idle", one that has is, from

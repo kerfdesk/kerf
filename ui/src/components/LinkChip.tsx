@@ -10,6 +10,7 @@ import { chooseLinked, linksCell, setLinkChoice, useLinkChoice } from "../linkSt
 import { useKeyTip } from "../hotkeyBindings";
 import { useStore } from "../store";
 import { MENU_PANEL, menuKey } from "./workspace/menuKit";
+import { Select, inSelectList } from "./Select";
 
 /** The four colours are tags, never a status: the literal class names stay here so the stylesheet has them. */
 const DOT: Record<LinkChoice, string> = { blue: "bg-link-blue", lime: "bg-link-lime", amber: "bg-link-amber", violet: "bg-link-violet", none: "border border-fg-faint bg-transparent" };
@@ -38,7 +39,8 @@ export function LinkChip(props: {
     if (box) setAt({ left: Math.max(8, Math.min(box.left, window.innerWidth - 232)), top: box.bottom + 4 });
     const close = (event: MouseEvent) => {
       const target = event.target as Node;
-      if (!menu.current?.contains(target) && !button.current?.contains(target)) setOpen(false);
+      // the list of the market picker is a portal of its own: a press in it is a press in this menu
+      if (!menu.current?.contains(target) && !button.current?.contains(target) && !inSelectList(target)) setOpen(false);
     };
     const key = (event: KeyboardEvent) => {
       if (event.key !== "Escape") return;
@@ -67,7 +69,7 @@ export function LinkChip(props: {
         aria-expanded={open}
         aria-label={`${LINK_LABEL[choice]} link of ${props.panel}`}
         title={chipTitle(props.panel, choice, name)}
-        className={cx("inline-flex h-4 shrink-0 items-center gap-1 rounded-[3px] border border-line bg-ink-900 px-1 text-[9px] font-bold uppercase leading-none tracking-[0.06em] text-fg-faint hover:border-ink-600 hover:text-fg", open && "border-ink-600 text-fg", props.className)}
+        className={cx("target-sm inline-flex shrink-0 items-center gap-1 rounded-[3px] border border-line bg-ink-900 px-1 text-caption font-bold uppercase leading-none tracking-[0.06em] text-fg-faint hover:border-ink-600 hover:text-fg", open && "border-ink-600 text-fg", props.className)}
         onClick={() => setOpen(!open)}
       >
         <span className={cx("h-2 w-2 shrink-0 rounded-full", DOT[choice])} />
@@ -85,7 +87,7 @@ export function LinkChip(props: {
                 role="menuitemradio"
                 aria-checked={value === choice}
                 data-link-choice={value}
-                className={cx("flex w-full items-center gap-2 rounded-ctl px-1.5 py-1 text-left text-xs", value === choice ? "bg-ink-700 text-fg-strong" : "text-fg hover:bg-ink-700", "outline-none focus-visible:shadow-[inset_0_0_0_1px_#38bdf8]")}
+                className={cx("flex w-full items-center gap-2 rounded-ctl px-1.5 py-1 text-left text-read", value === choice ? "bg-ink-700 text-fg-strong" : "text-fg hover:bg-ink-700", "focus-visible:-outline-offset-2")}
                 onClick={() => {
                   setLinkChoice(props.panel, value, props.coin);
                   if (value === "blue" || value === "none") setOpen(false);
@@ -93,31 +95,23 @@ export function LinkChip(props: {
               >
                 <span className={cx("h-2.5 w-2.5 shrink-0 rounded-full", DOT[value])} />
                 <span className="flex-1">{LINK_LABEL[value]}</span>
-                <span className="text-2xs text-fg-faint">{value === "blue" ? "the selected market" : value === "none" ? "its own market" : (group[value] ? symbolOf(group[value] as string) : "")}</span>
+                <span className="text-read text-fg-faint">{value === "blue" ? "the selected market" : value === "none" ? "its own market" : (group[value] ? symbolOf(group[value] as string) : "")}</span>
               </button>
             ))}
             {choice !== "blue" && choice !== "none" && (
               <label className="mt-1 block border-t border-line px-1 pt-1.5">
                 <span className="label mb-0.5 block">Market of every {LINK_LABEL[choice]} panel</span>
-                <select
-                  className="field py-1 text-xs"
-                  data-link-market
-                  aria-label={`Market of ${LINK_LABEL[choice]}`}
+                <Select
+                  size="sm"
+                  data={{ "link-market": "" }}
+                  label={`Market of ${LINK_LABEL[choice]}`}
                   value={held}
-                  onChange={(event) => {
-                    chooseLinked(props.panel, event.target.value);
-                  }}
-                >
-                  {!options.some((market) => market.coin === held) && held && <option value={held}>{symbolOf(held)}</option>}
-                  {options.map((market) => (
-                    <option key={market.coin} value={market.coin}>
-                      {market.name || market.coin}
-                    </option>
-                  ))}
-                </select>
+                  options={[...(!options.some((market) => market.coin === held) && held ? [{ value: held, label: symbolOf(held) }] : []), ...options.map((market) => ({ value: market.coin, label: market.name || market.coin }))]}
+                  onChange={(coin) => chooseLinked(props.panel, coin)}
+                />
               </label>
             )}
-            {choice === "blue" && <div className="px-1 pt-1.5 text-2xs leading-snug text-fg-faint">Pick the market in the list on the left, the palette{paletteKey} or any Blue panel: every Blue panel follows.</div>}
+            {choice === "blue" && <div className="px-1 pt-1.5 text-read leading-snug text-fg-faint">Pick the market in the list on the left, the palette{paletteKey} or any Blue panel: every Blue panel follows.</div>}
           </div>,
           document.body,
         )}

@@ -496,7 +496,7 @@ async fn local_exchange_signs_funding_like_hyperliquid() {
         user: user.to_hex(),
     });
     let next = || {
-        rx.recv_timeout(Duration::from_secs(10))
+        rx.recv_timeout(crate::test_timing::fuse_secs(10))
             .expect("a userFundings message")
     };
     assert_eq!(

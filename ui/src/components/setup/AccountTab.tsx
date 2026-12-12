@@ -1,9 +1,12 @@
-// Setup, Account & Mode: what the first screen shows. On top one card that opens the Connect Wallet wizard (the quick way in) with one
-// quiet line of what KERF is (a local Rust engine, zero telemetry, a trade-only agent that cannot withdraw); under it the network card
-// and the full path in three steps, 1. Wallet → 2. Trade-Only Agent → 3. Go Live, each with one status badge (src/setupSteps.ts decides
-// them); under that the card of the step that is selected - the first one that is not Ready, or the one clicked - with exactly one
-// primary button, the action of that step. A step that waits for an earlier one is dimmed and says what unlocks it. Once an account is
-// connected the VIP Fee Tier card follows. Advanced adds the folded sections of ./AccountAdvanced below.
+// Setup, Account & Mode: what the first screen shows. On top ONE card for getting in (design review DR-14): its button opens the Connect Wallet wizard (the quick
+// way in), under it one quiet line of what KERF is (a local Rust engine, zero telemetry, a trade-only agent that cannot withdraw), a fold with the ways the wizard does
+// not cover (a browser wallet in one click, a pasted public address: ./WalletStep ManualConnect), and the card's foot (only the public address is needed; Explore in
+// PAPER Mode). The fold is shut where a wallet is at hand (the wizard is the way) and open where none is (no wallet extension in this page: the address is the way);
+// with an account connected the card is only the wizard's button. Under the card the network card and the full path in three steps, 1. Wallet → 2. Trade-Only Agent
+// → 3. Go Live, each with one status badge (src/setupSteps.ts decides them); under that the card of the step that is selected - the first one that is not Ready, or
+// the one clicked - with exactly one primary button, the action of that step (with no account the first step's card IS the top card, so none is drawn twice). A step that
+// waits for an earlier one is dimmed and says what unlocks it. Once an account is connected the VIP Fee Tier card follows. Advanced adds the folded sections of
+// ./AccountAdvanced below.
 
 import { Fragment, useEffect, useState, type ReactNode } from "react";
 import { postSession } from "../../deskActions";
@@ -23,7 +26,7 @@ import { FeeTierCard } from "./FeeTierCard";
 import { LiveStep } from "./LiveStep";
 import { LockGlyph, StatusPill, WalletGlyph } from "./look";
 import { CARD, HINT, NAME, useFocusOpen, type TabProps } from "./shared";
-import { WalletStep } from "./WalletStep";
+import { ConnectFoot, ManualConnect, WalletStep } from "./WalletStep";
 
 /** What the strip says, in one line. */
 export const TRUST_STRIP = "Local Rust Engine · Zero Telemetry · Trade-Only Agent (cannot withdraw; a leaked key can still lose funds through trades)";
@@ -35,7 +38,7 @@ const HOLDS: Record<StepId, readonly string[]> = { wallet: ["connect-wallet", "a
 /** The one quiet line of what KERF is, at the foot of the first card. */
 function ValueStrip() {
   return (
-    <p className="flex min-w-0 items-center gap-2 text-xs text-fg-dim" title={TRUST_TITLE} data-trust-strip>
+    <p className="flex min-w-0 items-center gap-2 text-read text-fg-dim" title={TRUST_TITLE} data-trust-strip>
       <LockGlyph className="text-fg-faint" />
       <span className="min-w-0">{TRUST_STRIP}</span>
     </p>
@@ -43,12 +46,16 @@ function ValueStrip() {
 }
 
 /**
- * The way in that takes thirty seconds: the Connect Wallet wizard. Setup closes and the wizard opens (it is the host's, src/wizardStore.ts).
- * Its button is the emphasised graphite one: the one lime button of the tab stays the action of the step that is next.
+ * The way in that takes thirty seconds: the Connect Wallet wizard. Setup closes and the wizard opens (it is the host's, src/wizardStore.ts). With no account it is the one
+ * entry card of the tab and its button is the lime one (the one primary action of the screen) wherever a wallet can be reached; without a wallet to reach (the sandbox, a
+ * page with no extension) the wizard has nothing to connect and the address form in the fold is the main thing, so the wizard's button is the graphite one. With an
+ * account the card is the wizard again, graphite: the lime button of the tab is the action of the step that is next.
  */
-function WizardCard(props: { connected: boolean; close: () => void }) {
+function WizardCard(props: { connected: boolean; close: () => void; lime: boolean; entry: ReactNode | null; manualOpen: boolean; onManual: (open: boolean) => void; stepSelected: boolean }) {
+  // with no account the Wallet step's card is this fold: it is the step on show (a `section` of `data-step`, as the card of any other step is) while the rail has that step selected
+  const Way = props.stepSelected ? "section" : "div";
   return (
-    <section className={cx(CARD, "stripe-accent")} data-setting-card data-wizard-card>
+    <section className={cx(CARD, "stripe-accent")} data-setting-card data-wizard-card data-setup-control={props.entry ? STEP_CONTROL.wallet : undefined}>
       <div className="set-card-hd !items-center !border-b-0">
         <span className="shrink-0 text-fg-dim" aria-hidden>
           <WalletGlyph />
@@ -63,7 +70,7 @@ function WizardCard(props: { connected: boolean; close: () => void }) {
         </div>
         <button
           type="button"
-          className="btn btn-strong shrink-0"
+          className={cx("btn shrink-0", props.lime ? "btn-lime" : "btn-strong")}
           data-open-wizard
           title="Closes Setup and opens the guided wizard. The steps below are the same path, one by one."
           onClick={() => {
@@ -77,6 +84,32 @@ function WizardCard(props: { connected: boolean; close: () => void }) {
       <div className="border-t border-line px-4 py-2.5">
         <ValueStrip />
       </div>
+      {props.entry && (
+        <Way className="border-t border-line px-4 py-2" {...(props.stepSelected ? { "data-step": "wallet", "data-status": "action", "data-step-open": "1" } : {})} data-manual-way data-manual-open={props.manualOpen ? "1" : "0"}>
+          <button
+            type="button"
+            className="target-sm flex items-center gap-1.5 rounded-ctl text-read font-medium text-fg-dim hover:text-fg-strong"
+            aria-expanded={props.manualOpen}
+            title={`${props.manualOpen ? "Hide" : "Show"}: connecting without the wizard`}
+            data-manual-toggle
+            onClick={() => props.onManual(!props.manualOpen)}
+          >
+            <span className={cx("inline-block w-3 shrink-0 text-center text-read leading-none text-fg-dim transition-transform", props.manualOpen && "rotate-90")} aria-hidden>
+              ▸
+            </span>
+            Without the wizard: a browser wallet or a public address
+          </button>
+          {/* what is in it stays on the page while it is folded (the search and the palette land on its controls, a typed address is kept) */}
+          <div hidden={!props.manualOpen} className="mt-3" data-manual-body>
+            {props.entry}
+          </div>
+        </Way>
+      )}
+      {props.entry && (
+        <div className="border-t border-line px-4 py-2.5">
+          <ConnectFoot close={props.close} />
+        </div>
+      )}
     </section>
   );
 }
@@ -91,7 +124,7 @@ function StepRail(props: { steps: Step[]; selected: StepId; facts: WizardFacts; 
         return (
           <Fragment key={step.id}>
             {index > 0 && (
-              <li className="flex shrink-0 items-center px-2 text-sm text-fg-faint" aria-hidden>
+              <li className="flex shrink-0 items-center px-2 text-read text-fg-faint" aria-hidden>
                 →
               </li>
             )}
@@ -99,18 +132,18 @@ function StepRail(props: { steps: Step[]; selected: StepId; facts: WizardFacts; 
               <button
                 type="button"
                 aria-current={chosen ? "step" : undefined}
-                className={cx("flex h-full w-full flex-col gap-1.5 rounded-card border px-3.5 py-2.5 text-left transition-colors", chosen ? "border-accent/60 bg-elevated shadow-[inset_0_2px_0_#38bdf8]" : "border-line bg-panel hover:bg-ink-800")}
+                className={cx("flex h-full w-full flex-col gap-1.5 rounded-card border px-3.5 py-2.5 text-left transition-colors", chosen ? "border-accent/60 bg-elevated shadow-[inset_0_2px_0_rgb(var(--k-accent))]" : "border-line bg-panel hover:bg-ink-800")}
                 title={`Step ${step.n}, ${step.title}: ${statusWord(step.id, step.status)}. ${step.line}`}
                 data-rail-step={step.id}
                 data-status={step.status}
                 onClick={() => props.onPick(step.id)}
               >
-                <span className={cx("block truncate text-sm font-semibold", step.status === "locked" ? "text-fg-dim" : "text-fg-strong")}>
+                <span className={cx("block truncate text-value font-semibold", step.status === "locked" ? "text-fg-dim" : "text-fg-strong")}>
                   {step.n}. {step.title}
                 </span>
                 <span className="flex min-w-0 items-center gap-2">
                   <StatusPill status={step.status} word={statusWord(step.id, step.status)} data={{ "step-status": step.status }} />
-                  <span className="min-w-0 truncate text-2xs text-fg-dim" data-rail-caption>
+                  <span className="min-w-0 truncate text-read text-fg-dim" data-rail-caption>
                     {caption}
                   </span>
                 </span>
@@ -131,7 +164,7 @@ function PerpsEmptyNote() {
   const note = useStore((s) => perpsEmptyNote(s.state?.account, s.state?.spot?.usdc?.available));
   if (!note) return null;
   return (
-    <p role="note" className="rounded-card border border-amber/40 bg-amber/10 px-3 py-2 text-xs leading-snug text-amber" data-perps-empty>
+    <p role="note" className="rounded-card border border-amber/40 bg-amber/10 px-3 py-2 text-read leading-snug text-amber" data-perps-empty>
       {note}
     </p>
   );
@@ -159,7 +192,8 @@ function NetworkSwitch(props: TabProps) {
       setBusy(false);
     }
   };
-  const saved = hello.network_saved ? `\nNext start without --network: ${hello.network_saved.toUpperCase()}` : "";
+  // a PAPER start is always on mainnet market data (v1.2.3); only a LIVE start follows kerf.toml and the last choice here
+  const saved = "\nNext start without --network: PAPER on MAINNET market data; LIVE on the network in kerf.toml.";
   const head = (hint: string, control: ReactNode) => (
     <div className="set-card-hd !items-center !border-b-0">
       <div className="min-w-0 flex-1">
@@ -178,14 +212,14 @@ function NetworkSwitch(props: TabProps) {
     return (
       <section className={CARD} data-setup-control="network" data-network-switch="sandbox" data-setting-card>
         {head(
-          "Simulated market data: nothing here reaches Hyperliquid.",
+          "Nothing here reaches Hyperliquid.",
           <div className="seg-group seg-even shrink-0" role="group" aria-label="Network">
             {(["testnet", "mainnet"] as const).map((value) => (
-              <button key={value} type="button" disabled aria-pressed={false} title={SANDBOX_NETWORK_OFF} className="seg cursor-not-allowed px-3 py-1 opacity-40">
+              <button key={value} type="button" disabled aria-pressed={false} title={SANDBOX_NETWORK_OFF} className="seg cursor-not-allowed px-3 opacity-40">
                 {value}
               </button>
             ))}
-            <button type="button" aria-pressed aria-disabled title={SANDBOX_NETWORK_TITLE} data-network-sandbox className="seg seg-on cursor-default px-3 py-1">
+            <button type="button" aria-pressed aria-disabled title={SANDBOX_NETWORK_TITLE} data-network-sandbox className="seg seg-on cursor-default px-3">
               sandbox
             </button>
           </div>,
@@ -204,7 +238,7 @@ function NetworkSwitch(props: TabProps) {
               type="button"
               aria-pressed={value === network}
               title={`${value === network ? `Market data and orders go to Hyperliquid ${value}. The streams restart when it changes.` : `Switch to Hyperliquid ${value}${value === "mainnet" ? " (asks first)" : ""}`}${saved}`}
-              className={cx("seg px-3 py-1", value === network && (value === "mainnet" ? "border-amber/60 bg-amber/15 text-amber hover:text-amber" : "seg-on"))}
+              className={cx("seg px-3", value === network && (value === "mainnet" ? "border-amber/60 bg-amber/15 text-amber hover:text-amber" : "seg-on"))}
               onClick={() => {
                 if (busy || value === network) return;
                 if (value === "mainnet") setAsking(true);
@@ -238,11 +272,11 @@ function StepPanel(props: { step: Step; heading: string; lead?: string; children
   return (
     <section data-setup-control={control} data-step={step.id} data-status={step.status} data-step-open="1" className={cx(CARD, "px-5 py-5")} data-setting-card>
       <div className="mb-4">
-        <h2 className="text-sm font-semibold leading-snug text-fg-strong" data-step-heading>
+        <h2 className="text-value font-semibold leading-snug text-fg-strong" data-step-heading>
           {props.heading}
         </h2>
         {(locked || props.lead) && (
-          <p className="mt-1 text-xs leading-snug text-fg-dim" data-step-line>
+          <p className="mt-1 text-read leading-snug text-fg-dim" data-step-line>
             {locked ? step.line : props.lead}
           </p>
         )}
@@ -254,10 +288,7 @@ function StepPanel(props: { step: Step; heading: string; lead?: string; children
 
 /** The heading and the lead of each step's card, in the words of the state it is in. */
 function wordsOf(step: Step, wizard: Wizard, facts: WizardFacts): { heading: string; lead?: string } {
-  if (step.id === "wallet") {
-    if (wizard.wallet === "none") return { heading: "Connect your Hyperliquid account", lead: "Choose how to show KERF your account. KERF reads the public address to show your balance; trading is approved separately, in step 2." };
-    return { heading: "Your account", lead: "The account KERF reads and trades for. Switch to another saved account or add one." };
-  }
+  if (step.id === "wallet") return { heading: "Your account", lead: "The account KERF reads and trades for. Switch to another saved account or add one." };
   if (step.id === "agent") return wizard.agent === "verified" ? { heading: "Trade-Only Agent", lead: "Approved once in your wallet and checked on Hyperliquid." } : { heading: "Approve your Trade-Only Agent", lead: "KERF trades with a key that lives only on this computer. You approve it once in your wallet: it can place and cancel orders, and it cannot withdraw. A leaked agent key can still lose funds through trades on illiquid markets, so keep it in the OS keystore or on an isolated VPS (--headless)." };
   if (wizard.live === "live") return { heading: `You are LIVE on ${facts.network.toUpperCase()}`, lead: "Every order is real. Lock back to PAPER in one click." };
   return { heading: "Go live when you are ready", lead: "PAPER trades real market data with simulated fills. Nothing is sent to the exchange until you go LIVE." };
@@ -269,12 +300,14 @@ export function AccountTab(props: TabProps & { close: () => void }) {
   const flow = useOnboardingRun();
   // the step the user picked; it goes back to the rule (the first step that is not Ready) when the current step changes
   const [picked, setPicked] = useState<StepId | null>(null);
+  // the fold of the ways that are not the wizard: what the person chose, or null for the rule (open where there is no wallet to press, shut where there is)
+  const [manual, setManual] = useState<boolean | null>(null);
   const facts = hello ? factsOf(hello, { mode: modeNow?.mode, blockers: modeNow?.blockers }) : null;
   const wizard = facts ? wizardOf(facts) : null;
   const current = wizard?.current ?? null;
   useEffect(() => setPicked(null), [current]);
   // a hit of the search inside a step's card shows that step
-  useFocusOpen(HOLDS.wallet, () => setPicked("wallet"));
+  useFocusOpen(HOLDS.wallet, () => (setPicked("wallet"), setManual(true)));
   useFocusOpen(HOLDS.agent, () => setPicked("agent"));
   useFocusOpen(HOLDS.live, () => setPicked("live"));
   // the VIP Fee Tier card is for a connected account: without one a hit on it shows the Wallet step
@@ -292,24 +325,33 @@ export function AccountTab(props: TabProps & { close: () => void }) {
   const words = wordsOf(step, wizard, facts);
   const pick = (id: StepId) => {
     setPicked(id);
+    // with no account the first step's card is the top card: its fold opens
+    if (id === "wallet" && wizard.wallet === "none") setManual(true);
     requestAnimationFrame(() => document.querySelector(`[data-setup-body] [data-step="${id}"]`)?.scrollIntoView({ block: "nearest" }));
   };
   const connected = wizard.wallet !== "none";
   const main = selected === front;
+  // with no account the way in is the top card, which is always on the page: the manual path is its fold. A failed run of the wallet flow opens the fold to say so.
+  const entry = !connected;
+  const manualOpen = manual ?? (place === "none" || (Boolean(flow.failure) && place === "extension"));
+  const manualPath = entry ? <ManualConnect facts={facts} place={place} main={place === "none"} flow={flow} /> : null;
 
   return (
     <div className="space-y-4" data-setup-tab="account" data-wizard-current={current ?? "done"} data-wizard-action={wizard.action}>
-      <WizardCard connected={connected} close={props.close} />
+      <WizardCard connected={connected} close={props.close} lime={entry && place !== "none"} entry={manualPath} manualOpen={manualOpen} onManual={setManual} stepSelected={selected === "wallet"} />
       <NetworkSwitch {...props} />
       <StepRail steps={wizard.steps} selected={selected} facts={facts} accountName={accountName} onPick={pick} />
       <PerpsEmptyNote />
-      <StepPanel step={step} heading={words.heading} lead={words.lead}>
-        {step.id === "wallet" && <WalletStep wizard={wizard} facts={facts} place={place} main={main} flow={flow} close={props.close} />}
-        {step.id === "agent" && <AgentStep wizard={wizard} facts={facts} place={place} main={main} flow={flow} blockers={step.blockers} />}
-        {step.id === "live" && <LiveStep wizard={wizard} facts={facts} main={main} blockers={step.blockers} />}
-      </StepPanel>
+      {/* with no account the card of the Wallet step is the top card (its fold): it is not drawn twice */}
+      {!(entry && step.id === "wallet") && (
+        <StepPanel step={step} heading={words.heading} lead={words.lead}>
+          {step.id === "wallet" && <WalletStep facts={facts} main={main} />}
+          {step.id === "agent" && <AgentStep wizard={wizard} facts={facts} place={place} main={main} flow={flow} blockers={step.blockers} />}
+          {step.id === "live" && <LiveStep wizard={wizard} facts={facts} main={main} blockers={step.blockers} />}
+        </StepPanel>
+      )}
       {/* the controls of the steps that are not shown stay on the page, hidden: the search and the index know where each one is */}
-      {wizard.steps.filter((item) => item.id !== step.id).flatMap((item) => HOLDS[item.id].map((id) => <span key={id} hidden data-setup-control={id} />))}
+      {wizard.steps.filter((item) => item.id !== step.id && !(entry && item.id === "wallet")).flatMap((item) => HOLDS[item.id].map((id) => <span key={id} hidden data-setup-control={id} />))}
       {wizard.steps[0].status === "ready" ? <FeeTierCard /> : <span hidden data-setup-control="vip-tier" />}
       {props.level === "advanced" && <AccountAdvanced {...props} />}
     </div>

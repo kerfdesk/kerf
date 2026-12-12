@@ -11,12 +11,16 @@ import { toolCell } from "./components/ChartDock";
 import { chartsOnScreen, toggleSync } from "./chartSync";
 import { candleIntervalPref, chartModePref } from "./deskPrefs";
 import { startDensity } from "./density";
+import { startLogView } from "./logView";
+import { startPro } from "./pro";
 import { fireTrading, formSizeUsd } from "./hotkeyActions";
 import { currentBindings, migrateStoredBindings, recordingKey } from "./hotkeyBindings";
+import { pendingNow, runProposalKey } from "./proposalsStore";
 import { actionById, actionOfEvent } from "./hotkeyCatalog";
 import { TAB_OF_ACTION, gateKey, numberOf, type KeyContext, type NavAction } from "./hotkeys";
 import { labsOn, workspacePageHint } from "./labs";
 import { popInterval } from "./popoutState";
+import { toggleShare } from "./shareMode";
 import { prefsStore } from "./prefsStore";
 import { makerFormPatch, startTradingDefaults } from "./tradingDefaults";
 import { getSnapshot, setMakerForm } from "./store";
@@ -42,7 +46,8 @@ function keyContext(handlers: DeskKeyHandlers): KeyContext {
     navOverlayOpen: has("[data-overlay]:not([data-layouts-menu])"),
     // the hotkey list closes with the key that opened it
     helpOverlayOpen: has("[data-overlay]:not([data-hotkey-help])"),
-    confirmOpen: has('[aria-modal="true"]'),
+    // a question that is open (a confirmation): the palette key waits for its answer. Setup is a modal dialog too (v1.2.3) but no question: the palette still opens over it
+    confirmOpen: has('[aria-modal="true"]:not([data-setup-panel])'),
     popout: popout !== undefined,
     coin,
     name: nameOf(coin, s.marketByCoin),
@@ -54,6 +59,7 @@ function keyContext(handlers: DeskKeyHandlers): KeyContext {
     oneClick: s.state?.one_click ?? false,
     hasBook: Boolean(book && book.bids.length > 0 && book.asks.length > 0),
     formReady: popout?.formReady(),
+    proposals: pendingNow(),
   };
 }
 
@@ -122,6 +128,8 @@ function run(id: string, confirm: boolean, context: KeyContext, now: DeskKeyHand
   else if (id === "open_analytics") now.nav({ nav: "analytics" });
   else if (id === "layouts_menu") now.nav({ nav: "layouts" });
   else if (id === "pop_out_chart") now.nav({ nav: "popout" });
+  else if (id === "proposal_confirm" || id === "proposal_reject") runProposalKey(id === "proposal_confirm" ? "confirm" : "reject");
+  else if (id === "toggle_share") toggleShare();
   else if (id.startsWith("account_")) now.nav({ nav: "account", index: Number(id.slice("account_".length)) - 1 });
   else fireTrading(id, context.coin, confirm);
 }
@@ -162,6 +170,10 @@ export function useDeskKeys(handlers: DeskKeyHandlers) {
     listening = latest;
     // the density chosen in Setup applies to every window of the desk
     startDensity();
+    // the Pro switch's default is written down once the settings have been read (a fresh folder starts with the metrics off, a used one with them on)
+    startPro();
+    // the same for the execution log's view: orders and fills in a fresh folder, everything in one that was used before
+    startLogView();
     // the form of a new desk page starts with the defaults saved in Setup (a pop-out gets the desk page's form instead)
     if (latest.current.popout === undefined) startTradingDefaults((defaults) => setMakerForm(makerFormPatch(defaults)));
     // keys saved by an older version are moved to the defaults of today once, as soon as the settings have been read (the desk page does it; a pop-out only reads)

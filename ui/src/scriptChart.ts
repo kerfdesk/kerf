@@ -5,6 +5,7 @@
 // (tests/script-chart.test.mjs).
 
 import type { ScriptOutput, ScriptTrade } from "./scriptTypes.ts";
+import { theme } from "./theme/theme.ts";
 
 export const MAX_CHART_SCRIPTS = 4;
 /** the charts of the dock: the first and up to three more */
@@ -227,7 +228,7 @@ export interface SeriesSpec {
   values: (number | null)[];
 }
 
-export const SHADE_COLOR = "rgba(148,163,184,0.09)";
+const shadeColor = () => theme.rgba("neutral", 0.09);
 
 /** Every line, bar and shade the layers ask the chart for, in the order they are drawn. */
 export function seriesPlan(layers: readonly ScriptLayerData[], candles: readonly { t: number }[]): SeriesSpec[] {
@@ -236,7 +237,7 @@ export function seriesPlan(layers: readonly ScriptLayerData[], candles: readonly
     if (layer.hidden || layer.error) continue;
     if (layer.shadeUntil !== null && layer.plots.length > 0) {
       const until = layer.shadeUntil;
-      out.push({ id: `${layer.uid}:shade`, uid: layer.uid, pane: layer.pane, kind: "histogram", role: "shade", name: "recorded", color: SHADE_COLOR, dotted: false, values: candles.map((candle) => (candle.t < until ? 1 : null)) });
+      out.push({ id: `${layer.uid}:shade`, uid: layer.uid, pane: layer.pane, kind: "histogram", role: "shade", name: "recorded", color: shadeColor(), dotted: false, values: candles.map((candle) => (candle.t < until ? 1 : null)) });
     }
     layer.plots.forEach((plot, index) => {
       const base = { uid: layer.uid, pane: layer.pane, name: plot.name, color: plot.color };

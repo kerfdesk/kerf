@@ -86,7 +86,7 @@ test("the Shield in the messages the page receives: dry, on, CANCEL ALL pauses i
   const shieldOf = async () => (await lastOf("state")).shield;
   // the sandbox's switch starts off
   await desk.run(4);
-  assert.deepEqual([(await shieldOf()).state, (await shieldOf()).label], ["no_feeds", "Shield NO FEEDS"]);
+  assert.deepEqual([(await shieldOf()).state, (await shieldOf()).label], ["no_feeds", "Shield BOOK ONLY"]);
   await desk.post("/api/reference-feeds", { enabled: true, consent: true });
   await desk.run(2);
   assert.equal((await shieldOf()).label, "Shield OFF");
@@ -142,7 +142,7 @@ test("the Shield in the messages the page receives: dry, on, CANCEL ALL pauses i
   // the feeds off: no feeds, whatever the leaders were
   await desk.post("/api/reference-feeds", { enabled: false });
   await desk.run(2);
-  assert.deepEqual([(await shieldOf()).label, (await lastOf("rules")).leaders], ["Shield NO FEEDS", []]);
+  assert.deepEqual([(await shieldOf()).label, (await lastOf("rules")).leaders], ["Shield BOOK ONLY", []]);
   assert.deepEqual(errors(), [], "the page took every new field");
 });
 
@@ -158,8 +158,8 @@ test("state.rtt, state.stuck_exits, state.session.simulated and the fee tier thr
   await desk.run(16);
   assert.equal((await state()).rtt.high, true, "it holds while the sandbox runs");
   await desk.page.evaluate(() => window.__KERF_SANDBOX__.rtt({ ack_ms: null }));
-  await desk.page.evaluate(() => window.__KERF_SANDBOX__.rtt({ ws_ms: 260 }));
-  assert.deepEqual([(await state()).rtt.high, (await state()).rtt.shown_ms], [true, 260]);
+  await desk.page.evaluate(() => window.__KERF_SANDBOX__.rtt({ ws_ms: 640 }));
+  assert.deepEqual([(await state()).rtt.high, (await state()).rtt.shown_ms], [true, 640]);
   await desk.page.evaluate(() => window.__KERF_SANDBOX__.rtt(null));
   assert.equal((await state()).rtt.high, false);
 

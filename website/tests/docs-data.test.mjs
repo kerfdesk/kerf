@@ -285,7 +285,7 @@ test("the security model has 8 to 12 entries and names the facts of the brief", 
 
 test("every MCP tool is in mcp_tools.rs, and every tool of mcp_tools.rs is documented", () => {
   const real = [...mcpTools.matchAll(/ToolSpec \{\s*name: "([a-z_]+)"/g)].map((match) => match[1]);
-  assert.equal(real.length, 6, "the TOOLS table has 6 entries");
+  assert.equal(real.length, 11, "the TOOLS table has 11 entries");
   assert.deepEqual(MCP.tools.map((tool) => tool.name).sort(), [...real].sort());
   for (const tool of MCP.tools) {
     assert.ok(mcpTools.includes(`name: "${tool.name}"`), tool.name);

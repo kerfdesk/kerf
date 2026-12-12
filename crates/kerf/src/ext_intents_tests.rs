@@ -81,7 +81,11 @@ async fn http(
     request.push_str(body.unwrap_or_default());
     stream.write_all(request.as_bytes()).await.unwrap();
     let mut response = Vec::new();
-    let _ = tokio::time::timeout(Duration::from_secs(10), stream.read_to_end(&mut response)).await;
+    let _ = tokio::time::timeout(
+        crate::test_timing::fuse_secs(10),
+        stream.read_to_end(&mut response),
+    )
+    .await;
     let text = String::from_utf8_lossy(&response).to_string();
     let status = text
         .split_whitespace()
@@ -757,7 +761,7 @@ async fn ws_connect(addr: std::net::SocketAddr, path: &str) -> (tokio::net::TcpS
     let mut head = Vec::new();
     while !head.ends_with(b"\r\n\r\n") {
         let mut byte = [0u8; 1];
-        match tokio::time::timeout(Duration::from_secs(5), stream.read(&mut byte)).await {
+        match tokio::time::timeout(crate::test_timing::fuse_secs(5), stream.read(&mut byte)).await {
             Ok(Ok(1)) => head.push(byte[0]),
             _ => break,
         }
@@ -774,10 +778,13 @@ async fn ws_connect(addr: std::net::SocketAddr, path: &str) -> (tokio::net::TcpS
 async fn ws_json(stream: &mut tokio::net::TcpStream, limit: Duration) -> Option<Value> {
     loop {
         let mut head = [0u8; 2];
-        tokio::time::timeout(limit, stream.read_exact(&mut head))
-            .await
-            .ok()?
-            .ok()?;
+        tokio::time::timeout(
+            crate::test_timing::fuse(limit),
+            stream.read_exact(&mut head),
+        )
+        .await
+        .ok()?
+        .ok()?;
         let opcode = head[0] & 0x0f;
         let mut len = (head[1] & 0x7f) as u64;
         if len == 126 {

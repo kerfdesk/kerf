@@ -4,6 +4,8 @@
 // It is a keyboard tool first: it opens focused, the arrows wrap, Home / End / PageUp / PageDown jump, Enter runs the selected
 // row (a row that cannot run now says why, in its row and in a toast, and runs nothing), Esc closes. The pointer selects a row only when it really moves
 // (a list that scrolls under a resting pointer must not take the selection away from the keys).
+// It holds the keyboard like every modal dialog (v1.2.3): Esc closes it wherever the focus is, Tab goes between the field and the two kill switches
+// of the page behind it (which its veil leaves open: header/killPass.ts), and the focus goes back to where it was.
 
 import { memo, useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState, type KeyboardEvent as ReactKeyboardEvent, type MouseEvent as ReactMouseEvent } from "react";
 import { activeNav, chartCommand, chartPrefs, showChartTips } from "../chartNav";
@@ -22,14 +24,20 @@ import { formatFlow, parseFlow } from "../flow";
 import { cx } from "../format";
 import { useBindings } from "../hotkeyBindings";
 import { isLabsPreset, panelKindsFor, panelTitleFor, setLabs, useLabs } from "../labs";
+import { setPro, useProMetrics } from "../pro";
 import { keyOf } from "../hotkeyCatalog";
 import type { PopPanel } from "../popout";
 import { popInterval } from "../popoutState";
 import { setBottomTab, useBottomTab } from "../prefs";
 import { reverseNeedsConfirm } from "../reverse";
+import { toggleShare, useShare } from "../shareMode";
 import { setSoundEnabled, testAudio, useSoundEnabled } from "../sound";
 import { openMaker, post, setMakerForm, setRules, setTab, setTwapForm, getSnapshot, useStore } from "../store";
-import { factsOf, liveSwitchClick } from "../setupSteps";
+import { factsOf, liveDoor } from "../setupSteps";
+import { openConnectWizard } from "../wizardStore";
+
+/** Where the palette's Unlock Live Mode row says it goes, from the door the top bar's LIVE goes through. */
+const unlockWay = (door: ReturnType<typeof liveDoor> | null): "dialog" | "setup" | "wizard" => (door === "wizard" ? "wizard" : door === "setup" ? "setup" : "dialog");
 import { blockInSandbox } from "../demoLock";
 import { openLiveWay, openSetupOn } from "../setupTab";
 import { hasLimits, tiltToggle, type TiltToggle } from "../tilt";
@@ -38,12 +46,16 @@ import { TOXICITY_TAG } from "../toxicity";
 import type { RulesView } from "../types";
 import { toast, toastError } from "../toast";
 import { PANEL_KINDS, PANEL_TITLES, addPanel, applyWorkspace, listWorkspaces, openLayoutsManager, resetWorkspace, saveWorkspaceAs, savedLayouts, type PanelKind } from "../workspace";
+import { openConnectAi } from "../connectAiStore";
 import { expandAnalytics } from "./AnalyticsView";
 import { setKeepAwake } from "./KeepAwake";
 import { useModeFacts } from "./ModeNotice";
 import { requestBulk, requestReverse } from "./PositionActions";
+import { openAgentScorecard } from "./Scorecard";
 import { requestFlattenAccounts } from "../deskActions";
 import { cancelAll, requestFlatten } from "./RiskControls";
+import { trapTab, useKillPass } from "./header/killPass";
+import { restoreFocus } from "./popFocus";
 
 /** A reason longer than this does not fit beside the row's name: it goes under it. */
 const REASON_BESIDE = 34;
@@ -74,24 +86,25 @@ const Row = memo(function Row({ entry, index, selected, header, onRun, onPointer
         aria-disabled={off ? true : undefined}
         data-index={index}
         data-command={entry.id}
+        data-public={entry.group === "Markets" ? "" : undefined}
         title={entry.title ?? (stacked ? off : entry.hint ? `${entry.label}: ${entry.hint}` : undefined)}
         // the pointer must not take the focus from the search field: the keys go on working after a click on a row that does nothing
         onMouseDown={(event) => event.preventDefault()}
         onMouseMove={(event) => onPointer(index, event)}
         onClick={() => onRun(entry)}
-        className={cx("flex w-full min-w-0 px-3 py-1.5 text-left", stacked ? "flex-col gap-0.5" : "items-baseline justify-between gap-3", selected && "bg-elevated shadow-[inset_2px_0_0_#38bdf8]", off && "cursor-default")}
+        className={cx("flex w-full min-w-0 px-3 py-1.5 text-left", stacked ? "flex-col gap-0.5" : "items-baseline justify-between gap-3", selected && "bg-elevated shadow-[inset_2px_0_0_rgb(var(--k-accent))]", off && "cursor-default")}
       >
-        <span className={cx("min-w-0 max-w-full flex-1 truncate text-xs", entry.tone === "ask" ? "text-ask" : entry.group === "Markets" ? "num font-semibold text-fg" : "text-fg", off && "opacity-60")}>
+        <span className={cx("min-w-0 max-w-full flex-1 truncate text-read", entry.tone === "ask" ? "text-ask" : entry.group === "Markets" ? "num font-semibold text-fg" : "text-fg", off && "opacity-60")}>
           {selected && <span className="mr-1.5 text-fg-strong">›</span>}
           {entry.label}
         </span>
         {off ? (
-          <span className={cx("num text-2xs text-amber", stacked ? "break-words pl-3 leading-snug" : "max-w-[55%] shrink-0 truncate")} title={stacked ? undefined : off} data-reason>
+          <span className={cx("num text-read text-amber", stacked ? "break-words pl-3 leading-snug" : "max-w-[55%] shrink-0 truncate")} title={stacked ? undefined : off} data-reason>
             {off}
           </span>
         ) : (
           (entry.keys || entry.hint) && (
-            <span className="num min-w-0 max-w-[58%] shrink truncate text-2xs text-fg-faint" title={entry.hint ? entry.hint : undefined}>
+            <span className="num min-w-0 max-w-[58%] shrink truncate text-read text-fg-faint" title={entry.hint ? entry.hint : undefined}>
               {entry.keys && (
                 <span className={cx(entry.keysOff && "opacity-60")} title={entry.keysOff} data-keys>
                   {entry.keys}
@@ -129,6 +142,7 @@ export function CommandPalette(props: {
   const oneClick = useStore((s) => s.state?.one_click ?? false);
   const execHotkeys = useStore((s) => s.execHotkeys);
   const sound = useSoundEnabled();
+  const shareOn = useShare().on;
   const chartLayout = chartLayoutPref.use();
   const chartMode = chartModePref.use();
   const deskInterval = candleIntervalPref.use();
@@ -140,6 +154,7 @@ export function CommandPalette(props: {
   const saved = savedLayouts.use();
   const bindings = useBindings();
   const labs = useLabs();
+  const pro = useProMetrics();
   const flowChoice = chartFlowPref.use();
   const recentText = recentCommandsPref.use();
   const analysis = useAnalysisChoice();
@@ -167,13 +182,40 @@ export function CommandPalette(props: {
   const [index, setIndex] = useState(0);
   const input = useRef<HTMLInputElement>(null);
   const list = useRef<HTMLDivElement>(null);
+  const veil = useRef<HTMLDivElement>(null);
+  const panel = useRef<HTMLDivElement>(null);
+  const closing = useRef(props.onClose);
+  closing.current = props.onClose;
+  // what had the keyboard before the palette: read before the field takes it (layout effects run in the order they are written)
+  const before = useRef<Element | null>(null);
   // the selection moved by a key is scrolled into view; one moved by the pointer is already in view
   const byKey = useRef(false);
   const pointer = useRef({ x: -1, y: -1 });
   const popout = props.popout ?? null;
 
   // before the first paint: the first key typed after Ctrl+K goes into the field
-  useLayoutEffect(() => input.current?.focus(), []);
+  useLayoutEffect(() => {
+    before.current = document.activeElement;
+    input.current?.focus();
+  }, []);
+  useKillPass(veil);
+  // the keyboard stays here: Esc closes wherever the focus is (it went to the page behind when a key left the field), Tab never leaves
+  useEffect(() => {
+    const onKey = (event: KeyboardEvent) => {
+      if (event.isComposing) return;
+      if (event.key === "Escape") {
+        event.preventDefault();
+        event.stopImmediatePropagation();
+        closing.current();
+      } else trapTab(event, panel.current, true);
+    };
+    window.addEventListener("keydown", onKey, true);
+    return () => {
+      window.removeEventListener("keydown", onKey, true);
+      // back to where it was; from nowhere (the palette key pressed with the focus on the page) to the Search button of the bar, never to a kill switch the focus was last on
+      restoreFocus(before.current, () => document.querySelector<HTMLElement>('header [aria-label="Search"]'));
+    };
+  }, []);
 
   const actions = useMemo<PaletteActions>(
     () => ({
@@ -218,9 +260,14 @@ export function CommandPalette(props: {
       hotkeys: props.onHotkeys,
       quit: props.onQuit,
       sound: setSoundEnabled,
+      share: toggleShare,
       labs: (on) => {
         setLabs(on);
         toast(on ? "Labs modules are on: KERF Script, News-to-Trade, Pairs / Spread and the Edge Radar are back" : "Labs modules are off: the desk is the execution core only", "info", "Experimental / Labs modules");
+      },
+      pro: (on) => {
+        setPro(on);
+        toast(on ? "Pro metrics are on: OBI, VPIN and the reference quotes show" : "Pro metrics are off: OBI, VPIN and the reference quotes are hidden", "info", "Pro metrics");
       },
       testAudio: () => (testAudio() ? toast("Test audio: fill · retreat · signal · alarm", "ok") : toast("No audio output in this browser: check the sound device and the tab's permission to play sound", "warn")),
       drill: runReconnectDrill,
@@ -242,6 +289,8 @@ export function CommandPalette(props: {
         openSetupOn("mcp");
         props.onSetup();
       },
+      connectAi: openConnectAi,
+      agentScorecard: openAgentScorecard,
       setupOn: (tab, control) => {
         openSetupOn(tab, control);
         props.onSetup();
@@ -253,13 +302,15 @@ export function CommandPalette(props: {
         // the browser sandbox cannot go LIVE: the lockdown modal says so
         if (!blockInSandbox("live")) requestGoLive();
       },
-      // the way the top bar's LIVE goes: the unlock dialog of step 3 when the mainnet lock is all that is left, Setup on the step that
-      // needs something otherwise; the two ticks and the word LIVE stay in the dialog
+      // the door the top bar's LIVE goes through: the last step of the Connect Wallet wizard when the mainnet lock is all that is left, the wizard from its start
+      // while the wallet or the trading agent is missing, Setup on the step that needs something otherwise; the two ticks and the word LIVE stay in that last step
       unlockLive: () => {
         if (blockInSandbox("live")) return;
         const { hello: now, facts } = modeRef.current;
-        const way = now ? liveSwitchClick(factsOf(now, { mode: facts?.mode, blockers: facts?.blockers })) : "setup";
+        const way = now ? liveDoor(factsOf(now, { mode: facts?.mode, blockers: facts?.blockers })) : "setup";
         if (way === "switch") requestGoLive();
+        else if (way === "wizard") openConnectWizard();
+        else if (way === "unlock") openConnectWizard("live");
         else {
           openLiveWay(way);
           props.onSetup();
@@ -313,6 +364,7 @@ export function CommandPalette(props: {
         oneClick,
         execHotkeys,
         sound,
+        share: shareOn,
         chartLayout,
         chartMode,
         interval: popout ? windowInterval : deskInterval,
@@ -330,18 +382,19 @@ export function CommandPalette(props: {
         bindings,
         // the Experimental / Labs switch: its modules' tabs, panels, layouts and commands are not offered while it is off
         labs,
+        pro,
         workspaces: listWorkspaces().filter((workspace) => labs || workspace.kind !== "preset" || !isLabsPreset(workspace.name.toLowerCase())),
         panels: panelKindsFor(PANEL_KINDS, labs).map((kind) => ({ kind, title: panelTitleFor(kind, PANEL_TITLES[kind], labs) })),
         chart: { auto: chartAuto, lock: chartPrefsNow.lock, crosshair: chartPrefsNow.crosshair, magnet: chartPrefsNow.magnet },
         quickWay,
         sync: { on: syncChoice === "on", charts: chartsShown },
-        goLive: goLive && { ...goLive, mainnetLocked: goLive.network === "mainnet" && hello?.allow_mainnet_live === false, unlock: hello && liveSwitchClick(factsOf(hello, { mode: modeNow?.mode, blockers: modeNow?.blockers })) === "setup" ? "setup" : "dialog" },
+        goLive: goLive && { ...goLive, mainnetLocked: goLive.network === "mainnet" && hello?.allow_mainnet_live === false, unlock: unlockWay(hello ? liveDoor(factsOf(hello, { mode: modeNow?.mode, blockers: modeNow?.blockers })) : null) },
         mode: modeNow ? { live, mainnetOpen: hello?.network === "mainnet" && hello.allow_mainnet_live === true, testnet: hello?.network === "testnet" } : null,
         tilt: tiltChoice,
       };
       return buildCommands(state, actions);
     },
-    [popout, hello, modeNow, coin, name, spot, hasPosition, openPositions, oneClick, execHotkeys, sound, chartLayout, chartMode, windowInterval, deskInterval, domView, bottomTab, bottomHeight, saved.items, actions, labs, analysis, flowChoice, bindings, toxicityOn, adaptiveOn, rulesPaused, bots, awake, tiltChoice, chartAuto, chartPrefsNow.lock, chartPrefsNow.crosshair, chartPrefsNow.magnet, quickWay, syncChoice, chartsShown],
+    [popout, hello, modeNow, coin, name, spot, hasPosition, openPositions, oneClick, execHotkeys, sound, shareOn, chartLayout, chartMode, windowInterval, deskInterval, domView, bottomTab, bottomHeight, saved.items, actions, labs, pro, analysis, flowChoice, bindings, toxicityOn, adaptiveOn, rulesPaused, bots, awake, tiltChoice, chartAuto, chartPrefsNow.lock, chartPrefsNow.crosshair, chartPrefsNow.magnet, quickWay, syncChoice, chartsShown],
   );
   const marketRows = useMemo(() => marketEntries(markets, actions.selectMarket), [markets, actions]);
   const recent = useMemo(() => parseRecent(recentText), [recentText]);
@@ -426,14 +479,14 @@ export function CommandPalette(props: {
   };
 
   return (
-    <div data-overlay className="fixed inset-0 z-[60] flex items-start justify-center bg-black/70 pt-[12vh]" onMouseDown={props.onClose}>
-      <div className="pop-in w-[600px] max-w-[calc(100vw-32px)] overflow-hidden rounded-card border border-line-strong bg-panel shadow-[0_24px_64px_rgba(0,0,0,0.65)]" role="dialog" aria-label="Search markets and commands" onMouseDown={(e) => e.stopPropagation()} onKeyDown={onKeyDown}>
+    <div ref={veil} data-overlay className="fixed inset-0 z-[60] flex items-start justify-center bg-scrim/70 pt-[12vh]" onMouseDown={props.onClose}>
+      <div ref={panel} className="pop-in w-[600px] max-w-[calc(100vw-32px)] overflow-hidden rounded-card border border-line-strong bg-panel shadow-[0_24px_64px_rgba(var(--k-shadow),0.65)]" role="dialog" aria-label="Search markets and commands" onMouseDown={(e) => e.stopPropagation()} onKeyDown={onKeyDown}>
         {/* the search row wears the focus: the accent border of a field */}
         <div className="flex items-center gap-2 border-b border-line px-3 focus-within:border-accent">
           <span className="text-fg-faint">⌕</span>
           <input
             ref={input}
-            className="h-11 w-full bg-transparent text-sm text-fg outline-none placeholder:text-fg-faint"
+            className="h-11 w-full bg-transparent text-value text-fg outline-none placeholder:text-fg-faint"
             placeholder={`Search ${markets.length} markets or type a command...`}
             value={query}
             role="combobox"
@@ -450,20 +503,20 @@ export function CommandPalette(props: {
               if (list.current) list.current.scrollTop = 0;
             }}
           />
-          <span className="num shrink-0 rounded-ctl border border-line-strong px-1.5 py-0.5 text-2xs text-fg-dim">Esc</span>
+          <span className="num shrink-0 rounded-ctl border border-line-strong px-1.5 py-0.5 text-read text-fg-dim">Esc</span>
         </div>
         <div ref={list} id="palette-list" className="max-h-[56vh] overflow-y-auto overflow-x-hidden py-1" role="listbox" aria-label="Commands and markets">
           {results.length === 0 && (
             <div className="px-4 py-6 text-center">
-              <div className="text-sm font-semibold text-fg">Nothing matches "{query}"</div>
-              <div className="mt-1 text-xs text-fg-dim">Try a market name or a word of a command.</div>
+              <div className="text-value font-semibold text-fg">Nothing matches "{query}"</div>
+              <div className="mt-1 text-read text-fg-dim">Try a market name or a word of a command.</div>
             </div>
           )}
           {rows.map(({ entry, header }, i) => (
             <Row key={`${entry.group}:${entry.id}`} entry={entry} index={i} selected={i === at} header={header} onRun={onRun} onPointer={onPointer} />
           ))}
         </div>
-        <div className="flex items-center gap-3 border-t border-line bg-ink-800/60 px-3 py-1.5 text-2xs text-fg-faint">
+        <div className="flex items-center gap-3 border-t border-line bg-ink-800/60 px-3 py-1.5 text-read text-fg-faint">
           <span>↑↓ navigate</span>
           <span>Enter select</span>
           <span>Esc close</span>

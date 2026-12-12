@@ -3,6 +3,7 @@
 // which. No DOM and no React in here, so it is tested on its own (tests/notices.test.mjs).
 
 // with its extension, so node --test loads this module as it is
+import { rankOfAlert } from "./topTraders.ts";
 import { nameOf } from "./carry.ts";
 import { explain } from "./errors.ts";
 import { fmtClock, fmtSizeUsd, fmtTime } from "./format.ts";
@@ -18,7 +19,8 @@ type Markets = ReadonlyMap<string, Pick<Market, "name">>;
 export function alertToast(alert: Pick<Alert, "level" | "coin" | "message" | "t_ms" | "sound">, markets: Markets): { text: string; tone: ToastTone; title: string } {
   const tone: ToastTone = alert.level === "critical" ? "error" : alert.sound === "signal" ? "signal" : "info";
   // the signal sound is an extension radar rule's, and an X-Ray account whose "Alert on Next Trade" fired ("0xab..cd (label) just traded: BUY ...")
-  const level = alert.level === "critical" ? "Alert" : alert.sound === "signal" ? (/ just traded: /.test(alert.message) ? "X-Ray" : "Extension rule") : "Notice";
+  // a change of position of a top trader ("#3 BobbyBigSize opened LONG BTC 12.4 at 47,100", src/topTraders.ts `rankOfAlert`) is an X-Ray alert too, with or without the signal
+  const level = alert.level === "critical" ? "Alert" : rankOfAlert(alert.message) !== null ? "Top traders" : alert.sound === "signal" ? (/ just traded: /.test(alert.message) ? "X-Ray" : "Extension rule") : "Notice";
   const market = alert.coin ? ` · ${nameOf(alert.coin, markets)}` : "";
   return { text: explain(alert.message), tone, title: `${level}${market} · ${fmtTime(alert.t_ms).slice(0, 8)}` };
 }
@@ -51,15 +53,32 @@ export function oneClickPlaced(isBuy: boolean, usd: number, coin: string, market
 
 /**
  * The line under an order button. `sandbox`: the website's sandbox, where the market is simulated
- * too. The PAPER line never holds the word "live": the two must not read alike at a glance.
- * LIVE has no line: the header's LIVE chip is the one calm, permanent statement of it, and a
- * caption under every button of every form would only repeat it (and nag).
+ * too, and which says so once, in the bar's chip (header/ConnectionStatus.tsx; in a pop-out, PopLiveChip):
+ * no line under a button repeats it. The PAPER line never holds the word "live": the two must not read
+ * alike at a glance. LIVE has no line: the header's LIVE chip is the one calm, permanent statement of it,
+ * and a caption under every button of every form would only repeat it (and nag).
  */
 export function execNote(paper: boolean, sandbox = false, _network?: Network | null): string {
-  if (sandbox) return "SANDBOX: simulated fills on a simulated market";
-  if (paper) return "PAPER: simulated fills on real market data";
+  if (sandbox) return "";
+  if (paper) return "PAPER: fills on real market data";
   return "";
 }
+
+/**
+ * The line under the ticket's button until the session has its first order: what pressing it does. Only a PAPER desk says it (a LIVE desk's
+ * first order is real: nothing here would be true of it, so it has no such line), and the sandbox has its own chip. `orders` is the number of
+ * rows of the desk's execution log (null until the desk has said); a log with anything in it is a desk that has been used.
+ */
+export function firstOrderHint(paper: boolean, sandbox: boolean, orders: number | null): string {
+  if (!paper || sandbox || orders !== 0) return "";
+  return "Press the button: a PAPER order, nothing is sent.";
+}
+
+/**
+ * What the sandbox's chip says on hover: the one place a sandbox screen says it is one. It sits in the bar of the desk
+ * (header/ConnectionStatus.tsx) and, where a window has no bar, in the pop-out's header (DeskChrome.tsx PopLiveChip).
+ */
+export const SANDBOX_CHIP_TITLE = "Sandbox: the market, the order book, the fills and the feed are simulated in this page. No exchange stream is connected, so there is no network and no ping to show.";
 
 /** The line under the paper demo button. */
 export function demoNote(sandbox = false): string {
@@ -69,12 +88,13 @@ export function demoNote(sandbox = false): string {
 /**
  * The strip under the header that says where simulated orders go; `null` until the engine has
  * said, and `null` in LIVE: a LIVE desk has no strip (the header's LIVE chip says it, calmly, all
- * the time), only the useful PAPER and SANDBOX ones. The strip is drawn in capitals, so the PAPER
- * text holds neither "live" nor "orders".
+ * the time), only the useful PAPER one. The sandbox has none either: its chip in the bar (in a
+ * pop-out, PopLiveChip) says it once on every screen, and a strip under it said it again. The strip
+ * is drawn in capitals, so the PAPER text holds neither "live" nor "orders".
  */
-export function modeBanner(hello: Pick<Hello, "exec_mode" | "network" | "sandbox"> | null | undefined): { kind: "sandbox" | "paper"; text: string } | null {
+export function modeBanner(hello: Pick<Hello, "exec_mode" | "network" | "sandbox"> | null | undefined): { kind: "paper"; text: string } | null {
   if (!hello) return null;
-  if (hello.sandbox) return { kind: "sandbox", text: "Sandbox - simulated market data, simulated execution - nothing is sent anywhere" };
+  if (hello.sandbox) return null;
   if (hello.exec_mode === "live") return null;
   return { kind: "paper", text: `PAPER on ${hello.network.toUpperCase()} market data - simulated fills, nothing is sent to the exchange` };
 }

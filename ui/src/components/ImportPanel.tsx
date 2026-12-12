@@ -77,25 +77,25 @@ export function ImportPanel(props: {
       onDragLeave={() => setOver(false)}
       onDrop={drop}
     >
-      <div className={cx("flex flex-wrap items-center gap-x-2 gap-y-1", props.inline && "text-2xs")}>
+      <div className={cx("flex flex-wrap items-center gap-x-2 gap-y-1", props.inline && "text-read")}>
         <span className="label">Data</span>
-        <span className="seg-group grid-flow-col" role="group" aria-label="Data source">
-          <button type="button" aria-pressed={props.source === "market"} className={cx("seg px-1.5 py-0.5", props.source === "market" && "seg-on")} data-source="market" disabled={props.busy} title={`Bars of ${props.marketLabel ?? "the chart's market"} from Hyperliquid`} onClick={() => props.onSource("market")}>
+        <span className="seg-group seg-group-sm grid-flow-col" role="group" aria-label="Data source">
+          <button type="button" aria-pressed={props.source === "market"} className={cx("seg px-1.5", props.source === "market" && "seg-on")} data-source="market" disabled={props.busy} title={`Bars of ${props.marketLabel ?? "the chart's market"} from Hyperliquid`} onClick={() => props.onSource("market")}>
             Hyperliquid market
           </button>
-          <button type="button" aria-pressed={props.source === "file"} className={cx("seg px-1.5 py-0.5", props.source === "file" && "seg-on")} data-source="file" disabled={props.busy} title="Bars of a CSV or Parquet file you import: the desk reads it, nothing is sent to an exchange" onClick={() => props.onSource("file")}>
+          <button type="button" aria-pressed={props.source === "file"} className={cx("seg px-1.5", props.source === "file" && "seg-on")} data-source="file" disabled={props.busy} title="Bars of a CSV or Parquet file you import: the desk reads it, nothing is sent to an exchange" onClick={() => props.onSource("file")}>
             Imported file
           </button>
         </span>
-        <button type="button" className="btn px-1.5 py-0.5 text-2xs" disabled={sending} data-import-button title="Pick a CSV or Parquet file of bars, or drop one here" onClick={pick}>
+        <button type="button" className="btn btn-sm px-1.5 text-read" disabled={sending} data-import-button title="Pick a CSV or Parquet file of bars, or drop one here" onClick={pick}>
           {sending ? "Importing..." : "Import CSV / Parquet"}
         </button>
         {shown && (
-          <button type="button" aria-expanded={preview} className="btn btn-ghost px-1.5 py-0 text-2xs" data-import-preview-toggle title="What the desk made of this file: the span it covers, its bars, the column each field came from and the rows it skipped" onClick={() => setPreview(!preview)}>
+          <button type="button" aria-expanded={preview} className="btn btn-sm btn-ghost px-1.5 text-read" data-import-preview-toggle title="What the desk made of this file: the span it covers, its bars, the column each field came from and the rows it skipped" onClick={() => setPreview(!preview)}>
             Preview
           </button>
         )}
-        <button type="button" aria-expanded={help} className="btn btn-ghost px-1.5 py-0 text-2xs" title="The columns a file of bars may have, and the limits" onClick={() => setHelp(!help)}>
+        <button type="button" aria-expanded={help} className="btn btn-sm btn-ghost px-1.5 text-read" title="The columns a file of bars may have, and the limits" onClick={() => setHelp(!help)}>
           Accepted columns
         </button>
       </div>
@@ -111,7 +111,7 @@ export function ImportPanel(props: {
                 <button
                   type="button"
                   aria-pressed={dataset.id === picked}
-                  className={cx("min-w-0 flex-1 truncate rounded-ctl border px-1.5 py-0.5 text-left text-2xs", dataset.id === picked ? "border-ink-600 bg-ink-700 text-fg-strong" : "border-transparent text-fg-dim hover:text-fg")}
+                  className={cx("min-w-0 flex-1 truncate rounded-ctl border px-1.5 py-0.5 text-left text-read", dataset.id === picked ? "border-ink-600 bg-ink-700 text-fg-strong" : "border-transparent text-fg-dim hover:text-fg")}
                   title={datasetTitle(dataset)}
                   disabled={props.busy}
                   onClick={() => props.onDataset(dataset.id)}
@@ -120,7 +120,7 @@ export function ImportPanel(props: {
                 </button>
                 <button
                   type="button"
-                  className="btn btn-ghost shrink-0 px-1.5 py-0 text-2xs hover:text-ask"
+                  className="btn btn-sm btn-ghost shrink-0 px-1.5 text-read hover:text-ask"
                   title={`Remove ${dataset.name} from the desk`}
                   aria-label={`Remove ${dataset.name}`}
                   onClick={() => removeDataset(dataset.id).catch((e) => toastError(`${dataset.name} not removed`, e))}
@@ -132,7 +132,7 @@ export function ImportPanel(props: {
           </ul>
         ))}
       {shown && preview && (
-        <dl className="grid grid-cols-[auto_1fr] gap-x-2 gap-y-0.5 text-2xs leading-snug" data-import-preview>
+        <dl className="grid grid-cols-[auto_1fr] gap-x-2 gap-y-0.5 text-read leading-snug" data-import-preview>
           {datasetPreview(shown).map((row) => (
             <div key={row.label} className="contents">
               <dt className="text-fg-dim">{row.label}</dt>
@@ -142,7 +142,7 @@ export function ImportPanel(props: {
         </dl>
       )}
       {help && (
-        <div className="space-y-0.5 text-2xs leading-snug text-fg-dim" data-import-help>
+        <div className="space-y-0.5 text-read leading-snug text-fg-dim" data-import-help>
           {COLUMN_HELP.map((line) => (
             <div key={line}>{line}</div>
           ))}

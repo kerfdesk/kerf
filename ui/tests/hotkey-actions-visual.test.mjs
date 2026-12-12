@@ -59,6 +59,10 @@ test("every key of the catalogue has a case here: no action is left without a te
     ...ACTIONS.filter((action) => /^(tf|workspace|account)_\d$/.test(action.id)).map((action) => action.id),
     "chart_reset", "chart_auto", "chart_fit", "chart_lock", "toggle_crosshair", "toggle_magnet", "key_levels", "tool_rr", "tool_hline",
     "tab_radar", "tab_pairs", "tab_smart", "tab_guard", "open_analytics", "layouts_menu", "pop_out_chart", "palette", "hotkey_help", "open_setup",
+    // v1.2.3: the keys of an agent's proposal act on a proposal, not on a market: tested in v123-proposals-visual.test.mjs
+    "proposal_confirm", "proposal_reject",
+    // v1.2.3: share mode's key hides the page's addresses and amounts, it trades nothing: tested in v123-share-ui.test.mjs
+    "toggle_share",
   ]);
   assert.deepEqual(ACTIONS.map((action) => action.id).filter((id) => !covered.has(id)), []);
 });

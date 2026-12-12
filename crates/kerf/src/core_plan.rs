@@ -62,10 +62,18 @@ impl Core {
         } else {
             market.fees.taker
         } + builder;
-        let leverage = params
-            .leverage
-            .filter(|l| l.is_finite() && *l > 0.0)
-            .unwrap_or_else(|| f64::from(self.leverage_of(&params.coin).0.value));
+        // The margin is counted at the leverage the person typed, or the account's own on this
+        // market as the exchange named it; LIVE, before it has, the plan says so instead of
+        // counting at a default (`core_margin.rs`): the size and the risk do not depend on it.
+        let (leverage, leverage_source, unread) =
+            match params.leverage.filter(|l| l.is_finite() && *l > 0.0) {
+                Some(typed) => (typed, "typed", None),
+                None => match self.account_leverage(&params.coin, now_ms()) {
+                    Ok((setting, source)) => (f64::from(setting.value), source, None),
+                    // counted at the most the market allows, then the margin is taken out
+                    Err(why) => (f64::from(market.max_leverage.max(1)), "unread", Some(why)),
+                },
+            };
         let plan = plan_order(&PlanInput {
             is_buy: params.is_buy,
             size_by: params.size_by,
@@ -82,6 +90,20 @@ impl Core {
             slippage_bps: params.slippage_bps.unwrap_or(DEFAULT_SLIPPAGE_BPS),
         })?;
         let mut answer = serde_json::to_value(plan).map_err(|e| e.to_string())?;
+        answer["leverage_source"] = json!(leverage_source);
+        if let Some(why) = unread {
+            answer["leverage"] = Value::Null;
+            answer["required_margin_usd"] = Value::Null;
+            answer["margin_ok"] = Value::Null;
+            answer["leverage_unread"] = json!(why);
+            // what the plan said of the margin and the liquidation was counted at that guess
+            if let Some(warnings) = answer["warnings"].as_array_mut() {
+                warnings.retain(|w| {
+                    !w.as_str()
+                        .is_some_and(|w| w.contains("of margin at") || w.contains("liquidation at"))
+                });
+            }
+        }
         answer["entry_px"] = json!(entry);
         answer["entry_fee_bps"] = json!(entry_fee * 10_000.0);
         answer["exit_fee_bps"] = json!((market.fees.taker + builder) * 10_000.0);

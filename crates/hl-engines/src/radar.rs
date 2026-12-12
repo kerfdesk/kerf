@@ -491,6 +491,28 @@ impl Radar {
         slot.ctx_live = live;
     }
 
+    /// The premium and the impact prices of a market, from a source that has only those (the
+    /// per-dex `assetCtxs` stream, while it is served). They replace the ones of the held context;
+    /// nothing else of it changes, and it is no fresher for it (`ctx_ms` stays). A market whose
+    /// context came from the per-market stream a moment ago has its own and keeps them.
+    pub fn on_extras(
+        &mut self,
+        coin: &str,
+        premium: Option<f64>,
+        impact_bid: Option<f64>,
+        impact_ask: Option<f64>,
+        now_ms: u64,
+    ) {
+        let Some(slot) = self.slot(coin) else { return };
+        if slot.ctx_live && now_ms.saturating_sub(slot.ctx_ms) < 5_000 {
+            return;
+        }
+        let Some(ctx) = slot.ctx.as_mut() else { return };
+        ctx.premium = premium.filter(|p| p.abs() <= MAX_RATE).map(|p| p + 0.0);
+        ctx.impact_bid = impact_bid.filter(|px| PRICE_RANGE.contains(px));
+        ctx.impact_ask = impact_ask.filter(|px| PRICE_RANGE.contains(px));
+    }
+
     /// Mid / mark from the exchange-wide fast stream (only changed fields are present).
     pub fn on_fast(&mut self, coin: &str, mid: Option<f64>, now_ms: u64) {
         let Some(slot) = self.slot(coin) else { return };

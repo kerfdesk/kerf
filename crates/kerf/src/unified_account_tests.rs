@@ -261,7 +261,22 @@ fn risk_percent_and_quick_size_work_from_the_spot_collateral() {
         "the spot collateral covers the margin: {plan}"
     );
 
-    // the quick-size buttons: a share of the free collateral at the market's leverage
+    // the quick-size buttons: a share of the free collateral at the account's leverage on the
+    // market, once Hyperliquid has named it (v1.2.3: no size at a default before that)
+    let mut core = core;
+    let unread = core.size_pct(&coin, 50.0, None, None).unwrap();
+    assert!(
+        unread["usd"].is_null() && unread["available_usd"] == SPOT_USDC,
+        "{unread}"
+    );
+    core.leverage.insert(
+        coin.clone(),
+        LeverageSetting {
+            value: 3,
+            cross: true,
+        },
+    );
+    core.leverage_known_ms.insert(coin.clone(), now_ms());
     let mut last = 0.0;
     for pct in [10.0, 25.0, 50.0, 100.0] {
         let sized = core.size_pct(&coin, pct, None, None).unwrap();

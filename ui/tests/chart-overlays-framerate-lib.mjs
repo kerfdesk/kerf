@@ -81,9 +81,10 @@ async function measure(desk, label, minFps) {
  * The whole scenario on a started desk: the chart with the overlays off is dragged, then every overlay, the R:R box and the two panes are
  * switched on and it is dragged again. Checks that the overlays and the box are on the chart while it is measured, prints the numbers, and
  * gives back the best drag of each (`baseline` and `loaded`). The speed is for the caller to judge: `minFps` only sets how often a drag below
- * it is repeated.
+ * it is repeated. `floorOf(baselineFps)` sets it for the loaded drag from what the unloaded one managed (a machine that does not vouch for its
+ * timing holds the overlays to a share of the chart without them, see timed.mjs); without it the loaded drag has `minFps` too.
  */
-export async function runScenario(desk, { minFps } = {}) {
+export async function runScenario(desk, { minFps, floorOf = () => minFps } = {}) {
   await openChart(desk, { width: 1920, height: 1080, hintSeen: true, prefs: { "kerf.demo.feeds": "on", "kerf.chart.flow": "cvd", "kerf.chart.analysis": "oifund" } });
   // the desk's own clock runs (no frozen flag): the book, the reads and the fills move while the chart is dragged
   const reopen = async () => {
@@ -108,7 +109,7 @@ export async function runScenario(desk, { minFps } = {}) {
   const sum = JSON.parse(await desk.page.evaluate((sel) => document.querySelector(sel).dataset.chartOverlays ?? "null", CHART));
   assert.ok(sum && sum.rail.length >= 3, "the overlays are drawing while the chart is measured");
   assert.ok(await desk.page.evaluate((sel) => document.querySelector(sel).dataset.chartBoxes !== undefined, CHART), "and the box is on the chart");
-  const loaded = await measure(desk, "every overlay on", minFps);
+  const loaded = await measure(desk, "every overlay on", minFps === undefined ? undefined : floorOf(baseline.fps));
   console.log(`cost of the overlays: ${(baseline.fps - loaded.fps).toFixed(1)} fps (${baseline.fps.toFixed(1)} -> ${loaded.fps.toFixed(1)})`);
   return { baseline, loaded };
 }

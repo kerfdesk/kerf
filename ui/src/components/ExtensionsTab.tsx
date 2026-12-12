@@ -5,6 +5,7 @@
 import { useEffect, useState } from "react";
 import { explainError } from "../errors";
 import { cx, fmtClock } from "../format";
+import { share } from "../shareMode";
 import { post } from "../store";
 import { toast, toastError } from "../toast";
 import type { ExtSelfTest, ExtStatus } from "../types";
@@ -29,14 +30,14 @@ function TokenBlock(props: { scope: "read" | "trade"; token: string | null; file
   return (
     <div className="rounded-ctl border border-line bg-panel p-3">
       <div className="flex items-baseline gap-2">
-        <span className="font-sans text-xs font-semibold text-fg-strong">{read ? "Read-Only Token" : "Trade Token"}</span>
+        <span className="font-sans text-read font-semibold text-fg-strong">{read ? "Read-Only Token" : "Trade Token"}</span>
         <span className={cx("chip", read ? "border-line-strong text-fg-dim" : "border-ink-600 text-fg-strong")}>Scope: {props.scope}</span>
       </div>
-      <div className="mt-1 text-xs leading-snug text-fg-dim">
+      <div className="mt-1 text-read leading-snug text-fg-dim">
         {read ? "GET endpoints and the event stream only: any POST answers 403 insufficient_scope. For dashboards, Telegram alerts and analytics." : "Signals, tasks and emergency commands, under Max Order USD, Allowed Markets, the rate buckets, the stale-data guard and CertifiedOrderBatch."}
       </div>
-      <div className="num mt-2 truncate rounded-ctl border border-line-strong bg-input px-2.5 py-1.5 text-xs text-fg-strong" title={props.token ? `stored in ${props.file}` : undefined}>
-        {reveal && props.token ? props.token : masked}
+      <div className="num mt-2 truncate rounded-ctl border border-line-strong bg-input px-2.5 py-1.5 text-read text-fg-strong" title={props.token ? `stored in ${props.file}` : undefined}>
+        {props.token && share.on() ? share.secret(props.token) : reveal && props.token ? props.token : masked}
       </div>
       <div className="mt-2.5 flex gap-2">
         {props.token && (
@@ -71,8 +72,8 @@ function HookSecret(props: { secret: string | null; file: string; onRotated: (ne
   return (
     <div className="flex items-center gap-2">
       <span className="label w-[72px] shrink-0">Secret</span>
-      <span className="num min-w-0 flex-1 truncate rounded-ctl border border-line-strong bg-input px-2.5 py-1.5 text-xs text-fg-strong" title={props.secret ? `stored in ${props.file}` : undefined} data-hook-secret>
-        {reveal && props.secret ? props.secret : maskedSecret(props.secret)}
+      <span className="num min-w-0 flex-1 truncate rounded-ctl border border-line-strong bg-input px-2.5 py-1.5 text-read text-fg-strong" title={props.secret ? `stored in ${props.file}` : undefined} data-hook-secret>
+        {props.secret && share.on() ? share.secret(props.secret) : reveal && props.secret ? props.secret : maskedSecret(props.secret)}
       </span>
       {props.secret && (
         <button type="button" className="btn" onClick={() => setReveal(!reveal)}>
@@ -139,7 +140,7 @@ function WebhookSection(props: { status: ExtStatus; onStatus: (next: ExtStatus) 
         <div className="space-y-2">
           <div className="flex items-center gap-2">
             <span className="label w-[72px] shrink-0">URL</span>
-            <span className="num min-w-0 flex-1 truncate rounded-ctl border border-line-strong bg-input px-2.5 py-1.5 text-xs text-fg-strong" data-hook-url>
+            <span className="num min-w-0 flex-1 truncate rounded-ctl border border-line-strong bg-input px-2.5 py-1.5 text-read text-fg-strong" data-hook-url>
               {hook.url}
             </span>
             <button type="button" className="btn" onClick={() => void copy(hook.url, "Webhook URL")}>
@@ -160,7 +161,7 @@ function WebhookSection(props: { status: ExtStatus; onStatus: (next: ExtStatus) 
               onChange={(e) => setWindowText(e.target.value)}
               title="A request is accepted only when its timestamp is this close to this machine's clock"
             />
-            <span className="min-w-0 flex-1 text-xs text-fg-dim">
+            <span className="min-w-0 flex-1 text-read text-fg-dim">
               Seconds, {hook.window_range_s[0]} to {hook.window_range_s[1]}: how far a request's timestamp may be from this machine's clock.
             </span>
             <ActionButton
@@ -177,7 +178,7 @@ function WebhookSection(props: { status: ExtStatus; onStatus: (next: ExtStatus) 
               Save
             </ActionButton>
           </div>
-          <div className="num rounded-ctl border border-line-strong bg-input px-3 py-2 text-xs text-fg-dim">
+          <div className="num rounded-ctl border border-line-strong bg-input px-3 py-2 text-read text-fg-dim">
             <div>
               Accepted{" "}
               <span className="text-fg" data-hook-accepted>
@@ -197,17 +198,17 @@ function WebhookSection(props: { status: ExtStatus; onStatus: (next: ExtStatus) 
             <div className="mb-1 flex items-center gap-2">
               <span className="seg-group grid-flow-col">
                 {(Object.keys(HOOK_EXAMPLE_LABELS) as HookExampleKind[]).map((value) => (
-                  <button key={value} type="button" aria-pressed={kind === value} className={cx("seg px-2 py-0.5", kind === value && "seg-on")} onClick={() => setKind(value)}>
+                  <button key={value} type="button" aria-pressed={kind === value} className={cx("seg px-2", kind === value && "seg-on")} onClick={() => setKind(value)}>
                     {HOOK_EXAMPLE_LABELS[value]}
                   </button>
                 ))}
               </span>
-              <span className="min-w-0 flex-1 text-xs text-fg-dim">The secret is read from its file when the program runs; it is not in the text.</span>
+              <span className="min-w-0 flex-1 text-read text-fg-dim">The secret is read from its file when the program runs; it is not in the text.</span>
               <button type="button" className="btn shrink-0" onClick={() => void copy(example, `${HOOK_EXAMPLE_LABELS[kind]} example`)}>
                 Copy
               </button>
             </div>
-            <pre className="num max-h-[260px] overflow-auto whitespace-pre rounded-ctl border border-line-strong bg-input p-2.5 text-[10.5px] leading-[15px] text-fg" data-hook-example>
+            <pre className="num max-h-[260px] overflow-auto whitespace-pre rounded-ctl border border-line-strong bg-input p-2.5 text-read leading-[15px] text-fg" data-hook-example>
               {example}
             </pre>
           </div>
@@ -227,7 +228,7 @@ function WebhookSection(props: { status: ExtStatus; onStatus: (next: ExtStatus) 
         </div>
       }
     >
-      {hook.enabled && !props.status.enabled && <div className="text-xs text-amber">The automation API is off: the webhook answers 404 until Enable Local Automation API is on.</div>}
+      {hook.enabled && !props.status.enabled && <div className="text-read text-amber">The automation API is off: the webhook answers 404 until Enable Local Automation API is on.</div>}
       <ErrorLine message={error} />
     </Block>
   );
@@ -295,7 +296,7 @@ function Snippets(props: { base: string; read: string | null; trade: string | nu
                 ["signal", "Signal JSON"],
               ] as const
             ).map(([value, label]) => (
-              <button key={value} type="button" aria-pressed={kind === value} className={cx("seg px-2 py-0.5", kind === value && "seg-on")} onClick={() => setKind(value)}>
+              <button key={value} type="button" aria-pressed={kind === value} className={cx("seg px-2", kind === value && "seg-on")} onClick={() => setKind(value)}>
                 {label}
               </button>
             ))}
@@ -308,9 +309,9 @@ function Snippets(props: { base: string; read: string | null; trade: string | nu
       detailsLabel="The snippet"
       details={
         <div className="space-y-2">
-          <pre className="num max-h-[220px] overflow-auto whitespace-pre rounded-ctl border border-line-strong bg-input p-2.5 text-[10.5px] leading-[15px] text-fg">{shown}</pre>
+          <pre className="num max-h-[220px] overflow-auto whitespace-pre rounded-ctl border border-line-strong bg-input p-2.5 text-read leading-[15px] text-fg">{shown}</pre>
           <div className="flex items-start justify-between gap-3">
-            <span className="text-xs leading-snug text-fg-dim">
+            <span className="text-read leading-snug text-fg-dim">
               {kind === "signal" ? (
                 <>
                   Actions: maker_buy · maker_sell · ladder (side) · pair_open (leg_b, direction) · close_position (fraction, maker) · cancel_all · flatten_all - or max_risk_usd instead of size_usd (needs sl_pct). A repeated signal_id within 10
@@ -321,7 +322,7 @@ function Snippets(props: { base: string; read: string | null; trade: string | nu
               )}
             </span>
             {kind !== "signal" && (
-              <label className="flex shrink-0 items-center gap-2 text-xs text-fg-dim">
+              <label className="flex shrink-0 items-center gap-2 text-read text-fg-dim">
                 Insert real tokens
                 <Switch checked={embed} onChange={setEmbed} label="Insert real tokens" />
               </label>
@@ -338,8 +339,8 @@ function SelfTestResult(props: { result: ExtSelfTest }) {
   return (
     <div className={cx("rounded-ctl border p-3", r.ok ? "border-line-strong bg-panel" : "border-ask/50 bg-ask/10")}>
       <div className="flex items-baseline gap-2">
-        <span className={cx("font-sans text-xs font-semibold", r.ok ? "text-fg-strong" : "text-ask")}>{r.ok ? "✓ Connection OK" : r.status === "OFF" ? "× The API is off" : "× Some checks failed"}</span>
-        <span className="num text-2xs text-fg-dim">
+        <span className={cx("font-sans text-read font-semibold", r.ok ? "text-fg-strong" : "text-ask")}>{r.ok ? "✓ Connection OK" : r.status === "OFF" ? "× The API is off" : "× Some checks failed"}</span>
+        <span className="num text-read text-fg-dim">
           {r.status === "LISTENING" ? `listening ${r.listening}` : "off"} · stream clients {r.clients} · modules {r.modules.enabled}/{r.modules.loaded}
           {r.modules.errors > 0 && <span className="text-ask"> ({r.modules.errors} with errors)</span>}
           {r.duration_ms != null && ` · ${r.duration_ms.toFixed(0)} ms`}
@@ -347,7 +348,7 @@ function SelfTestResult(props: { result: ExtSelfTest }) {
       </div>
       <ul className="mt-1.5 space-y-0.5">
         {r.checks.map((check) => (
-          <li key={check.name} className="flex items-baseline gap-2 text-2xs">
+          <li key={check.name} className="flex items-baseline gap-2 text-read">
             <span className={cx("w-3 shrink-0 font-bold", check.ok ? "text-fg-strong" : "text-ask")}>{check.ok ? "✓" : "×"}</span>
             <span className="w-[170px] shrink-0 text-fg">{check.name}</span>
             <span className="num min-w-0 truncate text-fg-dim" title={check.detail}>
@@ -367,7 +368,7 @@ function ActivityLog(props: { status: ExtStatus }) {
       row="api-activity-log"
       title="API activity log"
       hint={rows.length === 0 ? "No requests yet. Run the cURL snippet or the Test API Connection button." : `The last ${rows.length} of 20 requests.`}
-      aside={<span className="num text-xs text-fg-dim">Requests {props.status.requests} · refused {props.status.refused}</span>}
+      aside={<span className="num text-read text-fg-dim">Requests {props.status.requests} · refused {props.status.refused}</span>}
       details={
         rows.length === 0 ? undefined : (
           <div className="max-h-[210px] overflow-auto rounded-ctl border border-line">
@@ -490,7 +491,7 @@ export function ExtensionsTab(props: { level?: "basic" | "advanced" }) {
         detailsLabel="Tokens, limits and the connection"
         details={
           <div className="space-y-2">
-            <div className="num rounded-ctl border border-line-strong bg-input px-3 py-2 text-xs text-fg-dim">
+            <div className="num rounded-ctl border border-line-strong bg-input px-3 py-2 text-read text-fg-dim">
               <div>
                 Base URL <span className="text-fg">{status.base_url}</span> · schema <span className="text-fg">{status.schema}</span> · stream clients <span className="text-fg">{status.clients}</span> · signals remembered{" "}
                 <span className="text-fg">{status.signals_remembered}</span>
@@ -516,7 +517,7 @@ export function ExtensionsTab(props: { level?: "basic" | "advanced" }) {
                   onChange={(e) => setMaxUsd(e.target.value)}
                   title="The largest task an extension may start, in USD notional. Manual trading is not affected."
                 />
-                <span className="text-xs text-fg-dim">USD per task (above it: 403 extension_cap)</span>
+                <span className="text-read text-fg-dim">USD per task (above it: 403 extension_cap)</span>
               </span>
               <ActionButton
                 blocked={maxProblem ? `Max order: ${maxProblem}.` : null}
@@ -601,14 +602,14 @@ export function ExtensionsTab(props: { level?: "basic" | "advanced" }) {
                     <span className={cx("h-1.5 w-1.5 shrink-0 rounded-full", module.error ? "bg-ask" : module.enabled ? "bg-fg-strong" : "bg-ink-600")} />
                     <div className="min-w-0 flex-1">
                       <div className="truncate text-fg" title={module.file}>
-                        {module.name} <span className="num text-2xs text-fg-faint">{module.id}</span>
+                        {module.name} <span className="num text-read text-fg-faint">{module.id}</span>
                       </div>
-                      <div className={cx("truncate text-2xs", module.error ? "text-ask" : "text-fg-dim")} title={module.error ?? module.description}>
+                      <div className={cx("truncate text-read", module.error ? "text-ask" : "text-fg-dim")} title={module.error ?? module.description}>
                         {module.error ?? (module.description || "No description")}
                       </div>
                     </div>
                     {!module.error && (
-                      <span className="num shrink-0 text-2xs text-fg-dim">
+                      <span className="num shrink-0 text-read text-fg-dim">
                         {module.rules} rule{module.rules === 1 ? "" : "s"} · {module.presets} preset{module.presets === 1 ? "" : "s"}
                       </span>
                     )}

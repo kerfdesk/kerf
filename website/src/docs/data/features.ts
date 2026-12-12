@@ -48,6 +48,7 @@ export const FEATURE_IDS = [
   "flatten-all",
   "multi-account",
   "desk-health",
+  "agent-proposals",
 ] as const;
 
 const API_ON = "Setup -> Feeds & MCP, switch `Enable Local Automation API`, or start with `--api`";
@@ -127,11 +128,11 @@ export const FEATURES: FeatureDoc[] = [
       "A position worth under $10 cannot rest a maker order. Close it at market.",
     ],
     enable: [
-      { text: "Open the `Positions` tab of the bottom panel. Each position row has `25%`, `50%`, `75%` and `100%` (reduce-only market closes), `Chase Exit` and `+IOC`." },
-      { text: "Click `Chase Exit`. It takes the share you clicked last, the whole position until you choose another. The dialog shows the size and the estimate. Confirm it, unless 1-click trading is on: then it goes at once." },
-      { text: "On the chart, the position line shows `BE`, `25%`, `50%` and `Flip` when the pointer is near it. `25%` and `50%` start a Chase Exit while the switch next to `+IOC` reads `25/50 Chase`." },
+      { text: "Open the `Positions` tab of the bottom panel. Each position row has `Close` (the whole position) and `50%` (reduce-only market closes) on the row itself; its `More` (the three dots) holds `25%` and `75%`, `Chase Exit` with its `+IOC` switch, `Reverse` and `Keep stop`." },
+      { text: "Open `More` on the row and click `Chase Exit`. It takes the share you clicked last, the whole position until you choose another. The dialog shows the size and the estimate. Confirm it, unless 1-click trading is on: then it goes at once." },
+      { text: "On the chart, the position line shows `BE`, `25%`, `50%` and `Flip` when the pointer is near it. `25%` and `50%` start a Chase Exit while the `Chart's 25% / 50% buttons` switch in the row's `More` popover reads `Chase`." },
       { text: "Hotkeys: `Ctrl+Alt+Q` closes the whole position with a Chase Exit. `Ctrl+Alt+A` and `Ctrl+Alt+D` are the quick 25 % and 50 % closes. Execution hotkeys must be on." },
-      { text: "While one works, the row shows `Chase Exit working - cancel`. Press it to stop the close." },
+      { text: "While one works, the row shows `Cancel chase`. Press it to stop the close." },
       {
         text: "From a script: an intent with the Trade token to `POST /api/ext/v1/intents` (" + API_ON + "). Leave out `fraction` to close the whole position.",
         code: '{"intent": "chase_exit", "client_id": "exit-1", "coin": "BTC", "fraction": 0.5}',
@@ -175,7 +176,7 @@ export const FEATURES: FeatureDoc[] = [
       "Set the threshold wider than the usual noise of the market. A very small value turns the passive close into a market close almost at once.",
     ],
     enable: [
-      { text: "In the `Positions` tab press `+IOC` next to `Chase Exit` to switch the fallback on. The button then reads `Chase + IOC`." },
+      { text: "In the `Positions` tab open `More` on the position's row and press `+IOC` next to `Chase Exit` to switch the fallback on. The button then reads `Chase + IOC`." },
       { text: "Set the threshold in the small field that appears next to it (bps, 2 to 500, default 30)." },
       { text: "Press `Chase + IOC`. The dialog button reads `Chase + IOC` with the share, for example `Chase + IOC 100%`. Confirm it, unless 1-click trading is on." },
     ],
@@ -373,7 +374,7 @@ export const FEATURES: FeatureDoc[] = [
       "Rule presets in `Setup -> Risk & Execution -> Anti-Snipe Shield`, all off. `BTC shock (Binance)` (15 bps in 2 s) and `ETH shock (Binance)` (20 bps in 2 s) cancel the resting makers on every market and hold the Smart Maker for 10 s. `Coinbase lead (BTC)` (12 bps in 1.5 s) holds it for 5 s.",
       "The rules read public quotes: Binance's futures `bookTicker` at `fstream.binance.com` (with `stream.binance.com` as the fallback) and Coinbase at `ws-feed.exchange.coinbase.com`. A rule of your own can also read Bybit or OKX. They need `Enable Read-Only Market Feeds`, off by default.",
       "Stops, take-profits, reduce-only orders and positions are never touched. The hold ends by itself, after 1 to 300 s.",
-      "The chip in the header of `Order entry` says the state in one word: `Shield NO FEEDS`, `Shield OFF`, `Shield PAUSED`, `Shield DRY (alerts only)`, `Shield DEGRADED (fallback)`, `Shield DEGRADED (feed down)` or `Shield ON`. `Shield ON` needs direct live feeds, a rule on, nothing paused and the rule armed for live.",
+      "The chip in the header of `Order entry` says the state in one word: `Shield BOOK ONLY`, `Shield OFF`, `Shield PAUSED`, `Shield DRY (alerts only)`, `Shield DEGRADED (fallback)`, `Shield DEGRADED (feed down)` or `Shield ON`. `Shield ON` needs direct live feeds, a rule on, nothing paused and the rule armed for live.",
     ],
     when: [
       "A desk that quotes maker orders on BTC, ETH or the markets that follow them, on a machine with a fast link to the exchange.",
@@ -388,7 +389,7 @@ export const FEATURES: FeatureDoc[] = [
       { text: "A click on the chip opens this block. While the rules are paused (by CANCEL ALL, FLATTEN ALL, a rule or you) it reads `Shield PAUSED` with a `Resume` button." },
     ],
     notes: [
-      "With the feeds off the rules never fire, and the chip says `Shield NO FEEDS`.",
+      "With the feeds off the rules never fire, and the chip says `Shield BOOK ONLY`.",
       "If Binance's futures stream refuses the region, KERF reads the spot stream instead and the chip says `Shield DEGRADED (fallback)`.",
       "A reaction in milliseconds on the desk is not a promise about where an order stands on the exchange's book.",
       "A retreat costs queue position, never a taker fee. 3 s after each retreat the shield records how far the price moved, so the session shows which retreats were real.",
@@ -667,7 +668,7 @@ export const FEATURES: FeatureDoc[] = [
       "A close sent at any price into a thin book can fill far from the market, and a close priced outside Hyperliquid's price corridor is refused whole.",
     ],
     how: [
-      "Step 1: CANCEL ALL at once. It starts a new panic epoch (a counter that only grows), so an order that a bot or the copier decided before the press never opens what the press removed. It also puts the automation API on PAUSE BOTS. Then every position is closed with reduce-only IOC orders.",
+      "Step 1: CANCEL ALL at once. It starts a new panic epoch (a counter that only grows), so an order that a bot or the copier decided before the press never opens what the press removed. It also puts the bots on PAUSE BOTS (the automation API, and the queue of agent proposals on a desk where an agent may propose). Then every position is closed with reduce-only IOC orders.",
       "Each IOC is priced inside the `Flatten Slippage Cap`. It is measured from the touch at the first round and never moved later. The default is 3 % (`Capped IOC`, two rounds with the same cap). `Escalating IOC` uses rounds of 2 %, 5 % and 10 %. The cap can be 0.1 to 10 %.",
       "Every IOC is also kept inside Hyperliquid's price corridor: the exchange refuses a price more than 80 % from its reference price. A price outside it is sent at the edge instead, with the same size.",
       "Step 2: if a thin book leaves a position, a red `RESIDUAL POSITION REMAINS` alert shows its size and one button, `FORCE FLATTEN (10% CAP)`. A leftover under $10 shows as `DUST (< $10)`. Nothing is sold through a cap you did not choose, and nothing is left open silently.",
@@ -762,7 +763,7 @@ export const FEATURES: FeatureDoc[] = [
     ],
     how: [
       "The `Desk Health` button (a pulse icon) carries an amber dot with a count while something needs you. The popover says `All clear` otherwise. A reading comes back into the header as a chip only while it is active or needs attention.",
-      "Guardrails: `Dead Man's Switch (DMS)`, `Crash mode`, `Tilt Guard`, `API budget`, `Keep awake`. Session: `Fee savings`, `Session volume`, `Exposure`, `Recording`, `Execution sounds`, `Desktop notifications`. Running now: `Weekend strict`, `Bots`, `Reference feeds`, `Desks`, `Strategies`.",
+      "Guardrails: `Share mode`, `Dead Man's Switch (DMS)`, `Crash mode`, `Tilt Guard`, `API budget`, `Keep awake`. Session: `Fee savings`, `Session volume`, `Exposure`, `Recording`, `Execution sounds`, `Desktop notifications`. Running now: `Weekend strict`, `Bots`, `Reference feeds`, `Desks`, `Strategies`. AI assistants: `Connect your AI`, with what the assistant may do and how many proposals wait.",
       "`API budget` shows used / cap of your address. The core reads `userRateLimit` every minute, charges every action against it locally and keeps a separate meter for the IP's weight (1,200 a minute).",
       "Below 2,000 actions left, optional actions (new entries, re-quotes) slow to one every 5 s. At a panic reserve (15 % of the largest budget seen, between 300 and 5,000 actions) they stop. Cancels, reduce-only exits, protective stops, hedges and your own clicks are never refused by the bucket.",
       "A rate-limit answer backs optional actions off for 1 s, doubling to 60 s. One Critical alert per episode says which limit it was: the IP limit (HTTP 429) or the wallet quota (`userRateLimit`).",
@@ -794,6 +795,46 @@ export const FEATURES: FeatureDoc[] = [
       "crates/hl-engines/src/tilt.rs",
       "ui/src/notices.ts",
       "ui/src/setupSearch.ts",
+    ],
+  },
+  {
+    id: "agent-proposals",
+    name: "Agent proposals",
+    summary:
+      "Agent proposals: an AI agent, or a KERF Script strategy, asks the desk for one order. The order waits, and only you can place it.",
+    pain: [
+      "You want an assistant's idea of an order without giving it the keys to your account.",
+      "An agent that places orders by itself can trade a mistake, a misread headline or a hijacked prompt at full size.",
+    ],
+    how: [
+      "A proposal is one order with a reason in the agent's words: a `smart_maker` order, a post-only `limit`, or a `chase_exit` of part of a position. There is no market order. It waits under the header and in the `PROPOSALS` tab.",
+      "`Confirm` runs the same guards as the order form's button: stale data, PAUSE BOTS, Tilt Guard, the $10 minimum, margin and the 1-click lock for a limit order. A guard that refuses a click refuses the proposal. `Ctrl+Alt+O` confirms and `Ctrl+Alt+I` rejects the oldest waiting one.",
+      "Limits only the desk's page can change: $100 a proposal, $500 an hour, 10 waiting, one waiting per agent and market, and a second press above half the per-proposal limit. A proposal expires after 45 s unless the agent names 5 to 300 s.",
+      "A `chase_exit` is held to neither dollar limit, because it can only reduce a position. PAUSE BOTS, CANCEL ALL and FLATTEN ALL cancel every waiting proposal. CANCEL ALL and FLATTEN ALL also refuse new ones until RESUME BOTS.",
+      "In LIVE nothing is ever confirmed by itself. In PAPER, `Auto-confirm in PAPER` confirms at once, so that an agent can run with nothing at risk. The core checks its own mode when it confirms.",
+      "The `Agents` mode of the Execution Scorecard has a row for each agent: its proposals and confirms, P&L after fees with open positions marked apart, markouts and slippage, and what a proposal you rejected would have made. PAPER and LIVE are never added together.",
+    ],
+    when: [
+      "You run an assistant on the desk and want to see its orders before they exist.",
+      "Run it in PAPER with auto-confirm first, read its scorecard, then let it propose in LIVE under your confirmation.",
+      "Not to place orders from a script: use the automation API with the Trade token for that.",
+    ],
+    enable: [
+      { text: "Open `Connect your AI` in Desk Health. On a PAPER desk press `Turn on`; on a LIVE desk switch `MCP server` and `May propose orders` on. Copy the block for your assistant, and press `Test connection`." },
+      { text: "Or in `Setup -> Feeds & MCP`, switch `MCP server` on and `Read-only` off, and set the limits under `Agent proposals`." },
+      { text: "For a strategy: in the Scripts tab, `Run as strategy`, Mode `Propose`." },
+    ],
+    notes: [
+      "A proposal's fills are attributed to it for the session; after a restart its history stays and new fills of it are not counted.",
+      "An agent that is persuasive or wrong can ask for a bad order that fits the limits. Read what you confirm.",
+    ],
+    source: [
+      "crates/kerf/src/core_proposals.rs",
+      "crates/kerf/src/mcp_tools.rs",
+      "crates/kerf/src/agent_scorecard.rs",
+      "ui/src/components/ConnectAi.tsx",
+      "ui/src/components/ProposalsSettings.tsx",
+      "ui/src/proposals.ts",
     ],
   },
 ];

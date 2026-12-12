@@ -1189,3 +1189,284 @@ fn own_cancel_is_not_an_ended_stop() {
     assert!(bracket.on_tick(60_000).is_empty());
     assert_eq!(bracket.snapshot().status, "disarmed");
 }
+
+/// The live take-profits of a bracket as (size, trigger): what is believed to rest on the exchange.
+fn resting_take_profits(bracket: &Bracket) -> Vec<(Decimal, Decimal)> {
+    let mut out: Vec<(Decimal, Decimal)> = bracket
+        .resting_cloids()
+        .into_iter()
+        .filter_map(|cloid| {
+            bracket
+                .trigger_of(cloid)
+                .map(|(tpsl, px)| (cloid, tpsl, px))
+        })
+        .filter(|(_, tpsl, _)| *tpsl == Tpsl::Tp)
+        .map(|(cloid, _, px)| {
+            let sz = bracket
+                .legs
+                .iter()
+                .find(|l| l.cloid == cloid)
+                .map(|l| l.sz)
+                .unwrap();
+            (sz, px)
+        })
+        .collect();
+    out.sort();
+    out
+}
+
+/// The position shrank by hand and the exchange refused the take-profit that was to replace the
+/// old one at the new size. The old one keeps resting - a reduce-only trigger closes at most what
+/// is left, so the single take-profit still closes the whole position - and it is the only one:
+/// never two. The refusal is in the log; the next change of the position sends the resize again
+/// and the old one goes only once the new one is acknowledged.
+#[test]
+fn a_refused_take_profit_resize_leaves_the_old_one_alone_until_the_next_change() {
+    let (mut bracket, first) = Bracket::for_position(
+        7,
+        spec(),
+        true,
+        cfg(Some(2.0), None, Some(3.0)),
+        d("2"),
+        100.0,
+        0,
+    );
+    let placed = triggers(&first);
+    assert_eq!(placed.len(), 2);
+    for leg in &placed {
+        ack(&mut bracket, leg.req_id);
+    }
+    assert_eq!(resting_take_profits(&bracket), vec![(d("2"), d("103"))]);
+
+    // 0.5 closed by hand: after the burst settles both legs are replaced new first
+    assert!(bracket.on_account_position(d("1.5"), 100.0, 100).is_empty());
+    let resized = triggers(&bracket.on_tick(1_200));
+    let (new_sl, new_tp) = match resized.as_slice() {
+        [sl, tp] => (sl, tp),
+        other => panic!(
+            "a stop and a take-profit are resized, got {} commands",
+            other.len()
+        ),
+    };
+    assert_eq!((new_sl.tpsl, new_sl.sz), (Tpsl::Sl, d("1.5")));
+    assert_eq!((new_tp.tpsl, new_tp.sz), (Tpsl::Tp, d("1.5")));
+    // the stop's replacement is accepted, the take-profit's is refused
+    let cancel = cancels(&ack(&mut bracket, new_sl.req_id));
+    assert_eq!(cancel.len(), 1);
+    bracket.on_exec_result(cancel[0].0, ExecResult::Canceled, Timing::default(), 1_250);
+    let out = bracket.on_exec_result(
+        new_tp.req_id,
+        ExecResult::rejected("Invalid TP/SL price."),
+        Timing::default(),
+        1_260,
+    );
+    assert!(
+        out.is_empty(),
+        "the old take-profit is not canceled: {out:?}"
+    );
+    assert_eq!(
+        resting_take_profits(&bracket),
+        vec![(d("2"), d("103"))],
+        "exactly one take-profit rests, the old one (larger than the position, harmless)"
+    );
+    let snapshot = bracket.snapshot();
+    assert_eq!(snapshot.status, "armed");
+    assert_eq!(snapshot.sl.unwrap().sz, "1.5");
+    assert!(
+        snapshot
+            .events
+            .iter()
+            .any(|e| e.kind == "error" && e.text.contains("rejected: Invalid TP/SL price.")),
+        "the refusal is raised: {:?}",
+        snapshot.events
+    );
+    // nothing is sent on its own meanwhile, however long it takes
+    for at in (2_000..30_000).step_by(1_000) {
+        assert!(bracket.on_tick(at).is_empty());
+        assert!(bracket.on_account_position(d("1.5"), 100.0, at).is_empty());
+    }
+
+    // the next change of the position replaces it
+    assert!(bracket
+        .on_account_position(d("1.2"), 100.0, 31_000)
+        .is_empty());
+    let again = triggers(&bracket.on_tick(32_100));
+    let (sl, tp) = match again.as_slice() {
+        [sl, tp] => (sl, tp),
+        other => panic!(
+            "a stop and a take-profit are resized, got {} commands",
+            other.len()
+        ),
+    };
+    assert_eq!(
+        (sl.tpsl, sl.sz, tp.tpsl, tp.sz),
+        (Tpsl::Sl, d("1.2"), Tpsl::Tp, d("1.2"))
+    );
+    let cancel_sl = cancels(&ack(&mut bracket, sl.req_id));
+    bracket.on_exec_result(
+        cancel_sl[0].0,
+        ExecResult::Canceled,
+        Timing::default(),
+        32_150,
+    );
+    let cancel_tp = cancels(&ack(&mut bracket, tp.req_id));
+    assert_eq!(cancel_tp.len(), 1, "the old take-profit goes now");
+    bracket.on_exec_result(
+        cancel_tp[0].0,
+        ExecResult::Canceled,
+        Timing::default(),
+        32_160,
+    );
+    assert_eq!(resting_take_profits(&bracket), vec![(d("1.2"), d("103"))]);
+}
+
+/// The take-profit that replaces the old one is acknowledged, but the answer to the cancel of the
+/// old one is lost (the socket dropped): the cancel is sent again by client id until it is
+/// answered, so the two take-profits rest side by side only for a moment.
+#[test]
+fn a_lost_cancel_of_the_replaced_take_profit_is_sent_again() {
+    let (mut bracket, first) = Bracket::for_position(
+        7,
+        spec(),
+        true,
+        cfg(Some(2.0), None, Some(3.0)),
+        d("2"),
+        100.0,
+        0,
+    );
+    for leg in &triggers(&first) {
+        ack(&mut bracket, leg.req_id);
+    }
+    assert!(bracket.on_account_position(d("1.5"), 100.0, 100).is_empty());
+    let resized = triggers(&bracket.on_tick(1_200));
+    let old_tp = bracket
+        .resting_cloids()
+        .into_iter()
+        .find(|c| {
+            bracket
+                .trigger_of(*c)
+                .is_some_and(|(tpsl, _)| tpsl == Tpsl::Tp)
+        })
+        .unwrap();
+    let new_tp = resized.iter().find(|t| t.tpsl == Tpsl::Tp).unwrap();
+    let cancel = cancels(&ack(&mut bracket, new_tp.req_id)).remove(0);
+    assert_eq!(cancel.1, old_tp);
+    // the answer never comes: the connection dropped
+    assert!(bracket
+        .on_exec_result(
+            cancel.0,
+            ExecResult::transport("connection lost"),
+            Timing::default(),
+            1_300
+        )
+        .is_empty());
+    assert!(
+        bracket.claimed_cloids().contains(&old_tp),
+        "it may still rest: still ours"
+    );
+    let again = cancels(&bracket.on_tick(2_900))
+        .into_iter()
+        .find(|(_, cloid)| *cloid == old_tp)
+        .expect("the old take-profit is canceled again");
+    // it had in fact been canceled the first time
+    bracket.on_exec_result(
+        again.0,
+        ExecResult::rejected("Order was never placed, already canceled, or filled."),
+        Timing::default(),
+        2_950,
+    );
+    assert!(bracket.on_tick(10_000).is_empty());
+    assert_eq!(resting_take_profits(&bracket), vec![(d("1.5"), d("103"))]);
+}
+
+fn never_placed() -> ExecResult {
+    ExecResult::rejected("Order was never placed, already canceled, or filled.")
+}
+
+/// Fuzzer seed 0x2fb926614bbf9db8 (`fuzz_bracket_faults`, FUZZ_SCALE=1000): the position closes
+/// while a stop's placement is in flight, so it is canceled by client id. The cancel reaches the
+/// exchange first ("never placed"), the order lands after it, and its answer is lost. The
+/// placement's answer comes first and the cancel's after it: believed, "never placed" ends a leg
+/// that rests, and nothing ever cancels it - a reduce-only stop the desk no longer owns, which
+/// would close a later position at a price its owner never chose. The cancel goes out again.
+#[test]
+fn a_cancel_that_overtook_a_placement_whose_answer_was_lost_is_sent_again() {
+    let mut bracket = Bracket::new(7, spec(), true, cfg(Some(2.0), None, None));
+    let sl = triggers(&bracket.on_task_fill(true, d("1"), d("100"), 0)).remove(0);
+    let cancel = cancels(&bracket.on_account_flat(5)).remove(0);
+    assert_eq!(cancel.1, sl.cloid);
+    bracket.on_exec_result(
+        sl.req_id,
+        ExecResult::transport("connection reset"),
+        Timing::default(),
+        10,
+    );
+    assert!(bracket
+        .on_exec_result(cancel.0, never_placed(), Timing::default(), 20)
+        .is_empty());
+    assert!(
+        bracket.claimed_cloids().contains(&sl.cloid),
+        "it may rest: still ours"
+    );
+    let again = cancels(&bracket.on_tick(1_600)).remove(0);
+    assert_eq!(
+        again.1, sl.cloid,
+        "canceled again, after the placement's answer"
+    );
+    bracket.on_exec_result(again.0, ExecResult::Canceled, Timing::default(), 1_650);
+    assert!(!bracket.is_active());
+    // had it never landed, the second cancel's "never placed" ends it for good
+    let mut bracket = Bracket::new(7, spec(), true, cfg(Some(2.0), None, None));
+    let sl = triggers(&bracket.on_task_fill(true, d("1"), d("100"), 0)).remove(0);
+    let cancel = cancels(&bracket.on_account_flat(5)).remove(0);
+    bracket.on_exec_result(
+        sl.req_id,
+        ExecResult::transport("connection reset"),
+        Timing::default(),
+        10,
+    );
+    bracket.on_exec_result(cancel.0, never_placed(), Timing::default(), 20);
+    let again = cancels(&bracket.on_tick(1_600)).remove(0);
+    bracket.on_exec_result(again.0, never_placed(), Timing::default(), 1_650);
+    assert!(!bracket.is_active() && bracket.claimed_cloids().is_empty());
+}
+
+/// Fuzzer seed 0x1c23f74e2fb15321 (`fuzz_bracket_faults`, FUZZ_SCALE=1000): a take-profit is
+/// dropped by the user while its placement is in flight. The first cancel overtakes the
+/// placement ("never placed"), the placement lands and is acknowledged, and the second cancel,
+/// sent for that, gets no answer. The first cancel's answer comes last: it was true when it was
+/// given, and says nothing about the order that landed after it. It must not end the leg; the
+/// second cancel is sent again.
+#[test]
+fn a_late_never_placed_answer_does_not_end_a_leg_whose_second_cancel_is_unanswered() {
+    let mut bracket = Bracket::new(7, spec(), true, cfg(Some(2.0), None, Some(3.0)));
+    let placed = triggers(&bracket.on_task_fill(true, d("1"), d("100"), 0));
+    let (sl, tp) = (&placed[0], &placed[1]);
+    ack(&mut bracket, sl.req_id);
+    let first = cancels(&bracket.set_config(cfg(Some(2.0), None, None), 100)).remove(0);
+    assert_eq!(first.1, tp.cloid);
+    // the placement landed after that cancel and is acknowledged: canceled again
+    let second = cancels(&ack(&mut bracket, tp.req_id)).remove(0);
+    assert_eq!(second.1, tp.cloid);
+    // the second gets no answer; the first one's comes now
+    bracket.on_exec_result(
+        second.0,
+        ExecResult::transport("timeout waiting for the exchange"),
+        Timing::default(),
+        300,
+    );
+    assert!(bracket
+        .on_exec_result(first.0, never_placed(), Timing::default(), 400)
+        .is_empty());
+    assert!(
+        bracket.claimed_cloids().contains(&tp.cloid),
+        "it rests: still ours"
+    );
+    let again = cancels(&bracket.on_tick(2_000))
+        .into_iter()
+        .find(|(_, cloid)| *cloid == tp.cloid)
+        .expect("the take-profit is canceled again");
+    bracket.on_exec_result(again.0, ExecResult::Canceled, Timing::default(), 2_050);
+    assert!(!bracket.claimed_cloids().contains(&tp.cloid));
+    assert_eq!(bracket.resting_cloids(), vec![sl.cloid]);
+}

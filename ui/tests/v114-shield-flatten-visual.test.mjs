@@ -1,5 +1,5 @@
 // v1.1.4 in headless Chrome on the sandbox, at 1280x720 and 1920x1080:
-//   A. The word "Shield" on the trading screen is the Anti-Snipe Shield and nothing else, with an honest state: NO FEEDS by default,
+//   A. The word "Shield" on the trading screen is the Anti-Snipe Shield and nothing else, with an honest state: BOOK ONLY by default,
 //      OFF once the feeds are on, DRY (alerts only) with a preset on, ON only once the presets are armed for live. The per-order toggle's
 //      readout is "Anti-Snipe ON / OFF" (v1.2.1; "Shield ON" stays on no screen). "Shield ON" is on no screen in the first three states; the chip's click opens Setup on the block.
 //   B. FLATTEN ALL with a carry: the question is always a dialog with ONE checkbox, "Unwind spot carry legs (N)" (v1.2.0: the core sells only the
@@ -91,13 +91,13 @@ for (const size of SIZES) {
   const [width, height] = size;
   const at = `${width}x${height}`;
 
-  test(`${at}: Shield is NO FEEDS by default, OFF with the feeds on, DRY with a preset on, ON only once armed; the per-order readout says Anti-Snipe`, { skip }, async () => {
+  test(`${at}: Shield is BOOK ONLY by default, OFF with the feeds on, DRY with a preset on, ON only once armed; the per-order readout says Anti-Snipe`, { skip }, async () => {
     await openDesk(size);
     // 1. the sandbox's default: the feeds are off
     let found = await chips();
     const ticket = found.find((c) => c.where === "ticket-header");
     assert.ok(ticket, "ORDER ENTRY has the chip pinned in its header");
-    assert.equal(ticket.text, "Shield NO FEEDS");
+    assert.equal(ticket.text, "Shield BOOK ONLY");
     assert.ok(found.length >= 1 && found.every((c) => c.state === "no_feeds" && c.whole && c.inRow && c.onScreen), JSON.stringify(found));
     assert.match(ticket.title, /feeds are off/);
     assert.deepEqual(await shieldOnTexts(), [], "no Shield ON anywhere with the feeds off");
@@ -113,7 +113,7 @@ for (const size of SIZES) {
     await desk.page.waitFor(() => document.querySelector('[data-ticket-group="twap-execution"] [data-shield-chip]') !== null, { what: "the TWAP form's chip" });
     found = await chips();
     const twap = found.find((c) => c.where === "twap-execution");
-    assert.equal(twap?.text, "Shield NO FEEDS");
+    assert.equal(twap?.text, "Shield BOOK ONLY");
     assert.ok(found.every((c) => c.whole && c.inRow && c.onScreen), JSON.stringify(found));
     assert.match(await desk.text('[data-ticket-group="twap-execution"] [aria-expanded]'), /Anti-Snipe on/);
     await desk.press("^Smart Maker$", "[data-ticket-modes]");
@@ -182,7 +182,7 @@ for (const size of SIZES) {
     await desk.page.waitFor(() => document.querySelector('[data-ticket-group="pairs-execution"] [data-shield-chip]') !== null, { what: "the Pairs form's chip" });
     let found = await chips();
     assert.ok(found.some((c) => c.where === "pairs-execution"), "the entry form's Execution group has it");
-    assert.ok(found.every((c) => c.state === "no_feeds" && c.text === "Shield NO FEEDS" && c.whole && c.inRow && c.onScreen), JSON.stringify(found));
+    assert.ok(found.every((c) => c.state === "no_feeds" && c.text === "Shield BOOK ONLY" && c.whole && c.inRow && c.onScreen), JSON.stringify(found));
     assert.match(await desk.text('[data-ticket-group="pairs-execution"] [aria-expanded]'), /Anti-Snipe (ON|OFF)/);
     assert.doesNotMatch(await desk.text('[data-ticket-group="pairs-execution"] [aria-expanded]'), /\bShield\b/);
     // the card that stands for the pair before it runs says it too ("Anti-Snipe ON" and the chip on the exits line)
@@ -196,9 +196,9 @@ for (const size of SIZES) {
     });
     if (ready) {
       assert.match(ready.text, /Anti-Snipe (ON|OFF)/);
-      assert.equal(ready.chip, "Shield NO FEEDS");
+      assert.equal(ready.chip, "Shield BOOK ONLY");
       assert.equal(ready.whole, true);
-      assert.doesNotMatch(ready.text.replace(/Shield NO FEEDS/gi, ""), /\bShield\b/, "the card says Shield only in the chip");
+      assert.doesNotMatch(ready.text.replace(/Shield BOOK ONLY/gi, ""), /\bShield\b/, "the card says Shield only in the chip");
     }
     assert.deepEqual(await shieldOnTexts(), []);
     await shot(`v114-${at}-5-pairs`);
@@ -215,7 +215,7 @@ for (const size of SIZES) {
     });
     if (maker) {
       assert.match(maker.text, /Anti-Snipe (on|off)/);
-      assert.equal(maker.chip, "Shield NO FEEDS");
+      assert.equal(maker.chip, "Shield BOOK ONLY");
       assert.equal(maker.whole, true);
     }
     assert.deepEqual(errors(), [], "no console error");

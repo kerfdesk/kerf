@@ -8,6 +8,7 @@
 import assert from "node:assert/strict";
 import { after, before, test } from "node:test";
 import { VIEWPORTS, skip, startDesk } from "./desk-page.mjs";
+import { chooseIn } from "./select-drive.mjs";
 
 let desk;
 
@@ -108,12 +109,7 @@ test("a rule made in the editor: the page's own check says what is wrong before 
   assert.ok(!(await desk.exists("[data-editor-problems]")), "a price above 1 and a name: nothing left to say");
   // an order action wants a cap: the editor says so, and the cap makes it go through
   await desk.press("^Add action$", "[data-rule-editor]");
-  await desk.page.evaluate(() => {
-    const select = document.querySelector('[data-rule-editor] select[aria-label="Action 2 kind"]');
-    const set = Object.getOwnPropertyDescriptor(HTMLSelectElement.prototype, "value").set;
-    set.call(select, "smart_maker");
-    select.dispatchEvent(new Event("change", { bubbles: true }));
-  });
+  await chooseIn(desk.page, '[data-rule-editor] [data-select][aria-label="Action 2 kind"]', "smart_maker");
   await desk.frame();
   assert.match(await desk.text("[data-editor-problems]"), /Most it may send in an hour: \$10 to \$1,000,000 \(an order action needs a cap\)/);
   assert.ok(await desk.exists("[data-rule-live-switch]"), "the LIVE switch is there, with its warning");
@@ -243,7 +239,7 @@ test("a test headline is a row with the markets it names and the rules it fired;
 
 // PERP PULSE
 
-test("the PERP PULSE card: a row a venue with its basis, funding, open interest and state, the aggregate under them, simulated and labelled so, at three sizes", { skip }, async () => {
+test("the PERP PULSE card: a row a venue with its basis, funding, open interest and state, the aggregate under them, simulated (the bar's chip says so), at three sizes", { skip }, async () => {
   for (const [width, height] of VIEWPORTS) {
     const at = `${width}x${height}`;
     // the card is folded to one line by default (v1.2.0): this test is about the open card, which is what the person opened
@@ -262,8 +258,9 @@ test("the PERP PULSE card: a row a venue with its basis, funding, open interest 
     }
     await desk.page.waitFor(() => Boolean(document.querySelector('[data-perp-pulse][data-pulse-mode="on"]')), { what: "the card" });
     assert.deepEqual(await desk.page.evaluate(() => [...document.querySelectorAll("[data-pulse-venue]")].map((el) => [el.dataset.pulseVenue, el.dataset.state])), [["Hyperliquid", "live"], ["Binance", "live"], ["Bybit", "live"], ["OKX", "live"], ["Coinbase", "live"]], `${at}: the five venues`);
-    assert.ok(await desk.exists("[data-pulse-simulated]"), `${at}: labelled simulated`);
-    assert.match(await desk.text("[data-perp-pulse] .panel-hd"), /^PERP PULSE · BTC SIMULATED Read-only, no key/, `${at}: the title, the label and the note`);
+    // v1.2.3: the sandbox says it is one in the bar's chip only; the card's own label marks simulated venues on a desk that is not the sandbox (tests/v123-fix-visual.test.mjs)
+    assert.equal(await desk.exists("[data-pulse-simulated]"), false, `${at}: no label of its own in the sandbox`);
+    assert.match(await desk.text("[data-perp-pulse] .panel-hd"), /^PERP PULSE · BTC Read-only, no key/, `${at}: the title and the note`);
     const binance = await desk.text('[data-pulse-venue="Binance"]');
     assert.match(binance, /^Binance [\d,]+\.\d [+-]\d\.\d [+-]\d\.\d{3} \$[\d.]+[BM] \$[\d.]+[BM] live$/, `${at}: price, basis, funding, OI, volume, state (${binance})`);
     assert.match(await desk.text('[data-pulse-venue="Hyperliquid"]'), /^Hyperliquid [\d,]+\.\d ref /, `${at}: Hyperliquid is the reference`);
@@ -282,7 +279,8 @@ test("the PERP PULSE card without the start flag is one line; a venue that is bl
   await desk.page.waitFor(() => Boolean(document.querySelector("[data-perp-pulse]")), { what: "the card" });
   await mangle('return message.t === "state" ? { ...message, pulse: { allowed: false } } : message;');
   await desk.run(4);
-  assert.equal(await desk.text('[data-perp-pulse]'), "PERP PULSE Turn on Enable Read-Only Market Feeds in Setup, Feeds & MCP to compare Binance, Bybit, OKX and Coinbase");
+  // (v1.2.3, C-4: one short line and a control; the long sentence is the control's tooltip, tests/v123-design-rows.test.mjs)
+  assert.equal(await desk.text('[data-perp-pulse]'), "PERP PULSE Compare with other venues Turn on");
   assert.equal(await desk.count("[data-pulse-venue]"), 0);
   await desk.probe("pulse off");
   await mangle(`if (message.t !== "state" || !message.pulse || !message.pulse.venues) return message;

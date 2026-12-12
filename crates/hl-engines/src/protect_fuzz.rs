@@ -17,13 +17,17 @@
 //!   and beyond every stop the trail had confirmed, also after a restart;
 //! * on a still market with a healthy network everything settles: one stop of the position's
 //!   size (or the old one, when the exchange refused the resized stop), rungs that match the
-//!   ladder, nothing left once the position is closed, and then no command at all;
+//!   ladder (or the old single take-profit, when the exchange refused its resized replacement:
+//!   a rung of a ladder is replaced cancel first, so a refusal leaves none above the position),
+//!   nothing left once the position is closed, and then no command at all;
 //! * a fill is counted once: in half of the episodes account snapshots also arrive while fills
 //!   are under way, and late, some fills arrive twice, and still the stop never protects less
 //!   than the exchange holds (unless size was added by hand since the last snapshot, which the
 //!   desk cannot know yet, or the stop was adopted after a restart).
 //!
-//! `FUZZ_SCALE` multiplies the 300 episodes; `FUZZ_REPLAY=<hex seed>` runs one with a trace.
+//! `FUZZ_SCALE` multiplies the 300 episodes; `FUZZ_FIRST_EPISODE=<n>` starts at the n-th episode (the
+//! seeds are a bijection of the episode number, so another start is a set of seeds not seen before);
+//! `FUZZ_REPLAY=<hex seed>` runs one with a trace.
 
 use crate::bracket::{AdoptedLeg, Bracket, BracketConfig};
 use crate::fuzz_tests::{scale, trace_seed, Rng};
@@ -121,9 +125,16 @@ struct World {
     proposals: u64,
     rung_fills: u64,
     restarts: u64,
-    /// the newest stop-loss the desk sent, and every trigger the exchange refused
+    /// the newest stop-loss the desk sent, the newest single take-profit (no ladder set when it
+    /// was sent), and every trigger the exchange refused
     last_stop: Option<Cloid>,
+    last_single_tp: Option<Cloid>,
     refused: std::collections::HashSet<Cloid>,
+    /// the exchange's order ids: one for every order it takes, never the same twice
+    next_oid: u64,
+    /// times the settle accepted an old single take-profit above the position (see
+    /// `single_tp_resize_refused`)
+    tolerated: std::cell::Cell<u64>,
     /// account snapshots also while fills are under way, and late
     racy: bool,
     next_tid: u64,
@@ -196,6 +207,9 @@ impl World {
             {
                 if *tpsl == Tpsl::Sl {
                     self.last_stop = Some(*cloid);
+                }
+                if *tpsl == Tpsl::Tp && self.bracket.config().tp_ladder.is_empty() {
+                    self.last_single_tp = Some(*cloid);
                 }
                 let known = self.desk_position();
                 if *is_buy == self.is_long {
@@ -325,9 +339,8 @@ impl World {
                     px: *trigger_px,
                     sz: *sz,
                 });
-                ExecResult::Resting {
-                    oid: 1_000 + self.commands,
-                }
+                self.next_oid += 1;
+                ExecResult::Resting { oid: self.next_oid }
             }
             ExecCmd::CancelByCloid { cloid, .. } => {
                 match self.resting.iter().position(|r| r.cloid == *cloid) {
@@ -959,7 +972,7 @@ impl World {
             )),
         }
         let total: Decimal = rungs.iter().map(|r| r.sz).sum();
-        if total > protected {
+        if total > protected && !self.single_tp_resize_refused(&rungs) {
             self.fail(format!("rungs {rungs:?} above the position"));
         }
         let ladder = self.bracket.config().tp_ladder;
@@ -995,6 +1008,24 @@ impl World {
     fn last_stop_refused(&self) -> bool {
         self.last_stop
             .is_some_and(|cloid| self.refused.contains(&cloid))
+    }
+
+    /// The one take-profit that rests is larger than the position because the exchange refused
+    /// the resized one that was to replace it. Like the stop, a single take-profit is replaced
+    /// new first, so the old one keeps resting (reduce-only: it closes at most what is left, and
+    /// it closes the whole position, which is what a single take-profit is for) until the next
+    /// change of the position or the levels sends the resize again. Only that case: a ladder's
+    /// rung is replaced cancel first and a refusal leaves nothing of it on the book.
+    fn single_tp_resize_refused(&self, rungs: &[&Resting]) -> bool {
+        let refused = self.bracket.config().tp_ladder.is_empty()
+            && rungs.len() == 1
+            && self
+                .last_single_tp
+                .is_some_and(|cloid| cloid != rungs[0].cloid && self.refused.contains(&cloid));
+        if refused {
+            self.tolerated.set(self.tolerated.get() + 1);
+        }
+        refused
     }
 
     /// The stop a position needs is never silently missing.
@@ -1105,7 +1136,10 @@ fn episode(seed: u64, trace: bool) -> World {
         rung_fills: 0,
         restarts: 0,
         last_stop: None,
+        last_single_tp: None,
         refused: std::collections::HashSet::new(),
+        next_oid: 1_000,
+        tolerated: std::cell::Cell::new(0),
         racy: false,
         next_tid: 0,
         grown_at: None,
@@ -1192,6 +1226,25 @@ fn episode(seed: u64, trace: bool) -> World {
     world
 }
 
+/// The episode that found it (seed 0x43079a2cbde8e46c, step 36, `FUZZ_SCALE=100`), as a plain test.
+/// A short of 2.738 has a stop and one take-profit; the user moves the stop, 0.302 is closed by
+/// hand, the desk resizes both legs and the exchange refuses the take-profit's replacement
+/// ("Invalid TP/SL price."): the old take-profit of 2.738 rests above the position of 2.436, the
+/// only one, with the refusal raised. That is how the desk is built (a single take-profit is
+/// replaced new first, like the stop, and a refused replacement leaves the old order), and the
+/// settle accepts exactly that. The same sequence without the other noise is
+/// `a_refused_take_profit_resize_leaves_the_old_one_alone_until_the_next_change` in the bracket's tests.
+#[test]
+fn seed_43079a2c_old_single_take_profit_rests_above_the_position_after_a_refused_resize() {
+    let world = episode(0x4307_9a2c_bde8_e46c, false);
+    assert!(
+        world.tolerated.get() > 0,
+        "this seed no longer reaches a refused resize of the single take-profit: the desk's \
+         commands changed the course of the episode; find another seed that does (a long run \
+         prints how many episodes do) or retire this test"
+    );
+}
+
 #[test]
 fn fuzz_ladder_and_trail_invariants() {
     if let Some(seed) = trace_seed() {
@@ -1199,11 +1252,17 @@ fn fuzz_ladder_and_trail_invariants() {
         return;
     }
     let episodes = EPISODES * scale();
+    let first: u64 = std::env::var("FUZZ_FIRST_EPISODE")
+        .ok()
+        .and_then(|v| v.parse().ok())
+        .unwrap_or(0);
+    let mut tolerated_episodes = 0;
     let (mut commands, mut proposals, mut rung_fills, mut restarts, mut closed) = (0, 0, 0, 0, 0);
     let (mut racy_snapshots, mut duplicate_fills) = (0, 0);
     let (mut be_moves, mut be_after_tp1) = (0, 0);
-    for i in 0..episodes {
+    for i in first..first + episodes {
         let world = episode(0x7A11_5EED ^ (i.wrapping_mul(0x9E37_79B9_7F4A_7C15)), false);
+        tolerated_episodes += u64::from(world.tolerated.get() > 0);
         commands += world.commands;
         proposals += world.proposals;
         rung_fills += world.rung_fills;
@@ -1215,7 +1274,7 @@ fn fuzz_ladder_and_trail_invariants() {
         be_after_tp1 += world.be_after_tp1;
     }
     println!(
-        "protect fuzz: {episodes} episodes x {STEPS} steps, {commands} commands, {proposals} stop moves ({be_moves} Auto-BE, {be_after_tp1} of them after a take-profit), {rung_fills} take-profit fills, {restarts} restarts, {closed} positions closed, {racy_snapshots} snapshots with fills under way, {duplicate_fills} fills delivered twice"
+        "protect fuzz: {episodes} episodes x {STEPS} steps, {commands} commands, {proposals} stop moves ({be_moves} Auto-BE, {be_after_tp1} of them after a take-profit), {rung_fills} take-profit fills, {restarts} restarts, {closed} positions closed, {racy_snapshots} snapshots with fills under way, {duplicate_fills} fills delivered twice, {tolerated_episodes} with an old take-profit left above the position by a refused resize"
     );
     // the episodes must actually exercise what they claim to
     // (an Auto-BE episode moves its stop once, a trailing one many times)

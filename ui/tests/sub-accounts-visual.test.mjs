@@ -13,6 +13,7 @@ import { after, before, test } from "node:test";
 import { fileURLToPath } from "node:url";
 import { findBrowser, launch, serve } from "./browser.mjs";
 import { probeLayout } from "./layout-probe.mjs";
+import { optionsIn } from "./select-drive.mjs";
 
 const UI = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "..");
 const browser = findBrowser();
@@ -180,10 +181,10 @@ test("DESKS: the master's sub-accounts, asked once, and one click puts one into 
   assert.deepEqual(config.followers, [{ address: CARRY, sizing: { mode: "fixed", value: 1 }, max_order_usd: null, max_position_usd: null, kill_loss_usd: null, enabled: false }]);
   // the form below follows the settings: the follower is a row of it, not yet switched on
   await page.waitFor(() => document.querySelectorAll("[data-follower]").length === 1, { what: "the follower row of the form" });
-  assert.equal(await page.evaluate(() => document.querySelector('[data-copy] select[aria-label="Account of follower 1"]').value), CARRY);
+  assert.equal(await page.evaluate(() => document.querySelector('[data-copy] [data-select][aria-label="Account of follower 1"]').dataset.value), CARRY);
   assert.equal(await exists("[data-unsaved]"), false, "the form holds what the core keeps");
   // the account is saved now: the desk can start it in the background
-  assert.ok((await page.evaluate(() => [...document.querySelectorAll("[data-start-desk] option")].map((o) => o.value))).includes(CARRY));
+  assert.ok((await optionsIn(page, "[data-start-desk] [data-select]")).map((o) => o.value).includes(CARRY));
   // adding another keeps the first
   await press("^Add to Multi-Account Desk$", `[data-sub="${SCALPS}"]`);
   await page.waitFor(() => document.querySelectorAll("[data-follower]").length === 2, { what: "two follower rows" });

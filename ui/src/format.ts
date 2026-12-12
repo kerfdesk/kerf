@@ -1,3 +1,5 @@
+import { share } from "./shareMode.ts";
+
 /** Power of ten of a positive number: 141.6 -> 2, 0.05 -> -2 (exact, no floating-point log). */
 function magnitude(value: number): number {
   return Number(value.toExponential().split("e")[1]);
@@ -79,7 +81,17 @@ export function rounded(value: number, digits: number): number {
   return r === 0 ? 0 : r;
 }
 
+/**
+ * Dollars. A figure written here is the person's own (a balance, a margin, a fee, a size, a result) and is the dots in share mode
+ * (src/shareMode.ts): a market's own figure (a print of the tape, a book's depth) is `fmtUsdPublic`.
+ */
 export function fmtUsd(value: number | null | undefined, digits = 2): string {
+  if (value == null || !isFinite(value)) return "—";
+  return share.amount(fmtUsdPublic(value, digits));
+}
+
+/** Dollars of the market, not of the person: a print, a total of the book, an open interest. Share mode leaves them. */
+export function fmtUsdPublic(value: number | null | undefined, digits = 2): string {
   if (value == null || !isFinite(value)) return "—";
   const r = rounded(value, digits);
   return `${r < 0 ? "-" : ""}$${grouping(Math.abs(r), digits)}`;
@@ -110,7 +122,7 @@ export function fmtSignedUsd(value: number | null | undefined, digits = 2): stri
   if (value == null || !isFinite(value)) return "—";
   const d = truthfulDigits(value, digits, digits === 2 ? 4 : digits);
   const r = rounded(value, d);
-  return `${r < 0 ? "-" : value < 0 ? "" : "+"}$${grouping(Math.abs(r), d)}`;
+  return share.amount(`${r < 0 ? "-" : value < 0 ? "" : "+"}$${grouping(Math.abs(r), d)}`);
 }
 
 /** The sign of a profit-and-loss figure, from the raw value: 1 gain, -1 loss, 0 for zero and for dust. */
@@ -126,7 +138,8 @@ export function pnlSign(value: number | null | undefined): -1 | 0 | 1 {
 export function pnlTone(value: number | null | undefined, soft = false): string {
   const sign = pnlSign(value);
   if (sign === 0) return soft ? "text-fg-faint" : "text-fg-dim";
-  return sign > 0 ? (soft ? "text-bid/70" : "text-bid") : soft ? "text-ask/70" : "text-ask";
+  // the dimmer pair keeps 4.5:1 on a card (the palette's red needs its `soft` shade to do it below full strength)
+  return sign > 0 ? (soft ? "text-bid/85" : "text-bid") : soft ? "text-ask-soft/85" : "text-ask";
 }
 
 /**
@@ -260,13 +273,26 @@ export function fmtMs(ms: number | null | undefined): string {
 
 export function shortAddr(address: string | null | undefined): string {
   if (!address) return "—";
-  return `${address.slice(0, 6)}...${address.slice(-4)}`;
+  return share.address(`${address.slice(0, 6)}...${address.slice(-4)}`);
 }
 
 /** Strips the dex prefix for display: "xyz:NVDA" -> "NVDA". */
 export function symbolOf(coin: string): string {
   const i = coin.indexOf(":");
   return i >= 0 ? coin.slice(i + 1) : coin;
+}
+
+/** How many characters of a long market name stay visible at its end when the middle is cut ("xyz:SOMELONGHIP3MARKETNAME2026" -> "xyz:SOME...2026"). */
+export const MARKET_TAIL_CHARS = 4;
+
+/**
+ * A market name in two parts for a place that may be too narrow for it: the head (which the box cuts with an ellipsis, so the dex prefix
+ * "xyz:" is always the first thing read) and the tail (the last characters, which are never cut, so "...NAME2026" and "...NAME2027" stay
+ * different). A name short enough to be read whole has no tail.
+ */
+export function splitMarketName(name: string): { head: string; tail: string } {
+  if (name.length <= MARKET_TAIL_CHARS + 6) return { head: name, tail: "" };
+  return { head: name.slice(0, -MARKET_TAIL_CHARS), tail: name.slice(-MARKET_TAIL_CHARS) };
 }
 
 export function cx(...parts: (string | false | null | undefined)[]): string {

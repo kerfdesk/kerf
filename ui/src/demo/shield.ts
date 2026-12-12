@@ -99,7 +99,7 @@ export interface ShieldInput {
   leader: (venue: LeaderVenue, coin: string) => ShieldLeader;
 }
 
-const LABELS = { no_feeds: "Shield NO FEEDS", off: "Shield OFF", paused: "Shield PAUSED", dry: "Shield DRY (alerts only)", on: "Shield ON" } as const;
+const LABELS = { no_feeds: "Shield BOOK ONLY", off: "Shield OFF", paused: "Shield PAUSED", dry: "Shield DRY (alerts only)", on: "Shield ON" } as const;
 
 // the sentences are the core's, word for word (crates/hl-engines/src/shield.rs): a test of the page that passes on the
 // sandbox must pass on a real desk
@@ -151,7 +151,7 @@ export function shieldView(input: ShieldInput): ShieldView {
   }
   // who paused and what is degraded are said only by the state they explain, as the core does
   const make = (state: ShieldView["state"], label: string, reason: string, pausedBy: string | null = null, degraded: ShieldView["degraded"] = null): ShieldView => ({ state, label, reason, rules_on: rulesOn, rules_armed: rulesArmed, paused_by: pausedBy, degraded, leaders });
-  if (!input.feedsOn) return make("no_feeds", LABELS.no_feeds, "Anti-Snipe Shield: not watching. Its rules read the public quotes of the leading venues, and the read-only market feeds are off, so no rule can fire.");
+  if (!input.feedsOn) return make("no_feeds", LABELS.no_feeds, "Anti-Snipe Shield: the book only. Its rules read the public quotes of the leading venues, and the read-only market feeds are off, so no rule can fire.");
   if (rulesOn === 0) return make("off", LABELS.off, "Anti-Snipe Shield: the feeds are on, but no Anti-Snipe rule is switched on.");
   if (input.paused) {
     const who = input.pausedBy ?? "the desk";

@@ -1410,16 +1410,15 @@ impl Bracket {
                         self.legs[index].message = format!("not confirmed: {message}");
                         self.log(now_ms, "sync", format!("exchange stop not confirmed ({message}) - clearing it by client id, then placing it again"), timing);
                         let clear = self.cancel_leg(cloid);
-                        // Canceled while it was in flight, and that cancel was answered "no such
-                        // order" before this answer came: the order may have landed since, so
-                        // the cancel goes out once more. Without it the leg would count as
-                        // "being canceled" for good.
+                        // Canceled while it was in flight: that cancel may have reached the
+                        // exchange before the order did - answered "no such order" before this
+                        // answer came, or still on its way and about to be - and the order may
+                        // have landed since, whatever this answer says. So one more cancel goes
+                        // out after it (the answer of the one in flight is not believed while
+                        // that is due: see `Request::Cancel`). Without it the leg would count as
+                        // "being canceled" for good, or as gone while it rests.
                         if clear.is_empty()
                             && self.legs[index].state == LegState::Canceling
-                            && !self
-                                .requests
-                                .values()
-                                .any(|r| matches!(r, Request::Cancel(c) if *c == cloid))
                             && !self.retry_cancels.contains(&cloid)
                         {
                             self.retry_cancels.push(cloid);
@@ -1489,18 +1488,26 @@ impl Bracket {
                     .requests
                     .values()
                     .any(|r| matches!(r, Request::Cancel(c) if *c == cloid));
+                // Another cancel of the leg is due (the answer of a later one was lost, or the
+                // placement's was and this cancel may have overtaken it): that one decides.
+                let recancel_due = self.retry_cancels.contains(&cloid);
                 match result {
                     // Not on the exchange yet: the placement answer will trigger a new cancel.
+                    // Or a cancel sent after the placement is still to say: the order landed.
                     ExecResult::Rejected {
                         kind: RejectKind::MissingOrder,
                         ..
-                    } if placing || canceling => {}
-                    ExecResult::Canceled => self.legs[index].state = LegState::Gone,
+                    } if placing || canceling || recancel_due => {}
+                    ExecResult::Canceled => {
+                        self.legs[index].state = LegState::Gone;
+                        self.retry_cancels.retain(|c| *c != cloid);
+                    }
                     ExecResult::Rejected {
                         kind: RejectKind::MissingOrder,
                         ..
                     } => {
                         self.legs[index].state = LegState::Gone;
+                        self.retry_cancels.retain(|c| *c != cloid);
                         // Not on the book: a rung may have fired with its fill still on the way
                         // (an account snapshot can show the smaller position first). Placed again
                         // at once it would close its share a second time.

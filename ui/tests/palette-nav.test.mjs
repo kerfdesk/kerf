@@ -9,6 +9,7 @@ import { arrange, buildCommands, LEAD_SCORE, marketEntries, score } from "../src
 import { SETUP_TABS } from "../src/setupSearch.ts";
 import { DEFAULT_TILT_CONFIG, tiltToggle } from "../src/tilt.ts";
 import { TOXICITY_TAG } from "../src/toxicity.ts";
+import { allowed, modeLine, slownessNode } from "./timed.mjs";
 
 const NOW = 1_795_800_000_000;
 
@@ -126,20 +127,23 @@ test("a lead is a plain tier of its own: above every prefix, under an exact symb
   assert.ok(score({ label: "LIVEX", group: "Markets" }, "live") < LEAD_SCORE, "a market's symbol start is under a lead");
 });
 
-test("Unlock Live Mode while the mainnet lock is closed opens Setup the way the top bar's LIVE does; with the lock open it is Go LIVE (MAINNET) as before", () => {
+test("Unlock Live Mode while the mainnet lock is closed opens the last step of Connect Wallet the way the top bar's LIVE does; with the lock open it is Go LIVE (MAINNET) as before", () => {
   const { entries, calls } = build();
   const row = byId(entries, "go-live");
   assert.equal(row.label, "Unlock Live Mode");
   assert.equal(row.tone, "ask");
   assert.equal(row.disabled, undefined, "the way in is always open: Setup says what is missing");
-  assert.match(row.hint, /^opens the unlock dialog in Setup · asks first$/);
+  assert.match(row.hint, /^opens the last check in Connect Wallet · asks first$/);
   row.run();
-  assert.deepEqual(calls, [["unlockLive"]], "one action: the page decides between the unlock dialog and the step that needs something, and never unlocks by itself");
+  assert.deepEqual(calls, [["unlockLive"]], "one action: the page decides between the last step of Connect Wallet and the step that needs something, and never unlocks by itself");
   assert.equal(byId(entries, "go-live").group, "Desk");
-  // an account or an agent is missing: Setup opens on the step that needs it, and the row says so instead of promising a dialog
+  // an account or an agent is missing: Setup opens on the step that needs it, and the row says so instead of promising the last check
   const missing = byId(build({ goLive: { ready: true, why: null, network: "mainnet", mainnetLocked: true, unlock: "setup" } }).entries, "go-live");
   assert.equal(missing.label, "Unlock Live Mode");
   assert.equal(missing.hint, "opens Setup on the step that is missing");
+  // the wallet or the trading agent is missing: the Connect Wallet wizard, the door the top bar's LIVE goes through
+  const walk = byId(build({ goLive: { ready: true, why: null, network: "mainnet", mainnetLocked: true, unlock: "wizard" } }).entries, "go-live");
+  assert.equal(walk.hint, "opens Connect Wallet on the step that is missing");
   // the lock is open: the page's own question, as today; the words of a blocker when something else is missing
   const open = build({ goLive: { ready: true, why: null, network: "mainnet", mainnetLocked: false } });
   assert.equal(byId(open.entries, "go-live").label, "Go LIVE (MAINNET)");
@@ -306,7 +310,10 @@ test("a row that cannot run is listed with its reason, and arrange keeps it in p
   assert.ok(arrange(entries, "", []).some((entry) => entry.id === "order:maker:buy"), "listed while it is off");
 });
 
-test("the search over every command and 700 markets fits a frame, from the first keystroke", () => {
+test("the search over every command and 700 markets fits a frame, from the first keystroke", (t) => {
+  // the limits (50, 8 and 8 ms) are held as they stand on the gate machine (KERF_TIMED_TESTS=1) and times the slowness of this machine anywhere
+  // else (a fixed probe in this process, before and after; timed.mjs)
+  const slowBefore = slownessNode();
   const { entries } = build();
   const rows = marketEntries(markets(700), async () => {});
   const all = [...entries, ...rows];
@@ -321,7 +328,8 @@ test("the search over every command and 700 markets fits a frame, from the first
     firstKey.push(performance.now() - started);
   }
   // a generous bound (a frame is 16.7 ms): the keystroke after it is a fraction of it, this one has to be well inside it
-  for (const ms of firstKey) assert.ok(ms < 50, `the first keystroke over ${all.length} rows took ${ms.toFixed(1)} ms`);
+  const slow = Math.max(slowBefore, slownessNode());
+  for (const ms of firstKey) assert.ok(ms < allowed(50, slow), `the first keystroke over ${all.length} rows took ${ms.toFixed(1)} ms (${modeLine(slow)})`);
   for (const query of queries) arrange(all, query, []);
   const started = performance.now();
   let rounds = 0;
@@ -332,9 +340,11 @@ test("the search over every command and 700 markets fits a frame, from the first
     }
   }
   const each = (performance.now() - started) / rounds;
-  assert.ok(each < 8, `a keystroke over ${all.length} rows took ${each.toFixed(2)} ms: it has to fit a frame (16 ms) with room for the page`);
+  const slowNow = Math.max(slow, slownessNode());
+  t.diagnostic(`first keystroke ${firstKey.map((ms) => ms.toFixed(1)).join(", ")} ms, ${each.toFixed(2)} ms a keystroke (${modeLine(slowNow)})`);
+  assert.ok(each < allowed(8, slowNow), `a keystroke over ${all.length} rows took ${each.toFixed(2)} ms: it has to fit a frame (16 ms) with room for the page`);
   // nothing typed lists every command, and the browse list is as cheap
   const browse = performance.now();
   for (let i = 0; i < 20; i += 1) arrange(all, "", ["tab:radar"]);
-  assert.ok((performance.now() - browse) / 20 < 8, "the list nothing typed shows");
+  assert.ok((performance.now() - browse) / 20 < allowed(8, slowNow), "the list nothing typed shows");
 });

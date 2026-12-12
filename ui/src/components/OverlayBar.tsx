@@ -3,7 +3,7 @@
 // pressed, with a small popover for its threshold (a caret that appears once it is on). The Panes group has the two sub-panes
 // (CVD, OI + Funding) and the Auto Key Levels, one click each. The choices are kept in this browser (src/chartOverlayStore.ts).
 
-import { useMemo, useState, type ReactNode } from "react";
+import { useEffect, useMemo, useState, type ReactNode } from "react";
 import { toggleStudy, useAnalysisChoice } from "../analysisState";
 import { LIMITS, OVERLAY_INFO, type OverlayId } from "../chartOverlays";
 import { setOverlay, toggleOverlay, useOverlays } from "../chartOverlayStore";
@@ -13,8 +13,12 @@ import { cx } from "../format";
 import { useKeyTip } from "../hotkeyBindings";
 import { useReferenceFeeds } from "../referenceFeeds";
 import { useStore } from "../store";
+import { toast } from "../toast";
+import { useTopTradersView } from "../topTradersCell";
+import { ensureTopTraders } from "../topTradersStore";
 import { AmountField, ChartPopover } from "./ChartPopover";
 import { ReferenceConsent } from "./setup/ReferenceConsent";
+import { TopTradersConsent } from "./setup/TopTradersConsent";
 
 const WALL_HELP = "Large resting limit orders of the live order book, as heat bands over the candles. A wall that stays leaves its band behind while this chart is open.";
 
@@ -27,13 +31,13 @@ function OverlayToggle(props: { id: OverlayId; on: boolean; popover?: (close: ()
   const caret = props.on && props.popover !== undefined;
   const close = () => setOpen(false);
   return (
-    <span className="seg-group grid-flow-col" data-overlay-toggle={id}>
+    <span className="seg-group seg-group-sm grid-flow-col" data-overlay-toggle={id}>
       <button
         ref={caret ? undefined : setAnchor}
         type="button"
         title={info.title}
         aria-pressed={props.on}
-        className={cx("seg px-1.5 py-0.5", props.on && "seg-on")}
+        className={cx("seg px-1.5", props.on && "seg-on")}
         onClick={() => {
           if (props.onPress) props.onPress();
           else toggleOverlay(id);
@@ -43,7 +47,7 @@ function OverlayToggle(props: { id: OverlayId; on: boolean; popover?: (close: ()
         {info.label}
       </button>
       {caret && (
-        <button ref={setAnchor} type="button" aria-haspopup="dialog" aria-expanded={open} title={`${info.label}: threshold`} data-overlay-caret={id} className={cx("seg px-1 py-0.5", open && "seg-on")} onClick={() => setOpen((was) => !was)}>
+        <button ref={setAnchor} type="button" aria-haspopup="dialog" aria-expanded={open} title={`${info.label}: threshold`} data-overlay-caret={id} className={cx("seg px-1", open && "seg-on")} onClick={() => setOpen((was) => !was)}>
           ▾
         </button>
       )}
@@ -70,14 +74,14 @@ function WallsPopover() {
   return (
     <div className="space-y-2" data-overlay-popover="walls">
       <Heading help={WALL_HELP}>Walls</Heading>
-      <span className="seg-group grid-flow-col" role="group" aria-label="How a wall is told">
+      <span className="seg-group seg-group-sm grid-flow-col" role="group" aria-label="How a wall is told">
         {(
           [
             ["median", "× median level", "a level at least this many times the median level of the book: it scales from a thin market to a deep one"],
             ["usd", "$ size", "a level of at least this many dollars"],
           ] as const
         ).map(([mode, label, title]) => (
-          <button key={mode} type="button" title={title} aria-pressed={walls.mode === mode} className={cx("seg px-1.5 py-0.5", walls.mode === mode && "seg-on")} onClick={() => setOverlay("walls", { mode })}>
+          <button key={mode} type="button" title={title} aria-pressed={walls.mode === mode} className={cx("seg px-1.5", walls.mode === mode && "seg-on")} onClick={() => setOverlay("walls", { mode })}>
             {label}
           </button>
         ))}
@@ -118,9 +122,9 @@ function GhostPopover() {
   return (
     <div className="space-y-2" data-overlay-popover="ghost">
       <Heading help="A thin dashed line of another venue's price over the candles, with its gap to Hyperliquid in bps. Prices only; nothing is sent there.">Ghost line</Heading>
-      <span className="seg-group grid-flow-col" role="group" aria-label="Venue">
+      <span className="seg-group seg-group-sm grid-flow-col" role="group" aria-label="Venue">
         {(["auto", "binance", "coinbase"] as const).map((venue) => (
-          <button key={venue} type="button" aria-pressed={ghost.venue === venue} className={cx("seg px-1.5 py-0.5 capitalize", ghost.venue === venue && "seg-on")} title={venue === "auto" ? "Binance, then Coinbase where it has no price" : `only ${venue}`} onClick={() => setOverlay("ghost", { venue })}>
+          <button key={venue} type="button" aria-pressed={ghost.venue === venue} className={cx("seg px-1.5 capitalize", ghost.venue === venue && "seg-on")} title={venue === "auto" ? "Binance, then Coinbase where it has no price" : `only ${venue}`} onClick={() => setOverlay("ghost", { venue })}>
             {venue}
           </button>
         ))}
@@ -129,7 +133,7 @@ function GhostPopover() {
   );
 }
 
-/** The five overlays of the toolbar. */
+/** The overlays of the toolbar. */
 export function OverlayControls() {
   const settings = useOverlays();
   const feeds = useReferenceFeeds();
@@ -138,6 +142,12 @@ export function OverlayControls() {
   const feedsOff = feeds ? !feeds.enabled : referenceAllowed === false;
   const [consent, setConsent] = useState(false);
   const [ghostAnchor, setGhostAnchor] = useState<HTMLElement | null>(null);
+  // Top traders is opt-in like the feeds: with it off the first press asks (the dialog names the host), and the lines appear once it is on; on testnet it says it is not there
+  const top = useTopTradersView();
+  const testnet = useStore((s) => s.hello?.network === "testnet");
+  const [topConsent, setTopConsent] = useState(false);
+  // whether it is on is the desk's to say (a request to the desk, once; the push keeps it)
+  useEffect(() => ensureTopTraders(), []);
   return (
     <span className="flex items-center gap-1.5" data-overlay-group data-tools-once>
       <span className="label" title="What only a live desk can draw on the chart: the order book, the accounts X-Ray reads, another venue's price and your own fills. All off until you switch one on.">
@@ -156,6 +166,24 @@ export function OverlayControls() {
       </span>
       <OverlayToggle id="bubbles" on={settings.bubbles.on} popover={() => <BubblesPopover />} />
       <OverlayToggle id="fills" on={settings.fills.on} />
+      <OverlayToggle
+        id="top"
+        on={settings.top.on}
+        onPress={() => {
+          if (settings.top.on) toggleOverlay("top");
+          else if (testnet) toast("Top traders follows Hyperliquid's mainnet leaderboard; this desk is on testnet.", "warn");
+          else if (!top || top.state === "off") setTopConsent(true);
+          else toggleOverlay("top", true);
+        }}
+      />
+      <TopTradersConsent
+        open={topConsent}
+        onClose={() => setTopConsent(false)}
+        onEnabled={() => {
+          toggleOverlay("top", true);
+          setTopConsent(false);
+        }}
+      />
       {consent && ghostAnchor && (
         <ConsentPopover
           anchor={ghostAnchor}
@@ -202,14 +230,14 @@ export function PaneControls() {
       <span className="label" title="Panes under the candles that share their time axis and crosshair, and the key levels over them.">
         Panes
       </span>
-      <span className="seg-group grid-flow-col">
-        <button type="button" title="CVD: the cumulative delta (aggressive buying minus selling) in a pane under the candles, from the desk's recording of trades only" aria-pressed={cvd} data-pane-toggle="cvd" className={cx("seg px-1.5 py-0.5", cvd && "seg-on")} onClick={toggleCvd}>
+      <span className="seg-group seg-group-sm grid-flow-col">
+        <button type="button" title="CVD: the cumulative delta (aggressive buying minus selling) in a pane under the candles, from the desk's recording of trades only" aria-pressed={cvd} data-pane-toggle="cvd" className={cx("seg px-1.5", cvd && "seg-on")} onClick={toggleCvd}>
           CVD
         </button>
-        <button type="button" title="OI + Funding: open interest and the funding rate in one pane under the candles" aria-pressed={analysis.oifund} data-pane-toggle="oifund" className={cx("seg px-1.5 py-0.5", analysis.oifund && "seg-on")} onClick={() => toggleStudy("oifund")}>
+        <button type="button" title="OI + Funding: open interest and the funding rate in one pane under the candles" aria-pressed={analysis.oifund} data-pane-toggle="oifund" className={cx("seg px-1.5", analysis.oifund && "seg-on")} onClick={() => toggleStudy("oifund")}>
           OI + Funding
         </button>
-        <button type="button" title={`${OVERLAY_INFO.levels.title}${levelsKey}`} aria-pressed={settings.levels.on} data-pane-toggle="levels" className={cx("seg px-1.5 py-0.5", settings.levels.on && "seg-on")} onClick={() => toggleOverlay("levels")}>
+        <button type="button" title={`${OVERLAY_INFO.levels.title}${levelsKey}`} aria-pressed={settings.levels.on} data-pane-toggle="levels" className={cx("seg px-1.5", settings.levels.on && "seg-on")} onClick={() => toggleOverlay("levels")}>
           Levels
         </button>
       </span>

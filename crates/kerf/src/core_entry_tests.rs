@@ -1691,12 +1691,203 @@ fn entry_and_trail_share_one_file() {
     let _ = std::fs::remove_dir_all(dir);
 }
 
+/// What the fuzzer found with seed 0xf1bbcdcb1829be45 (20,000 steps): a long entry with a stop and
+/// a bigger short entry fire on the same reading, so the position nets through zero before the
+/// long's fill is told to its stop. The stop is refused as it would increase a short, and the
+/// bracket - as designed - finds nothing on its side to protect. A third entry then buys the
+/// position back to the long side, and it asked for no stop. Nothing is missing: the long
+/// position that is there belongs to the order that opened it. The fuzzer's check once took it for
+/// the first entry's, whose fills the others had netted away.
+#[test]
+fn a_stop_is_not_owed_for_fills_that_other_orders_netted_away() {
+    fuzz_tests::keep_fills(true);
+    let (mut core, mut rx, coin) = desk();
+    let mut long = params(&coin, true, 10.05);
+    long.exchange_stop = stop_pct(2.0);
+    let mut short = params(&coin, false, 10.056);
+    short.cross = Some(Cross::Up);
+    short.usd = Some(300.0);
+    short.cap_bps = Some(80.0);
+    let mut buy_back = params(&coin, true, 10.2);
+    buy_back.usd = Some(600.0);
+    buy_back.cap_bps = Some(80.0);
+    let (long, short, buy_back) = (
+        arm(&mut core, long),
+        arm(&mut core, short),
+        arm(&mut core, buy_back),
+    );
+    let mut watch = Watch::default();
+    // the long fires and fills first; the short fires before anything is told of the long's fill
+    book(&mut core, &coin, 10.04);
+    cross(&mut core, &coin, 10.052);
+    cross(&mut core, &coin, 10.06);
+    pump_watching(&mut core, &mut rx, &mut watch);
+    assert_eq!(
+        state(&core, long),
+        EntryState::Filled,
+        "{}",
+        reason(&core, long)
+    );
+    assert_eq!(
+        state(&core, short),
+        EntryState::Filled,
+        "{}",
+        reason(&core, short)
+    );
+    assert!(
+        core.paper.position(&coin) < Decimal::ZERO,
+        "the short was the bigger: {}",
+        core.paper.position(&coin)
+    );
+    // the stop was refused as it would increase a short and was let go: nothing on its side
+    assert!(!core.brackets[&long].is_active());
+    assert_eq!(core.paper.triggers().count(), 0);
+    assert!(core
+        .exec_log
+        .iter()
+        .any(|e| e.owner == Owner::Bracket(long).label()
+            && e.kind == "stop"
+            && e.detail.contains("closed meanwhile")));
+    // the third entry takes the position back to the long side, without a stop of its own
+    book(&mut core, &coin, 10.19);
+    cross(&mut core, &coin, 10.21);
+    pump_watching(&mut core, &mut rx, &mut watch);
+    assert_eq!(
+        state(&core, buy_back),
+        EntryState::Filled,
+        "{}",
+        reason(&core, buy_back)
+    );
+    assert!(core.paper.position(&coin) > Decimal::ZERO);
+    assert_eq!(
+        core.paper.triggers().count(),
+        0,
+        "nobody asked for a stop here"
+    );
+    assert_eq!(watch.tape.position(&coin), core.paper.position(&coin));
+    // the position is the third entry's; the first entry's long was netted away
+    assert!(!watch.tape.holds(&coin, long));
+    assert!(watch.tape.holds(&coin, buy_back));
+    for id in [long, short, buy_back] {
+        assert!(
+            !stop_missing(&core, &watch.tape, &core.entries.map[&id]),
+            "entry#{id}"
+        );
+    }
+
+    // the check still bites: a position an entry built, with its stop gone and nobody told
+    let (mut core, mut rx, coin) = desk();
+    let mut request = params(&coin, true, 10.05);
+    request.exchange_stop = stop_pct(2.0);
+    let id = arm(&mut core, request);
+    let mut watch = Watch::default();
+    book(&mut core, &coin, 10.04);
+    cross(&mut core, &coin, 10.06);
+    pump_watching(&mut core, &mut rx, &mut watch);
+    assert_eq!(
+        state(&core, id),
+        EntryState::Filled,
+        "{}",
+        reason(&core, id)
+    );
+    assert_eq!(stops_of(&core, &coin, Tpsl::Sl).len(), 1);
+    assert!(!stop_missing(&core, &watch.tape, &core.entries.map[&id]));
+    core.brackets.remove(&id);
+    core.alerts.clear();
+    assert!(stop_missing(&core, &watch.tape, &core.entries.map[&id]));
+    fuzz_tests::keep_fills(false);
+}
+
+/// Which fills make up the position a market holds now, in the order the paper exchange made them
+/// (the core is told of some at once and of others through its queue, so its own books say nothing
+/// of the order; the trade ids do, and `fuzz_tests::take_fills` has them). Positions net: a fill
+/// against the position takes from it, and one that crosses zero opens a new position on the
+/// other side. A stop protects the position its entry built (the bracket cancels itself once the
+/// position is gone or flipped), so an entry is owed a stop only while its latest fill belongs to
+/// the position as it stands: not when other orders took it to the other side and back.
+#[derive(Default)]
+struct Tape {
+    net: HashMap<String, Decimal>,
+    /// the fill that began the position's current stretch on its side (a fill from flat, or across
+    /// zero), by its number
+    since: HashMap<String, u64>,
+    /// the latest fill of each entry's own order
+    latest: HashMap<u32, u64>,
+    count: u64,
+}
+
+impl Tape {
+    fn note(&mut self, coin: &str, entry: Option<u32>, signed: Decimal) {
+        let side = |d: Decimal| (d > Decimal::ZERO) as i8 - (d < Decimal::ZERO) as i8;
+        self.count += 1;
+        let net = self.net.entry(coin.to_string()).or_default();
+        let before = side(*net);
+        *net += signed;
+        if side(*net) != before {
+            self.since.insert(coin.to_string(), self.count);
+        }
+        if let Some(id) = entry {
+            self.latest.insert(id, self.count);
+        }
+    }
+
+    /// Takes in the fills the core has been given since the last call.
+    fn absorb(&mut self, core: &Core) {
+        for fill in fuzz_tests::take_fills() {
+            // an entry's own order, not the exchange stop that carries its id
+            let own = fill
+                .cloid
+                .as_ref()
+                .and_then(parse_cloid)
+                .filter(|(_, leg, _)| *leg != bracket::LEG_SL && *leg != bracket::LEG_TP)
+                .map(|(id, _, _)| id)
+                .filter(|id| core.entries.map.contains_key(id));
+            let signed = if fill.is_buy { fill.sz } else { -fill.sz };
+            self.note(&fill.coin, own, signed);
+        }
+    }
+
+    fn position(&self, coin: &str) -> Decimal {
+        self.net.get(coin).copied().unwrap_or_default()
+    }
+
+    /// Whether the entry's latest fill is part of the position `coin` holds now. A fill the tape
+    /// has not seen counts as part of it: the check is then made rather than skipped.
+    fn holds(&self, coin: &str, entry: u32) -> bool {
+        match (self.latest.get(&entry), self.since.get(coin)) {
+            (Some(fill), Some(since)) => fill >= since,
+            _ => true,
+        }
+    }
+}
+
+/// A filled entry with a stop leaves no open position on its side without a managed stop (armed or
+/// being armed), unless the user has been told why. One net position per market: a buy that only
+/// reduced a short opened nothing to protect, and one whose fills other orders netted away - to
+/// the other side of zero, and back with orders of their own - owns nothing of the position that
+/// is there now (`Tape`).
+fn stop_missing(core: &Core, tape: &Tape, entry: &BreakoutEntry) -> bool {
+    if entry.config().bracket.is_none() || entry.filled().is_zero() {
+        return false;
+    }
+    let position = core.paper.position(entry.coin());
+    let on_its_side = !position.is_zero() && (position > Decimal::ZERO) == entry.config().is_buy;
+    let owed = on_its_side && tape.holds(entry.coin(), entry.id());
+    owed && !(core
+        .brackets
+        .values()
+        .any(|b| b.coin() == entry.coin() && b.is_active() && b.is_long() == entry.config().is_buy)
+        || core.alerts.iter().any(|a| a.message.contains("stop"))
+        || core.flatten.is_some())
+}
+
 /// What a randomized run watches on the wire: every order of an entry and every fill of one.
 #[derive(Default)]
 struct Watch {
     orders: HashMap<u32, u32>,
     fills: u64,
     problems: Vec<String>,
+    tape: Tape,
 }
 
 fn pump_watching(core: &mut Core, rx: &mut mpsc::UnboundedReceiver<CoreMsg>, watch: &mut Watch) {
@@ -1738,14 +1929,17 @@ fn pump_watching(core: &mut Core, rx: &mut mpsc::UnboundedReceiver<CoreMsg>, wat
         }
         core.handle(message);
     }
+    watch.tape.absorb(core);
 }
 
 /// Random sessions on the paper core: entries of every kind on three markets whose marks and
 /// books wander through the levels, with single-tick spikes, stale stretches, reconnects, guard
 /// trips, user cancels, the kill switches, a lapsed dead man's switch and restarts on the same
 /// standing file, sleeps and clock changes. `KERF_FUZZ_SEEDS` runs more seeds,
-/// `KERF_FUZZ_STEPS` longer ones, `KERF_FUZZ_SEED=<hex>` the one a failure names. The sessions
-/// run on the wall clock, so a replay takes the same steps but may time out at other moments.
+/// `KERF_FUZZ_STEPS` longer ones, `KERF_FUZZ_SEED=<hex>` the one a failure names and
+/// `KERF_FUZZ_FIRST=<n>` starts a long run at its n-th seed (to split it over processes). The
+/// sessions run on the wall clock, so a replay takes the same steps but may time out at other
+/// moments.
 #[test]
 fn random_entry_sessions_keep_their_invariants() {
     let seeds: u64 = std::env::var("KERF_FUZZ_SEEDS")
@@ -1756,12 +1950,16 @@ fn random_entry_sessions_keep_their_invariants() {
         .ok()
         .and_then(|v| v.parse().ok())
         .unwrap_or(6_000);
+    let first: u64 = std::env::var("KERF_FUZZ_FIRST")
+        .ok()
+        .and_then(|v| v.parse().ok())
+        .unwrap_or(0);
     let only = std::env::var("KERF_FUZZ_SEED")
         .ok()
         .and_then(|v| u64::from_str_radix(v.trim_start_matches("0x"), 16).ok());
     let seeds: Vec<u64> = match only {
         Some(seed) => vec![seed],
-        None => (0..seeds)
+        None => (first..first + seeds)
             .map(|n| 0xE27A_5EED ^ n.wrapping_mul(0x9E37_79B9_7F4A_7C15))
             .collect(),
     };
@@ -1804,6 +2002,7 @@ fn entry_session(seed: u64, steps: u64) -> (u64, u64, u64) {
         (core, rx)
     };
     let (mut core, mut rx) = open(&path);
+    fuzz_tests::keep_fills(true);
     let coins: Vec<String> = core.universe.markets[..3]
         .iter()
         .map(|m| m.coin.clone())
@@ -1948,6 +2147,8 @@ fn entry_session(seed: u64, steps: u64) -> (u64, u64, u64) {
                     .count();
                 orders_before_restart += watch.orders.values().map(|n| u64::from(*n)).sum::<u64>();
                 watch.orders.clear();
+                // the paper exchange of the new session starts empty
+                watch.tape = Tape::default();
                 finished_unfired.clear();
                 let waiting_before = core.entries.map.values().filter(|e| e.is_waiting()).count();
                 // exchange triggers on the paper exchange: they come back canceled, never placed again
@@ -2051,21 +2252,15 @@ fn entry_session(seed: u64, steps: u64) -> (u64, u64, u64) {
             if entry.filled() > entry.config().total_sz {
                 fail(format!("step {step}: entry#{id} filled more than its size"));
             }
-            // A filled entry with a stop leaves no open position on its side without a managed
-            // stop (armed or being armed), unless the user has been told why. One net position
-            // per market: a buy that only reduced a short opened nothing to protect.
             let position = core.paper.position(entry.coin());
-            let on_its_side =
-                !position.is_zero() && (position > Decimal::ZERO) == entry.config().is_buy;
-            let protected = !on_its_side
-                || core.brackets.values().any(|b| {
-                    b.coin() == entry.coin()
-                        && b.is_active()
-                        && b.is_long() == entry.config().is_buy
-                })
-                || core.alerts.iter().any(|a| a.message.contains("stop"))
-                || core.flatten.is_some();
-            if entry.config().bracket.is_some() && !entry.filled().is_zero() && !protected {
+            if watch.tape.position(entry.coin()) != position {
+                fail(format!(
+                    "step {step}: the fuzzer's tape holds {} {}, the paper exchange {position}",
+                    watch.tape.position(entry.coin()),
+                    entry.coin()
+                ));
+            }
+            if stop_missing(&core, &watch.tape, entry) {
                 fail(format!(
                     "step {step}: entry#{id} filled {} with a stop configured, and no stop is managed for it",
                     entry.filled()
@@ -2081,6 +2276,7 @@ fn entry_session(seed: u64, steps: u64) -> (u64, u64, u64) {
             ));
         }
     }
+    fuzz_tests::keep_fills(false);
     let orders = orders_before_restart + watch.orders.values().map(|n| u64::from(*n)).sum::<u64>();
     let _ = std::fs::remove_dir_all(dir);
     (armed, orders, watch.fills)

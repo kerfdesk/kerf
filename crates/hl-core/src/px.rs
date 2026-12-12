@@ -157,8 +157,16 @@ pub fn wire(value: Decimal) -> String {
     value.to_string()
 }
 
+/// Not a number, infinity and a value beyond the decimal range all read as ZERO here, so a zero
+/// is how a missing or broken price reaches an order.
 pub fn from_f64(value: f64) -> Decimal {
     Decimal::from_f64(value).unwrap_or(Decimal::ZERO)
+}
+
+/// Whether a number can be an order's price or size: above zero. The one definition the desk's
+/// order check and the signer's last check both use ([`crate::actions::Action::bad_number`]).
+pub fn positive(value: Decimal) -> bool {
+    value > Decimal::ZERO
 }
 
 pub fn to_f64(value: Decimal) -> f64 {
@@ -468,5 +476,321 @@ mod tests {
         assert_eq!(wire(d("0.014700")), "0.0147");
         assert_eq!(wire(d("0")), "0");
         assert_eq!(wire(d("0.00001")), "0.00001");
+    }
+
+    /// Hyperliquid's documentation (tick and lot size, signing): trailing zeros are removed from
+    /// a number before it is signed, so `"141.640"` and `"141.64"` are two different actions.
+    /// What the wire carries for every way a price or a size comes about, one line each: the value
+    /// (as text, as an exponent, as the float it was computed from, as the result of a rounding),
+    /// and the text.
+    #[test]
+    fn wire_table_of_edge_cases() {
+        let fixed = |text: &str| d(text);
+        let sci = |text: &str| Decimal::from_scientific(text).unwrap();
+        let table: Vec<(&str, Decimal, &str)> = vec![
+            // trailing zeros
+            ("trailing zero", fixed("1.50"), "1.5"),
+            ("a whole number with .0", fixed("100.0"), "100"),
+            ("many trailing zeros", fixed("0.1000"), "0.1"),
+            (
+                "zeros after the point of a large number",
+                fixed("12345.000"),
+                "12345",
+            ),
+            (
+                "eight decimals, six of them zeros",
+                fixed("0.50000000"),
+                "0.5",
+            ),
+            ("zeros inside stay", fixed("100.001"), "100.001"),
+            (
+                "zeros before the last digit stay",
+                fixed("0.00100001"),
+                "0.00100001",
+            ),
+            // leading zeros
+            ("a leading zero in the text", fixed("007.5"), "7.5"),
+            ("two leading zeros", fixed("00.25"), "0.25"),
+            ("the zero before the point is kept", fixed("0.5"), "0.5"),
+            ("only zeros", fixed("000"), "0"),
+            // zero, however it comes about
+            ("zero", fixed("0"), "0"),
+            ("zero with decimals", fixed("0.00000000"), "0"),
+            ("negative zero", fixed("-0"), "0"),
+            ("negative zero with decimals", fixed("-0.0"), "0"),
+            ("zero of scale 8", Decimal::new(0, 8), "0"),
+            (
+                "a negative number times zero",
+                fixed("-1.5") * Decimal::ZERO,
+                "0",
+            ),
+            (
+                "a difference that is zero",
+                fixed("0.25") - fixed("0.25"),
+                "0",
+            ),
+            ("a negated zero", -Decimal::ZERO, "0"),
+            (
+                "an amount rounded down to nothing",
+                round_sz(fixed("0.0004"), 3),
+                "0",
+            ),
+            // tiny sizes and prices
+            ("1e-8 as text", fixed("0.00000001"), "0.00000001"),
+            ("1e-8 as an exponent", sci("1e-8"), "0.00000001"),
+            ("1e-8 as a float", from_f64(1e-8), "0.00000001"),
+            (
+                "1e-8 with a trailing zero",
+                fixed("0.000000010"),
+                "0.00000001",
+            ),
+            ("1.5e-7 as an exponent", sci("1.5e-7"), "0.00000015"),
+            ("1e-6 padded", fixed("0.00000100"), "0.000001"),
+            (
+                "the smallest decimal there is",
+                Decimal::new(1, 28),
+                "0.0000000000000000000000000001",
+            ),
+            // eight decimals
+            ("eight decimals", fixed("0.12345678"), "0.12345678"),
+            (
+                "eight decimals padded to ten",
+                fixed("0.1234567800"),
+                "0.12345678",
+            ),
+            (
+                "a large number with eight decimals",
+                fixed("12345.67890000"),
+                "12345.6789",
+            ),
+            // prices above 100,000 dollars
+            ("six digits", fixed("100000"), "100000"),
+            ("six digits with .0", fixed("100000.0"), "100000"),
+            ("six digits", fixed("123456"), "123456"),
+            (
+                "seven digits with decimals of zeros",
+                fixed("1000000.00"),
+                "1000000",
+            ),
+            ("seven digits with a half", fixed("9999999.5"), "9999999.5"),
+            ("a BTC price as a float", from_f64(104_250.0), "104250"),
+            (
+                "a rounded BTC price",
+                round_px(fixed("104250.46"), 5, Round::Nearest),
+                "104250",
+            ),
+            // integers that arrive with a .0
+            ("65000.0", fixed("65000.0"), "65000"),
+            ("100.0 as a float", from_f64(100.0), "100"),
+            ("a size of one with decimals", fixed("1.000"), "1"),
+            // five significant figures, perps and HIP-3: what the rounding leaves
+            (
+                "NVDA down",
+                round_px(fixed("141.6449"), 3, Round::Down),
+                "141.64",
+            ),
+            (
+                "NVDA up",
+                round_px(fixed("141.6401"), 3, Round::Up),
+                "141.65",
+            ),
+            (
+                "NVDA at the half",
+                round_px(fixed("141.645"), 3, Round::Nearest),
+                "141.65",
+            ),
+            (
+                "NVDA across the decade",
+                round_px(fixed("99.9999"), 3, Round::Nearest),
+                "100",
+            ),
+            (
+                "NVDA under 100 has a finer tick",
+                round_px(fixed("99.12345"), 3, Round::Down),
+                "99.123",
+            ),
+            (
+                "BTC at five figures",
+                round_px(fixed("61709.46"), 5, Round::Nearest),
+                "61709",
+            ),
+            (
+                "BTC at four figures and a decimal",
+                round_px(fixed("9500.55"), 5, Round::Down),
+                "9500.5",
+            ),
+            (
+                "a six-decimal perp price",
+                round_px(fixed("0.00123456"), 0, Round::Nearest),
+                "0.001235",
+            ),
+            (
+                "XYZ100 (szDecimals 4)",
+                round_px(fixed("26357.4"), 4, Round::Nearest),
+                "26357",
+            ),
+            (
+                "a perp with szDecimals 5 at 3.14159265",
+                round_px(fixed("3.14159265"), 5, Round::Down),
+                "3.1",
+            ),
+            // spot prices: up to 8 - szDecimals decimals, five significant figures
+            (
+                "spot szDecimals 0, 8 decimals",
+                round_px(fixed("0.00001234567"), Grid::spot(0), Round::Nearest),
+                "0.00001235",
+            ),
+            (
+                "spot szDecimals 2, 6 decimals",
+                round_px(fixed("0.0123456"), Grid::spot(2), Round::Nearest),
+                "0.012346",
+            ),
+            (
+                "spot szDecimals 2 at 40.12349",
+                round_px(fixed("40.12349"), Grid::spot(2), Round::Down),
+                "40.123",
+            ),
+            (
+                "spot szDecimals 5 caps at 3 decimals",
+                round_px(fixed("0.1234"), Grid::spot(5), Round::Down),
+                "0.123",
+            ),
+            (
+                "spot at four figures",
+                round_px(fixed("1234.5678"), Grid::spot(2), Round::Nearest),
+                "1234.6",
+            ),
+            // sizes
+            ("a size on the lot", round_sz(fixed("7.0659"), 3), "7.065"),
+            ("a size of whole units", round_sz(fixed("12.99"), 0), "12"),
+            (
+                "a size that rounds to a whole number",
+                round_sz(fixed("10.0009"), 3),
+                "10",
+            ),
+            // values that come from a float
+            ("0.1 + 0.2", from_f64(0.1 + 0.2), "0.3"),
+            ("141.64", from_f64(141.64), "141.64"),
+            ("7.065", from_f64(7.065), "7.065"),
+            ("a long float", from_f64(123_456.789), "123456.789"),
+            ("one million", from_f64(1.0e6), "1000000"),
+            (
+                "1e21, a float that prints with an exponent",
+                from_f64(1.0e21),
+                "1000000000000000000000",
+            ),
+            ("not a number reads as zero", from_f64(f64::NAN), "0"),
+            ("infinity reads as zero", from_f64(f64::INFINITY), "0"),
+            (
+                "beyond the decimal range reads as zero",
+                from_f64(1.0e30),
+                "0",
+            ),
+            // the edges of the type
+            ("the largest", Decimal::MAX, "79228162514264337593543950335"),
+            (
+                "the smallest",
+                Decimal::MIN,
+                "-79228162514264337593543950335",
+            ),
+            ("a real negative keeps its sign", fixed("-0.50"), "-0.5"),
+        ];
+        for (what, value, wanted) in &table {
+            assert_eq!(&wire(*value), wanted, "{what}");
+        }
+    }
+
+    /// Whatever the mantissa and the scale, the text is the number, in the one canonical form: no
+    /// exponent, no sign unless negative, no trailing zero after a point, no point at the end, no
+    /// zero in front of a whole number, and reading it back gives the same value.
+    #[test]
+    fn wire_text_is_the_number_in_one_form() {
+        let mantissas = [
+            0i64,
+            1,
+            5,
+            10,
+            100,
+            15,
+            120,
+            1_000_000,
+            12_345_678,
+            100_000_000,
+            99_999_999_999,
+            i64::MAX / 7,
+            -1,
+            -120,
+            -12_345_678,
+        ];
+        for mantissa in mantissas {
+            for scale in 0..=28u32 {
+                let value = Decimal::new(mantissa, scale);
+                let text = wire(value);
+                assert!(!text.contains(['e', 'E', '+']), "{value}: {text}");
+                assert!(!text.ends_with('.'), "{value}: {text}");
+                assert!(
+                    !text.contains('.') || !text.ends_with('0'),
+                    "{value}: {text}"
+                );
+                assert_ne!(text, "-0", "{value}");
+                let digits = text.trim_start_matches('-');
+                assert!(
+                    digits == "0" || !digits.starts_with('0') || digits.starts_with("0."),
+                    "{text}"
+                );
+                assert_eq!(Decimal::from_str(&text).unwrap(), value, "{value}: {text}");
+                // written once, it stays written that way
+                assert_eq!(wire(Decimal::from_str(&text).unwrap()), text);
+            }
+        }
+    }
+
+    /// The signature covers the MessagePack bytes of the action: a price or a size written with a
+    /// trailing zero is another action. An order built from numbers with padding, from an exponent
+    /// or from a float is the same bytes as one built from the plain number.
+    #[test]
+    fn an_order_is_the_same_bytes_however_its_numbers_were_written() {
+        use crate::actions::{OrderWire, Tif};
+        let order = |px: Decimal, sz: Decimal| {
+            let wire = OrderWire::limit(110_002, true, px, sz, Tif::Alo, false, None);
+            (
+                rmp_serde::to_vec_named(&wire).unwrap(),
+                serde_json::to_string(&wire).unwrap(),
+            )
+        };
+        let plain = order(d("141.64"), d("7.065"));
+        assert!(
+            plain.1.contains(r#""p":"141.64","s":"7.065""#),
+            "{}",
+            plain.1
+        );
+        for (px, sz) in [
+            (d("141.640"), d("7.0650")),
+            (d("141.6400000"), d("7.065000")),
+            (from_f64(141.64), from_f64(7.065)),
+            (
+                Decimal::from_scientific("1.4164e2").unwrap(),
+                Decimal::from_scientific("7065e-3").unwrap(),
+            ),
+            (d("0141.64"), d("07.065")),
+        ] {
+            assert_eq!(order(px, sz), plain, "{px} {sz}");
+        }
+        // and a different number is a different order
+        assert_ne!(order(d("141.65"), d("7.065")), plain);
+        // the trailing zero the exchange would sign differently is what the old text had
+        let padded = OrderWire {
+            p: "141.640".into(),
+            ..OrderWire::limit(
+                110_002,
+                true,
+                d("141.64"),
+                d("7.065"),
+                Tif::Alo,
+                false,
+                None,
+            )
+        };
+        assert_ne!(rmp_serde::to_vec_named(&padded).unwrap(), plain.0);
     }
 }

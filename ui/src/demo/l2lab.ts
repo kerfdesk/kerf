@@ -251,7 +251,7 @@ export class SimL2Lab {
     const minutes = typeof body.minutes === "number" ? body.minutes : DEFAULT_MINUTES;
     if (!Number.isInteger(minutes) || minutes < 1 || minutes > MAX_MINUTES) this.host.refuse(`a recording is 1 to ${MAX_MINUTES} minutes`);
     const held = this.recs.reduce((sum, r) => sum + r.bytes, 0);
-    if (held >= FOLDER_CAP) this.host.refuse(`the folder of recordings holds ${Math.round(held / 1024 ** 2)} MB, at its cap of ${Math.round(FOLDER_CAP / 1024 ** 2)} MB: delete a recording first`);
+    if (held >= FOLDER_CAP) this.host.refuse(`the folder of recordings holds ${Math.round(held / 1024 ** 2)} MiB, at its cap of ${Math.round(FOLDER_CAP / 1024 ** 2)} MiB: delete a recording first`);
     const coin = typeof body.coin === "string" && body.coin.trim() ? body.coin.trim() : this.host.selected();
     const now = this.host.now();
     this.active = { coin, name: `${safe(coin)}-mainnet-${stamp(now)}.kl2`, start_ms: now, max_ms: minutes * 60_000 };

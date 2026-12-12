@@ -300,8 +300,9 @@ export interface RungRow {
 export interface RiskNumbers {
   size: string;
   notionalUsd: number;
-  marginUsd: number;
-  leverage: number;
+  /** null (with `leverage`) while the account's leverage on the market is unread */
+  marginUsd: number | null;
+  leverage: number | null;
   marginOk: boolean | null;
   /** what the stop loses with fees and the slippage of its exit, from the plan */
   maxLossUsd: number | null;
@@ -337,7 +338,7 @@ export function marginProblem(requiredUsd: number, freeUsd: number | null | unde
 export function planProblem(plan: Pick<OrderPlan, "size" | "notional_usd" | "margin_ok" | "required_margin_usd">, free?: number | null): string | null {
   if (!(Number(plan.size) > 0)) return "the plan sizes this box to nothing: raise the risk or tighten the stop";
   if (plan.notional_usd < MIN_ORDER_USD) return minOrderProblem();
-  if (plan.margin_ok === false) return marginProblem(plan.required_margin_usd, free);
+  if (plan.margin_ok === false && plan.required_margin_usd != null) return marginProblem(plan.required_margin_usd, free);
   return null;
 }
 

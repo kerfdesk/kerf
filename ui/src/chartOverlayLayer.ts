@@ -8,7 +8,7 @@
 import type { IChartApi, IPrimitivePaneRenderer, IPrimitivePaneView, ISeriesApi, ISeriesPrimitive, Logical, SeriesAttachedParameter, Time } from "lightweight-charts";
 import { timeToLogical } from "./chart";
 import { isCrashMode } from "./crashMode";
-import { BOTTOM_MARGIN, COLORS, FONT, READOUT_PX } from "./chartDesk";
+import { BOTTOM_MARGIN, COLORS, FONT, READOUT_PX, TAG_FONT } from "./chartDesk";
 import { logicalX } from "./chartFlow";
 import type { OverlayEngine } from "./chartOverlayData";
 import { bubbleLines, bubbleRadius, fillLines, markerAt, markoutLabel, markoutTone, placeMarkouts, type Bubble, type MarkoutBox, type OwnFill, type Rect } from "./chartMarkers";
@@ -16,21 +16,16 @@ import type { OverlaySettings } from "./chartOverlays";
 import { fmtClock, fmtFixed, pxDecimals } from "./format";
 import { ghostTag } from "./leadLag";
 import { wallAlpha } from "./liquidity";
+import { lineTip } from "./topTraders";
+import { theme } from "./theme/theme";
 import { RAIL_PRIO, liqUsd, pickRail, stackRows, type LiqTag } from "./whaleLiq";
 
 type Target = Parameters<IPrimitivePaneRenderer["draw"]>[0];
 
-const BID = "16,185,129";
-const ASK = "239,68,68";
-const GHOST = "#a9bcd6";
-const LEVEL_LOOK = {
-  pd: "#d4b06a",
-  poc: "#f1f5f9",
-  va: "#8aa4c8",
-  asia: "#7aa2cf",
-  london: "#8fc9b0",
-  ny: "#c08fc4",
-} as const;
+const bidRgb = () => theme.channels("bid");
+const askRgb = () => theme.channels("ask");
+const ghostColor = () => theme.color("ghost");
+const LEVEL_LOOK = theme.palette({ pd: "level-pd", poc: "fg", va: "level-va", asia: "series-blue", london: "series-sage", ny: "series-mauve" });
 const ROW = 14;
 /** A tag of the rail is drawn this tall inside its row of ROW px: two tags in neighbouring rows never touch. */
 export const RAIL_TAG_H = 12;
@@ -60,7 +55,7 @@ export function emptyOverlayPaint(): OverlayPaint {
 
 /** A tag of the right-hand rail: what it says, where its price is, and what it is for (a lower number wins the room when there is not enough). */
 interface RailItem {
-  kind: "ghost" | "liq" | "level" | "wall";
+  kind: "ghost" | "liq" | "level" | "wall" | "top";
   text: string;
   color: string;
   /** the price's row on the pane, and the row the tag stands on after the rail was laid out */
@@ -71,6 +66,8 @@ interface RailItem {
   x: number;
   /** a short stroke from the price to the tag when the tag had to move off it */
   side?: "long" | "short";
+  /** the words of the tooltip of a tag of Top traders (the line has them too) */
+  tip?: string[];
 }
 
 interface Band {
@@ -135,12 +132,14 @@ interface Geometry {
   tip: { lines: string[]; at: { x: number; y: number } } | null;
   /** the bubble or the fill the pointer is on */
   hot: string | null;
+  /** where each line of Top traders stands and what its tooltip says */
+  topTips: { y: number; lines: string[] }[];
   /** tags dropped for want of room, and levels off the scale */
   dropped: number;
   off: number;
 }
 
-const EMPTY: Geometry = { width: 0, priceH: 0, bands: [], boxes: [], lines: [], valueArea: null, ghost: null, ghostEnd: null, rail: [], gutter: [], bubbles: [], fills: [], markouts: [], names: [], tip: null, hot: null, dropped: 0, off: 0 };
+const EMPTY: Geometry = { width: 0, priceH: 0, bands: [], boxes: [], lines: [], valueArea: null, ghost: null, ghostEnd: null, rail: [], gutter: [], bubbles: [], fills: [], markouts: [], names: [], tip: null, hot: null, topTips: [], dropped: 0, off: 0 };
 
 let measuring: CanvasRenderingContext2D | null = null;
 
@@ -234,10 +233,10 @@ export class OverlayLayer implements ISeriesPrimitive<Time> {
       const x = logicalX(ts, logical);
       return x == null ? null : x - slot / 2;
     };
-    const geo: Geometry = { width, priceH, bands: [], boxes: [], lines: [], valueArea: null, ghost: null, ghostEnd: null, rail: [], gutter: [], bubbles: [], fills: [], markouts: [], names: [], tip: null, hot: null, dropped: 0, off: 0 };
+    const geo: Geometry = { width, priceH, bands: [], boxes: [], lines: [], valueArea: null, ghost: null, ghostEnd: null, rail: [], gutter: [], bubbles: [], fills: [], markouts: [], names: [], tip: null, hot: null, topTips: [], dropped: 0, off: 0 };
     const rail: RailItem[] = [];
-    const addRail = (kind: RailItem["kind"], text: string, color: string, y: number, prio: number, side?: "long" | "short") => {
-      rail.push({ kind, text, color, y, labelY: y, prio, w: widthOf(text) + 8, x: 0, side });
+    const addRail = (kind: RailItem["kind"], text: string, color: string, y: number, prio: number, side?: "long" | "short", tip?: string[]) => {
+      rail.push({ kind, text, color, y, labelY: y, prio, w: widthOf(text) + 8, x: 0, side, tip });
     };
 
     // the walls of the order book, as bands from the time each was first seen to the time it was last seen (live ones to now)
@@ -261,13 +260,13 @@ export class OverlayLayer implements ISeriesPrimitive<Time> {
           bottom = mid + MIN_BAND / 2;
         }
         if (bottom < 0 || top > priceH) continue;
-        geo.bands.push({ x0: Math.max(0, left), x1: Math.min(width, Math.max(right, left + 2)), top: Math.max(0, top), height: Math.min(priceH, bottom) - Math.max(0, top), rgb: run.side === "bid" ? BID : ASK, alpha: wallAlpha(run.live ? run.lastUsd : run.peakUsd, threshold), live: run.live });
+        geo.bands.push({ x0: Math.max(0, left), x1: Math.min(width, Math.max(right, left + 2)), top: Math.max(0, top), height: Math.min(priceH, bottom) - Math.max(0, top), rgb: run.side === "bid" ? bidRgb() : askRgb(), alpha: wallAlpha(run.live ? run.lastUsd : run.peakUsd, threshold), live: run.live });
         if (run.live) live.push({ px: run.px, usd: run.lastUsd, side: run.side, y: (top + bottom) / 2 });
       }
       live.sort((a, b) => b.usd - a.usd);
       // the biggest live wall leads the rail: when the pane has fewer rows than tags it is the lesser tags that go
       live.slice(0, 3).forEach((wall, i) => {
-        if (wall.y >= 0 && wall.y <= priceH) addRail("wall", `wall ${liqUsd(wall.usd)}`, wall.side === "bid" ? "#5fd0a6" : "#f08a8a", wall.y, i === 0 ? RAIL_PRIO.leadWall : RAIL_PRIO.wall);
+        if (wall.y >= 0 && wall.y <= priceH) addRail("wall", `wall ${liqUsd(wall.usd)}`, wall.side === "bid" ? theme.color("gain-soft") : theme.color("loss-soft"), wall.y, i === 0 ? RAIL_PRIO.leadWall : RAIL_PRIO.wall);
       });
     }
 
@@ -331,8 +330,8 @@ export class OverlayLayer implements ISeriesPrimitive<Time> {
           geo.off += 1;
           continue;
         }
-        addRail("liq", tag.text, tag.side === "long" ? `rgb(${ASK})` : `rgb(${BID})`, y, RAIL_PRIO.liq, tag.side);
-        geo.gutter.push({ y, color: tag.side === "long" ? `rgb(${ASK})` : `rgb(${BID})` });
+        addRail("liq", tag.text, tag.side === "long" ? theme.withChannels(askRgb()) : theme.withChannels(bidRgb()), y, RAIL_PRIO.liq, tag.side);
+        geo.gutter.push({ y, color: tag.side === "long" ? theme.withChannels(askRgb()) : theme.withChannels(bidRgb()) });
       }
       // liquidation prices off the scale: the nearest one past each edge is said there, with how many more, as the desk's levels are
       for (const [list, up] of [[away.above, true], [away.below, false]] as const) {
@@ -340,7 +339,25 @@ export class OverlayLayer implements ISeriesPrimitive<Time> {
         const near = list[0];
         const distance = near.distanceBps / 100;
         const more = list.length > 1 ? ` +${list.length - 1}` : "";
-        addRail("liq", `${up ? "▲" : "▼"} ${near.text} ${this.px(near.px)} (${distance >= 0 ? "+" : "-"}${Math.abs(distance).toFixed(1)}%)${more}`, near.side === "long" ? `rgb(${ASK})` : `rgb(${BID})`, up ? READOUT_PX + 4 : priceH - 10, RAIL_PRIO.liqOffScale, near.side);
+        addRail("liq", `${up ? "▲" : "▼"} ${near.text} ${this.px(near.px)} (${distance >= 0 ? "+" : "-"}${Math.abs(distance).toFixed(1)}%)${more}`, near.side === "long" ? theme.withChannels(askRgb()) : theme.withChannels(bidRgb()), up ? READOUT_PX + 4 : priceH - 10, RAIL_PRIO.liqOffScale, near.side);
+      }
+    }
+
+    // Top traders (opt-in): a line at each followed trader's entry price and a dashed one at their liquidation price, tagged with the rank and the name; a read
+    // that is old is drawn faint. The lines of the same kind within 5 bps are one (src/topTraders.ts), and at most the ten best ranks are drawn
+    if (settings.top.on && engine.top && !isCrashMode()) {
+      for (const line of engine.top.lines) {
+        const y = yOf(line.px);
+        if (y == null) continue;
+        if (y < 0 || y > priceH) {
+          geo.off += 1;
+          continue;
+        }
+        const rgb = line.side === "long" ? bidRgb() : askRgb();
+        const tip = lineTip(line, (price) => this.px(price), view.now > 0 ? view.now : Date.now());
+        geo.lines.push({ y, color: theme.withChannels(rgb), dash: line.kind === "liq" ? [5, 4] : [], alpha: line.stale ? 0.28 : line.kind === "liq" ? 0.55 : 0.7, width: 1 });
+        geo.topTips.push({ y, lines: tip });
+        addRail("top", line.text, theme.withChannels(rgb, line.stale ? 0.45 : 1), y, RAIL_PRIO.top, line.side, tip);
       }
     }
 
@@ -363,8 +380,8 @@ export class OverlayLayer implements ISeriesPrimitive<Time> {
         geo.ghostEnd = { x: endX, y: endY };
         if (endY >= 0 && endY <= priceH) {
           const tag = ghostTag(quote, this.px(quote.mid));
-          addRail("ghost", tag, GHOST, endY, RAIL_PRIO.ghost);
-          geo.gutter.push({ y: endY, color: GHOST });
+          addRail("ghost", tag, ghostColor(), endY, RAIL_PRIO.ghost);
+          geo.gutter.push({ y: endY, color: ghostColor() });
         } else geo.off += 1;
       }
     }
@@ -422,6 +439,11 @@ export class OverlayLayer implements ISeriesPrimitive<Time> {
       } else if (fill) {
         geo.tip = { lines: fillLines(fill, (price) => this.px(price), liqUsd, fmtClock), at };
         geo.hot = fill.id;
+      } else if (geo.topTips.length > 0) {
+        // a line of Top traders under the pointer (within 4 px of it), or its tag on the rail
+        const onTag = kept.find((item) => item.tip && at.x >= item.x && at.x <= item.x + item.w && Math.abs(at.y - item.labelY) <= RAIL_TAG_H / 2);
+        const near = onTag ? { lines: onTag.tip as string[] } : geo.topTips.filter((entry) => Math.abs(entry.y - at.y) <= 4).sort((a, b) => Math.abs(a.y - at.y) - Math.abs(b.y - at.y))[0];
+        if (near) geo.tip = { lines: near.lines, at };
       }
     }
     return geo;
@@ -460,7 +482,7 @@ export class OverlayLayer implements ISeriesPrimitive<Time> {
           ctx.rect(0, 0, g.width, g.priceH);
           ctx.clip();
           if (g.valueArea) {
-            ctx.fillStyle = "rgba(138,164,200,0.06)";
+            ctx.fillStyle = theme.rgba("level-va", 0.06);
             ctx.fillRect(0, g.valueArea.top, g.width, g.valueArea.bottom - g.valueArea.top);
           }
           for (const box of g.boxes) {
@@ -472,11 +494,11 @@ export class OverlayLayer implements ISeriesPrimitive<Time> {
             ctx.strokeRect(box.x0 + 0.5, box.top + 0.5, Math.max(1, box.x1 - box.x0 - 1), Math.max(1, box.bottom - box.top - 1));
           }
           for (const band of g.bands) {
-            ctx.fillStyle = `rgba(${band.rgb},${band.alpha})`;
+            ctx.fillStyle = theme.withChannels(band.rgb, band.alpha);
             ctx.fillRect(band.x0, band.top, band.x1 - band.x0, band.height);
             if (band.live) {
               // a wall that is there now ends in a brighter cap, so it is told from the history behind it
-              ctx.fillStyle = `rgba(${band.rgb},${Math.min(0.9, band.alpha + 0.3)})`;
+              ctx.fillStyle = theme.withChannels(band.rgb, Math.min(0.9, band.alpha + 0.3));
               ctx.fillRect(Math.max(band.x0, band.x1 - 3), band.top, 3, band.height);
             }
           }
@@ -522,7 +544,7 @@ export class OverlayLayer implements ISeriesPrimitive<Time> {
           ctx.globalAlpha = 1;
           ctx.setLineDash([]);
           if (g.ghost && g.ghost.length > 0) {
-            ctx.strokeStyle = GHOST;
+            ctx.strokeStyle = ghostColor();
             ctx.globalAlpha = 0.9;
             ctx.setLineDash([3, 3]);
             ctx.beginPath();
@@ -531,28 +553,28 @@ export class OverlayLayer implements ISeriesPrimitive<Time> {
             ctx.setLineDash([]);
             ctx.globalAlpha = 1;
             if (g.ghostEnd) {
-              ctx.fillStyle = GHOST;
+              ctx.fillStyle = ghostColor();
               ctx.beginPath();
               ctx.arc(g.ghostEnd.x, g.ghostEnd.y, 2.5, 0, Math.PI * 2);
               ctx.fill();
             }
           }
           for (const bubble of g.bubbles) {
-            const rgb = bubble.buy ? BID : ASK;
+            const rgb = bubble.buy ? bidRgb() : askRgb();
             const hot = g.hot === bubble.id;
             ctx.beginPath();
             ctx.arc(bubble.x, bubble.y, bubble.r, 0, Math.PI * 2);
-            ctx.fillStyle = `rgba(${rgb},${hot ? 0.5 : 0.28})`;
+            ctx.fillStyle = theme.withChannels(rgb, hot ? 0.5 : 0.28);
             ctx.fill();
-            ctx.strokeStyle = `rgba(${rgb},${bubble.address ? 0.95 : 0.55})`;
+            ctx.strokeStyle = theme.withChannels(rgb, bubble.address ? 0.95 : 0.55);
             ctx.lineWidth = bubble.address ? 1.25 : 1;
             ctx.stroke();
           }
           ctx.lineWidth = 1;
           for (const fill of g.fills) {
-            const rgb = fill.buy ? BID : ASK;
-            ctx.fillStyle = `rgb(${rgb})`;
-            ctx.strokeStyle = "#05070a";
+            const rgb = fill.buy ? bidRgb() : askRgb();
+            ctx.fillStyle = theme.withChannels(rgb);
+            ctx.strokeStyle = theme.color("canvas");
             ctx.beginPath();
             // a buy points up from below its price, a sell down from above it: the tip is on the price
             const tip = fill.buy ? fill.y - 6 : fill.y + 6;
@@ -594,13 +616,13 @@ export class OverlayLayer implements ISeriesPrimitive<Time> {
           }
           // the markout of each fill, beside its arrow (src/chartMarkers.ts placeMarkouts: one that would sit on another label or on a tag of the
           // rail is left out - the arrow's tooltip says it - and none presses against the price scale)
-          ctx.font = "9px " + FONT.replace(/^10px /, "");
+          ctx.font = TAG_FONT;
           for (const box of g.markouts) {
             const fill = g.fills.find((candidate) => candidate.id === box.id);
             if (!fill) continue;
-            ctx.fillStyle = "rgba(15,21,31,0.82)";
+            ctx.fillStyle = theme.rgba("ink-800", 0.82);
             ctx.fillRect(box.x, box.y - 6, box.w, 12);
-            ctx.fillStyle = fill.tone === "gain" ? "#5fd0a6" : fill.tone === "loss" ? "#f08a8a" : COLORS.axis;
+            ctx.fillStyle = fill.tone === "gain" ? theme.color("gain-soft") : fill.tone === "loss" ? theme.color("loss-soft") : COLORS.axis;
             ctx.fillText(fill.label, box.x + 3, box.y + 0.5);
           }
           ctx.font = FONT;
@@ -682,9 +704,6 @@ export class OverlayLayer implements ISeriesPrimitive<Time> {
 }
 
 function hexAlpha(color: string, alpha: number): string {
-  const hex = /^#([0-9a-f]{6})$/i.exec(color)?.[1];
-  if (!hex) return color;
-  const n = parseInt(hex, 16);
-  return `rgba(${(n >> 16) & 255},${(n >> 8) & 255},${n & 255},${alpha})`;
+  return theme.withAlpha(color, alpha);
 }
 

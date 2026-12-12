@@ -41,6 +41,30 @@ const FUNDING_HISTORY_MAX_WAITS: u32 = 10;
 pub(super) const CARRY_LEVERAGE_MAX_AGE_MS: u64 = 120_000;
 pub(super) const CARRY_LEVERAGE_REFRESH_MS: u64 = CARRY_LEVERAGE_MAX_AGE_MS / 2;
 pub(super) const CARRY_LEVERAGE_RETRY_MS: u64 = 3_000;
+/// While the exchange does not answer, the next ask waits twice as long as the one before
+/// (3 s, 6 s, 12 s, 24 s, 48 s) up to this, so a read that cannot be answered costs a few requests
+/// a minute (`activeAssetData` weighs 20 of the 1,200 an address has) and not 400.
+pub(super) const CARRY_LEVERAGE_RETRY_MAX_MS: u64 = 60_000;
+/// A preview that was not asked for this long was closed (the page asks every 5 s while the form
+/// is open): the next one is a new one and asks at the short interval again.
+pub(super) const CARRY_LEVERAGE_FORM_GAP_MS: u64 = 15_000;
+
+/// How a carry's perp backs off in asking for its leverage while no answer comes.
+#[derive(Debug, Default, Clone, PartialEq, Eq)]
+pub(super) struct LeverageRetry {
+    /// reads sent since the last answer
+    pub asks: u32,
+    /// the last read failed with HTTP 429: nothing is asked while the rate guard pushes back
+    pub rate_limited: bool,
+    /// when the preview or START last wanted the reading (a long gap: the form was closed)
+    pub wanted_ms: u64,
+}
+
+/// How long the next ask waits after `asks` reads that got no answer: 3 s for the first, then
+/// 6 s, 12 s, 24 s, 48 s, at most [`CARRY_LEVERAGE_RETRY_MAX_MS`].
+pub(super) fn leverage_retry_wait_ms(asks: u32) -> u64 {
+    (CARRY_LEVERAGE_RETRY_MS << asks.saturating_sub(1).min(8)).min(CARRY_LEVERAGE_RETRY_MAX_MS)
+}
 const BALANCE_UNKNOWN: &str = "the spot balance has not been read yet - retrying shortly";
 const BALANCE_AFTER_FILL: &str =
     "the spot balance is being read again after a fill - the sell waits for it";
@@ -62,20 +86,17 @@ pub(super) const SPOT_BALANCE_RACE: &str =
 /// is passed on as it came.
 pub(super) const SPOT_BALANCE_RETRIES: u32 = 3;
 
-/// Perp and spot markets, the spot ones linked to their perps. Spot is optional: when it cannot
-/// be read the desk trades perps and the log says why.
+/// Perp and spot markets, the spot ones linked to their perps, as one universe: the discovery of
+/// Refresh Markets. It reads in parallel the way the start does (`hl_core::discovery`), only
+/// waits for the whole of it. Spot is optional: when it cannot be read the desk trades perps and
+/// the log says why.
 pub(super) async fn discover_markets(
     client: &HlClient,
     options: &DiscoverOptions,
 ) -> Result<Universe, String> {
-    let mut universe = hip3::discover(client, options)
+    hl_core::discovery::discover_universe(client, options)
         .await
-        .map_err(|e| e.to_string())?;
-    match hl_core::spot::discover_spot(client, &universe.user_fees).await {
-        Ok(spot) => universe.add_spot(spot),
-        Err(error) => tracing::warn!("spot markets could not be loaded: {error}"),
-    }
-    Ok(universe)
+        .map_err(|e| e.to_string())
 }
 
 /// Whether a round of the linked perps' funding history starts now: the first a minute after the
@@ -866,18 +887,47 @@ impl Core {
     }
 
     /// Whether a carry's perp is due a read of its leverage: the desk has none, or the one it
-    /// has is a minute old; and the last one was not asked for in the last 3 s.
+    /// has is a minute old; and the last one was asked for long enough ago - 3 s, and twice as
+    /// long after each ask that got no answer, up to a minute ([`leverage_retry_wait_ms`]); and
+    /// when the exchange answered the last one HTTP 429, not while the rate guard is pushing back.
     pub(super) fn carry_leverage_due(&self, perp: &str, now: u64) -> bool {
         let fresh = self.leverage.contains_key(perp)
             && self
                 .leverage_known_ms
                 .get(perp)
                 .is_some_and(|at| now.saturating_sub(*at) < CARRY_LEVERAGE_REFRESH_MS);
+        let retry = self.leverage_retry.get(perp);
+        let wait = leverage_retry_wait_ms(retry.map_or(0, |r| r.asks));
         let asked = self
             .leverage_ask
             .get(perp)
-            .is_some_and(|(at, _)| now.saturating_sub(*at) < CARRY_LEVERAGE_RETRY_MS);
-        !fresh && !asked
+            .is_some_and(|(at, _)| now.saturating_sub(*at) < wait);
+        let held = retry.is_some_and(|r| r.rate_limited) && self.limiter.is_backing_off(now);
+        !fresh && !asked && !held
+    }
+
+    /// The preview or START wants the reading of a carry's perp now. A form that was not asked
+    /// for in the last [`CARRY_LEVERAGE_FORM_GAP_MS`] was closed: this one is new, and the reads
+    /// that backed off start over.
+    pub(super) fn note_leverage_wanted(&mut self, perp: &str, now: u64) {
+        let retry = self.leverage_retry.entry(perp.to_string()).or_default();
+        if retry.wanted_ms != 0 && now.saturating_sub(retry.wanted_ms) >= CARRY_LEVERAGE_FORM_GAP_MS
+        {
+            *retry = LeverageRetry::default();
+        }
+        retry.wanted_ms = now;
+    }
+
+    /// A read of the leverage of `perp` was sent at `now`.
+    pub(super) fn note_leverage_asked(&mut self, perp: &str, now: u64) {
+        self.leverage_ask
+            .entry(perp.to_string())
+            .or_insert((now, None))
+            .0 = now;
+        self.leverage_retry
+            .entry(perp.to_string())
+            .or_default()
+            .asks += 1;
     }
 
     /// Live: asks Hyperliquid for the account's leverage on a carry's perp when it is due
@@ -886,15 +936,14 @@ impl Core {
     pub(super) fn carry_leverage_wanted(&mut self, perp: &str, now: u64) {
         if self.exec_mode != ExecMode::Live
             || !self.universe.get(perp).is_some_and(|m| !m.is_spot())
-            || !self.carry_leverage_due(perp, now)
-            || !self.read_leverage(perp)
         {
             return;
         }
-        self.leverage_ask
-            .entry(perp.to_string())
-            .or_insert((now, None))
-            .0 = now;
+        self.note_leverage_wanted(perp, now);
+        if !self.carry_leverage_due(perp, now) || !self.read_leverage(perp) {
+            return;
+        }
+        self.note_leverage_asked(perp, now);
     }
 
     /// What a carry of `usd` per leg needs and costs right now, and whether the account can pay
@@ -2499,6 +2548,7 @@ mod tests {
         core.handle(CoreMsg::LeverageUnread {
             coin: "SOAK0".into(),
             error: "HTTP 502".into(),
+            rate_limited: false,
         });
         let failed = core.carry_plan("@1", "SOAK0", 11.0).unwrap();
         assert_eq!(
@@ -2664,5 +2714,159 @@ mod tests {
             paper.leverage_ask.is_empty(),
             "PAPER asks the exchange nothing"
         );
+    }
+
+    /// (1.2.3) The read of a carry's leverage (`activeAssetData`, 20 of the 1,200 weight a minute
+    /// of an address) backed off by nothing: with a page asking every few seconds and an exchange
+    /// that did not answer, a desk asked every 3 s - 400 a minute. Now each ask that gets no answer
+    /// doubles the wait (3, 6, 12, 24, 48 s), at most a minute; an answer, START, or a form that
+    /// was closed and opened anew starts over at 3 s.
+    #[test]
+    fn the_leverage_read_backs_off_while_nothing_answers_and_starts_over_when_it_should() {
+        assert_eq!(
+            (0..=9).map(leverage_retry_wait_ms).collect::<Vec<_>>(),
+            [3_000, 3_000, 6_000, 12_000, 24_000, 48_000, 60_000, 60_000, 60_000, 60_000]
+        );
+        let live = || {
+            let (mut core, _rx) = spot_core();
+            core.exec_mode = ExecMode::Live;
+            core
+        };
+        let unread = |core: &mut Core, rate_limited: bool| {
+            core.handle(CoreMsg::LeverageUnread {
+                coin: "SOAK0".into(),
+                error: if rate_limited {
+                    "rate limited by Hyperliquid (HTTP 429)"
+                } else {
+                    "HTTP 502"
+                }
+                .into(),
+                rate_limited,
+            })
+        };
+        // Ten minutes of a page that asks every second against an exchange that never answers.
+        let mut core = live();
+        let t0 = now_ms();
+        let mut asks = Vec::new();
+        for second in 0..600u64 {
+            let now = t0 + second * 1_000;
+            core.note_leverage_wanted("SOAK0", now);
+            if core.carry_leverage_due("SOAK0", now) {
+                core.note_leverage_asked("SOAK0", now);
+                unread(&mut core, false);
+                asks.push(second);
+            }
+        }
+        assert_eq!(
+            asks,
+            [0, 3, 9, 21, 45, 93, 153, 213, 273, 333, 393, 453, 513, 573],
+            "14 asks in ten minutes (the 3 s rule asked 200 times)"
+        );
+        // the preview says, as it did, that the leverage is unread and why
+        assert!(core
+            .carry_leverage("SOAK0", t0 + 600_000)
+            .unwrap_err()
+            .contains("could not be read from Hyperliquid (HTTP 502)"));
+        // an answer ends it: the reading is fresh for a minute, then asked again at the short interval
+        core.handle(CoreMsg::LeverageRead {
+            coin: "SOAK0".into(),
+            setting: LeverageSetting {
+                value: 4,
+                cross: true,
+            },
+            requested_ms: t0 + 600_000,
+        });
+        assert!(!core.leverage_retry.contains_key("SOAK0"));
+        let again = t0 + 600_000 + CARRY_LEVERAGE_REFRESH_MS + 1_000;
+        assert!(core.carry_leverage_due("SOAK0", again));
+        core.note_leverage_asked("SOAK0", again);
+        unread(&mut core, false);
+        assert!(!core.carry_leverage_due("SOAK0", again + 2_999));
+        assert!(
+            core.carry_leverage_due("SOAK0", again + 3_000),
+            "3 s again, not the minute it had grown to"
+        );
+
+        // A form closed and opened anew starts over; one that keeps asking does not.
+        let four_failed_asks = || {
+            let mut core = live();
+            let t0 = now_ms();
+            for second in [0u64, 3, 9, 21] {
+                core.note_leverage_wanted("SOAK0", t0 + second * 1_000);
+                assert!(core.carry_leverage_due("SOAK0", t0 + second * 1_000));
+                core.note_leverage_asked("SOAK0", t0 + second * 1_000);
+                unread(&mut core, false);
+            }
+            (core, t0)
+        };
+        let (mut core, t0) = four_failed_asks();
+        core.note_leverage_wanted("SOAK0", t0 + 30_000);
+        assert_eq!(
+            core.leverage_retry["SOAK0"].asks, 4,
+            "9 s since the page last asked: the same form"
+        );
+        assert!(
+            !core.carry_leverage_due("SOAK0", t0 + 30_000),
+            "24 s after the fourth ask"
+        );
+        let (mut core, t0) = four_failed_asks();
+        core.note_leverage_wanted("SOAK0", t0 + 36_000);
+        assert_eq!(
+            core.leverage_retry["SOAK0"].asks, 0,
+            "nobody asked for 15 s: the form was closed"
+        );
+        assert!(
+            core.carry_leverage_due("SOAK0", t0 + 36_000),
+            "the 24 s it had grown to are forgotten"
+        );
+        // START is a person asking now: it starts over as well
+        let mut core = live();
+        let t0 = now_ms();
+        for second in [0u64, 3, 9] {
+            core.note_leverage_wanted("SOAK0", t0 + second * 1_000);
+            core.note_leverage_asked("SOAK0", t0 + second * 1_000);
+            unread(&mut core, false);
+        }
+        assert!(
+            !core.carry_leverage_due("SOAK0", t0 + 15_000),
+            "12 s after the third ask"
+        );
+        core.leverage_retry.remove("SOAK0");
+        assert!(core.carry_leverage_due("SOAK0", t0 + 15_000));
+    }
+
+    /// (1.2.3) After HTTP 429 the next ask also waits for the desk's rate guard: while it is
+    /// pushing back (1 s after the first 429, then 2, 4, 8 ...) nothing is asked. A read that failed
+    /// for another reason does not wait for it.
+    #[test]
+    fn a_leverage_read_answered_with_429_waits_for_the_rate_guard() {
+        let (mut core, _rx) = spot_core();
+        core.exec_mode = ExecMode::Live;
+        let t = now_ms();
+        core.note_leverage_wanted("SOAK0", t);
+        core.note_leverage_asked("SOAK0", t);
+        core.handle(CoreMsg::LeverageUnread {
+            coin: "SOAK0".into(),
+            error: "rate limited by Hyperliquid (HTTP 429)".into(),
+            rate_limited: true,
+        });
+        // the guard has been pushed back four times: 1, 2, 4, 8 s
+        for _ in 0..4 {
+            core.limiter.on_rate_limited(t);
+        }
+        assert!(core.limiter.is_backing_off(t + 7_900));
+        assert!(
+            !core.carry_leverage_due("SOAK0", t + 3_000),
+            "its own 3 s are over, the guard's 8 are not"
+        );
+        assert!(!core.carry_leverage_due("SOAK0", t + 7_900));
+        assert!(core.carry_leverage_due("SOAK0", t + 8_100));
+        // a failure of another kind asks again as the doubling says, guard or no guard
+        core.handle(CoreMsg::LeverageUnread {
+            coin: "SOAK0".into(),
+            error: "HTTP 502".into(),
+            rate_limited: false,
+        });
+        assert!(core.carry_leverage_due("SOAK0", t + 3_000));
     }
 }

@@ -1,0 +1,52 @@
+/* The two typefaces of the desk, shipped with it: Inter (text) and JetBrains Mono (numbers), both SIL Open Font License 1.1 (src/assets/fonts/OFL-*.txt, and
+   THIRD_PARTY_NOTICES.md). Before 1.2.3 the stacks named them first and shipped neither, so the desk looked like whatever the machine had: Segoe UI and Cascadia
+   Mono on Windows (narrower), Inter and JetBrains Mono on a Linux box that has them. A pixel width that fits one pair breaks on the other (the log's time
+   column, the book's market name), so there is one pair now, on every machine, with no request outside this origin (font-src 'self').
+
+   The files are the Latin and Latin Extended subsets of the variable fonts (weights 100-900 for Inter, 100-800 for JetBrains Mono: one file carries every
+   weight the desk uses), from the npm packages @fontsource-variable/inter and @fontsource-variable/jetbrains-mono 5.3.1. A browser fetches a subset only when
+   a character in its unicode-range is on the page, so the Latin Extended files (names with accents beyond Latin-1) cost a request only when one appears.
+   A character in neither file (an arrow, a check mark, a triangle, Greek) falls to the next family of the stack, as before.
+
+   The family names are the ones the stacks and the canvases already use ("Inter", "JetBrains Mono"), so a face here is also what a theme file's `family = "Inter"`
+   and the chart's font strings get, and an Inter installed on the machine no longer changes the layout: this one is used instead.
+
+   font-display: block, not swap. A swap draws the page in the fallback font first and moves everything when the real one lands; a block shows nothing for
+   that long instead. The desk starts only after the two Latin files are loaded (src/fontsReady.ts, preloaded by index.html), so the first paint is already
+   in the shipped fonts; block is for the Latin Extended files, which come from this machine in a few milliseconds. */
+
+@font-face {
+  font-family: "Inter";
+  font-style: normal;
+  font-display: block;
+  font-weight: 100 900;
+  src: url("./assets/fonts/inter-latin-ext-wght-normal.woff2") format("woff2");
+  unicode-range: U+0100-02BA, U+02BD-02C5, U+02C7-02CC, U+02CE-02D7, U+02DD-02FF, U+0304, U+0308, U+0329, U+1D00-1DBF, U+1E00-1E9F, U+1EF2-1EFF, U+2020, U+20A0-20AB, U+20AD-20C0, U+2113, U+2C60-2C7F, U+A720-A7FF;
+}
+
+@font-face {
+  font-family: "Inter";
+  font-style: normal;
+  font-display: block;
+  font-weight: 100 900;
+  src: url("./assets/fonts/inter-latin-wght-normal.woff2") format("woff2");
+  unicode-range: U+0000-00FF, U+0131, U+0152-0153, U+02BB-02BC, U+02C6, U+02DA, U+02DC, U+0304, U+0308, U+0329, U+2000-206F, U+20AC, U+2122, U+2191, U+2193, U+2212, U+2215, U+FEFF, U+FFFD;
+}
+
+@font-face {
+  font-family: "JetBrains Mono";
+  font-style: normal;
+  font-display: block;
+  font-weight: 100 800;
+  src: url("./assets/fonts/jetbrains-mono-latin-ext-wght-normal.woff2") format("woff2");
+  unicode-range: U+0100-02BA, U+02BD-02C5, U+02C7-02CC, U+02CE-02D7, U+02DD-02FF, U+0304, U+0308, U+0329, U+1D00-1DBF, U+1E00-1E9F, U+1EF2-1EFF, U+2020, U+20A0-20AB, U+20AD-20C0, U+2113, U+2C60-2C7F, U+A720-A7FF;
+}
+
+@font-face {
+  font-family: "JetBrains Mono";
+  font-style: normal;
+  font-display: block;
+  font-weight: 100 800;
+  src: url("./assets/fonts/jetbrains-mono-latin-wght-normal.woff2") format("woff2");
+  unicode-range: U+0000-00FF, U+0131, U+0152-0153, U+02BB-02BC, U+02C6, U+02DA, U+02DC, U+0304, U+0308, U+0329, U+2000-206F, U+20AC, U+2122, U+2191, U+2193, U+2212, U+2215, U+FEFF, U+FFFD;
+}

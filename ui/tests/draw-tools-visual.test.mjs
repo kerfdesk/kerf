@@ -16,6 +16,7 @@ import { fileURLToPath } from "node:url";
 import { findBrowser, launch, serve } from "./browser.mjs";
 import { probeLayout } from "./layout-probe.mjs";
 import { pressTool } from "./chart-tools.mjs";
+import { chooseIn } from "./select-drive.mjs";
 
 const UI = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "..");
 const browser = findBrowser();
@@ -562,11 +563,7 @@ test("style: a drawing's color, width and dash are chosen, a look is saved as a 
   await clickAt(box.left + 520, box.top + 130);
   assert.equal((await stored())[1].style, undefined, "a new line starts as its tool does");
   await openLook();
-  await page.evaluate(() => {
-    const select = document.querySelector("[data-draw-panel] select[aria-label='Style template']");
-    Object.getOwnPropertyDescriptor(HTMLSelectElement.prototype, "value").set.call(select, "Heavy sand");
-    select.dispatchEvent(new Event("change", { bubbles: true }));
-  });
+  await chooseIn(page, "[data-draw-panel] [data-select][aria-label='Style template']", "Heavy sand");
   await frames();
   assert.deepEqual((await stored())[1].style, { color: "#c9aa7c", width: 3, dash: "dashed", label: true });
   // the look of this one becomes what a trend line starts with

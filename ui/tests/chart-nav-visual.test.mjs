@@ -36,9 +36,13 @@ test("a chart that has never been moved is on Auto, with the scale bar in its co
     const wrap = document.querySelector(selector);
     const box = wrap.querySelector("[data-chart-scalebar]").getBoundingClientRect();
     const rect = wrap.getBoundingClientRect();
-    return { left: box.left - rect.left, right: rect.right - box.right, bottom: rect.bottom - box.bottom, top: box.top - rect.top, buttons: [...wrap.querySelectorAll("[data-chart-scale-button]")].map((b) => `${b.getAttribute("aria-label")}:${b.getAttribute("aria-pressed")}`) };
+    const boxes = [...wrap.querySelectorAll("[data-chart-scale-button]")].map((b) => b.getBoundingClientRect());
+    return { left: box.left - rect.left, right: rect.right - box.right, bottom: rect.bottom - box.bottom, top: box.top - rect.top, shape: wrap.querySelector("[data-chart-scalebar]").dataset.chartScalebar, heights: boxes.map((b) => Math.round(b.height * 10) / 10), widths: boxes.map((b) => Math.round(b.width * 10) / 10), buttons: [...wrap.querySelectorAll("[data-chart-scale-button]")].map((b) => `${b.getAttribute("aria-label")}:${b.getAttribute("aria-pressed")}`) };
   }, CHART);
   assert.deepEqual(bar.buttons, ["Auto:true", "Fit:null", "Reset:null", "Lock:false"]);
+  // each of the four is a target of 24 px high at the least, whatever the shape (two rows of two had 12 px buttons in a bar of 24); in the grid 28 px wide, in the one row 13
+  assert.ok(bar.heights.every((h) => h >= 23.99), `every scale button is 24 px high: ${bar.heights} (${bar.shape})`);
+  if (bar.shape === "grid") assert.ok(bar.widths.every((w) => w >= 23.99), `and 24 px wide in the grid: ${bar.widths}`);
   // v1.1.3: the bar stands in the price axis column (right of the pane), under the price area where the axis carries no price: over neither the volume bars nor the time axis
   assert.ok(bar.left >= s.paneW - 0.5 && bar.right >= -0.5, `in the price axis column, right of the pane (pane ${s.paneW} px): left ${bar.left}, right ${bar.right}`);
   assert.ok(bar.bottom >= 20, `above the time axis: ${bar.bottom}`);

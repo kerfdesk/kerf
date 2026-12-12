@@ -1,7 +1,7 @@
 openapi: 3.1.0
 info:
   title: KERF Local Extensions & Automation API
-  version: 1.2.2
+  version: 1.2.3
   summary: Local REST and WebSocket API for programs on the same computer as KERF (schema kerf.ext.v1).
   description: |
     Lets a program on this computer (a signal bot, a TradingView bridge, a screener, a
@@ -116,7 +116,7 @@ paths:
                 ok: true
                 data:
                   schema: kerf.ext.v1
-                  version: 1.2.2
+                  version: 1.2.3
                   network: testnet
                   exec_mode: paper
                   scope: read
@@ -2336,7 +2336,7 @@ components:
           type: string
           description: KERF's version.
           examples:
-            - 1.2.2
+            - 1.2.3
         network:
           $ref: '#/components/schemas/Network'
         exec_mode:
@@ -3068,7 +3068,7 @@ components:
           enum: [account, paper, default]
     MarketFees:
       type: object
-      description: 'Exchange taker and maker fees and KERF''s builder fee on this market, in bps. The builder fee is the rate for this account''s VIP tier (README, Fees): 0.5 bps (0.2 on a HIP-3 growth-mode market) at the Standard tier, 0.2 or 0.1 at Pro and Desk, 0.0 where the account''s referral to the code KERF waives it (the order then carries no `builder` field).'
+      description: 'Exchange taker and maker fees and KERF''s builder fee on this market, in bps. The builder fee is the rate for this account''s VIP tier (docs/fees.md, Fees): 0.5 bps (0.2 on a HIP-3 growth-mode market) at the Standard tier, 0.2 or 0.1 at Pro and Desk, 0.0 where the account''s referral to the code KERF waives it (the order then carries no `builder` field).'
       required: [taker, maker, builder]
       properties:
         taker:
@@ -3198,6 +3198,23 @@ components:
         fills_journal:
           type: integer
           description: Fills in the session journal (Export Session CSV keeps the last 5,000).
+        agents:
+          type: object
+          description: The Agent Scorecard of the desk's own mode over session, 24h, 7d and all (1.2.3); absent on a desk of 1.2.2. PAPER and LIVE are never added together.
+          properties:
+            mode:
+              type: string
+            network:
+              type: string
+            ranges:
+              type: object
+              description: One card per range (session, 24h, 7d, all), each with rows, truncated, store and marks_available.
+              additionalProperties:
+                type: object
+            notes:
+              type: object
+              additionalProperties:
+                type: string
     ScorecardResponse:
       type: object
       required: [ok, data]

@@ -34,7 +34,8 @@ test("hotkeys: the list holds every action of ui/src/hotkeyCatalog.ts once, with
   const catalog = await module("ui/src/hotkeyCatalog.ts");
   const { HOTKEY_GROUPS } = await module("website/src/docs/data/hotkeys.ts");
   const byId = new Map(catalog.ACTIONS.map((action) => [action.id, action]));
-  assert.equal(catalog.ACTIONS.length, 66, "the catalogue has 66 actions: the page and the README say so");
+  assert.equal(catalog.ACTIONS.length, 69, "the catalogue has 69 actions: the page and docs/hotkeys.md say so");
+  assert.ok(read("docs/hotkeys.md").includes(`lists all ${catalog.ACTIONS.length} actions and rebinds any of them`), "docs/hotkeys.md counts the actions of the catalogue");
   assert.deepEqual(HOTKEY_GROUPS.map((group) => group.title), catalog.ACTION_GROUPS, "the groups of the catalogue, in its order");
   const seen = new Set();
   for (const group of HOTKEY_GROUPS) {

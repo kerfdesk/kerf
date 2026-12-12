@@ -15,6 +15,7 @@ import { after, before, test } from "node:test";
 import { fileURLToPath } from "node:url";
 // the project's own headless-browser harness: the sandbox's tests of ui/ drive Chrome with it too
 import { findBrowser, launch } from "../../ui/tests/browser.mjs";
+import { chooseIn } from "../../ui/tests/select-drive.mjs";
 // what the desk was rebuilt with, walked on the simulated core (its own file: it is long)
 import { walkTheDesk } from "./desk-walk.mjs";
 
@@ -242,13 +243,9 @@ const typeInto = async (selector, value) => {
   await page.cdp("Input.insertText", { text: value });
   await sleep(100);
 };
-/** a choice in a select of the page */
+/** a choice in a Select of the page: the desk draws its own list (no native select), so a click opens it and a click on the row picks */
 const choose = async (selector, value) => {
-  await page.evaluate((s, v) => {
-    const select = document.querySelector(s);
-    Object.getOwnPropertyDescriptor(HTMLSelectElement.prototype, "value").set.call(select, v);
-    select.dispatchEvent(new Event("change", { bubbles: true }));
-  }, selector, value);
+  await chooseIn(page, selector, value);
   await sleep(150);
 };
 /** a CSV of one-minute bars, dropped on a zone as a file is */
@@ -449,7 +446,7 @@ async function walkTheNewFeatures() {
   await page.waitFor(() => Boolean(document.querySelector("[data-setup]")), { what: "Setup" });
   await press("^Feeds & MCP", "[data-setup]");
   await page.waitFor(() => Boolean(document.querySelector("[data-mcp-inspector-tool]")), { what: "the Inspector" });
-  assert.equal(await textOf("[data-mcp-inspector-note]"), "Sandbox: answered by the simulator");
+  assert.equal(await textOf("[data-mcp-inspector-note]"), "Answered by the simulator");
   await typeInto('[data-mcp-field="coin"]', "BTC");
   await press("^Run$", "[data-mcp-inspector]");
   await page.waitFor(() => document.querySelector("[data-mcp-result]")?.dataset.mcpOutcome === "ok", { what: "the first tool's answer" });

@@ -19,7 +19,13 @@ function rig(seed = 42, warmup = 600) {
   const sim = new DemoDesk({ seed, now: NOW, warmupTicks: warmup });
   sim.attach(() => {});
   let id = 0;
-  const rpc = (method, params) => sim.mcpRpc({ jsonrpc: "2.0", id: (id += 1), method, ...(params === undefined ? {} : { params }) });
+  // a client that was told a session by `initialize` sends it back with everything it asks afterwards
+  let session = null;
+  const rpc = (method, params) => {
+    const answer = sim.mcpRpc({ jsonrpc: "2.0", id: (id += 1), method, ...(params === undefined ? {} : { params }) }, session);
+    if (method === "initialize" && answer.session) session = answer.session;
+    return answer;
+  };
   const call = (name, args = {}) => rpc("tools/call", { name, arguments: args });
   /** a tool's data: the call went well and the structured content is the text of the answer */
   const data = (name, args = {}) => {
@@ -48,8 +54,8 @@ test("initialize names the server and the protocol, a notification gets no answe
   assert.equal(start.body.id, 1);
   assert.equal(start.body.result.protocolVersion, "2025-03-26", "the client's version when the server speaks it");
   assert.equal(start.body.result.serverInfo.name, "kerf");
-  assert.match(start.body.result.serverInfo.title, /simulated/, "the simulator says what it is");
-  assert.match(start.body.result.instructions, /No tool places, changes or cancels an order/);
+  assert.equal(start.body.result.serverInfo.title, "KERF desk (an agent proposes, a person confirms, simulated)", "the real server's name, and the simulator says what it is");
+  assert.match(start.body.result.instructions, /No tool places, changes or cancels an order: propose_order only puts a proposal in the desk's queue, and a person confirms or rejects it\./);
   assert.equal(rpc("initialize", { protocolVersion: "1999-01-01" }).body.result.protocolVersion, "2025-06-18", "the newest it has otherwise");
   assert.deepEqual(sim.mcpRpc({ jsonrpc: "2.0", method: "notifications/initialized" }), { status: 202, body: null }, "a notification is not answered");
   assert.equal(sim.mcpRpc([{ jsonrpc: "2.0", id: 1, method: "ping" }]).body.error.message, "batches are not supported: send one message at a time");
@@ -89,10 +95,15 @@ test("the tools and the arguments of the sandbox are the real server's: the same
   if (!existsSync(source)) return;
   const text = readFileSync(source, "utf8");
   const real = [...text.matchAll(/name: "([a-z_]+)",\n\s+title:/g)].map((m) => m[1]);
-  assert.deepEqual(real, SANDBOX_TOOLS.map((tool) => tool.name), "the six tools");
-  // `only(args, &["coin", "levels"])` in each arm of `call`: the arguments a tool takes
-  const taken = [...text.matchAll(/only\(\s*args,\s*&\[([^\]]*)\],?\s*\)/g)].map((m) => [...m[1].matchAll(/"([a-z_]+)"/g)].map((n) => n[1]));
-  assert.equal(taken.length, 6);
+  assert.deepEqual(real, SANDBOX_TOOLS.map((tool) => tool.name), "the eleven tools (v1.2.3: propose_order, get_proposals and get_agent_scorecard, then propose_theme and propose_layout)");
+  // `only(args, &["coin", "levels"])` in each arm of `call` (for propose_order in `propose_params`): the arguments a tool takes
+  const onlyAfter = (anchor) => {
+    const at = text.indexOf(anchor);
+    assert.ok(at >= 0, anchor);
+    return [...(/only\(\s*args,\s*&\[([^\]]*)\],?\s*\)/.exec(text.slice(at))[1].matchAll(/"([a-z_]+)"/g))].map((n) => n[1]);
+  };
+  const taken = real.map((name) => onlyAfter(name === "propose_order" ? "fn propose_params" : `"${name}" => {`));
+  assert.equal(taken.length, 11);
   const { rpc, sim } = rig(42, 50);
   sim.request("POST", "/api/mcp/config", { read_only: false });
   const tools = rpc("tools/list").body.result.tools;
@@ -273,4 +284,130 @@ test("the simulated market answers the same way for the same seed, and a stopped
   sim.request("POST", "/api/quit");
   assert.equal(rpc("tools/list").status, 503);
   assert.equal(TICK_MS > 0, true);
+});
+
+test("propose_order and get_proposals (v1.2.3): offered only with read-only off, the answers of the real tools, the proposal waits in the queue the page reads", () => {
+  const { sim, rpc, call, data, failure } = rig(42, 50);
+  rpc("initialize", { protocolVersion: "2025-06-18", clientInfo: { name: "claude-desktop", version: "1.0.0" } });
+  const names = () => rpc("tools/list").body.result.tools.map((tool) => tool.name);
+  assert.ok(!names().includes("propose_order") && !names().includes("get_proposals"), "read-only is on by default: no proposal tool is listed");
+  const off = "switch read-only off in Setup -> MCP to let an agent propose orders (a person still confirms each one at the desk)";
+  assert.equal(call("propose_order", { coin: "BTC", side: "buy", size_usd: 20 }).body.error.message, off, "a tool that is not offered is not called");
+  assert.equal(call("get_proposals", {}).body.error.message, off);
+  assert.equal(sim.proposals.view().pending.length, 0);
+  sim.request("POST", "/api/mcp/config", { read_only: false });
+  const tools = rpc("tools/list").body.result.tools;
+  const propose = tools.find((tool) => tool.name === "propose_order");
+  // the one tool that asks for something says so: readOnlyHint false, never destructive
+  assert.deepEqual(propose.annotations, { title: "Propose an order", readOnlyHint: false, destructiveHint: false, idempotentHint: false, openWorldHint: false });
+  assert.equal(tools.find((tool) => tool.name === "get_proposals").annotations.readOnlyHint, true);
+  assert.deepEqual(propose.inputSchema.required, ["coin", "side", "size_usd"]);
+  assert.equal(propose.inputSchema.additionalProperties, false);
+  // a proposal: pending, its id, when it expires, an estimate, and what happens next
+  const answer = data("propose_order", { coin: "BTC", side: "buy", size_usd: 20, reason: "test", ttl_seconds: 30 });
+  assert.match(answer.proposal_id, /^pr-[0-9a-f]{8}$/);
+  assert.deepEqual([answer.status, answer.method, answer.expires_in_s, answer.decided_by, answer.task_id, answer.needs_double_confirm], ["pending", "smart_maker", 30, null, null, false]);
+  assert.equal(answer.estimate.available, true);
+  assert.match(answer.note, /^proposed, not placed: a person confirms it at the desk/);
+  // it is in the queue the page reads, under the name the client gave
+  const waiting = sim.proposals.view().pending;
+  assert.deepEqual(waiting.map((p) => [p.id, p.label, p.reason]), [[answer.proposal_id, "mcp:claude-desktop", "test"]]);
+  // the agent reads its own proposals' status, and only its own
+  const mine = data("get_proposals", {});
+  assert.deepEqual(mine.proposals.map((p) => [p.id, p.status]), [[answer.proposal_id, "pending"]]);
+  assert.equal(mine.note, "status only: an agent cannot confirm or reject; a person does at the desk");
+  assert.deepEqual(data("get_proposals", { id: "pr-00000000" }).proposals, []);
+  sim.request("POST", `/api/proposals/${answer.proposal_id}/reject`, {});
+  assert.deepEqual(data("get_proposals", {}).proposals.map((p) => [p.status, p.decided_by]), [["rejected", "desk"]]);
+  // the limits refuse with a code and the words of the limit; the arguments are refused by name and range
+  assert.match(failure("propose_order", { coin: "BTC", side: "buy", size_usd: 250 }), /^limit_per_proposal: this proposal is \$250\.00, above the \$100\.00 limit per proposal/);
+  assert.equal(failure("propose_order", { coin: "BTC", side: "hold", size_usd: 20 }), "side is buy or sell");
+  assert.equal(failure("propose_order", { coin: "BTC", side: "buy", size_usd: 20, ttl_seconds: 2 }), "ttl_seconds is a whole number from 5 to 300");
+  assert.equal(failure("propose_order", { coin: "BTC", side: "buy", size_usd: 20, qty: 1 }), "unknown argument 'qty' (this tool takes: coin, side, size_usd, method, limit_price, stop_price, reason, ttl_seconds)");
+  assert.equal(failure("get_proposals", { limit: 51 }), "limit is a whole number from 1 to 50");
+  // PAPER with Auto-confirm on: confirmed at once, the paper order is working; it never goes through a tool of the agent
+  sim.request("POST", "/api/proposals/settings", { auto_confirm_paper: true });
+  const auto = data("propose_order", { coin: "ETH", side: "buy", size_usd: 20 });
+  assert.deepEqual([auto.status, auto.decided_by], ["executed", "auto_paper"]);
+  assert.ok(Number.isInteger(auto.task_id));
+  assert.match(auto.note, /^proposed and confirmed by the desk's PAPER auto-confirm/);
+  // the audit log has the calls
+  assert.ok(sim.request("GET", "/api/mcp").body.data.audit.some((row) => row.tool === "propose_order" && row.ok));
+  assert.equal(call("propose_order", {}).body.result.isError, true);
+});
+
+// ---- 1.2.3 B4: an agent's name belongs to its session, and the kill switches hold the proposal bus
+
+const initialize = (sim, name, session = null) => sim.mcpRpc({ jsonrpc: "2.0", id: 1, method: "initialize", params: { protocolVersion: "2025-06-18", clientInfo: { name, version: "1" } } }, session);
+const propose = (sim, session, coin, id = 2) => sim.mcpRpc({ jsonrpc: "2.0", id, method: "tools/call", params: { name: "propose_order", arguments: { coin, side: "buy", size_usd: 20, reason: "session test" } } }, session);
+const waiting = (sim) => sim.request("GET", "/api/proposals").body.data.pending.map((p) => [p.coin, p.client]).sort();
+
+test("a client's name belongs to its session: two agents interleaved are told apart, an unknown or idle session answers 404, a client without one is named apart", () => {
+  const { sim } = rig(42, 50);
+  sim.request("POST", "/api/mcp/config", { read_only: false });
+  const one = initialize(sim, "agent-one");
+  const two = initialize(sim, "agent-two");
+  assert.match(one.session, /^[0-9a-f]{32}$/, "initialize names a session (the Mcp-Session-Id header of the real transport)");
+  assert.notEqual(one.session, two.session);
+  // agent-two initialized last, and each call is still its own
+  assert.equal(propose(sim, one.session, "BTC").body.result.isError, false);
+  assert.equal(propose(sim, two.session, "ETH").body.result.isError, false);
+  assert.equal(propose(sim, one.session, "HYPE").body.result.isError, false);
+  assert.deepEqual(waiting(sim), [["BTC", "agent-one"], ["ETH", "agent-two"], ["HYPE", "agent-one"]]);
+  const mine = (session) => sim.mcpRpc({ jsonrpc: "2.0", id: 3, method: "tools/call", params: { name: "get_proposals", arguments: {} } }, session).body.result.structuredContent.proposals.length;
+  assert.deepEqual([mine(one.session), mine(two.session)], [2, 1]);
+  const card = sim.mcpRpc({ jsonrpc: "2.0", id: 4, method: "tools/call", params: { name: "get_agent_scorecard", arguments: { range: "all" } } }, one.session).body.result.structuredContent;
+  assert.equal(card.agent, "mcp:agent-one");
+  // the audit and the clients list carry the session's name
+  const audit = sim.request("GET", "/api/mcp").body.data.audit;
+  assert.deepEqual(audit.filter((row) => row.method === "tools/call" && row.tool === "propose_order").map((row) => row.client).sort(), ["agent-one", "agent-one", "agent-two"]);
+  // an id the desk does not know: 404, for every kind of request, and nothing is taken
+  const made = "0123456789abcdef0123456789abcdef";
+  for (const message of [{ jsonrpc: "2.0", id: 5, method: "tools/list" }, { jsonrpc: "2.0", id: 6, method: "ping" }, { jsonrpc: "2.0", method: "notifications/initialized" }]) {
+    const answer = sim.mcpRpc(message, made);
+    assert.equal(answer.status, 404);
+    assert.match(answer.body.error.message, /initialize again/);
+  }
+  assert.equal(propose(sim, made, "BTC").status, 404);
+  assert.equal(waiting(sim).length, 3);
+  // a session nobody used for too long is gone; the client initializes again and carries on
+  sim.mcp.ageSessions(6 * 3_600_000 + 1);
+  assert.equal(sim.mcpRpc({ jsonrpc: "2.0", id: 7, method: "tools/list" }, one.session).status, 404);
+  const again = initialize(sim, "agent-one", one.session);
+  assert.equal(again.status, 200);
+  assert.notEqual(again.session, one.session, "initialize ignores an id it is given and opens a new session");
+  // no id at all: still served, under a name that is nobody else's
+  const bare = propose(sim, null, "HYPE", 8);
+  assert.equal(bare.status, 200);
+  assert.ok(waiting(sim).some(([coin, client]) => coin === "HYPE" && client === "unknown (no session)"));
+  // the name is cleaned and bounded
+  const evil = initialize(sim, "x\u202Eevil\nname with a very long tail that goes on and on and on and on");
+  propose(sim, evil.session, "ETH", 9);
+  const shown = waiting(sim).find(([coin, client]) => coin === "ETH" && client !== "agent-two")[1];
+  assert.ok(shown.length <= 40 && !/[\u202E\n]/.test(shown), shown);
+});
+
+test("a kill switch holds the proposal bus of a desk where an agent may propose, with its reason, until the one RESUME BOTS", () => {
+  const { sim } = rig(42, 50);
+  const session = initialize(sim, "agent-one").session;
+  // read-only on: nobody may propose, so there is nothing for the kill switch to hold
+  sim.request("POST", "/api/cancel-all", {});
+  assert.equal(sim.bots.message().paused, false);
+  sim.request("POST", "/api/mcp/config", { read_only: false });
+  assert.equal(propose(sim, session, "BTC").body.result.isError, false);
+  for (const press of ["CANCEL ALL", "FLATTEN ALL"]) {
+    sim.request("POST", press === "CANCEL ALL" ? "/api/cancel-all" : "/api/flatten-all", {});
+    const bots = sim.bots.message();
+    assert.equal(bots.paused, true, press);
+    assert.equal(bots.pause.reason, "kill_switch");
+    assert.match(bots.pause.text, new RegExp(`^${press} was pressed: the kill switch holds the agents' proposals until RESUME BOTS`));
+    assert.equal(sim.request("GET", "/api/proposals").body.data.bots_paused, true);
+    const refused = propose(sim, session, "BTC");
+    assert.equal(refused.body.result.isError, true);
+    assert.match(refused.body.result.content[0].text, new RegExp(`^bots_paused: PAUSE BOTS is on.*Why it is on: ${press} was pressed`));
+    // the one way back
+    assert.equal(sim.request("POST", "/api/bots/resume", {}).body.ok, true);
+    assert.equal(sim.bots.message().paused, false);
+    assert.equal(propose(sim, session, "BTC").body.result.isError, false, press);
+  }
 });

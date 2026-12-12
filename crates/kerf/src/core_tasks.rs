@@ -2142,18 +2142,45 @@ impl Core {
             Some(market) if market.is_spot() => return self.spot_size_pct(coin, pct),
             Some(_) => {}
         }
-        let (setting, leverage_source) = self.leverage_of(coin);
-        let mut legs = vec![(setting.value, 1.0)];
-        if let Some(leg_b) = leg_b.filter(|b| !b.is_empty()) {
-            if self.universe.get(leg_b).is_none() {
-                return Err(format!("unknown market {leg_b}"));
+        // The size is what that share of the free margin opens at the leverage of each leg: the
+        // account's, as the exchange named it. Until it has, no size is offered (`core_margin.rs`).
+        let now = now_ms();
+        let mut legs = Vec::new();
+        let mut setting = None;
+        let mut unread = None;
+        let leg_markets = std::iter::once((coin, 1.0)).chain(
+            leg_b
+                .filter(|b| !b.is_empty())
+                .map(|b| (b, beta.filter(|b| b.is_finite() && *b > 0.0).unwrap_or(1.0))),
+        );
+        for (leg, weight) in leg_markets {
+            if self.universe.get(leg).is_none() {
+                return Err(format!("unknown market {leg}"));
             }
-            let beta = beta.filter(|b| b.is_finite() && *b > 0.0).unwrap_or(1.0);
-            legs.push((self.leverage_of(leg_b).0.value, beta));
+            match self.account_leverage(leg, now) {
+                Ok((own, _)) => {
+                    setting.get_or_insert(own);
+                    legs.push((own.value, weight));
+                }
+                Err(why) => {
+                    unread.get_or_insert(why);
+                }
+            }
         }
         let available = self
             .free_margin()
             .ok_or("the account balance is not known yet")?;
+        if let Some(why) = unread {
+            return Ok(json!({
+                "usd": null,
+                "available_usd": available,
+                "leverage": null,
+                "cross": null,
+                "leverage_source": "unread",
+                "note": format!("Size {pct:.0}%: {why}"),
+            }));
+        }
+        let setting = setting.ok_or("no leverage for this market")?;
         let usd = usd_from_margin(available, pct, &legs)?;
         let margin = if setting.cross { "cross" } else { "isolated" };
         let source = if self.exec_mode == ExecMode::Paper {
@@ -2161,15 +2188,17 @@ impl Core {
         } else {
             "free margin"
         };
-        // live, a market's leverage is read when it is selected; until then this is the default
-        let assumed = if self.exec_mode == ExecMode::Live && leverage_source == "default" {
-            " (assumed: not read from the account yet)"
+        let leverage_source = if self.exec_mode == ExecMode::Paper {
+            "paper"
         } else {
-            ""
+            "account"
         };
-        let note = format!("{pct:.0}% of ${available:.0} {source} at {}x {margin}{assumed}, 5% kept for fees and slippage", setting.value);
+        let note = format!(
+            "{pct:.0}% of ${available:.0} {source} at {}x {margin}, 5% kept for fees and slippage",
+            setting.value
+        );
         Ok(
-            json!({ "usd": usd, "available_usd": available, "leverage": setting.value, "cross": setting.cross, "note": note }),
+            json!({ "usd": usd, "available_usd": available, "leverage": setting.value, "cross": setting.cross, "leverage_source": leverage_source, "note": note }),
         )
     }
 

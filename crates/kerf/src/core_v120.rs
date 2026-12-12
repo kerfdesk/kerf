@@ -111,12 +111,17 @@ const RTT_ACK_POOL: usize = 20;
 const RTT_WS_POOL: usize = 10;
 /// A median needs this many acknowledgements.
 const RTT_ACK_MIN: usize = 3;
-/// This many pings in a row above [`RTT_WS_HIGH_MS`] say the link is slow.
+/// This many pings in a row at or above [`RTT_WS_HIGH_MS`] say the link is slow.
 const RTT_WS_RUN: usize = 5;
-/// The median acknowledgement above which the link is too slow for a maker that races a CEX.
-pub(super) const RTT_ACK_HIGH_MS: f64 = 300.0;
-/// The ping of the trading socket above which a run of them says the same.
-pub(super) const RTT_WS_HIGH_MS: f64 = 200.0;
+// What follows only words and colours the link in the badges (display: it blocks and guards nothing; the stale-data
+// guard, the feed watchdog and Anti-Snipe have thresholds of their own). 250-400 ms to the exchange is normal for a
+// desk outside Asia, so it is neutral: from 600 ms the badges say "High RTT", from 1000 ms "Slow".
+/// The median acknowledgement from which the link is called too slow for a maker that races a CEX.
+pub(super) const RTT_ACK_HIGH_MS: f64 = 600.0;
+/// The ping of the trading socket from which a run of them says the same.
+pub(super) const RTT_WS_HIGH_MS: f64 = 600.0;
+/// From this figure the badges say "Slow" instead of "High RTT".
+pub(super) const RTT_SLOW_MS: f64 = 1_000.0;
 /// A measurement older than this says nothing about the link now.
 const RTT_FRESH_MS: u64 = 600_000;
 
@@ -199,8 +204,8 @@ pub(super) fn rtt_view(acks: &[f64], api: &[f64], ws: &[f64]) -> Value {
     let ack_p50 = (pool.len() >= RTT_ACK_MIN).then(|| median(pool)).flatten();
     let ws_p50 = (ws.len() >= RTT_WS_RUN).then(|| median(ws)).flatten();
     let run: &[f64] = &ws[ws.len().saturating_sub(RTT_WS_RUN)..];
-    let ack_high = ack_p50.is_some_and(|ms| ms > RTT_ACK_HIGH_MS);
-    let ws_high = run.len() >= RTT_WS_RUN && run.iter().all(|ms| *ms > RTT_WS_HIGH_MS);
+    let ack_high = ack_p50.is_some_and(|ms| ms >= RTT_ACK_HIGH_MS);
+    let ws_high = run.len() >= RTT_WS_RUN && run.iter().all(|ms| *ms >= RTT_WS_HIGH_MS);
     let high = ack_high || ws_high;
     let shown = if ack_high {
         ack_p50
@@ -210,9 +215,11 @@ pub(super) fn rtt_view(acks: &[f64], api: &[f64], ws: &[f64]) -> Value {
         ack_p50.or(ws_p50)
     };
     let text = (high && shown.is_some()).then(|| {
+        let ms = shown.unwrap_or_default();
         format!(
-            "High RTT (~{:.0} ms): Anti-Snipe & Smart Maker need a low-latency VPS (< 50 ms) to beat CEX impulses",
-            shown.unwrap_or_default()
+            "{} (~{:.0} ms): Anti-Snipe & Smart Maker need a low-latency VPS (< 50 ms) to beat CEX impulses",
+            if ms >= RTT_SLOW_MS { "Slow" } else { "High RTT" },
+            ms
         )
     });
     json!({

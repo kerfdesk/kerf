@@ -72,9 +72,51 @@ test("an account that was not read is never a success", () => {
   assert.match(source, /\$\{found\.text\}\$\{flattenSpotNote\(body\.sell_spot, result\)\}`, found\.tone\);/);
 });
 
-test("the sandbox's bots say why they are paused", async () => {
+// Behaviour, not the source line: since the kill switch holds the agents' proposals the sandbox's hold has a reason of its own
+// (`pauseBecause`), and a person's press is still "requested".
+test("the sandbox's bots say why they are paused: a person's press is requested, a kill switch says so, a hold that is on keeps its reason", async () => {
   const { SimBots } = await import("../src/demo/bots.ts");
-  const source = readFileSync(path.join(UI, "src/demo/bots.ts"), "utf8");
-  assert.match(source, /pause: this\.paused \? \{ reason: "requested"/);
   assert.equal(typeof SimBots, "function");
+  let clock = 1765000000000;
+  const bots = new SimBots({ now: () => clock, refuse: (message) => { throw new Error(message); }, mid: () => 100 });
+  bots.start({ intent: "twap", coin: "ETH", side: "sell", usd: 100, seconds: 60 });
+  // running: no pause in the message
+  assert.equal(bots.message().paused, false);
+  assert.equal(bots.message().pause, null);
+  assert.equal(bots.pauseText, null);
+  // PAUSE BOTS as a person's press (the route the chip uses): reason "requested", with the time it was put on
+  bots.request("POST", "/api/bots/pause", {});
+  let held = bots.message();
+  assert.equal(held.paused, true);
+  assert.equal(held.pause.reason, "requested");
+  assert.match(held.pause.text, /PAUSE BOTS was asked for/);
+  assert.equal(held.pause.since_ms, clock);
+  assert.equal(bots.pauseText, null);
+  // the working task is held
+  assert.equal(held.tasks[0].state, "paused");
+  // a kill switch while the hold is on does not rewrite why it is on
+  bots.pauseBecause("kill_switch", "FLATTEN ALL was pressed");
+  assert.equal(bots.message().pause.reason, "requested");
+  // RESUME BOTS clears it, and the next hold the desk puts on itself carries its own reason and words
+  bots.request("POST", "/api/bots/resume", {});
+  assert.equal(bots.message().paused, false);
+  assert.equal(bots.message().pause, null);
+  assert.equal(bots.message().tasks[0].state, "working");
+  clock += 5000;
+  const words = "FLATTEN ALL was pressed: the kill switch holds the agents' proposals until RESUME BOTS";
+  bots.pauseBecause("kill_switch", words);
+  held = bots.message();
+  assert.equal(held.paused, true);
+  assert.equal(held.pause.reason, "kill_switch");
+  assert.equal(held.pause.text, words);
+  assert.equal(held.pause.since_ms, clock);
+  assert.equal(bots.pauseText, words);
+  assert.equal(held.tasks[0].state, "paused");
+  // a person's own press after a resume is "requested" again: the kill switch's reason does not stay behind
+  bots.request("POST", "/api/bots/resume", {});
+  bots.request("POST", "/api/bots/pause", {});
+  assert.equal(bots.message().pause.reason, "requested");
+  assert.equal(bots.pauseText, null);
+  // the page reads what the sandbox sends the way it reads the core's
+  assert.equal(pauseWhy(parseBots(bots.message())).name, "asked for");
 });

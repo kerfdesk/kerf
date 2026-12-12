@@ -10,6 +10,11 @@ import type { Dir, Edge, Node, PanelKind, StackNode, Zone } from "./workspaceTre
 
 /** The space between two panels: the canvas shows through, and the divider is in it. */
 export const GAP = 6;
+let gapNow = GAP;
+/** The gap a theme asked for (src/theme/apply.ts): the layout of the next draw uses it. */
+export function setGap(px: number): void {
+  gapNow = px;
+}
 /** The smallest a panel is made by dragging a divider. */
 export const MIN_PANEL_W = 190;
 export const MIN_PANEL_H = 96;
@@ -156,7 +161,7 @@ export function fitExtents(sizes: readonly number[], least: readonly number[], t
 }
 
 /** The rectangles of a tree in an area of `width` x `height`; with `mins`, every stack has its least room first (see `fitExtents`). */
-export function layoutOf(root: Node | null, width: number, height: number, gap = GAP, mins?: MinOf): Geometry {
+export function layoutOf(root: Node | null, width: number, height: number, gap = gapNow, mins?: MinOf): Geometry {
   const geometry: Geometry = { stacks: {}, splits: {}, dividers: [] };
   if (!root || !(width > 0) || !(height > 0)) return geometry;
   const place = (node: Node, rect: Rect) => {
@@ -196,7 +201,7 @@ export function layoutOf(root: Node | null, width: number, height: number, gap =
 }
 
 /** The least room a node needs along an axis: a panel has its own minimum (that of its kind with `mins`); a split adds its children along its direction and takes the greatest across it. */
-export function minExtent(node: Node, axis: "x" | "y", gap = GAP, mins?: MinOf): number {
+export function minExtent(node: Node, axis: "x" | "y", gap = gapNow, mins?: MinOf): number {
   if (node.type === "stack") {
     const want = mins?.(node);
     return axis === "x" ? (want?.w ?? MIN_PANEL_W) : (want?.h ?? MIN_PANEL_H);
@@ -211,7 +216,7 @@ export function minExtent(node: Node, axis: "x" | "y", gap = GAP, mins?: MinOf):
  * With `mins` the two sides keep the least room of their kinds; a pair with no room for both of those is held by the
  * plain minimum of a panel instead, so a small window can still be arranged by hand.
  */
-export function boundaryRange(split: SplitGeometry, node: Node, index: number, gap = GAP, mins?: MinOf): { lo: number; hi: number } {
+export function boundaryRange(split: SplitGeometry, node: Node, index: number, gap = gapNow, mins?: MinOf): { lo: number; hi: number } {
   const children = node.type === "split" ? node.children : [];
   const axis = split.dir === "row" ? "x" : "y";
   const first = children[index];

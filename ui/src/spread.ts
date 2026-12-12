@@ -6,6 +6,7 @@
 
 import { CHART_SLOTS, type LayerPlot, type ScriptLayerData } from "./scriptChart.ts";
 import type { Candle, CandleInterval, Pair } from "./types";
+import { theme } from "./theme/theme.ts";
 
 export type SpreadMode = "ratio" | "diff" | "basis_bps";
 
@@ -179,8 +180,8 @@ export function zLayer(candles: readonly { c: number }[], window: number): Scrip
   if (!(window >= Z_MIN)) return null;
   const values = zScore(candles, window);
   const plots: LayerPlot[] = [
-    { kind: "line", name: "Z", color: "#c9aa7c", values },
-    { kind: "band", name: "±2", color: "#4b5565", values: candles.map(() => 2), lower: candles.map(() => -2) },
+    { kind: "line", name: "Z", color: theme.color("series-sand"), values },
+    { kind: "band", name: "±2", color: theme.color("band-line"), values: candles.map(() => 2), lower: candles.map(() => -2) },
   ];
   return { uid: "zscore", name: `Z-Score ${Math.round(window)}`, pane: "below", hidden: false, plots, markers: [], shadeUntil: null, note: null, error: null, busy: false };
 }

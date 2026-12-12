@@ -30,7 +30,7 @@ before(async () => {
 const MINUTE = 60_000;
 const NOW = 1_800_000_000_000;
 const candlesOf = (count) => Array.from({ length: count }, (_, i) => ({ t: NOW - (count - 1 - i) * MINUTE }));
-const SETTINGS = { v: 1, walls: { on: false }, liq: { on: false }, ghost: { on: true, venue: "auto" }, bubbles: { on: false }, fills: { on: false }, levels: { on: false } };
+const SETTINGS = { v: 1, walls: { on: false }, liq: { on: false }, ghost: { on: true, venue: "auto" }, bubbles: { on: false }, fills: { on: false }, levels: { on: false }, top: { on: false } };
 
 /** The part of the Ghost series the layer reads, with `count` readings a few seconds apart ending now. */
 function ghostOf(count) {
