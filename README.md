@@ -4,9 +4,9 @@
 
 KERF is a local, non-custodial execution desk for Hyperliquid: perps, HIP-3 markets (stocks, indices, commodities) and spot pairs. It is a single binary: a native Rust execution core that serves its own web UI on `http://127.0.0.1:8787` and shows it in a window of its own (Windows and macOS builds; a lightweight native WebView) or in your browser.
 
-https://github.com/user-attachments/assets/ecba9333-aff1-45b4-92c8-29b0c9c69ef2
+https://github.com/user-attachments/assets/21e9b8fc-86d8-4d83-8d22-f9320ab22893
 
-*44s demo (paper mode on live mainnet data): Smart Maker → Passive Chase Exit → X-Ray Whale Tape & liquidation on chart → Post-Trade TCA → Headless API & local MCP. Try it in the browser with no wallet at kerfdesk.app/demo.*
+*42s look at 1.2.3 (paper mode on live mainnet data): an AI agent proposes, you confirm → six palettes and the illustrated Theme Pack → CANCEL ALL / FLATTEN ALL → order-flow footprint → how it's checked. Try it in the browser with no wallet at kerfdesk.app/demo.*
 
 ## Download
 
@@ -65,7 +65,7 @@ Double-click `kerf.exe` on Windows, or run `./kerf` on macOS and Linux. KERF sta
 
 1. Place a paper order. The market search finds every class (perps, HIP-3 markets, spot pairs). One click on the big BUY or SELL button of the order entry starts a Smart Maker order: post-only, it follows the touch and never crosses the spread. Watch it fill, close half of the position in Positions, and use Flatten all to close everything. CANCEL ALL (`Ctrl+Shift+X`) is always in the header. The paper simulator joins the back of the queue and fills on real trade prints, but models neither latency nor market impact: it shows the mechanics, not a performance forecast.
 2. Arrange the screen. Four workspaces are built in (`CLASSIC`, `CLEAN`, `SCALPER`, `ORDERFLOW`); drag a panel by its header to split the screen or join a tab, and `Save Layout As...` keeps any arrangement (`Alt+L`). A layouts file holds the arrangement only, never an account, an address, a key or a balance. The order book's OBI and VPIN readouts and the reference quotes are behind `Pro metrics` in Setup -> Workspace (on for a desk that was used before, off in a new settings folder).
-3. Pick a look. Setup -> Workspace -> Appearance lists six palettes (Catppuccin Mocha, Tokyo Night, Gruvbox Dark, Nord, Rose Pine, Dracula); a text file, `kerf-theme.toml`, changes any colour ([docs/themes.md](docs/themes.md)).
+3. Pick a look. Setup -> Workspace -> Appearance lists six palettes (Catppuccin Mocha, Tokyo Night, Gruvbox Dark, Nord, Rose Pine, Dracula). Three illustrated themes, Sakura Day, Night Cat and Unbothered, are a free download: `KERF-Theme-Pack.zip` in the [1.2.3 release](https://github.com/kerfdesk/kerf/releases/tag/v1.2.3) (CC0-1.0). Copy a theme's two files into the folder that holds your `kerf.toml`; the desk repaints within a second, no restart. A text file, `kerf-theme.toml`, changes any colour ([docs/themes.md](docs/themes.md)).
 4. Show the screen safely. Share mode (`Alt+V`, or the first row of Desk Health) hides addresses, account names, file paths and, by default, balances, P&L and sizes, so the desk can be recorded or streamed. It is not remembered: the next start is off.
 5. Learn the keys. `?` lists every hotkey, `Ctrl+K` opens the command palette and `Ctrl+,` opens Setup. The execution hotkeys are off until you switch them on.
 
