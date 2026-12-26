@@ -422,7 +422,7 @@ impl Shell {
             .with_window_icon(window_icon())
             .with_min_inner_size(LogicalSize::new(1024.0, 640.0))
             .with_inner_size(LogicalSize::new(w, h))
-            .with_maximized(kept.map_or(true, |p| p.maximized))
+            .with_maximized(kept.is_none_or(|p| p.maximized))
             .with_theme(Some(Theme::Dark))
             .with_background_color(CANVAS_RGBA);
         if let Some(place) = place {
