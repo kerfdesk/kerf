@@ -15,7 +15,7 @@
 
 ## See it work
 
-https://github.com/user-attachments/assets/21e9b8fc-86d8-4d83-8d22-f9320ab22893
+https://github.com/user-attachments/assets/3b9dd4c7-1dc8-4d55-888c-e2456c08e9ae
 
 ## What it does
 
@@ -49,6 +49,8 @@ You pay KERF in these two places and nowhere else. What an app adds to a $10,000
 3. Go Live when you want to. [Step by step](docs/getting-started.md#going-live-safely)
 
 Your system may warn you, because the program is not code-signed. [Check the download in 30 seconds](docs/getting-started.md#check-a-download).
+
+VirusTotal reports: [Windows zip](https://www.virustotal.com/gui/file/e715de54c58aab087c9a7060b9df899ee8d7be4fbafa94a3843f5f9bb2b7ce7d), [kerf.exe](https://www.virustotal.com/gui/file/04ad07abc244c30fafae32c6c97391e58546bb7e65906ff64ce27c0170be0632), [kerf-cli.exe](https://www.virustotal.com/gui/file/f509c8c22948711343051f0866021553e13e9614f210a302d49c96bdf616d864).
 
 ## Your keys
 

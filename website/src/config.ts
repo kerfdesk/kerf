@@ -23,7 +23,7 @@ const asset = (name: string): string => `${GITHUB_REPO_URL}/releases/download/${
 export const ASSETS = { windows: asset("windows-x64.zip"), macos: asset("macos-arm64.tar.gz"), linux: asset("linux-x64.tar.gz") } as const;
 
 /** The report of VirusTotal on the files of this version, under the three download buttons. No line while it is empty. */
-export const VIRUSTOTAL_URL: string = "";
+export const VIRUSTOTAL_URL: string = "https://www.virustotal.com/gui/file/e715de54c58aab087c9a7060b9df899ee8d7be4fbafa94a3843f5f9bb2b7ce7d";
 
 /** A link to a file of the repository on the main branch. */
 export const repoFile = (path: string): string => `${GITHUB_REPO_URL}/blob/main/${path}`;
