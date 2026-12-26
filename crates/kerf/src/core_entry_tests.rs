@@ -66,6 +66,13 @@ fn stop_pct(pct: f64) -> Option<BracketConfig> {
     })
 }
 
+/// The settle time after a pause is over: the moment the desk came back is moved by it into the past. A test that sleeps
+/// a short one out instead has it run out in its middle on a slow machine.
+fn settled(core: &mut Core) {
+    let settle_ms = core.entries.settle_ms;
+    core.entries.woke_ms = core.entries.woke_ms.map(|at| at - settle_ms);
+}
+
 fn arm(core: &mut Core, params: EntryParams) -> u32 {
     core.on_api(ApiRequest::EntryStart(params))
         .unwrap_or_else(|e| panic!("the entry was refused: {e}"))["id"]
@@ -1421,9 +1428,9 @@ fn spot_entry_watches_the_book() {
 #[test]
 fn sleep_does_not_fire_a_stale_cross() {
     let (mut core, mut rx, coin) = desk();
-    // the confirmation rule as shipped, and a settle time short enough to wait for
+    // the confirmation rule as shipped, and a settle time no machine is slow enough to sit out
     core.entries.confirm = EntryDesk::default().confirm;
-    core.entries.settle_ms = 300;
+    core.entries.settle_ms = 60_000;
     let id = arm(&mut core, params(&coin, true, 10.05));
     book(&mut core, &coin, 10.04);
     core.on_tick();
@@ -1434,7 +1441,8 @@ fn sleep_does_not_fire_a_stale_cross() {
     core.entries.last_tick_ms = Some(now_ms() - 2 * 3_600_000);
     mark(&mut core, &coin, 10.06);
     mark(&mut core, &coin, 10.06);
-    std::thread::sleep(Duration::from_millis(150));
+    // long enough for a cross by the rule, were these readings counted
+    std::thread::sleep(Duration::from_millis(320));
     mark(&mut core, &coin, 10.06);
     core.on_tick();
     pump(&mut core, &mut rx);
@@ -1447,10 +1455,13 @@ fn sleep_does_not_fire_a_stale_cross() {
         snapshot.held.as_deref(),
         Some("the desk was not running for a while: the price is read afresh")
     );
+    let paused = |detail: &str| {
+        (7_200..7_260).any(|s| detail.starts_with(&format!("the desk did not run for {s} s")))
+    };
     assert!(core
         .exec_log
         .iter()
-        .any(|e| e.owner == "entry" && e.detail.starts_with("the desk did not run for 7200 s")));
+        .any(|e| e.owner == "entry" && paused(&e.detail)));
     assert_eq!(orders_of(&core, id), 0);
     // nor is a new entry armed on such a price
     assert!(core
@@ -1459,7 +1470,7 @@ fn sleep_does_not_fire_a_stale_cross() {
         .starts_with("the desk has just come back from a pause"));
 
     // fresh data, back below the level: nothing is left of the cross
-    std::thread::sleep(Duration::from_millis(200));
+    settled(&mut core);
     book(&mut core, &coin, 10.0);
     mark(&mut core, &coin, 10.02);
     core.on_tick();
@@ -1491,7 +1502,7 @@ fn sleep_does_not_fire_a_stale_cross() {
 #[test]
 fn clock_set_back_holds_the_readings() {
     let (mut core, mut rx, coin) = desk();
-    core.entries.settle_ms = 300;
+    core.entries.settle_ms = 60_000;
     let id = arm(&mut core, params(&coin, true, 10.05));
     core.on_tick();
     // the clock goes back an hour between two ticks
@@ -1509,7 +1520,7 @@ fn clock_set_back_holds_the_readings() {
         .iter()
         .any(|e| e.owner == "entry" && e.detail.starts_with("the clock was set back")));
     // the settle time on the new clock, not an hour: then the cross counts as usual
-    std::thread::sleep(Duration::from_millis(320));
+    settled(&mut core);
     cross(&mut core, &coin, 10.06);
     pump(&mut core, &mut rx);
     assert_eq!(

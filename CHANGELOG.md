@@ -150,9 +150,10 @@ exchange refused none of them.
     has read the position. `Flatten all` works at once;
   - after a lost connection, new orders can be refused for up to a minute.
 - KERF remembers every order your bots send for as long as it runs: about 20 MB of memory for every 100,000 orders, and
-  up to 0.3 MB for each start of a bot with a new token. Restarting KERF frees it; on Live, the orders of the last
-  24 hours and those still open are read back. If a bot sends more than 100,000 orders a day, restart KERF once a day,
-  best while no position is open.
+  up to 0.3 MB for each start of a bot with a new token. Trades take memory too: in one night with a bot and a pair
+  trading it went from 39 to 97 MB. Restarting KERF frees it; on Live, the orders of the last 24 hours and those still
+  open are read back. If a bot sends more than 100,000 orders a day, restart KERF once a day, best while no position is
+  open.
 - If the disk is full, KERF keeps working and says so once. Fills wait in memory (up to 20,000 journal records) and are
   written when there is room. If KERF is closed, crashes or is switched between Paper and Live or to another account before
   that, they are lost. Market data of that time is not recorded; the recording goes on by itself.

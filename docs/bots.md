@@ -69,7 +69,7 @@ An answer `ok` means that the action was carried out. What KERF does not do is `
 
 ## Over a restart of KERF
 
-- Memory: KERF remembers every order your bots send for as long as it runs, about 20 MB for every 100,000 orders, and up to 0.3 MB for each start of a bot with a new token. Restarting KERF frees it; on LIVE, the orders of the last 24 hours and those still open are read back. If a bot sends more than 100,000 orders a day, restart KERF once a day, best while no position is open.
+- Memory: KERF remembers every order your bots send for as long as it runs, about 20 MB for every 100,000 orders, and up to 0.3 MB for each start of a bot with a new token. Trades take memory too: in one night with a bot and a pair trading it went from 39 to 97 MB. Restarting KERF frees it; on LIVE, the orders of the last 24 hours and those still open are read back. If a bot sends more than 100,000 orders a day, restart KERF once a day, best while no position is open.
 - LIVE: KERF writes whose each order is into `kerf-bots-orders-<network>-<account>.jsonl` next to the config before the order is sent. An order that cannot be written down is not sent (a reduce-only one is). After a restart the bot asks for its order, cancels it and exits by the same cloid, and its fills are read from the exchange, those made while KERF was closed too.
 - Until KERF has read the account after its start, a bot's request waits up to 10 s; past that it is answered with an error, never with "no such order".
 - The same signed request twice (the same `nonce` and action; the client lost the answer) is carried out once: the second gets the first one's answer. When KERF was restarted between the two it answers `err`: check `orderStatus` by cloid.

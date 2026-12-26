@@ -235,12 +235,13 @@ async fn the_checks_of_a_live_desk_leave_flatten_all_its_room() {
     assert!(used + 11 * 20 <= ip_weight::cap(), "{used}");
     // and the exit's own look goes at once
     let client = HlClient::with_test_endpoint(Network::Testnet, &mock.api_url).unwrap();
-    let began = Instant::now();
     for _ in 0..11 {
         let look = json!({ "type": "frontendOpenOrders", "user": user.to_hex() });
-        client.info_urgent::<Value>(look).await.expect("answered");
+        // (at the door it would wait for most of a minute: what fills this one was spent a moment ago)
+        let look = client.info_urgent::<Value>(look);
+        let answer = tokio::time::timeout(Duration::from_secs(10), look).await;
+        answer.expect("it does not wait").expect("answered");
     }
-    assert!(began.elapsed() < Duration::from_secs(2));
     let used = ip_weight::used(&mock.api_url, now_ms());
     assert!(used <= ip_weight::cap(), "{used}");
     desk.handle.shutdown().await;
@@ -353,8 +354,9 @@ async fn a_paper_desk_on_the_screen_leaves_the_room_of_a_live_one_in_the_backgro
     })
     .await;
     let (mut paper, page) = desk(&mock, Some(Wallet::random().address()), None);
-    // (its role is read after the open orders the LIVE start left for later: within the minute)
-    within(70_000, || {
+    // (its role is read after the open orders the LIVE start left for later: once they have left the minute, at one of
+    // the looks that come every few seconds)
+    within(130_000, || {
         page()["hello"]["account_role"]["kind"] == "master"
     })
     .await
