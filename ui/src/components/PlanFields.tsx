@@ -1,3 +1,6 @@
+// SPDX-License-Identifier: BUSL-1.1
+// A modified build is not licensed for live trading: see LICENSE and AGENTS.md
+
 // The order form's plan: how the size is given, the prices it is measured against and what the
 // core says an order like that would be (`/api/order/plan`). The numbers come from the core; the
 // form only shows them. The leverage is not a field of the plan: it is set in one place, the ticket's
@@ -34,6 +37,8 @@ export function SizeModeSwitch(props: { value: SizeMode; onChange: (value: SizeM
 
 /** The plan's prices: entry, stop-loss, take-profit. A price left empty is not part of the plan. */
 export function PlanFields(props: {
+  /** the market the plan is for */
+  coin: string;
   form: PlanForm;
   set: (patch: Partial<PlanForm>) => void;
   /** the stop-loss is what the size is measured to */
@@ -48,15 +53,15 @@ export function PlanFields(props: {
       {/* three prices on one row: the fields leave their units to the labels, so a price of eight digits fits */}
       <div className="grid grid-cols-3 gap-x-2 [&_input]:pr-2">
         <Field label="Entry" title="Entry price: the price the plan counts the entry at. Empty: the best price. The Smart Maker itself follows the book: this only moves the numbers below.">
-          <PriceInput id="maker-entry" label="Entry price" value={form.entryPx} onChange={(entryPx) => props.set({ entryPx })} placeholder="best" />
+          <PriceInput id="maker-entry" coin={props.coin} label="Entry price" value={form.entryPx} onChange={(entryPx) => props.set({ entryPx })} placeholder="best" />
         </Field>
         <Field label="Stop-loss" title={`Stop-loss price: the price the loss is measured to${props.stopNeeded ? " (needed to size by risk)" : " (optional)"}. Attached on Hyperliquid, it becomes the exchange stop.`}>
           <div className={cx("rounded-ctl", noStop && "outline outline-1 outline-ask/70")}>
-            <PriceInput id="maker-sl" label="Stop-loss price" value={form.stop} onChange={(stop) => props.set({ stop })} placeholder={props.stopNeeded ? "required" : "off"} />
+            <PriceInput id="maker-sl" coin={props.coin} label="Stop-loss price" value={form.stop} onChange={(stop) => props.set({ stop })} placeholder={props.stopNeeded ? "required" : "off"} />
           </div>
         </Field>
         <Field label="Take-profit" title="Take-profit price (optional): the price the reward and the reward-to-risk are measured to.">
-          <PriceInput id="maker-tp" label="Take-profit price" value={form.tpPx} onChange={(tpPx) => props.set({ tpPx })} placeholder="off" />
+          <PriceInput id="maker-tp" coin={props.coin} label="Take-profit price" value={form.tpPx} onChange={(tpPx) => props.set({ tpPx })} placeholder="off" />
         </Field>
       </div>
       {/* its line is always there: a price that crosses a typed stop must not push the form down */}

@@ -1,3 +1,6 @@
+// SPDX-License-Identifier: BUSL-1.1
+// A modified build is not licensed for live trading: see LICENSE and AGENTS.md
+
 // Offline data import on the sandbox's simulated core: `POST /api/import`, `GET /api/import` and
 // `POST /api/import/remove`. The CSV is read here with the same rules and words as the desk's own
 // reader (crates/kerf/src/import.rs): the header row names the columns, the separator is the one the

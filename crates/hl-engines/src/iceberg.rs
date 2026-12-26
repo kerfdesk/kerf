@@ -1,3 +1,6 @@
+// SPDX-License-Identifier: BUSL-1.1
+// A modified build is not licensed for live trading: see LICENSE and AGENTS.md
+
 //! Iceberg: a large limit order of which the book only ever sees a slice.
 //!
 //! The order rests at one price, `display_sz` at a time (each slice varied by up to
@@ -9,8 +12,8 @@
 //!
 //! A post-only slice the market has crossed is refused by the exchange; the iceberg waits and
 //! tries the same price again. Any other refusal ends it. An answer lost on the network leaves
-//! the slice in doubt: it is canceled by its client id and settled from its final status (or, if
-//! none comes, from the fills seen) before anything else is sent.
+//! the slice in doubt: it is canceled by its client id and settled from what the exchange says of
+//! it (the host asks for its status) before anything else is sent.
 
 use crate::{
     make_cloid, BoundedSet, Cloid, EngineEvent, ExecCmd, ExecResult, Fill, MarketSpec, RejectKind,
@@ -143,6 +146,8 @@ struct Slice {
     /// since when the slice has been ending without a final status
     ending_since: Option<u64>,
     cancel_sent_ms: Option<u64>,
+    /// a request of it got no answer: what it filled is the exchange's word only, or fills that cover it
+    lost: bool,
 }
 
 impl Slice {
@@ -333,11 +338,13 @@ impl Iceberg {
                 .map_or(Decimal::ZERO, Slice::settled_fill)
     }
 
-    /// The client id of the slice that may be on the book.
+    /// The client id of the slice the exchange said rests. One on its way is not listed: a read of
+    /// the open orders asked before it landed lacks it, and it would be taken for gone while the
+    /// next slice goes out beside it.
     pub fn resting_cloids(&self) -> Vec<Cloid> {
         self.slice
             .iter()
-            .filter(|s| s.state != SliceState::Ending)
+            .filter(|s| s.state == SliceState::Resting)
             .map(|s| s.cloid)
             .collect()
     }
@@ -430,6 +437,7 @@ impl Iceberg {
             state: SliceState::Placing,
             ending_since: None,
             cancel_sent_ms: None,
+            lost: false,
         });
         self.state = IcebergState::Working;
         let req_id = self.new_req(cloid, false);
@@ -475,6 +483,34 @@ impl Iceberg {
         self.try_settle(now_ms)
     }
 
+    /// Whether what this slice did is asked of the exchange: an iceberg that is stopping sends nothing more and does
+    /// not wait for it.
+    fn waits_for_word(&self, slice: &Slice) -> bool {
+        slice.lost && slice.final_filled.is_none() && self.state != IcebergState::Stopping
+    }
+
+    /// The slice whose answer was lost, once it is off the book: the host asks the exchange what it filled and answers
+    /// with [`Self::on_order_final`] or [`Self::on_order_open`].
+    pub fn unknown_orders(&self) -> Vec<Cloid> {
+        self.slice
+            .iter()
+            .filter(|s| s.state == SliceState::Ending && self.waits_for_word(s))
+            .map(|s| s.cloid)
+            .collect()
+    }
+
+    /// The slice in doubt rests on the book after all: it is canceled again.
+    pub fn on_order_open(&mut self, cloid: &Cloid, now_ms: u64) -> Vec<ExecCmd> {
+        if !self.unknown_orders().contains(cloid) {
+            return Vec::new();
+        }
+        if let Some(slice) = self.slice.as_mut() {
+            slice.state = SliceState::Resting;
+            slice.ending_since = None;
+        }
+        self.cancel_slice(now_ms)
+    }
+
     /// Settles the slice once its fill total is known, then sends the next one (or ends).
     fn try_settle(&mut self, now_ms: u64) -> Vec<ExecCmd> {
         let Some(slice) = self.slice.as_ref() else {
@@ -482,9 +518,10 @@ impl Iceberg {
         };
         let known = slice.final_filled.is_some()
             || slice.done_filling()
-            || slice
-                .ending_since
-                .is_some_and(|since| now_ms >= since + FINAL_WAIT_MS);
+            || (!self.waits_for_word(slice)
+                && slice
+                    .ending_since
+                    .is_some_and(|since| now_ms >= since + FINAL_WAIT_MS));
         if slice.state != SliceState::Ending || !known {
             return Vec::new();
         }
@@ -563,9 +600,10 @@ impl Iceberg {
                     ..
                 } => self.ending(now_ms),
                 // unanswered or refused: asked again on the next tick
-                _ => {
+                other => {
                     if let Some(slice) = self.slice.as_mut() {
                         slice.cancel_sent_ms = Some(now_ms);
+                        slice.lost |= other.is_transport();
                     }
                     Vec::new()
                 }
@@ -643,6 +681,9 @@ impl Iceberg {
                     "warn",
                     "no answer for the slice: canceling it by its id before anything else".into(),
                 );
+                if let Some(slice) = self.slice.as_mut() {
+                    slice.lost = true;
+                }
                 self.cancel_slice(now_ms)
             }
             ExecResult::Rejected { message, .. } => {

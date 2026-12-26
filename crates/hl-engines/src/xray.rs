@@ -1,3 +1,6 @@
+// SPDX-License-Identifier: BUSL-1.1
+// A modified build is not licensed for live trading: see LICENSE and AGENTS.md
+
 //! X-Ray: who is behind the large prints of a market, what they are doing with their position,
 //! and where the positions of the large accounts would be liquidated.
 //!

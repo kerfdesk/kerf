@@ -52,7 +52,7 @@ test("the folder starts with one whole recording and says what it may hold", () 
   assert.equal(rec.problem, null);
   assert.equal(rec.active, false);
   assert.equal(rec.duration_ms, 30 * 60_000);
-  assert.match(rec.name, /^BTC-mainnet-\d{8}-\d{6}\.kl2$/);
+  assert.match(rec.name, /^BTC-simulated-\d{8}-\d{6}\.kl2$/);
   assert.ok(rec.books > 10_000 && rec.trades > 4_000 && rec.bytes > 100_000);
   assert.equal(folder.max_minutes, 240);
   assert.equal(folder.default_minutes, 30);
@@ -71,7 +71,7 @@ test("a recording runs on the simulated clock, counts what it keeps, and is list
   assert.equal(started.on, true);
   assert.equal(started.coin, "HYPE", "the market on the chart");
   assert.equal(started.max_ms, 5 * 60_000);
-  assert.match(started.file, /^HYPE-mainnet-\d{8}-\d{6}\.kl2$/);
+  assert.match(started.file, /^HYPE-simulated-\d{8}-\d{6}\.kl2$/);
   d.wait(20_000);
   const live = d.read("/api/l2/status");
   assert.ok(live.elapsed_ms >= 19_000 && live.elapsed_ms <= 21_000, `${live.elapsed_ms}`);
@@ -139,7 +139,7 @@ test("a replay is asked until it is done, and hands over the core's shapes", () 
   assert.deepEqual(done.latencies, [50]);
   assert.equal(done.results.length, 1);
   const { source, report } = done.results[0];
-  assert.deepEqual([source.market, source.network, source.complete, source.problem], ["BTC", "mainnet", true, null]);
+  assert.deepEqual([source.market, source.network, source.complete, source.problem], ["BTC", "simulated", true, null]);
   assert.equal(report.schema_version, 1);
   assert.equal(report.coin, "BTC");
   assert.equal(report.params.latency_ms, 50);

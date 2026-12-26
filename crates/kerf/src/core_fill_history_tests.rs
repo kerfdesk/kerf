@@ -1,3 +1,6 @@
+// SPDX-License-Identifier: BUSL-1.1
+// A modified build is not licensed for live trading: see LICENSE and AGENTS.md
+
 //! The fills of a market over the last days (`GET /api/fills/history`): the merge of the exchange's
 //! list with this session's fills as a pure function, the page-by-page read, what the core answers
 //! from what it knows, and, against the mock exchange over real sockets, the whole route.

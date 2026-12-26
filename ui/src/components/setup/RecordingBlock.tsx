@@ -1,7 +1,11 @@
+// SPDX-License-Identifier: BUSL-1.1
+// A modified build is not licensed for live trading: see LICENSE and AGENTS.md
+
 // Setup, Workspace, Market data recording: the size of the ring the desk keeps its recording in (64 MiB to 20 GiB), what that holds in
 // days, the disk left on the drive, and the confirm before a smaller ring deletes its oldest history. The size is taken up at once, no
 // restart; the core keeps it in kerf.toml. The words and the rules are in src/recording.ts.
 
+import { deskDate, deskMinute } from "../../deskTime";
 import { useEffect, useRef, useState } from "react";
 import { explainError } from "../../errors";
 import { cx } from "../../format";
@@ -15,9 +19,7 @@ import { Block, Note, StateWord } from "./shared";
 const POLL_MS = 5_000;
 
 function stamp(ms: number): string {
-  const d = new Date(ms);
-  const p = (n: number) => String(n).padStart(2, "0");
-  return `${d.getFullYear()}-${p(d.getMonth() + 1)}-${p(d.getDate())} ${p(d.getHours())}:${p(d.getMinutes())}`;
+  return `${deskDate(ms)} ${deskMinute(ms)}`;
 }
 
 export function RecordingBlock() {

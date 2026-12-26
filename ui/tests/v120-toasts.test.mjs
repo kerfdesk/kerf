@@ -14,7 +14,7 @@ import { mkdirSync } from "node:fs";
 import path from "node:path";
 import { after, before, test } from "node:test";
 import { skip, sleep, startDesk } from "./desk-page.mjs";
-import { DISMISS_SIZE, KEEPOUT_GAP, LANE_WIDTH, TICKER_HEIGHT, TICKER_MIN_WIDTH, freeSpans, placeDismiss, planToasts } from "../src/toast.ts";
+import { DISMISS_SIZE, KEEPOUT_GAP, LANE_WIDTH, TICKER_HEIGHT, TICKER_MIN_WIDTH, dismissToast, freeSpans, placeDismiss, planToasts, replaceToast, shownToasts, toast } from "../src/toast.ts";
 import { captureWorkspace, presetWorkspace, viewportClass } from "../src/workspaceTree.ts";
 
 // ---- 1. the placement, on numbers
@@ -24,6 +24,18 @@ const meets = (a, b) => a.left < b.right && a.right > b.left && a.top < b.bottom
 const grown = (b, by = KEEPOUT_GAP) => box(b.left - by, b.top - by, b.right + by, b.bottom + by);
 const HEADER = 48;
 const header = [box(12, 6, 130, 42), box(150, 6, 420, 42), box(700, 6, 880, 42), box(1000, 6, 1268, 42)];
+
+test("a choice tried over again leaves one toast: the look that stands now; other toasts stay", () => {
+  toast("Order sent", "ok");
+  for (const name of ["Catppuccin Mocha", "Tokyo Night", "Gruvbox"]) replaceToast("look", `Look: ${name}`, "ok");
+  assert.deepEqual(shownToasts().map((x) => x.text), ["Look: Gruvbox", "Order sent"]);
+  replaceToast("look", "Look: Gruvbox", "ok");
+  assert.equal(shownToasts().length, 2, "the same look again is one toast too");
+  for (const x of [...shownToasts()]) dismissToast(x.id);
+  replaceToast("look", "Look: KERF", "ok");
+  assert.deepEqual(shownToasts().map((x) => x.text), ["Look: KERF"], "after the last one was dismissed by hand");
+  for (const x of [...shownToasts()]) dismissToast(x.id);
+});
 
 test("nothing in the way: the lane is at the top centre, directly under the header", () => {
   const plan = planToasts({ width: 1920, headerBottom: HEADER, stackHeight: 300, keepouts: [], headerItems: header });

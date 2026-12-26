@@ -104,7 +104,7 @@ test("only watched: a watched address, a read row or a label that is not 'whale'
 
 test("what an order did, in words, for the tooltip of its badge: the desk's own labels", () => {
   const all = ["open_long", "add_long", "close_long", "open_short", "add_short", "close_short", "flip", "liquidation"];
-  assert.deepEqual(all.map(intentLabel), ["OPEN LONG", "ADD LONG", "CLOSE LONG", "OPEN SHORT", "ADD SHORT", "CLOSE SHORT", "FLIP / REVERSE", "LIQUIDATION"]);
+  assert.deepEqual(all.map(intentLabel), ["Open long", "Add long", "Close long", "Open short", "Add short", "Close short", "Flip / reverse", "Liquidation"]);
 });
 
 // the watch form and the settings
@@ -251,8 +251,8 @@ test("a Mirror or a Fade is refused, with the reason, before anything is sent", 
 });
 
 test("what a started Mirror says in its toast", () => {
-  assert.equal(followToast("mirror", true, "ETH", 7, 4150.4, 25, 1658.6, (px) => px.toFixed(1)), "Mirror: Smart Maker #7 started · BUY ETH $4,150 · risk $25 · Exchange SL 1658.6");
-  assert.match(followToast("fade", false, "BTC", 8, 10_000, 25, 60_316, String), /^Fade: Smart Maker #8 started · SELL BTC/);
+  assert.equal(followToast("mirror", true, "ETH", 7, 4150.4, 25, 1658.6, (px) => px.toFixed(1)), "Mirror: Smart Maker #7 started · Buy ETH $4,150 · risk $25 · Exchange stop 1658.6");
+  assert.match(followToast("fade", false, "BTC", 8, 10_000, 25, 60_316, String), /^Fade: Smart Maker #8 started · Sell BTC/);
 });
 
 // Mirror and Fade of a position in a dossier: the Order Entry form is filled in, nothing is sent
@@ -276,15 +276,15 @@ test("the size is the user's own, never the account's: the form's notional, else
   const same = prefill();
   assert.deepEqual(same.patch, { reduceOnly: false, split: false, sizing: "usd", usd: "250" });
   assert.equal(same.size, "$250");
-  assert.equal(same.toast, "Order form set: BUY HYPE $250 - review and press START");
+  assert.equal(same.toast, "Order panel set: Buy HYPE $250 - check it and press its button");
   // a blank or broken notional falls back to what Setup starts an order with, then to $1,000
   assert.equal(prefill({ form: { ...prefillForm, usd: "" } }).patch.usd, "1000");
   assert.equal(prefill({ form: { ...prefillForm, usd: "abc" }, defaults: { usd: " 75 " } }).patch.usd, "75");
   assert.equal(prefill({ form: { ...prefillForm, usd: "0" }, defaults: { usd: "" } }).patch.usd, "1000");
-  assert.equal(prefill({ form: { ...prefillForm, usd: "1250.5" } }).toast, "Order form set: BUY HYPE $1,250.5 - review and press START");
+  assert.equal(prefill({ form: { ...prefillForm, usd: "1250.5" } }).toast, "Order panel set: Buy HYPE $1,250.5 - check it and press its button");
   // it fills in a position with reduce-only and split switched off, and nothing else
   assert.deepEqual(Object.keys(same.patch).sort(), ["reduceOnly", "sizing", "split", "usd"]);
-  assert.equal(prefill({ mode: "fade", long: true }).toast, "Order form set: SELL HYPE $250 - review and press START");
+  assert.equal(prefill({ mode: "fade", long: true }).toast, "Order panel set: Sell HYPE $250 - check it and press its button");
 });
 
 test("a size in coins belongs to its market, a risk to its stop: the form keeps what it can carry over and says what is left to do", () => {
@@ -292,18 +292,18 @@ test("a size in coins belongs to its market, a risk to its stop: the form keeps 
   const coins = { ...prefillForm, sizing: "size", coins: "30" };
   const kept = prefill({ form: coins });
   assert.deepEqual(kept.patch, { reduceOnly: false, split: false });
-  assert.equal(kept.toast, "Order form set: BUY HYPE size 30 - review and press START");
+  assert.equal(kept.toast, "Order panel set: Buy HYPE size 30 - check it and press its button");
   const other = prefill({ form: coins, selectedCoin: "BTC" });
   assert.deepEqual(other.patch, { reduceOnly: false, split: false, sizing: "usd", usd: "250" }, "back to a notional");
   assert.equal(prefill({ form: { ...coins, coins: "" } }).patch.sizing, "usd");
   // a dollar risk needs its stop: carried over with a stop in the form for this market, else the toast asks for one
   const risk = { ...prefillForm, sizing: "risk", risk: "40", stop: "30.5" };
-  assert.equal(prefill({ form: risk }).toast, "Order form set: BUY HYPE risk $40 - review and press START");
-  assert.equal(prefill({ form: risk, selectedCoin: "BTC" }).toast, "Order form set: BUY HYPE risk $40 - set the stop-loss, review and press START");
-  assert.equal(prefill({ form: { ...risk, stop: "" } }).toast, "Order form set: BUY HYPE risk $40 - set the stop-loss, review and press START");
+  assert.equal(prefill({ form: risk }).toast, "Order panel set: Buy HYPE risk $40 - check it and press its button");
+  assert.equal(prefill({ form: risk, selectedCoin: "BTC" }).toast, "Order panel set: Buy HYPE risk $40 - set the stop, check it and press its button");
+  assert.equal(prefill({ form: { ...risk, stop: "" } }).toast, "Order panel set: Buy HYPE risk $40 - set the stop, check it and press its button");
   assert.deepEqual(prefill({ form: risk }).patch, { reduceOnly: false, split: false }, "the form's sizing stays");
   const pct = { ...prefillForm, sizing: "risk_pct", riskPct: "0.5", stop: "30.5" };
-  assert.equal(prefill({ form: pct }).toast, "Order form set: BUY HYPE risk 0.5% of equity - review and press START");
+  assert.equal(prefill({ form: pct }).toast, "Order panel set: Buy HYPE risk 0.5% of equity - check it and press its button");
   assert.equal(prefill({ form: { ...pct, riskPct: "" } }).patch.sizing, "usd");
 });
 
@@ -323,19 +323,19 @@ test("where the form cannot take the market the button is off, with the whole re
   assert.equal(loading.short, "markets not loaded");
   assert.match(loading.reason, /has not loaded here yet/);
   const popout = refused({ popout: true });
-  assert.equal(popout.short, "form is in the desk window");
+  assert.equal(popout.short, "the order panel is in the desk window");
   assert.match(popout.reason, /in the desk's main window, not in this pop-out/);
   // the order the reasons are given in: a pop-out first, then a market list not loaded, then a market that is not there
-  assert.equal(refused({ popout: true, marketsLoaded: false, market: undefined }).short, "form is in the desk window");
+  assert.equal(refused({ popout: true, marketsLoaded: false, market: undefined }).short, "the order panel is in the desk window");
   assert.equal(refused({ marketsLoaded: false, market: { coin: "@107", name: "HYPE/USDC", kind: "spot" } }).short, "markets not loaded");
 });
 
 test("a button's tooltip says whose position it is and that nothing is sent", () => {
   const mirror = prefillHint("mirror", true, "BTC");
-  assert.match(mirror, /^Mirror \(Follow\): the account is long BTC, so this sets the Order Entry form to BUY BTC with your own size/);
-  assert.match(mirror, /Nothing is sent: review the form and press START\.$/);
-  assert.match(prefillHint("fade", true, "BTC"), /^Fade: the account is long BTC, so this sets the Order Entry form to SELL BTC/);
-  assert.match(prefillHint("fade", false, "ETH"), /the account is short ETH, so this sets the Order Entry form to BUY ETH/);
+  assert.match(mirror, /^Mirror \(Follow\): the account is long BTC, so this sets the Order panel to Buy BTC with your own size/);
+  assert.match(mirror, /Nothing is sent: check the panel and press its button\.$/);
+  assert.match(prefillHint("fade", true, "BTC"), /^Fade: the account is long BTC, so this sets the Order panel to Sell BTC/);
+  assert.match(prefillHint("fade", false, "ETH"), /the account is short ETH, so this sets the Order panel to Buy ETH/);
 });
 
 // zones
@@ -394,8 +394,8 @@ test("zones are only for the market the X-Ray view is about, and the legend says
 test("a position on one line, a read's age and the pause countdown", () => {
   const position = { coin: "ETH", szi: 12.5, entry_px: 1650, position_value: 20_858, liquidation_px: 1480.5, leverage: 10, cross: true, unrealized_pnl: 235 };
   const fmt = (px) => px.toFixed(1);
-  assert.equal(positionLine(position, fmt, (sz) => sz.toFixed(2)), "LONG 12.50 @ 1650.0 · liq 1480.5 · 10x cross");
-  assert.equal(positionLine({ ...position, szi: -3, liquidation_px: null, leverage: 5.5, cross: false }, fmt, String), "SHORT 3 @ 1650.0 · no liquidation price · 5.5x isolated");
+  assert.equal(positionLine(position, fmt, (sz) => sz.toFixed(2)), "Long 12.50 @ 1650.0 · liq 1480.5 · 10x cross");
+  assert.equal(positionLine({ ...position, szi: -3, liquidation_px: null, leverage: 5.5, cross: false }, fmt, String), "Short 3 @ 1650.0 · no liquidation price · 5.5x isolated");
   assert.equal(positionLine(null, fmt, String), "no position");
   assert.equal(readAge(null, 1000), "not read");
   assert.equal(readAge(10_000, 22_000), "12 s ago");

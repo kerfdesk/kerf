@@ -1,3 +1,6 @@
+// SPDX-License-Identifier: BUSL-1.1
+// A modified build is not licensed for live trading: see LICENSE and AGENTS.md
+
 // What the desk says about its mode: PAPER or LIVE, on which network, why it is in PAPER, whether LIVE can be
 // switched on from here and what stands in its way. The core says it in `hello` and in the answers of the
 // routes that bind an account or switch one (`mode`, `mode_reason`, `live_ready`, `live_blockers`); an older
@@ -40,22 +43,22 @@ export function modeFacts(source: ModeSource | null | undefined): ModeFacts | nu
   };
 }
 
-/** The words of the mode wherever it is a status (Setup's badge, a pop-out's chip): `LIVE · MAINNET`, `LIVE · TESTNET` or `PAPER`, the way the top bar's switch writes it. `simulated`: the sandbox's LIVE, which sends nothing anywhere, says so. */
+/** The words of the mode wherever it is a status (Setup's badge, a pop-out's chip): `Live · mainnet`, `Live · testnet` or `Paper`, the way the top bar's switch writes it. `simulated`: the sandbox's LIVE, which sends nothing anywhere, says so. */
 export function chipText(mode: "live" | "paper", network: Network | null | undefined, simulated = false): string {
-  if (mode === "paper") return "PAPER";
-  if (simulated) return "LIVE · SIMULATED";
-  return `LIVE · ${(network ?? "mainnet").toUpperCase()}`;
+  if (mode === "paper") return "Paper";
+  if (simulated) return "Live · simulated";
+  return `Live · ${network ?? "mainnet"}`;
 }
 
 /** The line the onboarding flow and the accounts panel say after an account was bound or switched: `PAPER - <reason>`, or the LIVE line. */
 export function modeLine(facts: ModeFacts, network: Network | null | undefined): string {
-  if (facts.mode === "live") return `LIVE on ${(network ?? "mainnet").toUpperCase()} - real orders, signed by your agent wallet`;
-  return facts.reason ? `PAPER - ${facts.reason}` : "PAPER - simulated fills on real market data, nothing is sent to the exchange";
+  if (facts.mode === "live") return `Live on ${network ?? "mainnet"} - real orders, signed by your agent wallet`;
+  return facts.reason ? `Paper - ${facts.reason}` : "Paper - simulated fills on real market data, nothing is sent to the exchange";
 }
 
 /** The label of the button that goes LIVE. */
 export function goLiveLabel(network: Network | null | undefined): string {
-  return `GO LIVE (${(network ?? "mainnet").toUpperCase()})`;
+  return `Go live (${network ?? "mainnet"})`;
 }
 
 export interface Blocker {
@@ -65,7 +68,7 @@ export interface Blocker {
 }
 
 /** What to do about the mainnet lock: the way through the page (no file to edit, no restart). */
-export const UNLOCK_TODO = "Unlock mainnet LIVE in Setup, step 3.";
+export const UNLOCK_TODO = "Unlock mainnet Live in Setup, step 3.";
 
 /** A blocker of LIVE with what to do for it, from the words the core uses; any other gets the way to Setup. The steps are those of Setup's Account & Mode tab. */
 export function blockerTodo(text: string): Blocker {
@@ -75,8 +78,8 @@ export function blockerTodo(text: string): Blocker {
   else if (/sandbox/.test(t)) todo = "Bind an address in Setup, step 1: the sandbox simulates the rest and sends nothing to an exchange.";
   else if (/newer kerf|config schema/.test(t)) todo = "Update KERF: this kerf.toml was written by a newer version.";
   else if (/account/.test(t) && /(no|not|missing|set|save|bound)/.test(t)) todo = "Connect a wallet or enter its public address: Setup, step 1 (Wallet).";
-  else if (/agent/.test(t)) todo = "Approve the trade-only agent in your wallet: Setup, step 2 (Trade-Only Agent).";
-  else if (/builder|fee/.test(t)) todo = "Approve the builder fee in your wallet: Setup, step 2 (Trade-Only Agent).";
+  else if (/agent/.test(t)) todo = "Approve the trade-only agent in your wallet: Setup, step 2 (Trade-only agent).";
+  else if (/builder|fee/.test(t)) todo = "Approve the builder fee in your wallet: Setup, step 2 (Trade-only agent).";
   else if (/mainnet/.test(t)) todo = UNLOCK_TODO;
   else if (/network/.test(t)) todo = "Switch the header's network to the one the desk was started on.";
   return { text, todo };
@@ -86,7 +89,7 @@ export function blockerTodo(text: string): Blocker {
 export function goLiveOf(hello: (ModeSource & { network: Network }) | null | undefined): { ready: boolean; why: string | null; network: string } | null {
   const facts = modeFacts(hello);
   if (!hello || !facts || facts.mode === "live") return null;
-  return { ready: facts.ready, why: facts.ready ? null : (facts.blockers[0] ?? facts.reason ?? "LIVE is not available yet"), network: hello.network };
+  return { ready: facts.ready, why: facts.ready ? null : (facts.blockers[0] ?? facts.reason ?? "Live is not available yet"), network: hello.network };
 }
 
 /** The answer of the last route that said something about the mode, and the `hello` the page had when it came: it is newer than that `hello` until another one arrives. */

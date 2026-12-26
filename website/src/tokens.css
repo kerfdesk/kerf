@@ -1,0 +1,78 @@
+/* Every colour of the site, as red green blue. The rules in index.css, the classes (tailwind.config.js), the text of /demo (demo/page.css), the picture of the
+   fee check (check/card.ts), the browser's own colour (theme-color) and its light or dark controls (site-build.ts) all read them from here: another light is
+   other numbers in this file and nothing else. */
+:root {
+  /* the page (graphite), and what lies on it */
+  --page: 19 22 25;
+  --card: 26 29 33;
+  --field: 26 29 33; /* a field, a band inside a card, the track of a bar */
+  --hover: 33 37 42; /* a row or a button under the pointer */
+  --chosen: 46 51 57; /* the chosen part of a switch */
+  /* words: 1, 2, 3 */
+  --fg: 233 236 238;
+  --dim: 174 180 187;
+  --faint: 134 141 149;
+  /* lines */
+  --line: 37 41 46;
+  --edge: 46 51 57;
+  --frame: 66 73 81; /* the frame of a button, the scrollbar */
+  --frame-over: 98 106 115;
+  /* lime: the line of the cut, the first button, KERF's own figures, the mark, the focus; what is written on it is ink, always */
+  --lime: 184 255 44;
+  --lime-over: 200 255 92;
+  --lime-text: 11 13 15;
+  --main: var(--lime);
+  --main-over: var(--lime-over);
+  --main-text: var(--lime-text);
+  /* the ground behind the program, on the far side of the cut */
+  --plane: 11 13 15;
+  /* a piece of code; its line before and after */
+  --code: 11 13 15;
+  --del: 42 26 29;
+  --del-text: 255 177 183;
+  --ins: 31 42 16;
+  --ins-text: 216 255 138;
+  /* the two bars of the minute: the market order, Smart Maker */
+  --bar: 150 157 165;
+  --bar-maker: 184 255 44;
+  /* the tile of the mark; round a picture of the program: a line of 1 px */
+  --tile: 11 13 15;
+  --program-edge: 56 61 68;
+}
+/* the band (ink): the fees on the first page, the last screen, the end of every page, the tile of code */
+.on-ink {
+  --page: 11 13 15;
+  --card: 24 27 31;
+  --field: 24 27 31;
+  --line: 38 42 47;
+  --frame: 78 84 92;
+  --faint: 140 147 155;
+}
+/* on paper: ink on white, whatever the light of the screen is */
+@media print {
+  :root,
+  .on-ink {
+    --page: 255 255 255;
+    --card: 255 255 255;
+    --field: 246 247 248;
+    --hover: 255 255 255;
+    --chosen: 226 229 232;
+    --fg: 11 13 15;
+    --dim: 69 77 85;
+    --faint: 98 106 115;
+    --line: 214 218 222;
+    --edge: 214 218 222;
+    --frame: 196 201 206;
+    --lime: 11 13 15;
+    --lime-text: 255 255 255;
+    --main: 255 255 255;
+    --main-text: 11 13 15;
+    --plane: 255 255 255;
+    --code: 255 255 255;
+    --del: 255 255 255;
+    --del-text: 160 24 36;
+    --ins: 255 255 255;
+    --ins-text: 44 92 8;
+    --bar: 11 13 15;
+  }
+}

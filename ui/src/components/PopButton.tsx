@@ -1,3 +1,6 @@
+// SPDX-License-Identifier: BUSL-1.1
+// A modified build is not licensed for live trading: see LICENSE and AGENTS.md
+
 // The "Pop out" button of a panel: opens the panel alone in a window of its own. Disabled in the
 // website's sandbox, where a second window would start a second, unrelated simulation.
 

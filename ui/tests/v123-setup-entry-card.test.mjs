@@ -86,11 +86,11 @@ for (const size of SIZES) {
     assert.equal(found.firstCard, true, "and it is the first card of the tab");
     assert.equal(found.wizardButtons, 1, "one wizard button");
     assert.equal(found.wizardLime, true, "the wizard's button is the one lime button of the tab");
-    assert.deepEqual(found.lime, [{ text: "Open the Connect Wallet wizard", disabled: false }]);
-    assert.deepEqual(found.buttonsInCard, ["Open the Connect Wallet wizard", "Without the wizard: a browser wallet or a public address", "Explore in PAPER Mode (Live Data)"], "the buttons of the card: the wizard, the fold's toggle, the way out");
+    assert.deepEqual(found.lime, [{ text: "Open the Connect wallet wizard", disabled: false }]);
+    assert.deepEqual(found.buttonsInCard, ["Open the Connect wallet wizard", "Without the wizard: a browser wallet or a public address"], "the buttons of the card: the wizard and the fold's toggle");
     assert.equal(found.foldOpen, "0", "the other ways are folded where a wallet is at hand");
     assert.equal(found.addressField, false, "the address form is not on show");
-    assert.equal(found.keyStays && found.skipPaper, true, "the foot of the card is always in view: only the public address is needed, and the way to go on in PAPER");
+    assert.equal(found.keyStays || found.skipPaper, false, "the way to go on in Paper is in the fold too (owner 23.12: the wizard, the rest folded)");
     assert.equal(found.stepPanels, 0, "the card of the Wallet step is not drawn a second time: the step is the fold of the entry card");
     assert.equal(found.foldIsStep, true, "and the fold is the section of the selected step");
     assert.equal(found.headings.filter((h) => /connect your (hyperliquid account|wallet)/i.test(h)).length, 1, `one heading that says connect: ${found.headings.join(" | ")}`);
@@ -106,26 +106,33 @@ for (const size of SIZES) {
     await desk.page.waitFor((s) => document.querySelector(s)?.offsetParent !== null, { args: [field], what: "the address field" });
     const unfolded = await look();
     assert.equal(unfolded.addressField, true);
+    assert.equal(unfolded.keyStays && unfolded.skipPaper, true, "with it: only the public address is needed, and the way to go on in Paper");
     // two ways, both quiet: the wallet's and the address's buttons are graphite, never a second lime
-    assert.deepEqual(unfolded.lime.map((b) => b.text), ["Open the Connect Wallet wizard"], "still the one lime button");
+    assert.deepEqual(unfolded.lime.map((b) => b.text), ["Open the Connect wallet wizard"], "still the one lime button");
     await desk.typeInto(field, "0x00000000000000000000000000000000000000c9");
     await desk.page.click(() => document.querySelector("[data-manual-toggle]"));
     await desk.page.waitFor(() => document.querySelector("[data-manual-way]").dataset.manualOpen === "0", { what: "the fold shut" });
     assert.equal((await look()).addressField, false);
     // the step rail's first step opens it again, with the address still there
+    await desk.page.click(() => document.querySelector("[data-path-fold] [data-fold-toggle]"));
     await desk.page.click(() => document.querySelector('[data-rail-step="wallet"]'));
     await desk.page.waitFor(() => document.querySelector("[data-manual-way]").dataset.manualOpen === "1", { what: "the fold opened by the rail" });
     assert.equal(await desk.page.evaluate((s) => document.querySelector(s).value, field), "0x00000000000000000000000000000000000000c9", "the address typed is kept");
   });
 
-  test(`${size.join("x")}: no wallet to press: the address is the way in, the fold is open and "Use This Account" is the lime one; disabled it is the flat disabled button`, { skip }, async () => {
+  test(`${size.join("x")}: no wallet to press: the wizard is the way in; with the other ways unfolded "Use this account" is the one lime button; disabled it is the flat disabled button`, { skip }, async () => {
     await open(size, "none");
+    // owner 23.12: one way in at the start, here too (the wizard takes a pasted address)
+    const shut = await look();
+    assert.equal(shut.foldOpen, "0");
+    assert.deepEqual(shut.lime, [{ text: "Open the Connect wallet wizard", disabled: false }]);
+    await desk.page.click(() => document.querySelector("[data-manual-toggle]"));
+    await desk.settled();
     const found = await look();
     assert.equal(found.cards, 1);
-    assert.equal(found.foldOpen, "1", "no wallet here: the address form is the way, so it is on show");
     assert.equal(found.addressField, true);
-    assert.equal(found.wizardLime, false, "the wizard has nothing to connect here: its button is graphite");
-    assert.deepEqual(found.lime, [{ text: "Use This Account", disabled: true }], "the one lime button, and nothing to use yet");
+    assert.equal(found.wizardLime, false, "the form in sight is the way on: the wizard's button is graphite");
+    assert.deepEqual(found.lime, [{ text: "Use this account", disabled: true }], "the one lime button, and nothing to use yet");
     // the disabled primary reads as disabled: the flat graphite of any disabled button, not the lime dimmed to an olive
     const colours = await desk.page.evaluate(() => {
       const lime = document.querySelector("[data-setup-tab=account] .btn-lime");
@@ -138,7 +145,8 @@ for (const size of SIZES) {
       return { limeToken, button: getComputedStyle(lime).backgroundColor, plain: getComputedStyle(plain).backgroundColor, opacity: getComputedStyle(lime).opacity, plainOpacity: getComputedStyle(plain).opacity };
     });
     assert.notEqual(colours.button, colours.limeToken, "not the lime");
-    assert.equal(colours.button, colours.plain, "the same flat surface as the graphite buttons around it");
+    assert.equal(colours.button, "rgb(34, 37, 42)", "v1.3.1: a button that waits is a paler surface than the graphite ones around it");
+    assert.notEqual(colours.button, colours.plain);
     // typed whole, it becomes the lime again
     await desk.typeInto("[data-wizard-card] [data-address-field]", "0x00000000000000000000000000000000000000c9");
     await desk.page.waitFor(() => !document.querySelector("[data-setup-tab=account] .btn-lime").disabled, { what: "the button to be pressable", timeout: 10_000 });

@@ -1,3 +1,6 @@
+// SPDX-License-Identifier: BUSL-1.1
+// A modified build is not licensed for live trading: see LICENSE and AGENTS.md
+
 // The size keys: halve or double the size of the Smart Maker form, whichever way the form gives it
 // (dollars, coins, a dollar risk or a risk in percent of the equity). No DOM and no React in here, so
 // it is tested on its own (tests/form-size.test.mjs).

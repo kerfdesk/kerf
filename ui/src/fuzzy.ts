@@ -1,3 +1,6 @@
+// SPDX-License-Identifier: BUSL-1.1
+// A modified build is not licensed for live trading: see LICENSE and AGENTS.md
+
 // The fuzzy fit of a query to a text, for the command palette and the Setup search: letters in order with a bonus for
 // the start of a word and for letters that follow each other, and a typo of one transposed pair of letters still finds
 // its word. The fit is a number: 0 is no fit, a higher number is a better one. Tiers: the whole text or the start of

@@ -1,3 +1,6 @@
+// SPDX-License-Identifier: BUSL-1.1
+// A modified build is not licensed for live trading: see LICENSE and AGENTS.md
+
 // Candle chart on TradingView Lightweight Charts (bundled, nothing loaded from outside). The
 // library draws the candles, the volume, the studies, the panes and the time axis; the desk's own
 // layers draw the levels, the order flow and the drawings on them (src/chartView.ts). This is the
@@ -9,7 +12,7 @@
 // ladder's grid). A level the core can move carries a small grip at the price axis and is dragged
 // to its new price.
 
-import { useCallback, useEffect, useMemo, useRef, useState, type MutableRefObject, type ReactNode } from "react";
+import { useCallback, useEffect, useMemo, useRef, useState, type MouseEvent as ReactMouseEvent, type MutableRefObject, type ReactNode } from "react";
 import { legendLines, NO_INDICATORS, NO_STUDIES, type ChartLevel, type ChartMark, type IndicatorChoice, type LevelMove, type StudyChoice } from "../chart";
 import type { AnalysisChoice, AnalysisTool } from "../analysis";
 import { GUTTER } from "../chartDesk";
@@ -18,7 +21,7 @@ import { LOADING_HINT, LOADING_WORDS, SLOW_HINT, slowAfterMs, type ChartNote } f
 import { ChartView, LINE_LOOK, type ChartHost, type ChartProps, type ChartSignals, type DrawInput, type FlowStatus, type FootSnapshot, type MenuRequest, type PickMode, type Picked } from "../chartView";
 import type { Drawing, DrawingKind } from "../drawings";
 import { droppedNote, NO_FLOW, type FlowChoice } from "../flow";
-import { fmtCompact, fmtTickPx, rounded } from "../format";
+import { fmtCompact, fmtPnlUsd, fmtTickPx, rounded } from "../format";
 import type { MagnetView } from "../magnets.ts";
 import { obiBar, signalsTitle, vpinGauge } from "../microflow";
 import type { ChartLegend } from "../signalReads";
@@ -36,6 +39,12 @@ import { riskContext } from "../chartRiskContext";
 import type { Candle, CandleInterval, Micro } from "../types";
 import { ObiMeter, VpinMeter } from "./FlowSignals";
 import { useWidth } from "./ui";
+import { NOTE_PX, panesInRoom, waitingWords } from "../chartPanes";
+import { useDesk } from "../deskShell";
+import { shareHidesAmounts } from "../shareMode";
+
+/** The names of the levels on the new desk carry their dollars; while the figures are masked they are names alone. */
+const TIDY = { money: (usd: number): string | null => (shareHidesAmounts() ? null : fmtPnlUsd(usd)) };
 
 export type { ChartLevel, LevelMove, LevelTone } from "../chart";
 export type { MenuRequest } from "../chartView";
@@ -72,6 +81,8 @@ export interface ChartCallbacks {
 
 /** What "recorded from 16:43" takes on the info line, px: 19 characters of the chart's small figures and its padding. */
 const RECORDED_PX = 140;
+/** A chart of the new desk narrower than this has one line of legend, and the rest of it under the pointer. */
+const BRIEF_LEGEND_PX = 560;
 const NO_STATUS: FlowStatus = { busy: false, error: null, dropped: 0, truncated: false, uncovered: false, answered: false, start: null };
 const NO_PANES: { id: string; top: number; height: number }[] = [];
 
@@ -165,8 +176,21 @@ export function CandleChart(
   const [legends, setLegends] = useState<ChartLegend[]>(NO_LEGENDS);
   // the labels of the panes the Studies menu adds are made by the chart: it says when they changed
   const [, setLabels] = useState(0);
+  const lean = useDesk().shell === "modes";
+  const legendBox = useRef<HTMLDivElement | null>(null);
+  const [legendOpen, setLegendOpen] = useState(false);
   const latest = useRef(props);
   latest.current = props;
+  // the panes under the candles that this height has room for (src/chartPanes.ts); the classic page gives each of them its own room and scrolls
+  const askedStudies = props.studies ?? NO_STUDIES;
+  const askedFlow = props.flow ?? NO_FLOW;
+  const askedAnalysis = props.analysis;
+  const room = useMemo(
+    () => (lean ? panesInRoom(props.height, askedStudies, askedFlow.cvd, askedAnalysis) : { studies: askedStudies, cvd: askedFlow.cvd, analysis: askedAnalysis, waiting: 0 }),
+    [lean, props.height, askedStudies, askedFlow.cvd, askedAnalysis],
+  );
+  const roomFlow = useMemo(() => (room.cvd === askedFlow.cvd ? askedFlow : { ...askedFlow, cvd: room.cvd }), [askedFlow, room.cvd]);
+  const chartPx = props.height - (room.waiting > 0 ? NOTE_PX : 0);
 
   const chartProps = (): ChartProps => ({
     candles: props.candles,
@@ -176,10 +200,10 @@ export function CandleChart(
     levels: props.levels,
     marks: props.marks ?? EMPTY_MARKS,
     width,
-    height: props.height,
+    height: chartPx,
     indicators: props.indicators ?? NO_INDICATORS,
-    studies: props.studies ?? NO_STUDIES,
-    flow: props.flow ?? NO_FLOW,
+    studies: room.studies,
+    flow: roomFlow,
     name: props.name ?? "",
     market: props.market ?? "",
     recording: props.recording ?? null,
@@ -188,7 +212,7 @@ export function CandleChart(
     draws: props.draws,
     scripts: props.scripts,
     trades: props.trades,
-    analysis: props.analysis,
+    analysis: room.analysis,
     analysisTool: props.analysisTool ?? null,
     magnets: props.magnets,
     signals: props.signals,
@@ -198,7 +222,8 @@ export function CandleChart(
     funding: props.funding,
     overlays: props.overlays,
     feedsOn: props.feedsOn,
-    infoRow: props.info !== undefined,
+    infoRow: props.info !== undefined && !(lean && width > 0 && width < BRIEF_LEGEND_PX),
+    tidy: lean ? TIDY : null,
   });
 
   const host = useRef<ChartHost>({
@@ -338,7 +363,7 @@ export function CandleChart(
     if (dropped) notes.push(dropped);
     if (status.truncated) notes.push("the recording answered with its first bars only: zoom in for the newest");
     if (status.answered && status.uncovered && !status.error) notes.push("the desk did not record this market in the range on show");
-    if (status.busy && !status.answered) notes.push("reading the recording...");
+    if (status.busy && !status.answered) notes.push("reading the recording…");
   }
   for (const note of studyNotes) if (!notes.includes(note)) notes.push(note);
   // the zones are what X-Ray has read: the legend says so, so nobody takes them for the exchange's data
@@ -349,12 +374,32 @@ export function CandleChart(
   const showRecorded = status.start !== null && props.info !== undefined && infoRoom >= RECORDED_PX + 10 + 140;
   if (flowOn && status.start !== null && !showRecorded) notes.push(`recorded from ${status.start}: the stretch before it is not recorded`);
   const loading = props.candles.length === 0;
+  // a narrow chart of the new desk: the legend is one line, O H L C, and all of it while the pointer is on it. The legend itself takes no press (what is
+  // under it is the chart's), so the pointer is looked at from the chart's box
+  const brief = lean && width > 0 && width < BRIEF_LEGEND_PX;
+  const folded = brief && !legendOpen;
+  const onLegend = (event: ReactMouseEvent) => {
+    const box = legendBox.current?.getBoundingClientRect();
+    const on = !!box && event.clientX >= box.left && event.clientX <= box.right && event.clientY >= box.top && event.clientY <= box.bottom;
+    if (on !== legendOpen) setLegendOpen(on);
+  };
   return (
-    <div ref={setWrap} className="relative w-full select-none" style={{ height: props.height }} data-chart-market={props.market ?? ""} onMouseEnter={props.onActive}>
+    <div
+      ref={setWrap}
+      className="relative w-full select-none"
+      style={{ height: props.height }}
+      data-chart-market={props.market ?? ""}
+      onMouseEnter={props.onActive}
+      onMouseMove={brief ? onLegend : undefined}
+      onMouseLeave={brief ? () => setLegendOpen(false) : undefined}
+    >
       {loading && <ChartNoteView note={props.note ?? LOADING_NOTE} />}
       {shown && !loading && (
-        <div className="absolute left-1.5 top-0.5 z-[2] flex max-w-[calc(100%-76px)] flex-col items-start gap-px" data-chart-head>
-        <div className="num pointer-events-none flex flex-wrap gap-x-2 rounded-[2px] bg-ink-850/85 px-1 text-read leading-[14px] text-fg-dim" data-chart-readout>
+        <div className="absolute left-1.5 top-0.5 z-[2] flex max-w-[calc(100%-76px)] flex-col items-start gap-px" data-chart-head data-legend={brief ? (folded ? "line" : "open") : undefined} ref={legendBox}>
+        <div
+          className={`num pointer-events-none flex flex-wrap gap-x-2 rounded-[2px] bg-ink-850/85 px-1 text-read leading-[calc(14px+var(--k-fs-step))] text-fg-dim ${folded ? "h-[calc(14px+var(--k-fs-step))] overflow-hidden" : ""}`}
+          data-chart-readout
+        >
           <span>
             <span className="text-fg-faint">O</span> {fmt(shown.o)}
           </span>
@@ -392,11 +437,11 @@ export function CandleChart(
             ))}
         </div>
         {/* where the recording starts goes on the info line, under the legend: the chart's price area has the lines, the tags and the candles, and no word fits there (DR-10). It gives way to the info items (it shrinks to an ellipsis, then to nothing) */}
-        {props.info !== undefined && (
+        {props.info !== undefined && !folded && (
           <div className="flex max-w-full items-center gap-x-2.5">
             {props.info(showRecorded ? infoRoom - RECORDED_PX - 10 : infoRoom)}
             {showRecorded && (
-              <span className="num pointer-events-none shrink-0 whitespace-nowrap rounded-[2px] bg-ink-850/85 px-1 text-read leading-[14px] text-fg-dim" data-chart-recorded={status.start} title={`The recording starts at ${status.start}: the stretch before it is not recorded, and the shaded part of the chart is that stretch`}>
+              <span className="num pointer-events-none shrink-0 whitespace-nowrap rounded-[2px] bg-ink-850/85 px-1 text-read leading-[calc(14px+var(--k-fs-step))] text-fg-dim" data-chart-recorded={status.start} title={`The recording starts at ${status.start}: the stretch before it is not recorded, and the shaded part of the chart is that stretch`}>
                 recorded from {status.start}
               </span>
             )}
@@ -408,7 +453,7 @@ export function CandleChart(
         const own = box.id.startsWith("script:") ? scriptLayers.find((layer) => layer.uid === box.id.slice("script:".length)) : undefined;
         if (box.id.startsWith("script:")) {
           return (
-            <div key={box.id} className="num pointer-events-none absolute left-1.5 z-[2] flex max-w-[calc(100%-76px)] flex-wrap gap-x-2 rounded-[2px] bg-ink-850/85 px-1 text-read leading-[14px] text-fg-dim" style={{ top: box.top + 2 }} data-chart-pane={box.id}>
+            <div key={box.id} className="num pointer-events-none absolute left-1.5 z-[2] flex max-w-[calc(100%-76px)] flex-wrap gap-x-2 rounded-[2px] bg-ink-850/85 px-1 text-read leading-[calc(14px+var(--k-fs-step))] text-fg-dim" style={{ top: box.top + 2, maxHeight: Math.max(14, box.height - 4), overflow: "hidden" }} data-chart-pane={box.id}>
               <span className="text-fg">{own?.name}</span>
               {own?.plots.map((plot, i) => (
                 <span key={i}>
@@ -421,7 +466,7 @@ export function CandleChart(
         if (box.id.startsWith("deriv:")) {
           const label = chart?.derivLabels(index).find((item) => item.id === box.id);
           return (
-            <div key={box.id} className="num absolute left-1.5 z-[2] flex max-w-[calc(100%-76px)] flex-wrap gap-x-2 rounded-[2px] bg-ink-850/85 px-1 text-read leading-[14px] text-fg-dim" style={{ top: box.top + 2 }} data-chart-pane={box.id} title={label?.title || undefined}>
+            <div key={box.id} className="num absolute left-1.5 z-[2] flex max-w-[calc(100%-76px)] flex-wrap gap-x-2 rounded-[2px] bg-ink-850/85 px-1 text-read leading-[calc(14px+var(--k-fs-step))] text-fg-dim" style={{ top: box.top + 2, maxHeight: Math.max(14, box.height - 4), overflow: "hidden" }} data-chart-pane={box.id} title={label?.title || undefined}>
               <span style={{ color: label?.color }}>{label?.name}</span>
               {label?.text ? <span className="text-fg">{label.text}</span> : null}
               {label?.note ? <span className={label.warn ? "text-amber" : "text-fg-faint"}>{label.note}</span> : null}
@@ -430,20 +475,25 @@ export function CandleChart(
         }
         const entry = values.find((item) => item.id === box.id);
         return (
-          <div key={box.id} className="num pointer-events-none absolute left-1.5 z-[2] rounded-[2px] bg-ink-850/85 px-1 text-read leading-[14px] text-fg-dim" style={{ top: box.top + 2 }} data-chart-pane={box.id}>
+          <div key={box.id} className="num pointer-events-none absolute left-1.5 z-[2] rounded-[2px] bg-ink-850/85 px-1 text-read leading-[calc(14px+var(--k-fs-step))] text-fg-dim" style={{ top: box.top + 2, maxHeight: Math.max(14, box.height - 4), overflow: "hidden" }} data-chart-pane={box.id}>
             <span style={{ color: LINE_LOOK[box.id]?.color }}>{LINE_LOOK[box.id]?.name}</span> {entry?.value == null ? "—" : box.id === "rsi" ? entry.value.toFixed(1) : signed(entry.value)}
           </div>
         );
       })}
+      {room.waiting > 0 && (
+        <div className="absolute inset-x-0 bottom-0 truncate px-1.5 text-read leading-[18px] text-fg-faint" title="The candles keep 45 % of the height. The panes that do not fit come back when the panel is taller." data-chart-panes-waiting={room.waiting}>
+          {waitingWords(room.waiting)}
+        </div>
+      )}
       {props.overlay}
       {props.entryBar && (
         <div ref={bar} className="absolute z-[4]" style={{ right: GUTTER + 8, display: "none" }} data-chart-ui data-entry-cluster>
           {props.entryBar}
         </div>
       )}
-      {(notes.length > 0 || legends.length > 0) && <ChartLegends legends={legends} notes={notes} bottom={30 + panes.reduce((sum, box) => sum + box.height + 1, 0)} />}
+      {(notes.length > 0 || legends.length > 0) && <ChartLegends legends={legends} notes={notes} bottom={30 + props.height - chartPx + panes.reduce((sum, box) => sum + box.height + 1, 0)} />}
       {/* in the price axis column, under the price area: over neither the volume bars nor the time axis nor the legends' row */}
-      {!loading && <ChartScaleBar nav={nav} bottom={30 + panes.reduce((sum, box) => sum + box.height + 1, 0)} paneHeight={props.height - 28 - panes.reduce((sum, box) => sum + box.height + 1, 0)} onCommand={(command) => view.current?.command(command)} />}
+      {!loading && <ChartScaleBar nav={nav} bottom={30 + props.height - chartPx + panes.reduce((sum, box) => sum + box.height + 1, 0)} paneHeight={chartPx - 28 - panes.reduce((sum, box) => sum + box.height + 1, 0)} onCommand={(command) => view.current?.command(command)} />}
       {hint && !loading && <ChartHint onClose={closeHint} />}
     </div>
   );
@@ -462,9 +512,9 @@ function ChartNoteView(props: { note: ChartNote }) {
   useEffect(() => {
     setSlow(false);
     if (!loadingWithHint) return;
-    const timer = window.setTimeout(() => setSlow(true), slowAfterMs());
+    const timer = window.setTimeout(() => setSlow(true), slowAfterMs() + Math.max(0, (note.at ?? 0) - Date.now()));
     return () => window.clearTimeout(timer);
-  }, [loadingWithHint]);
+  }, [loadingWithHint, note.at]);
   return (
     <div className="pointer-events-none absolute inset-0 z-[3] flex flex-col items-center justify-center gap-2 px-6 text-center text-read" data-chart-note={note.kind} role={note.kind === "loading" ? undefined : "status"}>
       <span className={error ? "text-amber" : "text-fg-faint"} data-chart-note-text>
@@ -475,6 +525,7 @@ function ChartNoteView(props: { note: ChartNote }) {
           {slow ? SLOW_HINT : note.hint}
         </span>
       )}
+      {note.at !== undefined && <ChartNoteClock key={note.at} at={note.at} error={error} />}
       {error && note.retry && (
         <button type="button" className="btn btn-sm pointer-events-auto px-2" data-chart-ui data-chart-retry onClick={note.retry}>
           Retry
@@ -483,6 +534,22 @@ function ChartNoteView(props: { note: ChartNote }) {
     </div>
   );
 }
+/** The seconds until the ask goes out: the desk's own queue lets it through, or the chart asks again by itself. Gone when they are over. */
+function ChartNoteClock(props: { at: number; error: boolean }) {
+  const left = () => Math.ceil((props.at - Date.now()) / 1000);
+  const [seconds, setSeconds] = useState(left);
+  useEffect(() => {
+    const timer = window.setInterval(() => setSeconds(left()), 250);
+    return () => window.clearInterval(timer);
+  }, [props.at]);
+  if (seconds <= 0) return null;
+  return (
+    <span className="num text-read text-fg-faint" data-chart-note-clock>
+      {props.error ? `Trying again in ${seconds} s` : `KERF's request goes out in ${seconds} s`}
+    </span>
+  );
+}
+
 const NO_LEGENDS: ChartLegend[] = [];
 
 /** OBI and VPIN in the chart's legend, next to the candle's numbers: "-" while the desk has none for this market. */

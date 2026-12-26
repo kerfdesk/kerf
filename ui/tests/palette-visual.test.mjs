@@ -202,12 +202,24 @@ test("every action of the hotkey catalogue is a row with the key it has now, and
   assert.equal((await rows()).find((r) => r.id === "flatten-all").keys, "Ctrl+Shift+F");
   await search("workspace");
   assert.ok((await rows()).some((r) => r.id.startsWith("workspace:")));
-  // a row that sends: Buy Market goes to the core like its key does
+  // a row that sends: Buy Market goes to the core like its key does. The execution hotkeys are off here, so the row asks first (v1.3):
+  // what it would send is shown with its cost, and nothing goes before that is confirmed
+  const confirmSend = async () => {
+    await desk.page.waitFor(() => document.querySelector("[data-palette-confirm-send]") && !document.querySelector("[data-palette-confirm-send]").disabled, { what: "the confirmation with its estimate" });
+    assert.equal((await desk.requests("/api/order/market")).length, 0, "nothing is sent before the confirmation");
+    await desk.page.click(() => document.querySelector("[data-palette-confirm-send]"));
+  };
   await search("buy market");
   await desk.clearRequests();
   await desk.page.click(() => document.querySelector('[data-command="order:market:buy"]'));
+  await desk.page.waitFor(() => document.querySelector("[data-palette-confirm-send]")?.disabled === false, { what: "the size that is shown" });
+  const shown = await desk.text("[data-palette-confirm]");
+  await confirmSend();
   await desk.page.waitFor(() => window.__KERF_SANDBOX__.requests.some((r) => r.path.split("?")[0] === "/api/order/market"), { what: "the market order of the row" });
-  assert.deepEqual((await desk.requests("/api/order/market")).at(-1).body, { coin: "HYPE", is_buy: true, usd: 1000 });
+  // the coins that were shown, not the dollars counted again at a later price
+  const { size, ...order } = (await desk.requests("/api/order/market")).at(-1).body;
+  assert.deepEqual(order, { coin: "HYPE", is_buy: true });
+  assert.match(shown, new RegExp(`\\b${size}0* HYPE\\b[\\s\\S]*\\$1,000`));
   // and obeys the rules of the key: on a stale market it says why and sends nothing
   await desk.post("/api/drill/reconnect", {});
   await desk.run(1);
@@ -215,6 +227,7 @@ test("every action of the hotkey catalogue is a row with the key it has now, and
   await desk.clearRequests();
   await search("sell market");
   await desk.page.click(() => document.querySelector('[data-command="order:market:sell"]'));
+  await confirmSend();
   await desk.page.waitFor(() => /sell market.*not sent: stale market data/i.test(document.body.innerText), { what: "the reason" });
   assert.equal((await desk.requests("/api/order/market")).length, 0);
   assert.deepEqual(desk.page.errors, []);

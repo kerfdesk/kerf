@@ -1,3 +1,6 @@
+// SPDX-License-Identifier: BUSL-1.1
+// A modified build is not licensed for live trading: see LICENSE and AGENTS.md
+
 // The tape of the selected market: the bounded buffer of prints, the "large print" threshold, the
 // grouping of the prints of one aggressor into a row, and the buy / sell split of the core's CVD windows.
 // No DOM and no React in here, so it is tested on its own (tests/tape.test.mjs, tests/v123-tape-group.test.mjs).

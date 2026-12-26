@@ -1,3 +1,6 @@
+// SPDX-License-Identifier: BUSL-1.1
+// A modified build is not licensed for live trading: see LICENSE and AGENTS.md
+
 // The Toxicity Guard of the Smart Maker form: its settings as typed, what is wrong with them, the
 // `toxicity` object `POST /api/chase/start` takes, and how a running task shows the guard (the
 // badge, the readings and the counts). It is experimental and off by default: an A/B run in the
@@ -97,7 +100,7 @@ export const TOXICITY_HINT = "steps back on one-sided flow · the A/B run did no
 
 /** The badge of a task's guard: its state in words and how loud it is. `null` while the guard is off. */
 export interface ToxicityBadge {
-  label: "ARMED" | "RETREAT" | "OFF BOOK";
+  label: "Armed" | "Retreat" | "Off book";
   /** `quiet`: armed and waiting; `active`: it is holding the order back */
   tone: "quiet" | "active";
   title: string;
@@ -106,9 +109,9 @@ export interface ToxicityBadge {
 export function toxicityBadge(toxicity: ChaseToxicity | undefined | null, now: number): ToxicityBadge | null {
   if (!toxicity || !toxicity.enabled) return null;
   const left = toxicity.until_ms != null ? Math.max(0, toxicity.until_ms - now) : null;
-  if (toxicity.state === "pause") return { label: "OFF BOOK", tone: "active", title: `Toxicity Guard: the order is off the book until the flow calms down${left != null ? ` (held at least ${(left / 1000).toFixed(1)} s more)` : ""}` };
-  if (toxicity.state === "retreat") return { label: "RETREAT", tone: "active", title: `Toxicity Guard: ${toxicity.ticks} tick${toxicity.ticks === 1 ? "" : "s"} behind the touch${left != null ? ` (held at least ${(left / 1000).toFixed(1)} s more)` : ""}` };
-  return { label: "ARMED", tone: "quiet", title: "Toxicity Guard on: the flow is not one-sided against this order" };
+  if (toxicity.state === "pause") return { label: "Off book", tone: "active", title: `Toxicity Guard: the order is off the book until the flow calms down${left != null ? ` (held at least ${(left / 1000).toFixed(1)} s more)` : ""}` };
+  if (toxicity.state === "retreat") return { label: "Retreat", tone: "active", title: `Toxicity Guard: ${toxicity.ticks} tick${toxicity.ticks === 1 ? "" : "s"} behind the touch${left != null ? ` (held at least ${(left / 1000).toFixed(1)} s more)` : ""}` };
+  return { label: "Armed", tone: "quiet", title: "Toxicity Guard on: the flow is not one-sided against this order" };
 }
 
 /** "VPIN 0.62 · book -0.31": the readings the guard acts on; "—" for one the desk does not have. */

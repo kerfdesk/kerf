@@ -1,8 +1,14 @@
+// SPDX-License-Identifier: BUSL-1.1
+// A modified build is not licensed for live trading: see LICENSE and AGENTS.md
+
 // Exchange-side stops: the "Attach Exchange Stop" fields of the Smart Maker and Ladder forms and
 // the badge on a task card. The stop is a reduce-only stop-market trigger order resting on
 // Hyperliquid itself, so it keeps protecting the position when KERF is closed.
 
-import { cx, fmtTickPx } from "../format";
+import { stopWord } from "../stopWord.ts";
+import { pressRow } from "../wholeNumber";
+import { STOP_PCT_BELOW, tpProblem } from "../stopDraft.ts";
+import { cx, fmtTickPx, pxAlone, pxText } from "../format";
 import { post, useStore } from "../store";
 import { toastError } from "../toast";
 import { DEFAULT_LADDER, ladderDetail, ladderProblem, ladderRungs, ladderState, ladderSummary, MAX_RUNGS, nextRow, type RungDraft } from "../tpLadder";
@@ -10,7 +16,7 @@ import type { ExchangeStop, ExchangeStopConfig, TpRung } from "../types";
 import { NumberInput, Toggle } from "./ui";
 import { capFirst } from "./ticket/rules";
 
-export const EXCHANGE_STOP_TOOLTIP = "Lives on Hyperliquid servers - protects your position even if KERF closes or internet drops";
+export const EXCHANGE_STOP_TOOLTIP = "In Live it rests on Hyperliquid's servers and protects your position even if KERF closes or the internet drops. In Paper it is simulated and works while KERF runs.";
 
 export interface StopDraft {
   on: boolean;
@@ -46,22 +52,20 @@ export function stopConfig(draft: StopDraft, riskStopPct?: number, isLong = true
   return draft.mode === "pct" ? { stop_pct: value, ...take } : { stop_px: value, ...take };
 }
 
-/** Why the take-profit ladder of the draft cannot be sent as it is, or null. */
-export function stopProblem(draft: StopDraft, isLong: boolean): string | null {
-  if (!draft.on || draft.tpMode !== "ladder") return null;
-  const rungs = ladderRungs(draft.ladder ?? [...DEFAULT_LADDER], isLong);
-  return typeof rungs === "string" ? rungs : null;
+/** "Exchange stop 2%" in a toast ("Exchange SL 2%" on the classic desk): the summary already starts with the word ("Stop 2%", "SL @ 44,275"), so it is not said twice. */
+export function exchangeStopText(summary: string): string {
+  return `${stopWord().exchange} ${summary.replace(/^(SL|Stop)\b\s*/, "")}`;
 }
 
 export function stopSummary(draft: StopDraft, riskStopPct?: number): string {
   if (!draft.on) return "off";
-  const stop = riskStopPct != null ? `${riskStopPct}%` : draft.mode === "pct" ? `${draft.stop}%` : `@ ${draft.stop}`;
+  const stop = riskStopPct != null ? `${riskStopPct}%` : draft.mode === "pct" ? `${draft.stop}%` : `@ ${pxText(draft.stop)}`;
   if (draft.tpMode === "ladder") {
     const rungs = ladderRungs(draft.ladder ?? [...DEFAULT_LADDER], true);
     const ladder = typeof rungs === "string" ? "" : ladderSummary(rungs);
-    return `SL ${stop}${ladder ? ` · ${ladder}` : ""}`;
+    return `${stopWord().sl} ${stop}${ladder ? ` · ${ladder}` : ""}`;
   }
-  return `SL ${stop}${Number(draft.tp) > 0 ? ` · TP ${draft.tp}%` : ""}`;
+  return `${stopWord().sl} ${stop}${Number(draft.tp) > 0 ? ` · ${stopWord().tp} ${draft.tp}%` : ""}`;
 }
 
 /** The ladder rows of the stop fields: a distance and a share per rung, rows added and removed. */
@@ -147,7 +151,7 @@ export function ExchangeStopFields(props: {
               </div>
             </div>
           ) : (
-            <div>
+            <div onMouseDown={pressRow}>
               <div className="mb-1 flex items-center justify-between">
                 <span className="label">Stop</span>
                 <span className="flex border border-line text-caption font-bold uppercase">
@@ -163,14 +167,14 @@ export function ExchangeStopFields(props: {
                   ))}
                 </span>
               </div>
-              <NumberInput value={draft.stop} onChange={(stop) => set({ stop })} suffix={draft.mode === "pct" ? "%" : "px"} placeholder={draft.mode === "pct" ? "2" : "stop price"} />
+              <NumberInput value={draft.stop} onChange={(stop) => set({ stop })} suffix={draft.mode === "pct" ? "%" : "px"} placeholder={draft.mode === "pct" ? "2" : "stop price"} invalid={draft.mode === "pct" && Number(draft.stop) >= STOP_PCT_BELOW} />
             </div>
           )}
-          <div>
+          <div onMouseDown={pressRow}>
             <div className="mb-1 flex items-center justify-between">
               {/* short, so the two inputs of the row stay level in the narrowest form */}
               <span className="label" title="Take profit">
-                TP
+                {stopWord().tp}
               </span>
               <span className="flex border border-line text-caption font-bold uppercase">
                 {(["pct", "ladder"] as const).map((mode) => (
@@ -192,7 +196,7 @@ export function ExchangeStopFields(props: {
                 {rows.length} rung{rows.length === 1 ? "" : "s"}
               </div>
             ) : (
-              <NumberInput value={draft.tp} onChange={(tp) => set({ tp })} suffix="%" placeholder="off" />
+              <NumberInput value={draft.tp} onChange={(tp) => set({ tp })} suffix="%" placeholder="off" invalid={tpProblem(draft.tp, props.isBuy) !== null} />
             )}
           </div>
           {ladder && <LadderRows rows={rows} onChange={(next) => set({ ladder: next })} isLong={props.isBuy} size={props.size} price={props.price} szd={props.szd} />}
@@ -227,14 +231,14 @@ export function StopBadge(props: { engineId: number; szd?: number }) {
         : stop.status === "arming"
           ? "border-line text-fg"
           : "border-line text-fg-dim";
-  const px = (value: string | undefined) => (value ? fmtTickPx(Number(value), props.szd ?? 2) : "");
+  const px = (value: string | undefined) => (value ? pxAlone(fmtTickPx(Number(value), props.szd ?? 2)) : "");
   return (
     <span className={cx("chip whitespace-nowrap", tone)} title={`${EXCHANGE_STOP_TOOLTIP}${stop.sl?.message ? `\n${stop.sl.message}` : ""}`}>
       {armed && <span className="h-1.5 w-1.5 rounded-full bg-fg-strong" />}
       {stop.status === "arming" && <span className="h-1.5 w-1.5 bg-fg pulse" />}
-      {STATUS_TEXT[stop.status]}
+      {STATUS_TEXT[stop.status].replace("EXCHANGE SL", stopWord().badge)}
       {armed && stop.sl && <span className="num normal-case">@ {px(stop.sl.trigger_px)}</span>}
-      {armed && stop.tp && (stop.tp.state === "armed" || stop.tp.state === "placing") && <span className="num normal-case text-bid">TP {px(stop.tp.trigger_px)}</span>}
+      {armed && stop.tp && (stop.tp.state === "armed" || stop.tp.state === "placing") && <span className="num normal-case text-bid">{stopWord().tp} {px(stop.tp.trigger_px)}</span>}
       {armed && (stop.tp_ladder?.length ?? 0) > 0 && (
         <span className="num normal-case text-bid" title={ladderDetail(stop.tp_ladder)}>
           {ladderState(stop.tp_ladder)}

@@ -22,7 +22,7 @@ const press = (action, extra = {}) => eventOf(keyOf(action), extra);
 const fire = (action, ctx = {}, extra = {}) => resolveKey(press(action, extra), { ...READY, ...ctx }, bindings);
 
 // what the brief and the safety rules say, per action
-const EXEC_GATED = ["buy_maker", "sell_maker", "buy_market", "sell_market", "join_bid", "join_ask", "cancel_last", "cancel_market", "flatten_all", "stop_to_be", "reverse", "close_25", "close_50", "close_75", "close_100", "chase_exit", "quick_close_25", "quick_close_50", "toggle_one_click", "size_half", "size_double", "proposal_confirm"];
+const EXEC_GATED = ["buy_maker", "sell_maker", "buy_market", "sell_market", "join_bid", "join_ask", "take_now", "cancel_last", "cancel_market", "flatten_all", "stop_to_be", "reverse", "close_25", "close_50", "close_75", "close_100", "chase_exit", "quick_close_25", "quick_close_50", "toggle_one_click", "size_half", "size_double", "proposal_confirm"];
 // v1.2.3: the key that rejects an agent's proposal sends nothing, so the switch does not hold it
 const ALWAYS_ON = ["cancel_all", "hotkey_help", "proposal_reject"];
 // v1.2.3: share mode's key sends nothing and is not held by the switch, and is heard behind a dialog (Setup shows addresses) and in a pop-out
@@ -35,6 +35,7 @@ const NEEDS = {
   sell_market: ["market", "fresh", "form", "size"],
   join_bid: ["market", "fresh", "form", "size", "one_click", "book"],
   join_ask: ["market", "fresh", "form", "size", "one_click", "book"],
+  take_now: ["market", "fresh"],
   cancel_last: ["market"],
   cancel_market: ["market"],
   flatten_all: ["fresh"],
@@ -52,7 +53,7 @@ const NEEDS = {
 };
 // the cancels are never held back by stale data: taking orders off is always safe
 const CANCELS = ["cancel_last", "cancel_market", "cancel_all"];
-const DESK_ONLY = [...Array.from({ length: 9 }, (_, i) => `workspace_${i + 1}`), "tab_radar", "tab_pairs", "tab_smart", "tab_guard", "open_analytics", "layouts_menu", "pop_out_chart", ...Array.from({ length: 9 }, (_, i) => `account_${i + 1}`), "open_setup", "proposal_confirm", "proposal_reject"];
+const DESK_ONLY = ["mode_trading", "mode_review", "mode_automation", "mode_bots", "focus_mode", "drawer_markets", "drawer_xray", "drawer_dossier", "drawer_top", "drawer_pulse", "drawer_news", ...Array.from({ length: 9 }, (_, i) => `workspace_${i + 1}`), "tab_radar", "tab_pairs", "tab_smart", "tab_guard", "open_analytics", "layouts_menu", "pop_out_chart", ...Array.from({ length: 9 }, (_, i) => `account_${i + 1}`), "open_setup", "proposal_confirm", "proposal_reject"];
 
 const REASONS = {
   market: "no market selected",
@@ -319,4 +320,14 @@ test("gateKey is what resolveKey does after it has found the action", () => {
   const ev = eventOf(bindings.close_100);
   assert.deepEqual(gateKey(action, ev, READY), resolveKey(ev, READY, bindings));
   assert.deepEqual(gateKey(action, ev, { ...READY, hasPosition: false }), { id: "close_100", blocked: "no position on NVDA" });
+});
+
+test("in a pop-out whose market is not the ticket's, an entry is refused in words; closes, cancels and a reverse go as ever (U-1, U-20)", () => {
+  const elsewhere = { window: "ETH", ticket: "BTC" };
+  for (const [id, needs] of Object.entries(NEEDS)) {
+    const action = ACTIONS.find((a) => a.id === id);
+    const hit = fire(action, { popout: true, elsewhere });
+    if (needs.includes("form")) assert.equal(hit.blocked, "this window shows ETH, Order is on BTC. Nothing was sent", id);
+    else assert.deepEqual(hit, fire(action, { popout: true }), id);
+  }
 });

@@ -1,3 +1,6 @@
+// SPDX-License-Identifier: BUSL-1.1
+// A modified build is not licensed for live trading: see LICENSE and AGENTS.md
+
 //! The dossier of one account, read when the user clicks a wallet or a vault in X-Ray: every
 //! open perp position on every dex (size, entry, unrealized P&L, where it would be liquidated and
 //! how far that is), the account's fills of the last day, and what X-Ray itself saw it do.

@@ -45,7 +45,7 @@ const CHIP = "header [data-tilt-room]";
 const waitChip = (what) => desk.page.waitFor(() => Boolean(document.querySelector("header [data-tilt-room]")), { what });
 const waitNoChip = (what) => desk.page.waitFor(() => !document.querySelector("header [data-tilt-room]"), { what });
 // the colours move over a moment (the chip's transitions): the frame the tone asks for, once it has been reached
-const FRAME = { amber: "rgba(245, 181, 68, 0.6)", ask: "rgba(239, 68, 68, 0.7)" };
+const FRAME = { amber: "rgba(239, 195, 88, 0.6)", ask: "rgba(236, 97, 107, 0.7)" };
 const settled = (tone) =>
   desk.page.waitFor((t, frame) => { const el = document.querySelector("header [data-tilt-room]"); return el !== null && el.dataset.tiltRoom === t && getComputedStyle(el).borderColor === frame; }, { args: [tone, FRAME[tone]], what: `the ${tone} frame` });
 const shot = async (name) => {
@@ -145,24 +145,24 @@ for (const [width, height] of SIZES) {
     await setup({ ...OFF, mode: "hard", daily_max_loss_usd: 50 });
     await waitNoChip("no chip while the day is quiet");
     let line = await row();
-    assert.equal(line.text, "DAY $0 / -$50", at);
-    assert.equal(line.ink, "rgb(255, 255, 255)", "level 1");
+    assert.equal(line.text, "Day $0 / -$50", at);
+    assert.equal(line.ink, "rgb(243, 245, 246)", "level 1");
     // the streak alone
     await setup({ ...OFF, mode: "hard", max_consecutive_losses: 3 });
     assert.equal((await row()).text, "L 0/3");
     // both
     await setup({ ...OFF, mode: "hard", daily_max_loss_usd: 50, max_consecutive_losses: 3 });
-    assert.equal((await row()).text, "DAY $0 / -$50 · L 0/3");
+    assert.equal((await row()).text, "Day $0 / -$50 · L 0/3");
     // the percent limit: the core works the dollars out from the account's value at the day's start
     await setup({ ...OFF, mode: "hard", daily_max_loss_pct: 0.5 });
     await desk.run(2);
     line = await row();
-    assert.match(line.text, /^DAY \$0 \/ -\$\d[\d,]*$/, `${at}: a percent limit shows its dollars`);
+    assert.match(line.text, /^Day \$0 \/ -\$\d[\d,]*$/, `${at}: a percent limit shows its dollars`);
     assert.match(line.title, /\(0\.5% of the \$[\d,.]+ the account held at the day's start\)/);
     // with both limits and the soft mark the row says soft and the bar still fits with nothing moved
     await setup({ ...OFF, mode: "soft", daily_max_loss_usd: 50, max_consecutive_losses: 3 });
     line = await row();
-    assert.equal(line.text, "soft DAY $0 / -$50 · L 0/3");
+    assert.equal(line.text, "soft Day $0 / -$50 · L 0/3");
     const bar = await barFacts();
     assert.equal(bar.overflow, false, `${at}: the bar does not overflow (level ${bar.fit})`);
     for (const [name, item] of Object.entries(bar.items)) assert.ok(item === null || (item.shown && item.inside && item.whole), `${at}: "${name}" is whole: ${JSON.stringify(item)}`);
@@ -183,23 +183,23 @@ for (const [width, height] of SIZES) {
     assert.ok(loss > 1 && loss < 20, `the sandbox's losing trade is a few dollars: ${loss}`);
     await waitNoChip("quiet");
     let line = await row();
-    assert.equal(line.text, `DAY -$${loss.toFixed(2)} / -$1,000 · L 1/3`, at);
+    assert.equal(line.text, `Day -$${loss.toFixed(2)} / -$1,000 · L 1/3`, at);
     // tighten the daily limit so that the day is at 70 %: amber (the streak is at a third)
     await setup({ ...OFF, mode: "hard", daily_max_loss_usd: Number((loss / 0.7).toFixed(2)), max_consecutive_losses: 3 });
     await settled("amber");
     let facts = await chip();
     assert.equal(facts.tone, "amber", `${at}: 70 % of the day`);
-    assert.match(facts.border, /rgba?\(245, 181, 68/, "the frame is amber");
-    assert.equal(facts.ink, "rgb(245, 181, 68)", "and so is its ink");
+    assert.match(facts.border, /rgba?\(239, 195, 88/, "the frame is amber");
+    assert.equal(facts.ink, "rgb(239, 195, 88)", "and so is its ink");
     assert.equal(await desk.page.evaluate(() => document.querySelector("[data-health-dot]")?.dataset.healthCount), "1", "the button counts it");
     // and to 90 %: the ask colour
     await setup({ ...OFF, mode: "hard", daily_max_loss_usd: Number((loss / 0.9).toFixed(2)), max_consecutive_losses: 3 });
     await settled("ask");
     facts = await chip();
     assert.equal(facts.tone, "ask", `${at}: 90 % of the day`);
-    assert.match(facts.border, /rgba?\(239, 68, 68/, "the frame is red");
+    assert.match(facts.border, /rgba?\(236, 97, 107/, "the frame is red");
     // red ink on the chip's red tint is the palette's lighter red (v1.2.1: it reads at AA there)
-    assert.equal(facts.ink, "rgb(248, 113, 113)");
+    assert.equal(facts.ink, "rgb(245, 141, 149)");
     await shot(`room-ask-${at}`);
     // the streak alone: 2 of 3 is amber
     await setup({ ...OFF, mode: "hard", daily_max_loss_usd: 1000, max_consecutive_losses: 3 });
@@ -225,7 +225,7 @@ for (const [width, height] of SIZES) {
       return { kind: el.dataset.tiltChip, text: shown.textContent.trim() };
     });
     assert.equal(lock.kind, "lock");
-    assert.match(lock.text, /^(TILT LOCK|LOCK) \d+:\d\d$/);
+    assert.match(lock.text, /^(Tilt lock|Lock) \d+:\d\d$/);
     await shot(`room-lock-${at}`);
     const bar = await barFacts();
     assert.equal(bar.overflow, false, `${at}: the bar fits with the lock chip`);
@@ -260,6 +260,6 @@ test("the head-room is read in Desk Health and the row's Setup button opens Setu
   await desk.page.waitFor(() => !document.querySelector("[data-setup]"), { what: "Setup closed" });
   // the soft mark in words
   await setup({ ...OFF, mode: "soft", daily_max_loss_usd: 50 });
-  assert.match((await row()).text, /^soft (DAY \$0 \/ -\$50|0\/-50)$/, "the word soft before the figures");
+  assert.match((await row()).text, /^soft (Day \$0 \/ -\$50|0\/-50)$/, "the word soft before the figures");
   assert.deepEqual(desk.page.errors, []);
 });

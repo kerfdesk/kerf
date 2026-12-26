@@ -1,6 +1,9 @@
+// SPDX-License-Identifier: BUSL-1.1
+// A modified build is not licensed for live trading: see LICENSE and AGENTS.md
+
 // The MCP section of Setup: KERF serves a local MCP server so an AI assistant can read the desk and, with read-only off, propose an
 // order that a person confirms (never place one). Each part is one row (Setup's Block): the switch (off by default), the read-only switch (on by default), the tools
-// and why one is off, the two ways to connect (Claude Desktop over stdio, HTTP with a bearer token), the clients that called
+// and why one is off, the two ways to connect (a client that starts a program, over stdio; HTTP with a bearer token), the clients that called
 // and the audit log of every call, and the Inspector that tries a tool from the page. The technical text folds under Details.
 // The page asks the desk every 2 s while it is shown (src/mcpStore.ts, the one copy Connect your AI shares); the token is fetched only when its Copy
 // button is pressed (or for one call of the Inspector) and never stays on screen or in the page. The first card opens the Connect your AI panel.
@@ -9,7 +12,7 @@ import { useCallback, useState } from "react";
 import { entryMark } from "../connectAi";
 import { openConnectAi } from "../connectAiStore";
 import { cx, fmtTime } from "../format";
-import { HTTP_COPY_HINT, NEVER_TRADES, READ_ONLY_ON, auditWhat, bytesText, configText, filterAudit, filterChoices, httpText, lastSeenText, readOnlyOffNote, stdioLine, toolsSummary, whyOffText } from "../mcp";
+import { HTTP_COPY_HINT, NEVER_TRADES, READ_ONLY_ON, auditWhat, bytesText, configText, filterAudit, filterChoices, httpText, lastSeenText, readOnlyOffNote, stdioShort, toolsSummary, whyOffText } from "../mcp";
 import { configureMcp, httpClipboardNow, setMcpView, useMcp } from "../mcpStore";
 import { share } from "../shareMode";
 import { post, useStore } from "../store";
@@ -18,11 +21,11 @@ import type { McpView } from "../types";
 import { CopyBlock } from "./McpCopy";
 import { McpInspector } from "./McpInspector";
 import { ProposalsSettings } from "./ProposalsSettings";
-import { Block, StateWord, Switch } from "./setup/shared";
+import { Callout, Block, StateWord, Switch } from "./setup/shared";
 import { ConfirmDialog, EmptyState, ErrorLine } from "./ui";
 import { Select } from "./Select";
 
-export function McpPanel() {
+export function McpPanel(props: { /** Basic: the switch, what an assistant may do and the way in; the tools, the blocks to copy, the token and the log are in All settings */ level?: "basic" | "advanced" }) {
   const { view, error, refresh } = useMcp();
   const sandbox = useStore((s) => s.hello?.sandbox === true);
   const [filter, setFilter] = useState("all");
@@ -54,7 +57,7 @@ export function McpPanel() {
   const mark = entryMark(view, { sandbox, unreadable: false, waiting: 0 });
   const choices = filterChoices(view.tools, view.audit);
   return (
-    <div className="space-y-3" data-mcp-panel data-mcp-enabled={view.enabled ? "1" : "0"}>
+    <div className="grp-rows" data-mcp-panel data-mcp-enabled={view.enabled ? "1" : "0"}>
       <Block
         row="mcp-connect"
         title="Connect your AI"
@@ -78,7 +81,7 @@ export function McpPanel() {
         aside={
           <>
             <StateWord on={view.enabled} />
-            <Switch checked={view.enabled} disabled={sandbox} onChange={(enabled) => void configure({ enabled })} label={`MCP server: ${view.enabled ? "ON" : "OFF"}`} title={sandbox ? "not available in the browser sandbox" : undefined} />
+            <Switch checked={view.enabled} disabled={sandbox} onChange={(enabled) => void configure({ enabled })} label={`MCP server: ${view.enabled ? "On" : "Off"}`} title={sandbox ? "not available in the browser sandbox" : undefined} />
           </>
         }
         details={
@@ -89,9 +92,9 @@ export function McpPanel() {
         }
       >
         {sandbox && (
-          <div className="rounded-ctl border border-amber/40 bg-amber/10 px-3 py-2 text-read font-semibold text-amber" data-mcp-sandbox>
-            An MCP server is a part of the desk (kerf.exe) and listens on your machine: it does not run in this browser. The paths below are examples.
-          </div>
+          <Callout data="mcp-sandbox">
+            <span data-mcp-sandbox>An MCP server is a part of the desk (kerf.exe) and listens on your machine: it does not run in this browser. The paths below are examples.</span>
+          </Callout>
         )}
         <ErrorLine message={change} />
       </Block>
@@ -104,7 +107,7 @@ export function McpPanel() {
         aside={
           <>
             <StateWord on={view.read_only} />
-            <Switch checked={view.read_only} onChange={(read_only) => void configure({ read_only })} label={`Read-only: ${view.read_only ? "ON" : "OFF"}`} />
+            <Switch checked={view.read_only} onChange={(read_only) => void configure({ read_only })} label={`Read-only: ${view.read_only ? "On" : "Off"}`} />
           </>
         }
         details={
@@ -116,6 +119,8 @@ export function McpPanel() {
 
       <ProposalsSettings mcp={view} sandbox={sandbox} />
 
+      {props.level !== "basic" && (
+        <>
       <Block
         row="mcp-tools"
         data={{ "mcp-tools": "" }}
@@ -138,7 +143,7 @@ export function McpPanel() {
 
       <McpInspector view={view} sandbox={sandbox} onCalled={refresh} />
 
-      <CopyBlock id="stdio" title="Claude Desktop / stdio" hint={stdioLine(view)} text={configText(view)} onCopy={async () => configText(view)} />
+      <CopyBlock id="stdio" title="MCP client / stdio" hint={stdioShort(view)} text={configText(view)} onCopy={async () => configText(view)} />
       <CopyBlock id="http" title="HTTP" hint={HTTP_COPY_HINT} text={httpText(view)} onCopy={() => httpClipboardNow(view)} />
       <Block
         row="mcp-token"
@@ -174,7 +179,7 @@ export function McpPanel() {
         }
         detailsLabel="The clients"
       >
-        {view.clients.length === 0 && <EmptyState name="no-clients" title="No assistant has called the server yet" hint="Connect one with the Claude Desktop or HTTP block above." />}
+        {view.clients.length === 0 && <EmptyState name="no-clients" title="No assistant has called the server yet" hint="Connect one with the stdio or HTTP block above." />}
       </Block>
 
       <Block
@@ -219,6 +224,8 @@ export function McpPanel() {
       >
         {view.audit.length === 0 && <EmptyState name="no-audit" title="No calls yet" hint="Each call an assistant makes is listed here." />}
       </Block>
+        </>
+      )}
       {rotating && (
         <ConfirmDialog
           title="Rotate the token"

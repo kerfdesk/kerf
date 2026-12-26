@@ -1,3 +1,6 @@
+// SPDX-License-Identifier: BUSL-1.1
+// A modified build is not licensed for live trading: see LICENSE and AGENTS.md
+
 // The local API and MCP, rendered from src/docs/data/api.ts (another file: it holds the words, this file draws them).
 // Local API: the security model as a compact two-column list, each route group as a table, the examples as code blocks with Copy.
 // MCP: steps, then the tool table. Anchors: #api, #api-<group id>, #api-example-<id>, #mcp.
@@ -40,7 +43,7 @@ export function Api(props: { words: readonly string[] }) {
       title="Local API"
       lead={
         <>
-          Programs on this computer can read the desk's state, start its engines and receive its events over loopback. It is off by default: switch on <code className="code">Enable Local Automation API</code> in Setup -&gt; Feeds &amp; MCP, or start the desk with <code className="code">--api</code> for one run.
+          Programs on this computer can read the desk's state, start its engines and receive its events over loopback. It is off by default: switch on <code className="code">Local automation API</code> in Setup -&gt; Feeds &amp; MCP, or start the desk with <code className="code">--api</code> for one run.
         </>
       }
     >
@@ -52,7 +55,7 @@ export function Api(props: { words: readonly string[] }) {
                 <dt className="text-[14px] font-semibold leading-6 text-fg">
                   <Rich text={item.title} />
                 </dt>
-                <dd className="min-w-0 text-[14px] leading-6 text-fg-dim">
+                <dd className="min-w-0 text-[15px] leading-6 text-fg">
                   <Rich text={item.text} />
                 </dd>
               </div>
@@ -69,8 +72,8 @@ export function Api(props: { words: readonly string[] }) {
               id: `api-${group.id}-${n}`,
               cells: [
                 <Tag>{route.method}</Tag>,
-                <code className="code whitespace-normal break-all text-[13px]">{route.path}</code>,
-                <span className="whitespace-nowrap text-[13px]">{AUTH[route.auth]}</span>,
+                <code className="code whitespace-normal break-all text-[14px]">{route.path}</code>,
+                <span className="whitespace-nowrap text-[14px]">{AUTH[route.auth]}</span>,
                 route.body ? <code className="code whitespace-pre-wrap break-all text-[12px] leading-5">{route.body}</code> : <span className="text-fg-faint">none</span>,
                 <Rich text={route.what} />,
               ],
@@ -88,7 +91,7 @@ export function Api(props: { words: readonly string[] }) {
                   <AnchorGlyph target={`api-example-${example.id}`} label={example.title} />
                 </h4>
                 <Code code={example.code} lang={example.lang} />
-                <p className="text-[14px] leading-6 text-fg-dim">
+                <p className="text-[15px] leading-6 text-fg">
                   <Rich text={example.note} />
                 </p>
               </div>
@@ -131,7 +134,7 @@ export function Mcp(props: { words: readonly string[] }) {
           <DocTable
             caption="The tools of the MCP server"
             columns={[{ label: "Tool", className: "md:w-64" }, { label: "What it does" }]}
-            rows={tools.map((tool) => ({ id: `mcp-tool-${tool.name}`, cells: [<code className="code whitespace-normal break-all text-[13px]">{tool.name}</code>, <Rich text={tool.what} />] }))}
+            rows={tools.map((tool) => ({ id: `mcp-tool-${tool.name}`, cells: [<code className="code whitespace-normal break-all text-[14px]">{tool.name}</code>, <Rich text={tool.what} />] }))}
           />
         </Sub>
       )}

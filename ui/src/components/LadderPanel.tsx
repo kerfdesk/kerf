@@ -1,25 +1,35 @@
+// SPDX-License-Identifier: BUSL-1.1
+// A modified build is not licensed for live trading: see LICENSE and AGENTS.md
+
 // Wick-Catcher / Scaled Ladder: a post-only (or plain limit) grid placed in one request, pulled in
 // one request, with an optional reduce-only take-profit on every fill. The two ends of what is
 // still on the book are lines on the candle chart: dragging one re-grids the unfilled levels.
 
+import { stopWord } from "../stopWord.ts";
 import { placementOfTask } from "../placement";
 import { PlacementBadge } from "./PlacementBadge";
-import { useEffect, useState } from "react";
+import { useEffect, useRef, useState } from "react";
+import { formLike, isCount, isOn, isOneOf, isText, stopChecks } from "../formLike";
+import { keptValue, startAnew, useKept } from "../kept";
 import { explain } from "../errors";
-import { cx, fmtAvgPx, fmtBps, fmtDuration, fmtFixed, fmtSignedUsd, fmtSizeUsd, fmtTickPx, fmtUsd } from "../format";
+import { cx, fmtAvgPx, fmtBps, fmtDuration, fmtFixed, fmtSignedUsd, fmtSizeUsd, fmtTickPx, fmtUsd, pxText } from "../format";
 import { chainText, endNote, ladderBounds, ladderMoveBody, MAX_ORDERS, ORDER_CHOICES, PROFILES, type LadderRow } from "../ladder";
 import { MIN_ORDER_USD } from "../order";
-import { post, useStore } from "../store";
+import { onSizesAnew, post, priceOf, useStore } from "../store";
 import { useSubmitLock } from "../tiltStore";
 import { toast } from "../toast";
 import type { Ladder, LadderPreview, OrderState, Profile } from "../types";
 import type { LevelMove } from "./CandleChart";
 import { SizePct } from "./sizing";
 import { DEFAULT_STOP, ExchangeStopFields, StopBadge, stopConfig } from "./stops";
+import { stopProblem, withoutStopPrice } from "../stopDraft";
+import { draftServed } from "../stopServed";
 import { ActionButton, ErrorLine, EventFeed, Field, FoldedNotes, NumberInput, PriceInput, SizingSwitch, Toggle } from "./ui";
 import { sentence } from "./ticket/rules";
 import { TicketAction } from "./ticket/TicketAction";
+import { useDesk } from "../deskShell";
 import { AdvancedRow, SideSwitch } from "./ticket/TicketControls";
+import { sizeServed, useOwnWay, useTicketUsd } from "./ticket/ticketSize";
 import { foldedNotes, useCardOpen } from "../taskCards";
 import { useVenues, VenueChip } from "./venues";
 
@@ -52,11 +62,12 @@ export async function moveLadderBounds(move: LevelMove, px: number, from = px): 
 }
 
 function usePreview(body: Record<string, unknown> | null) {
-  const [preview, setPreview] = useState<LadderPreview | null>(null);
+  // the grid says which question it answers: until the effect below has run, the one before (of another market, say) is still here
+  const [answer, setAnswer] = useState<{ key: string; data: LadderPreview } | null>(null);
   const [error, setError] = useState("");
   const key = body ? JSON.stringify(body) : "";
   useEffect(() => {
-    setPreview(null);
+    setAnswer(null);
     setError("");
     if (!key) return;
     let alive = true;
@@ -64,13 +75,13 @@ function usePreview(body: Record<string, unknown> | null) {
       post<LadderPreview>("/api/ladder/preview", JSON.parse(key))
         .then((result) => {
           if (alive) {
-            setPreview(result);
+            setAnswer({ key, data: result });
             setError("");
           }
         })
         .catch((e: Error) => {
           if (alive) {
-            setPreview(null);
+            setAnswer(null);
             setError(e.message);
           }
         });
@@ -82,37 +93,64 @@ function usePreview(body: Record<string, unknown> | null) {
       clearInterval(timer);
     };
   }, [key]);
-  return { preview, error };
+  return { preview: answer?.key === key ? answer.data : null, error };
 }
+
+// the desk went to another mode or account: the sizes typed for the one before are gone
+onSizesAnew(() => startAnew("ladder.ownTotal", "ladder.riskUsd", "ladder.sizing"));
+
+const isStop = formLike(DEFAULT_STOP, stopChecks(""));
 
 export function LadderForm(props: { coin: string; isBuy: boolean; setIsBuy: (isBuy: boolean) => void; paper: boolean }) {
   const { coin, isBuy } = props;
-  const [total, setTotal] = useState("3000");
-  const [orders, setOrders] = useState(6);
-  const [startBps, setStartBps] = useState("10");
-  const [endBps, setEndBps] = useState("80");
-  const [startPx, setStartPx] = useState("");
-  const [endPx, setEndPx] = useState("");
-  const [profile, setProfile] = useState<Profile>("exponential");
-  const [skew, setSkew] = useState("3");
-  const [limit, setLimit] = useState(false);
-  const [tpOn, setTpOn] = useState(true);
-  const [tpBps, setTpBps] = useState("25");
-  const [target, setTarget] = useState<"start" | "end">("start");
-  const [stopDraft, setStopDraft] = useState(DEFAULT_STOP);
-  const [sizing, setSizing] = useState<"usd" | "risk">("usd");
-  const [riskUsd, setRiskUsd] = useState("50");
+  const [ownTotal, setOwnTotal] = useKept("ladder.ownTotal", "3000", isText);
+  const [total, setTotal] = useTicketUsd(ownTotal, setOwnTotal);
+  const lean = useDesk().shell === "modes";
+  const [orders, setOrders] = useKept("ladder.orders", 6, isCount);
+  const [startBps, setStartBps] = useKept("ladder.startBps", "10", isText);
+  const [endBps, setEndBps] = useKept("ladder.endBps", "80", isText);
+  const [startText, setStartPx] = useKept("ladder.startPx", "", isText);
+  const [endText, setEndPx] = useKept("ladder.endPx", "", isText);
+  const [profile, setProfile] = useKept<Profile>("ladder.profile", "exponential", isOneOf<Profile>("flat", "linear", "exponential", "front_loaded"));
+  const [skew, setSkew] = useKept("ladder.skew", "3", isText);
+  const [limit, setLimit] = useKept("ladder.limit", false, isOn);
+  const [tpOn, setTpOn] = useKept("ladder.tpOn", true, isOn);
+  const [tpBps, setTpBps] = useKept("ladder.tpBps", "25", isText);
+  const [target, setTarget] = useKept<"start" | "end">("ladder.target", "start", isOneOf<"start" | "end">("start", "end"));
+  const [stopKept, setStopDraft] = useKept("ladder.stopDraft", DEFAULT_STOP, isStop);
+  const [sizing, setSizing] = useKept<"usd" | "risk">("ladder.sizing", "usd", isOneOf<"usd" | "risk">("usd", "risk"));
+  const [riskUsd, setRiskUsd] = useKept("ladder.riskUsd", "50", isText);
   const presets = useStore((s) => s.extensions?.presets.ladders);
   const market = useStore((s) => s.marketByCoin.get(coin));
   const riskMode = sizing === "risk";
+  // The prices are of the market and side they were set for (`keptFor`). The effect below empties them after the drawing, so for one frame the form of the
+  // market that had just come would show and send the prices of the one before (LEDGER, 23.12).
+  const [keptFor, setKeptFor] = useKept("ladder.for", "", isText);
+  const theirs = keptFor === "" || keptFor === `${coin}|${isBuy}`;
+  const startPx = theirs ? startText : "";
+  const endPx = theirs ? endText : "";
+  const stopDraft = keptFor === "" || keptFor.startsWith(`${coin}|`) ? stopKept : withoutStopPrice(stopKept);
   const stop = stopConfig(stopDraft, undefined, isBuy);
 
-  // a new market or side: the clicked prices no longer apply
+  // a new market or side: the clicked prices no longer apply. (A form drawn anew on the same ones finds them as they were left.)
+  const pricesFor = useRef(keptValue<string>("ladder.for"));
   useEffect(() => {
+    const at = `${coin}|${isBuy}`;
+    // a page that has just come back does not know its market yet
+    if (coin === "" || pricesFor.current === at) return;
+    const sameCoin = pricesFor.current?.startsWith(`${coin}|`) === true;
+    pricesFor.current = at;
+    setKeptFor(at);
     setStartPx("");
     setEndPx("");
     setTarget("start");
+    // nor does the price of a stop on another market (a distance in percent does)
+    if (!sameCoin) setStopDraft(withoutStopPrice);
   }, [coin, isBuy]);
+
+  // A grid sized by its risk is counted by the core again at the press, at the prices of that moment. What the button said as it went down goes with it
+  // as the most the grid may come to; the total is looked at every 1.5 s, so the one on the button at the release may be another.
+  const saw = useRef<number | undefined>(undefined);
 
   const stopSet = stop?.stop_pct != null || stop?.stop_px != null;
   const sizeOk = riskMode ? Number(riskUsd) > 0 && stopSet : Number(total) > 0;
@@ -136,6 +174,7 @@ export function LadderForm(props: { coin: string; isBuy: boolean; setIsBuy: (isB
         }
       : null;
   const { preview, error: previewError } = usePreview(body);
+  useOwnWay("ladder", riskMode ? { usd: preview?.risk?.total_usd ?? 0, risk: true, toDollars: () => startAnew("ladder.sizing") } : null);
   const maxUsd = preview && preview.levels.length > 0 ? Math.max(...preview.levels.map((l) => l.usd)) : 0;
   const venues = useVenues(coin, isBuy, preview?.total_usd ?? 0);
   // a hard Tilt Guard lock holds new entries: the button says so
@@ -146,13 +185,14 @@ export function LadderForm(props: { coin: string; isBuy: boolean; setIsBuy: (isB
     ? !(Number(riskUsd) > 0)
       ? "enter the dollar risk"
       : !stopDraft.on || !stopSet
-        ? "Max Risk sizes the grid from the exchange stop - attach Exchange SL below"
+        ? `Max Risk sizes the grid from the exchange stop - attach ${stopWord().exchange} below`
         : null
     : !(totalNumber > 0)
       ? "enter a size"
       : totalNumber < orders * MIN_ORDER_USD
         ? `min $${orders * MIN_ORDER_USD} for ${orders} orders ($${MIN_ORDER_USD} each)`
         : null;
+  const stopWrong = stopProblem(stopDraft, isBuy, priceOf(coin));
   const applyPreset = (preset: NonNullable<typeof presets>[number]) => {
     if (preset.is_buy != null) props.setIsBuy(preset.is_buy);
     setOrders(preset.orders);
@@ -177,7 +217,7 @@ export function LadderForm(props: { coin: string; isBuy: boolean; setIsBuy: (isB
   };
 
   return (
-    <div className="space-y-2">
+    <div className="space-y-2" data-ladder-form={coin}>
       <div className="text-read text-fg-dim" data-form-what>{limit ? "A grid of plain limit orders away from the market" : "A post-only grid away from the market"}, sent as one batch, pulled with one click.</div>
       <SideSwitch isBuy={isBuy} onChange={props.setIsBuy} buy={{ label: "Buy ladder" }} sell={{ label: "Sell ladder" }} />
       {(presets ?? []).length > 0 && (
@@ -240,10 +280,10 @@ export function LadderForm(props: { coin: string; isBuy: boolean; setIsBuy: (isB
           )}
         </div>
         <div className={cx("rounded-ctl", target === "start" && "outline outline-1 outline-fg-faint")}>
-          <PriceInput id="ladder-start" label="Ladder start price" value={startPx} onChange={setStartPx} placeholder="start price" claim={target === "start"} onPick={() => setTarget("end")} />
+          <PriceInput id="ladder-start" coin={coin} label="Ladder start price" value={startPx} onChange={setStartPx} placeholder="start price" claim={target === "start"} onPick={() => setTarget("end")} />
         </div>
         <div className={cx("rounded-ctl", target === "end" && "outline outline-1 outline-fg-faint")}>
-          <PriceInput id="ladder-end" label="Ladder end price" value={endPx} onChange={setEndPx} placeholder="end price" claim={target === "end"} onPick={() => setTarget("start")} />
+          <PriceInput id="ladder-end" coin={coin} label="Ladder end price" value={endPx} onChange={setEndPx} placeholder="end price" claim={target === "end"} onPick={() => setTarget("start")} />
         </div>
       </div>
       <ExchangeStopFields draft={stopDraft} onChange={setStopDraft} isBuy={isBuy} />
@@ -251,18 +291,34 @@ export function LadderForm(props: { coin: string; isBuy: boolean; setIsBuy: (isB
       <TicketAction
         side={isBuy ? "buy" : "sell"}
         paper={props.paper}
+        fees={{ coin, usd: preview?.total_usd ?? null, method: "maker" }}
+        form={[body, stop]}
         inlineError
         keepNote
         locked={submitLock !== null}
         lockReason={submitLock?.reason}
-        reason={!coin ? "Pick a market first." : totalProblem ? sentence(totalProblem) : !preview ? sentence(previewError || "Working out the grid...") : null}
+        reason={!coin ? "Pick a market first." : totalProblem ? sentence(totalProblem) : stopWrong ? stopWrong : !preview ? sentence(previewError || "Working out the grid…") : null}
         before="One signed request for the whole grid · "
+        onPressed={() => {
+          saw.current = preview?.risk?.total_usd;
+          const over = () => {
+            window.removeEventListener("pointerup", over, true);
+            window.removeEventListener("pointercancel", over, true);
+            // the click comes right after the release, in the same breath
+            window.setTimeout(() => (saw.current = undefined), 0);
+          };
+          window.addEventListener("pointerup", over, true);
+          window.addEventListener("pointercancel", over, true);
+        }}
         onClick={async () => {
-          const started = await post<{ id: number }>("/api/ladder/start", { ...body, exchange_stop: stop });
-          toast(`Scaled Ladder #${started.id} placed · ${preview?.levels.length ?? orders} ${limit ? "limit" : "post-only"} orders on ${coin}${stop ? " · Exchange SL attached" : ""}`, "ok");
+          const most = riskMode ? (saw.current ?? preview?.risk?.total_usd) : undefined;
+          const started = await post<{ id: number }>("/api/ladder/start", { ...body, exchange_stop: stop, max_total_usd: most });
+          setStopDraft(draftServed(stopDraft));
+          sizeServed();
+          toast(`Scaled Ladder #${started.id} placed · ${preview?.levels.length ?? orders} ${limit ? "limit" : "post-only"} orders on ${coin}${stop ? ` · ${stopWord().exchange} attached` : ""}`, "ok");
         }}
       >
-        {submitLock ? submitLock.label : `Place ladder · ${preview?.levels.length ?? orders} orders${riskMode && preview?.risk ? ` · ${fmtSizeUsd(preview.risk.total_usd)}` : ""}`}
+        {submitLock ? submitLock.label : `Place ladder · ${preview?.levels.length ?? orders} orders${riskMode && preview?.risk ? ` · ${fmtSizeUsd(preview.risk.total_usd)}` : lean && preview ? ` · ${fmtSizeUsd(preview.total_usd)}` : ""}`}
       </TicketAction>
       <AdvancedRow
         id="ladder-advanced"
@@ -314,7 +370,7 @@ export function LadderForm(props: { coin: string; isBuy: boolean; setIsBuy: (isB
         {preview?.risk && (
           <div
             className="num border-b border-line bg-bid/[0.05] px-2 py-1 text-read text-fg-dim"
-            title="Max Risk ($): with every level filled at the profile's weighted average, the loss at the exchange stop (price move + maker fees in + taker fees out, builder fee included) stays within the risk. Slippage beyond the stop is not included."
+            title="Max Risk ($): with every level filled at the profile's weighted average, the loss at the exchange stop (price move + maker fees in + taker fees out) stays within the risk. Slippage beyond the stop is not included."
           >
             risk <span className="text-fg">{fmtUsd(preview.risk.risk_usd)}</span> → grid <span className="text-fg">{fmtSizeUsd(preview.risk.total_usd)}</span> · avg entry{" "}
             <span className="text-fg">{fmtAvgPx(preview.risk.avg_entry_px, market?.sz_decimals ?? 2, market?.px_max_decimals)}</span> · stop{" "}
@@ -328,7 +384,7 @@ export function LadderForm(props: { coin: string; isBuy: boolean; setIsBuy: (isB
               {preview.levels.map((level, i) => (
                 <tr key={`${level.px}-${i}`}>
                   <td className="num w-5 px-2 py-[2px] text-read text-fg-faint">{i + 1}</td>
-                  <td className={cx("num px-1 py-[2px] text-read", isBuy ? "text-bid" : "text-ask")}>{level.px}</td>
+                  <td className={cx("num px-1 py-[2px] text-read", isBuy ? "text-bid" : "text-ask")}>{pxText(level.px)}</td>
                   <td className="num px-1 py-[2px] text-right text-read text-fg">{level.sz}</td>
                   <td className="relative px-1 py-[2px] text-right">
                     <div className={cx("absolute inset-y-[3px] right-1", isBuy ? "bg-bid/20" : "bg-ask/20")} style={{ width: `${(level.usd / maxUsd) * 55}%` }} />
@@ -340,7 +396,7 @@ export function LadderForm(props: { coin: string; isBuy: boolean; setIsBuy: (isB
             </tbody>
           </table>
         ) : (
-          <div className="px-2 py-2 text-read text-fg-faint">{previewError || "Waiting for the order book..."}</div>
+          <div className="px-2 py-2 text-read text-fg-faint">{previewError || "Waiting for the order book…"}</div>
         )}
       </div>
     </div>
@@ -384,7 +440,7 @@ export function LadderCard(props: { ladder: Ladder; paper: boolean; now: number;
         </span>
         {ladder.tp_bps != null && (
           <span className="num whitespace-nowrap text-read text-fg-dim">
-            TP +{ladder.tp_bps} bps: {ladder.tp_resting} working · {ladder.tp_filled} hit{" "}
+            {stopWord().tp} +{ladder.tp_bps} bps: {ladder.tp_resting} working · {ladder.tp_filled} hit{" "}
             <span className={ladder.realized_usd >= 0 ? "text-bid" : "text-ask"}>{fmtSignedUsd(ladder.realized_usd)}</span>
           </span>
         )}
@@ -473,7 +529,7 @@ export function LadderCard(props: { ladder: Ladder; paper: boolean; now: number;
                   return (
                     <tr key={i} title={level.message ? explain(level.message) : undefined}>
                       <td className="td text-fg-faint">{i + 1}</td>
-                      <td className={cx("td text-right", ladder.is_buy ? "text-bid" : "text-ask")}>{level.px}</td>
+                      <td className={cx("td text-right", ladder.is_buy ? "text-bid" : "text-ask")}>{pxText(level.px)}</td>
                       <td className="td text-right">{level.sz}</td>
                       <td className="td text-right text-fg-dim">{fmtSizeUsd(level.usd)}</td>
                       <td className="td text-right text-fg-faint">{fmtFixed(level.dist_bps, 1)}</td>
@@ -487,7 +543,7 @@ export function LadderCard(props: { ladder: Ladder; paper: boolean; now: number;
                         ) : (
                           tps.map((tp, k) => (
                             <span key={k} className={cx("mr-2", STATE_TONE[tp.state])} title={tp.message || `${tp.tif}, reduce-only`}>
-                              {tp.sz} @ {tp.px} {tp.state === "filled" ? "✓" : tp.state}
+                              {tp.sz} @ {pxText(tp.px)} {tp.state === "filled" ? "✓" : tp.state}
                             </span>
                           ))
                         )}

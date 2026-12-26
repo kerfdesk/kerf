@@ -80,7 +80,7 @@ test("every feature of the desk is a command", () => {
     // the order forms
     "order:maker:buy", "order:maker:sell", "order:ladder", "order:twap", "order:iceberg", "order:entry", "basket",
     // positions: reverse, closes, bulk, stress
-    "reverse", "close:25", "close:50", "close:75", "close:100", "chase-exit", "stop-to-be", "bulk:Close losers", "bulk:Close winners", "bulk:Trim 25%", "bulk:Trim 50%", "stress",
+    "reverse", "close:25", "close:50", "close:75", "close:100", "chase-exit", "stop-to-be", "bulk:Close losers", "bulk:Close winners", "bulk:Close 25% of all", "bulk:Close 50% of all", "stress",
     // risk
     "cancel-all", "cancel-market", "cancel-last", "flatten-all",
     // layouts and pop-outs
@@ -210,9 +210,9 @@ test("Reverse and the closes of the market are listed only with a position on it
 
 test("the bulk actions need an open position", () => {
   const none = build({ openPositions: 0, hasPosition: false }).entries;
-  for (const id of ["bulk:Close losers", "bulk:Close winners", "bulk:Trim 25%", "bulk:Trim 50%"]) assert.equal(byId(none, id).disabled, "no open positions", id);
-  assert.equal(byId(build().entries, "bulk:Trim 25%").disabled, undefined);
-  assert.equal(byId(build().entries, "bulk:Trim 25%").hint, "positions · asks first");
+  for (const id of ["bulk:Close losers", "bulk:Close winners", "bulk:Close 25% of all", "bulk:Close 50% of all"]) assert.equal(byId(none, id).disabled, "no open positions", id);
+  assert.equal(byId(build().entries, "bulk:Close 25% of all").disabled, undefined);
+  assert.equal(byId(build().entries, "bulk:Close 25% of all").hint, "positions · asks first");
 });
 
 test("the sandbox has no pop-out windows: each one is listed with the reason", () => {
@@ -233,7 +233,7 @@ test("what a command does: each one calls its action with what it names", () => 
   run("order:twap");
   run("order:maker:sell");
   run("close:50");
-  run("bulk:Trim 50%");
+  run("bulk:Close 50% of all");
   run("workspace:apply:Scalper");
   run("workspace:apply:Morning");
   run("pop:positions");
@@ -301,7 +301,7 @@ test("in a pop-out window: no tabs, layouts, Setup, quit or accounts; the market
   for (const kept of ["reverse", "close:50", "bulk:Close losers", "cancel-all", "cancel-market", "flatten-all", "sound", "test-audio", "drill-reconnect", "diagnostics", "report-bug", "hotkeys"]) assert.ok(have.has(kept), `${kept} is in a pop-out`);
   assert.ok(!have.has("chart:tf:1m"), "only a chart window has timeframes");
   const chart = build({ popout: "chart" }).entries;
-  assert.deepEqual(ids(chart).filter((id) => id.startsWith("chart:tf:")), ["chart:tf:1m", "chart:tf:5m", "chart:tf:15m", "chart:tf:30m", "chart:tf:1h", "chart:tf:4h"], "the six timeframes, in the order of the keys 1 to 6");
+  assert.deepEqual(ids(chart).filter((id) => id.startsWith("chart:tf:")), ["chart:tf:1m", "chart:tf:5m", "chart:tf:15m", "chart:tf:30m", "chart:tf:1h", "chart:tf:4h", "chart:tf:1d"], "the seven timeframes, in the order of the keys 1 to 7");
   assert.equal(byId(chart, "chart:tf:1m").hint, "now");
 });
 
@@ -333,7 +333,7 @@ test("search: the market symbol first, then the label's start, a word's start, a
   assert.equal(arrange(all, "xyz", [])[0].id, "market:xyz:NVDA", "the symbol after its dex prefix");
   assert.equal(arrange(all, "nvda", [])[0].id, "market:xyz:NVDA");
   // the label's start beats a word in the middle
-  assert.equal(arrange(all, "switch", [])[0].label, "Switch to Edge Radar");
+  assert.equal(arrange(all, "open", [])[0].label, "Open Edge Radar");
   assert.equal(arrange(all, "reverse", [])[0].id, "reverse");
   assert.equal(arrange(all, "basket", [])[0].id, "basket");
   assert.equal(arrange(all, "stress", [])[0].id, "stress");
@@ -353,14 +353,16 @@ test("search: several words fit when each is in the label or its keywords", () =
   const found = arrange(entries, "close 50", []).map((entry) => entry.id);
   assert.ok(found.includes("close:50"));
   assert.ok(!found.includes("close:25"), "25 is not 50");
-  assert.ok(arrange(entries, "trim 50", []).map((e) => e.id).includes("bulk:Trim 50%"));
+  assert.ok(arrange(entries, "trim 50", []).map((e) => e.id).includes("bulk:Close 50% of all"));
   assert.ok(arrange(entries, "layout save", []).map((e) => e.id).includes("workspace:save"));
   assert.ok(arrange(entries, "pop positions", []).map((e) => e.id).includes("pop:positions"));
 });
 
-test("search: the order of equal fits is the order of the list; the bulk Trim 25% comes before Trim 50%", () => {
+test("search: the order of equal fits is the order of the list; the bulk Close 25% of all comes before Close 50% of all, and the old word still finds them", () => {
   const trims = arrange(build().entries, "trim", []).map((entry) => entry.label);
-  assert.deepEqual(trims.slice(0, 2), ["Trim 25%", "Trim 50%"]);
+  // the old word is a keyword of the four bulk closes now, not the start of two labels: the four fit equally and keep the order of the list
+  assert.deepEqual(trims.slice(0, 4), ["Close losers", "Close winners", "Close 25% of all", "Close 50% of all"]);
+  assert.deepEqual(arrange(build().entries, "of all", []).map((entry) => entry.label).slice(0, 2), ["Close 25% of all", "Close 50% of all"]);
   assert.equal(score({ label: "Trim 25%", group: "Positions" }, "trim"), 80);
   assert.equal(score({ label: "Open the stress test", group: "Navigate" }, "stress"), 60);
   assert.equal(score({ label: "BTC", group: "Markets" }, "btc"), 100);
@@ -390,15 +392,15 @@ test("nothing typed: the recent commands first, then each group in its order, th
 
 test("nothing typed: a recent command that cannot run now is not listed under Recent", () => {
   const { entries } = build({ openPositions: 0, hasPosition: false });
-  const listed = arrange(entries, "", ["bulk:Trim 25%", "tab:radar"]);
+  const listed = arrange(entries, "", ["bulk:Close 25% of all", "tab:radar"]);
   assert.deepEqual(listed.filter((entry) => entry.group === "Recent").map((entry) => entry.id), ["tab:radar"]);
 });
 
 test("search: among equal fits the command used last comes first", () => {
   const { entries } = build();
-  const plain = arrange(entries, "switch to", []).map((entry) => entry.id);
+  const plain = arrange(entries, "open", []).map((entry) => entry.id);
   assert.equal(plain[0], "tab:radar");
-  const favoured = arrange(entries, "switch to", ["tab:guard"]).map((entry) => entry.id);
+  const favoured = arrange(entries, "open", ["tab:guard"]).map((entry) => entry.id);
   assert.equal(favoured[0], "tab:guard");
   assert.equal(favoured.length, plain.length);
   // a better fit is never pushed down by recency
@@ -508,4 +510,97 @@ test("rules, news, the MCP panel and Keep Awake are commands: each opens or does
   assert.equal(byId(sandbox.entries, "awake:screen").disabled, "not available in the browser");
   // an older desk that sends no Keep Awake
   assert.match(byId(build({ awake: undefined }).entries, "awake:toggle").disabled, /older than Keep Awake/);
+});
+
+test("in a pop-out whose market is not the ticket's, the rows that enter say why they cannot, those that close or reverse go; the desk's own go by the ticket", () => {
+  const ticket = { coin: "ETH", name: "ETH", spot: false };
+  const rows = ["order:market:buy", "order:market:sell", "order:join:bid", "order:join:ask"];
+  for (const popout of ["chart", "dom"]) {
+    const entries = build({ popout, ticket, oneClick: true }).entries;
+    for (const id of rows) assert.equal(byId(entries, id).disabled, "this window shows BTC, Order is on ETH", `${popout} ${id}`);
+    for (const id of rows) assert.equal(byId(build({ popout, oneClick: true }).entries, id).disabled, undefined, `${popout} ${id}: the same market`);
+    for (const id of ["reverse", "close:50", "close:100", "cancel-market"]) assert.equal(byId(entries, id).disabled, undefined, `${popout} ${id}`);
+  }
+  for (const id of rows) assert.equal(byId(build({ ticket, oneClick: true }).entries, id).disabled, undefined, `the desk page: ${id}`);
+});
+
+test("a panel is found by its whole name: Order is not Order book, whose name only begins with it (v1.3.1, the panels' names)", () => {
+  // the book stands before the ticket in the list of panels, as on the desk
+  const panels = [
+    { kind: "chart", title: "Chart" },
+    { kind: "dom", title: "Order book" },
+    { kind: "order", title: "Order" },
+    { kind: "positions", title: "Positions" },
+  ];
+  const { entries } = build({ panels });
+  assert.equal(arrange(entries, "add panel: Order", [])[0].id, "workspace:add:order");
+  assert.equal(arrange(entries, "add panel: Order book", [])[0].id, "workspace:add:dom");
+  assert.equal(arrange(entries, "add panel: order b", [])[0].id, "workspace:add:dom", "a name still being typed is the longer one");
+  for (const { kind, title } of panels) assert.equal(arrange(entries, `add panel: ${title}`, [])[0].id, `workspace:add:${kind}`, title);
+  // the end of a label is worth more than a part of it and less than the start of a word
+  const row = (label) => ({ id: label, group: "Layouts", label });
+  assert.ok(score(row("+ Add panel: Order"), "panel: order") > score(row("+ Add panel: Order book"), "panel: order"));
+  assert.ok(score(row("+ Add panel: Order"), "panel: order") < score(row("Order now"), "order"));
+});
+
+// v1.3.1 (look-131, I.5, the old links): the L2 Replay Lab was the SCRIPTS tab of the classic desk; on the new desk it is Review, Replay. The search
+// offered "Open Replay Lab" there with the Labs switch off and opened Strategies with it; with the switch on "l2 replay lab" found nothing at all.
+test("the new desk: the Replay Lab of the search is Review, Replay, with Labs on or off; the classic desk keeps its tab", () => {
+  const desk = { shell: "modes", mode: "trading", focus: false, layout: null, density: "comfortable" };
+  for (const labs of [true, false]) {
+    const { entries, calls } = build({ labs, desk });
+    for (const query of ["l2 replay lab", "replay lab", "replay"]) {
+      const first = arrange(entries, query, []).filter((entry) => !entry.disabled)[0];
+      assert.ok(first, `labs ${labs}, "${query}": something is offered`);
+      if (query !== "replay") assert.equal(first.id, "page:replay", `labs ${labs}, "${query}": the first row (${first.id} ${first.label})`);
+    }
+    const row = byId(entries, "page:replay");
+    assert.equal(row.label, "Open Replay");
+    row.run();
+    assert.deepEqual(calls.at(-1), ["review", "replay"], `labs ${labs}: it opens the Replay page of Review`);
+    // nothing on this desk is called the Replay Lab and opens another page
+    for (const entry of entries) assert.ok(!/replay lab/i.test(entry.label) || entry.id === "page:replay", `labs ${labs}: ${entry.id} "${entry.label}"`);
+    // the scripts are still found, by the page's own row
+    assert.equal(arrange(entries, "backtest", []).filter((entry) => !entry.disabled)[0].id, "page:strategies", `labs ${labs}: "backtest"`);
+  }
+  // the classic desk: the tab as it was
+  const classic = build({ labs: false, desk: { ...desk, shell: "classic" } });
+  assert.equal(byId(classic.entries, "page:replay"), undefined);
+  const tab = byId(classic.entries, "bottom:scripts");
+  assert.equal(tab.label, "Open Replay Lab");
+  tab.run();
+  assert.deepEqual(classic.calls.at(-1), ["bottom", "scripts"]);
+});
+
+// LEDGER 155: "journal" and "cost" opened Review on whatever page it stood, and the page asked for was one more click away.
+test("the new desk: a page of Review is found by its name and opens as that page", () => {
+  const desk = { shell: "modes", mode: "trading", focus: false, layout: null, density: "comfortable" };
+  const { entries, calls } = build({ desk });
+  for (const [query, page] of [["journal", "journal"], ["cost", "cost"], ["costs", "cost"], ["fees", "cost"], ["leak audit", "cost"], ["replay lab", "replay"]]) {
+    const first = arrange(entries, query, []).filter((entry) => !entry.disabled)[0];
+    first.run();
+    assert.deepEqual(calls.at(-1), ["review", page], `"${query}": ${first.id} ${first.label}`);
+  }
+  assert.equal(arrange(entries, "review", [])[0].id, "mode:review", "the mode itself, as before");
+  const classic = build({ desk: { ...desk, shell: "classic" } });
+  for (const id of ["page:cost", "page:journal"]) assert.equal(byId(classic.entries, id), undefined, `${id}: the classic desk has no such page`);
+});
+
+test("\"theme\" gives the choice of a theme first, and a row that sends an order is found by its own words only", () => {
+  const { act, calls } = spy();
+  const all = buildCommands(state(), act);
+  const found = (query) => arrange(all, query, []);
+  for (const query of ["theme", "them", "dark theme", "light mode"]) assert.equal(found(query)[0].id, "theme", query);
+  found("theme")[0].run();
+  assert.deepEqual(calls.at(-1), ["setupOn", "workspace", "appearance"]);
+  // what sends an order, by the names a person would look for: found, and first
+  for (const [query, id] of [["buy market", "order:market:buy"], ["take", "take-now"], ["chase exit", "chase-exit"], ["reverse", "reverse"], ["flatten", "flatten-all"]]) assert.equal(found(query)[0].id, id, query);
+  assert.ok(found("reveres").some((entry) => entry.id === "reverse"), "two letters swapped");
+  const orders = all.filter((entry) => entry.sends);
+  assert.ok(orders.length >= 15, String(orders.length));
+  // the words of every other row bring no order that does not have them itself
+  const words = (text) => (text ?? "").toLowerCase().split(/[^a-z0-9]+/).filter((word) => word.length >= 3);
+  const foreign = new Set(all.filter((entry) => !entry.sends).flatMap((entry) => words(entry.label)));
+  for (const word of foreign)
+    for (const entry of found(word)) if (entry.sends) assert.ok(words(`${entry.label} ${entry.keywords}`).some((own) => own.startsWith(word)) || `${entry.label} ${entry.keywords}`.toLowerCase().includes(` ${word}`), `${word}: ${entry.label}`);
 });

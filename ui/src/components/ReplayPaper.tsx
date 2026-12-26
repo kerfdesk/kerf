@@ -1,10 +1,13 @@
+// SPDX-License-Identifier: BUSL-1.1
+// A modified build is not licensed for live trading: see LICENSE and AGENTS.md
+
 // The Replay Paper of a chart in replay: an account of its own that trades the replayed bars (not
 // the journal, not the analytics, not the desk's paper mode, and nothing of it reaches the
 // exchange). The order form, the stop and the take-profit ladder, the R:R tool, the position, the
 // resting orders and the trades. The fills themselves are decided in src/replayPaper.ts.
 
 import { useEffect, useState, type ReactNode } from "react";
-import { cx, fmtAvgPx, fmtSignedUsd, fmtTickPx, fmtUsd } from "../format";
+import { cx, fmtAvgPx, fmtSignedUsd, fmtTickPx, fmtUsd, pxText } from "../format";
 import { atEnd, barTradesUrl, fmtUtcStamp, paperMarketOf, recordedShare } from "../replay";
 import { fillName, riskPlan, summarize, type PaperAccount } from "../replayPaper";
 import {
@@ -112,7 +115,7 @@ function Book(props: { session: ReplaySession; account: PaperAccount }) {
         {position ? (
           <>
             <span className="num" data-replay-position>
-              <span className={sideTone(position.long)}>{position.long ? "LONG" : "SHORT"}</span> {position.size} {session.name} at {fmtAvgPx(position.entry, session.szDecimals, session.pxMaxDecimals)}
+              <span className={sideTone(position.long)}>{position.long ? "Long" : "Short"}</span> {position.size} {session.name} at {fmtAvgPx(position.entry, session.szDecimals, session.pxMaxDecimals)}
             </span>
             <span className="num text-fg-dim">
               {exits.stop != null ? `SL ${fmt(exits.stop)}` : "no stop"}
@@ -231,7 +234,7 @@ function BarTape(props: { session: ReplaySession }) {
       </span>
       {share < 1 && <span className="text-amber">recorded for {Math.round(share * 100)}% of the bar</span>}
       {!mine ? (
-        <span className="text-fg-faint">Reading the recording...</span>
+        <span className="text-fg-faint">Reading the recording…</span>
       ) : "error" in mine ? (
         <span className="text-ask">{mine.error}</span>
       ) : mine.trades.length === 0 ? (
@@ -240,7 +243,7 @@ function BarTape(props: { session: ReplaySession }) {
         <>
           {mine.trades.slice(0, TAPE_PRINTS).map(([t, px, sz, side], i) => (
             <span key={`${i}:${t}`} className="num" data-replay-print>
-              {new Date(t).toISOString().slice(11, 19)} <span className={side === "B" ? "text-bid" : "text-ask"}>{side === "B" ? "B" : "S"}</span> {sz} at {px}
+              {new Date(t).toISOString().slice(11, 19)} <span className={side === "B" ? "text-bid" : "text-ask"}>{side === "B" ? "B" : "S"}</span> {sz} at {pxText(px)}
             </span>
           ))}
           {(mine.trades.length > TAPE_PRINTS || mine.more) && <span className="text-fg-faint">and more</span>}
@@ -274,7 +277,7 @@ export function ReplayPaper(props: { session: ReplaySession }) {
   return (
     <div className="mt-1 space-y-2 rounded-ctl border border-line bg-ink-900/60 p-2 text-read" data-replay-paper={slot}>
       <div className="flex flex-wrap items-center gap-x-4 gap-y-1" data-replay-account>
-        <span className="label" title="An account of its own for this replay: not the journal, not the analytics, not the desk's paper mode. Fees are the market's taker and maker rates plus the builder fee; leverage is capped at 20x of the equity.">
+        <span className="label" title="An account of its own for this replay: not the journal, not the analytics, not the desk's paper mode. Fees are the market's taker and maker rates (a manual order pays no KERF fee); leverage is capped at 20x of the equity.">
           Replay Paper
         </span>
         <label className="flex items-center gap-1" title={flat ? "The balance the account starts with (changes only while it is flat)" : "The balance changes only while the account is flat: nothing open, nothing resting"}>
@@ -284,7 +287,7 @@ export function ReplayPaper(props: { session: ReplaySession }) {
         <Stat label="Equity" value={fmtUsd(sum.equity)} title="Balance plus the open position's PnL at the close of the cursor's bar" />
         <Stat label="uPnL" value={fmtSignedUsd(sum.unrealized)} tone={sum.unrealized} title="The open position at the close of the cursor's bar, before fees" />
         <Stat label="Realized" value={fmtSignedUsd(sum.realized)} tone={sum.realized} title="The PnL of what was closed, before fees" />
-        <Stat label="Fees" value={fmtUsd(sum.fees)} title="Taker, maker and builder fees of every fill" />
+        <Stat label="Fees" value={fmtUsd(sum.fees)} title="Taker and maker fees of every fill" />
         <Stat label="Return" value={`${sum.returnPct >= 0 ? "+" : ""}${sum.returnPct.toFixed(2)}%`} tone={sum.returnPct} />
         <button type="button" className={cx(smallButton, "ml-auto")} onClick={() => resetPaper(slot)} title="The account starts over with its balance: no position, no orders, no trades. The cursor stays.">
           Reset
@@ -384,7 +387,7 @@ export function ReplayPaper(props: { session: ReplaySession }) {
                   <span className="text-fg-faint">{plan}</span>
                 ) : plan ? (
                   <>
-                    <span className={sideTone(plan.buy)}>{plan.buy ? "LONG" : "SHORT"}</span> {plan.size} {session.name} · {fmtUsd(plan.notional, 0)} · risk <span className="text-ask">{fmtUsd(plan.riskUsd)}</span> · reward <span className="text-bid">{fmtUsd(plan.rewardUsd)}</span> · <span className="text-fg">{plan.r.toFixed(2)}R</span> · fees about {fmtUsd(plan.feesUsd)}
+                    <span className={sideTone(plan.buy)}>{plan.buy ? "Long" : "Short"}</span> {plan.size} {session.name} · {fmtUsd(plan.notional, 0)} · risk <span className="text-ask">{fmtUsd(plan.riskUsd)}</span> · reward <span className="text-bid">{fmtUsd(plan.rewardUsd)}</span> · <span className="text-fg">{plan.r.toFixed(2)}R</span> · fees about {fmtUsd(plan.feesUsd)}
                   </>
                 ) : null}
               </div>

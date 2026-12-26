@@ -1,3 +1,6 @@
+// SPDX-License-Identifier: BUSL-1.1
+// A modified build is not licensed for live trading: see LICENSE and AGENTS.md
+
 use super::*;
 use crate::api::{offline_state, router};
 use crate::config::Config;
@@ -139,6 +142,16 @@ async fn the_mcp_server_takes_its_token_and_reads_the_desk() {
         view["data"]["client_config"]["mcpServers"]["kerf"]["args"][0],
         "--mcp"
     );
+    // the block names the address this desk listens on, when its config names another one
+    let listens = state.addr.to_string();
+    let args = &view["data"]["client_config"]["mcpServers"]["kerf"]["args"];
+    let named = state.cfg.read().unwrap().bind == listens;
+    let said = args
+        .as_array()
+        .unwrap()
+        .iter()
+        .any(|a| *a == json!(listens));
+    assert_eq!(said, !named, "{args}");
     let token = setup(&state, "/api/mcp/token", json!({})).await["data"]["token"]
         .as_str()
         .unwrap()
@@ -182,11 +195,11 @@ async fn the_mcp_server_takes_its_token_and_reads_the_desk() {
         rpc(&state, Some(&token), note, None).await.0,
         StatusCode::ACCEPTED
     );
-    // five tools, all read-only; the backtest is not offered
+    // seven tools, all read-only; the backtest is not offered
     let list = json!({ "jsonrpc": "2.0", "id": 2, "method": "tools/list" });
     let (_, body) = rpc(&state, Some(&token), list.clone(), None).await;
     let tools = body["result"]["tools"].as_array().unwrap();
-    assert_eq!(tools.len(), 5);
+    assert_eq!(tools.len(), 7);
     assert!(tools
         .iter()
         .all(|t| t["annotations"]["readOnlyHint"] == true));
@@ -252,9 +265,9 @@ async fn the_mcp_server_takes_its_token_and_reads_the_desk() {
         .contains("read-only"));
     setup(&state, "/api/mcp/config", json!({ "read_only": false })).await;
     let (_, body) = rpc(&state, Some(&token), list, None).await;
-    // the five reads, the backtest, the three proposal tools (propose, status, scorecard) and the two
+    // the seven reads, the backtest, the three proposal tools (propose, status, scorecard) and the two
     // that propose a theme or a layout
-    assert_eq!(body["result"]["tools"].as_array().unwrap().len(), 11);
+    assert_eq!(body["result"]["tools"].as_array().unwrap().len(), 13);
     // batches and unknown methods are refused in JSON-RPC's words
     let (status, _) = rpc(&state, Some(&token), json!([init.clone()]), None).await;
     assert_eq!(status, StatusCode::BAD_REQUEST);
@@ -538,7 +551,7 @@ async fn the_stdio_bridge_reaches_a_listening_desk() {
             .unwrap(),
     )
     .unwrap();
-    assert_eq!(answer["result"]["tools"].as_array().unwrap().len(), 5);
+    assert_eq!(answer["result"]["tools"].as_array().unwrap().len(), 7);
     // the call came by stdio, under the name the bridge's client gave in its own initialize
     assert!(state
         .mcp

@@ -12,7 +12,7 @@ import { skip, startDesk } from "./desk-page.mjs";
 
 // what the page says, written out here on purpose: the test is the one place that holds the sentence the owner asked for
 const DEMO_LOCK_TEXT = "This is an isolated browser simulation with no way out to the network. To connect a wallet and trade on Hyperliquid Mainnet, download the local KERF.";
-const SANDBOX_LIVE_TITLE = "LIVE is not available in this simulation: it has no way out to the network. Download KERF to trade on Hyperliquid";
+const SANDBOX_LIVE_TITLE = "Live is not available in this simulation: it has no way out to the network. Download KERF to trade on Hyperliquid";
 
 let desk;
 
@@ -71,6 +71,7 @@ async function visit({ width = 1280, height = 720, query = "", hash = "" } = {})
 async function openSetup() {
   await desk.press("^Setup$", "header");
   await desk.page.waitFor(() => Boolean(document.querySelector("[data-setup-tab=account]")), { what: "Setup, Account & Mode" });
+  await desk.unfoldAccount();
 }
 
 /** What the lockdown modal says and offers, or null while it is not there. */
@@ -111,13 +112,13 @@ test("the sandbox never reads or calls window.ethereum: not on the page, not in 
   await openSetup();
   assert.deepEqual(await eth(), { reads: 0, calls: 0 }, "nothing when Setup draws its wallet step");
   // step 1: the wallet button is there and opens the modal; the public address is the other way in, and binds the simulated account
-  assert.equal(await desk.has("^Connect Browser Wallet", "[data-setup-tab=account]"), true);
-  await desk.press("^Connect Browser Wallet", "[data-setup-tab=account]");
+  assert.equal(await desk.has("^Connect browser wallet", "[data-setup-tab=account]"), true);
+  await desk.press("^Connect browser wallet", "[data-setup-tab=account]");
   await desk.page.waitFor(() => document.querySelector('[data-demo-lock="wallet"]') !== null, { what: "the modal for the wallet button" });
   await closeModal();
   await desk.typeInto("[data-address-field]", "0x00000000000000000000000000000000000000c9");
   await desk.page.waitFor(() => document.querySelector("[data-address-line]")?.dataset.addressLine === "preview", { what: "the preview of the address" });
-  await desk.press("^Use This Account$", "[data-setup-tab=account]");
+  await desk.press("^Use this account$", "[data-setup-tab=account]");
   await desk.page.waitFor(() => document.querySelector("[data-setup-tab=account]")?.dataset.wizardCurrent === "live", { what: "step 3" });
   // step 2, not verified: its button opens the modal instead of asking a wallet (or a browser) for anything
   await desk.page.evaluate(() => {
@@ -165,9 +166,9 @@ for (const [width, height] of SIZES) {
     assert.equal(shown.title, "Simulation only");
     assert.equal(shown.modal, "true");
     // v1.2.1: the cross in the head is drawn (no letter): its name is its aria-label
-    assert.deepEqual(shown.buttons, ["", "Close", "Download KERF ↗"], "the dialog's close button, Close and the download, nothing else");
+    assert.deepEqual(shown.buttons, ["", "Close", "Download KERF"], "the dialog's close button, Close and the download, nothing else");
     assert.equal(await desk.page.evaluate(() => document.querySelector("[data-demo-lock] [data-demo-lock-x]").getAttribute("aria-label")), "Close");
-    assert.deepEqual(shown.download, { url: "https://github.com/kerfdesk/kerf/releases/latest", label: "Download KERF ↗" }, "a direct button to the download");
+    assert.deepEqual(shown.download, { url: "https://github.com/kerfdesk/kerf/releases/latest", label: "Download KERF" }, "a direct button to the download");
     assert.equal(shown.red, 0, "not red: the visitor did nothing wrong");
     await desk.settled();
     await desk.probe(`the lockdown modal at ${width}x${height}`, "[data-demo-lock]");
@@ -189,8 +190,8 @@ for (const [width, height] of SIZES) {
     assert.equal((await desk.requests("/api/session")).length + (await desk.requests("/api/live/unlock")).length, 0, "nothing was sent to switch the mode");
     // Setup, step 3: the unlock button is the same modal; Esc closes the modal and leaves Setup where it is
     await openSetup();
-    assert.equal(await desk.has("^Unlock & Go Live on Mainnet$", "[data-setup-tab=account]"), true, "the button is there: the visitor sees the step");
-    await desk.press("^Unlock & Go Live on Mainnet$", "[data-setup-tab=account]");
+    assert.equal(await desk.has("^Unlock & go live on mainnet$", "[data-setup-tab=account]"), true, "the button is there: the visitor sees the step");
+    await desk.press("^Unlock & go live on mainnet$", "[data-setup-tab=account]");
     await desk.page.waitFor(() => document.querySelector('[data-demo-lock="unlock"]') !== null, { what: "the modal for the unlock" });
     assert.equal(await desk.exists("[data-unlock-dialog]"), false, "the unlock dialog is never opened");
     assert.equal((await modal()).text, DEMO_LOCK_TEXT);
@@ -199,6 +200,16 @@ for (const [width, height] of SIZES) {
     // the mainnet lock switch of Advanced is the same
     await desk.page.click(() => document.querySelector('[data-setup] [data-level="advanced"]'));
     await desk.page.waitFor(() => document.querySelector('[data-setup-control="mainnet-lock"]') !== null, { what: "the mainnet lock row" });
+    // the card of the fee tier comes when it is read, above these rows: the click waits until they stand
+    await desk.page.waitFor(
+      () => {
+        const at = Math.round(document.querySelector('[data-setup-control="mainnet-lock"] [role=switch]').getBoundingClientRect().y);
+        const stands = document.querySelector("[data-fee-tier-card]") !== null && window.__lockRowAt === at;
+        window.__lockRowAt = at;
+        return stands;
+      },
+      { what: "the rows of Advanced to stand" },
+    );
     await desk.page.click(() => document.querySelector('[data-setup-control="mainnet-lock"] [role=switch]'));
     await desk.page.waitFor(() => document.querySelector('[data-demo-lock="unlock"]') !== null, { what: "the modal for the lock switch" });
     await closeModal();
@@ -220,10 +231,10 @@ for (const [width, height] of SIZES) {
 test("the wallet button of a sandbox with no account opens the same modal", { skip }, async () => {
   await visit({ query: "&account=0" });
   await openSetup();
-  await desk.press("^Connect Browser Wallet", "[data-setup-tab=account]");
+  await desk.press("^Connect browser wallet", "[data-setup-tab=account]");
   await desk.page.waitFor(() => document.querySelector('[data-demo-lock="wallet"]') !== null, { what: "the modal" });
   assert.equal((await modal()).text, DEMO_LOCK_TEXT);
-  assert.deepEqual((await modal()).download, { url: "https://github.com/kerfdesk/kerf/releases/latest", label: "Download KERF ↗" });
+  assert.deepEqual((await modal()).download, { url: "https://github.com/kerfdesk/kerf/releases/latest", label: "Download KERF" });
   assert.deepEqual(await mode(), ["paper", true, false]);
   assert.deepEqual(await eth(), { reads: 0, calls: 0 });
   assert.deepEqual(errors(), []);
@@ -239,7 +250,8 @@ for (const [width, height] of SIZES) {
     assert.equal(await desk.text("[data-account-name]"), "Simulated account");
     assert.match(await desk.text('[data-account-badge="connected"]'), /Connected$/);
     assert.deepEqual(await desk.page.evaluate(() => [...document.querySelectorAll("[data-rail-step]")].map((s) => [s.dataset.railStep, s.dataset.status])), [["wallet", "ready"], ["agent", "ready"], ["live", "action"]], "the wallet and the agent are done, the third step is the one that is left");
-    // the VIP Fee Tier card: Standard 0.5 bps, the code KERF takes it to 0.0 bps
+    // the VIP Fee Tier card (All settings): Standard 0.5 bps, the code KERF takes it to 0.0 bps
+    await desk.page.click(() => document.querySelector('[data-setup] [data-level="advanced"]'));
     await desk.page.waitFor(() => document.querySelector("[data-fee-tier-card]") !== null, { what: "the VIP Fee Tier card" });
     const card = await desk.text("[data-fee-tier-card]");
     assert.match(card, /^VIP Fee Tier/);
@@ -247,7 +259,7 @@ for (const [width, height] of SIZES) {
     assert.match(card, /Referral code KERF/);
     // what the code does to the fee is in the card's rules (folded under "How the fee works", still in the page)
     const rules = await desk.page.evaluate(() => document.querySelector("[data-fee-rules]").textContent);
-    assert.match(rules, /everyone pays KERF 0\.5 bps/);
+    assert.match(rules, /such an order pays KERF 0\.5 bps/);
     assert.match(rules, /bound to the code KERF pays KERF nothing/);
     assert.equal(await desk.has("^Apply Code KERF$", "[data-fee-tier-card]"), true);
     // binding the code is a signature the sandbox cannot make: the button opens the modal, nothing is sent

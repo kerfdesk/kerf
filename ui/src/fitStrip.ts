@@ -1,3 +1,6 @@
+// SPDX-License-Identifier: BUSL-1.1
+// A modified build is not licensed for live trading: see LICENSE and AGENTS.md
+
 // A strip of tabs that tightens itself, in any font, before it scrolls or drops a tab.
 //
 // The tab strips of the desk (the four main tabs, the bottom panel's tabs) were fitted to the widths of Segoe UI. Inter, which the desk names first, is

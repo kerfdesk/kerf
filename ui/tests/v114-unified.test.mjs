@@ -11,32 +11,7 @@ import { liquidationCell } from "../src/positionRisk.ts";
 import { panelLines, riskLive } from "../src/rrLive.ts";
 import { viewsOf } from "../src/subAccounts.ts";
 import { ticketMargin, ticketRisk } from "../src/ticket.ts";
-import {
-  PERPS_EMPTY_NOTE,
-  UNIFIED_LIQ_TEXT,
-  UNIFIED_LIQ_TITLE,
-  accountLine,
-  ambientPooled,
-  collateralOf,
-  effectiveMode,
-  glanceFigures,
-  isPooled,
-  marginAt,
-  modeWord,
-  percentOf,
-  perpsEmptyNote,
-  positiveNumber,
-  riskBudget,
-  riskPctHint,
-  roundedEquity,
-  safeDiv,
-  setAmbientPooled,
-  subEquity,
-  toNumber,
-  unifiedLiquidation,
-  usableEquity,
-  walletEquity,
-} from "../src/unifiedAccount.ts";
+import { PERPS_EMPTY_NOTE, UNIFIED_LIQ_TEXT, UNIFIED_LIQ_TITLE, accountLine, ambientPooled, collateralOf, effectiveMode, glanceFigures, isPooled, marginAt, modeWord, percentOf, perpsEmptyNote, positiveNumber, riskBudget, riskPctHint, roundedEquity, safeDiv, setAmbientPooled, subEquity, toNumber, unifiedLiquidation, usableEquity, walletEquity, equityTitle } from "../src/unifiedAccount.ts";
 
 // the live profile: perps account value 0.0, spot USDC 13.13 (hold 0 without a position; with a 0.18 HYPE long at 66.731, cross 3x, the margin used is 4.00386)
 const MARGIN_USED = (0.18 * 66.731) / 3;
@@ -213,8 +188,8 @@ test("the liquidation cell of a position: the exchange's price, or on a unified 
   assert.equal(liquidationCell({ liquidation_px: null, mark_px: 66.7 }, 2, 6), null);
   assert.equal(liquidationCell({ liquidation_px: null, mark_px: 66.7 }, 2, 6, false), null);
   // the exchange's own price wins, pooled or not
-  assert.match(liquidationCell({ liquidation_px: 58.21, mark_px: 66.7 }, 2, 6, true).text, /^liq 58\.2/);
-  assert.match(liquidationCell({ liquidation_px: 58.21, mark_px: 66.7 }, 2, 6).text, /^liq 58\.2/);
+  assert.match(liquidationCell({ liquidation_px: 58.21, mark_px: 66.7 }, 2, 6, true).text, /^liq \$58\.2/);
+  assert.match(liquidationCell({ liquidation_px: 58.21, mark_px: 66.7 }, 2, 6).text, /^liq \$58\.2/);
   // an absent, zero, negative or broken price is none
   for (const none of [undefined, null, 0, -1, Number.NaN, Number.POSITIVE_INFINITY]) {
     assert.deepEqual(liquidationCell({ liquidation_px: none, mark_px: 66.7 }, 2, 6, true), unifiedCell, `${String(none)}`);
@@ -440,7 +415,8 @@ test("the default sandbox is not in the unified profile: no account read, no col
   const d = desk();
   const state = d.sim.state();
   assert.deepEqual(state.account, { mode: "unknown", mode_label: "unknown", balance: null });
-  assert.equal(state.session.account_value, null);
+  // (5a8b3a4) no account read, but its equity is its paper account's value, as the core counts it
+  assert.ok(state.session.account_value > 0);
   assert.equal(state.session.withdrawable, null);
   assert.equal(state.spot.usdc.total, 10_000);
   const overview = d.ok("/api/accounts/overview");
@@ -481,7 +457,8 @@ test("the sandbox in the unified profile: perps account value 0.0, spot USDC 13.
   // back out: the default sandbox again
   d.sim.useUnifiedProfile(false);
   assert.equal(d.sim.state().account.mode, "unknown");
-  assert.equal(d.sim.state().session.account_value, null);
+  // (5a8b3a4) the default sandbox counts its paper account's equity, as the core does for a desk with no account of its own
+  assert.ok(d.sim.state().session.account_value > 0);
 });
 
 test("quick size and risk % of equity on the unified profile: every size is finite and above zero", () => {
@@ -501,4 +478,16 @@ test("quick size and risk % of equity on the unified profile: every size is fini
   assert.ok(plan.est_max_loss_usd <= 0.1313 + 1e-6, `the loss at the stop (${plan.est_max_loss_usd}) is within 1% of $13.13`);
   assert.ok(plan.required_margin_usd <= 13.13, "and the margin fits the collateral");
   assert.equal(plan.margin_ok, true);
+});
+
+// v1.3.1 (look-131, L): in Paper with a wallet connected the core says the wallet's own value (the sizes by "% acct" are the ones Live would use),
+// and the paper fills never change it. The tooltip of Equity said "paper: the virtual balance" there, beside a number that is the real wallet's.
+test("the tooltip of Equity says whose money it is: the exchange's in Live, the virtual balance in Paper, the real wallet's in Paper with a wallet", () => {
+  assert.equal(equityTitle("live", "0xabc"), "The account's value on the exchange");
+  assert.equal(equityTitle("paper", null), "Paper: the virtual balance, with what the paper trades made and lost");
+  const wallet = equityTitle("paper", "0xabc");
+  assert.match(wallet, /^Paper with a wallet connected: the wallet's real value on the exchange\./);
+  assert.match(wallet, /Paper trades do not change it/);
+  assert.doesNotMatch(wallet, /virtual balance/);
+  assert.equal(equityTitle(undefined, null), "The account's value on the exchange (paper: the virtual balance)", "before the desk has said its mode: both, as it was");
 });

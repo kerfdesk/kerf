@@ -1,3 +1,6 @@
+// SPDX-License-Identifier: BUSL-1.1
+// A modified build is not licensed for live trading: see LICENSE and AGENTS.md
+
 // How the link to the exchange is worded and coloured: neutral below 600 ms, "High RTT" (amber) from 600 ms, "Slow" (amber) from 1000 ms.
 // 250-400 ms to Hyperliquid is a normal link for a desk outside Asia; the badges used to turn amber at about 300 ms, and every screenshot
 // a user posted made the desk look slow. This is display only: it blocks nothing. What guards trading (the stale-data guard, the feed

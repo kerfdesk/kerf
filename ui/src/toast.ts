@@ -1,12 +1,15 @@
+// SPDX-License-Identifier: BUSL-1.1
+// A modified build is not licensed for live trading: see LICENSE and AGENTS.md
+
 // Toasts: short confirmations for actions and for the engine's alerts. Since v1.2.0 they never lie on a control of a position or an order:
-// they stand in a lane at the top centre, directly under the header, and their cards take no pointer events (a click goes through to whatever is
+// they stand in a lane (at the bottom right on the desk of 1.3.0, `planLaneAtEnd`; at the top centre under the header on the classic one and in a pop-out), and their cards take no pointer events (a click goes through to whatever is
 // under them; only the small close button of each card is clickable). The host (components/DeskChrome.tsx) measures the zones marked
 // `data-toast-keepout` (the order entry, the positions panel, CANCEL ALL and FLATTEN ALL) and places the lane where its stack touches none of
 // them, shifted sideways when a workspace has a panel at the top centre; where no free lane exists it shows a one-line ticker in the header's row
 // instead (the newest message and a +N counter). `planToasts` below is that decision, on numbers alone (tests/v120-toasts.test.mjs).
 
 import { useSyncExternalStore } from "react";
-import { explainError } from "./errors.ts";
+import { RepeatedPress, explainError } from "./errors.ts";
 
 export type ToastTone = "info" | "ok" | "warn" | "error" | "signal";
 
@@ -17,6 +20,8 @@ export interface Toast {
   /** small caption above the text (alert level and coin) */
   title?: string;
   at: number;
+  /** an order's card: how many orders it stands for, and what became of them ("sent", "started") */
+  orders?: { count: number; what: string };
 }
 
 const MAX_VISIBLE = 4;
@@ -42,12 +47,85 @@ export function dismissToast(id: number) {
   }
 }
 
-// an identical toast that is still on screen is not repeated
+/** Shows a toast. One in the same words that is still on the screen is not repeated. */
 export function toast(text: string, tone: ToastTone = "info", title?: string): void {
   if (!text) return;
   if (toasts.some((t) => t.text === text && t.tone === tone)) return;
+  show(text, tone, title);
+}
+
+// the toast on the screen of each replacing kind
+const latest = new Map<string, number>();
+
+/** Shows a toast in place of the last one of its kind: a choice tried over again (a look, a layout) says what stands now, not every step to it. */
+export function replaceToast(kind: string, text: string, tone: ToastTone = "info", title?: string): void {
+  if (!text) return;
+  const last = latest.get(kind);
+  if (last != null) dismissToast(last);
+  show(text, tone, title);
+  latest.set(kind, seq);
+}
+
+/** An order's words without the number of its task ("Smart Maker #3 started: buy $1,000 of BTC" is the same order as #2) and without the worst price of the moment. */
+const sameOrder = (text: string): string => text.replace(/#\d+/g, "#").replace(/no worse than [\d.,]+/, "");
+
+/**
+ * The toast of an order that was sent. The same order again while its card is on the screen is one card that counts ("3 orders sent"): two in
+ * the same words with no number would say that one order went, and a card for each covered the chart.
+ */
+export function orderToast(text: string, title?: string, what = "sent"): void {
+  if (!text) return;
+  const before = toasts.find((t) => t.orders?.what === what && sameOrder(t.text) === sameOrder(text));
+  const count = (before?.orders?.count ?? 0) + 1;
+  if (before) dismissToast(before.id);
+  show(text, "ok", count > 1 ? `${count} orders ${what}` : title, { count, what });
+}
+
+/** How long after "sent" a refusal of the exchange is taken for the answer to that order. */
+export const SENT_REFUSED_MS = 6000;
+
+/**
+ * The exchange refused an order on this market a moment after the desk said it was sent (PAPER refuses in the exchange's words and at its
+ * pace, so the two came together: a green "BUY 136.88 at market" and the alarm "Not enough free margin" - the screen audit of 1.3.0). The
+ * card that said "sent" goes, and the refusal is the one message. `name` is the market as the card names it ("ETH: buy ..."). Says whether a
+ * card went.
+ */
+export function takeBackSent(name: string, now: number = Date.now(), within: number = SENT_REFUSED_MS): boolean {
+  // the market stands in the card as a word of its own: "ETH: buy ...", "Limit order sent: buy 1 ETH at ...", "1-click: Buy $100 ETH post-only ..."
+  const named = (text: string): boolean => {
+    for (let at = text.indexOf(name); at >= 0; at = text.indexOf(name, at + 1)) {
+      const before = at === 0 ? " " : text[at - 1];
+      const after = at + name.length >= text.length ? " " : text[at + name.length];
+      if (/[\s(]/.test(before) && /[\s:,.)]/.test(after)) return true;
+    }
+    return false;
+  };
+  const gone = name === "" ? [] : toasts.filter((t) => t.orders?.what === "sent" && named(t.text) && now - t.at <= within);
+  for (const card of gone) dismissToast(card.id);
+  return gone.length > 0;
+}
+
+/** The toast of a task that was started: a Smart Maker, a TWAP, an iceberg. */
+export const startToast = (text: string): void => orderToast(text, undefined, "started");
+
+/** How much a card matters when one has to go: a refusal or a failure is read before a confirmation. */
+const WEIGHT: Record<ToastTone, number> = { info: 0, ok: 0, signal: 0, warn: 1, error: 2 };
+
+function show(text: string, tone: ToastTone, title?: string, orders?: Toast["orders"]): void {
   const id = ++seq;
-  toasts = [{ id, text, tone, title, at: Date.now() }, ...toasts].slice(0, MAX_VISIBLE);
+  let next: Toast[] = [{ id, text, tone, title, at: Date.now(), ...(orders ? { orders } : {}) }, ...toasts];
+  // four cards at most. The new one is always shown; of the ones before it the oldest of the least important goes, so four confirmations in a
+  // second do not push out the refusal that came before them (the fifth card pushed out the oldest, whatever it said)
+  while (next.length > MAX_VISIBLE) {
+    const earlier = next.slice(1);
+    const least = Math.min(...earlier.map((t) => WEIGHT[t.tone]));
+    const gone = earlier[earlier.map((t) => WEIGHT[t.tone]).lastIndexOf(least)];
+    const timer = timers.get(gone.id);
+    if (timer) clearTimeout(timer);
+    timers.delete(gone.id);
+    next = next.filter((t) => t.id !== gone.id);
+  }
+  toasts = next;
   timers.set(
     id,
     setTimeout(() => dismissToast(id), LIFETIME_MS[tone]),
@@ -57,9 +135,13 @@ export function toast(text: string, tone: ToastTone = "info", title?: string): v
 
 /** An error toast from anything caught: "prefix: what happened and what to do", the original text under it. */
 export function toastError(prefix: string, error: unknown): void {
+  if (error instanceof RepeatedPress) return;
   const message = explainError(error);
   toast(prefix ? `${prefix}: ${message}` : message, "error");
 }
+
+/** The toasts on the screen, the newest first. */
+export const shownToasts = (): readonly Toast[] => toasts;
 
 export function useToasts(): Toast[] {
   return useSyncExternalStore(
@@ -154,6 +236,37 @@ export function planToasts(input: { width: number; headerBottom: number; /** the
   const below = placeIn(freeSpans([...(input.underItems ?? []), ...keepouts], under, width, 4), TICKER_MIN_WIDTH, TICKER_MAX_WIDTH, width / 2, 4);
   const at = below ?? { left: Math.max(4, width / 2 - TICKER_MIN_WIDTH / 2), width: TICKER_MIN_WIDTH };
   return { mode: "ticker", left: Math.round(at.left), top: headerBottom + 2, width: Math.round(at.width) };
+}
+
+/**
+ * The lane of the 1.3.0 desk: at the bottom right, over the status line (`floor`: where the room ends), as near that corner as `keepouts` let the whole stack
+ * stand (each grown by KEEPOUT_GAP). `soft`: what it should not lie on either (the buttons and fields of the page, the live edge of a chart), given up only
+ * when no place is clear of it and `spare` (the caller's own second choice) has none either. `null`: no place at all, and the caller falls back to the ticker.
+ */
+export function planLaneAtEnd(input: { width: number; top: number; floor: number; stackHeight: number; keepouts: readonly Box[]; soft: readonly Box[]; spare?: () => ToastPlan | null }): Extract<ToastPlan, { mode: "lane" }> | null {
+  const { width, top, floor, stackHeight, keepouts, soft } = input;
+  const right = width - 8;
+  const nearest = (grown: readonly Box[], gap: number) => {
+    let best: { left: number; top: number; away: number } | null = null;
+    for (let y = floor - stackHeight; y >= top; y -= 8) {
+      const down = floor - stackHeight - y;
+      if (best && down >= best.away) break;
+      const obstacles = grown.concat(soft.length > 0 && gap > 0 ? soft.map((b) => ({ left: b.left + gap, right: b.right - gap, top: b.top + gap, bottom: b.bottom - gap })) : []);
+      for (const [from, to] of freeSpans(obstacles, { top: y, bottom: y + stackHeight }, right)) {
+        if (to - from < LANE_WIDTH) continue;
+        const left = Math.min(to, right) - LANE_WIDTH;
+        const away = right - LANE_WIDTH - left + down;
+        if (!best || away < best.away) best = { left, top: y, away };
+      }
+    }
+    return best;
+  };
+  // the page's controls are kept off by 2 px, the zones by KEEPOUT_GAP: a control is shrunk by the difference before the common gap grows it
+  const clear = nearest(keepouts, KEEPOUT_GAP - 2);
+  const second = clear ? null : input.spare?.();
+  if (second?.mode === "lane") return second;
+  const spot = clear ?? nearest(keepouts, 0);
+  return spot && { mode: "lane", left: Math.round(spot.left), top: Math.round(spot.top), width: LANE_WIDTH };
 }
 
 // ---- the close button of a card (the one part of a card that takes the pointer)

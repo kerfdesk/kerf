@@ -1,3 +1,6 @@
+// SPDX-License-Identifier: BUSL-1.1
+// A modified build is not licensed for live trading: see LICENSE and AGENTS.md
+
 // The sandbox's theme: what the real core does with kerf-theme.toml (crates/kerf/src/theme.rs, api_theme.rs), without a file. The sandbox keeps the
 // theme in memory: a starter palette chosen in Setup > Appearance is the theme until the page is closed. It answers the same routes, pushes the same
 // `theme` message (after the hello and when the theme changes) and refuses what the core refuses (a colour that is not one), with the same words.
@@ -8,7 +11,7 @@ import type { ThemeData, ThemeFile, ThemeProblem } from "../types.ts";
 type Json = Record<string, unknown>;
 
 /** Where the sandbox says its "file" is: there is none. */
-export const SANDBOX_THEME_FILE = "memory only (nothing is stored)";
+export const SANDBOX_THEME_FILE = "Memory only (nothing is stored)";
 
 const COLOUR = /^#(?:[0-9a-fA-F]{3}|[0-9a-fA-F]{6}|[0-9a-fA-F]{8})$/;
 const TOKEN_KEY = /^[a-z][a-z0-9-]{0,39}$/;
@@ -75,7 +78,7 @@ export class SimTheme {
   private rev = 1;
 
   handles(method: string, path: string): boolean {
-    return (path === "/api/theme" && (method === "GET" || method === "POST" || method === "DELETE")) || (path === "/api/theme/background" && method === "GET");
+    return (path === "/api/theme" && (method === "GET" || method === "POST" || method === "DELETE")) || ((path === "/api/theme/background" || path === "/api/theme/file") && method === "GET");
   }
 
   /** `GET /api/theme`'s data, and the push without `t`. */
@@ -91,6 +94,8 @@ export class SimTheme {
   /** What the caller sends to the pages after a change: true when there is something to send. */
   request(method: string, path: string, body: Json, refuse: (message: string, status: number, code: string, extra?: Json) => never): { data: Json; push: boolean } {
     // `GET /api/theme/background`: the image the theme names. The sandbox's theme never names one (it keeps no files), so the answer is the core's own for that case
+    // `GET /api/theme/file`: the export of the theme file; the sandbox keeps no file to hand over
+    if (path === "/api/theme/file") return refuse("exporting the theme: the sandbox keeps no kerf-theme.toml - not available in the sandbox - download KERF to use it on testnet or mainnet", 400, "bad_request");
     if (path === "/api/theme/background") return refuse("not_found: the theme names no background image", 404, "not_found");
     if (method === "GET") return { data: { ...this.view() }, push: false };
     if (method === "DELETE") {

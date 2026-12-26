@@ -1,3 +1,6 @@
+// SPDX-License-Identifier: BUSL-1.1
+// A modified build is not licensed for live trading: see LICENSE and AGENTS.md
+
 //! The history KERF Script runs over: more candles than the chart keeps (up to 5,000) and the
 //! settled hourly funding of perps, both from Hyperliquid. A market's history is kept after the
 //! first download and topped up with the bars since, so running a script again costs one small
@@ -24,6 +27,8 @@ pub struct ScriptHistory {
     /// `(time, hourly rate)`, oldest first
     pub funding: Vec<(u64, f64)>,
     pub fetched_ms: u64,
+    /// when the newest bars were asked for
+    pub asked_ms: u64,
     pub read_ms: u64,
     /// the exchange has no older bars than these
     pub complete: bool,
@@ -34,6 +39,8 @@ pub struct ScriptHistory {
 /// What a download brings back.
 #[derive(Debug)]
 pub struct ScriptFetch {
+    /// when the bars were asked for: one that had not closed by then came as it stood
+    pub asked_ms: u64,
     pub candles: Vec<Candle>,
     pub funding: Vec<(u64, f64)>,
     /// a whole history (else the bars since the last download)
@@ -98,6 +105,7 @@ async fn download(
         }
     }
     Ok(ScriptFetch {
+        asked_ms: now,
         candles,
         funding,
         full,
@@ -106,15 +114,21 @@ async fn download(
 }
 
 impl ScriptHistory {
-    fn merge(&mut self, fetch: ScriptFetch, now: u64) {
+    fn merge(&mut self, fetch: ScriptFetch, iv: u64, now: u64) {
         if fetch.full {
             self.complete = fetch.candles.len() + 1 < fetch.asked;
             self.asked = fetch.asked;
             self.candles = fetch.candles;
             self.funding = fetch.funding;
         } else {
-            if let Some(first) = fetch.candles.first().map(|c| c.t) {
-                self.candles.retain(|c| c.t < first);
+            match fetch.candles.first().map(|c| c.t) {
+                Some(first) => {
+                    // a bar kept as it stood before its close and not told again is not known
+                    let stale = |t: u64| t + iv > self.asked_ms;
+                    self.candles.retain(|c| c.t < first && !stale(c.t));
+                }
+                // nothing new was told: what is kept is as old as it was
+                None => return,
             }
             self.candles.extend(fetch.candles);
             let last = self.funding.last().map_or(0, |r| r.0);
@@ -128,6 +142,7 @@ impl ScriptHistory {
         let keep_from = self.funding.iter().rposition(|r| r.0 <= first).unwrap_or(0);
         self.funding.drain(..keep_from);
         self.fetched_ms = now;
+        self.asked_ms = fetch.asked_ms;
         self.read_ms = now;
     }
 
@@ -237,7 +252,7 @@ impl Core {
                     }
                 }
                 let history = self.script_histories.entry(key.clone()).or_default();
-                history.merge(fetch, now);
+                history.merge(fetch, key.1.ms(), now);
                 let history = history.clone();
                 for (count, reply) in waiters {
                     let _ = reply.send(Ok(self.script_answer(&key, &history, count)));
@@ -274,15 +289,19 @@ impl Core {
         let fees = self.universe.user_fees;
         let (taker, maker) =
             market.map_or((fees.taker, fees.maker), |m| (m.fees.taker, m.fees.maker));
-        let builder_bps = market.map_or(0.0, |m| {
-            self.fee_stamp_for_tier(FeeTier::of(m.growth_mode)).bps()
-        });
+        // A backtest fills as a taker, and a taker order carries no builder code (the builder
+        // rule of 1.3): the account's fees of a backtest are the exchange's alone. The field
+        // stays for a custom figure of the person's own.
+        let builder_bps = 0.0;
         json!({
             "coin": coin,
             "name": self.display_name(coin),
             "interval": interval,
             "spot": spot,
             "candles": candles,
+            // how long ago the bars were asked for, by the exchange's clock when this machine's runs ahead of it
+            "age_ms": now_ms().saturating_sub(history.asked_ms)
+                + self.clock_skew_ms.unwrap_or(0).max(0) as u64,
             "funding": &history.funding[from..],
             "complete": history.complete && candles.len() == history.candles.len(),
             "taker_bps": taker * 10_000.0,
@@ -335,7 +354,9 @@ mod tests {
                 funding: vec![(0, 0.0001), (3_600_000, 0.0002)],
                 full: true,
                 asked: 10,
+                asked_ms: 1_000_000_000_000,
             },
+            60_000,
             1,
         );
         assert!(!h.complete && h.covers(10) && !h.covers(11));
@@ -348,7 +369,9 @@ mod tests {
                 funding: vec![(3_600_000, 0.0002), (7_200_000, 0.0003)],
                 full: false,
                 asked: 2,
+                asked_ms: 1_000_000_000_000,
             },
+            60_000,
             2,
         );
         assert_eq!(h.candles.len(), 11);
@@ -362,7 +385,9 @@ mod tests {
                 funding: Vec::new(),
                 full: true,
                 asked: 500,
+                asked_ms: 1_000_000_000_000,
             },
+            60_000,
             1,
         );
         assert!(young.complete && young.covers(500));
@@ -376,7 +401,9 @@ mod tests {
                 funding: (0..200).map(|i| (i * 3_600_000, 0.0001)).collect(),
                 full: true,
                 asked: SCRIPT_BARS_MAX,
+                asked_ms: 1_000_000_000_000,
             },
+            60_000,
             1,
         );
         assert_eq!(big.candles.len(), SCRIPT_BARS_MAX);

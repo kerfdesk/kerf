@@ -88,8 +88,8 @@ test("the menu offers what a kind of drawing can be alerted on", () => {
   assert.deepEqual(
     alertOffers("rect").map((offer) => [offer.action, offer.label]),
     [
-      ["enter", "Alert on enter..."],
-      ["exit", "Alert on exit..."],
+      ["enter", "Alert on enter…"],
+      ["exit", "Alert on exit…"],
     ],
   );
   assert.deepEqual(

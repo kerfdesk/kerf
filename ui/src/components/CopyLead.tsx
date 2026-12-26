@@ -1,5 +1,8 @@
+// SPDX-License-Identifier: BUSL-1.1
+// A modified build is not licensed for live trading: see LICENSE and AGENTS.md
+
 // The MULTI-ACCOUNT DESK, in the DESKS tab: one desk leads and the fills it makes are mirrored on the desks of up to seven follower
-// accounts, each through its own desk and its own verified Trade-Only Agent. A follower is sized by a multiplier (0.5x, 1x, 2x or its
+// accounts, each through its own desk and its own verified Trade-only agent. A follower is sized by a multiplier (0.5x, 1x, 2x or its
 // own) or by its share of the leader's equity, with a hard cap per trade that goes with either, and is held to its own largest
 // position and loss limit. The whole group shares one daily loss limit. The settings are checked and kept by the core (Save), the copy
 // is switched on by hand (Start) and is off at every start of KERF. Nothing here sends an order: the desks do.
@@ -37,7 +40,7 @@ import {
 } from "../desks";
 import { explainError } from "../errors";
 import { cx, fmtClock, shortAddr } from "../format";
-import { armingRefusal, choose, dayText, deskEquity, groupLacks, groupReadout, readyState, setupStepOf, sizingChoice, sizingWord, todayOf, type Lack, type SizingChoice } from "../multiDesk";
+import { COPY_CHANGED, armingRefusal, choose, dayText, deskEquity, groupLacks, groupReadout, readyState, sameCopyConfig, setupStepOf, sizingChoice, sizingWord, todayOf, type Lack, type SizingChoice } from "../multiDesk";
 import { get, post, refreshDesks, useStore } from "../store";
 import { toast } from "../toast";
 import type { CopyAnswer, CopyConfig, CopyEventKind, CopyStatus, DeskRow, SavedAccount } from "../types";
@@ -70,7 +73,7 @@ function WordTrack(props: { on: boolean; className?: string }) {
       className={cx("flex items-center justify-between gap-1 rounded-full border px-1 font-sans text-caption font-bold leading-none tracking-wide", props.on ? "sw-on text-ink-950" : "sw-off flex-row-reverse text-fg-faint", props.className)}
       data-switch-track={props.on ? "on" : "off"}
     >
-      <span>{props.on ? "ON" : "OFF"}</span>
+      <span>{props.on ? "On" : "Off"}</span>
       <span className={cx("h-3 w-3 shrink-0 rounded-full", props.on ? "sw-knob-on" : "sw-knob-off")} data-switch-knob />
     </span>
   );
@@ -79,7 +82,7 @@ function WordTrack(props: { on: boolean; className?: string }) {
 function AccountSelect(props: { value: string; accounts: SavedAccount[]; taken: string[]; label: string; disabled: boolean; onChange: (address: string) => void; className?: string }) {
   const options = props.accounts.filter((account) => account.address.toLowerCase() === props.value.toLowerCase() || !props.taken.some((address) => address.toLowerCase() === account.address.toLowerCase()));
   return (
-    <Select size="sm" className={props.className} label={props.label} disabled={props.disabled} value={props.value} options={[{ value: "", label: "choose..." }, ...options.map((account) => ({ value: account.address, label: `${account.name} · ${shortAddr(account.address)}` }))]} onChange={props.onChange} />
+    <Select size="sm" className={props.className} label={props.label} disabled={props.disabled} value={props.value} options={[{ value: "", label: "choose…" }, ...options.map((account) => ({ value: account.address, label: `${account.name} · ${shortAddr(account.address)}` }))]} onChange={props.onChange} />
   );
 }
 
@@ -102,7 +105,7 @@ function AmountField(props: { value: string; onChange: (value: string) => void; 
 }
 
 // the columns' smallest sizes add up to 882 px with the gaps: a grid wider than the panel scrolls sideways, and the panel is 914 px wide at 1280
-const GRID = "grid items-center gap-x-2 gap-y-1 [grid-template-columns:minmax(120px,1.3fr)_minmax(196px,auto)_60px_repeat(3,minmax(66px,1fr))_minmax(100px,1.1fr)_68px_44px_24px]";
+const GRID = "grid items-center gap-x-2 gap-y-1 [grid-template-columns:minmax(120px,1.3fr)_208px_60px_repeat(3,minmax(66px,1fr))_minmax(100px,1.1fr)_68px_44px_24px]";
 const FOLLOWERS_MIN = "min-w-[890px]";
 
 const SIZING_OPTIONS: { value: SizingChoice; label: string; title: string }[] = [
@@ -131,7 +134,7 @@ function FollowerRow(props: {
   return (
     <div className={GRID} data-follower={row.address || "new"} data-sizing={choice}>
       <AccountSelect value={row.address} accounts={props.accounts} taken={props.taken} label={`Account of follower ${props.index + 1}`} disabled={disabled} onChange={(address) => props.onChange({ address })} />
-      <Segmented small className={cx("seg-group-sm", disabled && "pointer-events-none opacity-40")} value={choice} onChange={(next) => props.onChange(choose(row, next))} options={SIZING_OPTIONS} />
+      <Segmented small className={cx("seg-group-sm [&_.seg]:flex-auto", disabled && "pointer-events-none opacity-40")} value={choice} onChange={(next) => props.onChange(choose(row, next))} options={SIZING_OPTIONS} />
       <AmountField
         value={row.ratio}
         onChange={(ratio) => props.onChange({ ratio })}
@@ -141,9 +144,9 @@ function FollowerRow(props: {
         disabled={disabled || choice !== "custom"}
         className={choice !== "custom" ? "opacity-40" : ""}
       />
-      <AmountField value={row.maxOrder} onChange={(maxOrder) => props.onChange({ maxOrder })} label={`Cap per trade of ${who}`} placeholder="cap per trade $" title="The hard cap on one copied trade, in USD, with either sizing: a larger one is clipped. Empty: no cap" disabled={disabled} />
-      <AmountField value={row.maxPosition} onChange={(maxPosition) => props.onChange({ maxPosition })} label={`Largest position of ${who}`} placeholder="max position $" title="Largest position in USD this account may build on one market. Empty: no limit" disabled={disabled} />
-      <AmountField value={row.killLoss} onChange={(killLoss) => props.onChange({ killLoss })} label={`Loss limit of ${who}`} placeholder="loss limit $" title={COPY_HELP.loss} disabled={disabled} />
+      <AmountField value={row.maxOrder} onChange={(maxOrder) => props.onChange({ maxOrder })} label={`Cap per trade of ${who}`} placeholder="none" title="The hard cap on one copied trade, in USD, with either sizing: a larger one is clipped. Empty: no cap" disabled={disabled} />
+      <AmountField value={row.maxPosition} onChange={(maxPosition) => props.onChange({ maxPosition })} label={`Largest position of ${who}`} placeholder="none" title="Largest position in USD this account may build on one market. Empty: no limit" disabled={disabled} />
+      <AmountField value={row.killLoss} onChange={(killLoss) => props.onChange({ killLoss })} label={`Loss limit of ${who}`} placeholder="none" title={COPY_HELP.loss} disabled={disabled} />
       <span
         className={cx(
           "chip min-w-0 justify-center truncate py-0 text-center",
@@ -197,7 +200,7 @@ function Lacks(props: { lacks: Lack[]; accounts: SavedAccount[]; onError: (messa
             {lack.what === "no_desk" && (
               <ActionButton
                 className="btn-sm px-1.5 text-read"
-                title="Starts a desk of this account next to the one on screen, in PAPER"
+                title="Starts a desk of this account next to the one on screen, in Paper"
                 onError={props.onError}
                 onClick={async () => {
                   await post("/api/desks/start", { address: lack.address });
@@ -412,15 +415,15 @@ export function CopyLead() {
   const group = groupOf(saved ?? { group: undefined });
 
   const chip = !status ? (
-    <span className="chip border-line py-0 text-fg-dim">COPY OFF</span>
+    <span className="chip border-line py-0 text-fg-dim">Copy off</span>
   ) : status.running ? (
     <span className="chip border-ink-600 bg-ink-700 py-0 text-fg-strong" data-copy-state="running">
       <span className="pulse h-1.5 w-1.5 rounded-full bg-fg-strong" />
-      COPYING
+      Copying
     </span>
   ) : (
     <span className="chip border-amber/60 py-0 text-amber" data-copy-state="ended" title="The copy ended: Stop clears it">
-      COPY ENDED
+      Copy ended
     </span>
   );
 
@@ -478,7 +481,7 @@ export function CopyLead() {
               <span title="The hard cap on one copied trade, in USD">Cap / trade $</span>
               <span title="Largest position in USD a follower may build on one market">Max pos. $</span>
               <span title={COPY_HELP.loss}>Loss limit $</span>
-              <span title="Whether this account is ready to be armed: its desk runs and, in LIVE, its own agent is verified">State</span>
+              <span title="Whether this account is ready to be armed: its desk runs and, in Live, its own agent is verified">State</span>
               <span className="text-right" title="Since the UTC day began, realized after fees plus unrealized">
                 Today
               </span>
@@ -515,7 +518,7 @@ export function CopyLead() {
             >
               Add follower
             </button>
-            <ActionButton className="btn-sm px-2 text-read" disabled={running} title="The core checks the settings and keeps them for the next start" onError={setError} onClick={save}>
+            <ActionButton className="btn-sm px-2 text-read" disabled={running} title="KERF checks the settings and keeps them for the next start" onError={setError} onClick={save}>
               Save
             </ActionButton>
             {running ? (
@@ -555,11 +558,22 @@ export function CopyLead() {
 
       {confirming && saved && (
         <ConfirmDialog
+          order
           title="Start copying"
           confirmLabel="Start copying"
           danger={modes.live.length > 0}
           onClose={() => setConfirming(false)}
           onConfirm={async () => {
+            // the core starts the copy with the settings it holds, and this question lists the ones the page read when the tab opened: they are
+            // read again, and settings changed since then (another window, a program) are shown first, never started unseen
+            const fresh = await get<CopyAnswer>("/api/copy");
+            if (!sameCopyConfig(fresh.config, saved)) {
+              setLoaded(fresh);
+              setSaved(fresh.config);
+              savedCopyConfig.set(fresh.config);
+              setDraft(draftOf(fresh.config));
+              throw new Error(COPY_CHANGED);
+            }
             lastGroupReport.set(null);
             await post<CopyStatus>("/api/copy/start");
             toast("Copying started", "ok");
@@ -576,6 +590,8 @@ export function CopyLead() {
               <p key={follower.address} className="text-read text-fg-dim">
                 {nameOf(accounts, follower.address)}: {follower.sizing.mode === "equity" ? "equity share" : sizingWord({ mode: "fixed", ratio: String(follower.sizing.value) })}
                 {follower.max_order_usd ? `, at most $${follower.max_order_usd} a trade` : ""}
+                {follower.max_position_usd ? `, at most $${follower.max_position_usd} on one market` : ""}
+                {follower.kill_loss_usd ? `, opens nothing more after a loss of $${follower.kill_loss_usd}` : ""}
               </p>
             ))}
           {copyStartWarning(modes).map((line) => (

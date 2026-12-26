@@ -1,3 +1,6 @@
+// SPDX-License-Identifier: BUSL-1.1
+// A modified build is not licensed for live trading: see LICENSE and AGENTS.md
+
 // The sandbox's answers for the pieces of Setup that need a core: the VIP fee tier (`GET /api/fee-tier`), the referral code
 // (`POST /api/referral/apply`) and the read-only market feeds switch (`GET` / `POST /api/reference-feeds`). Nothing here
 // reads an account or contacts a venue: the account's numbers are made up (a believable one, in the Standard tier, not

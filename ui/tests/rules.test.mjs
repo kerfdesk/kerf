@@ -9,6 +9,7 @@ import {
   TRIGGER_KINDS,
   TRIGGER_SPECS,
   actionChip,
+  actionTitle,
   buildAction,
   buildRule,
   buildTrigger,
@@ -22,11 +23,14 @@ import {
   parseKeywords,
   pauseNote,
   placesOrders,
+  countsNotional,
+  printsNote,
   statusTone,
   triggerChip,
   truthOf,
   usdShort,
 } from "../src/rules.ts";
+import { actionLines } from "../src/components/automation/words.ts";
 
 const context = { limits: DEFAULT_LIMITS, newsAllowed: false, coins: ["BTC", "ETH", "HYPE"] };
 
@@ -154,6 +158,10 @@ test("an order action needs a cap of $10 to $1,000,000 an hour; a rule with none
   assert.equal(ok.rule.live, true);
   // one fire that already sends more than the cap is refused, as the core refuses it
   assert.match(buildRule(valid({ actions: [order], maxNotional: "50" }), context).problems.join(), /One fire sends \$100, more than the cap of \$50/);
+  // a close only reduces: the core counts nothing of it, so no cap is asked and none is sent
+  assert.equal(countsNotional([{ kind: "close_position" }]), false);
+  const close = { kind: "close_position", values: { fraction: "1", maker: "no" } };
+  for (const maxNotional of ["", "10000"]) assert.equal(buildRule(valid({ actions: [close], maxNotional }), context).rule.max_notional_usd, null);
   // a cap typed for a rule that sends no order is not sent
   assert.equal(buildRule(valid({ maxNotional: "5000" }), context).rule.max_notional_usd, null);
 });
@@ -197,6 +205,17 @@ test("a rule the core sent becomes a draft and comes back the same", () => {
   assert.deepEqual(back.rule, rule);
 });
 
+test("a stop and a text left empty come from the core as null: the rule is said without them and is edited as it was", () => {
+  const maker = { kind: "smart_maker", side: "buy", usd: 12, offset_ticks: 0, stop_pct: null, reduce_only: false };
+  const alert = { kind: "alert", text: null };
+  for (const said of [actionChip(maker), actionTitle(maker), ...actionLines(maker), actionChip(alert), actionTitle(alert), ...actionLines(alert)]) assert.doesNotMatch(said, /null|stop on exchange|exchange stop/);
+  assert.match(actionTitle({ ...maker, stop_pct: 1.5 }), /exchange stop 1\.5%/);
+  assert.equal(actionLines({ ...maker, stop_pct: 1.5 }).length, 2);
+  const rule = { id: "r1", name: "opens", enabled: true, coin: "ETH", match: "all", triggers: [{ kind: "price_above", px: 1540 }], actions: [maker, alert], cooldown_s: 60, max_fires_per_hour: 4, max_notional_usd: 15, live: true };
+  assert.equal(draftOf(rule).actions[0].values.stop_pct, "");
+  assert.equal(buildRule(draftOf(rule), { ...context, coins: ["ETH"] }).ok, true);
+});
+
 test("chips: the matrix reads a trigger and an action in a few characters", () => {
   assert.equal(triggerChip({ kind: "vpin_above", value: 0.6 }), "VPIN >= 0.6");
   assert.equal(triggerChip({ kind: "whale_print", min_usd: 250000, side: "buy", intents: [] }), "Whale buy >= $250k");
@@ -227,6 +246,24 @@ test("chips: the matrix reads a trigger and an action in a few characters", () =
   assert.equal(usdShort(12345), "$12.35k");
 });
 
+test("a whale trigger takes only what X-Ray shows, and says why", () => {
+  const whale = (min_usd) => ({ kind: "whale_print", values: { min_usd, side: "any", intents: "" } });
+  const prints = { on: true, from: 100_000, watched: false, perp: true };
+  const problems = (trigger, seen) => {
+    const out = buildRule(valid({ triggers: [trigger] }), { ...context, prints: seen });
+    return out.ok ? "" : out.problems.join(" | ");
+  };
+  assert.match(problems(whale("20000"), prints), /Trigger 1 \(Whale trade\): X-Ray keeps trades from \$100k, a smaller one is never seen: ask for \$100k or more/);
+  assert.equal(problems(whale("100000"), prints), "");
+  assert.equal(problems(whale("20000"), { ...prints, watched: true }), "", "a watched wallet's trades are kept under it too");
+  assert.equal(problems(whale("20000"), undefined), "", "not heard yet: the core decides");
+  assert.match(problems(whale("250000"), { ...prints, perp: false }), /X-Ray reads perpetuals only/);
+  assert.match(problems({ kind: "magnet_near", values: { within_bps: "50", min_usd: "0", side: "any" } }, { ...prints, perp: false }), /X-Ray reads perpetuals only/);
+  assert.match(printsNote(prints), /^KERF sees trades from \$100k here/);
+  assert.match(printsNote({ ...prints, watched: true }), /Smaller ones only of the wallets you watch/);
+  assert.match(printsNote({ ...prints, on: false }), /^X-Ray is off: this rule never fires until it is on/);
+});
+
 test("the status columns: truth, tone, fires, notional, cooldown and the pause note", () => {
   assert.equal(truthOf(true), "true");
   assert.equal(truthOf(false), "false");
@@ -236,8 +273,9 @@ test("the status columns: truth, tone, fires, notional, cooldown and the pause n
   for (const waiting of ["cooling", "capped", "paused"]) assert.equal(statusTone(waiting), "wait");
   for (const quiet of ["off", "no_data"]) assert.equal(statusTone(quiet), "dim");
   assert.equal(firesText({ state: { fires_hour: 3 }, max_fires_per_hour: 4 }), "3 / 4");
-  assert.equal(notionalText({ state: { notional_hour: 450 }, max_notional_usd: 1000 }), "$450 / $1k");
-  assert.equal(notionalText({ state: { notional_hour: 0 }, max_notional_usd: null }), "no orders");
+  assert.equal(notionalText({ state: { notional_hour: 450 }, max_notional_usd: 1000, actions: [{ kind: "smart_maker" }] }), "$450 / $1k");
+  assert.equal(notionalText({ state: { notional_hour: 0 }, max_notional_usd: null, actions: [{ kind: "alert" }] }), "no orders");
+  assert.equal(notionalText({ state: { notional_hour: 0 }, max_notional_usd: 10000, actions: [{ kind: "close_position" }] }), "only closes");
   assert.equal(cooldownText(0), "none");
   assert.equal(cooldownText(60), "60 s");
   assert.equal(cooldownText(300), "5 min");

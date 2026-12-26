@@ -101,7 +101,7 @@ test("the view of the desk: a shape check keeps only what has the fields the pan
 });
 
 test("each state has its own chip and its own words: off, loading, ok, stale, no data, not on testnet", () => {
-  assert.deepEqual(["off", "loading", "ok", "stale", "no_data", "unavailable"].map((state) => stateChip(state).label), ["OFF", "LOADING", "OK", "STALE", "NO DATA", "NOT ON TESTNET"]);
+  assert.deepEqual(["off", "loading", "ok", "stale", "no_data", "unavailable"].map((state) => stateChip(state).label), ["Off", "Loading", "OK", "Stale", "No data", "Not on testnet"]);
   // off says what it is, what switching it on does and the host
   assert.equal(OFF_CARD.title, "Top traders is off");
   assert.match(OFF_CARD.lines.join(" "), /best traders on Hyperliquid by profit/);
@@ -163,10 +163,10 @@ test("the switch in Setup says what it is in each state: off, on, on at the comm
 });
 
 test("the windows, the count and the numbers as the table writes them", () => {
-  assert.deepEqual(TOP_WINDOWS.map((window) => [window.id, window.label]), [["day", "24H"], ["week", "7D"], ["month", "30D"], ["all_time", "ALL"]]);
+  assert.deepEqual(TOP_WINDOWS.map((window) => [window.id, window.label]), [["day", "24H"], ["week", "7D"], ["month", "30D"], ["all_time", "All"]]);
   assert.equal(isTopWindow("week"), true);
   assert.equal(isTopWindow("year"), false);
-  assert.equal(windowLabel("all_time"), "ALL");
+  assert.equal(windowLabel("all_time"), "All");
   assert.equal(signedUsd(1_234_567), "+$1.2M");
   assert.equal(signedUsd(-640_000), "-$640.0K");
   assert.equal(signedUsd(0), "+$0");
@@ -226,7 +226,7 @@ test("filters and sorts: on the selected market, one side, the rank (default), t
 
 test("the changes: a badge for each kind, and an alert's rank is what links it to the trader", () => {
   assert.deepEqual(Object.keys(CHANGE_BADGES).sort(), ["closed", "flipped", "increased", "opened", "reduced"]);
-  assert.deepEqual(Object.values(CHANGE_BADGES).map((badge) => badge.text), ["OPENED", "INCREASED", "REDUCED", "CLOSED", "FLIPPED"]);
+  assert.deepEqual(Object.values(CHANGE_BADGES).map((badge) => badge.text), ["Opened", "Increased", "Reduced", "Closed", "Flipped"]);
   assert.equal(rankOfAlert("#3 BobbyBigSize opened LONG BTC 12.4 at 47,100"), 3);
   assert.equal(rankOfAlert("#12 0xf5d8..ad53 reduced SHORT BTC by 0.3129 to 6.6331 near 47,213"), 12);
   assert.equal(rankOfAlert("#50 x closed"), 50);
@@ -335,17 +335,17 @@ test("the number of live streams: nine choices, 0 in words; a pick above the def
 });
 
 test("the badge of the status line has a word and a tone for every state of the streams, and a trader that is followed live says so with the age of its last message", () => {
-  assert.deepEqual(["off", "idle", "connecting", "on", "fallback", "unavailable"].map((state) => liveBadge(state).label), ["OFF", "IDLE", "CONNECTING", "LIVE", "FALLBACK", "UNAVAILABLE"]);
+  assert.deepEqual(["off", "idle", "connecting", "on", "fallback", "unavailable"].map((state) => liveBadge(state).label), ["Off", "Idle", "Connecting", "Live", "Fallback", "Unavailable"]);
   assert.deepEqual(["on", "fallback", "idle"].map((state) => liveBadge(state).tone), ["live", "warn", "quiet"]);
   for (const state of ["off", "idle", "connecting", "on", "fallback", "unavailable"]) assert.ok(liveBadge(state).title.length > 30, "each badge explains itself");
   // a polled trader has no mark; a streamed one has LIVE and the age of the last stream message, and its tooltip the last read
   assert.equal(liveMark(trader(1), NOW), null);
   assert.equal(liveMark(trader(1, { live: false, live_ms: null }), NOW), null);
   const streamed = liveMark(trader(1, { live: true, live_ms: NOW - 3_000, read_ms: NOW - 40_000 }), NOW);
-  assert.equal(streamed.text, "LIVE 3 s");
+  assert.equal(streamed.text, "Live 3 s");
   assert.match(streamed.title, /last message 3 s ago/);
   assert.match(streamed.title, /last read 40 s ago/);
-  assert.equal(liveMark(trader(1, { live: true, live_ms: null }), NOW).text, "LIVE");
+  assert.equal(liveMark(trader(1, { live: true, live_ms: null }), NOW).text, "Live");
   assert.match(liveMark(trader(1, { live: true, live_ms: null }), NOW).title, /no message yet/);
 });
 

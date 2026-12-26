@@ -1,3 +1,6 @@
+// SPDX-License-Identifier: BUSL-1.1
+// A modified build is not licensed for live trading: see LICENSE and AGENTS.md
+
 // The page's one copy of the desk's MCP settings (`GET /api/mcp`), shared by Setup -> Feeds & MCP and the Connect your AI panel: both read the
 // same view and both change it through the same two calls, so a switch pressed in one is the state of the other at once. The desk holds the
 // truth; this is the last answer of it. It is read when a place that shows it opens and every 2 s while one is open (not while the page is

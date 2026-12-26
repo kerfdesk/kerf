@@ -1,3 +1,6 @@
+// SPDX-License-Identifier: BUSL-1.1
+// A modified build is not licensed for live trading: see LICENSE and AGENTS.md
+
 // The one row of controls above a chart in a panel of the workspace, and where the chart's tools go.
 // The row never wraps and is the only thing above the candles: the market, the timeframes, the
 // Indicators menu, the Draw menu and the Tools button. On a narrow panel the timeframes become one
@@ -8,6 +11,8 @@
 
 /** The height of the row, px. */
 export const STRIP_PX = 30;
+/** The same row on the new desk: the head of the panel (v1.3.1), px. */
+export const LEAN_STRIP_PX = 36;
 /** The header of a panel of the workspace, px. */
 export const PANEL_HEADER_PX = 28;
 

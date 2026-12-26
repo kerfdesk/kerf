@@ -74,8 +74,8 @@ test("the card: open states, the chip and the summary line", () => {
   assert.equal(icebergChip({ state: "crossed" }), "crossed: retrying");
   assert.equal(icebergSummary(snapshot(), "ETH"), "BUY 4 of 10 ETH · 2 +-10% shown at 100 · post-only");
   assert.equal(icebergSummary(snapshot({ variance_pct: 0, tif: "limit", reduce_only: true, is_buy: false }), "ETH"), "SELL 4 of 10 ETH · 2 shown at 100 · limit · reduce-only");
-  assert.equal(icebergStartedText({ id: 3, px: "100", total_sz: "10", display_sz: "2" }, "ETH", true, "alo"), "Iceberg #3 started · BUY 10 ETH at 100 · 2 shown at a time · post-only");
-  assert.match(icebergStartedText({ id: 3, px: "100", total_sz: "10", display_sz: "2" }, "ETH", false, "gtc"), /SELL 10 ETH at 100 .* plain limit$/);
+  assert.equal(icebergStartedText({ id: 3, px: "100", total_sz: "10", display_sz: "2" }, "ETH", true, "alo"), "Iceberg #3 started: buy 10 ETH at 100 · 2 shown at a time · post-only");
+  assert.match(icebergStartedText({ id: 3, px: "100", total_sz: "10", display_sz: "2" }, "ETH", false, "gtc"), /: sell 10 ETH at 100 .* plain limit$/);
 });
 
 // the iceberg on the simulated core
@@ -256,4 +256,17 @@ test("sandbox: the price is put on the tick grid away from the market and every 
   };
   check(d.sim.state().icebergs, "icebergs");
   assert.ok(TICK_MS > 0);
+});
+
+// 10 HYPE typed into the form were 10 BTC after the market had changed
+test("the sizes in coins are of the market they were given for, on either desk; another market starts without them, and back on the first they are there", () => {
+  for (const totalFor of ["T", "T|1000"]) {
+    const typed = form({ totalFor, displayFor: "T" });
+    assert.deepEqual([icebergRequest(typed, ctx()).total_sz, icebergRequest(typed, ctx()).display_sz], [10, 2]);
+    const elsewhere = ctx({ coin: "BTC" });
+    assert.equal(icebergProblems(typed, elsewhere).total, "enter the total size");
+    assert.equal(icebergProblems(typed, elsewhere).display, "enter the visible size");
+    // also with a price of its own there
+    assert.equal(icebergRequest({ ...typed, px: "60000", pxFor: "BTC" }, elsewhere), null);
+  }
 });

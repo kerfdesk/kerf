@@ -1,3 +1,6 @@
+// SPDX-License-Identifier: BUSL-1.1
+// A modified build is not licensed for live trading: see LICENSE and AGENTS.md
+
 // The multi-account overview of Setup: what its table shows, in which order, the totals row, and
 // the sub-accounts offered for saving. No DOM and no React in here, so it is tested on its own
 // (tests/accounts.test.mjs).

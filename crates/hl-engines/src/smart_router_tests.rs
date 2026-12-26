@@ -1,3 +1,6 @@
+// SPDX-License-Identifier: BUSL-1.1
+// A modified build is not licensed for live trading: see LICENSE and AGENTS.md
+
 use super::*;
 use crate::sim_desk::{d, route, Desk, IO, KM, XYZ};
 use crate::venue::Route;
@@ -622,8 +625,8 @@ fn taker_fill(cloid: Cloid, tid: u64, sz: &str) -> Fill {
 fn lost_ioc_answer_keeps_its_size_reserved() {
     let (mut desk, mut router, _, cloid) = unanswered_ioc();
     let sent_at = desk.now;
-    // It may have filled: for 15 s nothing is quoted or taken next to it.
-    while desk.now < sent_at + 14_900 {
+    // It may have filled: nothing is quoted or taken next to it, however long no word of it comes.
+    while desk.now < sent_at + 40_000 {
         desk.now += 50;
         let book = desk.book("xyz:NVDA");
         assert!(
@@ -632,6 +635,7 @@ fn lost_ioc_answer_keeps_its_size_reserved() {
             desk.now
         );
         assert_eq!(router.held(), d("1"));
+        assert_eq!(router.unknown_orders(), [cloid], "the host asks on");
         if desk.now == sent_at + 3_000 {
             // part of it did fill, as the fill stream says
             assert!(router
@@ -645,23 +649,62 @@ fn lost_ioc_answer_keeps_its_size_reserved() {
             );
         }
     }
-    // then the fills that came count, and the rest is quoted again
-    desk.run(&mut router, 1_000);
-    assert_eq!(
-        (router.filled(), router.filled_bound()),
-        (d("0.4"), d("0.4"))
-    );
-    assert_eq!(desk.resting("xyz:NVDA"), d("0.6"));
-    // a fill of it that arrives even later still counts, and the passive order gives way
-    let commands = router.on_fill(&taker_fill(cloid, 2, "0.5"), desk.now);
+    // the exchange's word: it filled 0.4 and is over. That counts, and the catch-up goes on for the rest
+    let commands = router.on_order_final(&cloid, d("0.4"), desk.now);
     desk.handle(&mut router, commands);
-    desk.run(&mut router, 1_000);
-    assert_eq!(router.filled_bound(), d("0.9"));
+    desk.run(&mut router, 1_500);
+    assert!(router.unknown_orders().is_empty());
     assert_eq!(
-        desk.resting("xyz:NVDA"),
-        d("0.1"),
-        "0.9 of the size is taken, whatever was asked"
+        desk.filled_total() + desk.resting("xyz:NVDA"),
+        d("0.6"),
+        "0.4 of the IOC counts, and the 0.6 it left is sent after the word on it"
     );
+    assert!(router.filled_bound() <= d("1"));
+}
+
+/// The connection is down for a minute right after a catch-up IOC went out: no answer, no fill, no word of the
+/// exchange on the order. The IOC had filled whole. Counted as unfilled after 15 s, its size was quoted again, and
+/// what was quoted could fill as well before the fills of the IOC came: 2 bought for an order of 1.
+#[test]
+fn a_lost_ioc_that_filled_is_not_bought_a_second_time() {
+    let (mut desk, mut router, _, cloid) = unanswered_ioc();
+    let sent_at = desk.now;
+    // a minute with no word of the IOC from anywhere: no answer, no status, no fill
+    let mut sent = Vec::new();
+    while desk.now < sent_at + 60_000 {
+        desk.now += 50;
+        let book = desk.book("xyz:NVDA");
+        sent.extend(router.on_book(&book, desk.now));
+        sent.extend(router.on_tick(desk.now));
+        if desk.now == sent_at + 20_000 {
+            let said = router
+                .snapshot()
+                .events
+                .iter()
+                .filter(|e| {
+                    e.text
+                        .contains("stays reserved and nothing is sent in its place")
+                })
+                .count();
+            assert_eq!(said, 1, "the person is told once");
+        }
+    }
+    assert!(
+        sent.is_empty(),
+        "nothing is sent in the place of an IOC that may have filled: {sent:?}"
+    );
+    assert_eq!(router.unknown_orders(), [cloid], "the host asks on");
+    // the connection is back: the IOC had filled whole
+    let commands = router.on_fill(&taker_fill(cloid, 1, "1"), desk.now);
+    desk.handle(&mut router, commands);
+    desk.run(&mut router, 2_000);
+    assert_eq!(router.filled(), d("1"));
+    assert_eq!(
+        desk.filled_total() + desk.resting("xyz:NVDA"),
+        Decimal::ZERO,
+        "the IOC is all that was bought"
+    );
+    assert!(router.unknown_orders().is_empty());
 }
 
 #[test]

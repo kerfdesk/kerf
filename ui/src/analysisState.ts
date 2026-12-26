@@ -1,3 +1,6 @@
+// SPDX-License-Identifier: BUSL-1.1
+// A modified build is not licensed for live trading: see LICENSE and AGENTS.md
+
 // What the page remembers about the chart's analysis: the studies the Studies menu switched on (kept
 // in this browser, one choice for every chart like the indicator chips) and the analysis tool that
 // is armed (one at a time, for whichever chart is clicked).

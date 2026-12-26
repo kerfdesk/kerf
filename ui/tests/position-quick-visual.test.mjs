@@ -155,11 +155,11 @@ for (const [width, height] of SIZES) {
     await desk.bottomTab("^Positions");
     // the switch of the quick closes is in the row's More popover (v1.2.3); a switch does not close it
     await desk.page.click(() => document.querySelector("[data-bottom-panel] [data-more]"));
-    await desk.page.waitFor(() => document.querySelector("[data-bottom-panel] [data-more-menu] button[data-quick-way]") !== null, { what: "the switch in the popover" });
+    await desk.page.waitFor(() => document.querySelector("[data-more-menu] button[data-quick-way]") !== null, { what: "the switch in the popover" });
     const way = () => desk.page.evaluate(() => document.querySelector("button[data-quick-way]")?.dataset.quickWay ?? null);
     assert.equal(await way(), "chase", "a Chase Exit is the default");
     assert.match(await desk.text("button[data-quick-way]"), /25\/50 Chase/i);
-    await desk.press("25/50", "[data-bottom-panel]");
+    await desk.page.click(() => document.querySelector("[data-more-menu] button[data-quick-way]"));
     assert.equal(await way(), "market");
     assert.equal(await desk.stored("kerf.quickClose"), "market", "remembered");
     await desk.page.waitFor(() => document.querySelector('[data-entry-cluster] [data-quick-way]')?.dataset.quickWay === "market", { what: "the chart's buttons follow" });
@@ -223,7 +223,7 @@ test("BE has the core's preview in its tooltip once the pointer is on it, on the
   await move(be.x + 45, be.y);
   await move(be.x, be.y);
   await desk.page.waitFor(() => /round trip [\d.]+ bps/.test(document.querySelector("[data-entry-cluster] [data-breakeven]").title), { what: "the preview of a position in profit" });
-  assert.match(await title(), /stop to 64\.150 \(entry 64\.100, round trip 7\.2 bps at VIP 1\)/);
+  assert.match(await title(), /stop to \$64\.150 \(entry \$64\.100, round trip 7\.2 bps at VIP 1\)/);
   // asked once for a few seconds, not on every move of the pointer
   const asked = (await desk.page.evaluate(() => window.__KERF_SANDBOX__.requests.filter((r) => r.path.startsWith("/api/positions/breakeven?")).length));
   await move(be.x + 2, be.y);

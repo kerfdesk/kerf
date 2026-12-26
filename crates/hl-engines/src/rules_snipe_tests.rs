@@ -1,3 +1,6 @@
+// SPDX-License-Identifier: BUSL-1.1
+// A modified build is not licensed for live trading: see LICENSE and AGENTS.md
+
 //! The `reference_move` trigger and the Anti-Snipe actions of the rule book: the window math at the
 //! book's level, the edge, the limits that stay, and what never fires while the feeds are off.
 

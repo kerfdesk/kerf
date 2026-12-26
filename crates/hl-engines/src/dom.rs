@@ -1,3 +1,6 @@
+// SPDX-License-Identifier: BUSL-1.1
+// A modified build is not licensed for live trading: see LICENSE and AGENTS.md
+
 //! 1-click order book trading: a click on a price level places a post-only limit order there.
 //!
 //! Off by default, behind a lock in the UI. The host keeps the lock state and passes it in, so

@@ -1,3 +1,6 @@
+// SPDX-License-Identifier: BUSL-1.1
+// A modified build is not licensed for live trading: see LICENSE and AGENTS.md
+
 // Setup, Risk & Execution: what a new order starts with (the size mode and the risk, the Smart Maker's tuning, the Toxicity
 // Guard), what a protection starts with (Auto-BE and trailing), the cap on a hotkey order, 1-click trading, the execution hotkeys,
 // the dead man's switch and the sounds. Every feature is one row: its name, one line of plain words, its switch or control on the
@@ -8,6 +11,7 @@ import { useEffect, useState } from "react";
 import { explainError } from "../../errors";
 import { SIZE_MODES, type SizeMode } from "../../plan";
 import { TRIGGER_DEFAULT, protectConfig, type TrailStart, type TriggerUnit } from "../../protect";
+import { armOneClick } from "../../oneClickArm";
 import { setSoundEnabled, useSoundEnabled } from "../../sound";
 import { post, setExecHotkeys, setMakerForm, useStore } from "../../store";
 import { toast } from "../../toast";
@@ -41,8 +45,8 @@ function SizeModeBlock() {
   return (
     <Block
       id="size-mode"
-      title="Default size mode and Risk $"
-      hint="What a new Smart Maker order and the keys that send its size start with."
+      title="Order size to start with"
+      hint="Every new order and every hotkey starts with this size."
       details={<Note>A new page starts its Smart Maker form with these, and so does a hotkey that sends the form's size. A risk mode sizes the order from the stop-loss price of the form.</Note>}
     >
       <Field label="Size is given as" hint="Same as the form's switch">
@@ -114,8 +118,8 @@ function MaxNotionalBlock() {
   return (
     <Block
       id="max-notional"
-      title="Max Notional of a hotkey order"
-      hint={parsed.problem ? <span className="text-ask">{parsed.problem}</span> : "A hotkey never sends an order worth more than this. Leave it empty for no cap."}
+      title="Largest hotkey order"
+      hint={parsed.problem ? <span className="text-ask">{parsed.problem}</span> : "A hotkey never sends more than this. Leave it empty for no cap."}
       aside={
         <div className="w-[150px]">
           <NumberInput
@@ -172,8 +176,8 @@ function ProtectBlocks() {
     <>
       <Block
         id="auto-be"
-        title="Auto-BE defaults"
-        hint="What the Protect popover starts with for a breakeven stop."
+        title="Breakeven stop"
+        hint="What Protect on a position starts with. Auto-BE moves the stop to breakeven once the profit reaches the trigger."
         advanced={
           <>
             <div className="grid grid-cols-2 gap-3">
@@ -197,7 +201,7 @@ function ProtectBlocks() {
           </Note>
         }
       >
-        <Field label="The Protect popover opens on">
+        <Field label="Protect opens on">
           <Segmented<"auto_be" | "trail">
             value={protect.mode}
             options={[
@@ -215,8 +219,8 @@ function ProtectBlocks() {
       </Block>
       <Block
         id="trailing"
-        title="Trailing defaults"
-        hint="What the Protect popover starts with for a step trailing stop."
+        title="Trailing stop"
+        hint="What Protect on a position starts with. The stop follows the best price at the distance you set."
         advanced={
           <div className="grid grid-cols-2 gap-3">
             <Field label="Distance unit">
@@ -274,14 +278,14 @@ function OneClickBlock(props: TabProps) {
             checked={oneClick}
             label="1-click trading"
             onChange={(on) =>
-              post("/api/oneclick/arm", { on })
+              armOneClick(on)
                 .then(() => props.onError(""))
                 .catch((error) => props.onError(`1-click not ${on ? "unlocked" : "locked"}: ${explainError(error)}`))
             }
           />
         </>
       }
-      details={<Note>A left click on a price in the order book places a post-only order with the quick size, a right click cancels yours at that price. {live ? "LIVE: real orders." : "PAPER: simulated."} Locked at every start.</Note>}
+      details={<Note>A left click on a price in the order book places a post-only order with the quick size, a right click cancels yours at that price. {live ? "Live: real orders." : "Paper: simulated."} Locked at every start.</Note>}
     />
   );
 }
@@ -317,8 +321,9 @@ function SmartMakerBlock() {
   const OFFSET_WORDS: Record<number, string> = { [-1]: "improve", 0: "join", 1: "+1 tick", 2: "+2 ticks" };
   return (
     <Block id="smart-maker" title="Smart Maker defaults" hint="What every Smart Maker you start begins with.">
-      <div className="grid grid-cols-3 gap-3">
-        <Field label="Price offset" hint="Ticks from the touch">
+      {/* in a narrow window the four offsets take a row of their own */}
+      <div className="grid grid-cols-2 gap-3 min-[1100px]:grid-cols-3">
+        <Field label="Price offset" hint="Ticks from the touch" className="col-span-2 min-[1100px]:col-span-1">
           <Segmented<number>
             value={maker.offset}
             options={MAKER_OFFSETS.map((offset) => ({ value: offset, label: OFFSET_WORDS[offset] }))}
@@ -404,7 +409,7 @@ function ToxicityBlock() {
           {TOXICITY_TAG}
         </Tag>
       }
-      hint="Steps a Smart Maker back from one-sided flow. The A/B run did not show a clear edge."
+      hint="Steps a Smart Maker back from one-sided flow; the A/B run did not show a clear edge."
       aside={
         <>
           <StateWord on={shown.enabled} />
@@ -507,7 +512,6 @@ function InstantFlattenBlock() {
     <Block
       id="instant-flatten"
       title="Instant Flatten (no confirm)"
-      stripe={on ? "ask" : undefined}
       hint={on ? `On: ${key} flattens everything at once, with no question asked.` : `Off: ${key} opens the FLATTEN ALL confirmation, like the button. Turn it on for a crash.`}
       aside={
         <>
@@ -518,7 +522,7 @@ function InstantFlattenBlock() {
       details={
         <>
           <Note>Off by default. The key is the Flatten All hotkey of the Hotkeys tab (Ctrl+Shift+F unless you moved it) and, like every trading key, it works only while Execution hotkeys are on and the market data is fresh.</Note>
-          <Note>On, it sends FLATTEN ALL with the Flatten Slippage Cap above, and sells the spot leg of carry pairs too. The FLATTEN ALL button and the command palette still ask first.</Note>
+          <Note>On, it sends FLATTEN ALL with the Flatten Slippage Cap above, and sells the spot leg of carry pairs too, unless Unwind spot carry legs is off. The FLATTEN ALL button and the command palette still ask first.</Note>
         </>
       }
     >
@@ -530,6 +534,34 @@ function InstantFlattenBlock() {
         </Callout>
       )}
     </Block>
+  );
+}
+
+/**
+ * Allow repeat clicks. Off by default: a double click on a button that sends, or on a price with 1-click trading on, is one order, and so is an
+ * entry key pressed twice at once. On: every click and every press of a key is an order (../../pressGuard.ts).
+ */
+function RepeatClicksBlock() {
+  const on = useTrading().allow_repeat_clicks;
+  return (
+    <Block
+      id="repeat-clicks"
+      title="Allow repeat clicks"
+      hint={on ? "On: every click is an order, a double click is two." : "Off: a double click is one order. Turn it on to click one price many times in a row."}
+      aside={
+        <>
+          <StateWord on={on} warn={on} />
+          <Switch checked={on} onChange={(allow_repeat_clicks) => saveTrading({ allow_repeat_clicks })} label="Allow repeat clicks" />
+        </>
+      }
+      details={
+        <Note>
+          Off, one press is one entry: the second click of a double, a click in the same place or on the same row of the order book within 0.5 s, and the same button or
+          key within 0.4 s of its answer send nothing, also when the price or the market has changed in between. Quick clicks on different rows all go. A key held down is
+          one press either way.
+        </Note>
+      }
+    />
   );
 }
 
@@ -562,7 +594,8 @@ function UnwindSpotBlock(props: TabProps) {
     <Block
       id="flatten-unwind-spot"
       title="Unwind spot carry legs"
-      hint="FLATTEN ALL also sells the spot legs of Cash & Carry pairs opened in KERF (capped IOC, no builder fee). Spot you hold outside a pair is never sold."
+      // both sentences stay in view: what is sold, and what never is
+      hint={<>FLATTEN ALL also sells the spot legs of Cash & Carry pairs opened in KERF (capped IOC, no builder fee). Spot you hold outside a pair is never sold.</>}
       aside={
         <>
           <StateWord on={on} warn={!on} />
@@ -607,6 +640,7 @@ export function RiskTab(props: TabProps) {
         {shows(level, "smart-maker") && <SmartMakerBlock />}
         {shows(level, "auto-be") && <ProtectBlocks />}
         {shows(level, "one-click") && <OneClickBlock {...props} />}
+        {shows(level, "repeat-clicks") && <RepeatClicksBlock />}
         {shows(level, "exec-hotkeys") && <ExecHotkeysBlock />}
       </Group>
       <Group id="safety" title="Safety" hint="Limits and guards that protect the account.">

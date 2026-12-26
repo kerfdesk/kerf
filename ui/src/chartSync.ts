@@ -1,3 +1,6 @@
+// SPDX-License-Identifier: BUSL-1.1
+// A modified build is not licensed for live trading: see LICENSE and AGENTS.md
+
 // Crosshair Sync: with more than one chart on screen (the 2- and 4-chart layouts, or several chart panels of a workspace),
 // the vertical time line of the crosshair follows the pointer on the other charts too, so a candle of one market can be read
 // against the same moment on the others; the price line stays on the chart under the pointer. The charts meet here: each

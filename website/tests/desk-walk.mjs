@@ -270,7 +270,8 @@ async function tradingOnTheChart(desk) {
 const tableGroup = (coin) => `section.panel tbody [data-close-shares="${coin}"]`;
 // a Chase Exit that works says so on the row's bar (Cancel chase), beside the Close and 50 % group
 const barGroup = (coin) => `section.panel tbody [data-close-cell="${coin}"]`;
-const moreGroup = (coin) => `section.panel tbody [data-more-menu="${coin}"]`;
+// the popover of the row's three dots stands over the page, not in the table (v1.3)
+const moreGroup = (coin) => `[data-more-menu="${coin}"]`;
 async function openMore(desk, coin) {
   if (await desk.exists(moreGroup(coin))) return;
   await desk.page.click((c) => document.querySelector(`[data-more="${c}"]`), coin);
@@ -367,8 +368,8 @@ const TICKET_GROUPS = ["type", "size", "protection", "execution"];
 const TICKET_SIZE = '[data-ticket-group="size"] input';
 
 // v1.2.1: the one action is the colour of its side (solid emerald on a buy, solid red with white text on a sell), never the lime
-const BUY = "rgb(16, 185, 129)";
-const SELL = "rgb(214, 58, 58)";
+const BUY = "rgb(33, 195, 146)";
+const SELL = "rgb(200, 54, 66)";
 const WHITE = "rgb(255, 255, 255)";
 
 /** What the ticket's foot shows: the summary's three lines, the action's two, its colour, and where they stand. */
@@ -391,8 +392,9 @@ const ticketFoot = (desk) =>
       inside: b.top >= panel.top && b.bottom <= panel.bottom + 0.5 && b.bottom <= innerHeight,
       lime: button.closest("section[data-ticket]").querySelectorAll(".btn-lime").length,
       // the buttons of the ticket that wear a side's solid colour: the action alone
-      sided: button.closest("section[data-ticket]").querySelectorAll(".btn-buy, .btn-sell").length,
-      side: button.classList.contains("btn-buy") ? "buy" : button.classList.contains("btn-sell") ? "sell" : "",
+      // a sale wears the side token of its own since 1.3 (btn-side-sell: the same red in the KERF theme)
+      sided: button.closest("section[data-ticket]").querySelectorAll(".btn-buy, .btn-sell, .btn-side-sell").length,
+      side: button.classList.contains("btn-buy") ? "buy" : button.classList.contains("btn-sell") || button.classList.contains("btn-side-sell") ? "sell" : "",
       bg: getComputedStyle(button).backgroundColor,
       ink: getComputedStyle(button).color,
     };
@@ -416,8 +418,8 @@ async function orderTicket(desk) {
   // v1.2.1: the action names the size, so the summary does not say it a second time: its lines are the margin, the risk and the fees
   assert.deepEqual(Object.keys(rest.lines).sort(), ["fees", "margin", "risk"], "the summary has its three lines: the size is the action's");
   assert.match(rest.lines.margin, /^\$[\d,.]+ at \d+x (cross|isolated)$/i);
-  assert.match(rest.lines.fees, /^fees maker [\d.]+ \+ builder [\d.]+ = [\d.]+ bps vs taker [\d.]+ bps → save \$[\d.,]+ \([\d.]+ bps\)$/i);
-  assert.match(rest.feesTitle, /the builder fee is simulated in paper mode/, "the fee line says its builder fee is simulated");
+  assert.match(rest.lines.fees, /^fees maker [\d.]+ bps, no KERF fee vs taker [\d.]+ bps → save \$[\d.,]+ \([\d.]+ bps\)$/i);
+  assert.match(rest.feesTitle, /the fees are simulated in paper mode/, "the fee line says its fees are simulated");
   assert.match(rest.order, /^Buy [\d.,]+ [A-Z]+ · \$[\d,]+$/, "the action names what it sends");
   assert.equal(rest.engine, "Smart Maker");
   assert.equal(await desk.exists("[data-error-line]"), false, "no refusal at rest");
@@ -443,7 +445,7 @@ async function orderTicket(desk) {
   const started = await desk.requests("/api/chase/start");
   assert.equal(started.length, 1, "one press, one request");
   assert.deepEqual([started[0].body.coin, started[0].body.is_buy, started[0].body.usd], ["HYPE", true, 2500]);
-  await page.waitFor(() => /Smart Maker #\d+ started · BUY \$2,500 HYPE/.test(document.body.innerText), { what: "a toast that says what started" });
+  await page.waitFor(() => /Smart Maker #\d+ started: buy \$2,500 of HYPE/.test(document.body.innerText), { what: "a toast that says what started" });
   await desk.post("/api/cancel-all", {});
   await desk.run(4);
   await desk.typeInto(TICKET_SIZE, "1000");
@@ -471,6 +473,10 @@ async function orderTicket(desk) {
   await page.click(() => document.querySelector("[data-one-click-chip]"));
   await page.waitFor(() => document.querySelector("[data-one-click-chip]")?.textContent.trim() === "1-CLICK OFF" && document.querySelector("[data-one-click-strip]")?.dataset.oneClickStrip === "off", { what: "1-click locked" });
   await page.click(() => document.querySelector("[data-one-click-chip]"));
+  // the first press asks, and names the size the chip has said
+  await page.waitFor(() => document.querySelector("[data-one-click-question]") !== null, { what: "the question before 1-click" });
+  assert.ok((await desk.text("[data-one-click-question]")).includes(`will send ${book.chip.split(" · ")[1]}.`), await desk.text("[data-one-click-question]"));
+  await page.click(() => [...document.querySelectorAll('[role="dialog"] button')].find((button) => button.textContent.trim() === "Turn on"));
   await page.waitFor(() => /^1-CLICK ARMED/.test(document.querySelector("[data-one-click-chip]")?.textContent.trim() ?? ""), { what: "1-click armed again" });
   // an order that is moving with the touch says which side of the book it follows, in the task's card
   await desk.post("/api/chase/start", { coin: "HYPE", is_buy: true, usd: 300, offset_ticks: 12, max_chase_bps: 5 });
@@ -546,16 +552,16 @@ async function tiltGuard(desk) {
     return { kind: el.dataset.tiltChip, text: [...el.querySelectorAll("span")].find((x) => getComputedStyle(x).display !== "none")?.textContent.trim() ?? "", title: el.title };
   });
   assert.equal(chip.kind, "lock");
-  assert.match(chip.text, /^(TILT LOCK|LOCK) (29:5\d|30:00)$/);
+  assert.match(chip.text, /^(Tilt lock|Lock) (29:5\d|30:00)$/);
   assert.match(chip.title, /1 losing trade in a row/);
   assert.match(chip.title, /Closing stays available/);
   // it counts down by itself, from the lock's own end time
   const seconds = (text) => { const m = /(\d+):(\d\d)/.exec(text); return m ? Number(m[1]) * 60 + Number(m[2]) : NaN; };
   await desk.page.waitFor((s) => { const m = /(\d+):(\d\d)/.exec(document.querySelector("[data-tilt-chip]")?.textContent ?? ""); return m && Number(m[1]) * 60 + Number(m[2]) < s; }, { args: [seconds(chip.text)], what: "the countdown to tick", timeout: 8000 });
-  // the order forms say LOCKED with the reason; a close still works
+  // the order forms say Locked with the reason; a close still works
   await desk.mainTab("Smart Maker & Ladder", "ORDER ENTRY");
   const start = await desk.page.evaluate(() => { const b = document.getElementById("maker-start"); return b ? { text: b.textContent.trim(), disabled: b.disabled, title: b.title } : null; });
-  assert.match(start.text, /^LOCKED \d+:\d\d$/);
+  assert.match(start.text, /^Locked \d+:\d\d$/);
   assert.equal(start.disabled, true);
   assert.match(start.title, /^Tilt Guard: new entries are locked for \d+:\d\d more \(1 losing trade in a row\)\. Closing positions, reduce-only orders and FLATTEN ALL stay available$/);
   await desk.bottomTab("^Positions");
@@ -621,7 +627,7 @@ async function commandPalette(desk) {
   assert.match(rows[0].text, /Flatten All.*asks first/, "the row says it asks first");
   await desk.clearRequests();
   await desk.key("Enter");
-  await desk.page.waitFor(() => /Cancel every order, then close (?:1 position|[2-9]\d* positions|1\d+ positions) with reduce-only orders\./.test(document.querySelector("[aria-modal=true]")?.innerText ?? ""), { what: "Flatten All's question" });
+  await desk.page.waitFor(() => /Cancel the resting orders, then close (?:1 position|[2-9]\d* positions|1\d+ positions) with reduce-only orders\./.test(document.querySelector("[aria-modal=true]")?.innerText ?? ""), { what: "Flatten All's question" });
   await desk.press("^Cancel$", "[aria-modal=true]");
   await desk.page.waitFor(() => document.querySelector("[aria-modal=true]") === null, { what: "the question closed" });
   assert.deepEqual(await desk.page.evaluate(() => window.__KERF_SANDBOX__.requests.filter((r) => /flatten/i.test(r.path)).map((r) => r.path)), [], "Cancel sent nothing");
@@ -735,7 +741,7 @@ async function setup(desk) {
     await goTab(desk, tab);
     assert.ok(await desk.page.evaluate((t) => document.querySelector(`[data-setup-tab=${t}], [data-hotkey-editor]`) !== null, tab), `the ${tab} tab has its content`);
   }
-  // Basic and Advanced: the Toxicity Guard is Advanced
+  // Basic and All settings: the Toxicity Guard is in All settings
   await goTab(desk, "risk");
   await desk.page.click(() => document.querySelector('[data-setup] [data-level="basic"]'));
   await desk.page.waitFor(() => document.querySelector("[data-setup-level]")?.dataset.setupLevel === "basic", { what: "Basic" });
@@ -750,12 +756,12 @@ async function setup(desk) {
   await desk.key("Enter");
   await desk.page.waitFor(() => document.querySelector('[data-setup-control="tilt-guard"]')?.classList.contains("setup-hit"), { what: "the block lit" });
   assert.equal(await desk.page.evaluate(() => document.querySelector('[data-setup-tab-button][aria-selected="true"]').dataset.setupTabButton), "risk");
-  // the hotkey editor records a key: 7 for the timeframe of the key 3
+  // the hotkey editor records a key: 9, which is free, for the timeframe of the key 3
   await goTab(desk, "hotkeys");
   await desk.page.click(() => document.querySelector('[data-hotkey-row="tf_3"] [data-hotkey-record]'));
   await desk.page.waitFor(() => document.querySelector('[data-hotkey-row="tf_3"]')?.hasAttribute("data-recording"), { what: "tf_3 waiting for a key" });
-  await pressKey(desk, "7");
-  await desk.page.waitFor(() => document.querySelector('[data-hotkey-row="tf_3"]')?.dataset.hotkeyKey === "7", { what: "the key recorded" });
+  await pressKey(desk, "9");
+  await desk.page.waitFor(() => document.querySelector('[data-hotkey-row="tf_3"]')?.dataset.hotkeyKey === "9", { what: "the key recorded" });
   // and put back: Backspace clears, Reset puts the default
   await desk.page.click(() => document.querySelector('[data-hotkey-row="tf_3"] [data-hotkey-reset]'));
   await desk.page.waitFor(() => document.querySelector('[data-hotkey-row="tf_3"]')?.dataset.hotkeyKey === "3", { what: "the default back" });
@@ -764,7 +770,7 @@ async function setup(desk) {
 }
 
 // ---------------------------------------------------------------------------------------------
-// Setup, Account & Mode: Wallet, Trade-Only Agent, Go Live
+// Setup, Account & Mode: Wallet, Trade-only agent, Go live
 
 const WALK_ACCOUNT = "0x00000000000000000000000000000000000000c9";
 const MAINNET = { network: "mainnet" };
@@ -819,10 +825,12 @@ async function setupWizard(desk) {
   assert.deepEqual(state.steps, [["wallet", "ready"], ["agent", "ready"], ["live", "action"]]);
   assert.deepEqual([state.current, state.action], ["live", "unlock"]);
   assert.deepEqual(state.strong, [{ text: mainLabel("unlock", MAINNET, "none"), disabled: false }], "one main button");
-  assert.deepEqual(state.wizardButton, { text: "Open the Connect Wallet wizard", lime: false }, "the wizard's button on top of the tab is not a second one");
-  assert.deepEqual(await modeNow(desk), { chip: "PAPER", badge: "PAPER", kind: "locked", exec: "paper", unlocked: false });
+  assert.deepEqual(state.wizardButton, { text: "Open the Connect wallet wizard", lime: false }, "the wizard's button on top of the tab is not a second one");
+  assert.deepEqual(await modeNow(desk), { chip: "Paper", badge: "Paper", kind: "locked", exec: "paper", unlocked: false });
   assert.equal(await page.evaluate(() => window.__KERF_SANDBOX__.desk().hello().sandbox), true);
   // step 1 is a profile of the Simulated account (its tile shows its card), and the address form still looks an address up, labelled simulated
+  // (the steps by hand are in a fold under the wizard)
+  if ((await page.evaluate(() => document.querySelector("[data-manual-way]")?.dataset.manualOpen)) === "0") await page.click(() => document.querySelector("[data-manual-toggle]"));
   await page.click(() => document.querySelector('[data-rail-step="wallet"]'));
   await page.waitFor(() => document.querySelector("[data-account-name]") !== null, { what: "the account profile" });
   assert.equal(await desk.text("[data-account-name]"), "Simulated account");
@@ -854,7 +862,7 @@ async function setupWizard(desk) {
   await page.waitFor(() => document.querySelector("[data-demo-lock]") !== null, { what: "the lockdown modal" });
   assert.equal(await desk.exists("[data-unlock-dialog]"), false, "the unlock dialog is not what the sandbox opens");
   // v1.2.1: a dialog has the drawn close cross in its header (a button with no text), then its own Close and the download
-  assert.deepEqual(await lockModal(desk), { why: "unlock", text: LOCK_TEXT, buttons: ["", "Close", "Download KERF ↗"], url: "https://github.com/kerfdesk/kerf/releases/latest" });
+  assert.deepEqual(await lockModal(desk), { why: "unlock", text: LOCK_TEXT, buttons: ["", "Close", "Download KERF"], url: "https://github.com/kerfdesk/kerf/releases/latest" });
   // Download KERF is a button that opens the releases page in a tab of its own (the walk records the call: it opens no tab)
   await page.evaluate(() => {
     window.__WALK_OPENED__ = [];
@@ -870,7 +878,7 @@ async function setupWizard(desk) {
   assert.equal((await modeNow(desk)).kind, "locked", "and nothing changed");
   await closeSetup(desk);
   // the header's LIVE is the same modal
-  await desk.press("^LIVE$", "header");
+  await desk.press("^Live$", "header");
   await page.waitFor(() => document.querySelector('[data-demo-lock="live"]') !== null, { what: "the modal from the header's LIVE" });
   assert.equal((await lockModal(desk)).text, LOCK_TEXT);
   await desk.key("Escape");
@@ -879,7 +887,7 @@ async function setupWizard(desk) {
   await desk.palette("unlock live");
   let rows = await desk.paletteRows();
   assert.equal(rows[0].id, "go-live", `the first row of the search: ${rows.map((r) => r.id).join(", ")}`);
-  assert.match(rows[0].text, /Unlock Live Mode.*opens the last check in Connect Wallet · asks first/, "the row says what the desk does; the sandbox's answer is its modal");
+  assert.match(rows[0].text, /Unlock Live Mode.*opens the last check in Connect wallet · asks first/, "the row says what the desk does; the sandbox's answer is its modal");
   assert.equal(rows[0].off, false);
   await desk.clearRequests();
   await desk.key("Enter");
@@ -889,8 +897,8 @@ async function setupWizard(desk) {
   await desk.key("Escape");
   await page.waitFor(() => document.querySelector("[data-demo-lock]") === null, { what: "the modal closed" });
   // the sandbox is still the sandbox, in PAPER, with the lock closed, on the same page and the same session of the core
-  assert.deepEqual(await modeNow(desk), { chip: "PAPER", badge: "", kind: "", exec: "paper", unlocked: false });
-  assert.equal(await page.evaluate(() => /LIVE (\(|· )SIMULATED/.test(document.querySelector("header").innerText)), false, "the top bar never says LIVE");
+  assert.deepEqual(await modeNow(desk), { chip: "Paper", badge: "", kind: "", exec: "paper", unlocked: false });
+  assert.equal(await page.evaluate(() => /LIVE (\(|· )SIMULATED/i.test(document.querySelector("header").innerText)), false, "the top bar never says LIVE");
   assert.deepEqual([await page.evaluate(() => window.__WALK_MARK__), await session()], [mark, started], "the same page and the same session of the core: nothing was reloaded or restarted");
   // there is nothing to lock: that row is off
   await desk.palette("lock to paper");
@@ -920,7 +928,7 @@ async function dossier(desk) {
         action: row.dataset.xrayAction,
         word: row.querySelector("[data-xray-intent]")?.textContent.trim() ?? null,
         side: heat?.dataset.xrayHeat ?? null,
-        arrow: /BUY|▲/.test(size?.textContent ?? "") ? "buy" : /SELL|▼/.test(size?.textContent ?? "") ? "sell" : null,
+        arrow: /^Buy|▲/.test(size?.textContent ?? "") ? "buy" : /^Sell|▼/.test(size?.textContent ?? "") ? "sell" : null,
         size: size?.textContent.replace(/\s+/g, " ").trim() ?? "",
         width: Number.parseFloat(heat?.style.width ?? "NaN"),
         height: Math.round(row.getBoundingClientRect().height),
@@ -932,7 +940,7 @@ async function dossier(desk) {
     assert.ok(line.word === "···" || ACTION_WORDS.includes(line.word), `a badge word of the desk's own table: ${line.word}`);
     assert.ok(line.side === "buy" || line.side === "sell", "the bar has a side");
     assert.equal(line.side, line.arrow, `the bar and the size are on the same side: ${line.size}`);
-    assert.match(line.size, /^(BUY |SELL |▲ |▼ )?\$?[\d.,]+[KM]?$/, `a size: ${line.size}`);
+    assert.match(line.size, /^(Buy |Sell |▲ |▼ )?\$?[\d.,]+[KM]?$/, `a size: ${line.size}`);
     assert.ok(line.width > 0 && line.width <= 100, `a bar of ${line.width}%`);
   }
   assert.equal(Math.max(...tape.map((line) => line.width)), 100, "the largest print on view fills its line");

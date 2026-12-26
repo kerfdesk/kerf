@@ -1,3 +1,6 @@
+// SPDX-License-Identifier: BUSL-1.1
+// A modified build is not licensed for live trading: see LICENSE and AGENTS.md
+
 //! The ANALYTICS tab: the account's performance from the journal - the curve of its net P&L, a
 //! calendar of its days, and the metrics of its closing fills.
 //!
@@ -88,6 +91,42 @@ pub struct Metrics {
     pub winning_days: u64,
     /// the mean over the standard deviation of the active days' net, times sqrt(365)
     pub sharpe_active_days: Option<f64>,
+    /// 1.3.0: the closed trades that closed a long, and those that closed a short
+    pub longs: SideLine,
+    pub shorts: SideLine,
+    /// 1.3.0: closing fills of a trigger order (a stop or a take-profit the exchange fired)
+    pub stops_hit: u64,
+    /// 1.3.0: the range by engine (the owner of the fills: `manual`, `chase`, a bot), the
+    /// largest net first
+    pub by_engine: Vec<EngineLine>,
+}
+
+#[derive(Debug, Clone, Default, PartialEq, Serialize)]
+pub struct SideLine {
+    pub trades: u64,
+    pub net_usd: f64,
+}
+
+#[derive(Debug, Clone, Default, PartialEq, Serialize)]
+pub struct EngineLine {
+    /// the owner of the fills without its task number (`chase#4` is `chase`)
+    pub engine: String,
+    pub fills: u64,
+    pub trades: u64,
+    pub wins: u64,
+    /// the net of its fills and of the trades they closed, as in the curve
+    pub net_usd: f64,
+    pub fees_usd: f64,
+    pub volume_usd: f64,
+    /// its fees over its volume
+    pub cost_bps: Option<f64>,
+    /// how long the size its trades closed had been open, size-weighted, when the journal saw
+    /// it opened
+    pub avg_hold_ms: Option<f64>,
+    #[serde(skip)]
+    hold_weight: f64,
+    #[serde(skip)]
+    hold_sum: f64,
 }
 
 #[derive(Debug, Clone, Default, PartialEq, Serialize)]
@@ -104,7 +143,22 @@ pub struct Analytics {
 struct FillPart {
     notional: f64,
     maker: bool,
-    trade: Option<f64>,
+    trade: Option<Closed>,
+    /// the owner without its task number
+    engine: String,
+    is_buy: bool,
+    trigger: bool,
+}
+
+/// What a closing fill closed: the trade's net, and the size it closed with how long that size
+/// had been open (only what the journal saw opened).
+#[derive(Debug, Clone, Copy, Default)]
+struct Closed {
+    net: f64,
+    /// size closed from lots with a time
+    held_sz: f64,
+    /// that size times the ms it was open
+    held_sz_ms: f64,
 }
 
 /// One change of the net P&L.
@@ -128,23 +182,37 @@ fn charged(entry: &JournalEntry) -> f64 {
     if fill.is_buy && is_spot(&fill.coin) {
         0.0
     } else {
-        fill.fee_usd.unwrap_or(0.0)
+        fill.cost().fees_usd()
     }
 }
 
-fn fill_event(entry: &JournalEntry, trade: Option<f64>) -> Event {
+/// The engine a fill is counted under: `chase#4` is `chase`. The desk writes the fill of an order that one of its
+/// tasks works as `engine#12` for every tool, with the tool beside it: that fill is its tool's (`twap`, `ladder`).
+/// A line written before 1.3.0 has no tool and stays `engine`.
+fn engine_of(fill: &crate::journal::JournalFill) -> String {
+    if !fill.tool.is_empty() && fill.owner.starts_with("engine#") {
+        return fill.tool.clone();
+    }
+    let owner = fill.owner.as_str();
+    owner.split('#').next().unwrap_or(owner).to_string()
+}
+
+fn fill_event(entry: &JournalEntry, trade: Option<Closed>) -> Event {
     let fill = &entry.fill;
     let realized = fill.realized_pnl_usd.unwrap_or(0.0);
     Event {
         t_ms: fill.t_ms,
         net: realized - charged(entry),
         realized,
-        fees: fill.fee_usd.unwrap_or(0.0),
+        fees: fill.cost().fees_usd(),
         funding: 0.0,
         fill: Some(FillPart {
             notional: fill.notional_usd,
             maker: fill.maker,
             trade,
+            engine: engine_of(fill),
+            is_buy: fill.is_buy,
+            trigger: fill.trigger_px.is_some(),
         }),
     }
 }
@@ -156,6 +224,8 @@ fn fill_event(entry: &JournalEntry, trade: Option<f64>) -> Event {
 struct Lot {
     rem: f64,
     cost: f64,
+    /// when the fill that opened it was
+    opened_ms: u64,
 }
 
 /// What is open on a market: lots of one side (`long`), the oldest first, and the funding that
@@ -175,9 +245,10 @@ impl Book {
         !self.lots.is_empty() && self.long != buy
     }
 
-    /// Closes up to `size` of the oldest lots: (the size closed, the cost the closed shares carried).
-    fn close(&mut self, size: f64) -> (f64, f64) {
-        let (mut closed, mut cost) = (0.0, 0.0);
+    /// Closes up to `size` of the oldest lots at `now`: (the size closed, the cost the closed
+    /// shares carried, that size times the ms it was open).
+    fn close(&mut self, size: f64, now: u64) -> (f64, f64, f64) {
+        let (mut closed, mut cost, mut held) = (0.0, 0.0, 0.0);
         while let Some(lot) = self.lots.front_mut() {
             let want = size - closed;
             if want <= size * DUST {
@@ -193,13 +264,14 @@ impl Book {
             };
             cost += part;
             closed += take;
+            held += take * now.saturating_sub(lot.opened_ms) as f64;
             lot.cost -= part;
             lot.rem -= take;
             if whole {
                 self.lots.pop_front();
             }
         }
-        (closed, cost)
+        (closed, cost, held)
     }
 
     /// A funding payment goes to what is open, pro rata to the sizes; with nothing open it waits.
@@ -218,8 +290,8 @@ impl Book {
 /// The closed trades of a range, and what is left over.
 #[derive(Default)]
 struct Trades {
-    /// by index in `JournalData::fills`: the net of the trade that fill closed, if it closed one
-    closed: HashMap<usize, f64>,
+    /// by index in `JournalData::fills`: the trade that fill closed, if it closed one
+    closed: HashMap<usize, Closed>,
     closed_net: f64,
     open_costs: f64,
 }
@@ -277,7 +349,13 @@ fn round_trips(data: &JournalData, from_ms: u64, to_ms: u64) -> Trades {
         let size = fill.sz;
         if !(size.is_finite() && size > 0.0) {
             if counted && realized != 0.0 {
-                trades.closed.insert(index, realized - fee);
+                trades.closed.insert(
+                    index,
+                    Closed {
+                        net: realized - fee,
+                        ..Closed::default()
+                    },
+                );
                 trades.closed_net += realized - fee;
             } else {
                 stray -= fee;
@@ -286,10 +364,11 @@ fn round_trips(data: &JournalData, from_ms: u64, to_ms: u64) -> Trades {
         }
         let book = books.entry(fill.coin.as_str()).or_default();
         // 1. what it closes of the lots the journal saw open
-        let (mut closing, mut carried) = (0.0, 0.0);
+        let (mut closing, mut carried, mut held) = (0.0, 0.0, 0.0);
         if book.opposes(fill.is_buy) {
-            (closing, carried) = book.close(size);
+            (closing, carried, held) = book.close(size, fill.t_ms);
         }
+        let held_sz = closing;
         let mut rest = size - closing;
         if rest <= size * DUST {
             rest = 0.0;
@@ -321,6 +400,7 @@ fn round_trips(data: &JournalData, from_ms: u64, to_ms: u64) -> Trades {
                 book.lots.push_back(Lot {
                     rem: rest,
                     cost: -fee_opening,
+                    opened_ms: fill.t_ms,
                 });
             }
         }
@@ -334,7 +414,14 @@ fn round_trips(data: &JournalData, from_ms: u64, to_ms: u64) -> Trades {
                 // cost waits with the rest
                 stray += net;
             } else {
-                trades.closed.insert(index, net);
+                trades.closed.insert(
+                    index,
+                    Closed {
+                        net,
+                        held_sz,
+                        held_sz_ms: std::mem::take(&mut held),
+                    },
+                );
                 trades.closed_net += net;
             }
         }
@@ -428,6 +515,7 @@ pub fn analytics(data: &JournalData, from_ms: u64, to_ms: u64) -> Analytics {
     let mut curve = Vec::with_capacity(events.len());
     let (mut equity, mut peak, mut peak_ms) = (0.0f64, 0.0f64, None::<u64>);
     let (mut gross_win, mut gross_loss, mut maker_volume) = (0.0f64, 0.0f64, 0.0f64);
+    let mut engines: HashMap<String, EngineLine> = HashMap::new();
     for event in &events {
         equity += event.net;
         curve.push((event.t_ms, equity));
@@ -459,8 +547,35 @@ pub fn analytics(data: &JournalData, from_ms: u64, to_ms: u64) -> Analytics {
             notional,
             maker,
             trade,
+            ref engine,
+            is_buy,
+            trigger,
         }) = event.fill
         {
+            let line = engines.entry(engine.clone()).or_insert_with(|| EngineLine {
+                engine: engine.clone(),
+                ..EngineLine::default()
+            });
+            line.fills += 1;
+            line.net_usd += event.net;
+            line.fees_usd += event.fees;
+            line.volume_usd += notional;
+            if let Some(closed) = trade {
+                line.trades += 1;
+                line.wins += u64::from(closed.net > 0.0);
+                line.hold_weight += closed.held_sz;
+                line.hold_sum += closed.held_sz_ms;
+                // a buy that closes closes a short
+                let side = if is_buy {
+                    &mut metrics.shorts
+                } else {
+                    &mut metrics.longs
+                };
+                side.trades += 1;
+                side.net_usd += closed.net;
+                metrics.stops_hit += u64::from(trigger);
+            }
+            let trade = trade.map(|closed| closed.net);
             metrics.fills += 1;
             metrics.volume_usd += notional;
             day.fills += 1;
@@ -485,6 +600,21 @@ pub fn analytics(data: &JournalData, from_ms: u64, to_ms: u64) -> Analytics {
             }
         }
     }
+    let mut by_engine: Vec<EngineLine> = engines
+        .into_values()
+        .map(|mut line| {
+            line.cost_bps =
+                (line.volume_usd > 0.0).then(|| line.fees_usd / line.volume_usd * 10_000.0);
+            line.avg_hold_ms = (line.hold_weight > DUST).then(|| line.hold_sum / line.hold_weight);
+            line
+        })
+        .collect();
+    by_engine.sort_by(|a, b| {
+        b.net_usd
+            .total_cmp(&a.net_usd)
+            .then_with(|| a.engine.cmp(&b.engine))
+    });
+    metrics.by_engine = by_engine;
     metrics.closed_net_usd = trades.closed_net;
     metrics.open_costs_usd = trades.open_costs;
     let closing = metrics.closing_fills as f64;
@@ -567,7 +697,14 @@ mod tests {
                 realized_pnl_usd: realized,
                 decision_px: None,
                 trigger_px: None,
+                open_px: None,
+                spread_bps: None,
+                est: None,
+                fill_mid: None,
+                kerf_free: false,
+                tool: String::new(),
             },
+            m1: None,
             m5: None,
             m30: None,
         }
@@ -660,6 +797,95 @@ mod tests {
         assert!(analytics(&JournalData::default(), 0, u64::MAX)
             .curve
             .is_empty());
+    }
+
+    /// Smart Maker, TWAP and Ladder of a real desk are all `engine#N` in the journal: each is counted under its
+    /// tool, written beside the number. A line of an older journal, with no tool, stays `engine`.
+    #[test]
+    fn an_order_a_task_worked_is_counted_under_its_tool() {
+        let with = |mut e: JournalEntry, owner: &str, tool: &str| {
+            e.fill.owner = owner.into();
+            e.fill.tool = tool.into();
+            e
+        };
+        let trade = |at: u64, coin: &str, owner: &str, tool: &str, net: f64| {
+            [
+                with(fill(at, coin, true, 0.0, None), owner, tool),
+                with(fill(at + 1_000, coin, false, 0.0, Some(net)), owner, tool),
+            ]
+        };
+        let mut fills = Vec::new();
+        fills.extend(trade(0, "BTC", "engine#1", "chase", 4.0));
+        fills.extend(trade(10_000, "ETH", "engine#2", "twap", 3.0));
+        fills.extend(trade(20_000, "SOL", "engine#3", "ladder", 2.0));
+        fills.extend(trade(30_000, "ADA", "engine#4", "", 1.0));
+        // (a tool is read beside the number of a task only: a hand's fill is the hand's)
+        fills.extend(trade(40_000, "XRP", "manual", "twap", 0.5));
+        let data = JournalData {
+            fills,
+            ..JournalData::default()
+        };
+        let m = analytics(&data, 0, u64::MAX).metrics;
+        let rows: Vec<(&str, u32)> = m
+            .by_engine
+            .iter()
+            .map(|l| (l.engine.as_str(), l.trades as u32))
+            .collect();
+        assert_eq!(
+            rows,
+            [
+                ("chase", 1),
+                ("twap", 1),
+                ("ladder", 1),
+                ("engine", 1),
+                ("manual", 1)
+            ]
+        );
+    }
+
+    #[test]
+    fn by_engine_long_short_and_stops_of_the_closed_trades() {
+        let with = |mut e: JournalEntry, owner: &str, trigger: bool| {
+            e.fill.owner = owner.into();
+            e.fill.trigger_px = trigger.then_some(1.0);
+            e
+        };
+        let data = JournalData {
+            fills: vec![
+                // chase opens a long at 0, closes it 60 s later +2 (a stop's fill)
+                with(fill(0, "BTC", true, 0.1, None), "chase#3", false),
+                with(fill(60_000, "BTC", false, 0.1, Some(2.0)), "chase#3", true),
+                // manual opens a short, closes it 30 s later -1
+                with(fill(100_000, "ETH", false, 0.1, None), "manual", false),
+                with(fill(130_000, "ETH", true, 0.1, Some(-1.0)), "manual", false),
+            ],
+            ..JournalData::default()
+        };
+        let m = analytics(&data, 0, u64::MAX).metrics;
+        assert_eq!(m.stops_hit, 1);
+        assert_eq!((m.longs.trades, m.shorts.trades), (1, 1));
+        assert!(
+            (m.longs.net_usd - (2.0 - 0.2)).abs() < 1e-9,
+            "{:?}",
+            m.longs
+        );
+        assert!(
+            (m.shorts.net_usd - (-1.0 - 0.2)).abs() < 1e-9,
+            "{:?}",
+            m.shorts
+        );
+        let names: Vec<&str> = m.by_engine.iter().map(|l| l.engine.as_str()).collect();
+        assert_eq!(names, ["chase", "manual"], "the largest net first");
+        let chase = &m.by_engine[0];
+        assert_eq!((chase.fills, chase.trades, chase.wins), (2, 1, 1));
+        assert!((chase.net_usd - 1.8).abs() < 1e-9);
+        assert_eq!(chase.avg_hold_ms, Some(60_000.0));
+        assert_eq!(m.by_engine[1].avg_hold_ms, Some(30_000.0));
+        let total: f64 = m.by_engine.iter().map(|l| l.net_usd).sum();
+        assert!(
+            (total - m.net_usd).abs() < 1e-9,
+            "the engines add up to the net"
+        );
     }
 
     #[test]

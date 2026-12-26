@@ -50,10 +50,10 @@ function longOf10(exits = null) {
   return advance(placed, market, bar(1, 100, 101, 99.5, 100.5));
 }
 
-test("fees: the builder fee is in the taker and the maker rate; a maker rate the core did not give is the taker's", () => {
+test("fees: the exchange's taker and maker rate, and no KERF fee on a replay's manual orders; a maker rate the core did not give is the taker's", () => {
   const fees = paperFees({ taker_bps: 4.5, maker_bps: 1.5, builder_bps: 0.5 });
-  near(fees.taker, 0.0005);
-  near(fees.maker, 0.0002);
+  near(fees.taker, 0.00045);
+  near(fees.maker, 0.00015);
   const same = paperFees({ taker_bps: 4.5, maker_bps: null, builder_bps: 0 });
   assert.equal(same.maker, same.taker);
   assert.deepEqual(paperFees({ taker_bps: Number.NaN, maker_bps: -1 }), { taker: 0, maker: 0 });

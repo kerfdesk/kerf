@@ -1,3 +1,6 @@
+// SPDX-License-Identifier: BUSL-1.1
+// A modified build is not licensed for live trading: see LICENSE and AGENTS.md
+
 // Fresh folder or used one, for a setting whose default depends on it (the Pro switch, the execution log's view): a settings file in which nothing was ever
 // written (no section at all) is a fresh folder, and a file that holds any section (the workspace, the density, the setup, the hotkeys ...) belongs to a desk that
 // was used before. A fresh folder starts with the quiet default of the new version; a used one keeps what its person has always seen, until they choose.

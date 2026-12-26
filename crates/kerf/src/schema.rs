@@ -1,3 +1,6 @@
+// SPDX-License-Identifier: BUSL-1.1
+// A modified build is not licensed for live trading: see LICENSE and AGENTS.md
+
 //! Versions of the files KERF keeps next to its config. Each says which version of its format it
 //! holds (`schema_version`). A start reads an older version and moves it on; it never guesses at
 //! a newer one. Such a file, like one that does not parse, is set aside next to itself
@@ -17,6 +20,7 @@
 //! | kerf-proposals.json           | 1       | none                                 |
 //! | kerf-proposals-log.json       | 1       | none                                 |
 //! | kerf-proposals-pending-….json | 1       | none                                 |
+//! | kerf-bots-orders-….jsonl      | 1       | none                                 |
 //!
 //! Other files of the desk take the common form `{ "schema_version": n, "data": … }` through
 //! [`read_json`] and [`write_json`], which move an older version on step by step.

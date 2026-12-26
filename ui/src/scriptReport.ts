@@ -1,3 +1,6 @@
+// SPDX-License-Identifier: BUSL-1.1
+// A modified build is not licensed for live trading: see LICENSE and AGENTS.md
+
 // A backtest on the page: the settings the user types and what the desk is asked, the numbers of
 // the report as the grid shows them, the trades as a table of bounded length, and the points of the
 // equity and drawdown curves. No DOM and no React in here, so it is tested on its own
@@ -14,7 +17,7 @@ export const TRADE_ROWS = 100;
 
 /** What a backtest's rules are, for a tooltip. */
 export const BACKTEST_RULES =
-  "A signal on a bar's close is filled at the next bar's open. Taker and builder fees and the slippage are paid on every fill. A stop or target is checked against each bar's high and low, the stop first when one bar reaches both. Funding is charged at every hour held (a long pays a positive rate). One position at a time: an opposite entry reverses it. Only closed bars are used.";
+  "A signal on a bar's close is filled at the next bar's open. The taker fee (and a builder fee, when one is set: a taker order of a strategy carries none) and the slippage are paid on every fill. A stop or target is checked against each bar's high and low, the stop first when one bar reaches both. Funding is charged at every hour held (a long pays a positive rate). One position at a time: an opposite entry reverses it. Only closed bars are used.";
 
 export interface BacktestForm {
   bars: string;

@@ -1,3 +1,6 @@
+// SPDX-License-Identifier: BUSL-1.1
+// A modified build is not licensed for live trading: see LICENSE and AGENTS.md
+
 //! No-code rules: a rule watches one market and, when its triggers become true, fires its actions
 //! (an alert, a Smart Maker order, a close, a cancel, a pause of every rule).
 //!
@@ -580,6 +583,8 @@ pub struct Facts {
     pub magnets: Vec<MagnetFact>,
     /// whether X-Ray reads this market (otherwise prints and zones are unknown, not absent)
     pub xray: bool,
+    /// the smallest print X-Ray keeps (smaller ones only of the wallets the person watches)
+    pub prints_from_usd: f64,
     pub funding_bps_per_hour: Option<f64>,
     /// the signed position size; `None` while the account is not read yet
     pub position: Option<f64>,
@@ -700,6 +705,14 @@ impl Trigger {
                             money(p.usd),
                             p.intent
                                 .map_or(String::new(), |i| format!(" {}", i.label()))
+                        ),
+                    ),
+                    // a sum under what X-Ray keeps waits for a print nobody will show it
+                    None if *min_usd < f.prints_from_usd => (
+                        Some(false),
+                        format!(
+                            "no print; X-Ray keeps prints from {}",
+                            money(f.prints_from_usd)
                         ),
                     ),
                     None => (Some(false), "no print".into()),
@@ -1421,6 +1434,19 @@ impl RuleBook {
         }
         self.log.push_front(fire);
         self.changed = true;
+    }
+
+    /// Writes what became of an action over what its fire said: a close whose fill is known.
+    pub fn amend(&mut self, t_ms: u64, rule_id: &str, index: usize, ok: bool, detail: String) {
+        let fire = self
+            .log
+            .iter_mut()
+            .find(|f| f.t_ms == t_ms && f.rule_id == rule_id);
+        if let Some(action) = fire.and_then(|f| f.actions.get_mut(index)) {
+            action.ok = ok;
+            action.detail = detail;
+            self.changed = true;
+        }
     }
 
     pub fn log(&self) -> impl Iterator<Item = &Fire> {

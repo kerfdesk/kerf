@@ -1,3 +1,6 @@
+// SPDX-License-Identifier: BUSL-1.1
+// A modified build is not licensed for live trading: see LICENSE and AGENTS.md
+
 //! The desk page's routes of the proposal queue (`core_proposals.rs`): read it, confirm or reject
 //! one proposal, change the limits. They sit behind the browser session like every desk route
 //! (`needs_session`): an MCP token, an automation-API token and a webhook's signature do not open
@@ -319,6 +322,7 @@ mod tests {
                     stop_px: None,
                     reason: "route test".into(),
                     ttl_s: Some(45),
+                    urgency: None,
                 },
             )))
             .await
@@ -458,7 +462,7 @@ mod tests {
             "POST",
             "/api/proposals/settings",
             &cookie,
-            r#"{"max_pending": 0}"#,
+            r#"{"max_pending": 51}"#,
         )
         .await;
         assert_eq!(status, StatusCode::BAD_REQUEST, "{body}");
@@ -563,8 +567,8 @@ mod tests {
         let cookie = session(&state);
         for (body, words) in [
             (
-                r#"{"max_pending": 0}"#,
-                "max_pending is a whole number from 1 to 50",
+                r#"{"max_pending": 51}"#,
+                "max_pending is a whole number from 1 to 50, or empty for no limit",
             ),
             (
                 r#"{"max_usd_per_proposal": 5}"#,

@@ -168,7 +168,7 @@ test("every core surface stays reachable with Labs off", { skip }, async () => {
   for (const id of ["anti-snipe", "crash-mode", "flatten-cap"]) assert.ok(await desk.exists(`[data-setup-control="${id}"]`), `${id} in Setup`);
   await closeSetup();
   // the emergency controls are in the header, whatever the switch says
-  for (const button of ["^CANCEL ALL$", "^FLATTEN ALL$"]) assert.equal(await desk.has(button, "header"), true, `${button} is in the header`);
+  for (const button of ["^Cancel all$", "^Flatten all$"]) assert.equal(await desk.has(button, "header"), true, `${button} is in the header`);
   assert.deepEqual(page.errors, [], "no console error");
   // a market list and Add Panel's core kinds
   await desk.press("^Add Panel$|\\+ Panel", "main");
@@ -207,7 +207,7 @@ test("Setup -> Workspace has the switch as a card of the shared primitives, off,
     await desk.openDetails('[data-setup-control="labs"]');
     const details = await desk.text('[data-setup-control="labs"] [data-details-body]');
     for (const module of ["KERF Script", "News-to-Trade", "Pairs / Spread", "HIP-3 Cross-Deployer Arb"]) assert.ok(details.includes(module), `${module} is listed`);
-    for (const core of ["Smart Maker", "Anti-Snipe", "Crash Mode", "X-Ray", "HIP-3 Guard", "L2 Replay Lab", "CANCEL ALL", "FLATTEN ALL"]) assert.ok(details.includes(core), `${core} is named as always on`);
+    for (const core of ["Smart Maker", "Anti-Snipe", "Crash Mode", "X-Ray", "HIP-3 Guard", "Replay", "CANCEL ALL", "FLATTEN ALL"]) assert.ok(details.includes(core), `${core} is named as always on`);
     await desk.probe(`Setup -> Workspace ${width}x${height}`, SETUP);
     // the search
     await desk.typeInto("[data-setup-search], [data-setup] input[type=search], [data-setup] input[placeholder*=earch]", "labs");
@@ -365,7 +365,7 @@ test("a pair that is open while Labs is off is said under the header, and one cl
     assert.deepEqual(await mainTabs(), CORE_TABS, "the tabs are still hidden");
     await desk.probe(`the notice ${width}x${height}`);
     // the emergency controls are where they were
-    assert.equal(await desk.has("^FLATTEN ALL$", "header"), true);
+    assert.equal(await desk.has("^Flatten all$", "header"), true);
     await desk.press("^Show Labs modules$", "[data-labs-notice]");
     await desk.run(2);
     assert.equal(await desk.exists("[data-labs-notice]"), false, "the modules are shown: the notice goes");
@@ -408,7 +408,7 @@ test("the palette follows the switch: no Labs command while it is off, the Repla
     const ids = await rowIds();
     for (const id of ["tab:radar", "tab:pairs", "bottom:news"]) assert.ok(!ids.includes(id), `"${query}": no ${id}`);
     const labels = (await desk.paletteRows()).map((row) => row.text).join(" | ");
-    assert.ok(!/Switch to Edge Radar|Switch to Pairs|Open News|Open scripts/.test(labels), `"${query}": none of the Labs commands (${labels})`);
+    assert.ok(!/Open Edge Radar|Open Pairs|Open News|Open scripts/.test(labels), `"${query}": none of the Labs commands (${labels})`);
     await closePalette();
   }
   await desk.palette("replay");

@@ -1,3 +1,6 @@
+// SPDX-License-Identifier: BUSL-1.1
+// A modified build is not licensed for live trading: see LICENSE and AGENTS.md
+
 // Saved scripts are plain text files, `<name>.kerf`, whose first line says which schema they are
 // written in. This reads and writes that line the way the desk's core does (crates/kerf-script,
 // crates/kerf/src/scripts.rs). No DOM and no React in here, so it is tested on its own

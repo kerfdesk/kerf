@@ -1,11 +1,19 @@
+// SPDX-License-Identifier: BUSL-1.1
+// A modified build is not licensed for live trading: see LICENSE and AGENTS.md
+
 //! Book impact: what an order of a given size would cost right now as a market order, against
 //! what resting passively is expected to cost.
+//!
+//! The two costs are estimates of the one calculation of execution cost (`hl_core::cost`): a taker
+//! at the sweep's average price (taker fee, no builder code), and a post-only order of an algorithm
+//! at our side's best price (maker fee + KERF's).
 //!
 //! Computed from the visible book (up to 20 levels per side). On a thin HIP-3 market, where the
 //! touch holds a few hundred dollars, the walk through the levels is the dominant cost.
 
 use hl_core::book::L2Book;
 use hl_core::builder::FeeStamp;
+use hl_core::cost::{self, Method, Rates};
 use hl_core::px::{self, to_f64};
 use rust_decimal::Decimal;
 use serde::Serialize;
@@ -39,12 +47,15 @@ pub struct BookImpact {
     pub taker_fee_bps: f64,
     pub maker_fee_bps: f64,
     pub builder_fee_bps: f64,
-    /// taker: slippage versus mid + taker fee
+    /// taker: slippage versus mid + taker fee (no builder code on a taker order)
     pub taker_cost_usd: f64,
     pub taker_cost_bps: f64,
     /// maker: filled at our side's best price (half spread *earned*) + maker + builder fees
     pub maker_cost_usd: f64,
     pub maker_cost_bps: f64,
+    /// the two estimates in full (`hl_core::cost::Cost`): fees in their parts, slippage
+    pub taker: cost::Cost,
+    pub maker: cost::Cost,
     /// taker cost - maker cost
     pub est_savings_usd: f64,
     pub est_savings_bps: f64,
@@ -94,13 +105,18 @@ pub fn book_impact(
     let impact_bps = (sweep_vwap - mid) / mid * direction * 10_000.0;
     let half_spread_bps = (to_f64(ask.px) - to_f64(bid.px)) / mid / 2.0 * 10_000.0;
     let maker_px = to_f64(maker_level.px);
+    let rates = Rates {
+        taker: taker_fee,
+        maker: maker_fee,
+        builder: builder_fee,
+    };
+    let taker = cost::estimate(is_buy, size_f, mid, sweep_vwap, Method::Taker, &rates);
     // A maker fill at our side's best is half a spread better than the mid.
-    let maker_price_bps = (maker_px - mid) / mid * direction * 10_000.0;
-
-    let taker_cost_bps = impact_bps + taker_fee * 10_000.0;
-    let maker_cost_bps = maker_price_bps + (maker_fee + builder_fee) * 10_000.0;
-    let taker_cost_usd = notional * taker_cost_bps / 10_000.0;
-    let maker_cost_usd = notional * maker_cost_bps / 10_000.0;
+    let maker = cost::estimate(is_buy, size_f, mid, maker_px, Method::Algo, &rates);
+    // in basis points of the size at the mid, like the impact above
+    let bps = |usd: f64| usd / notional * 10_000.0;
+    let (taker_cost_usd, maker_cost_usd) = (taker.total_usd(), maker.total_usd());
+    let (taker_cost_bps, maker_cost_bps) = (bps(taker_cost_usd), bps(maker_cost_usd));
     Some(BookImpact {
         coin: book.coin.clone(),
         is_buy,
@@ -123,6 +139,8 @@ pub fn book_impact(
         taker_cost_bps,
         maker_cost_usd,
         maker_cost_bps,
+        taker,
+        maker,
         est_savings_usd: taker_cost_usd - maker_cost_usd,
         est_savings_bps: taker_cost_bps - maker_cost_bps,
     })
@@ -168,10 +186,14 @@ mod tests {
         assert!(i.book_complete);
         close(i.impact_bps, 0.01 / 140.0 * 10_000.0); // = half spread
         close(i.half_spread_bps, i.impact_bps);
-        close(i.taker_cost_bps, i.impact_bps + 0.9);
-        // Maker rests at 139.99: earns half a spread, pays 0.3 + 0.2 bps.
-        close(i.maker_cost_bps, -i.half_spread_bps + 0.5);
-        close(i.est_savings_bps, 2.0 * i.half_spread_bps + 0.4);
+        // The fee is charged on what the fill is worth (140.01 a share), not on the mid: the one
+        // calculation of cost (`hl_core::cost`) prices it so. No builder code on a taker order.
+        close(i.taker_cost_bps, i.impact_bps + 0.9 * 140.01 / 140.0);
+        close(i.taker.builder_fee_usd, 0.0);
+        // Maker rests at 139.99: earns half a spread, pays 0.3 + 0.2 bps of the fill.
+        close(i.maker_cost_bps, -i.half_spread_bps + 0.5 * 139.99 / 140.0);
+        close(i.maker.builder_fee_usd, 139.99 * 2.0 * 0.00002);
+        close(i.est_savings_bps, i.taker_cost_bps - i.maker_cost_bps);
         close(
             i.est_savings_usd,
             i.notional_usd * i.est_savings_bps / 10_000.0,

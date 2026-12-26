@@ -1,3 +1,6 @@
+// SPDX-License-Identifier: BUSL-1.1
+// A modified build is not licensed for live trading: see LICENSE and AGENTS.md
+
 // The overlay buttons' choice as the page holds it: one text in this browser (like the flow views), read by every
 // chart and by the toolbar, changed from the toolbar, the `L` key and the popovers. Charts do not re-render for it:
 // the chart's own code listens (`subscribe`) and draws the next frame.

@@ -8,20 +8,23 @@
 
 @layer base {
   /* The type scale (tailwind.config.js names the roles, `text-caption` ... `text-hero`; this is the one place that holds the sizes). --k-fs-step is the base of
-     the desk's text: 0px = 11 px, 1px = 12 px. Everything that is read, every value that leads, a title and a hero figure move with it, and its line height with
-     them; a caption (uppercase, 10 px) does not. src/typeScale.ts says the same numbers to the canvases, and tests/v123-type-roles.test.mjs holds the two equal. */
+     the desk's text: 0px = 12 px, up to 3px = 15 px (Setup, Workspace: Text size). Every role moves with it, and its line height with it. A label is 12 px like
+     the text it labels: it is told by its grey, not by capitals. The charts' canvases keep their own sizes. src/typeScale.ts says the same numbers to the
+     canvases, and tests/v123-type-roles.test.mjs holds the two equal. */
   :root {
     --k-fs-step: 0px;
-    --k-t-caption: 10px;
-    --k-lh-caption: 14px;
-    --k-t-read: calc(11px + var(--k-fs-step));
-    --k-lh-read: calc(16px + var(--k-fs-step));
-    --k-t-value: calc(12px + var(--k-fs-step));
+    /* how much of the desk the veil of a dialog takes away, in every look */
+    --k-veil: 0.6;
+    --k-t-caption: calc(12px + var(--k-fs-step));
+    --k-lh-caption: calc(16px + var(--k-fs-step));
+    --k-t-read: calc(12px + var(--k-fs-step));
+    --k-lh-read: calc(17px + var(--k-fs-step));
+    --k-t-value: calc(13px + var(--k-fs-step));
     --k-lh-value: calc(18px + var(--k-fs-step));
-    --k-t-title: calc(13px + var(--k-fs-step));
-    --k-lh-title: calc(18px + var(--k-fs-step));
-    --k-t-hero-sm: calc(15px + var(--k-fs-step));
-    --k-lh-hero-sm: calc(20px + var(--k-fs-step));
+    --k-t-title: calc(14px + var(--k-fs-step));
+    --k-lh-title: calc(20px + var(--k-fs-step));
+    --k-t-hero-sm: calc(16px + var(--k-fs-step));
+    --k-lh-hero-sm: calc(22px + var(--k-fs-step));
     --k-t-hero: calc(20px + var(--k-fs-step));
     --k-lh-hero: calc(26px + var(--k-fs-step));
   }
@@ -41,22 +44,38 @@
     --th-py: 4px;
     --panel-hd-min: 26px;
   }
+  :root[data-density="large"] {
+    --row-ladder: 23px;
+    --row-tape: 19px;
+    --td-py: 6px;
+    --th-py: 8px;
+    --panel-hd-min: 38px;
+  }
   /* The control scale: one height for each size of control, applied as a min-height by .btn, .field, .seg-group, .chip-act and .ws-btn (and Select, which is a .field), their
      size variants -sm and -row, never by an h-* or a py-* at the call site. --ctl-h is the control of a row of a form or a bar, --ctl-h-sm the control of a dense bar, a
      table head or a panel (and the least a click may land on: WCAG 2.2 target size, 24 px), --ctl-h-row the control inside the row of a named dense table. Compact density
-     takes the normal control from 32 to 30 (the segments of a segmented control are 6 px short of their group, so 30 keeps every segment at 24); the small and the row
+     takes the normal control from 28 to 26 (the frame of a segmented control is drawn inside it and its padding goes from 2 to 1, so every segment stays at 24); the small and the row
      control do not move: below 24 px nothing is a click target, and the rows of a table already have the density's own height. src/density.ts says the same numbers;
      tests/v123-control-classes.test.mjs and tests/v123-control-scale.test.mjs hold the scale. */
   :root,
   :root[data-density="comfortable"] {
-    --ctl-h: 32px;
+    --ctl-h: 28px;
+    --ctl-h-lg: 36px;
     --ctl-h-sm: 24px;
     --ctl-h-row: 20px;
   }
   :root[data-density="compact"] {
-    --ctl-h: 30px;
+    --ctl-h: 26px;
+    --ctl-h-lg: 34px;
     --ctl-h-sm: 24px;
     --ctl-h-row: 20px;
+    --seg-pad: 1px;
+  }
+  :root[data-density="large"] {
+    --ctl-h: 32px;
+    --ctl-h-lg: 40px;
+    --ctl-h-sm: 26px;
+    --ctl-h-row: 22px;
   }
   html,
   body,
@@ -120,25 +139,29 @@
   }
 }
 
+:root[data-scheme="light"] {
+  color-scheme: light;
+}
+
 @layer components {
   /* A module of the desk: a surface card on the canvas, with a light header. */
   .panel {
-    @apply rounded-card border border-line bg-ink-850;
+    @apply rounded-card border border-frame bg-ink-850;
   }
   .panel-hd {
-    @apply flex shrink-0 items-center gap-2 rounded-t-[5px] border-b border-line bg-ink-800 px-3;
+    @apply flex shrink-0 items-center gap-2 rounded-t-[9px] border-b border-line bg-elevated px-3;
     min-height: var(--panel-hd-min, 32px);
   }
   .panel-title {
-    @apply whitespace-nowrap font-sans text-read font-semibold uppercase tracking-[0.08em] text-fg;
+    @apply whitespace-nowrap font-sans text-value font-semibold text-fg;
   }
   .label {
-    @apply font-sans text-caption font-medium uppercase tracking-[0.1em] text-fg-dim;
+    @apply font-sans text-caption font-medium text-fg-dim;
   }
   /* data (prices, sizes, bps, timers, tickers, PnL): monospace, tabular figures */
   .num {
     @apply font-mono tabular-nums;
-    font-variant-numeric: tabular-nums slashed-zero;
+    font-variant-numeric: tabular-nums;
   }
   /* a field: the input surface, a step darker than its card, with the stronger border; the one that has the focus wears the accent ring */
   .field {
@@ -155,7 +178,7 @@
     padding-block: 6px;
   }
   .field:hover {
-    @apply border-ink-600;
+    @apply border-ink-550;
   }
   .field:focus {
     @apply border-accent;
@@ -166,21 +189,46 @@
     @apply flex w-full items-center rounded-ctl border border-line-strong bg-input;
   }
   .field-box:hover {
-    @apply border-ink-600;
+    @apply border-ink-550;
   }
   .field-box:focus-within {
     @apply border-accent;
     box-shadow: 0 0 0 2px rgba(var(--k-accent), 0.22);
   }
+  /* reached with the pointer, or focused by a window that opened from a click: the frame of a panel in focus, not the white one (src/inputMode.ts) */
+  :root[data-by="pointer"] :is(.field:focus, .field-box:focus-within) {
+    @apply border-frame-focus;
+    box-shadow: 0 0 0 2px rgba(var(--k-frame-focus), 0.3);
+  }
+  /* the row of a price or a size in a ticket: a press anywhere on it is a press on its number (src/wholeNumber.ts), so all of it has the cursor of a text,
+     and its frame says more than that of a small field: it lights up under the pointer and stands out while the number is typed */
+  .field-row {
+    cursor: text;
+  }
+  .field-row:hover {
+    @apply border-frame-focus;
+  }
+  .field-row:focus-within,
+  :root[data-by="pointer"] .field-row:focus-within {
+    @apply border-fg-dim;
+    box-shadow: 0 0 0 2px rgba(var(--k-frame-focus), 0.5);
+  }
+  :root:not([data-classic-desk]) label[data-field]:has(input[data-whole-number]:not(:disabled)) {
+    cursor: text;
+  }
   /* The height of a button is its size class, never its padding: .btn is the control of a row of a form or a bar (--ctl-h), .btn-sm the control of a dense
      bar or a panel (--ctl-h-sm), .btn-row the control inside the row of a named dense table (--ctl-h-row). A square icon button adds .btn-icon (its width is its height). */
   .btn {
-    @apply inline-flex select-none items-center justify-center gap-1.5 rounded-ctl border border-line bg-ink-800 px-3 font-sans text-read font-semibold uppercase tracking-[0.06em] text-fg;
+    @apply inline-flex select-none items-center justify-center gap-1.5 rounded-ctl border border-ink-600 bg-ctl px-3 font-sans text-read font-medium text-fg;
     min-height: var(--ctl-h);
   }
   .btn-sm {
     @apply px-2;
     min-height: var(--ctl-h-sm);
+  }
+  /* the one large button of a page that has a single thing to press (Automation's Confirm, Add rule, Test on history) */
+  .btn-lg {
+    min-height: var(--ctl-h-lg);
   }
   .btn-row {
     @apply px-1.5;
@@ -197,14 +245,17 @@
     width: var(--ctl-h-row);
   }
   .btn:hover:not(:disabled):not([data-busy]) {
-    @apply border-ink-600 bg-ink-750;
+    @apply border-ink-550 bg-ink-650;
   }
   .btn:active:not(:disabled):not([data-busy]) {
     @apply border-ink-600 bg-ink-950;
     transform: translateY(1px);
   }
-  .btn:disabled {
-    @apply cursor-not-allowed opacity-40;
+  /* what cannot be pressed is a flat, pale surface, the same whatever the button is when it can: never a see-through copy of its colour */
+  .btn:is(:disabled, [aria-disabled="true"]):not([data-busy], #_),
+  .btn:is(:disabled, [aria-disabled="true"]):not([data-busy], #_):is(:hover, :active) {
+    @apply cursor-not-allowed border-line bg-ink-750 text-fg-faint;
+    transform: none;
   }
   /* an action on its way is held (aria-disabled, never `disabled`: that would take the keyboard from it) and is not the disabled look: full strength, the progress cursor and a slow pulse;
      it takes no hover and no press (the `:not([data-busy])` of the rules above and below), so it never looks like a button that answers */
@@ -224,14 +275,14 @@
   :is([data-task-list], [data-pos-quick], [data-close-shares-idle], [data-position-slot]) .seg {
     padding-block: 0.25rem;
   }
+  /* a red word on the surface of a button is the lighter red: the palette's own reads at 4.0:1 there */
+  .btn.text-ask,
+  .btn.hover\:text-ask:hover {
+    @apply text-ask-soft;
+  }
   /* the one primary action of a screen: the only lime button */
   .btn-lime {
-    @apply border-lime bg-lime text-ink-950;
-  }
-  /* a primary that cannot be pressed is not a dimmed lime (an olive reads as another colour): it is the flat disabled button every disabled button is */
-  .btn-lime:disabled:not([data-busy]),
-  .btn-lime[aria-disabled="true"]:not([data-busy]) {
-    @apply border-line bg-ink-800 text-fg;
+    @apply border-lime bg-lime font-semibold text-ink-950;
   }
   .btn-lime:hover:not(:disabled):not([data-busy]) {
     @apply border-lime-hover bg-lime-hover;
@@ -241,10 +292,18 @@
   }
   /* an emphasized secondary action: graphite and white, never a color */
   .btn-strong {
-    @apply border-ink-600 bg-ink-700 text-fg-strong;
+    @apply border-ink-550 bg-ink-650 text-fg-strong;
   }
   .btn-strong:hover:not(:disabled):not([data-busy]) {
-    @apply border-ink-550 bg-ink-650;
+    @apply border-ink-500 bg-ink-600;
+  }
+  /* the pair at the right of the desk's bar: Cancel all is a button like the others, Flatten all is words on a tint of its red. Pressed once (the
+     question), held or on its way it is the solid red of every other red button. A theme whose colours would not read here gets the solid pair (data-kill-safe). */
+  .btn-kill-quiet {
+    @apply border-ink-600 bg-ctl text-fg-strong;
+  }
+  .btn-kill-quiet:hover:not(:disabled):not([data-busy]) {
+    @apply border-ink-550 bg-ink-650 text-fg-strong;
   }
   /* the order ticket's one action: the solid colour of its side, never the lime. Buy is dark ink on emerald, Sell is white on red. */
   .btn-buy {
@@ -264,6 +323,23 @@
   }
   .btn-sell:active:not(:disabled):not([data-busy]) {
     @apply border-sell-press bg-sell-press;
+  }
+  :root:not([data-kill-safe]) .btn-kill-tint:not(.pulse, [data-holding], [data-busy], :disabled) {
+    @apply border-ask/40 text-ask-soft;
+    background-color: rgba(var(--k-ask), 0.14);
+  }
+  :root:not([data-kill-safe]) .btn-kill-tint:not(.pulse, [data-holding], [data-busy], :disabled):hover {
+    background-color: rgba(var(--k-ask), 0.24);
+  }
+  /* the side of a sale (the ticket's SELL): the red buttons' colours unless a theme gives a sale its own (KERF Night); FLATTEN ALL stays .btn-sell */
+  .btn-side-sell {
+    @apply border-side-sell-fill bg-side-sell-fill text-side-sell-ink;
+  }
+  .btn-side-sell:hover:not(:disabled):not([data-busy]) {
+    @apply border-side-sell-hover bg-side-sell-hover;
+  }
+  .btn-side-sell:active:not(:disabled):not([data-busy]) {
+    @apply border-side-sell-press bg-side-sell-press;
   }
   /* market direction only */
   .btn-bid {
@@ -292,40 +368,43 @@
   .field-bad:hover {
     @apply border-ask/70;
   }
+  /* the quiet button (a cross, an icon, a word at the end of a row): the same surface, its word a step quieter */
   .btn-ghost {
-    @apply border-transparent bg-transparent text-fg-dim;
+    @apply text-fg-dim;
   }
   .btn-ghost:hover:not(:disabled):not([data-busy]) {
-    @apply border-transparent bg-ink-800 text-fg;
+    @apply text-fg;
   }
   .chip {
-    @apply inline-flex items-center gap-1 rounded-[3px] border px-1.5 py-px font-sans text-caption font-semibold uppercase tracking-[0.06em];
+    @apply inline-flex items-center gap-1 rounded-[5px] border px-1.5 py-px font-sans text-caption font-medium;
   }
   /* a chip that is pressed (a filter, a link colour): a tag is a label and has no height of its own, a chip that is clicked is a small control */
   .chip-act {
-    @apply cursor-pointer;
+    @apply cursor-pointer border-ink-600 bg-ctl;
     min-height: var(--ctl-h-sm);
   }
   /*
-   * A switch, one look for every switch of the app (v1.2.0). ON: the knob at the right of a bright track in the KERF lime, the accent, with
-   * a dark knob. OFF: the knob at the left of a dark track, dim. The two tracks differ by more than 15:1, so the state reads at a glance and on
-   * a compressed video, and an ON can never be taken for an OFF. Never emerald or red: those carry market meaning only.
+   * A switch, one look for every switch of the app (v1.2.0). ON: a white knob at the right of a green track. OFF: a grey knob at the left
+   * of a dark track with a line. The place of the knob, the colour and the brightness all say it, so an ON is never taken for an OFF.
    */
   .sw-on {
-    @apply border-lime bg-lime;
+    @apply border-bid bg-bid;
   }
   .sw-off {
-    @apply border-ink-600 bg-ink-950;
+    @apply border-ink-550 bg-input;
   }
   .sw-knob-on {
-    @apply bg-ink-950;
+    @apply bg-sell-ink;
   }
   .sw-knob-off {
-    @apply bg-fg-faint;
+    @apply bg-neutral;
   }
-  /* Neutral segmented control: graphite off, a light slate pill with white text on. */
+  /* Neutral segmented control: a dark track with a line, the chosen one a raised pill with white text. */
   .seg-group {
-    @apply inline-grid gap-0.5 rounded-ctl border border-line bg-ink-900 p-0.5;
+    /* the frame is drawn inside the box, not beside it: at 28 px the segments are 24 */
+    @apply inline-grid gap-0.5 rounded-ctl bg-input;
+    padding: var(--seg-pad, 2px);
+    box-shadow: inset 0 0 0 1px rgb(var(--k-frame));
     min-height: var(--ctl-h);
   }
   /* The click target of something that is not a button of the scale: a text that opens a fold, a link, a star, a dot. The same two heights, as a minimum; where the thing sits in
@@ -374,10 +453,10 @@
   }
   /* the small group: no padding (its frame is drawn inside it), so each segment is the whole 24 px of the group and a click lands on it */
   .seg-group-sm {
-    /* no border at all, not a transparent one: the 1 px of it stood round the segments and left each of them 22 px high in a group of 24 (the frame is drawn inside, below) */
+    /* no border at all, not a transparent one: the 1 px of it stood round the segments and left each of them 22 px high in a group of 24 */
     @apply gap-0 border-0 p-0;
+    box-shadow: 0 0 0 1px rgb(var(--k-frame));
     min-height: var(--ctl-h-sm);
-    box-shadow: inset 0 0 0 1px rgb(var(--k-line));
   }
   /* the same capsule with equal columns, whatever the words in them: the ticket's Order type, side and size mode */
   .seg-even {
@@ -389,23 +468,23 @@
     font-size: calc(var(--k-t-caption) * var(--k-fs, 1) * var(--seg-fit, 1));
   }
   .seg {
-    @apply whitespace-nowrap rounded-[3px] border border-transparent px-2 font-sans text-caption font-semibold uppercase tracking-[0.06em] text-fg-dim;
+    @apply whitespace-nowrap rounded-[5px] border border-transparent px-2 font-sans text-caption font-medium text-fg-dim;
   }
   .seg:hover {
     @apply text-fg;
   }
   .seg-on,
   .seg-on:hover {
-    @apply border-seg-on-line bg-seg-on text-fg-strong;
+    @apply border-transparent bg-seg-on text-fg-strong;
   }
-  /* the active segment of a primary selector (the ticket's Order type and size mode): the accent, so the choice reads at a glance */
+  /* the active segment of a primary selector (the order type and the size mode of the ticket, Basic and Advanced): lifted, as every chosen segment */
   .seg-accent.seg-on,
   .seg-accent.seg-on:hover {
-    @apply border-accent/70 bg-accent/15 text-fg-strong;
+    @apply border-transparent bg-seg-on text-fg-strong;
   }
   /* secondary tabs (markets, bottom panel): white underline */
   .tab {
-    @apply cursor-pointer select-none border-b-2 border-transparent px-3 py-2 font-sans text-read font-semibold uppercase tracking-[0.08em] text-fg-dim;
+    @apply cursor-pointer select-none border-b-2 border-transparent px-3 py-2 font-sans text-read font-medium text-fg-dim;
     transition: color 120ms ease-out, border-color 120ms ease-out;
   }
   .tab:hover {
@@ -413,7 +492,37 @@
   }
   .tab-on,
   .tab-on:hover {
-    @apply border-accent text-fg-strong;
+    @apply text-fg-strong;
+  }
+  /* v1.3: the one bar of the desk: its mode tabs and the market button */
+  .deskbar-tab {
+    @apply inline-flex cursor-pointer select-none items-center whitespace-nowrap rounded-ctl border border-transparent px-2.5 font-sans text-read font-medium text-fg-dim;
+    min-height: var(--ctl-h-sm);
+    transition: color 120ms ease-out, background-color 120ms ease-out;
+  }
+  .deskbar-tab:hover {
+    @apply text-fg;
+  }
+  /* four modes on a 1366 window: the tabs draw closer below 1440, the words stay whole */
+  @media (max-width: 1439px) {
+    .deskbar-tab {
+      padding-inline: 6px;
+    }
+  }
+  .deskbar-tab-on,
+  .deskbar-tab-on:hover {
+    @apply border-transparent bg-ink-700 text-fg-strong;
+  }
+  .deskbar-market {
+    @apply inline-flex min-w-[132px] shrink cursor-pointer items-center gap-2.5 whitespace-nowrap rounded-ctl border border-ink-600 bg-ctl px-2.5 text-read;
+    min-height: var(--ctl-h-sm);
+  }
+  .deskbar-market:hover {
+    @apply border-ink-550 bg-ink-650;
+  }
+  /* a LIVE desk: a frame of the warning colour around the whole bar, never a quiet edge */
+  .deskbar-live {
+    box-shadow: inset 0 0 0 2px rgb(var(--k-amber));
   }
   /* the four main tabs: the active one carries the lime underline */
   .tab-main-on,
@@ -421,7 +530,7 @@
     @apply border-lime text-fg-strong;
   }
   .th {
-    @apply sticky top-0 z-10 whitespace-nowrap bg-ink-850 px-2 text-left font-sans text-caption font-medium uppercase tracking-[0.1em] text-fg-faint;
+    @apply sticky top-0 z-10 whitespace-nowrap bg-ink-850 px-2 text-left font-sans text-caption font-normal text-fg-faint;
     padding-block: var(--th-py, 6px);
   }
   .td {
@@ -440,52 +549,195 @@
   }
   /* the workspace: a tab of a panel's header, and the small buttons at its end */
   .ws-tab {
-    @apply flex min-w-0 max-w-[220px] shrink cursor-grab select-none items-center gap-1 border-b-2 border-transparent px-2.5 font-sans text-read font-semibold uppercase tracking-[0.08em] text-fg-dim;
+    @apply flex min-w-0 max-w-[220px] shrink cursor-grab select-none items-center gap-1 border-b-2 border-transparent px-2.5 font-sans text-read font-medium text-fg-dim;
   }
   .ws-tab:hover {
     @apply text-fg;
   }
   .ws-tab-on,
   .ws-tab-on:hover {
-    @apply border-accent text-fg-strong;
+    @apply text-fg-strong;
   }
   .ws-btn {
-    @apply inline-flex shrink-0 items-center justify-center self-center rounded-ctl border border-transparent text-fg-dim;
+    @apply inline-flex shrink-0 items-center justify-center self-center rounded-ctl border border-ink-600 bg-ctl text-fg-dim;
     min-height: var(--ctl-h-sm);
     min-width: var(--ctl-h-sm);
   }
   .ws-btn:hover:not(:disabled) {
-    @apply border-ink-600 bg-ink-700 text-fg-strong;
+    @apply border-ink-550 bg-ink-650 text-fg-strong;
   }
   .ws-btn[aria-pressed="true"] {
-    @apply bg-ink-700 text-fg-strong;
+    @apply border-ink-550 bg-ink-650 text-fg-strong;
   }
   .ws-btn:disabled {
-    @apply cursor-not-allowed opacity-40;
+    @apply cursor-not-allowed border-line bg-ink-750 text-fg-faint;
   }
   /*
    * The shared looks of v1.2.1. A dialog: a card over the dimmed page, a header with its name and a close button, a body, and a foot
    * with Cancel on the left of the one main button. An empty state: centred, one line of what is not here and one of what to do next.
    * A settings card: an elevated block with a name, a one-line description and its controls.
    */
-  /* the veil of every dialog (the shared shell, Setup, the wizard): 80 % of the look's scrim token. At 70 % a lime button of the desk behind a dialog still shone beside it */
+  /* the veil of every dialog (the shared shell, Setup, the wizard, the palette): the look's scrim token at the strength of `--k-veil`, so the desk stays in sight behind it */
+  .veil {
+    background-color: rgba(var(--k-scrim), var(--k-veil));
+  }
   .modal-veil {
-    @apply fixed inset-0 flex items-start justify-center overflow-y-auto bg-scrim/80 px-4;
+    @apply veil fixed inset-0 flex items-start justify-center overflow-y-auto px-4;
   }
   .modal {
-    @apply flex max-w-full flex-col rounded-card border border-line-strong bg-panel shadow-[0_24px_64px_rgba(var(--k-shadow),0.65)];
+    @apply flex max-w-full flex-col rounded-[14px] border border-ink-550 bg-panel shadow-[0_24px_64px_rgba(var(--k-shadow),0.65)];
   }
   .modal-hd {
     @apply flex shrink-0 items-center gap-3 border-b border-line px-4 py-3;
   }
   .modal-title {
-    @apply min-w-0 truncate font-sans text-title font-semibold uppercase tracking-[0.12em] text-fg-strong;
+    @apply min-w-0 truncate font-sans text-title font-semibold text-fg-strong;
+  }
+  /* KERF speaking for itself (the first questions, "New to KERF?", "KERF stopped"): the typeface of the name, src/fonts.css. Never in a working panel. */
+  .kerf-says {
+    font-family: Geologica, Inter, "Segoe UI", system-ui, sans-serif;
+    font-weight: 700;
+    letter-spacing: -0.02em;
+  }
+  .modal-sub {
+    @apply mt-0.5 font-sans text-read text-fg-dim;
   }
   .modal-body {
     @apply min-h-0 flex-1 px-4 py-4 text-read leading-relaxed text-fg-dim;
   }
   .modal-ft {
-    @apply flex shrink-0 items-center justify-end gap-2 rounded-b-[5px] border-t border-line bg-ink-800/60 px-4 py-3;
+    @apply flex shrink-0 items-center justify-end gap-2 rounded-b-[13px] border-t border-line px-4 py-3;
+  }
+  /*
+   * What can be pressed looks it (owner, 23.12): the parts of a menu, of Setup and of a dialog, the same everywhere. src/components/Rows.tsx draws them.
+   *   .menu-card            the surface of a menu that opens from a button
+   *   .grp-hd               the heading of a group: its name, a few grey words (`small`), a rule to the right
+   *   .grp                  the frame of a group; its rows are parted by a line
+   *   .grp-row              a row: the tile of an icon, a name with one grey sentence, at the right its control. A row that is a button lights up as a whole
+   *   .grp-on               the group (or the choice) that is on now: green
+   *   .ico                  the tile of an icon, 28 px; `.ico-off` for what is off
+   *   .tile                 one thing to add or to open, with its icon
+   *   .kbd                  a key
+   *   .tag-on               "On now"
+   *   .nav-row, .nav-row-on a section of Setup, the open one filled
+   */
+  .menu-card {
+    @apply rounded-[10px] border border-ink-550 bg-panel p-3 shadow-[0_20px_60px_rgba(var(--k-shadow),0.5)];
+  }
+  .grp-hd {
+    @apply mx-1 mb-[7px] flex items-center gap-2 font-sans text-read font-semibold text-fg-strong;
+  }
+  .grp-hd > small {
+    @apply min-w-0 truncate text-caption font-normal text-fg-faint;
+  }
+  .grp-hd::after {
+    content: "";
+    height: 1px;
+    min-width: 16px;
+    flex: 1;
+    background: rgb(var(--k-line));
+  }
+  .grp-hd-lg {
+    @apply text-value;
+  }
+  * + .grp-hd {
+    margin-top: 20px;
+  }
+  .grp {
+    @apply overflow-hidden rounded-card border border-frame bg-elevated;
+  }
+  .grp-row {
+    @apply flex w-full items-center gap-[11px] px-2.5 py-2 text-left font-sans text-read text-fg;
+    min-height: 44px;
+  }
+  .grp-row + .grp-row {
+    @apply border-t border-line;
+  }
+  :is(button, label, a).grp-row {
+    @apply cursor-pointer;
+  }
+  :is(button, label, a).grp-row:not([aria-disabled="true"]):not(:disabled):hover {
+    @apply bg-ink-750;
+  }
+  .grp-row:is(:disabled, [aria-disabled="true"]) {
+    @apply cursor-not-allowed opacity-50;
+  }
+  .grp-name {
+    @apply block font-medium text-fg-strong;
+  }
+  .grp-hint {
+    @apply block text-caption text-fg-faint;
+  }
+  .grp-on .grp-hint {
+    @apply text-fg-dim;
+  }
+  .ico {
+    @apply grid h-7 w-7 shrink-0 place-items-center rounded-[7px] bg-ctl text-fg-dim;
+  }
+  .ico-off {
+    @apply bg-ink-800 text-fg-faint;
+  }
+  .tile {
+    @apply flex w-full cursor-pointer items-center gap-[9px] rounded-[9px] border border-frame bg-elevated py-1.5 pl-[7px] pr-[9px] text-left font-sans text-read font-medium text-fg;
+  }
+  .tile:hover {
+    @apply border-ink-600 bg-ink-750;
+  }
+  /* after .tile: a tile that is on is green too */
+  .grp-on,
+  .grp-on:hover {
+    border-color: rgb(var(--k-bid));
+    background-color: rgba(var(--k-bid), 0.12);
+  }
+  .earns-ico .ico {
+    @apply text-lime;
+  }
+  .grp > ul > .grp-row + .grp-row {
+    @apply border-t border-line;
+  }
+  .tile .ico {
+    @apply h-[26px] w-[26px];
+  }
+  /* a word in a sentence or at the end of a line that is pressed: a small button that sits on the line of the text */
+  .link-btn {
+    @apply inline-flex cursor-pointer items-center gap-1 whitespace-nowrap rounded-[6px] border border-ink-600 bg-ctl px-1.5 align-baseline font-sans text-read font-medium text-fg;
+    min-height: var(--ctl-h-sm);
+    margin-block: -3px;
+  }
+  /* among the words of a paragraph it has the whole of its height: carried to the next line, its edge would lie on the words of the line above */
+  p:not(.flex) > .link-btn,
+  [data-wizard-address-line] > .link-btn {
+    margin-block: 1px;
+  }
+  .link-btn:hover:not(:disabled) {
+    @apply border-ink-550 bg-ink-650 text-fg-strong;
+  }
+  .link-btn:disabled {
+    @apply cursor-not-allowed border-line bg-ink-750 text-fg-faint;
+  }
+  .kbd {
+    @apply inline-block whitespace-nowrap rounded-[5px] border border-b-2 border-ink-550 px-1.5 py-px font-sans text-caption font-medium text-fg;
+  }
+  .tag-on {
+    @apply shrink-0 whitespace-nowrap rounded-full bg-bid/15 px-2.5 py-0.5 font-sans text-caption font-semibold text-bid;
+  }
+  .nav-row {
+    @apply flex w-full cursor-pointer items-center gap-[11px] rounded-[10px] border border-transparent px-2.5 py-2 text-left font-sans text-read text-fg;
+  }
+  .nav-row:hover {
+    @apply bg-ink-800;
+  }
+  .nav-row-on,
+  .nav-row-on:hover {
+    background: rgb(var(--k-seg-on));
+  }
+  .nav-row-on .ico {
+    @apply bg-lime text-ink-950;
+  }
+  /* pale words on a filled row are one step lighter: 4.5:1 on the fill too (Setup's open section, a large print of the tape) */
+  .nav-row-on .text-fg-faint,
+  [data-tape-row][class*="bg-ink-700"] .text-fg-faint {
+    @apply text-fg-dim;
   }
   .empty-state {
     @apply flex h-full min-h-[88px] w-full flex-col items-center justify-center gap-1 px-6 py-5 text-center;
@@ -497,32 +749,34 @@
     @apply max-w-[52ch] font-sans text-read leading-relaxed text-fg-dim;
   }
   .set-card {
-    @apply rounded-card border border-line-strong bg-elevated;
+    @apply rounded-card border border-frame bg-elevated;
+  }
+  /* a setting as a row: the name and one sentence, its control, the buttons of what is folded; what it is set with and what they open lie under, across it */
+  .set-row {
+    @apply flex flex-wrap items-center gap-x-2.5 px-3.5 py-3;
+  }
+  /* the buttons at the right of a row are one height, whatever row it is */
+  .set-row > div:not(.order-5) > .btn-sm {
+    min-height: var(--ctl-h);
+  }
+  .grp .set-card {
+    @apply rounded-none border-0 bg-transparent;
+  }
+  /* `.grp-rows`: a part of a group that brings several rows of its own */
+  :is(.grp, .grp-rows) > :not(:first-child) {
+    border-top: 1px solid rgb(var(--k-line));
   }
   .set-card-hd {
     @apply flex items-start gap-3 border-b border-line px-4 py-3;
   }
   .set-card-title {
-    @apply font-sans text-title font-semibold text-fg-strong;
+    @apply font-sans text-value font-semibold text-fg-strong;
   }
   .set-card-hint {
-    @apply mt-0.5 font-sans text-read text-fg-dim;
-  }
-  /* the stripe of a card or a banner that says what kind it is: accent (information), amber (caution), ask (danger), bid (all is well) */
-  .stripe-accent {
-    box-shadow: inset 3px 0 0 rgb(var(--k-accent));
-  }
-  .stripe-amber {
-    box-shadow: inset 3px 0 0 rgb(var(--k-amber));
-  }
-  .stripe-ask {
-    box-shadow: inset 3px 0 0 rgb(var(--k-ask));
-  }
-  .stripe-bid {
-    box-shadow: inset 3px 0 0 rgb(var(--k-bid));
+    @apply mt-0.5 font-sans text-read text-fg-faint;
   }
   /* a banner under the header that asks for attention: amber, with room for an icon, one sentence and one button. 4 px above and below (the graphite note's too): a
-     banner with its 24 px button is 33 px and a sentence alone 25, so two banners at once leave the classic page the 602 px its parts need at 1280x720 (at 6 px each
+     banner with its 24 px button is 33 px and a sentence alone 26, so two banners at once leave the classic page the 602 px its parts need at 1280x720 (at 6 px each
      the view-only banner and FLATTEN ALL unverified together took it 2 px short and the page scrolled) */
   .banner-warn {
     @apply flex shrink-0 flex-wrap items-center justify-center gap-x-3 gap-y-1 border-b border-amber/60 bg-warn-bg px-3 py-1 font-sans text-read font-medium text-warn-ink;
@@ -552,6 +806,28 @@
   --k-form-fade: 8px;
   -webkit-mask-image: linear-gradient(to bottom, rgb(var(--k-mask)) calc(100% - var(--k-form-fade)), transparent);
   mask-image: linear-gradient(to bottom, rgb(var(--k-mask)) calc(100% - var(--k-form-fade)), transparent);
+}
+
+/* a window of a 720 px laptop: with a task or a position on the ticket the row of Passive / Normal / Urgent had no room and was scrolled out of the form. The two switches
+   share a line while the stop is off (a stop that is on has its fields and takes the line whole), and the figures under the button stand closer. */
+@media (max-height: 760px) {
+  [data-ticket-form] div:has(> [data-ticket-stop="off"]):has(> [data-ticket-reduce-only]) {
+    display: grid;
+    grid-template-columns: 1fr 1fr;
+    column-gap: 24px;
+  }
+  [data-ticket-form] div:has(> [data-ticket-stop="off"]):has(> [data-ticket-reduce-only]) > :not([data-ticket-stop]):not([data-ticket-reduce-only]) {
+    grid-column: 1 / -1;
+  }
+  [data-ticket-form][data-ticket-stacked=""] > :not([hidden]) ~ :not([hidden]) {
+    margin-top: 6px;
+  }
+  [data-ticket-foot] .min-h-6 {
+    min-height: 21px;
+  }
+  [data-ticket-below] {
+    padding-top: 2px;
+  }
 }
 
 /* a frame so short that the form beside the foot has less than shows its Size field: the line under the button that only says where the order goes gives its room back (the
@@ -624,6 +900,27 @@ body.ws-resizing-y {
   }
 }
 
+/* The form of Pairs and of the HIP-3 Guard beside what it shows: in a panel too narrow for both
+   they go one under the other and the panel scrolls, so the right one is never cut. */
+.split-box {
+  container: split / inline-size;
+}
+@container split (max-width: 639px) {
+  .split {
+    height: auto;
+    flex-direction: column;
+  }
+  .split > * {
+    width: 100%;
+    flex: none;
+  }
+  /* the Radar's headlines, and the carry card under them with a height of its own */
+  .radar-head {
+    grid-template-columns: minmax(0, 1fr);
+    grid-template-rows: auto 164px;
+  }
+}
+
 /* a control of Setup that the search (or the palette) took the user to: a ring that fades */
 .setup-hit {
   animation: setup-hit 1.8s ease-out;
@@ -673,13 +970,13 @@ body.ws-resizing-y {
   background-color: rgba(var(--k-bid), var(--k-vol-bar, 0.45));
 }
 .dom-vol-sell {
-  background-color: rgba(var(--k-ask), var(--k-vol-bar, 0.45));
+  background-color: rgba(var(--k-side-sell), var(--k-vol-bar, 0.45));
 }
 .dom-depth-bid {
   background-color: rgba(var(--k-bid), var(--k-depth-bar, 0.25));
 }
 .dom-depth-ask {
-  background-color: rgba(var(--k-ask), var(--k-depth-bar, 0.25));
+  background-color: rgba(var(--k-side-sell), var(--k-depth-bar, 0.25));
 }
 /* toasts fade in a few px below their place (the lane is at the top centre; the host keeps KEEPOUT_GAP clear of every zone, more than this moves) */
 @keyframes toast-in {
@@ -694,6 +991,22 @@ body.ws-resizing-y {
 }
 .toast-in {
   animation: toast-in 160ms ease-out;
+}
+/* the proposal the keys act on comes in with a ring that fades: the one that takes the place of another is seen to be another (READ_MS of proposals.ts) */
+@keyframes proposal-in {
+  from {
+    outline-color: rgb(var(--k-accent));
+  }
+  to {
+    outline-color: transparent;
+  }
+}
+.proposal-in {
+  outline: 2px solid transparent;
+  outline-offset: 1px;
+  animation:
+    toast-in 160ms ease-out,
+    proposal-in 900ms ease-out;
 }
 @keyframes pop-in {
   from {
@@ -784,6 +1097,13 @@ body.ws-resizing-y {
  * form is a `fit-long-N` and a `fit-short-N` side by side. Nothing that carries a value goes before
  * its label has been shortened.
  */
+/* a part with a short form shows its long one until the level that shortens it has come (the desk bar's levels are further down) */
+.deskbar .fit-short-1,
+.deskbar .fit-short-2,
+.deskbar .fit-short-3,
+.deskbar .fit-short-4,
+.deskbar .fit-short-5,
+.deskbar .fit-short-6,
 .hdr .fit-short-1,
 .hdr .fit-short-2,
 .hdr .fit-short-3,
@@ -847,6 +1167,206 @@ body.ws-resizing-y {
   padding-left: 4px;
   padding-right: 4px;
 }
+/*
+ * The desk bar of 1.3 (DeskBar.tsx) takes the same levels, five of them (fit-1 .. fit-5, DESK_FIT_MAX in src/headerFit.ts), and they squeeze only what is right of
+ * the modes; the market's move and caret are Tailwind variants in DeskBar.tsx. 1: the chips use their short words; 2: the account is a short name; 3: an agent that
+ * needs a hand is a sign, the market's caret goes and the bar is drawn as close as it goes; 4: the day's result goes; 5: the kill switches are as narrow as their words, the search and Desk Health are in the menu alone, the mode says no network. Then the last chips
+ * leave the bar (they are in Desk Health). The mode, CANCEL ALL, FLATTEN ALL, Tilt Guard, SHARE MODE and the menu at the end are never
+ * a step-back.
+ * The left of the bar (the mark, the wordmark, the four modes) and the bar's padding are the window's width's alone, never a level's (owner 21.12): the Trading screen
+ * has more in its bar than the others (the layout menu, the market), and a level that it reached and the others did not moved the modes at every press on one.
+ * At one width the left is the same to the pixel on every mode; the wordmark is there from 1600 px, the modes draw closer below 1600 and again below 1440.
+ */
+.deskbar {
+  padding-inline: 16px;
+}
+.deskbar-left {
+  column-gap: 16px;
+}
+/* the search of the bar: a button drawn as the field it opens; its sign alone up to 1280 px and in a bar that is short of room */
+.deskbar-search {
+  display: inline-flex;
+  flex-shrink: 0;
+  align-items: center;
+  gap: 8px;
+  width: 216px;
+  height: var(--ctl-h);
+  padding-inline: 9px 5px;
+  border: 1px solid rgb(var(--k-line-strong));
+  border-radius: var(--k-radius-control, 7px);
+  background: rgb(var(--k-input));
+  color: rgb(var(--k-fg-faint));
+  font-size: calc(var(--k-t-value) * var(--k-fs, 1));
+  text-align: left;
+  cursor: pointer;
+}
+.deskbar-search > :nth-child(2) {
+  flex: 1;
+}
+.deskbar-search:hover {
+  border-color: rgb(var(--k-ink-550));
+  color: rgb(var(--k-fg-dim));
+}
+@media (max-width: 1280px) {
+  .deskbar-search {
+    width: var(--ctl-h);
+    justify-content: center;
+    padding: 0;
+    border-color: rgb(var(--k-ink-600));
+    background: rgb(var(--k-ctl));
+    color: rgb(var(--k-fg-dim));
+  }
+  .deskbar-search-word {
+    display: none;
+  }
+}
+.deskbar:is(.fit-1, .fit-2, .fit-3) .deskbar-search {
+  width: var(--ctl-h);
+  justify-content: center;
+  padding: 0;
+  border-color: rgb(var(--k-ink-600));
+  background: rgb(var(--k-ctl));
+  color: rgb(var(--k-fg-dim));
+}
+.deskbar:is(.fit-1, .fit-2, .fit-3) .deskbar-search-word {
+  display: none;
+}
+/* the mode that is open: a lime line on the bar's own line */
+/* the line under the section and the tab that are open: its right end is cut at the slant of the mark. Nowhere else (owner, 23.12) */
+.deskbar-mode,
+.tab,
+.ws-tab {
+  position: relative;
+}
+:is(.deskbar-mode-on, .tab-on, .ws-tab-on)::after {
+  content: "";
+  position: absolute;
+  inset-inline: 0;
+  bottom: 0;
+  height: 3px;
+  background: rgb(var(--k-lime));
+  clip-path: polygon(0 0, 100% 0, calc(100% - 2px) 100%, 0 100%);
+  pointer-events: none;
+}
+:is(.tab-on, .ws-tab-on)::after {
+  bottom: -2px;
+}
+/* no prices or no link: one strip under the header, and the figures of the panels in grey (what can be pressed keeps its look: the exits stay as they are) */
+.link-strip {
+  display: flex;
+  flex-shrink: 0;
+  align-items: center;
+  gap: 10px;
+  height: calc(32px + var(--k-fs-step));
+  padding: 0 12px;
+  overflow: hidden;
+  border-bottom: 1px solid rgb(var(--k-amber) / 0.45);
+  background: rgb(var(--k-warn-bg));
+  @apply text-read;
+  white-space: nowrap;
+}
+[data-prices-old] :is([data-ws-body-kind], [data-desk-drawer]) :is(.num, .text-bid, .text-ask):not(button, button *, input, [role="tab"] *) {
+  color: rgb(var(--k-fg-faint));
+}
+/* the market of Trading over its panels: a panel one line high, 6 px from the bar and level with the panels under it */
+.market-strip {
+  display: flex;
+  flex-shrink: 0;
+  align-items: center;
+  gap: 12px;
+  height: calc(44px + var(--k-fs-step) * 2);
+  margin: 6px 6px 0;
+  padding: 0 7px 0 4px;
+  border: 1px solid rgb(var(--k-frame));
+  border-radius: var(--k-radius-card, 10px);
+  background: rgb(var(--k-panel));
+}
+.deskbar-mode {
+  padding-inline: 11px;
+}
+@media (max-width: 1599px) {
+  .deskbar {
+    padding-inline: 12px;
+  }
+  .deskbar-left {
+    column-gap: 12px;
+  }
+  .deskbar-mode {
+    padding-inline: 8px;
+  }
+  .deskbar-wordmark {
+    display: none;
+  }
+}
+@media (max-width: 1439px) {
+  .deskbar-left {
+    column-gap: 10px;
+  }
+  .deskbar-mode {
+    padding-inline: 6px;
+  }
+}
+/* a tab whose open state is bolder keeps the width of its bold words whether open or not (TabLabel.tsx): the hidden copy under the words sets it */
+.tab-label {
+  display: inline-flex;
+  flex-direction: column;
+  align-items: center;
+}
+.tab-label::after {
+  content: attr(data-label);
+  font-weight: 600;
+  height: 0;
+  overflow: hidden;
+  visibility: hidden;
+  pointer-events: none;
+  user-select: none;
+}
+.deskbar.fit-1 .fit-long-1,
+.deskbar.fit-2 .fit-long-2,
+.deskbar.fit-2 .fit-gone-2,
+.deskbar.fit-3 .fit-long-3 {
+  display: none !important;
+}
+.deskbar.fit-1 .fit-short-1,
+.deskbar.fit-2 .fit-short-2,
+.deskbar.fit-3 .fit-short-3 {
+  display: inline;
+}
+header.deskbar.fit-3 {
+  column-gap: 6px;
+}
+/* a window under 870 px: the day's result goes, then the kill switches lose their spare width, never their words */
+.deskbar.fit-4 [data-desk-day] {
+  display: none;
+}
+.deskbar.fit-5 [data-kill-switches] button {
+  min-width: 0;
+  padding-inline: 7px;
+}
+/* the last level: what the menu at the end and the tooltips say too. An alarm keeps the button of Desk Health. The search and Desk Health are rows of the menu, the network and the whole name are in the tooltips */
+.deskbar.fit-5 :is(.deskbar-search, [data-desk-health]:not(:has([data-tone="alarm"])), [data-mode-network]) {
+  display: none;
+}
+/* and still too narrow (800 to 900 px at text 14 and 15): Setup is a row of the menu at the end, its button there goes; Cancel all, Flatten all and the menu never do */
+header.deskbar.fit-last {
+  column-gap: 4px;
+}
+.deskbar.fit-last [data-setup-gear] {
+  display: none;
+}
+@media (max-width: 959px) {
+  .deskbar.fit-5 [data-hdr-account] .fit-short-2 {
+    max-width: 44px;
+  }
+}
+@media (max-width: 859px) {
+  .deskbar [data-desk-brand] {
+    display: none;
+  }
+  .deskbar .deskbar-mode {
+    padding-inline: 3px;
+  }
+}
 /* frozen market data: the book stays readable but cannot be mistaken for live */
 .stale-veil {
   background: repeating-linear-gradient(-45deg, rgba(var(--k-hazard), 0.07) 0 8px, transparent 8px 16px), rgba(var(--k-input), 0.55);
@@ -894,6 +1414,10 @@ body:has([data-chart-menu]) [data-chart-hint] {
 /* the position's slot of the order book card: its own width, whatever its contents */
 .close-slot {
   container: close / inline-size;
+}
+/* a row of its line is 16 px with and without a position: the slot keeps its height when one opens or closes */
+.close-slot > :first-child {
+  line-height: 16px;
 }
 /* the small "copied" tick a price leaves beside the pointer while 1-click is locked */
 .copied-tick {
@@ -956,25 +1480,21 @@ body:has([data-chart-menu]) [data-chart-hint] {
   .main-tab {
     padding-left: 8px;
     padding-right: 8px;
-    letter-spacing: 0.05em;
   }
 }
 /* and when the words of the font in use are still wider than the strip (src/fitStrip.ts measures it and sets data-tight): a little tighter, a level at a time */
 .main-tabs[data-tight="1"] .main-tab {
   padding-left: 6px;
   padding-right: 6px;
-  letter-spacing: 0.03em;
 }
 .main-tabs[data-tight="2"] .main-tab {
   padding-left: 4px;
   padding-right: 4px;
-  letter-spacing: 0.02em;
 }
 /* the last level, for a strip with every count badge on in the narrowest window (1280 px, Labs on) that level 2 leaves a pixel or two short */
 .main-tabs[data-tight="3"] .main-tab {
   padding-left: 3px;
   padding-right: 3px;
-  letter-spacing: 0;
 }
 /* the positions' table in a room a few px short of what it asks for: the cells give up half their side padding before the table becomes cards (BottomPanel.tsx) */
 [data-positions-table][data-dense] .th,
@@ -1031,19 +1551,16 @@ body:has([data-chart-menu]) [data-chart-hint] {
 [data-bottom-tabs][data-tight="1"] .tab {
   padding-left: 6px;
   padding-right: 6px;
-  letter-spacing: 0.04em;
 }
 [data-bottom-tabs][data-tight="2"] .tab {
   padding-left: 4px;
   padding-right: 4px;
-  letter-spacing: 0.03em;
 }
 /* at 1300 px and under the tabs already stand at 4 px (BottomPanel.tsx): the first level must not hand the padding back */
 @media (max-width: 1300px) {
   [data-bottom-tabs][data-tight="1"] .tab {
     padding-left: 4px;
     padding-right: 4px;
-    letter-spacing: 0.035em;
   }
 }
 
@@ -1078,6 +1595,16 @@ html[data-crash] .copied-tick {
 }
 
 /* a toast's close button: its cross is drawn here, not typed, so the card's text (what it reads aloud and what a copy takes) is the message alone */
+.toast-x {
+  display: grid;
+  place-items: center;
+  border: 1px solid rgb(var(--k-ink-600));
+  background: rgb(var(--k-ctl));
+}
+.toast-x:hover {
+  border-color: rgb(var(--k-ink-550));
+  background: rgb(var(--k-ink-650));
+}
 .toast-x::before {
   content: "\00d7";
 }
@@ -1091,6 +1618,14 @@ html[data-crash] .copied-tick {
 .bg-ask\/15 .text-ask,
 .bg-ask\/20 .text-ask {
   color: rgb(var(--k-ask-soft));
+}
+/* a sale's word on the tint of its side: the soft variant (the lighter red by default) */
+.bg-side-sell\/15.text-side-sell,
+.bg-side-sell\/20.text-side-sell,
+.bg-side-sell\/10 .text-side-sell,
+.bg-side-sell\/15 .text-side-sell,
+.bg-side-sell\/20 .text-side-sell {
+  color: rgb(var(--k-side-sell-soft));
 }
 
 /* The MARKETS head's count: a bare number next to its title, "20 markets" where a workspace panel's own bar carries the title. */
@@ -1129,6 +1664,14 @@ html[data-crash] .copied-tick {
    is gone (it was 344, and the row 376); a banner of the control scale is 37 px, and the panel's 208 px gives 58 of them before its floor. */
 [data-classic-main]:has(> [data-bottom-panel="standard"]) > [data-classic-content] {
   min-height: clamp(0px, calc(100vh - 320px), 400px);
+}
+/* v1.3.1: the desk's lines are a pixel or two taller (12 px of text in 16). The classic page keeps the lines it was drawn with: at 1280x720 they add up
+   to what the candles need beside a running task (260 px). */
+[data-classic-main] {
+  --k-lh-caption: calc(14px + var(--k-fs-step));
+  --k-lh-read: calc(16px + var(--k-fs-step));
+  --k-lh-title: calc(18px + var(--k-fs-step));
+  --k-lh-hero-sm: calc(20px + var(--k-fs-step));
 }
 
 /* ---- The theme file (src/theme/apply.ts). It sets the variables and attributes used below on <html>; with none of them set nothing in this block
@@ -1201,6 +1744,18 @@ html[data-crash] .copied-tick {
   -webkit-backdrop-filter: blur(var(--k-panel-blur));
   backdrop-filter: blur(var(--k-panel-blur));
 }
+/* v1.3, the new desk: its panels are not cards (a line of 1 px divides them, the grid's own colour seen through the gap), so what a look gives a
+   card is given to them here. With a picture the grid lets go of its colour, or the picture would be behind a wall, and the line is each panel's own. */
+:root[data-bg] :is([data-workspace-lean], [data-desk-focus-view]) {
+  background-color: transparent;
+}
+:root[data-panel-opacity] :is([data-ws-lean], [data-desk-page-body], [data-desk-pages]) {
+  background-color: rgba(var(--k-panel), var(--k-panel-opacity));
+}
+:root[data-panel-blur] :is([data-ws-lean], [data-desk-page-body]) {
+  -webkit-backdrop-filter: blur(var(--k-panel-blur));
+  backdrop-filter: blur(var(--k-panel-blur));
+}
 
 /* animations off, price flash off */
 :root[data-motion="off"] *,
@@ -1221,11 +1776,12 @@ html[data-crash] .copied-tick {
    desk's own colours (the red of FLATTEN ALL is put back by the theme's plan on every red button: src/theme/apply.ts). tests/v123-theme-apply.test.mjs keeps
    these numbers equal to tokens.css. */
 :root[data-kill-safe] [data-kill-switches] {
-  --k-fg-strong: 255, 255, 255;
-  --k-ink-700: 30, 41, 59;
-  --k-ink-650: 39, 52, 73;
-  --k-ink-600: 51, 65, 85;
-  --k-ink-550: 71, 85, 105;
+  --k-fg-strong: 243, 245, 246;
+  --k-ctl: 39, 43, 48;
+  --k-ink-700: 47, 51, 57;
+  --k-ink-650: 57, 62, 69;
+  --k-ink-600: 78, 84, 92;
+  --k-ink-550: 96, 102, 111;
 }
 
 /*
@@ -1244,7 +1800,7 @@ html[data-crash] .copied-tick {
   outline-offset: -2px;
 }
 /* a solid fill (the lime, buy, sell and amber buttons, a switch that is on) is not drawn over: the near-white ring would sink into it, so the ring stays outside */
-:where(.btn-lime, .btn-buy, .btn-sell, .btn-amber, [role="switch"]):focus-visible {
+:where(.btn-lime, .btn-buy, .btn-sell, .btn-side-sell, .btn-amber, [role="switch"]):focus-visible {
   outline-offset: 1px;
 }
 /* the kill switches: the veil of a dialog is cut open over each button's own box and no wider, so their ring is drawn inside them */
@@ -1254,6 +1810,10 @@ html[data-crash] .copied-tick {
 /* what Tab scrolls into view stops 4 px short of the scroller's edge, so the ring of a control that stays outside (a switch, a solid button) is not cut by it */
 :where(.overflow-auto, .overflow-y-auto, .overflow-x-auto) {
   scroll-padding: 4px;
+}
+/* the ring is for the keyboard: after a press of the pointer (src/inputMode.ts) a window that puts the focus on its first control draws none */
+:where(:root[data-by="pointer"]) :where(*):focus-visible {
+  outline-style: none;
 }
 /* a scroller that has nothing to focus inside is a stop of Tab itself (Chrome): it wears the ring too, inside */
 :where([data-scroll-x], .overflow-auto, .overflow-y-auto, .overflow-x-auto):not([tabindex]):focus-visible {
@@ -1269,4 +1829,231 @@ html[data-crash] .copied-tick {
 [data-pos-controls] .field,
 [data-pos-controls] .chip {
   min-height: var(--ctl-h-sm, 24px);
+}
+
+/* ---- v1.3: the desk of three modes ---- */
+/* a panel of the new desk is its content alone: the cards inside a frame have no box of their own, the 1 px line between the frames is the divider */
+[data-workspace-lean] [data-ws-body] .panel,
+[data-desk-focus-view] .panel {
+  border-width: 0;
+  border-radius: 0;
+  background-color: transparent;
+}
+[data-workspace-lean] [data-ws-body] .panel-hd,
+[data-desk-focus-view] .panel-hd {
+  border-radius: 0;
+}
+/* FLATTEN ALL held down: the button fills from the left for as long as the hold needs, then it confirms by itself */
+.btn[data-holding] {
+  background-image: linear-gradient(to right, rgba(var(--k-fg-strong), 0.3) 50%, transparent 50%);
+  background-size: 200% 100%;
+  background-position: 100% 0;
+  animation: kerf-hold-fill var(--hold-ms, 500ms) linear forwards;
+}
+@keyframes kerf-hold-fill {
+  to {
+    background-position: 0 0;
+  }
+}
+@media (prefers-reduced-motion: no-preference) {
+  .desk-drawer {
+    animation: kerf-drawer-in 140ms ease-out;
+  }
+}
+/* it is uncovered from the right edge, not moved in from beyond it: a box on its way in from outside made the page wider than the window until it stood (v1.3.1). The room at the left is its shadow's */
+@keyframes kerf-drawer-in {
+  from {
+    clip-path: inset(0 0 0 24px);
+    opacity: 0;
+  }
+  to {
+    clip-path: inset(0 0 0 -48px);
+  }
+}
+/* the chart of the new desk: what the bar under the pointer says (OHLC, funding, the studies' legends) and the scale buttons show while the pointer is over the chart */
+[data-workspace-lean] [data-chart-head],
+[data-workspace-lean] [data-chart-scalebar-box],
+[data-desk-focus-view] [data-chart-head],
+[data-desk-focus-view] [data-chart-scalebar-box] {
+  opacity: 0;
+  transition: opacity 120ms ease-out;
+}
+[data-workspace-lean] [data-chart-box]:hover [data-chart-head],
+[data-workspace-lean] [data-chart-box]:hover [data-chart-scalebar-box],
+[data-workspace-lean] [data-chart-box]:focus-within [data-chart-scalebar-box],
+[data-desk-focus-view] [data-chart-box]:hover [data-chart-head],
+[data-desk-focus-view] [data-chart-box]:hover [data-chart-scalebar-box],
+[data-desk-focus-view] [data-chart-box]:focus-within [data-chart-scalebar-box] {
+  opacity: 1;
+}
+
+.bots-glow {
+  border-color: rgb(var(--k-frame-focus));
+}
+
+/* ---- BOTS, on the owner's approved layout of 19.12 (v130/design/bots-*): the layout, fonts, density and movement are the mockup's; every
+   colour is a token of the theme (owner 19.12), so a change of theme repaints the screen. A buy is bid, a sell is side-sell (the ask by
+   default; a theme may set it apart from a loss), a loss is ask, a refusal is amber with its sign and word, the one main action is lime.
+   Inter for words and figures, the figures of one width (src/fonts.css, local). ---- */
+.bv { background: rgb(var(--k-canvas)); color: rgb(var(--k-fg)); font-family: Inter, system-ui, sans-serif; font-size: calc(var(--k-t-title) * var(--k-fs, 1)); }
+.bv .mono { font-family: var(--k-font-numbers, Inter, system-ui, sans-serif); font-variant-numeric: tabular-nums; }
+.bv-ink-lime { color: rgb(var(--k-bid)); } .bv-ink-sky { color: rgb(var(--k-side-sell)); } .bv-ink-red { color: rgb(var(--k-ask)); }
+.bv-ink-amber { color: rgb(var(--k-amber)); } .bv-ink-dim { color: rgb(var(--k-fg-faint)); } .bv-ink-fg { color: rgb(var(--k-fg)); }
+.bv-bg-lime { background: rgb(var(--k-bid)); } .bv-bg-sky { background: rgb(var(--k-side-sell)); } .bv-bg-red { background: rgb(var(--k-ask)); }
+.bv-bg-amber { background: rgb(var(--k-amber)); } .bv-bg-dim { background: rgb(var(--k-fg-faint)); } .bv-bg-fg { background: rgb(var(--k-fg)); }
+.bv-chip { font-size: calc(var(--k-t-value) * var(--k-fs, 1)); padding: 6px 10px; border-radius: 7px; border: 1px solid transparent; color: rgb(var(--k-fg-dim)); background: rgb(var(--k-ink-800)); cursor: pointer; }
+.bv-chip[aria-checked="true"] { background: rgb(var(--k-seg-on)); color: rgb(var(--k-fg-strong)); }
+.bv-chip-red { color: rgb(var(--k-amber)); }
+.bv-btn { background: rgb(var(--k-ctl)); color: rgb(var(--k-fg)); border: 1px solid rgb(var(--k-ink-600)); border-radius: 7px; padding: 7px 12px; font-weight: 500; font-size: calc(var(--k-t-value) * var(--k-fs, 1)); font-family: Inter, sans-serif; cursor: pointer; }
+.bv-btn:hover { background: rgb(var(--k-ink-650)); border-color: rgb(var(--k-ink-550)); }
+.bv-btn:disabled { background: rgb(var(--k-ink-750)); border-color: rgb(var(--k-line)); color: rgb(var(--k-fg-faint)); cursor: not-allowed; }
+.bv-btn-lime { background: rgb(var(--k-lime)); color: rgb(var(--k-canvas)); border: 0; border-radius: 9px; padding: 11px 18px; font-weight: 600; font-size: calc(var(--k-t-title) * var(--k-fs, 1)); font-family: Inter, sans-serif; cursor: pointer; }
+.bv-btn-lime:hover { background: rgb(var(--k-lime-hover)); }
+.bv-btn-lime:disabled { background: rgb(var(--k-ink-750)); color: rgb(var(--k-fg-faint)); cursor: not-allowed; }
+.bv-btn-red { background: rgb(var(--k-ask)); color: rgb(var(--k-fg-strong)); border: 0; font-weight: 600; }
+.bv-tile { background: rgb(var(--k-panel)); border: 1px solid rgb(var(--k-frame)); border-radius: var(--k-radius-card, 10px); padding: 12px 14px; min-width: 0; }
+.bv-label { font-size: calc(var(--k-t-read) * var(--k-fs, 1)); color: rgb(var(--k-fg-faint)); }
+.bv-cap { font-size: calc(var(--k-t-read) * var(--k-fs, 1)); color: rgb(var(--k-fg-faint)); }
+.bv-panel { background: rgb(var(--k-panel)); border: 1px solid rgb(var(--k-frame)); border-radius: var(--k-radius-card, 10px); }
+.bv-flow { background: rgb(var(--k-panel)); border: 1px solid rgb(var(--k-frame)); border-radius: var(--k-radius-card, 10px); padding: 14px 18px 12px; }
+.bv-table { width: 100%; border-collapse: collapse; min-width: 900px; }
+.bv-table th { font-size: calc(var(--k-t-read) * var(--k-fs, 1)); color: rgb(var(--k-fg-faint)); font-weight: 500; text-align: right; padding: 12px 7px; white-space: nowrap; }
+.bv-table td { font-size: calc(var(--k-t-value) * var(--k-fs, 1)); text-align: right; padding: 10px 7px; white-space: nowrap; border-top: 1px solid rgb(var(--k-line)); }
+.bv-table .l { text-align: left; }
+.bv-row { cursor: pointer; } .bv-row:hover { background: rgb(var(--k-ink-800)); }
+.bv-row[aria-selected="true"], .bv-row[aria-selected="true"]:hover { background: rgb(var(--k-seg-on)); }
+.bv-world { background: rgb(var(--k-ink-750)); font-size: calc(var(--k-t-caption) * var(--k-fs, 1)); padding: 2px 7px; border-radius: 5px; border: 1px solid transparent; }
+.bv-world-live { color: rgb(var(--k-lime)); } .bv-world-paper { color: rgb(var(--k-fg-dim)); } .bv-world-replay { color: rgb(var(--k-fg-faint)); }
+.bv-card { background: rgb(var(--k-panel)); border: 1px solid rgb(var(--k-frame)); border-radius: var(--k-radius-card, 10px); padding: 16px 18px; display: flex; flex-direction: column; gap: 14px; min-width: 0; }
+.bv-kv { display: flex; justify-content: space-between; gap: 12px; font-size: calc(var(--k-t-value) * var(--k-fs, 1)); padding: 4px 0; border-top: 1px solid rgb(var(--k-line)); }
+.bv-kv > :first-child { color: rgb(var(--k-fg-faint)); }
+.bv-bar { height: 5px; border-radius: 5px; background: rgb(var(--k-ink-750)); overflow: hidden; flex: 1; }
+.bv-bar > span { display: block; height: 5px; background: rgb(var(--k-fg-dim)); }
+.bv-dot { width: 7px; height: 7px; border-radius: 7px; flex: none; }
+.bv-scroll { scrollbar-color: rgb(var(--k-line-strong)) transparent; scrollbar-width: thin; }
+.bv-tab { background: transparent; border: 0; color: rgb(var(--k-fg-faint)); padding: 8px 2px; font-weight: 500; font-size: calc(var(--k-t-title) * var(--k-fs, 1)); font-family: Inter, sans-serif; cursor: pointer; }
+.bv-tab[aria-selected="true"] { color: rgb(var(--k-fg)); box-shadow: inset 0 -2px 0 rgb(var(--k-lime)); }
+/* the pages of REVIEW and AUTOMATION (owner 20.12): 12 px each side, so 24 px between two labels; faint, fg on hover, the open one strong over a lime bar */
+/* the row of a section's pages (Cost / Journal..., KERF Script / Rules...): a surface as wide as the window, with a line under it */
+.bv.desk-pages-row { background: rgb(var(--k-panel)); border-bottom: 1px solid rgb(var(--k-frame)); }
+.bv-page-tab { padding: 0 12px; color: rgb(var(--k-fg-faint)); transition: color 120ms; }
+.bv-page-tab:hover { color: rgb(var(--k-fg)); }
+.bv-page-tab[aria-selected="true"] { color: rgb(var(--k-fg-strong)); box-shadow: inset 0 -2px 0 rgb(var(--k-lime)); }
+.bv-input { background: rgb(var(--k-input)); border: 1px solid transparent; border-radius: 7px; color: rgb(var(--k-fg)); padding: 10px 12px; font-size: calc(var(--k-t-title) * var(--k-fs, 1)); width: 100%; box-sizing: border-box; }
+.bv-input:focus, .bv-input:focus-within { outline: none; border-color: rgb(var(--k-accent)); }
+.bv-modal { background: rgb(var(--k-panel)); border: 1px solid rgb(var(--k-ink-550)); border-radius: 14px; color: rgb(var(--k-fg)); font-family: Inter, system-ui, sans-serif; }
+/* a dialog of the BOTS screen: its heading as the layout draws it (the desk's dialogs set theirs in capitals) */
+.modal.bv-modal .modal-title { white-space: normal; overflow: visible; }
+.modal.bv-modal .modal-hd { border-color: rgb(var(--k-line)); padding: 14px 20px; }
+.modal.bv-modal .modal-body { padding: 16px 20px; color: rgb(var(--k-fg)); }
+.modal.bv-modal .modal-ft { border-color: rgb(var(--k-line)); background: transparent; padding: 12px 20px; border-radius: 0 0 18px 18px; }
+@keyframes bv-live { 0%, 100% { opacity: 1; } 50% { opacity: 0.35; } }
+/* a row or a tag that comes onto Orders in flight shows in 280 ms (owner 21.12: nothing jumps in) */
+@keyframes bv-enter { from { opacity: 0; } to { opacity: 1; } }
+.bv-enter { animation: bv-enter 280ms ease-out both; }
+.bv[data-motion="off"] .bv-enter { animation: none; }
+/* the empty screen's lane (v130/design/bots-empty): two dots from the bot to Hyperliquid, 3.6 s a pass, 1.8 s apart, by transform */
+.bv-empty-lane { position: relative; width: 520px; height: 64px; max-width: 100%; }
+.bv-empty-dot { position: absolute; left: 0; top: 50%; width: 8px; height: 8px; margin-top: -4px; border-radius: 8px; background: rgb(var(--k-lime)); box-shadow: 0 0 14px rgb(var(--k-lime)); opacity: 0; animation: bv-empty-go 3.6s linear infinite; pointer-events: none; }
+.bv-empty-dot + .bv-empty-dot { animation-delay: 1.8s; }
+@keyframes bv-empty-go { from { transform: translateX(78px); opacity: 0; } 12% { opacity: 1; } 88% { opacity: 1; } to { transform: translateX(416px); opacity: 0; } }
+.bv[data-motion="off"] .bv-empty-dot { animation: none; opacity: 1; transform: translateX(156px); }
+@media (prefers-reduced-motion: reduce) { .bv-empty-dot, .bv-enter { animation: none; opacity: 1; } .bv-empty-dot { transform: translateX(156px); } }
+.bv-pulse { animation: bv-live 2.4s ease-in-out infinite; }
+@media (prefers-reduced-motion: reduce) { .bv-pulse { animation: none; } }
+.bv[data-motion="off"] .bv-pulse { animation: none; }
+
+/* Reduce motion (Setup, Workspace): the switch says what the system's setting says, or more. On, nothing flows and nothing pulses. */
+:root[data-reduce-motion="on"] *,
+:root[data-reduce-motion="on"] *::before,
+:root[data-reduce-motion="on"] *::after {
+  animation-duration: 0.001ms !important;
+  animation-iteration-count: 1 !important;
+  transition-duration: 0.001ms !important;
+  scroll-behavior: auto !important;
+}
+
+/* a panel the gallery Add a panel showed or added is outlined for a moment (src/components/desk/PanelGallery.tsx) */
+[data-panel-flash] {
+  outline: 2px solid rgba(var(--k-lime), 0.75);
+  outline-offset: -2px;
+}
+
+/* text 14 and up (workspacePrefs.ts sets data-text-wrap): a line that ends in an ellipsis at the base size wraps instead, nothing of it is cut */
+:root[data-text-wrap] [data-wrap-large] {
+  white-space: normal;
+  overflow: visible;
+  text-overflow: clip;
+}
+:root[data-text-wrap] [data-chase-strip][data-wrap-large] {
+  line-height: calc(var(--k-lh-read) * var(--k-fs, 1));
+}
+:root[data-text-wrap] [data-large-text-drop] {
+  display: none;
+}
+
+/* ---- The panels of the desk (v1.3.1). A panel is seen at once: its frame is 1.8:1 on the page (`--k-frame`), and there is one frame, the outer one.
+
+   A panel of the workspace is placed to the pixel by src/workspaceLayout.ts with 1 px between two of them. The air and the frame are drawn inside that box, so no
+   arithmetic knows about them: 3 px of page around the panel, and the frame as an outline on the panel's own edge (over what the panel paints, a chart too). ---- */
+[data-workspace-lean],
+[data-desk-focus-view] {
+  background: rgb(var(--k-canvas));
+}
+:is([data-workspace-lean], [data-desk-focus-view]) [data-ws-lean] {
+  border: 3px solid transparent;
+  border-radius: calc(var(--k-radius-card, 10px) + 3px);
+  background-clip: padding-box;
+  outline: 1px solid rgb(var(--k-frame));
+  outline-offset: -4px;
+}
+/* a press of the mouse puts the focus in a panel too, and a whole panel lit up for it (owner 23.12): the light frame is for walking the desk by keys */
+:root:not([data-by="pointer"]) [data-ws-lean]:is(:focus-within, [data-ws-focused]) {
+  outline-color: rgb(var(--k-frame-focus));
+}
+:root[data-border-color] [data-ws-lean] {
+  outline-color: rgb(var(--k-border-color));
+}
+:root[data-border-width] [data-ws-lean] {
+  outline-width: var(--k-border-width);
+}
+[data-ws-header] {
+  background-color: rgb(var(--k-elevated));
+}
+/* code is code wherever it is drawn: a script, a command, a config, an answer of a tool */
+:is(pre, code) {
+  font-family: "JetBrains Mono", "IBM Plex Mono", "Cascadia Mono", Consolas, ui-monospace, monospace;
+}
+/* a box inside a panel or a dialog: one step lighter, no frame (its place is kept: the border shows on hover and focus) */
+.inset {
+  border: 1px solid transparent;
+  background-color: rgb(var(--k-elevated));
+}
+/* a card that lies on the page itself is a panel of it */
+[data-desk-page-body] .set-card {
+  border-color: rgb(var(--k-frame));
+  background: rgb(var(--k-panel));
+}
+/* a panel inside a panel, a dialog or a page's panel has no frame of its own */
+:is(.panel, .bv-panel, .bv-card, .modal, .set-card) :is(.panel, .bv-panel, .bv-tile, .bv-card, .set-card .set-card) {
+  border-color: transparent;
+}
+:is(.panel, .bv-panel, .bv-card) :is(.bv-tile, .bv-panel) {
+  background: rgb(var(--k-elevated));
+}
+/* Backtest and Basket on Automation: a panel of the page with the page's paddings and its rows close enough to read across */
+:is(.bv-panel, .bv-card, .desk-sheet) .desk-fold { border-color: transparent; }
+.desk-sheet [data-basket] { padding: 0; gap: 24px; }
+.desk-sheet [data-basket] > :nth-child(2) { max-width: 860px; }
+.desk-sheet [data-backtest] { padding: 0; max-width: 1100px; }
+.desk-sheet :is([data-basket], [data-backtest]) .field-sm { min-height: 32px; }
+:is(.panel, .bv-panel, .bv-card, .modal, .set-card) [data-import-panel]:not(.bg-ink-800) { border-color: transparent; background: rgb(var(--k-elevated)); }
+/* on a raised surface a quiet fill is one step lighter than it, as it is on a panel */
+:is(.set-card, .panel-hd, [data-ws-header], .bv-panel .bv-tile, .inset) {
+  --k-ink-800: var(--k-ink-750);
+}
+/* a hint on what is chosen is lifted, so that it still reads at 4.5:1 */
+:is(.bg-ink-700, .seg-on, .bv-chip[aria-checked="true"]) .text-fg-faint,
+.bg-ink-700.text-fg-faint {
+  color: rgb(var(--k-fg-dim));
 }

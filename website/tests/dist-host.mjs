@@ -13,7 +13,7 @@ export const DIST = process.env.KERF_SITE_DIST ? path.resolve(process.env.KERF_S
 const TYPES = { ".html": "text/html; charset=utf-8", ".js": "text/javascript; charset=utf-8", ".css": "text/css; charset=utf-8", ".svg": "image/svg+xml", ".webp": "image/webp", ".png": "image/png", ".txt": "text/plain; charset=utf-8", ".json": "application/json", ".wasm": "application/wasm", ".woff2": "font/woff2", ".xml": "application/xml" };
 
 /** `_headers`: a path pattern on a line of its own, the headers of that pattern indented below it. */
-function parseHeaders(text) {
+export function parseHeaders(text) {
   const rules = [];
   let rule = null;
   for (const raw of text.split(/\r?\n/)) {
@@ -22,6 +22,11 @@ function parseHeaders(text) {
       rule = { pattern: raw.trim(), headers: [] };
       rules.push(rule);
     } else if (rule) {
+      // `! Name` takes off what an earlier rule set, as the host does
+      if (raw.trim().startsWith("!")) {
+        rule.headers.push([raw.trim().slice(1).trim(), null]);
+        continue;
+      }
       const colon = raw.indexOf(":");
       rule.headers.push([raw.slice(0, colon).trim(), raw.slice(colon + 1).trim()]);
     }
@@ -31,17 +36,18 @@ function parseHeaders(text) {
 
 const matchesPattern = (pattern, pathname) => new RegExp(`^${pattern.split("*").map((part) => part.replace(/[.+?^${}()|[\]\\]/g, "\\$&")).join(".*")}$`).test(pathname);
 
-function headersFor(rules, pathname) {
+export function headersFor(rules, pathname) {
   const out = new Map();
   for (const rule of rules) {
     if (!matchesPattern(rule.pattern, pathname)) continue;
-    for (const [name, value] of rule.headers) out.set(name.toLowerCase(), out.has(name.toLowerCase()) ? `${out.get(name.toLowerCase())}, ${value}` : value);
+    for (const [name, value] of rule.headers) if (value === null) out.delete(name.toLowerCase());
+    else out.set(name.toLowerCase(), out.has(name.toLowerCase()) ? `${out.get(name.toLowerCase())}, ${value}` : value);
   }
   return out;
 }
 
 /** The file the host serves at a path: the file itself, `<path>.html`, `<path>/index.html` at a path that ends in a slash. */
-function resolveLikeTheHost(root, pathname) {
+export function resolveLikeTheHost(root, pathname) {
   const inside = (relative) => {
     const file = path.resolve(root, `.${relative}`);
     return file.startsWith(root) && existsSync(file) && !file.endsWith(path.sep) ? file : null;
@@ -53,7 +59,7 @@ function resolveLikeTheHost(root, pathname) {
   return inside(`${pathname}.html`);
 }
 
-/** Serves `root` on a free local port. A path that is no file answers 404 with a line of text (a page of the origin that runs nothing). */
+/** Serves `root` on a free local port. A path that is no file answers 404 with 404.html (a page of the origin that runs nothing). */
 export async function serveDist(root = DIST) {
   const rules = parseHeaders(readFileSync(path.join(root, "_headers"), "utf8"));
   const server = http.createServer((request, response) => {
@@ -61,8 +67,10 @@ export async function serveDist(root = DIST) {
     const file = resolveLikeTheHost(root, pathname);
     const fields = Object.fromEntries(headersFor(rules, pathname));
     if (!file) {
-      response.writeHead(404, { ...fields, "content-type": "text/plain; charset=utf-8" });
-      return void response.end("not found");
+      // Cloudflare Pages answers with the site's own 404.html, and with status 404
+      const lost = path.join(root, "404.html");
+      response.writeHead(404, { ...fields, "content-type": existsSync(lost) ? TYPES[".html"] : TYPES[".txt"] });
+      return void response.end(existsSync(lost) ? readFileSync(lost) : "not found");
     }
     response.writeHead(200, { ...fields, "content-type": TYPES[path.extname(file)] ?? "application/octet-stream" });
     response.end(readFileSync(file));

@@ -1,10 +1,11 @@
 // v1.2.3: Connect your AI in the desk page, in headless Chrome on the simulated core, at 1366x768, 1280x720 and 1920x1080. The panel in each of its states
 // (the sandbox, MCP off with no token yet, on and read-only, on and may propose, the test failing as 403, 404 and unreachable, a view-only window), the
 // entry in Desk Health, the palette rows, the way in from Setup, the keyboard (Tab goes round inside, Esc closes, the focus comes back), the links,
-// and that no secret is ever on the page. The logic is in v123-connect-ai.test.mjs. Screenshots go to D:\kerf-work\v123\tmp\b\shots\connect-*.png.
+// and that no secret is ever on the page. The logic is in v123-connect-ai.test.mjs. Screenshots go to KERF_SHOTS (kerf-shots in the temporary folder without it), connect-*.png.
 // Needs Chrome, Chromium or Edge (CHROME_PATH names another one); skipped without one.
 import assert from "node:assert/strict";
 import { mkdirSync } from "node:fs";
+import { tmpdir } from "node:os";
 import path from "node:path";
 import { after, before, test } from "node:test";
 import { skip, startDesk } from "./desk-page.mjs";
@@ -25,7 +26,7 @@ const SIZES = [
   [1280, 720],
   [1920, 1080],
 ];
-const SHOTS = process.env.KERF_SHOTS ? path.resolve(process.env.KERF_SHOTS) : "D:/kerf-work/v123/tmp/b/shots";
+const SHOTS = process.env.KERF_SHOTS ? path.resolve(process.env.KERF_SHOTS) : path.join(tmpdir(), "kerf-shots");
 const PANEL = "[data-connect-ai]";
 const SECRET = "SECRET-TOKEN-VALUE";
 
@@ -208,9 +209,9 @@ for (const size of SIZES) {
     await press("[data-connect-test]");
     await desk.page.waitFor((p) => document.querySelector(`${p} [data-connect-result]`) !== null, { args: [PANEL], what: "the result" });
     assert.equal(await attr("[data-connect-result]", "data-connect-result"), "ok");
-    assert.match(await text("[data-connect-summary]"), /^Connected as kerf-inspector\. KERF .* offers 5 tools; none can propose\.$/);
+    assert.match(await text("[data-connect-summary]"), /^Connected as kerf-inspector\. KERF .* offers 7 tools; none can propose\.$/);
     assert.equal(await text("[data-connect-simulated]"), "Answered by the simulator in this browser sandbox: no real server is behind it.");
-    assert.match(await text("[data-connect-can]"), /^An agent can Read the desk \(5 tools\)/i);
+    assert.match(await text("[data-connect-can]"), /^An agent can Read the desk \(7 tools\)/i);
     assert.match(await text("[data-connect-not-now]"), /Propose an order: switch May propose orders on in step 1\./);
     assert.match(await text("[data-connect-cannot]"), /^An agent cannot Place, change or cancel an order\..*Confirm or reject a proposal.*See another agent's proposals or scorecard row/i);
     await inWindow(`${at} sandbox`);
@@ -220,7 +221,7 @@ for (const size of SIZES) {
     await press(switchOf("propose"));
     await waitState("sandbox");
     await desk.page.waitFor((p) => document.querySelector(`${p} [data-connect-result]`) === null && document.querySelector(`${p} [data-connect-switch="propose"] [role="switch"]`).getAttribute("aria-checked") === "true", { args: [PANEL], what: "the switch and the result cleared" });
-    assert.match(await text('[data-connect-switch="propose"] [data-setting-hint]'), /^On: the assistant may also propose orders\. Each one waits for your key and is never sent without it\.$/);
+    assert.match(await text('[data-connect-switch="propose"] [data-setting-hint]'), /^On: the assistant may also propose orders; each one waits for your key and is never sent without it\.$/);
     await press("[data-connect-test]");
     await desk.page.waitFor((p) => document.querySelector(`${p} [data-connect-result=ok]`) !== null, { args: [PANEL], what: "the second result" });
     assert.match(await text("[data-connect-summary]"), /offers \d+ tools; 3 can propose \(propose_order, propose_theme, propose_layout\)\.$/);
@@ -245,7 +246,7 @@ for (const size of SIZES) {
     assert.equal(await attr('[data-connect-copy="http"] button.btn', "title"), "No token yet: switch MCP on in step 1");
     assert.equal(await attr('[data-connect-copy="stdio"] button.btn', "disabled"), null, "the stdio block can be copied now");
     // the stdio block carries this desk's config path, through the same line Setup shows
-    assert.equal(await text('[data-connect-copy="stdio"] [data-setting-hint]'), "C:\\kerf\\kerf.exe --mcp --config C:\\kerf\\kerf.toml");
+    assert.equal(await text('[data-connect-copy="stdio"] [data-setting-hint]'), "kerf.exe --mcp --config kerf.toml");
     assert.equal(await attr("[data-connect-test]", "disabled") !== null, true, "no test while nothing listens");
     assert.equal(await text("[data-connect-step=check] [data-setting-hint]"), "Switch MCP on first: the test calls the same endpoint an assistant does.");
     assert.equal(await attr("[data-connect-result]", "data-connect-result"), null, "no result");
@@ -283,7 +284,7 @@ for (const size of SIZES) {
     // read-only: the test passes with reads alone
     await press("[data-connect-test]");
     await desk.page.waitFor((p) => document.querySelector(`${p} [data-connect-result=ok]`) !== null, { args: [PANEL], what: "the result" });
-    assert.match(await text("[data-connect-summary]"), /^Connected as kerf-inspector\. KERF .* offers 5 tools; none can propose\.$/);
+    assert.match(await text("[data-connect-summary]"), /^Connected as kerf-inspector\. KERF .* offers 7 tools; none can propose\.$/);
     assert.equal(await attr("[data-connect-simulated]", "data-connect-simulated"), null, "a real desk does not say simulator");
     await noToken(`${at} after the test`);
     await inWindow(`${at} on, read-only`);
@@ -385,7 +386,7 @@ for (const size of SIZES) {
     // the row: its status word
     await desk.page.click(() => document.querySelector("[data-desk-health]"));
     await desk.page.waitFor(() => document.querySelector('[data-health-row="connect-ai"] [data-health-value]')?.textContent === "Read-only", { what: "the entry's word" });
-    assert.equal(await desk.page.evaluate(() => document.querySelector('[data-health-row="connect-ai"]').closest("section").getAttribute("aria-label")), "AI assistants");
+    assert.equal(await desk.page.evaluate(() => document.querySelector('[data-health-row="connect-ai"]').closest("section").getAttribute("aria-label")), "AI and bots");
     assert.equal(await desk.text('[data-health-row="connect-ai"]'), "Connect your AI An agent proposes, you confirm Read-only");
     await setFake({ read_only: false });
     await desk.page.waitFor(() => document.querySelector('[data-health-row="connect-ai"] [data-health-value]')?.textContent === "Can propose", { what: "the word follows the desk", timeout: 10_000 });
@@ -467,12 +468,12 @@ for (const size of SIZES) {
     // the paper offer: one sentence and a link, not a second switch
     await desk.page.click(() => document.querySelector("[data-mcp-connect-open]"));
     await panelUp();
-    assert.equal(await text("[data-connect-paper] p"), "Try it in PAPER first: let an agent propose with auto-confirm on, read its scorecard, then let it propose in LIVE, where every order waits for your key.");
+    assert.equal(await text("[data-connect-paper] p"), "Try it in Paper first: let an agent propose with auto-confirm on, read its scorecard, then let it propose in Live, where every order waits for your key.");
     assert.equal(await text("[data-connect-auto-note]"), "Off: every proposal waits for you.");
     assert.equal(await desk.page.evaluate((p) => document.querySelectorAll(`${p} [data-connect-paper] [role="switch"]`).length, PANEL), 0, "the switch is not copied here");
     await desk.post("/api/proposals/settings", { auto_confirm_paper: true });
     await desk.run(2);
-    await desk.page.waitFor((p) => /^On: in PAPER an agent's proposal is confirmed at once/.test(document.querySelector(`${p} [data-connect-auto-note]`)?.textContent ?? ""), { args: [PANEL], what: "the note following the setting" });
+    await desk.page.waitFor((p) => /^On: in Paper an agent's proposal is confirmed at once/.test(document.querySelector(`${p} [data-connect-auto-note]`)?.textContent ?? ""), { args: [PANEL], what: "the note following the setting" });
     await desk.post("/api/proposals/settings", { auto_confirm_paper: false });
     await press("[data-connect-auto]");
     await panelGone();
@@ -534,7 +535,7 @@ test("1366x768: on a PAPER desk one Turn on button switches MCP on and lets an a
   await openFromHealth();
   assert.equal(await state(), "off");
   assert.equal(await desk.exists(`${PANEL} [data-connect-turn-on]`), true, "the one button is there");
-  assert.match(await text("[data-connect-turn-on-row]"), /^PAPER desk: one press turns MCP on and lets an assistant propose orders\. An assistant can only propose; you confirm each order here\. Turn on$/i);
+  assert.match(await text("[data-connect-turn-on-row]"), /^Paper desk: one press turns MCP on and lets an assistant propose orders\. An assistant can only propose; you confirm each order here\. Turn on$/i);
   // the honest line is on screen from the start; the HTTP form is folded under its own words, the stdio block is the one to copy
   assert.match(await text("[data-connect-intro]"), /The assistant cannot place an order, change one or cancel one\.$/);
   assert.equal(await attr('[data-details="connect-http"]', "data-details-open"), "0", "folded");

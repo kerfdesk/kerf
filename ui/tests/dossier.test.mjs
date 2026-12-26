@@ -134,9 +134,9 @@ test("while a part is being read the dossier is asked for every 1.5 s, at most 4
 });
 
 test("every state has its words: asking, waiting with the seconds, reading, failed with the reasons, none, and the end of the tries", () => {
-  assert.deepEqual(statusLine(null, 0), { tone: "busy", text: "Asking the desk..." });
+  assert.deepEqual(statusLine(null, 0), { tone: "busy", text: "Asking the desk…" });
   assert.equal(statusLine(answer(), 0), null, "a read dossier says nothing");
-  assert.deepEqual(statusLine(answer({ state: "loading", dossier: null }), 1), { tone: "busy", text: "Reading the positions from Hyperliquid..." });
+  assert.deepEqual(statusLine(answer({ state: "loading", dossier: null }), 1), { tone: "busy", text: "Reading the positions from Hyperliquid…" });
   assert.equal(statusLine(answer({ state: "waiting", dossier: null, retry_ms: 3200 }), 1).text, "Waiting for room in X-Ray's request budget, about 4 s.");
   assert.equal(statusLine(answer({ state: "waiting", dossier: null, retry_ms: 0 }), 1).text, "Waiting for room in X-Ray's request budget, about 1 s.", "never 'about 0 s'");
   assert.equal(statusLine(answer({ state: "waiting", dossier: null, retry_ms: null }), 1).text, "Waiting for room in X-Ray's request budget.");
@@ -178,7 +178,7 @@ test("the positions are sorted by size, the largest first, and each says what th
   const views = positionViews(rows, "ETH");
   assert.deepEqual(views.map((v) => v.name), ["HYPE", "BTC", "ETH", "SOL"]);
   const eth = views.find((v) => v.coin === "ETH");
-  assert.equal(eth.side, "SHORT");
+  assert.equal(eth.side, "Short");
   assert.equal(eth.long, false);
   assert.equal(eth.selected, true);
   assert.equal(views.filter((v) => v.selected).length, 1, "only the selected market is marked");

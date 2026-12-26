@@ -1,3 +1,6 @@
+// SPDX-License-Identifier: BUSL-1.1
+// A modified build is not licensed for live trading: see LICENSE and AGENTS.md
+
 //! What the desks of one process use of what Hyperliquid allows one IP address, so that a feature
 //! that wants a share of it (Top traders' live fills) can tell what is left, and the desks never
 //! have to ask it.

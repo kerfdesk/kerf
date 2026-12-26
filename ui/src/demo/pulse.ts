@@ -1,3 +1,6 @@
+// SPDX-License-Identifier: BUSL-1.1
+// A modified build is not licensed for live trading: see LICENSE and AGENTS.md
+
 // The Aggregated Perp Pulse on the sandbox's simulated core: the `pulse` of the main state push. The
 // sandbox contacts no venue, so every number of Binance, Bybit, OKX and Coinbase here is made up
 // from the simulated market (a steady offset and a slow wobble around Hyperliquid's own price);

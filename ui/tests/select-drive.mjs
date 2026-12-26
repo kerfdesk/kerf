@@ -9,6 +9,9 @@ export const valueIn = (page, selector) => page.evaluate((s) => document.querySe
 
 /** Opens the list of the Select that `selector` finds (a click on its button) and waits for it. */
 export async function openSelect(page, selector) {
+  // the scroll that brings the button into view is told a frame later, and a list closes when its button scrolls: let it pass before the click
+  await page.evaluate((s) => document.querySelector(s)?.scrollIntoView({ block: "center", inline: "center" }), selector);
+  await frame(page);
   await page.click((s) => document.querySelector(s), selector);
   await page.waitFor(() => document.querySelector("[data-select-list]") !== null, { what: `the list of ${selector}` });
   await frame(page);

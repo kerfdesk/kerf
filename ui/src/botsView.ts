@@ -1,3 +1,6 @@
+// SPDX-License-Identifier: BUSL-1.1
+// A modified build is not licensed for live trading: see LICENSE and AGENTS.md
+
 // The BOTS chip's side of the page: what the core says of the tasks local programs started through the automation API
 // (`{"t": "bots"}`, pushed when it changes), and the words the chip, its list and the palette use. Nothing here asks the
 // desk for a number of its own: progress, fills and the engine's reason are the core's.
@@ -5,6 +8,9 @@
 // The chip is there only while there is something to say: a task the API started (working or just finished), PAUSE BOTS
 // held, or the API on in a headless engine (the desk shows nothing then, and the chip is the page's way to see what the
 // bots do). A desk nobody automates never shows it.
+
+import { pxText } from "./format.ts";
+import { plainWords } from "./plainWords.ts";
 
 export type BotState = "working" | "paused" | "done" | "canceled" | "failed";
 
@@ -92,7 +98,7 @@ const PAUSE_NAMES: Record<string, string> = {
  */
 export function pauseWhy(view: Pick<BotsView, "paused" | "pause">): { name: string; text: string } | null {
   if (!view.paused || !view.pause) return null;
-  return { name: PAUSE_NAMES[view.pause.reason] ?? view.pause.reason, text: view.pause.text };
+  return { name: PAUSE_NAMES[view.pause.reason] ?? view.pause.reason, text: plainWords(view.pause.text) };
 }
 
 /** A task that still works (it quotes, or PAUSE BOTS holds it). */
@@ -128,7 +134,7 @@ export function botsChip(view: BotsView | null): BotsChipInfo | null {
     return {
       label: "BOTS PAUSED",
       short: "PAUSED",
-      title: `PAUSE BOTS holds the automation API: ${tasks} stopped quoting (resting orders pulled; positions and exchange stops stay), and new intents are refused.${view.pause ? ` Why: ${view.pause.text}.` : ""} Click to resume or to see them.`,
+      title: `Your bots are paused: ${tasks} stopped quoting (resting orders pulled; positions and exchange stops stay), and new intents are refused.${view.pause ? ` Why: ${plainWords(view.pause.text)}.` : ""} Click to resume or to see them.`,
       tone: "amber",
     };
   }
@@ -175,7 +181,7 @@ export function taskRow(task: BotTask): { name: string; market: string; progress
   const percent = `${Math.round(Math.max(0, Math.min(1, task.progress)) * 100)}%`;
   const filled = task.filled_usd > 0 ? `$${task.filled_usd.toFixed(task.filled_usd < 100 ? 2 : 0)}` : "-";
   const lines = [task.label, `state: ${stateWord(task.state)}${task.phase ? ` (${task.phase})` : ""}`];
-  if (task.avg_px !== null) lines.push(`average price ${task.avg_px}`);
+  if (task.avg_px !== null) lines.push(`average price ${pxText(task.avg_px)}`);
   if (task.fees.fills > 0) lines.push(`fees $${task.fees.total_usd.toFixed(4)} in ${task.fees.fills} fill${task.fees.fills === 1 ? "" : "s"}`);
   if (task.reason) lines.push(task.reason);
   return {

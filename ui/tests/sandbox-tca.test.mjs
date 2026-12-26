@@ -161,12 +161,13 @@ test("fees: paid, maker share, what the maker fills saved, what the VIP tier sav
   close(f.fees.builder_paid_usd, 0.075, 1e-12, "builder");
   assert.deepEqual([f.fees.maker_volume_usd, f.fees.taker_volume_usd], [1000, 700]);
   close(f.fees.maker_pct, (1000 / 1700) * 100, 1e-9, "maker share");
-  // the maker fill at the taker rate: 1000 x (4.5 - 1.5) bps
-  close(f.fees.maker_saved_usd, 0.3, 1e-12, "maker saved");
+  // the maker fill at the taker rate (a taker order carries no builder code), minus all it paid, KERF's fee included:
+  // 1000 x 4.5 bps - (0.15 + 0.05)
+  close(f.fees.maker_saved_usd, 0.25, 1e-12, "maker saved");
   // the Standard builder fee is the one charged: nothing saved by a tier
   close(f.fees.vip_saved_usd, 0, 1e-12, "vip saved");
-  // all taker at the Standard tier: 1000 x 5 bps + 500 x 5 bps + 200 x 7 bps (no builder on a spot buy)
-  close(f.fees.taker_only_usd, 0.5 + 0.25 + 0.14, 1e-12, "taker only");
+  // all taker: 1000 x 4.5 bps + 500 x 4.5 bps + 200 x 7 bps (a taker order carries no builder code)
+  close(f.fees.taker_only_usd, 0.45 + 0.225 + 0.14, 1e-12, "taker only");
   // a lower builder fee than the Standard one is the VIP tier's saving
   const pro = tcaOf(source([record({ usd: 1000, builder: 0.02 })]), "session");
   close(pro.fees.vip_saved_usd, 0.03, 1e-12, "pro tier");
@@ -253,7 +254,7 @@ test("the route reads its range like the ANALYTICS route and refuses in the same
   assert.equal(refused.status, 400);
   assert.equal(refused.body.ok, false);
   assert.equal(refused.body.error, d.get("/api/analytics?range=week").body.error);
-  assert.equal(refused.body.error, "unknown range 'week' (session, 7d, 30d or all)");
+  assert.equal(refused.body.error, "unknown range 'week' (session, today, 7d, 30d or all)");
   assert.equal(d.get("/api/analytics/tca").body.data.range, "session");
   assert.equal(d.get("/api/analytics/tca?range=%20ALL%20").body.data.range, "all");
   for (const range of ["session", "7d", "30d", "all"]) assert.equal(d.tca(range).range, range);
@@ -295,8 +296,9 @@ test("the audit's numbers are the simulated fills', read a second way (the CSV e
   close(a.fees.maker_volume_usd, sum(maker, (r) => r.usd), 0.01 * fills.length, "maker volume");
   close(a.fees.taker_volume_usd, sum(taker, (r) => r.usd), 0.01 * fills.length, "taker volume");
   close(a.fees.maker_volume_usd + a.fees.taker_volume_usd, a.volume_usd, 1e-6, "the two add up");
-  // the sandbox's HYPE, ETH and spot @107 all pay 3 bps more as a taker than as a maker
-  close(a.fees.maker_saved_usd, a.fees.maker_volume_usd * 0.0003, 1e-9, "maker saved");
+  // the sandbox's HYPE, ETH and spot @107 all pay 3 bps more as a taker than as a maker; what the resting fills saved is
+  // that, less KERF's fee on them (the builder code rides on the algorithms' post-only orders alone)
+  close(a.fees.maker_saved_usd, a.fees.maker_volume_usd * 0.0003 - a.fees.builder_paid_usd, 1e-9, "maker saved");
   assert.ok(a.fees.maker_saved_usd > 0);
   // the Standard tier is what the sandbox charges
   assert.equal(a.fees.vip_saved_usd, 0);

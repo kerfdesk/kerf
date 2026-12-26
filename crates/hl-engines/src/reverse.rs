@@ -1,3 +1,6 @@
+// SPDX-License-Identifier: BUSL-1.1
+// A modified build is not licensed for live trading: see LICENSE and AGENTS.md
+
 //! Reverse: closes a perp position and opens the opposite one of the size that was closed.
 //!
 //! Two IOC limits within a slippage cap of the touch. The opposite order goes out only once the
@@ -20,6 +23,10 @@ pub const LEG_CLOSE: u8 = 0;
 pub const LEG_OPEN: u8 = 1;
 /// An IOC whose answer was lost is settled from its fills after this long.
 pub const SETTLE_MS: u64 = 3_000;
+/// With no fill seen it waits this long for the exchange's own word on the order (`on_order_final`): no fill here is not
+/// no fill there. A close nobody told of for ten seconds is not followed by the opposite order.
+pub const CLOSE_WORD_MS: u64 = 10_000;
+pub const OPEN_WORD_MS: u64 = 60_000;
 const MAX_EVENTS: usize = 40;
 /// The widest slippage cap a reverse accepts, in bps.
 pub const MAX_SLIPPAGE_BPS: f64 = 500.0;
@@ -433,7 +440,63 @@ impl Reverse {
         Vec::new()
     }
 
+    /// The order whose answer was lost: the exchange is asked what became of it.
+    pub fn unknown_orders(&self) -> Vec<Cloid> {
+        let leg = match self.state {
+            ReverseState::Closing => Some(&self.close),
+            ReverseState::Opening => self.open.as_ref(),
+            _ => None,
+        };
+        leg.filter(|leg| leg.lost_ms.is_some() && leg.answer.is_none())
+            .map(|leg| leg.cloid)
+            .into_iter()
+            .collect()
+    }
+
+    /// The opening order whose answer was lost: its id, when, and the side it opens.
+    pub fn open_unknown(&self) -> Option<(Cloid, u64, bool)> {
+        let leg = self.open.as_ref()?;
+        let unknown = self.state == ReverseState::Opening && leg.answer.is_none();
+        Some((leg.cloid, leg.lost_ms.filter(|_| unknown)?, !self.was_long))
+    }
+
+    /// The exchange's word on that order: it is over with `filled`.
+    pub fn on_order_final(&mut self, cloid: &Cloid, filled: Decimal, now_ms: u64) -> Vec<ExecCmd> {
+        if !self.unknown_orders().contains(cloid) {
+            return Vec::new();
+        }
+        if self.state == ReverseState::Closing {
+            self.close.answer = Some(filled);
+            return self.open_step(now_ms);
+        }
+        if let Some(leg) = self.open.as_mut() {
+            leg.answer = Some(filled);
+        }
+        self.opened_done(now_ms);
+        Vec::new()
+    }
+
     pub fn on_tick(&mut self, now_ms: u64) -> Vec<ExecCmd> {
+        // no fill was seen: nothing is known yet, and nothing is made up
+        let silent = match self.state {
+            ReverseState::Closing => Some(&self.close),
+            ReverseState::Opening => self.open.as_ref(),
+            _ => None,
+        }
+        .filter(|leg| leg.fills.is_zero())
+        .and_then(|leg| leg.lost_ms);
+        if let Some(lost) = silent {
+            let (most, text) = if self.state == ReverseState::Closing {
+                (CLOSE_WORD_MS, "no answer to the close and no word of it from Hyperliquid: the opposite order is not sent. Look at the position on Hyperliquid".to_string())
+            } else {
+                let side = if self.was_long { "short" } else { "long" };
+                (OPEN_WORD_MS, format!("closed {}, and no answer to the order that opens the {side}: it may have filled, and no stop was set for it. Look at the position on Hyperliquid", px::wire(self.close.filled())))
+            };
+            if now_ms >= lost + most {
+                self.finish(ReverseState::Failed, text, now_ms);
+            }
+            return Vec::new();
+        }
         match self.state {
             ReverseState::Closing
                 if self

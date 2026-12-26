@@ -114,7 +114,8 @@ test("1-click locked: the close asks with the size and the estimated proceeds, t
   assert.equal(ask.estimate, "Estimated proceeds about $3,000 at the mark, +$60.00 of unrealized P&L realized, before fees and slippage. It leaves about $3,000 open.");
   const short = closeAsk({ name: "ETH", szi: -2, upnl: -40, sizeText: "2", share: closeShare(-2, 3000, 4, 1) });
   assert.equal(short.sentence, "Buy 2 ETH at market, reduce-only: the whole short.");
-  assert.equal(short.estimate, "Estimated proceeds about $6,000 at the mark, -$40.00 of unrealized P&L realized, before fees and slippage.");
+  // (v1.3.1) the buy that closes a short costs money: nothing "proceeds" from it
+  assert.equal(short.estimate, "Estimated cost about $6,000 at the mark, -$40.00 of unrealized P&L realized, before fees and slippage.");
   assert.match(closeAsk({ name: "ETH", szi: 2, upnl: null, sizeText: "1", share }).estimate, /^Estimated proceeds about \$3,000 at the mark, before fees/);
   const chase = chaseExitAsk({ name: "ETH", szi: 2, sizeText: "0.5", share: closeShare(2, 3000, 4, 0.25) });
   assert.equal(chase.title, "Chase Exit 25% of ETH");

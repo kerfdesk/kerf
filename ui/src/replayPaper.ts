@@ -1,3 +1,6 @@
+// SPDX-License-Identifier: BUSL-1.1
+// A modified build is not licensed for live trading: see LICENSE and AGENTS.md
+
 // Replay Paper: the account that trades the bars of a Bar Replay. It is not the journal, not the
 // analytics and not the desk's paper mode: nothing here touches the core. The account is told the
 // bars one at a time, in bar order, and fills its orders from them alone:
@@ -16,7 +19,8 @@
 //     exits that go with a limit entry take part from the bar the entry filled on, except that its
 //     take-profits wait for the next bar: whether they came before or after the fill cannot be told.
 //
-// Fees are the market's `taker_bps` / `maker_bps` plus the builder fee. No DOM and no React in here,
+// Fees are the market's `taker_bps` / `maker_bps`: the orders of a replay are manual, and a manual order pays no KERF fee
+// (the builder rule, src/cost.ts). No DOM and no React in here,
 // so it is tested on its own (tests/replay-paper.test.mjs).
 
 import { snapPx } from "./chart.ts";
@@ -38,7 +42,7 @@ const EPS = 1e-9;
 
 export type PaperSide = "buy" | "sell";
 
-/** Fees as fractions of the notional (the builder fee is in both). */
+/** Fees as fractions of the notional (the exchange's alone: a manual order carries no builder code). */
 export interface PaperFees {
   taker: number;
   maker: number;
@@ -53,12 +57,11 @@ export interface FeeRates {
 
 const bps = (value: number | null | undefined) => (typeof value === "number" && Number.isFinite(value) && value >= 0 ? value : 0);
 
-/** The fees of a market: taker and maker, each with the builder fee. A maker rate the core did not give is the taker's. */
+/** The fees of a market: taker and maker, without KERF's (`builder_bps` is not charged on a manual order). A maker rate the core did not give is the taker's. */
 export function paperFees(rates: FeeRates): PaperFees {
   const taker = bps(rates.taker_bps);
   const maker = typeof rates.maker_bps === "number" && Number.isFinite(rates.maker_bps) && rates.maker_bps >= 0 ? rates.maker_bps : taker;
-  const builder = bps(rates.builder_bps);
-  return { taker: (taker + builder) / 10_000, maker: (maker + builder) / 10_000 };
+  return { taker: taker / 10_000, maker: maker / 10_000 };
 }
 
 /** The market the account trades, as the replay knows it. */

@@ -1,28 +1,36 @@
+// SPDX-License-Identifier: BUSL-1.1
+// A modified build is not licensed for live trading: see LICENSE and AGENTS.md
+
 // What the palette and the navigation hotkeys do on the desk that is more than a switch of the page:
 // a request to the core and the toast that says how it went. A function that rejects leaves the
 // toast to its caller (the palette); one that cannot reject says it itself.
 
-import { copyText } from "./components/wizard/parts";
+import { copyOut } from "./copyOut";
 import { candleIntervalPref } from "./deskPrefs";
 import { blockInSandbox } from "./demoLock";
 import { bugReportUrl, clientIssues, clientModeOf, diagnosticsText, reportInputOf, type ClientFacts } from "./diagnostics.ts";
 import { copyRoleOf, deskName, parseGroupReport, switchNotes } from "./desks";
 import { openExternal } from "./external";
-import { reportHeadline } from "./multiDesk.ts";
+import { reportHeadline, sameCopyConfig } from "./multiDesk.ts";
 import { cancelMarketDone } from "./notices";
+import { withPageParam } from "./pagePass.ts";
 import { openPopout, SANDBOX_POP_TITLE, type PopRequest } from "./popout.ts";
 import { withShareParam } from "./shareMode.ts";
-import { createCell, setBottomTab } from "./prefs";
+import { openBottomTab } from "./openPanel";
+import { createCell } from "./prefs";
 import { openSetupOn } from "./setupTab";
-import { getSnapshot, post, refreshDesks } from "./store";
+import { get, getSnapshot, pageTokenNow, post, refreshDesks } from "./store";
 import { toast, toastError } from "./toast";
 import type { CopyConfig, ExecMode, GroupReport, Network, SavedAccount, SelectAnswer, SessionAnswer } from "./types";
+import { featuresFor } from "./popPlaces";
 
 export interface SessionRequest {
   network?: Network;
   exec_mode?: ExecMode;
   /** the network the page shows; the core refuses LIVE when its own differs ("network mismatch: ...") */
   expect_network?: Network;
+  /** the account the page named when it asked to go Live; the core refuses the switch when the desk trades another one ("account mismatch: ...") */
+  expect_account?: string;
 }
 
 /**
@@ -74,12 +82,36 @@ export const flattenAccountsAsk = createCell(false);
 /** The copy settings the core keeps for this network, as the Multi-Account Desk loaded or saved them (the emergency button names the group by them). */
 export const savedCopyConfig = createCell<CopyConfig | null>(null);
 
+/** When this page last took those settings from KERF (a read, or the answer of a save), by the page's clock: the list of FLATTEN ALL ACCOUNTS says as of when it is. */
+export const savedCopyAt = createCell<number | null>(null);
+savedCopyConfig.subscribe(() => savedCopyAt.set(Date.now()));
+
+let readingGroup: Promise<void> | null = null;
+/**
+ * Reads the group's settings again, for the list FLATTEN ALL ACCOUNTS shows before it is pressed: the page read them when the tab opened, and
+ * another window or a program may have changed the group since. One read at a time. It holds no button: the press goes to KERF, which
+ * flattens the group it has; a read that fails leaves the list as it was, and the list says how old it is.
+ */
+export function refreshCopyGroup(): Promise<void> {
+  readingGroup ??= get<{ config: CopyConfig | null }>("/api/copy")
+    .then((answer) => {
+      // the same settings: only the moment changes (a new object would reset nothing, but it would draw the whole tab again)
+      if (sameCopyConfig(answer.config, savedCopyConfig.get())) savedCopyAt.set(Date.now());
+      else savedCopyConfig.set(answer.config);
+    })
+    .catch(() => {})
+    .finally(() => {
+      readingGroup = null;
+    });
+  return readingGroup;
+}
+
 /** What FLATTEN ALL ACCOUNTS last reported, so the page can show it when no copy keeps it. */
 export const lastGroupReport = createCell<GroupReport | null>(null);
 
 /** The command palette's FLATTEN ALL ACCOUNTS: the DESKS tab opens and asks first; nothing is sent from here. */
 export function requestFlattenAccounts(): void {
-  setBottomTab("desks");
+  openBottomTab("desks");
   flattenAccountsAsk.set(true);
 }
 
@@ -146,7 +178,7 @@ function clientFacts(): ClientFacts {
 /**
  * Copies the report for a bug ticket: the desk's own text (`/api/diagnostics`), then the page's `client:` section, the whole of it passed
  * through the sanitizer first. A desk that does not answer still gets the page's part copied, and the report says the desk's could not be read.
- * Rejects only when the clipboard cannot be written.
+ * A window that keeps the clipboard closed gets the report in the desk's dialog, to copy by hand (src/copyOut.ts). Never rejects.
  */
 export async function copyDiagnostics(): Promise<void> {
   let desk: string | null = null;
@@ -156,7 +188,7 @@ export async function copyDiagnostics(): Promise<void> {
   } catch {
     // said in the report and in the toast below
   }
-  await copyText(diagnosticsText(desk, clientFacts()));
+  if (!(await copyOut(diagnosticsText(desk, clientFacts()), "the diagnostics"))) return;
   if (desk === null) toast("Diagnostics copied without the desk's own part: the desk did not answer. The page's part is in it (no keys, addresses or balances)", "warn");
   else toast("Diagnostics copied to the clipboard (no keys, addresses or balances)", "ok");
 }
@@ -176,7 +208,8 @@ export function reportBug(): void {
  * window it gives back, or null when a browser blocked it or the desk's own window opened it and gave the page nothing.
  */
 export function openPopWindow(url: string, name: string, features: string): Window | null {
-  return window.open(url, name, features);
+  // the window is told which desk page it belongs to (src/pagePass.ts): its orders are answered as that page's, view-only with it
+  return window.open(withPageParam(url, pageTokenNow()), name, features);
 }
 
 /** Opens a pop-out window. In a browser that blocks it, a toast says so; the sandbox has none. */
@@ -187,7 +220,8 @@ export function popOut(request: PopRequest): void {
     return;
   }
   // a window opened from a desk that has share mode on starts with it on: its first frame shows nothing the desk hides
-  const done = openPopout(request, { open: (url, name, features) => openPopWindow(withShareParam(url), name, features), path: location.pathname, native: hello?.window?.shown === "native" });
+  // v1.3.1: a window opens where it stood when it was last moved (src/popPlaces.ts); the size its panel asks for when it never stood anywhere
+  const done = openPopout(request, { open: (url, name) => openPopWindow(withShareParam(url), name, featuresFor(request)), path: location.pathname, native: hello?.window?.shown === "native" });
   if (!done.ok) toast(done.error, "warn");
 }
 

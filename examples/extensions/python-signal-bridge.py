@@ -490,7 +490,7 @@ def show_scorecard(token):
     report = call("GET", "/scorecard", token)
     card = report["scorecard"]
     minutes = report.get("uptime_ms", 0) // 60000
-    log(f"\nExecution Scorecard ({report['network']} / {report['exec_mode']}, up {minutes // 60}h{minutes % 60:02d}m): "
+    log(f"\nScorecard ({report['network']} / {report['exec_mode']}, up {minutes // 60}h{minutes % 60:02d}m): "
         f"net ${num(card['net_usd'], '+,.2f')} = value ${num(card['value_usd'])} - KERF fee ${num(card['kerf_fee_usd'])}")
     log(f"  fee saved ${num(card['fee_saved_usd'])} ({num(card.get('fee_saved_bps'))} bps), impact saved ${num(card['impact_saved_usd'])}, "
         f"shield ${num(card['shield_saved_usd'])} ({card['retreats']} retreats, {num(card.get('confirmed_pct'), '.0f')}% confirmed)")

@@ -1,3 +1,6 @@
+// SPDX-License-Identifier: BUSL-1.1
+// A modified build is not licensed for live trading: see LICENSE and AGENTS.md
+
 //! A Zstandard decoder (RFC 8878), for the ZSTD pages of imported Parquet files: frames of raw,
 //! RLE and compressed blocks, Huffman-coded literals (one or four streams, FSE-coded or direct
 //! weights, a table repeated from the block before), FSE-coded sequences (predefined, RLE, coded

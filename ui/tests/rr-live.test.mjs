@@ -24,14 +24,14 @@ const box = (over = {}) => ({
   ...over,
 });
 
-test("a leg pays the maker rate for the entry and the take-profit, the taker rate for the stop, and always the builder's fee", () => {
+test("a leg pays the maker rate for the entry and the take-profit, the taker rate for the stop, and no leg KERF's fee", () => {
   const r = rates(0.5);
-  assert.equal(legBps(r, "entry"), 2);
-  assert.equal(legBps(r, "tp"), 2);
-  assert.equal(legBps(r, "sl"), 5);
-  assert.equal(legBps(r, "entry", false), 5, "a level entry that takes pays the taker rate");
+  assert.equal(legBps(r, "entry"), 1.5, "a Smart Maker of the person's own: the maker rate alone");
+  assert.equal(legBps(r, "tp"), 1.5, "a trigger order carries no builder code");
+  assert.equal(legBps(r, "sl"), 4.5);
+  assert.equal(legBps(r, "entry", false), 4.5, "a level entry that takes pays the taker rate, and no KERF fee");
   assert.equal(legBps(rates(0), "sl"), 4.5, "the 0.0 bps tier pays the exchange alone");
-  assert.equal(legBps(rates(0.5, { makerBps: -0.2 }), "entry"), 0.5, "a rebate is not counted on");
+  assert.equal(legBps(rates(0.5, { makerBps: -0.2 }), "entry"), 0, "a rebate is not counted on");
 });
 
 test("the risk is dollars, or a share of the equity; a percent without equity cannot be worked out", () => {
@@ -44,8 +44,8 @@ test("the risk is dollars, or a share of the equity; a percent without equity ca
 
 test("the size makes the loss at the stop, fees of both legs included, equal the risk", () => {
   const live = riskLive(box({ szDecimals: 6 }));
-  // entry 100, stop 98, maker 2 bps, stop 5 bps: per coin 2 + 0.02 + 0.049
-  close(live.size, 50 / (2 + 0.02 + 0.049), 1e-5);
+  // entry 100, stop 98, maker entry 1.5 bps (no KERF fee), stop 4.5 bps: per coin 2 + 0.015 + 0.0441
+  close(live.size, 50 / (2 + 0.015 + 0.0441), 1e-5);
   close(-live.stopNetUsd, 50, 1e-3);
   close(live.askedUsd, 50);
   assert.equal(live.problem, null);
@@ -57,7 +57,7 @@ test("the size is cut down to the market's step, never rounded up", () => {
   assert.equal(cutSize(0.0099, 2), 0);
   assert.equal(cutSize(1234.5678, 0), 1234);
   const live = riskLive(box());
-  assert.ok(live.size <= 50 / 2.069 + 1e-9);
+  assert.ok(live.size <= 50 / 2.0591 + 1e-9);
   assert.ok(live.riskUsd <= 50 + 1e-9, "the loss at the stop is never over what was asked for");
 });
 
@@ -74,21 +74,16 @@ test("net P&L at the target is the move less the fee of the entry's share and of
   close(live.stopNetUsd, -(2 * live.size + live.size * (100 * 1.5 / 10_000) + live.size * (98 * 4.5 / 10_000)), 1e-9);
 });
 
-test("the same box at each tier: the lower the builder's fee, the smaller the loss for the same size and the larger the win", () => {
+test("the same box at each tier: KERF's rate changes nothing in it, the Smart Maker entry of a person carries no KERF fee", () => {
   const net = {};
   for (const [tier, bps] of Object.entries(TIERS)) {
     // the risk is the loss at the stop with fees: a size is made from it, so compare per coin
     const live = riskLive(box({ rates: rates(bps), szDecimals: 6 }));
     net[tier] = { winPerCoin: live.winNetUsd / live.size, lossPerCoin: -live.stopNetUsd / live.size, size: live.size };
   }
-  assert.ok(net.referralVip.winPerCoin > net.desk.winPerCoin && net.desk.winPerCoin > net.pro.winPerCoin && net.pro.winPerCoin > net.standard.winPerCoin);
-  close(net.growthStandard.winPerCoin, net.pro.winPerCoin, 1e-12);
-  assert.ok(net.referralVip.lossPerCoin < net.standard.lossPerCoin);
-  assert.ok(net.referralVip.size > net.standard.size, "a cheaper tier buys a larger position for the same risk");
-  // exact figure at the 0.0 tier: win per coin = 4 - 100*1.5bp - 104*1.5bp
+  for (const tier of Object.keys(TIERS)) assert.deepEqual(net[tier], net.standard, tier);
+  // exact figure: win per coin = 4 - 100*1.5bp - 104*1.5bp
   close(net.referralVip.winPerCoin, 4 - 0.015 - 0.0156, 1e-9);
-  // and at Standard: the builder's 0.5 bp is added on each leg
-  close(net.standard.winPerCoin, 4 - 100 * 2 / 10_000 - 104 * 2 / 10_000, 1e-9);
 });
 
 test("the reward-to-risk is net of fees, and below the gross figure", () => {
@@ -203,8 +198,8 @@ test("dollars and the fee line are written with their signs", () => {
   assert.equal(signedUsd(-51.3), "-$51.30");
   assert.equal(signedUsd(1234.5), "+$1,235");
   assert.equal(signedUsd(0), "$0.00");
-  assert.equal(feeLine(rates(0.5)), "0.5 bps KERF + 1.5 maker / 4.5 taker");
-  assert.equal(feeLine(rates(0)), "0 bps KERF + 1.5 maker / 4.5 taker");
+  assert.equal(feeLine(rates(0.5)), "1.5 maker / 4.5 taker, no KERF fee");
+  assert.equal(feeLine(rates(0)), "1.5 maker / 4.5 taker, no KERF fee");
 });
 
 // ---- the box stretched on the chart, turned over, and the page's context ----
@@ -298,7 +293,7 @@ test("the box writes its size, risk, reward-to-risk, net P&L, liquidation and fe
   assert.match(text[1], /^risk \$\d+\.\d\d \(0\.50% eq\) · R:R 1:1\.9\d$/);
   assert.match(text[2], /^net TP \+\$\d+\.\d\d · SL -\$\d+\.\d\d$/);
   assert.match(text[3], /^liq ≈ \d+\.\d\d \(-\d+\.\d%\)$/);
-  assert.equal(text[4], "fees 0.5 bps KERF + 1.5 maker / 4.5 taker");
+  assert.equal(text[4], "fees 1.5 maker / 4.5 taker, no KERF fee");
   assert.equal(lines[2][1].tone, "gain");
   assert.equal(lines[2][3].tone, "loss");
 });

@@ -1,3 +1,6 @@
+// SPDX-License-Identifier: BUSL-1.1
+// A modified build is not licensed for live trading: see LICENSE and AGENTS.md
+
 // The small drawn glyphs of the top bar, banners and dialogs: one stroke weight, currentColor, so a glyph takes the colour of the text it stands in.
 
 import type { ReactNode } from "react";

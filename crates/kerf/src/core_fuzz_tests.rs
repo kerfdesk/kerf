@@ -1,3 +1,6 @@
+// SPDX-License-Identifier: BUSL-1.1
+// A modified build is not licensed for live trading: see LICENSE and AGENTS.md
+
 //! Fuzz tests of the trading core: tens of thousands of random requests with hostile parameters
 //! (NaN, +-inf, zero, negative, huge, unknown markets, stale ids), mixed with degenerate market
 //! data (one-sided, crossed and empty books, crashes and spikes, contexts full of NaN). The core
@@ -26,6 +29,8 @@ thread_local! {
     /// (a request, a bot's request, a rule). On a perp the wire says so; a spot market has no
     /// reduce-only order, the engine drops the flag, and only this tells the exit from an entry.
     static CHASE_EXITS: RefCell<HashSet<u32>> = RefCell::new(HashSet::new());
+    /// The chases started as a bot's task: the only ones KERF's fee rides on.
+    static BOT_CHASES: RefCell<HashSet<u32>> = RefCell::new(HashSet::new());
 }
 
 fn violate(violations: &mut Violations, kind: &str, example: String) {
@@ -64,14 +69,20 @@ pub(super) fn take_fills() -> Vec<Fill> {
     std::mem::take(fills)
 }
 
-/// Called by the chase start (tests only), with the engine id and whether it was started as an exit.
-pub(super) fn observe_chase_start(id: u32, exit: bool) {
+/// Called by the chase start (tests only), with the engine id, whether it was started as an exit
+/// and whether a bot started it.
+pub(super) fn observe_chase_start(id: u32, exit: bool, bot: bool) {
+    if bot && WIRE.with(|wire| wire.borrow().is_some()) {
+        BOT_CHASES.with(|bots| bots.borrow_mut().insert(id));
+    }
     if exit && WIRE.with(|wire| wire.borrow().is_some()) {
         CHASE_EXITS.with(|exits| exits.borrow_mut().insert(id));
     }
 }
 
-/// What may reach the wire: every placement with its tier's builder fee; nothing that adds
+/// What may reach the wire: a post-only order of an algorithm with its tier's builder fee and
+/// every other placement without a builder code (the rule of 1.3, written out here on its own, not
+/// read from the code under test); nothing that adds
 /// exposure on a guard reduce-only market; no passive entry on a market the guard paused or whose
 /// data is stale (for a pair: while either leg is); no placement by a finished engine.
 fn check_wire(core: &Core, owner: Owner, cmd: &ExecCmd, action: &Action, v: &mut Violations) {
@@ -85,8 +96,7 @@ fn check_wire(core: &Core, owner: Owner, cmd: &ExecCmd, action: &Action, v: &mut
         let want = core.builder.tenths_bps_for(core.builder_tier(coin));
         let stamped = matches!(action, Action::Order { orders, builder: Some(b), .. } if b.f == want && orders.len() == placements);
         // An emergency close - a FLATTEN ALL round, a guard's close, a stop-loss - goes out bare
-        // from its first attempt, and nothing else may: an order that could add exposure always
-        // carries its tier's fee.
+        // from its first attempt.
         let emergency = core.emergency_close(owner, cmd) && hl_core::builder::closes_only(action);
         let bare = matches!(action, Action::Order { orders, builder: None, .. } if orders.len() == placements);
         if emergency && !bare {
@@ -96,10 +106,31 @@ fn check_wire(core: &Core, owner: Owner, cmd: &ExecCmd, action: &Action, v: &mut
                 format!("{} {coin}: {action:?}", owner.label()),
             );
         }
-        if !emergency && !stamped {
+        // The rule: the code rides on a post-only (Alo) limit order of a Passive TWAP
+        // or of a bot's Smart Maker, and on nothing else - not on the person's own orders (their
+        // Smart Maker, split or not, is one of them), not on a ladder's, an iceberg's, a pair's or a
+        // conditional entry's, not on an order that takes or may take,
+        // not on a trigger order, not on a guard's.
+        let algorithm = match owner {
+            Owner::Chase(id) => BOT_CHASES.with(|bots| bots.borrow().contains(&id)),
+            Owner::Twap(_) => true,
+            _ => false,
+        };
+        let post_only = matches!(action, Action::Order { orders, .. } if orders.iter().all(|o| {
+            matches!(o.t, hl_core::actions::OrderTypeWire::Limit { tif: Tif::Alo })
+        }));
+        let by_rule = algorithm && post_only;
+        if !emergency && by_rule && !stamped {
             violate(
                 v,
-                "placement without its tier's builder fee",
+                "an algorithm's post-only order without its tier's builder fee",
+                format!("{} {coin}: {action:?}", owner.label()),
+            );
+        }
+        if !by_rule && !bare {
+            violate(
+                v,
+                "builder code on an order the rule exempts",
                 format!("{} {coin}: {action:?}", owner.label()),
             );
         }
@@ -653,6 +684,7 @@ fn stop(rng: &mut Rng) -> Option<BracketConfig> {
 
 fn chase(rng: &mut Rng, coins: &[String]) -> ChaseParams {
     ChaseParams {
+        limit_px: None,
         coin: coin(rng, coins),
         is_buy: rng.flag(),
         usd: maybe(rng, 200.0),
@@ -678,11 +710,16 @@ fn chase(rng: &mut Rng, coins: &[String]) -> ChaseParams {
         split: rng.chance(15),
         zero_overfill: rng.chance(30),
         toxicity: None,
+        urgency: None,
+        join_best: rng.flag(),
+        from_bot: rng.flag(),
     }
 }
 
 fn twap(rng: &mut Rng, coins: &[String]) -> TwapParams {
     TwapParams {
+        far_px: None,
+        leave_rest: false,
         coin: coin(rng, coins),
         is_buy: rng.flag(),
         usd: maybe(rng, 400.0),
@@ -707,11 +744,11 @@ fn twap(rng: &mut Rng, coins: &[String]) -> TwapParams {
         } else {
             None
         },
-        mode: if rng.flag() {
-            SliceMode::CatchUp
-        } else {
-            SliceMode::StrictPassive
-        },
+        mode: [
+            SliceMode::Carry,
+            SliceMode::CatchUp,
+            SliceMode::StrictPassive,
+        ][rng.below(3)],
         max_spread_bps: if rng.chance(30) {
             maybe(rng, 30.0)
         } else {
@@ -793,6 +830,7 @@ fn ladder(rng: &mut Rng, coins: &[String]) -> LadderParams {
         skew: number(rng, 3.0),
         tp_bps: maybe(rng, 20.0),
         exchange_stop: stop(rng),
+        max_total_usd: None,
         risk_usd: if rng.chance(30) {
             maybe(rng, 50.0)
         } else {
@@ -880,7 +918,7 @@ fn request(rng: &mut Rng, coins: &[String], core: &Core) -> ApiRequest {
         .map(|o| o.oid)
         .filter(|_| rng.flag())
         .unwrap_or(rng.next() % 1_000);
-    match rng.below(71) {
+    match rng.below(72) {
         69 => ApiRequest::MainnetLatch {
             open: rng.flag(),
             changed: rng.flag(),
@@ -916,6 +954,9 @@ fn request(rng: &mut Rng, coins: &[String], core: &Core) -> ApiRequest {
                     revenge_window_min: rng.below(2_000) as u32,
                     cooldown_min: rng.below(2_000) as u32,
                     day_start_utc_hour: rng.below(30) as u8,
+                    max_trades_day: (!hard && rng.flag()).then(|| rng.below(40) as u32),
+                    close_at_utc_min: (!hard && rng.flag()).then(|| rng.below(1_500) as u32),
+                    close_positions: rng.flag(),
                 })
             }
         }
@@ -931,6 +972,17 @@ fn request(rng: &mut Rng, coins: &[String], core: &Core) -> ApiRequest {
             size: maybe(rng, 5.0),
             slippage_bps: maybe(rng, 50.0),
             reduce_only: rng.chance(30),
+        }),
+        // the last arm, so that the numbers of the others stay
+        71 => ApiRequest::LimitOrder(LimitOrderParams {
+            coin: coin(rng, coins),
+            is_buy: rng.flag(),
+            px: number(rng, 10.0),
+            usd: rng.chance(80).then(|| number(rng, 200.0)),
+            size: rng.chance(30).then(|| number(rng, 20.0)),
+            reduce_only: rng.chance(30),
+            post_only: rng.flag(),
+            far_ok: rng.flag(),
         }),
         65 => ApiRequest::CancelLast {
             coin: rng.flag().then(|| coin(rng, coins)),
@@ -1064,6 +1116,7 @@ fn request(rng: &mut Rng, coins: &[String], core: &Core) -> ApiRequest {
             is_buy: rng.flag(),
             px: number(rng, 10.0),
             usd: number(rng, 100.0),
+            reduce_only: false,
         },
         18 => ApiRequest::OneClickCancelLevel {
             coin: coin(rng, coins),
@@ -1192,6 +1245,7 @@ fn request(rng: &mut Rng, coins: &[String], core: &Core) -> ApiRequest {
             coin: coin(rng, coins),
             is_buy: rng.flag(),
             usd: number(rng, 1_000.0),
+            taker: rng.flag(),
         },
         49 => ApiRequest::Protect {
             coin: coin(rng, coins),
@@ -1498,6 +1552,10 @@ fn an_exit_chase_may_start_on_stale_data_where_an_entry_chase_may_not() {
         split: false,
         zero_overfill: false,
         toxicity: None,
+        urgency: None,
+        join_best: false,
+        from_bot: false,
+        limit_px: None,
     };
     // a chase on the market, so that its data is followed: when it goes silent the market is stale
     // and the chase waits
@@ -1613,6 +1671,7 @@ fn the_wire_check_knows_a_spot_exit_chase_on_stale_data_from_an_entry() {
 
     WIRE.with(|wire| *wire.borrow_mut() = Some(Violations::new()));
     CHASE_EXITS.with(|exits| exits.borrow_mut().clear());
+    BOT_CHASES.with(|bots| bots.borrow_mut().clear());
     let chase = |reduce_only: bool| ChaseParams {
         coin: "@1".into(),
         is_buy: false,
@@ -1629,6 +1688,10 @@ fn the_wire_check_knows_a_spot_exit_chase_on_stale_data_from_an_entry() {
         split: false,
         zero_overfill: false,
         toxicity: None,
+        urgency: None,
+        join_best: false,
+        from_bot: false,
+        limit_px: None,
     };
     // a sell that is not an exit waits for live data like any entry
     assert!(core
@@ -1742,6 +1805,7 @@ fn fuzz_run(seed: u64, steps: u64) {
     );
     WIRE.with(|wire| *wire.borrow_mut() = Some(Violations::new()));
     CHASE_EXITS.with(|exits| exits.borrow_mut().clear());
+    BOT_CHASES.with(|bots| bots.borrow_mut().clear());
     keep_fills(true);
     let mut state_violations = Violations::new();
     let (mut routed, mut last_tid) = (Routed::default(), 0u64);
@@ -1907,6 +1971,11 @@ fn fuzz_run(seed: u64, steps: u64) {
             pump(&mut core, &mut rx);
             check_state(&core, &mut routed, &mut last_tid, &mut state_violations);
         }
+        // FLATTEN ALL holds new entries for its five seconds of wall clock, and thousands of steps
+        // go by in them: its time is over some steps later
+        if step % 16 == 0 {
+            core.flatten = None;
+        }
         if step % 3 == 0 {
             core.on_tick();
             pump(&mut core, &mut rx);
@@ -1978,6 +2047,19 @@ fn fuzz_run(seed: u64, steps: u64) {
     // After all that, the desk still trades normally.
     let _ = core.on_api(ApiRequest::CancelAll);
     pump(&mut core, &mut rx);
+    // A FLATTEN ALL pressed in the last steps holds new entries while it sweeps: that is the guard
+    // working, not the desk failing. It must let go by itself, though, and say so by then.
+    let pressed = std::time::Instant::now();
+    while let Some(held) = core.flatten_holds_entries(now_ms()) {
+        assert!(
+            pressed.elapsed() < Duration::from_secs(60),
+            "a minute later, and still: {held}"
+        );
+        std::thread::sleep(Duration::from_millis(100));
+        core.on_tick();
+        pump(&mut core, &mut rx);
+        while ui.try_recv().is_ok() {}
+    }
     let fresh = coins[0].clone();
     core.ws_connected = true;
     for step in 0..3 {
@@ -2002,6 +2084,10 @@ fn fuzz_run(seed: u64, steps: u64) {
         split: false,
         zero_overfill: false,
         toxicity: None,
+        urgency: None,
+        join_best: false,
+        from_bot: false,
+        limit_px: None,
     };
     let started = core.on_api(ApiRequest::ChaseStart(params));
     assert!(started.is_ok(), "{started:?}");

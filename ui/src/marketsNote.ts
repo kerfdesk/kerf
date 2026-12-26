@@ -1,3 +1,6 @@
+// SPDX-License-Identifier: BUSL-1.1
+// A modified build is not licensed for live trading: see LICENSE and AGENTS.md
+
 // What the market list says while it is not whole. A start no longer waits for every dex: the main dex and BTC show at once and the HIP-3 dexes and the spot markets
 // join the list as they arrive, so for a moment (or, when a dex does not answer, for a while) the list lacks some. The core says which (`hello.dexs_missing`) and in a
 // sentence (`hello.markets_note`: "Still reading the xyz dex", "The xyz dex did not answer, its markets are missing: asking again"), and the list shows both: the sentence
@@ -14,5 +17,5 @@ export function missingDexLines(missing: readonly string[] | undefined | null, n
 export function startNote(note: string | undefined | null): string | null {
   const text = (note ?? "").trim();
   if (text === "") return null;
-  return /[.!?]$/.test(text) ? text : `${text}.`;
+  return /[.!?…]$/.test(text) ? text : `${text}.`;
 }

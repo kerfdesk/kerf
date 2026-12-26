@@ -1,9 +1,13 @@
+// SPDX-License-Identifier: BUSL-1.1
+// A modified build is not licensed for live trading: see LICENSE and AGENTS.md
+
 // The ticket's own controls. A capsule is ONE segmented control of equal segments (the order type, the side, the way the size is given):
 // the columns are equal whatever the words in them, so no segment is wider than its neighbour and none changes width when the choice
 // does. The side wears the solid colour of the side; every other capsule marks its choice with the accent. The Advanced execution row is
 // the one fold of the form: one line, with what is set in it.
 
-import { useRef, useState, type ReactNode } from "react";
+import { Fragment, useRef, useState, type ReactNode } from "react";
+import { useDesk } from "../../deskShell";
 import { cx } from "../../format";
 import { useFitSegments } from "../../fitSegments";
 
@@ -107,19 +111,29 @@ export function AdvancedRow(props: { id: string; title?: string; summary: ReactN
     }
   };
   const title = props.title ?? "Advanced execution";
+  // what is pressed is seen: on the new desk the row itself is a button with its surface, and what it opens stands under it
+  const lean = useDesk().shell === "modes";
   return (
-    <div className="rounded-ctl border border-line bg-ink-900/70" data-advanced={open ? "open" : "folded"}>
-      <button type="button" onClick={toggle} className="target-md flex w-full items-center gap-2 rounded-ctl px-2 py-1 text-left hover:bg-ink-800" aria-expanded={open} title={`${open ? "Fold" : "Unfold"}: ${title}`}>
+    <div className={lean ? undefined : "rounded-ctl border border-line bg-ink-900/70"} data-advanced={open ? "open" : "folded"}>
+      <button type="button" onClick={toggle} className={cx("target-md flex w-full items-center gap-2 rounded-ctl px-2 py-1 text-left", lean ? "border border-ink-600 bg-ctl hover:bg-ink-650" : "hover:bg-ink-800")} aria-expanded={open} title={`${open ? "Fold" : "Unfold"}: ${title}`}>
         <span className={cx("inline-block w-2 shrink-0 text-read text-fg-dim transition-transform", open && "rotate-90")}>▸</span>
         <span className="label shrink-0 whitespace-nowrap text-fg">{title}</span>
-        {/* the line of what is set wraps onto a second line when the column is narrow: every value in it is read, none is cut by an ellipsis */}
+        {/* the line of what is set wraps onto a second line when the column is narrow: every value in it is read, none is cut by an ellipsis,
+            and a line breaks only between its parts ("Anti-Snipe off" stays whole) */}
         {!open && (
           <span className="num min-w-0 flex-1 break-words text-right text-read text-fg-faint" data-advanced-summary>
-            {props.summary}
+            {typeof props.summary === "string"
+              ? props.summary.split(" · ").map((part, i) => (
+                  <Fragment key={i}>
+                    {i > 0 && " · "}
+                    <span className="whitespace-nowrap">{part}</span>
+                  </Fragment>
+                ))
+              : props.summary}
           </span>
         )}
       </button>
-      {open && <div className="space-y-2 border-t border-line p-2">{props.children}</div>}
+      {open && <div className={lean ? "space-y-2 pt-2" : "space-y-2 border-t border-line p-2"}>{props.children}</div>}
     </div>
   );
 }

@@ -1,7 +1,10 @@
+// SPDX-License-Identifier: BUSL-1.1
+// A modified build is not licensed for live trading: see LICENSE and AGENTS.md
+
 // Iceberg: what the form's fields may hold, the request it sends and how a standing iceberg
 // reads. No DOM and no React in here, so it is tested on its own (tests/iceberg.test.mjs).
 
-import { fmtUsd } from "./format.ts";
+import { fmtUsd, pxText } from "./format.ts";
 import { MIN_ORDER_USD } from "./order.ts";
 import type { IcebergSnapshot, IcebergState } from "./types";
 
@@ -21,8 +24,12 @@ export interface IcebergForm {
   pxFor: string;
   /** coins */
   total: string;
+  /** the market of the total and, on the new desk, the dollars of the ticket it was counted from (`HYPE|1000`) */
+  totalFor: string;
   /** coins shown at a time */
   display: string;
+  /** the market they were given for */
+  displayFor: string;
   /** each slice varies by up to this many percent; empty = none */
   variance: string;
   tif: IcebergTif;
@@ -34,7 +41,9 @@ export const DEFAULT_ICEBERG_FORM: IcebergForm = {
   px: "",
   pxFor: "",
   total: "",
+  totalFor: "",
   display: "",
+  displayFor: "",
   variance: "",
   tif: "alo",
   reduceOnly: false,
@@ -46,6 +55,15 @@ export const DISPLAY_SHARES = [5, 10, 20, 25];
 /** The form's price for `coin`: empty when it was typed for another market. */
 export function pxOf(form: Pick<IcebergForm, "px" | "pxFor">, coin: string): string {
   return form.pxFor === coin ? form.px : "";
+}
+
+/**
+ * The form as `coin` has it: a price and the sizes in coins given for another market are not in it. 10 HYPE are not 10 BTC.
+ * (A size with no market named, `""`, is any market's.)
+ */
+export function icebergOf(form: IcebergForm, coin: string): IcebergForm {
+  const apart = (market: string) => market !== "" && market !== coin;
+  return { ...form, px: pxOf(form, coin), total: apart(form.totalFor.split("|")[0]) ? "" : form.total, display: apart(form.displayFor) ? "" : form.display };
 }
 
 /** A positive number as typed, 0 when empty or not one. */
@@ -77,7 +95,8 @@ export interface IcebergProblems {
 }
 
 /** What is wrong with each field, in the words shown next to it (`null`: fine). The core checks again. */
-export function icebergProblems(form: IcebergForm, context: IcebergContext): IcebergProblems {
+export function icebergProblems(typed: IcebergForm, context: IcebergContext): IcebergProblems {
+  const form = icebergOf(typed, context.coin);
   const px = positive(pxOf(form, context.coin));
   const total = positive(form.total);
   const display = positive(form.display);
@@ -113,8 +132,9 @@ export function icebergBlocked(form: IcebergForm, context: IcebergContext): stri
 }
 
 /** The body of `/api/iceberg/start`, or `null` while the form cannot be sent. */
-export function icebergRequest(form: IcebergForm, context: IcebergContext): Record<string, unknown> | null {
-  if (icebergBlocked(form, context)) return null;
+export function icebergRequest(typed: IcebergForm, context: IcebergContext): Record<string, unknown> | null {
+  if (icebergBlocked(typed, context)) return null;
+  const form = icebergOf(typed, context.coin);
   return {
     coin: context.coin,
     is_buy: form.isBuy,
@@ -167,10 +187,10 @@ export function icebergChip(iceberg: Pick<IcebergSnapshot, "state">): string {
 /** "BUY 12 of 120 ETH · 10 shown at 1,668.7 · post-only" in one line, for a title. */
 export function icebergSummary(iceberg: Pick<IcebergSnapshot, "is_buy" | "filled_sz" | "total_sz" | "display_sz" | "variance_pct" | "px" | "tif" | "reduce_only">, token: string): string {
   const vary = iceberg.variance_pct > 0 ? ` +-${iceberg.variance_pct}%` : "";
-  return `${iceberg.is_buy ? "BUY" : "SELL"} ${iceberg.filled_sz} of ${iceberg.total_sz} ${token} · ${iceberg.display_sz}${vary} shown at ${iceberg.px} · ${iceberg.tif}${iceberg.reduce_only ? " · reduce-only" : ""}`;
+  return `${iceberg.is_buy ? "BUY" : "SELL"} ${iceberg.filled_sz} of ${iceberg.total_sz} ${token} · ${iceberg.display_sz}${vary} shown at ${pxText(iceberg.px)} · ${iceberg.tif}${iceberg.reduce_only ? " · reduce-only" : ""}`;
 }
 
 /** The toast of an iceberg that was started. */
 export function icebergStartedText(answer: { id: number; px: string; total_sz: string; display_sz: string }, name: string, isBuy: boolean, tif: IcebergTif): string {
-  return `Iceberg #${answer.id} started · ${isBuy ? "BUY" : "SELL"} ${answer.total_sz} ${name} at ${answer.px} · ${answer.display_sz} shown at a time · ${tif === "alo" ? "post-only" : "plain limit"}`;
+  return `Iceberg #${answer.id} started: ${isBuy ? "buy" : "sell"} ${answer.total_sz} ${name} at ${pxText(answer.px)} · ${answer.display_sz} shown at a time · ${tif === "alo" ? "post-only" : "plain limit"}`;
 }

@@ -1,3 +1,6 @@
+// SPDX-License-Identifier: BUSL-1.1
+// A modified build is not licensed for live trading: see LICENSE and AGENTS.md
+
 //! The leverage a margin estimate counts at (v1.2.3).
 //!
 //! Until 1.2.2 the desk answered `min(max, 10)` for a market whose leverage it had never read

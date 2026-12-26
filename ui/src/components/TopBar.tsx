@@ -1,6 +1,9 @@
+// SPDX-License-Identifier: BUSL-1.1
+// A modified build is not licensed for live trading: see LICENSE and AGENTS.md
+
 // The top bar of the desk, in three islands with air between them (v1.2.1):
 //   LEFT    the logo and the one mode switch, PAPER | LIVE · MAINNET (the network is part of the mode's name; its menu is on the switch);
-//   CENTRE  the connection (a dot and the ping), the account (`Connect Wallet` until there is one; the agent wallet's state lives in it) and
+//   CENTRE  the connection (a dot and the ping), the account (`Connect wallet` until there is one; the agent wallet's state lives in it) and
 //           the position status (`Flat`, or `Net +$1,240`);
 //   RIGHT   the readouts that need the user's eye as chips, CANCEL ALL and FLATTEN ALL (never shortened, hidden or moved), and the tools as
 //           icon buttons: Search, Desk Health, Setup, Help, Quit.
@@ -113,7 +116,7 @@ export function TopBar(props: { onSetup: () => void; onHotkeys: () => void; onSe
             {/* the tightest level of the bar keeps the gear alone: the name stays for the screen reader and the tooltip */}
             <span className="fit-gone-2 text-read font-semibold uppercase tracking-[0.06em]">Setup</span>
           </IconButton>
-          <IconButton label="Help and hotkeys" title={`Keyboard shortcuts (press ?) · execution hotkeys ${execHotkeys ? "ON" : "OFF"}`} onClick={props.onHotkeys}>
+          <IconButton label="Help and hotkeys" title={`Keyboard shortcuts (press ?) · execution hotkeys ${execHotkeys ? "On" : "Off"}`} onClick={props.onHotkeys}>
             <HelpIcon size={16} />
           </IconButton>
           <IconButton label="Quit engine" title={`Quit engine: cancel KERF's working orders, disarm the Dead Man's Switch and close. Exchange stop-losses stay on Hyperliquid. ${dmsRequirementText(dmsRequirement)}`} onClick={props.onQuit} className="hover:!text-ask" data={{ "data-quit-button": "" }}>

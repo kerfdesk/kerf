@@ -8,3 +8,49 @@
    Content-Security-Policy forbids an inline <style>, and the sandbox has the element the chart looks for, so the chart
    adds nothing: the two texts are here, whole (tests/demo.test.mjs reads both from chartView.ts and compares). */
 [data-chart-chasing] { position: absolute; width: 9px; height: 9px; margin: -4.5px 0 0 -4.5px; border-radius: 9999px; border: 1px solid #05070a; pointer-events: none; z-index: 1; animation: kerf-chasing 1.6s ease-out infinite; } @keyframes kerf-chasing { 0% { transform: scale(0.45); opacity: 0.95; } 70% { transform: scale(1.15); opacity: 0; } 100% { transform: scale(1.15); opacity: 0; } } @media (prefers-reduced-motion: reduce) { [data-chart-chasing] { animation: none; opacity: 0.6; } } [data-chart-box]:has([data-chart-tools-over]) [data-flow-note], [data-chart-box]:has([data-chart-tools-over]) [data-chart-scalebar-box] { visibility: hidden; } [data-chart-cursor="row-resize"] *, [data-chart-cursor="row-resize"] canvas { cursor: row-resize !important; } [data-chart-cursor="ns-resize"] *, [data-chart-cursor="ns-resize"] canvas { cursor: ns-resize !important; } [data-chart-cursor="pointer"] *, [data-chart-cursor="pointer"] canvas { cursor: pointer !important; } [data-chart-cursor="crosshair"] *, [data-chart-cursor="crosshair"] canvas { cursor: crosshair !important; } [data-chart-cursor="ew-resize"] *, [data-chart-cursor="ew-resize"] canvas { cursor: ew-resize !important; }
+
+/* The desk's own line "Sandbox: a simulated market…" under its bar: the strip of this page, right above the bar, says the same. */
+[data-sandbox-banner] {
+  display: none;
+}
+
+/* The strip is the site's, not the desk's: the site's own colours (../tokens.css, which page.css brings to this page), whatever theme the desk is in. */
+.site-strip,
+.site-strip p,
+.site-strip p > span,
+.site-strip [data-sandbox-note] {
+  background: rgb(var(--page));
+  color: rgb(var(--fg));
+}
+.site-strip {
+  box-shadow: inset 0 -1px 0 rgb(var(--line));
+}
+.site-strip a,
+.site-strip button {
+  border: 0;
+  border-radius: 9px;
+  background: transparent;
+  box-shadow: inset 0 0 0 1px rgb(var(--frame));
+  color: rgb(var(--fg));
+}
+.site-strip a:hover,
+.site-strip button:hover {
+  background: rgb(var(--hover));
+}
+.site-strip a:focus-visible,
+.site-strip button:focus-visible {
+  outline: 2px solid rgb(var(--lime));
+  outline-offset: 2px;
+}
+.site-strip ::selection {
+  background: rgb(var(--lime));
+  color: rgb(var(--lime-text));
+}
+.site-strip a.site-main {
+  background: rgb(var(--main));
+  box-shadow: none;
+  color: rgb(var(--main-text));
+}
+.site-strip a.site-main:hover {
+  background: rgb(var(--main-over));
+}

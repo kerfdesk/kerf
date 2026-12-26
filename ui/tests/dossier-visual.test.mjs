@@ -105,7 +105,7 @@ test("a click on a wallet in the tape opens the dossier in place of the list: po
     assert.ok(box.card.t >= box.header.b - 1, `${at}: under the tape's header, which stays`);
     assert.ok(Math.abs(box.panel.w - panelBefore.w) <= 0.5 && Math.abs(box.panel.h - panelBefore.h) <= 0.5 && Math.abs(box.panel.l - panelBefore.l) <= 0.5 && Math.abs(box.panel.t - panelBefore.t) <= 0.5, `${at}: the panel kept its box`);
     // the header
-    assert.equal(await textOf("[data-dossier-kind]"), "WALLET");
+    assert.equal(await textOf("[data-dossier-kind]"), "Wallet");
     assert.match(await desk.text("[data-dossier-value]"), /^\$[\d,]+$/);
     assert.match(await desk.text("[data-dossier-age]"), /^\d+ (s|min)$/);
     assert.equal(await textOf("[data-dossier-simulated]"), "simulated account", `${at}: the sandbox says the account is simulated`);
@@ -237,7 +237,7 @@ test("a link to another address replaces the card: one dossier at a time, and th
   await cardWait();
   const member = await addressOfCard();
   await until(() => document.querySelector("[data-dossier]")?.dataset.dossierState === "ready", "the member's dossier");
-  assert.equal(await textOf("[data-dossier-kind]"), "VAULT MEMBER");
+  assert.equal(await textOf("[data-dossier-kind]"), "Vault member");
   await desk.page.click(() => [...document.querySelectorAll("[data-dossier] button")].find((b) => /^member of the vault/i.test(b.textContent.trim())));
   await desk.page.waitFor((a) => document.querySelector("[data-dossier]")?.dataset.dossier === a, { args: [HLP], what: "the card to change address" });
   assert.equal(await desk.count(CARD), 1, "one card at a time");
@@ -334,13 +334,13 @@ test("Alert next trade arms the alert (an unwatched account joins the watch list
 test("Mirror and Fade are on every position row, and each says in its tooltip whose position it follows and that nothing is sent", { skip }, async () => {
   await openTape();
   await openCard();
-  const rows = await desk.page.evaluate(() => [...document.querySelectorAll("[data-dossier-position]")].map((p) => ({ coin: p.dataset.dossierPosition, long: /\bLONG\b/.test(p.innerText), titles: [...p.querySelectorAll("[data-dossier-follow]")].map((b) => b.title), off: [...p.querySelectorAll("[data-dossier-follow]")].map((b) => b.disabled) })));
+  const rows = await desk.page.evaluate(() => [...document.querySelectorAll("[data-dossier-position]")].map((p) => ({ coin: p.dataset.dossierPosition, long: /\blong\b/i.test(p.innerText), titles: [...p.querySelectorAll("[data-dossier-follow]")].map((b) => b.title), off: [...p.querySelectorAll("[data-dossier-follow]")].map((b) => b.disabled) })));
   assert.ok(rows.length >= 2);
   for (const row of rows) {
     assert.deepEqual(row.off, [false, false], `${row.coin}: on`);
-    assert.match(row.titles[0], new RegExp(`^Mirror \\(Follow\\): the account is ${row.long ? "long" : "short"} .*, so this sets the Order Entry form to ${row.long ? "BUY" : "SELL"} `));
-    assert.match(row.titles[1], new RegExp(`^Fade: the account is ${row.long ? "long" : "short"} .*, so this sets the Order Entry form to ${row.long ? "SELL" : "BUY"} `));
-    assert.ok(row.titles.every((t) => /Nothing is sent: review the form and press START\.$/.test(t)));
+    assert.match(row.titles[0], new RegExp(`^Mirror \\(Follow\\): the account is ${row.long ? "long" : "short"} .*, so this sets the Order panel to ${row.long ? "Buy" : "Sell"} `));
+    assert.match(row.titles[1], new RegExp(`^Fade: the account is ${row.long ? "long" : "short"} .*, so this sets the Order panel to ${row.long ? "Sell" : "Buy"} `));
+    assert.ok(row.titles.every((t) => /Nothing is sent: check the panel and press its button\.$/.test(t)));
   }
   assert.deepEqual(desk.page.errors, []);
 });

@@ -6,6 +6,7 @@
 // without sharing their build.
 //
 // Needs Chrome, Chromium or Edge (CHROME_PATH names another one); skipped without one.
+import { deskMoment } from "../src/deskTime.ts";
 import assert from "node:assert/strict";
 import { spawnSync } from "node:child_process";
 import { mkdtempSync, rmSync } from "node:fs";
@@ -300,10 +301,10 @@ test("analytics: every figure on screen is the core's answer, with its definitio
       links: [...view.querySelectorAll("a[href]")].map((a) => [a.textContent.trim(), a.getAttribute("href"), a.hasAttribute("download")]),
     };
   });
-  assert.deepEqual(bar.pressed, [["Session", "true"], ["7D", "false"], ["30D", "false"], ["All", "false"]]);
-  assert.match(bar.caption, /mainnet · paper/);
+  assert.deepEqual(bar.pressed, [["Session", "true"], ["Today", "false"], ["7D", "false"], ["30D", "false"], ["All", "false"]]);
+  assert.match(bar.caption, /simulated · paper/);
   // v1.2.3: the sandbox says it is one in the bar's chip only; the "Paper · simulated" label of a PAPER desk on real data is tests/v123-fix-visual.test.mjs
-  assert.doesNotMatch(bar.caption, /simulated/i);
+  assert.equal(bar.caption.match(/simulated/gi).length, 1, "the made-up market is named once, where a real desk names its network (24.12: the demo said mainnet)");
   assert.equal(bar.simulated, null);
   assert.deepEqual(bar.links, [["Days CSV", "/api/analytics.csv?range=session", true], ["Fills CSV", "/api/journal.csv?range=session", true]]);
   // the curve: its label says where it ends and how deep it fell, and the fall is marked
@@ -333,7 +334,7 @@ test("analytics: an empty range says so, and the exports stay shut", { skip }, a
   assert.match(view.note, /No fills or funding in this range/);
   assert.deepEqual(view.links, [["Days CSV", "true"], ["Fills CSV", "true"]]);
   assert.equal(view.copy, false, "the card of an empty range can still be copied");
-  assert.equal(view.net, "+$0.00");
+  assert.equal(view.net, "$0.00");
   assert.equal(view.win, "—");
   assert.deepEqual(page.errors, []);
 });
@@ -397,8 +398,8 @@ test("calendar: a month of UTC days, colour by net, the numbers of a day on hove
   assert.equal(cal.cells[1].label, "2026-12-01 UTC: net -$4.00, 3 fills");
   // colour: red for a loss, green for a gain, stronger for the larger day
   const shades = await page.evaluate(() => Object.fromEntries([...document.querySelectorAll("[data-day]")].filter((c) => c.dataset.net !== undefined).map((c) => [c.dataset.day, c.style.backgroundColor])));
-  assert.match(shades["2026-12-01"], /^rgba\(239, 68, 68, /);
-  assert.match(shades["2026-11-30"], /^rgba\(16, 185, 129, /);
+  assert.match(shades["2026-12-01"], /^rgba\(236, 97, 107, /);
+  assert.match(shades["2026-11-30"], /^rgba\(33, 195, 146, /);
   const alpha = (css) => Number(css.match(/, ([\d.]+)\)$/)[1]);
   // a day of a neighbouring month keeps a weaker tint (0.4 of its own) so that this month's days stand out: the larger day of 30 November is the paler fill
   assert.ok(alpha(shades["2026-11-30"]) < alpha(shades["2026-12-01"]), "a neighbouring month's day is the weaker fill, though it is the larger");
@@ -414,11 +415,11 @@ test("calendar: a month of UTC days, colour by net, the numbers of a day on hove
       }),
     ),
   );
-  assert.deepEqual([inks["2026-11-30"].ink, inks["2026-11-30"].opacity], ["rgb(182, 194, 209)", 1], "a neighbouring day with fills: the dim grey, not faded");
-  assert.deepEqual([inks["2026-12-01"].ink, inks["2026-12-01"].opacity], ["rgb(255, 255, 255)", 1]);
-  assert.deepEqual([inks["2026-12-02"].ink, inks["2026-12-02"].opacity], ["rgb(182, 194, 209)", 1], "this month's day with no fills: the dim grey, a step above a neighbour's");
-  assert.match(inks["2026-12-02"].tile, /^rgb\(8, 11, 16\)$/, "a day of this month with no fills is a tile");
-  assert.deepEqual([inks["2027-01-05"].ink, inks["2027-01-05"].opacity], ["rgb(131, 145, 166)", 1], "a neighbouring day with no fills: the faintest grey, not faded");
+  assert.deepEqual([inks["2026-11-30"].ink, inks["2026-11-30"].opacity], ["rgb(182, 187, 193)", 1], "a neighbouring day with fills: the dim grey, not faded");
+  assert.deepEqual([inks["2026-12-01"].ink, inks["2026-12-01"].opacity], ["rgb(243, 245, 246)", 1]);
+  assert.deepEqual([inks["2026-12-02"].ink, inks["2026-12-02"].opacity], ["rgb(182, 187, 193)", 1], "this month's day with no fills: the dim grey, a step above a neighbour's");
+  assert.match(inks["2026-12-02"].tile, /^rgb\(14, 16, 18\)$/, "a day of this month with no fills is a tile");
+  assert.deepEqual([inks["2027-01-05"].ink, inks["2027-01-05"].opacity], ["rgb(140, 146, 154)", 1], "a neighbouring day with no fills: the faintest grey, not faded");
   assert.equal(inks["2027-01-05"].tile, "rgba(0, 0, 0, 0)", "and no tile");
   // the numbers of a day appear when the pointer rests on it
   const box = await page.evaluate(() => {
@@ -428,7 +429,7 @@ test("calendar: a month of UTC days, colour by net, the numbers of a day on hove
   await page.mouse("mouseMoved", box.x, box.y);
   await page.waitFor(() => document.querySelector('[data-day-tip="2026-12-01"]') !== null, { what: "the day's numbers" });
   const tip = await page.evaluate(() => document.querySelector("[data-day-tip]").innerText.replace(/\n/g, " | "));
-  assert.equal(tip, "2026-12-01 UTC | Net P&L | -$4.00 | Realized | -$3.50 | Fees | $0.5000 | Funding | +$0.00 | Fills | 3 (1 closing) | Volume | $2,500.00");
+  assert.equal(tip, "2026-12-01 UTC | Net P&L | -$4.00 | Realized | -$3.50 | Fees | $0.50 | Funding | $0.00 | Fills | 3 (1 closing) | Volume | $2,500.00");
   await page.mouse("mouseMoved", 5, 5);
   await page.waitFor(() => document.querySelector("[data-day-tip]") === null, { what: "the numbers to go" });
   // November: Sunday 1 November leaves six days of October in front; 31 October is dimmed, coloured and not in the total
@@ -501,7 +502,7 @@ test("curve: the deepest fall is marked from its peak to its bottom, and a point
   near(svg.mark.w, g.x(t0 + 4 * HOUR) - g.x(t0 + 2 * HOUR), "shaded stretch width");
   assert.equal(svg.mark.text, "max drawdown -$5.00");
   assert.match(svg.label, /ends at \+\$3\.00, deepest fall -\$5\.00/);
-  // a point under the pointer: its UTC time and its value
+  // a point under the pointer: its time by the desk's clock, with its zone, and its value
   const at = await page.evaluate(() => {
     const r = document.querySelector("[data-analytics-curve] svg").getBoundingClientRect();
     return { left: r.left, top: r.top };
@@ -509,7 +510,7 @@ test("curve: the deepest fall is marked from its peak to its bottom, and a point
   await page.mouse("mouseMoved", at.left + g.x(t0 + 4 * HOUR), at.top + 40);
   await page.waitFor(() => document.querySelector("[data-analytics-curve] .pointer-events-none") !== null, { what: "the point under the pointer" });
   const tip = await page.evaluate(() => document.querySelector("[data-analytics-curve] div.pointer-events-none").innerText.replace(/\n/g, " | "));
-  assert.equal(tip, "2026-11-29 04:00 UTC | net -$1.00");
+  assert.equal(tip, `${deskMoment(Date.parse("2026-11-29T04:00:00Z"))} | net -$1.00`);
   await page.mouse("mouseMoved", 5, 5);
   assert.deepEqual(page.errors, []);
 });
@@ -570,19 +571,29 @@ test("copy card: a picture of the stats card goes to the clipboard; the same num
   const copied = await page.evaluate(() => window.__clip.texts[0]);
   const lines = copied.split("\n");
   assert.match(lines[0], /^KERF performance - This session \(\d{4}-\d{2}-\d{2} UTC\)$/);
-  assert.equal(lines[1], "MAINNET · PAPER · SIMULATED");
+  assert.equal(lines[1], "DEMO MARKET · Paper · simulated");
   assert.equal(lines[2], `Net P&L ${analyticsMoney(answer.metrics.net_usd)}`);
   assert.ok(lines.includes(`Fills ${answer.metrics.fills}`));
   assert.ok(lines.some((line) => line.startsWith("Max drawdown ")));
   assert.match(lines[lines.length - 2], /^Generated \d{4}-\d{2}-\d{2} \d{2}:\d{2} UTC$/);
-  assert.equal(lines[lines.length - 1], "Simulated fills on real market data. Not exchange results.");
+  assert.equal(lines[lines.length - 1], "Simulated fills on a made-up market. Not exchange results.");
   assert.ok(await page.evaluate(() => /copied as text/.test(document.body.innerText)));
-  // neither works: the reason, in a toast
+  // neither works (a window that keeps the clipboard closed): the desk's dialog has the card's numbers, selected, to copy by hand (M-8)
   await page.evaluate(() => {
     window.__clip.fail = true;
+    document.execCommand = () => false;
   });
   await press("^Copy card$");
-  await page.waitFor(() => /Stats card not copied/.test(document.body.innerText), { what: "the refusal" });
+  await page.waitFor(() => document.querySelector("[data-copy-by-hand]") !== null, { what: "the dialog Copy by hand" });
+  assert.equal(await page.evaluate(() => document.querySelector("[data-copy-by-hand-why]").innerText.trim()), "The card's text was not copied: this window does not let KERF write to the clipboard.");
+  const byHand = await page.evaluate(() => {
+    const field = document.querySelector("[data-copy-by-hand-text]");
+    return { text: field.value, selected: field.selectionStart === 0 && field.selectionEnd === field.value.length };
+  });
+  assert.equal(byHand.text, copied, "the same numbers as the copy as text");
+  assert.equal(byHand.selected, true);
+  await page.click(() => document.querySelector("[data-copy-by-hand-done]"));
+  await page.waitFor(() => document.querySelector("[data-copy-by-hand]") === null, { what: "the dialog closed" });
   assert.deepEqual(page.errors, []);
 });
 
@@ -639,6 +650,8 @@ test("alerts: a level is set from the form with what the core takes, listed wait
   await typeInto(() => document.querySelector('[data-alert-form] input[placeholder="Price"]'), "1500");
   await press("^Down$", "[data-alert-form]");
   await typeInto(() => document.querySelector('[aria-label="Alert note"]'), "  support  ");
+  // one press is one order: a button takes the next press 0.4 s after its answer
+  await sleep(450);
   await press("^Set alert$");
   await page.waitFor(() => document.querySelectorAll("[data-alert-id]").length === 2, { what: "the second alert" });
   sent = (await requests("/api/alerts")).filter((r) => r.method === "POST");
@@ -648,6 +661,7 @@ test("alerts: a level is set from the form with what the core takes, listed wait
   assert.match(rows[0], /^waiting ETH ▼ 1,500(\.0+)? .* support /i);
   // a name that is no market is said in the field, the form is not sent
   await typeInto(() => document.querySelector('[aria-label="Alert market"]'), "NOPE");
+  await sleep(450);
   await press("^Set alert$");
   await page.waitFor(() => /no market called "NOPE"/.test(document.querySelector("[data-alert-form]").innerText), { what: "the unknown market" });
   assert.equal((await requests("/api/alerts")).filter((r) => r.method === "POST").length, 2);
@@ -714,16 +728,16 @@ test("alerts: fired ones are listed after the waiting ones, with the price they 
 
 // the header and the order book card
 
-test("header: REF-FEEDS appears only when the desk was started with it, in full on a wide header and short on a narrow one", { skip }, async () => {
+test("header: REF PRICES appears only when the desk was started with it, in full on a wide header and short on a narrow one", { skip }, async () => {
   await openDesk();
   assert.equal(await page.evaluate(() => document.querySelector("[data-ref-feeds]") === null), true, "nothing without the option");
   assert.equal(await page.evaluate(() => document.querySelector("[data-ref-quotes]") === null), true, "no quotes without the option");
   const reference = { allowed: true, coin: "HYPE", note: "read-only public market data: no key, no order", error: null, quotes: [{ venue: "Binance", symbol: "HYPEUSDT", bid: 64.1, ask: 64.12, mid: 64.11, basis_bps: -0.4, age_ms: 120, stale: false }] };
   const hello = { reference_feeds: true, reference_hosts: ["stream.binance.com", "ws-feed.exchange.coinbase.com"] };
   for (const [width, height, wanted] of [
-    [1920, 1080, "REF-FEEDS: ON (READ-ONLY)"],
+    [1920, 1080, "Ref prices on (read-only)"],
     // narrow: the short form; a bar with one more chip in it takes its first level (the words of the chips are short) and says REF ON
-    [1280, 720, ["REF-FEEDS: ON", "REF ON"]],
+    [1280, 720, ["Ref prices on", "Ref on"]],
   ]) {
     await openDesk({ width, height, inject: { hello, reference } });
     const badge = await page.evaluate(() => {
@@ -733,7 +747,7 @@ test("header: REF-FEEDS appears only when the desk was started with it, in full 
     assert.ok(badge, `${width}: no badge`);
     assert.equal(badge.visible, true);
     assert.ok([wanted].flat().includes(badge.text), `${width}: ${badge.text}`);
-    assert.equal(badge.label, "REF-FEEDS: ON (READ-ONLY)");
+    assert.equal(badge.label, "Ref prices on (read-only)");
     assert.match(badge.title, /Binance and Coinbase public market data, no key, no order/);
     assert.match(badge.title, /Hyperliquid allow-list is unchanged/);
     assert.deepEqual(await defects(`${width}x${height}`), []);
@@ -839,12 +853,12 @@ test("header: the recorder is a row of Desk Health with the ring and comes into 
   // dropped records: the chip, amber
   await inject({ recording: rec({ dropped: 7, bytes: 20.5 * 1048576 }) });
   let c = await chip();
-  assert.deepEqual([c.text, c.tone, c.amber], ["REC 20.5/64 MiB", "warn", true]);
+  assert.deepEqual([c.text, c.tone, c.amber], ["Rec 20.5/64 MiB", "warn", true]);
   assert.match(c.title, /7 dropped/);
   // the ring is full: that is how a recording of a fixed size works, so the chip is neutral and says how much history the ring keeps (v1.2.3)
   await inject({ recording: rec({ bytes: 63.5 * 1048576 }) });
   c = await chip();
-  assert.deepEqual([c.text, c.tone, c.amber], ["REC 3 h", "ok", false]);
+  assert.deepEqual([c.text, c.tone, c.amber], ["Rec 3 h", "ok", false]);
   assert.match(c.title, /^The recording is full, as designed/);
   await inject({ recording: rec({ error: "disk full" }) });
   c = await chip();
@@ -852,7 +866,7 @@ test("header: the recorder is a row of Desk Health with the ring and comes into 
   assert.match(c.title, /Error: disk full/);
   await inject({ recording: rec({ on: false, error: "the market data recording is off: access denied" }) });
   c = await chip();
-  assert.equal(c.text, "REC off");
+  assert.equal(c.text, "Rec off");
   assert.equal(c.tone, "error");
   await inject({ recording: rec({ on: false }) });
   assert.equal(await chip(), null, "off without an error: no chip");
@@ -870,21 +884,27 @@ test("header: the recorder is a row of Desk Health with the ring and comes into 
 test("setup: the reference hosts and the ones connected so far are a row of their own, apart from the Hyperliquid hosts", { skip }, async () => {
   await openDesk({ inject: {} });
   await press("^Setup$");
-  // the network lock is on the Feeds & MCP tab of Setup
-  await press("^Feeds & MCP$", "[data-setup]");
+  // the network lock is on the Feeds & MCP tab of Setup, in All settings (Setup opens on Basic since v1.3)
+  await press("^All settings$", "[data-setup]");
+  await page.click(() => document.querySelector('[data-setup-tab-button="feeds"]'));
+  // the row is in All settings since v1.3.1
+  await page.click(() => document.querySelector('[data-setup] [data-level="advanced"]'));
   await page.waitFor(() => /connections\s+✓ self-check ok/i.test(document.body.innerText), { what: "Setup" });
   assert.equal(await page.evaluate(() => document.querySelector("[data-reference-hosts]") === null), true, "no row without the option");
   await page.cdp("Input.dispatchKeyEvent", { type: "keyDown", key: "Escape", code: "Escape", windowsVirtualKeyCode: 27 });
   const hosts = ["stream.binance.com", "ws-feed.exchange.coinbase.com"];
   await openDesk({ inject: { hello: { reference_feeds: true, reference_hosts: hosts }, reference_contacted: ["stream.binance.com"] } });
   await press("^Setup$");
-  await press("^Feeds & MCP$", "[data-setup]");
+  await press("^All settings$", "[data-setup]");
+  await page.click(() => document.querySelector('[data-setup-tab-button="feeds"]'));
+  // the row is in All settings since v1.3.1
+  await page.click(() => document.querySelector('[data-setup] [data-level="advanced"]'));
   await page.waitFor(() => document.querySelector("[data-reference-hosts]") !== null, { what: "the reference row" });
   // the proof is the Technical details of the network lock row: unfolded to be read
   await page.click(() => document.querySelector('[data-setup-control="zero-trust"] [data-details-toggle]'));
   await page.waitFor(() => document.querySelector("[data-reference-hosts]").offsetParent !== null, { what: "the Technical details" });
   let proof = await page.evaluate(() => ({ row: document.querySelector("[data-reference-hosts]").innerText.replace(/\s+/g, " ").trim(), all: document.querySelector('[data-setup-control="zero-trust"]').innerText.replace(/\s+/g, " ") }));
-  assert.equal(proof.row, "REFERENCE FEEDS · READ-ONLY · allowed: stream.binance.com, ws-feed.exchange.coinbase.com · connected so far: stream.binance.com");
+  assert.equal(proof.row, "Reference feeds · read-only · allowed: stream.binance.com, ws-feed.exchange.coinbase.com · connected so far: stream.binance.com");
   assert.match(proof.all, /Connections ✓ Self-check OK/i);
   assert.match(proof.all, /Direct connection to Hyperliquid \(api\.hyperliquid\*\.xyz\)/);
   assert.match(proof.all, /Connected so far: none · your main key is never asked for/, "the Hyperliquid row is its own");

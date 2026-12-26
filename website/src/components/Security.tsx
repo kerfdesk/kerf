@@ -1,3 +1,6 @@
+// SPDX-License-Identifier: BUSL-1.1
+// A modified build is not licensed for live trading: see LICENSE and AGENTS.md
+
 import type { ReactNode } from "react";
 import { METRICS } from "../config";
 import { SectionHead, SrcLink } from "./ui";
@@ -8,7 +11,7 @@ interface Guarantee {
   paths: string[];
 }
 
-const C = (props: { children: ReactNode }) => <span className="num whitespace-nowrap text-fg">{props.children}</span>;
+const C = (props: { children: ReactNode }) => <span className="whitespace-nowrap font-mono text-[14px] text-fg">{props.children}</span>;
 
 const GUARANTEES: Guarantee[] = [
   {
@@ -26,12 +29,11 @@ const GUARANTEES: Guarantee[] = [
     body: (
       <>
         <span className="block">
-          The engine checks every outgoing address against an allowlist before it is opened. By default the list is two hosts: <C>api.hyperliquid.xyz</C> and <C>api.hyperliquid-testnet.xyz</C>. HTTP redirects are disabled, so an answer cannot send it elsewhere. No telemetry, no update check. The one opt-in is{" "}
-          <C>--allow-reference-feeds</C> or the switch in Setup, which lists the hosts and asks first. Only after you switch it on are the market-data hosts of Binance, Bybit, OKX and Coinbase allowed: read-only public quotes, with no key. News-to-Trade adds no host: your
-          own program posts its headlines to the desk (the desk fetches no news itself), and the desk takes them only while the same switch is on. The top bar says <C>REF-FEEDS: ON</C> while it runs. Any other address is refused before it is opened.
+          The engine checks every outgoing address against an allowlist before it is opened. By default the list is two hosts: <C>api.hyperliquid.xyz</C> and <C>api.hyperliquid-testnet.xyz</C>. HTTP redirects are disabled, so an answer cannot send it elsewhere. No telemetry, no update check. Three things can add to it, and each is off until you ask for it. Reference prices (<C>--allow-reference-feeds</C>, or the switch in Setup, which lists the hosts and asks first): only then are the market-data hosts of Binance, Bybit, OKX and Coinbase allowed: read-only public quotes, with no key. News-to-Trade adds no host: your
+          own program posts its headlines to the desk (the desk fetches no news itself), and the desk takes them only while the same switch is on. The top bar says <C>Ref prices on</C> while it runs. Top traders (<C>--allow-top-traders</C>, or its switch, which asks first) reads one public file of Hyperliquid&rsquo;s from <C>stats-data.hyperliquid.xyz</C>. And read endpoints are addresses you type in yourself, for market reads of your bots: never your orders. Any other address is refused before it is opened.
         </span>
         <span className="mt-2 block">
-          The hosts the opt-in may open: <C>stream.binance.com</C>, <C>data-stream.binance.vision</C>, <C>fstream.binance.com</C>, <C>ws-feed.exchange.coinbase.com</C>, <C>stream.bybit.com</C> and <C>ws.okx.com</C>. Setup, Feeds &amp; MCP, <C>Connections</C> lists the
+          The hosts reference prices may open: <C>stream.binance.com</C>, <C>data-stream.binance.vision</C>, <C>fstream.binance.com</C>, <C>ws-feed.exchange.coinbase.com</C>, <C>stream.bybit.com</C> and <C>ws.okx.com</C>. Setup, Feeds &amp; MCP, <C>Connections</C> lists the
           hosts the process has contacted so far. That is the desk&rsquo;s own check, not an independent proof: compare it with your own network log.
         </span>
         <span className="mt-2 block" data-site-analytics>
@@ -46,7 +48,7 @@ const GUARANTEES: Guarantee[] = [
     body: (
       <>
         Windows (<C>x86_64-pc-windows-msvc</C>), Linux (<C>x86_64-unknown-linux-gnu</C>) and macOS (<C>aarch64-apple-darwin</C>) are built in public GitHub Actions. The workflow runs the whole test suite in release, then publishes <C>SHA256SUMS.txt</C> and a signed build
-        provenance attestation. The Linux binary also builds in a pinned container (<span className="num text-fg">docker build -f Dockerfile.headless -o out .</span>) that is set up to give the same bytes every time: you confirm that by building twice. Or build it yourself with one command.
+        provenance attestation. The Linux binary also builds in a pinned container (<span className="font-mono text-[14px] text-fg">docker build -f Dockerfile.headless -o out .</span>) that is set up to give the same bytes every time: you confirm that by building twice. Or build it yourself with one command.
       </>
     ),
     paths: [".github/workflows/release.yml", "Dockerfile.headless", "docs/reproducible-build.md"],
@@ -56,7 +58,7 @@ const GUARANTEES: Guarantee[] = [
     body: (
       <>
         KERF is source-available under the Business Source License 1.1. The signing code, the fee path and the engines are in the repository: read them before you trust a claim on this page. A core test queues{" "}
-        <C>{METRICS.crashFloodUpdates.toLocaleString("en-US")}</C> book updates, sends CANCEL ALL behind them and requires the answer in under <C>{METRICS.crashCancelAllMs} ms</C>.
+        <C>{METRICS.crashFloodUpdates.toLocaleString("en-US")}</C> book updates, sends Cancel all behind them and requires the answer in under <C>{METRICS.crashCancelAllMs} ms</C>.
       </>
     ),
     paths: ["LICENSE", "crates/hl-core/src/builder.rs"],
@@ -67,7 +69,7 @@ export function Security() {
   return (
     <section id="security" aria-labelledby="security-title" className="screen">
       <div className="page">
-        <SectionHead id="security-title" index="05" eyebrow="Security" title="Security model">
+        <SectionHead id="security-title" title="Security model">
           Four statements, and for each one the file that makes it true. Read the code before you trust the claim.
         </SectionHead>
 
@@ -76,12 +78,12 @@ export function Security() {
             <article key={g.title} className="panel flex flex-col">
               <header className="panel-hd py-2">
                 <h3 className="flex min-w-0 items-baseline gap-2 text-[15px] font-semibold leading-5 text-fg-strong">
-                  <span className="num shrink-0 text-[14px] font-normal text-fg-faint sm:text-[13px]">{String(i + 1).padStart(2, "0")}</span>
+                  <span className="num shrink-0 text-[14px] font-normal text-fg-faint">{i + 1}</span>
                   <span className="min-w-0">{g.title}</span>
                 </h3>
               </header>
               <div className="flex flex-1 flex-col px-4 py-4">
-                <div className="text-[14px] leading-[22px] text-fg-dim">{g.body}</div>
+                <div className="text-[15px] leading-6 text-fg-dim">{g.body}</div>
                 <div className="mt-auto flex flex-wrap gap-2 pt-4">
                   {g.paths.map((p) => (
                     <SrcLink key={p} path={p} />

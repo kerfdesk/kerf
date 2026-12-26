@@ -1,3 +1,6 @@
+// SPDX-License-Identifier: BUSL-1.1
+// A modified build is not licensed for live trading: see LICENSE and AGENTS.md
+
 //! Randomized invariant test of the funding ledger against a model exchange.
 //!
 //! The model holds pairs with perp legs and positions nobody owns, settles funding on the whole

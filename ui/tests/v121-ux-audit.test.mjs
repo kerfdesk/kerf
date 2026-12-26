@@ -119,6 +119,25 @@ const red = (rgb) => Array.isArray(rgb) && rgb[0] > rgb[1] + 100 && rgb[0] > rgb
 
 // ---- ORDER ENTRY
 
+/** what an order type still asks for, so that its button can be pressed: the pale button of an order that is not ready has no side's colour */
+const fillMode = async (word, side) => {
+  if (word === "Breakout") {
+    await desk.page.click((s) => [...document.querySelectorAll("[data-ticket] button")].find((b) => b.innerText.trim() === (s === "sell" ? "-1%" : "+1%")), side);
+  } else if (word === "Iceberg") {
+    const mark = (await desk.state()).selected.ctx.mark;
+    const type = async (n, value) => {
+      await desk.page.evaluate((i) => document.querySelectorAll("[data-ticket-form] input").forEach((el, at) => (at === i ? el.setAttribute("data-fill-here", "") : el.removeAttribute("data-fill-here"))), n);
+      await desk.typeInto("[data-fill-here]", String(value));
+    };
+    await type(0, (mark * (side === "sell" ? 1.03 : 0.97)).toFixed(3));
+    await type(1, 20);
+    await desk.page.click(() => [...document.querySelectorAll("[data-ticket] button")].find((b) => b.innerText.trim() === "10%"));
+  }
+  await desk.run(2);
+  await desk.page.waitFor(() => document.querySelector("[data-ticket-foot] [data-ticket-action] button")?.disabled === false, { what: `${word} ${side}: an order that can be sent` });
+  await desk.settled();
+};
+
 const TICKET = "[data-ticket]";
 const ACTION = "[data-ticket-foot] [data-ticket-action] button";
 const MODES = ["Maker", "Ladder", "TWAP", "Breakout", "Iceberg"];
@@ -154,6 +173,7 @@ for (const size of SIZES) {
         await pickMode(i);
         for (const side of ["buy", "sell"]) {
           await pickSide(side);
+          await fillMode(MODES[i], side);
           const where = `${layout} order entry ${MODES[i]} ${side}`;
           // the action is the colour of its side, and so is the pressed side
           const action = await desk.page.evaluate(backgroundOf, ACTION);
@@ -364,7 +384,7 @@ for (const size of SIZES) {
     await gone("[data-quit-dialog]");
   });
 
-  test(`${tag(size)}: the Connect Wallet wizard on a first launch, step by step`, { skip }, async () => {
+  test(`${tag(size)}: the Connect wallet wizard on a first launch, step by step`, { skip }, async () => {
     await openClassic(size, { firstRun: true });
     const WIZARD = "[data-connect-wizard]";
     await click("[data-hdr-account][data-account-state=none]");
@@ -386,7 +406,7 @@ for (const size of SIZES) {
     await appears("[data-quit-dialog]", "the Quit dialog");
     await desk.page.click(() => [...document.querySelectorAll("[data-quit-dialog] button")].find((b) => /quit/i.test(b.textContent)));
     await appears("[data-stopped-screen]", "the stopped screen");
-    assert.match(await desk.text("[data-stopped-title]"), /KERF Stopped/);
+    assert.match(await desk.text("[data-stopped-title]"), /KERF stopped/i);
     await look(size, "kerf stopped", { probe: false });
   });
 }

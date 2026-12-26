@@ -5,7 +5,7 @@
 //   2. CANCEL ALL and FLATTEN ALL: whole, on screen, FLATTEN ALL red, and they do not move when a chip comes into the bar or a position opens
 //   3. Desk Health & Guardrails lists the DMS, Crash mode, API budget, Recording and Fee savings; DMS ON puts a chip in the bar and the dot on the button;
 //      the API budget at 75 % does too and at 40 % does not; Crash Mode too; the fee savings row opens the Execution Scorecard
-//   4. Connect Wallet opens the wizard (the button's aria-expanded follows the wizard's cell); an account with an agent shows the selector instead
+//   4. Connect wallet opens the wizard (the button's aria-expanded follows the wizard's cell); an account with an agent shows the selector instead
 //   5. `Flat` with no position, `Net ...` with one
 //   6. the network menu: Mainnet and Testnet, the choice posts one /api/session, a switch to mainnet asks first
 //   7. the sandbox keeps its own wording; LIVE is amber, framed and the bar's lower edge turns amber
@@ -143,7 +143,7 @@ for (const size of SIZES) {
     assert.equal(facts.switches, 1, "one mode switch");
     assert.equal(facts.networkGroup, 0, "no separate network buttons");
     assert.deepEqual(facts.pair, [], "no TEST | MAIN pair in the bar");
-    assert.deepEqual(facts.mode, ["PAPER", "LIVE · MAINNET", ""], "PAPER | LIVE · MAINNET and the caret of the network menu");
+    assert.deepEqual(facts.mode, ["Paper", "Live · mainnet", ""], "PAPER | Live · mainnet and the caret of the network menu");
     assert.equal(facts.fit, "0", "at this size, with an empty bar, nothing is squeezed");
     // the icon buttons of the right island have a name for the screen reader and a tooltip
     const icons = await desk.page.evaluate(() => [...document.querySelectorAll("[data-island=right] button")].filter((b) => !b.querySelector("[data-palette-key]") || true).map((b) => ({ name: b.getAttribute("aria-label") || b.textContent.trim(), title: b.title })));
@@ -216,7 +216,7 @@ for (const size of SIZES) {
     for (const id of ["dms", "crash", "api", "rec", "fees"]) assert.ok(rows.includes(id), `a row for ${id}: ${rows}`);
     const named = await desk.page.evaluate(() => document.querySelector('[role="dialog"][aria-label="Desk Health & Guardrails"]').innerText);
     for (const word of [/Dead Man's Switch/, /Crash mode/, /API budget/, /Recording/, /Fee savings/]) assert.match(named, word);
-    assert.match(await desk.text("[data-health-summary]"), /^All clear$/);
+    assert.match(await desk.text("[data-health-summary]"), /^all clear$/i);
     await shot(`health-popover-clear-${at}`);
     // every text of the bar and of the popover passes WCAG AA (4.5 to 1 for small text)
     const rowsRead = await desk.page.evaluate(measureContrast, '[data-island] *, [role="dialog"][aria-label="Desk Health & Guardrails"] *');
@@ -238,10 +238,10 @@ for (const size of SIZES) {
     await desk.run(6);
     await desk.page.waitFor(() => document.querySelector("header [data-health-chip=dms]") !== null, { what: "the DMS chip" });
     assert.deepEqual(await healthChips(), ["dms"]);
-    assert.equal(await chipWords("dms"), "DMS ON");
+    assert.equal(await chipWords("dms"), "DMS on");
     assert.equal(await dot(), "1");
     await openHealth();
-    assert.match(await desk.text("[data-health-summary]"), /^1 item needs your eye$/);
+    assert.match(await desk.text("[data-health-summary]"), /^1 item needs your eye$/i);
     assert.equal(await desk.page.evaluate(() => document.querySelector('[data-health-row="dms"] [role="switch"]').getAttribute("aria-checked")), "true", "the row's switch says ON");
     // the switch of the row turns it off again, with no question
     await desk.clearRequests();
@@ -267,7 +267,7 @@ for (const size of SIZES) {
     assert.equal(await dot(), null, "and no dot");
     await tweakState({ session: { rate_used: 7500, rate_cap: 10000 } });
     await desk.page.waitFor(() => document.querySelector("header [data-health-chip=api]") !== null, { what: "the API chip" });
-    assert.equal(await chipWords("api"), "API BUDGET 75%");
+    assert.equal(await chipWords("api"), "API budget 75%");
     assert.equal(await dot(), "1");
     // Crash Mode joins it
     await tweakState({ crash_mode: { on: true, since_ms: Date.now(), rate: 900, baseline: 60, enter_at: 300, override: "auto", slowdown: 4, starts: 1, events: 5000 } });
@@ -314,18 +314,18 @@ for (const size of SIZES) {
     await desk.probe(`the full bar at ${at}`);
     // what left the bar is in the popover
     await openHealth();
-    assert.match(await desk.text("[data-health-summary]"), /^4 items need your eye$/);
+    assert.match(await desk.text("[data-health-summary]"), /^4 items need your eye$/i);
     await closeHealth();
     assert.deepEqual(errors(), []);
   });
 
-  test(`${at}: Connect Wallet opens the connect wizard; an account with an agent shows the account selector, its menu and the agent's state`, { skip }, async () => {
+  test(`${at}: Connect wallet opens the connect wizard; an account with an agent shows the account selector, its menu and the agent's state`, { skip }, async () => {
     await desk.open({ width, height, labs: false });
     await desk.asRealDesk();
     await desk.run(8);
     const button = () => desk.page.evaluate(() => { const b = document.querySelector("[data-hdr-account]"); return { text: b.textContent.trim(), expanded: b.getAttribute("aria-expanded"), state: b.dataset.accountState, tag: b.tagName }; });
     const before = await button();
-    assert.deepEqual([before.text, before.state, before.tag, before.expanded], ["Connect Wallet", "none", "BUTTON", "false"]);
+    assert.deepEqual([before.text, before.state, before.tag, before.expanded], ["Connect wallet", "none", "BUTTON", "false"]);
     // no agent column of its own: the state lives in the selector
     assert.equal(await desk.exists("header [data-agent]"), false);
     await shot(`header-connect-wallet-${at}`);
@@ -376,7 +376,7 @@ test("the network menu: the choice posts one /api/session, a switch to mainnet a
   await desk.asRealDesk();
   await desk.run(8);
   const label = () => desk.page.evaluate(() => [...document.querySelectorAll("header [data-mode-switch] button")].map((b) => b.textContent.trim()).filter(Boolean));
-  assert.deepEqual(await label(), ["PAPER", "LIVE · MAINNET"]);
+  assert.deepEqual(await label(), ["Paper", "Live · mainnet"]);
   // the sandbox's core refuses a network of its own: the switch is answered here, as a core that has one would
   await desk.page.evaluate(() => {
     const transport = window.__KERF_TRANSPORT__;
@@ -397,7 +397,7 @@ test("the network menu: the choice posts one /api/session, a switch to mainnet a
   await desk.page.click(() => document.querySelector('[data-network-option="testnet"]'));
   await desk.page.waitFor(() => document.querySelector("[data-mode-switch]").dataset.network === "testnet", { what: "testnet" });
   assert.deepEqual(await desk.page.evaluate(() => window.__sessionBodies), [{ network: "testnet" }], "one request, naming the network");
-  assert.deepEqual(await label(), ["PAPER", "LIVE · TESTNET"]);
+  assert.deepEqual(await label(), ["Paper", "Live · testnet"]);
   // back to mainnet: asks first, Cancel changes nothing
   await desk.clearRequests();
   await desk.page.click(() => document.querySelector("[data-network-menu]"));
@@ -414,10 +414,10 @@ test("the sandbox keeps its own wording, and LIVE is amber, framed and the bar's
   await desk.open({ labs: false });
   await desk.run(8);
   const facts = await desk.page.evaluate(() => ({ words: [...document.querySelectorAll("header [data-mode-switch] button")].map((b) => b.textContent.trim()).filter(Boolean), menu: document.querySelector("[data-network-menu]") !== null, status: document.querySelector("header [data-sandbox-status]")?.innerText.trim() ?? null, connect: document.querySelector("[data-hdr-account]")?.textContent.trim() }));
-  assert.deepEqual(facts.words, ["PAPER", "LIVE"], "the sandbox has no network to name");
+  assert.deepEqual(facts.words, ["Paper", "Live"], "the sandbox has no network to name");
   assert.equal(facts.menu, false, "and no network menu");
-  assert.equal(facts.status, "SANDBOX · SIMULATED FEED");
-  assert.equal(facts.connect, "Connect Wallet");
+  assert.equal(facts.status, "Sandbox · simulated feed");
+  assert.equal(facts.connect, "Connect wallet");
   await desk.probe("the sandbox bar");
   // a real desk that is LIVE
   await desk.asRealDesk();
@@ -427,7 +427,7 @@ test("the sandbox keeps its own wording, and LIVE is amber, framed and the bar's
     box.mangle = (m) => { const o = was ? was(m) : m; return o.t === "hello" ? { ...o, exec_mode: "live", mode: "live", network: "mainnet" } : o; };
     box.desk().send({ ...box.desk().hello(), exec_mode: "live", mode: "live", network: "mainnet", sandbox: false });
   });
-  await desk.page.waitFor(() => document.querySelector("[data-mode-chip]")?.dataset.modeChip === "live" && getComputedStyle(document.querySelector("[data-mode-chip]")).color === "rgb(245, 181, 68)", { what: "LIVE, in amber once its colour has settled" });
+  await desk.page.waitFor(() => document.querySelector("[data-mode-chip]")?.dataset.modeChip === "live" && getComputedStyle(document.querySelector("[data-mode-chip]")).color === "rgb(239, 195, 88)", { what: "LIVE, in amber once its colour has settled" });
   await desk.frame();
   const live = await desk.page.evaluate(() => {
     const chip = document.querySelector("[data-mode-chip]");
@@ -435,13 +435,13 @@ test("the sandbox keeps its own wording, and LIVE is amber, framed and the bar's
     const bar = getComputedStyle(document.querySelector("header"));
     return { text: chip.textContent.trim(), color: style.color, weight: Number(style.fontWeight), dot: chip.querySelector("[data-live-dot]") !== null, border: style.borderColor, edge: bar.borderBottomColor, whole: chip.scrollWidth <= chip.clientWidth + 1 };
   });
-  assert.equal(live.text, "LIVE · MAINNET");
-  assert.equal(live.color, "rgb(245, 181, 68)", "amber");
+  assert.equal(live.text, "Live · mainnet");
+  assert.equal(live.color, "rgb(239, 195, 88)", "amber");
   assert.ok(live.weight >= 700, "bold");
   assert.ok(live.dot, "with its status dot");
   assert.ok(live.whole, "whole");
-  assert.match(live.border, /rgb\(245, 181, 68\)/, "framed in amber");
-  assert.match(live.edge, /245, 181, 68/, "the bar's lower edge is amber while LIVE");
+  assert.match(live.border, /rgb\(239, 195, 88\)/, "framed in amber");
+  assert.match(live.edge, /239, 195, 88/, "the bar's lower edge is amber while LIVE");
   await desk.probe("the LIVE bar");
   assert.deepEqual(errors(), []);
 });

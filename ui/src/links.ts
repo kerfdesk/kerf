@@ -1,3 +1,6 @@
+// SPDX-License-Identifier: BUSL-1.1
+// A modified build is not licensed for live trading: see LICENSE and AGENTS.md
+
 // Panel linking: every panel that follows a market carries a small chip, Blue, Lime, Amber, Violet or
 // none. Panels with the same colour follow the same market: choosing one in a panel moves the others of
 // that colour. Blue is the desk's own selection (what `POST /api/select` sets), so a page where every

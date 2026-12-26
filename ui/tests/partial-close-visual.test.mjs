@@ -13,6 +13,8 @@ import { VIEWPORTS, skip, startDesk } from "./desk-page.mjs";
 import { captureWorkspace, presetWorkspace } from "../src/workspaceTree.ts";
 import { closeMore as closeMoreRow, openMore as openMoreRow } from "./position-row-lib.mjs";
 
+const sleep = (ms) => new Promise((resolve) => setTimeout(resolve, ms));
+
 let desk;
 
 before(async () => {
@@ -52,7 +54,7 @@ const more = (coin) => `[data-more-menu="${coin}"]`;
 /** the four shares of a row, the two on its bar and the two in its popover, by fraction */
 const shareRow = async (coin) => {
   await openMore(coin);
-  const out = await desk.page.evaluate((c) => [...document.querySelectorAll(`[data-position-row="${c}"] [data-close-share], [data-position-card="${c}"] [data-close-share]`)].map((b) => ({ fraction: Number(b.dataset.closeShare), text: b.textContent.trim(), disabled: b.disabled, title: b.title })).sort((a, b) => a.fraction - b.fraction), coin);
+  const out = await desk.page.evaluate((c) => [...document.querySelectorAll(`[data-position-row="${c}"] [data-close-share], [data-position-card="${c}"] [data-close-share], [data-more-menu="${c}"] [data-close-share]`)].map((b) => ({ fraction: Number(b.dataset.closeShare), text: b.textContent.trim(), disabled: b.disabled, title: b.title })).sort((a, b) => a.fraction - b.fraction), coin);
   await closeMore(coin);
   return out;
 };
@@ -93,7 +95,7 @@ test("the close controls of an open position: Close and 50 % on its row, the oth
   // the table has no second set: the Maker | Mkt | Chase switch of its header and the three buttons it drove are gone, the row's popover does it all
   for (const old of ["^Maker$", "^Mkt$", "^Chase$"]) assert.equal(await desk.has(old, "[data-bottom-panel]"), false, `${old} is not in the table`);
   await openMore("HYPE");
-  assert.ok(await desk.has("^\\+IOC$", "[data-bottom-panel]"), "the fallback of Chase Exit is in the popover");
+  assert.ok(await desk.has("^\\+IOC$", "[data-more-menu]"), "the fallback of Chase Exit is in the popover");
   await closeMore("HYPE");
   assert.deepEqual(desk.page.errors, []);
 });
@@ -143,6 +145,8 @@ test("with 1-click unlocked a share goes at once, and 100 % flattens the positio
   await desk.run(8);
   await desk.mainTab("Smart Maker & Ladder", "ORDER ENTRY");
   await desk.clearRequests();
+  // one press is one order: a button takes the next press 0.4 s after its answer
+  await sleep(450);
   await click('[data-position-slot] [data-close-share="1"]');
   await desk.page.waitFor(() => window.__KERF_SANDBOX__.requests.some((r) => r.path === "/api/positions/close"), { what: "the close from the card" });
   assert.deepEqual((await desk.requests("/api/positions/close"))[0].body, { coin: "HYPE", fraction: 1, maker: false });
@@ -214,7 +218,7 @@ test("Chase Exit: a reduce-only Smart Maker with the CHASE EXIT badge, reduce-on
     const el = document.querySelector(`[data-chase-card="${id}"]`);
     return el ? { badge: el.querySelector("[data-chase-exit-badge]")?.textContent.trim(), reduce: el.querySelector("[data-reduce-only-badge]")?.textContent.trim(), placement: el.querySelector('[data-placement="local"]')?.dataset.word ?? null, cancel: [...el.querySelectorAll("button")].some((b) => /^Cancel$/i.test(b.textContent.trim())) } : null;
   }, chase.id);
-  assert.deepEqual(card, { badge: "CHASE EXIT", reduce: "reduce-only", placement: "LOCAL", cancel: true });
+  assert.deepEqual(card, { badge: "CHASE EXIT", reduce: "reduce-only", placement: "Local", cancel: true });
   // the position row: working, with a way to cancel on the row itself (the popover is closed), instead of the button
   const row = await desk.page.evaluate(() => {
     const own = document.querySelector('section.panel tbody [data-position-row="HYPE"]');

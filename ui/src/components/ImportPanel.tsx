@@ -1,3 +1,6 @@
+// SPDX-License-Identifier: BUSL-1.1
+// A modified build is not licensed for live trading: see LICENSE and AGENTS.md
+
 // The data source of a Backtester or a Bar Replay: a Hyperliquid market or an imported file. Imports a
 // CSV or Parquet file (the picker or a drop), lists the files the desk keeps with a way to remove each,
 // and shows the accepted columns. The sandbox reads CSV in the page and says Parquet is for the desk.
@@ -67,7 +70,7 @@ export function ImportPanel(props: {
 
   return (
     <div
-      className={cx("space-y-1.5 rounded-ctl border p-1.5", over ? "border-fg-faint bg-ink-800" : "border-line bg-ink-900")}
+      className={cx("space-y-1.5 rounded-ctl border p-1.5", over ? "border-fg-faint bg-ink-800" : "inset")}
       data-import-panel
       data-import-source={props.source}
       onDragOver={(event) => {
@@ -88,7 +91,7 @@ export function ImportPanel(props: {
           </button>
         </span>
         <button type="button" className="btn btn-sm px-1.5 text-read" disabled={sending} data-import-button title="Pick a CSV or Parquet file of bars, or drop one here" onClick={pick}>
-          {sending ? "Importing..." : "Import CSV / Parquet"}
+          {sending ? "Importing…" : "Import CSV / Parquet"}
         </button>
         {shown && (
           <button type="button" aria-expanded={preview} className="btn btn-sm btn-ghost px-1.5 text-read" data-import-preview-toggle title="What the desk made of this file: the span it covers, its bars, the column each field came from and the rows it skipped" onClick={() => setPreview(!preview)}>

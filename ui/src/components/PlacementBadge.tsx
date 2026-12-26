@@ -1,3 +1,6 @@
+// SPDX-License-Identifier: BUSL-1.1
+// A modified build is not licensed for live trading: see LICENSE and AGENTS.md
+
 // ON-EXCHANGE / LOCAL: a small, muted tag that says where an order or a task lives (src/placement.ts).
 // Solid outline for what rests on Hyperliquid, dashed for what lives in KERF, so the two differ by more
 // than a word; the tooltip has the one-line reason, and "paper" in paper mode. It takes the room of its

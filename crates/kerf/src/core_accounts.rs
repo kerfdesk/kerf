@@ -1,3 +1,6 @@
+// SPDX-License-Identifier: BUSL-1.1
+// A modified build is not licensed for live trading: see LICENSE and AGENTS.md
+
 //! Every saved account at a glance - equity, margin in use, open positions - read from the
 //! exchange, and the sub-accounts a master owns, listed so that each can be saved with one click.
 //!
@@ -7,6 +10,7 @@
 
 use super::*;
 use futures_util::future::join_all;
+use hl_core::client::ip_weight;
 
 /// Accounts one overview reads (two requests each).
 pub(super) const OVERVIEW_MAX: usize = 20;
@@ -22,6 +26,8 @@ pub(super) const CHECK_DEADLINE: Duration = Duration::from_secs(5);
 pub(super) enum Unread {
     /// no answer within the deadline: nothing is known, the address was not judged
     TimedOut,
+    /// The deadline ran out while the read waited for room in the minute: Hyperliquid was not asked.
+    Queued,
     Failed(String),
 }
 
@@ -31,11 +37,109 @@ pub(super) async fn bounded_info(
     request: Value,
     deadline: Duration,
 ) -> Result<Value, Unread> {
-    match tokio::time::timeout(deadline, client.info::<Value>(request)).await {
-        Ok(Ok(value)) => Ok(value),
-        Ok(Err(error)) => Err(Unread::Failed(error.to_string())),
-        Err(_) => Err(Unread::TimedOut),
+    let read = tokio::time::timeout(deadline, client.info::<Value>(request));
+    match ip_weight::or_queued(read).await {
+        (Ok(Ok(value)), _) => Ok(value),
+        (Ok(Err(error)), _) => Err(Unread::Failed(error.to_string())),
+        (Err(_), true) => Err(Unread::Queued),
+        (Err(_), false) => Err(Unread::TimedOut),
     }
+}
+
+/// Who waits for a check of an account.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(super) enum Asks {
+    /// a person, on a PAPER desk: the check may use a part of the minute the other reads leave
+    Person,
+    /// the desk's own timer, or any check of a LIVE desk: that part is the exit's (FLATTEN ALL looks at the orders of
+    /// every dex, 220 for eleven, and does not wait)
+    Desk,
+}
+
+/// `request` as an `/info` read that ends after `deadline` at the latest, in the share of whoever asks.
+async fn asked_info(
+    client: &HlClient,
+    request: Value,
+    deadline: Duration,
+    asks: Asks,
+) -> Result<Value, Unread> {
+    if asks == Asks::Desk {
+        return bounded_info(client, request, deadline).await;
+    }
+    let read = tokio::time::timeout(deadline, client.info_awaited::<Value>(request));
+    match ip_weight::or_queued(read).await {
+        (Ok(Ok(value)), _) => Ok(value),
+        (Ok(Err(error)), _) => Err(Unread::Failed(error.to_string())),
+        (Err(_), true) => Err(Unread::Queued),
+        (Err(_), false) => Err(Unread::TimedOut),
+    }
+}
+
+/// The last answer of `userRole` of each address and when it came. A check that waited for a read of the same address
+/// already on its way takes that read's answer (two checks at once cost the address's allowance once, 60 a read); a check
+/// asked later reads again (`Already approved? Check status` reads the exchange now). The move to LIVE takes the role
+/// from the core before it (`core_handover`).
+fn roles() -> &'static std::sync::Mutex<HashMap<String, (u64, Value)>> {
+    static ROLES: std::sync::OnceLock<std::sync::Mutex<HashMap<String, (u64, Value)>>> =
+        std::sync::OnceLock::new();
+    ROLES.get_or_init(Default::default)
+}
+
+/// What an account is (a master, a sub-account and whose) does not change while its wallet is connected: every new core and
+/// every look at the approvals asked again, 60 each time. The agent's own role is its approval and is always read.
+const ROLE_KEPT_MS: u64 = 60_000;
+
+/// `userRole` of an address; one read for the checks that come while it is on its way. An answer at most `kept_ms` old
+/// stands.
+async fn user_role(
+    client: &HlClient,
+    address: Address,
+    deadline: Duration,
+    kept_ms: u64,
+    asks: Asks,
+) -> Result<Value, Unread> {
+    let key = format!("{}|{}", client.host_key(), address.to_hex());
+    // two checks at once (the desk's start and the page's) ask once: the second waits for the first's answer
+    let gate = {
+        static GATES: std::sync::OnceLock<
+            std::sync::Mutex<HashMap<String, std::sync::Arc<tokio::sync::Mutex<()>>>>,
+        > = std::sync::OnceLock::new();
+        GATES
+            .get_or_init(Default::default)
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            // a person does not stand behind a check of the timer that waits for room in the smaller share
+            .entry(format!("{asks:?}|{key}"))
+            .or_default()
+            .clone()
+    };
+    let came = now_ms();
+    let ends = tokio::time::Instant::now() + deadline;
+    // the turn is part of the deadline: behind a read that ran out of time the second check took twice as long
+    let Ok(_turn) = tokio::time::timeout_at(ends, gate.lock()).await else {
+        return Err(Unread::TimedOut);
+    };
+    // a read that ended after this check came: it was on its way, its answer is this check's
+    if let Some((_, kept)) = roles()
+        .lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner)
+        .get(&key)
+        .filter(|(at, _)| *at >= came.saturating_sub(kept_ms))
+    {
+        return Ok(kept.clone());
+    }
+    let answer = asked_info(
+        client,
+        json!({ "type": "userRole", "user": address.to_hex() }),
+        ends.saturating_duration_since(tokio::time::Instant::now()),
+        asks,
+    )
+    .await?;
+    roles()
+        .lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner)
+        .insert(key, (now_ms(), answer.clone()));
+    Ok(answer)
 }
 
 /// What the wallet step says when the address check ran out of time: what happened, that the
@@ -47,14 +151,25 @@ pub(super) fn check_timeout_message(deadline: Duration) -> String {
     )
 }
 
+/// The same when not one of its reads was sent: they waited for room in the minute, and Hyperliquid was not asked.
+pub(super) const CHECK_QUEUED: &str = "KERF has not asked Hyperliquid about this address yet: the requests it may send this minute are used up, and the rest is kept for orders. The address was not rejected: press Retry in a minute.";
+
 /// The four reads of an address preview, all at once, each ended by `deadline`. `Err`: not one of
 /// them produced an answer (then a timeout is told as such, and the address stays unjudged).
 pub(super) async fn read_preview(
     client: &HlClient,
     user: &str,
     deadline: Duration,
+    asks: Asks,
 ) -> Result<[Option<Value>; 4], String> {
-    let read = |kind: &str| bounded_info(client, json!({ "type": kind, "user": user }), deadline);
+    let read = |kind: &str| {
+        asked_info(
+            client,
+            json!({ "type": kind, "user": user }),
+            deadline,
+            asks,
+        )
+    };
     let (role, mode, clearing, spot) = futures_util::join!(
         read("userRole"),
         read("userAbstraction"),
@@ -64,6 +179,9 @@ pub(super) async fn read_preview(
     let all = [role, mode, clearing, spot];
     if all.iter().all(|read| read.is_err()) {
         let timed_out = all.iter().any(|read| matches!(read, Err(Unread::TimedOut)));
+        if all.iter().all(|read| matches!(read, Err(Unread::Queued))) {
+            return Err(CHECK_QUEUED.to_string());
+        }
         return Err(
             match all.into_iter().find_map(|read| match read {
                 Err(Unread::Failed(error)) => Some(error),
@@ -99,16 +217,15 @@ pub(super) async fn read_onboarding(
     agent: Option<Address>,
     builder: Option<Address>,
     deadline: Duration,
+    asks: Asks,
 ) -> OnboardingRead {
-    let read = |request: Value| bounded_info(client, request, deadline);
+    let read = |request: Value| asked_info(client, request, deadline, asks);
     let fee_request = |owner: Address, builder: Address| json!({ "type": "maxBuilderFee", "user": owner.to_hex(), "builder": builder.to_hex() });
     let (role, agent_role, fee, mode) = futures_util::join!(
-        read(json!({ "type": "userRole", "user": user.to_hex() })),
+        user_role(client, user, deadline, ROLE_KEPT_MS, asks),
         async {
             match agent {
-                Some(agent) => {
-                    Some(read(json!({ "type": "userRole", "user": agent.to_hex() })).await)
-                }
+                Some(agent) => Some(user_role(client, agent, deadline, 0, asks).await),
                 None => None,
             }
         },
@@ -445,8 +562,9 @@ impl Core {
             return;
         }
         let client = self.client.clone();
+        let asks = self.person_asks();
         tokio::spawn(async move {
-            let answer = match read_preview(&client, &user, CHECK_DEADLINE).await {
+            let answer = match read_preview(&client, &user, CHECK_DEADLINE, asks).await {
                 Err(problem) => Err(problem),
                 Ok([role, mode, clearing, spot]) => {
                     let mut answer = preview_of(
@@ -480,6 +598,7 @@ impl Core {
             .map(|a| a.address.to_lowercase())
             .collect();
         let client = self.client.clone();
+        let asks = self.person_asks();
         tokio::spawn(async move {
             let listed = client
                 .info::<Value>(json!({ "type": "subAccounts", "user": master.to_hex() }))
@@ -488,7 +607,7 @@ impl Core {
             let answer = match listed {
                 Ok(raw) => {
                     let mut subs = subs_of(&raw, &saved);
-                    read_missing_balances(&client, &mut subs, CHECK_DEADLINE).await;
+                    read_missing_balances(&client, &mut subs, CHECK_DEADLINE, asks).await;
                     Ok(json!({ "master": master.to_hex(), "sub_accounts": subs }))
                 }
                 Err(error) => Err(error),
@@ -505,6 +624,7 @@ pub(super) async fn read_missing_balances(
     client: &HlClient,
     subs: &mut [SubAccount],
     deadline: Duration,
+    asks: Asks,
 ) {
     let reads = subs
         .iter()
@@ -514,7 +634,12 @@ pub(super) async fn read_missing_balances(
             let user = sub.address.clone();
             async move {
                 let read = |kind: &str| {
-                    bounded_info(client, json!({ "type": kind, "user": user }), deadline)
+                    asked_info(
+                        client,
+                        json!({ "type": kind, "user": user }),
+                        deadline,
+                        asks,
+                    )
                 };
                 let (clearing, spot) =
                     futures_util::join!(read("clearinghouseState"), read("spotClearinghouseState"));
@@ -738,7 +863,9 @@ mod tests {
         let client = silent_exchange(&[]);
         let started = Instant::now();
         let deadline = Duration::from_millis(400);
-        let error = read_preview(&client, WALLET, deadline).await.unwrap_err();
+        let error = read_preview(&client, WALLET, deadline, Asks::Person)
+            .await
+            .unwrap_err();
         let took = started.elapsed();
         // (the upper bound is a fuse: an exchange that never answers must not keep the check past its deadline by seconds)
         assert!(
@@ -758,7 +885,7 @@ mod tests {
         let client = silent_exchange(&[("userRole", "{\"role\":\"user\"}")]);
         let started = Instant::now();
         let [role, mode, clearing, spot] =
-            read_preview(&client, WALLET, Duration::from_millis(500))
+            read_preview(&client, WALLET, Duration::from_millis(500), Asks::Person)
                 .await
                 .expect("the role came back");
         assert!(started.elapsed() < crate::test_timing::fuse_secs(3));
@@ -777,7 +904,7 @@ mod tests {
         let url = format!("http://{}", closed.local_addr().unwrap());
         drop(closed);
         let client = HlClient::with_test_endpoint(Network::Testnet, &url).unwrap();
-        let error = read_preview(&client, WALLET, Duration::from_secs(3))
+        let error = read_preview(&client, WALLET, Duration::from_secs(3), Asks::Person)
             .await
             .unwrap_err();
         assert!(
@@ -801,7 +928,15 @@ mod tests {
         // one second: together they end at it, one after the other they would end at four, and the
         // bound between them (two and a half) leaves a hot machine a second and a half either way
         let deadline = Duration::from_secs(1);
-        let read = read_onboarding(&client, user, Some(agent), Some(builder), deadline).await;
+        let read = read_onboarding(
+            &client,
+            user,
+            Some(agent),
+            Some(builder),
+            deadline,
+            Asks::Person,
+        )
+        .await;
         let took = started.elapsed();
         assert_eq!(read, OnboardingRead::default());
         assert!(took >= deadline, "{took:?}");
@@ -830,6 +965,7 @@ mod tests {
             Some(agent),
             Some(builder),
             Duration::from_millis(500),
+            Asks::Person,
         )
         .await;
         assert_eq!(
@@ -964,7 +1100,7 @@ mod tests {
             sub("0x00000000000000000000000000000000000000a2", Some(9.0)),
         ];
         let started = Instant::now();
-        read_missing_balances(&client, &mut subs, Duration::from_millis(800)).await;
+        read_missing_balances(&client, &mut subs, Duration::from_millis(800), Asks::Person).await;
         assert!(
             started.elapsed() < crate::test_timing::fuse_secs(3),
             "{:?}",
@@ -985,7 +1121,7 @@ mod tests {
         let silent = silent_exchange(&[]);
         let mut subs = vec![sub(WALLET, None)];
         let started = Instant::now();
-        read_missing_balances(&silent, &mut subs, Duration::from_millis(400)).await;
+        read_missing_balances(&silent, &mut subs, Duration::from_millis(400), Asks::Person).await;
         let took = started.elapsed();
         assert!(
             took >= Duration::from_millis(400) && took < crate::test_timing::fuse_secs(3),
@@ -1001,7 +1137,7 @@ mod tests {
         let started = Instant::now();
         // (one second: together they end at it, one after the other at three; the bound between
         // them leaves a hot machine a second either way)
-        read_missing_balances(&silent, &mut many, Duration::from_secs(1)).await;
+        read_missing_balances(&silent, &mut many, Duration::from_secs(1), Asks::Person).await;
         assert!(
             started.elapsed() < Duration::from_millis(2_000),
             "in parallel: {:?}",

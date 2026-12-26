@@ -1,7 +1,10 @@
+// SPDX-License-Identifier: BUSL-1.1
+// A modified build is not licensed for live trading: see LICENSE and AGENTS.md
+
 // Position protection (Auto-BE, step trailing stop): the fields of the popover and the config it
 // sends. No DOM and no React in here, so it is tested on its own (tests/protect.test.mjs).
 
-import { fmtFixed, fmtTickPx, pxDecimals } from "./format.ts";
+import { fmtFixed, fmtTickPx, pxAlone, pxDecimals, pxText } from "./format.ts";
 import type { PositionBe, ProtectConfig, ProtectSnapshot } from "./types";
 
 /** How far behind the best mark a trailing stop follows: in % of the mark, in bps of it, or in price units. */
@@ -200,7 +203,7 @@ export function protectTriggerPx(entryPx: number, isLong: boolean, pct: number):
 
 /**
  * Where the breakeven stop goes, as the core computes it: the entry beyond the round-trip fees
- * (`feeBps` a side: taker plus builder, the same both ways), then `offsetBps` further, rounded onto
+ * (`feeBps` a side: the taker rate, the same both ways; a stop carries no KERF fee), then `offsetBps` further, rounded onto
  * the tick grid toward profit (a long's stop up, a short's down). Null without an entry.
  */
 export function breakevenStopPx(entryPx: number, isLong: boolean, feeBps: number, offsetBps: number, szDecimals: number, pxMaxDecimals?: number): number | null {
@@ -238,7 +241,7 @@ export interface BreakevenFacts {
 
 /**
  * The line under an Auto-BE's fields: where the stop goes and what it is made of. With the entry and
- * the market's fees it is a price, "stop to 130.58 (entry 130.45 + fees + 5 bps)"; with the fees
+ * the market's fees it is a price, "stop to $130.58 (entry $130.45 + fees + 5 bps)"; with the fees
  * alone (an entry that has not filled) the distance, "stop to entry + fees + 5 bps (+14.0 bps from
  * the entry)"; with neither, the formula in words, "stop to entry + round-trip fees + 5 bps". Empty
  * when the offset is not a number.
@@ -250,16 +253,16 @@ export function breakevenPreview(draft: ProtectDraft, facts: BreakevenFacts): st
   // the core's own breakeven price of an open position: the one a click on BE sets (the offset is the Auto-BE's own, on top of it)
   const core = facts.core?.stop_px;
   if (facts.entry != null && core != null && isFinite(core)) {
-    const price = fmtTickPx(core, facts.szDecimals, facts.pxMaxDecimals);
-    const entry = fmtTickPx(facts.entry, facts.szDecimals, facts.pxMaxDecimals);
+    const price = pxAlone(fmtTickPx(core, facts.szDecimals, facts.pxMaxDecimals));
+    const entry = pxAlone(fmtTickPx(facts.entry, facts.szDecimals, facts.pxMaxDecimals));
     return offset > 0 ? `stop to breakeven ${price} + ${offset} bps (entry ${entry} + fees${beyond})` : `stop to ${price} (entry ${entry} + fees)`;
   }
   if (facts.feeBps == null) return `stop to entry + round-trip fees${beyond}`;
   if (facts.entry == null) return `stop to entry + fees${beyond} (${facts.isLong ? "+" : "-"}${fmtFixed(breakevenBeyondBps(facts.isLong, facts.feeBps, offset), 1)} bps from the entry)`;
-  const entry = fmtTickPx(facts.entry, facts.szDecimals, facts.pxMaxDecimals);
+  const entry = pxAlone(fmtTickPx(facts.entry, facts.szDecimals, facts.pxMaxDecimals));
   const stop = breakevenStopPx(facts.entry, facts.isLong, facts.feeBps, offset, facts.szDecimals, facts.pxMaxDecimals);
   if (stop == null) return `stop to entry + round-trip fees${beyond}`;
-  return `stop to ${fmtTickPx(stop, facts.szDecimals, facts.pxMaxDecimals)} (entry ${entry} + fees${beyond})`;
+  return `stop to ${pxAlone(fmtTickPx(stop, facts.szDecimals, facts.pxMaxDecimals))} (entry ${entry} + fees${beyond})`;
 }
 
 /** The profit trigger of an Auto-BE draft as typed: "+0.8%", "+40 bps". */
@@ -276,7 +279,7 @@ export function triggerText(draft: ProtectDraft): string {
 export function breakevenWhen(draft: ProtectDraft, markPx?: string | null): string {
   const tp1 = draft.afterTp1 === true;
   if (triggerPct(draft) == null) return tp1 ? "once the first take-profit fills" : "";
-  const profit = markPx != null ? `once the exchange mark reaches ${markPx}` : `once the position is ${triggerText(draft)} in profit`;
+  const profit = markPx != null ? `once the exchange mark reaches ${pxText(markPx)}` : `once the position is ${triggerText(draft)} in profit`;
   return tp1 ? `${profit} or the first take-profit fills` : profit;
 }
 

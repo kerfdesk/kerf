@@ -1,3 +1,6 @@
+// SPDX-License-Identifier: BUSL-1.1
+// A modified build is not licensed for live trading: see LICENSE and AGENTS.md
+
 // The sandbox's ANALYTICS answer, computed from the simulator's own fills and funding payments with
 // the definitions of the desk's core (crates/kerf/src/analytics.rs): the net P&L of a fill is its
 // realized P&L minus its fee (the fee of a spot buy is paid in the token and left out), a funding
@@ -12,10 +15,10 @@
 // accrued. So the nets of the closed trades plus what is still open (`open_costs_usd`: the entry fees
 // and the funding of positions still open) are the net P&L of the range, always. See `roundTrips`.
 
-import type { Analytics, AnalyticsDay, AnalyticsMetrics, JournalRange } from "../types";
+import type { Analytics, AnalyticsDay, AnalyticsEngine, AnalyticsMetrics, JournalRange } from "../types";
 
 const DAY_MS = 86_400_000;
-const RANGES: JournalRange[] = ["session", "7d", "30d", "all"];
+const RANGES: JournalRange[] = ["session", "today", "7d", "30d", "all"];
 
 /** The part of a fill the analytics read. */
 export interface AnalyticsFill {
@@ -35,6 +38,8 @@ export interface AnalyticsFill {
   isBuy?: boolean;
   sz?: number;
   spot?: boolean;
+  /** who sent it, as the core writes it: "manual", "engine#3", "bot#1" */
+  owner?: string;
 }
 
 export interface AnalyticsFunding {
@@ -63,7 +68,7 @@ export function rangeOf(text: string | null | undefined): JournalRange | null {
 /** Why a range is refused, in the core's words (any case and spaces around are fine), or `null`. */
 export function analyticsRangeProblem(text: string | null | undefined): string | null {
   if (rangeOf(text)) return null;
-  return `unknown range '${(text ?? "").trim().toLowerCase().slice(0, 16)}' (session, 7d, 30d or all)`;
+  return `unknown range '${(text ?? "").trim().toLowerCase().slice(0, 16)}' (session, today, 7d, 30d or all)`;
 }
 
 /** `YYYY-MM-DD` of a UTC day number (days since 1970-01-01). */
@@ -78,7 +83,7 @@ interface Event {
   fees: number;
   funding: number;
   /** `trade`: the net of the closed trade the fill ended, `null` when it closed nothing */
-  fill: { usd: number; maker: boolean; trade: number | null } | null;
+  fill: { usd: number; maker: boolean; trade: number | null; engine: string; isBuy: boolean } | null;
 }
 
 // the closed trades (the twin of `round_trips` in crates/kerf/src/analytics.rs)
@@ -242,7 +247,7 @@ export function analyticsOf(source: AnalyticsSource, rangeText: string | null | 
     ...source.fills
       .map((fill, i) => ({ fill, i }))
       .filter(({ fill }) => fill.t >= from && fill.t <= to)
-      .map(({ fill, i }) => ({ t: fill.t, net: fill.realized - (fill.feeInKind ? 0 : fill.fee), realized: fill.realized, fees: fill.fee, funding: 0, fill: { usd: fill.usd, maker: fill.maker, trade: trades.closed.get(i) ?? null } })),
+      .map(({ fill, i }) => ({ t: fill.t, net: fill.realized - (fill.feeInKind ? 0 : fill.fee), realized: fill.realized, fees: fill.fee, funding: 0, fill: { usd: fill.usd, maker: fill.maker, trade: trades.closed.get(i) ?? null, engine: (fill.owner ?? "manual").split("#")[0], isBuy: fill.isBuy ?? true } })),
     ...source.fundings.filter((payment) => payment.t >= from && payment.t <= to).map((payment) => ({ t: payment.t, net: payment.usdc, realized: 0, fees: 0, funding: payment.usdc, fill: null })),
   ];
   events.sort((a, b) => a.t - b.t);
@@ -276,6 +281,9 @@ export function analyticsOf(source: AnalyticsSource, rangeText: string | null | 
     winning_days: 0,
     sharpe_active_days: null,
   };
+  const engines = new Map<string, AnalyticsEngine>();
+  const longs = { trades: 0, net_usd: 0 };
+  const shorts = { trades: 0, net_usd: 0 };
   const days = new Map<number, AnalyticsDay>();
   const curve: [number, number][] = [];
   let equity = 0;
@@ -317,7 +325,19 @@ export function analyticsOf(source: AnalyticsSource, rangeText: string | null | 
     day.fills += 1;
     day.volume_usd += event.fill.usd;
     if (event.fill.maker) makerVolume += event.fill.usd;
+    const line = engines.get(event.fill.engine) ?? { engine: event.fill.engine, fills: 0, trades: 0, wins: 0, net_usd: 0, fees_usd: 0, volume_usd: 0, cost_bps: null, avg_hold_ms: null };
+    engines.set(event.fill.engine, line);
+    line.fills += 1;
+    line.net_usd += event.net;
+    line.fees_usd += event.fees;
+    line.volume_usd += event.fill.usd;
     if (event.fill.trade === null) continue;
+    line.trades += 1;
+    if (event.fill.trade > 0) line.wins += 1;
+    // a buy that closes closes a short
+    const side = event.fill.isBuy ? shorts : longs;
+    side.trades += 1;
+    side.net_usd += event.fill.trade;
     metrics.closing_fills += 1;
     day.closing_fills += 1;
     const outcome = event.fill.trade;
@@ -331,6 +351,11 @@ export function analyticsOf(source: AnalyticsSource, rangeText: string | null | 
       metrics.largest_loss_usd = Math.min(metrics.largest_loss_usd ?? outcome, outcome);
     }
   }
+  metrics.longs = longs;
+  metrics.shorts = shorts;
+  metrics.by_engine = [...engines.values()]
+    .map((line) => ({ ...line, cost_bps: line.volume_usd > 0 ? (line.fees_usd / line.volume_usd) * 10_000 : null }))
+    .sort((a, b) => b.net_usd - a.net_usd || a.engine.localeCompare(b.engine));
   if (metrics.closing_fills > 0) {
     metrics.win_rate_pct = (metrics.wins / metrics.closing_fills) * 100;
     metrics.expectancy_usd = (grossWin - grossLoss) / metrics.closing_fills;

@@ -1,3 +1,6 @@
+// SPDX-License-Identifier: BUSL-1.1
+// A modified build is not licensed for live trading: see LICENSE and AGENTS.md
+
 // Top traders on the sandbox's simulated core: the best traders of a made-up leaderboard, the positions they hold on the simulated markets, and what they do with them.
 // It speaks the desk's own protocol (`{"t": "top_traders"}`, `/api/top-traders`, `/api/top-traders/config`, `/api/top-traders/switch`, crates/kerf/src/core_toptraders.rs,
 // docs/api-spec.md 3.31): off until the switch is turned on with consent, then the first ranking is "being read" for a moment, then the table; a trader is read every

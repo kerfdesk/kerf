@@ -1,3 +1,6 @@
+// SPDX-License-Identifier: BUSL-1.1
+// A modified build is not licensed for live trading: see LICENSE and AGENTS.md
+
 //! Order flow signals of the followed markets ([`hl_engines::microstructure`]): weighted book
 //! imbalance, VPIN and absorption at the touch, fed from the books and prints the core already
 //! receives, handed to the Smart Maker tasks of the market before each book (their Toxicity

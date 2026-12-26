@@ -1,9 +1,12 @@
+// SPDX-License-Identifier: BUSL-1.1
+// A modified build is not licensed for live trading: see LICENSE and AGENTS.md
+
 // The risk columns of the positions table: margin mode, margin, liquidation price and the ADL
 // rank, as the core sends them. No DOM and no React in here, so it is tested on its own
 // (tests/positions.test.mjs).
 
 // with its extension, so node --test loads this module as it is
-import { fmtFixed, fmtPct, fmtTickPx, fmtUsd } from "./format.ts";
+import { fmtFixed, fmtPct, fmtTickPx, fmtUsd, pxAlone } from "./format.ts";
 import { unifiedLiquidation } from "./unifiedAccount.ts";
 import type { Position } from "./types";
 
@@ -22,16 +25,16 @@ export interface RiskCell {
   title: string;
 }
 
-/** The ADL column: the rank, with the index and the honest note in the tooltip. */
+/** The ADL column: the rank, with the index and the honest note in the tooltip. Not in the queue (or no index yet) is a word, never a dash. */
 export function adlCell(position: Pick<Position, "adl_rank" | "adl_index">): RiskCell {
   const index = position.adl_index;
   if (position.adl_rank != null) {
     return { text: String(position.adl_rank), title: `ADL (est.) rank ${position.adl_rank} among your positions in profit · index ${fmtFixed(index ?? null, 4)}\n${ADL_NOTE}` };
   }
   if (index != null) {
-    return { text: "—", title: `ADL (est.): not in profit, so not in the ADL queue · index ${fmtFixed(index, 4)}\n${ADL_NOTE}` };
+    return { text: "none", title: `ADL (est.): not in profit, so not in the ADL queue · index ${fmtFixed(index, 4)}\n${ADL_NOTE}` };
   }
-  return { text: "—", title: `ADL (est.): no index yet - it needs the account's value, which the core has not read yet.\n${ADL_NOTE}` };
+  return { text: "none yet", title: `ADL (est.): no index yet, it needs the account's value, which KERF has not read yet.\n${ADL_NOTE}` };
 }
 
 /** "10x cross" / "5x isolated"; null when the core did not say. */
@@ -66,5 +69,5 @@ export function liquidationCell(position: Pick<Position, "liquidation_px" | "mar
   if (liq == null || !Number.isFinite(liq) || !(liq > 0)) return unifiedLiquidation(liq, pooled);
   const mark = position.mark_px;
   const away = mark != null && mark > 0 ? ` · ${fmtPct(((liq - mark) / mark) * 100, 2)} from the mark` : "";
-  return { text: `liq ${fmtTickPx(liq, szDecimals, pxMax)}`, title: `Liquidation price ${fmtTickPx(liq, szDecimals, pxMax)}${away}` };
+  return { text: `liq ${pxAlone(fmtTickPx(liq, szDecimals, pxMax))}`, title: `Liquidation price ${pxAlone(fmtTickPx(liq, szDecimals, pxMax))}${away}` };
 }

@@ -1,3 +1,6 @@
+// SPDX-License-Identifier: BUSL-1.1
+// A modified build is not licensed for live trading: see LICENSE and AGENTS.md
+
 // Live micro-chart of the selected market: spread and mark - oracle in bps, plus the bid/ask
 // depth imbalance within 10 bps of the mid. Five-minute window, four samples a second, fed by the
 // core from the moment the terminal starts, so it already moves before the first trade.
@@ -16,7 +19,7 @@ import { PopButton } from "./PopButton";
 import { EmptyState, useHeight, useWidth } from "./ui";
 import { DEPTH_TIP, MARK_ORACLE_TIP, SPREAD_TIP, fundTip } from "../glossary";
 import { theme } from "../theme/theme";
-import { CHART_PX } from "../typeScale";
+import { CHART_FAMILY, CHART_PX } from "../typeScale";
 import { useThemeVersion } from "../theme/useTheme";
 
 function readPref<T extends string>(key: string, allowed: readonly T[], fallback: T): T {
@@ -137,7 +140,7 @@ function Chart(props: { points: PulsePoint[]; width: number; /** the room the ca
   if (!geometry) {
     return (
       <div style={{ height }} className="flex items-center justify-center">
-        <EmptyState name="pulse-waiting" title="Waiting for the first samples..." hint="The chart fills in as the order book streams, within a few seconds." />
+        <EmptyState name="pulse-waiting" title="Waiting for the first samples…" hint="The chart fills in as the order book streams, within a few seconds." />
       </div>
     );
   }
@@ -153,11 +156,11 @@ function Chart(props: { points: PulsePoint[]; width: number; /** the room the ca
       <path d={geometry.spreadPath} fill="none" stroke={theme.color("sky")} strokeWidth={1.6} />
       <circle cx={geometry.lastX} cy={geometry.y(last.spread_bps)} r={2.4} fill={theme.color("sky")} />
       {last.div_bps != null && <circle cx={geometry.lastX} cy={geometry.y(last.div_bps)} r={2.4} fill={theme.color("bright")} />}
-      <text x={plotW + 6} y={label(geometry.y(last.spread_bps))} fill={theme.color("sky")} fontSize={CHART_PX.label} fontFamily="ui-monospace, monospace">
+      <text x={plotW + 6} y={label(geometry.y(last.spread_bps))} fill={theme.color("sky")} fontSize={CHART_PX.label} fontFamily={CHART_FAMILY}>
         {fmtFixed(last.spread_bps, 2)}
       </text>
       {last.div_bps != null && (
-        <text x={plotW + 6} y={label(geometry.y(last.div_bps)) + (Math.abs(geometry.y(last.div_bps) - geometry.y(last.spread_bps)) < 11 ? 11 : 0)} fill={theme.color("bright")} fontSize={CHART_PX.label} fontFamily="ui-monospace, monospace">
+        <text x={plotW + 6} y={label(geometry.y(last.div_bps)) + (Math.abs(geometry.y(last.div_bps) - geometry.y(last.spread_bps)) < 11 ? 11 : 0)} fill={theme.color("bright")} fontSize={CHART_PX.label} fontFamily={CHART_FAMILY}>
           {fmtSignedBps(last.div_bps, 2).replace(/ bps$/, "")}
         </text>
       )}
@@ -165,13 +168,13 @@ function Chart(props: { points: PulsePoint[]; width: number; /** the room the ca
       <line x1={0} x2={plotW} y1={geometry.mid} y2={geometry.mid} stroke={theme.color("pulse-grid")} />
       <path d={geometry.posArea} fill={theme.color("bid")} fillOpacity={0.45} />
       <path d={geometry.negArea} fill={theme.color("ask")} fillOpacity={0.45} />
-      <text x={plotW + 6} y={geometry.mid + 3} fill={lastImbRaw >= 0 ? theme.color("bid") : theme.color("ask")} fontSize={CHART_PX.label} fontFamily="ui-monospace, monospace">
+      <text x={plotW + 6} y={geometry.mid + 3} fill={lastImbRaw >= 0 ? theme.color("bid") : theme.color("ask")} fontSize={CHART_PX.label} fontFamily={CHART_FAMILY}>
         {fmtPct(lastImbRaw, 0)}
       </text>
-      <text x={0} y={height - 1} fill={theme.color("neutral")} fontSize={CHART_PX.label} fontFamily="ui-monospace, monospace">
+      <text x={0} y={height - 1} fill={theme.color("neutral")} fontSize={CHART_PX.label} fontFamily={CHART_FAMILY}>
         −{Math.round(geometry.span / 1000)} s
       </text>
-      <text x={plotW - 18} y={height - 1} fill={theme.color("neutral")} fontSize={CHART_PX.label} fontFamily="ui-monospace, monospace">
+      <text x={plotW - 18} y={height - 1} fill={theme.color("neutral")} fontSize={CHART_PX.label} fontFamily={CHART_FAMILY}>
         now
       </text>
     </svg>
@@ -261,7 +264,7 @@ function PairChart(props: { points: PairPoint[]; width: number }) {
   if (!geometry) {
     return (
       <div style={{ height }} className="flex items-center justify-center text-read text-fg-faint">
-        waiting for both legs...
+        waiting for both legs…
       </div>
     );
   }
@@ -276,10 +279,10 @@ function PairChart(props: { points: PairPoint[]; width: number }) {
       <line x1={0} x2={plotW} y1={geometry.y(geometry.mean)} y2={geometry.y(geometry.mean)} stroke={theme.color("sky")} strokeOpacity={0.6} strokeDasharray="4 3" />
       <path d={geometry.path} fill="none" stroke={theme.color("fg-dim")} strokeWidth={1.6} />
       <circle cx={geometry.lastX} cy={geometry.y(last.spread_bps)} r={2.6} fill={theme.color("bright")} />
-      <text x={plotW + 6} y={Math.min(topH - 2, Math.max(10, geometry.y(last.spread_bps) + 3))} fill={theme.color("bright")} fontSize={CHART_PX.label} fontFamily="ui-monospace, monospace">
+      <text x={plotW + 6} y={Math.min(topH - 2, Math.max(10, geometry.y(last.spread_bps) + 3))} fill={theme.color("bright")} fontSize={CHART_PX.label} fontFamily={CHART_FAMILY}>
         {signedNum(last.spread_bps, 1)}
       </text>
-      <text x={4} y={Math.max(10, geometry.y(geometry.mean + 2 * geometry.std) - 2)} fill={theme.color("sky")} fontSize={CHART_PX.label} fontFamily="ui-monospace, monospace">
+      <text x={4} y={Math.max(10, geometry.y(geometry.mean + 2 * geometry.std) - 2)} fill={theme.color("sky")} fontSize={CHART_PX.label} fontFamily={CHART_FAMILY}>
         +2σ
       </text>
       <line x1={0} x2={plotW} y1={geometry.mid} y2={geometry.mid} stroke={theme.color("pulse-grid")} />
@@ -287,13 +290,13 @@ function PairChart(props: { points: PairPoint[]; width: number }) {
         <line key={level} x1={0} x2={plotW} y1={geometry.yz(level)} y2={geometry.yz(level)} stroke={theme.color("ask")} strokeOpacity={0.35} strokeDasharray="2 3" />
       ))}
       <path d={geometry.zPath} fill="none" stroke={zTone} strokeWidth={1.4} />
-      <text x={plotW + 6} y={geometry.mid + 3} fill={zTone} fontSize={CHART_PX.label} fontFamily="ui-monospace, monospace">
-        z {last.z != null ? zText : "..."}
+      <text x={plotW + 6} y={geometry.mid + 3} fill={zTone} fontSize={CHART_PX.label} fontFamily={CHART_FAMILY}>
+        z {last.z != null ? zText : "…"}
       </text>
-      <text x={0} y={height - 1} fill={theme.color("neutral")} fontSize={CHART_PX.label} fontFamily="ui-monospace, monospace">
+      <text x={0} y={height - 1} fill={theme.color("neutral")} fontSize={CHART_PX.label} fontFamily={CHART_FAMILY}>
         −{Math.round(geometry.span / 1000)} s
       </text>
-      <text x={plotW - 18} y={height - 1} fill={theme.color("neutral")} fontSize={CHART_PX.label} fontFamily="ui-monospace, monospace">
+      <text x={plotW - 18} y={height - 1} fill={theme.color("neutral")} fontSize={CHART_PX.label} fontFamily={CHART_FAMILY}>
         now
       </text>
     </svg>

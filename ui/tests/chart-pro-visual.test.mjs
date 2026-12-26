@@ -242,7 +242,7 @@ test("every overlay says in one line why it has nothing when its data is missing
   await desk.run(100);
   await sleep(200);
   const notes = await desk.page.evaluate(() => [...document.querySelectorAll("[data-flow-notes] span")].map((n) => n.textContent));
-  assert.ok(notes.some((n) => /^ghost: /.test(n)), notes.join(" | "));
+  assert.ok(notes.some((n) => /^other venues: /.test(n)), notes.join(" | "));
   assert.ok(notes.some((n) => /^fills: none of yours on this market in the exchange's last 30 days/.test(n)), notes.join(" | "));
   assert.ok(notes.some((n) => /^walls: no level reaches the dollar threshold/.test(n)));
 });
@@ -345,7 +345,7 @@ test("the R:R tool is stretched on the chart: the stop below makes a long, above
     assert.ok(lines.some((l) => /^liq (≈ [\d.]+ \([+-][\d.]+%\)|—)$/.test(l)), "the liquidation estimate");
     // the rates the fees were worked out with: written on a chart tall enough for the line, left out of the compact panel of a short one. The chart
     // measures the part of the pane the prices have (73 % of it: BOTTOM_MARGIN of src/chartDesk.ts), and wants 300 px of it
-    assert.equal(lines.some((l) => /^fees [\d.]+ bps KERF \+ [\d.]+ maker \/ [\d.]+ taker$/.test(l)), s.paneH * 0.73 >= 300, `the fees line at a pane ${s.paneH} px tall`);
+    assert.equal(lines.some((l) => /^fees [\d.]+ maker \/ [\d.]+ taker, no KERF fee$/.test(l)), s.paneH * 0.73 >= 300, `the fees line at a pane ${s.paneH} px tall`);
     // every button is inside the pane, and none stands over another
     for (const b of sum.buttons) assert.ok(b.x >= 0 && b.x + b.w <= s.paneW + 0.5 && b.y >= 0 && b.y + b.h <= s.paneH, `${b.action} is inside the pane`);
     const [e, f, c] = ["execute", "flip", "close"].map((a) => sum.buttons.find((b) => b.action === a));

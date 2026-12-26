@@ -59,7 +59,8 @@ const byId = (entries, id) => entries.find((entry) => entry.id === id);
 
 test("every action of the hotkey catalogue is a row, and the row names the key the action has now", () => {
   const bindings = withBinding(withBinding(defaultBindings(), "buy_market", "Ctrl+Alt+Shift+Y"), "close_25", "");
-  const { entries } = build({ bindings });
+  // (the rows of the modes, the focus mode and the sliding panels are those of the new desk of v1.3: the palette is told the desk is on screen)
+  const { entries } = build({ bindings, desk: { shell: "modes", mode: "trading", focus: false, layout: "standard", density: "comfortable" } });
   for (const action of ACTIONS) {
     const rows = entries.filter((entry) => entry.action === action.id);
     assert.ok(rows.length >= 1, `${action.id} has a row`);
@@ -99,7 +100,14 @@ test("the rows that send what a key sends go through the catalogue: the same act
   ]) {
     calls.length = 0;
     byId(entries, id).run();
-    assert.deepEqual(calls, [["action", action]], id);
+    assert.deepEqual(calls.map((call) => call.filter((part) => part !== undefined)), [["action", action]], id);
+  }
+  // a market order that was shown first goes as it was shown (U-22)
+  const shown = { coin: "BTC", size: { usd: null, size: 0.5 } };
+  for (const id of ["order:market:buy", "order:market:sell"]) {
+    calls.length = 0;
+    byId(entries, id).run(shown);
+    assert.equal(calls[0][2], shown, id);
   }
   // 1-click must be unlocked for a join; the row says why it cannot run
   const locked = build({ oneClick: false }).entries;
@@ -133,7 +141,7 @@ test("workspaces: the built-in ones and every saved layout by name, Save layout 
   byId(entries, "workspace:reset").run();
   byId(entries, "workspace:manager").run();
   assert.deepEqual(calls, [["applyWorkspace", "Orderflow"], ["saveWorkspaceAs"], ["addPanel", "dom"], ["resetWorkspace"], ["openLayoutsManager"]]);
-  assert.equal(byId(entries, "workspace:save").label, "Save layout as...");
+  assert.equal(byId(entries, "workspace:save").label, "Save layout as…");
   assert.equal(byId(entries, "workspace:add:chart").label, "+ Add panel: Chart");
   assert.match(byId(entries, "workspace:reset").hint, /^asks first/);
   // the first saved layout is workspace 1: its key is the row's key; the slots after the saved ones are the classic pages (1 to 4)
@@ -289,4 +297,13 @@ test("search over a full market list is instant: a few thousand rows rank in a f
   const slow = Math.max(slowBefore, slownessNode());
   t.diagnostic(`${each.toFixed(2)} ms a keystroke (${modeLine(slow)})`);
   assert.ok(each < allowed(12, slow), `a keystroke over ${all.length} rows took ${each.toFixed(2)} ms: it has to fit a frame (16 ms) with room for the page`);
+});
+
+test("what stands on the screen is found by its name alone: X-Ray is Show X-Ray, not the first row that begins with the word", () => {
+  const { entries } = build();
+  for (const [query, label] of [["X-Ray", "Show X-Ray"], ["x-ray", "Show X-Ray"]]) {
+    assert.equal(arrange(entries, query, [])[0].label, label, query);
+  }
+  // a longer name still finds its own row
+  assert.equal(arrange(entries, "x-ray: top", [])[0].id, "xray:top");
 });

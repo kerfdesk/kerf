@@ -1,3 +1,6 @@
+// SPDX-License-Identifier: BUSL-1.1
+// A modified build is not licensed for live trading: see LICENSE and AGENTS.md
+
 // The Lead-Lag Ghost Line: the price of another venue (Binance or Coinbase) drawn over Hyperliquid's candles as a thin
 // dashed line, with the gap to Hyperliquid's price in basis points in its tag. The quotes come from the desk's read-only
 // reference feeds (`state.reference`), which are opt-in; this file picks the quote, measures the gap and keeps the
@@ -53,12 +56,12 @@ export function pickQuote(reference: ReferenceView | undefined, coin: string, ve
 
 /** Why the line is not there, in one line; null while it is drawn. */
 export function ghostReason(input: { feedsOn: boolean | null; reference: ReferenceView | undefined; coin: string; quote: GhostQuote | null }): string | null {
-  if (input.feedsOn === false) return "ghost: the read-only market feeds are off (click Ghost to turn them on)";
-  if (!input.reference || !input.reference.allowed) return input.feedsOn === null ? "ghost: the read-only market feeds are off" : "ghost: waiting for the feeds' first quote";
-  if (input.reference.coin && input.reference.coin !== input.coin) return `ghost: the feeds follow the selected market only (${input.reference.coin})`;
-  if (input.reference.none_reason) return `ghost: ${input.reference.none_reason}`;
-  if (!input.quote) return "ghost: no Binance or Coinbase price for this market yet";
-  if (input.quote.stale) return `ghost: the ${input.quote.venue} quote is stale`;
+  if (input.feedsOn === false) return "other venues: the read-only market feeds are off (click Other venues to turn them on)";
+  if (!input.reference || !input.reference.allowed) return input.feedsOn === null ? "other venues: the read-only market feeds are off" : "other venues: waiting for the feeds' first quote";
+  if (input.reference.coin && input.reference.coin !== input.coin) return `other venues: the feeds follow the selected market only (${input.reference.coin})`;
+  if (input.reference.none_reason) return `other venues: ${input.reference.none_reason}`;
+  if (!input.quote) return "other venues: no Binance or Coinbase price for this market yet";
+  if (input.quote.stale) return `other venues: the ${input.quote.venue} quote is stale`;
   return null;
 }
 

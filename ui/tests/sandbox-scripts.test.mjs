@@ -70,7 +70,7 @@ test("a run answers with the engine's output, the bar times, the market and the 
   assert.equal(out.time[out.closed], Math.floor(NOW / MIN) * MIN, "the forming bar opened this minute");
   assert.deepEqual(Object.keys(out.market).sort(), ["builder_bps", "coin", "complete", "fees_source", "funding_rows", "interval", "maker_bps", "name", "recorded", "spot", "taker_bps"]);
   assert.deepEqual([out.market.coin, out.market.interval, out.market.spot, out.market.fees_source], ["HYPE", "1m", false, "base"]);
-  assert.deepEqual([out.market.taker_bps, out.market.maker_bps, out.market.builder_bps], [4.5, 1.5, 0.5]);
+  assert.deepEqual([out.market.taker_bps, out.market.maker_bps, out.market.builder_bps], [4.5, 1.5, 0]);
   for (const key of ["ok", "inputs", "plots", "alerts", "signals", "settings", "pane", "ops", "ops_limit"]) assert.ok(key in out, key);
   // the same bars the bars route gives: the average is the average of those closes
   const bars = d.ok("/api/script/bars", { coin: "HYPE", interval: "1m", bars: 120 });
@@ -206,7 +206,7 @@ test("a backtest runs over the closed bars with the market's fees and the settin
   assert.ok(report.trades.length > 3, `${report.trades.length} trades`);
   assert.equal(report.order_usd, 500);
   assert.equal(report.config.taker_bps, 4.5, "the market's taker fee");
-  assert.equal(report.config.builder_bps, 0.5, "the market's builder fee");
+  assert.equal(report.config.builder_bps, 0, "a backtest's orders take: no builder fee unless the person sets one");
   assert.equal(report.config.use_funding, false);
   assert.equal(report.equity.length, 399);
   assert.ok(report.metrics.fees > 0);

@@ -1,5 +1,8 @@
+// SPDX-License-Identifier: BUSL-1.1
+// A modified build is not licensed for live trading: see LICENSE and AGENTS.md
+
 // The RULES tab of the bottom panel: the matrix of the No-Code rules (one row a rule, a column a
-// trigger slot, each trigger a chip coloured by what it is now), PAUSE ALL RULES, the fire log, and the
+// trigger slot, each trigger a chip coloured by what it is now), Pause all rules, the fire log, and the
 // editor that makes a rule. A rule watches one market and fires its actions when its triggers turn
 // true; what is said here is the core's own state, pushed as it changes (src/rules.ts has the words).
 
@@ -10,6 +13,7 @@ import { cx, fmtTime } from "../format";
 import { ACTION_SPECS, DEFAULT_LIMITS, RULES_HELP, STATUS_LABEL, actionChip, actionTitle, cooldownText, draftOf, firesText, newDraft, notionalText, pauseNote, statusTone, triggerChip, triggerTitle, truthOf, type Truth } from "../rules";
 import { ensureRules, post, setRules, useStore } from "../store";
 import { toast, toastError } from "../toast";
+import { usePausePress } from "../usePausePress";
 import type { Fire, RulesView, RuleView } from "../types";
 import { useLabs } from "../labs";
 import { LabsTag } from "./Labs";
@@ -78,7 +82,7 @@ function Row(props: { rule: RuleView; slots: number; onEdit: () => void; onRemov
         </td>
       ))}
       <td className="td font-sans text-caption font-semibold uppercase tracking-[0.08em] text-fg-dim" title={rule.match === "all" ? "ALL: fires when every trigger is true." : "ANY: fires when one trigger is true."}>
-        {rule.match === "all" ? "ALL" : "ANY"}
+        {rule.match === "all" ? "All" : "Any"}
       </td>
       <td className="td">
         <span className="flex max-w-[260px] flex-wrap gap-1">
@@ -109,7 +113,7 @@ function Row(props: { rule: RuleView; slots: number; onEdit: () => void; onRemov
         )}
         {rule.live && (
           <span className="chip ml-1 border-amber/40 bg-amber/10 text-amber" data-rule-live title="LIVE: on a live desk this rule's order actions send real orders.">
-            LIVE
+            Live
           </span>
         )}
       </td>
@@ -190,8 +194,9 @@ export function RulesTab() {
   const [help, setHelp] = useState(false);
   const [busy, setBusy] = useState(false);
   const [asking, setAsking] = useState(false);
+  const counts = usePausePress(view?.paused ?? false);
   useEffect(() => ensureRules(), []);
-  if (!view) return <EmptyState name="rules" title="Reading the rules" hint="Asking the core for the rule list." />;
+  if (!view) return <EmptyState name="rules" title="Reading the rules" hint="Loading the rule list." />;
 
   const limits = view.limits ?? DEFAULT_LIMITS;
   const slots = Math.max(1, ...view.rules.map((rule) => rule.triggers.length));
@@ -212,7 +217,7 @@ export function RulesTab() {
           className={cx("btn btn-sm px-3 text-read", view.paused ? "btn-strong" : "btn-ask")}
           data-rules-pause={view.paused ? "resume" : "pause"}
           title={view.paused ? "Let the rules fire again." : "Stop every rule from firing at once. Rules keep being judged, so you can see what they would do."}
-          onClick={() => void pause(!view.paused)}
+          onClick={(event) => counts(event) && void pause(!view.paused)}
         >
           {view.paused ? "Resume rules" : "Pause all rules"}
         </button>

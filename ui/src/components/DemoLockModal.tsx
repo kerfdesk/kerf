@@ -1,9 +1,13 @@
+// SPDX-License-Identifier: BUSL-1.1
+// A modified build is not licensed for live trading: see LICENSE and AGENTS.md
+
 // The one modal of the browser sandbox's lockdown (../demoLock.ts): wherever the simulation is asked to connect a wallet or go LIVE,
 // this opens instead and says why, with a direct way to the download. A calm dialog of the design system (veil, header with its close button, body, foot with Close and
 // the one main action), no red: the visitor did nothing wrong. Esc, the close button, Close and a click on the veil shut it; it has no
 // confirm that does anything else.
 
 import { useEffect, useId, useRef } from "react";
+import { holdKeys } from "../topKeys";
 import { createPortal } from "react-dom";
 import { DEMO_LOCK_TEXT, demoLock, downloadUrl } from "../demoLock";
 import { useStore } from "../store";
@@ -42,8 +46,7 @@ function Card(props: { why: string; url: string; onClose: () => void }) {
         latest.current();
       } else trapTab(event, panel.current, true);
     };
-    window.addEventListener("keydown", onKey, true);
-    return () => window.removeEventListener("keydown", onKey, true);
+    return holdKeys(onKey);
   }, []);
 
   // a portal: the header is a size container, and a fixed box inside one is laid out against it
@@ -54,8 +57,8 @@ function Card(props: { why: string; url: string; onClose: () => void }) {
       className="modal-veil z-[68] pt-28"
       onMouseDown={(event) => {
         event.stopPropagation();
-        // a click on the veil itself, not the end of a drag that began inside the dialog
-        if (event.target === event.currentTarget) props.onClose();
+        // a click on the veil itself: not the end of a drag that began inside the dialog, nor the second press of a double click on what opened it
+        if (event.target === event.currentTarget && event.detail < 2) props.onClose();
       }}
     >
       <div ref={panel} className="modal pop-in w-[460px]" role="dialog" aria-modal="true" aria-label="Simulation only" aria-describedby={bodyId} data-demo-lock={props.why} onMouseDown={(event) => event.stopPropagation()}>

@@ -1,3 +1,6 @@
+// SPDX-License-Identifier: BUSL-1.1
+// A modified build is not licensed for live trading: see LICENSE and AGENTS.md
+
 // Price alerts on the sandbox's simulated core: a level that raises an alert once the price reaches
 // it, with the rules and words of the desk's core (crates/kerf/src/core_alerts.rs). A level is a
 // horizontal price, a sloped line between two points of the chart (its level moves with time) or a

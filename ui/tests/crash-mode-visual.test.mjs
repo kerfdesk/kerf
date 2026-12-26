@@ -109,7 +109,7 @@ for (const [width, height] of SIZES) {
     await desk.page.evaluate(() => window.__KERF_SANDBOX__.desk().crash.storm(50));
     await desk.page.waitFor((badge) => document.querySelector(badge) !== null, { args: [BADGE], what: "the CRASH MODE badge", timeout: 15_000 });
     const badge = await desk.page.evaluate((b) => ({ text: document.querySelector(b).textContent.trim(), title: document.querySelector(b).title, by: document.querySelector(b).dataset.crashBadge }), BADGE);
-    assert.match(badge.text, /^CRASH/);
+    assert.match(badge.text, /^Heavy data/);
     assert.equal(badge.by, "core", "the core said so");
     assert.match(badge.title, /no order is delayed/);
     assert.match(badge.title, /CANCEL ALL \/ FLATTEN ALL/);

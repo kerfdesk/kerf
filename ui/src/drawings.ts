@@ -1,3 +1,6 @@
+// SPDX-License-Identifier: BUSL-1.1
+// A modified build is not licensed for live trading: see LICENSE and AGENTS.md
+
 // The chart's drawings: a horizontal line (or a ray), a trend line, a rectangle, a measurement, Fibonacci retracements and
 // extensions, a parallel channel, a text note and the R:R boxes of a long and a short, kept per
 // market in this browser. A drawing sits at times and prices, never at pixels, so it stays where it

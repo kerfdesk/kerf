@@ -1,3 +1,6 @@
+// SPDX-License-Identifier: BUSL-1.1
+// A modified build is not licensed for live trading: see LICENSE and AGENTS.md
+
 // What a chart without candles says: three states, never one. LOADING: the ask went out and nothing came back yet.
 // EMPTY: the answer came and holds no candle (a market nobody traded in the window, a testnet market with no
 // trades): "no trades on <market> in this window (<network>)". ERROR: the ask was refused or failed, or nothing
@@ -8,8 +11,14 @@
 // that sends none is read by the clock alone (no answer in 10 s is an error, a late answer replaces it). The state
 // is always worked out from the latest answer, so candles that arrive later (the first trade prints, a late answer
 // after the error) take the chart out of the empty and the error state by themselves.
+//
+// A core that starts again (another account, LIVE) begins with no history: the candles of the same market and interval stay on the chart
+// until its history is there (`takeInit`). Candles that only printed since the start are not a chart: they wait for their history (`shown`).
+// A failed or unanswered ask is repeated by the chart itself (`useAutoRetry`), Retry only does it at once.
 
-import { useEffect, useState } from "react";
+import { useEffect, useRef, useState } from "react";
+import { mergeCandles, CANDLES_KEEP } from "./chart.ts";
+import type { Candle } from "./types";
 
 /** Where the history of a chart stands, as the core says it. */
 export type History = "loading" | "ready" | "failed";
@@ -41,6 +50,57 @@ export interface FeedWait {
   why?: string;
   /** when (`Date.now()`) the chart asked; undefined: it has not yet */
   asked?: number;
+  /** when the ask leaves the desk's own queue, if the engine said it waits there: the time to answer starts then */
+  goes?: number;
+}
+
+/** A chart's candles with what is known of them. `whole`: they hold the history, not only what printed since the core started. */
+export interface CandlesHeld extends FeedWait {
+  items: Candle[];
+  whole?: boolean;
+}
+
+/** This many candles are a chart even while their history is missing. */
+export const ENOUGH_ALONE = 30;
+
+/** The candles a chart draws: none while there are only the few that printed since the start (one candle over the whole chart says nothing). */
+export function shown(held: CandlesHeld): Candle[] {
+  return held.whole || held.items.length >= ENOUGH_ALONE ? held.items : NO_CANDLES;
+}
+const NO_CANDLES: Candle[] = [];
+
+/**
+ * A history that arrived, with what is on show: its candles win, and a candle only the chart holds stays, so a history that is cut short never
+ * shortens the chart. What is on show goes when time is missing between the two: the chart would have a hole there.
+ */
+export function joinHistory(held: readonly Candle[], history: Candle[], step: number): Candle[] {
+  if (held.length === 0 || history.length === 0) return history;
+  if (history[0].t - held[held.length - 1].t > step) return history;
+  const byTime = new Map(held.map((c) => [c.t, c]));
+  for (const candle of history) byTime.set(candle.t, candle);
+  return [...byTime.values()].sort((a, b) => a.t - b.t).slice(-CANDLES_KEEP);
+}
+
+/** What a `candles_init` of this chart's market and interval makes of it. `step`: the interval in ms. */
+export function takeInit(held: CandlesHeld, message: { candles?: unknown; history?: unknown; error?: unknown; wait_ms?: unknown }, now: number, step: number): CandlesHeld {
+  const { history, why } = parseHistory(message);
+  const candles = (Array.isArray(message.candles) ? (message.candles as Candle[]) : []).slice(-CANDLES_KEEP);
+  // an older core does not say where the history stands: candles are its answer
+  const arrived = history === "ready" || (history === undefined && candles.length > 0);
+  const wait = history === "loading" && typeof message.wait_ms === "number" && message.wait_ms > 0 ? message.wait_ms : undefined;
+  return {
+    items: arrived ? joinHistory(held.items, candles, step) : held.whole ? mergeCandles(held.items, candles) : candles,
+    whole: arrived || held.whole === true,
+    history: arrived ? "ready" : history,
+    why,
+    asked: held.asked,
+    goes: wait === undefined ? undefined : now + wait,
+  };
+}
+
+/** The history is asked for again (a core that started, a retry): what is on show stays, the time to answer starts over. */
+export function askedAgain(now: number): Required<Pick<FeedWait, "history" | "asked">> & Pick<FeedWait, "why" | "goes"> {
+  return { history: "loading", why: undefined, asked: now, goes: undefined };
 }
 
 export type ChartLoad = { state: "loading" } | { state: "empty" } | { state: "error"; reason: string };
@@ -65,7 +125,7 @@ export function chartLoad(input: LoadInput): ChartLoad | null {
   if (input.history === "failed") return { state: "error", reason: input.why || `Candles for ${input.name || "this market"} are not available right now.` };
   if (input.history === "ready") return { state: "empty" };
   const limit = input.limit ?? ANSWER_MS;
-  if (input.asked !== undefined && input.now - input.asked >= limit) return { state: "error", reason: `No candles for ${input.name || "this market"} within ${Math.round(limit / 1000)} s.` };
+  if (input.asked !== undefined && input.now - Math.max(input.asked, input.goes ?? 0) >= limit) return { state: "error", reason: `No candles for ${input.name || "this market"} within ${Math.round(limit / 1000)} s.` };
   return { state: "loading" };
 }
 
@@ -75,6 +135,8 @@ export interface ChartNote {
   text: string;
   /** loading only: what the chart waits for, a line under the words; after `slowAfterMs()` the page says what to check instead */
   hint?: string;
+  /** loading only: when the ask leaves the desk's queue; error only: when the chart asks again by itself (`Date.now()`) */
+  at?: number;
   /** error only: asks again */
   retry?: () => void;
 }
@@ -89,15 +151,19 @@ export interface NoteWords {
   /** replaces the words of the empty state (a spread has bars, not trades) */
   empty?: string;
   retry?: () => void;
+  /** when the ask leaves the desk's queue */
+  goes?: number;
+  /** when the chart asks again by itself */
+  again?: number;
 }
 
-export const LOADING_WORDS = "Loading candles from Hyperliquid...";
+export const LOADING_WORDS = "Loading history…";
 
 /** What the chart waits for while it loads (the line under the words, like the other loading states have). */
 export const LOADING_HINT = "The candles of this market and interval come from Hyperliquid: the chart draws as soon as they arrive.";
 
 /** After about this long the loading hint says what to check: the chart calls it an error after `ANSWER_MS`, and a first start takes 3 to 6 s. */
-export const SLOW_HINT = "Taking longer than usual. Check your internet connection: after 10 seconds this chart says what failed and offers Retry.";
+export const SLOW_HINT = "Taking longer than usual. Check your internet connection: after 10 seconds this chart says what failed and tries again.";
 
 /** How long the chart waits before it says what to check (80 % of the time it gives an ask; 8 s of 10). */
 export const slowAfterMs = (): number => Math.round(answerMs() * 0.8);
@@ -111,9 +177,9 @@ export function emptyWords(name: string, network?: string): string {
 export function chartNote(load: ChartLoad | null, words: NoteWords): ChartNote | null {
   if (!load) return null;
   // the chart's own words come with the hint that says what it waits for; a replay and a spread (their own words) say theirs
-  if (load.state === "loading") return words.loading ? { kind: "loading", text: words.loading } : { kind: "loading", text: LOADING_WORDS, hint: LOADING_HINT };
+  if (load.state === "loading") return words.loading ? { kind: "loading", text: words.loading } : { kind: "loading", text: LOADING_WORDS, hint: LOADING_HINT, ...(words.goes === undefined ? {} : { at: words.goes }) };
   if (load.state === "empty") return { kind: "empty", text: words.empty ?? emptyWords(words.name, words.network) };
-  return { kind: "error", text: sentence(load.reason), retry: words.retry };
+  return { kind: "error", text: sentence(load.reason), retry: words.retry, ...(words.again === undefined ? {} : { at: words.again }) };
 }
 
 /** A reason as one sentence: a capital first, a full stop last. */
@@ -121,7 +187,7 @@ export function sentence(text: string): string {
   const trimmed = text.trim();
   if (trimmed === "") return trimmed;
   const capital = trimmed[0].toUpperCase() + trimmed.slice(1);
-  return /[.!?]$/.test(capital) ? capital : `${capital}.`;
+  return /[.!?…]$/.test(capital) ? capital : `${capital}.`;
 }
 
 /** The network as the desk names it, from the hello's `network`. */
@@ -139,10 +205,43 @@ export function useChartLoad(feed: FeedWait & { key: string; count: number; refu
   const waiting = feed.count === 0 && !feed.refusal && feed.history !== "ready" && feed.history !== "failed" && feed.asked !== undefined;
   useEffect(() => {
     if (!waiting || feed.asked === undefined) return;
-    const left = feed.asked + limit - Date.now();
+    const left = Math.max(feed.asked, feed.goes ?? 0) + limit - Date.now();
     if (left <= 0) return;
     const timer = window.setTimeout(() => wake((n) => n + 1), left + 5);
     return () => window.clearTimeout(timer);
-  }, [waiting, feed.asked, feed.key, limit]);
-  return chartLoad({ count: feed.count, history: feed.history, why: feed.why, asked: feed.asked, refusal: feed.refusal, now: Date.now(), limit, name: feed.name });
+  }, [waiting, feed.asked, feed.goes, feed.key, limit]);
+  return chartLoad({ count: feed.count, history: feed.history, why: feed.why, asked: feed.asked, goes: feed.goes, refusal: feed.refusal, now: Date.now(), limit, name: feed.name });
+}
+
+/** The pauses before the chart asks again by itself: 2, 4, 8 s, then every 15 s until the history is there. */
+export function retryPause(tries: number): number {
+  return tries < 3 ? 2000 * 2 ** tries : 15_000;
+}
+
+/**
+ * Asks for the history again by itself while the ask failed, was refused or got no answer, whether old candles are on show or not. Returns when
+ * the next ask goes out (undefined: none is due). `asked` tells one ask from the next: a refusal can come back before the page has drawn the ask.
+ */
+export function useAutoRetry(feed: FeedWait & { key: string; refusal?: string }, retry: () => void): number | undefined {
+  const load = useChartLoad({ ...feed, count: 0 });
+  const stalled = feed.history !== "ready" && load?.state === "error";
+  const tries = useRef({ key: feed.key, n: 0 });
+  if (tries.current.key !== feed.key || feed.history === "ready") tries.current = { key: feed.key, n: 0 };
+  const ask = useRef(retry);
+  ask.current = retry;
+  const [at, setAt] = useState<number | undefined>(undefined);
+  useEffect(() => {
+    if (!stalled) {
+      setAt(undefined);
+      return;
+    }
+    const pause = retryPause(tries.current.n);
+    setAt(Date.now() + pause);
+    const timer = window.setTimeout(() => {
+      tries.current.n += 1;
+      ask.current();
+    }, pause);
+    return () => window.clearTimeout(timer);
+  }, [stalled, feed.key, feed.asked]);
+  return stalled ? at : undefined;
 }

@@ -1,7 +1,11 @@
+// SPDX-License-Identifier: BUSL-1.1
+// A modified build is not licensed for live trading: see LICENSE and AGENTS.md
+
 // What the menus of the chart and of the workspace bar (Indicators, Draw, the timeframes, Layouts, Add panel) share: one surface, one
 // row, one focus ring, one caret, and the keys of a menu (the arrows move, Home and End jump, Enter picks, Esc closes). A menu
 // is a stand-alone list over the page: this file only says how it looks and how the keys move inside it.
 
+import type { ReactNode } from "react";
 import { useOpenFocus } from "../popFocus";
 
 /** The surface of a menu: elevated, the stronger border, the radius of a control, a shadow that lifts it off the card behind it. */
@@ -55,5 +59,55 @@ export function Caret(props: { className?: string }) {
     <svg width="8" height="8" viewBox="0 0 8 8" aria-hidden="true" className={props.className ?? "shrink-0 text-fg-faint"} fill="currentColor">
       <path d="M1 2.5h6L4 6z" />
     </svg>
+  );
+}
+
+// ---- v1.3.1: what is pressed is seen (owner 23.12). The menus of the desk (Panels, Layout) are built of the shared parts of the look
+// (src/index.css: `.menu-card`, `.grp-hd`, `.grp`, `.grp-row`, `.ico`, `.tile`, `.btn`, `.kbd`, `.tag-on`, `.grp-on`): groups with a bold name
+// and a line to the right; a row in a common frame with a 28 px picture, its name, a grey line under it and its control at the right (a
+// switch, "+", "Use", "Put back", a key); a button is a surface with a border, never bare text. These are the names the two menus use. ----
+
+/** The surface of such a menu. */
+export const KIT_MENU = "menu-card";
+
+/** A button: a surface with a border. */
+export const KIT_BTN = "btn shrink-0 cursor-pointer whitespace-nowrap focus-visible:-outline-offset-2";
+
+/** The common frame of a group's rows; each row but the first has a line over it. */
+export const KIT_BOX = "grp";
+export const KIT_ROW = "grp-row";
+/** A choice that stands alone (a tile of a panel to add, a card of a layout). */
+export const KIT_TILE = "tile";
+
+/** The name of a group: bold, with a grey word after it and a line to the right. Groups stand 20 px apart. */
+export function KitGroup(props: { title: string; hint?: string; first?: boolean; children: ReactNode; data?: string }) {
+  return (
+    <section className={props.first ? undefined : "mt-5"} data-kit-group={props.data ?? props.title}>
+      <div className="grp-hd grp-hd-lg">
+        <span className="shrink-0" data-kit-title>
+          {props.title}
+        </span>
+        {props.hint && <small>{props.hint}</small>}
+      </div>
+      {props.children}
+    </section>
+  );
+}
+
+/** The picture of a row: 28 px, pale when what it stands for is off. */
+export function KitIcon(props: { children: ReactNode; pale?: boolean }) {
+  return (
+    <span aria-hidden="true" className={props.pale ? "ico ico-off" : "ico"}>
+      {props.children}
+    </span>
+  );
+}
+
+/** The track and knob of a switch (the app's own: `sw-on` is the green of "on", the size is the one of Setup's switch). The button around it carries the role and the press. */
+export function KitTrack(props: { on: boolean }) {
+  return (
+    <span aria-hidden="true" className={`flex h-[18px] w-8 shrink-0 items-center rounded-full border px-0.5 motion-safe:transition-colors ${props.on ? "sw-on justify-end" : "sw-off justify-start"}`}>
+      <span className={`h-3 w-3 rounded-full ${props.on ? "sw-knob-on" : "sw-knob-off"}`} />
+    </span>
   );
 }

@@ -1,3 +1,6 @@
+// SPDX-License-Identifier: BUSL-1.1
+// A modified build is not licensed for live trading: see LICENSE and AGENTS.md
+
 //! Account abstraction modes, and how much collateral each one leaves available.
 //!
 //! `{"type": "userAbstraction", "user": "0x..."}` answers with a bare string: `"disabled"`

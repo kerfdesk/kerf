@@ -81,7 +81,7 @@ test("what a pane says about where its values come from", () => {
   assert.deepEqual(derivNote("markOracle", base), { text: `mark - oracle recorded from ${from}`, warn: false });
   assert.deepEqual(derivNote("oi", { ...base, recording: false }), { text: `OI recorded from ${from} (the recording is off)`, warn: true });
   assert.deepEqual(derivNote("oi", { ...base, from: null }), { text: "OI not recorded: start the recording in SETUP", warn: true });
-  assert.deepEqual(derivNote("oi", { ...base, from: null, loading: true }), { text: "reading the recording...", warn: false });
+  assert.deepEqual(derivNote("oi", { ...base, from: null, loading: true }), { text: "reading the recording…", warn: false });
   assert.deepEqual(derivNote("oi", { ...base, from: null, error: "the desk says no" }), { text: "the desk says no", warn: true });
   assert.equal(derivNote("oi", { ...base, spot: true }).text, "a spot pair has no open interest");
   assert.equal(derivNote("markOracle", { ...base, spot: true }).text, "a spot pair has no oracle");

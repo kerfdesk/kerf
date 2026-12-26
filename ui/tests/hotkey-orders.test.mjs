@@ -45,11 +45,12 @@ test("the cap on a hotkey order: none, within it, and above it with the words th
 });
 
 test("the toasts of the keys say the market, the side, the size and what the core answered", () => {
-  assert.equal(marketNotice("HYPE", { side: "buy", size: "12.5", limit_px: "64.35", slippage_bps: 50, reduce_only: false }), "HYPE: BUY 12.5 at market - an IOC through the touch, capped at 64.35 (50 bps)");
-  assert.match(marketNotice("HYPE", { side: "sell", size: "3", limit_px: "63", slippage_bps: 20, reduce_only: true }), /^HYPE: SELL 3 at market, reduce-only - an IOC/);
-  assert.equal(cancelLastNotice({ name: "BTC", side: "buy", px: "64000.0" }), "Canceled the last order: BUY BTC @ 64000.0");
-  assert.equal(cancelLastNotice({ name: "BTC", side: "sell", px: "65000.0", routed: "Smart Maker #4 stopped" }), "Canceled the last order: SELL BTC @ 65000.0 - Smart Maker #4 stopped");
-  assert.equal(breakevenNotice("ETH", { stop_px: 3010.5, buffer_bps: 9.04 }), "ETH: the stop is at breakeven, 3010.5 (9.0 bps past the entry for the fees)");
+  assert.equal(marketNotice("HYPE", { side: "buy", size: "12.5", limit_px: "64.35", slippage_bps: 50, reduce_only: false }), "HYPE: buy 12.5 at market, no worse than 64.35 (50 bps from the best price)");
+  assert.equal(marketNotice("BTC", { side: "buy", size: "0.0166", limit_px: "60250", slippage_bps: 50, reduce_only: false }), "BTC: buy 0.0166 at market, no worse than 60,250 (50 bps from the best price)");
+  assert.match(marketNotice("HYPE", { side: "sell", size: "3", limit_px: "63", slippage_bps: 20, reduce_only: true }), /^HYPE: sell 3 at market, reduce-only, no worse than 63 /);
+  assert.equal(cancelLastNotice({ name: "BTC", side: "buy", px: "64000.0" }), "Canceled the last order: buy BTC @ 64,000.0");
+  assert.equal(cancelLastNotice({ name: "BTC", side: "sell", px: "65000.0", routed: "Smart Maker #4 stopped" }), "Canceled the last order: sell BTC @ 65,000.0 - Smart Maker #4 stopped");
+  assert.equal(breakevenNotice("ETH", { stop_px: 3010.5, buffer_bps: 9.04 }), "ETH: the stop is at breakeven, 3,010.5 (9.0 bps past the entry for the fees)");
   assert.equal(chaseExitNotice("ETH", { id: 7, size: "1.5", side: "sell" }), "ETH: CHASE EXIT #7 SELL 1.5, passive and reduce-only - it follows the touch and never goes to market");
 });
 

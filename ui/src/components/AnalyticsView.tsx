@@ -1,7 +1,11 @@
+// SPDX-License-Identifier: BUSL-1.1
+// A modified build is not licensed for live trading: see LICENSE and AGENTS.md
+
 // The ANALYTICS tab: the account's performance from its journal. The equity curve of the net P&L
 // with its deepest fall marked, a calendar of UTC days, and the metrics with their definitions.
 // Drawn here from the core's answer (`GET /api/analytics`); nothing leaves the page.
 
+import { deskMoment, useDeskZone } from "../deskTime";
 import { useCallback, useEffect, useId, useMemo, useRef, useState } from "react";
 import {
   ANALYTICS_RANGES,
@@ -30,7 +34,6 @@ import {
   shadeColor,
   shiftMonth,
   toneOf,
-  utcStamp,
   WEEKDAYS,
   type CalendarCell,
   type MetricRow,
@@ -39,24 +42,26 @@ import {
 } from "../analytics";
 import { explainError } from "../errors";
 import { cx } from "../format";
+import { currentDesk } from "../deskShell";
 import { JOURNAL_RANGES, journalCsvUrl, rangeHint, rangeLabel } from "../journal";
 import { createCell, createPref } from "../prefs";
 import { copyCard } from "../statsCard";
 import { get, useStore } from "../store";
 import { toast, toastError } from "../toast";
 import type { Analytics, AnalyticsMetrics, JournalRange } from "../types";
+import { unsavedWords } from "../unsaved";
 import { PopButton } from "./PopButton";
 import { TcaSection } from "./TcaPanel";
 import { EmptyState, Modal } from "./ui";
 import { theme } from "../theme/theme";
-import { CHART_PX } from "../typeScale";
+import { CHART_FAMILY, CHART_PX } from "../typeScale";
 import { useThemeVersion } from "../theme/useTheme";
 
 type Layout = "dock" | "full";
 
 const POLL_MS = 10_000;
 
-const rangePref = createPref<JournalRange>("kerf.analyticsRange", "session", (value): value is JournalRange => (JOURNAL_RANGES as string[]).includes(value));
+export const rangePref = createPref<JournalRange>("kerf.analyticsRange", "session", (value): value is JournalRange => (JOURNAL_RANGES as string[]).includes(value));
 
 const TONE_CLASS: Record<Tone, string> = { pos: "text-bid", neg: "text-ask", flat: "text-fg-dim", none: "text-fg" };
 /** The same tones for a figure laid on a day's tint: the red is the soft one, which keeps 4.5:1 on a red tint. */
@@ -66,7 +71,7 @@ const CELL_TONE_CLASS: Record<Tone, string> = { ...TONE_CLASS, neg: "text-ask-so
  * `GET /api/analytics` for a range: at once, again when the range changes, when the session's fill
  * count moves and every 10 s while the page is visible. An error is reported and the last answer stays.
  */
-function useAnalytics(range: JournalRange): { answer: Analytics | null; error: string } {
+export function useAnalytics(range: JournalRange): { answer: Analytics | null; error: string } {
   const [answer, setAnswer] = useState<Analytics | null>(null);
   const [error, setError] = useState("");
   const [bump, setBump] = useState(0);
@@ -85,7 +90,7 @@ function useAnalytics(range: JournalRange): { answer: Analytics | null; error: s
       if (busy) return;
       busy = true;
       try {
-        const next = await get<Analytics>(analyticsUrl(range));
+        const next = await get<Analytics>(analyticsUrl(range, currentDesk().dayStartH));
         if (!alive) return;
         setAnswer(next);
         setError("");
@@ -161,7 +166,8 @@ function EquityCurve(props: { answer: Analytics }) {
   const id = useId().replace(/[^a-zA-Z0-9]/g, "");
   const [hover, setHover] = useState<number | null>(null);
   const ready = box.w >= 60 && box.h >= 50;
-  const geometry = useMemo(() => (ready ? curveGeometry(answer.curve, answer.to_ms, { width: box.w, height: box.h, ...FRAME }) : null), [ready, answer.curve, answer.to_ms, box.w, box.h]);
+  const zone = useDeskZone();
+  const geometry = useMemo(() => (ready ? curveGeometry(answer.curve, answer.to_ms, { width: box.w, height: box.h, ...FRAME }) : null), [ready, answer.curve, answer.to_ms, box.w, box.h, zone]);
   const mark = useMemo(() => drawdownMark(answer.curve, answer.metrics), [answer.curve, answer.metrics]);
   const plotRight = box.w - FRAME.right;
   const plotBottom = box.h - FRAME.bottom;
@@ -203,13 +209,13 @@ function EquityCurve(props: { answer: Analytics }) {
             {geometry.yTicks.map((tick) => (
               <g key={tick.value}>
                 <line x1={FRAME.left} x2={plotRight} y1={tick.y} y2={tick.y} stroke={theme.color("line")} strokeWidth={1} />
-                <text x={FRAME.left - 6} y={tick.y + 3} textAnchor="end" fontSize={CHART_PX.label} className="fill-fg-faint" fontFamily="ui-monospace, Consolas, monospace">
+                <text x={FRAME.left - 6} y={tick.y + 3} textAnchor="end" fontSize={CHART_PX.label} className="fill-fg-faint" fontFamily={CHART_FAMILY}>
                   {tick.label}
                 </text>
               </g>
             ))}
             {geometry.xTicks.map((tick, i) => (
-              <text key={tick.t} x={tick.x} y={box.h - 4} textAnchor={i === 0 ? "start" : i === geometry.xTicks.length - 1 ? "end" : "middle"} fontSize={CHART_PX.label} className="fill-fg-faint" fontFamily="ui-monospace, Consolas, monospace">
+              <text key={tick.t} x={tick.x} y={box.h - 4} textAnchor={i === 0 ? "start" : i === geometry.xTicks.length - 1 ? "end" : "middle"} fontSize={CHART_PX.label} className="fill-fg-faint" fontFamily={CHART_FAMILY}>
                 {tick.label}
               </text>
             ))}
@@ -222,7 +228,7 @@ function EquityCurve(props: { answer: Analytics }) {
                 <line x1={dd.x1} y1={dd.y1} x2={dd.x2} y2={dd.y2} stroke={ASK} strokeWidth={1} strokeDasharray="3 3" />
                 <circle cx={dd.x1} cy={dd.y1} r={2.5} fill={ASK} />
                 <circle cx={dd.x2} cy={dd.y2} r={2.5} fill={ASK} />
-                <text x={dd.x2 + (dd.x2 > box.w * 0.6 ? -6 : 6)} y={Math.min(plotBottom - 3, dd.y2 + 12)} textAnchor={dd.x2 > box.w * 0.6 ? "end" : "start"} fontSize={CHART_PX.label} fill={ASK} fontFamily="ui-monospace, Consolas, monospace">
+                <text x={dd.x2 + (dd.x2 > box.w * 0.6 ? -6 : 6)} y={Math.min(plotBottom - 3, dd.y2 + 12)} textAnchor={dd.x2 > box.w * 0.6 ? "end" : "start"} fontSize={CHART_PX.label} fill={ASK} fontFamily={CHART_FAMILY}>
                   max drawdown {drawdownMoney(mark.depth)}
                 </text>
               </g>
@@ -248,7 +254,7 @@ function EquityCurve(props: { answer: Analytics }) {
               className="pointer-events-none absolute z-10 whitespace-nowrap rounded-ctl border border-ink-600 bg-ink-800 px-1.5 py-0.5 text-read shadow-lg"
               style={{ left: Math.min(Math.max(point.x + 8, 0), box.w - 150), top: Math.max(0, Math.min(point.y - 30, box.h - 34)) }}
             >
-              <div className="text-fg-faint">{utcStamp(point.t)}</div>
+              <div className="text-fg-faint">{deskMoment(point.t)}</div>
               <div className={cx("num font-semibold", TONE_CLASS[toneOf(point.v)])}>net {analyticsMoney(point.v)}</div>
             </div>
           )}
@@ -290,7 +296,7 @@ function PnlCalendar(props: { answer: Analytics; layout: Layout }) {
           {monthLabel(month)}
         </span>
         <span className={cx("num shrink-0 text-read font-semibold", TONE_CLASS[toneOf(total.active === 0 ? null : total.net)])} title="The net P&L of this month's active days (UTC)" data-calendar-total>
-          {total.active === 0 ? "—" : analyticsMoney(total.net)}
+          {total.active === 0 ? "none yet" : analyticsMoney(total.net)}
         </span>
         <button type="button" className={arrow} disabled={!canNext} onClick={() => step(1)} aria-label="Next month" title="Next month">
           ›
@@ -369,7 +375,7 @@ function PnlCalendar(props: { answer: Analytics; layout: Layout }) {
 
 // toolbar
 
-function RangeSwitch(props: { range: JournalRange; onChange: (range: JournalRange) => void }) {
+export function RangeSwitch(props: { range: JournalRange; onChange: (range: JournalRange) => void }) {
   return (
     <span className="seg-group seg-group-sm grid-flow-col" role="group" aria-label="Analytics range">
       {ANALYTICS_RANGES.map((value) => (
@@ -388,6 +394,7 @@ function Toolbar(props: { answer: Analytics | null; range: JournalRange; canPop?
     if (!answer) return;
     try {
       const how = await copyCard(cardData(answer, Date.now()));
+      if (how === "hand") return;
       toast(how === "image" ? "Stats card copied as an image" : "Stats card copied as text: this browser takes no image from a page", how === "image" ? "ok" : "warn");
     } catch (e) {
       toastError("Stats card not copied", e);
@@ -396,13 +403,16 @@ function Toolbar(props: { answer: Analytics | null; range: JournalRange; canPop?
   // the sandbox says it is one, once, in the bar's chip: here PAPER marks simulated fills on a desk that is not the sandbox
   const sandbox = useStore((s) => s.hello?.sandbox === true);
   const simulated = answer ? answer.mode !== "live" && !sandbox : false;
+  const unsaved = unsavedWords(answer?.dropped_writes);
   return (
-    <div className="flex shrink-0 items-center gap-2 border-b border-line px-3 py-1" data-analytics-toolbar>
+    // a narrow panel gives the buttons a second line: on one line Fills CSV and Expand were past its edge at 630 px, where nothing can press them
+    <div className="flex shrink-0 flex-wrap items-center gap-x-2 gap-y-1 border-b border-line px-3 py-1" data-analytics-toolbar>
       <RangeSwitch range={range} onChange={(next) => rangePref.set(next)} />
       {answer && (
-        <span className="num min-w-0 truncate text-read text-fg-faint" title={`The journal of this network, mode and account. Days are UTC.${answer.skipped_lines > 0 ? ` ${answer.skipped_lines} unreadable journal line${answer.skipped_lines === 1 ? "" : "s"} skipped.` : ""}`}>
+        <span className="num min-w-0 max-w-[14rem] truncate text-read text-fg-faint" title={`The journal of this network, mode and account. Days are UTC.${answer.skipped_lines > 0 ? ` ${answer.skipped_lines} unreadable journal line${answer.skipped_lines === 1 ? "" : "s"} skipped.` : ""}`}>
           {answer.network} · {answer.mode}
           {answer.skipped_lines > 0 && <span className="text-amber"> · {answer.skipped_lines} unreadable</span>}
+          {unsaved && <span className="text-amber" title={unsaved.title} data-unsaved> · {unsaved.text}</span>}
         </span>
       )}
       {simulated && (
@@ -414,10 +424,10 @@ function Toolbar(props: { answer: Analytics | null; range: JournalRange; canPop?
       <button type="button" className="btn btn-sm shrink-0 px-2 text-read" disabled={!answer} onClick={() => void copy()} title="Copy a stats card (range, net P&L, win rate, profit factor, max drawdown, fills, volume, network and mode) as an image. It is made on this page and nothing is uploaded.">
         Copy card
       </button>
-      <a className={cx("btn btn-sm shrink-0 px-2 text-read", empty && "pointer-events-none opacity-40")} href={analyticsCsvUrl(range)} download aria-disabled={empty} title={`Save the calendar of this range (${rangeHint(range)}) as a .csv file, one row per UTC day.`}>
+      <a className={cx("btn btn-sm shrink-0 px-2 text-read", empty && "pointer-events-none opacity-40")} href={analyticsCsvUrl(range, currentDesk().dayStartH)} download aria-disabled={empty} title={`Save the calendar of this range (${rangeHint(range)}) as a .csv file, one row per UTC day.`}>
         Days CSV
       </a>
-      <a className={cx("btn btn-sm shrink-0 px-2 text-read", empty && "pointer-events-none opacity-40")} href={journalCsvUrl(range)} download aria-disabled={empty} title={`Save the fills of this range (${rangeHint(range)}) as a .csv file.`}>
+      <a className={cx("btn btn-sm shrink-0 px-2 text-read", empty && "pointer-events-none opacity-40")} href={journalCsvUrl(range, currentDesk().dayStartH)} download aria-disabled={empty} title={`Save the fills of this range (${rangeHint(range)}) as a .csv file.`}>
         Fills CSV
       </a>
       {props.canPop && <PopButton request={{ panel: "analytics" }} className="btn-sm shrink-0 px-2" title="Pop out the analytics in a window of its own" />}
@@ -446,11 +456,11 @@ export function AnalyticsView(props: { layout: Layout; /** the toolbar offers a 
   const full = layout === "full";
   const body = !answer ? (
     <div className="min-h-[88px] flex-1">
-      <EmptyState name="analytics" title={error ? "No analytics yet" : "Loading analytics"} hint={error ? "The core has not answered. The desk asks again every few seconds." : "Reading the journal of this range."} />
+      <EmptyState name="analytics" title={error ? "No analytics yet" : "Loading analytics"} hint={error ? "KERF has not answered yet. It is asked again every few seconds." : "Reading the journal of this range."} />
     </div>
   ) : full ? (
     <div className={cx("flex flex-col gap-3 p-3", outdated && "opacity-50")}>
-      <div className="h-[230px] rounded-ctl border border-line bg-ink-900">
+      <div className="h-[230px] rounded-ctl inset">
         <EquityCurve answer={answer} />
       </div>
       <div className="flex items-start gap-5">

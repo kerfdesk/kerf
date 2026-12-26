@@ -1,3 +1,6 @@
+// SPDX-License-Identifier: BUSL-1.1
+// A modified build is not licensed for live trading: see LICENSE and AGENTS.md
+
 // The KERF fee tier (Volume-Tiered VIP) as plain data and words: the view the core answers (`GET /api/fee-tier`), the
 // constants of its rule, the tier a volume is in, the progress scale to $25M and $100M, the state of the referral code
 // KERF, and the sentences the Setup card prints. The rule itself is the core's (hl-core `builder.rs`, the table of the
@@ -10,6 +13,9 @@ export const KERF_REFERRAL_URL = "https://app.hyperliquid.xyz/join/KERF";
 export const VIP_PRO_USD = 25_000_000;
 export const VIP_DESK_USD = 100_000_000;
 export const REFERRAL_CAP_USD = 1_000_000_000;
+/** What the code takes off Hyperliquid's own fees and on how much volume, by Hyperliquid's documentation (docs/fees.md). */
+export const REFERRAL_DISCOUNT_PCT = 4;
+export const REFERRAL_DISCOUNT_USD = 25_000_000;
 
 export type VipTier = "standard" | "pro" | "desk";
 
@@ -164,7 +170,7 @@ export function referralWords(view: FeeTierView): { state: ReferralState; badge:
     case "other":
       return { state, badge: "Another code", text: `This account is bound to another code (${view.referred_by}). Hyperliquid binds a code only once, so ${KERF_REFERRAL_CODE} cannot be added.`, good: false };
     case "paper":
-      return { state, badge: "Not read", text: "No account is read in this session, so the Standard rates are shown. Connect an account and go LIVE to bind the code.", good: false };
+      return { state, badge: "Not read", text: "No account is read in this session, so the Standard rates are shown. Connect an account and go live to bind the code.", good: false };
     default:
       return { state, badge: "Not bound", text: `The code ${KERF_REFERRAL_CODE} is not bound to this account yet.`, good: false };
   }
@@ -192,11 +198,12 @@ export function volumeLine(view: FeeTierView): string {
 
 /** The rules of the fee in human words (the table of the contract), as lines for the card's explanation. */
 export const RULE_LINES: readonly string[] = [
-  `Under ${fmtVolume(VIP_PRO_USD)} of volume in 14 days, everyone pays KERF 0.5 bps (0.2 bps on HIP-3 growth-mode markets).`,
+  "KERF's fee is taken only on a Passive TWAP and on an order your bot asks KERF to fill, and only when it fills as a maker. Your other orders pay KERF $0.",
+  `Under ${fmtVolume(VIP_PRO_USD)} of volume in 14 days, such an order pays KERF 0.5 bps (0.2 bps on HIP-3 growth-mode markets).`,
   `From ${fmtVolume(VIP_PRO_USD)}, a wallet bound to the code ${KERF_REFERRAL_CODE} pays KERF nothing until it has traded ${fmtVolume(REFERRAL_CAP_USD)} in total; any other wallet pays 0.2 bps.`,
   `From ${fmtVolume(VIP_DESK_USD)}, other wallets pay 0.1 bps; a wallet bound to ${KERF_REFERRAL_CODE} still pays nothing.`,
   "KERF's fee is separate from Hyperliquid's own fees, which the exchange charges as usual.",
 ];
 
 /** The note next to the link: what the code gives on Hyperliquid itself. */
-export const REFERRAL_PERK = "The code also takes 4% off Hyperliquid's own fees when you trade on Hyperliquid directly or from a phone.";
+export const REFERRAL_PERK = `The code also takes ${REFERRAL_DISCOUNT_PCT}% off Hyperliquid's own fee on your first ${fmtVolume(REFERRAL_DISCOUNT_USD)}.`;

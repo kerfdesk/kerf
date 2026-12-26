@@ -1,3 +1,6 @@
+// SPDX-License-Identifier: BUSL-1.1
+// A modified build is not licensed for live trading: see LICENSE and AGENTS.md
+
 // Cockpit modes: CLEAN, SCALPER and ORDERFLOW are three built-in workspaces, switched from the top of the
 // main tab bar and the command palette; each is a tree of panels (workspaceTree.ts `presetWorkspace`), and
 // leaving a mode puts back the layout the user had before (layoutStore.ts). What is kept here is the

@@ -37,6 +37,7 @@ const BRIEF_DEFAULTS = {
   join_bid: "Ctrl+Alt+J",
   join_ask: "Ctrl+Alt+K",
   cancel_last: "Ctrl+Alt+Z",
+  take_now: "Ctrl+Shift+M",
   cancel_market: "",
   cancel_all: "Ctrl+Shift+X",
   flatten_all: "Ctrl+Shift+F",
@@ -61,6 +62,7 @@ const BRIEF_DEFAULTS = {
   tf_4: "4",
   tf_5: "5",
   tf_6: "6",
+  tf_7: "7",
   chart_reset: "Alt+R",
   chart_auto: "Alt+S",
   chart_fit: "Alt+F",
@@ -101,6 +103,18 @@ const BRIEF_DEFAULTS = {
   open_setup: "Ctrl+,",
   // v1.2.3: share mode, the one key that hides the addresses, balances and sizes
   toggle_share: "Alt+V",
+  // v1.3: the three modes of the desk, the focus mode, and the panels that slide over the grid
+  mode_trading: "F2",
+  mode_review: "F3",
+  mode_automation: "F4",
+  mode_bots: "F8",
+  focus_mode: "F9",
+  drawer_markets: "Alt+M",
+  drawer_xray: "Alt+X",
+  drawer_dossier: "Alt+W",
+  drawer_top: "Alt+T",
+  drawer_pulse: "Alt+U",
+  drawer_news: "Alt+N",
 };
 
 test("the catalogue holds 35 actions or more, each with an id, a label, what it does and a group, and no id twice", () => {
@@ -128,7 +142,7 @@ test("every default of the brief is the catalogue's default, and the catalogue h
   assert.deepEqual(mine, BRIEF_DEFAULTS);
   assert.deepEqual(defaultBindings(), BRIEF_DEFAULTS);
   // the product page and Setup say how many keys there are: this is the number they are written from (the page's own test reads it)
-  assert.equal(ACTIONS.length, 69);
+  assert.equal(ACTIONS.length, 82);
 });
 
 test("every kept default is kept: Ctrl+Alt+B/S, Ctrl+Shift+B/S/X/F, ?, Ctrl+K, Alt+1..4, Alt+A, Alt+L, Alt+P, Ctrl+Alt+1..9, Alt+R", () => {
@@ -171,10 +185,10 @@ test("a default parses to itself, passes the editor's own checks, and no two def
   assert.equal(conflictsOf(defaultBindings()).size, 0);
 });
 
-test("the timeframe keys 1 to 6 are the chart's six timeframes in order: 1m, 5m, 15m, 30m, 1h, 4h", () => {
-  assert.deepEqual(INTERVALS, ["1m", "5m", "15m", "30m", "1h", "4h"]);
+test("the timeframe keys 1 to 7 are the chart's seven timeframes in order: 1m, 5m, 15m, 30m, 1h, 4h, 1d", () => {
+  assert.deepEqual(INTERVALS, ["1m", "5m", "15m", "30m", "1h", "4h", "1d"]);
   const tf = ACTIONS.filter((a) => a.id.startsWith("tf_"));
-  assert.equal(tf.length, 6);
+  assert.equal(tf.length, 7);
   tf.forEach((action, i) => {
     assert.equal(action.id, `tf_${i + 1}`);
     assert.equal(action.label, `Timeframe ${INTERVALS[i]}`);
@@ -228,8 +242,8 @@ test("a keydown is read by the physical key: letters and digits keep working on 
   };
   assert.equal(read({ key: "b", code: "KeyB" }), "B");
   assert.equal(read({ key: "B", code: "KeyB", shiftKey: true }), "Shift+B");
-  // Cyrillic: the B key types "и"; Greek: "β"; a Mac's Option+B types "∫"
-  assert.equal(read({ key: "и", code: "KeyB", shiftKey: true }), "Shift+B");
+  // Cyrillic: the B key types "\u0438"; Greek: "β"; a Mac's Option+B types "∫"
+  assert.equal(read({ key: "\u0438", code: "KeyB", shiftKey: true }), "Shift+B");
   assert.equal(read({ key: "β", code: "KeyB", altKey: true }), "Alt+B");
   assert.equal(read({ key: "∫", code: "KeyB", altKey: true }), "Alt+B");
   // AZERTY: the 1 key types "&", with Shift "1"; the digit is the key's place
@@ -305,9 +319,9 @@ test("a binding for an action that sends an order needs a modifier; the function
   assert.equal(bindingProblem(buy, parseCombo("Alt+B")), null);
   // a key that sends nothing may be bare: the timeframes are plain digits
   assert.equal(bindingProblem(palette, parseCombo("B")), null);
-  assert.equal(bindingProblem(actionById("tf_1"), parseCombo("7")), null);
+  assert.equal(bindingProblem(actionById("tf_1"), parseCombo("8")), null);
   // sends is true for every action that places, cancels, closes or changes an order
-  for (const id of ["buy_maker", "sell_maker", "buy_market", "sell_market", "join_bid", "join_ask", "cancel_last", "cancel_market", "cancel_all", "flatten_all", "stop_to_be", "reverse", "close_25", "close_50", "close_75", "close_100", "chase_exit", "toggle_one_click"]) {
+  for (const id of ["buy_maker", "sell_maker", "buy_market", "sell_market", "join_bid", "join_ask", "cancel_last", "take_now", "cancel_market", "cancel_all", "flatten_all", "stop_to_be", "reverse", "close_25", "close_50", "close_75", "close_100", "chase_exit", "toggle_one_click"]) {
     assert.equal(actionById(id).sends, true, id);
   }
   for (const action of ACTIONS) if (action.group === "Chart" || action.group === "Navigation") assert.equal(action.sends, false, action.id);

@@ -1,3 +1,6 @@
+// SPDX-License-Identifier: BUSL-1.1
+// A modified build is not licensed for live trading: see LICENSE and AGENTS.md
+
 //! Soak test: 200,000 synthetic market-data updates through the whole core (maker engines
 //! re-quoting on every move, paper fills, the HIP-3 guard, the radar on 80 markets, browser
 //! pushes). Own test binary with a counting allocator, so the heap numbers belong to this run only.
@@ -86,7 +89,7 @@ fn memory_stays_flat_over_200k_updates() {
         );
     }
     // the execution log keeps its newest 1000 rows since v1.2.0 (300 before: an active session lost its
-    // early fills and markouts); about 1 KiB a row, counted in the heap above while it fills
+    // early fills and markouts); about 1 KiB a row, and the run starts with all of them
     assert!(
         report.exec_log <= 1_000 && report.alerts <= 50,
         "{report:?}"
@@ -136,7 +139,7 @@ fn routed_engines_stay_flat_over_200k_updates() {
         );
     }
     // the execution log keeps its newest 1000 rows since v1.2.0 (300 before: an active session lost its
-    // early fills and markouts); about 1 KiB a row, counted in the heap above while it fills
+    // early fills and markouts); about 1 KiB a row, and the run starts with all of them
     assert!(
         report.exec_log <= 1_000 && report.alerts <= 50,
         "{report:?}"

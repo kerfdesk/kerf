@@ -1,3 +1,6 @@
+// SPDX-License-Identifier: BUSL-1.1
+// A modified build is not licensed for live trading: see LICENSE and AGENTS.md
+
 import { Fragment, useEffect, useRef, useState } from "react";
 import type { ReactNode } from "react";
 import { repoFile } from "../config";
@@ -23,12 +26,9 @@ export function SrcLink(props: { path: string }) {
   );
 }
 
-export function SectionHead(props: { id: string; index: string; eyebrow: string; title: string; children?: ReactNode }) {
+export function SectionHead(props: { id: string; title: string; children?: ReactNode }) {
   return (
     <div>
-      <p className="eyebrow">
-        <span className="text-fg-dim">{props.index}</span> / {props.eyebrow}
-      </p>
       <h2 id={props.id} className="h2">
         {props.title}
       </h2>
@@ -110,7 +110,7 @@ export function CodeBlock(props: { text: string; lang: string; label: string }) 
   return (
     <div className="codebox" data-codebox>
       <div className="codebox-hd">
-        <span className="num text-[14px] text-fg-faint sm:text-[12px]">{props.lang}</span>
+        <span className="text-[14px] text-fg-dim">{props.lang}</span>
         <button type="button" className="btn codebox-copy" data-copy aria-label={`Copy ${props.label}`} onClick={() => void copy()}>
           {state === "copied" ? "Copied" : state === "failed" ? "Not copied" : "Copy"}
         </button>

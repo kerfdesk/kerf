@@ -1,3 +1,6 @@
+// SPDX-License-Identifier: BUSL-1.1
+// A modified build is not licensed for live trading: see LICENSE and AGENTS.md
+
 // Cluster over profile: the delta of each row of a volume profile (the aggressive buying less the
 // aggressive selling traded at its price) written as a small number on the row's bar, where the row
 // is tall enough to hold it. The rows are the ones the profile already reads (VPVR and FRVP), so

@@ -1,44 +1,49 @@
 /** @type {import('tailwindcss').Config} */
-// The KERF design system, the same tokens as the terminal (ui/tailwind.config.js).
+// The look of the site. The colours are names here and numbers in src/tokens.css: the page's own under :root, and the same names turned over inside `.on-ink`
+// (the band with the fees, a piece of code, the end of every page).
 //
-// Depth: the canvas (#05070A) shows between cards; a card is a surface (#0B0F15) with a readable
-// border (#1B2330) and a light header (#0F151F); fields and insets sit a step darker.
-//
-// Colour discipline on this page:
-// * the KERF lime marks the logo and the primary download buttons, nothing else;
-// * emerald / red carry market meaning only: here, the calculator's savings numbers;
-// * every other control (tabs, segments, presets) is graphite and white.
+// Colour: the page is graphite, the band and the ground behind the program are ink. Lime is the line of the cut, the first button and KERF's own figures, on
+// a screen no more than a twentieth of it; what is written on lime is ink. Green and red are the program's own, and the page has them only in the two lines of
+// code before and after. Letters: Geologica 700 with cut ends for headings, large figures and the name; Inter for the rest; monospace for code only.
+const v = (name) => `rgb(var(--${name}) / <alpha-value>)`;
+const FALLBACK = ['"Inter Fallback"', "system-ui", "-apple-system", '"Segoe UI"', "sans-serif"];
+
 export default {
-  content: ["./index.html", "./docs/index.html", "./src/**/*.{ts,tsx}"],
+  content: ["./index.html", "./404.html", "./docs/index.html", "./check/index.html", "./bots/index.html", "./features/index.html", "./src/**/*.{ts,tsx}"],
   theme: {
     extend: {
       colors: {
         ink: {
-          950: "#05070a", // canvas
-          900: "#080b10", // fields and insets inside a card
-          850: "#0b0f15", // card surface
-          800: "#0f151f", // card header, hover
-          750: "#141c28",
-          700: "#1e293b", // active segment, strong hover
-          600: "#334155", // strong border
+          950: v("page"),
+          900: v("field"), // a field, a band inside a card
+          850: v("card"),
+          800: v("hover"), // a row or a button under the pointer
+          700: v("chosen"), // the chosen part of a switch
+          600: v("frame"), // the frame of a button
         },
-        line: "#1b2330",
-        fg: { DEFAULT: "#f1f5f9", strong: "#f8fafc", dim: "#b6c2d1", faint: "#94a3b8" },
-        bid: "#10b981",
-        ask: "#ef4444",
-        lime: "#b8ff2c",
-        amber: "#f5b544",
-        sky: "#8fa3ba",
+        well: "rgb(11 13 15 / <alpha-value>)", // the ground of a picture of the desk while it loads: the desk's own, in any light
+        line: v("line"),
+        edge: v("edge"),
+        fg: { DEFAULT: v("fg"), strong: v("fg"), dim: v("dim"), faint: v("faint") },
+        lime: { DEFAULT: v("lime"), text: v("lime-text") },
+        code: v("code"),
+        tile: v("tile"),
+        mark: "rgb(184 255 44 / <alpha-value>)", // the mark is lime on paper too
+        plane: v("plane"),
+        del: { DEFAULT: v("del"), text: v("del-text") },
+        ins: { DEFAULT: v("ins"), text: v("ins-text") },
+        bar: { DEFAULT: v("bar"), maker: v("bar-maker") },
       },
+      borderColor: { DEFAULT: v("line") },
       fontFamily: {
-        // data: numbers, metrics, file paths, code. System fonts only, nothing is downloaded.
-        mono: ['"JetBrains Mono"', '"IBM Plex Mono"', '"Cascadia Mono"', "Consolas", "ui-monospace", "Menlo", "monospace"],
-        sans: ["Inter", '"Segoe UI"', "system-ui", "-apple-system", "sans-serif"],
+        cut: ["Geologica", '"Geologica Fallback"', ...FALLBACK],
+        mono: ['"JetBrains Mono"', '"Cascadia Mono"', "Consolas", "ui-monospace", "Menlo", "monospace"],
+        sans: ["Inter", ...FALLBACK],
       },
-      fontSize: { "2xs": ["10px", "14px"], xs: ["11px", "16px"], sm: ["12px", "18px"] },
-      borderRadius: { card: "6px", ctl: "4px" },
+      fontSize: { "2xs": ["12px", "16px"], xs: ["13px", "18px"], sm: ["14px", "20px"] },
+      borderRadius: { card: "12px", ctl: "9px" },
       transitionDuration: { fast: "120ms" },
-      maxWidth: { page: "1280px" },
+      maxWidth: { page: "1360px" },
     },
   },
   plugins: [],

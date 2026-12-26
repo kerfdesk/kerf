@@ -1,3 +1,6 @@
+// SPDX-License-Identifier: BUSL-1.1
+// A modified build is not licensed for live trading: see LICENSE and AGENTS.md
+
 // The candles of the further charts. The core gives every connection to it (every tab) one candle
 // watch, so each chart after the first opens a connection of its own and asks for its market and
 // interval there; the first chart keeps using the desk's own (store.ts). Such a connection is quiet:
@@ -5,15 +8,15 @@
 // core sends, and it closes with the chart (the core lets go of the watch then).
 
 import { useEffect, useRef, useState } from "react";
-import { mergeCandles, ownsCandles, watchProblem, CANDLES_KEEP, type WatchError } from "./chart";
-import { parseHistory, type FeedWait } from "./chartLoad";
+import { mergeCandles, ownsCandles, watchProblem, type WatchError } from "./chart";
+import { askedAgain, shown, takeInit, type CandlesHeld, type FeedWait } from "./chartLoad";
+import { INTERVAL_MS } from "./flow";
 import { coreLists, onCoreLists, openSideSocket, post, type DeskSocket } from "./store";
 import type { Candle, CandleInterval } from "./types";
 
-export interface SideSnapshot extends FeedWait {
+export interface SideSnapshot extends CandlesHeld {
   coin: string;
   interval: CandleInterval;
-  items: Candle[];
   error: WatchError | null;
 }
 
@@ -25,6 +28,7 @@ export class SideFeed {
   private socket: DeskSocket | null = null;
   private id: number | null = null;
   private session: unknown = null;
+  private network: unknown = null;
   private queue: Promise<unknown> = Promise.resolve();
   /** cancels the ask that waits for the core's markets */
   private waiting: (() => void) | null = null;
@@ -58,15 +62,19 @@ export class SideFeed {
       }
       if (message.t === "connection") {
         this.id = typeof message.id === "number" ? message.id : null;
-        this.ask();
+        this.again();
       } else if (message.t === "hello") {
         // a new core knows no watch: the chart is asked for again (once the new core lists its markets: the session is the new one's by then)
         const newCore = this.session !== null && message.session !== this.session;
         this.session = message.session ?? null;
-        if (newCore) this.ask();
+        // the candles of the other network are other prices: they never stay over a restart
+        const moved = this.network !== null && message.network !== this.network;
+        this.network = message.network ?? null;
+        if (moved) this.put({ items: [], whole: false });
+        if (newCore) this.again();
       } else if (message.t === "candles_init") {
         if (!ownsCandles(this.snapshot, message)) return;
-        this.put({ items: ((message.candles as Candle[]) ?? []).slice(-CANDLES_KEEP), ...parseHistory(message) });
+        this.put({ ...takeInit(this.snapshot, message, Date.now(), INTERVAL_MS[this.snapshot.interval]), error: null });
       } else if (message.t === "candle") {
         if (message.coin !== this.snapshot.coin || message.interval !== this.snapshot.interval) return;
         this.put({ items: mergeCandles(this.snapshot.items, (message.cs as Candle[]) ?? []) });
@@ -113,15 +121,19 @@ export class SideFeed {
   /** The chart shows another market or interval. */
   watch(coin: string, interval: CandleInterval) {
     if (coin === this.snapshot.coin && interval === this.snapshot.interval) return;
-    this.put({ coin, interval, items: [], error: null, history: "loading", why: undefined, asked: Date.now() });
+    this.put({ coin, interval, items: [], whole: false, error: null, ...askedAgain(Date.now()) });
     this.ask();
   }
 
-  /** The chart's history is asked for again (Retry): back to loading, and the time to answer starts over. */
-  retry() {
+  /** The history is asked for again (a new connection or core, Retry, the chart by itself): the time to answer starts over, candles on show stay. */
+  private again() {
     if (!this.snapshot.coin) return;
-    this.put({ items: [], error: null, history: "loading", why: undefined, asked: Date.now() });
+    this.put({ error: null, ...askedAgain(Date.now()) });
     this.ask();
+  }
+
+  retry() {
+    this.again();
   }
 
   close() {
@@ -156,5 +168,5 @@ export function useSideCandles(coin: string, interval: CandleInterval): FeedWait
   }, [coin, interval]);
   const mine = snapshot.coin === coin && snapshot.interval === interval;
   // what the chart before said of its history is never this chart's
-  return { items: mine ? snapshot.items : [], error: watchProblem(snapshot.error, coin, interval), history: mine ? snapshot.history : undefined, why: mine ? snapshot.why : undefined, asked: mine ? snapshot.asked : undefined, retry: () => feed.current?.retry() };
+  return { items: mine ? shown(snapshot) : [], error: watchProblem(snapshot.error, coin, interval), history: mine ? snapshot.history : undefined, why: mine ? snapshot.why : undefined, asked: mine ? snapshot.asked : undefined, goes: mine ? snapshot.goes : undefined, retry: () => feed.current?.retry() };
 }

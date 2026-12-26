@@ -1,3 +1,6 @@
+// SPDX-License-Identifier: BUSL-1.1
+// A modified build is not licensed for live trading: see LICENSE and AGENTS.md
+
 //! Replaying a recording file: the recording's header made into the market the replay trades on,
 //! one run or the same tape at several latencies, and what a run tells besides its numbers (the
 //! state of the file it read).

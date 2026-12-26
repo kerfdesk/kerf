@@ -1,3 +1,6 @@
+// SPDX-License-Identifier: BUSL-1.1
+// A modified build is not licensed for live trading: see LICENSE and AGENTS.md
+
 //! KERF Script for the browser: the engine of `kerf-script` built to WebAssembly, so the desk's
 //! page and the website's `/demo` run exactly the same code as the desk.
 //!

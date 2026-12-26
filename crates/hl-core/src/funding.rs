@@ -1,3 +1,6 @@
+// SPDX-License-Identifier: BUSL-1.1
+// A modified build is not licensed for live trading: see LICENSE and AGENTS.md
+
 //! Funding payments of an account, as Hyperliquid reports them.
 //!
 //! Three sources carry the same payment:

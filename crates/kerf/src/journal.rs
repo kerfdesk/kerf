@@ -1,3 +1,6 @@
+// SPDX-License-Identifier: BUSL-1.1
+// A modified build is not licensed for live trading: see LICENSE and AGENTS.md
+
 //! The Execution Journal: finished trades that survive a restart.
 //!
 //! One JSONL file per network, mode and account next to the config, e.g.
@@ -13,8 +16,8 @@
 
 use crate::core::utc_iso;
 use serde::{Deserialize, Deserializer, Serialize};
-use std::collections::{HashMap, HashSet};
-use std::io::{Read, Seek, SeekFrom, Write};
+use std::collections::{HashMap, HashSet, VecDeque};
+use std::io::{Read, Seek, SeekFrom};
 use std::path::{Path, PathBuf};
 use std::time::{Duration, Instant};
 
@@ -23,6 +26,19 @@ pub const JOURNAL_LIMIT: u64 = 8 * 1024 * 1024;
 
 /// A journal without a usable file tries to open it again this often, never once per record.
 const RETRY_EVERY: Duration = Duration::from_secs(1);
+
+/// A full file that could be neither renamed nor copied is tried again after this long, and after twice as long each
+/// time, up to `ROTATE_AGAIN_MOST`: each try may copy all of it, and the trading thread does it.
+const ROTATE_AGAIN: Duration = Duration::from_secs(5);
+const ROTATE_AGAIN_MOST: Duration = Duration::from_secs(60);
+
+/// Lines that wait for the disk, at most: some 6 MB, days of trading by hand and hours of four busy bots. Beyond it the
+/// oldest of those worth least are given up ([`Record::worth`]).
+const WAITING_MAX: usize = 20_000;
+
+/// How long what waits is written in one go once there is room, the first line not counted: the trading thread writes
+/// it. A line takes some 20 us on Windows, so 500 of them held the thread for 10 to 15 ms.
+const WAITING_FOR: Duration = Duration::from_millis(1);
 
 /// No amount of ours comes near this. A hand-edited line beyond it is skipped, so the sums of a
 /// summary stay finite.
@@ -33,7 +49,10 @@ const CUT_LINE_SCAN: u64 = 64 * 1024;
 
 const DAY_MS: u64 = 86_400_000;
 
-const CSV_HEADER: &str = "time_utc,trade_id,market,name,owner,side,price,size,notional_usd,liquidity,fee_usd,builder_fee_usd,realized_pnl_usd,markout_5s_bps,markout_5s_usd,markout_30s_bps,markout_30s_usd,funding_usd,funding_rate";
+const CSV_HEADER: &str = "time_utc,trade_id,market,name,owner,side,price,size,notional_usd,liquidity,fee_usd,builder_fee_usd,realized_pnl_usd,markout_5s_bps,markout_5s_usd,markout_30s_bps,markout_30s_usd,funding_usd,funding_rate,markout_1s_bps,markout_1s_usd,mid_at_send,mid_at_open,slippage_usd,slippage_bps";
+/// The cells of the header after `funding_rate` (added in 1.3 at the end, so a reader of the older
+/// columns reads them where they were).
+const CSV_COST_CELLS: usize = 6;
 
 /// `kerf-journal-<network>-<account>.jsonl` in `dir` (the account as a lowercase address), and
 /// `kerf-journal-<network>-paper-<account>.jsonl` in paper mode: simulated fills are never mixed
@@ -91,24 +110,103 @@ fn rotated(path: &Path) -> PathBuf {
 /// Moves a full file to its rotated name, replacing the one there (the journal, kerf.log). A
 /// program that holds either file without FILE_SHARE_DELETE (PowerShell's `Get-Content -Wait`, a
 /// virus scanner) makes the rename fail with os error 32: the content is then copied over and the
-/// file emptied, so the rotation loses nothing. Only when the copy fails as well does the file
-/// start over as it is: it stays bounded either way.
-pub(crate) fn rotate_file(path: &Path, rotated: &Path) {
+/// file emptied, so the rotation loses nothing. When that fails as well (no room, no right, a file another program has
+/// mapped) both files are as they were and the error says why: what `rotated` holds is set aside before the copy and
+/// given back.
+pub(crate) fn rotate_file(path: &Path, rotated: &Path) -> std::io::Result<()> {
     // The rename replaces the rotated file by itself: removing it first would lose it for nothing
     // when the rename then fails.
-    if std::fs::rename(path, rotated).is_ok() {
-        return;
+    if crate::disk::rename(path, rotated).is_ok() {
+        return Ok(());
     }
-    let _ = copy_owner_only(path, rotated);
-    let _ = std::fs::OpenOptions::new()
+    // (what is still aside from the last time is not written over)
+    settle(path, rotated)?;
+    let full = std::fs::OpenOptions::new().write(true).open(path)?;
+    let old = aside(rotated);
+    match std::fs::File::create(&old) {
+        // (with no `rotated` yet an empty file is aside: a copy cut short is known by it)
+        Ok(_) => match copy_owner_only(rotated, &old) {
+            Err(error) if error.kind() != std::io::ErrorKind::NotFound => {
+                let _ = std::fs::remove_file(&old);
+                return Err(error);
+            }
+            _ => {}
+        },
+        // The folder takes no new file: copied without it. A full file that is never emptied would lose more.
+        Err(error) if error.kind() == std::io::ErrorKind::PermissionDenied => {}
+        Err(error) => return Err(error),
+    }
+    let moved = copy_owner_only(path, rotated).and_then(|()| crate::disk::empty(&full, path));
+    match moved {
+        Ok(()) => {
+            let _ = std::fs::remove_file(&old);
+        }
+        Err(_) => give_back(&old, rotated),
+    }
+    moved
+}
+
+/// Where what `<name>.1` holds stands while a copy is made over it.
+fn aside(rotated: &Path) -> PathBuf {
+    let mut name = rotated.as_os_str().to_os_string();
+    name.push(".old");
+    PathBuf::from(name)
+}
+
+/// `rotated` as it was before the copy: what was set aside (an empty file where there was none). What cannot be given
+/// back now stays aside, and [`settle`] gives it back later. With nothing aside it is emptied: all the copy has is in
+/// the full file still.
+fn give_back(old: &Path, rotated: &Path) {
+    if old.try_exists().is_ok_and(|there| !there) {
+        let _ = empty_file(rotated);
+    } else if std::fs::rename(old, rotated).is_err() && copy_owner_only(old, rotated).is_ok() {
+        let _ = std::fs::remove_file(old);
+    }
+}
+
+/// Puts right a copy that a crash cut short: with something aside, the copy was not over while `rotated` is a part of
+/// the file it was made of (which still has all of it), or of what was aside. Otherwise it was over, or had not begun.
+/// A file that cannot be read now tells nothing: all of them stay as they are until the next time.
+fn settle(path: &Path, rotated: &Path) -> std::io::Result<()> {
+    let old = aside(rotated);
+    if !old.try_exists()? {
+        return Ok(());
+    }
+    if begins_with(path, rotated)? || begins_with(&old, rotated)? {
+        give_back(&old, rotated);
+    } else {
+        let _ = std::fs::remove_file(&old);
+    }
+    if old.try_exists()? {
+        return Err(std::io::Error::other(format!(
+            "{} could not be put back",
+            old.display()
+        )));
+    }
+    Ok(())
+}
+
+/// Does the one file begin with all of the other (an empty or missing one: yes)?
+fn begins_with(whole: &Path, part: &Path) -> std::io::Result<bool> {
+    let read = |path: &Path| match crate::disk::read(path) {
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => Ok(Vec::new()),
+        read => read,
+    };
+    Ok(read(whole)?.starts_with(&read(part)?))
+}
+
+pub(crate) fn empty_file(path: &Path) -> std::io::Result<()> {
+    std::fs::OpenOptions::new()
         .write(true)
         .truncate(true)
-        .open(path);
+        .open(path)
+        .map(drop)
 }
 
 /// `from`'s bytes into `to` (created or emptied first), owner-only before a byte is written: a
-/// file the copy creates would otherwise get the folder's access list.
-fn copy_owner_only(from: &Path, to: &Path) -> std::io::Result<u64> {
+/// file the copy creates would otherwise get the folder's access list. A copy cut short is emptied: `from` holds all of
+/// it still, and its records would be read twice.
+fn copy_owner_only(from: &Path, to: &Path) -> std::io::Result<()> {
     let mut source = std::fs::File::open(from)?;
     let mut target = std::fs::OpenOptions::new()
         .write(true)
@@ -116,7 +214,23 @@ fn copy_owner_only(from: &Path, to: &Path) -> std::io::Result<u64> {
         .truncate(true)
         .open(to)?;
     let _ = crate::config::restrict_to_owner(to);
-    std::io::copy(&mut source, &mut target)
+    let mut part = vec![0u8; 64 * 1024];
+    let done = loop {
+        match source.read(&mut part) {
+            Ok(0) => break Ok(()),
+            Ok(n) => {
+                if let Err(error) = crate::disk::put(&mut target, to, &part[..n]) {
+                    break Err(error);
+                }
+            }
+            Err(error) if error.kind() == std::io::ErrorKind::Interrupted => {}
+            Err(error) => break Err(error),
+        }
+    };
+    if done.is_err() {
+        let _ = target.set_len(0);
+    }
+    done
 }
 
 /// One fill.
@@ -153,6 +267,77 @@ pub struct JournalFill {
     /// The trigger price of the stop that made this fill (a stop-loss or take-profit order).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub trigger_px: Option<f64>,
+    /// The mid of the market when the ticket of the order was opened (the person's first touch of
+    /// it), when the page said so. The move from here to `decision_px` is what the wait cost.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub open_px: Option<f64>,
+    /// Half the spread of the market when the order (or its task's first order) was sent, in bps:
+    /// what a taker paid for crossing and a maker was paid for resting, apart from every move of
+    /// the price. Fills from 1.3.0 on.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub spread_bps: Option<f64>,
+    /// The estimate made when the order started ([`JournalEstimate::id`]), for an order that had
+    /// one: the receipt puts its fills next to it.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub est: Option<u64>,
+    /// The mid of the market when the fill was heard. The fill against it is what the spread and
+    /// the order's own reach cost; its distance from `decision_px` is what the market did while
+    /// the order waited. Fills from 1.3.0 on.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub fill_mid: Option<f64>,
+    /// A maker fill of an algorithm whose orders carry no KERF fee at any standing (any but a
+    /// Passive TWAP and a bot's Smart Maker): the audit does not count it as a fee a tier saved.
+    /// Fills from 1.3.0 on.
+    #[serde(
+        default,
+        alias = "own_maker",
+        skip_serializing_if = "std::ops::Not::not"
+    )]
+    pub kerf_free: bool,
+    /// The tool that worked the order (`chase`, `split`, `twap`, `ladder`, `pair`, `carry`, `iceberg`, `reverse`,
+    /// `entry`), where the owner is the number of a task: `engine#12` is written for every tool, and Results counts
+    /// a fill under its tool. Empty for any other owner, and in a line written before 1.3.0.
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub tool: String,
+}
+
+impl JournalFill {
+    /// The fees of the fill, split once (`hl_core::cost::Fees::reported`): the exchange's `fee`
+    /// carries the builder's share inside it.
+    pub fn fees(&self) -> Option<hl_core::cost::Fees> {
+        self.fee_usd
+            .map(|fee| hl_core::cost::Fees::reported(fee, self.builder_fee_usd))
+    }
+
+    /// The fill as the cost module reads it. A stop is judged against its trigger, not against a
+    /// mid, so it carries no mid at the send.
+    pub fn facts(&self) -> hl_core::cost::FillFacts {
+        hl_core::cost::FillFacts::new(self.is_buy, self.px, self.sz)
+            .fees(self.fees())
+            .sent_at(self.decision_px)
+            .opened_at(self.open_px)
+    }
+
+    /// What the fill cost (`hl_core::cost::fill_cost`). The notional is the journal's own (a spot
+    /// fill's is written as the exchange gave it).
+    pub fn cost(&self) -> hl_core::cost::Cost {
+        let mut cost = hl_core::cost::fill_cost(&self.facts());
+        if cost.slippage_notional_usd > 0.0 {
+            cost.slippage_notional_usd = self.notional_usd;
+        }
+        if cost.delay_notional_usd > 0.0 {
+            cost.delay_notional_usd = self.notional_usd;
+        }
+        cost.notional_usd = self.notional_usd;
+        cost
+    }
+
+    /// The overrun of a stop: the fill against its trigger price, as a cost.
+    pub fn stop_overrun_usd(&self) -> Option<f64> {
+        self.trigger_px
+            .filter(|trigger| *trigger > 0.0)
+            .map(|trigger| hl_core::cost::price_cost(self.is_buy, self.px, trigger, self.sz))
+    }
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
@@ -183,6 +368,57 @@ pub struct JournalTask {
     pub saved_vs_taker_usd: f64,
     /// against Hyperliquid's native TWAP (TWAPs only)
     pub saved_vs_twap_usd: Option<f64>,
+}
+
+/// What an order was expected to cost, and how long it was expected to take, when it started:
+/// the line the ticket showed, kept so that the receipt can put the fills next to it.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct JournalEstimate {
+    pub t_ms: u64,
+    /// what the order's fills carry in `est`
+    pub id: u64,
+    /// the label the order's fills carry (`engine#12`, `manual`)
+    pub owner: String,
+    pub coin: String,
+    pub name: String,
+    #[serde(rename = "side", with = "side")]
+    pub is_buy: bool,
+    #[serde(deserialize_with = "number_or_zero")]
+    pub sz: f64,
+    #[serde(deserialize_with = "number_or_zero")]
+    pub notional_usd: f64,
+    /// the mid the estimate was made at
+    #[serde(deserialize_with = "number_or_zero")]
+    pub mid: f64,
+    /// the urgency of a Smart Maker
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub urgency: Option<hl_engines::urgency::Urgency>,
+    /// the way the order was sent, as estimated
+    pub est: hl_engines::estimate::Way,
+    /// what a taker order of the size was estimated at then
+    pub taker_usd: f64,
+}
+
+/// One Smart Maker order as the queue model saw it when it came to rest, and how it went: what
+/// the desk fits its own queue model on (`hl_engines::queue_fit`).
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct JournalQueue {
+    /// when the forecast was made
+    pub t_ms: u64,
+    pub coin: String,
+    pub name: String,
+    /// the order's estimate, when it had one
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub est: Option<u64>,
+    #[serde(flatten)]
+    pub sample: hl_engines::queue_fit::Sample,
+}
+
+impl JournalEstimate {
+    /// How the order was sent.
+    pub fn way(&self) -> hl_engines::estimate::WayKind {
+        self.est.way
+    }
 }
 
 /// One funding payment of a position, as the exchange settled it (paper: as the paper exchange
@@ -257,8 +493,22 @@ enum Record {
     Markout(MarkoutLine),
     Task(JournalTask),
     Funding(JournalFunding),
+    Estimate(JournalEstimate),
+    Queue(JournalQueue),
     /// the first line of a file: the format it is written in
     Schema(SchemaLine),
+}
+
+impl Record {
+    /// What is given up last when more waits than is kept: the money first, then what tells about it, and what only
+    /// measures KERF's own guesses goes before both.
+    fn worth(&self) -> u8 {
+        match self {
+            Record::Fill(_) | Record::Funding(_) => 2,
+            Record::Markout(_) | Record::Task(_) => 1,
+            Record::Estimate(_) | Record::Queue(_) | Record::Schema(_) => 0,
+        }
+    }
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Serialize, Deserialize)]
@@ -288,6 +538,16 @@ impl Record {
         let amount = |x: f64| (0.0..=MAX_AMOUNT).contains(&x);
         let signed = |x: Option<f64>| x.is_none_or(|x| x.abs() <= MAX_AMOUNT);
         match self {
+            // seconds and chances, not amounts: a line that is not a number is no sample
+            Record::Queue(q) => {
+                let s = &q.sample;
+                s.expected_s.is_finite()
+                    && s.expected_s >= 0.0
+                    && s.worked_s.is_finite()
+                    && s.worked_s >= 0.0
+                    && s.said.iter().all(|p| (0.0..=1.0).contains(p))
+                    && s.filled_s.is_none_or(|t| t.is_finite() && t >= 0.0)
+            }
             Record::Fill(f) => {
                 amount(f.px)
                     && amount(f.sz)
@@ -296,9 +556,24 @@ impl Record {
                     && signed(f.builder_fee_usd)
                     && signed(f.realized_pnl_usd)
                     && f.decision_px.is_none_or(amount)
+                    && f.fill_mid.is_none_or(amount)
                     && f.trigger_px.is_none_or(amount)
+                    && f.open_px.is_none_or(amount)
+                    && signed(f.spread_bps)
             }
-            Record::Markout(m) => matches!(m.horizon_s, 5 | 30) && signed(m.bps) && signed(m.usd),
+            Record::Estimate(e) => {
+                amount(e.sz)
+                    && amount(e.notional_usd)
+                    && amount(e.mid)
+                    && signed(Some(e.est.usd))
+                    && signed(Some(e.est.fees_usd))
+                    && signed(Some(e.taker_usd))
+                    && signed(e.est.p25_usd)
+                    && signed(e.est.p75_usd)
+            }
+            Record::Markout(m) => {
+                matches!(m.horizon_s, 1 | 5 | 30) && signed(m.bps) && signed(m.usd)
+            }
             Record::Task(t) => {
                 amount(t.volume_usd)
                     && signed(Some(t.saved_vs_taker_usd))
@@ -343,36 +618,80 @@ fn number_or_zero<'de, D: Deserializer<'de>>(deserializer: D) -> Result<f64, D::
 }
 
 /// The journal of one account, as the desk writes it: append-only lines in a file that rotates
-/// itself, like kerf.log. Nothing here fails or waits: a record that cannot be written is dropped
-/// and counted.
+/// itself, like kerf.log. Nothing here fails or waits: a record that cannot be written now is kept
+/// in memory and written once it can be, in its order ([`Journal::retry`]).
 #[derive(Debug)]
 pub struct Journal {
     path: PathBuf,
     file: Option<std::fs::File>,
     limit: u64,
-    /// records that were not written
-    dropped: u64,
+    /// records that will never be in the file
+    lost: u64,
+    /// lines that could not be written yet, oldest first
+    waiting: VecDeque<Waiting>,
+    /// why the last write failed; none once a line was written again
+    trouble: Option<Trouble>,
     /// The file ends in a cut line (a crash, a failed write): the next record starts a new line.
     torn: bool,
     /// The file is empty: the next record is preceded by the version line.
     fresh: bool,
     /// when a journal without a usable file looks for it again
     retry_at: Option<Instant>,
+    /// how long the next failed rotation waits
+    rotate_again: Duration,
+}
+
+/// A line that could not be written yet, and what its record is worth.
+#[derive(Debug)]
+struct Waiting {
+    worth: u8,
+    line: Vec<u8>,
+}
+
+/// Why nothing can be written to the journal now.
+#[derive(Debug, Clone, PartialEq)]
+pub struct Trouble {
+    /// the disk has no room; otherwise the file or its folder cannot be written
+    pub full: bool,
+    pub text: String,
+}
+
+impl Trouble {
+    fn of(error: &std::io::Error) -> Trouble {
+        Trouble {
+            full: crate::disk::is_full(error),
+            text: error.to_string(),
+        }
+    }
+}
+
+/// What became of a line.
+#[derive(Debug, PartialEq)]
+enum Put {
+    Written,
+    /// not now: no room, or no file
+    Later,
+    /// it does not fit the journal's limit, whatever the disk does
+    Never,
 }
 
 impl Journal {
-    /// Never fails: without a usable file the records are dropped and counted, and the file is
+    /// Never fails: without a usable file the records wait in memory, and the file is
     /// tried again later.
     pub fn open(path: PathBuf, limit_bytes: u64) -> Journal {
         let mut journal = Journal {
             path,
             file: None,
             limit: limit_bytes,
-            dropped: 0,
+            lost: 0,
+            waiting: VecDeque::new(),
+            trouble: None,
             torn: false,
             fresh: false,
             retry_at: None,
+            rotate_again: ROTATE_AGAIN,
         };
+        let _ = settle(&journal.path, &rotated(&journal.path));
         journal.reopen();
         if let Some(cut) = journal.cut_line() {
             tracing::warn!(
@@ -423,16 +742,54 @@ impl Journal {
         self.limit
     }
 
-    /// Records that could not be written since this journal was opened
+    /// Records of this desk that are not in the file: the ones that wait for the disk, and the lost ones.
     pub fn dropped(&self) -> u64 {
-        self.dropped
+        self.lost + self.waiting.len() as u64
+    }
+
+    /// Records that will never be in the file.
+    pub fn lost(&self) -> u64 {
+        self.lost
+    }
+
+    /// Why the journal writes nothing now (`None`: it does).
+    pub fn trouble(&self) -> Option<&Trouble> {
+        self.trouble.as_ref()
+    }
+
+    /// Writes what waits for the disk, a portion of [`WAITING_FOR`]; called once a second, so it does not take another
+    /// trade to be tried again.
+    pub fn retry(&mut self) {
+        let mut began = None;
+        while self.write_next() {
+            // (the first line may have had to open the file, or to move a full one)
+            if began.get_or_insert_with(Instant::now).elapsed() >= WAITING_FOR {
+                return;
+            }
+        }
+    }
+
+    /// The oldest line that waits; false when there is none, or when it cannot be written now.
+    fn write_next(&mut self) -> bool {
+        let Some(next) = self.waiting.pop_front() else {
+            return false;
+        };
+        match self.write_line(&next.line) {
+            Put::Written => {}
+            Put::Never => self.lost += 1,
+            Put::Later => {
+                self.waiting.push_front(next);
+                return false;
+            }
+        }
+        true
     }
 
     pub fn append_fill(&mut self, fill: JournalFill) {
         self.append(&Record::Fill(fill));
     }
 
-    /// `horizon_s`: 5 or 30
+    /// `horizon_s`: 1, 5 or 30
     pub fn append_markout(&mut self, tid: u64, horizon_s: u32, bps: f64, usd: f64) {
         self.append(&Record::Markout(MarkoutLine {
             tid,
@@ -450,17 +807,39 @@ impl Journal {
         self.append(&Record::Funding(funding));
     }
 
+    pub fn append_estimate(&mut self, estimate: JournalEstimate) {
+        self.append(&Record::Estimate(estimate));
+    }
+
+    pub fn append_queue(&mut self, queue: JournalQueue) {
+        self.append(&Record::Queue(queue));
+    }
+
     fn append(&mut self, record: &Record) {
         // serde_json writes a number that is not finite as null
-        let written = serde_json::to_vec(record).is_ok_and(|line| self.write_line(line));
-        if !written {
-            self.dropped += 1;
+        let Ok(line) = serde_json::to_vec(record) else {
+            self.lost += 1;
+            return;
+        };
+        let worth = record.worth();
+        self.waiting.push_back(Waiting { worth, line });
+        // Nothing waits: this line. Something does: one of those too, so what waits never grows while the disk writes.
+        for _ in 0..2 {
+            if !self.write_next() {
+                break;
+            }
+        }
+        while self.waiting.len() > WAITING_MAX {
+            let least = (0..=2).find_map(|w| self.waiting.iter().position(|l| l.worth == w));
+            self.waiting.remove(least.unwrap_or(0));
+            self.lost += 1;
         }
     }
 
     /// One record, one write, and no buffer of ours: the line is in the file when this returns. It
     /// is not synced to the disk, which would stall the trading thread for every fill.
-    fn write_line(&mut self, mut line: Vec<u8>) -> bool {
+    fn write_line(&mut self, record: &[u8]) -> Put {
+        let mut line = record.to_vec();
         line.push(b'\n');
         let mut header = serde_json::to_vec(&Record::Schema(SchemaLine {
             schema_version: crate::schema::JOURNAL,
@@ -469,8 +848,15 @@ impl Journal {
         header.push(b'\n');
         // one byte more may be needed to close a cut line; a new file begins with its version
         let most = (line.len() + header.len()) as u64 + 1;
-        if most > self.limit || !self.usable() {
-            return false;
+        if most > self.limit {
+            return Put::Never;
+        }
+        if !self.usable() {
+            return Put::Later;
+        }
+        // the disk was full to the byte when this very record was written: only its line break is missing
+        if self.torn && self.ends_in(record) {
+            line = Vec::new();
         }
         let need = if self.fresh {
             most
@@ -486,7 +872,7 @@ impl Journal {
             self.make_room(most);
         }
         let Some(file) = self.file.as_mut() else {
-            return false;
+            return Put::Later;
         };
         if self.fresh {
             header.extend(line);
@@ -494,14 +880,32 @@ impl Journal {
         } else if self.torn {
             line.insert(0, b'\n');
         }
-        if file.write_all(&line).is_ok() {
-            self.torn = false;
-            self.fresh = false;
-            return true;
+        match crate::disk::put(file, &self.path, &line) {
+            Ok(()) => {
+                self.torn = false;
+                self.fresh = false;
+                self.trouble = None;
+                Put::Written
+            }
+            Err(error) => {
+                self.trouble = Some(Trouble::of(&error));
+                // Part of the line may be in the file: opening it again finds that out.
+                self.close();
+                Put::Later
+            }
         }
-        // Part of the line may be in the file: opening it again finds that out.
-        self.close();
-        false
+    }
+
+    /// Is this record the last thing in the file?
+    fn ends_in(&mut self, record: &[u8]) -> bool {
+        let Some(file) = self.file.as_mut() else {
+            return false;
+        };
+        let mut tail = vec![0u8; record.len()];
+        file.seek(SeekFrom::End(-(record.len() as i64)))
+            .and_then(|_| file.read_exact(&mut tail))
+            .is_ok()
+            && tail == record
     }
 
     fn usable(&mut self) -> bool {
@@ -534,6 +938,7 @@ impl Journal {
             .read(true)
             .append(true)
             .open(&self.path)
+            .map_err(|error| self.trouble = Some(Trouble::of(&error)))
             .ok();
         self.retry_at = None;
         let Some(file) = self.file.as_mut() else {
@@ -591,18 +996,37 @@ impl Journal {
             return;
         }
         self.file = None;
-        rotate_file(&self.path, &rotated(&self.path));
-        // Neither renamed nor emptied: records are dropped rather than grow the file past the limit.
+        let moved = rotate_file(&self.path, &rotated(&self.path));
+        // Neither renamed nor emptied: the file is whole, and the records wait rather than grow it past the limit.
         if !(self.reopen() && self.fits(need)) {
             self.close();
+            if let Err(error) = moved {
+                self.trouble = Some(Trouble::of(&error));
+                self.retry_at = Some(Instant::now() + self.rotate_again);
+                self.rotate_again = (self.rotate_again * 2).min(ROTATE_AGAIN_MOST);
+            }
+        } else {
+            self.rotate_again = ROTATE_AGAIN;
         }
     }
 }
 
 impl Drop for Journal {
     /// The core is done with it (QUIT ENGINE, Ctrl+C, a switch): every record is in the file
-    /// already, and now on the disk too, so a power cut right after the exit loses none of them.
+    /// already, and now on the disk too, so a power cut right after the exit loses none of them. What waits for the
+    /// disk is tried a last time.
     fn drop(&mut self) {
+        self.retry_at = None;
+        while self.retry_at.is_none() && !self.waiting.is_empty() {
+            self.retry();
+        }
+        if !self.waiting.is_empty() {
+            tracing::warn!(
+                "{}: {} records could not be written and are lost with this start of KERF",
+                self.path.display(),
+                self.waiting.len()
+            );
+        }
         if let Some(file) = &self.file {
             let _ = file.sync_all();
         }
@@ -647,6 +1071,11 @@ impl RealizedPnl {
         realized
     }
 
+    /// The signed size the session holds on `coin` (0 when flat).
+    pub fn size_of(&self, coin: &str) -> f64 {
+        self.open.get(coin).map_or(0.0, |(size, _)| *size)
+    }
+
     /// Markets with something open (bounded by the markets traded).
     pub fn len(&self) -> usize {
         self.open.len()
@@ -667,6 +1096,7 @@ pub struct Markout {
 #[derive(Debug, Clone, PartialEq)]
 pub struct JournalEntry {
     pub fill: JournalFill,
+    pub m1: Option<Markout>,
     pub m5: Option<Markout>,
     pub m30: Option<Markout>,
 }
@@ -689,6 +1119,10 @@ pub struct JournalData {
     pub tasks: Vec<JournalTask>,
     /// in the order they were written, every payment once
     pub funding: Vec<JournalFunding>,
+    /// the estimates of the orders that had one, in the order they were written
+    pub estimates: Vec<JournalEstimate>,
+    /// the Smart Maker orders the queue model is fitted on, in the order they were written
+    pub queue: Vec<JournalQueue>,
     pub file: JournalFile,
     /// lines that are not records (cut by a crash, edited by hand)
     pub skipped_lines: u64,
@@ -772,6 +1206,48 @@ pub fn funding_keys(path: &Path, limit_bytes: u64, from_ms: u64) -> Vec<(u64, St
     keys
 }
 
+/// What the journal holds of the account's fills made before `before_ms`: the time of the newest one, and the ids of
+/// the fills from `overlap_ms` before it on (later ones included). `None`: it holds none. The files are read from
+/// their end, so a full journal costs the lines of those minutes.
+pub fn last_fills(
+    path: &Path,
+    limit_bytes: u64,
+    before_ms: u64,
+    overlap_ms: u64,
+) -> Option<(u64, HashSet<u64>)> {
+    let mut newest: Option<u64> = None;
+    let mut ids = HashSet::new();
+    for file in [path.to_path_buf(), rotated(path)] {
+        let Ok(mut file) = std::fs::File::open(&file) else {
+            continue;
+        };
+        let length = file.metadata().map(|m| m.len()).unwrap_or(0);
+        let from = length.saturating_sub(limit_bytes);
+        let mut bytes = Vec::new();
+        if file.seek(SeekFrom::Start(from)).is_err()
+            || file.take(limit_bytes).read_to_end(&mut bytes).is_err()
+        {
+            continue;
+        }
+        for line in bytes
+            .rsplit(|b| *b == b'\n')
+            .filter(|line| line.starts_with(br#"{"k":"fill""#))
+        {
+            let Ok(Record::Fill(fill)) = serde_json::from_slice::<Record>(line) else {
+                continue;
+            };
+            if newest.is_some_and(|newest| fill.t_ms.saturating_add(overlap_ms) < newest) {
+                return newest.map(|newest| (newest, ids));
+            }
+            if fill.t_ms < before_ms {
+                newest = Some(newest.map_or(fill.t_ms, |newest| newest.max(fill.t_ms)));
+            }
+            ids.insert(fill.tid);
+        }
+    }
+    newest.map(|newest| (newest, ids))
+}
+
 impl JournalData {
     fn read_file(&mut self, path: &Path, limit: u64, seen: &mut Seen) {
         let Ok(mut file) = std::fs::File::open(path) else {
@@ -837,6 +1313,7 @@ impl JournalData {
                 seen.push(self.fills.len());
                 self.fills.push(JournalEntry {
                     fill,
+                    m1: None,
                     m5: None,
                     m30: None,
                 });
@@ -854,16 +1331,18 @@ impl JournalData {
                 else {
                     return;
                 };
-                let slot = if markout.horizon_s == 5 {
-                    &mut entry.m5
-                } else {
-                    &mut entry.m30
+                let slot = match markout.horizon_s {
+                    1 => &mut entry.m1,
+                    5 => &mut entry.m5,
+                    _ => &mut entry.m30,
                 };
                 if slot.is_none() {
                     *slot = Some(Markout { bps, usd });
                 }
             }
             Record::Task(task) => self.tasks.push(task),
+            Record::Estimate(estimate) => self.estimates.push(estimate),
+            Record::Queue(queue) => self.queue.push(queue),
             Record::Schema(_) => {}
             Record::Funding(funding) => {
                 // A payment written twice (two desks on one journal, a line copied by hand)
@@ -957,6 +1436,17 @@ impl JournalData {
                 cell(entry.m30.map(|m| m.usd), 4),
                 String::new(),
                 String::new(),
+                cell(entry.m1.map(|m| m.bps), 2),
+                cell(entry.m1.map(|m| m.usd), 4),
+                f.decision_px.map(|px| px.to_string()).unwrap_or_default(),
+                f.open_px.map(|px| px.to_string()).unwrap_or_default(),
+                cell(
+                    f.decision_px
+                        .filter(|px| *px > 0.0)
+                        .map(|_| f.cost().slippage_usd),
+                    6,
+                ),
+                cell(f.cost().slippage_bps(), 2),
             ];
             out.push_str(&cells.join(","));
             out.push_str("\r\n");
@@ -972,16 +1462,21 @@ impl JournalData {
 /// `trade_id`, `market`, `name`, `owner`, `FUNDING`, an empty `price`, the owner's signed `size`,
 /// then nothing up to `funding_usd` and `funding_rate`.
 pub(crate) fn funding_csv_rows(funding: &JournalFunding, line_end: &str) -> String {
-    funding_rows(funding, 9, line_end)
+    funding_rows(funding, 9, CSV_COST_CELLS, line_end)
 }
 
 /// The same rows for the session export, which has one cell less between `size` and
 /// `funding_usd`.
 pub(crate) fn session_funding_csv_rows(funding: &JournalFunding, line_end: &str) -> String {
-    funding_rows(funding, 8, line_end)
+    funding_rows(funding, 8, 0, line_end)
 }
 
-fn funding_rows(funding: &JournalFunding, empty_cells: usize, line_end: &str) -> String {
+fn funding_rows(
+    funding: &JournalFunding,
+    empty_cells: usize,
+    cells_after: usize,
+    line_end: &str,
+) -> String {
     let (account_szi, account_usdc) = funding.account_part();
     let mut owners: Vec<(&str, f64, f64)> = funding
         .shares
@@ -994,7 +1489,7 @@ fn funding_rows(funding: &JournalFunding, empty_cells: usize, line_end: &str) ->
     let mut out = String::new();
     for (owner, szi, usdc) in owners {
         out.push_str(&format!(
-            "{},,{},{},{},FUNDING,,{}{}{:.6},{}{line_end}",
+            "{},,{},{},{},FUNDING,,{}{}{:.6},{}{}{line_end}",
             utc_iso(funding.t_ms),
             csv_text(&funding.coin),
             csv_text(&funding.name),
@@ -1004,6 +1499,7 @@ fn funding_rows(funding: &JournalFunding, empty_cells: usize, line_end: &str) ->
             ",".repeat(empty_cells + 1),
             usdc,
             funding.rate,
+            ",".repeat(cells_after),
         ));
     }
     out
@@ -1031,6 +1527,9 @@ pub enum Range {
     /// since this desk started
     #[serde(rename = "session")]
     Session,
+    /// since the day began: 00:00 UTC, or the hour the asker names
+    #[serde(rename = "today")]
+    Today,
     #[serde(rename = "7d")]
     Days7,
     #[serde(rename = "30d")]
@@ -1043,11 +1542,12 @@ impl Range {
     pub fn parse(text: &str) -> Result<Range, String> {
         match text.trim().to_ascii_lowercase().as_str() {
             "session" => Ok(Range::Session),
+            "today" => Ok(Range::Today),
             "7d" => Ok(Range::Days7),
             "30d" => Ok(Range::Days30),
             "all" => Ok(Range::All),
             other => Err(format!(
-                "unknown range '{}' (session, 7d, 30d or all)",
+                "unknown range '{}' (session, today, 7d, 30d or all)",
                 other.chars().take(16).collect::<String>()
             )),
         }
@@ -1056,16 +1556,24 @@ impl Range {
     pub fn as_str(self) -> &'static str {
         match self {
             Range::Session => "session",
+            Range::Today => "today",
             Range::Days7 => "7d",
             Range::Days30 => "30d",
             Range::All => "all",
         }
     }
 
-    /// Records with `t_ms` at or after this belong to the range.
+    /// Records with `t_ms` at or after this belong to the range (a day that begins at 00:00
+    /// UTC: [`Range::from_ms_at`] for another hour).
     pub fn from_ms(self, now_ms: u64, session_start_ms: u64) -> u64 {
+        self.from_ms_at(now_ms, session_start_ms, 0)
+    }
+
+    /// [`Range::from_ms`] with the day of `today` beginning at `start_h` o'clock UTC.
+    pub fn from_ms_at(self, now_ms: u64, session_start_ms: u64, start_h: u8) -> u64 {
         match self {
             Range::Session => session_start_ms,
+            Range::Today => crate::core::day_start_ms(now_ms, start_h),
             Range::Days7 => now_ms.saturating_sub(7 * DAY_MS),
             Range::Days30 => now_ms.saturating_sub(30 * DAY_MS),
             Range::All => 0,
@@ -1098,6 +1606,11 @@ pub struct JournalRow {
     /// weighted by volume over the fills that have one
     pub markout_5s_bps: Option<f64>,
     pub markout_30s_bps: Option<f64>,
+    pub markout_1s_bps: Option<f64>,
+    /// What the fills cost, from the one calculation (`hl_core::cost`): the fees split in three,
+    /// the slippage against the mid at the send over the fills that have one. `fees_usd` above is
+    /// `cost.fees_usd()` and `builder_fees_usd` is `cost.builder_fee_usd`.
+    pub cost: hl_core::cost::Cost,
 }
 
 /// The answer of `/api/journal`, short of what only the desk knows (network, account, mode).
@@ -1124,10 +1637,10 @@ struct Sums {
     trades: u64,
     volume: f64,
     maker_volume: f64,
-    fees: f64,
-    /// the part of `fees` spot buys paid in the token they bought (see `JournalRow::net_pnl_usd`)
+    /// every fill's cost added up (`hl_core::cost`)
+    cost: hl_core::cost::Cost,
+    /// the part of the fees spot buys paid in the token they bought (see `JournalRow::net_pnl_usd`)
     fees_in_kind: f64,
-    builder_fees: f64,
     realized: f64,
     funding: f64,
     saved_vs_taker: f64,
@@ -1135,6 +1648,7 @@ struct Sums {
     /// (bps x volume, volume) of the fills that have the markout
     m5: (f64, f64),
     m30: (f64, f64),
+    m1: (f64, f64),
 }
 
 impl Sums {
@@ -1146,13 +1660,17 @@ impl Sums {
         if fill.maker {
             self.maker_volume += fill.notional_usd;
         }
-        self.fees += fill.fee_usd.unwrap_or(0.0);
+        let cost = fill.cost();
         if fill.is_buy && is_spot_coin(&fill.coin) {
-            self.fees_in_kind += fill.fee_usd.unwrap_or(0.0);
+            self.fees_in_kind += cost.fees_usd();
         }
-        self.builder_fees += fill.builder_fee_usd.unwrap_or(0.0);
+        self.cost.add(&cost);
         self.realized += fill.realized_pnl_usd.unwrap_or(0.0);
-        for (sum, markout) in [(&mut self.m5, entry.m5), (&mut self.m30, entry.m30)] {
+        for (sum, markout) in [
+            (&mut self.m5, entry.m5),
+            (&mut self.m30, entry.m30),
+            (&mut self.m1, entry.m1),
+        ] {
             if let Some(markout) = markout {
                 sum.0 += markout.bps * fill.notional_usd;
                 sum.1 += fill.notional_usd;
@@ -1191,13 +1709,15 @@ impl Sums {
             },
             saved_vs_taker_usd: self.saved_vs_taker,
             saved_vs_twap_usd: self.saved_vs_twap,
-            fees_usd: self.fees,
-            builder_fees_usd: self.builder_fees,
+            fees_usd: self.cost.fees_usd(),
+            builder_fees_usd: self.cost.builder_fee_usd,
             realized_pnl_usd: self.realized,
             funding_usd: self.funding,
-            net_pnl_usd: self.realized - (self.fees - self.fees_in_kind) + self.funding,
+            net_pnl_usd: self.realized - (self.cost.fees_usd() - self.fees_in_kind) + self.funding,
             markout_5s_bps: weighted(self.m5),
             markout_30s_bps: weighted(self.m30),
+            markout_1s_bps: weighted(self.m1),
+            cost: self.cost,
         }
     }
 }
@@ -1239,6 +1759,12 @@ mod tests {
             realized_pnl_usd: None,
             decision_px: None,
             trigger_px: None,
+            open_px: None,
+            spread_bps: None,
+            est: None,
+            fill_mid: None,
+            kerf_free: false,
+            tool: String::new(),
         }
     }
 
@@ -1320,6 +1846,7 @@ mod tests {
             realized_pnl_usd: Some(1.5),
             decision_px: None,
             trigger_px: None,
+            open_px: None,
             ..fill(1, 1_000, "BTC", 100.0, true)
         });
         journal.append_fill(fill(2, 2_000, "xyz:NVDA", 40.0, false));
@@ -1433,6 +1960,12 @@ mod tests {
             realized_pnl_usd: None,
             decision_px: None,
             trigger_px: None,
+            open_px: None,
+            spread_bps: None,
+            est: None,
+            fill_mid: None,
+            kerf_free: false,
+            tool: String::new(),
         });
         journal.append_fill(JournalFill {
             is_buy: false,
@@ -1440,6 +1973,7 @@ mod tests {
             realized_pnl_usd: Some(-0.25),
             decision_px: None,
             trigger_px: None,
+            open_px: None,
             ..fill(78, 5, "xyz:NVDA", 50.0, false)
         });
         journal.append_markout(77, 5, 30.15, 0.06);
@@ -1913,6 +2447,7 @@ mod tests {
             realized_pnl_usd: Some(f64::INFINITY),
             decision_px: None,
             trigger_px: None,
+            open_px: None,
             ..fill(1, 1_000, "BTC", 100.0, true)
         });
         journal.append_fill(JournalFill {
@@ -1952,7 +2487,9 @@ mod tests {
         );
         let json = serde_json::to_string(&total).unwrap();
         assert!(
-            json.contains("\"markout_5s_bps\":null") && json.matches("null").count() == 2,
+            json.contains("\"markout_5s_bps\":null")
+                && json.contains("\"markout_1s_bps\":null")
+                && json.matches("null").count() == 3,
             "only a missing markout is null: {json}"
         );
         let _ = std::fs::remove_dir_all(&dir);
@@ -2000,6 +2537,7 @@ mod tests {
     fn range_names_parse() {
         for (text, range) in [
             ("session", Range::Session),
+            ("today", Range::Today),
             ("7d", Range::Days7),
             ("30d", Range::Days30),
             ("all", Range::All),
@@ -2014,7 +2552,7 @@ mod tests {
         assert_eq!(Range::parse(" 7D "), Ok(Range::Days7));
         assert_eq!(
             Range::parse("1d").unwrap_err(),
-            "unknown range '1d' (session, 7d, 30d or all)"
+            "unknown range '1d' (session, today, 7d, 30d or all)"
         );
         assert!(Range::parse("").is_err());
         assert!(
@@ -2040,6 +2578,7 @@ mod tests {
             realized_pnl_usd: Some(12.0),
             decision_px: None,
             trigger_px: None,
+            open_px: None,
             ..fill(2, 2_000, "BTC", 3_000.0, false)
         });
         journal.append_markout(1, 5, 2.0, 0.2);
@@ -2052,6 +2591,7 @@ mod tests {
             realized_pnl_usd: Some(-4.0),
             decision_px: None,
             trigger_px: None,
+            open_px: None,
             ..fill(3, 3_000, "ETH", 500.0, true)
         });
         journal.append_task(task(4_000, TaskKind::Maker, "BTC", 0.80, None));
@@ -2171,6 +2711,7 @@ mod tests {
             realized_pnl_usd: Some(0.0),
             decision_px: None,
             trigger_px: None,
+            open_px: None,
             ..fill(tid, 1_000 + tid, "PURR/USDC", 4.5343 * sz, true)
         };
         journal.append_fill(buy(1, 2.0, 0.0008 * 4.5343));
@@ -2184,6 +2725,7 @@ mod tests {
             realized_pnl_usd: Some(0.12985667),
             decision_px: None,
             trigger_px: None,
+            open_px: None,
             ..fill(3, 1_010, "PURR/USDC", 13.7382, true)
         };
         journal.append_fill(sale);
@@ -2205,6 +2747,7 @@ mod tests {
             realized_pnl_usd: Some(2.0),
             decision_px: None,
             trigger_px: None,
+            open_px: None,
             ..fill(4, 1_020, "BTC", 1_000.0, true)
         });
         let summary = read(&path, JOURNAL_LIMIT).summary(Range::Session, 1_000, 0);
@@ -2219,6 +2762,7 @@ mod tests {
         let data = JournalData {
             fills: vec![JournalEntry {
                 fill: fill(1, 1_000, "BTC", 100.0, true),
+                m1: None,
                 m5: None,
                 m30: None,
             }],
@@ -2234,7 +2778,7 @@ mod tests {
             keys(&json),
             "dropped_writes,file,from_ms,range,rows,skipped_lines,total"
         );
-        let row = "builder_fees_usd,coin,fees_usd,funding_usd,maker_pct,markout_30s_bps,markout_5s_bps,name,net_pnl_usd,realized_pnl_usd,saved_vs_taker_usd,saved_vs_twap_usd,trades,volume_usd";
+        let row = "builder_fees_usd,coin,cost,fees_usd,funding_usd,maker_pct,markout_1s_bps,markout_30s_bps,markout_5s_bps,name,net_pnl_usd,realized_pnl_usd,saved_vs_taker_usd,saved_vs_twap_usd,trades,volume_usd";
         assert_eq!(keys(&json["rows"][0]), row);
         assert_eq!(keys(&json["total"]), row);
         assert_eq!(keys(&json["file"]), "bytes,limit_bytes,name,records");
@@ -2321,6 +2865,7 @@ mod tests {
             };
             data.fills.push(JournalEntry {
                 fill: record,
+                m1: None,
                 m5: None,
                 m30: None,
             });
@@ -2335,6 +2880,7 @@ mod tests {
             realized_pnl_usd: Some(-12.5),
             decision_px: None,
             trigger_px: None,
+            open_px: None,
             ..fill(99, 1_795_269_787_123, "@107", 50.0, false)
         };
         data.fills.push(JournalEntry {
@@ -2343,6 +2889,7 @@ mod tests {
                 owner: "chase#12".into(),
                 ..numbers
             },
+            m1: None,
             m5: Some(Markout {
                 bps: -3.456,
                 usd: -0.017_28,
@@ -2359,7 +2906,7 @@ mod tests {
         assert_eq!(rows.len(), texts.len() + 2);
         assert_eq!(rows[0].join(","), CSV_HEADER);
         assert!(
-            rows.iter().all(|r| r.len() == 19),
+            rows.iter().all(|r| r.len() == 25),
             "every record has the header's cells"
         );
         for (row, (text, shown)) in rows[1..].iter().zip(texts) {
@@ -2386,7 +2933,7 @@ mod tests {
         let last = rows.last().unwrap();
         assert_eq!(
             last.join("|"),
-            "2026-11-21T14:03:07.123Z|99|'@107|HYPE/USDC|chase#12|SELL|0.0000125|4000000|50.00|taker|-0.100000|0.005000|-12.500000|-3.46|-0.0173||||"
+            "2026-11-21T14:03:07.123Z|99|'@107|HYPE/USDC|chase#12|SELL|0.0000125|4000000|50.00|taker|-0.100000|0.005000|-12.500000|-3.46|-0.0173||||||||||"
         );
     }
 
@@ -2509,8 +3056,8 @@ mod tests {
         let _ = std::fs::remove_dir_all(&dir);
     }
 
-    /// Without a usable file the records are counted, the folder is not tried for every one of
-    /// them, and the journal works again once it can.
+    /// Without a usable file the records are counted and kept, the folder is not tried for every one of
+    /// them, and all of them are written once it can be.
     #[test]
     fn unopenable_journal_counts_drops_and_recovers() {
         let dir = temp_dir("late");
@@ -2536,14 +3083,19 @@ mod tests {
             ..fill(4, 1_300, "BTC", 50.0, true)
         });
         journal.append_task(task(1_400, TaskKind::Maker, "BTC", 0.1, None));
-        assert_eq!(journal.dropped(), 4);
+        assert_eq!((journal.dropped(), journal.lost()), (1, 1));
         let data = read(&path, 2_048);
-        assert_eq!(tids(&data), [3]);
+        assert_eq!(
+            tids(&data),
+            [1, 2, 3],
+            "what waited is written, in its order"
+        );
+        assert!(data.fills[0].m5.is_some(), "and the markout with its fill");
         assert_eq!(data.tasks.len(), 1);
         assert_eq!(
             data.summary(Range::All, 0, journal.dropped())
                 .dropped_writes,
-            4
+            1
         );
         // A journal that cannot hold a single record never writes or panics.
         let mut tiny = Journal::open(dir.join("tiny.jsonl"), 0);
@@ -2565,6 +3117,390 @@ mod tests {
             ),
             (0, 0, "absent.jsonl")
         );
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// The full file can be neither renamed nor copied: it stays whole, the records after it wait, and once it can be
+    /// moved every one of them is there (LEDGER 375). A folder in the place of `.1` refuses both on every system.
+    #[test]
+    fn a_full_journal_that_cannot_be_moved_is_not_emptied() {
+        let dir = temp_dir("rotate-refused");
+        let path = dir.join(NAME);
+        let blocked = rotated(&path);
+        std::fs::create_dir_all(blocked.join("held")).unwrap();
+        let mut journal = Journal::open(path.clone(), 2_048);
+        let mut tid = 0;
+        while journal.dropped() == 0 && tid < 100 {
+            tid += 1;
+            journal.append_fill(fill(tid, 1_000 + tid, "BTC", 50.0, true));
+        }
+        let first = tid; // the one that found no room
+        assert!((3..100).contains(&first), "{first}");
+        journal.append_fill(fill(first + 1, 1_001 + first, "BTC", 50.0, true));
+        assert_eq!((journal.dropped(), journal.lost()), (2, 0));
+        assert!(journal.trouble().is_some(), "it says why");
+        assert_eq!(
+            tids(&read(&path, 2_048)),
+            (1..first).collect::<Vec<_>>(),
+            "the file is as it was"
+        );
+        // tried again and again, less and less often: each try may copy the whole file
+        for wait in [10, 20, 40, 60, 60] {
+            assert_eq!(journal.rotate_again, Duration::from_secs(wait));
+            journal.retry_at = None;
+            journal.retry();
+        }
+        std::fs::remove_dir_all(&blocked).unwrap();
+        journal.retry_at = None;
+        journal.retry();
+        journal.retry();
+        assert_eq!((journal.dropped(), journal.trouble()), (0, None));
+        assert_eq!(
+            tids(&read(&path, 2_048)),
+            (1..=first + 1).collect::<Vec<_>>()
+        );
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// The rename is refused (another program holds a file), and then the copy or the emptying too: both files are what
+    /// they were, no record stands twice and none of `.1` is lost. Once it can be done, it is.
+    #[test]
+    fn a_rotation_that_fails_leaves_both_files_as_they_were() {
+        let text = |from: u64, to: u64| -> Vec<u8> {
+            (from..to)
+                .map(|t| line(&Record::Fill(fill(t, 1_000 + t, "BTC", 50.0, true))))
+                .collect::<String>()
+                .into_bytes()
+        };
+        let (old, new) = (text(1, 6), text(6, 12));
+        // no room to set `.1` aside, no room for the copy, a full file that does not let itself be emptied
+        for (room, stuck) in [
+            (Some(10), false),
+            (Some(old.len() + 10), false),
+            (None, true),
+        ] {
+            for before in [Some(&old), None] {
+                let dir = temp_dir("rotate-back");
+                let path = dir.join(NAME);
+                std::fs::write(&path, &new).unwrap();
+                if let Some(old) = before {
+                    std::fs::write(rotated(&path), old).unwrap();
+                }
+                crate::disk::refuse(&dir, true, stuck);
+                crate::disk::leave_room(&dir, room.map(|r| if before.is_some() { r } else { 10 }));
+                assert!(rotate_file(&path, &rotated(&path)).is_err());
+                assert_eq!(files_in(&dir).len(), 2, "{room:?} {stuck}");
+                assert!(std::fs::read(&path).unwrap() == new, "{room:?} {stuck}");
+                // where there was none an empty one is left
+                let one = std::fs::read(rotated(&path)).unwrap();
+                assert!(&one == before.unwrap_or(&Vec::new()), "{room:?} {stuck}");
+
+                crate::disk::refuse(&dir, true, false);
+                crate::disk::leave_room(&dir, None);
+                rotate_file(&path, &rotated(&path)).unwrap();
+                assert!(std::fs::read(rotated(&path)).unwrap() == new);
+                assert_eq!(std::fs::metadata(&path).unwrap().len(), 0);
+                assert_eq!(files_in(&dir).len(), 2);
+                crate::disk::refuse(&dir, false, false);
+                let _ = std::fs::remove_dir_all(&dir);
+            }
+        }
+    }
+
+    /// KERF dies in the middle of such a copy: the next start finds every record, each once.
+    #[test]
+    fn a_rotation_cut_short_is_put_right_at_the_next_start() {
+        let text = |from: u64, to: u64| -> Vec<u8> {
+            (from..to)
+                .map(|t| line(&Record::Fill(fill(t, 1_000 + t, "BTC", 50.0, true))))
+                .collect::<String>()
+                .into_bytes()
+        };
+        let (old, new, later) = (text(1, 6), text(6, 12), text(12, 14));
+        let none = Vec::new();
+        let (half_old, half_new) = (old[..old.len() / 2].to_vec(), new[..new.len() / 2].to_vec());
+        for (what, path_has, rotated_has, aside_has, first, last) in [
+            ("setting aside", &new, &old, &half_old, 1, 11),
+            ("before the copy", &new, &old, &old, 1, 11),
+            ("in the copy", &new, &half_new, &old, 1, 11),
+            ("before the file is emptied", &new, &new, &old, 1, 11),
+            ("after it", &none, &new, &old, 6, 11),
+            ("a while after it", &later, &new, &old, 6, 13),
+            ("in the first copy", &new, &half_new, &none, 6, 11),
+            ("the first file not emptied", &new, &new, &none, 6, 11),
+            ("after the first one", &none, &new, &none, 6, 11),
+        ] {
+            let dir = temp_dir("rotate-cut");
+            let path = dir.join(NAME);
+            std::fs::write(&path, path_has).unwrap();
+            std::fs::write(rotated(&path), rotated_has).unwrap();
+            std::fs::write(aside(&rotated(&path)), aside_has).unwrap();
+            drop(Journal::open(path.clone(), JOURNAL_LIMIT));
+            let data = read(&path, JOURNAL_LIMIT);
+            assert_eq!(tids(&data), (first..=last).collect::<Vec<_>>(), "{what}");
+            assert_eq!(data.file.records, last - first + 1, "{what}: each once");
+            assert_eq!(files_in(&dir).len(), 2, "{what}");
+            let _ = std::fs::remove_dir_all(&dir);
+        }
+    }
+
+    /// Another program holds one of the files at that start: none of them is touched, not by a rotation either, and it is
+    /// put right once they can be read.
+    #[test]
+    fn a_rotation_cut_short_waits_for_files_that_cannot_be_read() {
+        let (old, new, later) = ("old\n".repeat(9), "new\n".repeat(9), "later\n".repeat(3));
+        // the copy was over / was not
+        for (path_has, rotated_has, right) in [(&later, &new, &new), (&new, &new, &old)] {
+            for held in 0..3 {
+                let dir = temp_dir("rotate-held");
+                let path = dir.join(NAME);
+                let one = rotated(&path);
+                let files = [path.clone(), one.clone(), aside(&one)];
+                let has = [path_has, rotated_has, &old];
+                for (file, text) in files.iter().zip(has) {
+                    std::fs::write(file, text).unwrap();
+                }
+                crate::disk::hold(&files[held], true);
+                crate::disk::refuse(&dir, true, false);
+                // what tells the two apart may be read before the file that is held
+                let told = settle(&path, &one).is_ok();
+                if !told {
+                    for _ in 0..2 {
+                        assert!(rotate_file(&path, &one).is_err());
+                    }
+                    for (file, text) in files.iter().zip(has) {
+                        assert!(
+                            &std::fs::read_to_string(file).unwrap() == text,
+                            "{held}: {file:?}"
+                        );
+                    }
+                }
+                assert!(!told || held == 2, "{held}");
+                crate::disk::hold(&files[held], false);
+                settle(&path, &one).unwrap();
+                assert!(&std::fs::read_to_string(&one).unwrap() == right, "{held}");
+                assert!(&std::fs::read_to_string(&path).unwrap() == path_has);
+                assert_eq!(files_in(&dir).len(), 2);
+                crate::disk::refuse(&dir, false, false);
+                let _ = std::fs::remove_dir_all(&dir);
+            }
+        }
+    }
+
+    /// The rename is refused (the folder takes no change): the content is copied over and the file emptied. A file that
+    /// could not be emptied is not copied either: both stay as they are.
+    #[cfg(unix)]
+    #[test]
+    fn a_file_is_copied_only_when_it_can_be_emptied() {
+        use std::os::unix::fs::PermissionsExt;
+        let mode = |path: &Path, mode: u32| {
+            std::fs::set_permissions(path, std::fs::Permissions::from_mode(mode)).unwrap()
+        };
+        let dir = temp_dir("rotate-copy");
+        let (path, old) = (dir.join(NAME), rotated(&dir.join(NAME)));
+        std::fs::write(&path, "new").unwrap();
+        std::fs::write(&old, "old").unwrap();
+        mode(&path, 0o400);
+        mode(&dir, 0o500);
+        // (root may do all of it, and there is nothing to see then)
+        if std::fs::write(dir.join("probe"), "").is_err() {
+            let both = || (std::fs::read(&path).unwrap(), std::fs::read(&old).unwrap());
+            assert!(rotate_file(&path, &old).is_err());
+            assert_eq!(both(), (b"new".to_vec(), b"old".to_vec()));
+            mode(&path, 0o600);
+            assert!(rotate_file(&path, &old).is_ok());
+            assert_eq!(both(), (Vec::new(), b"new".to_vec()));
+        }
+        mode(&dir, 0o700);
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// The folder takes no new file, so nothing can be set aside, and the full file cannot be emptied: no record stands twice.
+    #[cfg(unix)]
+    #[test]
+    fn a_copy_in_a_folder_that_takes_no_file_is_not_left_in_both() {
+        use std::os::unix::fs::PermissionsExt;
+        let dir = temp_dir("rotate-closed");
+        let (path, old) = (dir.join(NAME), rotated(&dir.join(NAME)));
+        std::fs::write(&path, "new").unwrap();
+        std::fs::write(&old, "old").unwrap();
+        let mode = |mode: u32| {
+            std::fs::set_permissions(&dir, std::fs::Permissions::from_mode(mode)).unwrap()
+        };
+        mode(0o500);
+        if std::fs::write(dir.join("probe"), "").is_err() {
+            crate::disk::refuse(&dir, true, true);
+            assert!(rotate_file(&path, &old).is_err());
+            assert_eq!(std::fs::read(&path).unwrap(), b"new");
+            assert_eq!(std::fs::read(&old).unwrap(), b"");
+            crate::disk::refuse(&dir, false, false);
+        }
+        mode(0o700);
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// The disk fills up in the middle of a line, at its last byte, and before a line: nothing is lost or written
+    /// twice, whatever part of the line the disk took.
+    #[test]
+    fn full_disk_keeps_the_records_and_writes_them_later() {
+        let whole = serde_json::to_vec(&Record::Fill(fill(2, 1_002, "BTC", 50.0, true)))
+            .unwrap()
+            .len();
+        for (room, cut) in [(0, 0), (40, 1), (whole, 0), (whole + 1, 0)] {
+            let dir = temp_dir("full");
+            let path = dir.join(NAME);
+            let mut journal = Journal::open(path.clone(), JOURNAL_LIMIT);
+            journal.append_fill(fill(1, 1_001, "BTC", 50.0, true));
+            crate::disk::leave_room(&dir, Some(room));
+            for tid in 2..=5 {
+                journal.append_fill(fill(tid, 1_000 + tid, "BTC", 50.0, true));
+            }
+            let waits = if room > whole { 3 } else { 4 };
+            assert_eq!((journal.dropped(), journal.lost()), (waits, 0), "{room}");
+            assert!(journal.trouble().is_some_and(|t| t.full), "{room}");
+            // still full: tried again, and nothing changes
+            journal.retry_at = Some(Instant::now());
+            journal.retry();
+            assert_eq!(journal.dropped(), waits, "{room}");
+
+            crate::disk::leave_room(&dir, None);
+            journal.retry_at = Some(Instant::now());
+            // in portions: a slow machine may need more than one
+            for _ in 0..4 {
+                journal.retry();
+            }
+            assert_eq!((journal.dropped(), journal.trouble()), (0, None), "{room}");
+            let data = read(&path, JOURNAL_LIMIT);
+            assert_eq!(tids(&data), [1, 2, 3, 4, 5], "{room}");
+            assert_eq!((data.file.records, data.skipped_lines), (5, cut), "{room}");
+            let _ = std::fs::remove_dir_all(&dir);
+        }
+    }
+
+    /// What waits is bounded: the oldest records are given up and counted as lost.
+    #[test]
+    fn full_disk_keeps_no_more_than_its_share_of_memory() {
+        let dir = temp_dir("full-long");
+        let path = dir.join(NAME);
+        let mut journal = Journal::open(path.clone(), JOURNAL_LIMIT);
+        crate::disk::leave_room(&dir, Some(0));
+        let count = WAITING_MAX as u64 + 3;
+        for tid in 1..=count {
+            journal.append_fill(fill(tid, 1_000 + tid, "BTC", 50.0, true));
+        }
+        assert_eq!((journal.dropped(), journal.lost()), (count, 3));
+        crate::disk::leave_room(&dir, None);
+        drop(journal); // the desk is closed: the last try writes all of it
+        let kept = tids(&read(&path, JOURNAL_LIMIT));
+        assert_eq!((kept.len(), kept[0]), (WAITING_MAX, 4));
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// What waited is written in portions that give the thread back within a moment, however slow the disk is and by
+    /// whichever call, and all of it in its order (LEDGER 377).
+    #[test]
+    fn what_waited_is_written_in_short_portions() {
+        let dir = temp_dir("portions");
+        let path = dir.join(NAME);
+        let mut journal = Journal::open(path.clone(), JOURNAL_LIMIT);
+        crate::disk::leave_room(&dir, Some(0));
+        for tid in 1..=300 {
+            journal.append_fill(fill(tid, 1_000 + tid, "BTC", 50.0, true));
+        }
+        assert_eq!(journal.dropped(), 300);
+        crate::disk::leave_room(&dir, None);
+        crate::disk::slow_down(&dir, Some(Duration::from_millis(1)));
+        journal.retry_at = None;
+        journal.retry();
+        let left = journal.dropped();
+        assert!((298..300).contains(&left), "1 ms a line, 1 ms: {left} wait");
+        journal.append_fill(fill(301, 1_301, "BTC", 50.0, true));
+        assert_eq!(journal.dropped(), left - 1, "its own line and one more");
+        crate::disk::slow_down(&dir, None);
+        let mut portions = 0;
+        while journal.dropped() > 0 && portions < 400 {
+            journal.retry();
+            portions += 1;
+        }
+        assert_eq!((journal.dropped(), journal.lost()), (0, 0));
+        assert_eq!(
+            tids(&read(&path, JOURNAL_LIMIT)),
+            (1..=301).collect::<Vec<_>>()
+        );
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// What is given up of what waits: the estimates first, then what tells about a fill, and the fills and the funding
+    /// only when nothing else is left (LEDGER 376). What stays keeps its order.
+    #[test]
+    fn full_disk_gives_up_the_estimates_first_and_the_money_last() {
+        let dir = temp_dir("full-worth");
+        let path = dir.join(NAME);
+        let mut journal = Journal::open(path.clone(), JOURNAL_LIMIT);
+        crate::disk::leave_room(&dir, Some(0));
+        use hl_engines::estimate::{Way, WayKind};
+        let estimate = |id: u64| JournalEstimate {
+            t_ms: 1_000 + id,
+            id,
+            owner: "engine#3".into(),
+            coin: "BTC".into(),
+            name: "BTC".into(),
+            is_buy: true,
+            sz: 0.5,
+            notional_usd: 50.0,
+            mid: 100.0,
+            urgency: None,
+            est: Way {
+                way: WayKind::SmartMaker,
+                usd: 0.01,
+                bps: Some(2.0),
+                fees_usd: 0.01,
+                price_usd: 0.0,
+                p25_usd: None,
+                p75_usd: None,
+                median_s: None,
+                chance: None,
+                within_s: None,
+            },
+            taker_usd: 0.03,
+        };
+        // the money is the oldest of all, and one estimate and one markout stand among it
+        journal.append_fill(fill(1, 1_001, "BTC", 50.0, true));
+        journal.append_funding(JournalFunding {
+            t_ms: 1_002,
+            coin: "BTC".into(),
+            name: "BTC".into(),
+            szi: 0.5,
+            rate: 0.0001,
+            usdc: -0.005,
+            shares: Vec::new(),
+        });
+        journal.append_estimate(estimate(1));
+        journal.append_markout(1, 5, 1.0, 0.1);
+        for tid in 2..=WAITING_MAX as u64 - 3 {
+            journal.append_fill(fill(tid, 2_000 + tid, "BTC", 50.0, true));
+        }
+        assert_eq!((journal.dropped(), journal.lost()), (WAITING_MAX as u64, 0));
+        let kinds = |journal: &Journal| -> [usize; 3] {
+            [0, 1, 2].map(|w| journal.waiting.iter().filter(|l| l.worth == w).count())
+        };
+        assert_eq!(kinds(&journal), [1, 1, WAITING_MAX - 2]);
+        let next = WAITING_MAX as u64;
+        journal.append_fill(fill(next, 90_000, "BTC", 50.0, true));
+        assert_eq!(kinds(&journal), [0, 1, WAITING_MAX - 1], "the estimate");
+        // a new estimate does not take the place of a markout or a fill
+        journal.append_estimate(estimate(2));
+        assert_eq!(kinds(&journal), [0, 1, WAITING_MAX - 1]);
+        journal.append_fill(fill(next + 1, 90_001, "BTC", 50.0, true));
+        assert_eq!(kinds(&journal), [0, 0, WAITING_MAX], "then the markout");
+        assert_eq!(journal.lost(), 3);
+        crate::disk::leave_room(&dir, None);
+        drop(journal);
+        let data = read(&path, JOURNAL_LIMIT);
+        let kept = tids(&data);
+        assert_eq!((kept.len(), kept[0]), (WAITING_MAX - 1, 1), "every fill");
+        assert!(kept.windows(2).all(|w| w[0] < w[1]), "in their order");
+        assert_eq!(data.funding.len(), 1);
         let _ = std::fs::remove_dir_all(&dir);
     }
 

@@ -112,7 +112,7 @@ for (const [width, height] of VIEWPORTS) {
     assert.deepEqual(await segment("Mode of the strategy"), [["Trade", false, false], ["Propose", true, false]]);
     assert.match(await text("[data-strategy-mode-meaning]"), /^Asks, does not place\. Each order it would place waits in PROPOSALS until you confirm it\.$/);
     assert.deepEqual(await segmentUnder("Enter with"), [["Smart Maker", true, false], ["Scaled Entry", false, true], ["IOC", false, true]]);
-    assert.deepEqual(await segmentUnder("Leave with"), [["Chase Close", true, false], ["FLATTEN", false, true]]);
+    assert.deepEqual(await segmentUnder("Leave with"), [["Chase Close", true, false], ["Flatten", false, true]]);
     const why = await page.evaluate(() => [...document.querySelectorAll('[data-strategy-dialog] button[aria-disabled="true"]')].map((b) => b.title));
     assert.equal(why.length, 3);
     for (const title of why) assert.match(title, /Use Trade mode for it\.$/);
@@ -140,7 +140,7 @@ for (const [width, height] of VIEWPORTS) {
     const start = (await requests("/api/script/strategy/start")).pop();
     assert.equal(start.ok, true, start.error);
     assert.deepEqual([start.body.mode, start.body.entry, start.body.exit], ["propose", "smart_maker", "chase_close"]);
-    assert.equal(await text("[data-strategy] [data-strategy-mode]"), "PROPOSES");
+    assert.equal(await text("[data-strategy] [data-strategy-mode]"), "Proposes");
     assert.equal(await page.evaluate(() => document.querySelector("[data-strategy] [data-strategy-mode]").dataset.strategyMode), "propose");
     assert.equal(await page.evaluate(() => [...document.querySelectorAll("[data-strategy] button")].some((b) => /flatten/i.test(b.textContent))), false, "a strategy that proposes places nothing, a close included: no Stop & flatten");
     assert.ok(await page.evaluate(() => [...document.querySelectorAll("[data-strategy] button")].some((b) => b.textContent.trim() === "Stop")));
@@ -169,7 +169,7 @@ for (const [width, height] of VIEWPORTS) {
 
     // stopping it takes the proposal back: Stop is the only button
     await page.click(() => [...document.querySelectorAll("[data-strategy] button")].find((b) => b.textContent.trim() === "Stop"));
-    await page.waitFor(() => document.querySelector("[data-strategy] [data-strategy-status]")?.innerText === "STOPPED", { what: "the strategy to stop" });
+    await page.waitFor(() => document.querySelector("[data-strategy] [data-strategy-status]")?.innerText === "Stopped", { what: "the strategy to stop" });
     await page.waitFor(() => window.__KERF_SANDBOX__.desk().state().proposals.pending.length === 0, { what: "the proposal taken back" });
     assert.equal(await page.evaluate(() => window.__KERF_SANDBOX__.desk().state().proposals.finished[0].status), "cancelled");
     assert.deepEqual(page.errors, [], "no console error");
@@ -191,12 +191,12 @@ test("on a LIVE desk a strategy that proposes is not the warning that a strategy
   await run(2);
   await openStrategyDialog("enter_long(close > 0)\n");
   // Trade: the warning and the amber button
-  assert.match(await text("[data-strategy-warning]"), /The desk is LIVE: this strategy places real orders/);
+  assert.match(await text("[data-strategy-warning]"), /The desk is Live: this strategy places real orders/);
   assert.match(await text("[data-strategy-start]"), /Start: places real orders/i);
   assert.match(await page.evaluate(() => document.querySelector("[data-strategy-start]").className), /btn-ask/);
   // Propose: nothing is placed until a proposal is confirmed
   await press("^Propose$", "[data-strategy-dialog]");
-  assert.match(await text("[data-strategy-warning]"), /The desk is LIVE: nothing is placed until you confirm each proposal/);
+  assert.match(await text("[data-strategy-warning]"), /The desk is Live: nothing is placed until you confirm each proposal/);
   assert.match(await text("[data-strategy-start]"), /Start: proposes orders/i);
   assert.doesNotMatch(await page.evaluate(() => document.querySelector("[data-strategy-start]").className), /btn-ask/);
   assert.doesNotMatch(await page.evaluate(() => document.querySelector("[data-strategy-warning]").className), /text-amber/);
@@ -228,9 +228,12 @@ test("in a window that does not control the desk the start is refused like the o
     await press(`^${mode}$`, "[data-strategy-dialog]");
     await desk.dismissToasts();
     const sent = await page.evaluate(() => window.__starts);
+    // a click where the last start was sent, within 0.5 s of it, is no second start (src/pressGuard.ts)
+    await new Promise((done) => setTimeout(done, 550));
     await page.click(() => document.querySelector("[data-strategy-start]"));
     // the dialog stays, with its form and the core's words; the page says whose window it is, in a toast, once
     await page.waitFor(() => /Take Control Here/.test(document.querySelector("[data-strategy-dialog]")?.innerText ?? ""), { what: `${mode}: the refusal in the dialog` });
+    assert.doesNotMatch(await desk.text("[data-strategy-dialog]"), /view_only/, `${mode}: the core's words, without the code a program reads`);
     // the page tells whose window it is once for a burst of refusals (3 s): the first one carries the toast
     if (mode === "Trade") await page.waitFor(() => /view-only window/i.test(document.body.innerText), { what: "the toast" });
     assert.equal(await desk.exists("[data-strategy]"), false, `${mode}: no strategy was started`);

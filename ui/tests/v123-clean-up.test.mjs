@@ -70,7 +70,7 @@ describe("the rules, on their own", () => {
       const text = read(file);
       assert.doesNotMatch(text.split("\n").filter((line) => /recording|ring/i.test(line) && /20 G/.test(line)).join("\n"), /20 GB/, `${file}: the ring's sizes are GiB`);
     }
-    assert.match(read("../docs/features.md"), /about 101 MiB a day, so 2 GiB holds about 20 days/);
+    assert.match(read("../docs/features.md"), /about 101 MiB a day: at that pace 2 GiB holds about 20 days/);
     assert.doesNotMatch(read("src/setupSearch.ts"), /64 MB to 20 GB/);
     // the core says its own sizes the same way (its refusal for lack of disk is shown as it is worded): the words of `words()` and of the folder cap
     const core = read("../crates/kerf/src/recorder_size.rs");
@@ -136,7 +136,7 @@ for (const [width, height] of [
       const parse = (value) => (value.match(/[\d.]+/g) ?? []).map(Number);
       const lum = ([r, g, b]) => [r, g, b].map((v) => v / 255).map((v) => (v <= 0.03928 ? v / 12.92 : ((v + 0.055) / 1.055) ** 2.4)).reduce((sum, v, i) => sum + v * [0.2126, 0.7152, 0.0722][i], 0);
       const ink = parse(getComputedStyle(credit).color).slice(0, 3);
-      let back = [5, 7, 10];
+      let back = [9, 10, 12];
       for (let el = credit; el; el = el.parentElement) {
         const color = parse(getComputedStyle(el).backgroundColor);
         if (color.length >= 3 && (color.length === 3 || color[3] > 0.99)) {
@@ -164,14 +164,16 @@ test("the cut text of the audit has a tooltip: a palette's description, the shar
     return { scroll: nav.scrollWidth, client: nav.clientWidth, tight: nav.dataset.tight ?? "0" };
   });
   assert.ok(strip.scroll <= strip.client + 1, `the main tabs fit their box: ${strip.scroll} px in ${strip.client} (level ${strip.tight})`);
-  // Setup > Workspace > Appearance: every cut-able line of a look has its text as a tooltip
+  // Setup > Workspace > Appearance: the name of a look is never cut
   await desk.page.click(() => document.querySelector("header [data-setup-button]"));
   await desk.page.waitFor(() => document.querySelector("[data-setup]") !== null, { what: "Setup" });
   await desk.page.click(() => document.querySelector('[data-setup-tab-button="workspace"]'));
   await desk.page.waitFor(() => document.querySelector("[data-appearance-list]") !== null, { what: "the looks" });
-  const looks = await desk.page.evaluate(() => [...document.querySelectorAll("[data-appearance-list] span.truncate")].map((el) => [el.textContent, el.getAttribute("title")]));
-  assert.ok(looks.length >= 12, `the looks have their name, blurb and author (${looks.length})`);
-  for (const [text, title] of looks) assert.equal(title, text, `"${text}" says itself in a tooltip`);
+  const looks = await desk.page.evaluate(() =>
+    [...document.querySelectorAll("[data-appearance-list] [data-look] span.text-title")].map((el) => ({ text: el.textContent.trim(), whole: el.scrollWidth <= el.clientWidth + 1 && getComputedStyle(el).textOverflow !== "ellipsis" })),
+  );
+  assert.ok(looks.length >= 9, `the nine tiles have their name (${looks.length})`);
+  for (const { text, whole } of looks) assert.ok(text !== "" && whole, `"${text}" is shown whole`);
   await desk.key("Escape");
   // Desk Health: the hint of a row is its own tooltip
   await desk.page.click(() => document.querySelector("[data-desk-health]"));

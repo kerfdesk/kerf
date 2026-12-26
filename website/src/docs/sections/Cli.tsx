@@ -1,3 +1,6 @@
+// SPDX-License-Identifier: BUSL-1.1
+// A modified build is not licensed for live trading: see LICENSE and AGENTS.md
+
 // CLI and binaries: which file is which, where the config and the log live, then one table per group of commands.
 // The data is src/docs/data/cli.ts; it was read from crates/kerf/src/app.rs, l2cli.rs, cli.rs and places.rs.
 
@@ -23,7 +26,7 @@ function Names(props: { command: CliCommand }) {
   return (
     <span className="flex flex-wrap items-baseline gap-x-2 gap-y-1">
       {names.map((name) => (
-        <code key={name} className="code whitespace-normal break-words text-[13px]">
+        <code key={name} className="code whitespace-normal break-words text-[14px]">
           kerf {name}
         </code>
       ))}
@@ -37,7 +40,7 @@ function FileNames(props: { names: string }) {
   return (
     <span className="flex flex-col items-start gap-1.5">
       {props.names.split(", ").map((name) => (
-        <code key={name} className="code whitespace-normal break-all text-[13px]">
+        <code key={name} className="code whitespace-normal break-all text-[14px]">
           {name}
         </code>
       ))}
@@ -53,7 +56,7 @@ function Flags(props: { command: CliCommand }) {
       {flags.map((flag) => (
         <li key={flag.flag}>
           <code className="code whitespace-normal break-words">{flag.flag}</code>
-          <span className="block text-[13px] leading-5 text-fg-dim">
+          <span className="block text-[14px] leading-[21px] text-fg-dim">
             <Rich text={flag.what} />
             {flag.default && (
               <>
@@ -101,7 +104,7 @@ export function Cli(props: { words: readonly string[] }) {
             columns={[{ label: "File", className: "md:w-40" }, { label: "Platform", className: "md:w-44" }, { label: "What it is" }]}
             rows={binaries.map((b) => ({
               id: b.id,
-              cells: [<code className="code text-[13px]">{b.file}</code>, <Tag>{b.platform}</Tag>, <Rich text={b.what} />],
+              cells: [<code className="code text-[14px]">{b.file}</code>, <Tag>{b.platform}</Tag>, <Rich text={b.what} />],
             }))}
           />
         </Sub>
@@ -111,7 +114,7 @@ export function Cli(props: { words: readonly string[] }) {
           {order.length > 0 && (
             <>
               <Steps items={order.map(({ text, n }) => ({ n, id: `cli-config-${n}`, children: <p><Rich text={text} /></p> }))} />
-              <p className="text-[14px] leading-6 text-fg-dim">
+              <p className="text-[15px] leading-6 text-fg">
                 <Rich text={CONFIG_NOTE} />
               </p>
             </>
@@ -139,7 +142,7 @@ export function Cli(props: { words: readonly string[] }) {
                     <Rich text={command.what} />
                   </p>
                   <div>
-                    <span className="mb-1 block font-sans text-2xs font-medium uppercase tracking-[0.1em] text-fg-faint">Example</span>
+                    <span className="mb-1 block font-sans text-2xs font-medium text-fg-faint">Example</span>
                     <Example text={command.example} />
                   </div>
                 </div>,

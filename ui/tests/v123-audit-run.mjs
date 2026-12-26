@@ -109,6 +109,7 @@ export class Tour {
     this.alone = options.alone ?? null; // a panel kind alone on the screen
     this.query = options.query ?? ""; // more of the address (a pop-out)
     this.ready = options.ready ?? null; // what the page must be (instead of the main tabs / the workspace)
+    this.desk = options.desk ?? null; // "modes": the new desk of v1.3 (one bar, three modes); null: the classic desk of v1.2.3
     this.hook = options.hook ?? null; // { mangle: source of a function of a core message | null }: the sandbox hook (states)
     // "full": every size at every ratio (the four workspaces); "core": every size at DPR 1, the two usual sizes at 1.5 and 2; "dpr1": every size at DPR 1
     this.ownSize = options.ownSize ?? null; // the size the desk opens this window at (src/popout.ts): used by --own-sizes
@@ -462,6 +463,19 @@ const MANGLES = {
 const FETCH_FAIL = `(path, init, real) => Promise.resolve({ status: 500, json: () => Promise.resolve({ ok: false, error: "the engine did not answer this request" }) })`;
 const FETCH_SLOW = `(path, init, real) => new Promise((resolve) => setTimeout(() => resolve(real(path, init)), 60000))`;
 
+// v1.3, the tours of the new desk: an element by its selector, waited for, then clicked; and the two waits a step ends with
+Context.prototype.appears = function (selector) {
+  return this.page.waitFor((s) => document.querySelector(s) !== null, { args: [selector], what: `${selector} on screen`, timeout: 8000 });
+};
+Context.prototype.gone = function (selector) {
+  return this.page.waitFor((s) => document.querySelector(s) === null, { args: [selector], what: `${selector} gone`, timeout: 8000 });
+};
+Context.prototype.click = async function (selector) {
+  await this.appears(selector);
+  await this.page.click((s) => document.querySelector(s), selector);
+  await this.desk.frame();
+};
+
 Context.prototype.dismissHints = async function () {
   await this.page.evaluate(gotItHints).catch(() => {});
   await this.desk.frame();
@@ -740,7 +754,7 @@ function buildMoreTours() {
       await c.dialog("palette", { open: async () => { await c.desk.palette(""); }, scope: "[data-overlay]", modal: true });
       await c.dialog("help-hotkeys", { mark: 'header [aria-label="Help and hotkeys"]', open: async () => { await c.click('header [aria-label="Help and hotkeys"]'); await c.appears("[data-hotkey-help]"); }, scope: "[data-hotkey-help]" });
       await c.dialog("demo-lock-live", { mark: 'header [aria-label="Execution mode"] button:nth-child(2)', open: async () => { await c.page.click(() => document.querySelectorAll('header [aria-label="Execution mode"] button')[1]); await c.appears("[data-demo-lock]"); }, scope: "[data-demo-lock]" });
-      await c.dialog("demo-lock-wallet", { mark: "[data-hdr-account]", open: async () => { await c.click("[data-hdr-account]"); await c.page.waitFor(() => document.querySelector("[data-demo-lock], [data-connect-wizard], [role=menu], [role=dialog]") !== null, { what: "what Connect Wallet opens" }); }, scope: "[data-demo-lock], [data-connect-wizard], [role=menu]", optional: true });
+      await c.dialog("demo-lock-wallet", { mark: "[data-hdr-account]", open: async () => { await c.click("[data-hdr-account]"); await c.page.waitFor(() => document.querySelector("[data-demo-lock], [data-connect-wizard], [role=menu], [role=dialog]") !== null, { what: "what Connect wallet opens" }); }, scope: "[data-demo-lock], [data-connect-wizard], [role=menu]", optional: true });
       await c.step("flatten-armed", async () => {
         await c.desk.press("^Flatten all", "header");
         await c.page.waitFor(() => [...document.querySelectorAll("header button")].some((b) => /^confirm flatten\?$/i.test(b.textContent.trim())), { what: "FLATTEN ALL armed", timeout: 5000 });
@@ -892,7 +906,7 @@ function buildMoreTours() {
       for (const name of ["book", "dom", "tape", "xray", "markets"]) await c.step(`left-${name}`, () => view(name));
       await c.step("markets-no-match", async () => {
         await view("markets");
-        await c.desk.typeInto('input[placeholder="Search market..."]', "zzzxx");
+        await c.desk.typeInto('input[placeholder="Search market"]', "zzzxx");
         await c.appears("[data-market-list] [data-empty-state]");
       });
       await c.step("xray-dossier", async () => {
@@ -1007,6 +1021,143 @@ function buildMoreTours() {
       for (const id of ["analytics", "desks", "alerts", "rules"]) await c.step(`bottom-${id}-loading`, () => c.bottomTab(id), { optional: true });
       await c.step("setup-loading", () => c.openSetup(), { probe: { scope: "[data-setup]", kill: false } });
       await c.closeAny();
+    }),
+  );
+
+  // v1.3: the new desk (`--slice desk`, and part of `full`): TRADING on its four layouts, empty and with positions, the ticket's states, the
+  // book's signals, the menus of the bar, REVIEW and AUTOMATION page by page, the drawers, the focus mode, the palette's confirmation, the first start
+  const fkey = (c, n) => c.desk.chord(`F${n}`, `F${n}`, 0, 111 + n);
+  const alt = (c, letter) => c.desk.chord(letter, `Key${letter.toUpperCase()}`, 1, letter.toUpperCase().charCodeAt(0));
+  const deskLayout = async (c, id) => {
+    await c.click("[data-desk-layout-menu]");
+    await c.appears('[data-desk-menu="layout"]');
+    await c.click(`[data-desk-layout-item="${id}"]`);
+    await c.page.waitFor((name) => document.querySelector("[data-desk-layout-menu]")?.dataset.deskLayout === name, { args: [id], what: `the ${id} layout`, timeout: 8000 });
+    await c.desk.run(6);
+  };
+  const DESK = { desk: "modes", slices: ["desk", "full"], matrix: "dpr1" };
+  tours.push(
+    new Tour("desk-trading", { ...DESK, labs: false }, async (c) => {
+      await c.step("trading-empty");
+      for (const id of ["clean", "scalper", "orderflow"]) await c.step(`${id}-empty`, () => deskLayout(c, id));
+      await c.trade();
+      for (const id of ["standard", "clean", "scalper", "orderflow"]) await c.step(`${id}-positions`, () => deskLayout(c, id));
+      await deskLayout(c, "standard");
+      for (const tab of ["orders", "log", "positions"]) await c.step(`strip-${tab}`, () => c.click(`[data-bottom-panel] [data-tab="${tab}"]`));
+    }),
+  );
+  tours.push(
+    new Tour("desk-ticket", { ...DESK, labs: false }, async (c) => {
+      await c.step("maker");
+      await c.step("sell", () => c.page.click(() => [...document.querySelectorAll("[data-ticket-side] button")][1]));
+      await c.step("taker", () => c.click('[data-ticket-method-option="taker"]'));
+      await c.step("stop-on", () => c.click("[data-ticket-stop] [role=switch]"));
+      await c.step("size-pct", () => c.click("[data-size-unit-switch]"));
+      await c.click("[data-size-unit-switch]");
+      await c.click("[data-ticket-stop] [role=switch]");
+      await c.step("more-menu", async () => {
+        await c.click('[data-ticket-method-option="more"]');
+        await c.appears("[data-ticket-more-menu]");
+      });
+      await c.step("advanced", async () => {
+        await c.click("[data-ticket-advanced-item]");
+        await c.appears("[data-ticket-advanced]");
+      });
+      await c.click("[data-ticket-advanced-hide]");
+      for (const algo of ["ladder", "twap", "iceberg", "entry"]) {
+        await c.step(`algo-${algo}`, async () => {
+          await c.click('[data-ticket-method-option="more"]');
+          await c.appears("[data-ticket-more-menu]");
+          await c.click(`[data-ticket-algo="${algo}"]`);
+          await c.page.waitFor((id) => document.querySelector("[data-ticket-lean]")?.dataset.ticket === id, { args: [algo], what: `the ${algo} form`, timeout: 8000 });
+          await c.desk.run(4);
+        });
+      }
+      await c.click('[data-ticket-method-option="maker"]');
+      await c.step("book-signals", () => c.click("[data-book-signals-switch]"));
+      await c.step("book-dom", () => c.desk.press("^DOM$", "[data-dom-views]"));
+    }),
+  );
+  tours.push(
+    new Tour("desk-bar", { ...DESK, labs: false }, async (c) => {
+      await c.step("menu-layout", async () => {
+        await c.click("[data-desk-layout-menu]");
+        await c.appears('[data-desk-menu="layout"]');
+      });
+      await c.press("Escape");
+      await c.step("menu-more", async () => {
+        await c.click("[data-desk-more]");
+        await c.appears('[data-desk-menu="more"]');
+      });
+      await c.press("Escape");
+      await c.step("menu-mode", async () => {
+        await c.click("[data-mode-chip]");
+        await c.appears("[data-mode-option]");
+      });
+      await c.press("Escape");
+      // v1.3.1: there is no arranging mode; the Panels menu is what lists the panels
+      await c.step("menu-panels", async () => {
+        await c.click("[data-desk-panels-menu]");
+        await c.appears('[data-desk-menu="panels"]');
+      });
+      await c.press("Escape");
+      await c.step("compact", async () => {
+        await c.click("[data-desk-layout-menu]");
+        await c.appears('[data-desk-menu="layout"]');
+        await c.click('[data-desk-density="compact"]');
+        await c.desk.run(2);
+      });
+      await c.step("focus", async () => {
+        await fkey(c, 9);
+        await c.appears("[data-desk-focus-view]");
+      });
+      await c.press("Escape");
+      await c.step("palette-confirm", async () => {
+        await c.desk.palette("Buy Market");
+        await c.appears('[data-overlay] [data-command="order:market:buy"]');
+        await c.press("Enter");
+        await c.appears("[data-palette-confirm-rows]");
+      }, { probe: { kill: false } });
+      await c.press("Escape");
+      await c.press("Escape");
+    }),
+  );
+  tours.push(
+    new Tour("desk-review", { ...DESK, labs: true }, async (c) => {
+      await fkey(c, 3);
+      await c.appears("[data-desk-review]");
+      for (const page of ["cost", "journal", "analytics", "replay"]) await c.step(`${page}-empty`, () => c.click(`[data-desk-page="${page}"]`).then(() => c.desk.run(4)));
+      await c.trade();
+      for (const page of ["cost", "journal", "analytics"]) await c.step(`${page}-filled`, () => c.click(`[data-desk-page="${page}"]`).then(() => c.desk.run(4)));
+    }),
+  );
+  for (const labs of [true, false]) {
+    tours.push(
+      new Tour(`desk-automation${labs ? "" : "-nolabs"}`, { ...DESK, labs }, async (c) => {
+        await fkey(c, 4);
+        await c.appears("[data-desk-automation]");
+        for (const page of ["rules", "script", "agent", "basket"]) await c.step(page, () => c.click(`[data-desk-page="${page}"]`).then(() => c.desk.run(4)));
+      }),
+    );
+  }
+  tours.push(
+    new Tour("desk-drawers", { ...DESK, labs: true }, async (c) => {
+      await c.trade();
+      for (const [letter, id] of [["m", "markets"], ["x", "xray"], ["w", "dossier"], ["t", "top"], ["u", "pulse"], ["n", "news"]]) {
+        await c.step(id, async () => {
+          await alt(c, letter);
+          await c.page.waitFor((name) => document.querySelector("[data-desk-drawer]")?.dataset.deskDrawer === name, { args: [id], what: `the ${id} drawer`, timeout: 8000 });
+          await c.desk.run(6);
+        });
+      }
+      await c.press("Escape");
+    }),
+  );
+  tours.push(
+    new Tour("desk-first", { ...DESK, labs: false, firstRun: true }, async (c) => {
+      await c.step("questions", () => c.appears("[data-first-questions]"), { probe: { scope: "[data-first-questions]", kill: false } });
+      await c.press("Escape");
+      await c.step("after-skip", () => c.gone("[data-first-questions]"));
     }),
   );
   return tours;
@@ -1131,7 +1282,7 @@ async function runJob(desk, tour, size, dpr, sink, theme = null) {
 async function openAndRun(desk, tour, c, size, dpr, theme) {
   const base = tour.alone ? aloneWorkspace(tour.alone) : tour.workspace ? workspacePrefs(tour.workspace, size[1]) : {};
   const stored = config.pinClock ? withChartHintSeen(base) : base;
-  await desk.open({ width: size[0], height: size[1], labs: tour.labs, workspace: Boolean(tour.alone || tour.workspace), prefs: stored, firstRun: tour.firstRun, scale: dpr, query: tour.query, ready: tour.ready });
+  await desk.open({ width: size[0], height: size[1], labs: tour.labs, workspace: Boolean(tour.alone || tour.workspace), prefs: stored, firstRun: tour.firstRun, scale: dpr, query: tour.query, ready: tour.ready, desk: tour.desk });
   await c.gotIt();
   if (tour.workspace || tour.alone) await desk.run(8);
   await desk.page.evaluate((css) => {

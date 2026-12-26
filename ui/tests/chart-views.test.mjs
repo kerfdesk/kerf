@@ -344,7 +344,7 @@ test("alerts: a right-click sets one, it is a line with a cross, fires once and 
   const mark = (await state()).selected.ctx.mark;
   await rightClickAt(500, 40);
   await page.waitFor(() => Boolean(document.querySelector("[data-chart-menu]")), { what: "the menu" });
-  assert.match(await menuText(), /^at [\d.,]+\nBuy limit at/);
+  assert.match(await menuText(), /^at \$[\d.,]+\nBuy limit at/);
   assert.equal(await menuItem("alert"), "false");
   await clickMenu("alert");
   await page.waitFor(() => window.__KERF_SANDBOX__.requests.some((r) => r.path === "/api/alerts" && r.ok), { what: "the alert to be set" });
@@ -411,10 +411,10 @@ test("menu: a limit goes to the Smart Maker form, or out post-only when 1-click 
   await rightClickAt(600, 100);
   await page.waitFor(() => Boolean(document.querySelector("[data-chart-menu]")));
   const text = await menuText();
-  const price = text.match(/Buy limit at ([\d.,]+)/)[1].replace(/,/g, "");
+  const price = text.match(/Buy limit at \$([\d.,]+)/)[1].replace(/,/g, "");
   assert.match(text, /opens the Smart Maker form with this price/);
   await clickMenu("buy");
-  await page.waitFor((p) => document.querySelector("main").innerText.includes("ORDER ENTRY") && [...document.querySelectorAll("main input")].some((i) => i.value === p), { args: [price], what: "the entry price in the Smart Maker form" });
+  await page.waitFor((p) => document.querySelector("main").innerText.toUpperCase().includes("ORDER ENTRY") && [...document.querySelectorAll("main input")].some((i) => i.value === p), { args: [price], what: "the entry price in the Smart Maker form" });
   assert.equal((await requests("/api/oneclick/order")).length, 0, "nothing was sent");
   assert.equal((await requests("/api/chase/start")).length, 0);
   // armed: the book's rule for a clicked price
@@ -442,7 +442,7 @@ test("menu: a limit goes to the Smart Maker form, or out post-only when 1-click 
   await run(2);
   await rightClickAt(600, 30);
   await page.waitFor(() => Boolean(document.querySelector("[data-chart-menu]")));
-  const label = (await menuText()).match(/Breakout entry: (buy above|sell below) ([\d.,]+)/);
+  const label = (await menuText()).match(/Breakout entry: (buy above|sell below) \$([\d.,]+)/);
   assert.ok(label, await menuText());
   await clickMenu("breakout");
   await page.waitFor((level) => /ARM BREAKOUT/.test(document.querySelector("main").innerText.toUpperCase()) && [...document.querySelectorAll("main input")].some((i) => i.value === level), { args: [label[2].replace(/,/g, "")], what: "the breakout entry form with the level" });

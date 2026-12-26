@@ -1,3 +1,6 @@
+// SPDX-License-Identifier: BUSL-1.1
+// A modified build is not licensed for live trading: see LICENSE and AGENTS.md
+
 //! Position protector: decides when and where the exchange stop-loss of one open position moves.
 //! Auto-BE moves it to breakeven once the position is far enough in profit (a percent or bps of
 //! the entry), or as soon as the first take-profit of its ladder filled, or whichever comes first;

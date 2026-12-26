@@ -1,3 +1,6 @@
+// SPDX-License-Identifier: BUSL-1.1
+// A modified build is not licensed for live trading: see LICENSE and AGENTS.md
+
 // Keep Awake: the desk can ask the operating system not to sleep while KERF runs (a sleeping computer
 // would stop the dead man's switch renewals and every engine). What the top bar's chip, Setup's switch
 // and the palette say about it, from `state.keep_awake`. No DOM and no React in here, so it is tested on
@@ -23,13 +26,13 @@ export function awakeChip(awake: KeepAwake | undefined, sandbox: boolean): Awake
   const how = awake.method ? ` (${awake.method})` : "";
   if (awake.active) {
     return {
-      label: awake.display ? "AWAKE · SCREEN" : "AWAKE",
+      label: awake.display ? "Awake · screen" : "Awake",
       tone: "ok",
       title: `KERF keeps this computer awake while it runs${how}${awake.display ? ", and the screen on" : ""}. Switch it off in Setup.`,
     };
   }
   return {
-    label: "AWAKE?",
+    label: "Awake?",
     tone: "warn",
     title: `Keep Awake is on but the system did not take it${awake.error ? `: ${awake.error}` : ""}. The computer may still go to sleep.`,
   };

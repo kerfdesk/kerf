@@ -1,3 +1,6 @@
+// SPDX-License-Identifier: BUSL-1.1
+// A modified build is not licensed for live trading: see LICENSE and AGENTS.md
+
 //! A desk among several (one per account, all in one process) and its part in copy trading.
 //!
 //! * [`Core::desk_summary`]: what the list of running desks shows for this one (account, mode,
@@ -7,8 +10,8 @@
 //!   `startPosition` in live mode, the desk's ledger of its paper fills otherwise. The copier
 //!   mirrors fills, never positions read later, so a follower is never sent the same move twice.
 //! * Following: [`Core::copy_order`] places a copier's order on this desk's account. The part
-//!   that closes the leader's position only reduces the follower's (reduce-only, never more than
-//!   it holds); the part that opens is clipped to the follower's own limits (largest order,
+//!   that closes the leader's position only reduces the follower's (reduce-only: the same part of
+//!   what the copy opened there, see `core_copy_held.rs`, never more than the account holds); the part that opens is clipped to the follower's own limits (largest order,
 //!   largest position) and refused under the exchange's $10 minimum. Both are IOC orders within a
 //!   slippage cap of the touch, through the same guards as any order of the desk. The same plan
 //!   can be asked for without sending anything ([`Core::copy_preview`]): the page's preview shows
@@ -19,6 +22,11 @@
 //!   that a desk that is flattening takes no copied order.
 
 use super::*;
+
+#[path = "core_copy_held.rs"]
+mod held;
+pub(super) use held::AwayFill;
+pub use held::FollowOrder;
 
 /// The size of the broadcast of a leader's fills: a copier that falls this far behind is told
 /// how many it missed.
@@ -81,24 +89,33 @@ pub const OPEN_UNDER_MIN: &str = "is under the $10 minimum";
 pub const MAX_COPY_SLIPPAGE_BPS: f64 = 500.0;
 
 const DAY_MS: u64 = 86_400_000;
+/// The days with fills whose results are kept after they ended: who counts over midnight (a
+/// follower's loss limit) may have read nothing between the last fill of a day and its end.
+const CLOSED_DAYS: usize = 31;
 
 /// What this account has realized (after fees) since the UTC day began, from the fills the desk
 /// has seen: its own session's, counted as they come, and the journal's rows from before the
 /// session started, read once off the trading thread. The unrealized part is read from the
-/// positions when the figure is asked for.
+/// positions when the figure is asked for. A day that ended keeps its result.
 #[derive(Debug, Default)]
 pub struct DayLedger {
     /// days since the epoch the figures belong to
     day: u64,
-    realized_usd: f64,
-    fills: u32,
-    /// the fills counted today, by (trade id, exchange time): a fill that reaches the desk twice
-    /// (the exchange replays the account's recent fills when the desk connects, and the journal
-    /// has them too) is counted once
-    counted: HashSet<(u64, u64)>,
+    /// today's result and the ended days', each fill in the day it was made
+    days: BTreeMap<u64, DayResult>,
     /// the position each recent fill started from, by trade id (the preview's example)
     starts: VecDeque<(u64, f64)>,
     backfill: Backfill,
+}
+
+#[derive(Debug, Default)]
+struct DayResult {
+    realized_usd: f64,
+    fills: u32,
+    /// the fills counted, by (trade id, exchange time): a fill that reaches the desk twice (the
+    /// exchange replays the account's recent fills when the desk connects, and the journal has
+    /// them too) is counted once
+    counted: HashSet<(u64, u64)>,
 }
 
 #[derive(Debug, Default, Clone, Copy, PartialEq, Eq)]
@@ -113,23 +130,21 @@ enum Backfill {
 }
 
 impl DayLedger {
-    fn roll_to(&mut self, day: u64) {
-        if day > self.day {
-            self.day = day;
-            self.realized_usd = 0.0;
-            self.fills = 0;
-            self.counted.clear();
-        }
-    }
-
     /// A fill (trade `tid`) at `t_ms` that realized `net_usd` (fees taken off). A fill of an
-    /// earlier day than the one counted is not today's, and a fill is counted once.
+    /// earlier day is that day's, not today's, and a fill is counted once.
     pub fn add(&mut self, tid: u64, t_ms: u64, net_usd: f64) {
         let day = t_ms / DAY_MS;
-        self.roll_to(day);
-        if day == self.day && net_usd.is_finite() && self.counted.insert((tid, t_ms)) {
-            self.realized_usd += net_usd;
-            self.fills += 1;
+        self.day = self.day.max(day);
+        if !net_usd.is_finite() {
+            return;
+        }
+        let of_day = self.days.entry(day).or_default();
+        if of_day.counted.insert((tid, t_ms)) {
+            of_day.realized_usd += net_usd;
+            of_day.fills += 1;
+        }
+        while self.days.len() > CLOSED_DAYS + 1 {
+            self.days.pop_first();
         }
     }
 
@@ -157,8 +172,23 @@ impl DayLedger {
 
     /// The figure as of `now` (a day that ended is counted from zero).
     pub fn view(&mut self, now: u64) -> (f64, u32) {
-        self.roll_to(now / DAY_MS);
-        (self.realized_usd, self.fills)
+        self.day = self.day.max(now / DAY_MS);
+        self.days
+            .get(&self.day)
+            .map_or((0.0, 0), |of_day| (of_day.realized_usd, of_day.fills))
+    }
+
+    /// The start, in ms, of the day [`DayLedger::view`] counted.
+    fn counted_from(&self) -> u64 {
+        self.day * DAY_MS
+    }
+
+    /// The days that ended and had fills: when each began and what it realized.
+    fn closed(&self) -> Vec<(u64, f64)> {
+        self.days
+            .range(..self.day)
+            .map(|(day, of_day)| (day * DAY_MS, of_day.realized_usd))
+            .collect()
     }
 
     /// Whether the journal's rows from before the session are in.
@@ -173,15 +203,15 @@ pub fn fill_net(realized: Option<f64>, fee: Option<f64>) -> f64 {
     realized.filter(|r| r.is_finite()).unwrap_or(0.0) - fee.filter(|f| f.is_finite()).unwrap_or(0.0)
 }
 
-/// The rows of a journal that count towards today's figure: from the start of the UTC day that
-/// `now` is in, and from before `session_ms` (what the session saw is counted as it comes; the
+/// The rows of a journal that count towards the days' figures: of the UTC day that `now` is in and
+/// of the [`CLOSED_DAYS`] before it, and from before `session_ms` (what the session saw is counted as it comes; the
 /// exchange's replay of recent fills when the desk connects is the same fills, counted once).
 pub fn journal_rows(
     fills: impl IntoIterator<Item = (u64, u64, Option<f64>, Option<f64>)>,
     now: u64,
     session_ms: u64,
 ) -> Vec<(u64, u64, f64)> {
-    let start = DayLedger::day_start(now);
+    let start = DayLedger::day_start(now).saturating_sub(CLOSED_DAYS as u64 * DAY_MS);
     fills
         .into_iter()
         .filter(|(_, t_ms, _, _)| *t_ms >= start && *t_ms < session_ms)
@@ -200,13 +230,18 @@ struct CopyPlan {
     /// the closing size that is not sent now and is owed (see [`CopyBook`]): the desk has not
     /// seen yet what its own orders left of the position
     owed: Decimal,
+    /// the closing size that is under $10 and waits for the next close of the leader
+    small: Decimal,
+    /// the closing size before any cut
+    wanted: Decimal,
 }
 
-/// A copied order waits this long for the exchange's answer before the desk stops counting it as
-/// on its way (the REST call gives up sooner).
+/// A copied order with no answer after this long is in doubt, as one whose answer was lost (the
+/// REST call gives up sooner).
 const COPY_ANSWER_MS: u64 = 15_000;
-/// After the answer, the fills of a copied order are waited for on the stream this long: past
-/// it the snapshot alone says what the account holds, as before.
+/// After the answer, the fills of a copied order are waited for on the stream this long. It keeps
+/// its room for as long as nothing shows it - a fill on the stream, or a state of the account
+/// asked for after the answer - and past this wait nothing more opens on its market until then.
 const COPY_SETTLE_MS: u64 = 3_000;
 /// A close that could not be sent is tried again this often...
 const COPY_OWED_RETRY_MS: u64 = 200;
@@ -217,14 +252,21 @@ pub(super) const COPY_OWED_MS: u64 = 60_000;
 /// up with the fill (the stamp is then the time of the answer, not of what it holds). A state
 /// that agrees with the fill, or a later one, replaces the stream's position at once.
 const COPY_STATE_GRACE_MS: u64 = 2_000;
-/// While a close is owed the account is read this often (every 5 s otherwise): the snapshot is
-/// what tells a desk that saw none of its own fills where it stands. The extra read is held back
-/// while the exchange is pushing back (HTTP 429 to anything this desk sent, the rate guard's
+/// ...unless it shows the position as it was before the fills: that is what a node that is behind shows, however long.
+/// It is not believed for this long.
+const COPY_BEHIND_MS: u64 = 60_000;
+/// How many of those positions are remembered for a market.
+const MAX_PASSED: usize = 64;
+/// While a close is owed, or a copied order has not settled, the account is read this often (every
+/// 5 s otherwise): the snapshot is what tells a desk that saw none of its own fills where it
+/// stands. The extra read is held back while the exchange is pushing back (HTTP 429 to anything this desk sent, the rate guard's
 /// backoff) and while the IP address's minute is heavy: it waits, the debt does not.
 const COPY_OWED_READ_MS: u64 = 1_000;
 /// A close the exchange refused with HTTP 429 (or the rate guard refused locally) is sent again
 /// no sooner than this; the rate guard spaces the tries further while it pushes back.
 const COPY_REFUSED_RETRY_MS: u64 = 1_000;
+/// A close the market did not take in full is sent again after this, by the try.
+const COPY_SHORT_RETRY_MS: [u64; 4] = [500, 2_000, 5_000, 10_000];
 /// After a 429 the extra account read pauses this long, doubling with each further 429 up to
 /// `COPY_READ_PAUSE_MAX_MS`; thirty quiet seconds start it over.
 const COPY_READ_PAUSE_MS: u64 = 1_000;
@@ -258,6 +300,8 @@ pub(super) struct CopyBook {
     unsettled: HashMap<u64, UnsettledCopy>,
     /// market -> the closing size still to send
     owed: HashMap<String, OwedClose>,
+    /// what copying holds open on each market, beside the person's own
+    held: held::HeldBook,
     /// when the owed closes were last looked at
     checked_ms: u64,
     /// when the account was last asked for on their behalf
@@ -273,6 +317,11 @@ pub(super) struct CopyBook {
 }
 
 impl CopyBook {
+    /// Whether a close or a copied order waits for what the account shows.
+    pub(super) fn awaits_a_look(&self) -> bool {
+        !self.owed.is_empty() || !self.unsettled.is_empty()
+    }
+
     /// How long a close may stay owed.
     fn owed_ms(&self) -> u64 {
         #[cfg(test)]
@@ -293,9 +342,13 @@ struct CopyWhy {
     source: String,
     since_ms: u64,
     refusals: u32,
+    /// the leader it copies (`None`: a strategy's order, which goes the same way)
+    leader: Option<String>,
+    /// how many times the market did not take all of this close
+    shorts: u32,
 }
 
-#[derive(Debug, Clone, Copy)]
+#[derive(Debug, Clone)]
 struct StreamFill {
     /// the exchange's time of the fill
     fill_ms: u64,
@@ -305,6 +358,8 @@ struct StreamFill {
     /// the same millisecond came in an order that cannot be told)
     start: Option<Decimal>,
     after: Option<Decimal>,
+    /// the positions this fill and the ones before it started from, since a state last held them
+    passed: Vec<Decimal>,
 }
 
 /// How the newest fill of the stream stands to the state the desk's positions come from.
@@ -328,11 +383,14 @@ impl StreamFill {
             Some((Some(state_ms), _)) => (state_ms, self.fill_ms),
             Some((None, requested_ms)) => (requested_ms, self.seen_ms),
         };
+        let grace = if self.passed.contains(&snapshot) {
+            COPY_BEHIND_MS
+        } else {
+            COPY_STATE_GRACE_MS
+        };
         if state_at <= fill_at {
             StreamStanding::Newer
-        } else if self.after.is_some_and(|after| after != snapshot)
-            && state_at < fill_at + COPY_STATE_GRACE_MS
-        {
+        } else if self.after.is_some_and(|after| after != snapshot) && state_at < fill_at + grace {
             StreamStanding::Disputed
         } else {
             StreamStanding::Held
@@ -353,6 +411,12 @@ struct UnsettledCopy {
     answered: Option<(Option<Decimal>, u64)>,
     /// what the stream has shown of it
     seen: Decimal,
+    /// the fills that were
+    tids: Vec<u64>,
+    /// the position the desk reckoned with when it was sent, the copies on their way counted
+    before: Decimal,
+    /// its fills are being read
+    reading: bool,
     why: CopyWhy,
 }
 
@@ -365,6 +429,15 @@ impl UnsettledCopy {
             _ => self.sz,
         };
         (filled - self.seen).max(Decimal::ZERO)
+    }
+
+    /// Does this position show what the exchange said it filled? (When it does not, its fills will.)
+    fn shown_by(&self, position: Decimal) -> bool {
+        match self.answered {
+            Some((Some(filled), _)) if self.is_buy => position >= self.before + filled,
+            Some((Some(filled), _)) => position <= self.before - filled,
+            _ => false,
+        }
     }
 }
 
@@ -380,6 +453,10 @@ struct OwedClose {
     refused: Option<(String, u32)>,
     /// not sent before this (a refused close waits a moment before it is tried again)
     not_before_ms: u64,
+    /// the leader whose close this is (see [`CopyWhy::leader`]), and the tries the market did not
+    /// take in full
+    leader: Option<String>,
+    shorts: u32,
 }
 
 /// The words of a rate-limit refusal in an answer: the exchange's HTTP 429 or the rate guard's own
@@ -411,7 +488,13 @@ impl Core {
             .positions_view()
             .into_iter()
             .filter(|p| p.szi.parse::<f64>().is_ok_and(|s| s != 0.0))
-            .map(|p| json!({ "coin": p.coin, "szi": p.szi, "upnl": p.upnl }))
+            .map(|p| {
+                let (copied, from) = self.copied_from(&p.coin).unzip();
+                json!({
+                    "coin": p.coin, "szi": p.szi, "upnl": p.upnl,
+                    "copied": px::wire(copied.unwrap_or_default()), "copied_from": from,
+                })
+            })
             .collect();
         let upnl: f64 = positions
             .iter()
@@ -435,6 +518,8 @@ impl Core {
             // the exchange's word that the agent is approved for it (the group's arming reads it)
             "agent": self.agent.as_ref().map(|a| a.address().to_hex()),
             "agent_approved": self.agent_approved,
+            // the trades made while KERF was closed are still being read: what is the copy's is not known yet
+            "copies_unread": self.copied_waits(),
             "live_blockers": self.live_blockers_now(),
             "role": accounts_desk::role_view(self.account_role),
             // the builder fee of this account's own VIP tier: what its copied orders carry
@@ -501,7 +586,12 @@ impl Core {
     /// What the order of a copier comes to on this account: the closing part is only what is held
     /// against the order's side, the opening part is cut to the account's own limits and dropped
     /// under the exchange's minimum. Nothing is sent and nothing changes here.
-    fn plan_copy(&self, p: &CopyOrderParams) -> Result<CopyPlan, String> {
+    /// `follow`: the leader copied and the part of its position it closed.
+    fn plan_follow(
+        &self,
+        p: &CopyOrderParams,
+        follow: Option<(&str, f64)>,
+    ) -> Result<CopyPlan, String> {
         let market = self
             .universe
             .get(&p.coin)
@@ -512,7 +602,8 @@ impl Core {
             return Err(format!("{name}: spot fills are not copied"));
         }
         let finite = |v: f64| v.is_finite() && v >= 0.0;
-        if !finite(p.reduce_sz) || !finite(p.open_sz) || p.reduce_sz + p.open_sz <= 0.0 {
+        let closes = follow.map_or(p.reduce_sz, |(_, part)| part) > 0.0;
+        if !finite(p.reduce_sz) || !finite(p.open_sz) || !(closes || p.open_sz > 0.0) {
             return Err(format!("{name}: nothing to copy"));
         }
         if !(1.0..=MAX_COPY_SLIPPAGE_BPS).contains(&p.slippage_bps) {
@@ -525,14 +616,27 @@ impl Core {
             .ok_or_else(|| format!("{name}: no price yet"))?;
         // the position as far as the desk knows it, and whether that is settled (`CopyBook`)
         let (position, settled) = self.copy_view(&p.coin);
+        // paper positions are exact: only a copied order waits for the fills of the one before
+        let settled = settled || (follow.is_none() && self.exec_mode == ExecMode::Paper);
         let mut skipped: Vec<String> = Vec::new();
         // the closing part: only what the follower holds against the order's side, less what its
         // closes already on their way are about to take off
         let held_against = self.copy_closable(&p.coin, p.is_buy, position);
-        let wanted = px::round_sz(px::from_f64(p.reduce_sz), sz_decimals);
+        let wanted = match follow {
+            Some((leader, part)) => {
+                let closable = settled.then_some(held_against);
+                self.copied_part(&p.coin, p.is_buy, leader, part, closable, sz_decimals)
+            }
+            None => px::round_sz(px::from_f64(p.reduce_sz), sz_decimals),
+        };
         let mut reduce = wanted.min(held_against);
-        if p.reduce_sz > 0.0 && held_against.is_zero() && settled {
+        let mut small = Decimal::ZERO;
+        if closes && held_against.is_zero() && settled {
             skipped.push("nothing to reduce: the follower holds no position on that side".into());
+        } else if closes && wanted.is_zero() && settled {
+            skipped.push(
+                "nothing to reduce: what this account holds here was not opened by the copy".into(),
+            );
         }
         // a reduce-only order under $10 is fine when it closes the whole position
         if !reduce.is_zero()
@@ -545,6 +649,7 @@ impl Core {
                     px::wire(reduce),
                     to_f64(reduce) * mid
                 ));
+                small = reduce;
             }
             reduce = Decimal::ZERO;
         }
@@ -567,10 +672,33 @@ impl Core {
             skipped.push("the HIP-3 Guard holds this market: nothing opens".into());
             open = Decimal::ZERO;
         }
+        let against =
+            |(leader, _): (&str, f64)| self.copied_against(&p.coin, leader, p.is_buy, position);
+        if !open.is_zero() && follow.is_some_and(against) {
+            skipped.push(
+                "this account holds a position of its own the other way: the copy does not open against it"
+                    .into(),
+            );
+            open = Decimal::ZERO;
+        }
+        if !open.is_zero() && self.copy_unread(&p.coin, now_ms()) {
+            skipped.push(
+                "an earlier copy here was answered and its fill has not reached this desk: nothing opens on this market until the account is read"
+                    .into(),
+            );
+            open = Decimal::ZERO;
+        }
         if !open.is_zero() {
             if let Some(cap) = p.max_order_usd.filter(|c| c.is_finite() && *c > 0.0) {
-                let room = (cap - to_f64(reduce) * mid).max(0.0);
-                let fits = hl_engines::size_for_usd(room, mid, sz_decimals);
+                // The order is an IOC with a limit beyond the touch: a buy can cost up to that limit, which is above
+                // the mid by half the spread and the slippage allowed. The largest order is what it costs at most.
+                let limit = self.ioc_limit_at(&p.coin, p.is_buy, p.slippage_bps);
+                let at_most = match limit {
+                    Ok(limit) if p.is_buy => to_f64(limit).max(mid),
+                    _ => mid,
+                };
+                let room = (cap - to_f64(reduce) * at_most).max(0.0);
+                let fits = hl_engines::size_for_usd(room, at_most, sz_decimals);
                 if open > fits {
                     skipped.push(format!(
                         "clipped by the largest order of ${cap:.2}: {} instead of {}",
@@ -595,11 +723,22 @@ impl Core {
                 } else {
                     (-signed_after_reduce).max(Decimal::ZERO)
                 };
-                let room_usd = (cap - to_f64(on_side) * mid).max(0.0);
+                // copies that open and are on their way: the position seen has none of them yet
+                // (a paper order is in the position at once)
+                let coming = match self.exec_mode {
+                    ExecMode::Paper => Decimal::ZERO,
+                    ExecMode::Live => self.copy_on_its_way(&p.coin, p.is_buy, false),
+                };
+                let room_usd = (cap - to_f64(on_side + coming) * mid).max(0.0);
                 let room = px::round_sz(px::from_f64(room_usd / mid), sz_decimals);
                 if open > room {
+                    let on_way = if coming.is_zero() {
+                        String::new()
+                    } else {
+                        format!(" ({} more is on its way)", px::wire(coming))
+                    };
                     skipped.push(format!(
-                        "clipped by the largest position of ${cap:.2}: {} instead of {}",
+                        "clipped by the largest position of ${cap:.2}: {} instead of {}{on_way}",
                         px::wire(room),
                         px::wire(open)
                     ));
@@ -623,6 +762,8 @@ impl Core {
             open,
             skipped,
             owed,
+            small,
+            wanted,
         })
     }
 
@@ -633,6 +774,39 @@ impl Core {
     pub(super) fn copy_order(
         &mut self,
         p: &CopyOrderParams,
+        now: u64,
+        close_only: bool,
+    ) -> Result<Value, String> {
+        self.copy_order_of(p, 0, now, close_only)
+    }
+
+    /// A copier's order that closes the leader's part of what the copy holds here.
+    pub(super) fn copy_follow(
+        &mut self,
+        f: &FollowOrder,
+        now: u64,
+        close_only: bool,
+    ) -> Result<Value, String> {
+        self.copied_restore();
+        self.copy_order_with(&f.order, Some((&f.leader, f.part)), 0, now, close_only)
+    }
+
+    /// [`Core::copy_order`] with the part that opens under the id of a stop that follows its fills (0: none).
+    pub(super) fn copy_order_of(
+        &mut self,
+        p: &CopyOrderParams,
+        stop: u32,
+        now: u64,
+        close_only: bool,
+    ) -> Result<Value, String> {
+        self.copy_order_with(p, None, stop, now, close_only)
+    }
+
+    fn copy_order_with(
+        &mut self,
+        p: &CopyOrderParams,
+        follow: Option<(&str, f64)>,
+        stop: u32,
         now: u64,
         close_only: bool,
     ) -> Result<Value, String> {
@@ -651,11 +825,23 @@ impl Core {
             mut open,
             mut skipped,
             owed,
+            small,
             ..
-        } = self.plan_copy(p)?;
+        } = self.plan_follow(p, follow)?;
+        let why = CopyWhy {
+            slippage_bps: p.slippage_bps,
+            source: p.source.clone(),
+            since_ms: now,
+            refusals: 0,
+            leader: follow.map(|(leader, _)| leader.to_string()),
+            shorts: 0,
+        };
+        if follow.is_some_and(|(_, part)| part > 0.0) {
+            self.copied_small(&p.coin, small);
+        }
         // the closing size this desk cannot send yet is kept and sent when its position is settled
         if !owed.is_zero() {
-            self.copy_owe(&p.coin, p.is_buy, owed, p.slippage_bps, &p.source, now);
+            self.copy_owe(&p.coin, p.is_buy, owed, &why, now);
         }
         if close_only && !open.is_zero() {
             skipped.push(format!(
@@ -688,30 +874,39 @@ impl Core {
             .and_then(|()| self.ioc_limit_at(&p.coin, p.is_buy, p.slippage_bps))
         {
             Ok(limit) => limit,
-            Err(why) => {
+            Err(held_back) => {
                 if !reduce.is_zero() {
-                    self.copy_owe(&p.coin, p.is_buy, reduce, p.slippage_bps, &p.source, now);
+                    self.copy_owe(&p.coin, p.is_buy, reduce, &why, now);
                 }
-                return Err(why);
+                return Err(held_back);
             }
         };
         // the part that opens asks the Tilt Guard; the part that reduces never does
         if !open.is_zero() {
-            let size = to_f64(open);
-            self.tilt_gate(&p.coin, p.is_buy, None, Some(size * to_f64(limit)), now)?;
+            let usd = self.market_usd(
+                &p.coin,
+                to_f64(open),
+                Written::limit(p.is_buy, to_f64(limit)),
+            );
+            self.tilt_entry(&p.coin, usd, now)?;
         }
         let mut sent = Vec::new();
-        let why = CopyWhy {
-            slippage_bps: p.slippage_bps,
-            source: p.source.clone(),
-            since_ms: now,
-            refusals: 0,
-        };
         for (sz, reduce_only) in [(reduce, true), (open, false)] {
             if sz.is_zero() {
                 continue;
             }
-            self.copy_place(&p.coin, asset, p.is_buy, limit, sz, reduce_only, now, &why);
+            let stop = if reduce_only { 0 } else { stop };
+            self.copy_place(
+                &p.coin,
+                asset,
+                p.is_buy,
+                limit,
+                sz,
+                reduce_only,
+                stop,
+                now,
+                &why,
+            );
             sent.push(json!({
                 "size": px::wire(sz),
                 "reduce_only": reduce_only,
@@ -754,15 +949,32 @@ impl Core {
         limit: Decimal,
         sz: Decimal,
         reduce_only: bool,
+        stop: u32,
         now: u64,
         why: &CopyWhy,
     ) {
         let req_id = self.next_manual_req();
-        let cloid = make_cloid(0, 9, req_id);
-        if self.exec_mode == ExecMode::Live {
+        let leg = if stop == 0 {
+            9
+        } else {
+            strategy_stop_desk::STRATEGY_LEG
+        };
+        let cloid = make_cloid(stop, leg, req_id);
+        // (a paper order's fills come right after it: they are followed for what copying holds)
+        if self.exec_mode == ExecMode::Live || why.leader.is_some() {
+            let coming: Decimal = self
+                .copy_book
+                .unsettled
+                .values()
+                .filter(|u| u.coin == coin)
+                .map(|u| if u.is_buy { u.pending() } else { -u.pending() })
+                .sum();
+            let before = self.copy_view(coin).0 + coming;
             self.copy_book.unsettled.insert(
                 req_id,
                 UnsettledCopy {
+                    before,
+                    reading: false,
                     coin: coin.to_string(),
                     cloid,
                     is_buy,
@@ -771,6 +983,7 @@ impl Core {
                     sent_ms: now,
                     answered: None,
                     seen: Decimal::ZERO,
+                    tids: Vec::new(),
                     why: why.clone(),
                 },
             );
@@ -789,20 +1002,22 @@ impl Core {
                 cloid,
             },
         );
+        // after it: writing the file must not hold the order back
+        self.copied_save();
     }
 
     /// The signed position on `coin` as far as the desk knows it for a copied order, and whether
     /// that is settled: nothing of the desk's own is on its way there and the account was read.
     /// Paper positions are exact. Live: the snapshot, or the position after the account's newest
     /// fill on the stream while no state taken after that fill is in ([`CopyBook`]).
-    fn copy_view(&self, coin: &str) -> (Decimal, bool) {
+    pub(super) fn copy_view(&self, coin: &str) -> (Decimal, bool) {
         let snapshot = self.position_of(coin);
-        if self.exec_mode == ExecMode::Paper {
-            return (snapshot, true);
-        }
         let book = &self.copy_book;
-        let state = book.states.get(hip3::split_coin(coin).0).copied();
         let on_its_way = book.unsettled.values().any(|u| u.coin == coin);
+        if self.exec_mode == ExecMode::Paper {
+            return (snapshot, !on_its_way);
+        }
+        let state = book.states.get(hip3::split_coin(coin).0).copied();
         let Some(fill) = book.stream.get(coin) else {
             return (snapshot, state.is_some() && !on_its_way);
         };
@@ -823,35 +1038,40 @@ impl Core {
         } else {
             position.max(Decimal::ZERO)
         };
-        let closing: Decimal = self
-            .copy_book
+        let closing = self.copy_on_its_way(coin, is_buy, true);
+        (held_against - closing).max(Decimal::ZERO)
+    }
+
+    /// What the desk's copied orders already sent may still do to the position on `coin` without the desk having seen
+    /// it: those that close (`reduce_only`), or those that open.
+    fn copy_on_its_way(&self, coin: &str, is_buy: bool, reduce_only: bool) -> Decimal {
+        self.copy_book
             .unsettled
             .values()
-            .filter(|u| u.coin == coin && u.reduce_only && u.is_buy == is_buy)
+            .filter(|u| u.coin == coin && u.reduce_only == reduce_only && u.is_buy == is_buy)
             .map(UnsettledCopy::pending)
-            .sum();
-        (held_against - closing).max(Decimal::ZERO)
+            .sum()
+    }
+
+    /// Whether a copied order on `coin` was answered longer than `COPY_SETTLE_MS` ago and nothing
+    /// has shown yet what it did: the position the desk knows may lack it.
+    fn copy_unread(&self, coin: &str, now: u64) -> bool {
+        self.copy_book.unsettled.values().any(|u| {
+            u.coin == coin
+                && u.answered
+                    .is_some_and(|(_, at)| now.saturating_sub(at) >= COPY_SETTLE_MS)
+        })
     }
 
     /// A closing size that could not be sent is owed from now on. What is owed the other way on
     /// the market is taken off first: the leader closed a long and then a short, and the follower
     /// saw neither settle.
-    fn copy_owe(
-        &mut self,
-        coin: &str,
-        is_buy: bool,
-        sz: Decimal,
-        slippage_bps: f64,
-        source: &str,
-        now: u64,
-    ) {
-        let why = CopyWhy {
-            slippage_bps,
-            source: source.to_string(),
-            since_ms: now,
-            refusals: 0,
-        };
-        if !self.owe_into(coin, is_buy, sz, &why, None) {
+    fn copy_owe(&mut self, coin: &str, is_buy: bool, sz: Decimal, why: &CopyWhy, now: u64) {
+        if !self.owe_into(coin, is_buy, sz, why, None) {
+            return;
+        }
+        self.copy_book.checked_ms = 0;
+        if self.exec_mode == ExecMode::Paper {
             return;
         }
         // the account is read at once: the position is what the close waits for (unless the
@@ -860,13 +1080,12 @@ impl Core {
             self.last_account_ms = 0;
         }
         self.copy_book.read_ms = now;
-        self.copy_book.checked_ms = 0;
     }
 
     /// Adds `sz` to what is owed on `coin` (netted as in [`Core::copy_owe`]). `refused`: the
     /// words of the rate-limit refusal that sends a close back, and when: the debt keeps the
     /// deadline of the first try, remembers the refusal and waits a moment before it is sent
-    /// again. `false`: nothing is owed (paper, or no size).
+    /// again. `false`: nothing is owed (no size, or paper and not a copy's).
     fn owe_into(
         &mut self,
         coin: &str,
@@ -875,7 +1094,8 @@ impl Core {
         why: &CopyWhy,
         refused: Option<(&str, u64)>,
     ) -> bool {
-        if self.exec_mode == ExecMode::Paper || sz <= Decimal::ZERO {
+        let paper = self.exec_mode == ExecMode::Paper && why.leader.is_none();
+        if paper || sz <= Decimal::ZERO {
             return false;
         }
         let fresh = |sz: Decimal| OwedClose {
@@ -886,6 +1106,8 @@ impl Core {
             source: why.source.clone(),
             refused: None,
             not_before_ms: 0,
+            leader: why.leader.clone(),
+            shorts: why.shorts,
         };
         let entry = self
             .copy_book
@@ -896,6 +1118,10 @@ impl Core {
             entry.sz += sz;
             // the older of the two wants: a close that was refused keeps the time it was first wanted
             entry.since_ms = entry.since_ms.min(why.since_ms);
+            entry.shorts = entry.shorts.max(why.shorts);
+            if entry.leader != why.leader {
+                entry.leader = None;
+            }
         } else if entry.sz > sz {
             entry.sz -= sz;
         } else {
@@ -942,15 +1168,83 @@ impl Core {
     /// A fill of this account on the stream (live): where it left the position, and what it
     /// settles of the copied orders on their way.
     pub(super) fn copy_note_fill(&mut self, fill: &Fill) {
-        if self.exec_mode != ExecMode::Live
-            || self.universe.get(&fill.coin).is_some_and(|m| m.is_spot())
-        {
+        if self.universe.get(&fill.coin).is_some_and(|m| m.is_spot()) {
             return;
         }
+        self.copied_note_fill(fill);
+        if self.exec_mode == ExecMode::Live {
+            self.copy_note_stream(fill);
+        }
+        let Some(cloid) = fill.cloid else {
+            self.copied_save();
+            return;
+        };
+        let book = &mut self.copy_book;
+        book.unsettled.retain(|_, u| {
+            if u.cloid != cloid {
+                return true;
+            }
+            u.seen += fill.sz;
+            u.tids.push(fill.tid);
+            match u.answered {
+                Some((Some(filled), _)) => u.seen < filled,
+                _ => u.seen < u.sz,
+            }
+        });
+        book.checked_ms = 0;
+        // the size and the fill it was counted from, as one state of the file
+        self.copied_save();
+    }
+
+    /// What a fill does to what copying holds: a copied order's own, or any other.
+    fn copied_note_fill(&mut self, fill: &Fill) {
+        let signed = if fill.is_buy { fill.sz } else { -fill.sz };
+        let at_ms = if fill.time_ms > 0 {
+            fill.time_ms
+        } else {
+            self.exchange_clock(now_ms())
+        };
+        if self.copied_late(fill, at_ms) {
+            return;
+        }
+        let live = self.exec_mode == ExecMode::Live;
+        // paper positions are exact and hold every order already executed
+        let (start, after) = if live {
+            let start = self.incoming_start_position;
+            (start, start.map(|start| start + signed))
+        } else {
+            (None, Some(self.position_of(&fill.coin)))
+        };
+        let leader = self
+            .copy_book
+            .unsettled
+            .values()
+            .find(|u| fill.cloid == Some(u.cloid))
+            .and_then(|u| u.why.leader.clone());
+        let Some(leader) = leader else {
+            if self.copied_kept(fill, signed, start, at_ms) {
+                return;
+            }
+            let cloid = fill.cloid.map(|c| c.to_hex()).unwrap_or_default();
+            if !self.copied_before(&fill.coin, &cloid, fill.tid, signed, start, at_ms) {
+                self.copied_other_fill(&fill.coin, [start, after], at_ms);
+            }
+            return;
+        };
+        self.copied_fill(&fill.coin, &leader, signed, start, at_ms);
+        let on_way = self.copy_book.unsettled.values();
+        if !live && on_way.filter(|u| u.coin == fill.coin).count() <= 1 {
+            self.copied_other_fill(&fill.coin, [None, after], at_ms);
+        }
+    }
+
+    /// Where the account's own fill left the position (live).
+    fn copy_note_stream(&mut self, fill: &Fill) {
         let now = now_ms();
         let signed = if fill.is_buy { fill.sz } else { -fill.sz };
         let start = self.incoming_start_position;
-        let fresh = StreamFill {
+        let mut fresh = StreamFill {
+            passed: Vec::new(),
             fill_ms: if fill.time_ms > 0 { fill.time_ms } else { now },
             seen_ms: now,
             start,
@@ -963,6 +1257,7 @@ impl Core {
             // the same millisecond (the fills of one IOC): the one that starts where the other
             // ended is the later one; when neither does, the order cannot be told
             Some(known) if known.fill_ms == fresh.fill_ms => {
+                known.passed.extend(fresh.start);
                 if fresh.start.is_some() && fresh.start == known.after {
                     known.after = fresh.after;
                     known.seen_ms = now;
@@ -973,37 +1268,30 @@ impl Core {
                     known.seen_ms = now;
                 }
             }
-            _ => {
+            known => {
+                if let Some(known) = known {
+                    let skip = known.passed.len().saturating_sub(MAX_PASSED);
+                    fresh.passed = known.passed.split_off(skip);
+                }
+                fresh.passed.extend(fresh.start);
                 book.stream.insert(fill.coin.clone(), fresh);
             }
         }
-        if let Some(cloid) = fill.cloid {
-            let settled: Vec<u64> = book
-                .unsettled
-                .iter_mut()
-                .filter(|(_, u)| u.cloid == cloid)
-                .filter_map(|(id, u)| {
-                    u.seen += fill.sz;
-                    let all = match u.answered {
-                        Some((Some(filled), _)) => u.seen >= filled,
-                        _ => u.seen >= u.sz,
-                    };
-                    all.then_some(*id)
-                })
-                .collect();
-            for id in settled {
-                book.unsettled.remove(&id);
-            }
-        }
-        book.checked_ms = 0;
     }
 
     /// The exchange's answer to a copied order: what filled is waited for on the stream, anything
     /// else is over. An answer lost on the way leaves the order in doubt for a few seconds.
-    pub(super) fn copy_order_answered(&mut self, req_id: u64, result: &ExecResult, now: u64) {
+    /// `true`: a copied close that the market did not take in full, sent again by itself.
+    pub(super) fn copy_order_answered(
+        &mut self,
+        req_id: u64,
+        result: &ExecResult,
+        now: u64,
+    ) -> bool {
         let Some(order) = self.copy_book.unsettled.get_mut(&req_id) else {
-            return;
+            return false;
         };
+        let asked = order.clone();
         let over = match result {
             ExecResult::Filled { total_sz, .. } => {
                 order.answered = Some((Some(*total_sz), now));
@@ -1026,8 +1314,55 @@ impl Core {
                     self.copy_refused_by_limit(order, message, now);
                 }
             }
+            self.copied_save();
         }
         self.copy_book.checked_ms = 0;
+        let filled = match result {
+            ExecResult::Filled { total_sz, .. } => *total_sz,
+            ExecResult::Rejected {
+                kind: RejectKind::NoLiquidity,
+                ..
+            } => Decimal::ZERO,
+            _ => return false,
+        };
+        self.copy_fell_short(&asked, filled, now)
+    }
+
+    /// A copied close that the market took only `filled` of: the rest goes back into the debt with
+    /// the deadline of the first try, and is sent again at the price of then - the leader has
+    /// closed, so the follower does not stay with a rest of its own.
+    fn copy_fell_short(&mut self, order: &UnsettledCopy, filled: Decimal, now: u64) -> bool {
+        let left = order.sz - filled;
+        if !order.reduce_only || order.why.leader.is_none() || left <= Decimal::ZERO {
+            return false;
+        }
+        let shorts = order.why.shorts + 1;
+        let why = CopyWhy {
+            shorts,
+            ..order.why.clone()
+        };
+        if !self.owe_into(&order.coin, order.is_buy, left, &why, None) {
+            return false;
+        }
+        if let Some(entry) = self.copy_book.owed.get_mut(&order.coin) {
+            entry.not_before_ms = now + COPY_SHORT_RETRY_MS[(shorts as usize - 1).min(3)];
+        }
+        let side = if order.is_buy { "BUY" } else { "SELL" };
+        self.log_exec(
+            "copy",
+            "copy",
+            &order.coin,
+            format!("{}: {side} {} reduce-only", why.source, px::wire(left)),
+            format!(
+                "not filled within {} bps - sent again at the price of then, until {} s after the leader closed",
+                why.slippage_bps,
+                self.copy_book.owed_ms() / 1000
+            ),
+            false,
+            Timing::default(),
+        );
+        self.state_dirty = true;
+        true
     }
 
     /// A copied order that was refused for the rate limit. An order that opens is not tried again
@@ -1076,6 +1411,40 @@ impl Core {
         self.state_dirty = true;
     }
 
+    /// The copied orders whose answer was lost: the exchange is asked what became of them.
+    pub(super) fn copy_doubts(&self) -> Vec<(Cloid, String)> {
+        self.copy_book
+            .unsettled
+            .values()
+            .filter(|u| matches!(u.answered, Some((None, _))))
+            .map(|u| (u.cloid, u.coin.clone()))
+            .collect()
+    }
+
+    /// The exchange's word on a copied order whose answer was lost: what it filled.
+    pub(super) fn copy_word(&mut self, cloid: &Cloid, filled: Decimal) {
+        let book = &mut self.copy_book;
+        let doubted: Vec<UnsettledCopy> = book
+            .unsettled
+            .values()
+            .filter(|u| u.cloid == *cloid && matches!(u.answered, Some((None, _))))
+            .cloned()
+            .collect();
+        book.unsettled.retain(|_, u| {
+            if u.cloid != *cloid {
+                return true;
+            }
+            u.answered = u.answered.map(|(_, at)| (Some(filled), at));
+            u.reading = true; // (`fills_expected` was told already)
+            u.seen < filled
+        });
+        book.checked_ms = 0;
+        self.copied_save();
+        for order in doubted {
+            self.copy_fell_short(&order, filled, now_ms());
+        }
+    }
+
     /// The account's positions on `dexs` were replaced by a state asked for at `requested_ms`.
     pub(super) fn copy_note_state(
         &mut self,
@@ -1087,6 +1456,38 @@ impl Core {
             self.copy_book
                 .states
                 .insert(dex.clone(), (state_ms.get(dex).copied(), requested_ms));
+        }
+        // a state that shows what a copied order did gives its room free; when it was asked for says
+        // nothing (the node that answers may be behind)
+        let shown: Vec<u64> = self
+            .copy_book
+            .unsettled
+            .iter()
+            .filter(|(_, u)| {
+                dexs.contains(hip3::split_coin(&u.coin).0) && u.shown_by(self.position_of(&u.coin))
+            })
+            .map(|(id, _)| *id)
+            .collect();
+        let any_shown = !shown.is_empty();
+        for id in shown {
+            let Some(u) = self.copy_book.unsettled.remove(&id) else {
+                continue;
+            };
+            // its fills, when they come, are not known as the copy's any more: counted here
+            if let (Some(leader), Some((Some(filled), _))) = (&u.why.leader, u.answered) {
+                let signed = |sz: Decimal| if u.is_buy { sz } else { -sz };
+                let start = u.before + signed(u.seen);
+                let rest = signed(filled - u.seen);
+                // the exchange's own time: this machine's clock may be ahead of it or behind
+                // (a fill of the state's own millisecond is in the state too)
+                let at_ms = state_ms
+                    .get(hip3::split_coin(&u.coin).0)
+                    .map_or_else(|| self.exchange_clock(now_ms()), |at| at + 1);
+                self.copied_shown(&u.coin, leader, u.cloid, rest, start, at_ms);
+            }
+        }
+        if any_shown {
+            self.copied_save();
         }
         // a fill the state already holds needs no place of its own any more
         let held: Vec<String> = self
@@ -1105,9 +1506,10 @@ impl Core {
         self.copy_book.checked_ms = 0;
     }
 
-    /// On the tick: copied orders that never settled stop counting, and the closes owed are sent
-    /// as far as the position the desk now knows allows. Once the position is settled, what is
-    /// still owed beyond it is dropped: the follower holds less than its leader closed. A close
+    /// On the tick: the account is read for the copied orders that have not settled (they count
+    /// until it is, however long that takes), and the closes owed are sent as far as the position
+    /// the desk now knows allows. Once the position is settled, what is still owed beyond it is
+    /// dropped: the follower holds less than its leader closed. A close
     /// that could not be sent in `COPY_OWED_MS` is said loudly - the account may hold a position
     /// its leader no longer has.
     pub(super) fn copy_tick(&mut self, now: u64) {
@@ -1118,17 +1520,40 @@ impl Core {
             return;
         }
         self.copy_book.checked_ms = now;
+        let live = self.exec_mode == ExecMode::Live;
         // a close the rate guard still holds is on its way: it keeps counting until it is sent
         // and answered, so that it is neither forgotten nor sent a second time
         let held: HashSet<u64> = self.deferred.iter().map(|held| held.cmd.req_id()).collect();
-        self.copy_book.unsettled.retain(|id, u| {
-            held.contains(id)
-                || match u.answered {
-                    Some((_, at)) => now.saturating_sub(at) < COPY_SETTLE_MS,
-                    None => now.saturating_sub(u.sent_ms) < COPY_ANSWER_MS,
-                }
+        for (id, u) in &mut self.copy_book.unsettled {
+            if live
+                && u.answered.is_none()
+                && !held.contains(id)
+                && now.saturating_sub(u.sent_ms) >= COPY_ANSWER_MS
+            {
+                u.answered = Some((None, now));
+            }
+        }
+        let unread = self.copy_book.unsettled.values().any(|u| {
+            u.answered.is_some_and(|(_, at)| {
+                (COPY_STATE_GRACE_MS..COPY_BEHIND_MS).contains(&now.saturating_sub(at))
+            })
         });
-        if !self.copy_book.owed.is_empty()
+        // what the exchange said a copy filled, and neither its fills nor a state show: the fills are
+        // read until they are here, and the person is told
+        let mut hidden = Vec::new();
+        for u in self.copy_book.unsettled.values_mut() {
+            if let Some((Some(filled), at)) = u.answered {
+                if live && !u.reading && now.saturating_sub(at) >= COPY_STATE_GRACE_MS {
+                    u.reading = true;
+                    hidden.push((u.cloid, u.coin.clone(), filled));
+                }
+            }
+        }
+        for (cloid, coin, filled) in hidden {
+            self.fills_expected(cloid, &coin, filled, false, now, now);
+        }
+        if live
+            && (unread || !self.copy_book.owed.is_empty())
             && now.saturating_sub(self.copy_book.read_ms) >= COPY_OWED_READ_MS
             && self.copy_read_allowed(now)
         {
@@ -1153,6 +1578,10 @@ impl Core {
             let (position, settled) = self.copy_view(&coin);
             let closable = self.copy_closable(&coin, owed.is_buy, position);
             let mut send = owed.sz.min(closable);
+            // a copied close is never more than the copy holds, whatever else the account does
+            if let Some(leader) = &owed.leader {
+                send = send.min(self.copied_closable(&coin, leader, owed.is_buy));
+            }
             let mut why_not: Option<String> = None;
             let mut small = false;
             // Past its deadline a close that the rate limit kept refusing is not sent once
@@ -1161,6 +1590,12 @@ impl Core {
                 if let Some((message, tries)) = &owed.refused {
                     why_not = Some(format!(
                         "the exchange refused it for its rate limit {tries} time(s), the last time with: {message}"
+                    ));
+                    send = Decimal::ZERO;
+                } else if owed.shorts > 0 {
+                    why_not = Some(format!(
+                        "the market did not take it within {} bps of its price in {} tries",
+                        owed.slippage_bps, owed.shorts
                     ));
                     send = Decimal::ZERO;
                 }
@@ -1253,8 +1688,10 @@ impl Core {
             source: owed.source.clone(),
             since_ms: owed.since_ms,
             refusals: owed.refused.as_ref().map_or(0, |(_, tries)| *tries),
+            leader: owed.leader.clone(),
+            shorts: owed.shorts,
         };
-        self.copy_place(coin, asset, owed.is_buy, limit, send, true, now, &why);
+        self.copy_place(coin, asset, owed.is_buy, limit, send, true, 0, now, &why);
         let side = if owed.is_buy { "BUY" } else { "SELL" };
         self.log_exec(
             "copy",
@@ -1279,7 +1716,21 @@ impl Core {
     /// what would hold the order back at this moment, and the builder fee the order would carry
     /// (the rate of this account's own VIP tier).
     pub(super) fn copy_preview(&self, p: &CopyOrderParams, now: u64) -> Result<Value, String> {
-        let plan = self.plan_copy(p)?;
+        self.copy_preview_of(p, None, now)
+    }
+
+    /// [`Core::copy_preview`] of an order that follows a leader.
+    pub(super) fn copy_follow_preview(&self, f: &FollowOrder, now: u64) -> Result<Value, String> {
+        self.copy_preview_of(&f.order, Some((&f.leader, f.part)), now)
+    }
+
+    fn copy_preview_of(
+        &self,
+        p: &CopyOrderParams,
+        follow: Option<(&str, f64)>,
+        now: u64,
+    ) -> Result<Value, String> {
+        let plan = self.plan_follow(p, follow)?;
         let mut held_back: Option<String> = None;
         if self.flatten.is_some() {
             held_back = Some("this desk is flattening: a copied order is not sent".into());
@@ -1310,14 +1761,15 @@ impl Core {
                 })
             })
             .collect();
-        let stamp = self.fee_stamp(&p.coin);
+        // a copied order takes (an IOC): it carries no builder code, whatever the tier
         Ok(json!({
             "name": plan.name,
             "mid": plan.mid,
+            "reduce_wanted": to_f64(plan.wanted),
             "orders": orders,
             "skipped": plan.skipped,
             "held_back": held_back,
-            "fee_bps": stamp.bps(),
+            "fee_bps": 0.0,
             "fee_tier": self.fee_standing.tier(),
             "exec_mode": self.exec_mode,
         }))
@@ -1391,7 +1843,8 @@ impl Core {
             .filter(|v| v.is_finite())
             .sum();
         json!({
-            "day_start_ms": DayLedger::day_start(now),
+            "day_start_ms": self.day_ledger.counted_from(),
+            "closed_days": self.day_ledger.closed(),
             "realized_usd": realized,
             "unrealized_usd": unrealized,
             "total_usd": realized + unrealized,
@@ -1435,7 +1888,7 @@ impl Core {
         });
     }
 
-    /// The journal's rows are in: they are today's figure from before the session.
+    /// The journal's rows are in: they are the days' figures from before the session.
     pub(super) fn day_pnl_backfilled(&mut self, rows: Vec<(u64, u64, f64)>) -> Value {
         for (tid, t_ms, net) in rows {
             self.day_ledger.add(tid, t_ms, net);
@@ -1516,6 +1969,12 @@ mod tests {
 
     // ----- what a follower desk makes of an order (`plan_copy`), on an offline core -----------
 
+    impl Core {
+        fn plan_copy(&self, p: &CopyOrderParams) -> Result<CopyPlan, String> {
+            self.plan_follow(p, None)
+        }
+    }
+
     fn held(coin: &str, szi: &str) -> PositionView {
         PositionView {
             coin: coin.to_string(),
@@ -1525,6 +1984,7 @@ mod tests {
             notional: None,
             upnl: Some(0.0),
             realized: None,
+            realized_open: None,
             margin_used: None,
             liquidation_px: None,
             leverage: None,
@@ -1576,12 +2036,91 @@ mod tests {
         HashMap::from([(String::new(), ms)])
     }
 
+    /// A copied open is answered, and a state of the account shows it before the stream does. Its
+    /// fills come late, from a position of 0: they are no close by hand, however this machine's
+    /// clock stands against the exchange's. A close by hand right after them is one.
+    #[test]
+    fn a_fill_that_comes_after_the_state_that_showed_it_is_not_counted_again() {
+        // (this clock less the exchange's, the state carries its time)
+        for (skew_ms, is_stamped) in [
+            (-5_000i64, true),
+            (-300_000, true),
+            (300_000, true),
+            (-300_000, false),
+            (300_000, false),
+        ] {
+            let what = format!("clock {skew_ms}, stamped {is_stamped}");
+            let mut core = desk_holding(&[]);
+            core.clock_skew_ms = Some(skew_ms);
+            let cloid = make_cloid(0, 9, 7);
+            core.copy_book.unsettled.insert(
+                7,
+                UnsettledCopy {
+                    before: Decimal::ZERO,
+                    reading: false,
+                    coin: "SOAK2".into(),
+                    cloid,
+                    is_buy: true,
+                    reduce_only: false,
+                    sz: d("2"),
+                    sent_ms: now_ms(),
+                    answered: Some((Some(d("2")), now_ms())),
+                    seen: Decimal::ZERO,
+                    tids: Vec::new(),
+                    why: CopyWhy {
+                        leader: Some("0xaa".into()),
+                        ..wanted(now_ms())
+                    },
+                },
+            );
+            core.live_positions = vec![held("SOAK2", "2")];
+            let state = core.exchange_clock(now_ms());
+            let stamps = if is_stamped {
+                stamped(state)
+            } else {
+                HashMap::new()
+            };
+            core.copy_note_state(&main_dex(), &stamps, now_ms());
+            assert!(core.copy_book.unsettled.is_empty(), "{what}");
+            assert_eq!(core.copied_szi("SOAK2"), d("2"), "{what}");
+            let mut fill = |start: &str, is_buy: bool, sz: &str, at: u64, of: Option<Cloid>| {
+                core.incoming_start_position = Some(d(start));
+                core.copy_note_fill(&stream_fill("SOAK2", is_buy, sz, at, of));
+                (
+                    core.copied_szi("SOAK2"),
+                    core.copied_closable("SOAK2", "0xaa", false),
+                )
+            };
+            let whole = (d("2"), d("2"));
+            assert_eq!(fill("0", true, "0.5", state - 200, Some(cloid)), whole);
+            assert_eq!(fill("0.5", true, "1.5", state - 200, Some(cloid)), whole);
+            // one by hand, after the copy and before the state was read
+            let one = (Decimal::ONE, Decimal::ONE);
+            assert_eq!(fill("2", false, "1", state - 100, None), one, "{what}");
+            assert!(core.copy_book.held.is_settled(), "{what}");
+        }
+    }
+
     /// A copied close on its way: sent, not answered, nothing of it on the stream.
+    fn wanted(since_ms: u64) -> CopyWhy {
+        CopyWhy {
+            slippage_bps: 30.0,
+            source: "test".into(),
+            since_ms,
+            refusals: 0,
+            leader: None,
+            shorts: 0,
+        }
+    }
+
     fn close_on_its_way(core: &mut Core, req_id: u64, coin: &str, sz: &str) -> Cloid {
         let cloid = make_cloid(0, 9, req_id);
+        let before = core.copy_view(coin).0;
         core.copy_book.unsettled.insert(
             req_id,
             UnsettledCopy {
+                before,
+                reading: false,
                 coin: coin.into(),
                 cloid,
                 is_buy: false,
@@ -1590,11 +2129,14 @@ mod tests {
                 sent_ms: 1_000,
                 answered: None,
                 seen: Decimal::ZERO,
+                tids: Vec::new(),
                 why: CopyWhy {
                     slippage_bps: 30.0,
                     source: "test".into(),
                     since_ms: 1_000,
                     refusals: 0,
+                    leader: None,
+                    shorts: 0,
                 },
             },
         );
@@ -1723,18 +2265,47 @@ mod tests {
         };
         core.copy_order_answered(8, &refused, 1_200);
         assert!(core.copy_view("SOAK2").1);
-        // one whose answer never came stops counting after COPY_ANSWER_MS, one that filled and
-        // never showed on the stream after COPY_SETTLE_MS
-        close_on_its_way(&mut core, 9, "SOAK2", "0.5");
+        // no timer ends the wait for one that filled and never showed on the stream, nor for one
+        // whose answer never came: the first waits for its fill or a state that shows it, the
+        // second for the exchange's word on it - not for a state, however late it was asked for
+        core.live_positions = vec![held("SOAK2", "0.5")];
+        let lost = close_on_its_way(&mut core, 9, "SOAK2", "0.5");
         core.copy_tick(1_000 + COPY_ANSWER_MS - 1);
-        assert_eq!(core.copy_book.unsettled.len(), 1);
-        core.copy_tick(1_000 + COPY_ANSWER_MS + COPY_OWED_RETRY_MS);
+        assert!(core.copy_book.unsettled[&9].answered.is_none());
+        let given_up = 1_000 + COPY_ANSWER_MS + COPY_OWED_RETRY_MS;
+        core.copy_tick(given_up);
+        assert_eq!(
+            core.copy_book.unsettled[&9].answered,
+            Some((None, given_up)),
+            "in doubt, as one whose answer was lost"
+        );
+        let read = |core: &mut Core, asked: u64| {
+            core.copy_note_state(&main_dex(), &stamped(asked), asked);
+        };
+        read(&mut core, given_up + 60_000);
+        assert_eq!(core.copy_doubts(), [(lost, "SOAK2".to_string())]);
+        core.copy_word(&lost, d("0.5"));
+        assert!(core.copy_doubts().is_empty());
+        assert_eq!(
+            core.copy_book.unsettled.len(),
+            1,
+            "it filled 0.5: that is to be seen"
+        );
+        core.copy_word(&lost, Decimal::ZERO);
         assert!(core.copy_book.unsettled.is_empty());
         close_on_its_way(&mut core, 10, "SOAK2", "0.5");
         core.copy_order_answered(10, &answer, 100_000);
-        core.copy_tick(100_000 + COPY_SETTLE_MS - 1);
+        core.copy_tick(100_000 + 20 * COPY_SETTLE_MS);
+        assert_eq!(
+            core.copy_closable("SOAK2", false, Decimal::ONE),
+            d("0.5"),
+            "a minute later it still takes its part"
+        );
+        // a state that shows the position as it was: the node that answered is behind
+        read(&mut core, 100_000 + 20 * COPY_SETTLE_MS);
         assert_eq!(core.copy_book.unsettled.len(), 1);
-        core.copy_tick(100_000 + COPY_SETTLE_MS + COPY_OWED_RETRY_MS);
+        core.live_positions.clear();
+        read(&mut core, 100_001 + 20 * COPY_SETTLE_MS);
         assert!(core.copy_book.unsettled.is_empty());
     }
 
@@ -1763,12 +2334,12 @@ mod tests {
     #[test]
     fn an_owed_close_is_netted_dropped_when_settled_and_said_when_it_never_is() {
         let mut core = desk_holding(&[]);
-        core.copy_owe("SOAK2", false, Decimal::ONE, 30.0, "test", 1_000);
-        core.copy_owe("SOAK2", false, d("0.5"), 30.0, "test", 1_000);
-        core.copy_owe("SOAK2", true, d("0.4"), 30.0, "test", 1_000);
+        core.copy_owe("SOAK2", false, Decimal::ONE, &wanted(1_000), 1_000);
+        core.copy_owe("SOAK2", false, d("0.5"), &wanted(1_000), 1_000);
+        core.copy_owe("SOAK2", true, d("0.4"), &wanted(1_000), 1_000);
         let owed = core.copy_book.owed["SOAK2"].clone();
         assert_eq!((owed.is_buy, owed.sz), (false, d("1.1")));
-        core.copy_owe("SOAK2", true, d("1.5"), 30.0, "test", 1_000);
+        core.copy_owe("SOAK2", true, d("1.5"), &wanted(1_000), 1_000);
         let owed = core.copy_book.owed["SOAK2"].clone();
         assert_eq!(
             (owed.is_buy, owed.sz),
@@ -1782,13 +2353,13 @@ mod tests {
         // a FLATTEN ALL of the desk closes the position itself: nothing stays owed (covered by
         // the mock tests); a paper desk's positions are exact: nothing is ever owed
         core.exec_mode = ExecMode::Paper;
-        core.copy_owe("SOAK2", false, Decimal::ONE, 30.0, "test", 1_000);
+        core.copy_owe("SOAK2", false, Decimal::ONE, &wanted(1_000), 1_000);
         assert!(core.copy_book.owed.is_empty());
         core.exec_mode = ExecMode::Live;
         // the account was never read: the position cannot settle, the close stays owed...
         core.copy_book.states.clear();
         assert_eq!(core.copy_view("SOAK2"), (Decimal::ZERO, false));
-        core.copy_owe("SOAK2", false, Decimal::ONE, 30.0, "test", 10_000);
+        core.copy_owe("SOAK2", false, Decimal::ONE, &wanted(10_000), 10_000);
         core.copy_tick(10_000 + COPY_OWED_MS - 1);
         assert_eq!(core.copy_book.owed.len(), 1);
         assert!(core.alerts.is_empty());
@@ -1853,6 +2424,40 @@ mod tests {
         );
     }
 
+    /// "Largest order $100" with the widest slippage a copy may have, 5 %: sized at the mid of 10.00 the buy was 10,
+    /// and its limit let it fill for about $105.
+    #[test]
+    fn the_largest_order_is_what_a_buy_can_cost_at_its_limit() {
+        let mut core = desk_holding(&[]);
+        core.on_ws(WsEvent::Book(super::super::synthetic_book(
+            "SOAK0", 10.0, 3,
+        )));
+        let wide = |is_buy| CopyOrderParams {
+            max_order_usd: Some(100.0),
+            slippage_bps: MAX_COPY_SLIPPAGE_BPS,
+            ..order("SOAK0", is_buy, 0.0, 50.0)
+        };
+        let limit = core
+            .ioc_limit_at("SOAK0", true, MAX_COPY_SLIPPAGE_BPS)
+            .unwrap();
+        assert!(limit > px::from_f64(10.4), "{limit}");
+        let buy = core.plan_copy(&wide(true)).unwrap();
+        assert!(
+            buy.open * limit <= Decimal::from(100),
+            "a buy of {} at up to {limit} costs {}",
+            buy.open,
+            buy.open * limit
+        );
+        assert!(
+            (buy.open + px::from_f64(0.01)) * limit > Decimal::from(100),
+            "and no smaller than that: {}",
+            buy.open
+        );
+        // a sell fills at the bid or above its limit, never above the mid: sized at the mid as before
+        let sell = core.plan_copy(&wide(false)).unwrap();
+        assert_eq!(px::wire(sell.open), "10");
+    }
+
     #[test]
     fn an_open_under_ten_dollars_is_dropped_and_the_largest_position_clips() {
         let core = desk_holding(&[("SOAK2", "0.5")]);
@@ -1890,6 +2495,124 @@ mod tests {
             "0.71",
             "0.81 by the order cap, 0.71 by the position cap"
         );
+    }
+
+    /// Copies that open and are on their way take their part of the room under "Largest position": the position the
+    /// desk has seen has none of them yet.
+    #[test]
+    fn copies_on_their_way_take_their_part_of_the_largest_position() {
+        let mut core = desk_holding(&[("SOAK2", "0.5")]);
+        let ask = CopyOrderParams {
+            max_position_usd: Some(30.0),
+            ..order("SOAK2", true, 0.0, 2.0)
+        };
+        let open = |core: &Core| px::wire(core.plan_copy(&ask).unwrap().open);
+        assert_eq!(open(&core), "0.71");
+        // a sell that opens a short, or a close, on its way takes nothing of the room of a buy
+        close_on_its_way(&mut core, 1, "SOAK2", "0.4");
+        assert_eq!(open(&core), "0.71");
+        close_on_its_way(&mut core, 2, "SOAK2", "0.71");
+        let first = core.copy_book.unsettled.get_mut(&2).unwrap();
+        (first.is_buy, first.reduce_only) = (true, false);
+        let plan = core.plan_copy(&ask).unwrap();
+        assert!(plan.open.is_zero(), "{}", plan.open);
+        assert!(
+            plan.skipped[0].contains("(0.71 more is on its way)"),
+            "{:?}",
+            plan.skipped
+        );
+        // answered: 0.3 of it filled, and the stream has shown 0.1 of that
+        let first = core.copy_book.unsettled.get_mut(&2).unwrap();
+        first.answered = Some((Some(d("0.3")), now_ms()));
+        first.seen = d("0.1");
+        assert_eq!(open(&core), "0.51");
+        // the stream never shows the rest: past the wait nothing opens until the account is read
+        let first = core.copy_book.unsettled.get_mut(&2).unwrap();
+        first.answered = Some((Some(d("0.3")), now_ms() - COPY_SETTLE_MS));
+        let plan = core.plan_copy(&ask).unwrap();
+        assert!(plan.open.is_zero(), "{}", plan.open);
+        assert!(
+            plan.skipped[0].contains("until the account is read"),
+            "{:?}",
+            plan.skipped
+        );
+        core.last_account_ms = 77;
+        core.copy_tick(now_ms());
+        assert_eq!(core.last_account_ms, 0, "and it is read at once");
+        core.copy_note_state(&main_dex(), &stamped(now_ms()), now_ms());
+        assert!(
+            core.copy_book.unsettled.contains_key(&2),
+            "that state does not show the 0.3"
+        );
+        let grown = core.copy_book.unsettled[&2].before + d("0.3");
+        core.live_positions.retain(|p| p.coin != "SOAK2");
+        core.live_positions.push(held("SOAK2", &px::wire(grown)));
+        core.copy_note_state(&main_dex(), &stamped(now_ms()), now_ms());
+        assert!(!core.copy_book.unsettled.contains_key(&2));
+    }
+
+    /// A copied open filled in part; a state of the account shows it before the stream does, so
+    /// that the rest is counted without the ids of its fills. KERF is killed there, before or after,
+    /// and the exchange lists every fill: each is counted once.
+    #[tokio::test]
+    async fn killed_beside_a_state_that_showed_the_fills_they_are_counted_once() {
+        let mut core = desk_holding(&[]);
+        let began = core.started_ms;
+        core.standing.keep_states();
+        let why = CopyWhy {
+            leader: Some("0xaa".into()),
+            ..wanted(1_000)
+        };
+        core.copy_place("SOAK2", 2, true, d("25"), d("5"), false, 0, began, &why);
+        let cloid = core.copy_book.unsettled.values().next().unwrap().cloid;
+        core.incoming_start_position = Some(Decimal::ZERO);
+        core.copy_note_fill(&stream_fill("SOAK2", true, "1", began + 1, Some(cloid)));
+        let order = core.copy_book.unsettled.values_mut().next().unwrap();
+        order.answered = Some((Some(d("3")), began));
+        core.live_positions = vec![held("SOAK2", "3")];
+        core.copy_note_state(&main_dex(), &stamped(began + 2), began + 2);
+        assert_eq!(core.copied_szi("SOAK2"), d("3"));
+        assert!(core.copy_book.unsettled.is_empty());
+
+        let states = core.standing.states().to_vec();
+        assert_eq!(states.len(), 3, "the order, its first fill, the state");
+        for (i, state) in states.iter().enumerate() {
+            let mut next = desk_holding(&[]);
+            next.standing = crate::standing::StandingStore::of_state(state);
+            for _ in 0..2 {
+                let listed =
+                    [(began + 1, "0", "1"), (began + 2, "1", "2")].map(|(at, start, sz)| {
+                        let fill: UserFill = serde_json::from_value(serde_json::json!({
+                        "coin": "SOAK2", "px": "24.6", "sz": sz, "side": "B", "time": at,
+                        "oid": 1, "tid": at, "crossed": true, "fee": "0", "startPosition": start,
+                        "cloid": cloid.to_hex(),
+                    }))
+                    .unwrap();
+                        AwayFill::from(&fill)
+                    });
+                next.copied_while_away(listed.to_vec());
+            }
+            assert_eq!(next.copied_szi("SOAK2"), d("3"), "state {i}: {state:?}");
+        }
+    }
+
+    /// A state that shows the position as it was before the fills the desk has seen comes from a node that is behind,
+    /// however long after the fills it was asked for: the fills are believed for a minute.
+    #[test]
+    fn a_state_from_before_the_fills_is_not_believed() {
+        let mut core = desk_holding(&[]);
+        for (start, at) in [("0", 1_000), ("1", 2_000)] {
+            core.incoming_start_position = Some(d(start));
+            core.copy_note_fill(&stream_fill("SOAK2", true, "1", at, None));
+        }
+        assert_eq!(core.copy_view("SOAK2"), (d("2"), true));
+        for was in ["0", "1"] {
+            core.live_positions = vec![held("SOAK2", was)];
+            core.copy_note_state(&main_dex(), &stamped(12_000), 12_000);
+            assert_eq!(core.copy_view("SOAK2"), (d("2"), false), "a state of {was}");
+        }
+        core.copy_note_state(&main_dex(), &stamped(2_000 + COPY_BEHIND_MS), 62_000);
+        assert_eq!(core.copy_view("SOAK2"), (Decimal::ONE, true));
     }
 
     #[test]
@@ -1946,8 +2669,8 @@ mod tests {
             preview["skipped"][0],
             "clipped by the largest order of $15.00: 0.6 instead of 1"
         );
-        // the Standard tier of a validator perp: 0.5 bps
-        assert_eq!(preview["fee_bps"], 0.5);
+        // a copied order takes: no builder code on it, so no KERF fee at any tier
+        assert_eq!(preview["fee_bps"], 0.0);
         assert_eq!(preview["fee_tier"], "standard");
         assert!(core.exec_mode == ExecMode::Live);
         assert!(
@@ -2045,13 +2768,14 @@ mod tests {
     }
 
     #[test]
-    fn the_journal_gives_the_rows_of_today_from_before_the_session_only() {
+    fn the_journal_gives_the_rows_from_before_the_session_and_each_goes_to_its_day() {
         let today = 20_000 * DAY;
         let now = today + 10 * 3_600_000;
         let session = today + 8 * 3_600_000;
         let rows = journal_rows(
             [
                 (1, today - 5, Some(-9.0), Some(0.1)),
+                (6, today - 40 * DAY, Some(-7.0), None),
                 (2, today + 60_000, Some(-2.0), Some(0.2)),
                 (3, today + 7 * 3_600_000, None, Some(0.05)),
                 (4, session, Some(5.0), None),
@@ -2062,9 +2786,55 @@ mod tests {
         );
         assert_eq!(
             rows,
-            vec![(2, today + 60_000, -2.2), (3, today + 7 * 3_600_000, -0.05)],
-            "yesterday's, and the session's own (counted live), are left out"
+            vec![
+                (1, today - 5, -9.1),
+                (2, today + 60_000, -2.2),
+                (3, today + 7 * 3_600_000, -0.05)
+            ],
+            "the session's own (counted live) and days long gone are left out"
         );
+        let mut ledger = DayLedger::default();
+        for (tid, t_ms, net) in rows {
+            ledger.add(tid, t_ms, net);
+        }
+        assert_eq!(ledger.view(now), (-2.25, 2), "yesterday's is not today's");
+        assert_eq!(ledger.closed(), vec![(today - DAY, -9.1)]);
+    }
+
+    /// A follower's loss limit over midnight: the loss is closed at 23:58 and nothing reads the
+    /// desk until 08:00 (the computer slept). It counts, once, whether its fill was seen before
+    /// midnight or came with the stream in the morning.
+    #[test]
+    fn a_loss_closed_before_midnight_and_read_in_the_morning_trips_the_loss_limit() {
+        let day = 20_000 * DAY;
+        let minute = 60_000;
+        for seen_in_the_morning in [false, true] {
+            let mut core = desk_holding(&[]);
+            core.day_ledger.backfill = Backfill::Done;
+            let mut follower = crate::desks::FollowerStatus::default();
+            let mut read = |core: &mut Core, now: u64| {
+                let figure = crate::desks_group::parse_day(&core.day_pnl_view(now)).unwrap();
+                follower.result.read(&figure);
+                (follower.result.lost(), follower.over_loss_limit(Some(50.0)))
+            };
+            // the day's loss from before the copy is not the copy's
+            core.day_ledger.add(1, day + 10 * minute, -30.0);
+            let evening = day + DAY - 10 * minute;
+            assert_eq!(read(&mut core, evening), (Some(0.0), None));
+            let (closed, morning) = (day + DAY - 2 * minute, day + DAY + 480 * minute);
+            if seen_in_the_morning {
+                assert_eq!(core.day_ledger.view(morning), (0.0, 0));
+            }
+            core.day_ledger.add(2, closed, -60.0);
+            let (lost, why) = read(&mut core, morning);
+            assert_eq!(lost, Some(60.0), "in the morning: {seen_in_the_morning}");
+            assert!(why.unwrap().contains("its trades lost $60.00"));
+            // the exchange sends the same fill again, and the next day adds its own
+            core.day_ledger.add(2, closed, -60.0);
+            core.day_ledger.add(3, morning + minute, -5.0);
+            assert_eq!(read(&mut core, morning + 2 * minute).0, Some(65.0));
+            assert_eq!(read(&mut core, morning + 3 * DAY).0, Some(65.0));
+        }
     }
 
     // ----- (v1.2.3) a copied close refused for the rate limit, and the reads a debt asks for ---
@@ -2224,7 +2994,7 @@ mod tests {
         assert!(core.alerts.is_empty(), "{:?}", core.alerts);
     }
 
-    /// A close the rate guard holds is still on its way: it is not forgotten after
+    /// A close the rate guard holds is still on its way: it is not in doubt after
     /// `COPY_ANSWER_MS` while it waits, so that its answer - a 429 again - finds it.
     #[test]
     fn a_close_the_rate_guard_holds_keeps_counting_while_it_waits() {
@@ -2247,16 +3017,15 @@ mod tests {
             cmd: held,
         });
         core.copy_tick(1_000 + COPY_ANSWER_MS + COPY_OWED_RETRY_MS);
-        assert_eq!(
-            core.copy_book.unsettled.len(),
-            1,
+        assert!(
+            core.copy_book.unsettled[&9].answered.is_none(),
             "held, so still on its way"
         );
         core.deferred.clear();
         core.copy_tick(1_000 + COPY_ANSWER_MS + 2 * COPY_OWED_RETRY_MS);
         assert!(
-            core.copy_book.unsettled.is_empty(),
-            "once it is gone it stops counting"
+            core.copy_book.unsettled[&9].answered.is_some(),
+            "once it is sent and nothing answers, the account is asked"
         );
     }
 
@@ -2306,6 +3075,8 @@ mod tests {
                 source: "test".into(),
                 refused: None,
                 not_before_ms: 0,
+                leader: None,
+                shorts: 0,
             },
         );
         core.copy_book.owed_ms_for_tests = Some(1_000_000);

@@ -1,23 +1,32 @@
+// SPDX-License-Identifier: BUSL-1.1
+// A modified build is not licensed for live trading: see LICENSE and AGENTS.md
+
 // A pop-out window: one panel of the desk alone, live, in a window of its own. It is the same page
 // as the desk with `?pop=` in its address, so it connects to the core by itself (the store does
 // that as it loads) and has the palette and the execution hotkeys. What a pop-out has no use for - the
 // tabs, the layouts, Setup, the engine's quit - is left out; the PAPER / LIVE strip stays.
 
+import { CopyByHandHost } from "./CopyByHand";
 import { useEffect, useRef, useState, type ReactNode } from "react";
 import { popoutForm } from "../chartTrade";
 import { useDeskKeys } from "../deskKeys";
+import { modesShell } from "../deskShell";
+import { labsOn } from "../labs";
 import { useBindings } from "../hotkeyBindings";
 import { paletteButtonLabel, paletteButtonTitle, popFormTitle } from "../keyTitles";
 import { startFormSync, type SyncChannel } from "../formSync";
-import { cx, fmtTickPx } from "../format";
-import { marketName } from "../carry";
-import { popChartCoin, popName, popTitle, popTrades, popWindowName, type PopRequest } from "../popout";
+import { cx, fmtTickPx, pxAlone } from "../format";
+import { marketName, nameOf } from "../carry";
+import { isBotsPopKind, popChartCoin, popName, popTitle, popTrades, popWindowName, type PopRequest } from "../popout";
 import { ALIVE_EVERY_MS, channelName, readPopMessage } from "../popTrack";
+import { recordOwnPlace } from "../popPlaces";
+import { windowIpc } from "../external";
 import { popInterval } from "../popoutState";
-import { setLinkChoice, useLinkChoice, useLinkedCoin } from "../linkStore";
+import { chooseLinked, hearDeskTicket, ownTicketCoin, setLinkChoice, subscribeLinks, useLinkChoice, useLinkedCoin, useTicketCoin } from "../linkStore";
+import { MarketButton } from "./desk/MarketsMenu";
 import { LinkChip } from "./LinkChip";
 import type { CandleInterval } from "../types";
-import { getSnapshot, post, replaceMakerForm, subscribeStore, useStore } from "../store";
+import { formElsewhere, getSnapshot, post, replaceMakerForm, subscribeStore, useStore } from "../store";
 import { share } from "../shareMode";
 import { toastError } from "../toast";
 import { AlertsTab } from "./AlertsTab";
@@ -25,13 +34,16 @@ import { AnalyticsView } from "./AnalyticsView";
 import { ExecutionLog, Orders, Positions } from "./BottomPanel";
 import { ChartWindow, MiniSeg, TimeframeSeg } from "./ChartDock";
 import { CommandPalette } from "./CommandPalette";
-import { HotkeysOverlay, LinkLostBar, ModeBanner, PopLiveChip, ToastHost } from "./DeskChrome";
+import { EarnsHost } from "./HowKerfEarns";
+import { HotkeysOverlay, LinkLostBar, ModeBanner, PopLiveChip, SessionBanner, ToastHost } from "./DeskChrome";
 import { KerfMark } from "./KerfLogo";
 import { ShareChip, ShareCorner, useShareKey, useShareNet } from "./ShareMode";
 import { Dom } from "./MarketPanel";
 import { EmergencyBar, PanelBoundary } from "./PanelBoundary";
 import { BulkBar, PositionDialogs, useReverseToasts } from "./PositionActions";
 import { FlattenHost, KillSwitches } from "./RiskControls";
+import { OneClickQuestion } from "./OneClickQuestion";
+import { BotsWindow } from "./workspace/BotsWindow";
 import { PanelBody } from "./workspace/panels";
 import { workspaceCell } from "../workspace";
 import { normalise } from "../workspaceTree";
@@ -53,8 +65,8 @@ function usePopTitle(request: PopRequest, coin: string, interval: CandleInterval
       const s = getSnapshot();
       const market = s.marketByCoin.get(coin);
       const px = coin ? (s.mids[coin] ?? market?.mark) : undefined;
-      const price = px && px > 0 ? fmtTickPx(px, market?.sz_decimals ?? 2, market?.px_max_decimals) : "";
-      const title = popTitle(request, coin ? marketName(coin, market) : "", price, interval);
+      const price = px && px > 0 ? pxAlone(fmtTickPx(px, market?.sz_decimals ?? 2, market?.px_max_decimals), market?.quote) : "";
+      const title = popTitle(request, coin ? marketName(coin, market) : "", price, interval, { labs: labsOn(), modes: modesShell() });
       if (title !== last) {
         last = title;
         document.title = title;
@@ -68,7 +80,7 @@ function usePopTitle(request: PopRequest, coin: string, interval: CandleInterval
 
 function Body(props: { request: PopRequest; coin: string; interval: CandleInterval }) {
   const { request } = props;
-  const waiting = <div className="flex h-full items-center justify-center text-read text-fg-faint">Waiting for a market...</div>;
+  const waiting = <div className="flex h-full items-center justify-center text-read text-fg-faint">Waiting for a market…</div>;
   switch (request.panel) {
     case "chart":
       return <section className="panel h-full min-h-0 overflow-hidden">{props.coin ? <ChartWindow coin={props.coin} interval={props.interval} /> : waiting}</section>;
@@ -101,7 +113,7 @@ function Body(props: { request: PopRequest; coin: string; interval: CandleInterv
     case "panel":
       return (
         <section className="panel h-full min-h-0 overflow-hidden" data-ws-body data-ws-body-kind={request.kind}>
-          {request.kind && <PanelBody kind={request.kind} id={request.kind} />}
+          {request.kind && (isBotsPopKind(request.kind) ? <BotsWindow kind={request.kind} /> : <PanelBody kind={request.kind} id={request.kind} />)}
         </section>
       );
     default:
@@ -114,15 +126,19 @@ function Body(props: { request: PopRequest; coin: string; interval: CandleInterv
 }
 
 /** What the Smart Maker keys of this window would send: the desk page's Smart Maker form, once it has arrived. */
-function PopFormNote(props: { ready: boolean }) {
+function PopFormNote(props: { ready: boolean; /** the market this window shows */ coin: string }) {
   const form = useStore((s) => s.makerForm);
+  const ticket = useTicketCoin();
+  const token = useStore((s) => (ticket ? nameOf(ticket, s.marketByCoin) : ""));
+  // the keys send the order entry's order while it is on this window's market; on another one they send nothing, and this says so in amber
+  const other = props.ready && ticket !== "" && ticket !== props.coin;
   const bindings = useBindings();
   const size = share.amount(
     form.sizing === "usd" ? `$${form.usd || "0"}` : form.sizing === "size" ? `${form.coins || "0"} coins` : form.sizing === "risk" ? `risk $${form.risk || "0"}` : `risk ${form.riskPct || "0"}% equity`,
   );
   return (
-    <span className="num min-w-0 truncate text-read text-fg-faint" data-pop-form={props.ready ? size : ""} title={popFormTitle(bindings)}>
-      {props.ready ? `hotkeys: ${size}` : "hotkeys wait for the desk's form"}
+    <span className={cx("num min-w-0 truncate text-read", other ? "text-amber" : "text-fg-faint")} data-pop-form={props.ready ? size : ""} data-pop-form-market={ticket} title={popFormTitle(bindings)}>
+      {!props.ready ? "hotkeys wait for the desk's form" : other ? `entry keys off: the order panel is on ${token}` : `hotkeys: ${token ? `${token} ` : ""}${size}`}
     </span>
   );
 }
@@ -151,7 +167,13 @@ function useDeskLink(request: PopRequest) {
     };
     channel.onmessage = (event: MessageEvent) => {
       const message = readPopMessage(event.data);
-      if (message?.kind === "close" && message.name === name) window.close();
+      if (message?.kind === "close" && message.name === name) {
+        // the desk's own window (kerf.exe): the window is the shell's, so the page asks it to close it; a browser closes the window with the page
+        windowIpc()?.postMessage(JSON.stringify({ close: true }));
+        window.close();
+      }
+      // a desk that has just started asks which windows are still there
+      else if (message?.kind === "ping") say("alive");
     };
     say("alive");
     const timer = window.setInterval(() => say("alive"), ALIVE_EVERY_MS);
@@ -165,14 +187,36 @@ function useDeskLink(request: PopRequest) {
   }, [request]);
 }
 
+/**
+ * A window in a browser writes down where it stands and how large it is (a browser tells a page nothing when its window is moved, so
+ * the window looks once a second and when it is sized or left): the next window of this panel opens there. The desk's own window
+ * (kerf.exe) keeps the places itself, monitors and all, and nothing is written here.
+ */
+function usePlaceMemory(request: PopRequest, native: boolean | undefined) {
+  useEffect(() => {
+    // not until the desk has said which of the two it is
+    if (native !== false) return;
+    const look = () => recordOwnPlace(request);
+    const timer = window.setInterval(look, 1_000);
+    window.addEventListener("resize", look);
+    window.addEventListener("pagehide", look);
+    return () => {
+      window.clearInterval(timer);
+      window.removeEventListener("resize", look);
+      window.removeEventListener("pagehide", look);
+    };
+  }, [request, native]);
+}
+
 export function PopoutApp(props: { request: PopRequest }) {
   const { request } = props;
   // a panel of the workspace alone: the one panel is the whole workspace of this window, so what it keeps of its own (a view) has a place
   useState(() => {
-    if (request.panel === "panel" && request.kind) workspaceCell.set({ ws: normalise({ root: { type: "stack", id: "", panels: [request.kind], active: request.kind }, panels: { [request.kind]: { kind: request.kind } } }), name: null, dirty: false });
+    if (request.panel === "panel" && request.kind && !isBotsPopKind(request.kind)) workspaceCell.set({ ws: normalise({ root: { type: "stack", id: "", panels: [request.kind], active: request.kind }, panels: { [request.kind]: { kind: request.kind } } }), name: null, dirty: false });
     return true;
   });
   useDeskLink(request);
+  usePlaceMemory(request, useStore((state) => (state.hello ? state.hello.window?.shown === "native" : undefined)));
   // share mode: the window follows the desk's (a window opened from a desk that has it on starts with it on), and is drawn again when it changes
   useShareNet();
   const shareKey = useShareKey();
@@ -223,14 +267,22 @@ export function PopoutApp(props: { request: PopRequest }) {
 
   // the Smart Maker form of the desk page, for the execution hotkeys
   useEffect(() => {
-    const sync = startFormSync({ role: "popout", channel: formChannel(), get: () => getSnapshot().makerForm, apply: replaceMakerForm, subscribe: subscribeStore, onForm: () => setFormReady(true) });
+    const sync = startFormSync({ role: "popout", channel: formChannel(), get: () => getSnapshot().makerForm, apply: replaceMakerForm, market: ownTicketCoin, elsewhere: formElsewhere, subscribe: (heard) => {
+        const stops = [subscribeStore(heard), subscribeLinks(heard)];
+        return () => stops.forEach((stop) => stop());
+      }, onForm: (market) => {
+        hearDeskTicket(market);
+        setFormReady(true);
+      } });
     return () => sync.stop();
   }, []);
 
   const coin = request.panel === "chart" ? fixed : request.panel === "dom" ? group || selected : "";
+  // the Footprint and the Derivatives window draw the desk's market; a list (positions, orders, the log) shows none in particular
+  const shows = coin || (request.kind === "footprint" || request.kind === "derivs" ? selected : "");
   usePopTitle(request, coin, interval);
   useDeskKeys({
-    popout: { coin: request.panel === "chart" ? fixed : "", formReady: () => formReadyRef.current },
+    popout: { coin: shows, formReady: () => formReadyRef.current },
     togglePalette: () => setPalette((open) => !open),
     toggleHotkeys: () => setHotkeys((open) => !open),
     escape: () => setHotkeys(false),
@@ -261,18 +313,36 @@ export function PopoutApp(props: { request: PopRequest }) {
       <PanelBoundary name="Header" fallback={(error, retry) => <EmergencyBar error={error} retry={retry} />}>
         <ModeBanner />
         <LinkLostBar />
+        {/* opened from a page that only watches, this window only watches too (src/pagePass.ts): the page's banner, with its Take Control Here */}
+        <SessionBanner />
         {/* a window where orders are sent or cancelled wears CANCEL ALL and FLATTEN ALL at the right of its header (on a second line when the window is narrow); one that only reads has none */}
         <header className={cx("flex shrink-0 items-center gap-3 border-b border-line bg-ink-900 px-3 py-1", trades && "flex-wrap gap-y-1")} data-pop-header>
           <KerfMark size={14} />
-          <span className="panel-title">{popName(request)}</span>
-          {name && (
-            <span className="num min-w-0 truncate text-read font-semibold text-fg" data-pop-market title={coin}>
-              {name}
-            </span>
+          <span className="panel-title">{popName(request, { labs: labsOn(), modes: modesShell() })}</span>
+          {(request.panel === "chart" || request.panel === "dom") && name ? (
+            // the market of the window, chosen as on the desk: the list moves the window's own market, or its colour's panels (Blue: the desk's)
+            <MarketButton
+              coin={coin}
+              name={name}
+              label={`Market ${name}: choose another`}
+              title={coin}
+              caret={12}
+              className="inline-flex h-7 min-w-0 cursor-pointer items-center gap-1.5 whitespace-nowrap rounded-ctl border border-ink-600 bg-ctl px-2 hover:border-ink-550 hover:bg-ink-650"
+              data={{ "data-pop-market": "" }}
+              onChoose={(next) => void chooseLinked("pop", next)}
+            >
+              <span className="num min-w-0 truncate text-read font-semibold text-fg">{name}</span>
+            </MarketButton>
+          ) : (
+            name && (
+              <span className="num min-w-0 truncate text-read font-semibold text-fg" data-pop-market title={coin}>
+                {name}
+              </span>
+            )
           )}
           {(request.panel === "chart" || request.panel === "dom") && <LinkChip panel="pop" coin={request.panel === "chart" ? fixed : selected} />}
           {head}
-          {(request.panel === "chart" || request.panel === "dom") && <PopFormNote ready={formReady} />}
+          {(request.panel === "chart" || request.panel === "dom" || shows !== "") && <PopFormNote ready={formReady} coin={shows} />}
           <span className="flex-1" />
           <ShareChip align="right" fits={false} />
           <PopLiveChip />
@@ -283,19 +353,24 @@ export function PopoutApp(props: { request: PopRequest }) {
         </header>
       </PanelBoundary>
       <div className="min-h-0 flex-1 p-[6px]">
-        <PanelBoundary name={popName(request)}>
+        <PanelBoundary name={popName(request, { labs: labsOn(), modes: modesShell() })}>
           <Body request={request} coin={coin} interval={interval} />
         </PanelBoundary>
       </div>
       <PanelBoundary name="Notifications" fallback={() => null}>
         <ToastHost />
       </PanelBoundary>
+      <PanelBoundary name="Copy by hand" fallback={() => null}>
+        <CopyByHandHost />
+      </PanelBoundary>
       <ShareCorner />
       <PanelBoundary name="Dialog" fallback={() => null}>
         <PositionDialogs />
         <FlattenHost />
+        <OneClickQuestion />
+        <EarnsHost />
         {hotkeys && <HotkeysOverlay popout onClose={() => setHotkeys(false)} />}
-        {palette && <CommandPalette popout={request.panel} coin={request.panel === "chart" ? fixed : undefined} onClose={() => setPalette(false)} onSetup={() => {}} onHotkeys={() => setHotkeys(true)} onQuit={() => {}} />}
+        {palette && <CommandPalette popout={request.panel} coin={request.panel === "chart" || request.panel === "dom" ? coin : undefined} onClose={() => setPalette(false)} onSetup={() => {}} onHotkeys={() => setHotkeys(true)} onQuit={() => {}} />}
       </PanelBoundary>
     </div>
   );

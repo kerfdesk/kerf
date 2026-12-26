@@ -1,3 +1,6 @@
+// SPDX-License-Identifier: BUSL-1.1
+// A modified build is not licensed for live trading: see LICENSE and AGENTS.md
+
 //! The read of a carry's leverage over an exchange that does not answer it (1.2.3): the preview
 //! kept asking every 3 s - up to 400 of the 1,200 weight a minute an address has. Now each ask
 //! that gets no answer doubles the wait (see `core_spot.rs`, `leverage_retry_wait_ms`).

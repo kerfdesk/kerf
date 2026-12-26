@@ -10,14 +10,14 @@ test("the chip: nothing while it is off or in the sandbox, AWAKE while the syste
   assert.equal(awakeChip({ on: false, display: false, active: false, method: null, error: null }, false), null);
   assert.equal(awakeChip(on(), true), null, "a browser sandbox cannot keep a computer awake");
   const awake = awakeChip(on(), false);
-  assert.equal(awake.label, "AWAKE");
+  assert.equal(awake.label, "Awake");
   assert.equal(awake.tone, "ok");
   assert.match(awake.title, /keeps this computer awake while it runs \(SetThreadExecutionState\)\. Switch it off in Setup\.$/);
   const screen = awakeChip(on({ display: true, method: "systemd-inhibit" }), false);
-  assert.equal(screen.label, "AWAKE · SCREEN");
+  assert.equal(screen.label, "Awake · screen");
   assert.match(screen.title, /\(systemd-inhibit\), and the screen on/);
   const failed = awakeChip(on({ active: false, method: null, error: "Windows refused SetThreadExecutionState" }), false);
-  assert.deepEqual([failed.label, failed.tone], ["AWAKE?", "warn"]);
+  assert.deepEqual([failed.label, failed.tone], ["Awake?", "warn"]);
   assert.match(failed.title, /did not take it: Windows refused SetThreadExecutionState\./);
   assert.match(awakeChip(on({ active: false, method: null }), false).title, /did not take it\./, "no error text: no colon");
 });

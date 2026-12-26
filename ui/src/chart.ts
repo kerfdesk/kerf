@@ -1,8 +1,12 @@
+// SPDX-License-Identifier: BUSL-1.1
+// A modified build is not licensed for live trading: see LICENSE and AGENTS.md
+
 // The candle chart's arithmetic: the price grid a dragged level snaps to, the checks before a move
 // is sent, the numbers on the drag plate and the local indicators (VWAP, EMA, SMA, Bollinger Bands,
 // RSI), the lines of price alerts and reference quotes. No DOM and no React in here, so it is tested
 // on its own (tests/chart.test.mjs, tests/chart-studies.test.mjs).
 
+import { deskDayMonth, deskMinute, deskStamp } from "./deskTime.ts";
 import { fmtAvgPx, fmtCompact, fmtSignedBps, fmtTickPx, pxDecimals } from "./format.ts";
 import type { Drawing } from "./drawings.ts";
 import { dashArray, resolveStyle, type StyleBook } from "./drawingStyle.ts";
@@ -77,6 +81,17 @@ export interface ChartLevel {
   thin?: boolean;
   /** the order a Smart Maker or a Chase Exit is moving, and the side of the book it rests on: its line is lit and follows every re-quote */
   chasing?: "bid" | "ask";
+  /** dollars said after the name on the new desk: the unrealized P&L at the entry, what a stop or a target would make at its price */
+  usd?: number;
+}
+
+/** The names of the levels in the words of the new desk: "ENTRY LONG" is "Long", "SL" is "Stop"; any other name is kept, in sentence case. */
+export function levelWords(label: string): string {
+  const entry = /^ENTRY (LONG|SHORT)$/.exec(label);
+  if (entry) return entry[1] === "LONG" ? "Long" : "Short";
+  if (label === "SL") return "Stop";
+  if (label === "TP" || /^TP\b/.test(label)) return label.replace("TP", "Target");
+  return label.replace(/\b(BUY|SELL|CHASING|BID|ASK|ENTRY|LONG|SHORT|TRAIL|WAIT|STOP|LIMIT)\b/g, (word) => word.toLowerCase()).replace(/^[a-z]/, (letter) => letter.toUpperCase());
 }
 
 /** The signed size a stop or take-profit closes: its own size when it is a part of the position. */
@@ -117,7 +132,7 @@ export function tradeSides(coin: string, orders: readonly Order[] | undefined): 
 export function chartLevels(coin: string, orders: readonly Order[] | undefined, positions: readonly Position[] | undefined, protectors: readonly ProtectSnapshot[] | undefined): ChartLevel[] {
   const levels: ChartLevel[] = [];
   const position = positions?.find((p) => p.coin === coin && Number(p.szi) !== 0);
-  if (position && position.entry_px > 0) levels.push({ px: position.entry_px, label: `ENTRY ${Number(position.szi) > 0 ? "LONG" : "SHORT"}`, tone: "entry" });
+  if (position && position.entry_px > 0) levels.push({ px: position.entry_px, label: `ENTRY ${Number(position.szi) > 0 ? "LONG" : "SHORT"}`, tone: "entry", ...(position.upnl != null && Number.isFinite(position.upnl) ? { usd: position.upnl } : {}) });
   const limits = new Map<number, { buy: boolean; usd: number; places: Set<Placement | undefined> }>();
   const sides = position ? tradeSides(coin, orders) : {};
   for (const order of orders ?? []) {
@@ -133,6 +148,7 @@ export function chartLevels(coin: string, orders: readonly Order[] | undefined, 
         const szi = Number(position.szi);
         level.move = { kind: order.tpsl, oid: order.oid, long: szi > 0, entry: position.entry_px, szi: closedSize(order, szi), ...sides };
       }
+      if (position && position.entry_px > 0) level.usd = (level.px - position.entry_px) * closedSize(order, Number(position.szi));
       levels.push(level);
       continue;
     }
@@ -355,11 +371,13 @@ const DAY_MS = 86_400_000;
 /**
  * VWAP of the current UTC day: typical price (h + l + c) / 3 times volume, summed, over the summed
  * volume. The day is the last candle's; when it began before the first loaded candle the sum
- * starts there. Nothing before the anchor and nothing while no volume has traded.
+ * starts there. Nothing before the anchor and nothing while no volume has traded, and nothing on daily candles:
+ * a day is one of them there, and its (h + l + c) / 3 is not the price the day traded at.
  */
 export function vwap(candles: Candle[]): Series {
   const out: Series = new Array<number | null>(candles.length).fill(null);
   if (candles.length === 0) return out;
+  if (candles.length > 1 && candles[candles.length - 1].t - candles[candles.length - 2].t >= DAY_MS) return out;
   const dayStart = Math.floor(candles[candles.length - 1].t / DAY_MS) * DAY_MS;
   let turnover = 0;
   let volume = 0;
@@ -532,13 +550,11 @@ export function gridPrices(lo: number, hi: number, step: number): number[] {
   return out;
 }
 
-/** A candle's open time as the axis writes it: the time of day, with the date on an hourly or four-hourly chart or when `withDay` asks. */
+/** A candle's open time as the axis writes it, by the desk's clock: the time of day, with the date on an hourly or four-hourly chart or when `withDay` asks.
+ * A daily candle is a day of UTC, as Hyperliquid cuts it, and has its date alone: in the computer's time west of UTC it would be named after the day before. */
 export function timeLabel(t: number, interval: CandleInterval, withDay: boolean): string {
-  const d = new Date(t);
-  const pad = (n: number) => String(n).padStart(2, "0");
-  const hm = `${pad(d.getHours())}:${pad(d.getMinutes())}`;
-  if (interval === "1h" || interval === "4h" || withDay) return `${pad(d.getDate())}.${pad(d.getMonth() + 1)} ${hm}`;
-  return hm;
+  if (interval === "1d") return `${deskDayMonth(t, "utc")}.${new Date(t).getUTCFullYear()}`;
+  return interval === "1h" || interval === "4h" || withDay ? deskStamp(t) : deskMinute(t);
 }
 
 /**
@@ -770,7 +786,7 @@ export function legendLines(candles: Candle[], indicators: IndicatorChoice, stud
 
 // the timeframes and the markets of the charts after the first
 
-export const INTERVALS: CandleInterval[] = ["1m", "5m", "15m", "30m", "1h", "4h"];
+export const INTERVALS: CandleInterval[] = ["1m", "5m", "15m", "30m", "1h", "4h", "1d"];
 
 /** What one chart after the first shows. */
 export interface CellConfig {

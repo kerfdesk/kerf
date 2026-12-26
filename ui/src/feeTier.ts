@@ -1,3 +1,6 @@
+// SPDX-License-Identifier: BUSL-1.1
+// A modified build is not licensed for live trading: see LICENSE and AGENTS.md
+
 // The account's KERF fee tier (Volume-Tiered VIP): what the core read from Hyperliquid (`referral`, `userFees`) and the
 // builder fee it attaches to the next order. The rule itself is the core's (hl-core `builder.rs`); the page only shows it.
 // The view, the constants and the words are in ./feeTierRule.ts (pure, tested on its own) and re-exported from here.

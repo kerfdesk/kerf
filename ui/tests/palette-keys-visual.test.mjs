@@ -230,7 +230,7 @@ test("a row that cannot run is visibly off with its reason, and Enter or a click
   assert.match(row.text, /no open positions/);
   const look = await desk.page.evaluate(() => {
     const el = document.querySelector('[data-command="bulk:Close losers"]');
-    const label = el.querySelector("span");
+    const label = el.querySelector("span.truncate");
     const reason = el.querySelector("[data-reason]");
     return { ariaDisabled: el.getAttribute("aria-disabled"), labelOpacity: Number(getComputedStyle(label).opacity), reasonColor: getComputedStyle(reason).color, reason: reason.textContent };
   });
@@ -259,12 +259,12 @@ test("a row that cannot run is visibly off with its reason, and Enter or a click
   await key("Escape");
   await waitClosed();
   await search("toggle tilt");
-  await desk.page.waitFor(() => (document.querySelector('[data-command="tilt-toggle"]')?.textContent.trim().replace(/^›/, "") ?? "").startsWith("Toggle Tilt Guard"), { what: "the toggle row" });
+  await desk.page.waitFor(() => (document.querySelector('[data-command="tilt-toggle"]')?.textContent.trim().replace(/^/, "") ?? "").startsWith("Toggle Tilt Guard"), { what: "the toggle row" });
   const hard = await desk.page.evaluate(() => {
     const el = document.querySelector('[data-command="tilt-toggle"]');
-    const label = el.querySelector("span");
+    const label = el.querySelector("span.truncate");
     const reason = el.querySelector("[data-reason]");
-    return { off: el.getAttribute("aria-disabled"), label: label.textContent.replace(/^›/, "").trim(), labelCut: label.scrollWidth > label.clientWidth + 1, reason: reason.textContent, stacked: reason.getBoundingClientRect().top >= label.getBoundingClientRect().bottom - 1, title: el.title };
+    return { off: el.getAttribute("aria-disabled"), label: label.textContent.replace(/^/, "").trim(), labelCut: label.scrollWidth > label.clientWidth + 1, reason: reason.textContent, stacked: reason.getBoundingClientRect().top >= label.getBoundingClientRect().bottom - 1, title: el.title };
   });
   assert.equal(hard.off, "true");
   assert.equal(hard.label, "Toggle Tilt Guard");
@@ -309,14 +309,14 @@ test("the pointer selects a row only when it really moves: a list that scrolls u
   assert.deepEqual(desk.page.errors, []);
 });
 
-test("Unlock Live Mode opens the Connect Wallet window the way the top bar's LIVE does (its last step when the lock is all that is left); Go LIVE and Lock to PAPER follow the simulated lock", { skip }, async () => {
+test("Unlock Live Mode opens the Connect wallet window the way the top bar's LIVE does (its last step when the lock is all that is left); Go LIVE and Lock to PAPER follow the simulated lock", { skip }, async () => {
   await desk.open({ width: 1536, height: 864 });
   // the commands and the dialog are the real desk's: the sandbox of /demo opens its lockdown modal instead (tests/demo-lock-visual.test.mjs)
   await desk.asRealDesk();
   // the desk starts in PAPER with the mainnet lock closed: one command, Unlock Live Mode
   const unlock = await first("unlock");
   assert.equal(unlock.id, "go-live");
-  assert.match(unlock.text, /^›Unlock Live Mode/);
+  assert.match(unlock.text, /^Unlock Live Mode/);
   assert.equal(unlock.off, false);
   assert.equal((await first("live")).id, "go-live");
   assert.equal((await first("go live")).id, "go-live");
@@ -327,13 +327,13 @@ test("Unlock Live Mode opens the Connect Wallet window the way the top bar's LIV
   const lockOff = (await rows()).find((r) => r.id === "lock-paper");
   assert.ok(lockOff, "found by its name");
   assert.equal(lockOff.off, true);
-  assert.match(lockOff.text, /already in PAPER, with the mainnet lock closed/);
-  // no account yet: the lock is not what stands in the way, so the row says where it goes and the Connect Wallet wizard opens (the door the top bar's LIVE goes through)
+  assert.match(lockOff.text, /already in Paper, with the mainnet lock closed/);
+  // no account yet: the lock is not what stands in the way, so the row says where it goes and the Connect wallet wizard opens (the door the top bar's LIVE goes through)
   const missing = await first("unlock");
-  assert.match(missing.text, /opens Connect Wallet on the step that is missing$/);
+  assert.match(missing.text, /opens Connect wallet on the step that is missing$/);
   await key("Enter");
   await waitClosed();
-  await desk.page.waitFor(() => Boolean(document.querySelector("[data-connect-wizard]")), { what: "the Connect Wallet wizard" });
+  await desk.page.waitFor(() => Boolean(document.querySelector("[data-connect-wizard]")), { what: "the Connect wallet wizard" });
   assert.equal(await desk.exists("[data-unlock-dialog]"), false, "no dialog while a step before it needs something");
   assert.equal(await desk.exists("[data-setup]"), false, "and not Setup's twin of the wizard");
   await desk.key("Escape");
@@ -344,7 +344,7 @@ test("Unlock Live Mode opens the Connect Wallet window the way the top bar's LIV
   await desk.run(2);
   await desk.clearRequests();
   await search("unlock");
-  await desk.page.waitFor(() => /opens the last check in Connect Wallet · asks first/.test(document.querySelector('[data-command="go-live"]')?.textContent ?? ""), { what: "the row that promises the dialog" });
+  await desk.page.waitFor(() => /opens the last check in Connect wallet · asks first/.test(document.querySelector('[data-command="go-live"]')?.textContent ?? ""), { what: "the row that promises the dialog" });
   await key("Enter");
   await waitClosed();
   await desk.page.waitFor(() => Boolean(document.querySelector("[data-unlock-dialog]")) && document.querySelector("[data-connect-wizard]")?.dataset.wizardStep === "live", { what: "the last step of the wizard" });
@@ -354,7 +354,7 @@ test("Unlock Live Mode opens the Connect Wallet window the way the top bar's LIV
   await shot("palette-unlock-dialog");
   await desk.press("^Cancel$", "[data-unlock-dialog]");
   await desk.page.waitFor(() => !document.querySelector("[data-unlock-dialog]"), { what: "the dialog closed" });
-  assert.equal(await desk.page.evaluate(() => document.querySelector("[data-mode-chip]").dataset.modeChip), "paper", "still PAPER");
+  assert.equal(await desk.page.evaluate(() => document.querySelector("[data-mode-chip]").dataset.modeChip), "paper", "still Paper");
   assert.equal((await desk.requests("/api/live/unlock")).length, 0);
   await desk.key("Escape");
   await desk.page.waitFor(() => !document.querySelector("[data-setup]"), { what: "Setup closed again" });
@@ -363,9 +363,9 @@ test("Unlock Live Mode opens the Connect Wallet window the way the top bar's LIV
   await desk.run(2);
   await desk.page.waitFor(() => document.querySelector("[data-mode-chip]")?.dataset.modeChip === "paper", { what: "PAPER" });
   await search("live");
-  await desk.page.waitFor(() => /Go LIVE \(MAINNET\)/.test(document.querySelector('[data-command="go-live"]')?.textContent ?? ""), { what: "Go LIVE (MAINNET) with the lock open" });
+  await desk.page.waitFor(() => /Go live \(mainnet\)/.test(document.querySelector('[data-command="go-live"]')?.textContent ?? ""), { what: "Go LIVE (MAINNET) with the lock open" });
   assert.equal((await rows())[0].id, "go-live");
-  assert.match((await rows())[0].text, /Go LIVE \(MAINNET\)/);
+  assert.match((await rows())[0].text, /Go live \(mainnet\)/);
   // Lock to PAPER is on now (it closes the lock) and leads for "lock"
   assert.equal((await first("lock")).id, "lock-paper");
   assert.equal((await rows())[0].off, false);
@@ -375,7 +375,7 @@ test("Unlock Live Mode opens the Connect Wallet window the way the top bar's LIV
   await desk.run(2);
   const live = await first("live");
   assert.equal(live.id, "lock-paper", "in LIVE, 'live' is the way out");
-  assert.match(live.text, /^›Lock to PAPER/);
+  assert.match(live.text, /^Lock to Paper/);
   assert.equal((await rows()).some((r) => r.id === "go-live"), false, "no Go LIVE while LIVE");
   await shot("palette-lock-to-paper");
   await desk.clearRequests();
@@ -386,7 +386,7 @@ test("Unlock Live Mode opens the Connect Wallet window the way the top bar's LIV
   assert.deepEqual(sent.body, {});
   assert.equal(sent.ok, true, sent.error);
   await desk.page.waitFor(() => document.querySelector("[data-mode-chip]")?.dataset.modeChip === "paper", { what: "back in PAPER" });
-  assert.match(await desk.page.evaluate(() => document.body.innerText), /Back in PAPER: simulated fills, and mainnet LIVE is locked again/);
+  assert.match(await desk.page.evaluate(() => document.body.innerText), /Back in Paper: simulated fills, and mainnet Live is locked again/);
   // the lock is closed again: Unlock Live Mode is back
   assert.equal((await first("unlock")).id, "go-live");
   assert.match((await rows())[0].text, /Unlock Live Mode/);
@@ -419,14 +419,14 @@ test("Toggle Tilt Guard: Off turns Soft on, Soft turns it off, the limits stay; 
   await desk.run(2);
   const row = await first("tilt");
   assert.equal(row.id, "tilt-toggle");
-  assert.match(row.text, /^›Toggle Tilt Guard on \(soft\)/);
+  assert.match(row.text, /^Toggle Tilt Guard on \(soft\)/);
   await desk.clearRequests();
   await key("Enter");
   await waitClosed();
   await desk.page.waitFor(() => window.__KERF_SANDBOX__.requests.some((r) => r.path === "/api/tilt/config"), { what: "the save" });
   const [saved] = await desk.requests("/api/tilt/config");
   assert.equal(saved.ok, true, saved.error);
-  assert.deepEqual(saved.body, { mode: "soft", daily_max_loss_usd: 40, daily_max_loss_pct: null, max_consecutive_losses: 3, revenge_multiplier: null, revenge_window_min: 30, cooldown_min: 30, day_start_utc_hour: 0 }, "only the mode changed");
+  assert.deepEqual(saved.body, { mode: "soft", daily_max_loss_usd: 40, daily_max_loss_pct: null, max_consecutive_losses: 3, revenge_multiplier: null, revenge_window_min: 30, cooldown_min: 30, day_start_utc_hour: 0, max_trades_day: null, close_at_utc_min: null, close_positions: true }, "only the mode changed");
   await desk.page.waitFor(() => window.__KERF_SANDBOX__.desk().state().tilt?.mode === "soft", { what: "soft" });
   // the head-room is a row of Desk Health (a quiet one has no chip in the bar)
   await desk.page.click(() => document.querySelector("[data-desk-health]"));
@@ -434,7 +434,7 @@ test("Toggle Tilt Guard: Off turns Soft on, Soft turns it off, the limits stay; 
   await desk.key("Escape");
   assert.match(await desk.page.evaluate(() => document.body.innerText), /Tilt Guard on \(soft\): it warns, and refuses nothing/);
   const soft = await first("tilt");
-  assert.match(soft.text, /^›Toggle Tilt Guard off/);
+  assert.match(soft.text, /^Toggle Tilt Guard off/);
   await key("Enter");
   await waitClosed();
   await desk.page.waitFor(() => window.__KERF_SANDBOX__.desk().state().tilt?.mode === "off", { what: "off" });
@@ -462,7 +462,7 @@ test("Switch Account lists the saved accounts; Open Setup and the five tab rows;
   // the accounts of the sandbox: the bound one is not offered, the others lead for "account"
   const account = await first("account");
   assert.match(account.id, /^account:0x/, "the first row for 'account' is a saved account to switch to");
-  assert.match(account.text, /^›Switch account -> Example (follower|hedge)/);
+  assert.match(account.text, /^Switch account -> Example (follower|hedge)/);
   assert.equal((await first("switch account")).id, account.id, "'switch account' finds the same row first");
   assert.equal((await rows()).some((r) => r.id === "account:switch"), false, "with accounts to switch to there is no empty Switch Account row");
   await shot("palette-switch-account");
@@ -477,7 +477,7 @@ test("Switch Account lists the saved accounts; Open Setup and the five tab rows;
   await desk.page.waitFor(() => /Switch account -> Example (follower|hedge): not done/.test(document.body.innerText) && /the sandbox has its one simulated paper account/.test(document.body.innerText), { what: "the refusal in a toast" });
   // Open Setup first for "setup", then a row for each tab
   assert.equal((await first("setup")).id, "setup");
-  const tabRows = (await rows()).filter((r) => r.id.startsWith("setup:tab:")).map((r) => r.text.replace(/^›/, ""));
+  const tabRows = (await rows()).filter((r) => r.id.startsWith("setup:tab:")).map((r) => r.text.replace(/^/, ""));
   assert.equal(tabRows.length, 5, `five tab rows: ${tabRows.join(" | ")}`);
   for (const label of ["Account & Mode", "Risk & Execution", "Hotkeys", "Workspace", "Feeds & MCP"]) assert.ok(tabRows.some((t) => t.startsWith(`Setup: ${label}`)), label);
   assert.equal((await first("setup: feeds")).id, "setup:tab:feeds");
@@ -496,7 +496,7 @@ test("Switch Account lists the saved accounts; Open Setup and the five tab rows;
   await desk.clearRequests();
   await key("Enter");
   await waitClosed();
-  await desk.page.waitFor(() => /Cancel every order, then close 1 position/.test(document.body.innerText), { what: "the confirmation" });
+  await desk.page.waitFor(() => /Cancel the resting orders, then close 1 position/.test(document.body.innerText), { what: "the confirmation" });
   assert.equal((await desk.requests("/api/flatten-all")).length, 0, "nothing is sent before the answer");
   await desk.press("^Cancel$", '[role="dialog"]');
   assert.equal((await desk.requests("/api/flatten-all")).length, 0);

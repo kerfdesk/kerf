@@ -1,3 +1,6 @@
+// SPDX-License-Identifier: BUSL-1.1
+// A modified build is not licensed for live trading: see LICENSE and AGENTS.md
+
 // The money of one pair on its card: the price PnL of the spread, the funding booked to it, the
 // fees by leg with the builder's part, the net, and the funding APR realized so far. No DOM and
 // no React in here, so it is tested on its own (tests/pair-ledger.test.mjs).

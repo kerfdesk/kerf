@@ -9,6 +9,7 @@ import { fileURLToPath } from "node:url";
 import { ACTIONS, bindingProblem, defaultBindings, parseCombo, readBindings } from "../src/hotkeyCatalog.ts";
 import { gateKey } from "../src/hotkeys.ts";
 import {
+  DOUBLE_GAP_MS,
   DOUBLE_WINDOW_MS,
   autoConfirmChipOn,
   EXTRAPOLATE_MAX_MS,
@@ -25,7 +26,9 @@ import {
   deckOf,
   decisionTime,
   emptyTrack,
+  estimateTitle,
   estimateWords,
+  wayLine,
   filterHistory,
   isArmed,
   kindWord,
@@ -33,7 +36,12 @@ import {
   RANGES,
   limitHelp,
   limitProblem,
+  JUST_CAME,
+  READ_FIRST,
+  READ_MS,
+  justCame,
   liveLeaving,
+  methodHint,
   methodWords,
   nextPending,
   orderPending,
@@ -46,8 +54,10 @@ import {
   refusalCode,
   refusalWords,
   resultOf,
+  placesNext,
   sourceChoices,
   sourceName,
+  urgencyWords,
   trackFeed,
 } from "../src/proposals.ts";
 import { SimProposals } from "../src/demo/proposals.ts";
@@ -55,7 +65,7 @@ import { DemoDesk } from "../src/demo/sim.ts";
 
 const UI = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "..");
 
-const row = (id, extra = {}) => ({ id, source: "mcp", client: "claude", label: "mcp:claude", coin: "BTC", name: "BTC", side: "buy", size_usd: 40, method: "smart_maker", created_ms: 1_000, expires_ms: 46_000, ttl_s: 45, status: "pending", ...extra });
+const row = (id, extra = {}) => ({ id, source: "mcp", client: "cursor", label: "mcp:cursor", coin: "BTC", name: "BTC", side: "buy", size_usd: 40, method: "smart_maker", created_ms: 1_000, expires_ms: 46_000, ttl_s: 45, status: "pending", ...extra });
 
 // ---- text that is not ours
 
@@ -97,8 +107,8 @@ test("the reason is clipped to a few lines with its whole text kept for 'more'",
 });
 
 test("the agent's name: the core's label, else source and client, cleaned and never empty", () => {
-  assert.equal(sourceName({ label: "mcp:claude", client: "claude", source: "mcp" }), "mcp:claude");
-  assert.equal(sourceName({ client: "claude", source: "mcp" }), "mcp:claude");
+  assert.equal(sourceName({ label: "mcp:cursor", client: "cursor", source: "mcp" }), "mcp:cursor");
+  assert.equal(sourceName({ client: "cursor", source: "mcp" }), "mcp:cursor");
   assert.equal(sourceName({}), "mcp:unknown");
   assert.equal(sourceName({ label: `mcp:${String.fromCodePoint(0x202e)}KERF` }), "mcp:KERF");
   assert.ok(Array.from(sourceName({ client: "x".repeat(200) })).length <= 60);
@@ -132,6 +142,33 @@ test("the oldest waits first, ties keep the order the core listed them, and the 
   assert.equal(nextPending(null), null);
   // the list given is not changed
   assert.deepEqual(list.map((p) => p.id), ["pr-b", "pr-a", "pr-c"]);
+});
+
+test("a proposal is confirmed only once it has stood in its place: one that has just taken the place of another is left alone", () => {
+  const [a, b, c] = [row("pr-1", { created_ms: 1 }), row("pr-2", { created_ms: 2 }), row("pr-3", { created_ms: 3 })];
+  const first = placesNext(new Map(), [b, a], 1_000);
+  assert.deepEqual([...first], [["pr-1", { at: 0, since: 1_000 }], ["pr-2", { at: 1, since: 1_000 }]], "the oldest is on top");
+  assert.equal(justCame(first, "pr-1", 1_000 + READ_MS - 1), true, "it has just come");
+  assert.equal(justCame(first, "pr-1", 1_000 + READ_MS), false);
+  // a push that changes nothing, or a new one at the end, does not start the clock again
+  const more = placesNext(first, [a, b, c], 5_000);
+  assert.equal(justCame(more, "pr-1", 5_001), false);
+  assert.equal(justCame(more, "pr-3", 5_001), true);
+  // the first leaves the queue as the button goes down: neither the next one nor the one after it is confirmed in its place
+  const moved = placesNext(more, [b, c], 9_000);
+  assert.equal(justCame(moved, "pr-2", 9_010), true);
+  assert.equal(justCame(moved, "pr-3", 9_010), true);
+  assert.equal(justCame(moved, "pr-2", 9_000 + READ_MS), false);
+  assert.equal(justCame(moved, "pr-1", 9_010), false, "gone: the desk's own words say so");
+  assert.match(JUST_CAME, /has just changed: nothing was done.*press again/);
+});
+
+test("a Smart Maker that turns into a taker says so and when", () => {
+  assert.match(urgencyWords({ method: "smart_maker", urgency: "urgent" }), /market order after about 15 s/);
+  assert.match(urgencyWords({ method: "smart_maker", urgency: "normal" }), /market order after about 60 s/);
+  assert.equal(urgencyWords({ method: "smart_maker", urgency: null }), null);
+  assert.equal(urgencyWords({ method: "smart_maker" }), null);
+  assert.equal(urgencyWords({ method: "limit", urgency: "urgent" }), null);
 });
 
 // ---- the countdown
@@ -168,6 +205,10 @@ test("a size above the double-confirm limit is armed by the first press and sent
   assert.equal(isArmed(first.armed, "pr-1", 4_000), false, "the window is 3 s");
   assert.equal(isArmed(first.armed, "pr-2", 1_500), false, "armed for this proposal only");
   assert.equal(isArmed(null, "pr-1", 1_500), false);
+  // a double click is not two decisions: the second press counts half a second after the first
+  assert.deepEqual(pressConfirm(first.armed, big, 1_150), { act: "wait" });
+  assert.deepEqual(pressConfirm(first.armed, big, 1_000 + DOUBLE_GAP_MS - 1), { act: "wait" });
+  assert.equal(pressConfirm(first.armed, big, 1_000 + DOUBLE_GAP_MS).act, "send");
   // the second press inside the window sends, with `double`
   assert.deepEqual(pressConfirm(first.armed, big, 3_900), { act: "send", double: true, armed: null });
   // after the window the first press arms again
@@ -178,7 +219,7 @@ test("a size above the double-confirm limit is armed by the first press and sent
   assert.equal(confirmLabel({ size_usd: 80 }, false, false), "Confirm");
   assert.equal(confirmLabel({ size_usd: 80 }, true, false), "Press again to confirm $80.00");
   assert.equal(confirmLabel({ size_usd: 250 }, true, false), "Press again to confirm $250");
-  assert.equal(confirmLabel({ size_usd: 80 }, true, true), "Sending...");
+  assert.equal(confirmLabel({ size_usd: 80 }, true, true), "Sending…");
 });
 
 test("Confirm is disabled, with the reason, while the desk would refuse it anyway", () => {
@@ -264,7 +305,7 @@ test("what became of a proposal: the words of each outcome and of the history", 
   assert.deepEqual(resultOf(done("executed", { execution: { task_id: 7, task_label: "chase#7" } })), { text: "Smart Maker started · chase#7", tone: "ok" });
   assert.deepEqual(resultOf(done("executed", { method: "chase_exit", execution: { task_id: 8, task_label: "chase#8" } })), { text: "Chase Exit started · chase#8", tone: "ok" });
   assert.deepEqual(resultOf(done("executed", { method: "limit", execution: { cloid: "0xab" } })), { text: "Limit order placed", tone: "ok" });
-  assert.match(resultOf(done("executed", { decided_by: "auto_paper", execution: { task_id: 1, task_label: "chase#1" } })).text, /auto-confirmed in PAPER/);
+  assert.match(resultOf(done("executed", { decided_by: "auto_paper", execution: { task_id: 1, task_label: "chase#1" } })).text, /auto-confirmed in Paper/);
   assert.deepEqual(resultOf(done("failed", { status_reason: "1-click trading is off" })), { text: "Not started: 1-click trading is off", tone: "error" });
   assert.deepEqual(resultOf(done("rejected")), { text: "Rejected", tone: "info" });
   assert.deepEqual(resultOf(done("expired", { status_reason: "not decided within 45 s" })), { text: "Expired: not decided within 45 s", tone: "warn" });
@@ -276,11 +317,35 @@ test("what became of a proposal: the words of each outcome and of the history", 
   assert.equal(decisionTime({ created_ms: 1_000, decided_ms: 4_400, time_to_decision_ms: 3_400 }), "3.4 s");
   assert.equal(decisionTime({ created_ms: 1_000, decided_ms: 61_000, time_to_decision_ms: 60_000 }), "1m");
   assert.equal(decisionTime({ created_ms: 1_000 }), "");
-  assert.equal(methodWords({ method: "limit", limit_px: 64_100 }), "Limit at 64,100");
+  assert.equal(methodWords({ method: "limit", limit_px: 64_100 }), "Limit at $64,100");
   assert.equal(methodWords({ method: "smart_maker" }), "Smart Maker");
+  assert.equal(methodWords({ method: "smart_maker", urgency: "urgent" }), "Smart Maker · urgent");
+  assert.equal(methodWords({ method: "smart_maker", urgency: "normal" }), "Smart Maker · normal");
+  assert.match(resultOf(done("executed", { method: "smart_maker", urgency: "urgent" })).text, /^Smart Maker started, urgent/);
   assert.equal(methodWords({ method: "chase_exit" }), "Chase Exit");
   // the estimate says what it knows, and says so when it has no book
   assert.equal(estimateWords({ estimate: { available: false, note: "no book" } }), "No estimate yet: the desk has no book for this market.");
+  // a core of 1.3 sends the ticket's own estimate of a pending Smart Maker proposal: the card shows that line
+  const way = { way: "smart_maker", urgency: "normal", usd: 0.21, bps: 0.42, median_s: 24, chance: 0.8, within_s: 60, taker_usd: 0.45 };
+  // (L-19: in the words of the ticket's cards, "Smart Maker, about 25 s, costs $0.21"; the share and the chance are in the tooltip)
+  assert.equal(wayLine({ way }), "Smart Maker, about 25 s, costs $0.21. Market costs $0.45.");
+  assert.equal(estimateWords({ estimate: { available: true, fee_bps: 2, fee_usd: 0.008, slippage_bps: 0 }, way }), "Smart Maker, about 25 s, costs $0.21. Market costs $0.45.");
+  assert.match(estimateTitle({ estimate: { available: true }, way }), /^0\.4 bps of the order\. 80% of such orders fill whole without taking\.\nAn estimate, not a quote/);
+  assert.equal(wayLine({ way: { ...way, usd: -0.012, bps: null, median_s: null, chance: null } }), "Smart Maker, costs -$0.012. Market costs $0.45.");
+  assert.match(estimateTitle({ estimate: { available: true }, way: { ...way, bps: null, chance: null } }), /^An estimate, not a quote/);
+  // the owner's lead, 23.12: "Smart Maker ≈ $0.013 (1.3 bps) · ~2 s · 99% | taker $0.047" read as another order than the ticket's
+  assert.equal(wayLine({ way: { ...way, usd: 0.013, bps: 1.3, median_s: 2, chance: 0.99, taker_usd: 0.047 } }), "Smart Maker, about 2 s, costs $0.013. Market costs $0.047.");
+  assert.equal(wayLine({ way: { ...way, way: "taker", usd: 0.45, median_s: 0, chance: null } }), "Market, at once, costs $0.45.");
+  for (const line of [wayLine({ way }), wayLine({ way: { ...way, way: "taker" } })]) assert.doesNotMatch(line, /taker|≈|~|\|/i);
+  // one that turns into a taker order is counted as one, in its line and in its tooltip
+  const urgent = { method: "smart_maker", urgency: "urgent", size_usd: 1_000, estimate: { available: true, fee_bps: 4.5, fee_usd: 0.45, slippage_bps: 0.5 } };
+  assert.equal(estimateWords({ ...urgent, way }), "Costs $0.45 if it is taken at market, $0.21 if it fills first.");
+  assert.match(estimateTitle({ ...urgent, way }), /^At market: 4\.5 bps of the order\.\nAn estimate, not a quote/);
+  assert.equal(estimateWords(urgent), "Fee $0.45 (4.5 bps) · slippage 0.5 bps");
+  assert.match(estimateTitle({ ...urgent, way }), /after about 15 s is taken at market/);
+  assert.match(methodHint(urgent), /takes what is left at market/);
+  assert.equal(wayLine({ way: null }), null);
+  assert.equal(wayLine({}), null);
   assert.equal(estimateWords({ estimate: { available: true, fee_bps: 2, fee_usd: 0.008, slippage_bps: 0 } }), "Fee $0.0080 (2.0 bps) · slippage 0.0 bps");
 });
 
@@ -344,12 +409,12 @@ test("the notice calls a strategy's proposal a strategy's and an agent's an agen
   assert.equal(kindWord({ source: "mcp" }), "Agent");
   assert.equal(kindWord({ source: undefined }), "Agent");
   assert.equal(sourceName(row("pr-1", { source: "script", client: "EMA cross", label: "script:EMA cross" })), "script:EMA cross");
-  assert.deepEqual(sourceChoices([row("pr-1", { source: "script", client: "EMA cross", label: "script:EMA cross" }), row("pr-2")]).map((c) => c.value), ["all", "mcp:claude", "script:EMA cross"]);
+  assert.deepEqual(sourceChoices([row("pr-1", { source: "script", client: "EMA cross", label: "script:EMA cross" }), row("pr-2")]).map((c) => c.value), ["all", "mcp:cursor", "script:EMA cross"]);
 });
 
 test("the history is filtered by agent and by outcome", () => {
   const rows = [row("pr-1", { status: "executed" }), row("pr-2", { status: "rejected", label: "mcp:other", client: "other" }), row("pr-3", { status: "expired" })];
-  assert.deepEqual(sourceChoices(rows).map((c) => c.value), ["all", "mcp:claude", "mcp:other"]);
+  assert.deepEqual(sourceChoices(rows).map((c) => c.value), ["all", "mcp:cursor", "mcp:other"]);
   assert.equal(filterHistory(rows, { source: "all", status: "all" }).length, 3);
   assert.deepEqual(filterHistory(rows, { source: "mcp:other", status: "all" }).map((p) => p.id), ["pr-2"]);
   assert.deepEqual(filterHistory(rows, { source: "all", status: "expired" }).map((p) => p.id), ["pr-3"]);
@@ -448,11 +513,17 @@ test("each limit is checked against the core's range before it is sent, and the 
   assert.equal(limitProblem("max_usd_per_proposal", "80", s), null);
   assert.equal(limitProblem("max_usd_per_proposal", "9", s), "From 10 to 100,000.");
   assert.equal(limitProblem("max_usd_per_proposal", "600", s), "Not above the limit per hour.");
-  assert.equal(limitProblem("max_usd_per_proposal", "", s), "Enter a number.");
+  // empty or 0: no limit (owner 19.12), for the three limits that may be left empty
+  assert.equal(limitProblem("max_usd_per_proposal", "", s), null);
+  assert.equal(limitProblem("max_usd_per_proposal", "0", s), null);
+  assert.equal(limitProblem("max_usd_per_hour", "", s), null);
+  assert.equal(limitProblem("max_usd_per_hour", "50", { max_usd_per_proposal: 0, max_usd_per_hour: 0 }), null, "no limit per proposal: an hourly one is not held to it");
+  assert.equal(limitProblem("double_confirm_usd", ""), "Enter a number.");
   assert.equal(limitProblem("max_usd_per_proposal", "abc", s), "Enter a number.");
   assert.equal(limitProblem("max_usd_per_hour", "50", s), "Not below the limit per proposal.");
   assert.equal(limitProblem("max_usd_per_hour", "2000", s), null);
-  assert.equal(limitProblem("max_pending", "0"), "From 1 to 50.");
+  assert.equal(limitProblem("max_pending", "0"), null);
+  assert.equal(limitProblem("max_pending", "51"), "From 1 to 50.");
   assert.equal(limitProblem("max_pending", "2.5"), "Enter a whole number.");
   assert.equal(limitProblem("max_pending", "10"), null);
   assert.equal(limitProblem("double_confirm_usd", "0.5"), "From 1 to 1,000,000.");
@@ -473,7 +544,7 @@ test("Auto-confirm in PAPER: off by default, never in LIVE, and its words say wh
   // LIVE: the switch cannot be used, whatever it holds, and nothing is active
   const liveOn = autoConfirmState(feed("live", true, false), "live");
   assert.deepEqual({ on: liveOn.on, active: liveOn.active, locked: liveOn.locked }, { on: true, active: false, locked: true });
-  assert.match(liveOn.note, /Never in LIVE/);
+  assert.match(liveOn.note, /Never in Live/);
   assert.equal(autoConfirmState(feed("live", false, false), "live").locked, true);
   // the core's word wins over the page's guess; a core that sends no mode is read from the hello
   assert.equal(autoConfirmState(feed("paper", true, true), "live").locked, false);
@@ -566,7 +637,7 @@ function hostOf(extra = {}) {
   return host;
 }
 
-const propose = (sim, extra = {}) => sim.propose({ coin: "BTC", side: "buy", size_usd: 20, client: "claude", ...extra });
+const propose = (sim, extra = {}) => sim.propose({ coin: "BTC", side: "buy", size_usd: 20, client: "cursor", ...extra });
 const refusal = (fn) => {
   try {
     fn();
@@ -581,7 +652,7 @@ test("the simulated queue: a proposal waits and sends nothing; a confirm starts 
   const sim = new SimProposals(host);
   const p = propose(sim, { reason: "why" });
   assert.match(p.id, /^pr-[0-9a-f]{8}$/);
-  assert.deepEqual({ status: p.status, source: p.source, label: p.label, ttl: p.ttl_s, needs: p.needs_double_confirm, mode: p.mode }, { status: "pending", source: "mcp", label: "mcp:claude", ttl: 45, needs: false, mode: "paper" });
+  assert.deepEqual({ status: p.status, source: p.source, label: p.label, ttl: p.ttl_s, needs: p.needs_double_confirm, mode: p.mode }, { status: "pending", source: "mcp", label: "mcp:cursor", ttl: 45, needs: false, mode: "paper" });
   assert.equal(p.expires_ms - p.created_ms, 45_000);
   assert.equal(p.estimate.available, true);
   assert.equal(host.state.sent.length, 0, "nothing is sent while it waits");
@@ -609,7 +680,7 @@ test("the simulated queue: the other methods send the order form's request for t
   const stop = propose(sim, { stop_price: 63_000 });
   sim.request("POST", `/api/proposals/${stop.id}/confirm`, new URLSearchParams(), {});
   assert.deepEqual(host.state.sent[0][1].exchange_stop, { stop_px: 63_000 });
-  const limit = sim.propose({ coin: "ETH", side: "buy", size_usd: 30, method: "limit", limit_price: 2_990, client: "claude" });
+  const limit = sim.propose({ coin: "ETH", side: "buy", size_usd: 30, method: "limit", limit_price: 2_990, client: "cursor" });
   assert.equal(limit.limit_px, 2_990);
   const sold = sim.request("POST", `/api/proposals/${limit.id}/confirm`, new URLSearchParams(), {});
   assert.equal(host.state.sent.at(-1)[0], "/api/oneclick/order");
@@ -617,12 +688,12 @@ test("the simulated queue: the other methods send the order form's request for t
   assert.equal(sold.execution.task_id, undefined);
   assert.match(sold.execution.cloid, /^0x/);
   // chase_exit: the fraction of the position the size is of it (0.5 ETH at 3000 = 1500: $30 is 2%)
-  const exit = sim.propose({ coin: "ETH", side: "sell", size_usd: 30, method: "chase_exit", client: "claude" });
+  const exit = sim.propose({ coin: "ETH", side: "sell", size_usd: 30, method: "chase_exit", client: "cursor" });
   sim.request("POST", `/api/proposals/${exit.id}/confirm`, new URLSearchParams(), {});
   assert.deepEqual(host.state.sent.at(-1), ["/api/positions/chase-exit", { coin: "ETH", fraction: 30 / 1500 }]);
   // 1-click locked: the confirm is refused as a click is, the proposal is failed for good, and the agent proposes again
   host.state.oneClick = false;
-  const locked = sim.propose({ coin: "BTC", side: "buy", size_usd: 30, method: "limit", limit_price: 63_000, client: "claude" });
+  const locked = sim.propose({ coin: "BTC", side: "buy", size_usd: 30, method: "limit", limit_price: 63_000, client: "cursor" });
   assert.deepEqual(sim.view().pending.find((p) => p.id === locked.id).warnings.map((w) => w.slice(0, 25)), ["1-click trading is locked"]);
   const refused = refusal(() => sim.request("POST", `/api/proposals/${locked.id}/confirm`, new URLSearchParams(), {}));
   assert.deepEqual([refused.code, refused.status], ["refused", 409]);
@@ -651,16 +722,19 @@ test("the simulated queue: a reject sends nothing; the limits refuse and name th
   assert.equal(code({ stop_price: 65_000 }), "bad_proposal", "a buy's stop stands below the price");
   assert.equal(code({ method: "chase_exit", side: "sell" }), "no_position");
   assert.equal(code({ coin: "HYPE/USDC", stop_price: 30 }), "bad_proposal", "no stop on spot");
-  // one waiting per agent and market
+  // one waiting on a market for the agents together
   propose(sim);
   assert.equal(code({}), "limit_one_per_market");
-  assert.equal(propose(sim, { client: "another" }).label, "mcp:another");
+  // under another name it is still the agents' one place on the market, as in the core (an agent names itself)
+  assert.match(refusal(() => propose(sim, { client: "another" })).message, /^limit_one_per_market: an agent already has a proposal waiting on BTC: one per market for agents, whatever the name/);
+  // a strategy has the name the person gave it: its place on the market is its own
+  assert.equal(propose(sim, { client: "my-script", source: "script" }).client, "my-script");
   // the hour: every proposal made in the last 60 minutes that was not rejected counts (the rejected one above does not)
   const hour = new SimProposals(hostOf());
   for (const coin of ["BTC", "ETH", "HYPE/USDC"]) hour.propose({ coin, side: "buy", size_usd: 100, client: "c" });
-  hour.propose({ coin: "BTC", side: "buy", size_usd: 100, client: "d" });
-  hour.propose({ coin: "ETH", side: "buy", size_usd: 100, client: "d" });
-  assert.match(refusal(() => hour.propose({ coin: "HYPE/USDC", side: "buy", size_usd: 20, client: "d" })).message, /^limit_per_hour: \$500\.00 was proposed in the last hour; this \$20\.00 would make \$520\.00, above the \$500\.00 hourly limit/);
+  hour.propose({ coin: "BTC", side: "buy", size_usd: 100, client: "d", source: "script" });
+  hour.propose({ coin: "ETH", side: "buy", size_usd: 100, client: "d", source: "script" });
+  assert.match(refusal(() => hour.propose({ coin: "HYPE/USDC", side: "buy", size_usd: 20, client: "d", source: "script" })).message, /^limit_per_hour: \$500\.00 was proposed in the last hour; this \$20\.00 would make \$520\.00, above the \$500\.00 hourly limit/);
 });
 
 test("the simulated queue: a close is not held to the dollar limits, is capped to the position and cannot open or grow one", () => {
@@ -668,14 +742,14 @@ test("the simulated queue: a close is not held to the dollar limits, is capped t
   const host = hostOf({ positions: { ETH: 5 } });
   const sim = new SimProposals(host);
   sim.request("POST", "/api/proposals/settings", new URLSearchParams(), { max_usd_per_hour: 100 });
-  const exit = sim.propose({ coin: "ETH", side: "sell", size_usd: 1_000_000, method: "chase_exit", client: "claude" });
+  const exit = sim.propose({ coin: "ETH", side: "sell", size_usd: 1_000_000, method: "chase_exit", client: "cursor" });
   assert.equal(exit.size_usd, 15_000, "a million dollars of close is the position, no more");
   assert.equal(sim.view().used.hour_usd, 0, "the hour does not count a close");
   // entries have no exemption, and a close takes none from them
-  const entry = (extra) => refusal(() => sim.propose({ coin: "BTC", side: "buy", size_usd: 150, client: "claude", ...extra }));
+  const entry = (extra) => refusal(() => sim.propose({ coin: "BTC", side: "buy", size_usd: 150, client: "cursor", ...extra }));
   assert.equal(entry({}).code, "limit_per_proposal");
-  assert.equal(sim.propose({ coin: "BTC", side: "buy", size_usd: 100, client: "claude" }).status, "pending");
-  assert.equal(refusal(() => sim.propose({ coin: "HYPE/USDC", side: "buy", size_usd: 20, client: "claude" })).code, "limit_per_hour");
+  assert.equal(sim.propose({ coin: "BTC", side: "buy", size_usd: 100, client: "cursor" }).status, "pending");
+  assert.equal(refusal(() => sim.propose({ coin: "HYPE/USDC", side: "buy", size_usd: 20, client: "cursor" })).code, "limit_per_hour");
   // the side that would add to the position, and a market with nothing held, are refused
   assert.equal(refusal(() => sim.propose({ coin: "ETH", side: "buy", size_usd: 1_000_000, method: "chase_exit", client: "other" })).code, "no_position");
   assert.equal(refusal(() => sim.propose({ coin: "BTC", side: "sell", size_usd: 1_000_000, method: "chase_exit", client: "other" })).code, "no_position");
@@ -688,12 +762,12 @@ test("the simulated queue: a close is not held to the dollar limits, is capped t
   assert.deepEqual(host.state.sent.at(-1), ["/api/positions/chase-exit", { coin: "ETH", fraction: 1 }]);
   // a position under the minimum of a passive close is not proposed for
   const small = new SimProposals(hostOf({ positions: { ETH: 0.002 } }));
-  assert.equal(refusal(() => small.propose({ coin: "ETH", side: "sell", size_usd: 500, method: "chase_exit", client: "claude" })).code, "below_minimum");
+  assert.equal(refusal(() => small.propose({ coin: "ETH", side: "sell", size_usd: 500, method: "chase_exit", client: "cursor" })).code, "below_minimum");
   // the queue's own length still holds a close
   const queue = new SimProposals(hostOf({ positions: { ETH: 5 } }));
   queue.request("POST", "/api/proposals/settings", new URLSearchParams(), { max_pending: 1 });
-  queue.propose({ coin: "BTC", side: "buy", size_usd: 20, client: "claude" });
-  assert.equal(refusal(() => queue.propose({ coin: "ETH", side: "sell", size_usd: 20, method: "chase_exit", client: "claude" })).code, "limit_pending");
+  queue.propose({ coin: "BTC", side: "buy", size_usd: 20, client: "cursor" });
+  assert.equal(refusal(() => queue.propose({ coin: "ETH", side: "sell", size_usd: 20, method: "chase_exit", client: "cursor" })).code, "limit_pending");
 });
 
 test("the simulated queue: the time to live, the double confirm, and what clears the queue", () => {
@@ -751,7 +825,7 @@ test("the simulated queue: the limits change whole or not at all; Auto-confirm c
   const host = hostOf();
   const sim = new SimProposals(host);
   const set = (body) => sim.request("POST", "/api/proposals/settings", new URLSearchParams(), body);
-  for (const bad of [{ max_usd_per_proposal: 0 }, { max_usd_per_hour: 50 }, { max_pending: 0 }, { max_pending: 2.5 }, { auto_confirm_paper: "yes" }, { ttl_default_s: 4 }, { ttl_default_s: 301 }, { nope: 1 }, { double_confirm_usd: 0 }]) {
+  for (const bad of [{ max_usd_per_proposal: 5 }, { max_usd_per_hour: 50 }, { max_pending: 51 }, { max_pending: 2.5 }, { auto_confirm_paper: "yes" }, { ttl_default_s: 4 }, { ttl_default_s: 301 }, { nope: 1 }, { double_confirm_usd: 0 }]) {
     const error = refusal(() => set(bad));
     assert.deepEqual([error.status, error.code], [400, "error"], JSON.stringify(bad));
   }
@@ -765,6 +839,12 @@ test("the simulated queue: the limits change whole or not at all; Auto-confirm c
   assert.equal(set({ double_confirm_usd: 30 }).double_confirm_usd, 30);
   assert.equal(sim.view().settings.double_confirm_is_default, false);
   assert.equal(set({ double_confirm_usd: null }).double_confirm_usd, 40);
+  // every limit may be left empty: null or 0 is no limit, a person still confirms (owner 19.12)
+  const free = set({ max_usd_per_proposal: null, max_usd_per_hour: 0, max_pending: null });
+  assert.deepEqual([free.max_usd_per_proposal, free.max_usd_per_hour, free.max_pending], [0, 0, 0]);
+  const big = propose(sim, { coin: "HYPE/USDC", size_usd: 50_000, client: "another agent" });
+  assert.equal(big.status, "pending", "no limit: a large proposal waits for a person");
+  set({ max_usd_per_proposal: 100, max_pending: 10 });
   // auto-confirm: PAPER executes at once, as `auto_paper`, and the chip's flag is on
   set({ auto_confirm_paper: true });
   assert.equal(sim.view().auto_confirm_active, true);

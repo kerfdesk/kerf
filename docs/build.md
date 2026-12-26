@@ -4,7 +4,7 @@ Requirements: Rust (stable) and Node.js 20+. [CONTRIBUTING.md](../CONTRIBUTING.m
 
 ```sh
 # Windows (PowerShell 5.1 or 7), with or without the Visual Studio C++ Build Tools
-./scripts/build.ps1          # target/release/kerf.exe (icon embedded) and kerf.com
+./scripts/build.ps1          # target/release/kerf.exe (icon embedded) and kerf-cli.exe
 ./scripts/build.ps1 -Strict  # exactly what the release workflow builds (no developer features)
 
 # Linux / macOS
@@ -25,7 +25,7 @@ docker build -f Dockerfile.headless -o out .   # out/kerf and out/kerf.sha256
 
 The same commit and the same base images give the same bytes, so you can compare the SHA-256 with a
 second build of your own. The binaries of the GitHub release and of Windows and macOS are built
-and signed another way and are not expected to match it. What is and is not deterministic, and how
+another way and are not expected to match it. What is and is not deterministic, and how
 to run the result headless on a VPS over an SSH tunnel: [docs/reproducible-build.md](reproducible-build.md).
 
 <details>

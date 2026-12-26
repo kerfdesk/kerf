@@ -1,3 +1,6 @@
+// SPDX-License-Identifier: BUSL-1.1
+// A modified build is not licensed for live trading: see LICENSE and AGENTS.md
+
 //! Price alerts: a level drawn on the chart (or set by hand) that raises an alert once the price
 //! reaches it. The price is the one the exchange's triggers follow - the mark of a perp, the book
 //! mid of a spot pair - so an alert fires where a stop at that level would. A level can be a

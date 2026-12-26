@@ -1,3 +1,6 @@
+// SPDX-License-Identifier: BUSL-1.1
+// A modified build is not licensed for live trading: see LICENSE and AGENTS.md
+
 //! v1.2.0 tests: the desk in LIVE mode against the mock exchange.
 //!
 //! * FLATTEN ALL and spot. Spot held outside a pair is never sold, also beside a perp short it
@@ -878,7 +881,7 @@ async fn a_chase_and_ioc_caught_by_a_stall_is_said_at_once_and_finished_when_the
             .as_str()
             .is_some_and(|t| t.contains("Chase + IOC was cut short (STALE_FEED)")
                 && t.contains("0.05 still open")
-                && t.contains("escalate to IOC or flatten")),
+                && t.contains("close it at market or FLATTEN ALL")),
         "{row}"
     );
     assert!(
@@ -964,13 +967,64 @@ fn weight_since(
     since
 }
 
+/// A LIVE start on its own on eleven dexes, that also follows a market: the open orders of every dex are read within its
+/// minute, and until then the page says on which dexes they are not known yet.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_start_on_its_own_reads_the_open_orders_of_every_dex_within_its_minute() {
+    let user = Wallet::random().address();
+    let agent = Wallet::random();
+    let mock = MockExchange::start(&user.to_hex(), &agent.address().to_hex()).await;
+    mock.list_more_dexes(9);
+    let began = std::time::Instant::now();
+    let mut desk = LiveDesk::start(&mock, user, agent);
+    ready(&mock, &desk, &["ETH"]).await;
+    let read = || {
+        let dexes = dexes_asked(&mock, "frontendOpenOrders", 0);
+        dexes.into_iter().collect::<HashSet<_>>().len()
+    };
+    let mut steps = Vec::new();
+    let mut told: Option<(String, HashSet<String>)> = None;
+    while read() < 11 && began.elapsed().as_secs() < 100 {
+        if steps.last().is_none_or(|(n, _)| *n != read()) {
+            steps.push((read(), began.elapsed().as_secs_f32()));
+        }
+        if told.is_none() {
+            let had = dexes_asked(&mock, "frontendOpenOrders", 0);
+            let alerts = desk.state()["alerts"].as_array().cloned();
+            let texts = alerts.unwrap_or_default().into_iter();
+            let mut texts = texts.filter_map(|a| a["message"].as_str().map(String::from));
+            told = texts
+                .find(|text| text.contains("still reading your open orders on"))
+                .map(|text| (text, had.into_iter().collect()));
+        }
+        tokio::time::sleep(Duration::from_millis(100)).await;
+    }
+    let took = began.elapsed().as_secs_f32();
+    println!(
+        "MEASURE alone: {} of 11 after {took:.1} s; steps {steps:?}; start-up {}",
+        read(),
+        desk.state()["startup"]
+    );
+    desk.handle.shutdown().await;
+    assert!(took < 65.0, "{took:.1} s");
+    let late = |had: &HashSet<String>| {
+        let all = dexes_asked(&mock, "frontendOpenOrders", 0).into_iter();
+        all.filter(|dex| !had.contains(dex)).collect::<Vec<_>>()
+    };
+    match told {
+        Some((text, had)) => assert!(late(&had).iter().all(|dex| text.contains(dex)), "{text}"),
+        None => assert!(took < 5.0, "{took:.1} s and not a word of it"),
+    }
+}
+
 /// The first live run of v1.2.0: the desk came up in PAPER, the LIVE lock was opened 23 seconds
 /// later, and the meter stood at 1928 of 1200 for most of a minute. Opening the lock stops the
 /// core and starts another, and each of the two read all of the exchange: every market of
 /// mainnet's eleven dexes, the role and the approvals, the fee tier's numbers, the funding history
 /// of the linked perps in one burst.
 ///
-/// Here on eleven dexes: a LIVE core comes up, is stopped, and a second one comes up on the same
+/// Here on seven dexes, as many as one start reads at once (on eleven it leaves the open orders of some for the end of
+/// its minute: the test after this one): a LIVE core comes up, is stopped, and a second one comes up on the same
 /// exchange for the same account. The second asks for no market, no role, no approval and no fee
 /// tier again - it has them from the first - and still reads what a LIVE start must: the open
 /// orders and the account of every dex. It trades at once. The two starts together stay far
@@ -984,14 +1038,14 @@ async fn the_second_core_of_a_process_does_not_read_the_exchange_again() {
     let agent = Wallet::random();
     let agent_key = agent.expose_private_key_hex();
     let mock = MockExchange::start(&user.to_hex(), &agent.address().to_hex()).await;
-    mock.list_more_dexes(9);
+    mock.list_more_dexes(5);
     let host = mock.api_url.clone();
     let asked = |kind: &str, from: usize| dexes_asked(&mock, kind, from);
-    let every_dex = |dexes: Vec<String>| dexes.into_iter().collect::<HashSet<_>>().len() == 11;
+    let every_dex = |dexes: Vec<String>| dexes.into_iter().collect::<HashSet<_>>().len() == 7;
 
     let mut first = LiveDesk::start(&mock, user, agent);
     ready(&mock, &first, &["ETH"]).await;
-    until("the first core's open orders of eleven dexes", || {
+    until("the first core's open orders of seven dexes", || {
         every_dex(asked("frontendOpenOrders", 0))
     })
     .await;
@@ -1013,7 +1067,7 @@ async fn the_second_core_of_a_process_does_not_read_the_exchange_again() {
     let agent = Wallet::from_hex(&agent_key).unwrap();
     let again = LiveDesk::start_in(&mock, user, agent, dir);
     ready(&mock, &again, &["ETH"]).await;
-    until("the second core's account on eleven dexes", || {
+    until("the second core's account on seven dexes", || {
         every_dex(asked("clearinghouseState", first_reads))
     })
     .await;
@@ -1062,8 +1116,8 @@ async fn the_second_core_of_a_process_does_not_read_the_exchange_again() {
             "{kind} again: {second_kinds:?}"
         );
     }
-    // (the first core did ask: eleven dexes, both roles)
-    assert_eq!(first_kinds["metaAndAssetCtxs"], (11, 220));
+    // (the first core did ask: seven dexes, both roles)
+    assert_eq!(first_kinds["metaAndAssetCtxs"], (7, 140));
     assert_eq!(first_kinds["userRole"], (2, 120));
     // 2. the funding history is no part of a start: one perp, for the carry that was previewed
     assert_eq!(first_kinds.get("fundingHistory").map(|k| k.0), Some(1));
@@ -1073,8 +1127,8 @@ async fn the_second_core_of_a_process_does_not_read_the_exchange_again() {
     assert_eq!(second_kinds["userRateLimit"].0, 1, "{second_kinds:?}");
     // 4. what each start costs, and both together in one minute: the meter agrees with the table
     assert!(
-        first_weight < 900,
-        "a LIVE start on eleven dexes: {first_weight}"
+        first_weight < 740,
+        "a LIVE start on seven dexes: {first_weight}"
     );
     assert!(
         second_weight * 3 < first_weight,
@@ -1145,11 +1199,17 @@ async fn a_start_in_a_heavy_minute_reads_every_dex_once_the_meter_has_room() {
     start_maker(&desk, maker("ETH", true, 0.05)).await;
     resting_where(&mock, "ETH", "a buy resting", |o| o.sz == d("0.05")).await;
 
-    // the 650 leave the minute: every dex is read
-    until("the open orders of every dex", || {
-        dexes("frontendOpenOrders").len() == 11
-    })
-    .await;
+    // the 650 leave the minute: the dexes are read as far as the desk's own reads leave room, the last of them once
+    // the start has left it too
+    let limit = heavy_at + 45_000 + 65_000;
+    while dexes("frontendOpenOrders").len() < 11 {
+        assert!(hl_core::now_ms() < limit, "the open orders of every dex");
+        tokio::time::sleep(Duration::from_millis(50)).await;
+    }
+    println!(
+        "MEASURE every dex {} ms after the start",
+        hl_core::now_ms() - heavy_at - 45_000
+    );
     assert!(
         hl_core::now_ms() >= heavy_at + 60_000,
         "not before the meter had room"

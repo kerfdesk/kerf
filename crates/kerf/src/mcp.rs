@@ -1,3 +1,6 @@
+// SPDX-License-Identifier: BUSL-1.1
+// A modified build is not licensed for live trading: see LICENSE and AGENTS.md
+
 //! A local MCP (Model Context Protocol) server: an AI assistant on this machine can read the desk
 //! (microstructure, order flow, X-Ray, the journal, the portfolio's risk) and, when allowed, run a
 //! KERF Script backtest and propose orders. An agent can only propose: no tool places, changes or
@@ -833,7 +836,13 @@ pub fn view(state: &Shared) -> Value {
     let command = std::env::current_exe()
         .map(|p| p.display().to_string())
         .unwrap_or_else(|_| "kerf".into());
-    let args = vec!["--mcp".to_string(), "--config".to_string(), config_path];
+    let mut args = vec!["--mcp".to_string(), "--config".to_string(), config_path];
+    // a desk started with --bind is not where its config says: the block names the address, as the test uses it
+    let listens = state.addr.to_string();
+    let written = state.cfg.read().map(|c| c.bind.trim() == listens);
+    if !written.unwrap_or(true) {
+        args.extend(["--bind".to_string(), listens]);
+    }
     let tools: Vec<Value> = crate::mcp_tools::TOOLS
         .iter()
         .map(|t| {

@@ -1,3 +1,6 @@
+// SPDX-License-Identifier: BUSL-1.1
+// A modified build is not licensed for live trading: see LICENSE and AGENTS.md
+
 //! A strategy's proposals on a PAPER core with no network behind it: they are the bus's own (the
 //! limits, the clock, what clears the queue, the PAPER-only auto-confirm), filed under `script`
 //! and the strategy's name; a strategy reads what became of its own and can take one back, and
@@ -23,6 +26,16 @@ fn desk() -> (
         .collect();
     for (step, coin) in coins.iter().enumerate() {
         core.on_ws(WsEvent::Book(synthetic_book(coin, 100.0, step as u64)));
+        // the mark stands where the book does, as on the exchange: a stop is held to it (core_levels)
+        core.on_ws(WsEvent::AssetCtx {
+            coin: coin.clone(),
+            ctx: AssetCtx {
+                mark_px: 100.0,
+                oracle_px: 100.0,
+                mid_px: Some(100.0),
+                ..AssetCtx::default()
+            },
+        });
     }
     (core, rx, ui, coins)
 }
@@ -38,6 +51,7 @@ fn entry_of(name: &str, coin: &str, usd: f64) -> ScriptAsk {
         reason: "enter_long on the 1m bar that closed 2026-12-10 09:00 UTC: close 100, rsi 28.4"
             .into(),
         ttl_s: None,
+        urgency: None,
     }
 }
 
@@ -96,6 +110,7 @@ fn mcp_buy(core: &mut Core, agent: &str, coin: &str, usd: f64) -> Result<Value, 
             stop_px: None,
             reason: "test".into(),
             ttl_s: Some(45),
+            urgency: None,
         },
     )))
 }
@@ -423,6 +438,7 @@ fn mcp_exit(
             stop_px: None,
             reason: "test".into(),
             ttl_s: Some(45),
+            urgency: None,
         },
     )))
 }
@@ -444,7 +460,7 @@ fn a_close_is_not_held_to_the_dollar_limits() {
     // the hour does not count it: $100 of entries still fit, the view says nothing was proposed
     assert_eq!(core.proposals_view(now_ms())["used"]["hour_usd"], 0.0);
     // the same from an AI agent
-    let agent = mcp_exit(&mut core, "claude", &coin, false, 150.0).unwrap();
+    let agent = mcp_exit(&mut core, "cursor", &coin, false, 150.0).unwrap();
     assert_eq!(agent["method"], "chase_exit");
     // an entry has no such exemption, whatever the position
     let entry = ask(&mut core, entry_of("another", &coins[1], 150.0)).unwrap_err();
@@ -470,17 +486,17 @@ fn the_exemption_cannot_open_or_grow_a_position() {
     let coin = coins[0].clone();
     // nothing held: nothing to close, whatever the size or the side
     for is_buy in [true, false] {
-        let err = mcp_exit(&mut core, "claude", &coin, is_buy, 1_000_000.0).unwrap_err();
+        let err = mcp_exit(&mut core, "cursor", &coin, is_buy, 1_000_000.0).unwrap_err();
         assert!(err.starts_with("no_position: "), "{err}");
     }
     long_of(&mut core, &mut rx, &coin, 150.0, 2);
     let mid = core.mid_of(&coin).unwrap();
     // held long: the side that would add to it is refused
-    let grow = mcp_exit(&mut core, "claude", &coin, true, 1_000_000.0).unwrap_err();
+    let grow = mcp_exit(&mut core, "cursor", &coin, true, 1_000_000.0).unwrap_err();
     assert!(grow.starts_with("no_position: "), "{grow}");
     assert!(core.proposals.pending.is_empty());
     // a close of a million dollars is the position, as large as it is (2 x mid) and no larger
-    let big = mcp_exit(&mut core, "claude", &coin, false, 1_000_000.0).unwrap();
+    let big = mcp_exit(&mut core, "cursor", &coin, false, 1_000_000.0).unwrap();
     let asked = big["size_usd"].as_f64().unwrap();
     assert!(
         (asked - 2.0 * mid).abs() < 0.01,
@@ -519,7 +535,7 @@ fn the_exemption_cannot_open_or_grow_a_position() {
     // the position is gone before another is confirmed: nothing is started
     core.on_api(ApiRequest::ChaseCancel { id: task }).unwrap();
     pump(&mut core, &mut rx);
-    let again = id_of(&mcp_exit(&mut core, "claude", &coin, false, 1_000_000.0).unwrap());
+    let again = id_of(&mcp_exit(&mut core, "cursor", &coin, false, 1_000_000.0).unwrap());
     core.send_ioc(Owner::Manual, &coin, false, Decimal::from(1), false)
         .unwrap();
     pump(&mut core, &mut rx);
@@ -533,7 +549,7 @@ fn the_exemption_cannot_open_or_grow_a_position() {
         "nothing new works"
     );
     // and an entry of that size is still refused, with its limit's words
-    let entry = mcp_buy(&mut core, "claude", &coin, 1_000_000.0).unwrap_err();
+    let entry = mcp_buy(&mut core, "cursor", &coin, 1_000_000.0).unwrap_err();
     assert!(entry.starts_with("limit_per_proposal: "), "{entry}");
 }
 
@@ -608,6 +624,7 @@ fn a_strategy_cannot_decide_a_proposal_by_any_route() {
                 stop_px: None,
                 reason: "test".into(),
                 ttl_s: None,
+                urgency: None,
             },
         )))
         .unwrap();

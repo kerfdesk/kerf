@@ -1,3 +1,6 @@
+// SPDX-License-Identifier: BUSL-1.1
+// A modified build is not licensed for live trading: see LICENSE and AGENTS.md
+
 //! The proposal queue on a PAPER core with no network behind it: the limits, the clock, what
 //! clears the queue, what a confirm starts, the lock on LIVE, the files. The queue's clock is
 //! passed in (`ProposalOp::Clock`, `proposals_tick(now)`), never slept on.
@@ -45,6 +48,7 @@ fn params(coin: &str, usd: f64, is_buy: bool, method: ProposalMethod) -> Propose
         stop_px: None,
         reason: "test".into(),
         ttl_s: Some(45),
+        urgency: None,
     }
 }
 
@@ -131,6 +135,32 @@ fn a_proposal_waits_in_the_queue_and_sends_nothing() {
     assert!(p["mid_at_proposal"].as_f64().is_some());
     assert_eq!(p["mode"], "paper");
     assert_eq!(view["settings"]["max_usd_per_proposal"], 100.0);
+    // and the ticket's estimate of the order, as the market is now: the way, its middle cost
+    // in dollars and in bps, with a taker order's cost beside it
+    let way = &p["way"];
+    assert_eq!(way["way"], "smart_maker");
+    assert_eq!(way["urgency"], "passive");
+    let (usd, taker) = (
+        way["usd"].as_f64().unwrap(),
+        way["taker_usd"].as_f64().unwrap(),
+    );
+    assert!(usd < taker && taker > 0.0, "{usd} against {taker}");
+    assert!((way["bps"].as_f64().unwrap() - usd / 40.0 * 10_000.0).abs() < 0.2);
+    // a plain limit rests where the agent said: the queue model does not price it
+    let mut limit = params(&coins[0], 20.0, true, ProposalMethod::Limit);
+    limit.limit_px = p["mid_at_proposal"]
+        .as_f64()
+        .map(|mid| (mid * 0.99 * 100.0).round() / 100.0);
+    if propose(&mut core, limit).is_ok() {
+        let view = core.proposals_view(now_ms());
+        let limit = view["pending"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .find(|p| p["method"] == "limit")
+            .expect("it waits");
+        assert_eq!(limit["way"], Value::Null);
+    }
     // the execution log has the line
     assert!(core
         .exec_log
@@ -197,16 +227,16 @@ fn the_limits_refuse_and_name_themselves() {
     assert!(buy(&mut core, &coins[0], 5.0)
         .unwrap_err()
         .starts_with("below_minimum: "));
-    // one waiting proposal per source and market
+    // one waiting proposal per market
     assert!(buy(&mut core, &coins[0], 60.0).is_ok());
     let err = buy(&mut core, &coins[0], 60.0).unwrap_err();
     assert!(err.starts_with("limit_one_per_market: "), "{err}");
-    // another market, and another source on the same market, are fine
-    assert!(buy(&mut core, &coins[1], 60.0).is_ok());
-    let mut other = params(&coins[0], 20.0, true, ProposalMethod::SmartMaker);
+    // another agent on a market of its own is fine, and so is another market for the first (the desk has four
+    // markets: each proposal below is on one of its own)
+    let mut other = params(&coins[1], 80.0, true, ProposalMethod::SmartMaker);
     other.origin = origin("another-agent");
     assert!(propose(&mut core, other).is_ok());
-    // per hour: $60 + $60 + $20 so far; the cap is $500
+    // per hour: $60 + $80 so far; the cap is $500
     assert!(buy(&mut core, &coins[2], 100.0).is_ok());
     let more = core
         .on_api(ApiRequest::Proposal(ProposalOp::Settings(Some(
@@ -255,12 +285,14 @@ fn the_limits_change_from_the_desk_only_and_only_whole() {
     let set = |core: &mut Core, change: Value| {
         core.on_api(ApiRequest::Proposal(ProposalOp::Settings(Some(change))))
     };
-    assert!(set(&mut core, json!({ "max_usd_per_proposal": 0 })).is_err());
+    assert!(set(&mut core, json!({ "max_usd_per_proposal": 5 })).is_err());
     assert!(
         set(&mut core, json!({ "max_usd_per_hour": 50 })).is_err(),
         "below the limit per proposal"
     );
-    assert!(set(&mut core, json!({ "max_pending": 0 })).is_err());
+    assert!(set(&mut core, json!({ "max_pending": 51 })).is_err());
+    // 0 or null: no limit
+    assert!(set(&mut core, json!({ "max_pending": 0 })).is_ok());
     assert!(set(&mut core, json!({ "auto_confirm_paper": "yes" })).is_err());
     assert!(set(&mut core, json!({ "nope": 1 }))
         .unwrap_err()
@@ -835,6 +867,40 @@ fn the_state_the_page_receives_carries_the_queue() {
     assert!(proposals["seq"].as_u64().unwrap() > 0);
 }
 
+/// (the audit of 23.12) An agent names itself: `clientInfo.name` of its `initialize`. With the
+/// name in the key of "one waiting proposal per market", an agent that called itself something
+/// else had a second card on the market, and a third. The agents share the one place of a market.
+#[test]
+fn an_agent_under_another_name_has_no_second_proposal_on_a_market() {
+    let (mut core, _rx, _ui, coins) = desk();
+    let first = id_of(&buy(&mut core, &coins[0], 40.0).unwrap());
+    let mut again = params(&coins[0], 40.0, true, ProposalMethod::SmartMaker);
+    again.origin = origin("the-same-agent-renamed");
+    let answer = propose(&mut core, again.clone());
+    println!("PPV_REACHED under another name: {answer:?}");
+    let err = answer.expect_err("a second card on the market under another name");
+    assert!(err.starts_with("limit_one_per_market: "), "{err}");
+    // the answer does not tell one agent the name of another
+    assert!(
+        err.contains("an agent already has") && !err.contains(AGENT),
+        "{err}"
+    );
+    assert_eq!(pending(&core), 1);
+    // it is counted with the refusals of the name that asked
+    assert!(core
+        .proposals
+        .refusals
+        .iter()
+        .any(|r| r.client == "the-same-agent-renamed" && r.code == "limit_one_per_market"));
+    // another market is its own, and the market is free once a person has decided
+    let mut elsewhere = again.clone();
+    elsewhere.coin = coins[1].clone();
+    assert!(propose(&mut core, elsewhere).is_ok());
+    core.on_api(ApiRequest::Proposal(ProposalOp::Reject { id: first }))
+        .unwrap();
+    assert!(propose(&mut core, again).is_ok());
+}
+
 #[test]
 fn an_agent_reads_only_its_own_proposals_and_only_their_status() {
     let (mut core, _rx, _ui, coins) = desk();
@@ -1258,4 +1324,278 @@ fn money_and_sizes_come_back_exactly_after_a_restart() {
         &off[..off.len().min(3)]
     );
     let _ = std::fs::remove_dir_all(&dir);
+}
+
+/// A proposal may ask a Smart Maker for an urgency: it is the task's when a person confirms, a
+/// market order (`now`) cannot be proposed, and the other methods have none.
+#[test]
+fn a_proposal_carries_the_urgency_of_its_smart_maker() {
+    use hl_engines::urgency::Urgency;
+    let (mut core, mut rx, _ui, coins) = desk();
+    let asked = ProposeParams {
+        urgency: Some(Urgency::Normal),
+        ..params(&coins[0], 50.0, true, ProposalMethod::SmartMaker)
+    };
+    let answer = propose(&mut core, asked).unwrap();
+    assert_eq!(answer["urgency"], "normal", "{answer}");
+    // (the screen audit of 1.3.0, U-8) it takes what is left at market after a minute: its fee and its
+    // slippage are a taker's, on the card and in the answer the agent gets
+    let taker = core.proposals.pending[0].estimate.clone();
+    assert!(
+        taker["basis"].as_str().unwrap().contains("taker order"),
+        "{taker}"
+    );
+    assert_eq!(taker["slippage_bps"], taker["market_slippage_bps"]);
+    let done = confirm(&mut core, &id_of(&answer), false).unwrap();
+    pump(&mut core, &mut rx);
+    let task = done["execution"]["task_id"].as_u64().unwrap() as u32;
+    assert_eq!(core.chases[&task].urgency(), Urgency::Normal);
+    // without one it is the passive order it always was
+    let done = {
+        let id = id_of(&buy(&mut core, &coins[1], 50.0).unwrap());
+        let maker = core.proposal_estimate(
+            &coins[0],
+            true,
+            50.0,
+            ProposalMethod::SmartMaker,
+            None,
+            None,
+        );
+        assert_eq!(maker["slippage_bps"], 0.0);
+        assert!(
+            maker["fee_bps"].as_f64().unwrap() < taker["fee_bps"].as_f64().unwrap(),
+            "{maker} against {taker}"
+        );
+        confirm(&mut core, &id, false).unwrap()
+    };
+    pump(&mut core, &mut rx);
+    let task = done["execution"]["task_id"].as_u64().unwrap() as u32;
+    assert_eq!(core.chases[&task].urgency(), Urgency::Passive);
+    // what cannot be asked for
+    let now = propose(
+        &mut core,
+        ProposeParams {
+            urgency: Some(Urgency::Now),
+            ..params(&coins[2], 50.0, true, ProposalMethod::SmartMaker)
+        },
+    )
+    .unwrap_err();
+    assert!(
+        now.starts_with("bad_proposal: ") && now.contains("market order"),
+        "{now}"
+    );
+    let limit = propose(
+        &mut core,
+        ProposeParams {
+            urgency: Some(Urgency::Urgent),
+            limit_px: Some(99.0),
+            ..params(&coins[2], 50.0, true, ProposalMethod::Limit)
+        },
+    )
+    .unwrap_err();
+    assert!(
+        limit.starts_with("bad_proposal: ") && limit.contains("urgency"),
+        "{limit}"
+    );
+}
+
+/// One firewall for bots and AI agents: with a bot named for them, a proposal meets that bot's limits before it is
+/// queued, and a refusal names the rule; without one, only the proposals' own limits.
+#[test]
+fn a_proposal_meets_the_firewall_of_the_bot_named_for_agents_before_the_queue() {
+    let (mut core, _rx, _ui, coins) = desk();
+    let limits = crate::bot_wall::Limits {
+        max_position_usd: 50.0,
+        max_day_loss_usd: 100.0,
+        ..Default::default()
+    };
+    let agent = crate::bots::BotGrant {
+        id: 7,
+        name: "agents".into(),
+        mode: crate::bots::BotMode::Paper,
+        coins: vec![coins[0].clone(), coins[1].clone()],
+        max_order_usd: 80.0,
+        max_leverage: 0,
+        limits,
+        strip_builder: false,
+        created_ms: 1,
+        world_epoch: 0,
+        tape: None,
+        chaos: false,
+        ack_host_risk: false,
+        run_in: false,
+        latency: Default::default(),
+        token_sha256: String::new(),
+        checklist_from_ms: 0,
+        kept: Default::default(),
+    };
+    core.bots.watch.roster.lock().unwrap().push(agent);
+    // the firewall values a position at the mark: the books of the test stand at it
+    for (step, coin) in coins.iter().take(3).enumerate() {
+        let mark = core.bot_mark(coin);
+        core.on_ws(WsEvent::Book(synthetic_book(coin, mark, 20 + step as u64)));
+    }
+    // before a bot is named, the proposals' own limits only
+    assert!(buy(&mut core, &coins[0], 60.0).is_ok());
+    let set = |core: &mut Core, v: Value| {
+        core.on_api(ApiRequest::Proposal(ProposalOp::Settings(Some(
+            json!({ "agent_bot": v }),
+        ))))
+    };
+    assert!(set(&mut core, json!(7)).is_ok());
+    // its largest order
+    let err = buy(&mut core, &coins[1], 90.0).unwrap_err();
+    assert!(
+        err.starts_with("agent_limits: ") && err.contains("max_order"),
+        "{err}"
+    );
+    // its position limit, by the rule's name, before the queue
+    let waiting = pending(&core);
+    let err = buy(&mut core, &coins[1], 70.0).unwrap_err();
+    assert!(
+        err.starts_with("agent_limits: ") && err.contains("max_position"),
+        "{err}"
+    );
+    assert_eq!(pending(&core), waiting, "nothing was queued");
+    // a market its token does not name
+    let err = buy(&mut core, &coins[2], 20.0).unwrap_err();
+    assert!(
+        err.starts_with("agent_limits: ") && err.contains("markets"),
+        "{err}"
+    );
+    // inside them: queued as before
+    assert!(buy(&mut core, &coins[1], 40.0).is_ok());
+    // a bot that is gone refuses everything until another (or none) is named
+    assert!(set(&mut core, json!(99)).is_ok());
+    let err = buy(&mut core, &coins[2], 20.0).unwrap_err();
+    assert!(
+        err.starts_with("agent_limits: ") && err.contains("gone"),
+        "{err}"
+    );
+    assert!(set(&mut core, Value::Null).is_ok());
+    assert!(buy(&mut core, &coins[2], 20.0).is_ok());
+    // the setting is a bot's id, or null
+    assert!(set(&mut core, json!("seven")).is_err());
+}
+
+/// (The screen audit of 1.3.0, U-6) A run of FLATTEN ALL looks at the account again until its last
+/// sweep, some five seconds after the press, and closes what it finds: a position opened in between
+/// was closed again at market. An order that opens is refused with the seconds that are left; an
+/// order that closes goes, reduce-only, and so does a cancel.
+#[test]
+fn nothing_new_is_opened_until_the_last_sweep_of_flatten_all() {
+    use super::market_orders::MarketOrderParams;
+    let (mut core, mut rx, _ui, coins) = desk();
+    let market = |core: &mut Core, coin: &str, is_buy: bool, size: f64| {
+        core.on_api(ApiRequest::MarketOrder(MarketOrderParams {
+            coin: coin.to_string(),
+            is_buy,
+            usd: None,
+            size: Some(size),
+            slippage_bps: None,
+            reduce_only: false,
+        }))
+    };
+    market(&mut core, &coins[0], true, 1.0).unwrap();
+    pump(&mut core, &mut rx);
+    assert!(core.position_of(&coins[0]) > Decimal::ZERO);
+    core.on_api(ApiRequest::FlattenAll {
+        sell_spot: Some(false),
+    })
+    .unwrap();
+    let shown = core.flatten_view(now_ms())["running"]["left_ms"]
+        .as_u64()
+        .unwrap();
+    assert!((4_000..=5_000).contains(&shown), "{shown}");
+    // what opens: at market, a Smart Maker, a click in the book
+    core.one_click = true;
+    let refusals = [
+        market(&mut core, &coins[1], true, 1.0).unwrap_err(),
+        core.on_api(ApiRequest::ChaseStart(
+            serde_json::from_value(json!({ "coin": coins[1], "is_buy": true, "usd": 50.0 }))
+                .unwrap(),
+        ))
+        .unwrap_err(),
+        core.on_api(ApiRequest::OneClickOrder {
+            coin: coins[1].clone(),
+            is_buy: true,
+            px: 99.0,
+            usd: 50.0,
+            reduce_only: false,
+        })
+        .unwrap_err(),
+        // on the market that is being closed too, the same way
+        market(&mut core, &coins[0], true, 1.0).unwrap_err(),
+    ];
+    for refused in refusals {
+        assert!(
+            refused.starts_with("FLATTEN ALL is still sweeping, 5 s: nothing new is opened"),
+            "{refused}"
+        );
+    }
+    // what closes goes, and cannot turn the position over beside the sweep's own close
+    let close = market(&mut core, &coins[0], false, 1.0).unwrap();
+    assert_eq!(close["reduce_only"], true, "{close}");
+    core.on_api(ApiRequest::CancelAll).unwrap();
+    // the run is over: the same order is taken
+    core.flatten = None;
+    market(&mut core, &coins[1], true, 1.0).unwrap();
+}
+
+/// A `chase_exit` is not held to the dollar limits because it is capped to the position, and the
+/// cap is counted from the price of the market. Without a price the card kept the size the agent
+/// named: a person read "SELL $1,000,000" on a position of two coins, and the confirm closed
+/// whatever part of the position that sum was of at the price of that moment.
+#[test]
+fn a_chase_exit_proposed_while_the_desk_has_no_price_does_not_keep_the_size_the_agent_named() {
+    let (mut core, mut rx, _ui, coins) = desk();
+    for coin in &coins[..2] {
+        core.send_ioc(Owner::Manual, coin, true, Decimal::from(2), false)
+            .unwrap();
+        pump(&mut core, &mut rx);
+        assert_eq!(core.paper.position(coin), Decimal::from(2));
+    }
+    let size_on_the_card = |core: &Core, coin: &str| {
+        core.proposals_view(now_ms())["pending"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .find(|p| p["coin"] == coin)
+            .map(|p| p["size_usd"].as_f64().unwrap())
+    };
+    // control: with a price the card says what is held, two coins near 100
+    let named = 1_000_000.0;
+    propose(
+        &mut core,
+        params(&coins[0], named, false, ProposalMethod::ChaseExit),
+    )
+    .unwrap();
+    let with_a_price = size_on_the_card(&core, &coins[0]).unwrap();
+    assert!(
+        (190.0..=210.0).contains(&with_a_price),
+        "with a price the card is capped to the position: {with_a_price}"
+    );
+    // the second market has no price of any kind: no book, no mid, no mark
+    let coin = &coins[1];
+    core.books.remove(coin);
+    core.mids.remove(coin);
+    core.universe.get_mut(coin).unwrap().ctx = None;
+    assert!(core.mid_of(coin).is_none());
+    let answer = propose(
+        &mut core,
+        params(coin, named, false, ProposalMethod::ChaseExit),
+    );
+    let card = size_on_the_card(&core, coin);
+    println!("PPV_REACHED without a price: the answer {answer:?}, the card says {card:?}");
+    assert!(
+        card.is_none_or(|usd| usd <= 210.0),
+        "the position is 2 coins and the card a person reads says ${card:?}"
+    );
+    let why = answer.unwrap_err();
+    assert!(why.starts_with("no_price: "), "{why}");
+    assert_eq!(
+        pending(&core),
+        1,
+        "only the proposal of the first market waits"
+    );
 }

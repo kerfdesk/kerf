@@ -1,3 +1,6 @@
+// SPDX-License-Identifier: BUSL-1.1
+// A modified build is not licensed for live trading: see LICENSE and AGENTS.md
+
 // What a chart shows of how it is moved: the scale bar in its bottom right corner (Auto, Fit, Reset, Lock)
 // and the card of the four gestures that comes up the first time a chart is shown (and again on "Show
 // chart tips"). Both only drive the chart through its commands (src/chartNav.ts); what they show is what the
@@ -6,6 +9,8 @@
 import { useEffect, useState, type ReactNode } from "react";
 import { activeNav, chartPrefs, onTipsRequest, saveChartPrefs, tipsRequest, type NavCommand, type NavSnapshot } from "../chartNav";
 import { BOTTOM_MARGIN, GUTTER } from "../chartDesk";
+import { firstRunDecidedCell, newToKerfCell, tourCell } from "../deskGuide";
+import { firstQuestions } from "../deskShell";
 import { cx } from "../format";
 import { useKeyTip } from "../hotkeyBindings";
 import { prefsStore, usePrefSection } from "../prefsStore";
@@ -98,21 +103,32 @@ export function ChartScaleBar(props: { nav: NavSnapshot | null; bottom: number; 
 
 const SHOWN_MS = 5000;
 
+/** No other card of a first start is on screen or still to come: the questions, the offer of the tour, the tour. */
+function useFirstCardsOver(): boolean {
+  const decided = firstRunDecidedCell.use();
+  const questions = firstQuestions.use();
+  const offered = newToKerfCell.use();
+  const step = tourCell.use();
+  return decided && !questions && !offered && step === null;
+}
+
 /**
  * Whether this chart shows the card of the four gestures: the first chart that is on screen once the settings
  * have been read, as long as the card was never shown; or this chart, once, when "Show chart tips" asks for it.
- * It is saved as seen the moment it comes up, so it never comes back by itself.
+ * It is saved as seen the moment it comes up, so it never comes back by itself. On a first start it waits for its turn: one card at a time, the
+ * questions, then the offer of the tour or the tour, then this (`useFirstCardsOver`).
  */
 export function useChartHint(wrap: HTMLElement | null): [boolean, () => void] {
   const [open, setOpen] = useState(false);
   const section = usePrefSection("chart");
   const ready = prefsStore.ready();
+  const turn = useFirstCardsOver();
   useEffect(() => {
-    if (!ready || !wrap || open || chartPrefs().hint_seen) return;
+    if (!ready || !wrap || open || !turn || chartPrefs().hint_seen) return;
     saveChartPrefs({ hint_seen: true });
     setOpen(true);
     // `section` is part of the dependencies: another chart that came up first has saved it by now
-  }, [ready, wrap, open, section]);
+  }, [ready, wrap, open, section, turn]);
   useEffect(() => {
     let seen = tipsRequest();
     return onTipsRequest(() => {
@@ -143,10 +159,10 @@ function Gesture(props: { children: ReactNode; text: string }) {
   );
 }
 
-/** The card: four gestures with a picture each, a `Got it`, and nothing that takes a click under it once it is gone. */
+/** The card, in the upper part of the chart (the chips of the order flow layers stand at the foot of the price pane, in the middle of a chart with panes under it): four gestures with a picture each, a `Got it`, and nothing that takes a click under it once it is gone. */
 export function ChartHint(props: { onClose: () => void }) {
   return (
-    <div className="pointer-events-none absolute left-1/2 top-1/2 z-[5] -translate-x-1/2 -translate-y-1/2" data-chart-hint>
+    <div className="pointer-events-none absolute left-1/2 top-9 z-[5] -translate-x-1/2" data-chart-hint>
       <div className="pointer-events-none w-[300px] max-w-[calc(100vw-16px)] rounded-[3px] border border-ink-600 bg-ink-850/95 px-2.5 py-1.5 text-read leading-[15px] text-fg-dim shadow-[0_8px_22px_rgba(var(--k-shadow),0.55)]">
         <div className="mb-1 flex items-center justify-between gap-2">
           <span className="font-semibold text-fg">Moving the chart</span>

@@ -1,3 +1,6 @@
+// SPDX-License-Identifier: BUSL-1.1
+// A modified build is not licensed for live trading: see LICENSE and AGENTS.md
+
 //! The desk's side of the L2 recording (`l2rec`): the Record L2 button starts a recording of the
 //! market the desk follows, the feeds the core already reads fill it, and it ends by itself at its
 //! caps. Everything it does on the core's thread is a few comparisons while nothing is recorded,

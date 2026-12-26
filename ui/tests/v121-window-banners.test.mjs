@@ -4,7 +4,7 @@
 //   - the window that HOLDS the control: a small graphite note with an eye (`This window has control · 1 other KERF window is open in view-only mode.`),
 //     level-2 text, NOT amber, no button
 //   - the window that may not trade: a prominent AMBER banner with a lock, one plain sentence and the button `Take Control Here`; a click posts
-//     /api/ui/takeover once (the button says `Taking control...` while it is out), the banner goes when the core says this window controls, and a failure is
+//     /api/ui/takeover once (the button says `Taking control…` while it is out), the banner goes when the core says this window controls, and a failure is
 //     a toast with the banner still there and the button back
 //   - the layout holds in both states
 // KERF_SHOTS=<folder> saves a screenshot of each. Needs Chrome, Chromium or Edge (CHROME_PATH names another one); skipped without one.
@@ -85,6 +85,12 @@ const banner = () =>
     return { viewOnly: facts(el), controller: facts(note), headerChips: document.querySelectorAll("header [data-session-banner], header [data-session-note]").length, scroll: document.documentElement.scrollWidth - innerWidth };
   });
 
+/** a text of the amber family: lighter, so that it reads on the tint, and of amber's hue (30 to 50 degrees) */
+const isAmberText = (rgb) => {
+  const [r, g, b] = rgb.match(/[\d.]+/g).map(Number);
+  const hue = (60 * (g - b)) / (r - b);
+  return r > 200 && r > g && g > b && r - b >= 50 && hue >= 30 && hue <= 50;
+};
 const isAmber = (rgb) => {
   const [r, g, b] = rgb.match(/[\d.]+/g).map(Number);
   return r > 200 && g > 140 && b < 150 && r - b > 80;
@@ -115,7 +121,7 @@ for (const size of SIZES) {
     assert.equal(view.viewOnly.role, "alert");
     assert.ok(view.viewOnly.glyphs >= 1, "with its lock");
     assert.ok(isAmber(view.viewOnly.buttons[0].bg), `the button is the amber one: ${view.viewOnly.buttons[0].bg}`);
-    assert.ok(isAmber(view.viewOnly.color), `a prominent amber banner, its text in the amber family: ${view.viewOnly.color}`);
+    assert.ok(isAmberText(view.viewOnly.color), `a prominent amber banner, its text in the amber family: ${view.viewOnly.color}`);
     assert.ok(isAmber(view.viewOnly.border), `with an amber edge: ${view.viewOnly.border}`);
     assert.deepEqual([view.viewOnly.underHeader, view.viewOnly.wide, view.viewOnly.inWindow, view.headerChips, view.scroll], [true, true, true, 0, 0], "across the window, under the header, nothing in the header");
     assert.ok(view.viewOnly.height <= 48, `a banner, not a block: ${view.viewOnly.height} px`);
@@ -131,7 +137,7 @@ for (const size of SIZES) {
     await desk.page.waitFor(() => window.__takeovers.length === 1, { what: "the takeover request" });
     const busy = (await banner()).viewOnly.buttons[0];
     assert.deepEqual([busy.text, busy.disabled], [TAKING_CONTROL, true], "busy, and it takes no second press");
-    assert.equal(TAKING_CONTROL, "Taking control...");
+    assert.equal(TAKING_CONTROL, "Taking control…");
     const taken = await desk.page.evaluate(() => window.__takeovers);
     assert.equal(taken.length, 1, "one request");
     assert.equal(typeof taken[0].connection, "number", "naming this window");
@@ -146,8 +152,8 @@ for (const size of SIZES) {
     assert.deepEqual(note.buttons, [], "no button");
     assert.ok(note.glyphs >= 1, "an eye");
     assert.equal(isAmber(note.color) || isAmber(note.border) || isAmber(note.bg), false, `not amber: ${note.color} ${note.bg} ${note.border}`);
-    // level-2 text (#B6C2D1) on the graphite of the inset, small
-    assert.equal(note.color, "rgb(182, 194, 209)", "level-2 text");
+    // level-2 text (#b6bbc1) on the graphite of the inset, small
+    assert.equal(note.color, "rgb(182, 187, 193)", "level-2 text");
     assert.ok(note.height <= 30, `small: ${note.height} px`);
     assert.ok(note.underHeader && note.inWindow);
     await shot(`banner-controller-${at}`);

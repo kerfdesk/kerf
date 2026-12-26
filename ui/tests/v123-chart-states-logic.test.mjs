@@ -1,5 +1,5 @@
 // v1.2.3, the chart's three states (src/chartLoad.ts). Reported on v1.2.2: PAPER on TESTNET data, market xyz:NVDA, the chart said
-// "loading candles from Hyperliquid..." for ever, because the testnet's `candleSnapshot` for that market answers `[]` (HTTP 200)
+// "loading candles from Hyperliquid…" for ever, because the testnet's `candleSnapshot` for that market answers `[]` (HTTP 200)
 // and an empty answer could not be told from no answer. Now: loading (asked, no answer yet), empty (answered, no candle),
 // error (the ask failed or was refused, or nothing came within 10 s) with the reason, and the state follows the latest answer:
 // a late answer after the error, or a candle that prints later, takes the chart out of it.

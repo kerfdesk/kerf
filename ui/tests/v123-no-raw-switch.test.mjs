@@ -30,7 +30,13 @@ const ALLOW = new Map([
   ["components/HotkeyEditor.tsx", { count: 1, reason: "the Execution hotkeys switch: one element with a stable name and a description, the words are the card's" }],
   ["components/RulesTab.tsx", { count: 1, reason: "a rule's On / Off: a button of the scale that says its state in words" }],
   ["components/CopyLead.tsx", { count: 2, reason: "the follower's ON / OFF word track in a grid cell, and the group's flatten switch beside its words" }],
+  ["components/desk/LayoutMenu.tsx", { count: 1, reason: "Focus mode, a row of the Layout menu: a name, a hint and the kit's track (v1.3.1)" }],
+  ["components/workspace/PanelsMenu.tsx", { count: 3, reason: "the switch beside a panel's name, here and hidden, and the row of the windows at start (v1.3.1)" }],
+  ["components/trading/ToolsCard.tsx", { count: 4, reason: "tiles of the chart's tools: the row is SwitchLine (trading/menuRows.tsx), told that it is a switch" }],
+  ["components/ticket/LeanParts.tsx", { count: 1, reason: "a row of the order: its words at the left, the switch at the right edge" }],
+  ["components/bots/Switch.tsx", { count: 1, reason: "the one switch of the Bots screen, a track with its word beside it" }],
   ["components/PositionActions.tsx", { count: 1, reason: "Keep stop, drawn as a tick, in the position row's menu" }],
+  ["components/bots/Switch.tsx", { count: 1, reason: "the switch of Bots (Motion, Chaos): a track that is green when on, with its word beside it in the same 24 px button" }],
 ]);
 
 /** The opening tag that holds `index` of `text`: from the last `<` before it to the first `>` outside quotes and braces (an arrow `=>` inside a brace is not the end). */
@@ -80,8 +86,17 @@ test("no raw switch in the UI: a switch is a Toggle, or one of the listed ones",
   for (const [rel, entry] of ALLOW) assert.equal(counts.get(rel) ?? 0, entry.count, `${rel} holds ${counts.get(rel) ?? 0} hand-made switches, the list says ${entry.count} (${entry.reason})`);
 });
 
+/** Components that are told `role="switch"` and draw the button themselves: the class is on that button, in the file named here. */
+const DRAWN_BY = new Map([["SwitchLine", "components/trading/menuRows.tsx"]]);
+const drawnTall = (tag) => {
+  const file = DRAWN_BY.get(/^<([A-Z]\w*)/.exec(tag)?.[1] ?? "");
+  if (!file) return false;
+  const text = code(readFileSync(path.join(SRC, file), "utf8"));
+  return TALL.test(openingTagAt(text, text.indexOf("role={props.role")));
+};
+
 test("every listed switch carries a 24 px class on its own element", () => {
-  const short = found().filter((site) => !TALL.test(site.tag));
+  const short = found().filter((site) => !TALL.test(site.tag) && !drawnTall(site.tag));
   assert.deepEqual(short.map((site) => `${site.rel}:${site.line}: ${site.tag.replace(/\s+/g, " ").slice(0, 120)}`), [], "a switch is `target-sm` (or a `btn-sm` button): its row is the click target, 24 px at the least");
 });
 

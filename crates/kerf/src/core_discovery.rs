@@ -1,3 +1,6 @@
+// SPDX-License-Identifier: BUSL-1.1
+// A modified build is not licensed for live trading: see LICENSE and AGENTS.md
+
 //! The markets at the start, read in parallel and shown as they arrive (v1.2.3).
 //!
 //! Until 1.2.2 the start read the clock twice, then the dex list, then every dex, then the spot
@@ -99,6 +102,25 @@ impl Discovery {
 /// What a read of the markets sends to the core.
 fn send_part(tx: &mpsc::UnboundedSender<CoreMsg>, part: DiscoveryPart) {
     let _ = tx.send(CoreMsg::UniversePart(Box::new(part)));
+}
+
+/// Why the list of markets is not here, for a person: the raw error is in the log. `host` is the
+/// address asked.
+pub(super) fn no_markets_words(error: &str, host: &str) -> String {
+    let host = host.trim_start_matches("https://");
+    let low = error.to_ascii_lowercase();
+    let unreachable = [
+        "error sending request",
+        "connect",
+        "dns",
+        "timed out",
+        "timeout",
+    ];
+    if unreachable.iter().any(|word| low.contains(word)) {
+        format!("No connection to {host}. Check the internet, VPN, firewall. Retrying.")
+    } else {
+        format!("{host} did not give its list of markets: {error}. Retrying.")
+    }
 }
 
 impl Core {
@@ -225,6 +247,7 @@ impl Core {
         // the page learns which dexes are still read from the next hello
         let dexes_listed = matches!(part, DiscoveryPart::Dexes { .. });
         if self.universe.apply_part(part) {
+            crate::bots::note_markets(&self.universe);
             self.discovery.radar_stale = true;
             self.markets_dirty = true;
             self.discovery.push_soon = true;
@@ -250,6 +273,7 @@ impl Core {
             now.saturating_sub(self.started_ms)
         );
         self.universe.apply_part(DiscoveryPart::Main(main));
+        crate::bots::note_markets(&self.universe);
         // testnet spot and perp prices are unrelated: carries link by ticker there, never on mainnet
         self.universe.carry_link_by_ticker = !self.network.is_mainnet();
         self.universe.link_carry();

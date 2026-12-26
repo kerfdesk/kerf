@@ -1,3 +1,6 @@
+// SPDX-License-Identifier: BUSL-1.1
+// A modified build is not licensed for live trading: see LICENSE and AGENTS.md
+
 //! v1.2.1 in the core: three things the desk could not do, or said too early.
 //!
 //! * **FLATTEN ALL and a dex it has not read.** The run closes what the account shows, and the
@@ -356,6 +359,7 @@ impl Core {
             return;
         };
         self.last_onboarding_ms = now_ms();
+        let asks = self.person_asks();
         let (client, tx) = (self.client.clone(), self.tx.clone());
         tokio::spawn(async move {
             let read = accounts_desk::read_onboarding(
@@ -364,6 +368,7 @@ impl Core {
                 agent,
                 builder,
                 accounts_desk::CHECK_DEADLINE,
+                asks,
             )
             .await;
             let answer = json!({

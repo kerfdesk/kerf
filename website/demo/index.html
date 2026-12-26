@@ -3,29 +3,48 @@
   <head>
     <meta charset="UTF-8" />
     <meta name="viewport" content="width=device-width, initial-scale=1.0" />
-    <meta name="color-scheme" content="dark" />
-    <meta name="theme-color" content="#05070a" />
+    <meta name="color-scheme" content="light dark" />
+    <meta name="theme-color" content="%PAGE%" />
     <meta name="referrer" content="strict-origin-when-cross-origin" />
-    <title>KERF - Interactive Sandbox</title>
-    <meta
-      name="description"
-      content="The KERF execution desk in your browser, on a simulated market: Edge Radar, Pairs and Cash &amp; Carry, Smart Maker and Ladder, HIP-3 Guard. No wallet, no sign-up, no network requests."
-    />
-    <meta property="og:type" content="website" />
-    <meta property="og:site_name" content="KERF" />
-    <meta property="og:title" content="KERF - Interactive Sandbox" />
-    <meta property="og:description" content="The KERF execution desk in your browser, on a simulated market. No wallet, no sign-up, no download." />
-    <meta property="og:url" content="https://kerfdesk.app/demo" />
-    <meta property="og:image" content="https://kerfdesk.app/media/smart-maker-twap.webp" />
-    <meta property="og:image:width" content="1920" />
-    <meta property="og:image:height" content="1080" />
-    <meta property="og:image:alt" content="The KERF desk: order entry, chart and order book" />
-    <meta name="twitter:card" content="summary_large_image" />
-    <meta name="twitter:site" content="@kerfdesk" />
+    <!--head-->
     <link rel="icon" type="image/svg+xml" href="/favicon.svg" />
   </head>
   <body>
+    <!-- the desk: src/demo/start.ts puts it here. On a screen narrower than 900 px the page below is shown in its place, until Open anyway -->
     <div id="root"></div>
-    <script type="module" src="/src/demo/main.tsx"></script>
+    <main id="about-demo" class="demo-page">
+      <a class="demo-home" href="/">&larr; kerfdesk.app</a>
+      <h1>KERF for Hyperliquid: the demo</h1>
+      <noscript>
+        <p>The demo itself needs JavaScript.</p>
+      </noscript>
+      <div class="demo-words">
+        <!--demo-text-->
+      </div>
+      <div class="demo-gate">
+        <p class="demo-buttons">
+          <button type="button" class="demo-button demo-button-main" data-demo-copy>Copy the link</button>
+          <button type="button" class="demo-button" data-demo-open>Open anyway</button>
+        </p>
+        <p class="demo-note">The desk is made for a wide screen. Open this on a computer: <span data-demo-link>https://kerfdesk.app/demo</span></p>
+        <p class="demo-note" role="status" data-demo-status></p>
+        <figure>
+          <img src="/media/trading-131-960.webp" width="960" height="540" loading="lazy" decoding="async" alt="The Trading screen of KERF on paper: the chart, the order book and the Order panel" />
+          <figcaption>Trading: the chart, the book and the ticket, with your positions under them.</figcaption>
+        </figure>
+        <figure>
+          <img src="/media/desk-131-768.webp" width="768" height="432" loading="lazy" decoding="async" alt="The Bots screen of KERF on paper: four bots, their orders on the way through the desk and their limits" />
+          <figcaption>Bots: every bot, its orders and its limits, and one button that stops them all.</figcaption>
+        </figure>
+      </div>
+      <nav class="demo-links" aria-label="Site links">
+        <a href="/">What KERF is</a>
+        <a href="/bots">Connect a bot</a>
+        <a href="/docs">Docs</a>
+        <a href="https://github.com/kerfdesk/kerf/releases/latest" rel="noopener">Download</a>
+        <a href="https://github.com/kerfdesk/kerf" rel="noopener">GitHub</a>
+      </nav>
+    </main>
+    <script type="module" src="/src/demo/start.ts"></script>
   </body>
 </html>

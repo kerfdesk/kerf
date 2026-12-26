@@ -1,3 +1,6 @@
+// SPDX-License-Identifier: BUSL-1.1
+// A modified build is not licensed for live trading: see LICENSE and AGENTS.md
+
 //! X-Ray in the desk: the scanner of [`hl_engines::xray`] fed with the prints the core follows
 //! (and those of a few scan markets), its reads sent one at a time through the desk's own client
 //! to Hyperliquid, its view pushed to the browsers (`{"t": "xray"}`) and its settings kept per

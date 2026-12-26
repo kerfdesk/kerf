@@ -1,3 +1,6 @@
+// SPDX-License-Identifier: BUSL-1.1
+// A modified build is not licensed for live trading: see LICENSE and AGENTS.md
+
 // The order-flow layer on the candle series: the book heatmap behind the candles, the footprint
 // cells over them, the volume profile on the right, and the honest edges of the recording (the
 // shaded stretches it did not cover, a marker where it starts). Everything is drawn from the data
@@ -56,13 +59,6 @@ export function emptyFlowView(): FlowLayerView {
 const SHADES = 14;
 const bidShades = theme.memo(() => Array.from({ length: SHADES }, (_, i) => theme.rgba("bid", (0.05 + (0.5 * (i + 1)) / SHADES).toFixed(3))));
 const askShades = theme.memo(() => Array.from({ length: SHADES }, (_, i) => theme.rgba("ask", (0.05 + (0.5 * (i + 1)) / SHADES).toFixed(3))));
-
-/** The clock time of a moment, "16:43" (the recording's start in the chart's header row, and the page's own words for it). */
-export const clock = (t: number) => {
-  const d = new Date(t);
-  const pad = (n: number) => String(n).padStart(2, "0");
-  return `${pad(d.getHours())}:${pad(d.getMinutes())}`;
-};
 
 /**
  * The delta of each row of a profile as a small number on its bar (cluster over profile): light green

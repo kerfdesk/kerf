@@ -1,3 +1,6 @@
+// SPDX-License-Identifier: BUSL-1.1
+// A modified build is not licensed for live trading: see LICENSE and AGENTS.md
+
 // What the page decides about its own arrangement, each kept in this browser and heard by every
 // part of the page that shows it (and by the layouts, which set them from outside). The keys are the
 // ones the panels always used.

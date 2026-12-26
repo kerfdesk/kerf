@@ -1,8 +1,11 @@
+// SPDX-License-Identifier: BUSL-1.1
+// A modified build is not licensed for live trading: see LICENSE and AGENTS.md
+
 // What the trading hotkeys send, the parts that need no DOM and no page: the request of a market order, the shares
 // the close keys close and how, the cap on a hotkey order, and the words of the toasts. Tested on its own
 // (tests/hotkey-orders.test.mjs).
 
-import { fmtSizeUsd } from "./format.ts";
+import { fmtSizeUsd, pxText } from "./format.ts";
 
 /** The share each close key closes, and whether it rests as a maker (the 50% key always did) or goes at market as a reduce-only IOC. */
 export const CLOSE_KEYS: Record<string, { fraction: number; maker: boolean }> = {
@@ -50,17 +53,17 @@ export function capProblem(notionalUsd: number, capUsd: number | null | undefine
 
 /** The toast of a market order that went out. */
 export function marketNotice(name: string, done: { side: string; size: string; limit_px: string; slippage_bps: number; reduce_only: boolean }): string {
-  return `${name}: ${done.side.toUpperCase()} ${done.size} at market${done.reduce_only ? ", reduce-only" : ""} - an IOC through the touch, capped at ${done.limit_px} (${done.slippage_bps} bps)`;
+  return `${name}: ${done.side} ${done.size} at market${done.reduce_only ? ", reduce-only" : ""}, no worse than ${pxText(done.limit_px)} (${done.slippage_bps} bps from the best price)`;
 }
 
 /** The toast of Cancel Last: what was canceled, and which task it stopped. */
 export function cancelLastNotice(done: { name: string; side: string; px: string; routed?: string }): string {
-  return `Canceled the last order: ${done.side.toUpperCase()} ${done.name} @ ${done.px}${done.routed ? ` - ${done.routed}` : ""}`;
+  return `Canceled the last order: ${done.side} ${done.name} @ ${pxText(done.px)}${done.routed ? ` - ${done.routed}` : ""}`;
 }
 
 /** The toast of Move Stop to Breakeven. */
 export function breakevenNotice(name: string, done: { stop_px: number; buffer_bps: number }): string {
-  return `${name}: the stop is at breakeven, ${done.stop_px} (${done.buffer_bps.toFixed(1)} bps past the entry for the fees)`;
+  return `${name}: the stop is at breakeven, ${pxText(done.stop_px)} (${done.buffer_bps.toFixed(1)} bps past the entry for the fees)`;
 }
 
 /** The toast of Chase Exit. */

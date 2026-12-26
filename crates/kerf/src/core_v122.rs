@@ -1,3 +1,6 @@
+// SPDX-License-Identifier: BUSL-1.1
+// A modified build is not licensed for live trading: see LICENSE and AGENTS.md
+
 //! v1.2.2 in the core: what the live run of 2026-12-08 found.
 //!
 //! * **`live_ready` and an agent that is not approved.** What stands between a desk and LIVE was
@@ -112,6 +115,7 @@ impl Core {
         };
         let builder = self.builder.address.filter(|_| self.builder.is_active());
         self.last_onboarding_ms = now_ms();
+        let asks = self.person_asks();
         let (client, tx) = (self.client.clone(), self.tx.clone());
         let (network, exec_mode) = (self.network, self.exec_mode);
         let (found, role_before, approved_before) = (
@@ -126,6 +130,7 @@ impl Core {
                 agent,
                 builder,
                 accounts_desk::CHECK_DEADLINE,
+                asks,
             )
             .await;
             // a part that could not be read stays as the desk had it
@@ -195,7 +200,7 @@ fn positions_json(positions: &[(String, Decimal)]) -> Value {
 impl Core {
     /// The dexes of the account this core has never read (live): what it shows of them is
     /// nothing, and nothing is not flat.
-    fn dexs_never_read(&self) -> Vec<String> {
+    pub(super) fn dexs_never_read(&self) -> Vec<String> {
         if self.exec_mode != ExecMode::Live || self.user.is_none() {
             return Vec::new();
         }
@@ -331,8 +336,12 @@ impl Core {
                 .collect();
             waiting.push(format!("the positions on {}", names.join(", ")));
         }
+        let late = self.held_dexs_without_orders();
         if self.startup_orders_ms == 0 {
             waiting.push("the open orders".to_string());
+        } else if !late.is_empty() {
+            let names: Vec<String> = late.iter().map(|dex| super::v121::dex_words(dex)).collect();
+            waiting.push(format!("the open orders on {}", names.join(", ")));
         }
         waiting
     }
@@ -393,7 +402,10 @@ impl Core {
             .collect();
         let stops = foreign.iter().filter(|o| is_protective_trigger(o)).count();
         let resting = foreign.len() - stops;
-        let interrupted = self.icebergs.len() + self.entries.map.len();
+        // a Conditional Entry that waits for its price is the one thing that goes on after a restart
+        let entries = self.entries.map.values();
+        let armed = entries.filter(|e| e.is_waiting() || e.is_armed()).count();
+        let interrupted = self.icebergs.len() + self.entries.map.len() - armed;
         let found = !positions.is_empty() || resting > 0 || stops > 0;
         let bots_paused = found && self.ext_flags.is_api_on() && !self.ext_flags.is_paused();
         if bots_paused {
@@ -413,6 +425,7 @@ impl Core {
             "orders": resting,
             "stops": stops,
             "interrupted": interrupted,
+            "entries_waiting": armed,
             "bots_paused": bots_paused,
             "clean": !found,
         }));
@@ -422,11 +435,16 @@ impl Core {
                 .map(|(coin, szi)| format!("{} {}", self.display_name(coin), px::wire(*szi)))
                 .collect();
             let text = format!(
-                "START-UP CHECK: Hyperliquid holds {} position(s){}, {} resting order(s) and {} exchange stop(s) for this account. No algorithm of an earlier session was resumed: every engine is off{}. Compare with what you expect before trading{}",
+                "START-UP CHECK: Hyperliquid holds {} position(s){}, {} resting order(s) and {} exchange stop(s) for this account. No algorithm of an earlier session was resumed{}{}. Compare with what you expect before trading{}",
                 positions.len(),
                 if names.is_empty() { String::new() } else { format!(" ({})", names.join(", ")) },
                 resting,
                 stops,
+                match armed {
+                    0 => ": every engine is off".to_string(),
+                    1 => ", except a waiting Conditional Entry, which is armed again".to_string(),
+                    n => format!(", except {n} waiting Conditional Entries, which are armed again"),
+                },
                 if interrupted > 0 { format!(" ({interrupted} saved task(s) shown as interrupted)") } else { String::new() },
                 if bots_paused { " - the automation API is on PAUSE BOTS until RESUME BOTS" } else { "" },
             );
@@ -442,6 +460,15 @@ impl Core {
             self.alert(AlertLevel::Info, "", text);
         }
         self.state_dirty = true;
+    }
+
+    /// The open orders of the dexes the start had left for later are here: a check that found nothing is made again when
+    /// one of them has an order of before (the bots were let in, and the page said that the account is clean).
+    pub(super) fn startup_check_of_the_rest(&mut self) {
+        let clean = self.startup.as_ref().is_some_and(|s| s["clean"] == true);
+        if clean && self.live_orders.values().any(|o| !self.own_order(o)) {
+            self.startup_checked = false;
+        }
     }
 
     /// While the start-up check is not done: why a request of the automation API that opens

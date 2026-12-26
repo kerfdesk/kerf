@@ -22,8 +22,8 @@ name = "kerf"
 path = "src/bin/kerf.rs"
 
 # The same program as a console application, for terminals and scripts. Release packages ship it
-# on Windows as `kerf.com`: typing `kerf doctor` in a terminal resolves to it (PATHEXT lists .COM
-# before .EXE) and the shell waits for it like any command-line tool.
+# on Windows as `kerf-cli.exe` beside `kerf.exe`: the shell waits for it like any command-line
+# tool. (Up to 1.2.3 it was named `kerf.com`, a name antivirus heuristics take for a disguise.)
 [[bin]]
 name = "kerf-cli"
 path = "src/bin/kerf-cli.rs"
@@ -57,6 +57,9 @@ hmac = "0.12"
 sha2 = "0.10"
 base64.workspace = true
 rand.workspace = true
+# the door passes a PAPER bot's requests and socket on to the sandbox on 127.0.0.1 (sandbox.rs)
+reqwest.workspace = true
+tokio-tungstenite.workspace = true
 
 [build-dependencies]
 flate2.workspace = true
@@ -76,6 +79,8 @@ windows-sys = { version = "0.61", features = [
     "Win32_Security_Credentials",
     "Win32_Storage_FileSystem",
     "Win32_System_Console",
+    # the forward to a server's desk ends with the desk's process (remote_desk.rs)
+    "Win32_System_JobObjects",
     "Win32_System_Power",
     "Win32_System_Registry",
     "Win32_System_Threading",

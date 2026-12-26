@@ -1,3 +1,6 @@
+// SPDX-License-Identifier: BUSL-1.1
+// A modified build is not licensed for live trading: see LICENSE and AGENTS.md
+
 // What the positions table and the bottom panel ask of the sandbox's simulated core: the passive
 // chase close, Reverse, the bulk actions, the basket order and the stress test, and the risk
 // numbers of every position (margin, ADL index and rank). The desk engine's rules and words,

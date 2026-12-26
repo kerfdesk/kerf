@@ -65,7 +65,7 @@ const openWorkspace = () =>
   });
 
 /**
- * The legend's notes chip is there while the chart has something to say about its flow ("reading the recording...", or that the desk did not record the range on show);
+ * The legend's notes chip is there while the chart has something to say about its flow ("reading the recording…", or that the desk did not record the range on show);
  * once the recording covers the range the notes go and the chip with them, and how soon that is depends on how fast the machine answers. So a desk that has no chip a few
  * seconds after it opened is opened again (three times at most) rather than the test taking a chip for granted; the simulated clock is not run on while waiting.
  */

@@ -202,7 +202,7 @@ test("1366x768: three banners at once (view-only, agent wallet not valid, FLATTE
   assert.deepEqual(errors(), [], "no console error");
 });
 
-test("a banner is 25 px with a sentence alone and 33 px with its 24 px button, in the three tones the desk has", { skip }, async () => {
+test("a banner is 26 px with a sentence alone and 33 px with its 24 px button, in the three tones the desk has", { skip }, async () => {
   const got = await withBanners(1920, 1080, ["viewOnly", "unverified", "agent"]);
-  assert.deepEqual(got.banners.sort((a, b) => a - b), [25, 33, 33], "view-only and agent have a button, unverified has not");
+  assert.deepEqual(got.banners.sort((a, b) => a - b), [26, 33, 33], "view-only and agent have a button, unverified has not");
 });

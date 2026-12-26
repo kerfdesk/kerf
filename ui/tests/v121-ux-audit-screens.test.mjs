@@ -2,7 +2,7 @@
 // 1920x1080 and 1280x720 on the simulated core, held to the same rules (tests/v121-audit-lib.mjs, tests/layout-probe.mjs, no console error,
 // no failed request) and saved with the same naming (`<size>-<scene>.png` in KERF_AUDIT_OUT).
 //
-//   - the Connect Wallet wizard beyond its first screen (address, approvals with and without a wallet in the page)
+//   - the Connect wallet wizard beyond its first screen (address, approvals with and without a wallet in the page)
 //   - the header's layers: Go LIVE and Unlock, the hotkeys window, the Accounts window, the Execution Scorecard
 //   - the workspace's chart menus, the Layouts dialogs and the Add panel menu
 //   - the bottom panel's dialogs: the rule editor, the larger Analytics, the Stop desk question
@@ -152,7 +152,7 @@ async function scene(size, name, run) {
   }
 }
 
-// ---- 1. the Connect Wallet wizard beyond its first screen
+// ---- 1. the Connect wallet wizard beyond its first screen
 // The core's answers for the onboarding routes are a fake that records nothing here, and `window.ethereum` a fake wallet that is there only
 // when the page says `?wallet=1` (the same pair as tests/v121-connect-wizard.test.mjs, which also tests what the wizard does).
 
@@ -290,7 +290,7 @@ async function wizardApprove(size, query) {
 }
 
 for (const size of SIZES) {
-  test(`${tag(size)}: the Connect Wallet wizard: the address step, and the approvals with and without a wallet in the page`, { skip }, async () => {
+  test(`${tag(size)}: the Connect wallet wizard: the address step, and the approvals with and without a wallet in the page`, { skip }, async () => {
     const injected = await desk.page.cdp("Page.addScriptToEvaluateOnNewDocument", { source: INJECT });
     try {
       await scene(size, "connect wizard address", async () => {
@@ -311,7 +311,7 @@ for (const size of SIZES) {
         assert.equal(await desk.exists("[data-wizard-connect]"), true, "a wallet in the page: the button that signs here");
         await audited(size, "connect wizard approve", { scopes: [WIZARD], probeScope: WIZARD });
       });
-      // no wallet in this window: Open in Chrome / Default Browser and Copy Link
+      // no wallet in this window: Open in Chrome / Default Browser and Copy link
       await scene(size, "connect wizard approve no wallet", async () => {
         await wizardApprove(size, "&real=1");
         assert.equal(await desk.exists("[data-wizard-open-browser]"), true, "no wallet in the page: the hand-off to the system browser");
@@ -377,9 +377,10 @@ for (const size of SIZES) {
       await openClassic(size);
       await click("header [data-setup-button]");
       await appears("[data-setup]", "Setup");
+      await desk.unfoldAccount();
       await desk.typeInto("[data-address-field]", A);
       await desk.page.waitFor(() => document.querySelector("[data-address-line]")?.dataset.addressLine === "preview", { what: "the preview of the address" });
-      await desk.press("^Use This Account$", "[data-setup-tab=account]");
+      await desk.press("^Use this account$", "[data-setup-tab=account]");
       await desk.page.waitFor(() => document.querySelector("[data-setup-tab=account]")?.dataset.wizardCurrent === "live", { what: "step 3" });
       await desk.asRealDesk();
       await desk.key("Escape");
@@ -617,7 +618,7 @@ for (const size of SIZES) {
     await scene(size, "markets no match", async () => {
       await openClassic(size);
       await leftView(size, "markets");
-      await desk.typeInto('input[placeholder="Search market..."]', "zzzxx");
+      await desk.typeInto('input[placeholder="Search market"]', "zzzxx");
       await appears("[data-market-list] [data-empty-state]", "the empty state");
       await audited(size, "markets no match", { scopes: ["aside[data-left-column]"] });
     });

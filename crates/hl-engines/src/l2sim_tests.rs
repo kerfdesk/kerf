@@ -1,3 +1,6 @@
+// SPDX-License-Identifier: BUSL-1.1
+// A modified build is not licensed for live trading: see LICENSE and AGENTS.md
+
 //! The queue model on tapes made by hand: every number below can be checked on paper.
 
 use super::*;
@@ -222,7 +225,7 @@ fn a_cancel_races_a_fill_and_loses() {
 }
 
 #[test]
-fn a_modify_goes_to_the_back_of_the_queue_and_a_crossing_one_changes_nothing() {
+fn a_modify_goes_to_the_back_of_the_queue_and_a_crossing_one_takes_the_old_one_along() {
     let mut ex = exchange(CancelModel::Proportional);
     let oid = ex.place(true, 100, 3, cloid(1), 1_100).unwrap();
     ex.on_trade(100, 8, false, 1_200);
@@ -236,15 +239,19 @@ fn a_modify_goes_to_the_back_of_the_queue_and_a_crossing_one_changes_nothing() {
     assert_eq!((old.oid, old.ahead), (oid, 2));
     assert_eq!(ex.order(new).unwrap().ahead, 9);
     assert!(ex.order(oid).is_none());
-    // a replacement that would cross is refused, and the order it was to replace stays
+    // a replacement that would cross is refused, and the order it was to replace is gone
+    let Err(ModifyError::Refused { why, gone }) = ex.modify(new, 102, 3, cloid(3), 1_400) else {
+        panic!("a post-only order across the book was taken");
+    };
     assert_eq!(
-        ex.modify(new, 102, 3, cloid(3), 1_400),
-        Err(ModifyError::Refused(PlaceError::WouldCross {
+        why,
+        PlaceError::WouldCross {
             bid: Some(100),
             ask: Some(102)
-        }))
+        }
     );
-    assert!(ex.order(new).is_some());
+    assert_eq!(gone.map(|o| (o.oid, o.left)), Some((new, 3)));
+    assert!(ex.order(new).is_none());
     // taking an order off moves the ones of ours behind it up by what it had left
     let mut ex = exchange(CancelModel::Proportional);
     let first = ex.place(true, 100, 3, cloid(4), 1_100).unwrap();
@@ -315,4 +322,118 @@ fn fills_are_partial_at_the_price_and_whole_through_it() {
     );
     assert_eq!(fills[0].filled_total, 5);
     assert!(ex.order(oid).is_none());
+}
+
+/// The unseen size: only trades use it up, a book that thins does not, and it is off by default.
+#[test]
+fn the_unseen_size_must_trade_before_our_order() {
+    let mut ex = exchange(CancelModel::Proportional).with_unseen(0.5, 0.2);
+    let join = ex.place(true, 100, 3, cloid(1), 1_100).unwrap();
+    let shown = ex.order(join).unwrap().ahead;
+    assert_eq!(ex.order(join).unwrap().unseen, shown / 2);
+    // the level thins to nothing shown: the unseen part stays
+    ex.on_book(book(100, 1, 102, 10), 1_200);
+    let order = ex.order(join).unwrap();
+    assert_eq!((order.ahead, order.unseen), (1, shown / 2));
+    assert!(ex.on_trade(100, 1 + shown / 2, false, 1_300).is_empty());
+    let fills = ex.on_trade(100, 2, false, 1_400);
+    assert_eq!((fills.len(), fills[0].sz), (1, 2));
+    // inside the spread: a part of the best level
+    let inside = ex.place(true, 101, 3, cloid(2), 1_500).unwrap();
+    assert_eq!(ex.order(inside).unwrap().unseen, 0); // 0.2 of 1 lot
+    ex.on_book(book(100, 10, 102, 10), 1_600);
+    let (inside, _) = ex.modify(inside, 101, 3, cloid(3), 1_700).unwrap();
+    assert_eq!(ex.order(inside).unwrap().unseen, 2);
+    // a print through the price fills at once, as before
+    assert_eq!(ex.on_trade(99, 1, false, 1_800).last().unwrap().sz, 3);
+}
+
+/// Fills by size: a large order takes what came through its price and no more, and the size that
+/// stays across it is counted once.
+#[test]
+fn a_large_order_fills_by_the_size_that_came_through() {
+    let mut whole = exchange(CancelModel::Proportional);
+    whole.place(true, 101, 40, cloid(1), 1_100).unwrap();
+    assert_eq!(whole.on_trade(100, 3, false, 1_200)[0].sz, 40);
+
+    let mut ex = exchange(CancelModel::Proportional).with_fills_by_size(true);
+    let oid = ex.place(true, 101, 40, cloid(1), 1_100).unwrap();
+    assert_eq!(ex.on_trade(100, 3, false, 1_200)[0].sz, 3);
+    // asks of 10 at our price: 10, then nothing while they stay, then only what is added
+    assert_eq!(ex.on_book(book(99, 10, 101, 10), 1_300)[0].sz, 10);
+    assert!(ex.on_book(book(99, 10, 101, 10), 1_400).is_empty());
+    assert_eq!(ex.on_book(book(99, 10, 101, 12), 1_500)[0].sz, 2);
+    // the book leaves and comes back: new size
+    assert!(ex.on_book(book(99, 10, 102, 10), 1_600).is_empty());
+    assert_eq!(ex.on_book(book(99, 10, 101, 5), 1_700)[0].sz, 5);
+    assert_eq!(ex.order(oid).unwrap().left, 20);
+}
+
+/// Order-by-order data: our place in the queue is known, so only a print that reaches an order
+/// behind us (or goes through our price) fills, and by its own size.
+#[test]
+fn an_alo_priority_stands_in_front_of_the_orders_younger_than_its_window() {
+    let place = |outbid| {
+        let mut ex = Exchange::new(CancelModel::Proportional, 20)
+            .with_exact(ExactQueue::Prints)
+            .with_alo_priority(outbid);
+        for (oid, sz, t) in [(1, 10, 1_000), (2, 5, 1_500), (3, 3, 1_800)] {
+            ex.on_rest(oid, true, 100, sz, t);
+        }
+        ex.on_rest(4, false, 103, 9, 1_850);
+        ex.on_book(book(100, 18, 103, 9), 1_850);
+        let ours = ex.place(true, 100, 4, cloid(1), 1_900).unwrap();
+        let ahead = ex.order(ours).unwrap().ahead_at_arrival;
+        // the order that came 100 ms before ours is hit: only an outbid one is behind us
+        (ahead, !ex.on_print(100, 3, false, 3, 1_950).is_empty())
+    };
+    assert_eq!(place(0), (18, false));
+    // order 2 is exactly 400 ms old: its place is locked
+    assert_eq!(place(400), (15, true));
+    assert_eq!(place(401), (10, true));
+}
+
+#[test]
+fn the_exact_queue_fills_behind_the_orders_ahead() {
+    let at = |crossing| {
+        let mut ex = Exchange::new(CancelModel::Proportional, 20).with_exact(crossing);
+        for (oid, buy, px, sz) in [(1, true, 100, 10), (2, true, 100, 5), (3, false, 103, 9)] {
+            assert!(ex.on_rest(oid, buy, px, sz, 1_000).is_empty());
+        }
+        ex.on_book(book(100, 15, 103, 9), 1_000);
+        ex
+    };
+    let mut ex = at(ExactQueue::Prints);
+    let ours = ex.place(true, 100, 4, cloid(1), 1_100).unwrap();
+    assert_eq!(ex.order(ours).unwrap().ahead_at_arrival, 15);
+    ex.on_rest(4, true, 100, 7, 1_200);
+    // the order in front is canceled, the next one is hit: still ahead of us
+    ex.on_rest(1, true, 100, 0, 1_300);
+    assert!(ex.on_print(100, 5, false, 2, 1_400).is_empty());
+    ex.on_rest(2, true, 100, 0, 1_400);
+    // a print that filled the one behind us would have met us first
+    let fills = ex.on_print(100, 3, false, 4, 1_500);
+    assert_eq!(
+        (fills[0].sz, fills[0].kind, fills[0].done),
+        (3, FillKind::Queue, false)
+    );
+    // through our price: no more than the print
+    let fills = ex.on_print(99, 1, false, 77, 1_600);
+    assert_eq!(
+        (fills[0].sz, fills[0].kind, fills[0].px),
+        (1, FillKind::Through, 100)
+    );
+    assert!(ex.order(ours).is_none());
+    // an order that comes to rest across ours
+    for (queue, filled) in [(ExactQueue::Prints, 0), (ExactQueue::Crossing, 2)] {
+        let mut ex = at(queue);
+        ex.place(true, 102, 4, cloid(2), 1_100).unwrap();
+        let fills = ex.on_rest(9, false, 101, 2, 1_200);
+        assert_eq!(fills.iter().map(|f| f.sz).sum::<i64>(), filled, "{queue:?}");
+        // post-only is judged by every order, not by the last book shown
+        assert!(matches!(
+            ex.place(true, 101, 1, cloid(3), 1_300),
+            Err(PlaceError::WouldCross { ask: Some(101), .. })
+        ));
+    }
 }

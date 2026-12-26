@@ -1,3 +1,6 @@
+// SPDX-License-Identifier: BUSL-1.1
+// A modified build is not licensed for live trading: see LICENSE and AGENTS.md
+
 // The dossier of an account clicked in X-Ray: what its card says in each state of the read, the positions
 // sorted by size with the liquidation scale of each (where the mark stands between the liquidation price
 // and the entry, and how far it has left), the trades and what X-Ray itself saw, the polling schedule, and
@@ -176,7 +179,7 @@ export interface StatusLine {
  * nothing is to be said.
  */
 export function statusLine(answer: DossierAnswer | null, polls: number): StatusLine | null {
-  if (!answer) return { tone: "busy", text: "Asking the desk..." };
+  if (!answer) return { tone: "busy", text: "Asking the desk…" };
   const seconds = waitSeconds(answer.retry_ms);
   if (pollGaveUp(answer, polls)) return { tone: "idle", text: `Still not read after ${POLL_MAX} tries: press Refresh to ask again.` };
   switch (answer.state) {
@@ -185,7 +188,7 @@ export function statusLine(answer: DossierAnswer | null, polls: number): StatusL
     case "waiting":
       return { tone: "busy", text: seconds === null ? "Waiting for room in X-Ray's request budget." : `Waiting for room in X-Ray's request budget, about ${seconds} s.` };
     case "loading":
-      return { tone: "busy", text: "Reading the positions from Hyperliquid..." };
+      return { tone: "busy", text: "Reading the positions from Hyperliquid…" };
     case "failed":
       return { tone: "error", text: `The positions could not be read: ${answer.errors.join("; ") || "no answer from Hyperliquid"}` };
     default:
@@ -209,7 +212,7 @@ export function shortAge(ageMs: number): string {
   return minutes < 90 ? `${minutes} min` : `${Math.round(minutes / 60)} h`;
 }
 
-export const KIND_TEXT = { wallet: "WALLET", vault: "VAULT", vault_member: "VAULT MEMBER" } as const;
+export const KIND_TEXT = { wallet: "Wallet", vault: "Vault", vault_member: "Vault member" } as const;
 
 /** What the account is called: its label, else its short address. */
 export function headerName(dossier: Pick<Dossier, "label" | "short">): string {
@@ -359,7 +362,7 @@ export function positionViews(positions: readonly DossierPosition[], selectedCoi
       name: p.name,
       dex: p.dex,
       long: p.side === "long",
-      side: p.side === "long" ? "LONG" : "SHORT",
+      side: p.side === "long" ? "Long" : "Short",
       size: fmtFixed(size, size >= 100 ? 2 : size >= 1 ? 3 : 4),
       sizeUsd: fmtSizeUsd(p.value_usd),
       entry: exactPx(p.entry_px),
@@ -409,7 +412,7 @@ export function fillsLine(fills: Dossier["fills"], retryMs: number | null): Fill
     const seconds = waitSeconds(retryMs);
     return { kind: "waiting", text: seconds === null ? "waiting for API budget" : `waiting for API budget, about ${seconds} s` };
   }
-  if (fills.state === "loading") return { kind: "loading", text: `reading the trades of the last ${fills.window_h} h...` };
+  if (fills.state === "loading") return { kind: "loading", text: `reading the trades of the last ${fills.window_h} h…` };
   if (fills.state === "failed") return { kind: "failed", text: `trades not read: ${fills.error || "no answer from Hyperliquid"}` };
   return fills.rows.length === 0 ? { kind: "empty", text: `no trades in the last ${fills.window_h} h` } : { kind: "ready", text: "" };
 }

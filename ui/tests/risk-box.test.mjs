@@ -1,7 +1,7 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
 import { drawingHandles, moveHandle, newDrawing, parseDrawings, formatDrawings } from "../src/drawings.ts";
-import { DEFAULT_RISK, defaultDistance, LEVEL_CAP_BPS, LEVEL_REST_S, MAX_TARGETS, addTarget, boxOrder, boxProblem, boxStop, closedShare, defaultShares, entryRoute, executeProblem, moveRiskHandle, newBox, parseRiskPref, planAsk, rMultiple, rText, removeTarget, riskHandles, riskNumbers, routeText, weightedR } from "../src/riskBox.ts";
+import { DEFAULT_RISK, defaultDistance, LEVEL_CAP_BPS, LEVEL_REST_S, MAX_TARGETS, addTarget, boxOrder, boxProblem, boxStop, closedShare, defaultShares, entryRoute, executeProblem, moveRiskHandle, newBox, parseRiskPref, planAsk, rMultiple, rText, removeTarget, riskHandles, riskNumbers, routeText, weightedR, routeGone } from "../src/riskBox.ts";
 
 const snap = (px) => Number(px.toFixed(2));
 
@@ -280,7 +280,7 @@ test("the order of a box: a Smart Maker with the maker form's settings, or a lev
 test("why Execute waits: a replay, a spot pair, no link, stale data, no plan yet or a plan that sizes it to nothing", () => {
   const ready = { spot: false, replay: false, link: true, stale: null, plan: plan(), planError: "" };
   assert.equal(executeProblem(ready), null);
-  assert.match(executeProblem({ ...ready, replay: true }), /Bar Replay has its own R:R tool/);
+  assert.match(executeProblem({ ...ready, replay: true }), /Replay has its own R:R tool/);
   assert.match(executeProblem({ ...ready, spot: true }), /spot pair has no stop on the exchange/);
   assert.match(executeProblem({ ...ready, link: false }), /no connection/);
   assert.match(executeProblem({ ...ready, stale: "the book is old" }), /stale data: the book is old/);
@@ -325,4 +325,43 @@ test("EXECUTE on the box asks nothing in PAPER; in LIVE it shows the order first
   assert.equal(boxConfirm(undefined, false), "send", "a core that says nothing of its mode is not LIVE");
   assert.equal(boxConfirm("live", false), "ask");
   assert.equal(boxConfirm("live", true), "send");
+});
+
+// v1.3.1 (look-131, L): in LIVE the box asks first and shows the order's numbers. The answer placed what was frozen at the press of EXECUTE, whenever
+// it came: a question left open while the price ran 1% sent a Smart Maker of the size worked out for the old entry, at the new touch, with the box's
+// stop - a loss at the stop several times the "Risk" the question shows. The answer is refused once the order would no longer be the one shown.
+test("the question of a box does not outlive its order: a market that left it makes the answer place nothing; a few ticks do not", () => {
+  const tick = 0.1;
+  const asked = { bid: 99.9, ask: 100.1, last: 100, tick };
+  // a long from 100 with its stop at 99.5: the stop is 0.5 away
+  const frozen = entryRoute("long", 100, asked);
+  assert.deepEqual(frozen, { kind: "maker" });
+  assert.equal(routeGone(frozen, "long", 100, 99.5, asked), null, "the market as it was");
+  // the book moved two ticks while the question was read: the Smart Maker follows it, the same order
+  assert.equal(routeGone(frozen, "long", 100, 99.5, { bid: 100.1, ask: 100.3, last: 100.2, tick }), null, "0.1 over the entry is a fifth of the stop's distance: within the slack");
+  assert.equal(routeGone(frozen, "long", 100, 99.5, { bid: 99.7, ask: 99.9, last: 99.8, tick }), null, "a better price than the entry");
+  // the price ran 1% up: bought there, the loss at the stop is three times the Risk shown
+  const ran = routeGone(frozen, "long", 100, 99.5, { bid: 101, ask: 101.2, last: 101.1, tick });
+  assert.equal(ran, "The market moved while this question was open: the entry is no longer at the best price, and the loss at the stop would be 200% larger than shown. Nothing was sent. Close this and press EXECUTE again for the order as it is now.");
+  assert.match(routeGone(frozen, "long", 100, 99.5, { bid: 100.2, ask: 100.4, last: 100.3, tick }), /40% larger than shown/, "just past the slack");
+  // the price fell through the stop: a buy there would be stopped at once
+  assert.match(routeGone(frozen, "long", 100, 99.5, { bid: 99.4, ask: 99.6, last: 99.5, tick }), /^The market moved while this question was open: the price is beyond the stop of this box\. Nothing was sent/);
+  // a wide stop (5 away): three ticks are a level entry by the route's own rule, and still the same order to the person
+  assert.deepEqual(entryRoute("long", 100, { bid: 100.3, ask: 100.5, last: 100.4, tick }), { kind: "level", cross: "down" });
+  assert.equal(routeGone(frozen, "long", 100, 95, { bid: 100.3, ask: 100.5, last: 100.4, tick }), null);
+  // a short, the mirror: from 100 with its stop at 100.5
+  const short = entryRoute("short", 100, asked);
+  assert.deepEqual(short, { kind: "maker" });
+  assert.equal(routeGone(short, "short", 100, 100.5, asked), null);
+  assert.equal(routeGone(short, "short", 100, 100.5, { bid: 100.1, ask: 100.3, last: 100.2, tick }), null, "a better price for a sell");
+  assert.match(routeGone(short, "short", 100, 100.5, { bid: 98.8, ask: 99, last: 98.9, tick }), /200% larger than shown/);
+  assert.match(routeGone(short, "short", 100, 100.5, { bid: 100.5, ask: 100.7, last: 100.6, tick }), /beyond the stop/);
+  // a level entry that waits for a rise through 101: still under it, the same order; at it, the same order; through it, the cross has happened
+  const up = entryRoute("long", 101, asked);
+  assert.deepEqual(up, { kind: "level", cross: "up" });
+  assert.equal(routeGone(up, "long", 101, 100.5, asked), null);
+  assert.equal(routeGone(up, "long", 101, 100.5, { bid: 100.9, ask: 101.1, last: 101, tick }), null, "the market came to the level");
+  assert.match(routeGone(up, "long", 101, 100.5, { bid: 101.4, ask: 101.6, last: 101.5, tick }), /^The market moved while this question was open: the price has already passed the entry\. Nothing was sent/);
+  // no book yet: nothing is refused on a guess
+  assert.equal(routeGone(frozen, "long", 100, 99.5, { bid: null, ask: null, last: 0, tick }), null);
 });

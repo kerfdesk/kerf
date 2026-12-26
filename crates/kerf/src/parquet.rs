@@ -1,3 +1,6 @@
+// SPDX-License-Identifier: BUSL-1.1
+// A modified build is not licensed for live trading: see LICENSE and AGENTS.md
+
 //! A small reader of Parquet files, enough for the bars a backtest imports: a flat schema of
 //! numbers, timestamps and strings, in any number of row groups.
 //!

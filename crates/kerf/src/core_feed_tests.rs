@@ -1,3 +1,6 @@
+// SPDX-License-Identifier: BUSL-1.1
+// A modified build is not licensed for live trading: see LICENSE and AGENTS.md
+
 //! Where the market contexts come from (`core_feed.rs`): the documented `pac` stream merged into
 //! the desk's markets and radar, what it does not carry (the premium and the impact prices), the
 //! optional `assetCtxs` stream that supplies those two and nothing else, and a desk whose exchange
@@ -40,6 +43,7 @@ fn pac_core() -> Core {
         .map(|(index, name)| hip3::DexInfo {
             name: name.into(),
             full_name: name.into(),
+            deployer: None,
             index: index as u32,
             loaded: true,
         })

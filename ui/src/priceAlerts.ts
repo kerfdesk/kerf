@@ -1,7 +1,11 @@
+// SPDX-License-Identifier: BUSL-1.1
+// A modified build is not licensed for live trading: see LICENSE and AGENTS.md
+
 // The price alerts list and its form: ordering, distance to the level, what the form may send. No
 // DOM and no React in here, so it is tested on its own (tests/price-alerts.test.mjs).
 
 // with its extension, so node --test loads this module as it is
+import { deskClock, deskDate } from "./deskTime.ts";
 import type { AlertWay, PriceAlert } from "./types";
 
 export type WayChoice = "auto" | AlertWay;
@@ -73,14 +77,9 @@ export function distancePct(alert: Pick<PriceAlert, "px">, price: number | null 
   return ((alert.px - price) / price) * 100;
 }
 
-/** A time of the list in the browser's own clock: the time of day, with the date when it is not `now`'s day. */
+/** A time of the list by the desk's clock: the time of day, with the date when it is not `now`'s day. */
 export function alertTime(ms: number, now: number): string {
-  const at = new Date(ms);
-  const today = new Date(now);
-  const p = (n: number) => String(n).padStart(2, "0");
-  const clock = `${p(at.getHours())}:${p(at.getMinutes())}:${p(at.getSeconds())}`;
-  const sameDay = at.getFullYear() === today.getFullYear() && at.getMonth() === today.getMonth() && at.getDate() === today.getDate();
-  return sameDay ? clock : `${p(at.getMonth() + 1)}-${p(at.getDate())} ${clock}`;
+  return deskDate(ms) === deskDate(now) ? deskClock(ms) : `${deskDate(ms).slice(5)} ${deskClock(ms)}`;
 }
 
 export function countWaiting(alerts: PriceAlert[] | undefined): number {

@@ -1,3 +1,6 @@
+// SPDX-License-Identifier: BUSL-1.1
+// A modified build is not licensed for live trading: see LICENSE and AGENTS.md
+
 // What the sandbox adds for the chart's overlays, so the website's demo and the layout tests show each one with believable
 // data: walls in the order book (a resting order several times its usual size, for a few minutes of simulated time) and the
 // read-only reference feeds (Binance's and Coinbase's price of the selected market, a few basis points off Hyperliquid's, now

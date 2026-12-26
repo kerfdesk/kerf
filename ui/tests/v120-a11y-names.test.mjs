@@ -51,7 +51,7 @@ async function byRole(role, name, within = null) {
 }
 const backendOf = (nodes) => ({ backendNodeId: nodes[0].backendDOMNodeId });
 
-async function openSetupRisk(level = "basic") {
+async function openSetupRisk(level = "advanced") {
   await desk.press("^Setup$", "header");
   await desk.page.waitFor(() => Boolean(document.querySelector("[data-setup]")), { what: "Setup" });
   await desk.page.click((l) => document.querySelector(`[data-level="${l}"]`), level);

@@ -1,3 +1,6 @@
+// SPDX-License-Identifier: BUSL-1.1
+// A modified build is not licensed for live trading: see LICENSE and AGENTS.md
+
 // The page's calls to the theme routes of the core (`GET / POST / DELETE /api/theme`: briefs/C3-contract.md). A core of 1.2.2 has none of them and
 // answers an unknown path with the app's own HTML page at status 200, so an answer counts only when it is JSON with `ok: true` and a `theme` object
 // in it; anything else leaves the desk on its default look.
@@ -15,6 +18,13 @@ export function loadTheme(): Promise<boolean> {
 /** Writes a theme as the person's kerf-theme.toml (a starter palette). The answer is applied at once; the push that follows says the same. */
 export async function saveTheme(theme: ThemeFile): Promise<ThemeSaved> {
   const answer = await post<ThemeSaved>("/api/theme", { theme });
+  receiveTheme(answer);
+  return answer;
+}
+
+/** Import: the text of a kerf-theme.toml, checked by the core like the file and written as the desk's theme. */
+export async function importTheme(text: string): Promise<ThemeSaved> {
+  const answer = await post<ThemeSaved>("/api/theme", { theme_toml: text });
   receiveTheme(answer);
   return answer;
 }

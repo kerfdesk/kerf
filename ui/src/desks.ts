@@ -1,3 +1,6 @@
+// SPDX-License-Identifier: BUSL-1.1
+// A modified build is not licensed for live trading: see LICENSE and AGENTS.md
+
 // The desks of several accounts that run in one process, and Copy / Lead between them: what the
 // DESKS tab and the header chip show, what the copy form sends, and the settings check that the
 // sandbox's simulated core shares, so a setting is refused in the same words by both. No DOM and
@@ -70,18 +73,18 @@ export function parseDesync(value: unknown): CopyDesync[] {
 }
 
 /** LONG, SHORT or FLAT, and the size without its sign, for a signed size. */
-function sideOf(szi: string): { side: "LONG" | "SHORT" | "FLAT"; size: string } {
+function sideOf(szi: string): { side: "Long" | "Short" | "Flat"; size: string } {
   const n = Number(szi);
   const size = szi.replace(/^[-+]/, "");
-  return { side: n > 0 ? "LONG" : n < 0 ? "SHORT" : "FLAT", size: size === "" ? "0" : size };
+  return { side: n > 0 ? "Long" : n < 0 ? "Short" : "Flat", size: size === "" ? "0" : size };
 }
 
 /** What a desync row says: who is on which side of which market, against the leader, or (v1.2.2) who still holds a position on a market the leader has left. `market` is the market as the page names it (HYPE/USDC for @107). */
 export function desyncText(row: CopyDesync, market: string): string {
   const follower = sideOf(row.follower_szi);
   const leader = sideOf(row.leader_szi);
-  if (leader.side === "FLAT") return `GROUP DIRECTION DESYNC: ${shortAddr(row.follower)} is still ${follower.side} ${follower.size} ${market} while the leader is flat`;
-  return `GROUP DIRECTION DESYNC: ${shortAddr(row.follower)} is ${follower.side} ${follower.size} ${market} while the leader is ${leader.side} ${leader.size}`;
+  if (leader.side === "Flat") return `Group direction desync: ${shortAddr(row.follower)} is still ${follower.side.toLowerCase()} ${follower.size} ${market} while the leader is flat`;
+  return `Group direction desync: ${shortAddr(row.follower)} is ${follower.side.toLowerCase()} ${follower.size} ${market} while the leader is ${leader.side.toLowerCase()} ${leader.size}`;
 }
 
 /** The label of the button that closes the follower's side of a desync. */
@@ -314,9 +317,9 @@ export function desksChip(feed: DesksFeed | null): DesksChip | null {
     return `${deskName(row)} (${row.shown ? "on screen, " : ""}${mode}${isSummary(row) && row.active > 0 ? `, ${enginesText(row.active)}` : ""})`;
   });
   return {
-    label: `${count} DESKS`,
+    label: `${count} desks`,
     live,
-    title: `${count} desks run in this process: ${parts.join("; ")}.${live ? " A desk in the background is in LIVE: it trades real orders." : ""} Click to open the list.`,
+    title: `${count} desks run in this process: ${parts.join("; ")}.${live ? " A desk in the background is in Live: it trades real orders." : ""} Click to open the list.`,
   };
 }
 
@@ -561,13 +564,13 @@ export function equityMove(start: number | null, now: number | null): string {
 
 /** The way a follower left the copy: "OUT: equity fell $12.00 since copying started (limit $10.00)". */
 export function outText(status: Pick<CopyFollowerStatus, "stopped">): string | null {
-  return status.stopped ? `OUT: ${status.stopped}` : null;
+  return status.stopped ? `Out: ${status.stopped}` : null;
 }
 
 /**
  * An event of the copy as a sentence. The core words an order it sent as the list it sent
  * (`sent [{"limit_px":"1601.2","reduce_only":true,"size":"0.5"}]`): shown as "sent 0.5 reduce-only
- * up to 1601.2". Anything else is shown as it is.
+ * no worse than 1601.2". Anything else is shown as it is.
  */
 export function copyEventText(event: Pick<CopyEvent, "kind" | "text">): string {
   // an order the desk cut says so beside what went out: `sent [...] (cut: clipped by ...)`
@@ -588,7 +591,7 @@ export function copyEventText(event: Pick<CopyEvent, "kind" | "text">): string {
   if (match[1] === "sent") {
     const orders = list.map(object).filter((order): order is Record<string, unknown> => order !== null && order.size !== undefined);
     if (orders.length === 0) return event.text;
-    return `sent ${orders.map((order) => `${String(order.size)}${order.reduce_only === true ? " reduce-only" : " open"}${order.limit_px === undefined ? "" : ` up to ${String(order.limit_px)}`}`).join(" + ")}`;
+    return `sent ${orders.map((order) => `${String(order.size)}${order.reduce_only === true ? " reduce-only" : " open"}${order.limit_px === undefined ? "" : ` no worse than ${String(order.limit_px)}`}`).join(" + ")}`;
   }
   const reasons = list.filter((item): item is string => typeof item === "string");
   return reasons.length > 0 ? `nothing sent: ${reasons.join("; ")}` : event.text;
@@ -611,12 +614,12 @@ export function copyModes(config: Pick<CopyConfig, "leader" | "followers">, feed
 export function copyStartWarning(modes: { live: string[]; paper: string[] }): string[] {
   const lines: string[] = [];
   if (modes.live.length > 0) {
-    lines.push(`These desks are in LIVE and trade real orders on Hyperliquid: ${modes.live.join(", ")}.`);
+    lines.push(`These desks are in Live and trade real orders on Hyperliquid: ${modes.live.join(", ")}.`);
     lines.push("Every fill of the leader sends an IOC order on each follower's account, with real money, until you press Stop.");
   } else {
-    lines.push("Every desk of this copy is in PAPER: the copied orders are simulated.");
+    lines.push("Every desk of this copy is in Paper: the copied orders are simulated.");
   }
-  if (modes.paper.length > 0 && modes.live.length > 0) lines.push(`In PAPER, simulated: ${modes.paper.join(", ")}.`);
+  if (modes.paper.length > 0 && modes.live.length > 0) lines.push(`In Paper, simulated: ${modes.paper.join(", ")}.`);
   lines.push("Copying is off at every start of KERF.");
   return lines;
 }
@@ -634,6 +637,6 @@ export const COPY_HELP = {
   slippage: "Each copied order is an IOC within this many bps of the touch. Fills of one burst of the leader's IOC are copied as one order.",
   stagger: `Copy Stagger: a pause, ${MIN_STAGGER_MS} to ${MAX_STAGGER_MS} ms, between one follower's order and the next, so the followers do not all hit the book and the IP address's request budget at the same instant. Empty is auto: ${AUTO_STAGGER_MS} ms from ${AUTO_STAGGER_FROM} enabled followers on, none below.`,
   burst: "Followers copying into a thin book move the price against each other (self-slippage), and every account run from this machine shares one IP address's request limit (1200 weight a minute). Copy Stagger spreads that burst.",
-  loss: "A follower whose equity fell by more than its loss limit since the start leaves the copy; the others go on.",
+  loss: "A follower that lost more than its loss limit since the start, by its equity or by its trades, copies no new entries: it still closes when the leader closes. The others go on.",
   isolation: "One follower's refusal or absence changes nothing for the others.",
 } as const;

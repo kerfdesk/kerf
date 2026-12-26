@@ -1,3 +1,6 @@
+// SPDX-License-Identifier: BUSL-1.1
+// A modified build is not licensed for live trading: see LICENSE and AGENTS.md
+
 // The imported files of the running page: the list the desk keeps, the import itself (the file's raw
 // bytes to `POST /api/import`) and the removal, and the source a backtest asks for. What a file may be
 // and how it reads is in dataImport.ts.

@@ -1,3 +1,6 @@
+// SPDX-License-Identifier: BUSL-1.1
+// A modified build is not licensed for live trading: see LICENSE and AGENTS.md
+
 use super::*;
 use serde_json::json;
 use std::str::FromStr;
@@ -223,6 +226,39 @@ fn what_leg_a_did_not_take_comes_off_leg_b() {
     }
 }
 
+/// The book of leg B has one side only when the entry's answers come: the excess is no crumb for want of a mid. With an
+/// ask to buy from it is taken back at once; without one the pair is not "in place", and takes it back when there is one.
+/// (It went on as an open pair, leg B far beyond leg A, and never looked at the excess again.)
+#[test]
+fn the_excess_of_leg_b_is_taken_back_with_one_side_of_its_book_missing() {
+    let one_sided = |levels: serde_json::Value| {
+        L2Book::from_wire(json!({ "coin": "ETH", "time": 2, "levels": levels })).unwrap()
+    };
+    let level = |px: &str| json!([{ "px": px, "sz": "1000", "n": 1 }]);
+    for (levels, at_once) in [
+        (json!([[], level("2000.5")]), true),
+        (json!([level("1999.5"), []]), false),
+    ] {
+        let mut p = pair();
+        let (a, b) = sent(&mut p);
+        p.on_book(&one_sided(levels), 1_010);
+        assert!(answer(&mut p, a.req_id, filled("3.5", "141.7"), 1_020).is_empty());
+        let mut cmds = answer(&mut p, b.req_id, filled("0.5", "1999.5"), 1_030);
+        if !at_once {
+            assert!(cmds.is_empty(), "{cmds:?}");
+            assert_eq!(p.state(), PairState::Opening);
+            cmds = p.on_book(&book("ETH", "1999.5", "2000.5"), 1_500);
+        }
+        let back = iocs(&cmds);
+        assert_eq!(back.len(), 1, "{back:?}");
+        assert!(back[0].coin == "ETH" && back[0].is_buy && back[0].reduce_only);
+        assert_eq!(back[0].sz, d("0.2521"), "0.5 less 3.5 / 7.059 of it");
+        answer(&mut p, back[0].req_id, filled("0.2521", "2000.5"), 1_600);
+        assert_eq!(p.state(), PairState::Open);
+        assert_eq!(p.snapshot().leg_b.position, "-0.2479");
+    }
+}
+
 #[test]
 fn leg_a_takes_nothing_and_leg_b_is_taken_back() {
     let mut p = pair();
@@ -250,7 +286,7 @@ fn leg_a_takes_nothing_and_leg_b_is_taken_back() {
 }
 
 #[test]
-fn lost_answer_of_leg_a_is_settled_from_the_fill_stream() {
+fn lost_answer_of_leg_a_is_settled_by_the_fill_that_covers_it() {
     let mut p = pair();
     let (a, b) = sent(&mut p);
     assert!(answer(&mut p, b.req_id, filled("0.5", "1999.5"), 1_100).is_empty());
@@ -270,10 +306,12 @@ fn lost_answer_of_leg_a_is_settled_from_the_fill_stream() {
         crossed: true,
         time_ms: 1_050,
     };
-    assert!(p.on_fill(&fill, 1_300).is_empty());
-    // nothing is taken back while leg A is unsettled
+    // nothing is taken back while leg A is unsettled, however fresh the fill stream says it is
+    assert!(p.set_fills_watermark(9_000, 9_000).is_empty() && p.on_tick(9_100).is_empty());
     assert_eq!(p.state(), PairState::Opening);
-    assert!(p.set_fills_watermark(2_500, 2_500).is_empty());
+    assert_eq!(p.unknown_orders(), [a.cloid]);
+    assert!(p.on_fill(&fill, 9_200).is_empty());
+    assert!(p.on_tick(9_300).is_empty());
     assert_eq!(p.state(), PairState::Open);
     assert_eq!(p.snapshot().leg_a.position, "7.059");
 }

@@ -1,7 +1,11 @@
+// SPDX-License-Identifier: BUSL-1.1
+// A modified build is not licensed for live trading: see LICENSE and AGENTS.md
+
 // Setup -> Feeds & MCP (the Extensions & API rows): the local automation API (off by default) with its two scoped tokens,
 // limits and a connection test, the signed webhook, copy-paste snippets, the activity log and the *.kerf.json modules. Each is
 // one row (Setup's Block): its name, one line, its switch or button on the right, the technical text folded under Details.
 
+import { copyOut } from "../copyOut";
 import { useEffect, useState } from "react";
 import { explainError } from "../errors";
 import { cx, fmtClock } from "../format";
@@ -14,12 +18,8 @@ import { Block, Note, StateWord, Switch } from "./setup/shared";
 import { ActionButton, ConfirmButton, EmptyState, ErrorLine } from "./ui";
 
 async function copy(text: string, what: string) {
-  try {
-    await navigator.clipboard.writeText(text);
-    toast(`${what} copied`, "ok");
-  } catch (e) {
-    toastError(`Could not copy the ${what.toLowerCase()}`, e);
-  }
+  // a token and a secret are drawn as dots in the dialog of a clipboard that is closed (src/copyOut.ts)
+  if (await copyOut(text, `the ${what[0].toLowerCase()}${what.slice(1)}`, { secret: /token|secret/i.test(what) })) toast(`${what} copied`, "ok");
 }
 
 /** One scoped token: masked, Show / Copy / Rotate (Rotate asks twice: scripts using it stop working). */
@@ -116,9 +116,8 @@ function WebhookSection(props: { status: ExtStatus; onStatus: (next: ExtStatus) 
       hint="Lets a relay or a strategy runner on this computer send signed signals, without holding a token."
       aside={
         <>
-          <span className={cx("chip", state.on ? "border-ink-600 text-fg-strong" : "border-line text-fg-faint")} data-hook-state>
-            {state.on && <span className="pulse h-1.5 w-1.5 rounded-full bg-fg-strong" />}
-            {state.label}
+          <span data-hook-state>
+            <StateWord on={state.on}>{state.label}</StateWord>
           </span>
           <Switch
             checked={hook.enabled}
@@ -408,11 +407,21 @@ function ActivityLog(props: { status: ExtStatus }) {
   );
 }
 
-/** `level`: Basic leaves the signed webhook to Advanced (the search finds it all the same). */
+/** The last answer about the API: the section opens on it, so its rows do not push down what stands under them a moment later. */
+let lastStatus: ExtStatus | null = null;
+
+/** Reads it before the section is opened (Setup does, as it opens). A refusal is said by the section itself, which asks again. */
+export function readExtensionsAhead(): void {
+  post<ExtStatus>("/api/extensions/status").then((next) => (lastStatus = next)).catch(() => {});
+}
+
+const capText = (status: ExtStatus): string => (status.max_order_usd == null ? "" : String(status.max_order_usd));
+
+/** `level`: Basic holds the switch of the API and its test; the webhook, the snippets, the log and the modules are in All settings (the search finds them all the same). */
 export function ExtensionsTab(props: { level?: "basic" | "advanced" }) {
-  const [status, setStatus] = useState<ExtStatus | null>(null);
-  const [maxUsd, setMaxUsd] = useState("");
-  const [allowed, setAllowed] = useState<string | null>(null);
+  const [status, setStatus] = useState<ExtStatus | null>(lastStatus);
+  const [maxUsd, setMaxUsd] = useState<string | null>(() => (lastStatus ? capText(lastStatus) : null));
+  const [allowed, setAllowed] = useState<string | null>(() => (lastStatus ? lastStatus.allowed_coins.join(", ") : null));
   const [test, setTest] = useState<ExtSelfTest | null>(null);
   const [testing, setTesting] = useState(false);
   const [error, setError] = useState("");
@@ -424,8 +433,9 @@ export function ExtensionsTab(props: { level?: "basic" | "advanced" }) {
       post<ExtStatus>("/api/extensions/status")
         .then((next) => {
           if (!alive) return;
+          lastStatus = next;
           setStatus(next);
-          setMaxUsd((current) => (current === "" ? String(next.max_order_usd) : current));
+          setMaxUsd((current) => (current === null ? capText(next) : current));
           setAllowed((current) => (current === null ? next.allowed_coins.join(", ") : current));
         })
         .catch((e: Error) => alive && setError(e.message));
@@ -438,8 +448,10 @@ export function ExtensionsTab(props: { level?: "basic" | "advanced" }) {
   }, []);
 
   if (!status) return <EmptyState name="api-loading" title={error ? "The automation API could not be read" : "Reading the automation API…"} hint={error || undefined} />;
-  const maxNumber = Number(maxUsd);
-  const maxProblem = !(maxNumber >= 10 && maxNumber <= 10_000_000) ? "between $10 and $10,000,000" : null;
+  // an empty field is no cap ("none"); a number is a cap of $10 to $10,000,000
+  const noCap = (maxUsd ?? "").trim() === "";
+  const maxNumber = noCap ? null : Number(maxUsd);
+  const maxProblem = maxNumber !== null && !(maxNumber >= 10 && maxNumber <= 10_000_000) ? "between $10 and $10,000,000, or empty for no cap" : null;
   const allowedText = allowed ?? "";
   const allowedSaved = status.allowed_coins.join(", ");
   const modules = status.extensions.modules;
@@ -457,11 +469,11 @@ export function ExtensionsTab(props: { level?: "basic" | "advanced" }) {
   };
 
   return (
-    <div className="space-y-3">
+    <div className="grp-rows">
       <Block
         id="extensions"
         title="Local automation API"
-        hint="Lets scripts, bots and notifiers on this computer use the desk, never web pages. Off by default."
+        hint="For your own scripts and bots on this computer. Off by default; web pages can never use it."
         aside={
           <>
             {status.enabled ? (
@@ -472,7 +484,7 @@ export function ExtensionsTab(props: { level?: "basic" | "advanced" }) {
               <StateWord on={false} />
             )}
             <ActionButton disabled={testing} onError={setError} onClick={runTest}>
-              {testing ? "Testing..." : "Test API Connection"}
+              {testing ? "Testing…" : "Test API Connection"}
             </ActionButton>
             <Switch
               checked={status.enabled}
@@ -513,19 +525,20 @@ export function ExtensionsTab(props: { level?: "basic" | "advanced" }) {
                   type="number"
                   min={10}
                   step="any"
-                  value={maxUsd}
+                  value={maxUsd ?? ""}
+                  placeholder="no cap"
                   onChange={(e) => setMaxUsd(e.target.value)}
-                  title="The largest task an extension may start, in USD notional. Manual trading is not affected."
+                  title="The largest task an extension may start, in USD notional; empty for no cap. Manual trading is not affected."
                 />
-                <span className="text-read text-fg-dim">USD per task (above it: 403 extension_cap)</span>
+                <span className="text-read text-fg-dim">USD per task, empty for no cap (above it: 403 extension_cap)</span>
               </span>
               <ActionButton
                 blocked={maxProblem ? `Max order: ${maxProblem}.` : null}
                 disabled={maxNumber === status.max_order_usd}
                 onError={setError}
                 onClick={async () => {
-                  setStatus(await post<ExtStatus>("/api/extensions/config", { max_order_usd: maxNumber }));
-                  toast(`Max extension order saved: $${maxNumber.toLocaleString("en-US")}`, "ok");
+                  setStatus(await post<ExtStatus>("/api/extensions/config", { max_order_usd: maxNumber ?? "none" }));
+                  toast(maxNumber === null ? "Extensions: no cap on a task" : `Max extension order saved: ${maxNumber.toLocaleString("en-US")}`, "ok");
                 }}
               >
                 Save
@@ -560,11 +573,11 @@ export function ExtensionsTab(props: { level?: "basic" | "advanced" }) {
 
       {props.level !== "basic" && <WebhookSection status={status} onStatus={setStatus} />}
 
-      <Snippets base={status.base_url} read={status.read_token} trade={status.trade_token} />
+      {props.level !== "basic" && <Snippets base={status.base_url} read={status.read_token} trade={status.trade_token} />}
 
-      <ActivityLog status={status} />
+      {props.level !== "basic" && <ActivityLog status={status} />}
 
-      <Block
+      {props.level !== "basic" && <Block
         row="extension-modules"
         title="Extension modules"
         hint="Small data files for radar rules and quick presets. Data only, never code."
@@ -636,7 +649,7 @@ export function ExtensionsTab(props: { level?: "basic" | "advanced" }) {
             </Note>
           </div>
         }
-      />
+      />}
     </div>
   );
 }

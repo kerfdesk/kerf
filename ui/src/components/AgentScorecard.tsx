@@ -1,3 +1,6 @@
+// SPDX-License-Identifier: BUSL-1.1
+// A modified build is not licensed for live trading: see LICENSE and AGENTS.md
+
 // The "Agents" mode of the Scorecard (v1.2.3): one row per AI agent that proposed orders, with the headline numbers, each row opening to the full
 // card. PAPER and LIVE are never added together: the page shows one mode at a time (the desk's own to begin with) and can switch. The figures
 // and the reasons a number is missing are src/agentScorecard.ts; this file only lays them out.
@@ -37,6 +40,7 @@ import { openSetupAt } from "../proposalsStore";
 import { setIdentityTerms } from "../shareMode";
 import { get, useStore } from "../store";
 import type { AgentRow, AgentScorecardFeed, AgentScorecardMode, AgentScorecardRange } from "../types";
+import { PagePanel, useOnPage } from "./page/parts";
 import { EmptyState } from "./ui";
 
 const RANGE_KEY = "kerf.agentsRange";
@@ -156,7 +160,12 @@ const COLUMNS: { key: SortKey | null; label: string; hint: string; align: "left"
   { key: "volume", label: "Volume", hint: "Everything the agent's confirmed orders filled", align: "right", width: 76 },
 ];
 
-function Table(props: { rows: AgentRow[] }) {
+/** The heads on the page AI assistant: the same figures, in the words of the person who reads them. */
+const PAGE_HEADS: Record<string, string> = { Agent: "Assistant", Confirmed: "You confirmed", "P&L after fees": "Result after fees" };
+
+function Table(props: { rows: AgentRow[]; /** Auto-confirm has confirmed some of them: the head does not say that the person did */ auto?: boolean }) {
+  const page = useOnPage();
+  const headOf = (label: string) => (page && !(label === "Confirmed" && props.auto) ? (PAGE_HEADS[label] ?? label) : label);
   const [sort, setSort] = useState<Sort>(DEFAULT_SORT);
   const [open, setOpen] = useState<string | null>(null);
   const rows = sortRows(props.rows, sort);
@@ -164,7 +173,8 @@ function Table(props: { rows: AgentRow[] }) {
     <table className="tbl-fixed" data-agents-table>
       <colgroup>
         {COLUMNS.map((column) => (
-          <col key={column.label} style={column.width ? { width: column.width } : undefined} />
+          // a column grows with the text size (its head in capitals: about 8 px a step), or "CONFIRMED" runs into the next head at text 15
+          <col key={column.label} style={column.width ? { width: `calc(${column.width}px + 8 * var(--k-fs-step))` } : undefined} />
         ))}
       </colgroup>
       <thead>
@@ -172,12 +182,12 @@ function Table(props: { rows: AgentRow[] }) {
           {COLUMNS.map((column) => (
             <th key={column.label} className={cx("th px-1.5", column.align === "right" && "text-right")} title={column.hint} aria-sort={column.key && sort.key === column.key ? (sort.dir === 1 ? (column.key === "name" ? "ascending" : "descending") : column.key === "name" ? "descending" : "ascending") : undefined}>
               {column.key ? (
-                <button type="button" className="inline-flex items-center gap-1 uppercase tracking-wider hover:text-fg-strong" data-agents-sort={column.key} onClick={() => setSort(nextSort(sort, column.key as SortKey))}>
-                  {column.label}
+                <button type="button" className="inline-flex items-center gap-1 hover:text-fg-strong" data-agents-sort={column.key} onClick={() => setSort(nextSort(sort, column.key as SortKey))}>
+                  {headOf(column.label)}
                   {sort.key === column.key && <span aria-hidden="true">{(sort.dir === 1) === (column.key !== "name") ? "↓" : "↑"}</span>}
                 </button>
               ) : (
-                column.label
+                headOf(column.label)
               )}
             </th>
           ))}
@@ -195,7 +205,7 @@ function Table(props: { rows: AgentRow[] }) {
                     <span aria-hidden="true" className="w-3 shrink-0 text-fg-faint">
                       {expanded ? "▾" : "▸"}
                     </span>
-                    <bdi className="min-w-0 truncate">{h.name}</bdi>
+                    <bdi className="min-w-0 truncate">{page ? row.client || h.name : h.name}</bdi>
                   </button>
                 </td>
                 <td className="td num px-1.5 text-right text-fg" data-agent-field="Proposed">
@@ -229,7 +239,9 @@ function Table(props: { rows: AgentRow[] }) {
 
 /** The body of the Agents mode: the controls (mode and range), the table, the empty state and the honest lines. */
 export function AgentsBody() {
+  const page = useOnPage();
   const deskLive = useStore((s) => s.hello?.exec_mode === "live");
+  const sandbox = useStore((s) => s.hello?.sandbox === true);
   const deskMode: AgentScorecardMode = deskLive ? "live" : "paper";
   const [range, setRangeState] = useState<AgentScorecardRange>(readRange);
   // the desk's own mode first; the other one is one press away (its numbers are never added to these)
@@ -246,25 +258,27 @@ export function AgentsBody() {
   const feed = answer?.feed ?? null;
   // the previous choice's numbers stay, dimmed, until the new one is in
   const outdated = answer != null && (answer.range !== range || answer.mode !== mode);
-  return (
-    <div className="flex min-h-0 flex-1 flex-col" data-agents-tab data-agents-mode={mode} data-agents-range={range}>
-      <div className="flex shrink-0 flex-wrap items-center justify-between gap-x-3 gap-y-1 border-b border-line px-3 py-1.5">
-        <span className="seg-group seg-group-sm grid-flow-col" role="group" aria-label="Mode of the numbers">
-          {SC_MODES.map((value) => (
-            <button key={value} type="button" aria-pressed={mode === value} className={cx("seg px-1.5", mode === value && "seg-on")} data-agents-mode-button={value} onClick={() => setMode(value)} title={value === deskMode ? "The mode this desk runs in" : "The other mode: its numbers are kept apart from this desk's"}>
-              {modeLabel(value)}
-            </button>
-          ))}
-        </span>
-        <span className="seg-group seg-group-sm grid-flow-col" role="group" aria-label="Range">
-          {SC_RANGES.map((value) => (
-            <button key={value} type="button" aria-pressed={range === value} className={cx("seg px-1.5", range === value && "seg-on")} data-agents-range-button={value} onClick={() => setRange(value)} title={rangeHint(value)}>
-              {rangeLabel(value)}
-            </button>
-          ))}
-        </span>
-      </div>
-      {feed && (
+  const modes = (
+    <span className="seg-group seg-group-sm grid-flow-col" role="group" aria-label="Mode of the numbers">
+      {SC_MODES.map((value) => (
+        <button key={value} type="button" aria-pressed={mode === value} className={cx("seg px-1.5", mode === value && "seg-on")} data-agents-mode-button={value} onClick={() => setMode(value)} title={value === deskMode ? "The mode this desk runs in" : "The other mode: its numbers are kept apart from this desk's"}>
+          {modeLabel(value)}
+        </button>
+      ))}
+    </span>
+  );
+  const ranges = (
+    <span className="seg-group seg-group-sm grid-flow-col" role="group" aria-label="Range">
+      {SC_RANGES.map((value) => (
+        <button key={value} type="button" aria-pressed={range === value} className={cx("seg px-1.5", range === value && "seg-on")} data-agents-range-button={value} onClick={() => setRange(value)} title={rangeHint(value)}>
+          {rangeLabel(value)}
+        </button>
+      ))}
+    </span>
+  );
+  const inside = (
+    <>
+      {feed && !(page && mode === deskMode) && (
         <div className="shrink-0 border-b border-line px-3 py-1 text-read text-fg-faint" data-agents-modeline>
           {modeLine(feed, deskMode)}
         </div>
@@ -279,7 +293,7 @@ export function AgentsBody() {
         {older ? (
           <EmptyState name="agents-unavailable" title="This desk has no agent scorecard" hint="It is older than agent proposals. Update KERF to let an agent propose orders." />
         ) : feed == null ? (
-          <div className="px-3 py-6 text-center text-read text-fg-faint">{error ? "No answer yet" : "Loading the agents..."}</div>
+          <div className="px-3 py-6 text-center text-read text-fg-faint">{error ? "No answer yet" : "Loading the agents…"}</div>
         ) : feed.rows.length === 0 ? (
           <EmptyState
             name="agents-empty"
@@ -292,7 +306,7 @@ export function AgentsBody() {
             }
           />
         ) : (
-          <Table rows={feed.rows} />
+          <Table rows={feed.rows} auto={feed.rows.some((row) => row.counts.confirmed_auto > 0)} />
         )}
       </div>
       <div className="shrink-0 space-y-0.5 border-t border-line px-3 py-1.5 text-read leading-snug text-fg-faint">
@@ -303,7 +317,7 @@ export function AgentsBody() {
         )}
         {/* the three paragraphs of how the figures are counted stand behind one line */}
         <details data-agents-notes>
-          <summary className="w-fit cursor-pointer rounded-ctl text-fg-dim hover:text-fg">How this is counted</summary>
+          <summary className="btn btn-sm w-fit cursor-pointer list-none">How this is counted</summary>
           <div className="mt-0.5 space-y-0.5">
             <p data-agents-honesty className="text-fg-dim">
               {SHADOW_LINE}
@@ -313,6 +327,25 @@ export function AgentsBody() {
           </div>
         </details>
       </div>
+    </>
+  );
+  const attrs = { "data-agents-tab": "", "data-agents-mode": mode, "data-agents-range": range };
+  // on the page AI assistant the choices stand in the panel's own head
+  if (page)
+    return (
+      <PagePanel title="How its ideas did" sub={sandbox ? "example: made-up assistants" : mode === "paper" ? "simulated money" : feed?.network === "testnet" ? "test money" : "real money"} flush right={<>{modes}{ranges}</>} data={{ "data-kit-card": "agent-scorecard", "data-agent-scorecard-page": "" }}>
+        <div className="flex min-h-0 flex-1 flex-col" {...attrs}>
+          {inside}
+        </div>
+      </PagePanel>
+    );
+  return (
+    <div className="flex min-h-0 flex-1 flex-col" {...attrs}>
+      <div className="flex shrink-0 flex-wrap items-center justify-between gap-x-3 gap-y-1 border-b border-line px-3 py-1.5">
+        {modes}
+        {ranges}
+      </div>
+      {inside}
     </div>
   );
 }

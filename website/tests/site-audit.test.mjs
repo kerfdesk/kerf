@@ -15,6 +15,7 @@ import { after, before, test } from "node:test";
 import { fileURLToPath } from "node:url";
 // the project's own headless-browser harness: the sandbox's tests of ui/ drive Chrome with it too
 import { findBrowser, launch } from "../../ui/tests/browser.mjs";
+import { headersFor, parseHeaders } from "./dist-host.mjs";
 import { chooseIn } from "../../ui/tests/select-drive.mjs";
 // what the desk was rebuilt with, walked on the simulated core (its own file: it is long)
 import { walkTheDesk } from "./desk-walk.mjs";
@@ -39,40 +40,6 @@ const TYPES = {
   ".json": "application/json; charset=utf-8",
   ".txt": "text/plain; charset=utf-8",
 };
-
-/** `_headers`: a path pattern on a line of its own, the headers of that pattern indented below it. */
-export function parseHeaders(text) {
-  const rules = [];
-  let rule = null;
-  for (const raw of text.split(/\r?\n/)) {
-    if (raw.trim() === "" || raw.trim().startsWith("#")) continue;
-    if (/^\S/.test(raw)) {
-      rule = { pattern: raw.trim(), headers: [] };
-      rules.push(rule);
-    } else if (rule) {
-      const colon = raw.indexOf(":");
-      assert.ok(colon > 0, `a header line without a name: ${raw}`);
-      rule.headers.push([raw.slice(0, colon).trim(), raw.slice(colon + 1).trim()]);
-    }
-  }
-  return rules;
-}
-
-/** `*` is a splat: it matches anything, slashes included. */
-const matches = (pattern, pathname) => new RegExp(`^${pattern.split("*").map((part) => part.replace(/[.+?^${}()|[\]\\]/g, "\\$&")).join(".*")}$`).test(pathname);
-
-/** The headers the host adds to a path: every rule that matches, a header named twice joined with ", ". */
-export function headersFor(rules, pathname) {
-  const out = new Map();
-  for (const rule of rules) {
-    if (!matches(rule.pattern, pathname)) continue;
-    for (const [name, value] of rule.headers) {
-      const key = name.toLowerCase();
-      out.set(key, out.has(key) ? `${out.get(key)}, ${value}` : value);
-    }
-  }
-  return out;
-}
 
 /** `_redirects`: `from to [status]` per line; none is the usual case. */
 function parseRedirects(file) {
@@ -274,21 +241,33 @@ test("the host: /, /demo, /demo/, /docs and /docs/ answer 200 and the headers of
   for (const address of ["/", "/demo", "/demo/", "/docs", "/docs/"]) {
     const given = await fetch(`${host.origin}${address}`, { redirect: "manual" });
     assert.equal(given.status, 200, address);
-    assert.equal(given.headers.get("content-security-policy"), csp, `${address} carries the policy`);
+    // the demo's is its own: a page of this site may frame it (tests/demo-embed.test.mjs)
+    assert.equal(given.headers.get("content-security-policy"), headersFor(rules, address).get("content-security-policy"), `${address} carries the policy`);
+    assert.ok(given.headers.get("content-security-policy").startsWith("default-src 'none'; script-src 'self' 'wasm-unsafe-eval' https://static.cloudflareinsights.com;"), address);
     assert.equal(given.headers.get("x-content-type-options"), "nosniff", address);
     assert.match(given.headers.get("content-type"), /^text\/html/, address);
   }
   const demo = await (await fetch(`${host.origin}/demo`)).text();
-  assert.match(demo, /<title>KERF - Interactive Sandbox<\/title>/);
+  assert.match(demo, /<title>KERF for Hyperliquid - interactive demo<\/title>/);
   assert.equal(demo, await (await fetch(`${host.origin}/demo/`)).text(), "/demo and /demo/ are the same page");
   assert.notEqual(demo, await (await fetch(`${host.origin}/`)).text(), "the product page is another page");
 });
 
-test("/: the product page loads from this server alone, its workspaces switch and a screenshot opens full size", { skip }, async () => {
+test("/: the first page loads from this server alone, with the demo one click away", { skip }, async () => {
   const visited = await visit("/");
   assert.match(await text(), /KERF/);
-  // the demo is one click from the first screen
-  assert.ok(await page.evaluate(`Boolean((${findButton})("Try Interactive Demo"))`), "the demo button is in the hero");
+  // the demo is one click from the first screen, and runs in the page
+  await press("^Try it right here$");
+  await page.waitFor(() => document.querySelector("[data-desk]").dataset.desk === "on", { timeout: 40_000, what: "the desk in the page" });
+  const row = await report(visited);
+  assert.equal(row.status, 200);
+  // the desk of the frame keeps its choices for this site: the visits below begin as first visits
+  await page.goto(`${host.origin}/docs`);
+  await page.evaluate(() => localStorage.clear());
+});
+
+test("/features: its workspaces switch and a screenshot opens full size", { skip }, async () => {
+  const visited = await visit("/features");
   // the screenshots are this site's own files: switch to another workspace and open its picture full size
   const tabs = await page.evaluate(() => document.querySelectorAll('[aria-label="Terminal workspaces"] [role="tab"]').length);
   assert.equal(tabs, 4, "the four workspaces of the showcase");
@@ -317,11 +296,12 @@ test("/demo: the desk on its simulated core; Setup, the command palette, a chart
   assert.match(await text(), /Setup\s*·\s*sandbox/i);
   // a visitor's first Setup: the account is three steps, and the demo starts with the preset Simulated account, so no wallet is needed to walk it (the walk below
   // goes to the end: the lockdown modal where a wallet or LIVE is asked for)
-  assert.match(await textOf("[data-step-rail]"), /^1\. Wallet ✓ Connected Simulated account · 0x0000\.\.\.00a0 → 2\. Trade-Only Agent ✓ Verified .* → 3\. Go Live /);
+  assert.match(await textOf("[data-step-rail]"), /^1\. Wallet ✓ Connected Simulated account · 0x0000\.\.\.00a0 → 2\. Trade-only agent ✓ Verified .* → 3\. Go live /);
+  // the VIP Fee Tier card is one of All settings: Setup opens on Basic
+  await press("^All settings$");
   assert.equal(await exists("[data-fee-tier-card]"), true, "the VIP Fee Tier card is there without a wallet");
   assert.equal(await exists("[data-wallet-connect]"), false, "and no wallet to connect");
   await press("^Feeds & MCP");
-  await press("^Advanced$");
   await page.waitFor(() => /Local automation API/i.test(document.body.innerText), { what: "the extensions tab" });
   await press("^Test API Connection|^Test API");
   await page.waitFor(() => /The API is off|switch it on/i.test(document.body.innerText), { what: "the self-test's answer" });
@@ -457,7 +437,7 @@ async function walkTheNewFeatures() {
   assert.match(await textOf("[data-mcp-tree]"), /mode: "paper"/);
   // the audit log is a row with its calls folded under Details: it counts them, and they are listed once it is unfolded
   assert.match(await textOf("[data-mcp-audit]"), /^Audit log · \d+ /, "the audit log counts the calls");
-  await press("The calls$", "[data-mcp-audit]");
+  await page.click(() => document.querySelector("[data-mcp-audit] button"));
   await page.waitFor(() => document.querySelectorAll("[data-mcp-audit-row]").length > 0, { what: "the calls of the audit log" });
   assert.match(await textOf("[data-mcp-audit]"), /get_portfolio_risk/, "the calls are in the audit log");
   await press("^Close$", "[data-overlay]");
@@ -500,7 +480,7 @@ for (const address of ["/docs", "/docs/"]) {
   test(`${address}: the Docs page loads from this server alone and draws its sections`, { skip }, async () => {
     const visited = await visit(address);
     await page.waitFor(() => document.querySelectorAll("main section[data-doc-section]").length >= 5, { what: "the sections of the Docs page" });
-    assert.match(await text(), /KERF documentation/);
+    assert.match(await text(), /KERF for Hyperliquid: documentation/);
     const row = await report(visited);
     assert.equal(row.status, 200);
   });
@@ -523,6 +503,8 @@ test("/demo as it ships: the focused core - two main tabs and the Replay Lab, no
   await page.evaluate(() => (window.__shipped = 1));
   await press("^Setup$");
   await press("^Workspace");
+  // Labs is one of All settings: Setup opens on Basic
+  await press("^All settings$");
   assert.equal(await exists('[data-setup-control="labs"]'), true, "the switch is in Setup -> Workspace");
   await page.click(() => document.querySelector('[data-setup-control="labs"] [role="switch"]'));
   await sleep(300);
@@ -554,7 +536,7 @@ test("/demo with the clock held: the rebuilt desk walked end to end - the chart 
 });
 
 test("the audit: no request to any host but this server, no Content-Security-Policy violation, no console error, 200 for each address", { skip }, () => {
-  assert.deepEqual(audit.map((row) => row.address), ["/", "/demo", "/demo/", "/docs", "/docs/", WALK_ADDRESS], "all five addresses and the walk of the rebuilt desk were loaded");
+  assert.deepEqual(audit.map((row) => row.address), ["/", "/features", "/demo", "/demo/", "/docs", "/docs/", WALK_ADDRESS], "all six addresses and the walk of the rebuilt desk were loaded");
   const lines = audit.map((row) => `${row.address.padEnd(7)} status ${row.status}  requests ${row.requests}  foreign ${row.foreign.length}  sockets ${row.sockets.length}  csp violations ${row.violations.length}  console errors ${row.errors.length}  failed ${row.failed.length}`);
   console.log(`site audit (each line: one address)\n  ${lines.join("\n  ")}`);
   for (const row of audit) {

@@ -1,3 +1,6 @@
+// SPDX-License-Identifier: BUSL-1.1
+// A modified build is not licensed for live trading: see LICENSE and AGENTS.md
+
 import { useEffect, useRef, useState } from "react";
 import { placementOfTask } from "../placement";
 import { PlacementBadge } from "./PlacementBadge";
@@ -59,7 +62,7 @@ function OracleStop(props: { coin: GuardCoin; name: string }) {
         )}
         <span className="flex-1" />
         <div className="w-28">
-          <PriceInput id={`stop-${coin.coin}`} label={`${props.name} oracle stop`} value={price} onChange={setPrice} placeholder={coin.sensors.oracle_px ? fmtPx(coin.sensors.oracle_px) : "price"} />
+          <PriceInput id={`stop-${coin.coin}`} coin={coin.coin} label={`${props.name} oracle stop`} value={price} onChange={setPrice} placeholder={coin.sensors.oracle_px ? fmtPx(coin.sensors.oracle_px) : "price"} />
         </div>
         <ActionButton disabled={position === 0 || !(Number(price) > 0)} onError={setError} onClick={() => post("/api/guard/oracle-stop", { coin: coin.coin, stop_px: Number(price) })}>
           Arm
@@ -244,7 +247,7 @@ const PENDING_SWITCH_MS = 5_000;
 
 /**
  * What the form edits: under AUTO the user's own (weekday) settings, which come back when the
- * weekend window ends, never WEEKEND STRICT standing in for them; otherwise the settings in force,
+ * weekend window ends, never Weekend strict standing in for them; otherwise the settings in force,
  * as before there was a weekend mode.
  */
 function editedConfig(guard: Guard): GuardConfig {
@@ -253,11 +256,11 @@ function editedConfig(guard: Guard): GuardConfig {
 
 /** A profile button's tooltip: the profile, and what a click does under the weekend mode. */
 function weekendHint(profile: { key: GuardProfile; hint: string }, underneath: boolean, weekend: GuardWeekend | undefined): string {
-  const mine = underneath ? " It is your weekday profile, under WEEKEND STRICT now." : "";
+  const mine = underneath ? " It is your weekday profile, under Weekend strict now." : "";
   if (!weekend || weekend.mode === "off") return profile.hint;
   if (profile.key === "weekend_strict") return weekend.mode === "auto" ? `${profile.hint} A click keeps it in force all week: the weekend mode goes from AUTO to ON.` : profile.hint;
   if (weekend.mode === "on") return `${profile.hint} A click puts it in force now and switches the weekend mode OFF.${mine}`;
-  if (weekend.strict) return `${profile.hint} WEEKEND STRICT stays in force until the weekend window ends; a click makes this profile what comes back then.${mine}`;
+  if (weekend.strict) return `${profile.hint} Weekend strict stays in force until the weekend window ends; a click makes this profile what comes back then.${mine}`;
   return `${profile.hint} Under AUTO it applies outside the weekend window.`;
 }
 
@@ -292,12 +295,12 @@ export function GuardPanel() {
     }
   }, [guard]);
 
-  if (!guard || !text) return <Empty>Connecting...</Empty>;
+  if (!guard || !text) return <Empty>Connecting…</Empty>;
   const watching = guard.coins.some((c) => c.coin === selected);
   const active = (profiles ?? []).find((p) => p.key === guard.profile);
   const config = editedConfig(guard);
   const weekend = guard.weekend;
-  // WEEKEND STRICT stands in for a profile of the user's own: that one is marked, it comes back
+  // Weekend strict stands in for a profile of the user's own: that one is marked, it comes back
   const standingIn = weekend?.strict && weekend.mode !== "off" ? weekend.weekday_profile : null;
   // config with the switch clicks still on their way merged in
   const latest = (): GuardConfig => {
@@ -351,7 +354,8 @@ export function GuardPanel() {
       .catch((e: Error) => setError(e.message));
 
   return (
-    <div className="flex h-full min-h-0 gap-[6px]">
+    <div className="split-box h-full min-h-0 overflow-y-auto">
+    <div className="split flex h-full min-h-0 gap-[6px]">
       <section className="panel flex w-[310px] shrink-0 flex-col">
         <div className="panel-hd">
           <span className="panel-title">HIP-3 Guard</span>
@@ -369,7 +373,7 @@ export function GuardPanel() {
               <span className="label">Protection profile</span>
               {!active && <span className="text-caption font-semibold uppercase tracking-wider text-amber">custom</span>}
             </div>
-            {/* each column at least as wide as its label (WEEKEND STRICT), the rest of the row shared */}
+            {/* each column at least as wide as its label (Weekend strict), the rest of the row shared */}
             <div className="seg-group w-full grid-cols-[repeat(3,minmax(max-content,1fr))]">
               {(profiles ?? []).map((profile) => {
                 const on = profile.key === guard.profile;
@@ -475,7 +479,7 @@ export function GuardPanel() {
           <MarketPulse />
           {guard.coins.length === 0 ? (
             // the card takes the room the pulse leaves (no void under it in a tall window) and is two short lines in a short one
-            <div className="panel flex min-h-[56px] flex-1 items-center justify-center" data-guard-empty>
+            <div className="panel flex min-h-fit flex-1 items-center justify-center" data-guard-empty>
               <EmptyState className="!h-auto !min-h-0 !py-2" title="No market is being watched" hint="Select a HIP-3 market and press Watch." />
             </div>
           ) : (
@@ -489,6 +493,7 @@ export function GuardPanel() {
           <EventFeed events={guard.events} className="h-[102px]" />
         </section>
       </div>
+    </div>
     </div>
   );
 }

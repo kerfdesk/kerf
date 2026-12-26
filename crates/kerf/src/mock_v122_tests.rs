@@ -1,3 +1,6 @@
+// SPDX-License-Identifier: BUSL-1.1
+// A modified build is not licensed for live trading: see LICENSE and AGENTS.md
+
 //! v1.2.2 tests: the desk in LIVE mode against the mock exchange - what the live run of
 //! 2026-12-09 found.
 //!
@@ -300,6 +303,7 @@ async fn a_batch_refused_whole_tells_every_order_the_exchanges_reason() {
         skew: 3.0,
         tp_bps: None,
         exchange_stop: None,
+        max_total_usd: None,
         risk_usd: None,
         limit: false,
     };

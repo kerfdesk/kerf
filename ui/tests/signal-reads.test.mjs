@@ -111,7 +111,7 @@ test("a read that fails is said in the legend, and a profile with nothing in it 
   const r = rig(() => new Error("the recording is off"));
   const on = input({ oi: true });
   r.reads.sync(on);
-  assert.equal(r.reads.legends(on, String)[0].items[0].text, "OI profile: reading the recording...");
+  assert.equal(r.reads.legends(on, String)[0].items[0].text, "OI profile: reading the recording…");
   await r.settle();
   assert.equal(r.reads.oi, null);
   assert.equal(r.reads.legends(on, String)[0].items[0].text, "OI profile: the recording is off");

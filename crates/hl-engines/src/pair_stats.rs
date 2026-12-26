@@ -1,3 +1,6 @@
+// SPDX-License-Identifier: BUSL-1.1
+// A modified build is not licensed for live trading: see LICENSE and AGENTS.md
+
 //! Statistics of two markets traded as a pair, from their candle closes: the price ratio, the
 //! hedge ratio (beta), the correlation of their returns, the spread the pair holds, its z-score,
 //! and how fast that spread has gone back to its mean.

@@ -98,3 +98,21 @@ test("the wallet, a lost engine and an answer with no reason each say what to do
   assert.match(explain(""), /^Something failed without a message\. Try again/);
   assert.match(explainError(undefined), /^Something failed without a message/);
 });
+
+test("a code of the core before the words is not shown to a person", () => {
+  assert.equal(explain("theme_invalid: not valid TOML: expected `.`, `=`"), "not valid TOML: expected `.`, `=`");
+  assert.equal(explainError(new Error("view_only: another KERF window controls this desk")), "another KERF window controls this desk");
+  // a word and a colon is a sentence, and a code alone is all there is to say
+  assert.equal(explain("stop: the price is above the mark"), "stop: the price is above the mark");
+  assert.equal(explain("no_price:"), "no_price:");
+});
+
+// Found on LIVE, 25.12: Cross asked for with an open position was answered with "The request was declined in the wallet".
+test("a refusal of the exchange is never told as a prompt closed in the wallet", () => {
+  const mode = explain("Hyperliquid refused the leverage change: exchange rejected the request: Cannot switch leverage type with open position.");
+  assert.match(mode, /Close the position first/);
+  assert.match(mode, /Cannot switch leverage type with open position/, "the exchange's own words stay");
+  for (const raw of ["exchange rejected the request: Something new.", "Hyperliquid refused the leverage change: exchange rejected the request: L1 error."]) assert.doesNotMatch(explain(raw), /wallet/i, raw);
+  assert.match(explain("User rejected the request."), /declined in the wallet/);
+  assert.match(explain("Rejected the request"), /declined in the wallet/);
+});

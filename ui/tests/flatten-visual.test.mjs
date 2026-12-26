@@ -101,7 +101,7 @@ for (const [width, height] of SIZES) {
     assert.match(words, /Escalating IOC: 2% -> 5% -> 10%/i);
     const protocol = await desk.page.evaluate(() => document.querySelector("[data-flatten-protocol]").innerText.replace(/\s+/g, " "));
     assert.match(protocol, /Step 1\. CANCEL ALL \(a new panic epoch; PAUSE BOTS when the automation API is on\), then reduce-only IOC closes inside the cap\. The cap is measured from the price at the first round/);
-    assert.match(protocol, /Step 2\. If a thin book leaves a residual, a red alert, Residual position remains, shows its size, with one click: FORCE FLATTEN \(10% CAP\)\./);
+    assert.match(protocol, /Step 2\. If a thin book leaves a residual, a red alert, Residual position remains, shows its size, with one click: Force flatten \(10% cap\)\./);
     // the defaults: capped, 3
     const start = await flatten();
     assert.deepEqual([start.mode, start.slippage_cap_pct], ["capped", 3]);
@@ -208,7 +208,7 @@ for (const [width, height] of SIZES) {
     const shown = await alertBox();
     assert.equal(shown.title, "Residual position remains");
     assert.equal(shown.role, "alert");
-    assert.equal(shown.button, "FORCE FLATTEN (10% CAP)");
+    assert.equal(shown.button, "Force flatten (10% cap)");
     const byCoin = (a, b) => a[0].localeCompare(b[0]);
     assert.deepEqual(
       shown.rows.map((r) => [r.coin, Number(r.size)]).sort(byCoin),
@@ -245,13 +245,13 @@ for (const [width, height] of SIZES) {
     await desk.run(2);
     // FORCE FLATTEN: one click, one request, the positions are closed and the alert is gone
     await desk.clearRequests();
-    await desk.press("^FORCE FLATTEN \\(10% CAP\\)$", "[data-residual-alert]");
+    await desk.press("^Force flatten \\(10% cap\\)$", "[data-residual-alert]");
     await desk.page.waitFor(() => document.querySelector("[data-residual-alert]") === null, { what: "the alert to go" });
     assert.deepEqual((await desk.requests("/api/flatten/force")).map((r) => [r.method, r.body, r.ok]), [["POST", {}, true]], "one request");
     assert.equal((await desk.state()).positions.length, 0);
     const after = await flatten();
     assert.deepEqual([after.residual, after.last.reason, after.last.state], [[], "FORCE FLATTEN", "flat"]);
-    assert.match(await desk.page.evaluate(() => document.body.innerText), /FORCE FLATTEN: closing 2 positions with reduce-only IOC orders capped at 10 % of the touch/);
+    assert.match(await desk.page.evaluate(() => document.body.innerText), /Force flatten: closing 2 positions with reduce-only IOC orders capped at 10 % of the touch/);
     const back = await headerBox();
     assert.deepEqual([back.height, back.mainTop], [quiet.height, quiet.mainTop], "and the page is where it was before the alert");
     assert.deepEqual(errors(), []);
@@ -268,7 +268,7 @@ test("a refused FORCE FLATTEN is said in the strip, in the core's words, and the
   await desk.page.waitFor(() => document.querySelector("[data-residual-alert]") !== null, { what: "the alert" });
   const shown = await alertBox();
   assert.deepEqual(shown.rows.map((r) => [r.coin, r.size, r.usd]), [["HYPE", "12.5", "~$800"]]);
-  await desk.press("^FORCE FLATTEN \\(10% CAP\\)$", "[data-residual-alert]");
+  await desk.press("^Force flatten \\(10% cap\\)$", "[data-residual-alert]");
   await desk.page.waitFor(() => document.querySelector("[data-residual-error]") !== null, { what: "the refusal in the strip" });
   const refused = await alertBox();
   assert.equal(refused.error, "no position is open: nothing to force");

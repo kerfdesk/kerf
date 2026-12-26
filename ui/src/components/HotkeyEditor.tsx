@@ -1,3 +1,6 @@
+// SPDX-License-Identifier: BUSL-1.1
+// A modified build is not licensed for live trading: see LICENSE and AGENTS.md
+
 // Setup, Hotkeys: every action of the desk with its key. Record a new combination (Esc cancels, Backspace clears the
 // binding), see a key that two actions would share and decide (Replace takes it from the other action, Cancel leaves both),
 // a combination the browser or the system keeps for itself is refused with the reason, and every action goes back to its
@@ -12,7 +15,7 @@ import { readPref, writePref } from "../prefs";
 import { setupFocus } from "../setupTab";
 import { setExecHotkeys, useStore } from "../store";
 import { ConfirmButton, EmptyState } from "./ui";
-import { Details, Note, StateWord } from "./setup/shared";
+import { Details, Note, StateWord, WarnSign } from "./setup/shared";
 
 /** Remembers in this browser that the person has read the note about the keys of v1.2.0 (the value is "1"). */
 export const KEYS_NOTE_PREF = "kerf.hotkeys.v120-note";
@@ -126,22 +129,26 @@ function Row(props: {
       </div>
       {props.recording && <div className="mt-1 text-read text-fg-dim">Press the combination. Esc cancels, Backspace removes the key of this action.</div>}
       {altShift && (
-        <div className="mt-1 text-read text-amber" data-hotkey-altshift>
+        <div className="mt-1 flex items-start gap-1.5 text-read text-amber" data-hotkey-altshift>
+          <WarnSign />
           {ALT_SHIFT_NOTE}
         </div>
       )}
       {props.problem && (
-        <div className="mt-1 text-read text-ask" data-hotkey-problem role="alert">
+        <div className="mt-1 flex items-start gap-1.5 text-read text-ask" data-hotkey-problem role="alert">
+          <WarnSign />
           {props.problem}
         </div>
       )}
       {shared && !incoming && (
-        <div className="mt-1 text-read text-amber" data-hotkey-conflict>
+        <div className="mt-1 flex items-start gap-1.5 text-read text-amber" data-hotkey-conflict>
+          <WarnSign />
           {props.pending ? `${printCombo(props.pending.combo)} would also be the key of ${ACTIONS.find((candidate) => candidate.id === props.pending?.id)?.label}.` : `The same key as ${props.conflictWith.map((id) => ACTIONS.find((candidate) => candidate.id === id)?.label).join(", ")}.`}
         </div>
       )}
       {incoming && props.pending && (
         <div className="mt-1 flex flex-wrap items-center gap-2 text-read text-amber" data-hotkey-conflict data-hotkey-pending>
+          <WarnSign />
           <span className="min-w-0 flex-1">
             <span className="num font-semibold">{printCombo(props.pending.combo)}</span> is the key of {props.pending.holders.map((holder) => holder.label).join(", ")}. Replace takes it from {props.pending.holders.length === 1 ? "that action" : "those actions"}; nothing is saved until you choose.
           </span>
@@ -169,7 +176,7 @@ function ExecSwitch(props: { checked: boolean; onChange: (checked: boolean) => v
       aria-checked={props.checked}
       aria-label="Execution hotkeys"
       aria-describedby={props.hintId}
-      title={`Execution hotkeys: ${props.checked ? "ON" : "OFF"}. ${props.hint}`}
+      title={`Execution hotkeys: ${props.checked ? "On" : "Off"}. ${props.hint}`}
       data-exec-hotkeys-toggle
       onClick={() => props.onChange(!props.checked)}
       className="group target-sm flex shrink-0 items-center rounded-full"
@@ -375,7 +382,7 @@ export function HotkeyEditor() {
       </section>
       <KeysNote />
       <div className="flex flex-wrap items-center gap-2">
-        <input className="field min-w-[200px] flex-1" placeholder="Filter the actions: buy, close, chart, Alt+1..." aria-label="Filter the hotkeys" data-hotkey-filter value={filter} onChange={(event) => setFilter(event.target.value)} />
+        <input className="field min-w-[200px] flex-1" placeholder="Filter the actions: buy, close, chart, Alt+1" aria-label="Filter the hotkeys" data-hotkey-filter value={filter} onChange={(event) => setFilter(event.target.value)} />
         <span className="text-read text-fg-dim" data-hotkey-count>
           {changed === 0 ? "Every key is the default" : `${changed} changed`}
         </span>

@@ -1,3 +1,6 @@
+// SPDX-License-Identifier: BUSL-1.1
+// A modified build is not licensed for live trading: see LICENSE and AGENTS.md
+
 // Crash Mode on the page: what the desk does with its screen when the market runs red.
 //
 // The core measures the rate of market data (book updates and prints a second) against a slow baseline and says
@@ -290,15 +293,15 @@ export function startFrameWatch(): () => void {
 // ---- words ----
 
 /** What the badge says it slows, and what it does not. */
-export const CRASH_HELP = "Crash Mode: market data is surging. The tape, candles, radar, pulse and other secondary panels repaint at 15 to 20 frames a second and the chart's heavy effects (heat bands, bubbles, footprint redraws) are off. The order ticket, the order book's top levels, positions, orders and CANCEL ALL / FLATTEN ALL run at full speed, and no order is delayed.";
+export const CRASH_HELP = "Heavy data: some panels update less often (Crash Mode). The tape, candles, radar, pulse and other secondary panels repaint at 15 to 20 frames a second and the chart's heavy effects (heat bands, bubbles, footprint redraws) are off. The order ticket, the order book's top levels, positions, orders and CANCEL ALL / FLATTEN ALL run at full speed, and no order is delayed.";
 
 /** The badge's tooltip: the help and what started it. */
 export function crashTitle(crash: CrashState): string {
   const why =
     crash.by === "both"
-      ? `The core measures ${Math.round(crash.rate)} market events a second (it starts at ${Math.round(crash.enterAt)}) and this page's frames take ${crash.frameMs} ms.`
+      ? `KERF measures ${Math.round(crash.rate)} market events a second (it starts at ${Math.round(crash.enterAt)}) and this page's frames take ${crash.frameMs} ms.`
       : crash.by === "core"
-        ? `The core measures ${Math.round(crash.rate)} market events a second against a baseline of ${Math.round(crash.baseline)} (it starts at ${Math.round(crash.enterAt)}).`
+        ? `KERF measures ${Math.round(crash.rate)} market events a second against a baseline of ${Math.round(crash.baseline)} (it starts at ${Math.round(crash.enterAt)}).`
         : `This page's frames take ${crash.frameMs} ms.`;
   return `${CRASH_HELP}\n${why} Setup, Risk & Execution turns it off for good.`;
 }

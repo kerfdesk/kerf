@@ -125,9 +125,9 @@ test("the button: named, in the control scale, showing its choice, a placeholder
     return { tag: el.tagName, label: el.getAttribute("aria-label"), popup: el.getAttribute("aria-haspopup"), expanded: el.getAttribute("aria-expanded"), text: el.innerText.trim(), value: el.dataset.value, cls: el.className };
   });
   assert.deepEqual([state.tag, state.label, state.popup, state.expanded, state.text, state.value], ["BUTTON", "Few", "listbox", "false", "One", "a"]);
-  assert.equal((await box(trigger("few"))).height, 32, "the normal control is 32 px");
+  assert.equal((await box(trigger("few"))).height, 28, "the normal control is 28 px");
   assert.equal((await box(trigger("long"))).height, 24, "the small control is 24 px");
-  assert.equal(await shown(trigger("empty")), "choose...", "a value that is no option shows the placeholder");
+  assert.equal(await shown(trigger("empty")), "choose…", "a value that is no option shows the placeholder");
   assert.equal(await listOpen(), false);
   // a disabled button opens nothing
   assert.equal(await page.evaluate(() => document.querySelector('[data-lab="off"]').disabled), true);

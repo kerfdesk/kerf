@@ -1,3 +1,6 @@
+// SPDX-License-Identifier: BUSL-1.1
+// A modified build is not licensed for live trading: see LICENSE and AGENTS.md
+
 // The controls of the workspace at the top of the work area: the three cockpit modes, the Layouts
 // menu and the Add Panel button. On CLASSIC they sit at the end of the main tab bar, as they always
 // did; on a free workspace this bar takes the place of the tab bar and says which workspace it is.

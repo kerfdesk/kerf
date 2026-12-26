@@ -33,12 +33,12 @@ function fakes(withIpc) {
 const SETUP = "[data-overlay] .modal";
 const HELP = "[data-hotkey-help]";
 
-/** The address the bug form must have on this page: the demo, this browser, KERF 1.2.3 (written out here, not computed by the code under test). */
+/** The address the bug form must have on this page: the demo, this browser, KERF 1.3.0 (written out here, not computed by the code under test). */
 async function expectedUrl() {
   const ua = await desk.page.evaluate(() => navigator.userAgent);
   const os = /Windows/.test(ua) ? "Windows" : /Mac OS X|Macintosh/.test(ua) ? "macOS" : "Linux";
   const browser = /Edg\/(\d+)/.test(ua) ? `Edge ${ua.match(/Edg\/(\d+)/)[1]}` : `Chrome ${ua.match(/Chrome\/(\d+)/)[1]}`;
-  return `https://github.com/kerfdesk/kerf/issues/new?template=bug_report.yml&mode=${encodeURIComponent("Browser demo")}&version=${encodeURIComponent(`KERF 1.2.3 · Browser demo · ${os} · ${browser}`)}`;
+  return `https://github.com/kerfdesk/kerf/issues/new?template=bug_report.yml&mode=${encodeURIComponent("Browser demo")}&version=${encodeURIComponent(`KERF 1.3.0 · Browser demo · ${os} · ${browser}`)}`;
 }
 
 const buttonsIn = (scope) => desk.page.evaluate((s) => [...document.querySelectorAll(`${s} button`)].filter((b) => b.offsetParent !== null).map((b) => b.textContent.replace(/\s+/g, " ").trim()), scope);
@@ -73,11 +73,11 @@ const goLevel = async (value) => {
 
 /** The report that reached the clipboard: the desk's part first, then `client:` with the page's own facts. */
 function assertReport(text, width, height, where) {
-  assert.ok(text.startsWith("KERF 1.2.3 (website sandbox)\n"), `${where}: the desk's own text first`);
+  assert.ok(text.startsWith("KERF 1.3.0 (website sandbox)\n"), `${where}: the desk's own text first`);
   assert.match(text, /\nnetwork: none · mode: demo \(simulated market, simulated execution\)\n/, `${where}: the mode is the demo`);
   const client = text.slice(text.indexOf("\n\nclient:\n") + 2);
   assert.ok(client.startsWith("client:\n"), `${where}: a client section`);
-  assert.match(client, /\n  KERF 1.2.3 · mode: demo\n/);
+  assert.match(client, /\n  KERF 1.3.0 · mode: demo\n/);
   assert.ok(client.includes(`\n  window: ${width}x${height} @ 1x\n`), `${where}: the window size`);
   assert.match(client, /\n  user agent: Mozilla\/5\.0 .*Chrome\/\d+/);
   assert.match(client, /\n  desk connection \(websocket\): open\n/);
@@ -91,7 +91,7 @@ test("the Keyboard shortcuts dialog has Report bug and Copy diagnostics in its f
     await desk.open({ width, height });
     await desk.page.evaluate(fakes, true);
     await openHelp();
-    assert.deepEqual((await buttonsIn(`${HELP} .modal-ft`)), ["Report bug ↗", "Copy diagnostics"], `${at}: the foot of the dialog`);
+    assert.deepEqual((await buttonsIn(`${HELP} .modal-ft`)), ["Report bug", "Copy diagnostics"], `${at}: the foot of the dialog`);
     await desk.probe(`${at} · Help with the report controls`, HELP);
 
     // something for the ring to say: a warning and an error event of the page
@@ -147,7 +147,7 @@ test("Setup: Report bug stands next to Copy sanitized diagnostics in Support & E
     await goTab("feeds");
     await goLevel("advanced");
     await desk.page.waitFor(() => Boolean(document.querySelector('[data-setup-control="diagnostics"]')), { what: "the diagnostics block" });
-    assert.deepEqual((await buttonsIn('[data-setup-control="diagnostics"]')).filter((text) => !/Details/.test(text)), ["Report bug ↗", "Copy sanitized diagnostics"], `${at}: Feeds & MCP, Support & Engine`);
+    assert.deepEqual((await buttonsIn('[data-setup-control="diagnostics"]')).filter((text) => text !== "" && !/Details/.test(text)), ["Report bug", "Copy sanitized diagnostics"], `${at}: Feeds & MCP, Support & Engine`);
     await desk.probe(`${at} · Setup Feeds & MCP with Report bug`, SETUP);
     // Copy sanitized diagnostics is the same action as Copy diagnostics: the same report, with its client section
     await desk.press("^Copy sanitized diagnostics$", '[data-setup-control="diagnostics"]');
@@ -166,7 +166,7 @@ test("Setup: Report bug stands next to Copy sanitized diagnostics in Support & E
     await desk.page.click(() => document.querySelector('[data-setup-control="config-folder"] [data-fold-toggle]'));
     await desk.frame();
     const fold = await buttonsIn('[data-setup-control="config-folder"] [data-setting-card], [data-setup-control="config-folder"]');
-    assert.ok(fold.includes("Copy sanitized diagnostics") && fold.includes("Report bug ↗"), `${at}: Account & Mode, Advanced: ${fold.join(" | ")}`);
+    assert.ok(fold.includes("Copy sanitized diagnostics") && fold.includes("Report bug"), `${at}: Account & Mode, Advanced: ${fold.join(" | ")}`);
     await desk.probe(`${at} · Setup Account & Mode with Report bug`, SETUP);
     await desk.key("Escape");
   }
@@ -208,7 +208,7 @@ test("a desk that does not answer /api/diagnostics still copies the client secti
   await desk.page.waitFor(() => window.__copied.length === 1, { what: "a report on the clipboard" });
   const copied = await desk.page.evaluate(() => window.__copied[0]);
   assert.ok(copied.startsWith("desk report: could not be read"), copied.slice(0, 120));
-  assert.ok(copied.includes("\n\nclient:\n  KERF 1.2.3 · mode: demo\n"));
+  assert.ok(copied.includes("\n\nclient:\n  KERF 1.3.0 · mode: demo\n"));
   assert.ok(!copied.includes("the core is busy"), "the reason's words are not put in the report");
   // the toast says so, in a warning
   await desk.page.waitFor(() => /Diagnostics copied without the desk's own part/.test(document.body.textContent), { what: "the warning toast" });

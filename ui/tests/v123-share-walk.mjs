@@ -12,6 +12,7 @@ import { fileURLToPath } from "node:url";
 import { Desk } from "./desk-page.mjs";
 import { OWN_REGION, PUBLIC_CANVAS_TEXT } from "../src/shareMode.ts";
 import { ME, MANGLE, MANGLE_SANDBOX, scanPage } from "./v123-share-lib.mjs";
+import { PRICE_TEXTS } from "./v123-share-prices.mjs";
 import { Context, Tour, buildMoreTours, buildTours, config, runJobs } from "./v123-audit-run.mjs";
 import { buildSandboxHere } from "./v123-visual-lib.mjs";
 import { chooseIn } from "./select-drive.mjs";
@@ -55,6 +56,8 @@ export function shareTours() {
           await propose({ coin: "ETH", side: "buy", size_usd: 90, reason: "Basis widened. ".repeat(40), client: "desk-agent" });
           await c.desk.run(2);
           await c.page.evaluate(() => document.querySelector("[data-proposal-more]")?.click());
+          // a press in the first moment after a proposal came does not count (READ_MS in proposals.ts): the button is off until then
+          await c.page.waitFor(() => document.querySelector('[data-proposal-confirm][data-armed="0"]')?.disabled === false, { what: "a Confirm that can be pressed", timeout: 4000 });
           await c.page.evaluate(() => document.querySelector('[data-proposal-confirm][data-armed="0"]')?.click());
           await c.page.waitFor(() => document.querySelector('[data-proposal-confirm][data-armed="1"]') !== null, { what: "the first press arming a proposal", timeout: 4000 });
           await c.page.evaluate(() => [...document.querySelectorAll("[data-proposal-card]")].find((card) => card.querySelector('[data-proposal-confirm][data-armed="0"]'))?.querySelector("[data-proposal-reject]")?.click());
@@ -250,7 +253,7 @@ Context.prototype.view = async function view(name, look = {}) {
   try {
     const numbers = await this.page.evaluate(() => window.__PRIVATE__ ?? []);
     for (const n of numbers) state.numbers.add(n);
-    const { hits, stats } = await this.page.evaluate(scanPage, { strict: state.strict, terms: [...ME.names, ME.tokenHint, ME.agentName, "jdoe-private", "Main desk", "Scalps", "Sandbox paper account", "Example follower", "Example hedge", "Nick Hidden Whale", "desk-agent", "second-agent"], numbers: [...state.numbers], publicSelectors: PUBLIC_SELECTORS, ownSelectors: [OWN_REGION], symbols: SYMBOLS, canvasPublic: PUBLIC_CANVAS });
+    const { hits, stats } = await this.page.evaluate(scanPage, { strict: state.strict, terms: [...ME.names, ME.tokenHint, ME.agentName, "jdoe-private", "Main desk", "Scalps", "Sandbox paper account", "Example follower", "Example hedge", "Nick Hidden Whale", "desk-agent", "second-agent"], numbers: [...state.numbers], publicSelectors: PUBLIC_SELECTORS, priceTexts: PRICE_TEXTS, ownSelectors: [OWN_REGION], symbols: SYMBOLS, canvasPublic: PUBLIC_CANVAS });
     state.results.push({ id: record.id, size: record.size, hits, stats: { ...stats, chip: await this.page.evaluate(() => document.querySelector("[data-share-chip]") !== null) } });
   } catch (error) {
     state.results.push({ id: record.id, size: record.size, hits: [], error: String(error.message).slice(0, 200) });

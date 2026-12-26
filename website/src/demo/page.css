@@ -1,0 +1,141 @@
+/* The text of /demo. Under the desk on a wide screen (scroll down to it), in the desk's place on a narrow one until Open anyway (start.ts).
+   Plain rules with names of their own: the desk's stylesheet arrives later, with the desk, and must not change them nor be changed by them. */
+@import "../fonts.css";
+@import "../tokens.css";
+html {
+  background: rgb(var(--page));
+  /* the first screen is the desk's alone: no scrollbar takes a strip of it */
+  scrollbar-width: none;
+}
+html body {
+  margin: 0;
+  overflow: visible;
+}
+html,
+body,
+#root {
+  height: 100%;
+}
+/* no scripts: no desk, so its text is the page */
+@media (scripting: none) {
+  #root {
+    display: none;
+  }
+}
+/* a wheel over the desk turns the desk's lists, not the page */
+#root > div,
+#root > div > div {
+  overscroll-behavior: contain;
+}
+@media (max-width: 899.98px) {
+  html:not(.desk-on) #root {
+    display: none;
+  }
+}
+@media (min-width: 900px) {
+  .demo-page .demo-gate {
+    display: none;
+  }
+}
+.desk-on .demo-page .demo-gate {
+  display: none;
+}
+/* in a frame of the first page (embedded.ts): the desk and nothing else */
+.embedded,
+.embedded body {
+  overflow: hidden;
+}
+.embedded #about-demo {
+  display: none;
+}
+.demo-page {
+  box-sizing: border-box;
+  max-width: 760px;
+  margin: 0 auto;
+  padding: 20px 16px 40px;
+  color: rgb(var(--dim));
+  font:
+    16px/25px Inter,
+    "Inter Fallback",
+    system-ui,
+    sans-serif;
+}
+.demo-page h1 {
+  margin: 20px 0 0;
+  color: rgb(var(--fg));
+  font-family: "Geologica", "Geologica Fallback", system-ui, sans-serif;
+  font-size: 34px;
+  font-weight: 700;
+  letter-spacing: -0.035em;
+  line-height: 1.08;
+}
+.demo-page p {
+  margin: 12px 0 0;
+}
+.demo-page a {
+  color: rgb(var(--fg));
+  text-decoration: underline;
+  text-decoration-color: rgb(var(--frame));
+  text-underline-offset: 4px;
+}
+.demo-page .demo-home {
+  font-size: 14px;
+}
+.demo-page .demo-buttons {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 8px;
+  margin-top: 20px;
+}
+.demo-page .demo-button {
+  min-height: 44px;
+  padding: 0 18px;
+  border: 1px solid rgb(var(--frame));
+  border-radius: 9px;
+  background: rgb(var(--page));
+  color: rgb(var(--fg));
+  font: inherit;
+  font-size: 14px;
+  font-weight: 600;
+  cursor: pointer;
+}
+.demo-page .demo-button-main {
+  border-color: rgb(var(--main));
+  background: rgb(var(--main));
+  color: rgb(var(--main-text));
+}
+.demo-page .demo-note {
+  font-size: 14px;
+  line-height: 22px;
+  color: rgb(var(--faint));
+}
+.demo-page [data-demo-link] {
+  color: rgb(var(--fg));
+  overflow-wrap: anywhere;
+}
+.demo-page figure {
+  margin: 20px 0 0;
+}
+.demo-page img {
+  display: block;
+  box-sizing: border-box;
+  width: 100%;
+  height: auto;
+  border: 1px solid rgb(var(--program-edge));
+  border-radius: 12px;
+}
+.demo-page figcaption {
+  margin-top: 8px;
+  font-size: 14px;
+  line-height: 22px;
+  color: rgb(var(--faint));
+}
+.demo-page .demo-links {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 8px 20px;
+  margin-top: 28px;
+  padding-top: 16px;
+  border-top: 1px solid rgb(var(--line));
+  font-size: 14px;
+}

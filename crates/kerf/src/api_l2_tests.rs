@@ -1,3 +1,6 @@
+// SPDX-License-Identifier: BUSL-1.1
+// A modified build is not licensed for live trading: see LICENSE and AGENTS.md
+
 use super::*;
 use crate::l2testdata::{make, scratch};
 use tower::ServiceExt;

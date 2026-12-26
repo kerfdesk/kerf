@@ -50,7 +50,7 @@ const COINS = ["BTC", "ETH", "SOL"];
 async function waiting(n) {
   const ids = [];
   for (let i = 0; i < n; i += 1) {
-    ids.push((await propose({ coin: COINS[i], side: i % 2 ? "sell" : "buy", size_usd: 30 + i, reason: "the book leans one way", client: "claude-desktop", ttl_seconds: 300 })).id);
+    ids.push((await propose({ coin: COINS[i], side: i % 2 ? "sell" : "buy", size_usd: 30 + i, reason: "the book leans one way", client: "cursor", ttl_seconds: 300 })).id);
     await desk.run(1);
   }
   await desk.page.waitFor((n) => document.querySelector("[data-proposal-card]") !== null && document.querySelector("[data-proposal-stack]").getBoundingClientRect().left >= 0, { args: [n], what: "the notice, placed" });

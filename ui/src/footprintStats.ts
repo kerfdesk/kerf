@@ -1,3 +1,6 @@
+// SPDX-License-Identifier: BUSL-1.1
+// A modified build is not licensed for live trading: see LICENSE and AGENTS.md
+
 // What a footprint adds to its price rows: the stacked imbalances (three or more rows in a row
 // whose diagonal imbalance points the same way), the swing of the delta inside a candle (the running
 // total of the candle's trades, its highest and lowest point) and the footprint as a table (the
@@ -132,11 +135,12 @@ export const TABLE_MAX_ROWS = 400;
 /**
  * The table of the footprint candles. The rows are every price bucket from the highest traded to
  * the lowest (those no candle traded in too); more than `maxRows` of them are cut to the ones
- * nearest the point of control of the newest candle.
+ * nearest the point of control of the newest candle. Null where there is no row to show: no candle, or candles the recording has empty (v1.3.1: the page
+ * drew the first column of a table that had none, and its panel stopped).
  */
-export function footprintTable(bars: readonly FootBar[], swings: ReadonlyMap<number, DeltaSwing>, bucket: number, maxRows = TABLE_MAX_ROWS): FootTable {
+export function footprintTable(bars: readonly FootBar[], swings: ReadonlyMap<number, DeltaSwing>, bucket: number, maxRows = TABLE_MAX_ROWS): FootTable | null {
   const table: FootTable = { bucket, levels: [], columns: [], cells: [], cut: false };
-  if (!(bucket > 0) || bars.length === 0) return table;
+  if (!(bucket > 0) || bars.length === 0) return null;
   let lo = Infinity;
   let hi = -Infinity;
   for (const bar of bars) {
@@ -145,7 +149,7 @@ export function footprintTable(bars: readonly FootBar[], swings: ReadonlyMap<num
       hi = Math.max(hi, Math.round(cell.level / bucket));
     }
   }
-  if (!Number.isFinite(lo)) return table;
+  if (!Number.isFinite(lo)) return null;
   if (hi - lo + 1 > maxRows) {
     const newest = bars[bars.length - 1];
     const poc = newest.cells.find((cell) => cell.poc) ?? newest.cells[Math.floor(newest.cells.length / 2)];

@@ -209,7 +209,7 @@ test("replay: the chart plays the history of /api/script/bars up to a cursor and
   // the chart shows the bars up to the cursor and none after it
   assert.equal(await shown(), start.at);
   assert.equal(Number(await chartData("chartLast")), data.time[start.at - 1], "the newest candle on the chart is the cursor's bar");
-  assert.match(await badge(), /^REPLAY \d{4}-\d{2}-\d{2} \d{2}:\d{2} UTC$/);
+  assert.match(await badge(), /^Replay \d{4}-\d{2}-\d{2} \d{2}:\d{2} UTC$/);
   assert.match(await badge(), new RegExp(new Date(data.time[start.at - 1]).toISOString().slice(0, 16).replace("T", " ")));
   assert.equal(await attribute(`[data-replay-chart]`, "data-overlay"), null, "the chart is not in focus yet");
 
@@ -341,8 +341,9 @@ test("replay paper: a market order fills at the open of the next bar with the ta
   await openDesk();
   await startReplay();
   const data = await history();
-  const { taker_bps, builder_bps } = data.market;
-  const rate = (taker_bps + builder_bps) / 10_000;
+  // a replay's orders are manual: the market's own fee, no KERF fee
+  const { taker_bps } = data.market;
+  const rate = taker_bps / 10_000;
   const { at } = await cursor();
   const c = at - 1;
   assert.equal(await accountNumber("Equity"), 10_000);
@@ -354,14 +355,14 @@ test("replay paper: a market order fills at the open of the next bar with the ta
   assert.match(await text("[data-replay-position]"), /flat/, "nothing held yet");
   await press("^\\+1 bar$", BAR);
   const position = await text("[data-replay-position]");
-  const size = Number(/LONG ([\d.]+) HYPE/.exec(position)[1]);
+  const size = Number(/Long ([\d.]+) HYPE/.exec(position)[1]);
   assert.ok(Math.abs(size * data.close[c] - 1000) < 1000 * 0.02 + 1, `about $1,000 at the close of the cursor's bar (${size} x ${data.close[c]})`);
   const [row] = await tradeRows();
   const opening = data.open[c + 1];
   assert.equal(money(row[3]), opening, "filled at the open of the next bar");
   assert.match(row[1], /^BUY MARKET$/);
   assert.equal(money(row[2]), size);
-  assert.equal(row[4], `$${(size * opening * rate).toFixed(2)}`, "the taker fee and the builder fee");
+  assert.equal(row[4], `$${(size * opening * rate).toFixed(2)}`, "the taker fee");
   assert.equal(row[5], "—", "an opening fill has no PnL");
   assert.match(row[0], /^\d{2}-\d{2} \d{2}:\d{2}$/);
   // the position at the close of the cursor's bar
@@ -398,7 +399,7 @@ test("replay paper: a limit order fills when a later bar trades through it, a st
   const data = await history();
   const { at } = await cursor();
   const c = at - 1;
-  const { maker_bps, builder_bps } = data.market;
+  const { maker_bps } = data.market;
   // a buy limit at the lowest low of the next three bars fills on the first bar that reaches it
   const lows = [1, 2, 3].map((n) => data.low[c + n]);
   const price = Math.min(...lows);
@@ -416,7 +417,7 @@ test("replay paper: a limit order fills when a later bar trades through it, a st
   assert.match(limit[1], /^BUY LIMIT$/);
   assert.equal(money(limit[3]), data.open[bar] <= price ? data.open[bar] : price, "at its price, or at the open of a bar that opens through it");
   const size = money(limit[2]);
-  assert.equal(limit[4], `$${(size * money(limit[3]) * ((maker_bps + builder_bps) / 10_000)).toFixed(2)}`, "the maker fee");
+  assert.equal(limit[4], `$${(size * money(limit[3]) * (maker_bps / 10_000)).toFixed(2)}`, "the maker fee");
   assert.equal((await chartLines()).filter((name) => /^BUY [\d.]+$/.test(name)).length, 0, "a filled order is no line any more");
   assert.ok((await chartLines()).includes("ENTRY LONG"));
 
@@ -477,7 +478,7 @@ test("replay paper: a limit order fills when a later bar trades through it, a st
   await press("^Set on position$", PAPER);
   assert.match(await text("[data-replay-note]"), /^Exits set on the position$/);
   for (let n = now + 1; n <= hit; n += 1) {
-    assert.match(await text("[data-replay-position]"), /LONG/, `bar ${n - now}: the stop has not been reached`);
+    assert.match(await text("[data-replay-position]"), /Long/, `bar ${n - now}: the stop has not been reached`);
     await press("^\\+1 bar$", BAR);
   }
   const [stopped] = await tradeRows();
@@ -500,7 +501,7 @@ test("replay paper: the R:R tool sizes a risk, its three lines are dragged on th
   assert.ok(lines.some((name) => /^R:R STOP -\$[\d.]+$/.test(name)));
   assert.ok(lines.some((name) => /^R:R TARGET \+\$[\d.]+ 2\.00R$/.test(name)), "a stop 1% down and a target 2% up is 2R");
   const plan = await text("[data-replay-rr-plan]");
-  assert.match(plan, /^LONG [\d.]+ HYPE · \$[\d,]+ · risk \$\d+\.\d\d · reward \$\d+\.\d\d · 2\.00R · fees about \$\d+\.\d\d$/);
+  assert.match(plan, /^Long [\d.]+ HYPE · \$[\d,]+ · risk \$\d+\.\d\d · reward \$\d+\.\d\d · 2\.00R · fees about \$\d+\.\d\d$/);
   // the risk asked for is the most it risks; the size is cut to the lot
   const risk = Number(/risk \$([\d.]+)/.exec(plan)[1]);
   assert.ok(risk <= 100 && risk > 99, `$100 asked, $${risk} risked`);
@@ -549,7 +550,7 @@ test("replay paper: the R:R tool sizes a risk, its three lines are dragged on th
   await press("^Place$", "[data-replay-rr]");
   assert.match(await text("[data-replay-note]"), /^Limit BUY [\d.]+ HYPE with its stop and target: risk \$[\d.,]+, reward \$[\d.,]+, \d\.\d\dR$/);
   assert.match(await text("[data-replay-orders]"), /BUY limit [\d.]+ at [\d.]+ · SL [\d.]+ · 1 TP/);
-  const orderSize = Number(/LONG ([\d.]+) HYPE/.exec(sized)[1]);
+  const orderSize = Number(/Long ([\d.]+) HYPE/.exec(sized)[1]);
   assert.match(await text("[data-replay-orders]"), new RegExp(`limit ${orderSize} at`));
   const names = await chartLines();
   assert.ok(names.includes("SL on order") && names.includes("TP1 on order"), names.join(" | "));
@@ -558,7 +559,7 @@ test("replay paper: the R:R tool sizes a risk, its three lines are dragged on th
   await press("^Market$", "[data-replay-rr]");
   await press("^Place$", "[data-replay-rr]");
   await press("^\\+1 bar$", BAR);
-  assert.match(await text("[data-replay-book]"), /LONG [\d.]+ HYPE at [\d.]+ SL [\d.]+ · TP1 [\d.]+ 100%/);
+  assert.match(await text("[data-replay-book]"), /Long [\d.]+ HYPE at [\d.]+ SL [\d.]+ · TP1 [\d.]+ 100%/);
   await press("^Close tool$", PAPER);
   assert.deepEqual((await chartLines()).filter((name) => /^R:R/.test(name)), []);
   assert.deepEqual(page.errors, []);
@@ -591,7 +592,7 @@ test("replay paper: the chart's right-click menu and a price picked on the chart
   assert.equal(await page.evaluate(() => document.querySelector('[data-chart-menu] [data-menu-action="paper-stop"]').getAttribute("aria-disabled")), "true", "no position, no stop");
   await page.click(() => document.querySelector('[data-chart-menu] [data-menu-action="paper-buy-limit"]'));
   await page.waitFor(() => /BUY\s+limit/.test(document.querySelector("[data-replay-orders]")?.innerText ?? ""), { what: "the paper order from the menu" });
-  assert.match(await text("[data-replay-note]"), /^Limit BUY [\d.]+ HYPE at [\d.]+: it fills when a bar trades through it$/);
+  assert.match(await text("[data-replay-note]"), /^Limit BUY [\d.]+ HYPE at \$[\d.]+: it fills when a bar trades through it$/);
   // the R:R tool from the menu
   await page.evaluate(
     (x, y, selector) => {
@@ -604,7 +605,7 @@ test("replay paper: the chart's right-click menu and a price picked on the chart
   await page.waitFor(() => Boolean(document.querySelector("[data-chart-menu]")));
   await page.click(() => document.querySelector('[data-chart-menu] [data-menu-action="paper-rr-short"]'));
   await page.waitFor(() => Boolean(document.querySelector("[data-replay-rr]")), { what: "the R:R tool" });
-  assert.match(await text("[data-replay-rr-plan]"), /^SHORT /);
+  assert.match(await text("[data-replay-rr-plan]"), /^Short /);
   await press("^Close tool$", PAPER);
   // a price picked on the chart fills the field that waits for it
   await page.click(() => document.querySelector('[data-replay-paper] input[aria-label="Stop price"]').closest("div").querySelector("button"));

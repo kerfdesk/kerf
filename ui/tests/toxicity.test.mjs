@@ -59,13 +59,13 @@ test("a task's badge: nothing while the guard is off, ARMED while it waits, RETR
   assert.equal(toxicityBadge(undefined, 0), null, "an older core sends none");
   assert.equal(toxicityBadge(null, 0), null);
   assert.equal(toxicityBadge(toxicity({ enabled: false }), 0), null);
-  assert.deepEqual(toxicityBadge(toxicity(), 0), { label: "ARMED", tone: "quiet", title: "Toxicity Guard on: the flow is not one-sided against this order" });
+  assert.deepEqual(toxicityBadge(toxicity(), 0), { label: "Armed", tone: "quiet", title: "Toxicity Guard on: the flow is not one-sided against this order" });
   const retreat = toxicityBadge(toxicity({ state: "retreat", until_ms: 4_500 }), 3_000);
-  assert.deepEqual([retreat.label, retreat.tone], ["RETREAT", "active"]);
+  assert.deepEqual([retreat.label, retreat.tone], ["Retreat", "active"]);
   assert.match(retreat.title, /1 tick behind the touch \(held at least 1\.5 s more\)/);
   assert.match(toxicityBadge(toxicity({ state: "retreat", ticks: 2 }), 0).title, /2 ticks behind the touch/);
   const off = toxicityBadge(toxicity({ state: "pause", until_ms: 10_000 }), 9_000);
-  assert.deepEqual([off.label, off.tone], ["OFF BOOK", "active"]);
+  assert.deepEqual([off.label, off.tone], ["Off book", "active"]);
   assert.match(off.title, /off the book until the flow calms down \(held at least 1\.0 s more\)/);
   // a hold that has ended reads zero, never a negative
   assert.match(toxicityBadge(toxicity({ state: "retreat", until_ms: 100 }), 5_000).title, /0\.0 s more/);

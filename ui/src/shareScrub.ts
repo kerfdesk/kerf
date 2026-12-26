@@ -1,3 +1,6 @@
+// SPDX-License-Identifier: BUSL-1.1
+// A modified build is not licensed for live trading: see LICENSE and AGENTS.md
+
 // Share mode's last net (see src/shareMode.ts for the rules): whatever a component wrote without asking the rules, an address, a path or a term
 // of the account (an account's name) is written as dots here, in the page's text, in the attributes a person can read (title, aria-label,
 // placeholder, alt, a field's value), in the document's title and in the text the page draws on a canvas. The amounts are not the net's

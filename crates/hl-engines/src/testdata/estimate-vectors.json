@@ -1,0 +1,2965 @@
+{
+  "cases": [
+    {
+      "inputs": {
+        "bot": false,
+        "flow": {
+          "ahead": 5.0,
+          "cancel_rate": 0.3,
+          "event_rate": 1.5,
+          "trade_rate": 2.0,
+          "vol_bps": 0.7
+        },
+        "is_buy": true,
+        "maker_px": 99999.5,
+        "mid": 100000.0,
+        "plan": {
+          "drift_weight": null,
+          "inside": false,
+          "step_in_below": null,
+          "step_in_every_ms": 2500,
+          "take_adverse_bps": null,
+          "take_after_ms": null,
+          "take_slip_bps": 5.0,
+          "urgency": "passive"
+        },
+        "rates": {
+          "builder": 0.00005,
+          "maker": 0.00015,
+          "taker": 0.00045
+        },
+        "size": 0.01,
+        "sweep_px": 100000.5,
+        "twap_s": 300.0
+      },
+      "name": "passive busy buy",
+      "ways": {
+        "cheapest": "smart_maker",
+        "smart_maker": {
+          "bps": 1.4499924999999998,
+          "chance": 0.9916519855849711,
+          "fees_usd": 0.14999925,
+          "median_s": 1.1954051060420645,
+          "p25_usd": 0.13351911877509068,
+          "p75_usd": 0.23301358939097133,
+          "price_usd": -0.0050000000000000044,
+          "usd": 0.14499925,
+          "way": "smart_maker",
+          "within_s": 60.0
+        },
+        "taker": {
+          "bps": 4.5500225,
+          "chance": 1.0,
+          "fees_usd": 0.45000225,
+          "median_s": 0.0,
+          "p25_usd": 0.4291415294473936,
+          "p75_usd": 0.4808629705526064,
+          "price_usd": 0.0050000000000000044,
+          "usd": 0.45500225,
+          "way": "taker",
+          "within_s": 0.3
+        },
+        "twap": {
+          "bps": 2.78999,
+          "chance": null,
+          "fees_usd": 0.199999,
+          "median_s": 300.0,
+          "p25_usd": -0.19315100000000002,
+          "p75_usd": 0.7511490000000001,
+          "price_usd": 0.07899999999999999,
+          "usd": 0.278999,
+          "way": "twap",
+          "within_s": null
+        }
+      }
+    },
+    {
+      "inputs": {
+        "bot": false,
+        "flow": {
+          "ahead": 5.0,
+          "cancel_rate": 0.3,
+          "event_rate": 1.5,
+          "trade_rate": 2.0,
+          "vol_bps": 0.7
+        },
+        "is_buy": false,
+        "maker_px": 100000.5,
+        "mid": 100000.0,
+        "plan": {
+          "drift_weight": null,
+          "inside": false,
+          "step_in_below": null,
+          "step_in_every_ms": 2500,
+          "take_adverse_bps": null,
+          "take_after_ms": null,
+          "take_slip_bps": 5.0,
+          "urgency": "passive"
+        },
+        "rates": {
+          "builder": 0.00005,
+          "maker": 0.00015,
+          "taker": 0.00045
+        },
+        "size": 0.01,
+        "sweep_px": 99999.5,
+        "twap_s": 300.0
+      },
+      "name": "passive busy sell",
+      "ways": {
+        "cheapest": "smart_maker",
+        "smart_maker": {
+          "bps": 1.4500075,
+          "chance": 0.9916519855849711,
+          "fees_usd": 0.15000075,
+          "median_s": 1.1954051060420645,
+          "p25_usd": 0.13352061877509067,
+          "p75_usd": 0.23301508939097132,
+          "price_usd": -0.0050000000000000044,
+          "usd": 0.14500074999999998,
+          "way": "smart_maker",
+          "within_s": 60.0
+        },
+        "taker": {
+          "bps": 4.5499775,
+          "chance": 1.0,
+          "fees_usd": 0.44999775,
+          "median_s": 0.0,
+          "p25_usd": 0.42913702944739357,
+          "p75_usd": 0.4808584705526064,
+          "price_usd": 0.0050000000000000044,
+          "usd": 0.45499775,
+          "way": "taker",
+          "within_s": 0.3
+        },
+        "twap": {
+          "bps": 2.79001,
+          "chance": null,
+          "fees_usd": 0.20000099999999998,
+          "median_s": 300.0,
+          "p25_usd": -0.19314900000000002,
+          "p75_usd": 0.751151,
+          "price_usd": 0.07900000000000001,
+          "usd": 0.279001,
+          "way": "twap",
+          "within_s": null
+        }
+      }
+    },
+    {
+      "inputs": {
+        "bot": false,
+        "flow": {
+          "ahead": 500.0,
+          "cancel_rate": 0.0,
+          "event_rate": 0.008333333333333333,
+          "trade_rate": 0.01,
+          "vol_bps": 0.7
+        },
+        "is_buy": true,
+        "maker_px": 99999.5,
+        "mid": 100000.0,
+        "plan": {
+          "drift_weight": null,
+          "inside": false,
+          "step_in_below": null,
+          "step_in_every_ms": 2500,
+          "take_adverse_bps": null,
+          "take_after_ms": null,
+          "take_slip_bps": 5.0,
+          "urgency": "passive"
+        },
+        "rates": {
+          "builder": 0.00005,
+          "maker": 0.00015,
+          "taker": 0.00045
+        },
+        "size": 0.01,
+        "sweep_px": 100000.5,
+        "twap_s": 300.0
+      },
+      "name": "passive quiet buy",
+      "ways": {
+        "cheapest": "smart_maker",
+        "smart_maker": {
+          "bps": 1.4499924999999998,
+          "chance": 0.3934693402873666,
+          "fees_usd": 0.14999925,
+          "median_s": 83.17766166719343,
+          "p25_usd": 0.04923737241393719,
+          "p75_usd": 0.8791736448264814,
+          "price_usd": -0.0050000000000000044,
+          "usd": 0.14499925,
+          "way": "smart_maker",
+          "within_s": 60.0
+        },
+        "taker": {
+          "bps": 4.5500225,
+          "chance": 1.0,
+          "fees_usd": 0.45000225,
+          "median_s": 0.0,
+          "p25_usd": 0.4291415294473936,
+          "p75_usd": 0.4808629705526064,
+          "price_usd": 0.0050000000000000044,
+          "usd": 0.45500225,
+          "way": "taker",
+          "within_s": 0.3
+        },
+        "twap": {
+          "bps": 2.78999,
+          "chance": null,
+          "fees_usd": 0.199999,
+          "median_s": 300.0,
+          "p25_usd": -0.19315100000000002,
+          "p75_usd": 0.7511490000000001,
+          "price_usd": 0.07899999999999999,
+          "usd": 0.278999,
+          "way": "twap",
+          "within_s": null
+        }
+      }
+    },
+    {
+      "inputs": {
+        "bot": false,
+        "flow": {
+          "ahead": 500.0,
+          "cancel_rate": 0.0,
+          "event_rate": 0.008333333333333333,
+          "trade_rate": 0.01,
+          "vol_bps": 0.7
+        },
+        "is_buy": false,
+        "maker_px": 100000.5,
+        "mid": 100000.0,
+        "plan": {
+          "drift_weight": null,
+          "inside": false,
+          "step_in_below": null,
+          "step_in_every_ms": 2500,
+          "take_adverse_bps": null,
+          "take_after_ms": null,
+          "take_slip_bps": 5.0,
+          "urgency": "passive"
+        },
+        "rates": {
+          "builder": 0.00005,
+          "maker": 0.00015,
+          "taker": 0.00045
+        },
+        "size": 0.01,
+        "sweep_px": 99999.5,
+        "twap_s": 300.0
+      },
+      "name": "passive quiet sell",
+      "ways": {
+        "cheapest": "smart_maker",
+        "smart_maker": {
+          "bps": 1.4500075,
+          "chance": 0.3934693402873666,
+          "fees_usd": 0.15000075,
+          "median_s": 83.17766166719343,
+          "p25_usd": 0.04923887241393718,
+          "p75_usd": 0.8791751448264814,
+          "price_usd": -0.0050000000000000044,
+          "usd": 0.14500074999999998,
+          "way": "smart_maker",
+          "within_s": 60.0
+        },
+        "taker": {
+          "bps": 4.5499775,
+          "chance": 1.0,
+          "fees_usd": 0.44999775,
+          "median_s": 0.0,
+          "p25_usd": 0.42913702944739357,
+          "p75_usd": 0.4808584705526064,
+          "price_usd": 0.0050000000000000044,
+          "usd": 0.45499775,
+          "way": "taker",
+          "within_s": 0.3
+        },
+        "twap": {
+          "bps": 2.79001,
+          "chance": null,
+          "fees_usd": 0.20000099999999998,
+          "median_s": 300.0,
+          "p25_usd": -0.19314900000000002,
+          "p75_usd": 0.751151,
+          "price_usd": 0.07900000000000001,
+          "usd": 0.279001,
+          "way": "twap",
+          "within_s": null
+        }
+      }
+    },
+    {
+      "inputs": {
+        "bot": false,
+        "flow": {
+          "ahead": 5.0,
+          "cancel_rate": 0.3,
+          "event_rate": 1.5,
+          "trade_rate": 2.0,
+          "vol_bps": null
+        },
+        "is_buy": true,
+        "maker_px": 99999.5,
+        "mid": 100000.0,
+        "plan": {
+          "drift_weight": null,
+          "inside": false,
+          "step_in_below": null,
+          "step_in_every_ms": 2500,
+          "take_adverse_bps": null,
+          "take_after_ms": null,
+          "take_slip_bps": 5.0,
+          "urgency": "passive"
+        },
+        "rates": {
+          "builder": 0.00005,
+          "maker": 0.00015,
+          "taker": 0.00045
+        },
+        "size": 0.01,
+        "sweep_px": 100000.5,
+        "twap_s": 300.0
+      },
+      "name": "passive no moves buy",
+      "ways": {
+        "cheapest": "smart_maker",
+        "smart_maker": {
+          "bps": 1.4499924999999998,
+          "chance": 0.9916519855849711,
+          "fees_usd": 0.14999925,
+          "median_s": 1.1954051060420645,
+          "p25_usd": null,
+          "p75_usd": null,
+          "price_usd": -0.0050000000000000044,
+          "usd": 0.14499925,
+          "way": "smart_maker",
+          "within_s": 60.0
+        },
+        "taker": {
+          "bps": 4.5500225,
+          "chance": 1.0,
+          "fees_usd": 0.45000225,
+          "median_s": 0.0,
+          "p25_usd": null,
+          "p75_usd": null,
+          "price_usd": 0.0050000000000000044,
+          "usd": 0.45500225,
+          "way": "taker",
+          "within_s": 0.3
+        },
+        "twap": {
+          "bps": 3.1499900000000007,
+          "chance": null,
+          "fees_usd": 0.199999,
+          "median_s": 300.0,
+          "p25_usd": null,
+          "p75_usd": null,
+          "price_usd": 0.11500000000000002,
+          "usd": 0.31499900000000003,
+          "way": "twap",
+          "within_s": null
+        }
+      }
+    },
+    {
+      "inputs": {
+        "bot": false,
+        "flow": {
+          "ahead": 5.0,
+          "cancel_rate": 0.3,
+          "event_rate": 1.5,
+          "trade_rate": 2.0,
+          "vol_bps": null
+        },
+        "is_buy": false,
+        "maker_px": 100000.5,
+        "mid": 100000.0,
+        "plan": {
+          "drift_weight": null,
+          "inside": false,
+          "step_in_below": null,
+          "step_in_every_ms": 2500,
+          "take_adverse_bps": null,
+          "take_after_ms": null,
+          "take_slip_bps": 5.0,
+          "urgency": "passive"
+        },
+        "rates": {
+          "builder": 0.00005,
+          "maker": 0.00015,
+          "taker": 0.00045
+        },
+        "size": 0.01,
+        "sweep_px": 99999.5,
+        "twap_s": 300.0
+      },
+      "name": "passive no moves sell",
+      "ways": {
+        "cheapest": "smart_maker",
+        "smart_maker": {
+          "bps": 1.4500075,
+          "chance": 0.9916519855849711,
+          "fees_usd": 0.15000075,
+          "median_s": 1.1954051060420645,
+          "p25_usd": null,
+          "p75_usd": null,
+          "price_usd": -0.0050000000000000044,
+          "usd": 0.14500074999999998,
+          "way": "smart_maker",
+          "within_s": 60.0
+        },
+        "taker": {
+          "bps": 4.5499775,
+          "chance": 1.0,
+          "fees_usd": 0.44999775,
+          "median_s": 0.0,
+          "p25_usd": null,
+          "p75_usd": null,
+          "price_usd": 0.0050000000000000044,
+          "usd": 0.45499775,
+          "way": "taker",
+          "within_s": 0.3
+        },
+        "twap": {
+          "bps": 3.1500099999999995,
+          "chance": null,
+          "fees_usd": 0.20000099999999998,
+          "median_s": 300.0,
+          "p25_usd": null,
+          "p75_usd": null,
+          "price_usd": 0.11499999999999999,
+          "usd": 0.315001,
+          "way": "twap",
+          "within_s": null
+        }
+      }
+    },
+    {
+      "inputs": {
+        "bot": false,
+        "flow": null,
+        "is_buy": true,
+        "maker_px": 99999.5,
+        "mid": 100000.0,
+        "plan": {
+          "drift_weight": null,
+          "inside": false,
+          "step_in_below": null,
+          "step_in_every_ms": 2500,
+          "take_adverse_bps": null,
+          "take_after_ms": null,
+          "take_slip_bps": 5.0,
+          "urgency": "passive"
+        },
+        "rates": {
+          "builder": 0.00005,
+          "maker": 0.00015,
+          "taker": 0.00045
+        },
+        "size": 0.01,
+        "sweep_px": 100000.5,
+        "twap_s": 300.0
+      },
+      "name": "passive no tape buy",
+      "ways": {
+        "cheapest": "smart_maker",
+        "smart_maker": {
+          "bps": 1.4499924999999998,
+          "chance": null,
+          "fees_usd": 0.14999925,
+          "median_s": null,
+          "p25_usd": null,
+          "p75_usd": null,
+          "price_usd": -0.0050000000000000044,
+          "usd": 0.14499925,
+          "way": "smart_maker",
+          "within_s": 60.0
+        },
+        "taker": {
+          "bps": 4.5500225,
+          "chance": 1.0,
+          "fees_usd": 0.45000225,
+          "median_s": 0.0,
+          "p25_usd": null,
+          "p75_usd": null,
+          "price_usd": 0.0050000000000000044,
+          "usd": 0.45500225,
+          "way": "taker",
+          "within_s": 0.3
+        },
+        "twap": {
+          "bps": 3.1499900000000007,
+          "chance": null,
+          "fees_usd": 0.199999,
+          "median_s": 300.0,
+          "p25_usd": null,
+          "p75_usd": null,
+          "price_usd": 0.11500000000000002,
+          "usd": 0.31499900000000003,
+          "way": "twap",
+          "within_s": null
+        }
+      }
+    },
+    {
+      "inputs": {
+        "bot": false,
+        "flow": null,
+        "is_buy": false,
+        "maker_px": 100000.5,
+        "mid": 100000.0,
+        "plan": {
+          "drift_weight": null,
+          "inside": false,
+          "step_in_below": null,
+          "step_in_every_ms": 2500,
+          "take_adverse_bps": null,
+          "take_after_ms": null,
+          "take_slip_bps": 5.0,
+          "urgency": "passive"
+        },
+        "rates": {
+          "builder": 0.00005,
+          "maker": 0.00015,
+          "taker": 0.00045
+        },
+        "size": 0.01,
+        "sweep_px": 99999.5,
+        "twap_s": 300.0
+      },
+      "name": "passive no tape sell",
+      "ways": {
+        "cheapest": "smart_maker",
+        "smart_maker": {
+          "bps": 1.4500075,
+          "chance": null,
+          "fees_usd": 0.15000075,
+          "median_s": null,
+          "p25_usd": null,
+          "p75_usd": null,
+          "price_usd": -0.0050000000000000044,
+          "usd": 0.14500074999999998,
+          "way": "smart_maker",
+          "within_s": 60.0
+        },
+        "taker": {
+          "bps": 4.5499775,
+          "chance": 1.0,
+          "fees_usd": 0.44999775,
+          "median_s": 0.0,
+          "p25_usd": null,
+          "p75_usd": null,
+          "price_usd": 0.0050000000000000044,
+          "usd": 0.45499775,
+          "way": "taker",
+          "within_s": 0.3
+        },
+        "twap": {
+          "bps": 3.1500099999999995,
+          "chance": null,
+          "fees_usd": 0.20000099999999998,
+          "median_s": 300.0,
+          "p25_usd": null,
+          "p75_usd": null,
+          "price_usd": 0.11499999999999999,
+          "usd": 0.315001,
+          "way": "twap",
+          "within_s": null
+        }
+      }
+    },
+    {
+      "inputs": {
+        "bot": false,
+        "flow": {
+          "ahead": 1800.0,
+          "cancel_rate": 0.12,
+          "event_rate": 4.0,
+          "trade_rate": 95.0,
+          "vol_bps": 1.3
+        },
+        "is_buy": false,
+        "maker_px": 39.51,
+        "mid": 39.5,
+        "plan": {
+          "drift_weight": null,
+          "inside": false,
+          "step_in_below": null,
+          "step_in_every_ms": 2500,
+          "take_adverse_bps": null,
+          "take_after_ms": null,
+          "take_slip_bps": 5.0,
+          "urgency": "passive"
+        },
+        "rates": {
+          "builder": 0.00002,
+          "maker": 0.00003,
+          "taker": 0.00009
+        },
+        "size": 250.0,
+        "sweep_px": 39.487,
+        "twap_s": 600.0
+      },
+      "name": "passive alt sell",
+      "ways": {
+        "cheapest": "smart_maker",
+        "smart_maker": {
+          "bps": -2.231569620252661,
+          "chance": 0.9873727452185007,
+          "fees_usd": 0.296325,
+          "median_s": 1.6841112049808482,
+          "p25_usd": -2.4535697305241793,
+          "p75_usd": -0.2878153993103145,
+          "price_usd": -2.4999999999995026,
+          "usd": -2.2036749999995027,
+          "way": "smart_maker",
+          "within_s": 60.0
+        },
+        "taker": {
+          "bps": 4.190843037974209,
+          "chance": 1.0,
+          "fees_usd": 0.8884575,
+          "median_s": 0.0,
+          "p25_usd": 3.6641903570079815,
+          "p75_usd": 4.612724642991081,
+          "price_usd": 3.2499999999995315,
+          "usd": 4.138457499999531,
+          "way": "taker",
+          "within_s": 0.3
+        },
+        "twap": {
+          "bps": -0.4715189873412684,
+          "chance": null,
+          "fees_usd": 0.493875,
+          "median_s": 600.0,
+          "p25_usd": -12.71114997639713,
+          "p75_usd": 11.779899976398125,
+          "price_usd": -0.9594999999995026,
+          "usd": -0.4656249999995026,
+          "way": "twap",
+          "within_s": null
+        }
+      }
+    },
+    {
+      "inputs": {
+        "bot": true,
+        "flow": {
+          "ahead": 1800.0,
+          "cancel_rate": 0.12,
+          "event_rate": 4.0,
+          "trade_rate": 95.0,
+          "vol_bps": 1.3
+        },
+        "is_buy": false,
+        "maker_px": 39.51,
+        "mid": 39.5,
+        "plan": {
+          "drift_weight": null,
+          "inside": false,
+          "step_in_below": null,
+          "step_in_every_ms": 2500,
+          "take_adverse_bps": null,
+          "take_after_ms": null,
+          "take_slip_bps": 5.0,
+          "urgency": "passive"
+        },
+        "rates": {
+          "builder": 0.00002,
+          "maker": 0.00003,
+          "taker": 0.00009
+        },
+        "size": 250.0,
+        "sweep_px": 39.487,
+        "twap_s": 600.0
+      },
+      "name": "passive alt sell of a bot",
+      "ways": {
+        "cheapest": "smart_maker",
+        "smart_maker": {
+          "bps": -2.0315189873412685,
+          "chance": 0.9873727452185007,
+          "fees_usd": 0.493875,
+          "median_s": 1.6841112049808482,
+          "p25_usd": -2.256019730524179,
+          "p75_usd": -0.09026539931031441,
+          "price_usd": -2.4999999999995026,
+          "usd": -2.0061249999995026,
+          "way": "smart_maker",
+          "within_s": 60.0
+        },
+        "taker": {
+          "bps": 4.190843037974209,
+          "chance": 1.0,
+          "fees_usd": 0.8884575,
+          "median_s": 0.0,
+          "p25_usd": 3.6641903570079815,
+          "p75_usd": 4.612724642991081,
+          "price_usd": 3.2499999999995315,
+          "usd": 4.138457499999531,
+          "way": "taker",
+          "within_s": 0.3
+        },
+        "twap": {
+          "bps": -0.4715189873412684,
+          "chance": null,
+          "fees_usd": 0.493875,
+          "median_s": 600.0,
+          "p25_usd": -12.71114997639713,
+          "p75_usd": 11.779899976398125,
+          "price_usd": -0.9594999999995026,
+          "usd": -0.4656249999995026,
+          "way": "twap",
+          "within_s": null
+        }
+      }
+    },
+    {
+      "inputs": {
+        "bot": false,
+        "flow": {
+          "ahead": 5.0,
+          "cancel_rate": 0.3,
+          "event_rate": 1.5,
+          "trade_rate": 2.0,
+          "vol_bps": 0.7
+        },
+        "is_buy": true,
+        "maker_px": 99999.5,
+        "mid": 100000.0,
+        "plan": {
+          "drift_weight": null,
+          "inside": true,
+          "step_in_below": null,
+          "step_in_every_ms": 2500,
+          "take_adverse_bps": null,
+          "take_after_ms": 60000,
+          "take_slip_bps": 5.0,
+          "urgency": "normal"
+        },
+        "rates": {
+          "builder": 0.00005,
+          "maker": 0.00015,
+          "taker": 0.00045
+        },
+        "size": 0.01,
+        "sweep_px": 100000.5,
+        "twap_s": 300.0
+      },
+      "name": "normal busy buy",
+      "ways": {
+        "cheapest": "smart_maker",
+        "smart_maker": {
+          "bps": 1.464811105410882,
+          "chance": 0.9916519855849711,
+          "fees_usd": 0.14999925,
+          "median_s": 1.1954051060420645,
+          "p25_usd": 0.1336157618538573,
+          "p75_usd": 0.23523638020260362,
+          "price_usd": -0.003518139458911801,
+          "usd": 0.1464811105410882,
+          "way": "smart_maker",
+          "within_s": 60.0
+        },
+        "taker": {
+          "bps": 4.5500225,
+          "chance": 1.0,
+          "fees_usd": 0.45000225,
+          "median_s": 0.0,
+          "p25_usd": 0.4291415294473936,
+          "p75_usd": 0.4808629705526064,
+          "price_usd": 0.0050000000000000044,
+          "usd": 0.45500225,
+          "way": "taker",
+          "within_s": 0.3
+        },
+        "twap": {
+          "bps": 2.78999,
+          "chance": null,
+          "fees_usd": 0.199999,
+          "median_s": 300.0,
+          "p25_usd": -0.19315100000000002,
+          "p75_usd": 0.7511490000000001,
+          "price_usd": 0.07899999999999999,
+          "usd": 0.278999,
+          "way": "twap",
+          "within_s": null
+        }
+      }
+    },
+    {
+      "inputs": {
+        "bot": false,
+        "flow": {
+          "ahead": 5.0,
+          "cancel_rate": 0.3,
+          "event_rate": 1.5,
+          "trade_rate": 2.0,
+          "vol_bps": 0.7
+        },
+        "is_buy": false,
+        "maker_px": 100000.5,
+        "mid": 100000.0,
+        "plan": {
+          "drift_weight": null,
+          "inside": true,
+          "step_in_below": null,
+          "step_in_every_ms": 2500,
+          "take_adverse_bps": null,
+          "take_after_ms": 60000,
+          "take_slip_bps": 5.0,
+          "urgency": "normal"
+        },
+        "rates": {
+          "builder": 0.00005,
+          "maker": 0.00015,
+          "taker": 0.00045
+        },
+        "size": 0.01,
+        "sweep_px": 99999.5,
+        "twap_s": 300.0
+      },
+      "name": "normal busy sell",
+      "ways": {
+        "cheapest": "smart_maker",
+        "smart_maker": {
+          "bps": 1.464826105410882,
+          "chance": 0.9916519855849711,
+          "fees_usd": 0.15000075,
+          "median_s": 1.1954051060420645,
+          "p25_usd": 0.13361726185385728,
+          "p75_usd": 0.2352378802026036,
+          "price_usd": -0.003518139458911801,
+          "usd": 0.1464826105410882,
+          "way": "smart_maker",
+          "within_s": 60.0
+        },
+        "taker": {
+          "bps": 4.5499775,
+          "chance": 1.0,
+          "fees_usd": 0.44999775,
+          "median_s": 0.0,
+          "p25_usd": 0.42913702944739357,
+          "p75_usd": 0.4808584705526064,
+          "price_usd": 0.0050000000000000044,
+          "usd": 0.45499775,
+          "way": "taker",
+          "within_s": 0.3
+        },
+        "twap": {
+          "bps": 2.79001,
+          "chance": null,
+          "fees_usd": 0.20000099999999998,
+          "median_s": 300.0,
+          "p25_usd": -0.19314900000000002,
+          "p75_usd": 0.751151,
+          "price_usd": 0.07900000000000001,
+          "usd": 0.279001,
+          "way": "twap",
+          "within_s": null
+        }
+      }
+    },
+    {
+      "inputs": {
+        "bot": false,
+        "flow": {
+          "ahead": 500.0,
+          "cancel_rate": 0.0,
+          "event_rate": 0.008333333333333333,
+          "trade_rate": 0.01,
+          "vol_bps": 0.7
+        },
+        "is_buy": true,
+        "maker_px": 99999.5,
+        "mid": 100000.0,
+        "plan": {
+          "drift_weight": null,
+          "inside": true,
+          "step_in_below": null,
+          "step_in_every_ms": 2500,
+          "take_adverse_bps": null,
+          "take_after_ms": 60000,
+          "take_slip_bps": 5.0,
+          "urgency": "normal"
+        },
+        "rates": {
+          "builder": 0.00005,
+          "maker": 0.00015,
+          "taker": 0.00045
+        },
+        "size": 0.01,
+        "sweep_px": 100000.5,
+        "twap_s": 300.0
+      },
+      "name": "normal quiet buy",
+      "ways": {
+        "cheapest": "taker",
+        "smart_maker": {
+          "bps": 8.889737529826498,
+          "chance": 0.3934693402873666,
+          "fees_usd": 0.4501974493366407,
+          "median_s": 60.0,
+          "p25_usd": 0.4826480577613165,
+          "p75_usd": 0.8889737529826498,
+          "price_usd": 0.4387763036460091,
+          "usd": 0.8889737529826498,
+          "way": "smart_maker",
+          "within_s": 60.0
+        },
+        "taker": {
+          "bps": 4.5500225,
+          "chance": 1.0,
+          "fees_usd": 0.45000225,
+          "median_s": 0.0,
+          "p25_usd": 0.4291415294473936,
+          "p75_usd": 0.4808629705526064,
+          "price_usd": 0.0050000000000000044,
+          "usd": 0.45500225,
+          "way": "taker",
+          "within_s": 0.3
+        },
+        "twap": {
+          "bps": 2.78999,
+          "chance": null,
+          "fees_usd": 0.199999,
+          "median_s": 300.0,
+          "p25_usd": -0.19315100000000002,
+          "p75_usd": 0.7511490000000001,
+          "price_usd": 0.07899999999999999,
+          "usd": 0.278999,
+          "way": "twap",
+          "within_s": null
+        }
+      }
+    },
+    {
+      "inputs": {
+        "bot": false,
+        "flow": {
+          "ahead": 500.0,
+          "cancel_rate": 0.0,
+          "event_rate": 0.008333333333333333,
+          "trade_rate": 0.01,
+          "vol_bps": 0.7
+        },
+        "is_buy": false,
+        "maker_px": 100000.5,
+        "mid": 100000.0,
+        "plan": {
+          "drift_weight": null,
+          "inside": true,
+          "step_in_below": null,
+          "step_in_every_ms": 2500,
+          "take_adverse_bps": null,
+          "take_after_ms": 60000,
+          "take_slip_bps": 5.0,
+          "urgency": "normal"
+        },
+        "rates": {
+          "builder": 0.00005,
+          "maker": 0.00015,
+          "taker": 0.00045
+        },
+        "size": 0.01,
+        "sweep_px": 99999.5,
+        "twap_s": 300.0
+      },
+      "name": "normal quiet sell",
+      "ways": {
+        "cheapest": "taker",
+        "smart_maker": {
+          "bps": 8.885745185197955,
+          "chance": 0.3934693402873666,
+          "fees_usd": 0.449802552615343,
+          "median_s": 60.0,
+          "p25_usd": 0.48264955776131646,
+          "p75_usd": 0.8885745185197954,
+          "price_usd": 0.4387719659044524,
+          "usd": 0.8885745185197954,
+          "way": "smart_maker",
+          "within_s": 60.0
+        },
+        "taker": {
+          "bps": 4.5499775,
+          "chance": 1.0,
+          "fees_usd": 0.44999775,
+          "median_s": 0.0,
+          "p25_usd": 0.42913702944739357,
+          "p75_usd": 0.4808584705526064,
+          "price_usd": 0.0050000000000000044,
+          "usd": 0.45499775,
+          "way": "taker",
+          "within_s": 0.3
+        },
+        "twap": {
+          "bps": 2.79001,
+          "chance": null,
+          "fees_usd": 0.20000099999999998,
+          "median_s": 300.0,
+          "p25_usd": -0.19314900000000002,
+          "p75_usd": 0.751151,
+          "price_usd": 0.07900000000000001,
+          "usd": 0.279001,
+          "way": "twap",
+          "within_s": null
+        }
+      }
+    },
+    {
+      "inputs": {
+        "bot": false,
+        "flow": {
+          "ahead": 5.0,
+          "cancel_rate": 0.3,
+          "event_rate": 1.5,
+          "trade_rate": 2.0,
+          "vol_bps": null
+        },
+        "is_buy": true,
+        "maker_px": 99999.5,
+        "mid": 100000.0,
+        "plan": {
+          "drift_weight": null,
+          "inside": true,
+          "step_in_below": null,
+          "step_in_every_ms": 2500,
+          "take_adverse_bps": null,
+          "take_after_ms": 60000,
+          "take_slip_bps": 5.0,
+          "urgency": "normal"
+        },
+        "rates": {
+          "builder": 0.00005,
+          "maker": 0.00015,
+          "taker": 0.00045
+        },
+        "size": 0.01,
+        "sweep_px": 100000.5,
+        "twap_s": 300.0
+      },
+      "name": "normal no moves buy",
+      "ways": {
+        "cheapest": "smart_maker",
+        "smart_maker": {
+          "bps": 1.4499924999999998,
+          "chance": 0.9916519855849711,
+          "fees_usd": 0.14999925,
+          "median_s": 1.1954051060420645,
+          "p25_usd": null,
+          "p75_usd": null,
+          "price_usd": -0.0050000000000000044,
+          "usd": 0.14499925,
+          "way": "smart_maker",
+          "within_s": 60.0
+        },
+        "taker": {
+          "bps": 4.5500225,
+          "chance": 1.0,
+          "fees_usd": 0.45000225,
+          "median_s": 0.0,
+          "p25_usd": null,
+          "p75_usd": null,
+          "price_usd": 0.0050000000000000044,
+          "usd": 0.45500225,
+          "way": "taker",
+          "within_s": 0.3
+        },
+        "twap": {
+          "bps": 3.1499900000000007,
+          "chance": null,
+          "fees_usd": 0.199999,
+          "median_s": 300.0,
+          "p25_usd": null,
+          "p75_usd": null,
+          "price_usd": 0.11500000000000002,
+          "usd": 0.31499900000000003,
+          "way": "twap",
+          "within_s": null
+        }
+      }
+    },
+    {
+      "inputs": {
+        "bot": false,
+        "flow": {
+          "ahead": 5.0,
+          "cancel_rate": 0.3,
+          "event_rate": 1.5,
+          "trade_rate": 2.0,
+          "vol_bps": null
+        },
+        "is_buy": false,
+        "maker_px": 100000.5,
+        "mid": 100000.0,
+        "plan": {
+          "drift_weight": null,
+          "inside": true,
+          "step_in_below": null,
+          "step_in_every_ms": 2500,
+          "take_adverse_bps": null,
+          "take_after_ms": 60000,
+          "take_slip_bps": 5.0,
+          "urgency": "normal"
+        },
+        "rates": {
+          "builder": 0.00005,
+          "maker": 0.00015,
+          "taker": 0.00045
+        },
+        "size": 0.01,
+        "sweep_px": 99999.5,
+        "twap_s": 300.0
+      },
+      "name": "normal no moves sell",
+      "ways": {
+        "cheapest": "smart_maker",
+        "smart_maker": {
+          "bps": 1.4500075,
+          "chance": 0.9916519855849711,
+          "fees_usd": 0.15000075,
+          "median_s": 1.1954051060420645,
+          "p25_usd": null,
+          "p75_usd": null,
+          "price_usd": -0.0050000000000000044,
+          "usd": 0.14500074999999998,
+          "way": "smart_maker",
+          "within_s": 60.0
+        },
+        "taker": {
+          "bps": 4.5499775,
+          "chance": 1.0,
+          "fees_usd": 0.44999775,
+          "median_s": 0.0,
+          "p25_usd": null,
+          "p75_usd": null,
+          "price_usd": 0.0050000000000000044,
+          "usd": 0.45499775,
+          "way": "taker",
+          "within_s": 0.3
+        },
+        "twap": {
+          "bps": 3.1500099999999995,
+          "chance": null,
+          "fees_usd": 0.20000099999999998,
+          "median_s": 300.0,
+          "p25_usd": null,
+          "p75_usd": null,
+          "price_usd": 0.11499999999999999,
+          "usd": 0.315001,
+          "way": "twap",
+          "within_s": null
+        }
+      }
+    },
+    {
+      "inputs": {
+        "bot": false,
+        "flow": null,
+        "is_buy": true,
+        "maker_px": 99999.5,
+        "mid": 100000.0,
+        "plan": {
+          "drift_weight": null,
+          "inside": true,
+          "step_in_below": null,
+          "step_in_every_ms": 2500,
+          "take_adverse_bps": null,
+          "take_after_ms": 60000,
+          "take_slip_bps": 5.0,
+          "urgency": "normal"
+        },
+        "rates": {
+          "builder": 0.00005,
+          "maker": 0.00015,
+          "taker": 0.00045
+        },
+        "size": 0.01,
+        "sweep_px": 100000.5,
+        "twap_s": 300.0
+      },
+      "name": "normal no tape buy",
+      "ways": {
+        "cheapest": "smart_maker",
+        "smart_maker": {
+          "bps": 1.4499924999999998,
+          "chance": null,
+          "fees_usd": 0.14999925,
+          "median_s": 60.0,
+          "p25_usd": null,
+          "p75_usd": null,
+          "price_usd": -0.0050000000000000044,
+          "usd": 0.14499925,
+          "way": "smart_maker",
+          "within_s": 60.0
+        },
+        "taker": {
+          "bps": 4.5500225,
+          "chance": 1.0,
+          "fees_usd": 0.45000225,
+          "median_s": 0.0,
+          "p25_usd": null,
+          "p75_usd": null,
+          "price_usd": 0.0050000000000000044,
+          "usd": 0.45500225,
+          "way": "taker",
+          "within_s": 0.3
+        },
+        "twap": {
+          "bps": 3.1499900000000007,
+          "chance": null,
+          "fees_usd": 0.199999,
+          "median_s": 300.0,
+          "p25_usd": null,
+          "p75_usd": null,
+          "price_usd": 0.11500000000000002,
+          "usd": 0.31499900000000003,
+          "way": "twap",
+          "within_s": null
+        }
+      }
+    },
+    {
+      "inputs": {
+        "bot": false,
+        "flow": null,
+        "is_buy": false,
+        "maker_px": 100000.5,
+        "mid": 100000.0,
+        "plan": {
+          "drift_weight": null,
+          "inside": true,
+          "step_in_below": null,
+          "step_in_every_ms": 2500,
+          "take_adverse_bps": null,
+          "take_after_ms": 60000,
+          "take_slip_bps": 5.0,
+          "urgency": "normal"
+        },
+        "rates": {
+          "builder": 0.00005,
+          "maker": 0.00015,
+          "taker": 0.00045
+        },
+        "size": 0.01,
+        "sweep_px": 99999.5,
+        "twap_s": 300.0
+      },
+      "name": "normal no tape sell",
+      "ways": {
+        "cheapest": "smart_maker",
+        "smart_maker": {
+          "bps": 1.4500075,
+          "chance": null,
+          "fees_usd": 0.15000075,
+          "median_s": 60.0,
+          "p25_usd": null,
+          "p75_usd": null,
+          "price_usd": -0.0050000000000000044,
+          "usd": 0.14500074999999998,
+          "way": "smart_maker",
+          "within_s": 60.0
+        },
+        "taker": {
+          "bps": 4.5499775,
+          "chance": 1.0,
+          "fees_usd": 0.44999775,
+          "median_s": 0.0,
+          "p25_usd": null,
+          "p75_usd": null,
+          "price_usd": 0.0050000000000000044,
+          "usd": 0.45499775,
+          "way": "taker",
+          "within_s": 0.3
+        },
+        "twap": {
+          "bps": 3.1500099999999995,
+          "chance": null,
+          "fees_usd": 0.20000099999999998,
+          "median_s": 300.0,
+          "p25_usd": null,
+          "p75_usd": null,
+          "price_usd": 0.11499999999999999,
+          "usd": 0.315001,
+          "way": "twap",
+          "within_s": null
+        }
+      }
+    },
+    {
+      "inputs": {
+        "bot": false,
+        "flow": {
+          "ahead": 1800.0,
+          "cancel_rate": 0.12,
+          "event_rate": 4.0,
+          "trade_rate": 95.0,
+          "vol_bps": 1.3
+        },
+        "is_buy": false,
+        "maker_px": 39.51,
+        "mid": 39.5,
+        "plan": {
+          "drift_weight": null,
+          "inside": true,
+          "step_in_below": null,
+          "step_in_every_ms": 2500,
+          "take_adverse_bps": null,
+          "take_after_ms": 60000,
+          "take_slip_bps": 5.0,
+          "urgency": "normal"
+        },
+        "rates": {
+          "builder": 0.00002,
+          "maker": 0.00003,
+          "taker": 0.00009
+        },
+        "size": 250.0,
+        "sweep_px": 39.487,
+        "twap_s": 600.0
+      },
+      "name": "normal alt sell",
+      "ways": {
+        "cheapest": "smart_maker",
+        "smart_maker": {
+          "bps": -2.181946464521454,
+          "chance": 0.9873727452185007,
+          "fees_usd": 0.296325,
+          "median_s": 1.6841112049808482,
+          "p25_usd": -2.450373891418664,
+          "p75_usd": -0.21431109988346475,
+          "price_usd": -2.4509971337149357,
+          "usd": -2.1546721337149357,
+          "way": "smart_maker",
+          "within_s": 60.0
+        },
+        "taker": {
+          "bps": 4.190843037974209,
+          "chance": 1.0,
+          "fees_usd": 0.8884575,
+          "median_s": 0.0,
+          "p25_usd": 3.6641903570079815,
+          "p75_usd": 4.612724642991081,
+          "price_usd": 3.2499999999995315,
+          "usd": 4.138457499999531,
+          "way": "taker",
+          "within_s": 0.3
+        },
+        "twap": {
+          "bps": -0.4715189873412684,
+          "chance": null,
+          "fees_usd": 0.493875,
+          "median_s": 600.0,
+          "p25_usd": -12.71114997639713,
+          "p75_usd": 11.779899976398125,
+          "price_usd": -0.9594999999995026,
+          "usd": -0.4656249999995026,
+          "way": "twap",
+          "within_s": null
+        }
+      }
+    },
+    {
+      "inputs": {
+        "bot": true,
+        "flow": {
+          "ahead": 1800.0,
+          "cancel_rate": 0.12,
+          "event_rate": 4.0,
+          "trade_rate": 95.0,
+          "vol_bps": 1.3
+        },
+        "is_buy": false,
+        "maker_px": 39.51,
+        "mid": 39.5,
+        "plan": {
+          "drift_weight": null,
+          "inside": true,
+          "step_in_below": null,
+          "step_in_every_ms": 2500,
+          "take_adverse_bps": null,
+          "take_after_ms": 60000,
+          "take_slip_bps": 5.0,
+          "urgency": "normal"
+        },
+        "rates": {
+          "builder": 0.00002,
+          "maker": 0.00003,
+          "taker": 0.00009
+        },
+        "size": 250.0,
+        "sweep_px": 39.487,
+        "twap_s": 600.0
+      },
+      "name": "normal alt sell of a bot",
+      "ways": {
+        "cheapest": "smart_maker",
+        "smart_maker": {
+          "bps": -1.9818958316100614,
+          "chance": 0.9873727452185007,
+          "fees_usd": 0.493875,
+          "median_s": 1.6841112049808482,
+          "p25_usd": -2.252823891418664,
+          "p75_usd": -0.016761099883464636,
+          "price_usd": -2.4509971337149357,
+          "usd": -1.9571221337149356,
+          "way": "smart_maker",
+          "within_s": 60.0
+        },
+        "taker": {
+          "bps": 4.190843037974209,
+          "chance": 1.0,
+          "fees_usd": 0.8884575,
+          "median_s": 0.0,
+          "p25_usd": 3.6641903570079815,
+          "p75_usd": 4.612724642991081,
+          "price_usd": 3.2499999999995315,
+          "usd": 4.138457499999531,
+          "way": "taker",
+          "within_s": 0.3
+        },
+        "twap": {
+          "bps": -0.4715189873412684,
+          "chance": null,
+          "fees_usd": 0.493875,
+          "median_s": 600.0,
+          "p25_usd": -12.71114997639713,
+          "p75_usd": 11.779899976398125,
+          "price_usd": -0.9594999999995026,
+          "usd": -0.4656249999995026,
+          "way": "twap",
+          "within_s": null
+        }
+      }
+    },
+    {
+      "inputs": {
+        "bot": false,
+        "flow": {
+          "ahead": 5.0,
+          "cancel_rate": 0.3,
+          "event_rate": 1.5,
+          "trade_rate": 2.0,
+          "vol_bps": 0.7
+        },
+        "is_buy": true,
+        "maker_px": 99999.5,
+        "mid": 100000.0,
+        "plan": {
+          "drift_weight": null,
+          "inside": false,
+          "step_in_below": 1.0,
+          "step_in_every_ms": 2500,
+          "take_adverse_bps": 2.0,
+          "take_after_ms": 15000,
+          "take_slip_bps": 5.0,
+          "urgency": "urgent"
+        },
+        "rates": {
+          "builder": 0.00005,
+          "maker": 0.00015,
+          "taker": 0.00045
+        },
+        "size": 0.01,
+        "sweep_px": 100000.5,
+        "twap_s": 300.0
+      },
+      "name": "urgent busy buy",
+      "ways": {
+        "cheapest": "smart_maker",
+        "smart_maker": {
+          "bps": 1.4765193319297958,
+          "chance": 0.9795380213279,
+          "fees_usd": 0.14999925,
+          "median_s": 0.6221088223227739,
+          "p25_usd": 0.13689049415906374,
+          "p75_usd": 0.21247174449980377,
+          "price_usd": -0.0023473168070204387,
+          "usd": 0.14765193319297956,
+          "way": "smart_maker",
+          "within_s": 15.0
+        },
+        "taker": {
+          "bps": 4.5500225,
+          "chance": 1.0,
+          "fees_usd": 0.45000225,
+          "median_s": 0.0,
+          "p25_usd": 0.4291415294473936,
+          "p75_usd": 0.4808629705526064,
+          "price_usd": 0.0050000000000000044,
+          "usd": 0.45500225,
+          "way": "taker",
+          "within_s": 0.3
+        },
+        "twap": {
+          "bps": 2.78999,
+          "chance": null,
+          "fees_usd": 0.199999,
+          "median_s": 300.0,
+          "p25_usd": -0.19315100000000002,
+          "p75_usd": 0.7511490000000001,
+          "price_usd": 0.07899999999999999,
+          "usd": 0.278999,
+          "way": "twap",
+          "within_s": null
+        }
+      }
+    },
+    {
+      "inputs": {
+        "bot": false,
+        "flow": {
+          "ahead": 5.0,
+          "cancel_rate": 0.3,
+          "event_rate": 1.5,
+          "trade_rate": 2.0,
+          "vol_bps": 0.7
+        },
+        "is_buy": false,
+        "maker_px": 100000.5,
+        "mid": 100000.0,
+        "plan": {
+          "drift_weight": null,
+          "inside": false,
+          "step_in_below": 1.0,
+          "step_in_every_ms": 2500,
+          "take_adverse_bps": 2.0,
+          "take_after_ms": 15000,
+          "take_slip_bps": 5.0,
+          "urgency": "urgent"
+        },
+        "rates": {
+          "builder": 0.00005,
+          "maker": 0.00015,
+          "taker": 0.00045
+        },
+        "size": 0.01,
+        "sweep_px": 99999.5,
+        "twap_s": 300.0
+      },
+      "name": "urgent busy sell",
+      "ways": {
+        "cheapest": "smart_maker",
+        "smart_maker": {
+          "bps": 1.4765343319297954,
+          "chance": 0.9795380213279,
+          "fees_usd": 0.15000075,
+          "median_s": 0.6221088223227739,
+          "p25_usd": 0.13689199415906372,
+          "p75_usd": 0.21247324449980376,
+          "price_usd": -0.0023473168070204387,
+          "usd": 0.14765343319297955,
+          "way": "smart_maker",
+          "within_s": 15.0
+        },
+        "taker": {
+          "bps": 4.5499775,
+          "chance": 1.0,
+          "fees_usd": 0.44999775,
+          "median_s": 0.0,
+          "p25_usd": 0.42913702944739357,
+          "p75_usd": 0.4808584705526064,
+          "price_usd": 0.0050000000000000044,
+          "usd": 0.45499775,
+          "way": "taker",
+          "within_s": 0.3
+        },
+        "twap": {
+          "bps": 2.79001,
+          "chance": null,
+          "fees_usd": 0.20000099999999998,
+          "median_s": 300.0,
+          "p25_usd": -0.19314900000000002,
+          "p75_usd": 0.751151,
+          "price_usd": 0.07900000000000001,
+          "usd": 0.279001,
+          "way": "twap",
+          "within_s": null
+        }
+      }
+    },
+    {
+      "inputs": {
+        "bot": false,
+        "flow": {
+          "ahead": 500.0,
+          "cancel_rate": 0.0,
+          "event_rate": 0.008333333333333333,
+          "trade_rate": 0.01,
+          "vol_bps": 0.7
+        },
+        "is_buy": true,
+        "maker_px": 99999.5,
+        "mid": 100000.0,
+        "plan": {
+          "drift_weight": null,
+          "inside": false,
+          "step_in_below": 1.0,
+          "step_in_every_ms": 2500,
+          "take_adverse_bps": 2.0,
+          "take_after_ms": 15000,
+          "take_slip_bps": 5.0,
+          "urgency": "urgent"
+        },
+        "rates": {
+          "builder": 0.00005,
+          "maker": 0.00015,
+          "taker": 0.00045
+        },
+        "size": 0.01,
+        "sweep_px": 100000.5,
+        "twap_s": 300.0
+      },
+      "name": "urgent quiet buy",
+      "ways": {
+        "cheapest": "taker",
+        "smart_maker": {
+          "bps": 6.550932504500476,
+          "chance": 0.06337060962195457,
+          "fees_usd": 0.45009225045,
+          "median_s": 15.0,
+          "p25_usd": 0.6550932504500475,
+          "p75_usd": 0.6550932504500475,
+          "price_usd": 0.2050010000000475,
+          "usd": 0.6550932504500475,
+          "way": "smart_maker",
+          "within_s": 15.0
+        },
+        "taker": {
+          "bps": 4.5500225,
+          "chance": 1.0,
+          "fees_usd": 0.45000225,
+          "median_s": 0.0,
+          "p25_usd": 0.4291415294473936,
+          "p75_usd": 0.4808629705526064,
+          "price_usd": 0.0050000000000000044,
+          "usd": 0.45500225,
+          "way": "taker",
+          "within_s": 0.3
+        },
+        "twap": {
+          "bps": 2.78999,
+          "chance": null,
+          "fees_usd": 0.199999,
+          "median_s": 300.0,
+          "p25_usd": -0.19315100000000002,
+          "p75_usd": 0.7511490000000001,
+          "price_usd": 0.07899999999999999,
+          "usd": 0.278999,
+          "way": "twap",
+          "within_s": null
+        }
+      }
+    },
+    {
+      "inputs": {
+        "bot": false,
+        "flow": {
+          "ahead": 500.0,
+          "cancel_rate": 0.0,
+          "event_rate": 0.008333333333333333,
+          "trade_rate": 0.01,
+          "vol_bps": 0.7
+        },
+        "is_buy": false,
+        "maker_px": 100000.5,
+        "mid": 100000.0,
+        "plan": {
+          "drift_weight": null,
+          "inside": false,
+          "step_in_below": 1.0,
+          "step_in_every_ms": 2500,
+          "take_adverse_bps": 2.0,
+          "take_after_ms": 15000,
+          "take_slip_bps": 5.0,
+          "urgency": "urgent"
+        },
+        "rates": {
+          "builder": 0.00005,
+          "maker": 0.00015,
+          "taker": 0.00045
+        },
+        "size": 0.01,
+        "sweep_px": 99999.5,
+        "twap_s": 300.0
+      },
+      "name": "urgent quiet sell",
+      "ways": {
+        "cheapest": "taker",
+        "smart_maker": {
+          "bps": 6.549067504499526,
+          "chance": 0.06337060962195457,
+          "fees_usd": 0.44990775045000003,
+          "median_s": 15.0,
+          "p25_usd": 0.6549067504499525,
+          "p75_usd": 0.6549067504499525,
+          "price_usd": 0.20499899999995247,
+          "usd": 0.6549067504499525,
+          "way": "smart_maker",
+          "within_s": 15.0
+        },
+        "taker": {
+          "bps": 4.5499775,
+          "chance": 1.0,
+          "fees_usd": 0.44999775,
+          "median_s": 0.0,
+          "p25_usd": 0.42913702944739357,
+          "p75_usd": 0.4808584705526064,
+          "price_usd": 0.0050000000000000044,
+          "usd": 0.45499775,
+          "way": "taker",
+          "within_s": 0.3
+        },
+        "twap": {
+          "bps": 2.79001,
+          "chance": null,
+          "fees_usd": 0.20000099999999998,
+          "median_s": 300.0,
+          "p25_usd": -0.19314900000000002,
+          "p75_usd": 0.751151,
+          "price_usd": 0.07900000000000001,
+          "usd": 0.279001,
+          "way": "twap",
+          "within_s": null
+        }
+      }
+    },
+    {
+      "inputs": {
+        "bot": false,
+        "flow": {
+          "ahead": 5.0,
+          "cancel_rate": 0.3,
+          "event_rate": 1.5,
+          "trade_rate": 2.0,
+          "vol_bps": null
+        },
+        "is_buy": true,
+        "maker_px": 99999.5,
+        "mid": 100000.0,
+        "plan": {
+          "drift_weight": null,
+          "inside": false,
+          "step_in_below": 1.0,
+          "step_in_every_ms": 2500,
+          "take_adverse_bps": 2.0,
+          "take_after_ms": 15000,
+          "take_slip_bps": 5.0,
+          "urgency": "urgent"
+        },
+        "rates": {
+          "builder": 0.00005,
+          "maker": 0.00015,
+          "taker": 0.00045
+        },
+        "size": 0.01,
+        "sweep_px": 100000.5,
+        "twap_s": 300.0
+      },
+      "name": "urgent no moves buy",
+      "ways": {
+        "cheapest": "smart_maker",
+        "smart_maker": {
+          "bps": 1.4499924999999998,
+          "chance": 0.9798240624904743,
+          "fees_usd": 0.14999925,
+          "median_s": 0.6221088223227739,
+          "p25_usd": null,
+          "p75_usd": null,
+          "price_usd": -0.0050000000000000044,
+          "usd": 0.14499925,
+          "way": "smart_maker",
+          "within_s": 15.0
+        },
+        "taker": {
+          "bps": 4.5500225,
+          "chance": 1.0,
+          "fees_usd": 0.45000225,
+          "median_s": 0.0,
+          "p25_usd": null,
+          "p75_usd": null,
+          "price_usd": 0.0050000000000000044,
+          "usd": 0.45500225,
+          "way": "taker",
+          "within_s": 0.3
+        },
+        "twap": {
+          "bps": 3.1499900000000007,
+          "chance": null,
+          "fees_usd": 0.199999,
+          "median_s": 300.0,
+          "p25_usd": null,
+          "p75_usd": null,
+          "price_usd": 0.11500000000000002,
+          "usd": 0.31499900000000003,
+          "way": "twap",
+          "within_s": null
+        }
+      }
+    },
+    {
+      "inputs": {
+        "bot": false,
+        "flow": {
+          "ahead": 5.0,
+          "cancel_rate": 0.3,
+          "event_rate": 1.5,
+          "trade_rate": 2.0,
+          "vol_bps": null
+        },
+        "is_buy": false,
+        "maker_px": 100000.5,
+        "mid": 100000.0,
+        "plan": {
+          "drift_weight": null,
+          "inside": false,
+          "step_in_below": 1.0,
+          "step_in_every_ms": 2500,
+          "take_adverse_bps": 2.0,
+          "take_after_ms": 15000,
+          "take_slip_bps": 5.0,
+          "urgency": "urgent"
+        },
+        "rates": {
+          "builder": 0.00005,
+          "maker": 0.00015,
+          "taker": 0.00045
+        },
+        "size": 0.01,
+        "sweep_px": 99999.5,
+        "twap_s": 300.0
+      },
+      "name": "urgent no moves sell",
+      "ways": {
+        "cheapest": "smart_maker",
+        "smart_maker": {
+          "bps": 1.4500075,
+          "chance": 0.9798240624904743,
+          "fees_usd": 0.15000075,
+          "median_s": 0.6221088223227739,
+          "p25_usd": null,
+          "p75_usd": null,
+          "price_usd": -0.0050000000000000044,
+          "usd": 0.14500074999999998,
+          "way": "smart_maker",
+          "within_s": 15.0
+        },
+        "taker": {
+          "bps": 4.5499775,
+          "chance": 1.0,
+          "fees_usd": 0.44999775,
+          "median_s": 0.0,
+          "p25_usd": null,
+          "p75_usd": null,
+          "price_usd": 0.0050000000000000044,
+          "usd": 0.45499775,
+          "way": "taker",
+          "within_s": 0.3
+        },
+        "twap": {
+          "bps": 3.1500099999999995,
+          "chance": null,
+          "fees_usd": 0.20000099999999998,
+          "median_s": 300.0,
+          "p25_usd": null,
+          "p75_usd": null,
+          "price_usd": 0.11499999999999999,
+          "usd": 0.315001,
+          "way": "twap",
+          "within_s": null
+        }
+      }
+    },
+    {
+      "inputs": {
+        "bot": false,
+        "flow": null,
+        "is_buy": true,
+        "maker_px": 99999.5,
+        "mid": 100000.0,
+        "plan": {
+          "drift_weight": null,
+          "inside": false,
+          "step_in_below": 1.0,
+          "step_in_every_ms": 2500,
+          "take_adverse_bps": 2.0,
+          "take_after_ms": 15000,
+          "take_slip_bps": 5.0,
+          "urgency": "urgent"
+        },
+        "rates": {
+          "builder": 0.00005,
+          "maker": 0.00015,
+          "taker": 0.00045
+        },
+        "size": 0.01,
+        "sweep_px": 100000.5,
+        "twap_s": 300.0
+      },
+      "name": "urgent no tape buy",
+      "ways": {
+        "cheapest": "smart_maker",
+        "smart_maker": {
+          "bps": 1.4499924999999998,
+          "chance": null,
+          "fees_usd": 0.14999925,
+          "median_s": 15.0,
+          "p25_usd": null,
+          "p75_usd": null,
+          "price_usd": -0.0050000000000000044,
+          "usd": 0.14499925,
+          "way": "smart_maker",
+          "within_s": 15.0
+        },
+        "taker": {
+          "bps": 4.5500225,
+          "chance": 1.0,
+          "fees_usd": 0.45000225,
+          "median_s": 0.0,
+          "p25_usd": null,
+          "p75_usd": null,
+          "price_usd": 0.0050000000000000044,
+          "usd": 0.45500225,
+          "way": "taker",
+          "within_s": 0.3
+        },
+        "twap": {
+          "bps": 3.1499900000000007,
+          "chance": null,
+          "fees_usd": 0.199999,
+          "median_s": 300.0,
+          "p25_usd": null,
+          "p75_usd": null,
+          "price_usd": 0.11500000000000002,
+          "usd": 0.31499900000000003,
+          "way": "twap",
+          "within_s": null
+        }
+      }
+    },
+    {
+      "inputs": {
+        "bot": false,
+        "flow": null,
+        "is_buy": false,
+        "maker_px": 100000.5,
+        "mid": 100000.0,
+        "plan": {
+          "drift_weight": null,
+          "inside": false,
+          "step_in_below": 1.0,
+          "step_in_every_ms": 2500,
+          "take_adverse_bps": 2.0,
+          "take_after_ms": 15000,
+          "take_slip_bps": 5.0,
+          "urgency": "urgent"
+        },
+        "rates": {
+          "builder": 0.00005,
+          "maker": 0.00015,
+          "taker": 0.00045
+        },
+        "size": 0.01,
+        "sweep_px": 99999.5,
+        "twap_s": 300.0
+      },
+      "name": "urgent no tape sell",
+      "ways": {
+        "cheapest": "smart_maker",
+        "smart_maker": {
+          "bps": 1.4500075,
+          "chance": null,
+          "fees_usd": 0.15000075,
+          "median_s": 15.0,
+          "p25_usd": null,
+          "p75_usd": null,
+          "price_usd": -0.0050000000000000044,
+          "usd": 0.14500074999999998,
+          "way": "smart_maker",
+          "within_s": 15.0
+        },
+        "taker": {
+          "bps": 4.5499775,
+          "chance": 1.0,
+          "fees_usd": 0.44999775,
+          "median_s": 0.0,
+          "p25_usd": null,
+          "p75_usd": null,
+          "price_usd": 0.0050000000000000044,
+          "usd": 0.45499775,
+          "way": "taker",
+          "within_s": 0.3
+        },
+        "twap": {
+          "bps": 3.1500099999999995,
+          "chance": null,
+          "fees_usd": 0.20000099999999998,
+          "median_s": 300.0,
+          "p25_usd": null,
+          "p75_usd": null,
+          "price_usd": 0.11499999999999999,
+          "usd": 0.315001,
+          "way": "twap",
+          "within_s": null
+        }
+      }
+    },
+    {
+      "inputs": {
+        "bot": false,
+        "flow": {
+          "ahead": 1800.0,
+          "cancel_rate": 0.12,
+          "event_rate": 4.0,
+          "trade_rate": 95.0,
+          "vol_bps": 1.3
+        },
+        "is_buy": false,
+        "maker_px": 39.51,
+        "mid": 39.5,
+        "plan": {
+          "drift_weight": null,
+          "inside": false,
+          "step_in_below": 1.0,
+          "step_in_every_ms": 2500,
+          "take_adverse_bps": 2.0,
+          "take_after_ms": 15000,
+          "take_slip_bps": 5.0,
+          "urgency": "urgent"
+        },
+        "rates": {
+          "builder": 0.00002,
+          "maker": 0.00003,
+          "taker": 0.00009
+        },
+        "size": 250.0,
+        "sweep_px": 39.487,
+        "twap_s": 600.0
+      },
+      "name": "urgent alt sell",
+      "ways": {
+        "cheapest": "smart_maker",
+        "smart_maker": {
+          "bps": -1.328550717092044,
+          "chance": 0.7887343535980974,
+          "fees_usd": 0.296325,
+          "median_s": 1.2713205150205753,
+          "p25_usd": -2.362638326051556,
+          "p75_usd": 0.7985061668084579,
+          "price_usd": -1.6082688331283936,
+          "usd": -1.3119438331283937,
+          "way": "smart_maker",
+          "within_s": 15.0
+        },
+        "taker": {
+          "bps": 4.190843037974209,
+          "chance": 1.0,
+          "fees_usd": 0.8884575,
+          "median_s": 0.0,
+          "p25_usd": 3.6641903570079815,
+          "p75_usd": 4.612724642991081,
+          "price_usd": 3.2499999999995315,
+          "usd": 4.138457499999531,
+          "way": "taker",
+          "within_s": 0.3
+        },
+        "twap": {
+          "bps": -0.4715189873412684,
+          "chance": null,
+          "fees_usd": 0.493875,
+          "median_s": 600.0,
+          "p25_usd": -12.71114997639713,
+          "p75_usd": 11.779899976398125,
+          "price_usd": -0.9594999999995026,
+          "usd": -0.4656249999995026,
+          "way": "twap",
+          "within_s": null
+        }
+      }
+    },
+    {
+      "inputs": {
+        "bot": true,
+        "flow": {
+          "ahead": 1800.0,
+          "cancel_rate": 0.12,
+          "event_rate": 4.0,
+          "trade_rate": 95.0,
+          "vol_bps": 1.3
+        },
+        "is_buy": false,
+        "maker_px": 39.51,
+        "mid": 39.5,
+        "plan": {
+          "drift_weight": null,
+          "inside": false,
+          "step_in_below": 1.0,
+          "step_in_every_ms": 2500,
+          "take_adverse_bps": 2.0,
+          "take_after_ms": 15000,
+          "take_slip_bps": 5.0,
+          "urgency": "urgent"
+        },
+        "rates": {
+          "builder": 0.00002,
+          "maker": 0.00003,
+          "taker": 0.00009
+        },
+        "size": 250.0,
+        "sweep_px": 39.487,
+        "twap_s": 600.0
+      },
+      "name": "urgent alt sell of a bot",
+      "ways": {
+        "cheapest": "smart_maker",
+        "smart_maker": {
+          "bps": -1.1285000841806518,
+          "chance": 0.7887343535980974,
+          "fees_usd": 0.493875,
+          "median_s": 1.2713205150205753,
+          "p25_usd": -2.165088326051556,
+          "p75_usd": 0.996056166808458,
+          "price_usd": -1.6082688331283936,
+          "usd": -1.1143938331283936,
+          "way": "smart_maker",
+          "within_s": 15.0
+        },
+        "taker": {
+          "bps": 4.190843037974209,
+          "chance": 1.0,
+          "fees_usd": 0.8884575,
+          "median_s": 0.0,
+          "p25_usd": 3.6641903570079815,
+          "p75_usd": 4.612724642991081,
+          "price_usd": 3.2499999999995315,
+          "usd": 4.138457499999531,
+          "way": "taker",
+          "within_s": 0.3
+        },
+        "twap": {
+          "bps": -0.4715189873412684,
+          "chance": null,
+          "fees_usd": 0.493875,
+          "median_s": 600.0,
+          "p25_usd": -12.71114997639713,
+          "p75_usd": 11.779899976398125,
+          "price_usd": -0.9594999999995026,
+          "usd": -0.4656249999995026,
+          "way": "twap",
+          "within_s": null
+        }
+      }
+    },
+    {
+      "inputs": {
+        "bot": false,
+        "flow": {
+          "ahead": 5.0,
+          "cancel_rate": 0.3,
+          "event_rate": 1.5,
+          "trade_rate": 2.0,
+          "vol_bps": 0.7
+        },
+        "is_buy": true,
+        "maker_px": 99999.5,
+        "mid": 100000.0,
+        "plan": {
+          "drift_weight": null,
+          "inside": false,
+          "step_in_below": null,
+          "step_in_every_ms": 2500,
+          "take_adverse_bps": null,
+          "take_after_ms": 0,
+          "take_slip_bps": 5.0,
+          "urgency": "now"
+        },
+        "rates": {
+          "builder": 0.00005,
+          "maker": 0.00015,
+          "taker": 0.00045
+        },
+        "size": 0.01,
+        "sweep_px": 100000.5,
+        "twap_s": 300.0
+      },
+      "name": "now busy buy",
+      "ways": {
+        "cheapest": "taker",
+        "smart_maker": {
+          "bps": 4.5500225,
+          "chance": 1.0,
+          "fees_usd": 0.45000225,
+          "median_s": 0.0,
+          "p25_usd": 0.4291415294473936,
+          "p75_usd": 0.4808629705526064,
+          "price_usd": 0.0050000000000000044,
+          "usd": 0.45500225,
+          "way": "smart_maker",
+          "within_s": 0.3
+        },
+        "taker": {
+          "bps": 4.5500225,
+          "chance": 1.0,
+          "fees_usd": 0.45000225,
+          "median_s": 0.0,
+          "p25_usd": 0.4291415294473936,
+          "p75_usd": 0.4808629705526064,
+          "price_usd": 0.0050000000000000044,
+          "usd": 0.45500225,
+          "way": "taker",
+          "within_s": 0.3
+        },
+        "twap": {
+          "bps": 2.78999,
+          "chance": null,
+          "fees_usd": 0.199999,
+          "median_s": 300.0,
+          "p25_usd": -0.19315100000000002,
+          "p75_usd": 0.7511490000000001,
+          "price_usd": 0.07899999999999999,
+          "usd": 0.278999,
+          "way": "twap",
+          "within_s": null
+        }
+      }
+    },
+    {
+      "inputs": {
+        "bot": false,
+        "flow": {
+          "ahead": 5.0,
+          "cancel_rate": 0.3,
+          "event_rate": 1.5,
+          "trade_rate": 2.0,
+          "vol_bps": 0.7
+        },
+        "is_buy": false,
+        "maker_px": 100000.5,
+        "mid": 100000.0,
+        "plan": {
+          "drift_weight": null,
+          "inside": false,
+          "step_in_below": null,
+          "step_in_every_ms": 2500,
+          "take_adverse_bps": null,
+          "take_after_ms": 0,
+          "take_slip_bps": 5.0,
+          "urgency": "now"
+        },
+        "rates": {
+          "builder": 0.00005,
+          "maker": 0.00015,
+          "taker": 0.00045
+        },
+        "size": 0.01,
+        "sweep_px": 99999.5,
+        "twap_s": 300.0
+      },
+      "name": "now busy sell",
+      "ways": {
+        "cheapest": "taker",
+        "smart_maker": {
+          "bps": 4.5499775,
+          "chance": 1.0,
+          "fees_usd": 0.44999775,
+          "median_s": 0.0,
+          "p25_usd": 0.42913702944739357,
+          "p75_usd": 0.4808584705526064,
+          "price_usd": 0.0050000000000000044,
+          "usd": 0.45499775,
+          "way": "smart_maker",
+          "within_s": 0.3
+        },
+        "taker": {
+          "bps": 4.5499775,
+          "chance": 1.0,
+          "fees_usd": 0.44999775,
+          "median_s": 0.0,
+          "p25_usd": 0.42913702944739357,
+          "p75_usd": 0.4808584705526064,
+          "price_usd": 0.0050000000000000044,
+          "usd": 0.45499775,
+          "way": "taker",
+          "within_s": 0.3
+        },
+        "twap": {
+          "bps": 2.79001,
+          "chance": null,
+          "fees_usd": 0.20000099999999998,
+          "median_s": 300.0,
+          "p25_usd": -0.19314900000000002,
+          "p75_usd": 0.751151,
+          "price_usd": 0.07900000000000001,
+          "usd": 0.279001,
+          "way": "twap",
+          "within_s": null
+        }
+      }
+    },
+    {
+      "inputs": {
+        "bot": false,
+        "flow": {
+          "ahead": 500.0,
+          "cancel_rate": 0.0,
+          "event_rate": 0.008333333333333333,
+          "trade_rate": 0.01,
+          "vol_bps": 0.7
+        },
+        "is_buy": true,
+        "maker_px": 99999.5,
+        "mid": 100000.0,
+        "plan": {
+          "drift_weight": null,
+          "inside": false,
+          "step_in_below": null,
+          "step_in_every_ms": 2500,
+          "take_adverse_bps": null,
+          "take_after_ms": 0,
+          "take_slip_bps": 5.0,
+          "urgency": "now"
+        },
+        "rates": {
+          "builder": 0.00005,
+          "maker": 0.00015,
+          "taker": 0.00045
+        },
+        "size": 0.01,
+        "sweep_px": 100000.5,
+        "twap_s": 300.0
+      },
+      "name": "now quiet buy",
+      "ways": {
+        "cheapest": "taker",
+        "smart_maker": {
+          "bps": 4.5500225,
+          "chance": 1.0,
+          "fees_usd": 0.45000225,
+          "median_s": 0.0,
+          "p25_usd": 0.4291415294473936,
+          "p75_usd": 0.4808629705526064,
+          "price_usd": 0.0050000000000000044,
+          "usd": 0.45500225,
+          "way": "smart_maker",
+          "within_s": 0.3
+        },
+        "taker": {
+          "bps": 4.5500225,
+          "chance": 1.0,
+          "fees_usd": 0.45000225,
+          "median_s": 0.0,
+          "p25_usd": 0.4291415294473936,
+          "p75_usd": 0.4808629705526064,
+          "price_usd": 0.0050000000000000044,
+          "usd": 0.45500225,
+          "way": "taker",
+          "within_s": 0.3
+        },
+        "twap": {
+          "bps": 2.78999,
+          "chance": null,
+          "fees_usd": 0.199999,
+          "median_s": 300.0,
+          "p25_usd": -0.19315100000000002,
+          "p75_usd": 0.7511490000000001,
+          "price_usd": 0.07899999999999999,
+          "usd": 0.278999,
+          "way": "twap",
+          "within_s": null
+        }
+      }
+    },
+    {
+      "inputs": {
+        "bot": false,
+        "flow": {
+          "ahead": 500.0,
+          "cancel_rate": 0.0,
+          "event_rate": 0.008333333333333333,
+          "trade_rate": 0.01,
+          "vol_bps": 0.7
+        },
+        "is_buy": false,
+        "maker_px": 100000.5,
+        "mid": 100000.0,
+        "plan": {
+          "drift_weight": null,
+          "inside": false,
+          "step_in_below": null,
+          "step_in_every_ms": 2500,
+          "take_adverse_bps": null,
+          "take_after_ms": 0,
+          "take_slip_bps": 5.0,
+          "urgency": "now"
+        },
+        "rates": {
+          "builder": 0.00005,
+          "maker": 0.00015,
+          "taker": 0.00045
+        },
+        "size": 0.01,
+        "sweep_px": 99999.5,
+        "twap_s": 300.0
+      },
+      "name": "now quiet sell",
+      "ways": {
+        "cheapest": "taker",
+        "smart_maker": {
+          "bps": 4.5499775,
+          "chance": 1.0,
+          "fees_usd": 0.44999775,
+          "median_s": 0.0,
+          "p25_usd": 0.42913702944739357,
+          "p75_usd": 0.4808584705526064,
+          "price_usd": 0.0050000000000000044,
+          "usd": 0.45499775,
+          "way": "smart_maker",
+          "within_s": 0.3
+        },
+        "taker": {
+          "bps": 4.5499775,
+          "chance": 1.0,
+          "fees_usd": 0.44999775,
+          "median_s": 0.0,
+          "p25_usd": 0.42913702944739357,
+          "p75_usd": 0.4808584705526064,
+          "price_usd": 0.0050000000000000044,
+          "usd": 0.45499775,
+          "way": "taker",
+          "within_s": 0.3
+        },
+        "twap": {
+          "bps": 2.79001,
+          "chance": null,
+          "fees_usd": 0.20000099999999998,
+          "median_s": 300.0,
+          "p25_usd": -0.19314900000000002,
+          "p75_usd": 0.751151,
+          "price_usd": 0.07900000000000001,
+          "usd": 0.279001,
+          "way": "twap",
+          "within_s": null
+        }
+      }
+    },
+    {
+      "inputs": {
+        "bot": false,
+        "flow": {
+          "ahead": 5.0,
+          "cancel_rate": 0.3,
+          "event_rate": 1.5,
+          "trade_rate": 2.0,
+          "vol_bps": null
+        },
+        "is_buy": true,
+        "maker_px": 99999.5,
+        "mid": 100000.0,
+        "plan": {
+          "drift_weight": null,
+          "inside": false,
+          "step_in_below": null,
+          "step_in_every_ms": 2500,
+          "take_adverse_bps": null,
+          "take_after_ms": 0,
+          "take_slip_bps": 5.0,
+          "urgency": "now"
+        },
+        "rates": {
+          "builder": 0.00005,
+          "maker": 0.00015,
+          "taker": 0.00045
+        },
+        "size": 0.01,
+        "sweep_px": 100000.5,
+        "twap_s": 300.0
+      },
+      "name": "now no moves buy",
+      "ways": {
+        "cheapest": "taker",
+        "smart_maker": {
+          "bps": 4.5500225,
+          "chance": 1.0,
+          "fees_usd": 0.45000225,
+          "median_s": 0.0,
+          "p25_usd": null,
+          "p75_usd": null,
+          "price_usd": 0.0050000000000000044,
+          "usd": 0.45500225,
+          "way": "smart_maker",
+          "within_s": 0.3
+        },
+        "taker": {
+          "bps": 4.5500225,
+          "chance": 1.0,
+          "fees_usd": 0.45000225,
+          "median_s": 0.0,
+          "p25_usd": null,
+          "p75_usd": null,
+          "price_usd": 0.0050000000000000044,
+          "usd": 0.45500225,
+          "way": "taker",
+          "within_s": 0.3
+        },
+        "twap": {
+          "bps": 3.1499900000000007,
+          "chance": null,
+          "fees_usd": 0.199999,
+          "median_s": 300.0,
+          "p25_usd": null,
+          "p75_usd": null,
+          "price_usd": 0.11500000000000002,
+          "usd": 0.31499900000000003,
+          "way": "twap",
+          "within_s": null
+        }
+      }
+    },
+    {
+      "inputs": {
+        "bot": false,
+        "flow": {
+          "ahead": 5.0,
+          "cancel_rate": 0.3,
+          "event_rate": 1.5,
+          "trade_rate": 2.0,
+          "vol_bps": null
+        },
+        "is_buy": false,
+        "maker_px": 100000.5,
+        "mid": 100000.0,
+        "plan": {
+          "drift_weight": null,
+          "inside": false,
+          "step_in_below": null,
+          "step_in_every_ms": 2500,
+          "take_adverse_bps": null,
+          "take_after_ms": 0,
+          "take_slip_bps": 5.0,
+          "urgency": "now"
+        },
+        "rates": {
+          "builder": 0.00005,
+          "maker": 0.00015,
+          "taker": 0.00045
+        },
+        "size": 0.01,
+        "sweep_px": 99999.5,
+        "twap_s": 300.0
+      },
+      "name": "now no moves sell",
+      "ways": {
+        "cheapest": "taker",
+        "smart_maker": {
+          "bps": 4.5499775,
+          "chance": 1.0,
+          "fees_usd": 0.44999775,
+          "median_s": 0.0,
+          "p25_usd": null,
+          "p75_usd": null,
+          "price_usd": 0.0050000000000000044,
+          "usd": 0.45499775,
+          "way": "smart_maker",
+          "within_s": 0.3
+        },
+        "taker": {
+          "bps": 4.5499775,
+          "chance": 1.0,
+          "fees_usd": 0.44999775,
+          "median_s": 0.0,
+          "p25_usd": null,
+          "p75_usd": null,
+          "price_usd": 0.0050000000000000044,
+          "usd": 0.45499775,
+          "way": "taker",
+          "within_s": 0.3
+        },
+        "twap": {
+          "bps": 3.1500099999999995,
+          "chance": null,
+          "fees_usd": 0.20000099999999998,
+          "median_s": 300.0,
+          "p25_usd": null,
+          "p75_usd": null,
+          "price_usd": 0.11499999999999999,
+          "usd": 0.315001,
+          "way": "twap",
+          "within_s": null
+        }
+      }
+    },
+    {
+      "inputs": {
+        "bot": false,
+        "flow": null,
+        "is_buy": true,
+        "maker_px": 99999.5,
+        "mid": 100000.0,
+        "plan": {
+          "drift_weight": null,
+          "inside": false,
+          "step_in_below": null,
+          "step_in_every_ms": 2500,
+          "take_adverse_bps": null,
+          "take_after_ms": 0,
+          "take_slip_bps": 5.0,
+          "urgency": "now"
+        },
+        "rates": {
+          "builder": 0.00005,
+          "maker": 0.00015,
+          "taker": 0.00045
+        },
+        "size": 0.01,
+        "sweep_px": 100000.5,
+        "twap_s": 300.0
+      },
+      "name": "now no tape buy",
+      "ways": {
+        "cheapest": "taker",
+        "smart_maker": {
+          "bps": 4.5500225,
+          "chance": 1.0,
+          "fees_usd": 0.45000225,
+          "median_s": 0.0,
+          "p25_usd": null,
+          "p75_usd": null,
+          "price_usd": 0.0050000000000000044,
+          "usd": 0.45500225,
+          "way": "smart_maker",
+          "within_s": 0.3
+        },
+        "taker": {
+          "bps": 4.5500225,
+          "chance": 1.0,
+          "fees_usd": 0.45000225,
+          "median_s": 0.0,
+          "p25_usd": null,
+          "p75_usd": null,
+          "price_usd": 0.0050000000000000044,
+          "usd": 0.45500225,
+          "way": "taker",
+          "within_s": 0.3
+        },
+        "twap": {
+          "bps": 3.1499900000000007,
+          "chance": null,
+          "fees_usd": 0.199999,
+          "median_s": 300.0,
+          "p25_usd": null,
+          "p75_usd": null,
+          "price_usd": 0.11500000000000002,
+          "usd": 0.31499900000000003,
+          "way": "twap",
+          "within_s": null
+        }
+      }
+    },
+    {
+      "inputs": {
+        "bot": false,
+        "flow": null,
+        "is_buy": false,
+        "maker_px": 100000.5,
+        "mid": 100000.0,
+        "plan": {
+          "drift_weight": null,
+          "inside": false,
+          "step_in_below": null,
+          "step_in_every_ms": 2500,
+          "take_adverse_bps": null,
+          "take_after_ms": 0,
+          "take_slip_bps": 5.0,
+          "urgency": "now"
+        },
+        "rates": {
+          "builder": 0.00005,
+          "maker": 0.00015,
+          "taker": 0.00045
+        },
+        "size": 0.01,
+        "sweep_px": 99999.5,
+        "twap_s": 300.0
+      },
+      "name": "now no tape sell",
+      "ways": {
+        "cheapest": "taker",
+        "smart_maker": {
+          "bps": 4.5499775,
+          "chance": 1.0,
+          "fees_usd": 0.44999775,
+          "median_s": 0.0,
+          "p25_usd": null,
+          "p75_usd": null,
+          "price_usd": 0.0050000000000000044,
+          "usd": 0.45499775,
+          "way": "smart_maker",
+          "within_s": 0.3
+        },
+        "taker": {
+          "bps": 4.5499775,
+          "chance": 1.0,
+          "fees_usd": 0.44999775,
+          "median_s": 0.0,
+          "p25_usd": null,
+          "p75_usd": null,
+          "price_usd": 0.0050000000000000044,
+          "usd": 0.45499775,
+          "way": "taker",
+          "within_s": 0.3
+        },
+        "twap": {
+          "bps": 3.1500099999999995,
+          "chance": null,
+          "fees_usd": 0.20000099999999998,
+          "median_s": 300.0,
+          "p25_usd": null,
+          "p75_usd": null,
+          "price_usd": 0.11499999999999999,
+          "usd": 0.315001,
+          "way": "twap",
+          "within_s": null
+        }
+      }
+    },
+    {
+      "inputs": {
+        "bot": false,
+        "flow": {
+          "ahead": 1800.0,
+          "cancel_rate": 0.12,
+          "event_rate": 4.0,
+          "trade_rate": 95.0,
+          "vol_bps": 1.3
+        },
+        "is_buy": false,
+        "maker_px": 39.51,
+        "mid": 39.5,
+        "plan": {
+          "drift_weight": null,
+          "inside": false,
+          "step_in_below": null,
+          "step_in_every_ms": 2500,
+          "take_adverse_bps": null,
+          "take_after_ms": 0,
+          "take_slip_bps": 5.0,
+          "urgency": "now"
+        },
+        "rates": {
+          "builder": 0.00002,
+          "maker": 0.00003,
+          "taker": 0.00009
+        },
+        "size": 250.0,
+        "sweep_px": 39.487,
+        "twap_s": 600.0
+      },
+      "name": "now alt sell",
+      "ways": {
+        "cheapest": "taker",
+        "smart_maker": {
+          "bps": 4.190843037974209,
+          "chance": 1.0,
+          "fees_usd": 0.8884575,
+          "median_s": 0.0,
+          "p25_usd": 3.6641903570079815,
+          "p75_usd": 4.612724642991081,
+          "price_usd": 3.2499999999995315,
+          "usd": 4.138457499999531,
+          "way": "smart_maker",
+          "within_s": 0.3
+        },
+        "taker": {
+          "bps": 4.190843037974209,
+          "chance": 1.0,
+          "fees_usd": 0.8884575,
+          "median_s": 0.0,
+          "p25_usd": 3.6641903570079815,
+          "p75_usd": 4.612724642991081,
+          "price_usd": 3.2499999999995315,
+          "usd": 4.138457499999531,
+          "way": "taker",
+          "within_s": 0.3
+        },
+        "twap": {
+          "bps": -0.4715189873412684,
+          "chance": null,
+          "fees_usd": 0.493875,
+          "median_s": 600.0,
+          "p25_usd": -12.71114997639713,
+          "p75_usd": 11.779899976398125,
+          "price_usd": -0.9594999999995026,
+          "usd": -0.4656249999995026,
+          "way": "twap",
+          "within_s": null
+        }
+      }
+    },
+    {
+      "inputs": {
+        "bot": true,
+        "flow": {
+          "ahead": 1800.0,
+          "cancel_rate": 0.12,
+          "event_rate": 4.0,
+          "trade_rate": 95.0,
+          "vol_bps": 1.3
+        },
+        "is_buy": false,
+        "maker_px": 39.51,
+        "mid": 39.5,
+        "plan": {
+          "drift_weight": null,
+          "inside": false,
+          "step_in_below": null,
+          "step_in_every_ms": 2500,
+          "take_adverse_bps": null,
+          "take_after_ms": 0,
+          "take_slip_bps": 5.0,
+          "urgency": "now"
+        },
+        "rates": {
+          "builder": 0.00002,
+          "maker": 0.00003,
+          "taker": 0.00009
+        },
+        "size": 250.0,
+        "sweep_px": 39.487,
+        "twap_s": 600.0
+      },
+      "name": "now alt sell of a bot",
+      "ways": {
+        "cheapest": "taker",
+        "smart_maker": {
+          "bps": 4.190843037974209,
+          "chance": 1.0,
+          "fees_usd": 0.8884575,
+          "median_s": 0.0,
+          "p25_usd": 3.6641903570079815,
+          "p75_usd": 4.612724642991081,
+          "price_usd": 3.2499999999995315,
+          "usd": 4.138457499999531,
+          "way": "smart_maker",
+          "within_s": 0.3
+        },
+        "taker": {
+          "bps": 4.190843037974209,
+          "chance": 1.0,
+          "fees_usd": 0.8884575,
+          "median_s": 0.0,
+          "p25_usd": 3.6641903570079815,
+          "p75_usd": 4.612724642991081,
+          "price_usd": 3.2499999999995315,
+          "usd": 4.138457499999531,
+          "way": "taker",
+          "within_s": 0.3
+        },
+        "twap": {
+          "bps": -0.4715189873412684,
+          "chance": null,
+          "fees_usd": 0.493875,
+          "median_s": 600.0,
+          "p25_usd": -12.71114997639713,
+          "p75_usd": 11.779899976398125,
+          "price_usd": -0.9594999999995026,
+          "usd": -0.4656249999995026,
+          "way": "twap",
+          "within_s": null
+        }
+      }
+    }
+  ],
+  "constants": {
+    "maker_p25": -0.15,
+    "maker_p75": 1.15,
+    "passive_within_s": 60.0,
+    "take_drift": 0.8,
+    "taker_delay_s": 0.3
+  },
+  "model": {
+    "a": -0.08,
+    "bd": 3.78,
+    "be": 0.22,
+    "bh": 1.22
+  },
+  "normal_below": [
+    {
+      "share": 0.0013499672813147567,
+      "x": -3.0
+    },
+    {
+      "share": 0.15865526383236372,
+      "x": -1.0
+    },
+    {
+      "share": 0.4207403153755248,
+      "x": -0.2
+    },
+    {
+      "share": 0.5000000005,
+      "x": 0.0
+    },
+    {
+      "share": 0.6914624627239938,
+      "x": 0.5
+    },
+    {
+      "share": 0.8413447361676363,
+      "x": 1.0
+    },
+    {
+      "share": 0.9750021738917761,
+      "x": 1.96
+    },
+    {
+      "share": 0.9999683139639357,
+      "x": 4.0
+    }
+  ],
+  "plans": [
+    {
+      "drift_weight": null,
+      "inside": false,
+      "step_in_below": null,
+      "step_in_every_ms": 2500,
+      "take_adverse_bps": null,
+      "take_after_ms": null,
+      "take_slip_bps": 5.0,
+      "urgency": "passive"
+    },
+    {
+      "drift_weight": null,
+      "inside": true,
+      "step_in_below": null,
+      "step_in_every_ms": 2500,
+      "take_adverse_bps": null,
+      "take_after_ms": 60000,
+      "take_slip_bps": 5.0,
+      "urgency": "normal"
+    },
+    {
+      "drift_weight": null,
+      "inside": false,
+      "step_in_below": 1.0,
+      "step_in_every_ms": 2500,
+      "take_adverse_bps": 2.0,
+      "take_after_ms": 15000,
+      "take_slip_bps": 5.0,
+      "urgency": "urgent"
+    },
+    {
+      "drift_weight": null,
+      "inside": false,
+      "step_in_below": null,
+      "step_in_every_ms": 2500,
+      "take_adverse_bps": null,
+      "take_after_ms": 0,
+      "take_slip_bps": 5.0,
+      "urgency": "now"
+    }
+  ]
+}

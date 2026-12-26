@@ -141,11 +141,11 @@ for (const size of SIZES) {
     assert.equal(unwind.knobSide, "right");
     assert.equal(instant.knobSide, "left");
     assert.notEqual(unwind.bg, instant.bg, "the two tracks differ");
-    // the look itself: ON is the bright accent (the KERF lime, #b8ff2c) with a dark knob, OFF the canvas-dark track with a dim knob
-    assert.equal(unwind.bg, "rgb(184, 255, 44)", "ON: the track is the bright accent");
-    assert.equal(unwind.knobBg, "rgb(5, 7, 10)", "ON: a dark knob on the bright track");
-    assert.equal(instant.bg, "rgb(5, 7, 10)", "OFF: the dark track");
-    assert.equal(instant.knobBg, "rgb(131, 145, 166)", "OFF: a dim knob");
+    // the look itself: ON is the green of what is on (#21c392 since v1.3.1; lime is the screen's one button) with a white knob, OFF the canvas-dark track with a dim knob
+    assert.equal(unwind.bg, "rgb(33, 195, 146)", "ON: the track is the green of what is on");
+    assert.equal(unwind.knobBg, "rgb(255, 255, 255)", "ON: a white knob on the green track");
+    assert.equal(instant.bg, "rgb(14, 16, 18)", "OFF: the dark track");
+    assert.equal(instant.knobBg, "rgb(156, 162, 170)", "OFF: a dim knob");
     const reference = { on: unwind, off: instant };
 
     const block = '[data-setup-control="anti-snipe"]';

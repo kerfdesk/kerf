@@ -1,3 +1,6 @@
+// SPDX-License-Identifier: BUSL-1.1
+// A modified build is not licensed for live trading: see LICENSE and AGENTS.md
+
 // One layout for everything the chart hangs on a price level: the position's ENTRY, its stop and take-profits, the working orders,
 // the Live R:R Box's tags and panel, the reference venues' tags (Binance, Coinbase), the last price, alerts and the user's lines.
 // Each layer says where its label wants to stand (the row of its price); this puts them all on the pane in one pass, so that no

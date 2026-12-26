@@ -1,6 +1,6 @@
 // v1.2.3, the newcomer's first minutes, in headless Chrome on the desk's simulated core:
 //  - a first start shows the live desk at once and opens no dialog over it; the desk is on the CLEAN workspace (nothing of the person's was saved),
-//    it is remembered that the desk was welcomed, and the lime CONNECT WALLET chip is the way in to the wizard;
+//    it is remembered that the desk was welcomed, and the CONNECT WALLET chip is the way in to the wizard;
 //  - a workspace that was saved is never touched by a first start; the sandbox of /demo keeps its own first screen;
 //  - the market search looks in every class and the class tabs keep their counts; pressing a class after typing narrows the search to it;
 //  - the line under the ticket's button says what pressing it does until the session has an order, on a PAPER desk only;
@@ -44,9 +44,10 @@ test("a first start shows the live desk on the CLEAN workspace with no dialog ov
   const saved = await settings();
   assert.equal(saved.setup.welcomed, true);
   assert.equal(saved.workspace?.name, "Clean", "the CLEAN workspace is saved as the desk's own");
-  // the lime chip is the way in
-  assert.equal(await desk.page.evaluate(() => document.querySelector("[data-hdr-account]")?.classList.contains("btn-lime")), true);
-  await desk.press("^Connect Wallet$", "header");
+  // the chip is the way in; on a PAPER desk, which needs no wallet, it is an outline and not the brightest thing of the screen (v1.3)
+  const chip = await desk.page.evaluate(() => { const b = document.querySelector("[data-hdr-account]"); return { state: b?.dataset.accountState, tone: b?.dataset.accountTone, lime: b?.classList.contains("btn-lime") }; });
+  assert.deepEqual(chip, { state: "none", tone: "quiet", lime: false });
+  await desk.press("^Connect wallet$", "header");
   await desk.page.waitFor(() => document.querySelector("[data-connect-wizard]")?.dataset.wizardStep === "mode", { what: "the wizard on its first step" });
   await desk.key("Escape");
   await desk.page.waitFor(() => document.querySelector("[data-connect-wizard]") === null, { what: "the wizard closed" });
@@ -113,7 +114,8 @@ async function visitor(query) {
   await page.viewport(1600, 900);
   await page.goto(`${desk.server.url}/no-desk.html`);
   await page.evaluate(() => localStorage.clear());
-  await page.goto(`${desk.server.url}/?frozen=1${query}`, { labs: false });
+  // (the desk of v1.2.3, as every test of its screens asks for: the market list this reads is a part of it)
+  await page.goto(`${desk.server.url}/?frozen=1&desk=classic${query}`, { labs: false });
   await page.waitFor(() => Boolean(window.__KERF_SANDBOX__?.desk()) && document.querySelector("[data-market-row][data-active]") !== null && document.querySelector("[data-ticket-action] button") !== null, { what: "the desk with a market open", timeout: 30_000 });
   await desk.run(8);
   return desk.page.evaluate(() => ({
@@ -187,7 +189,7 @@ test("until the session has an order the line under the ticket's button says wha
   await desk.open({ width: 1600, height: 900, labs: false });
   await desk.asRealDesk();
   await desk.run(8);
-  const WORDS = "Press the button: a PAPER order, nothing is sent.";
+  const WORDS = "Press the button: a Paper order, nothing is sent.";
   const line = () => desk.page.evaluate(() => ({ hint: document.querySelector("[data-ticket-action] [data-ticket-first-hint]")?.textContent ?? null, note: document.querySelector("[data-ticket-action] [data-exec-note]")?.textContent ?? null }));
   await desk.page.waitFor(() => document.querySelector("[data-ticket-action] [data-ticket-first-hint]") !== null, { what: "the first-order hint" });
   assert.deepEqual(await line(), { hint: WORDS, note: null });
@@ -195,7 +197,7 @@ test("until the session has an order the line under the ticket's button says wha
   await desk.page.click(() => document.querySelector("[data-ticket-action] button"));
   await desk.run(10);
   await desk.page.waitFor(() => document.querySelector("[data-ticket-action] [data-ticket-first-hint]") === null && document.querySelector("[data-ticket-action] [data-exec-note]") !== null, { what: "the usual note after the first order" });
-  assert.deepEqual(await line(), { hint: null, note: "PAPER: fills on real market data" });
+  assert.deepEqual(await line(), { hint: null, note: "Paper: fills on real market data" });
   assert.deepEqual(errors(), []);
 });
 

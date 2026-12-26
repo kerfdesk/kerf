@@ -212,7 +212,7 @@ test("the sandbox's simulator offers the same tools with schemas the form can dr
     // a form with every required field given and nothing else makes arguments the schema accepts
     const draft = initialDraft(fields);
     // (an argument that is a structure is a box of JSON: what a person types there is JSON of the shape the schema asks for)
-    for (const field of fields.filter((f) => f.required)) draft[field.name] = field.name === "coin" ? "BTC" : field.kind === "enum" ? field.options[0] : field.kind === "number" || field.kind === "integer" ? "20" : field.kind === "json" ? (field.jsonType === "array" ? "[]" : "{}") : "x";
+    for (const field of fields.filter((f) => f.required)) draft[field.name] = field.name === "coin" ? "BTC" : field.kind === "enum" ? field.options[0] : field.kind === "number" || field.kind === "integer" ? "20" : field.kind === "boolean" ? "true" : field.kind === "json" ? (field.jsonType === "array" ? "[]" : "{}") : "x";
     const built = buildArguments(tool.inputSchema, fields, draft);
     assert.equal(built.ok, true, `${tool.name}: ${built.ok ? "" : problemsLine(built.problems)}`);
     // and a tool that takes a structure sends it as one

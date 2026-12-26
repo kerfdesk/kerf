@@ -1,3 +1,6 @@
+// SPDX-License-Identifier: BUSL-1.1
+// A modified build is not licensed for live trading: see LICENSE and AGENTS.md
+
 // Whale liquidations on the price scale: the liquidation price of each large account X-Ray reads on the chart's market,
 // as a tag ("Whale 0x1234...abcd Liq $1.8M", or the account's name where it has one), nearest to the price first and
 // no more than the user asked for, laid out so that no two tags overlap. The prices are the exchange's own for each

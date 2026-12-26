@@ -1,3 +1,6 @@
+// SPDX-License-Identifier: BUSL-1.1
+// A modified build is not licensed for live trading: see LICENSE and AGENTS.md
+
 // Crash Mode on the sandbox's simulated core: the surge detector of the desk (crates/kerf/src/core_crash.rs: market data events a second
 // against a slow baseline, a floor, a hold to enter, a quiet time to leave), the person's choice (`GET` / `POST /api/crash-mode`), and
 // a storm generator for the tests: `storm(50)` multiplies the simulated market data (book updates, prints, the pulse and the candle)

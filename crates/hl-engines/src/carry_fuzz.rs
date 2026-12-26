@@ -1,3 +1,6 @@
+// SPDX-License-Identifier: BUSL-1.1
+// A modified build is not licensed for live trading: see LICENSE and AGENTS.md
+
 //! Randomized invariant test of the Cash & Carry mode: the pairs harness with a spot leg A. The
 //! simulated exchange keeps the fee of a spot buy in the token bought (and reports it in the
 //! token, in dollars, or not at all), refuses reduce-only spot orders and spot sells beyond the

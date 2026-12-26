@@ -1,3 +1,6 @@
+// SPDX-License-Identifier: BUSL-1.1
+// A modified build is not licensed for live trading: see LICENSE and AGENTS.md
+
 // The info line of the active chart (src/chartInfo.ts): funding per hour and its countdown, the 24h volume and the live spread, one
 // line under the candle readout that keeps as many of them as the chart's width holds. It is its own component with its own
 // one-second clock and its own small selectors, so a book frame re-renders only the spread, only when it changes at one

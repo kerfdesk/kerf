@@ -1,3 +1,6 @@
+// SPDX-License-Identifier: BUSL-1.1
+// A modified build is not licensed for live trading: see LICENSE and AGENTS.md
+
 // The sandbox's recording of market data, read back the way the desk's own recorder is
 // (`GET /api/record/status|flow|books|oi-profile`, crates/kerf/src/recorder.rs). It records what the
 // simulator itself produces and nothing before the sandbox started: every print of every market,

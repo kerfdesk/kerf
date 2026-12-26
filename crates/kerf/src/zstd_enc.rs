@@ -1,3 +1,6 @@
+// SPDX-License-Identifier: BUSL-1.1
+// A modified build is not licensed for live trading: see LICENSE and AGENTS.md
+
 //! A small Zstandard encoder (RFC 8878), the other half of `zstd.rs`, for the L2 recordings: one
 //! frame per call, raw literals, matches found with a hash of four bytes, sequences coded with the
 //! predefined FSE tables, no dictionary, no content checksum (the recording's own frames carry a

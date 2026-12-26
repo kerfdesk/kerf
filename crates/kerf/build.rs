@@ -1,3 +1,6 @@
+// SPDX-License-Identifier: BUSL-1.1
+// A modified build is not licensed for live trading: see LICENSE and AGENTS.md
+
 //! Build script. Writes a placeholder `ui/dist/index.html` when the web UI has not been built yet,
 //! so the crate still compiles, and packs `ui/dist` gzip-compressed for the binary (see
 //! `embed_ui`). On Windows it also turns `assets/kerf.ico` and the version info
@@ -12,8 +15,7 @@ fn main() {
     native_window();
     println!("cargo:rerun-if-changed=assets/kerf.ico");
     if std::env::var("CARGO_CFG_TARGET_OS").as_deref() == Ok("windows") {
-        let ico = std::fs::read(Path::new(env!("CARGO_MANIFEST_DIR")).join("assets/kerf.ico"))
-            .expect("read assets/kerf.ico");
+        let ico = std::fs::read(crate_dir().join("assets/kerf.ico")).expect("read assets/kerf.ico");
         let out = PathBuf::from(std::env::var("OUT_DIR").expect("OUT_DIR")).join("kerf.res");
         std::fs::write(&out, resource_file(&ico)).expect("write kerf.res");
         println!("cargo:rustc-link-arg-bins={}", out.display());
@@ -33,15 +35,21 @@ fn native_window() {
     }
 }
 
+/// The folder of the crate that is being built, asked for when this script runs. `env!` would write it into the script when the script
+/// itself is compiled: with one target folder for two checkouts the second build takes the ready script, and packed the page of the first.
+fn crate_dir() -> PathBuf {
+    PathBuf::from(std::env::var("CARGO_MANIFEST_DIR").expect("CARGO_MANIFEST_DIR"))
+}
+
 fn ensure_ui_placeholder() {
-    let dist = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../ui/dist");
+    let dist = crate_dir().join("../../ui/dist");
     let index = dist.join("index.html");
     if !index.exists() {
         std::fs::create_dir_all(&dist).expect("create ui/dist");
         std::fs::write(
             &index,
             "<!doctype html><meta charset=utf-8><title>KERF</title>\
-             <body style=\"background:#090c10;color:#cfd6e0;font:14px ui-monospace,monospace;padding:40px\">\
+             <body style=\"background:#090a0c;color:#d4d8dc;font:14px ui-monospace,monospace;padding:40px\">\
              <h2>UI is not built yet</h2><p>Run <code>npm install &amp;&amp; npm run build</code> in <code>ui/</code>, \
              then rebuild the binary.</p></body>",
         )
@@ -54,7 +62,7 @@ fn ensure_ui_placeholder() {
 /// as `(path, bytes)`. The bundle is text and shrinks to about a quarter: the binary carries the
 /// compressed bytes, and the desk sends them as they are to a browser that accepts gzip (all do).
 fn embed_ui() {
-    let dist = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../ui/dist");
+    let dist = crate_dir().join("../../ui/dist");
     let out = PathBuf::from(std::env::var("OUT_DIR").expect("OUT_DIR")).join("ui");
     let _ = std::fs::remove_dir_all(&out);
     std::fs::create_dir_all(&out).expect("create the folder of the packed UI");

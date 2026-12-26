@@ -7,7 +7,7 @@ import { aprText, breakevenText, costText, signedText } from "../src/carry.ts";
 import { journalMoney } from "../src/journal.ts";
 import { fmtDelta, fmtPrintUsd } from "../src/tape.ts";
 
-const { fmtAvgPx, fmtBps, fmtClock, fmtCompact, fmtDuration, fmtFixed, fmtMicros, fmtMs, fmtPct, fmtPx, fmtSignedBps, fmtSignedUsd, fmtSizeUsd, fmtSpan, fmtTick, fmtTickPx, fmtTime, fmtUsd, pxDecimals, rounded, sizeDecimals } = format;
+const { fmtAvgPx, fmtBps, fmtClock, fmtCompact, fmtDuration, fmtFixed, fmtMicros, fmtMs, fmtPct, fmtPx, fmtSignedBps, fmtSignedUsd, fmtSizeUsd, fmtSpan, fmtSz, fmtTick, fmtTickPx, fmtTime, fmtUsd, pxDecimals, rounded, sizeDecimals } = format;
 
 // what must never reach the screen
 const BAD = /NaN|Infinity|undefined|null|\[object|-0(\.0+)?(?![\d.])|\de[+-]?\d/;
@@ -48,6 +48,12 @@ test("an expensive market keeps its separators and its tick", () => {
   assert.equal(fmtCompact(999_999_999_999), "1000.00B");
   assert.equal(sizeDecimals(0.00017, 5), 5);
   assert.equal(sizeDecimals(1_234_567, 0), 0);
+  // a resting size too small for the column is said so: 0.000 read as a price with nothing on it
+  assert.equal(fmtSz(0.00017, 3), "<0.001");
+  assert.equal(fmtSz(0.4, 0), "<1");
+  assert.equal(fmtSz(0.0005, 3), fmtFixed(0.0005, 3) === "0.000" ? "<0.001" : "0.001");
+  assert.equal(fmtSz(0, 3), "0.000");
+  assert.equal(fmtSz(16.088, 3), "16.088");
 });
 
 test("zero is one zero: never -0.00, whatever rounds to it", () => {
@@ -55,8 +61,8 @@ test("zero is one zero: never -0.00, whatever rounds to it", () => {
   // noise below a hundredth of a cent is an unsigned zero, a money figure the rounding would zero but that is real is written with four
   // decimals, and a percent or a bps figure that rounds to zero from below is an unsigned zero
   const signed = new Map([
-    [0, ["+$0.00", "+0.00%", "+0.00 bps"]],
-    [-0, ["+$0.00", "+0.00%", "+0.00 bps"]],
+    [0, ["$0.00", "+0.00%", "+0.00 bps"]],
+    [-0, ["$0.00", "+0.00%", "+0.00 bps"]],
     [-0.0001, ["-$0.0001", "0.00%", "0.00 bps"]],
     [0.0001, ["+$0.0001", "+0.00%", "+0.00 bps"]],
     [-1e-12, ["$0.00", "0.00%", "0.00 bps"]],
@@ -77,7 +83,7 @@ test("zero is one zero: never -0.00, whatever rounds to it", () => {
     assert.equal(fmtDelta(tiny), "$0", `fmtDelta ${tiny}`);
   }
   // the journal shows four decimals under a dollar: a cent's hundredth is a number there, less is zero
-  assert.equal(journalMoney(0), "+$0.00");
+  assert.equal(journalMoney(0), "$0.00");
   assert.equal(journalMoney(-0.0001), "-$0.0001");
   assert.equal(journalMoney(-0.00001), "$0.0000", "a loss of a thousandth of a cent is an unsigned zero, never a plus");
   assert.equal(rounded(-0.004, 2), 0);
@@ -191,7 +197,7 @@ test("the cached formatter writes what toLocaleString wrote: the same digits, se
       assert.equal(fmtUsd(value, digits), (cents < 0 ? "-$" : "$") + grouped(Math.abs(cents), digits), `a dollar amount of ${value} with ${digits} decimals`);
       // cents that round to zero but are not: four decimals, so the sign is true (see "honest signs" below)
       if (digits === 2 && cents === 0 && rounded(value, 4) !== 0) assert.equal(fmtSignedUsd(value, digits), (value < 0 ? "-$" : "+$") + grouped(Math.abs(rounded(value, 4)), 4));
-      else assert.equal(fmtSignedUsd(value, digits), (cents < 0 ? "-$" : "+$") + grouped(Math.abs(cents), digits));
+      else assert.equal(fmtSignedUsd(value, digits), (cents < 0 ? "-$" : cents === 0 ? "$" : "+$") + grouped(Math.abs(cents), digits));
     }
   }
   assert.equal(fmtFixed(-0.0001, 2), "0.00", "a value that rounds to zero has no minus sign");
@@ -199,7 +205,7 @@ test("the cached formatter writes what toLocaleString wrote: the same digits, se
 
 test("the header's SESSION FEE SAVINGS: cents, but a fraction of a cent shows four decimals, so a fill that saved something never reads +$0.00", () => {
   const { fmtSavings } = format;
-  assert.equal(fmtSavings(0), "+$0.00");
+  assert.equal(fmtSavings(0), "$0.00");
   assert.equal(fmtSavings(0.0035748), "+$0.0036");
   assert.equal(fmtSavings(-0.0024), "-$0.0024");
   assert.equal(fmtSavings(0.01), "+$0.01");
@@ -207,4 +213,21 @@ test("the header's SESSION FEE SAVINGS: cents, but a fraction of a cent shows fo
   assert.equal(fmtSavings(-12.5), "-$12.50");
   assert.equal(fmtSavings(1234.5), "+$1,234.50");
   for (const odd of [null, undefined, NaN, Infinity]) assert.equal(fmtSavings(odd), "—");
+});
+
+test("a price that stands alone says its currency; in a column the head does", () => {
+  const { pxAlone, priceHead, pxInColumn, pxPlain, fmtTickPx } = format;
+  assert.equal(pxAlone(fmtTickPx(59949, 5)), "$59,949", "a perp is in dollars");
+  assert.equal(pxAlone("0.0000264", "USDC"), "$0.0000264", "so is a spot pair against USDC");
+  assert.equal(pxAlone("0.0123", "HYPE"), "0.0123 HYPE", "a pair against another token has its name after the number");
+  assert.equal(pxAlone("1.0002", "USDH"), "1.0002 USDH", "a token near a dollar is not a dollar");
+  assert.equal(pxAlone("-12.5"), "-$12.5", "the difference of a spread keeps its sign first");
+  assert.equal(pxAlone("—"), "—", "no price, no sign");
+  assert.equal(pxAlone(""), "");
+  assert.equal(priceHead("Price"), "Price, $");
+  assert.equal(priceHead("Entry", "USDC"), "Entry, $");
+  assert.equal(priceHead("Price", "HYPE"), "Price, HYPE");
+  assert.equal(pxInColumn("59,949", null), "59,949");
+  assert.equal(pxInColumn("0.0123", "HYPE"), "0.0123 HYPE", "a row that is not in the money of the head says so");
+  for (const [text, quote] of [["59,949", null], ["1,234,567.5", "USDC"], ["0.0123", "HYPE"]]) assert.equal(pxPlain(pxAlone(text, quote)), text.replace(/,/g, ""), "a field gets the bare number back");
 });

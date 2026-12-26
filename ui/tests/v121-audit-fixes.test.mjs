@@ -8,7 +8,7 @@
 //   5. HIP-3 Guard with nothing watched: the empty card fills the column to its end, the pulse's head is one row
 //   6. Setup, Feeds & MCP in the sandbox: the Perp Pulse is `Simulated`, News-to-Trade does not say the feeds are on while their switch is off
 //   7. Desk Health: the hint of `API budget` says what its figure is
-//   8. the Connect Wallet card: 40 px from the top at 720 px of height, lower on a taller screen
+//   8. the Connect wallet card: 40 px from the top at 720 px of height, lower on a taller screen
 //   9. an Anti-Snipe preset: the answer to the row's own save does not wipe a number typed while it was on its way (found by the final gate under load)
 //
 // Needs Chrome, Chromium or Edge (CHROME_PATH names another one); skipped without one.
@@ -280,18 +280,18 @@ test("Desk Health: the hint of API budget says what its figure is", { skip }, as
   const row = await desk.page.evaluate(() => document.querySelector('[data-health-row="api"]').textContent.replace(/\s+/g, " ").trim());
   // the sandbox has no address with a budget on the exchange: the figure is the count of this session's actions
   assert.match(row, /Actions sent this session/, row);
-  assert.match(row, /ACT \d/, row);
+  assert.match(row, /Act \d/, row);
   assert.doesNotMatch(row, /Used \/ cap/, "the local count is not called the address's budget");
 });
 
-// ---- 8. where the Connect Wallet card stands
+// ---- 8. where the Connect wallet card stands
 
 for (const [size, top] of [
   [[1280, 720], 40],
   [[1536, 864], 112],
   [[1920, 1080], 194],
 ]) {
-  test(`${tag(size)}: the Connect Wallet card hangs ${top} px from the top and ends above the window's edge`, { skip }, async () => {
+  test(`${tag(size)}: the Connect wallet card hangs ${top} px from the top and ends above the window's edge`, { skip }, async () => {
     await openClassic(size);
     // a first start opens no dialog (1.2.3): the card is the one the lime chip opens
     await click("[data-hdr-account][data-account-state=none]");

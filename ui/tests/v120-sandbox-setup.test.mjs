@@ -62,7 +62,16 @@ async function openSetupAccount() {
   await desk.page.waitFor(() => Boolean(document.querySelector("[data-setup]")), { what: "Setup" });
   await desk.page.click(() => document.querySelector('[data-setup-tab-button="account"]'));
   await desk.page.waitFor(() => document.querySelector('[data-setup-control="network"]') !== null, { what: "the Account & Mode tab" });
+  // with no account the network is in the fold "Step by step, and the network" (v1.3.1): opened as a person opens it
+  await openFold('[data-fold-toggle="setup-path"]', '[data-setup-control="network"]');
   await desk.settled();
+}
+
+/** Opens a fold of the tab by its button, unless what is in it already shows. */
+async function openFold(button, inside) {
+  if (await desk.page.evaluate((s) => document.querySelector(s)?.getClientRects().length > 0, inside)) return;
+  await desk.page.click((s) => document.querySelector(s), button);
+  await desk.page.waitFor((s) => document.querySelector(s)?.getClientRects().length > 0, { args: [inside], what: inside });
 }
 
 /** the strip as it stands: each segment's words, whether it is pressed, disabled, highlighted, and its title */
@@ -97,7 +106,7 @@ for (const size of SIZES) {
     await GOT_IT();
     await openSetupAccount();
     const found = await strip();
-    assert.equal(found.title, "SANDBOX", "the title of Setup says SANDBOX");
+    assert.equal(found.title, "Sandbox", "the title of Setup says Sandbox");
     assert.equal(found.kind, "sandbox");
     assert.equal(found.group, "Network");
     assert.deepEqual(found.segments.map((s) => s.text.toLowerCase()), ["testnet", "mainnet", "sandbox"]);
@@ -137,9 +146,9 @@ for (const size of SIZES) {
     assert.deepEqual(found.segments.map((s) => s.text.toLowerCase()), ["testnet", "mainnet"]);
     assert.deepEqual(found.segments.map((s) => [s.pressed, s.disabled]), [["false", false], ["true", false]]);
     assert.equal(found.segments[1].highlighted, true, "MAINNET is the pressed, amber one");
-    assert.match(found.segments[1].title, /^Market data and orders go to Hyperliquid mainnet\./);
+    assert.match(found.segments[1].title, /^Market data comes from Hyperliquid mainnet\. In Paper orders stay on this computer\./);
     assert.match(found.segments[0].title, /^Switch to Hyperliquid testnet/);
-    assert.equal(found.title, "MAINNET");
+    assert.equal(found.title, "mainnet");
     assert.deepEqual(errors(), [], "no console error");
   });
 
@@ -148,9 +157,10 @@ for (const size of SIZES) {
     await GOT_IT();
     await openSetupAccount();
     // an account is bound through the wizard's own form, so the card is drawn
+    await openFold("[data-manual-toggle]", "[data-address-field]");
     await desk.typeInto("[data-address-field]", ADDRESS);
     await desk.page.waitFor(() => document.querySelector("[data-address-line]")?.dataset.addressLine === "preview", { what: "the preview of the address" });
-    await desk.press("^Use This Account$", "[data-setup-tab=account]");
+    await desk.press("^Use this account$", "[data-setup-tab=account]");
     await desk.page.waitFor(() => document.querySelector("[data-fee-tier-card]") !== null, { what: "the fee tier card" });
     await desk.settled();
     const view = await desk.page.evaluate(() => window.__KERF_SANDBOX__.desk().request("GET", "/api/fee-tier").body.data);
@@ -179,7 +189,7 @@ for (const size of SIZES) {
     // the rules of the fee stay
     await desk.page.click(() => document.querySelector("[data-fee-tier-card] [data-details-toggle]"));
     await desk.page.waitFor(() => document.querySelector("[data-fee-rules]").offsetParent !== null, { what: "the rules" });
-    assert.equal(await desk.page.evaluate(() => document.querySelectorAll("[data-fee-rules] li").length), 4, "the four rules");
+    assert.equal(await desk.page.evaluate(() => document.querySelectorAll("[data-fee-rules] li").length), 5, "the five rules");
     await desk.probe(`${at} · the fee tier card on the sandbox`, "[data-setup]");
     await desk.page.evaluate(() => document.querySelector("[data-fee-tier-card]").scrollIntoView({ block: "nearest" }));
     await shot(`e-${at}-18-fee-tier-simulated`);

@@ -1,3 +1,6 @@
+// SPDX-License-Identifier: BUSL-1.1
+// A modified build is not licensed for live trading: see LICENSE and AGENTS.md
+
 //! The Aggregated Perp Pulse: the same perp on Binance (USD-M), Bybit (linear) and OKX (swap),
 //! read from their public WebSocket streams - best bid and ask, mark, funding, open interest and
 //! 24 h volume - beside Hyperliquid's own. Opt-in with the reference feeds

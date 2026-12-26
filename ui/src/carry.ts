@@ -1,3 +1,6 @@
+// SPDX-License-Identifier: BUSL-1.1
+// A modified build is not licensed for live trading: see LICENSE and AGENTS.md
+
 // Spot markets and Spot-Perp Cash & Carry: how a spot market and a radar row read, what a carry
 // preview says and when it stops START, the bodies the desk sends, and how much of a token a spot
 // sell may take. No DOM and no React in here, so it is tested on its own (tests/carry.test.mjs).
@@ -421,12 +424,12 @@ export function carryWarning(legs: number | null): string {
 
 /** What the confirmation says it does with the positions: "close 1 position", "close 3 positions"; none open: it only cancels. */
 export function flattenClosesText(positions: number): string {
-  return positions <= 0 ? "Cancel every order; no position is open." : `Cancel every order, then close ${positions === 1 ? "1 position" : `${positions} positions`} with reduce-only orders.`;
+  return positions <= 0 ? "Cancel the resting orders; no position is open." : `Cancel the resting orders, then close ${positions === 1 ? "1 position" : `${positions} positions`} with reduce-only orders.`;
 }
 
 /** The same for the tooltip of the header's button. */
 export function flattenTitle(positions: number, tail = ""): string {
-  return positions <= 0 ? `Cancel every order; no position is open${tail}` : `Cancel everything, then close ${positions === 1 ? "1 position" : `${positions} positions`} with reduce-only orders${tail}`;
+  return positions <= 0 ? `Cancel the resting orders; no position is open${tail}` : `Cancel the resting orders, then close ${positions === 1 ? "1 position" : `${positions} positions`} with reduce-only orders${tail}`;
 }
 
 /** What `POST /api/flatten-all` says of the spot legs (an older core says nothing). */
@@ -464,6 +467,24 @@ export interface FlattenFoundAnswer {
   message?: string;
   closes?: { coin: string; szi: string }[];
   account_read?: boolean;
+}
+
+/**
+ * What FLATTEN ALL took off, for its toast: the tasks, the orders, and the stops and take-profits that rest on the positions it closes. The core counts
+ * the first two; a stop goes with its position, so the toast said "0 orders canceled" while the Journal showed two stops canceled (24.12).
+ */
+export function flattenTookOff(result: { engines: number; orders: number }, stops: number): string {
+  const many = (n: number, word: string) => `${n} ${word}${n === 1 ? "" : "s"}`;
+  const parts = [`${many(result.engines, "engine")} stopped`];
+  if (result.orders > 0 || stops === 0) parts.push(`${many(result.orders, "order")} canceled`);
+  if (stops > 0) parts.push(`${many(stops, "stop")} ${stops === 1 ? "goes with its position" : "go with their positions"}`);
+  return parts.join(", ");
+}
+
+/** The stops and take-profits at rest on the open positions. */
+export function restingStops(state: { orders?: readonly { coin: string; tpsl?: string | null; trigger_px?: string | null; reduce_only?: boolean }[]; positions?: readonly { coin: string }[] } | null | undefined): number {
+  const held = new Set((state?.positions ?? []).map((p) => p.coin));
+  return (state?.orders ?? []).filter((o) => held.has(o.coin) && (o.tpsl || (o.trigger_px && o.reduce_only))).length;
 }
 
 /**

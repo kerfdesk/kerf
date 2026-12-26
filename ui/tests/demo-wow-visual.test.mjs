@@ -1,5 +1,4 @@
-// The public demo's "wow" start in headless Chrome (src/demo/wow.ts): a first visit with ?wow=1 (what the website's /demo does by
-// its address) opens the chart already showing the desk - Walls, the Lead-Lag Ghost Line on the simulated Binance / Coinbase quotes,
+// The sandbox's "wow" start in headless Chrome (src/demo/wow.ts): a first visit with ?wow=1 opens the chart already showing the desk - Walls, the Lead-Lag Ghost Line on the simulated Binance / Coinbase quotes,
 // Whale Bubbles and a Live R:R box - at 1280x720 and 1920x1080 with nothing cut off; the plain sandbox the other tests open stays
 // plain; and the chart keeps its frame rate at 1920x1080 with all of it on while it is dragged (the numbers are printed; the test
 // fails under 40 frames a second like the other frame-rate tests, the brief's aim is 60).

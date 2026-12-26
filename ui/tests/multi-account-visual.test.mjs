@@ -133,7 +133,7 @@ for (const [width, height] of VIEWPORTS) {
     assert.match(await clip("[data-group-readout]"), /\$500/);
     // each follower is armed in PAPER (a PAPER desk needs no agent) and shows its day
     assert.deepEqual(await page.evaluate(() => [...document.querySelectorAll("[data-follower]")].map((row) => row.querySelector("[data-ready]").dataset.ready)), ["paper", "paper"]);
-    assert.deepEqual(await page.evaluate(() => [...document.querySelectorAll("[data-follower] [data-today]")].map((cell) => cell.textContent.trim())), ["+$0.00", "+$0.00"]);
+    assert.deepEqual(await page.evaluate(() => [...document.querySelectorAll("[data-follower] [data-today]")].map((cell) => cell.textContent.trim())), ["$0.00", "$0.00"]);
     await layout("saved");
 
     // the preview of an example trade: what each follower would do and why one is cut, nothing sent
@@ -143,7 +143,8 @@ for (const [width, height] of VIEWPORTS) {
     assert.deepEqual(await page.evaluate(() => [...document.querySelectorAll("[data-preview-row]")].map((row) => [row.dataset.previewRow, row.dataset.verdict])), [[SCALPS, "sends"], [HEDGE, "cut"]]);
     const why = await clip(`[data-preview-row="${HEDGE}"] [data-preview-why]`);
     assert.match(why, /^sizing: 1\.5x of every fill \| clipped by the largest order of \$50\.00: /);
-    assert.match(why, /fee: 0\.5 bps builder fee \(its own standard tier\)$/);
+    // v1.3: a copied order is not one of KERF's own post-only orders, so it carries no builder code
+    assert.match(why, /fee: no builder fee \(its own standard tier\)$/);
     assert.equal((await sandboxRequests("/api/copy/preview")).at(-1).ok, true);
     await layout("with the preview");
 
@@ -161,6 +162,17 @@ for (const [width, height] of VIEWPORTS) {
     assert.equal(await exists('[data-copy-state="running"]'), true);
     await layout("copying");
 
+    // the button's question says as of when its list of accounts is (TASK part R, point 13): the pointer comes to the button, the group is read
+    // again, and the tooltip names that moment; the page hears KERF, so nothing beside the button calls the list old
+    const spot = await page.evaluate(() => {
+      const box = [...document.querySelectorAll("[data-multi-bar] button")].find((b) => /flatten all accounts/i.test(b.textContent)).getBoundingClientRect();
+      return { x: box.left + box.width / 2, y: box.top + box.height / 2 };
+    });
+    const reads = (await sandboxRequests("/api/copy")).filter((r) => r.path === "/api/copy").length;
+    await page.cdp("Input.dispatchMouseEvent", { type: "mouseMoved", x: spot.x, y: spot.y });
+    await page.waitFor((n) => window.__KERF_SANDBOX__.requests.filter((r) => r.path === "/api/copy").length > n, { args: [reads], what: "the group read again as the pointer comes to the button" });
+    await page.waitFor(() => /\nThe list as read from KERF at \d\d:\d\d:\d\d \S+\. KERF flattens the group as it has it when you press: the report names each account\.$/.test([...document.querySelectorAll("[data-multi-bar] button")].find((b) => /flatten all accounts/i.test(b.textContent))?.title ?? ""), { what: "the tooltip that says as of when the list is" });
+    assert.equal(await exists("[data-flatten-list-old]"), false);
     // FLATTEN ALL ACCOUNTS: the first click only arms it, the second sends
     await press("^FLATTEN ALL ACCOUNTS$", "[data-multi-bar]");
     assert.match(await clip("[data-multi-bar]"), /confirm: flatten 3 accounts\?/);

@@ -1,3 +1,6 @@
+// SPDX-License-Identifier: BUSL-1.1
+// A modified build is not licensed for live trading: see LICENSE and AGENTS.md
+
 // The order flow signals of one simulated market, a port of the core's own
 // (crates/hl-engines/src/microstructure.rs): the weighted order book imbalance, VPIN over buckets
 // of equal dollar volume, and absorption at the touch. The sandbox feeds it from its own book and

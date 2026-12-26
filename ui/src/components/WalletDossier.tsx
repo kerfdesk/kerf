@@ -1,3 +1,6 @@
+// SPDX-License-Identifier: BUSL-1.1
+// A modified build is not licensed for live trading: see LICENSE and AGENTS.md
+
 // The dossier of an account clicked in X-Ray: it opens in the place of the X-Ray list (the panel keeps its size and
 // its header) with every open position of the account on a liquidation scale - where the mark stands between the
 // liquidation price and the entry, and how far it has left - the trades of the last day and what X-Ray itself saw.
@@ -536,7 +539,7 @@ export function WalletDossier(props: { address: string; coin: string; linkPanel?
               {said.text}
             </div>
           ) : dossier && views.length > 0 ? (
-            <div className="num flex h-5 items-center gap-x-2 overflow-hidden whitespace-nowrap px-2 text-read" data-dossier-totals>
+            <div className="num flex min-h-5 flex-wrap items-center gap-x-1.5 whitespace-nowrap px-2 text-read" data-dossier-totals>
               {parts.map((part) => (
                 <span key={part.label} title={part.title}>
                   <span className="text-fg-faint">{part.label} </span>
@@ -599,7 +602,7 @@ export function WalletDossier(props: { address: string; coin: string; linkPanel?
                       <span className="w-[44px] shrink-0 truncate text-fg-dim" title={row.name}>
                       {row.name}
                     </span>
-                      <span className={cx("shrink-0", row.buy ? "text-bid" : "text-ask")}>{row.buy ? "BUY" : "SELL"}</span>
+                      <span className={cx("shrink-0", row.buy ? "text-bid" : "text-ask")}>{row.buy ? "Buy" : "Sell"}</span>
                       <span className="min-w-0 flex-1 truncate text-fg-dim">
                         {row.as} {row.intent && `· ${row.intent}`}
                       </span>

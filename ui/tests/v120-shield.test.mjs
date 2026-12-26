@@ -153,9 +153,9 @@ test("a leader line is amber for a fallback or a feed that is not live; a venue 
 // ---- 4. the rule status `dry` ----
 
 test("the rule status dry reads DRY and is amber, never the lit ARMED; paused reads PAUSED", () => {
-  assert.equal(STATUS_LABEL.dry, "DRY");
-  assert.equal(STATUS_LABEL.paused, "PAUSED");
-  assert.equal(STATUS_LABEL.armed, "ARMED");
+  assert.equal(STATUS_LABEL.dry, "Dry");
+  assert.equal(STATUS_LABEL.paused, "Paused");
+  assert.equal(STATUS_LABEL.armed, "Armed");
   assert.equal(statusTone("armed"), "lit");
   assert.equal(statusTone("dry"), "wait", "amber, like a rule that waits");
   assert.equal(statusTone("paused"), "wait");

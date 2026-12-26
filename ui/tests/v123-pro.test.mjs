@@ -165,6 +165,8 @@ async function flip(how) {
     await desk.page.click(() => document.querySelector("header [data-setup-button]"));
     await desk.page.waitFor(() => document.querySelector("[data-setup]") !== null, { what: "Setup" });
     await desk.page.click(() => document.querySelector('[data-setup-tab-button="workspace"]'));
+    // a new folder's Setup starts with the few settings of Basic: Pro is one press away, under All settings
+    if (!(await desk.exists('[data-setup-control="pro"]'))) await desk.press("^All settings$", "[data-setup]");
     await desk.page.waitFor(() => document.querySelector('[data-setup-control="pro"] [role="switch"]') !== null, { what: "the Pro switch" });
     await desk.page.click(() => document.querySelector('[data-setup-control="pro"] [role="switch"]'));
     await desk.frame();
@@ -281,7 +283,7 @@ test("off hides what is drawn, not what is said: the reference quotes go, the RE
   await flip("palette");
   const off = await drawn();
   assert.equal(off.quotes, false, "off: no quotes");
-  assert.equal(await desk.exists("[data-ref-feeds]"), true, "the REF-FEEDS badge says the desk reads other venues: it stays");
+  assert.equal(await desk.exists("[data-ref-feeds]"), true, "the REF PRICES badge says the desk reads other venues: it stays");
   // the guard's own words: Setup > Risk & Execution (Advanced) says VPIN high / VPIN pause for the Toxicity Guard
   await desk.page.click(() => document.querySelector("header [data-setup-button]"));
   await desk.page.waitFor(() => document.querySelector("[data-setup]") !== null, { what: "Setup" });
@@ -299,7 +301,8 @@ test("Setup > Workspace has the switch next to Density, in plain words, and the 
   await desk.page.click(() => document.querySelector('[data-setup-tab-button="workspace"]'));
   await desk.page.waitFor(() => document.querySelector('[data-setup-control="pro"]') !== null, { what: "the card" });
   const order = await desk.page.evaluate(() => [...document.querySelectorAll("[data-setup-control]")].map((el) => el.dataset.setupControl));
-  assert.ok(order.indexOf("pro") === order.indexOf("density") + 1, `the Pro card comes right after Density: ${order}`);
+  // 8d5ce60: Workspace in groups as its layout draws it: Density with the text size and the motion, Pro in Layout, after the panel links
+  assert.ok(order.indexOf("pro") === order.indexOf("panel-linking") + 1 && order.indexOf("density") < order.indexOf("pro"), `the Pro card in Layout: ${order}`);
   const card = await desk.page.evaluate(() => {
     const el = document.querySelector('[data-setup-control="pro"]');
     return { text: el.innerText.replace(/\s+/g, " "), checked: el.querySelector('[role="switch"]').getAttribute("aria-checked") };

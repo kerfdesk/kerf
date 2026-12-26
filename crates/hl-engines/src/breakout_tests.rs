@@ -1,3 +1,6 @@
+// SPDX-License-Identifier: BUSL-1.1
+// A modified build is not licensed for live trading: see LICENSE and AGENTS.md
+
 use super::*;
 use std::str::FromStr;
 
@@ -639,29 +642,48 @@ fn exchange_refusal_is_final() {
 
 #[test]
 fn lost_answer_never_sends_again() {
-    // IOC: nothing can rest, so its fills are waited for
+    // IOC: nothing can rest, so the exchange is asked what it filled, for as long as it takes
     let mut entry = buy_up();
     let (_, _, _, _, req_id, cloid) = placed(&confirm(&mut entry, 100.1, 2_000));
     let lost = ExecResult::transport("connection reset");
     assert!(answer(&mut entry, req_id, lost.clone(), 2_500).is_empty());
     assert_eq!(entry.state(), EntryState::Fired);
     assert_eq!(entry.claimed_cloids(), vec![cloid]);
+    assert_eq!(entry.unknown_orders(), vec![cloid]);
     assert!(entry.on_tick(4_000).is_empty());
     assert!(entry
         .on_fill(&fill(cloid, "100.1", "0.6", 3), 5_000)
         .is_empty());
-    assert!(entry.on_tick(2_500 + DOUBT_WAIT_MS).is_empty());
+    assert!(entry.on_tick(600_000).is_empty());
+    assert_eq!(entry.unknown_orders(), vec![cloid]);
+    let six = "0.6".parse().unwrap();
+    assert!(entry.on_order_final(&cloid, six, 600_100).is_empty());
+    assert!(entry.unknown_orders().is_empty());
     assert_eq!(entry.state(), EntryState::Filled);
     assert_eq!(
         entry.reason(),
         "filled 0.6 of 1 @ 100.10: the order's answer was lost on the network"
     );
 
-    // IOC, and no fill ever shows up
+    // IOC, the exchange says it filled, and its fills come after the word
     let mut entry = buy_up();
-    let (_, _, _, _, req_id, _) = placed(&confirm(&mut entry, 100.1, 2_000));
+    let (_, _, _, _, req_id, cloid) = placed(&confirm(&mut entry, 100.1, 2_000));
     answer(&mut entry, req_id, lost.clone(), 2_500);
-    assert!(entry.on_tick(2_500 + DOUBT_WAIT_MS).is_empty());
+    entry.on_order_final(&cloid, Decimal::ONE, 3_300);
+    assert_eq!(entry.state(), EntryState::Fired);
+    assert!(entry.unknown_orders().is_empty());
+    entry.on_fill(&fill(cloid, "100.1", "1", 3), 3_900);
+    assert_eq!(entry.state(), EntryState::Filled);
+
+    // IOC, and it never reached the exchange, or found nothing
+    let mut entry = buy_up();
+    let (_, _, _, _, req_id, cloid) = placed(&confirm(&mut entry, 100.1, 2_000));
+    answer(&mut entry, req_id, lost.clone(), 2_500);
+    assert!(
+        entry.on_order_open(&cloid, 3_000).is_empty(),
+        "an IOC rests nowhere"
+    );
+    entry.on_order_final(&cloid, Decimal::ZERO, 5_000);
     assert_eq!(entry.state(), EntryState::Unfilled);
     assert!(entry.reason().contains("got no answer"));
 
@@ -680,18 +702,28 @@ fn lost_answer_never_sends_again() {
         ExecResult::rejected("Order was never placed, already canceled, or filled."),
         2_900,
     );
+    // never placed, or filled: the same words, so the exchange is asked which
+    assert_eq!(entry.state(), EntryState::Closing);
+    assert_eq!(entry.unknown_orders(), vec![cloid]);
+    // it arrived after its cancel: canceled again
+    let again = entry.on_order_open(&cloid, 3_600);
+    assert!(matches!(again.as_slice(), [ExecCmd::CancelByCloid { cloid: c, .. }] if *c == cloid));
+    answer(&mut entry, again[0].req_id(), ExecResult::Canceled, 3_700);
     assert_eq!(entry.state(), EntryState::Unfilled);
 
     // a request nobody answered at all counts as lost after a while
     let mut entry = buy_up();
-    placed(&confirm(&mut entry, 100.1, 2_000));
+    let (_, _, _, _, _, cloid) = placed(&confirm(&mut entry, 100.1, 2_000));
     let fired = 2_000 + CONFIRM_MS;
     assert!(entry.on_tick(fired + ANSWER_WAIT_MS - 1).is_empty());
+    assert!(entry.unknown_orders().is_empty());
     assert!(entry.on_tick(fired + ANSWER_WAIT_MS).is_empty());
-    assert!(entry
-        .on_tick(fired + ANSWER_WAIT_MS + DOUBT_WAIT_MS)
-        .is_empty());
-    assert_eq!(entry.state(), EntryState::Unfilled);
+    assert_eq!(entry.unknown_orders(), vec![cloid]);
+    // the person's cancel while the word is awaited is the reason it gives
+    entry.cancel("canceled by hand", true, fired + ANSWER_WAIT_MS + 10);
+    assert_eq!(entry.unknown_orders(), vec![cloid]);
+    entry.on_order_final(&cloid, Decimal::ZERO, fired + ANSWER_WAIT_MS + 900);
+    assert_eq!(entry.state(), EntryState::Canceled);
 }
 
 #[test]

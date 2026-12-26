@@ -23,9 +23,12 @@ const FILES = {
   "JetBrains Mono": ["jetbrains-mono-latin-wght-normal.woff2", "jetbrains-mono-latin-ext-wght-normal.woff2"],
 };
 
-test("the four font files are woff2, each family has its Latin and Latin Extended subsets, and nothing else is in the folder but the two licences", () => {
+// the typeface of the name: one static Latin face
+const NAME = "geologica-700-sharp.woff2";
+
+test("the four font files are woff2, each family has its Latin and Latin Extended subsets, and nothing else is in the folder but the face of the name and the licences", () => {
   const names = readdirSync(FONTS).sort();
-  assert.deepEqual(names, [...Object.values(FILES).flat(), "OFL-Inter.txt", "OFL-JetBrainsMono.txt"].sort());
+  assert.deepEqual(names, [...Object.values(FILES).flat(), "OFL-Inter.txt", "OFL-JetBrainsMono.txt", NAME, "OFL-Geologica.txt"].sort());
   for (const file of Object.values(FILES).flat()) {
     const bytes = readFileSync(path.join(FONTS, file));
     assert.equal(bytes.subarray(0, 4).toString("latin1"), "wOF2", `${file} is a woff2 file`);
@@ -38,7 +41,9 @@ test("the four font files are woff2, each family has its Latin and Latin Extende
 
 test("src/fonts.css declares those files and no others, under the names of the stacks, from this origin, with the subsets' unicode ranges", () => {
   const css = read(path.join(UI, "src/fonts.css")).replace(/\/\*[\s\S]*?\*\//g, "");
-  const faces = [...css.matchAll(/@font-face\s*\{([^}]*)\}/g)].map((m) => m[1]);
+  const all = [...css.matchAll(/@font-face\s*\{([^}]*)\}/g)].map((m) => m[1]);
+  const faces = all.filter((face) => !face.includes(NAME));
+  assert.equal(all.length, 5, "and the one of the name");
   assert.equal(faces.length, 4, "four faces");
   const declared = [];
   for (const face of faces) {
@@ -95,4 +100,25 @@ test("the binary may serve them: a media type for woff2, font-src 'self', and a 
   assert.match(api, /font-src 'self'/);
   assert.ok(!/font-src[^;"]*(data:|https?:)/.test(api), "no other source for fonts");
   for (const config of ["vite.config.ts", "vite.sandbox.config.ts"]) assert.match(read(path.join(UI, config)), /assetsInlineLimit: \(file: string\) => \(file\.endsWith\("\.woff2"\) \? false : undefined\)/, `${config} never inlines a font (the policy has no data: for fonts)`);
+});
+
+test("the face of KERF's name: one small woff2 with its licence and its notice, loaded before the first render, and used only where KERF speaks for itself", () => {
+  const bytes = readFileSync(path.join(FONTS, NAME));
+  assert.equal(bytes.subarray(0, 4).toString("latin1"), "wOF2");
+  assert.ok(bytes.length < 20_000, `${bytes.length} bytes`);
+  const licence = read(path.join(FONTS, "OFL-Geologica.txt"));
+  assert.match(licence, /Copyright 2020 The Geologica Project Authors/);
+  assert.match(licence, /SIL OPEN FONT LICENSE Version 1\.1/);
+  const notices = read(path.join(PRODUCT, "THIRD_PARTY_NOTICES.md"));
+  const section = notices.slice(notices.indexOf("## Geologica"), notices.indexOf("## KERF Script"));
+  for (const said of ["Copyright 2020 The Geologica Project Authors", "https://github.com/googlefonts/geologica", NAME, "OFL-Geologica.txt"]) assert.ok(section.includes(said), said);
+  assert.match(read(path.join(UI, "src/fontsReady.ts")), /700 1em "Geologica"/, "the shared card is a canvas: it takes the face it is told at once");
+  const used = [];
+  const walk = (dir) => readdirSync(dir, { withFileTypes: true }).forEach((entry) => {
+    const file = path.join(dir, entry.name);
+    if (entry.isDirectory()) walk(file);
+    else if (/\.(tsx?|css)$/.test(entry.name) && /kerf-says|\bGeologica,/.test(read(file))) used.push(entry.name);
+  });
+  walk(path.join(UI, "src"));
+  assert.deepEqual(used.sort(), ["FirstQuestions.tsx", "StoppedScreen.tsx", "Tour.tsx", "analytics.ts", "fonts.css", "index.css"]);
 });

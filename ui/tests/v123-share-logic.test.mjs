@@ -4,7 +4,7 @@ import assert from "node:assert/strict";
 import { afterEach, test } from "node:test";
 import { maskAmounts } from "../src/diagnostics.ts";
 import { fmtPnlUsd, fmtSavings, fmtSignedUsd, fmtSizeUsd, fmtUsd, fmtUsdPublic, shortAddr } from "../src/format.ts";
-import { MASK, MASK_ADDRESS, ownLabel, cornerFromSearch, identityTerms, isAmountUnit, hideCoinSizes, hideDollars, hideIdentity, setCoinSymbols, setIdentityTerms, setShare, share, shareCell, shareFromSearch, shareQuery, toggleShare, withShareParam } from "../src/shareMode.ts";
+import { MASK, MASK_ADDRESS, ownLabel, cornerFromSearch, identityTerms, isAmountUnit, hideCoinSizes, hideDollars, hideIdentity, maskNumbers, setCoinSymbols, setIdentityTerms, setShare, share, shareCell, shareFromSearch, shareQuery, toggleShare, withShareParam } from "../src/shareMode.ts";
 import { rememberNames, symbolsOf, termsOf } from "../src/shareTerms.ts";
 import { chartLevels } from "../src/chart.ts";
 import { chasingLevels } from "../src/chartChasing.ts";
@@ -121,6 +121,14 @@ test("the terms of the account are hidden wherever they are written, in any lett
   assert.equal(hideIdentity("Trading as alice private desk now"), `Trading as ${MASK} now`);
   assert.equal(hideIdentity("Hello Alice"), `Hello ${MASK}`);
   assert.equal(hideIdentity("about abacus"), "about abacus", "two letters are no term");
+  // whole words: an account called "main" is no part of "mainnet"
+  setIdentityTerms(["main"]);
+  assert.equal(hideIdentity("LIVE · mainnet"), "LIVE · mainnet");
+  assert.equal(hideIdentity("account main, LIVE"), `account ${MASK}, LIVE`);
+  // a term that ends in a separator is found before the file that follows it
+  setIdentityTerms(["D:\\desk\\"]);
+  assert.ok(!hideIdentity("D:\\desk\\kerf.toml").includes("desk"), "the folder is hidden");
+  setIdentityTerms(["Alice Private Desk", "Alice", "ab", "C:\\Users\\jdoe\\AppData\\Roaming\\kerf"]);
   assert.equal(hideIdentity("in C:\\Users\\jdoe\\AppData\\Roaming\\kerf\\kerf.toml"), `in ${MASK}`);
   setIdentityTerms([]);
   assert.equal(hideIdentity("Hello Alice"), "Hello Alice");
@@ -150,6 +158,39 @@ test("every dollar amount is hidden: sign, grouping, fraction and unit included;
     ["a $ sign alone", "a $ sign alone"],
   ];
   for (const [input, want] of cases) assert.equal(hideDollars(input), want, input);
+});
+
+test("the dollars of a price list and of the exchange's rule are nobody's own and stay, told by their words and not by the figure", () => {
+  const stay = [
+    "The code takes 4% off Hyperliquid's fee on your first $25M.",
+    "under $25M of 14-day volume: 0.5 bps",
+    "$25M and over: 0.2 bps",
+    "0.5 bps, less from $25M of volume in 14 days",
+    "per $10,000 filled",
+    "Minimum order is $10: raise the risk or tighten the stop.",
+    "under the $10 minimum",
+    "min $10 (Hyperliquid)",
+    "$0 from KERF on your bot's own orders",
+  ];
+  for (const text of stay) {
+    assert.equal(hideDollars(text), text);
+    assert.equal(maskNumbers(text).includes("$"), true, `a tooltip: ${maskNumbers(text)}`);
+  }
+  // a rate, an age, a licence are no amounts either; the dollars beside them are
+  assert.equal(maskNumbers("Taker 4.50 bps, about $12.40"), `Taker 4.50 bps, about ${MASK}`);
+  assert.equal(maskNumbers("Last data 0.3 s ago"), "Last data 0.3 s ago");
+  assert.equal(maskNumbers("Copyright (c) 2025 TradingView, Inc., Apache License 2.0"), "Copyright (c) 2025 TradingView, Inc., Apache License 2.0");
+  assert.equal(maskNumbers("$0.42"), MASK);
+  // the same figures as somebody's money
+  for (const [text, want] of [
+    ["Equity $25M", `Equity ${MASK}`],
+    ["$10,000 free", `${MASK} free`],
+    ["min $10,500", `min ${MASK}`],
+    ["min $10K", `min ${MASK}`],
+    ["min $10.50", `min ${MASK}`],
+    ["Minimum order is $10, you have $512.20", `Minimum order is $10, you have ${MASK}`],
+  ])
+    assert.equal(hideDollars(text), want, text);
 });
 
 test("a quantity of a market's coin is a size: the number in front of a symbol is dots and the symbol stays", () => {
@@ -215,8 +256,11 @@ test("the names an answer of the core carries join the terms (the accounts route
 
 test("the symbols of the markets: the base of a perp, both coins of a spot pair, the dollars", () => {
   const symbols = symbolsOf([{ coin: "HYPE", name: "HYPE" }, { coin: "xyz:NVDA", name: "NVDA" }, { coin: "@107", name: "HYPE/USDC" }, { coin: "BTC" }]);
-  assert.deepEqual(symbols.sort(), ["BTC", "HYPE", "NVDA", "USD", "USDC", "USDH", "USDT"]);
+  assert.deepEqual(symbols.sort(), ["BTC", "HYPE", "NVDA", "USD", "USDC", "USDH", "USDT", "xyz"]);
   assert.ok(symbolsOf(null).includes("USDC"));
+  setCoinSymbols(symbols);
+  const part = maskNumbers(hideCoinSizes("xyz:NVDA: BUY filled in part, 2 xyz:NVDA of 5 xyz:NVDA. The rest was cancelled"));
+  assert.equal(part, `xyz:NVDA: BUY filled in part, ${MASK} xyz:NVDA of ${MASK} xyz:NVDA. The rest was cancelled`, "a whole size of a market of another dex");
 });
 
 test("a field of a record or an answer is hidden by its name: money and sizes are dots, ids, markets and words are not", () => {

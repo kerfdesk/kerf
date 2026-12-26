@@ -1,0 +1,21 @@
+{
+  "exchange": {
+    "name": "hyperliquid",
+    "walletAddress": "0x0000000000000000000000000000000000000001",
+    "privateKey": "0x0000000000000000000000000000000000000000000000000000000000000001",
+    "enable_ws": false,
+    "ccxt_config": {
+      "urls": {
+        "api": {
+          "public": "http://127.0.0.1:8787/hl/PASTE-THE-TOKEN",
+          "private": "http://127.0.0.1:8787/hl/PASTE-THE-TOKEN",
+          "ws": { "public": "ws://127.0.0.1:8787/hl/PASTE-THE-TOKEN/ws" }
+        }
+      },
+      "options": { "fetchMarkets": { "types": ["swap"] }, "hip3TokensByName": {}, "cachedCurrenciesById": {} },
+      "enableRateLimit": true,
+      "rateLimit": 600
+    }
+  },
+  "dry_run": false
+}

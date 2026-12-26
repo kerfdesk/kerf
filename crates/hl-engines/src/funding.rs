@@ -1,3 +1,6 @@
+// SPDX-License-Identifier: BUSL-1.1
+// A modified build is not licensed for live trading: see LICENSE and AGENTS.md
+
 //! The funding ledger: every funding payment of the account booked once, and split between the
 //! pairs that held the position it was paid on.
 //!
@@ -246,6 +249,17 @@ impl FundingLedger {
             floor_ms,
             ..FundingLedger::default()
         }
+    }
+
+    /// The same ledger once the host knows from when its payments are its own. The fills of the pairs it has heard
+    /// until then stay: a host that waits for the exchange's clock may have opened a pair meanwhile, and a ledger made
+    /// anew gave the funding of that pair to the account.
+    pub fn begin_at(&mut self, floor_ms: u64) {
+        *self = FundingLedger {
+            floor_ms,
+            legs: std::mem::take(&mut self.legs),
+            ..FundingLedger::default()
+        };
     }
 
     pub fn floor_ms(&self) -> u64 {

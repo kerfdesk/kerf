@@ -1,3 +1,6 @@
+// SPDX-License-Identifier: BUSL-1.1
+// A modified build is not licensed for live trading: see LICENSE and AGENTS.md
+
 // The order flow layers on the candle series: the open interest profile along the chart's left edge,
 // the Whale VWAP, and the markers of the absorptions at the touch. Everything is drawn from data
 // the chart's code hands in (oiProfile.ts, whale.ts and microflow.ts make it); where there is no

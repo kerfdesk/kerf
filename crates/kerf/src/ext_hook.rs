@@ -1,3 +1,6 @@
+// SPDX-License-Identifier: BUSL-1.1
+// A modified build is not licensed for live trading: see LICENSE and AGENTS.md
+
 //! Webhook bridge: `POST /api/hook/v1/signals`, the automation API's `/signals` for a sender that
 //! signs every request with a shared secret instead of holding a bearer token (an alert relay or a
 //! strategy runner on this machine).

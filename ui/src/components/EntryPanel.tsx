@@ -1,3 +1,6 @@
+// SPDX-License-Identifier: BUSL-1.1
+// A modified build is not licensed for live trading: see LICENSE and AGENTS.md
+
 // Breakout entry: a trigger that sends one capped order when the price crosses a level, and its
 // card in the list of working tasks. A local trigger rests nowhere before the cross: the desk
 // watches the mark (the book mid of a spot pair) and the order goes out only from a running desk,
@@ -8,21 +11,26 @@ import { placementOfEntry } from "../placement";
 import { PlacementBadge } from "./PlacementBadge";
 import { useEffect, useMemo, useState, useSyncExternalStore } from "react";
 import { isSpot, marketName, NOT_ON_SPOT, spotAvailable, spotPctSize, spotSellProblem, spotTokens, type SpotFree } from "../carry";
-import { CONFIRM_MS, CONFIRM_READINGS, DEFAULT_CAP_BPS, DEFAULT_ENTRY_FORM, DEFAULT_REST_S, EXCHANGE_TRIGGER_NOTICE, crossOf, directionText, entryArmedText, entryBlocked, entryChip, entryHint, entryProblems, entryRequest, entrySummary, isExchangeEntry, isNatural, isOpenEntry, levelAt, levelOf, orderText, triggerName, triggerOf, type Cross, type EntryForm as Form } from "../entry";
+import { CONFIRM_MS, CONFIRM_READINGS, DEFAULT_CAP_BPS, DEFAULT_ENTRY_FORM, DEFAULT_REST_S, EXCHANGE_TRIGGER_NOTICE, crossOf, directionText, entryArmedText, entryBlocked, entryChip, entryHint, entryProblems, entryRequest, stopDraftOf, entrySummary, isExchangeEntry, isNatural, isOpenEntry, levelAt, levelOf, orderText, triggerName, triggerOf, type Cross, type EntryForm as Form } from "../entry";
 import { explain } from "../errors";
-import { cx, fmtDuration, fmtPct, fmtSizeUsd, fmtSpan, fmtTickPx, fmtUsd } from "../format";
+import { cx, fmtDuration, fmtPct, fmtSizeUsd, fmtSpan, fmtTickPx, fmtUsd, pxText } from "../format";
 import { breakevenPreview, breakevenWhen, protectConfig, protectLabel } from "../protect";
-import { post, useStore } from "../store";
+import { formLike, isText, stopChecks } from "../formLike";
+import { keepForm } from "../kept";
+import { onSizesAnew, post, useStore } from "../store";
 import { useSubmitLock } from "../tiltStore";
 import { toast } from "../toast";
 import type { EntryPreview, EntrySnapshot, EntryState, EntryTrigger, Market } from "../types";
 import { AutoBeFields } from "./ProtectFields";
 import { SizePct } from "./sizing";
+import { stopProblem } from "../stopDraft";
+import { draftServed } from "../stopServed";
 import { ExchangeStopFields, StopBadge, stopConfig, stopSummary } from "./stops";
 import { ActionButton, Disclosure, ErrorLine, EventFeed, Field, FoldedNotes, NumberInput, PriceInput, Segmented, SizingSwitch, Toggle } from "./ui";
 import { TicketAction } from "./ticket/TicketAction";
 import { capFirst } from "./ticket/rules";
 import { SideSwitch } from "./ticket/TicketControls";
+import { sizeServed, useOwnWay, useTicketUsd } from "./ticket/ticketSize";
 import { foldedNotes, useCardOpen } from "../taskCards";
 
 // The form lives here, not in the component: it is kept while another tab is shown.
@@ -34,6 +42,29 @@ function setForm(patch: Partial<Form>) {
   // at once, so a typed character is in the field within the same event
   listeners.forEach((listener) => listener());
 }
+
+// after a reload of the tab the form is the one that was there: its level and its stop say which market they are of
+keepForm<Form>("form.entry", {
+  get: () => form,
+  put: setForm,
+  subscribe: (listener) => listeners.add(listener),
+  valid: formLike(DEFAULT_ENTRY_FORM, {
+    cross: [null, "up", "down"],
+    sizing: ["usd", "risk"],
+    trigger: ["local", "exchange"],
+    style: ["ioc", "limit"],
+    stopFor: isText,
+    ...stopChecks(),
+    "protect.mode": ["auto_be", "trail"],
+    "protect.triggerUnit": ["pct", "bps"],
+    "protect.start": ["now", "pct", "px"],
+    "protect.unit": ["pct", "bps", "usd"],
+  }),
+  first: () => ({ ...DEFAULT_ENTRY_FORM, stopFor: "" }),
+});
+
+// the desk went to another mode or account: the sizes typed for the one before are gone
+onSizesAnew(() => setForm({ sizing: DEFAULT_ENTRY_FORM.sizing, usd: DEFAULT_ENTRY_FORM.usd, risk: DEFAULT_ENTRY_FORM.risk }));
 
 function useForm(): Form {
   return useSyncExternalStore(
@@ -97,10 +128,10 @@ function PreviewBox(props: { preview: { data: EntryPreview | null; error: string
   }
   const order = props.trigger === "exchange" ? "market" : props.style === "ioc" ? "IOC" : "limit";
   return (
-    <div data-entry-preview="fresh" className="num min-h-[58px] space-y-0.5 rounded-ctl border border-ink-600 bg-ink-800 px-2 py-1.5 text-read text-fg-dim" title="The core's numbers for this entry right now. The order is priced from the level, never from the price of the moment.">
+    <div data-entry-preview="fresh" className="num min-h-[58px] space-y-0.5 rounded-ctl border border-ink-600 bg-ink-800 px-2 py-1.5 text-read text-fg-dim" title="KERF's numbers for this entry right now. The order is priced from the level, never from the price of the moment.">
       <div className="flex items-baseline justify-between gap-2">
         <span className="whitespace-nowrap">
-          {order} {p.is_buy ? "≤" : "≥"} <span className="text-fg">{p.limit_px}</span>
+          {order} {p.is_buy ? "≤" : "≥"} <span className="text-fg">{pxText(p.limit_px)}</span>
         </span>
         <span className="whitespace-nowrap font-semibold text-fg">
           {p.size} {props.token} <span className="font-normal text-fg-dim">({fmtSizeUsd(p.notional_usd)})</span>
@@ -118,7 +149,7 @@ function PreviewBox(props: { preview: { data: EntryPreview | null; error: string
       </div>
       <div className="text-fg-faint">
         {props.trigger === "exchange"
-          ? `Hyperliquid fires it on its ${p.trigger}: no confirming readings, the order is capped at ${p.limit_px}`
+          ? `Hyperliquid fires it on its ${p.trigger}: no confirming readings, the order is capped at ${pxText(p.limit_px)}`
           : `fires on the ${p.trigger} after ${p.confirm_readings} readings beyond the level, ${p.confirm_ms} ms apart or more`}
       </div>
     </div>
@@ -127,7 +158,9 @@ function PreviewBox(props: { preview: { data: EntryPreview | null; error: string
 
 export function EntryForm(props: { coin: string; market: Market | undefined; paper: boolean }) {
   const { coin, market } = props;
-  const f = useForm();
+  const own = useForm();
+  const [usd, setUsd] = useTicketUsd(own.usd, (value) => setForm({ usd: value }));
+  const f = { ...own, usd };
   const spot = isSpot(market);
   const szd = market?.sz_decimals ?? 2;
   const pxMax = market?.px_max_decimals;
@@ -149,18 +182,22 @@ export function EntryForm(props: { coin: string; market: Market | undefined; pap
   const onExchange = trigger === "exchange";
   // a hard Tilt Guard lock holds new entries (a spot sell only takes tokens off): the button says so
   const submitLock = useSubmitLock({ coin, isBuy: f.isBuy, spot });
-  const stop = spot ? null : stopConfig(f.stopDraft);
+  const stop = spot ? null : stopConfig(stopDraftOf(f, coin));
   const context = { coin, spot, price, stop };
   const problems = entryProblems(f, context);
   const body = entryRequest(f, context);
   const preview = useEntryPreview(body);
+  const worth = f.sizing === "risk" ? (preview.data?.notional_usd ?? 0) : Number(f.usd) || 0;
+  useOwnWay("entry", f.sizing === "risk" ? { usd: worth, risk: true, toDollars: () => setForm({ sizing: "usd" }) } : null);
   // no spot shorts: a sell takes at most the free balance of the token
   const sellProblem = spot && !f.isBuy && f.sizing === "usd" ? spotSellProblem(Number(f.usd), Number(level) || price, free) : null;
-  const blocked = entryBlocked(f, context) ?? (sellProblem && `Size: ${sellProblem}.`);
+  const blocked = entryBlocked(f, context) ?? (sellProblem ? `Size: ${sellProblem}.` : spot ? null : stopProblem(stopDraftOf(f, coin), f.isBuy, Number(level) || null));
   const watched = triggerName(spot);
 
   async function arm() {
     const started = await post<EntryPreview & { id: number }>("/api/entry/start", body);
+    setForm({ stopDraft: draftServed(stopDraftOf(f, coin)), stopFor: coin });
+    sizeServed();
     toast(entryArmedText(started, name, f.style), "ok");
   }
 
@@ -183,7 +220,7 @@ export function EntryForm(props: { coin: string; market: Market | undefined; pap
         sell={spot ? { label: "Sell", title: "Sell the token for USDC: at most its free balance (no shorts on spot)." } : { label: "Sell / Short", title: "The cross sells: opens or adds to a short." }}
       />
       <Field label="Trigger level" hint={price ? `${watched} ${fmtTickPx(price, szd, pxMax)}` : undefined} error={level.trim() === "" ? null : problems.level} title={`The ${watched} has to cross this price ${cross} for the entry to fire`}>
-        <PriceInput id="entry-level" label="Breakout level" value={level} onChange={setLevel} placeholder={price ? `${cross === "up" ? "above" : "below"} ${fmtTickPx(price, szd, pxMax)}` : "price"} suffix="px" />
+        <PriceInput id="entry-level" coin={coin} label="Breakout level" value={level} onChange={setLevel} placeholder={price ? `${cross === "up" ? "above" : "below"} ${fmtTickPx(price, szd, pxMax)}` : "price"} suffix="px" />
       </Field>
       {/* the steps go under the label when a wide font leaves them no room on its line */}
       <div className="flex flex-wrap items-center justify-between gap-x-2 gap-y-1">
@@ -224,22 +261,22 @@ export function EntryForm(props: { coin: string; market: Market | undefined; pap
       </div>
       {f.sizing === "usd" ? (
         <>
-          <Field label="Size" hint="USD at the level" error={problems.size ?? sellProblem} title="The size in dollars at the level, rounded down to the lot by the core when the entry is armed">
-            <NumberInput value={f.usd} onChange={(usd) => setForm({ usd })} suffix="USD" invalid={!!(problems.size ?? sellProblem)} />
+          <Field label="Size" hint="USD at the level" error={problems.size ?? sellProblem} title="The size in dollars at the level, rounded down to the lot when the entry is armed">
+            <NumberInput value={f.usd} onChange={setUsd} suffix="USD" invalid={!!(problems.size ?? sellProblem)} />
           </Field>
           <SizePct
             coin={coin}
-            onUsd={(value) => setForm({ usd: String(value) })}
+            onUsd={(value) => setUsd(String(value))}
             local={spot ? (pct) => spotPctSize(pct, f.isBuy, usdcFree, free, price) : undefined}
             title={spot ? "Size from the spot wallet: the USDC free for a buy, the token's free balance for a sell" : undefined}
           />
         </>
       ) : (
-        <Field label="Max risk" hint="Loss at the exchange stop, fees included" error={problems.size} title="The core sizes the entry so that a fill at the capped price, stopped out at the exchange stop, loses at most this much">
+        <Field label="Max risk" hint="Loss at the exchange stop, fees included" error={problems.size} title="KERF sizes the entry so that a fill at the capped price, stopped out at the exchange stop, loses at most this much">
           <NumberInput value={f.risk} onChange={(risk) => setForm({ risk })} suffix="$" invalid={!!problems.size} />
         </Field>
       )}
-      <ExchangeStopFields draft={f.stopDraft} onChange={(stopDraft) => setForm({ stopDraft })} isBuy={f.isBuy} blocked={spot ? NOT_ON_SPOT : undefined} />
+      <ExchangeStopFields draft={stopDraftOf(f, coin)} onChange={(stopDraft) => setForm({ stopDraft, stopFor: coin })} isBuy={f.isBuy} blocked={spot ? NOT_ON_SPOT : undefined} />
       <Disclosure
         id="entry-order"
         title="Order, expiry and protection"
@@ -297,7 +334,7 @@ export function EntryForm(props: { coin: string; market: Market | undefined; pap
                 <AutoBeFields draft={f.protect} onChange={(patch) => setForm({ protect: { ...f.protect, ...patch } })} noTakeProfit={stop !== null && !stop.tp_pct && !stop.tp_px && !stop.tp_ladder?.length} />
                 {!problems.protect && (
                   <div className="num text-read text-fg-dim" data-protect-preview>
-                    {breakevenPreview(f.protect, { entry: null, isLong: f.isBuy, feeBps: market ? market.taker_bps + market.builder_bps : null, szDecimals: szd, pxMaxDecimals: pxMax })} {breakevenWhen(f.protect)}
+                    {breakevenPreview(f.protect, { entry: null, isLong: f.isBuy, feeBps: market ? market.taker_bps : null, szDecimals: szd, pxMaxDecimals: pxMax })} {breakevenWhen(f.protect)}
                   </div>
                 )}
               </>
@@ -322,6 +359,8 @@ export function EntryForm(props: { coin: string; market: Market | undefined; pap
       <TicketAction
         side={f.isBuy ? "buy" : "sell"}
         paper={props.paper}
+        fees={{ coin, usd: preview.data?.notional_usd ?? null, method: "taker" }}
+        form={body}
         inlineError
         keepNote
         locked={submitLock !== null}
@@ -331,7 +370,7 @@ export function EntryForm(props: { coin: string; market: Market | undefined; pap
         before={`${onExchange ? "Exchange trigger, fires with the desk closed; its stop is attached only while this desk runs" : "Local trigger, fires only while this desk runs"}${stop ? ` · Exchange stop: ${stopSummary(f.stopDraft)}` : ""} · `}
         onClick={arm}
       >
-        {submitLock ? submitLock.label : `Arm breakout · ${f.isBuy ? "Buy" : "Sell"} ${name}`}
+        {submitLock ? submitLock.label : `Arm breakout · ${f.isBuy ? "Buy" : "Sell"}${worth > 0 ? ` ${fmtSizeUsd(worth)}` : ""} ${name}`}
       </TicketAction>
     </div>
   );
@@ -387,8 +426,8 @@ export function EntryCard(props: { entry: EntrySnapshot; paper: boolean; now: nu
         <span className="num whitespace-nowrap text-value font-semibold text-fg-strong" title={entry.name !== entry.coin ? entry.coin : undefined}>
           {entry.name}
         </span>
-        <span className="num whitespace-nowrap text-read text-fg" title={`the ${entry.trigger} has to cross ${entry.level} ${entry.cross}`}>
-          {entry.cross === "up" ? "▲" : "▼"} {entry.level}
+        <span className="num whitespace-nowrap text-read text-fg" title={`the ${entry.trigger} has to cross ${pxText(entry.level)} ${entry.cross}`}>
+          {entry.cross === "up" ? "▲" : "▼"} {pxText(entry.level)}
         </span>
         <span className={cx("chip min-w-[76px] justify-center whitespace-nowrap", STATE_TONE[entry.state])} title={entry.reason || hint || undefined}>
           {(entry.state === "waiting" || entry.state === "armed") && !entry.held && <span className="pulse h-1.5 w-1.5 rounded-full bg-fg" />}
@@ -420,11 +459,11 @@ export function EntryCard(props: { entry: EntrySnapshot; paper: boolean; now: nu
         <div className="task-grid grid grid-cols-[minmax(0,5fr)_minmax(0,6fr)] gap-3 p-3">
           <div className="space-y-2">
             <div className="num text-read text-fg" title={entrySummary(entry)}>
-              {entry.is_buy ? "BUY" : "SELL"} {entry.total_sz} when the {entry.trigger} crosses {entry.cross} {entry.level}
+              {entry.is_buy ? "BUY" : "SELL"} {entry.total_sz} when the {entry.trigger} crosses {entry.cross} {pxText(entry.level)}
             </div>
             <div className="num grid grid-cols-2 gap-x-3 gap-y-0.5 text-read text-fg-dim">
               <span className="truncate" title={orderText(entry)}>
-                order <span className="text-fg">{exchange ? "market" : entry.style === "ioc" ? "IOC" : "limit"}</span> {entry.is_buy ? "≤" : "≥"} <span className="text-fg">{entry.limit_px}</span> · {entry.cap_bps} bps
+                order <span className="text-fg">{exchange ? "market" : entry.style === "ioc" ? "IOC" : "limit"}</span> {entry.is_buy ? "≤" : "≥"} <span className="text-fg">{pxText(entry.limit_px)}</span> · {entry.cap_bps} bps
               </span>
               <span>
                 {entry.trigger} <span className="text-fg">{fmtTickPx(entry.last_px, szd, pxMax)}</span>
@@ -437,7 +476,7 @@ export function EntryCard(props: { entry: EntrySnapshot; paper: boolean; now: nu
                 {entry.avg_px && (
                   <>
                     {" "}
-                    @ <span className="text-fg">{entry.avg_px}</span>
+                    @ <span className="text-fg">{pxText(entry.avg_px)}</span>
                   </>
                 )}
               </span>

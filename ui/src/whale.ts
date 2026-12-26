@@ -1,3 +1,6 @@
+// SPDX-License-Identifier: BUSL-1.1
+// A modified build is not licensed for live trading: see LICENSE and AGENTS.md
+
 // Whale prints: the tape's minimum-size filter and the chart's Whale VWAP, which are one setting (the
 // size from which a print counts as a large one). The VWAP is the volume-weighted average price of
 // the desk's recorded prints at or above that size, from the start of the UTC day or the first
@@ -115,7 +118,7 @@ export function whaleVwap(trades: readonly Print[], threshold: number, anchor: n
 
 /** The line of the legend after the words: "64.12 · 38 prints"; what the recording gave when it gave nothing. */
 export function whaleValueText(vwap: WhaleVwap | null, pxText: (px: number) => string): string {
-  if (!vwap) return "reading the recording...";
+  if (!vwap) return "reading the recording…";
   if (vwap.prints === 0) return "none recorded in this range";
   return `${pxText(vwap.vwap as number)} · ${vwap.prints} print${vwap.prints === 1 ? "" : "s"}`;
 }

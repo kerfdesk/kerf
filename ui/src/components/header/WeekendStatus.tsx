@@ -1,4 +1,7 @@
-// The weekend countdown of the HIP-3 Guard (`WEEKEND STRICT in 3h 12m` / `WEEKEND STRICT - ends in 41m`), there only while the mode is AUTO. It is a chip of
+// SPDX-License-Identifier: BUSL-1.1
+// A modified build is not licensed for live trading: see LICENSE and AGENTS.md
+
+// The weekend countdown of the HIP-3 Guard (`Weekend strict in 3h 12m` / `Weekend strict - ends in 41m`), there only while the mode is AUTO. It is a chip of
 // the bar like the others: the first of them, so a bar short of room drops every other chip before it (headerFit.ts), and its row in Desk Health says the same.
 // A click opens the Guard tab. The same words as the old readout in two lines, a label over the time.
 
@@ -21,7 +24,7 @@ export function WeekendStatus() {
       onClick={() => setTab("guard")}
     >
       <div className="label whitespace-nowrap">Weekend strict</div>
-      <div className="num whitespace-nowrap text-read text-fg">{text.replace(/^WEEKEND STRICT( - )?/, "")}</div>
+      <div className="num whitespace-nowrap text-read text-fg">{text.replace(/^Weekend strict( - )?/, "")}</div>
     </button>
   );
 }

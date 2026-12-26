@@ -1,3 +1,6 @@
+// SPDX-License-Identifier: BUSL-1.1
+// A modified build is not licensed for live trading: see LICENSE and AGENTS.md
+
 //! A master's sub-accounts against the mock exchange over real sockets: the list with each one's
 //! balance (the ones the exchange lists whole, the ones read one by one in parallel, the one that
 //! cannot be read, which is null and never fails the list), and a master with none.

@@ -1,12 +1,16 @@
+// SPDX-License-Identifier: BUSL-1.1
+// A modified build is not licensed for live trading: see LICENSE and AGENTS.md
+
 // What the top bar and the order book card say about the desks, the strategies and the reference feeds: chips that stand in the bar only while
 // there is something to say (Desk Health lists the same things as rows). The recorder has its row there too and comes into the bar only when
 // it needs attention (header/health.ts).
 
 import { nameOf } from "../carry";
 import { backgroundLive, deskCount, desksChip } from "../desks";
+import { currentDesk } from "../deskShell";
 import { cx } from "../format";
 import { setLabs } from "../labs";
-import { setBottomTab } from "../prefs";
+import { openBottomTab } from "../openPanel";
 import { quoteLine, REF_BADGE, REF_BADGE_REST, REF_BADGE_SHORT, REF_BADGE_TITLE, referenceOn } from "../recording";
 import { strategiesChip } from "../scriptStrategy";
 import { sideCell, strategiesCell, useStrategyFeed } from "../scriptStore";
@@ -31,10 +35,10 @@ export function DesksChip() {
       data-chip
       data-desks-chip
       data-live={live ? "1" : "0"}
-      onClick={() => setBottomTab("desks")}
+      onClick={() => openBottomTab("desks")}
     >
       {live && <span className="h-1.5 w-1.5 rounded-full bg-amber" />}
-      {count} DESKS
+      {count} Desks
     </button>
   );
 }
@@ -46,7 +50,7 @@ export function ReferenceBadge() {
   return (
     <div className={cx("chip chip-act shrink-0 cursor-default whitespace-nowrap", CHIP_TONE.info)} title={REF_BADGE_TITLE} data-chip data-ref-feeds aria-label={REF_BADGE}>
       <span className="fit-long-1">{REF_BADGE_SHORT}</span>
-      <span className="fit-short-1">REF ON</span>
+      <span className="fit-short-1">Ref on</span>
       <span className="hdr-to-1600 fit-gone-1">{REF_BADGE_REST}</span>
     </div>
   );
@@ -116,14 +120,14 @@ export function StrategiesChip() {
       data-live={chip.tone === "live" ? "1" : "0"}
       onClick={() => {
         // the strategies are KERF Script's: a strategy that runs while the Labs switch is off brings the module back with this click
-        setLabs(true);
+        if (currentDesk().shell !== "modes") setLabs(true);
         sideCell.set("strategies");
-        setBottomTab("scripts");
+        openBottomTab("scripts");
       }}
     >
       <span className={cx("pulse h-1.5 w-1.5 rounded-full", chip.tone === "live" ? "bg-amber" : "bg-fg-dim")} />
       <span className="fit-long-1">{chip.label}</span>
-      <span className="fit-short-1">{chip.label.replace(/ STRATEG(Y|IES)$/, " STRAT")}</span>
+      <span className="fit-short-1">{chip.label.replace(/ strateg(y|ies)$/i, " strat")}</span>
     </button>
   );
 }

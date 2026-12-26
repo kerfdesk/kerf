@@ -1,3 +1,6 @@
+// SPDX-License-Identifier: BUSL-1.1
+// A modified build is not licensed for live trading: see LICENSE and AGENTS.md
+
 // The one confirm of "Top traders": it names the host the desk will contact (stats-data.hyperliquid.xyz), says that the file is Hyperliquid's own but not part of
 // their documented API, what is sent (a plain GET, nothing about the person), what it costs (40 request weight a minute out of 1,200) and that it can be switched
 // off at any time. Opened from the Top view of X-Ray, from Setup, Feeds & MCP and from the chart's Top button. Nothing is requested before the person presses

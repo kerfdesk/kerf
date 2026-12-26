@@ -1,3 +1,6 @@
+// SPDX-License-Identifier: BUSL-1.1
+// A modified build is not licensed for live trading: see LICENSE and AGENTS.md
+
 // The Execution Leak Audit (TCA) in the ANALYTICS tab: what the core's answer (`GET /api/analytics/tca`)
 // becomes on screen - the one sentence that names the main leak, four cards with their rows, the bars
 // that compare the costs on one scale, and the plain words that explain each number. No DOM and no React
@@ -12,7 +15,7 @@
 // with its extension, so node --test loads this module as it is
 import { rangeTitle, toneOf, type Tone } from "./analytics.ts";
 import { fmtFixed, fmtSavings, fmtSignedUsd, fmtUsd, rounded } from "./format.ts";
-import { JOURNAL_RANGES } from "./journal.ts";
+import { JOURNAL_RANGES, dayStart } from "./journal.ts";
 import type { JournalRange } from "./types";
 
 /** The costs the audit can name as the main leak. */
@@ -79,8 +82,8 @@ export interface TcaView {
   main_leak: TcaLeak;
 }
 
-export function tcaUrl(range: JournalRange): string {
-  return `/api/analytics/tca?range=${range}`;
+export function tcaUrl(range: JournalRange, startH?: number): string {
+  return `/api/analytics/tca?range=${range}${dayStart(range, startH)}`;
 }
 
 // reading the answer
@@ -154,7 +157,7 @@ export function readTca(raw: unknown): TcaView | null {
 
 // the range
 
-const RANGE_PHRASE: Record<JournalRange, string> = { session: "this session", "7d": "in the last 7 days", "30d": "in the last 30 days", all: "over all recorded fills" };
+const RANGE_PHRASE: Record<JournalRange, string> = { session: "this session", today: "today", "7d": "in the last 7 days", "30d": "in the last 30 days", all: "over all recorded fills" };
 
 /** "this session", "in the last 7 days": how a sentence says which range it is about. */
 export function rangePhrase(range: JournalRange): string {
@@ -204,7 +207,7 @@ export function feeSavingsText(value: number | null | undefined): string {
   return fmtSavings(value);
 }
 
-const SCOPE_TAG: Record<JournalRange, string> = { session: "session", "7d": "7 days", "30d": "30 days", all: "all time" };
+const SCOPE_TAG: Record<JournalRange, string> = { session: "session", today: "today", "7d": "7 days", "30d": "30 days", all: "all time" };
 
 /** The period a figure is about, in a word or two for the tag beside its label. */
 export function scopeTag(range: JournalRange): string {
@@ -373,7 +376,7 @@ function infoRow(id: string, label: string, value: string, tone: Tone, missing: 
 function makerSavedRow(view: TcaView): TcaRow {
   const { fees, range } = view;
   const value = fees.maker_saved_usd;
-  const rule = "What every maker fill would have cost at the exchange's taker rate on its market, minus what it paid the exchange, whatever order made it (Smart Maker, 1-click limit, Ladder, Iceberg, breakout entry, TWAP slice, pair leg, router, a resting limit). KERF's own fee is the same either way and is left out.";
+  const rule = "What every maker fill would have cost at the exchange's taker rate on its market, minus all it paid, KERF's fee included, whatever order made it (Smart Maker, 1-click limit, Ladder, Iceberg, breakout entry, TWAP slice, pair leg, router, a resting limit). A taker order carries no KERF fee.";
   const where = range === "session" ? "This session: the same number as Fee savings in Desk Health." : `The journal's maker fills ${rangePhrase(range)}, not the session: Fee savings in Desk Health counts this session only.`;
   const row = infoRow("maker_saved", "Saved by maker fills", feeSavingsText(value), toneOf(value), value === null, `${rule}\n${where}`);
   row.scope = scopeTag(range);
@@ -428,7 +431,7 @@ export function tcaCards(view: TcaView, tier: TcaTier | null = null): TcaCard[] 
           signedMoney(fees.vip_saved_usd),
           toneOf(fees.vip_saved_usd),
           fees.vip_saved_usd === null,
-          "KERF's fee at the Standard tier, minus the fee that was charged: the discount of your VIP tier, and the closes that carry no KERF fee (FLATTEN ALL and the other emergency closes).",
+          "KERF's fee at the Standard tier, minus the fee that was charged: the discount of your VIP tier, on the fills whose order carries KERF's code.",
         ),
       ],
       caption: feeCaption,
@@ -492,7 +495,7 @@ export interface TcaNote {
 /** How each number is computed, for the details under the cards. */
 export const TCA_NOTES: TcaNote[] = [
   { title: "Reading the colours", text: "Every number is profit and loss: a minus in red is money lost, a plus in green is money gained. The bars share one scale, so the longest bar is the biggest cost." },
-  { title: "Fees", text: "Fees paid add the exchange fee and KERF's builder fee of every fill. Saved by maker fills is what every maker fill (whatever order made it) would have cost at the exchange's taker rate, minus what it paid the exchange; KERF's fee is the same either way and is left out. For this session it is the very figure of Fee savings in Desk Health; any other period is labelled with its own. KERF fee saved is KERF's fee at the Standard tier minus the fee charged: the discount of a VIP tier, and the emergency closes (FLATTEN ALL and the like), which carry no KERF fee." },
+  { title: "Fees", text: "Fees paid add the exchange fee of every fill and KERF's fee where a fill carries one: the resting parts of Passive TWAP and a bot's Smart Maker (your own Smart Maker, Scaled Ladder, Iceberg, pairs, a manual order, a taker order and a stop pay no KERF fee). Saved by maker fills is what every maker fill (whatever order made it) would have cost at the exchange's taker rate, minus all it paid, KERF's fee included. For this session it is the very figure of Fee savings in Desk Health; any other period is labelled with its own. KERF fee saved is KERF's fee at the Standard tier minus the fee charged, on the fills that carry it: the discount of a VIP tier." },
   { title: "Adverse selection", text: "After a maker fill the mid price is read again 5 and 30 seconds later. If it moved against the fill (you bought and the price fell), that move times the size is the cost. Only fills whose later price is known are counted; the basis points are over their volume." },
   { title: "Funding", text: "Funding received minus funding paid in the range, in dollars and in basis points of the traded volume." },
   { title: "Slippage", text: "For a taker fill: its price against the mid at the moment the order was sent, times the size. Positive when it paid more than the mid." },

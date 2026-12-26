@@ -187,8 +187,8 @@ const bounds = (selector) =>
     return { left: r.left, top: r.top, right: r.right, bottom: r.bottom, width: r.width, height: r.height };
   }, selector);
 
-const BID = "rgb(16, 185, 129)";
-const ASK = "rgb(239, 68, 68)";
+const BID = "rgb(33, 195, 146)";
+const ASK = "rgb(236, 97, 107)";
 
 /** The larger window of the analytics, probed alone (it covers the desk). */
 async function openLarge() {

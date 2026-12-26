@@ -91,6 +91,7 @@ test("Preview changes this page and writes nothing; the bar says whose theme it 
 test("Apply is a click: the theme becomes the desk's, a line says so, and one click takes it back", async () => {
   if (skip) return;
   const before = await accent();
+  await page.waitFor(() => document.querySelector("[data-look-apply]:not([disabled])") !== null, { what: "the card, read" });
   await click("[data-look-preview]");
   await page.waitFor(() => document.querySelector("[data-look-preview-bar]") !== null, { what: "the preview bar" });
   await click("[data-look-bar-apply]");
@@ -110,10 +111,23 @@ test("Apply is a click: the theme becomes the desk's, a line says so, and one cl
 test("Reject changes nothing, and a hostile proposal makes none", async () => {
   if (skip) return;
   await propose("theme", { theme: theme("Another") }, "second-agent");
-  await page.waitFor(() => document.querySelector("[data-look-card]") !== null, { what: "the card" });
+  // one of a kind waits, whatever the agents call themselves: the second look is a layout
+  await propose("layout", { layout: { v: 1, tab: "smart" }, name: "Third" }, "third-agent");
+  await page.waitFor(() => document.querySelectorAll("[data-look-card]").length >= 1 && document.querySelector("[data-look-reject]:not([disabled])") !== null, { what: "the card, read" });
+  const rejects = () => page.evaluate(() => window.__KERF_SANDBOX__.requests.filter((r) => r.path.endsWith("/reject")).length);
+  const sent = await rejects();
   await click("[data-look-reject]");
+  await page.waitFor((n) => window.__KERF_SANDBOX__.requests.filter((r) => r.path.endsWith("/reject")).length === n, { args: [sent + 1], what: "the reject sent" });
+  await desk.run(1);
+  // the look that takes the rejected one's place has not been read: the press aimed at the one before it does nothing (the screen audit of 1.3.0, U-7)
+  await page.waitFor(() => /Third/.test(document.querySelector("[data-look-card]")?.textContent ?? ""), { what: "the next look" });
+  await click("[data-look-reject]");
+  assert.equal(await rejects(), sent + 1, "a press on a look that has just come up is not for it");
+  await page.waitFor(() => document.querySelector("[data-look-reject]:not([disabled])") !== null, { what: "the next look, read" });
+  await click("[data-look-reject]");
+  await page.waitFor(() => document.querySelector("[data-look-card]") === null, { what: "both gone" });
   await page.waitFor(() => document.querySelector("[data-look-result='rejected']") !== null, { what: "the rejected line" });
-  assert.match(await desk.text("[data-look-result='rejected']"), /^Theme "Another" rejected/);
+  assert.match(await desk.text("[data-look-result='rejected']"), /^(Theme "Another"|Layout "Third") rejected/);
   for (const [args, word] of [
     [{ theme: { name: "<script>alert(1)</script>" } }, "bad_look: name is plain words"],
     [{ theme: { colors: { bid: "nope" } } }, "theme_invalid: colors.bid"],
@@ -133,8 +147,10 @@ test("a layout proposal lists what the page's import takes, is saved as a new la
   assert.equal(await desk.text("[data-look-panels]"), "no panels: the classic page");
   const taken = await page.evaluate(() => window.__KERF_SANDBOX__.desk().request("POST", "/api/layouts/save", { name: "test-agent: Beside", layout: { v: 1, tab: "radar" } }).body.ok);
   assert.equal(taken, true, "a layout of the person's own, with the very name the proposal would take");
+  await page.waitFor(() => document.querySelector("[data-look-apply]:not([disabled])") !== null, { what: "the card, read" });
   await click("[data-look-apply]");
-  await page.waitFor(() => document.querySelector("[data-look-result='applied']") !== null, { what: "the saved line" });
+  // the line of the theme before it may still stand: wait for the layout's own
+  await page.waitFor(() => /^Layout/.test(document.querySelector("[data-look-result='applied']")?.textContent ?? ""), { what: "the saved line" });
   assert.match(await desk.text("[data-look-result='applied']"), /^Layout "Beside" saved as the layout "test-agent: Beside 2"/, "never over the person's own");
   const saved = await page.evaluate(() => window.__KERF_SANDBOX__.desk().request("GET", "/api/layouts", {}).body.data.layouts.map((l) => [l.name, l.layout.tab]));
   assert.deepEqual(saved, [["test-agent: Beside", "radar"], ["test-agent: Beside 2", "smart"]]);

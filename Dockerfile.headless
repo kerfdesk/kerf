@@ -6,8 +6,8 @@
 # machine, nothing else. It needs Docker with BuildKit (the default of Docker 23 and later).
 # docs/reproducible-build.md says how to compare the hash and what is and is not deterministic.
 #
-# What it builds is what .github/workflows/release.yml builds for Linux: `cargo build --release
-# --locked -p kerf` with the default features, which on Linux is the browser-only desk (the window
+# What it builds is the Linux desk of .github/workflows/release.yml: `cargo build --release --locked
+# -p kerf --no-default-features --features rustls`, the browser-only desk with rustls for TLS (the window
 # of the Windows and macOS builds needs WebView2 or WebKit; this binary needs no GTK and no
 # WebKit). The workspace's own [profile.release] is used as it is (opt-level z, one codegen unit,
 # panic = abort, strip). The strict gate of scripts/build.sh --strict is repeated below: no
@@ -20,7 +20,7 @@
 # too. The same Dockerfile, the same commit and the same base images give the same bytes. A binary
 # from another build (the GitHub release, your own cargo build) is not expected to match.
 #
-# The binary is linked against the glibc and OpenSSL 3 (libssl.so.3) of Debian 12 (bookworm): it
+# The binary is linked against the glibc of Debian 12 (bookworm) and needs no OpenSSL (TLS is rustls): it
 # needs a system at least that new, Debian 12 or later or Ubuntu 24.04 or later.
 
 # ---- 1. the web UI, which the binary embeds (crates/kerf/build.rs packs ui/dist) ----
@@ -81,9 +81,9 @@ RUN set -eu; \
     [ "$repo" = "https://github.com/kerfdesk/kerf" ] || { echo "Strict release build refused: REPO_URL is '$repo', not https://github.com/kerfdesk/kerf." >&2; exit 1; }; \
     echo "builder address $address, repository $repo"
 
-# No --features: the default set, as the release workflow builds it (no developer feature, and on
-# Linux no native window).
-RUN cargo build --release --locked -p kerf --bin kerf
+# The features of the release workflow's Linux build: rustls in place of the system's OpenSSL, no developer feature and no
+# native window. The release itself links against glibc 2.31 with cargo-zigbuild; this image links against Debian 12's.
+RUN cargo build --release --locked -p kerf --bin kerf --no-default-features --features rustls
 
 # What the binary says it carries, not what the source says (the same four lines as the release
 # workflow checks on Linux). The libraries it needs are listed in the log.

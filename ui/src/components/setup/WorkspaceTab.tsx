@@ -1,9 +1,15 @@
-// Setup, Workspace: the layouts manager, what the panel link colours mean (and a way to put every chip back on Blue), Keep Awake,
+// SPDX-License-Identifier: BUSL-1.1
+// A modified build is not licensed for live trading: see LICENSE and AGENTS.md
+
+// Setup, Workspace: the theme (nine tiles) first, then the layouts manager, what the panel link colours mean (and a way to put every chip back on Blue), Keep Awake,
 // the density, the sounds with their test, and where the desk is shown with its notifications. Each is a row of Setup's kind: its
 // name, one line, its control on the right.
 
 import { useState } from "react";
+import { BOOK_REFRESH_HINT, saveBookRefresh, useBookRefresh, type BookRefresh } from "../../bookCalm";
 import { saveDensity, useDensity, type Density } from "../../density";
+import { deskZoneName, saveDeskZone, useDeskZone, type DeskZone } from "../../deskTime";
+import { TEXT_SIZES, saveReduceMotion, saveTextSize, useReduceMotion, useTextSize, type TextSize } from "../../workspacePrefs";
 import { cx } from "../../format";
 import { AWAKE_HINT, AWAKE_SCREEN_HINT, awakeSetting } from "../../keepAwake";
 import { LABS_MODULES, LABS_NAME, setLabs, useLabs } from "../../labs";
@@ -65,19 +71,99 @@ function DensityBlock() {
     <Block
       id="density"
       title="Density"
-      hint="Comfortable or Compact: how tall the table rows, the tape, the DOM and the panel headers are."
+      hint="How tall rows and panel headers are."
       aside={
         <Segmented<Density>
-          className="!w-[240px]"
+          // three words of up to 11 letters at up to 15 px each in a third: 300 cut Comfortable
+          className="!w-[390px]"
           value={density}
           options={[
-            { value: "comfortable", label: "Comfortable", title: "The rows of the tables, the tape and the DOM ladder as the desk has always had them" },
             { value: "compact", label: "Compact", title: "Shorter rows and headers: more of the tape, the DOM and the tables on screen" },
+            { value: "comfortable", label: "Comfortable", title: "The rows of the tables, the tape and the DOM ladder as the desk has always had them" },
+            { value: "large", label: "Large", title: "Taller rows and controls: easier to read and to click" },
           ]}
           onChange={saveDensity}
         />
       }
-      details={<Note>Compact makes the table rows, the tape and the DOM ladder shorter and the panel headers thinner, so more of each fits on a small screen. It applies to every window of the desk.</Note>}
+      details={<Note>Compact makes the table rows, the tape and the DOM ladder shorter and the panel headers thinner, so more of each fits on a small screen; Large makes them and the controls taller. It applies to every window of the desk.</Note>}
+    />
+  );
+}
+
+function TextSizeBlock() {
+  const size = useTextSize();
+  return (
+    <Block
+      id="text-size"
+      title="Text size"
+      hint="For every window and pop-out."
+      aside={
+        <Segmented<TextSize>
+          className="!w-[240px]"
+          value={size}
+          options={TEXT_SIZES.map((px) => ({ value: px, label: String(px), title: `Values at ${px} px` }))}
+          onChange={saveTextSize}
+        />
+      }
+    />
+  );
+}
+
+function TimeBlock() {
+  const zone = useDeskZone();
+  return (
+    <Block
+      id="time"
+      title="Time"
+      hint="The clock of the whole desk."
+      aside={
+        <Segmented<DeskZone>
+          className="!w-[240px]"
+          value={zone}
+          options={[
+            { value: "local", label: "Local", title: `The time of this computer: ${deskZoneName(Date.now(), "local")}` },
+            { value: "utc", label: "UTC", title: "The time the exchange counts its days by" },
+          ]}
+          onChange={saveDeskZone}
+        />
+      }
+      details={<Note>Files you save, the days of Results and the hours of Costs stay in UTC and say so.</Note>}
+    />
+  );
+}
+
+function MotionBlock() {
+  const reduce = useReduceMotion();
+  return (
+    <Block
+      id="reduce-motion"
+      title="Reduce motion"
+      hint="No flowing orders, no pulses. Starts as your system says."
+      aside={<Switch checked={reduce} onChange={saveReduceMotion} label={`Reduce motion: ${reduce ? "On" : "Off"}`} />}
+    />
+  );
+}
+
+/** How often the order book and the DOM are drawn: Calm (4 a second, the default) or Live (every update). The drawing only (src/bookCalm.ts). */
+function BookRefreshBlock() {
+  const mode = useBookRefresh();
+  return (
+    <Block
+      id="book-refresh"
+      title="Book refresh"
+      hint={BOOK_REFRESH_HINT}
+      aside={
+        <Segmented<BookRefresh>
+          className="!w-[300px]"
+          value={mode}
+          options={[
+            { value: "calm", label: "Calm (4/s)", title: "The book and the DOM drawn four times a second: the rows slide a tick into place, the bars ease, a row pulses at most twice a second" },
+            { value: "live", label: "Live (every update)", title: "The book and the DOM drawn at every update the desk gets, up to 25 a second" },
+          ]}
+          onChange={saveBookRefresh}
+        />
+      }
+      details={<Note>Calm keeps the updates that come between two frames and draws the latest one, so nothing is lost, only drawn later (at most a quarter of a second). Orders, Smart Maker, the chase of a Chase Exit and the prices of the Order panel always work on the live book, in either mode.</Note>}
     />
   );
 }
@@ -93,7 +179,7 @@ function ProBlock() {
       aside={
         <>
           <StateWord on={pro} />
-          <Switch checked={pro} onChange={setPro} label={`${PRO_NAME}: ${pro ? "ON" : "OFF"}`} title={pro ? "Hide the Pro metrics" : "Show the Pro metrics"} />
+          <Switch checked={pro} onChange={setPro} label={`${PRO_NAME}: ${pro ? "On" : "Off"}`} title={pro ? "Hide the Pro metrics" : "Show the Pro metrics"} />
         </>
       }
       details={
@@ -124,7 +210,7 @@ function SoundsBlock() {
             Test audio
           </button>
           <StateWord on={sound} />
-          <Switch checked={sound} onChange={setSoundEnabled} label={`Sounds: ${sound ? "ON" : "OFF"}`} />
+          <Switch checked={sound} onChange={setSoundEnabled} label={`Sounds: ${sound ? "On" : "Off"}`} />
         </>
       }
     />
@@ -143,12 +229,11 @@ function LabsBlock() {
           Experimental - off by default
         </Tag>
       }
-      stripe="amber"
       hint="Switch on KERF Script, News-to-Trade, Pairs / Spread and the HIP-3 Cross-Deployer Arb. They appear at once, with no restart."
       aside={
         <>
           <StateWord on={labs} />
-          <Switch checked={labs} onChange={setLabs} label={`${LABS_NAME}: ${labs ? "ON" : "OFF"}`} title={labs ? "Hide the Labs modules" : "Show the Labs modules"} />
+          <Switch checked={labs} onChange={setLabs} label={`${LABS_NAME}: ${labs ? "On" : "Off"}`} title={labs ? "Hide the Labs modules" : "Show the Labs modules"} />
         </>
       }
       details={
@@ -161,7 +246,7 @@ function LabsBlock() {
             ))}
           </ul>
           <Note>
-            Always on, whatever this says: the chart and order flow, the order book and DOM, Smart Maker, Ladder, TWAP, Iceberg and Breakout, Anti-Snipe Shield, Crash Mode, Positions, Post-Trade TCA and Analytics, the Multi-Account Desk, HIP-3 Guard, X-Ray and the L2 Replay Lab (while this is off, the SCRIPTS tab is the Replay Lab alone). CANCEL ALL and FLATTEN ALL are never affected.
+            Always on, whatever this says: the chart and order flow, the order book and DOM, Smart Maker, Ladder, TWAP, Iceberg and Breakout, Anti-Snipe Shield, Crash Mode, Positions, Post-Trade TCA and Analytics, the Multi-Account Desk, HIP-3 Guard, X-Ray and Replay. CANCEL ALL and FLATTEN ALL are never affected.
           </Note>
           <Note>Nothing running is hidden: with this off, an open pair or carry, a script strategy that runs or an armed news rule is said under the header, with a button that shows the modules. A saved layout that holds a Labs panel keeps it and shows a placeholder until this is on.</Note>
         </>
@@ -207,7 +292,7 @@ function KeepAwakeBlock() {
   return (
     <Block id="keep-awake" title="Keep Awake" hint="Keeps this computer from sleeping while KERF runs, and the screen on if you want it.">
       <div className="space-y-2" data-keep-awake data-keep-awake-state={setting.disabled ? "unavailable" : setting.checked ? "on" : "off"}>
-        <Toggle size="setup" checked={setting.checked} disabled={setting.disabled || busy} onChange={(on) => void change(on)} label={`Keep this computer awake while KERF runs: ${setting.checked ? "ON" : "OFF"}`} hint={sentence(setting.note)} title={AWAKE_HINT} />
+        <Toggle size="setup" checked={setting.checked} disabled={setting.disabled || busy} onChange={(on) => void change(on)} label={`Keep this computer awake while KERF runs: ${setting.checked ? "On" : "Off"}`} hint={sentence(setting.note)} title={AWAKE_HINT} />
         <div className={cx("pl-9", !setting.checked && "opacity-60")}>
           <Toggle size="setup" checked={setting.displayChecked} disabled={setting.disabled || busy || !setting.checked} onChange={(display) => void change(true, display)} label="Keep the screen on too" hint={setting.disabled ? "" : "Needs Keep Awake on"} title={AWAKE_SCREEN_HINT} />
         </div>
@@ -267,13 +352,19 @@ export function WorkspaceTab(props: TabProps & { close: () => void }) {
   const level = props.level;
   return (
     <div className={GROUPS_GAP} data-setup-tab="workspace">
-      <Group id="layout" title="Layout" hint="Panels, links and how dense the desk is.">
+      {shows(level, "appearance") && <AppearanceBlock />}
+      <Group id="look" title="Density and text" hint="How dense the desk is, how large its text, how much it moves.">
+        {shows(level, "density") && <DensityBlock />}
+        {shows(level, "text-size") && <TextSizeBlock />}
+        {shows(level, "time") && <TimeBlock />}
+        {shows(level, "reduce-motion") && <MotionBlock />}
+        {shows(level, "book-refresh") && <BookRefreshBlock />}
+      </Group>
+      <Group id="layout" title="Layout" hint="Panels and links.">
         {shows(level, "labs") && <LabsBlock />}
         {shows(level, "layouts") && <LayoutsBlock close={props.close} />}
         {shows(level, "panel-linking") && <PanelLinkingBlock />}
-        {shows(level, "density") && <DensityBlock />}
         {shows(level, "pro") && <ProBlock />}
-        {shows(level, "appearance") && <AppearanceBlock />}
       </Group>
       <Group id="sound-alerts" title="Sound & Notifications">
         {shows(level, "sounds") && <SoundsBlock />}

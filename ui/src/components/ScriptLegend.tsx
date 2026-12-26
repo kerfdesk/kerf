@@ -1,8 +1,11 @@
+// SPDX-License-Identifier: BUSL-1.1
+// A modified build is not licensed for live trading: see LICENSE and AGENTS.md
+
 // The legend of the scripts a chart holds: a chip for each, with the colors of what it draws, its
 // name, whether it is running or what stopped it, and the buttons to hide it, edit it and remove it.
 
 import { cx } from "../format";
-import { setBottomTab } from "../prefs";
+import { openBottomTab } from "../openPanel";
 import type { ChartScript, ScriptLayerData } from "../scriptChart";
 import { editChartScript, removeFromChart, setHidden } from "../scriptStore";
 
@@ -26,7 +29,7 @@ export function ScriptLegend(props: { chart: number; scripts: ChartScript[]; lay
               ))}
             </span>
             <span className={script.hidden ? "line-through" : "text-fg"}>{script.name}</span>
-            {status && <span className="text-fg-faint">{status === "error" ? "error" : "..."}</span>}
+            {status && <span className="text-fg-faint">{status === "error" ? "error" : "…"}</span>}
             {layer?.note && !layer.error && !script.hidden && <span className="text-fg-faint">{layer.note.startsWith("recorded from") ? layer.note : "not recorded"}</span>}
             <button type="button" className="text-fg-faint hover:text-fg" title={script.hidden ? "Show this script on the chart." : "Hide this script. It keeps its place."} aria-pressed={script.hidden} onClick={() => setHidden(props.chart, script.uid, !script.hidden)}>
               {script.hidden ? "show" : "hide"}
@@ -37,7 +40,7 @@ export function ScriptLegend(props: { chart: number; scripts: ChartScript[]; lay
               title="Edit this script in the Scripts tab."
               onClick={() => {
                 editChartScript(props.chart, script.uid);
-                setBottomTab("scripts");
+                openBottomTab("scripts");
               }}
             >
               edit

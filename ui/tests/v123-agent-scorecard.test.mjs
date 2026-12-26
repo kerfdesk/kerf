@@ -185,15 +185,15 @@ test("the headline of a row: the P&L after fees stands alone and what is open is
   assert.equal(h.volume.text, "$99.84");
   // the open part has no price: the label is there with a dash and the reason
   const unpriced = headline(read([{ ...filled, executed: { ...filled.executed, open: { ...filled.executed.open, mark_usd: null, why: "this desk is not running in live" } } }]).rows[0]);
-  assert.deepEqual([unpriced.open.text, unpriced.open.title, unpriced.open.missing], ["open —", "this desk is not running in live", true]);
+  assert.deepEqual([unpriced.open.text, unpriced.open.title, unpriced.open.missing], ["open unpriced", "this desk is not running in live", true]);
   // nothing open: no label at all
   assert.equal(headline(read([wire("mcp:b")]).rows[0]).open, null);
-  // nothing filled: dashes that say why, and one confirm without the auto words
+  // nothing filled: zeros in the faint ink that say why in the tooltip (1.3.0: no dash in a row), and one confirm without the auto words
   const empty = headline(read([wire("mcp:b", { counts: { ...wire("x").counts, proposed: 1, confirmed_desk: 1 } })]).rows[0]);
   assert.equal(empty.confirmed, "1");
-  assert.deepEqual([empty.pnl.text, empty.pnl.missing], ["—", true]);
+  assert.deepEqual([empty.pnl.text, empty.pnl.missing], ["$0.00", false]);
   assert.match(empty.pnl.title, /filled/);
-  assert.equal(empty.volume.missing, true);
+  assert.deepEqual([empty.volume.text, empty.volume.missing], ["$0.00", false]);
 });
 
 test("the full card has its three sections, every missing number says why, and the shadow is never a made-up zero", () => {
@@ -275,10 +275,10 @@ test("the honest lines say what the numbers are and are not", () => {
   assert.match(EMPTY_HINT, /confirm here/);
   // the bound of the store is said, and said louder when the range runs past it
   assert.equal(storeLine({ store: { kept: 57, limit: 300, full: false, oldest_ms: 1 }, truncated: false, range: "all" }), "The desk keeps the last 300 decided proposals (57 now).");
-  assert.match(storeLine({ store: { kept: 300, limit: 300, full: true, oldest_ms: 1 }, truncated: true, range: "7d" }), /The 7 d range reaches back past them: older proposals are not counted\./);
+  assert.match(storeLine({ store: { kept: 300, limit: 300, full: true, oldest_ms: 1 }, truncated: true, range: "7d" }), /The 7D range reaches back past them: older proposals are not counted\./);
   // the mode is never mixed: the card says which one it is, and when it is not the desk's
-  assert.equal(modeLine({ mode: "paper", network: "mainnet", marks_available: true }, "paper"), "PAPER on mainnet: this desk's mode");
-  assert.equal(modeLine({ mode: "live", network: "mainnet", marks_available: false }, "paper"), "LIVE on mainnet: not this desk's mode, so open positions cannot be priced");
+  assert.equal(modeLine({ mode: "paper", network: "mainnet", marks_available: true }, "paper"), "Paper on mainnet: this desk's mode");
+  assert.equal(modeLine({ mode: "live", network: "mainnet", marks_available: false }, "paper"), "Live on mainnet: not this desk's mode, so open positions cannot be priced");
 });
 
 // ---- the sandbox's port of the maths
@@ -293,8 +293,8 @@ test("the sandbox's fake history: PAPER and LIVE are apart, and the ranges only 
   assert.ok(counts[0] > 0 && counts[0] < counts[3], `a populated session and a fuller week: ${counts}`);
   // no row of one mode carries a number of the other: the agent that only LIVE knows is not on the PAPER card
   const labels = (card) => card.rows.map((r) => r.label);
-  assert.deepEqual(labels(paper("all")), ["mcp:claude-desktop", "mcp:research-bot", "mcp:momentum-gpt"]);
-  assert.deepEqual(labels(simScorecard(host(), [], "all", "live")), ["mcp:claude-desktop"]);
+  assert.deepEqual(labels(paper("all")), ["mcp:night-desk", "mcp:research-bot", "mcp:momentum"]);
+  assert.deepEqual(labels(simScorecard(host(), [], "all", "live")), ["mcp:night-desk"]);
   // the desk is PAPER: a LIVE card cannot price what is open, and says so
   const live = simScorecard(host(), [], "all", "live");
   assert.equal(live.marks_available, false);
@@ -316,9 +316,9 @@ test("the sandbox's fake history: PAPER and LIVE are apart, and the ranges only 
 });
 
 test("the sandbox adds up the way the core does, checked by hand on one agent", () => {
-  // momentum-gpt: three rejections of $100 BTC buy (-0.25%, -0.70%), $90 ETH sell (+0.30%, +0.90%), $75 HYPE buy (-0.50%, +0.20%), two limit refusals
+  // momentum: three rejections of $100 BTC buy (-0.25%, -0.70%), $90 ETH sell (+0.30%, +0.90%), $75 HYPE buy (-0.50%, +0.20%), two limit refusals
   const card = simScorecard(host(), [], "all", "paper");
-  const row = card.rows.find((r) => r.label === "mcp:momentum-gpt");
+  const row = card.rows.find((r) => r.label === "mcp:momentum");
   assert.deepEqual([row.counts.proposed, row.counts.rejected, row.counts.refused_limits, row.counts.executed], [3, 3, 2, 0]);
   const near = (a, b) => Math.abs(a - b) < 1e-9;
   // a buy that fell and a sell that rose are what a no saved
@@ -329,46 +329,46 @@ test("the sandbox adds up the way the core does, checked by hand on one agent", 
   assert.equal(row.executed.fill_ratio, null);
   assert.deepEqual([row.reject_ms.n, row.reject_ms.median_ms, row.reject_ms.p90_ms], [3, 3400, 4800]);
   assert.equal(row.confirm_ms.median_ms, null);
-  // claude-desktop's executed BTC $60 buy: filled whole at 0.6 bps under the mid, fee 1.5 bps, +1.8 / +3.1 bps after, open and up 6 bps
-  const claude = card.rows.find((r) => r.label === "mcp:claude-desktop");
-  assert.equal(claude.counts.confirmed_desk, 4);
-  assert.equal(claude.counts.confirmed_auto, 0);
-  assert.equal(claude.executed.proposals, 4);
+  // cursor's executed BTC $60 buy: filled whole at 0.6 bps under the mid, fee 1.5 bps, +1.8 / +3.1 bps after, open and up 6 bps
+  const cursor = card.rows.find((r) => r.label === "mcp:night-desk");
+  assert.equal(cursor.counts.confirmed_desk, 4);
+  assert.equal(cursor.counts.confirmed_auto, 0);
+  assert.equal(cursor.executed.proposals, 4);
   const hand = (usd, bps) => (usd * bps) / 10_000;
   // realized after fees of the four executed items of this agent: the closed parts' moves less every fee (the ETH sell's stop closed 60 percent;
   // the agent's own BTC chase exit sold $45 at +18 bps)
   const realized = hand(40 * 0.6, 38) + hand(45, 18);
   const volume = 60 + (40 + 24) + 72 + 45;
   const fees = hand(volume, 1.5);
-  assert.ok(near(claude.executed.volume_usd, volume), `${claude.executed.volume_usd} against ${volume}`);
-  assert.ok(near(claude.executed.fees_usd, fees));
-  assert.ok(near(claude.executed.realized_usd, realized));
-  assert.ok(near(claude.executed.pnl_usd, realized - fees));
+  assert.ok(near(cursor.executed.volume_usd, volume), `${cursor.executed.volume_usd} against ${volume}`);
+  assert.ok(near(cursor.executed.fees_usd, fees));
+  assert.ok(near(cursor.executed.realized_usd, realized));
+  assert.ok(near(cursor.executed.pnl_usd, realized - fees));
   // what is open: the $60 buy, the $40 sell's unclosed 40 percent and what is left of the $72 limit buy after the agent's own chase exit took $45 of it,
   // marked by their drift; not in the P&L above
   const open = 60 + 40 * 0.4 + (72 - 45);
   const mark = hand(60, 6) + hand(16, -4) + hand(27, 3);
-  assert.equal(claude.executed.open.proposals, 3);
-  assert.ok(near(claude.executed.open.usd_at_entry, open));
-  assert.ok(near(claude.executed.open.mark_usd, mark));
-  assert.ok(near(claude.executed.net_usd, realized - fees + mark));
+  assert.equal(cursor.executed.open.proposals, 3);
+  assert.ok(near(cursor.executed.open.usd_at_entry, open));
+  assert.ok(near(cursor.executed.open.mark_usd, mark));
+  assert.ok(near(cursor.executed.net_usd, realized - fees + mark));
   // the $45 the agent's own exit closed is its own close, apart from what left the position by someone else's order
-  assert.ok(near(claude.executed.open.closed_by_own_exit_usd, 45), `${claude.executed.open.closed_by_own_exit_usd}`);
-  assert.equal(claude.executed.open.closed_elsewhere_usd, 0);
+  assert.ok(near(cursor.executed.open.closed_by_own_exit_usd, 45), `${cursor.executed.open.closed_by_own_exit_usd}`);
+  assert.equal(cursor.executed.open.closed_elsewhere_usd, 0);
   // research-bot's ETH buy of $25: 30 percent of it was closed by a click of the person's, which is elsewhere and is not the agent's exit
   const bot = card.rows.find((r) => r.label === "mcp:research-bot");
   assert.ok(near(bot.executed.open.closed_elsewhere_usd, 25 * 0.3), `${bot.executed.open.closed_elsewhere_usd}`);
   assert.equal(bot.executed.open.closed_by_own_exit_usd, 0);
   // the markouts are weighted by the size that was filled
-  assert.equal(claude.executed.markout_5s.n, 4);
-  assert.ok(near(claude.executed.markout_5s.usd, hand(60, 1.8) + hand(40, -0.7) + hand(72, -2.2) + hand(45, 2.9)));
+  assert.equal(cursor.executed.markout_5s.n, 4);
+  assert.ok(near(cursor.executed.markout_5s.usd, hand(60, 1.8) + hand(40, -0.7) + hand(72, -2.2) + hand(45, 2.9)));
   // only one proposal here named a limit price, and a chase exit never opens anything
-  assert.equal(claude.executed.slippage_vs_limit.n, 1);
-  assert.ok(near(claude.executed.slippage_vs_limit.bps, -0.4));
+  assert.equal(cursor.executed.slippage_vs_limit.n, 1);
+  assert.ok(near(cursor.executed.slippage_vs_limit.bps, -0.4));
   // the shadow of the expired one that had a price and the cancelled one that had none: unknown, not zero
-  assert.equal(claude.shadow.all.count, 4);
-  assert.equal(claude.shadow.all.h30s.measured, 3);
-  assert.equal(claude.shadow.all.h30s.unknown, 1);
+  assert.equal(cursor.shadow.all.count, 4);
+  assert.equal(cursor.shadow.all.h30s.measured, 3);
+  assert.equal(cursor.shadow.all.h30s.unknown, 1);
 });
 
 test("the sandbox's own proposals join the card, and an agent's tool answers its own row alone", () => {
@@ -384,15 +384,15 @@ test("the sandbox's own proposals join the card, and an agent's tool answers its
   assert.equal(row.shadow.rejected.h30s.pnl_usd, null);
   assert.ok(row.shadow.rejected.h30s.why);
   // the tool: the caller's row, nobody else's, and nothing of anybody else in the answer
-  const mine = simAgentScorecard(host(), own, { range: "7d" }, "claude-desktop");
+  const mine = simAgentScorecard(host(), own, { range: "7d" }, "night-desk");
   assert.equal(mine.rows.length, 1);
-  assert.equal(mine.rows[0].label, "mcp:claude-desktop");
-  assert.equal(mine.agent, "mcp:claude-desktop");
+  assert.equal(mine.rows[0].label, "mcp:night-desk");
+  assert.equal(mine.agent, "mcp:night-desk");
   const text = JSON.stringify(mine);
-  for (const other of ["research-bot", "momentum-gpt", "sandbox-agent"]) assert.ok(!text.includes(other), `${other} is not in the answer`);
+  for (const other of ["research-bot", "momentum", "sandbox-agent"]) assert.ok(!text.includes(other), `${other} is not in the answer`);
   const stranger = simAgentScorecard(host(), own, {}, "a-stranger");
   assert.deepEqual(stranger.rows, []);
-  assert.ok(!JSON.stringify(stranger).includes("claude-desktop"));
+  assert.ok(!JSON.stringify(stranger).includes("night-desk"));
 });
 
 // ---- the proposal rows of the audit log show in Setup's list
@@ -418,18 +418,19 @@ test("the desk's proposal rows of the MCP audit log are in the sandbox's list to
       throw Object.assign(new Error(message), { status, code });
     },
   });
-  const a = sim.propose({ coin: "BTC", side: "buy", size_usd: 20, client: "claude" });
-  const b = sim.propose({ coin: "BTC", side: "buy", size_usd: 20, client: "other" });
+  const a = sim.propose({ coin: "BTC", side: "buy", size_usd: 20, client: "night-desk" });
+  // agents share the one place of a market: the second asks once the first is decided
   sim.request("POST", `/api/proposals/${a.id}/confirm`, new URLSearchParams(), {});
+  const b = sim.propose({ coin: "BTC", side: "buy", size_usd: 20, client: "other" });
   sim.request("POST", `/api/proposals/${b.id}/reject`, new URLSearchParams(), {});
   sim.request("POST", "/api/proposals/settings", new URLSearchParams(), { max_pending: 5 });
-  sim.propose({ coin: "BTC", side: "buy", size_usd: 20, client: "claude", ttl_seconds: 5 });
+  sim.propose({ coin: "BTC", side: "buy", size_usd: 20, client: "night-desk", ttl_seconds: 5 });
   state.now += 6_000;
   sim.step();
   // newest first, in the shape a tool call has
-  assert.deepEqual(rows.map((r) => r.method), ["proposal/expired", "proposal/created", "proposal/settings", "proposal/rejected", "proposal/executed", "proposal/confirmed", "proposal/created", "proposal/created"]);
+  assert.deepEqual(rows.map((r) => r.method), ["proposal/expired", "proposal/created", "proposal/settings", "proposal/rejected", "proposal/created", "proposal/executed", "proposal/confirmed", "proposal/created"]);
   const byEvent = (event, client) => rows.find((r) => r.method === `proposal/${event}` && (client === undefined || r.client === client));
-  assert.deepEqual([byEvent("confirmed").client, byEvent("confirmed").transport], ["claude", "desk"]);
+  assert.deepEqual([byEvent("confirmed").client, byEvent("confirmed").transport], ["night-desk", "desk"]);
   assert.deepEqual([byEvent("rejected").client, byEvent("rejected").transport, byEvent("rejected").ok], ["other", "desk", true]);
   assert.deepEqual([byEvent("expired").transport, byEvent("expired").ok, byEvent("expired").error], ["core", true, "not decided within 5 s"]);
   assert.deepEqual([byEvent("settings").tool, byEvent("settings").client], [null, "desk"]);

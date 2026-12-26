@@ -1,3 +1,6 @@
+// SPDX-License-Identifier: BUSL-1.1
+// A modified build is not licensed for live trading: see LICENSE and AGENTS.md
+
 // Connect your AI (v1.2.3): one dialog that takes a newcomer from nothing to "an agent proposes, I confirm" in three steps.
 //   1 Switch  MCP on or off, and "may propose orders" (Setup's Read-only, the other way round). The desk holds both; Setup changes the same two.
 //   2 Copy    the ready block for a desktop assistant (stdio, with this desk's config path) and the HTTP form (URL and bearer token). The token is
@@ -7,7 +10,7 @@
 // src/connectAi.ts; the cards are Setup's (Block, Switch, CopyBlock), so the two places cannot drift apart.
 
 import { useEffect, useRef, useState, type ReactNode } from "react";
-import { autoConfirmState } from "../proposals";
+import { autoConfirmState, autoSends, autoWords } from "../proposals";
 import { openSetupAt, useProposals } from "../proposalsStore";
 import {
   CANNOT,
@@ -18,6 +21,7 @@ import {
   SANDBOX_WORDS,
   TURN_ON_LABEL,
   TURN_ON_WORDS,
+  PASTE_WORDS,
   STDIO_WHILE_OFF,
   VIEW_ONLY_WORDS,
   abilities,
@@ -33,9 +37,9 @@ import {
 } from "../connectAi";
 import { closeConnectAi, connectAiOpen, connectTestRequest, requestConnectTest } from "../connectAiStore";
 import { cx } from "../format";
-import { HTTP_COPY_HINT, configText, httpText, stdioLine } from "../mcp";
+import { HTTP_COPY_HINT, configText, httpText, stdioShort } from "../mcp";
 import { configureMcp, httpClipboardNow, useMcp } from "../mcpStore";
-import { setBottomTab } from "../prefs";
+import { openBottomTab } from "../openPanel";
 import { TAKE_CONTROL, TAKING_CONTROL } from "../sessions";
 import { takeControl, useSessionRole, useStore } from "../store";
 import { toastError } from "../toast";
@@ -45,6 +49,12 @@ import { sendMcp } from "./McpInspector";
 import { openAgentScorecard } from "./Scorecard";
 import { Block, Details, StateWord, Switch } from "./setup/shared";
 import { EmptyState, ErrorLine, Modal } from "./ui";
+
+/** What goes out by itself now (Auto-confirm in Paper), or null: the words of the panel are true with it on too. */
+function useAutoSends() {
+  const mode = useStore((s) => s.hello?.exec_mode);
+  return autoSends(useProposals(0).feed, mode);
+}
 
 /** The heading of one of the three steps. */
 function Step(props: { n: number; name: string; id: string; children: ReactNode }) {
@@ -96,6 +106,7 @@ function SwitchStep(props: { view: McpView; facts: ConnectFacts }) {
   const { view, facts } = props;
   const [change, setChange] = useState("");
   const [turning, setTurning] = useState(false);
+  const sends = useAutoSends();
   // the combined button exists on a PAPER desk that has everything off; a LIVE desk keeps the two explicit switches and nothing else
   const paper = useStore((s) => s.hello?.exec_mode === "paper");
   const configure = async (patch: { enabled?: boolean; read_only?: boolean }): Promise<boolean> => {
@@ -119,14 +130,14 @@ function SwitchStep(props: { view: McpView; facts: ConnectFacts }) {
         <div className="flex items-center gap-3 rounded-ctl border border-line-strong bg-input px-3 py-2" data-connect-turn-on-row>
           <p className="min-w-0 flex-1 text-read text-fg-dim">{TURN_ON_WORDS}</p>
           <button type="button" className="btn btn-lime shrink-0 px-4" data-connect-turn-on disabled={turning} onClick={() => void turnOn()}>
-            {turning ? "Turning on..." : TURN_ON_LABEL}
+            {turning ? "Turning on…" : TURN_ON_LABEL}
           </button>
         </div>
       )}
       <Block
         row="connect-server"
         title="MCP server"
-        hint={serverLine(facts)}
+        hint={<>{serverLine(facts)}</> /* whole: who can reach the desk is not a detail (LEDGER 17) */}
         data={{ "connect-switch": "enabled" }}
         aside={
           <>
@@ -135,7 +146,7 @@ function SwitchStep(props: { view: McpView; facts: ConnectFacts }) {
               checked={view.enabled}
               disabled={!facts.canSwitchServer}
               onChange={(enabled) => void configure({ enabled })}
-              label={`MCP server: ${view.enabled ? "ON" : "OFF"}`}
+              label={`MCP server: ${view.enabled ? "On" : "Off"}`}
               title={facts.sandbox ? "not available in the browser sandbox" : undefined}
             />
           </>
@@ -146,7 +157,7 @@ function SwitchStep(props: { view: McpView; facts: ConnectFacts }) {
       <Block
         row="connect-propose"
         title="May propose orders"
-        hint={proposeLine(facts.mayPropose)}
+        hint={facts.mayPropose && sends ? autoWords(sends) : proposeLine(facts.mayPropose)}
         data={{ "connect-switch": "propose" }}
         aside={
           <>
@@ -155,7 +166,7 @@ function SwitchStep(props: { view: McpView; facts: ConnectFacts }) {
               checked={facts.mayPropose}
               disabled={!facts.canSwitchPropose}
               onChange={(on) => void configure({ read_only: !on })}
-              label={`May propose orders: ${facts.mayPropose ? "ON" : "OFF"}`}
+              label={`May propose orders: ${facts.mayPropose ? "On" : "Off"}`}
               title={PROPOSE_SWITCH_TITLE}
             />
           </>
@@ -171,7 +182,10 @@ function CopyStep(props: { view: McpView; facts: ConnectFacts }) {
   const noToken = facts.sandbox ? "No token in the sandbox" : !facts.tokenMade ? "No token yet: switch MCP on in step 1" : undefined;
   return (
     <Step n={2} name="Copy" id="copy">
-      <CopyBlock scope="connect" id="stdio" title="Desktop assistant (stdio)" hint={stdioLine(view)} text={configText(view)} onCopy={async () => configText(view)} />
+      <p className="text-read leading-snug text-fg-dim" data-connect-where>
+        {PASTE_WORDS}
+      </p>
+      <CopyBlock scope="connect" id="stdio" title="Desktop assistant (stdio)" hint={stdioShort(view)} text={configText(view)} onCopy={async () => configText(view)} />
       <Details id="connect-http" label="My assistant uses HTTP instead" className="space-y-1">
         <CopyBlock scope="connect" id="http" title="HTTP" hint={HTTP_COPY_HINT} text={httpText(view)} onCopy={() => httpClipboardNow(view)} disabled={noToken} />
       </Details>
@@ -188,6 +202,7 @@ let ids = 0;
 /** Step 3: the test and what it found. */
 function CheckStep(props: { view: McpView; facts: ConnectFacts }) {
   const { view, facts } = props;
+  const sends = useAutoSends();
   const [running, setRunning] = useState(false);
   const [outcome, setOutcome] = useState<TestOutcome | null>(null);
   const alive = useRef(true);
@@ -227,10 +242,10 @@ function CheckStep(props: { view: McpView; facts: ConnectFacts }) {
       <Block
         row="connect-test"
         title="Test connection"
-        hint={hint}
+        hint={<>{hint}</> /* whole: "It runs no tool" is what a person asks before pressing */}
         aside={
           <button type="button" className="btn btn-strong" data-connect-test disabled={!facts.serving || running} title={facts.serving ? "Run initialize and tools/list through the Inspector's channel" : "Switch MCP on first"} onClick={() => void run()}>
-            {running ? "Testing..." : "Test connection"}
+            {running ? "Testing…" : "Test connection"}
           </button>
         }
       >
@@ -242,7 +257,7 @@ function CheckStep(props: { view: McpView; facts: ConnectFacts }) {
         {outcome?.ok && can && (
           <div className="space-y-2.5" role="status" data-connect-result="ok">
             <p className="font-semibold text-fg-strong" data-connect-plain>
-              {plainResult(outcome, facts.mayPropose)}
+              {plainResult(outcome, facts.mayPropose, sends !== null)}
             </p>
             <p className="text-fg-dim" data-connect-summary>
               {summaryLine(outcome)}
@@ -296,8 +311,8 @@ function PaperOffer(props: { onAuto: () => void }) {
         <span className="min-w-0 flex-1 text-read text-fg-dim" data-connect-auto-note>
           {auto.note}
         </span>
-        <button type="button" className="btn shrink-0 px-2.5 text-read" data-connect-auto title="Open Setup on the Auto-confirm in PAPER switch (PAPER only: a LIVE desk never confirms by itself)" onClick={props.onAuto}>
-          Auto-confirm in PAPER
+        <button type="button" className="btn shrink-0 px-2.5 text-read" data-connect-auto title="Open Setup on the Auto-confirm in Paper switch (Paper only: a Live desk never confirms by itself)" onClick={props.onAuto}>
+          Auto-confirm in Paper
         </button>
       </div>
     </div>
@@ -326,7 +341,7 @@ function ConnectAiPanel(props: { onClose: () => void; leaveSetup?: () => void })
           <button type="button" className="btn" data-connect-scorecard title="What each AI agent's proposals did: counts, time to decide, P&L after fees" onClick={leave(openAgentScorecard)}>
             Agent scorecard
           </button>
-          <button type="button" className="btn btn-strong" data-connect-proposals title="The PROPOSALS tab: what an agent asked for, waiting for you, and what became of it" onClick={leave(() => setBottomTab("proposals"))}>
+          <button type="button" className="btn btn-strong" data-connect-proposals title="The PROPOSALS tab: what an agent asked for, waiting for you, and what became of it" onClick={leave(() => openBottomTab("proposals"))}>
             Open proposals
           </button>
         </>
@@ -349,7 +364,7 @@ function ConnectAiPanel(props: { onClose: () => void; leaveSetup?: () => void })
           error ? (
             <ErrorLine message={error} />
           ) : (
-            <EmptyState name="connect-loading" title="Reading the MCP settings..." />
+            <EmptyState name="connect-loading" title="Reading the MCP settings…" />
           )
         ) : (
           <>

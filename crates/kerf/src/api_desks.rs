@@ -1,3 +1,6 @@
+// SPDX-License-Identifier: BUSL-1.1
+// A modified build is not licensed for live trading: see LICENSE and AGENTS.md
+
 //! The desks of several accounts and the copy between them, as the browser reaches them (see
 //! `crate::desks`): the list of running desks, starting and stopping a desk in the background,
 //! switching the account on screen without stopping the desk that leaves it, and Copy / Lead: its
@@ -215,13 +218,7 @@ pub(super) async fn desks_stop(
 }
 
 async fn stop_desk(mut desk: Desk) {
-    let _ = desk.handle.request(ApiRequest::StopAll).await;
-    for _ in 0..30 {
-        match desk.handle.request(ApiRequest::ActiveCount).await {
-            Ok(value) if value["active"].as_u64().unwrap_or(0) == 0 => break,
-            _ => tokio::time::sleep(Duration::from_millis(100)).await,
-        }
-    }
+    desk.handle.stop_everything().await;
     desk.handle.shutdown().await;
 }
 
@@ -249,7 +246,13 @@ pub(super) async fn switch_account(state: &Shared, text: &str) -> Result<Value, 
     if current.as_deref() == Some(target.as_str()) {
         return Ok(json!({ "network": network, "exec_mode": slot.exec_mode, "unchanged": true }));
     }
-    let busy = blockers_of(&slot).await.err();
+    // engines go on in the background with their desk; a script strategy belongs to the desk on screen and is stopped by
+    // a person first
+    let scripts = crate::script_runner::running(&state.strategies).await;
+    if !scripts.is_empty() {
+        return Err(format!("{STOP_ENGINES_FIRST}: {}.", scripts.join(", ")));
+    }
+    let busy = blockers_of(state, &slot).await.err();
     let copying = match &current {
         Some(address) => in_copy(state, address).await,
         None => false,
@@ -495,11 +498,17 @@ async fn follower_add(state: &Shared, body: FollowerAddBody) -> Result<(), Strin
     Ok(())
 }
 
+asked! {
+    CopyConfig { "followers": desks::Follower, "group": desks::GroupLimits },
+    desks::Follower,
+    desks::GroupLimits,
+}
+
 /// Saves the copy settings of the network on screen (checked first); a running copy keeps the
 /// settings it started with until it is started again.
 pub(super) async fn copy_save(
     State(state): State<Shared>,
-    Json(body): Json<CopyConfig>,
+    Strict(body): Strict<CopyConfig>,
 ) -> Response {
     let result = async {
         let network = state.core.read().await.network;
@@ -527,7 +536,16 @@ pub(super) async fn copy_start(State(state): State<Shared>) -> Response {
         if copy.is_some() {
             return Err("the copy runs already: stop it first to change it".to_string());
         }
-        let network = state.core.read().await.network;
+        // The desk on screen is taken into the copy here, under the lock a switch of mode, network or account takes,
+        // and the window that pressed Start is asked once more what it shows: the route was called a moment ago, and
+        // a switch may have ended since. A copy started from a window that shows PAPER is not armed on a desk that
+        // has become LIVE; after this line the copy holds the desk it was shown.
+        let (network, on_screen) = {
+            let core = state.core.read().await;
+            crate::request_key::as_shown(core.exec_mode, core.network)?;
+            let shown = shown_account(&state, core.network).unwrap_or_default();
+            (core.network, core.link(&shown))
+        };
         let dir = state.cfg.read().map_err(|_| "config lock poisoned")?.dir();
         let (saved, _) = desks::load_copy(&dir);
         let config = saved
@@ -544,11 +562,7 @@ pub(super) async fn copy_start(State(state): State<Shared>) -> Response {
             return Err(refusal);
         }
         let names: HashMap<String, String> = saved_accounts(&state, network).into_iter().collect();
-        let mut links: Vec<DeskLink> = {
-            let core = state.core.read().await;
-            let shown = shown_account(&state, network).unwrap_or_default();
-            vec![core.link(&shown)]
-        };
+        let mut links: Vec<DeskLink> = vec![on_screen];
         links.extend(state.desks.lock().await.iter().map(Desk::link));
         let find = |address: &str| links.iter().find(|l| l.address == address).cloned();
         let leader = find(&config.leader).ok_or_else(|| {
@@ -753,6 +767,8 @@ async fn preview(state: &Shared, body: PreviewBody) -> Result<Value, String> {
         let own = equity_of(&follower.address);
         let ratio = match ratio_of(follower, leader_equity, own) {
             Ok(ratio) => ratio,
+            // what closes needs no share: it is a part of what the copy holds
+            Err(words) if batch.reduce > 0.0 => desks::Ratio { value: 0.0, words },
             Err(why) => {
                 rows.push(base("nothing", Some(why)));
                 continue;
@@ -774,9 +790,14 @@ async fn preview(state: &Shared, body: PreviewBody) -> Result<Value, String> {
         };
         // the desk follows the market first: a market it does not work on has no book yet
         let _ = desks_group::warm(&link, &order.coin, Duration::from_millis(1_500)).await;
+        let follow = crate::core::FollowOrder {
+            order,
+            leader: config.leader.clone(),
+            part: batch.part(),
+        };
         let answer = tokio::time::timeout(
             Duration::from_secs(3),
-            link.request(ApiRequest::CopyPreview(order)),
+            link.request(ApiRequest::CopyFollowPreview(follow)),
         )
         .await
         .unwrap_or_else(|_| Err("the desk did not answer in 3 s".into()));
@@ -789,7 +810,8 @@ async fn preview(state: &Shared, body: PreviewBody) -> Result<Value, String> {
                 answer["verdict"] = json!(verdict);
                 answer["ratio"] = json!(ratio.value);
                 answer["ratio_words"] = json!(ratio.words);
-                answer["follower_sz"] = json!({ "reduce": batch.reduce * ratio.value, "open": batch.open * ratio.value });
+                answer["follower_sz"] =
+                    json!({ "reduce": answer["reduce_wanted"], "open": batch.open * ratio.value });
                 rows.push(answer);
             }
             Err(why) => {

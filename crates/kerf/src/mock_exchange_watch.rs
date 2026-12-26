@@ -1,3 +1,6 @@
+// SPDX-License-Identifier: BUSL-1.1
+// A modified build is not licensed for live trading: see LICENSE and AGENTS.md
+
 //! The mock's `userFills` of accounts other than the desk's own, as Top traders streams them: an
 //! acknowledgement, a snapshot of `isSnapshot: true`, then the fills as they are made (by
 //! [`MockExchange::taker_as`], which moves the trader's position too, or pushed by hand), and the

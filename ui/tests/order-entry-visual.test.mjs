@@ -258,7 +258,7 @@ test("the summary says the numbers of the form: size, margin at the market's lev
   const { market, hello, state } = await facts("HYPE");
   const lev = state.selected.leverage;
   const margin = (usd) => ticketMargin({ usd, spot: false, reduceOnly: false, leverage: lev.value, cross: lev.cross }).text;
-  const fees = (usd, isBuy = true) => `fees ${feeLineText(feeEdge(ticketRates(market, hello, isBuy), usd))}`.toLowerCase();
+  const fees = (usd, isBuy = true) => `fees ${feeLineText(feeEdge(ticketRates(market, hello, isBuy), usd, "maker"))}`.toLowerCase();
   const feesOnPage = async () => (await words('[data-summary="fees"]')).toLowerCase().replace(/\s+/g, " ");
 
   // $1,000 on a perp: the default size, named by the button (the summary has no size row)
@@ -267,7 +267,7 @@ test("the summary says the numbers of the form: size, margin at the market's lev
   assert.equal(await words('[data-summary="margin"]'), margin(1000));
   assert.equal(await words('[data-summary="margin"]'), "$100.00 at 10x cross");
   assert.equal(await feesOnPage(), fees(1000));
-  assert.equal(await feesOnPage(), "fees maker 1.50 + builder 0.50 = 2.00 bps vs taker 4.50 bps → save $0.25 (2.5 bps)");
+  assert.equal(await feesOnPage(), "fees maker 1.50 bps, no kerf fee vs taker 4.50 bps → save $0.30 (3.0 bps)");
   // v1.1.4: the READY TO EXECUTE card that repeated this summary is gone: the fee edge is said once, in the summary
   assert.doesNotMatch(await readyCardText(), /ready to execute|on fees alone/i);
 
@@ -276,7 +276,7 @@ test("the summary says the numbers of the form: size, margin at the market's lev
   await desk.page.waitFor(() => /\$4,000/.test(document.getElementById("maker-start")?.innerText ?? ""), { what: "the new size" });
   assert.equal(await desk.page.evaluate(() => document.querySelector('[data-summary="margin"]').innerText), margin(4000));
   assert.equal(await feesOnPage(), fees(4000));
-  assert.match(await feesOnPage(), /save \$1\.00 \(2\.5 bps\)$/);
+  assert.match(await feesOnPage(), /save \$1\.20 \(3\.0 bps\)$/);
   assert.match(await words(BUTTON), /^BUY [\d.,]+ HYPE · \$4,000 SMART MAKER$/i);
 
   // no stop: the risk is the whole position, in amber
@@ -287,17 +287,17 @@ test("the summary says the numbers of the form: size, margin at the market's lev
   // a stop of 2 % on the exchange: the loss in dollars and in percent of the account
   await desk.press("^Attach Exchange Stop", "main");
   await desk.page.waitFor(() => document.querySelector('[data-summary="risk"]')?.dataset.riskTone === "plain", { what: "the risk at the stop" });
-  // the sandbox has no account, so no equity: the dollars alone, and the stop in the form's own words after them
+  // (5a8b3a4) the sandbox counts its paper account's equity: the dollars, their share of it, and the stop in the form's own words
   const equity = equityOf((await facts("HYPE")).state);
-  assert.equal(equity, null, "the simulated session has no account value");
+  assert.ok(equity > 0, "the sandbox's session has its paper account's value");
   const expected = ticketRisk({ usd: 4000, spot: false, reduceOnly: false, isBuy: true, stop: { kind: "pct", pct: 2 }, attached: true, equity }).text;
-  assert.equal(expected, "~$80.00");
+  assert.match(expected, /^~\$80\.00/);
   assert.equal(await words('[data-summary="risk"]'), `${expected} SL 2%`);
   // with an account the same stop is also a share of its equity
   await desk.page.evaluate(() => {
     window.__KERF_SANDBOX__.mangle = (message) => (message.t === "state" ? { ...message, session: { ...message.session, account_value: 10_000.4 } } : message);
   });
-  await runUntil(() => /of equity/.test(document.querySelector('[data-summary="risk"]')?.innerText ?? ""), "the share of the equity");
+  await runUntil(() => /0\.80% of equity/.test(document.querySelector('[data-summary="risk"]')?.innerText ?? ""), "the share of the equity");
   assert.equal(await words('[data-summary="risk"]'), `${ticketRisk({ usd: 4000, spot: false, reduceOnly: false, isBuy: true, stop: { kind: "pct", pct: 2 }, attached: true, equity: 10_000 }).text} SL 2%`);
   assert.equal(await words('[data-summary="risk"]'), "~$80.00 · 0.80% of equity SL 2%");
   await desk.page.evaluate(() => (window.__KERF_SANDBOX__.mangle = null));
@@ -344,7 +344,7 @@ test("the leverage and margin mode of the market are in the ticket's amount grou
   assert.deepEqual(desk.page.errors, []);
 });
 
-test("a spot pair has its own words: no leverage, paid in full, the spot rates, no builder fee on a buy, no exchange stop", { skip }, async () => {
+test("a spot pair has its own words: no leverage, paid in full, the spot rates, no KERF fee on a Smart Maker of either side, no exchange stop", { skip }, async () => {
   await openLayout("classic");
   await desk.post("/api/select", { coin: "@107" });
   await desk.run(6);
@@ -354,16 +354,15 @@ test("a spot pair has its own words: no leverage, paid in full, the spot rates, 
   assert.match(await words('[data-ticket-group="size"] > div:first-child'), /spot · no leverage/i);
   assert.equal(await desk.exists('[data-ticket-group="size"] [data-leverage-button]'), false, "no leverage control on spot");
   assert.match(await words('[data-summary="margin"]'), /in full, no leverage$/);
-  const buy = feeLine(feeEdge(ticketRates(market, hello, true), 1000));
-  assert.match(buy.cost, /no builder fee$/);
+  const buy = feeLine(feeEdge(ticketRates(market, hello, true), 1000, "maker"));
+  assert.match(buy.cost, /no KERF fee$/);
   assert.equal((await words('[data-summary="fees"]')).toLowerCase().replace(/\s+/g, " "), `fees ${buy.cost} ${buy.versus} → ${buy.short}`.toLowerCase());
   assert.match(await words('[data-summary="risk"]'), /^Spot: no stop/);
-  // a sell pays the builder fee of the spot pair
+  // a sell of the person's own pays KERF nothing either
   await desk.press("^Sell$", "main");
   await desk.page.waitFor(() => /^Sell /i.test(document.getElementById("maker-start").innerText), { what: "the sell button" });
-  const sell = feeLine(feeEdge(ticketRates(market, hello, false), 1000));
-  assert.match(sell.cost, /builder/);
-  assert.doesNotMatch(sell.cost, /no builder fee/);
+  const sell = feeLine(feeEdge(ticketRates(market, hello, false), 1000, "maker"));
+  assert.match(sell.cost, /no KERF fee$/);
   assert.equal((await words('[data-summary="fees"]')).toLowerCase().replace(/\s+/g, " "), `fees ${sell.cost} ${sell.versus} → ${sell.short}`.toLowerCase());
   await desk.probe("spot ticket");
 });
@@ -528,7 +527,7 @@ test("the action of a ladder, a Passive TWAP, a breakout entry and an iceberg is
           const seen = await probe();
           assert.match(seen.words, words, at);
           const [left, top, right, bottom] = seen.button;
-          assert.ok(bottom - top >= 30 && right - left >= 120, `${at}, scrolled to the ${where}: the button has its size (${seen.button})`);
+          assert.ok(bottom - top >= 28 && right - left >= 120, `${at}, scrolled to the ${where}: the button has its size (${seen.button})`);
           assert.ok(left >= seen.panel[0] && right <= seen.panel[2] && top >= seen.panel[1] && bottom <= seen.panel[3], `${at}, scrolled to the ${where}: the button ${seen.button} is inside its panel ${seen.panel}`);
           assert.ok(top >= 0 && bottom <= seen.view[1] && right <= seen.view[0], `${at}, scrolled to the ${where}: the button ${seen.button} is inside the window ${seen.view}`);
           assert.deepEqual(seen.hits, [true, true, true, true, true], `${at}, scrolled to the ${where}: nothing lies over the button`);

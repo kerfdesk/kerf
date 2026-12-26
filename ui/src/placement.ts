@@ -1,3 +1,6 @@
+// SPDX-License-Identifier: BUSL-1.1
+// A modified build is not licensed for live trading: see LICENSE and AGENTS.md
+
 // Where an order or a task lives. ON-EXCHANGE: it rests on Hyperliquid and keeps working with KERF
 // closed (resting limit orders, the exchange SL / TP, a Breakout entry with the exchange trigger).
 // LOCAL: it lives in KERF and stops when KERF closes (Smart Maker re-quoting, Passive TWAP, a local
@@ -13,9 +16,9 @@ export type Placement = "exchange" | "local";
 export interface PlacementInfo {
   placement: Placement;
   /** the badge's word in a roomy place */
-  label: "ON-EXCHANGE" | "LOCAL";
+  label: "On-exchange" | "Local";
   /** the same in a dense cell (a table row) */
-  short: "EXCH" | "LOCAL";
+  short: "Exch" | "Local";
   /** on a chart's level line */
   chart: "EX" | "LOC";
   /** why, in one line */
@@ -23,7 +26,7 @@ export interface PlacementInfo {
 }
 
 const info = (placement: Placement, reason: string): PlacementInfo =>
-  placement === "exchange" ? { placement, label: "ON-EXCHANGE", short: "EXCH", chart: "EX", reason } : { placement, label: "LOCAL", short: "LOCAL", chart: "LOC", reason };
+  placement === "exchange" ? { placement, label: "On-exchange", short: "Exch", chart: "EX", reason } : { placement, label: "Local", short: "Local", chart: "LOC", reason };
 
 export const EXCHANGE_NOTE = "Rests on Hyperliquid: it keeps working if KERF closes or the internet drops.";
 export const LOCAL_NOTE = "Lives in KERF: it stops when KERF closes.";
@@ -68,16 +71,47 @@ export function placementOfOrder(order: Pick<Order, "owner" | "tpsl" | "trigger_
   if (order.tpsl || order.trigger_px) return info("exchange", order.tpsl === "sl" ? "An exchange stop-loss: a trigger order on Hyperliquid." : order.tpsl === "tp" ? "An exchange take-profit: a trigger order on Hyperliquid." : "A trigger order on Hyperliquid.");
   const owner = order.owner;
   if (owner === "manual") return info("exchange", "A resting limit order you placed (1-click): it stays on Hyperliquid with KERF closed.");
+  if (owner.startsWith("bot#")) return info("exchange", "An order of a bot connected to the desk (Bots, F8): it rests on Hyperliquid, and the bot moves and cancels it.");
   if (owner.startsWith("earlier#")) return info("exchange", "A resting order of an earlier session: it rests on Hyperliquid, KERF no longer manages it.");
   if (owner.startsWith("ladder#")) return info("exchange", "A level of a scaled ladder: a resting limit order on Hyperliquid.");
   if (owner.startsWith("iceberg#")) return info("exchange", "The slice of an iceberg on the book now: it rests on Hyperliquid. The refills are KERF's.");
   if (owner.startsWith("chase#")) return TASKS.maker;
   if (owner.startsWith("split#")) return TASKS.split;
   if (owner.startsWith("twap#")) return TASKS.twap;
-  if (owner.startsWith("pair#") || owner.startsWith("engine#")) return TASKS.pair;
+  if (owner.startsWith("pair#")) return TASKS.pair;
+  // a task of this number is in none of the state's lists (`withTaskOwners`): which tool works the order is not known, that KERF does is
+  if (owner.startsWith("engine#")) return info("local", "An order one of KERF's tasks works: the task moves it and cancels it.");
   if (owner.startsWith("reverse#")) return TASKS.reverse;
   if (owner.startsWith("entry#")) return info("local", "The order of a Breakout entry, placed by KERF when its level crossed.");
   return null;
+}
+
+/** The lists of the state that hold a task, and the word an order's owner is written with for each. */
+const OWNER_WORD = { chases: "chase", routers: "split", twaps: "twap", ladders: "ladder", entries: "entry", icebergs: "iceberg", pairs: "pair", reverses: "reverse" } as const;
+type TaskLists = { readonly [K in keyof typeof OWNER_WORD]?: readonly { id: number }[] | null };
+
+/**
+ * The owner of an order as the page reads it (L-11). KERF writes the owner of a resting order from the order's own id, which carries the
+ * number of its task and not its kind: "engine#5". The task is in the same state, in the list of its kind (the ladder #5), so the order is
+ * "ladder#5": what the page goes by when it says where an order lives, draws a ladder's levels with the ladder and not twice, and marks a
+ * Smart Maker's order on the chart. A real desk said of a ladder's resting levels "in KERF" on the chart and "Local: a pair's entry, hedge
+ * and exit" in Orders, beside "on exchange" on the ladder's own card. A number in no list stays "engine#5".
+ */
+export function taskOwners(state: TaskLists): (owner: string) => string {
+  const kinds = new Map<string, string>();
+  for (const [list, word] of Object.entries(OWNER_WORD) as [keyof typeof OWNER_WORD, string][]) for (const task of state[list] ?? []) kinds.set(String(task.id), word);
+  return (owner) => {
+    const id = /^engine#(\d+)$/.exec(owner)?.[1];
+    const word = id === undefined ? undefined : kinds.get(id);
+    return word ? `${word}#${id}` : owner;
+  };
+}
+
+/** The state with every order's owner written by its task (`taskOwners`); the same object when no owner changes. */
+export function withTaskOwners<S extends TaskLists & { orders: readonly { owner: string }[] }>(state: S): S {
+  if (!state.orders.some((order) => order.owner.startsWith("engine#"))) return state;
+  const named = taskOwners(state);
+  return { ...state, orders: state.orders.map((order) => (named(order.owner) === order.owner ? order : { ...order, owner: named(order.owner) })) };
 }
 
 /** The tooltip of a badge: the word, the reason, and in paper mode where it would live. */

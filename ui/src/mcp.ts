@@ -1,5 +1,8 @@
+// SPDX-License-Identifier: BUSL-1.1
+// A modified build is not licensed for live trading: see LICENSE and AGENTS.md
+
 // The MCP panel of Setup: how the audit log reads (a filter by tool, ok and error rows), the two copy
-// blocks (a ready mcpServers block for Claude Desktop, and the HTTP url with its header), the tool list's
+// blocks (a ready mcpServers block for an MCP client, and the HTTP url with its header), the tool list's
 // words and what each switch allows. No DOM and no React in here, so it is tested on its own
 // (tests/mcp.test.mjs).
 
@@ -56,17 +59,33 @@ export function bytesText(bytes: number): string {
   return `${(bytes / (1024 * 1024)).toFixed(1)} MB`;
 }
 
-/** The ready block for Claude Desktop's config, pretty-printed. */
+/** The ready block for a client's config, pretty-printed. */
 export function configText(view: Pick<McpView, "client_config">): string {
   return JSON.stringify(view.client_config, null, 2);
 }
 
 /**
- * The stdio form's command line, as one line: the hint of its copy block, in Setup and in the Connect your AI panel. It holds the path of
- * this desk's config, so every place that shows it comes through here (one place for whatever hides a path).
+ * The stdio form's command line, as one line, with the full paths (what an assistant runs). It holds the path of this desk's config: the cards
+ * show `stdioShort` instead, and only the folded block and Copy carry the paths.
  */
 export function stdioLine(view: Pick<McpView, "stdio">): string {
   return `${view.stdio.command} ${view.stdio.args.join(" ")}`;
+}
+
+/** A part of a command line with a path in it, as its file name (`D:\KERF\kerf.toml` is `kerf.toml`, `--config=/x/kerf.toml` is `--config=kerf.toml`). */
+function fileNameOf(part: string): string {
+  const eq = part.startsWith("-") ? part.indexOf("=") + 1 : 0;
+  const tail = part.slice(eq);
+  if (!/[\\/]/.test(tail)) return part;
+  return part.slice(0, eq) + (tail.split(/[\\/]/).filter(Boolean).pop() ?? tail);
+}
+
+/**
+ * The stdio form's command line with the names of its files only (`kerf.exe --mcp --config kerf.toml`, owner 22.12): what a card shows folded, so a
+ * screenshot of the desk shows no path of this computer. Copy still copies the whole block with the real paths, and Show config unfolds it.
+ */
+export function stdioShort(view: Pick<McpView, "stdio">): string {
+  return [view.stdio.command, ...view.stdio.args].map(fileNameOf).join(" ");
 }
 
 /** The HTTP form: the url and the header, with the token's hint in place of the token (the token itself is fetched on Copy). */

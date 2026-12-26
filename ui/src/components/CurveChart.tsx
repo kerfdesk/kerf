@@ -1,3 +1,6 @@
+// SPDX-License-Identifier: BUSL-1.1
+// A modified build is not licensed for live trading: see LICENSE and AGENTS.md
+
 // The equity curve of a backtest with its drawdown under it: a small Lightweight Charts chart of two
 // panes (nothing is loaded from outside; the library's logo is off like on the candle chart).
 

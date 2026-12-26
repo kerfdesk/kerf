@@ -5,13 +5,13 @@ import assert from "node:assert/strict";
 import { test } from "node:test";
 import { UNLOCK_TODO, blockerTodo, chipText, currentMode, goLiveLabel, goLiveOf, modeFacts, modeLine, noteModeAnswer, requestGoLive, goLiveRequest } from "../src/modeLine.ts";
 
-test("the chip says PAPER, LIVE · MAINNET or LIVE · TESTNET (as the top bar does), and the button says GO LIVE with the network", () => {
-  assert.equal(chipText("paper", "mainnet"), "PAPER");
-  assert.equal(chipText("paper", "testnet"), "PAPER");
-  assert.equal(chipText("live", "mainnet"), "LIVE · MAINNET");
-  assert.equal(chipText("live", "testnet"), "LIVE · TESTNET");
-  assert.equal(goLiveLabel("mainnet"), "GO LIVE (MAINNET)");
-  assert.equal(goLiveLabel("testnet"), "GO LIVE (TESTNET)");
+test("the chip says PAPER, Live · mainnet or Live · testnet (as the top bar does), and the button says GO LIVE with the network", () => {
+  assert.equal(chipText("paper", "mainnet"), "Paper");
+  assert.equal(chipText("paper", "testnet"), "Paper");
+  assert.equal(chipText("live", "mainnet"), "Live · mainnet");
+  assert.equal(chipText("live", "testnet"), "Live · testnet");
+  assert.equal(goLiveLabel("mainnet"), "Go live (mainnet)");
+  assert.equal(goLiveLabel("testnet"), "Go live (testnet)");
 });
 
 test("`mode` is read first, `exec_mode` for an older core, and an older core is ready when nothing blocks LIVE", () => {
@@ -31,21 +31,21 @@ test("`mode` is read first, `exec_mode` for an older core, and an older core is 
 
 test("after an account is bound the line says PAPER and why, in the core's words", () => {
   const facts = modeFacts({ mode: "paper", mode_reason: "the desk was started in PAPER; press GO LIVE to switch", live_ready: true, live_blockers: [] });
-  assert.equal(modeLine(facts, "mainnet"), "PAPER - the desk was started in PAPER; press GO LIVE to switch");
-  assert.match(modeLine(modeFacts({ mode: "paper", live_ready: false }), "mainnet"), /^PAPER - simulated fills on real market data/, "without a reason it still says what PAPER is");
-  assert.equal(modeLine(modeFacts({ mode: "live" }), "mainnet"), "LIVE on MAINNET - real orders, signed by your agent wallet");
-  assert.equal(modeLine(modeFacts({ mode: "live" }), "testnet"), "LIVE on TESTNET - real orders, signed by your agent wallet");
+  assert.equal(modeLine(facts, "mainnet"), "Paper - the desk was started in PAPER; press GO LIVE to switch");
+  assert.match(modeLine(modeFacts({ mode: "paper", live_ready: false }), "mainnet"), /^Paper - simulated fills on real market data/, "without a reason it still says what PAPER is");
+  assert.equal(modeLine(modeFacts({ mode: "live" }), "mainnet"), "Live on mainnet - real orders, signed by your agent wallet");
+  assert.equal(modeLine(modeFacts({ mode: "live" }), "testnet"), "Live on testnet - real orders, signed by your agent wallet");
 });
 
 test("each blocker of LIVE has what to do about it, and an unknown one the way to Setup", () => {
   // every to-do is a way through the page: the steps of Setup's Account & Mode tab, never a file to edit and a restart
   assert.match(blockerTodo("no account is set up").todo, /Setup, step 1 \(Wallet\)/);
   assert.match(blockerTodo("account address is not set").todo, /Setup, step 1 \(Wallet\)/);
-  assert.match(blockerTodo("the agent is not approved on chain yet").todo, /Setup, step 2 \(Trade-Only Agent\)/);
+  assert.match(blockerTodo("the agent is not approved on chain yet").todo, /Setup, step 2 \(Trade-only agent\)/);
   assert.match(blockerTodo("no agent key on this machine").todo, /^Approve the trade-only agent in your wallet/);
   assert.match(blockerTodo("builder fee not approved").todo, /builder fee.*step 2/);
   assert.equal(blockerTodo("mainnet live trading is locked (allow_mainnet_live = false)").todo, UNLOCK_TODO);
-  assert.equal(UNLOCK_TODO, "Unlock mainnet LIVE in Setup, step 3.");
+  assert.equal(UNLOCK_TODO, "Unlock mainnet Live in Setup, step 3.");
   assert.equal(blockerTodo("mainnet live trading is not allowed in the config").todo, UNLOCK_TODO);
   assert.match(blockerTodo("kerf.toml was written by a newer KERF (config schema 9): update KERF to trade live").todo, /^Update KERF/);
   assert.match(blockerTodo("the sandbox has no wallet and no exchange connection").todo, /Setup, step 1/);

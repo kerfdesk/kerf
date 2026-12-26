@@ -20,5 +20,5 @@
       "react-dom/client": ["./node_modules/@types/react-dom/client"]
     }
   },
-  "include": ["src"]
+  "include": ["src", "../ui/src/vite-glob.d.ts"]
 }

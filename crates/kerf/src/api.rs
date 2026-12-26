@@ -1,3 +1,6 @@
+// SPDX-License-Identifier: BUSL-1.1
+// A modified build is not licensed for live trading: see LICENSE and AGENTS.md
+
 //! Local HTTP + WebSocket API and the embedded web UI.
 //!
 //! The server binds to loopback only, and every request passes three checks:
@@ -17,6 +20,7 @@ use crate::core::{
     RiskParams, TwapParams, UiTx,
 };
 use crate::ext_api::constant_time_eq;
+use crate::strict::{self, asked, Asked, Strict};
 use axum::body::Body;
 use axum::extract::ws::{Message, WebSocket, WebSocketUpgrade};
 use axum::extract::{Query, Request, State};
@@ -33,6 +37,7 @@ use hl_core::candles::Interval;
 use hl_core::client::HlClient;
 use hl_core::signing::{Address, ApproveAgent, ApproveBuilderFee, Signature};
 use hl_core::{now_ms, Network};
+use hl_engines::bracket::BracketConfig;
 use hl_engines::hip3_guard::{weekend, GuardConfig};
 use serde::Deserialize;
 use serde_json::{json, Value};
@@ -146,6 +151,18 @@ pub struct AppState {
     pub top_traders: top_traders_api::TopTradersSwitch,
     /// The pages connected to this desk, and the one that controls it.
     pub ui_sessions: UiSessions,
+    /// The entries the pages sent under a key: each is done once (`request_key.rs`).
+    pub request_keys: crate::request_key::RequestKeys,
+    /// The bots that connect through the Hyperliquid-shaped door (`bots.rs`, `hl_compat.rs`).
+    pub bots: crate::bots::BotBook,
+    /// Where PAPER bots of a LIVE desk trade (`sandbox.rs`), and the secret this desk takes a
+    /// bot's rights with when it is a sandbox itself.
+    pub sandbox: crate::sandbox::Sandbox,
+    pub sandbox_secret: Option<String>,
+    /// Chaos: only a sandbox has it (`chaos.rs`)
+    pub chaos: Option<Arc<crate::chaos::Chaos>>,
+    /// The desk of a person's own server, reached over the system's ssh (`remote_desk.rs`).
+    pub remote: Arc<crate::remote_desk::RemoteDesk>,
 }
 
 /// The header a page sends with its requests: the number of its own desk connection.
@@ -160,7 +177,9 @@ const CONTROLLER_ONLY: &[&str] = &[
     "/api/oneclick/arm",
     "/api/oneclick/order",
     "/api/order/market",
+    "/api/order/limit",
     "/api/chase/start",
+    "/api/chase/take",
     "/api/ladder/start",
     "/api/ladder/move",
     "/api/iceberg/start",
@@ -306,6 +325,9 @@ impl AppState {
         addr: SocketAddr,
     ) -> Self {
         let mcp = crate::mcp::McpRuntime::open(&cfg.dir());
+        let bots_dir = cfg.dir();
+        let server = crate::server_cli::is_server_desk(&cfg.path);
+        let remote = crate::remote_desk::RemoteDesk::new(&bots_dir, addr.port(), server);
         // the kill switches hold the proposal bus of a desk where an agent may propose
         mcp.attach(ext.flags.clone());
         AppState {
@@ -330,7 +352,18 @@ impl AppState {
             reference: reference_api::ReferenceSwitch::process(),
             top_traders: top_traders_api::TopTradersSwitch::process(),
             ui_sessions: UiSessions::default(),
+            request_keys: Default::default(),
+            bots: crate::bots::BotBook::open(&bots_dir),
+            sandbox: crate::sandbox::Sandbox::default(),
+            sandbox_secret: crate::sandbox::secret().map(String::from),
+            chaos: crate::chaos::Chaos::of_this_process(&bots_dir),
+            remote,
         }
+    }
+
+    /// What opens a URL in the system browser.
+    pub(crate) fn opener(&self) -> fn(&str) {
+        self.opener
     }
 }
 
@@ -448,7 +481,7 @@ pub(crate) fn reduces_risk(request: &ApiRequest) -> bool {
 }
 /// Answer of a desk request without the browser session.
 const NOT_SIGNED_IN: &str =
-    "not signed in: start kerf.exe again, it opens the desk signed in (scripts use /api/ext/v1)";
+    "not signed in: start KERF again (or run `kerf attach`), it opens the desk signed in (scripts use /api/ext/v1)";
 
 pub fn router(state: Shared) -> Router {
     let routes = Router::new()
@@ -516,6 +549,7 @@ pub fn router(state: Shared) -> Router {
         )
         .route("/api/positions/chase-exit", post(position_chase_exit))
         .route("/api/order/market", post(order_market))
+        .route("/api/order/limit", post(order_limit))
         .route("/api/orders/cancel-last", post(order_cancel_last))
         .route("/api/tilt", get(tilt_view))
         .route("/api/tilt/config", post(tilt_config))
@@ -541,6 +575,7 @@ pub fn router(state: Shared) -> Router {
         .route("/api/import/remove", post(import_remove))
         .route("/api/chase/start", post(chase_start))
         .route("/api/chase/cancel", post(chase_cancel))
+        .route("/api/chase/take", post(chase_take))
         .route("/api/ladder/preview", post(ladder_preview))
         .route("/api/ladder/start", post(ladder_start))
         .route("/api/ladder/pull", post(ladder_pull))
@@ -591,6 +626,15 @@ pub fn router(state: Shared) -> Router {
         .route("/api/carry/preview", post(carry_preview))
         .route("/api/dms", post(dms_enable))
         .route("/api/impact", post(impact))
+        .route("/api/cost/estimate", post(cost_api::estimate))
+        .route("/api/cost/fill", get(cost_api::fill))
+        .route("/api/cost/receipt", get(cost_api::receipt))
+        .route("/api/cost/accuracy", get(cost_api::accuracy))
+        .route("/api/cost/today", get(cost_api::today))
+        .route("/api/priority", get(priority))
+        .route("/api/queue/fit", get(queue_fit))
+        .route("/api/priority/allow", post(priority_allow))
+        .route("/api/ticket/open", post(cost_api::ticket_open))
         .route("/api/guard/oracle-stop", post(guard_oracle_stop))
         .route("/api/guard/config", post(guard_config))
         .route("/api/guard/profile", post(guard_profile))
@@ -612,6 +656,11 @@ pub fn router(state: Shared) -> Router {
             "/api/reference-feeds",
             get(reference_api::feeds_get).post(reference_api::feeds_set),
         )
+        .route(
+            "/api/read-endpoints",
+            get(read_endpoints_api::list).post(read_endpoints_api::save),
+        )
+        .route("/api/read-endpoints/test", post(read_endpoints_api::test))
         .route("/api/fee-tier", get(fee_tier))
         .route("/api/referral/apply", post(referral_apply))
         .route("/api/config/open-folder", post(config_open_folder))
@@ -650,6 +699,8 @@ pub fn router(state: Shared) -> Router {
         .route("/api/journal.csv", get(journal_csv))
         .route("/api/analytics", get(analytics))
         .route("/api/analytics/tca", get(tca_api::tca))
+        .route("/api/analytics/leaks", get(tca_api::leaks))
+        .route("/api/analytics/leaks.csv", get(tca_api::leaks_csv))
         .route("/api/analytics.csv", get(analytics_csv))
         .route("/api/proposals", get(proposals_api::view))
         .route("/api/proposals/settings", post(proposals_api::settings))
@@ -673,17 +724,26 @@ pub fn router(state: Shared) -> Router {
                 .layer(theme_api::body_limit()),
         )
         .route("/api/theme/background", get(theme_api::background))
+        .route("/api/theme/file", get(theme_api::file))
         .merge(crate::ext_api::ui_router())
         .merge(crate::ext_api::hook_router())
         .merge(crate::mcp::router())
         .merge(crate::mcp::ui_router())
-        .merge(crate::ext_api::router(state.clone()));
+        .merge(crate::remote_desk::ui_router())
+        .merge(crate::ext_api::router(state.clone()))
+        .merge(crate::hl_compat::router(state.clone()))
+        .merge(crate::hl_compat::ui_router());
     // Another builder address: developer builds only. A release build has no such route.
     #[cfg(any(debug_assertions, feature = "dev-custom-builder"))]
     let routes = routes.route("/api/onboarding/builder", post(onboarding_builder));
-    // Layers run outside in: the local-only check first, then the browser session.
+    // Layers run outside in: the local-only check first, then the browser session, the page that controls, and
+    // last the key of an entry (a request that was refused before it is no request of a key).
     routes
         .fallback(static_asset)
+        .layer(middleware::from_fn_with_state(
+            state.clone(),
+            crate::request_key::once,
+        ))
         .layer(middleware::from_fn_with_state(state.clone(), ui_controller))
         .layer(middleware::from_fn_with_state(state.clone(), ui_session))
         .layer(middleware::from_fn_with_state(state.clone(), local_only))
@@ -780,11 +840,12 @@ async fn local_only(State(state): State<Shared>, request: Request, next: Next) -
 /// `/api/health` (a second launch asks it whether KERF runs), not the automation API, which has
 /// its own bearer tokens, and not the webhook, whose requests are signed.
 fn needs_session(path: &str) -> bool {
-    path == "/ws"
-        || (path.starts_with("/api/")
-            && path != "/api/health"
-            && !path.starts_with("/api/ext/v1/")
-            && !path.starts_with("/api/hook/v1/"))
+    !path.starts_with("/hl/")
+        && (path == "/ws"
+            || (path.starts_with("/api/")
+                && path != "/api/health"
+                && !path.starts_with("/api/ext/v1/")
+                && !path.starts_with("/api/hook/v1/")))
 }
 
 async fn ui_session(State(state): State<Shared>, request: Request, next: Next) -> Response {
@@ -849,6 +910,105 @@ fn reply(result: Result<Value, String>) -> Response {
     }
 }
 
+// What the desk's own door takes on the routes that act on money (`crate::strict`): a name that is not known is refused, and so
+// is a request that would take something off by what it leaves out. A cancel or a flatten whose every field is needed is not
+// here: nothing it leaves out can widen it, and a refusal would only keep the order or the position.
+asked! {
+    CancelLastBody,
+    RuleBody { "rule": hl_engines::rules::Rule },
+    LeverageBody,
+    EntryMoveBody,
+    PairCloseBody,
+    MoveBody,
+    CloseBody,
+    OneClickBody,
+    ChaseParams ["size", "usd"] {
+        "exchange_stop": BracketConfig,
+        "toxicity": hl_engines::maker_chase::ToxicityConfig,
+    },
+    PairParams { "funding_guard": hl_engines::pairs_engine::FundingGuardConfig },
+    LadderParams { "exchange_stop": BracketConfig },
+    TwapParams ["size", "usd"] {
+        "exchange_stop": BracketConfig,
+        "adaptive": hl_engines::passive_twap::AdaptiveSlice,
+    },
+    core::EntryParams ["size", "usd", "risk_usd"] {
+        "exchange_stop": BracketConfig,
+        "protect": hl_engines::position_protector::ProtectConfig,
+    },
+    crate::core::IcebergParams,
+    crate::core::LadderMoveParams,
+    crate::core::MarketOrderParams ["size", "usd"],
+    crate::core::LimitOrderParams ["size", "usd"],
+    crate::core::ReverseParams,
+    crate::core::ChaseCloseParams,
+    crate::core::ChaseExitParams,
+    crate::core::BulkParams,
+    crate::core::BasketParams { "legs": crate::core::BasketLeg },
+    crate::core::BasketLeg,
+}
+
+impl Asked for PositionStopBody {
+    fn keys() -> Vec<&'static str> {
+        let mut keys = vec!["coin", "cover"];
+        keys.extend(strict::fields_of::<BracketConfig>());
+        keys
+    }
+    fn parts() -> Vec<strict::Part> {
+        vec![("tp_ladder", strict::check::<hl_engines::tp_ladder::TpRung>)]
+    }
+}
+
+impl Asked for ProtectBody {
+    fn parts() -> Vec<strict::Part> {
+        vec![(
+            "protect",
+            strict::check::<hl_engines::position_protector::ProtectConfig>,
+        )]
+    }
+    fn must(sent: &serde_json::Map<String, Value>) -> Result<(), String> {
+        let how = "Send the protection, or \"protect\": null to take it off";
+        strict::named(sent, "protect", how)
+    }
+}
+
+impl Asked for crate::core::OrderPlanParams {
+    fn keys() -> Vec<&'static str> {
+        vec![
+            "coin",
+            "is_buy",
+            "mode",
+            "value",
+            "entry_px",
+            "stop_px",
+            "tp_px",
+            "maker",
+            "slippage_bps",
+            "leverage",
+        ]
+    }
+}
+
+impl Asked for OracleStopBody {
+    fn must(sent: &serde_json::Map<String, Value>) -> Result<(), String> {
+        let how = "Send its price, or \"stop_px\": null to take the oracle stop off";
+        strict::named(sent, "stop_px", how)
+    }
+}
+
+impl Asked for hl_engines::tilt::TiltConfig {
+    fn must(sent: &serde_json::Map<String, Value>) -> Result<(), String> {
+        strict::whole::<Self>(sent, &[])
+    }
+}
+
+impl Asked for GuardConfig {
+    /// the weekend mode and its window have a request of their own and are not taken from here
+    fn must(sent: &serde_json::Map<String, Value>) -> Result<(), String> {
+        strict::whole::<Self>(sent, &["weekend_mode", "weekend_start", "weekend_end"])
+    }
+}
+
 async fn ask(state: &Shared, request: ApiRequest) -> Response {
     // After QUIT ENGINE or Ctrl+C nothing new reaches the engines (StopAll must be the last word),
     // except cancels and closes.
@@ -859,9 +1019,10 @@ async fn ask(state: &Shared, request: ApiRequest) -> Response {
 }
 
 /// What still runs on `core` and would end up on the wrong account / network if we switched now.
-async fn blockers_of(core: &CoreHandle) -> Result<(), String> {
+/// A script strategy counts: it would go on by itself in the other mode or on the other account.
+async fn blockers_of(state: &Shared, core: &CoreHandle) -> Result<(), String> {
     let active = core.request(ApiRequest::ActiveCount).await?;
-    let blockers: Vec<String> = active["blockers"]
+    let mut blockers: Vec<String> = active["blockers"]
         .as_array()
         .map(|list| {
             list.iter()
@@ -869,6 +1030,7 @@ async fn blockers_of(core: &CoreHandle) -> Result<(), String> {
                 .collect()
         })
         .unwrap_or_default();
+    blockers.extend(crate::script_runner::running(&state.strategies).await);
     if blockers.is_empty() {
         Ok(())
     } else {
@@ -901,6 +1063,30 @@ fn same_network(shown: Option<Network>, engine: Network, what: &str) -> Result<(
     }
 }
 
+/// The account the desk trades on `network`, as the config names it.
+fn active_account(state: &Shared, network: Network, what: &str) -> Result<String, String> {
+    Ok(state
+        .cfg
+        .read()
+        .map_err(|_| "config lock poisoned")?
+        .account_address(network)
+        .ok_or_else(|| format!("no account is set: bind an account before {what}"))?
+        .to_hex())
+}
+
+/// The account the page shows is the one the desk trades.
+fn same_account(shown: Option<&str>, active: &str, what: &str) -> Result<(), String> {
+    match shown.map(|shown| Address::from_hex(shown.trim()).map(|address| address.to_hex())) {
+        Some(Ok(shown)) if shown == active => Ok(()),
+        Some(Ok(shown)) => Err(format!(
+            "account mismatch: this page shows {shown} but the desk trades {active} - reload the desk before {what}"
+        )),
+        _ => Err(format!(
+            "account mismatch: the page did not say which account it shows - reload the desk before {what}"
+        )),
+    }
+}
+
 /// The core, locked for a switch once nothing blocks it (`blockers_of`) and the shutdown has not
 /// begun. A switch takes it before it writes anything and holds it until the new core runs: a task
 /// started in between would be dropped with the old core, its orders left behind, and the files
@@ -912,7 +1098,7 @@ async fn lock_idle_core(
         return Err(STOPPING.into());
     }
     let slot = state.core.write().await;
-    blockers_of(&slot).await?;
+    blockers_of(state, &slot).await?;
     // QUIT ENGINE while the switch waited for the core
     if state.stopping.load(Ordering::SeqCst) {
         return Err(STOPPING.into());
@@ -933,6 +1119,20 @@ async fn swap_core(
     remember: bool,
     undo: impl FnOnce(),
 ) -> Result<Value, String> {
+    swap_core_as(state, slot, network, mode, remember, true, undo).await
+}
+
+/// `ask`: whether the answer waits for Hyperliquid's word on the agent ([`note_live_readiness`]). A key made a moment ago
+/// is approved by nobody yet: nothing is asked for it, and the wallet's turn comes at once.
+async fn swap_core_as(
+    state: &Shared,
+    slot: &mut CoreHandle,
+    network: Network,
+    mode: ExecMode,
+    remember: bool,
+    ask: bool,
+    undo: impl FnOnce(),
+) -> Result<Value, String> {
     let cfg = state
         .cfg
         .read()
@@ -951,7 +1151,9 @@ async fn swap_core(
     };
     let mut summary = json!({ "network": fresh.network, "exec_mode": fresh.exec_mode, "live_blockers": fresh.live_blockers });
     crate::core::add_mode(&mut summary, fresh.mode_view());
-    note_live_readiness(&fresh, &mut summary).await;
+    if ask {
+        note_live_readiness(&fresh, &mut summary).await;
+    }
     let mut old = std::mem::replace(slot, fresh);
     if remember {
         let (remembered, saved) = remember_network(state, slot, network).await;
@@ -1074,7 +1276,8 @@ async fn swap_account_as(
     if summary["mode"] == "paper" && summary["live_ready"] == true {
         summary["mode_reason"] = json!(format!(
             "an account that was just bound or switched always comes up in PAPER: LIVE is confirmed for one account at a time. \
-             The LIVE switch (POST /api/session with exec_mode \"live\" and expect_network \"{network}\") goes LIVE without a restart"
+             The LIVE switch (POST /api/session with exec_mode \"live\", expect_network \"{network}\" and expect_account, the account's \
+             address) goes LIVE without a restart"
         ));
     }
     Ok(summary)
@@ -1221,7 +1424,7 @@ async fn xray_alert_next(
 /// CHASE EXIT: a reduce-only Smart Maker that follows the touch until the close is filled.
 async fn position_chase_exit(
     State(state): State<Shared>,
-    Json(body): Json<crate::core::ChaseExitParams>,
+    Strict(body): Strict<crate::core::ChaseExitParams>,
 ) -> Response {
     ask(&state, ApiRequest::ChaseExit(body)).await
 }
@@ -1229,9 +1432,17 @@ async fn position_chase_exit(
 /// An IOC through the touch within a slippage cap: the Buy Market and Sell Market hotkeys.
 async fn order_market(
     State(state): State<Shared>,
-    Json(body): Json<crate::core::MarketOrderParams>,
+    Strict(body): Strict<crate::core::MarketOrderParams>,
 ) -> Response {
     ask(&state, ApiRequest::MarketOrder(body)).await
+}
+
+/// A limit order at the person's own price, `Gtc` or post-only: the ticket's Limit.
+async fn order_limit(
+    State(state): State<Shared>,
+    Strict(body): Strict<crate::core::LimitOrderParams>,
+) -> Response {
+    ask(&state, ApiRequest::LimitOrder(body)).await
 }
 
 #[derive(Deserialize)]
@@ -1243,7 +1454,7 @@ struct CancelLastBody {
 
 async fn order_cancel_last(
     State(state): State<Shared>,
-    Json(body): Json<CancelLastBody>,
+    Strict(body): Strict<CancelLastBody>,
 ) -> Response {
     ask(&state, ApiRequest::CancelLast { coin: body.coin }).await
 }
@@ -1255,7 +1466,7 @@ async fn tilt_view(State(state): State<Shared>) -> Response {
 
 async fn tilt_config(
     State(state): State<Shared>,
-    Json(body): Json<hl_engines::tilt::TiltConfig>,
+    Strict(body): Strict<hl_engines::tilt::TiltConfig>,
 ) -> Response {
     ask(&state, ApiRequest::TiltConfig(body)).await
 }
@@ -1276,7 +1487,7 @@ struct RuleBody {
     rule: hl_engines::rules::Rule,
 }
 
-async fn rules_save(State(state): State<Shared>, Json(body): Json<RuleBody>) -> Response {
+async fn rules_save(State(state): State<Shared>, Strict(body): Strict<RuleBody>) -> Response {
     ask(&state, ApiRequest::RulesSave(Box::new(body.rule))).await
 }
 
@@ -1438,8 +1649,26 @@ struct LeverageBody {
     cross: bool,
 }
 
+/// `GET /api/priority`: how the desk keeps its place in the exchange's queue of actions - whether
+/// cancels carry the fast flag, how orders are moved, and what holds a non-trading action now.
+async fn priority(State(state): State<Shared>) -> Response {
+    ask(&state, ApiRequest::Priority).await
+}
+
+/// `GET /api/queue/fit`: the queue model this desk works with - the tapes' one corrected by the
+/// desk's own Smart Maker orders - and its forecasts against what happened.
+async fn queue_fit(State(state): State<Shared>) -> Response {
+    ask(&state, ApiRequest::QueueFit).await
+}
+
+/// `POST /api/priority/allow`: a non-trading action (leverage, the referral code, an approval) may
+/// be sent for the next 30 s although algorithms have working orders.
+async fn priority_allow(State(state): State<Shared>) -> Response {
+    ask(&state, ApiRequest::PriorityAllow).await
+}
+
 /// The asset header's leverage popover: `updateLeverage` (simulated in paper mode).
-async fn leverage(State(state): State<Shared>, Json(body): Json<LeverageBody>) -> Response {
+async fn leverage(State(state): State<Shared>, Strict(body): Strict<LeverageBody>) -> Response {
     ask(
         &state,
         ApiRequest::SetLeverage {
@@ -1565,7 +1794,7 @@ async fn candles_watch(State(state): State<Shared>, Json(body): Json<CandleWatch
     .await
 }
 
-async fn chase_start(State(state): State<Shared>, Json(body): Json<ChaseParams>) -> Response {
+async fn chase_start(State(state): State<Shared>, Strict(body): Strict<ChaseParams>) -> Response {
     ask(&state, ApiRequest::ChaseStart(body)).await
 }
 
@@ -1573,13 +1802,21 @@ async fn chase_cancel(State(state): State<Shared>, Json(body): Json<IdBody>) -> 
     ask(&state, ApiRequest::ChaseCancel { id: body.id }).await
 }
 
-async fn entry_start(State(state): State<Shared>, Json(body): Json<core::EntryParams>) -> Response {
+/// `POST /api/chase/take`: what is left of a working Smart Maker order is taken now.
+async fn chase_take(State(state): State<Shared>, Json(body): Json<IdBody>) -> Response {
+    ask(&state, ApiRequest::ChaseTake { id: body.id }).await
+}
+
+async fn entry_start(
+    State(state): State<Shared>,
+    Strict(body): Strict<core::EntryParams>,
+) -> Response {
     ask(&state, ApiRequest::EntryStart(body)).await
 }
 
 async fn entry_preview(
     State(state): State<Shared>,
-    Json(body): Json<core::EntryParams>,
+    Strict(body): Strict<core::EntryParams>,
 ) -> Response {
     ask(&state, ApiRequest::EntryPreview(body)).await
 }
@@ -1594,7 +1831,7 @@ struct EntryMoveBody {
     level: f64,
 }
 
-async fn entry_move(State(state): State<Shared>, Json(body): Json<EntryMoveBody>) -> Response {
+async fn entry_move(State(state): State<Shared>, Strict(body): Strict<EntryMoveBody>) -> Response {
     ask(
         &state,
         ApiRequest::EntryMove {
@@ -1605,11 +1842,11 @@ async fn entry_move(State(state): State<Shared>, Json(body): Json<EntryMoveBody>
     .await
 }
 
-async fn twap_start(State(state): State<Shared>, Json(body): Json<TwapParams>) -> Response {
+async fn twap_start(State(state): State<Shared>, Strict(body): Strict<TwapParams>) -> Response {
     ask(&state, ApiRequest::TwapStart(body)).await
 }
 
-async fn twap_preview(State(state): State<Shared>, Json(body): Json<TwapParams>) -> Response {
+async fn twap_preview(State(state): State<Shared>, Strict(body): Strict<TwapParams>) -> Response {
     ask(&state, ApiRequest::TwapPreview(body)).await
 }
 
@@ -1622,6 +1859,9 @@ struct VenuesBody {
     coin: String,
     is_buy: bool,
     usd: f64,
+    /// compare for a market order
+    #[serde(default)]
+    taker: bool,
 }
 
 /// The venue advisor for the order being set up in a form.
@@ -1632,6 +1872,7 @@ async fn venues(State(state): State<Shared>, Json(body): Json<VenuesBody>) -> Re
             coin: body.coin,
             is_buy: body.is_buy,
             usd: body.usd,
+            taker: body.taker,
         },
     )
     .await
@@ -1646,7 +1887,10 @@ struct ProtectBody {
     protect: Option<hl_engines::position_protector::ProtectConfig>,
 }
 
-async fn position_protect(State(state): State<Shared>, Json(body): Json<ProtectBody>) -> Response {
+async fn position_protect(
+    State(state): State<Shared>,
+    Strict(body): Strict<ProtectBody>,
+) -> Response {
     ask(
         &state,
         ApiRequest::Protect {
@@ -1685,11 +1929,14 @@ async fn cancel_market(State(state): State<Shared>, Json(body): Json<CoinBody>) 
     ask(&state, ApiRequest::CancelMarket { coin: body.coin }).await
 }
 
-async fn ladder_preview(State(state): State<Shared>, Json(body): Json<LadderParams>) -> Response {
+async fn ladder_preview(
+    State(state): State<Shared>,
+    Strict(body): Strict<LadderParams>,
+) -> Response {
     ask(&state, ApiRequest::LadderPreview(body)).await
 }
 
-async fn ladder_start(State(state): State<Shared>, Json(body): Json<LadderParams>) -> Response {
+async fn ladder_start(State(state): State<Shared>, Strict(body): Strict<LadderParams>) -> Response {
     ask(&state, ApiRequest::LadderStart(body)).await
 }
 
@@ -1703,21 +1950,21 @@ async fn ladder_cancel(State(state): State<Shared>, Json(body): Json<IdBody>) ->
 
 async fn order_plan(
     State(state): State<Shared>,
-    Json(body): Json<crate::core::OrderPlanParams>,
+    Strict(body): Strict<crate::core::OrderPlanParams>,
 ) -> Response {
     ask(&state, ApiRequest::OrderPlan(body)).await
 }
 
 async fn ladder_move(
     State(state): State<Shared>,
-    Json(body): Json<crate::core::LadderMoveParams>,
+    Strict(body): Strict<crate::core::LadderMoveParams>,
 ) -> Response {
     ask(&state, ApiRequest::LadderMove(body)).await
 }
 
 async fn iceberg_start(
     State(state): State<Shared>,
-    Json(body): Json<crate::core::IcebergParams>,
+    Strict(body): Strict<crate::core::IcebergParams>,
 ) -> Response {
     ask(&state, ApiRequest::IcebergStart(body)).await
 }
@@ -1728,14 +1975,14 @@ async fn iceberg_cancel(State(state): State<Shared>, Json(body): Json<IdBody>) -
 
 async fn position_chase_close(
     State(state): State<Shared>,
-    Json(body): Json<crate::core::ChaseCloseParams>,
+    Strict(body): Strict<crate::core::ChaseCloseParams>,
 ) -> Response {
     ask(&state, ApiRequest::ChaseClose(body)).await
 }
 
 async fn position_reverse(
     State(state): State<Shared>,
-    Json(body): Json<crate::core::ReverseParams>,
+    Strict(body): Strict<crate::core::ReverseParams>,
 ) -> Response {
     ask(&state, ApiRequest::Reverse(body)).await
 }
@@ -2086,7 +2333,7 @@ fn stats_answer(
 
 async fn positions_bulk(
     State(state): State<Shared>,
-    Json(body): Json<crate::core::BulkParams>,
+    Strict(body): Strict<crate::core::BulkParams>,
 ) -> Response {
     ask(&state, ApiRequest::PositionsBulk(body)).await
 }
@@ -2261,14 +2508,43 @@ async fn positions_stress(State(state): State<Shared>, body: Option<Json<StressB
     ask(&state, ApiRequest::Stress { shocks_pct }).await
 }
 
+/// How long an order waits for the order book of a market the desk did not follow: steps of `LISTEN_STEP`.
+const LISTEN_STEPS: u32 = if cfg!(test) { 4 } else { 20 };
+const LISTEN_STEP: std::time::Duration = std::time::Duration::from_millis(250);
+
+/// (L-12) The markets of an order the desk is about to send: it listens to them from now on, and the order waits
+/// (5 s at most) for the order books of those it did not follow. The order is still refused, in words, when a book
+/// does not come.
+async fn listen_for_order(state: &Shared, coins: Vec<String>) {
+    for step in 0..=LISTEN_STEPS {
+        let request = ApiRequest::Listen {
+            coins: coins.clone(),
+        };
+        let answer = state.core.read().await.request(request).await;
+        let waits = answer.is_ok_and(|answer| {
+            answer["waiting"]
+                .as_array()
+                .is_some_and(|list| !list.is_empty())
+        });
+        if !waits || step == LISTEN_STEPS {
+            return;
+        }
+        tokio::time::sleep(LISTEN_STEP).await;
+    }
+}
+
 async fn basket(
     State(state): State<Shared>,
-    Json(body): Json<crate::core::BasketParams>,
+    Strict(body): Strict<crate::core::BasketParams>,
 ) -> Response {
+    if !state.stopping.load(Ordering::SeqCst) {
+        let coins = body.legs.iter().map(|leg| leg.coin.clone()).collect();
+        listen_for_order(&state, coins).await;
+    }
     ask(&state, ApiRequest::Basket(body)).await
 }
 
-async fn pair_start(State(state): State<Shared>, Json(body): Json<PairParams>) -> Response {
+async fn pair_start(State(state): State<Shared>, Strict(body): Strict<PairParams>) -> Response {
     ask(&state, ApiRequest::PairStart(body)).await
 }
 
@@ -2329,7 +2605,7 @@ struct PairCloseBody {
     mode: Option<hl_engines::pairs_engine::CloseMode>,
 }
 
-async fn pair_close(State(state): State<Shared>, Json(body): Json<PairCloseBody>) -> Response {
+async fn pair_close(State(state): State<Shared>, Strict(body): Strict<PairCloseBody>) -> Response {
     ask(
         &state,
         ApiRequest::PairClose {
@@ -2406,7 +2682,7 @@ struct OracleStopBody {
 
 async fn guard_oracle_stop(
     State(state): State<Shared>,
-    Json(body): Json<OracleStopBody>,
+    Strict(body): Strict<OracleStopBody>,
 ) -> Response {
     ask(
         &state,
@@ -2509,7 +2785,7 @@ fn guard_reply(result: Result<Value, GuardChange>) -> Response {
 /// Thresholds and switches. The weekend mode and window have their own request and are not
 /// taken from here, so a client that knows nothing of them cannot switch them off. The core puts
 /// them onto the user's own settings, by what the guard has in force (`weekend::edit_settings`).
-async fn guard_config(State(state): State<Shared>, Json(body): Json<GuardConfig>) -> Response {
+async fn guard_config(State(state): State<Shared>, Strict(body): Strict<GuardConfig>) -> Response {
     guard_reply(apply_guard_request(&state, |_| ApiRequest::GuardEdit(body)).await)
 }
 
@@ -2591,7 +2867,7 @@ struct MoveBody {
 }
 
 /// A line dragged on the candle chart: the exchange SL / TP, or a 1-click limit order.
-async fn order_move(State(state): State<Shared>, Json(body): Json<MoveBody>) -> Response {
+async fn order_move(State(state): State<Shared>, Strict(body): Strict<MoveBody>) -> Response {
     ask(
         &state,
         ApiRequest::MoveOrder {
@@ -2627,7 +2903,7 @@ struct CloseBody {
     maker: bool,
 }
 
-async fn position_close(State(state): State<Shared>, Json(body): Json<CloseBody>) -> Response {
+async fn position_close(State(state): State<Shared>, Strict(body): Strict<CloseBody>) -> Response {
     ask(
         &state,
         ApiRequest::ClosePosition {
@@ -2644,20 +2920,34 @@ struct PositionStopBody {
     coin: String,
     #[serde(flatten)]
     stop: hl_engines::bracket::BracketConfig,
+    /// Cover all: the stop closes the whole position from now on. Alone it leaves the levels
+    /// where they are; with levels the stop is moved as well.
+    #[serde(default)]
+    cover: bool,
 }
 
 async fn position_stop(
     State(state): State<Shared>,
-    Json(body): Json<PositionStopBody>,
+    Strict(body): Strict<PositionStopBody>,
 ) -> Response {
-    ask(
-        &state,
+    let request = if body.cover {
+        let stop = body.stop;
+        let levels = stop.stop_pct.is_some()
+            || stop.stop_px.is_some()
+            || stop.tp_pct.is_some()
+            || stop.tp_px.is_some()
+            || !stop.tp_ladder.is_empty();
+        ApiRequest::PositionStopCover {
+            coin: body.coin,
+            cfg: levels.then_some(stop),
+        }
+    } else {
         ApiRequest::PositionStop {
             coin: body.coin,
             cfg: body.stop,
-        },
-    )
-    .await
+        }
+    };
+    ask(&state, request).await
 }
 
 /// A sanitized diagnostics block for a bug report (no keys, addresses or balances).
@@ -2700,6 +2990,9 @@ async fn session_csv(State(state): State<Shared>) -> Response {
 struct JournalQuery {
     #[serde(default)]
     range: Option<String>,
+    /// the hour of the UTC day at which the day of `today` begins (default 0)
+    #[serde(default)]
+    start_h: Option<u8>,
 }
 
 /// This desk's journal, read from its files on a blocking thread (the core keeps appending), and
@@ -2716,7 +3009,28 @@ pub(crate) async fn read_journal(
     ),
     String,
 > {
+    read_journal_at(state, range, None).await
+}
+
+/// [`read_journal`] with the day of the range `today` beginning at `start_h` o'clock UTC.
+pub(crate) async fn read_journal_at(
+    state: &Shared,
+    range: Option<&str>,
+    start_h: Option<u8>,
+) -> Result<
+    (
+        Value,
+        crate::journal::JournalData,
+        crate::journal::Range,
+        u64,
+    ),
+    String,
+> {
     let range = crate::journal::Range::parse(range.unwrap_or("session"))?;
+    let start_h = start_h.unwrap_or(0);
+    if start_h > 23 {
+        return Err("start_h is an hour of the UTC day, 0 to 23".into());
+    }
     let info = state
         .core
         .read()
@@ -2730,7 +3044,11 @@ pub(crate) async fn read_journal(
     let data = tokio::task::spawn_blocking(move || crate::journal::read(&path, limit))
         .await
         .map_err(|e| format!("reading the journal failed: {e}"))?;
-    let from_ms = range.from_ms(now_ms(), info["session_start_ms"].as_u64().unwrap_or(0));
+    let from_ms = range.from_ms_at(
+        now_ms(),
+        info["session_start_ms"].as_u64().unwrap_or(0),
+        start_h,
+    );
     Ok((info, data, range, from_ms))
 }
 
@@ -2739,10 +3057,11 @@ async fn journal_summary(
     State(state): State<Shared>,
     axum::extract::Query(query): axum::extract::Query<JournalQuery>,
 ) -> Response {
-    let (info, data, range, from_ms) = match read_journal(&state, query.range.as_deref()).await {
-        Ok(read) => read,
-        Err(error) => return reply(Err(error)),
-    };
+    let (info, data, range, from_ms) =
+        match read_journal_at(&state, query.range.as_deref(), query.start_h).await {
+            Ok(read) => read,
+            Err(error) => return reply(Err(error)),
+        };
     let summary = data.summary(range, from_ms, info["dropped"].as_u64().unwrap_or(0));
     let mut answer = match serde_json::to_value(summary) {
         Ok(value) => value,
@@ -2759,10 +3078,11 @@ async fn analytics(
     State(state): State<Shared>,
     axum::extract::Query(query): axum::extract::Query<JournalQuery>,
 ) -> Response {
-    let (info, data, range, from_ms) = match read_journal(&state, query.range.as_deref()).await {
-        Ok(read) => read,
-        Err(error) => return reply(Err(error)),
-    };
+    let (info, data, range, from_ms) =
+        match read_journal_at(&state, query.range.as_deref(), query.start_h).await {
+            Ok(read) => read,
+            Err(error) => return reply(Err(error)),
+        };
     let report = crate::analytics::analytics(&data, from_ms, now_ms());
     let mut answer = match serde_json::to_value(report) {
         Ok(value) => value,
@@ -2770,6 +3090,7 @@ async fn analytics(
     };
     answer["range"] = json!(range.as_str());
     answer["skipped_lines"] = json!(data.skipped_lines);
+    answer["dropped_writes"] = info["dropped"].clone();
     for key in ["network", "account", "mode"] {
         answer[key] = info[key].clone();
     }
@@ -2781,10 +3102,11 @@ async fn analytics_csv(
     State(state): State<Shared>,
     axum::extract::Query(query): axum::extract::Query<JournalQuery>,
 ) -> Response {
-    let (info, data, range, from_ms) = match read_journal(&state, query.range.as_deref()).await {
-        Ok(read) => read,
-        Err(error) => return reply(Err(error)),
-    };
+    let (info, data, range, from_ms) =
+        match read_journal_at(&state, query.range.as_deref(), query.start_h).await {
+            Ok(read) => read,
+            Err(error) => return reply(Err(error)),
+        };
     let report = crate::analytics::analytics(&data, from_ms, now_ms());
     let stamp = core::utc_iso(now_ms()).replace([':', '-'], "");
     let filename = format!(
@@ -2809,10 +3131,11 @@ async fn journal_csv(
     State(state): State<Shared>,
     axum::extract::Query(query): axum::extract::Query<JournalQuery>,
 ) -> Response {
-    let (info, data, range, from_ms) = match read_journal(&state, query.range.as_deref()).await {
-        Ok(read) => read,
-        Err(error) => return reply(Err(error)),
-    };
+    let (info, data, range, from_ms) =
+        match read_journal_at(&state, query.range.as_deref(), query.start_h).await {
+            Ok(read) => read,
+            Err(error) => return reply(Err(error)),
+        };
     let stamp = core::utc_iso(now_ms()).replace([':', '-'], "");
     let filename = format!(
         "kerf-journal-{}-{}-{}.csv",
@@ -2908,9 +3231,14 @@ struct OneClickBody {
     is_buy: bool,
     px: f64,
     usd: f64,
+    #[serde(default)]
+    reduce_only: bool,
 }
 
-async fn oneclick_order(State(state): State<Shared>, Json(body): Json<OneClickBody>) -> Response {
+async fn oneclick_order(
+    State(state): State<Shared>,
+    Strict(body): Strict<OneClickBody>,
+) -> Response {
     ask(
         &state,
         ApiRequest::OneClickOrder {
@@ -2918,6 +3246,7 @@ async fn oneclick_order(State(state): State<Shared>, Json(body): Json<OneClickBo
             is_buy: body.is_buy,
             px: body.px,
             usd: body.usd,
+            reduce_only: body.reduce_only,
         },
     )
     .await
@@ -2959,7 +3288,7 @@ async fn accounts_save(State(state): State<Shared>, Json(body): Json<AccountSave
     // one, and nothing can start before that switch is done.
     let mut slot = state.core.write().await;
     let network = slot.network;
-    let idle = blockers_of(&slot).await.is_ok() && !state.stopping.load(Ordering::SeqCst);
+    let idle = blockers_of(&state, &slot).await.is_ok() && !state.stopping.load(Ordering::SeqCst);
     let mut activated = false;
     let saved = edit_config(&state, |cfg| {
         let before = cfg.account(network).account_address.clone();
@@ -3233,7 +3562,7 @@ async fn markets_refresh(State(state): State<Shared>) -> Response {
 
 /// What a used, expired or unknown connection link shows.
 const CONNECT_LINK_GONE: &str = "<!doctype html><meta charset=utf-8><title>KERF</title>\
-<body style=\"background:#05070A;color:#cfd6e0;font:14px ui-monospace,monospace;padding:40px\">\
+<body style=\"background:#090a0c;color:#d4d8dc;font:14px ui-monospace,monospace;padding:40px\">\
 <h2>This link is used up</h2><p>A wallet connection link works once, for ten minutes. In KERF, \
 press Connect wallet again: it opens a new one here.</p></body>";
 
@@ -3327,12 +3656,19 @@ struct SessionBody {
     exec_mode: Option<ExecMode>,
     /// the network the page shows: required to go LIVE
     expect_network: Option<Network>,
+    /// the account the page named when it asked to go LIVE: required to go LIVE, and it must be
+    /// the one the desk trades (empty: the desk has no account bound)
+    #[serde(default)]
+    expect_account: Option<String>,
 }
 
 /// The header's network and mode switches. A network chosen here holds for this session; it is
 /// also kept on file, and a LIVE start without `--network` is refused when it disagrees with
 /// kerf.toml (see `Config::live_start_network`). A PAPER start does not follow it.
 async fn session(State(state): State<Shared>, Json(body): Json<SessionBody>) -> Response {
+    if body.exec_mode == Some(ExecMode::Live) {
+        return reply(go_live(&state, body).await);
+    }
     let (current, current_mode) = {
         let core = state.core.read().await;
         (core.network, core.exec_mode)
@@ -3345,25 +3681,43 @@ async fn session(State(state): State<Shared>, Json(body): Json<SessionBody>) -> 
         None if network != current => ExecMode::Paper,
         None => current_mode,
     };
-    if body.exec_mode == Some(ExecMode::Live) {
-        if network != current {
-            return reply(Err(
-                "switch the network first, then go LIVE: one confirmation, one change".into(),
-            ));
-        }
-        if let Err(error) = same_network(body.expect_network, current, "going LIVE") {
-            return reply(Err(error));
-        }
-        // an agent Hyperliquid does not list for the account: the switch says so instead of
-        // coming up LIVE with every order refused
-        if current_mode != ExecMode::Live {
-            let allowed = agent_allows_live(&*state.core.read().await).await;
-            if let Err(error) = allowed {
-                return reply(Err(error));
-            }
-        }
-    }
     reply(restart_remembering(&state, network, mode, network != current).await)
+}
+
+/// The header's switch to LIVE. The question the person answered named a network and an account,
+/// and the page sends both: the desk goes LIVE on those or not at all. They are held to the desk
+/// under the lock every switch takes, the account's own switch too, and that lock is kept until
+/// the LIVE core runs: nothing moves the desk to another account between the look and the switch.
+/// A desk with no account bound is named by an empty `expect_account`; the switch then answers
+/// what is missing, as it always did.
+async fn go_live(state: &Shared, body: SessionBody) -> Result<Value, String> {
+    let mut slot = lock_idle_core(state).await?;
+    let network = slot.network;
+    if body.network.is_some_and(|asked| asked != network) {
+        return Err("switch the network first, then go LIVE: one confirmation, one change".into());
+    }
+    same_network(body.expect_network, network, "going LIVE")?;
+    let active = state
+        .cfg
+        .read()
+        .map_err(|_| "config lock poisoned")?
+        .account_address(network)
+        .map(|address| address.to_hex());
+    match (body.expect_account.as_deref().map(str::trim), active.as_deref()) {
+        (Some(""), None) => {}
+        (Some(shown), None) => {
+            return Err(format!(
+                "account mismatch: this page shows {shown} but the desk has no account bound - reload the desk before going LIVE"
+            ))
+        }
+        (shown, active) => same_account(shown, active.unwrap_or_default(), "going LIVE")?,
+    }
+    // an agent Hyperliquid does not list for the account: the switch says so instead of
+    // coming up LIVE with every order refused
+    if slot.exec_mode != ExecMode::Live {
+        agent_allows_live(&slot).await?;
+    }
+    swap_core(state, &mut slot, network, ExecMode::Live, false, || {}).await
 }
 
 /// The word the page has the user type before the mainnet lock opens.
@@ -3440,31 +3794,8 @@ async fn unlock_mainnet(state: &Shared, body: UnlockBody) -> Result<Value, Strin
                 .into(),
         );
     }
-    let active = state
-        .cfg
-        .read()
-        .map_err(|_| "config lock poisoned")?
-        .account_address(network)
-        .ok_or("no account is set: bind an account before unlocking LIVE")?
-        .to_hex();
-    match body
-        .expect_account
-        .as_deref()
-        .map(|shown| Address::from_hex(shown.trim()).map(|address| address.to_hex()))
-    {
-        Some(Ok(shown)) if shown == active => {}
-        Some(Ok(shown)) => {
-            return Err(format!(
-                "account mismatch: this page shows {shown} but the desk trades {active} - reload the desk before unlocking LIVE"
-            ))
-        }
-        _ => {
-            return Err(
-                "account mismatch: the page did not say which account it shows - reload the desk before unlocking LIVE"
-                    .into(),
-            )
-        }
-    }
+    let active = active_account(state, network, "unlocking LIVE")?;
+    same_account(body.expect_account.as_deref(), &active, "unlocking LIVE")?;
     if body.go_live && slot.exec_mode != ExecMode::Live {
         agent_allows_live(&slot).await?;
     }
@@ -3501,7 +3832,7 @@ async fn lock_mainnet(state: &Shared) -> Result<Value, String> {
     let network = slot.network;
     let leaves_live = network.is_mainnet() && slot.exec_mode == ExecMode::Live;
     if leaves_live {
-        blockers_of(&slot).await?;
+        blockers_of(state, &slot).await?;
         if state.stopping.load(Ordering::SeqCst) {
             return Err(STOPPING.into());
         }
@@ -3694,7 +4025,17 @@ async fn onboarding_agent(State(state): State<Shared>, Json(body): Json<AgentBod
             );
         }
     };
-    match swap_core(&state, &mut slot, network, ExecMode::Paper, false, undo).await {
+    match swap_core_as(
+        &state,
+        &mut slot,
+        network,
+        ExecMode::Paper,
+        false,
+        false,
+        undo,
+    )
+    .await
+    {
         Ok(_) => {
             // the new key works: the one it replaced goes from its store (or its file)
             let forgotten = state
@@ -3823,7 +4164,7 @@ async fn onboarding_typed_data(
                     .ok_or("generate the agent wallet first")?;
                 ApproveAgent {
                     agent_address: agent.address(),
-                    agent_name: Some("kerf".into()),
+                    agent_name: Some(cfg.agent_name(now_ms())),
                     nonce,
                 }
                 .payload(network, body.chain_id)
@@ -3943,6 +4284,16 @@ async fn onboarding_submit(State(state): State<Shared>, Json(body): Json<SubmitB
     if let Err(error) = checked {
         return reply(Err(error));
     }
+    // an approval is not an order or a cancel: it waits while an algorithm works (`core_priority.rs`)
+    let held = state
+        .core
+        .read()
+        .await
+        .request(ApiRequest::NonTradingCheck { kind: kind.clone() })
+        .await;
+    if let Err(hold) = held {
+        return reply(Err(hold));
+    }
     let result = async {
         let signature = Signature::from_rpc_hex(&body.signature).map_err(|e| e.to_string())?;
         let client = HlClient::new(network).map_err(|e| e.to_string())?;
@@ -3982,9 +4333,9 @@ frame-ancestors 'none'; base-uri 'none'; form-action 'none'; object-src 'none'";
 
 /// What a browser without the session gets instead of the desk.
 const SIGN_IN_PAGE: &str = "<!doctype html><html lang=\"en\"><meta charset=\"utf-8\"><title>KERF</title>\
-<body style=\"background:#090c10;color:#cfd6e0;font:15px system-ui,sans-serif;padding:48px;max-width:680px\">\
-<h2>KERF</h2><p>Open KERF by starting kerf.exe again: it opens this page signed in.</p>\
-<p style=\"color:#8fa3ba\">Started with <code>--no-open</code>? The signed-in address is printed in its console. \
+<body style=\"background:#090a0c;color:#d4d8dc;font:15px system-ui,sans-serif;padding:48px;max-width:680px\">\
+<h2>KERF</h2><p>Open KERF by starting it again (or run <code>kerf attach</code>): it opens this page signed in.</p>\
+<p style=\"color:#9ca4ae\">Started with <code>--no-open</code>? The signed-in address is printed in its console. \
 kerf.exe with <code>open_browser = false</code> writes it to kerf.log, next to kerf.toml.</p></body></html>";
 
 /// A signed-in browser that opened an old sign-in address (history, a bookmark): straight to the
@@ -4125,12 +4476,16 @@ fn offline_desk(mut state: AppState) -> Shared {
 #[cfg(test)]
 pub(crate) static OPENED: std::sync::Mutex<Vec<String>> = std::sync::Mutex::new(Vec::new());
 
+#[path = "api_cost.rs"]
+pub(crate) mod cost_api;
 #[path = "api_crash.rs"]
 mod crash_api;
 #[path = "api_l2.rs"]
 mod l2_api;
 #[path = "api_proposals.rs"]
 mod proposals_api;
+#[path = "api_read_endpoints.rs"]
+mod read_endpoints_api;
 #[path = "api_record.rs"]
 mod record_api;
 #[path = "api_reference.rs"]
@@ -4147,6 +4502,10 @@ mod top_traders_api;
 #[cfg(test)]
 #[path = "api_r3_tests.rs"]
 mod r3_tests;
+
+#[cfg(test)]
+#[path = "api_strict_tests.rs"]
+mod strict_tests;
 
 #[cfg(test)]
 #[path = "api_v121_tests.rs"]
@@ -4686,7 +5045,8 @@ mod tests {
         let text = axum::body::to_bytes(page.into_body(), 1 << 16)
             .await
             .unwrap();
-        assert!(String::from_utf8_lossy(&text).contains("starting kerf.exe again"));
+        assert!(String::from_utf8_lossy(&text)
+            .contains("starting it again (or run <code>kerf attach</code>)"));
         assert_eq!(
             get(&state, "/some/app/route", None).await.status(),
             StatusCode::UNAUTHORIZED,
@@ -4729,6 +5089,60 @@ mod tests {
             .status(),
             StatusCode::OK
         );
+    }
+
+    /// A server's desk behind an SSH forward is opened by name (`http://localhost:<port>/?k=...`, what
+    /// `kerf server as attach --print` prints): a browser sends the cookies of 127.0.0.1 to every port of it, and so
+    /// the sign-in of a desk of the person's own machine would go to the server. By name the desk signs the page in,
+    /// serves it, and takes its requests; the cookie of another desk signs nobody in, and a page of another desk is
+    /// refused.
+    #[tokio::test]
+    async fn a_desk_opened_by_name_signs_in_and_takes_no_other_desks_cookie() {
+        let state = offline_state(Config::default(), "127.0.0.1:8790".parse().unwrap());
+        let by_name = |uri: String, cookie: Option<String>, origin: Option<&'static str>| {
+            let mut request = Request::builder().uri(uri).header(HOST, "localhost:8790");
+            if let Some(cookie) = cookie {
+                request = request.header(COOKIE, cookie);
+            }
+            if let Some(origin) = origin {
+                request = request.header(ORIGIN, origin);
+            }
+            router(state.clone()).oneshot(request.body(Body::empty()).unwrap())
+        };
+        let link = format!("/?k={}", state.session.secret());
+        let signed_in = by_name(link, None, None).await.unwrap();
+        assert_eq!(signed_in.status(), StatusCode::SEE_OTHER);
+        assert_eq!(
+            signed_in.headers().get(LOCATION).unwrap(),
+            "/",
+            "the page stays on the name it came by"
+        );
+        let set = signed_in.headers().get(SET_COOKIE).unwrap();
+        let set = set.to_str().unwrap().to_string();
+        assert!(
+            !set.to_ascii_lowercase().contains("domain="),
+            "the cookie is of the host it was set by alone: {set}"
+        );
+        let mine = state.session.cookie_header();
+        let page = by_name("/".into(), Some(mine.clone()), None).await.unwrap();
+        assert_eq!(page.status(), StatusCode::OK);
+        let own = by_name(
+            "/api/session.csv".into(),
+            Some(mine.clone()),
+            Some("http://localhost:8790"),
+        );
+        assert_eq!(own.await.unwrap().status(), StatusCode::OK);
+        // what a browser holds for a desk on the person's own machine (127.0.0.1:8787) signs nobody in here
+        let theirs = format!("kerf_ui_8787={}", "a".repeat(64));
+        let other = by_name("/api/session.csv".into(), Some(theirs), None);
+        assert_eq!(other.await.unwrap().status(), StatusCode::UNAUTHORIZED);
+        // and a page of that desk cannot ask this one, even with this desk's cookie
+        let foreign = by_name(
+            "/api/session.csv".into(),
+            Some(mine),
+            Some("http://127.0.0.1:8787"),
+        );
+        assert_eq!(foreign.await.unwrap().status(), StatusCode::FORBIDDEN);
     }
 
     /// Every file of the web UI is served byte for byte as `ui/dist` holds it: compressed to a
@@ -4859,6 +5273,37 @@ mod tests {
         }
     }
 
+    /// The key is made: nobody can have approved it, so the answer does not wait for Hyperliquid's word on it (ten seconds
+    /// in the full minute of the owner's first connection).
+    #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+    async fn a_new_key_is_answered_without_asking_who_approved_it() {
+        fn spawn_silent(
+            cfg: Config,
+            network: Network,
+            mode: ExecMode,
+            ui: UiTx,
+            ext: core::ExtLink,
+        ) -> Result<CoreHandle, String> {
+            crate::core::spawn_offline_as(cfg, network, mode, ui, ext)
+                .map(CoreHandle::silent_on_the_agent)
+        }
+        let cfg = temp_config("newkey");
+        let ext = crate::ext_api::ExtRuntime::new(&cfg);
+        let core = crate::core::spawn_offline(ext.link());
+        let (ui, _) = tokio::sync::broadcast::channel(UI_CHANNEL_CAPACITY);
+        let mut state = AppState::new(cfg, core, ui, ext, "127.0.0.1:8787".parse().unwrap());
+        state.spawn_core = spawn_silent;
+        let state = Arc::new(state);
+        let made = tokio::time::timeout(
+            std::time::Duration::from_secs(5),
+            post_json(&state, "/api/onboarding/agent", json!({})),
+        )
+        .await;
+        let (status, answer) = made.expect("the answer comes at once");
+        assert_eq!(status, StatusCode::OK, "{answer}");
+        assert!(answer["data"]["agent"].is_string(), "{answer}");
+    }
+
     /// A page that shows one network while the engine runs the other cannot approve anything
     /// and cannot go LIVE: the request says which network the page shows, and it must be the
     /// engine's. (The offline engine runs on mainnet.)
@@ -4923,7 +5368,7 @@ mod tests {
         // LIVE: the page must name the network it shows, and it must be the engine's.
         for body in [
             json!({ "exec_mode": "live" }),
-            json!({ "exec_mode": "live", "expect_network": "testnet" }),
+            json!({ "exec_mode": "live", "expect_network": "testnet", "expect_account": "" }),
         ] {
             let (status, answer) = post_json(&state, "/api/session", body.clone()).await;
             assert_eq!(status, StatusCode::BAD_REQUEST, "{answer}");
@@ -5555,14 +6000,14 @@ mod tests {
         let (status, live) = post_json(
             &state,
             "/api/session",
-            json!({ "exec_mode": "live", "expect_network": "testnet" }),
+            json!({ "exec_mode": "live", "expect_network": "testnet", "expect_account": "" }),
         )
         .await;
         assert_eq!(status, StatusCode::OK, "{live}");
         let (status, stale_page) = post_json(
             &state,
             "/api/session",
-            json!({ "exec_mode": "live", "expect_network": "mainnet" }),
+            json!({ "exec_mode": "live", "expect_network": "mainnet", "expect_account": "" }),
         )
         .await;
         assert_eq!(status, StatusCode::BAD_REQUEST);
@@ -5609,7 +6054,7 @@ mod tests {
         let (status, answer) = post_json(
             &state,
             "/api/session",
-            json!({ "exec_mode": "live", "expect_network": "testnet" }),
+            json!({ "exec_mode": "live", "expect_network": "testnet", "expect_account": "" }),
         )
         .await;
         assert_eq!(
@@ -5680,7 +6125,7 @@ mod tests {
         let (status, live) = post_json(
             &state,
             "/api/session",
-            json!({ "exec_mode": "live", "expect_network": "testnet" }),
+            json!({ "exec_mode": "live", "expect_network": "testnet", "expect_account": a }),
         )
         .await;
         assert_eq!(
@@ -6432,6 +6877,7 @@ mod tests {
                 is_buy: true,
                 px: 1.0,
                 usd: 20.0,
+                reduce_only: false,
             },
             ApiRequest::PaperDemo { coin: None },
             ApiRequest::OneClickArm { on: true },

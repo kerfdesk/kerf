@@ -34,10 +34,10 @@ test("Ctrl+Alt+1..9 pick the saved account of that number (index from 0)", () =>
 });
 
 test("the physical key counts, so another layout keeps the hotkeys: Cyrillic, Greek, a Mac's Option, AZERTY", () => {
-  // Cyrillic A key types "ф", L types "д", P types "з"
-  assert.deepEqual(resolveNavKey(ev({ key: "ф", code: "KeyA" }), ctx()), { nav: "analytics" });
-  assert.deepEqual(resolveNavKey(ev({ key: "д", code: "KeyL" }), ctx()), { nav: "layouts" });
-  assert.deepEqual(resolveNavKey(ev({ key: "з", code: "KeyP" }), ctx()), { nav: "popout" });
+  // Cyrillic A key types "\u0444", L types "\u0434", P types "\u0437"
+  assert.deepEqual(resolveNavKey(ev({ key: "\u0444", code: "KeyA" }), ctx()), { nav: "analytics" });
+  assert.deepEqual(resolveNavKey(ev({ key: "\u0434", code: "KeyL" }), ctx()), { nav: "layouts" });
+  assert.deepEqual(resolveNavKey(ev({ key: "\u0437", code: "KeyP" }), ctx()), { nav: "popout" });
   // Greek
   assert.deepEqual(resolveNavKey(ev({ key: "α", code: "KeyA" }), ctx()), { nav: "analytics" });
   // Option+A on a Mac types "å", Option+P "π", Option+L "¬"
@@ -64,10 +64,10 @@ test("an event with no code (a synthetic one) is read by what it types", () => {
 
 test("letters and digits as the helpers read them", () => {
   assert.equal(hotkeyLetter({ key: "A", code: "KeyA" }), "a");
-  assert.equal(hotkeyLetter({ key: "ф", code: "KeyA" }), "a");
+  assert.equal(hotkeyLetter({ key: "\u0444", code: "KeyA" }), "a");
   assert.equal(hotkeyLetter({ key: "Enter", code: "Enter" }), "");
   assert.equal(hotkeyLetter({ key: "1", code: "Digit1" }), "");
-  assert.equal(hotkeyLetter({ key: "ф" }), "");
+  assert.equal(hotkeyLetter({ key: "\u0444" }), "");
   // the physical key first; what the key types only when the event has no code at all
   assert.equal(hotkeyLetter({ key: "a", code: "KeyQ" }), "q");
   assert.equal(hotkeyLetter({ key: "a" }), "a");

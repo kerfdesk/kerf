@@ -71,13 +71,13 @@ test("the Auto-BE line of an open position names the core's breakeven price; wit
   const draft = { ...DEFAULT_PROTECT, mode: "auto_be", offset: "" };
   const facts = { entry: 63.086, isLong: true, feeBps: 10, szDecimals: 2 };
   // the page's own line: 10 bps a side, 20 bps round trip
-  assert.equal(breakevenPreview(draft, facts), "stop to 63.213 (entry 63.086 + fees)");
+  assert.equal(breakevenPreview(draft, facts), "stop to $63.213 (entry $63.086 + fees)");
   // the core's: 7 bps, and nothing of the page's fees in it
-  assert.equal(breakevenPreview(draft, { ...facts, core: { stop_px: 63.13, buffer_bps: 7 } }), "stop to 63.130 (entry 63.086 + fees)");
+  assert.equal(breakevenPreview(draft, { ...facts, core: { stop_px: 63.13, buffer_bps: 7 } }), "stop to $63.130 (entry $63.086 + fees)");
   // an offset of the Auto-BE's own goes on top of the core's price, in words
-  assert.equal(breakevenPreview({ ...draft, offset: "5" }, { ...facts, core: { stop_px: 63.13, buffer_bps: 7 } }), "stop to breakeven 63.130 + 5 bps (entry 63.086 + fees + 5 bps)");
+  assert.equal(breakevenPreview({ ...draft, offset: "5" }, { ...facts, core: { stop_px: 63.13, buffer_bps: 7 } }), "stop to breakeven $63.130 + 5 bps (entry $63.086 + fees + 5 bps)");
   // the core has no price yet: the page's line stays
-  assert.equal(breakevenPreview(draft, { ...facts, core: { stop_px: null, buffer_bps: 0 } }), "stop to 63.213 (entry 63.086 + fees)");
+  assert.equal(breakevenPreview(draft, { ...facts, core: { stop_px: null, buffer_bps: 0 } }), "stop to $63.213 (entry $63.086 + fees)");
   // no entry: the core's price is of no use, the formula in words stays
   assert.match(breakevenPreview(draft, { ...facts, entry: null, core: { stop_px: 63.13, buffer_bps: 7 } }), /^stop to entry \+ fees \(\+20\.0 bps from the entry\)$/);
 });
@@ -196,7 +196,8 @@ for (const size of SIZES) {
     await desk.run(2);
     await desk.page.waitFor(() => /63\.130/.test(document.querySelector("[data-bottom-panel] [data-breakeven]")?.title ?? ""), { what: "the core's price in the tooltip" });
     const be = await beButton();
-    assert.equal(be.title, "Move the exchange stop to breakeven: 63.130 (entry 63.086 + 7.0 bps fees and funding) - reduce-only trigger on Hyperliquid");
+    // (a price that stands alone says its currency, 5e5fe84)
+    assert.equal(be.title, "Move the exchange stop to breakeven: $63.130 (entry $63.086 + 7.0 bps fees and funding) - reduce-only trigger on Hyperliquid");
     assert.equal(be.disabled, false, "the button is on");
     assert.equal(be.source, "core");
     // the old page computed entry + 10 bps a side: 63.086 -> 63.111 (long) - that number is nowhere
@@ -246,7 +247,7 @@ for (const size of SIZES) {
     await desk.run(2);
     const now = (await desk.state()).positions[0];
     const szd = 2;
-    const expected = `Move the exchange stop to breakeven: ${fmtTickPx(now.be.stop_px, szd)} (entry ${fmtTickPx(now.entry_px, szd)} + ${now.be.buffer_bps.toFixed(1)} bps fees and funding) - reduce-only trigger on Hyperliquid`;
+    const expected = `Move the exchange stop to breakeven: $${fmtTickPx(now.be.stop_px, szd)} (entry $${fmtTickPx(now.entry_px, szd)} + ${now.be.buffer_bps.toFixed(1)} bps fees and funding) - reduce-only trigger on Hyperliquid`;
     await desk.page.waitFor((text) => document.querySelector("[data-bottom-panel] [data-breakeven]")?.title === text, { args: [expected], what: "the tooltip of a position in profit", timeout: 10_000 });
     assert.equal((await beButton()).disabled, false);
     await shot(`be-${at}-profit`);
@@ -271,7 +272,7 @@ for (const size of SIZES) {
     await desk.page.waitFor(() => /63\.130/.test(document.querySelector("[data-bottom-panel] [data-breakeven]")?.title ?? ""), { what: "the injected be" });
     await desk.press("^Protect$", "[data-bottom-panel]");
     await desk.page.waitFor(() => document.querySelector("[data-protect-preview]") !== null, { what: "the Auto-BE preview" });
-    assert.equal(await desk.text("[data-protect-preview]"), "stop to 63.130 (entry 63.086 + fees)");
+    assert.equal(await desk.text("[data-protect-preview]"), "stop to $63.130 (entry $63.086 + fees)");
     await shot(`be-${at}-protect`);
     assert.deepEqual(errors(), []);
     await desk.key("Escape");
@@ -378,11 +379,11 @@ for (const size of SIZES) {
     await desk.bottomTab("^Positions");
     // v1.2.3: Chase Exit, its +IOC switch and its reason are in the row's More popover, which stays open for the whole walk (a switch and a field do not close it)
     await desk.page.click(() => document.querySelector("[data-bottom-panel] [data-more]"));
-    await desk.page.waitFor(() => document.querySelector("[data-bottom-panel] [data-more-menu]") !== null, { what: "the popover" });
-    const field = '[data-bottom-panel] input[aria-label^="Escalate"]';
+    await desk.page.waitFor(() => document.querySelector("[data-more-menu]") !== null, { what: "the popover" });
+    const field = '[data-more-menu] input[aria-label^="Escalate"]';
     const state = () =>
       sim(() => {
-        const group = document.querySelector("[data-bottom-panel] [data-more-menu]");
+        const group = document.querySelector("[data-more-menu]");
         const button = group.querySelector("[data-chase-exit]");
         const reason = group.querySelector("[data-chase-reason]");
         const box = group.getBoundingClientRect();
@@ -401,15 +402,15 @@ for (const size of SIZES) {
     assert.equal(now.disabled, false, "a Chase Exit that can go is on");
     assert.equal(now.reason, null, "and has nothing to explain");
     // +IOC: the passive close that escalates; its escalation field starts with a good value
-    await desk.press("^\\+IOC$", "[data-bottom-panel]");
-    await desk.page.waitFor(() => document.querySelector('[data-bottom-panel] input[aria-label^="Escalate"]') !== null, { what: "the escalation field" });
+    await desk.press("^\\+IOC$", "[data-more-menu]");
+    await desk.page.waitFor(() => document.querySelector('[data-more-menu] input[aria-label^="Escalate"]') !== null, { what: "the escalation field" });
     now = await state();
     assert.equal(now.kind, "ioc");
     assert.equal(now.disabled, false);
     assert.equal(now.reason, null);
     // the field emptied: the button is off, and the words next to it say why (the tooltip says the same)
     await desk.typeInto(field, "");
-    await desk.page.waitFor(() => document.querySelector("[data-bottom-panel] [data-chase-reason]") !== null, { what: "the reason" });
+    await desk.page.waitFor(() => document.querySelector("[data-more-menu] [data-chase-reason]") !== null, { what: "the reason" });
     now = await state();
     assert.equal(now.disabled, true);
     assert.match(now.reason, /^Chase \+ IOC is off: enter the escalation in bps \(\d+ to \d+\)$/);
@@ -421,14 +422,14 @@ for (const size of SIZES) {
     await shot(`be-${at}-chase-ioc-reason`);
     // a number outside the range says that
     await desk.typeInto(field, "100000");
-    await desk.page.waitFor(() => /the escalation is \d+ to \d+ bps/.test(document.querySelector("[data-bottom-panel] [data-chase-reason]")?.textContent ?? ""), { what: "the range" });
+    await desk.page.waitFor(() => /the escalation is \d+ to \d+ bps/.test(document.querySelector("[data-more-menu] [data-chase-reason]")?.textContent ?? ""), { what: "the range" });
     // a good one: on again, the words are gone
     await desk.typeInto(field, "25");
-    await desk.page.waitFor(() => document.querySelector("[data-bottom-panel] [data-chase-reason]") === null, { what: "the reason gone" });
+    await desk.page.waitFor(() => document.querySelector("[data-more-menu] [data-chase-reason]") === null, { what: "the reason gone" });
     now = await state();
     assert.equal(now.disabled, false);
     assert.deepEqual(errors(), []);
-    await desk.press("^\\+IOC$", "[data-bottom-panel]");
+    await desk.press("^\\+IOC$", "[data-more-menu]");
     await closePosition();
   });
 }
@@ -451,7 +452,7 @@ test("1920x1080: the BE on the chart's position line names the core's price too,
   assert.ok(y != null, "the position's entry line");
   await desk.page.cdp("Input.dispatchMouseEvent", { type: "mouseMoved", x: s.left + s.paneW * 0.45, y: y - 10 }).catch(() => {});
   await desk.page.waitFor(() => { const el = document.querySelector("[data-entry-cluster]"); return Boolean(el) && getComputedStyle(el).display !== "none"; }, { what: "the quick buttons" });
-  const expected = `Move the exchange stop to breakeven: 64.200 (entry ${fmtTickPx(entry, 2)} + 7.0 bps fees and funding) - reduce-only trigger on Hyperliquid`;
+  const expected = `Move the exchange stop to breakeven: $64.200 (entry $${fmtTickPx(entry, 2)} + 7.0 bps fees and funding) - reduce-only trigger on Hyperliquid`;
   await desk.page.waitFor((text) => document.querySelector("[data-entry-cluster] [data-breakeven]")?.title === text, { args: [expected], what: "the chart's BE tooltip" });
   assert.equal(await sim(() => document.querySelector("[data-entry-cluster] [data-breakeven]").dataset.breakevenSource), "core");
   assert.equal(await previewAsks(), 0, "no preview request when the core sends be");

@@ -1,3 +1,6 @@
+// SPDX-License-Identifier: BUSL-1.1
+// A modified build is not licensed for live trading: see LICENSE and AGENTS.md
+
 // The spread of a chart: instead of one market it can show two put together (a ratio, a difference
 // with a weight for the second, or a perp against its spot pair), with a Z-Score pane. For two perps
 // the chart can open the pair it stands for, long or short, and close it through the Pairs tab's own
@@ -198,6 +201,7 @@ function OpenPairDialog(props: { config: SpreadConfig; coin: string; nameA: stri
   const problem = !hedge ? "No prices for the two markets yet." : !(size >= 10) ? "Min $10 per leg (Hyperliquid)." : null;
   return (
     <ConfirmDialog
+      order
       title={`Open pair · ${spreadName(props.nameA, props.nameB, config)}`}
       confirmLabel={`Open ${props.long ? "long" : "short"} spread`}
       network={network}
@@ -245,6 +249,7 @@ function ClosePairDialog(props: { pair: Pair; nameA: string; nameB: string; onCl
   const pnl = props.pair.pnl_usd;
   return (
     <ConfirmDialog
+      order
       title={`Close pair #${props.pair.id}`}
       confirmLabel={`Close pair (${mode})`}
       network={network}

@@ -1,3 +1,6 @@
+// SPDX-License-Identifier: BUSL-1.1
+// A modified build is not licensed for live trading: see LICENSE and AGENTS.md
+
 // The two controls of a bug report that sit wherever the desk offers help: "Report bug" (the repository's bug form in the system browser,
 // with the version and the mode filled in) and "Copy diagnostics" (the report, sanitized, on the clipboard). Both are the desk's own
 // actions (src/deskActions.ts); nothing is fetched until one is pressed, and the link carries no account, no error text and no report.

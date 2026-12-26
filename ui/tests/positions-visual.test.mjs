@@ -14,6 +14,8 @@ import { fileURLToPath } from "node:url";
 import { findBrowser, launch, serve } from "./browser.mjs";
 import { probeLayout } from "./layout-probe.mjs";
 
+const sleep = (ms) => new Promise((resolve) => setTimeout(resolve, ms));
+
 const UI = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "..");
 const browser = findBrowser();
 const skip = browser ? false : "no Chrome, Chromium or Edge on this machine (set CHROME_PATH to run the browser tests)";
@@ -61,7 +63,7 @@ async function openDesk({ width = 1920, height = 1080, hotkeys = false, bindings
   // the settings are read when the page loads: once more, now with them in place
   await page.goto(`${server.url}/?seed=42&frozen=1`);
   await page.waitFor(() => Boolean(window.__KERF_SANDBOX__?.desk()) && document.querySelectorAll('nav[aria-label="Main tabs"] [role="tab"]').length === 4, { what: "the desk on its simulated core" });
-  await run(8);
+  await page.evaluate(() => window.__KERF_SANDBOX__.run(8));
 }
 
 async function run(ticks) {
@@ -94,7 +96,8 @@ const ROW = `(coin) => {
   return [...panel.querySelectorAll("tbody tr")].find((tr) => tr.querySelector("td")?.innerText.trim().startsWith(coin));
 }`;
 const rowText = (coin) => page.evaluate(`((${ROW})(${JSON.stringify(coin)}))?.innerText.split(/\\s+/).join(" ") ?? ""`);
-const readRowButtons = (coin) => page.evaluate(`[...((${ROW})(${JSON.stringify(coin)}))?.querySelectorAll("button") ?? []].map((b) => b.textContent.trim())`);
+// (the popover stands over the whole desk, outside the row's element, since v1.3.1: a divider of the desk lay over it)
+const readRowButtons = (coin) => page.evaluate(`[...((${ROW})(${JSON.stringify(coin)}))?.querySelectorAll("button") ?? [], ...document.querySelectorAll('[data-more-menu="${coin}"] button')].map((b) => b.textContent.trim())`);
 const moreOpen = (coin) => page.evaluate((c) => document.querySelector(`[data-more-menu="${c}"]`) !== null, coin);
 const toggleMore = async (coin) => {
   const was = await moreOpen(coin);
@@ -112,7 +115,7 @@ const rowButtons = async (coin) => {
   return all;
 };
 // the table's own buttons: Close and 50 % on the bar are tested in partial-close-visual; a button of the popover is opened for first (it asks and sends as the old row's did)
-const findInRow = new Function("c", "p", `const row = (${ROW})(c); return [...row.querySelectorAll("button")].find((b) => new RegExp(p, "i").test(b.textContent.trim()) && !b.disabled && !b.closest("[data-close-shares]"));`);
+const findInRow = new Function("c", "p", `const row = (${ROW})(c); return [...row.querySelectorAll("button"), ...document.querySelectorAll('[data-more-menu="' + c + '"] button')].find((b) => new RegExp(p, "i").test(b.textContent.trim()) && !b.disabled && !b.closest("[data-close-shares]"));`);
 const clickInRow = async (coin, pattern) => {
   if (!(await page.evaluate(`Boolean((${findInRow})(${JSON.stringify(coin)}, ${JSON.stringify(pattern)}))`))) await toggleMore(coin);
   return page.click(findInRow, coin, pattern);
@@ -234,11 +237,11 @@ test("positions table: margin mode, margin and the ADL rank sit on the row, and 
   assert.ok(margin, await rowText("HYPE"));
   assert.ok(Math.abs(Number(notional.replace(/,/g, "")) / 10 - Number(margin.replace(/,/g, ""))) <= 0.011, `${notional} over 10x is not ${margin}`);
   assert.ok(hype.margin_used > 0);
-  // the ADL column: a rank for the two in profit, a dash for the one at a loss; the rank is in the tooltip with the honest note
+  // the ADL column: a rank for the two in profit, the word "none" for the one at a loss; the rank is in the tooltip with the honest note
   const adl = await page.evaluate(() => Object.fromEntries([...document.querySelectorAll("[data-adl]")].map((td) => [td.closest("tr").querySelector("td").innerText.trim().split("\n")[0], { text: td.innerText.trim(), title: td.title }])));
   assert.equal(adl.HYPE.text, "1");
   assert.equal(adl.SOL.text, "2");
-  assert.equal(adl.ETH.text, "—");
+  assert.equal(adl.ETH.text, "none");
   assert.match(adl.HYPE.title, /^ADL \(est\.\) rank 1 among your positions in profit · index 0\.\d{4}\nADL \(est\.\): an estimate, not Hyperliquid's queue\. Formula: index = \(mark \/ entry\) x \(notional \/ account value\)/);
   assert.match(adl.HYPE.title, /does not publish the queue/);
   assert.match(adl.ETH.title, /^ADL \(est\.\): not in profit, so not in the ADL queue/);
@@ -260,8 +263,8 @@ test("positions table: a position without the new fields (an older core) shows i
   assert.match(await rowText("HYPE"), /^HYPE [\d.]+ /, "no mode line, no margin line");
   assert.ok(!(await rowText("HYPE")).includes("margin"));
   const adl = await page.evaluate(() => [...document.querySelectorAll("[data-adl]")].map((td) => td.innerText.trim()));
-  assert.deepEqual(adl, ["—", "—", "—"]);
-  assert.match(await page.evaluate(() => document.querySelector("[data-adl]").title), /account's value, which the core has not read yet/);
+  assert.deepEqual(adl, ["none yet", "none yet", "none yet"]);
+  assert.match(await page.evaluate(() => document.querySelector("[data-adl]").title), /account's value, which KERF has not read yet/);
   assert.ok((await rowButtons("HYPE")).some((b) => /^Reverse$/i.test(b)), "Reverse works without state.reverses");
   await page.evaluate(() => {
     window.__KERF_SANDBOX__.mangle = null;
@@ -278,7 +281,7 @@ test("reverse: the button asks first, Keep stop travels in the request, the row 
   await clickInRow("HYPE", "^Reverse$");
   await page.waitFor(() => document.querySelectorAll('[role="dialog"]').length === 1, { what: "the confirmation" });
   const [dialog] = await dialogs();
-  assert.match(dialog, /^REVERSE HYPE Close the long [\d.]+ and open a short for the size the close fills\./);
+  assert.match(dialog, /^Reverse HYPE Close the long [\d.]+ and open a short for the size the close fills\./);
   assert.match(dialog, /A reduce-only IOC closes the position within 50 bps of the touch/);
   assert.match(dialog, /Keep the stop/);
   assert.doesNotMatch(dialog, /simulated fills on a simulated market/, "the sandbox says it once, in the bar: no line in the dialog");
@@ -324,7 +327,7 @@ test("reverse: with 1-click unlocked it goes at once; its hotkey (Ctrl+Alt+R giv
   await shiftR("keyDown");
   await shiftR("keyUp");
   await page.waitFor(() => document.querySelectorAll('[role="dialog"]').length === 1, { what: "the confirmation the hotkey asks for" });
-  assert.match((await dialogs())[0], /^REVERSE HYPE /, "the selected market's position");
+  assert.match((await dialogs())[0], /^Reverse HYPE /, "the selected market's position");
   assert.equal((await requests("/api/positions/reverse")).length, 0);
   await press("^Cancel$", '[role="dialog"]');
   await page.waitFor(() => document.querySelectorAll('[role="dialog"]').length === 0);
@@ -344,9 +347,11 @@ test("reverse: with 1-click unlocked it goes at once; its hotkey (Ctrl+Alt+R giv
   await page.waitFor(() => window.__KERF_SANDBOX__.requests.some((r) => r.path === "/api/positions/reverse"), { what: "the reverse of an unlocked desk" });
   assert.deepEqual(await dialogs(), [], "no confirmation");
   assert.deepEqual((await requests("/api/positions/reverse"))[0].body, { coin: "HYPE", keep_stop: true });
-  await run(8);
+  await page.evaluate(() => window.__KERF_SANDBOX__.run(8));
   assert.equal((await state()).reverses[0].state, "done");
   await clearRequests();
+  // a person's second press: a button that has just sent holds for 0.4 s (one press, one order)
+  await sleep(450);
   await page.evaluate(() => document.body.focus());
   await shiftR("keyDown");
   await shiftR("keyUp");
@@ -501,9 +506,9 @@ test("bulk: the confirmation lists what it would close, the choice of maker or m
   assert.equal(list[1].faded, true);
   assert.equal(list[1].title, "a reverse is working on it");
   assert.equal(list[0].faded, false);
-  assert.match(list[0].text, /^HYPE LONG [\d.]+ -\$[\d,.]+$/);
+  assert.match(list[0].text, /^HYPE long [\d.]+ -\$[\d,.]+$/);
   const dialog = (await dialogs())[0];
-  assert.match(dialog, /^CLOSE LOSERS Closes every perp position whose unrealized P&L is below zero, with reduce-only Smart Makers/);
+  assert.match(dialog, /^Close losers Closes every perp position whose unrealized P&L is below zero, with reduce-only Smart Makers/);
   assert.match(dialog, /1 position to close · unrealized -\$[\d,.]+ · 1 left alone/);
   assert.doesNotMatch(dialog, /simulated fills on a simulated market/, "the sandbox says it once, in the bar: no line in the dialog");
   // Cancel sends nothing
@@ -523,7 +528,8 @@ test("bulk: the confirmation lists what it would close, the choice of maker or m
   await page.waitFor(() => Boolean(document.querySelector("[data-bulk-result]")), { what: "the result" });
   const result = await page.evaluate(() => document.querySelector("[data-bulk-result]").innerText.replace(/\s+/g, " "));
   assert.match(result, /^Closing · 1 HYPE [\d.]+ closing -\$[\d,.]+ Left alone · 1 ETH a reverse is working on it/i);
-  assert.ok((await toasts()).some((t) => /close losers: 1 position closing, 1 left alone$/.test(t)));
+  // (v1.3.1: the toast says the words of the button, not the core's name of the action)
+  assert.ok((await toasts()).some((t) => /Close losers: 1 position closing, 1 left alone$/.test(t)));
   assert.equal((await dialogs()).length, 1);
   // Esc closes the result
   await page.cdp("Input.dispatchKeyEvent", { type: "keyDown", key: "Escape", code: "Escape", windowsVirtualKeyCode: 27 });
@@ -537,10 +543,11 @@ test("bulk: the confirmation lists what it would close, the choice of maker or m
 test("bulk: with nothing open the buttons wait; with nothing to act on it says so; a leg of a pair is listed as left alone, and Trim starts from the choice made in it last", { skip }, async () => {
   await openDesk();
   await bottomTab("Positions");
-  const disabled = () => page.evaluate(() => ["Close losers", "Close winners", "Trim 25%", "Trim 50%"].map((l) => [...document.querySelectorAll("[data-bulk-bar] button")].find((b) => b.textContent.trim() === l)?.disabled));
+  const disabled = () => page.evaluate(() => ["Close losers", "Close winners", "Close 25% of all", "Close 50% of all"].map((l) => [...document.querySelectorAll("[data-bulk-bar] button")].find((b) => b.textContent.trim() === l)?.disabled));
   // (v1.2.3: with PROPOSALS the twelve tabs and the four buttons no longer share one row at 1920 px, so the buttons are the line under the strip, drawn
-  // once a position is open; in a row that holds them beside every tab, a 2560 px window, they stand in it and wait, disabled)
-  assert.deepEqual(await disabled(), [null, null, null, null], "no buttons yet: the page reads a missing one as null");
+  // once a position is open; in a row that holds them beside every tab, a 2560 px window, they stand in it and wait, disabled.
+  // v1.3.1: in the narrower letters of the new look a 1920 px row holds them all)
+  assert.deepEqual(await disabled(), [true, true, true, true], "the buttons stand in the row and wait");
   await openPosition("SOL", true, 2000);
   await jump("SOL", 0.98);
   await run(40);
@@ -555,7 +562,7 @@ test("bulk: with nothing open the buttons wait; with nothing to act on it says s
   // a carry pair holds HYPE
   await post("/api/pairs/start", { kind: "carry", leg_a: "@107", leg_b: "HYPE", usd_per_leg: 2000, close_mode: "taker", funding_guard: null });
   await run(240);
-  await press("^Trim 50%$");
+  await press("^Close 50% of all$");
   await page.waitFor(() => document.querySelectorAll('[role="dialog"]').length === 1);
   const rows = await page.evaluate(() => [...document.querySelectorAll("[data-bulk-list] > div")].map((row) => ({ coin: row.innerText.trim().split(/\s+/)[0], faded: row.className.includes("opacity-60"), title: row.title })));
   assert.deepEqual(rows.map((r) => r.coin).sort(), ["HYPE", "SOL"]);
@@ -566,10 +573,10 @@ test("bulk: with nothing open the buttons wait; with nothing to act on it says s
   await press("^Market$", '[role="dialog"]');
   assert.equal(await page.evaluate(() => localStorage.getItem("kerf.bulkClose")), "market", "remembered");
   await press("^Cancel$", '[role="dialog"]');
-  await press("^Trim 50%$");
+  await press("^Close 50% of all$");
   await page.waitFor(() => document.querySelectorAll('[role="dialog"]').length === 1);
   assert.equal(await page.evaluate(() => [...document.querySelectorAll('[role="dialog"] [aria-pressed="true"]')].map((b) => b.textContent.trim()).join()), "Market");
-  await press("^Trim 50%$", '[role="dialog"]');
+  await press("^Close 50% of all$", '[role="dialog"]');
   await page.waitFor(() => Boolean(document.querySelector("[data-bulk-result]")), { what: "the result" });
   const result = await page.evaluate(() => document.querySelector("[data-bulk-result]").innerText.replace(/\s+/g, " "));
   assert.match(result, /^Closing · 1 SOL [\d.]+ closing .* Left alone · 1 HYPE a leg of a running pair: closing it alone would unhedge the other leg - close the pair from its card/i);
@@ -586,24 +593,24 @@ test("basket: legs with weights, the dollars of each leg before sending, what wo
   await openDesk();
   await bottomTab("Basket");
   assert.equal(await page.evaluate(() => document.querySelectorAll("[data-basket-leg]").length), 2);
-  assert.equal(await page.evaluate(() => document.querySelector('[aria-label="Leg 1 market"]').value), "HYPE", "the first row starts on the market on screen");
+  assert.equal(await page.evaluate(() => document.querySelector('[aria-label="Market 1"]').value), "HYPE", "the first row starts on the market on screen");
   const legUsd = () => page.evaluate(() => [...document.querySelectorAll("[data-basket-leg]")].map((row) => row.children[3].innerText.trim()));
 
   assert.deepEqual(await legUsd(), ["—", "—"], "no total, no dollars");
-  await typeByLabel("Leg 2 market", "ETH");
+  await typeByLabel("Market 2", "ETH");
   await typeBasketField("TOTAL", "1200");
   assert.deepEqual(await legUsd(), ["$600", "$600"], "an even split");
-  await typeByLabel("Leg 2 weight", "2");
+  await typeByLabel("Weight of market 2", "2");
   assert.deepEqual(await legUsd(), ["$400", "$800"], "weights 1 and 2");
   // a third leg: BTC, sell
-  await press("^\\+ Leg$", "[data-basket]");
+  await press("^\\+ Market$", "[data-basket]");
   assert.equal(await page.evaluate(() => document.querySelectorAll("[data-basket-leg]").length), 3);
-  await typeByLabel("Leg 3 market", "BTC");
+  await typeByLabel("Market 3", "BTC");
   await page.click(() => [...document.querySelectorAll("[data-basket-leg]")][2].querySelectorAll("button")[1]);
   assert.deepEqual(await legUsd(), ["$300", "$600", "$300"]);
 
   // what the core would refuse, before it is asked: every leg under $10
-  await typeByLabel("Leg 2 weight", "1");
+  await typeByLabel("Weight of market 2", "1");
   await typeBasketField("TOTAL", "25");
   assert.deepEqual(await legUsd(), ["$8.33", "$8.33", "$8.33"]);
   const sendTitle = () => page.evaluate(() => [...document.querySelectorAll("[data-basket] button")].find((b) => /^send basket$/i.test(b.textContent.trim())).title);
@@ -622,10 +629,13 @@ test("basket: legs with weights, the dollars of each leg before sending, what wo
   await page.waitFor(() => Boolean(document.querySelector("[data-basket-result]")), { what: "the result column" });
   const [sent] = await requests("/api/basket");
   assert.deepEqual(sent.body, { legs: [{ coin: "HYPE", is_buy: true, weight: 1 }, { coin: "ETH", is_buy: false, weight: 1 }, { coin: "BTC", is_buy: false, weight: 1 }], total_usd: 2400, maker: false, slippage_bps: 35 });
+  // the fills reach the page with the next state
+  await page.evaluate(() => window.__KERF_SANDBOX__.run(8));
+  await page.waitFor(() => (document.querySelector("[data-basket-result]").innerText.match(/filled at/g) ?? []).length === 3, { what: "the three fills" });
   const answer = await page.evaluate(() => document.querySelector("[data-basket-result]").innerText.replace(/\s+/g, " "));
-  assert.match(answer, /^Sent · an IOC on each leg within 35 bps Clear HYPE buy \$800 [\d.]+ · IOC limit [\d.]+ ETH sell \$800 [\d.]+ · IOC limit [\d.]+ BTC sell \$800 [\d.]+ · IOC limit [\d.]+ Fills are in the Execution log\.$/i);
-  await page.waitFor(() => /Basket of 3 legs/.test(document.querySelector('[role="status"]')?.innerText ?? ""), { what: "the toast of the basket" });
-  assert.ok((await toasts()).some((t) => /^Basket of 3 legs, \$2,400: an IOC on each leg within 35 bps$/.test(t)));
+  assert.match(answer, /^Sent · each at market, within 35 bps Clear HYPE buy \$800 [\d.]+ filled at [\d.,]+ ETH sell \$800 [\d.]+ filled at [\d.,]+ BTC sell \$800 [\d.]+ filled at [\d.,]+ Every fill and its fee is in the Execution log\.$/i);
+  await page.waitFor(() => /Basket of 3 markets/.test(document.querySelector('[role="status"]')?.innerText ?? ""), { what: "the toast of the basket" });
+  assert.ok((await toasts()).some((t) => /^Basket of 3 markets, \$2,400: each at market, within 35 bps$/.test(t)));
   await run(2);
   const positions = Object.fromEntries((await state()).positions.map((p) => [p.coin, Number(p.szi)]));
   assert.ok(positions.HYPE > 0 && positions.ETH < 0 && positions.BTC < 0, "each leg is a position on its side");
@@ -643,9 +653,9 @@ test("basket: rows are added up to six and removed down to two; a Smart Maker ba
   await openDesk();
   await bottomTab("Basket");
   const rows = () => page.evaluate(() => document.querySelectorAll("[data-basket-leg]").length);
-  for (let i = 0; i < 6; i += 1) if (await hasButton("^\\+ Leg$", "[data-basket]")) await press("^\\+ Leg$", "[data-basket]");
+  for (let i = 0; i < 6; i += 1) if (await hasButton("^\\+ Market$", "[data-basket]")) await press("^\\+ Market$", "[data-basket]");
   assert.equal(await rows(), 6);
-  assert.equal(await hasButton("^\\+ Leg$", "[data-basket]"), false, "a seventh cannot be added");
+  assert.equal(await hasButton("^\\+ Market$", "[data-basket]"), false, "a seventh cannot be added");
   const removable = () => page.evaluate(() => [...document.querySelectorAll("[data-basket-leg] button[aria-label^='Remove']")].filter((b) => !b.disabled).length);
   assert.equal(await removable(), 6);
   for (let i = 0; i < 4; i += 1) await page.click(() => [...document.querySelectorAll("[data-basket-leg] button[aria-label^='Remove']")].at(-1));
@@ -653,8 +663,8 @@ test("basket: rows are added up to six and removed down to two; a Smart Maker ba
   assert.equal(await removable(), 0, "two is the least a basket has");
   // a Smart Maker basket
   await press("^Smart Maker$", "[data-basket]");
-  assert.equal(await page.evaluate(() => [...document.querySelectorAll("[data-basket] label")].some((l) => l.innerText.toUpperCase().startsWith("SLIPPAGE") && l.innerText.includes("IOC only"))), true);
-  await typeByLabel("Leg 2 market", "ETH");
+  assert.equal(await page.evaluate(() => [...document.querySelectorAll("[data-basket] label")].some((l) => l.innerText.toUpperCase().startsWith("SLIPPAGE") && l.innerText.includes("at market only"))), true);
+  await typeByLabel("Market 2", "ETH");
   await typeBasketField("TOTAL", "1000");
   await clearRequests();
   await press("^Send basket$", "[data-basket]");
@@ -666,6 +676,8 @@ test("basket: rows are added up to six and removed down to two; a Smart Maker ba
   assert.equal((await state()).chases.filter((c) => !c.outcome).length, 2, "one Smart Maker per leg");
   // the core refuses the whole basket: its words, in the form
   await page.evaluate(intercept, "refuse", ["/api/basket"], "SOL: 0 free and this leg sells 12 - there is no short on spot");
+  // a person's second press: a button that has just sent holds for 0.4 s (one press, one order)
+  await sleep(450);
   await press("^Send basket$", "[data-basket]");
   await page.waitFor(() => /no short on spot/.test(document.querySelector("[data-basket] [data-error-line]")?.innerText ?? ""), { what: "the refusal" });
   await page.evaluate(() => window.__release());
@@ -702,6 +714,8 @@ test("stress test: the core's scenarios at once, moves of your own, the liquidat
   assert.match(side, /^Cross liquidated at -\d+\.\d% Maintenance margin: half of the initial margin at the market's maximum leverage\. BTC cross shares the account's equity ETH isolated \$[\d,]+\.\d\d from the notional at entry over the leverage$/i);
   // a field that is not a list of moves is refused where it is typed, and sends nothing
   await clearRequests();
+  // a person's second press: a button that has just sent holds for 0.4 s (one press, one order)
+  await sleep(450);
   await typeInto(moves, "-5, abc");
   await press("^Run$", "[data-stress]");
   await frame();
@@ -1141,7 +1155,7 @@ test("palette: Basket, Stress test, the bulk actions and Reverse are commands; R
     await page.cdp("Input.dispatchMouseEvent", { type: "mouseMoved", x: 4, y: 4 });
     await ctrlK();
     await typeInto(() => document.querySelector("[data-overlay] input"), query);
-    return page.evaluate(() => [...document.querySelectorAll("[data-overlay] button[data-index]")].map((b) => b.innerText.replace(/\s+/g, " ").trim()));
+    return page.evaluate(() => [...document.querySelectorAll("[data-overlay] button[data-index]")].map((b) => (b.getAttribute("aria-selected") === "true" ? "›" : "") + b.innerText.replace(/\s+/g, " ").trim()));
   };
   const enter = async () => {
     await page.cdp("Input.dispatchKeyEvent", { type: "keyDown", key: "Enter", code: "Enter", windowsVirtualKeyCode: 13 });
@@ -1150,23 +1164,24 @@ test("palette: Basket, Stress test, the bulk actions and Reverse are commands; R
   };
   const activeTab = () => page.evaluate(() => [...document.querySelectorAll('[role="tablist"]:not([aria-label]) [role="tab"]')].find((t) => t.getAttribute("aria-selected") === "true").innerText.replace(/\s+/g, " ").trim());
 
-  assert.match((await ask("basket"))[0], /^›\s*Open the basket order\s+2 to 6 legs · one total$/);
+  assert.match((await ask("basket"))[0], /^(?:›\s*)?Open the basket order\s+2 to 6 markets · one total$/);
   await enter();
   assert.match(await activeTab(), /^basket$/i);
-  assert.match((await ask("stress"))[0], /^›\s*Open the stress test\s+every mark moved by a percent$/);
+  assert.match((await ask("stress"))[0], /^(?:›\s*)?Open the stress test\s+every mark moved by a percent$/);
   await enter();
   assert.match(await activeTab(), /^stress test$/i);
-  assert.ok((await ask("reverse")).some((line) => /^›\s*Reverse the position on HYPE\s+asks first unless 1-click is on$/.test(line)));
+  assert.ok((await ask("reverse")).some((line) => /^(?:›\s*)?Reverse the position on HYPE\s+asks first unless 1-click is on$/.test(line)));
   await clearRequests();
   await enter();
-  await page.waitFor(() => /^REVERSE HYPE\s/.test(document.querySelector('[role="dialog"]')?.innerText ?? ""), { what: "the reverse confirmation" });
+  await page.waitFor(() => /^Reverse HYPE\s/.test(document.querySelector('[role="dialog"]')?.innerText ?? ""), { what: "the reverse confirmation" });
   await press("^Cancel$", '[role="dialog"]');
-  const bulk = await ask("trim");
-  assert.ok(bulk.some((line) => /Trim 25% positions · asks first/.test(line)) && bulk.some((line) => /Trim 50%/.test(line)));
+  // their own words list the two shares alone, 25% first (the old word "trim" is a keyword of the four bulk closes: tests/commands.test.mjs)
+  const bulk = await ask("of all");
+  assert.ok(/Close 25% of all positions · asks first/.test(bulk[0]) && /Close 50% of all/.test(bulk[1]), bulk.slice(0, 3).join(" | "));
   await page.cdp("Input.dispatchKeyEvent", { type: "keyDown", key: "ArrowDown", code: "ArrowDown", windowsVirtualKeyCode: 40 });
   await page.cdp("Input.dispatchKeyEvent", { type: "keyUp", key: "ArrowDown", code: "ArrowDown", windowsVirtualKeyCode: 40 });
   await enter();
-  await page.waitFor(() => /^TRIM 50%\s/.test(document.querySelector('[role="dialog"]')?.innerText ?? ""), { what: "the Trim 50% confirmation" });
+  await page.waitFor(() => /^Close 50% of all\s/.test(document.querySelector('[role="dialog"]')?.innerText ?? ""), { what: "the Close 50% of all confirmation" });
   await press("^Cancel$", '[role="dialog"]');
   assert.equal((await requests("/api/positions/bulk")).length + (await requests("/api/positions/reverse")).length, 0, "a command only asks");
   // no position on the market on screen: no Reverse command
@@ -1217,7 +1232,7 @@ test("layout: the positions table, the basket, the stress test, the DOM ladder a
   const m = await page.evaluate(() => { const x = window.__KERF_SANDBOX__.desk().byCoin.get("HYPE"); return { bid: x.bid, tick: x.tick, d: x.d }; });
   await post("/api/oneclick/order", { coin: "HYPE", is_buy: true, px: Number((m.bid - 3 * m.tick).toFixed(m.d)), usd: 100 });
   await post("/api/chase/start", { coin: "HYPE", is_buy: true, usd: 200, offset_ticks: 4, max_chase_bps: 500 });
-  await run(8);
+  await page.evaluate(() => window.__KERF_SANDBOX__.run(8));
   const defects = [];
   // a click scrolls what it clicks into view: the page is looked at from the top and the left of every box
   const probe = async (where) => {
@@ -1270,8 +1285,8 @@ test("layout: the positions table, the basket, the stress test, the DOM ladder a
     // the tabs of the bottom panel
     await bottomTab("Basket");
     if (!basketFilled) {
-      for (let i = 0; i < 4; i += 1) await press("^\\+ Leg$", "[data-basket]");
-      for (const [i, coin] of ["HYPE", "ETH", "BTC", "SOL", "xyz:NVDA", "PURR/USDC"].entries()) await typeByLabel(`Leg ${i + 1} market`, coin);
+      for (let i = 0; i < 4; i += 1) await press("^\\+ Market$", "[data-basket]");
+      for (const [i, coin] of ["HYPE", "ETH", "BTC", "SOL", "xyz:NVDA", "PURR/USDC"].entries()) await typeByLabel(`Market ${i + 1}`, coin);
       await typeBasketField("TOTAL", "1800");
       await press("^Send basket$", "[data-basket]");
       await page.waitFor(() => Boolean(document.querySelector("[data-basket-result]")), { what: "the answer of the basket" }).catch(() => {});
@@ -1288,7 +1303,7 @@ test("layout: the positions table, the basket, the stress test, the DOM ladder a
     // the toasts of the reverses above stand over the bottom right of a small window, where the Trim buttons are: a click on one lets it go
     await page.evaluate(() => document.querySelectorAll('[role="status"] > div').forEach((toast) => toast.click()));
     await frame();
-    await press("^Trim 50%$");
+    await press("^Close 50% of all$");
     await page.waitFor(() => document.querySelectorAll('[role="dialog"]').length === 1);
     await dialogProbe(`${at} · bulk confirmation`);
     await closeDialog();

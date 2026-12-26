@@ -1,3 +1,6 @@
+// SPDX-License-Identifier: BUSL-1.1
+// A modified build is not licensed for live trading: see LICENSE and AGENTS.md
+
 //! v1.2.1 at the API: the routes the Connect Wallet wizard and the MARKETS panel gained.
 
 use super::*;

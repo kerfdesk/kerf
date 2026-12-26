@@ -35,6 +35,7 @@ continues on the next one. `//` starts a comment.
 | `enter_long(c)`, `exit_long(c)`, `enter_short(c)`, `exit_short(c)` | strategy signals on the bars where `c` is true |
 | `stop_loss_pct(x)`, `take_profit_pct(x)` | the strategy's stop and target, percent from the entry |
 | `order_usd(x)` | the size of an entry ($10 or more) |
+| `urgency("passive" \| "normal" \| "urgent" \| "now")` | how hard the strategy's Smart Maker entries press for their fill (the default: passive, a maker that never takes); see Urgency in [features.md](features.md) |
 | `pane("price" \| "below")` | where the plots are drawn: on the price chart, or in a pane under it (the default) |
 
 Colors are `"#rgb"`, `"#rrggbb"` or `"#rrggbbaa"`; without one each plot takes the next color of
@@ -56,7 +57,8 @@ average raises nothing, `not` included.
 | `open high low close volume` | the bar (Hyperliquid's candles) |
 | `hl2 hlc3 ohlc4` | the usual averages of the bar |
 | `time` | the bar's open time, ms since 1970 (UTC) |
-| `hour minute dayofweek day month year bar_index` | UTC calendar fields (`dayofweek` 1 = Monday ... 7 = Sunday) |
+| `hour minute dayofweek day month year` | UTC calendar fields (`dayofweek` 1 = Monday ... 7 = Sunday) |
+| `bar_index` | the bar's number from 0, counted from the first bar that is loaded. A running strategy reads the last 500 bars each time, so its newest bar always has the same number: count bars by the calendar fields there, not by `bar_index` |
 | `buy_vol sell_vol delta cvd` | aggressive buying and selling in the bar, their difference, its running sum: from the desk's own recording only |
 | `oi mark oracle` | open interest, mark and oracle price at the bar's close: from the desk's own recording only |
 | `funding` | the hourly funding rate settled for the bar (Hyperliquid's `fundingHistory`; none for spot) |
@@ -64,7 +66,7 @@ average raises nothing, `not` included.
 | `na` | no value |
 
 The recorded series have no value outside what the recording covers (the desk records the markets
-it follows while it runs; SETUP turns the recording on): KERF never makes up flow it did not see.
+it follows while it runs; Setup -> Workspace -> Market data recording sets how much is kept): KERF never makes up flow it did not see.
 
 ## Functions
 
@@ -137,18 +139,27 @@ the latency of a real order.
 
 A strategy runs a script against the account. It starts only when asked to, one by one, and only
 with three limits: the largest position it may hold ($), the trades it may make in an hour, and the
-loss from its best P&L at which it closes its position and stops. It is evaluated once per bar that
+loss from its best P&L at which it closes its position and stops (its P&L is what the fills of its market closed
+since it started, less the fees they paid, with the funding booked meanwhile, plus what the open position is
+worth: a trade its stop closed and the fees count in full). It is evaluated once per bar that
 closed **after** it started (never on the forming bar, never on the history before its start), on a
 perp with no position when it starts (a position there would be taken for its own), and
 acts only through the desk's engines, with all their checks (the HIP-3 Guard, the $10 minimum,
 reduce-only exits): Smart Maker, Scaled Entry or a capped IOC to enter (the script's stop and
-target go on the exchange), Chase Close or FLATTEN to leave. CANCEL ALL, FLATTEN ALL and QUIT stop
+target go on the exchange), Chase Close or FLATTEN to leave. Cancel all, Flatten all and Quit engine stop
 every strategy. A script that fails on a new bar stops its strategy; it does not trade on a guess.
+
+The stop and the target of an IOC entry go to the exchange with its first fill. If the exchange refuses the stop because the
+price is already past it, the desk closes the position at once and says so in the strategy's actions; refused for another
+reason, it is placed again, and the actions say so when that does not help.
+
+Switching between Paper and Live, or to another account, is refused while a strategy runs: the answer names the strategy to
+stop.
 
 A strategy can be started in one of two modes. `Trade` is what is described above. In `Propose` it places nothing: each
 order it would place is a proposal in the desk's queue, named `script:<name>`, which you confirm or reject on the desk
-(the notice under the header, the PROPOSALS tab, `Ctrl+Alt+O` / `Ctrl+Alt+I`); in PAPER the `Auto-confirm in PAPER` switch can
-confirm it at once, in LIVE it always waits for you. It can propose a Smart Maker entry (the script's `stop_loss_pct`
+(the notice under the header, the AI assistant page of Automation, `Ctrl+Alt+O` / `Ctrl+Alt+I`); in Paper the `Auto-confirm in Paper` switch can
+confirm it at once, in Live it always waits for you. It can propose a Smart Maker entry (the script's `stop_loss_pct`
 becomes an exchange stop at a price fixed when it is proposed) and a Chase Exit of the whole position. A Scaled Entry, an IOC
 entry, a FLATTEN exit, `take_profit_pct` and a `stop_loss_pct` of 50 % or more are refused at the start in Propose mode, with
 the reason. A proposal that is rejected, expires or is cancelled leaves the strategy flat and it asks again on a later signal,

@@ -1,8 +1,12 @@
+// SPDX-License-Identifier: BUSL-1.1
+// A modified build is not licensed for live trading: see LICENSE and AGENTS.md
+
 // The link chip of a panel that follows a market: a small coloured dot. A click opens a few choices,
 // Blue, Lime, Amber, Violet or no link, and, for a colour but Blue, the market that colour follows (Blue
 // follows the market selected in the list). Panels of one colour follow one market. See src/links.ts.
 
 import { useEffect, useRef, useState } from "react";
+import { useMenuPlace } from "../placeMenu";
 import { createPortal } from "react-dom";
 import { cx, symbolOf } from "../format";
 import { LINK_CHOICES, LINK_LABEL, chipTitle, type LinkChoice, type LinkPanel } from "../links";
@@ -29,14 +33,12 @@ export function LinkChip(props: {
   const [open, setOpen] = useState(false);
   const button = useRef<HTMLButtonElement>(null);
   const menu = useRef<HTMLDivElement>(null);
-  const [at, setAt] = useState<{ left: number; top: number } | null>(null);
+  const at = useMenuPlace(open, button, menu);
   const group = linksCell.use().markets;
   const paletteKey = useKeyTip("palette");
 
   useEffect(() => {
     if (!open) return;
-    const box = button.current?.getBoundingClientRect();
-    if (box) setAt({ left: Math.max(8, Math.min(box.left, window.innerWidth - 232)), top: box.bottom + 4 });
     const close = (event: MouseEvent) => {
       const target = event.target as Node;
       // the list of the market picker is a portal of its own: a press in it is a press in this menu
@@ -76,7 +78,6 @@ export function LinkChip(props: {
         {props.labeled && <span>{choice === "none" ? "free" : LINK_LABEL[choice]}</span>}
       </button>
       {open &&
-        at &&
         createPortal(
           <div ref={menu} data-overlay data-link-menu role="menu" aria-label="Link" className={cx("pop-in fixed z-[58] w-[224px] p-1.5", MENU_PANEL)} style={at} onKeyDown={(event) => menuKey(menu.current, event)}>
             <div className="label px-1 pb-1">Follows</div>
@@ -95,7 +96,7 @@ export function LinkChip(props: {
               >
                 <span className={cx("h-2.5 w-2.5 shrink-0 rounded-full", DOT[value])} />
                 <span className="flex-1">{LINK_LABEL[value]}</span>
-                <span className="text-read text-fg-faint">{value === "blue" ? "the selected market" : value === "none" ? "its own market" : (group[value] ? symbolOf(group[value] as string) : "")}</span>
+                <span className="text-read text-fg-faint">{value === "blue" ? "the selected market" : value === "none" ? "its own market" : (group[value] ?? "")}</span>
               </button>
             ))}
             {choice !== "blue" && choice !== "none" && (
@@ -106,7 +107,7 @@ export function LinkChip(props: {
                   data={{ "link-market": "" }}
                   label={`Market of ${LINK_LABEL[choice]}`}
                   value={held}
-                  options={[...(!options.some((market) => market.coin === held) && held ? [{ value: held, label: symbolOf(held) }] : []), ...options.map((market) => ({ value: market.coin, label: market.name || market.coin }))]}
+                  options={[...(!options.some((market) => market.coin === held) && held ? [{ value: held, label: held }] : []), ...options.map((market) => ({ value: market.coin, label: market.name || market.coin }))]}
                   onChange={(coin) => chooseLinked(props.panel, coin)}
                 />
               </label>

@@ -27,6 +27,7 @@ import {
   recordLine,
   recordingLabel,
   recordingWarning,
+  spreadOver,
 } from "../src/replayLab.ts";
 
 const form = (over = {}) => ({ ...DEFAULT_REPLAY_FORM, ...over });
@@ -121,8 +122,8 @@ test("sizes, lengths, money and basis points are written the way the rest of the
   assert.equal(fmtUsd(-0.001), "$0.00", "no minus on a zero");
   assert.equal(fmtPnl(4.2), "+$4.20");
   assert.equal(fmtPnl(-4.2), "-$4.20");
-  assert.equal(fmtPnl(0), "+$0.00");
-  assert.equal(fmtPnl(-0.0001), "+$0.00");
+  assert.equal(fmtPnl(0), "$0.00");
+  assert.equal(fmtPnl(-0.0001), "$0.00");
   assert.equal(fmtBps(1.234), "+1.23 bps");
   assert.equal(fmtBps(-0.5), "-0.50 bps");
   assert.equal(fmtBps(null), "-");
@@ -146,7 +147,7 @@ test("a recording says what is wrong with it and what it holds", () => {
   assert.equal(recordingLabel({ ...whole, market: "" }), whole.name, "a file that is no recording is listed by its name");
   const status = { on: true, elapsed_ms: 125_000, max_ms: 1_800_000, finishing: false, last: null };
   assert.equal(recordLine(status), "2:05 of 30:00");
-  assert.equal(recordLine({ ...status, on: false, finishing: true }), "finishing the file...");
+  assert.equal(recordLine({ ...status, on: false, finishing: true }), "finishing the file…");
   assert.equal(recordLine({ ...status, on: false, last: "ended: size cap" }), "ended: size cap");
   assert.equal(recordLine({ ...status, on: false }), "");
   assert.equal(folderShare({ folder_bytes: 1, folder_cap_bytes: 4 }), 0.25);
@@ -205,4 +206,14 @@ test("the fills as a CSV, times in UTC, gaps empty", () => {
   assert.equal(csvName(report(), 50), "l2-replay-BTC-smart_maker-50ms.csv");
   assert.equal(csvName(report({ coin: "xyz:NVDA" }), 0), "l2-replay-xyz-NVDA-smart_maker-0ms.csv");
   assert.match(HONESTY, /queue position is a model, not a fact/);
+});
+
+// a run of 631 fills was drawn from its first 400 dots: the last ten minutes of the tape stood empty
+test("a lane of the tape shows a long run to its end, evenly", () => {
+  const fills = Array.from({ length: 631 }, (_, i) => i);
+  const dots = spreadOver(fills, 400);
+  assert.deepEqual([dots.length, dots[0], dots.at(-1), new Set(dots).size], [400, 0, 630, 400]);
+  assert.ok(dots.every((x, i) => i === 0 || x - dots[i - 1] <= 2), "no gap in it");
+  assert.deepEqual(spreadOver([1, 2, 3], 400), [1, 2, 3]);
+  assert.deepEqual(spreadOver([], 400), []);
 });

@@ -1,3 +1,6 @@
+// SPDX-License-Identifier: BUSL-1.1
+// A modified build is not licensed for live trading: see LICENSE and AGENTS.md
+
 // Hands a text to the user as a file: a link to a blob of this page, clicked once. Nothing is sent
 // anywhere (the sandbox's CSV exports work the same way).
 

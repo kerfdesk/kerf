@@ -1,3 +1,6 @@
+// SPDX-License-Identifier: BUSL-1.1
+// A modified build is not licensed for live trading: see LICENSE and AGENTS.md
+
 // What the desk's script routes answer (crates/kerf/src/api_script.rs) and the sandbox answers in
 // the same shapes. Types only: nothing here runs.
 
@@ -235,6 +238,8 @@ export interface StrategyView {
   peak_pnl: number;
   position: number;
   actions: StrategyAction[];
+  /** it is ending and its closing order is still being tried (Stop & flatten, the loss limit); absent otherwise */
+  closing?: boolean;
 }
 
 export interface StrategyStartBody {

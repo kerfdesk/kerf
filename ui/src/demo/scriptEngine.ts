@@ -1,3 +1,6 @@
+// SPDX-License-Identifier: BUSL-1.1
+// A modified build is not licensed for live trading: see LICENSE and AGENTS.md
+
 // KERF Script in the sandbox: the same engine as the desk's (crates/kerf-script), built to
 // WebAssembly and kept in ./scriptWasm.ts. The module has no imports; a request is JSON text that
 // is copied into its memory, and the answer is read back from it. No DOM, erasable TypeScript only.

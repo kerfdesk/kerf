@@ -1,3 +1,6 @@
+// SPDX-License-Identifier: BUSL-1.1
+// A modified build is not licensed for live trading: see LICENSE and AGENTS.md
+
 // Setup, Account & Mode, step 2: the trade-only agent and the builder fee, as one status. Verified, it is one green
 // "Verified ✓" with a line of what the agent can and cannot do; the hex addresses, the rates and the long explanations are
 // under Technical details. Not yet, it is one button that runs what is missing in order (the agent key on this machine, the
@@ -89,6 +92,7 @@ function Technical(props: { hello: Hello; signer: string | null; onError: (messa
       <div className="space-y-1.5 border-t border-line pt-2.5" data-setup-control="builder-fee">
         <div className="text-read font-semibold text-fg">Builder fee ({fees.max_fee_rate} max)</div>
         <Note>
+          Only on a Passive TWAP and on an order your bot asks KERF to fill; your other orders pay KERF $0.{" "}
           {tier ? `${rateLine(tier)} It follows your VIP tier (the VIP Fee Tier card below); ` : `${fees.nominal_bps_growth.toFixed(1)} bps on HIP-3 growth-mode markets, ${fees.nominal_bps_standard.toFixed(1)} bps elsewhere; `}a maker fill stays cheaper than a taker fill. Every savings number is net of it.
         </Note>
         <Note>
@@ -140,7 +144,7 @@ export function AgentStep(props: { wizard: Wizard; facts: WizardFacts; place: Wa
           <span className="inline-flex items-center rounded-full bg-bid/[0.14] px-3 py-1 text-read font-semibold text-bid" data-agent-verified>
             Verified ✓
           </span>
-          <p className="min-w-0 flex-1 text-read leading-snug text-fg-dim">The Trade-Only Agent and its fees are confirmed by Hyperliquid. It can place and cancel orders for this account and cannot withdraw; a leaked key can still lose funds through trades.</p>
+          <p className="min-w-0 flex-1 text-read leading-snug text-fg-dim">The Trade-only agent and its fees are confirmed by Hyperliquid. It can place and cancel orders for this account and cannot withdraw; a leaked key can still lose funds through trades.</p>
         </div>
         <PlainKeyWarning hello={hello} />
         {sandbox && (
@@ -170,7 +174,7 @@ export function AgentStep(props: { wizard: Wizard; facts: WizardFacts; place: Wa
       toast("Setup opened in your system browser", "ok");
       return;
     }
-    if (await flow.run()) toast(`Trade-only agent and fees verified on ${hello.network}. Next: go LIVE (step 3), or stay in PAPER`, "ok");
+    if (await flow.run()) toast(`Trade-only agent and fees verified on ${hello.network}. Next: go live (step 3), or stay in Paper`, "ok");
   };
   const checking = kind === "approval-unknown" || kind === "fee-unknown";
   // one block: what an action reported, else what the last run of the flow stopped at

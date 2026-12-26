@@ -1,3 +1,6 @@
+// SPDX-License-Identifier: BUSL-1.1
+// A modified build is not licensed for live trading: see LICENSE and AGENTS.md
+
 // Experimental / Labs modules: one switch (Setup -> Workspace) that keeps four modules out of the desk until the user asks for them,
 // so that a first start is one focused execution core and not six products. OFF by default for everyone.
 //
@@ -88,7 +91,7 @@ export function effectiveBottomTab<T extends string>(tab: T, labs: boolean): T |
 
 export const scriptsTabLabel = (labs: boolean): string => (labs ? "Scripts" : REPLAY_LAB_NAME);
 export const scriptsTabHint = (labs: boolean): string =>
-  labs ? "KERF Script: write, run and backtest a script, run it as a strategy" : "L2 Replay Lab: record the real order book and trades of a market, then replay your limit-order settings on that tape";
+  labs ? "KERF Script: write, run and backtest a script, run it as a strategy" : "Replay: record the real order book and trades of a market, then replay your limit-order settings on that tape";
 
 /** Workspace panels that are Labs modules and show a placeholder while the switch is off. `script` is not among them: it is the Replay Lab then. */
 export const LABS_PANEL_KINDS: readonly string[] = ["radar", "pairs"];
@@ -104,7 +107,9 @@ export function panelTitleFor(kind: string, title: string, labs: boolean): strin
   return !labs && kind === "script" ? REPLAY_LAB_NAME : title;
 }
 export function panelHintFor(kind: string, hint: string, labs: boolean): string {
-  return !labs && kind === "script" ? "The L2 Replay Lab: record the real book and trades of a market, replay your limit-order settings on them" : hint;
+  if (labs || kind !== "script") return hint;
+  // one name on every desk: Replay, as the page of Review (src/workspaceTree.ts, panelName)
+  return "Replay: record the real book and trades of a market, replay your limit-order settings on them";
 }
 
 /** The views of the Pulse / News panel: News is a Labs view. */

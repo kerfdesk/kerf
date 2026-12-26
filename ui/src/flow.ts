@@ -1,3 +1,6 @@
+// SPDX-License-Identifier: BUSL-1.1
+// A modified build is not licensed for live trading: see LICENSE and AGENTS.md
+
 // What the chart draws from the desk's own recording: the cumulative delta (CVD), the footprint,
 // the volume profile and the book heatmap. Every number comes from the recording's answers
 // (`/api/record/flow`, `/api/record/books`) and from nothing else: never from candles. Where the
@@ -9,7 +12,7 @@ import type { CandleInterval, FlowBar, FlowLevel, RecordCoverage, RecordedBook }
 /** A time span in ms, ends inclusive. */
 export type Span = [number, number];
 
-export const INTERVAL_MS: Record<CandleInterval, number> = { "1m": 60_000, "5m": 300_000, "15m": 900_000, "30m": 1_800_000, "1h": 3_600_000, "4h": 14_400_000 };
+export const INTERVAL_MS: Record<CandleInterval, number> = { "1m": 60_000, "5m": 300_000, "15m": 900_000, "30m": 1_800_000, "1h": 3_600_000, "4h": 14_400_000, "1d": 86_400_000 };
 
 /** The most bars the recording answers with in one read. */
 export const MAX_BARS = 5_000;

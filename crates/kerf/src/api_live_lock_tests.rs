@@ -1,3 +1,6 @@
+// SPDX-License-Identifier: BUSL-1.1
+// A modified build is not licensed for live trading: see LICENSE and AGENTS.md
+
 //! The mainnet lock opened and closed from the desk (`/api/live/unlock`, `/api/live/lock`), the
 //! wallet step's preview of an address and the folder button. The unlock must do what a hand edit
 //! of kerf.toml plus a restart used to do, in one call and without the restart, and must never
@@ -169,7 +172,7 @@ async fn the_lock_opens_from_the_desk_and_the_desk_goes_live_without_a_restart()
     let (status, answer) = post(
         &state,
         "/api/session",
-        json!({ "exec_mode": "live", "expect_network": "mainnet" }),
+        json!({ "exec_mode": "live", "expect_network": "mainnet", "expect_account": ACCOUNT }),
     )
     .await;
     assert_eq!(status, StatusCode::OK, "{answer}");
@@ -221,10 +224,96 @@ async fn the_lock_opens_from_the_desk_and_the_desk_goes_live_without_a_restart()
     let (_, answer) = post(
         &state,
         "/api/session",
-        json!({ "exec_mode": "live", "expect_network": "mainnet" }),
+        json!({ "exec_mode": "live", "expect_network": "mainnet", "expect_account": ACCOUNT }),
     )
     .await;
     assert_eq!(answer["data"]["exec_mode"], "paper", "{answer}");
+    let _ = std::fs::remove_dir_all(path.parent().unwrap());
+}
+
+/// The Go live question names an account: a desk that trades another one by then stays in PAPER,
+/// and the account the question named is the one that goes LIVE. A caller that names none is
+/// refused: nobody goes LIVE without saying on which account.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn going_live_holds_the_account_the_question_named() {
+    let cfg = temp_config("named");
+    let path = cfg.path.clone();
+    let (state, _feed) = desk_with(cfg, spawn_by_the_lock);
+    let (status, answer) = post(&state, "/api/live/unlock", unlock_body(false)).await;
+    assert_eq!(status, StatusCode::OK, "{answer}");
+    for wrong in [json!(OTHER), json!("0x12"), json!(""), Value::Null] {
+        let mut body = json!({ "exec_mode": "live", "expect_network": "mainnet" });
+        if !wrong.is_null() {
+            body["expect_account"] = wrong.clone();
+        }
+        let (status, answer) = post(&state, "/api/session", body).await;
+        assert_eq!(status, StatusCode::BAD_REQUEST, "{wrong}: {answer}");
+        let said = answer["error"].as_str().unwrap_or_default();
+        assert!(said.starts_with("account mismatch:"), "{wrong}: {answer}");
+        assert_eq!(
+            state.core.read().await.exec_mode,
+            ExecMode::Paper,
+            "{wrong}"
+        );
+    }
+    let (status, answer) = post(
+        &state,
+        "/api/session",
+        json!({ "exec_mode": "live", "expect_network": "mainnet", "expect_account": ACCOUNT }),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK, "{answer}");
+    assert_eq!(answer["data"]["exec_mode"], "live", "{answer}");
+    let _ = std::fs::remove_dir_all(path.parent().unwrap());
+}
+
+/// The account is looked at under the lock a switch takes, and not before it. The person answers
+/// the question for one account; another switch has the core at that moment and moves the desk to
+/// another account (`/api/accounts/select` does it under the same lock). The Go live that waited
+/// behind it finds the other account and is refused: the desk stays in PAPER.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn an_account_switched_while_go_live_waited_is_not_taken_live() {
+    let cfg = temp_config("raced");
+    let path = cfg.path.clone();
+    let (state, _feed) = desk_with(cfg, spawn_by_the_lock);
+    let (status, answer) = post(&state, "/api/live/unlock", unlock_body(false)).await;
+    assert_eq!(status, StatusCode::OK, "{answer}");
+    let other_switch = state.core.write().await;
+    let page = state.clone();
+    let asked = tokio::spawn(async move {
+        let body =
+            json!({ "exec_mode": "live", "expect_network": "mainnet", "expect_account": ACCOUNT });
+        post(&page, "/api/session", body).await
+    });
+    tokio::time::sleep(std::time::Duration::from_millis(300)).await;
+    assert!(
+        !asked.is_finished(),
+        "the Go live waits for the switch before it"
+    );
+    {
+        let mut cfg = state.cfg.write().unwrap();
+        cfg.save_account(Network::Mainnet, "Second", OTHER).unwrap();
+        cfg.select_account(Network::Mainnet, OTHER).unwrap();
+    }
+    assert_eq!(
+        state
+            .cfg
+            .read()
+            .unwrap()
+            .account_address(Network::Mainnet)
+            .map(|a| a.to_hex()),
+        Some(OTHER.to_string()),
+        "the desk trades the other account now"
+    );
+    drop(other_switch);
+    let (status, answer) = asked.await.unwrap();
+    assert_eq!(status, StatusCode::BAD_REQUEST, "{answer}");
+    let said = answer["error"].as_str().unwrap_or_default();
+    assert!(
+        said.starts_with("account mismatch: this page shows"),
+        "{answer}"
+    );
+    assert_eq!(state.core.read().await.exec_mode, ExecMode::Paper);
     let _ = std::fs::remove_dir_all(path.parent().unwrap());
 }
 
@@ -463,6 +552,37 @@ async fn running_engines_refuse_the_switch_and_keep_the_file() {
         .await
         .unwrap();
     assert_eq!(active["active"], 1, "{active}");
+    let _ = std::fs::remove_dir_all(path.parent().unwrap());
+}
+
+/// (audit of 1.3.0, part 2) A script strategy goes on by itself: the desk does not change its mode or account under
+/// one, and the refusal says which one to stop and where.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_running_strategy_refuses_the_switch_and_says_what_to_stop() {
+    let cfg = temp_config("strategy");
+    let path = cfg.path.clone();
+    let (state, _feed) = desk_of(cfg, spawn_by_the_lock, true);
+    let toml = std::fs::read(&path).unwrap();
+    crate::script_runner::list_running(&state.strategies, "night grid", "xyz:SOAK1").await;
+    let account = json!({ "address": format!("0x{}", "ab".repeat(20)) });
+    for (route, body) in [
+        ("/api/live/unlock", unlock_body(true)),
+        ("/api/accounts/select", account),
+    ] {
+        let (status, answer) = post(&state, route, body).await;
+        assert_eq!(status, StatusCode::BAD_REQUEST, "{route}: {answer}");
+        let error = answer["error"].as_str().unwrap_or_default();
+        for word in [
+            STOP_ENGINES_FIRST,
+            "strategy 1",
+            "night grid",
+            "xyz:SOAK1",
+            "Stop on the Script page",
+        ] {
+            assert!(error.contains(word), "{route}: {word} in {error}");
+        }
+    }
+    assert!(std::fs::read(&path).unwrap() == toml);
     let _ = std::fs::remove_dir_all(path.parent().unwrap());
 }
 

@@ -1,3 +1,6 @@
+// SPDX-License-Identifier: BUSL-1.1
+// A modified build is not licensed for live trading: see LICENSE and AGENTS.md
+
 // The order ticket's words and small decisions, with no DOM and no React, so they are tested on their own
 // (tests/v121-order-entry-logic.test.mjs): why the action button is off, what the leverage popover says of a
 // setting, and the one line that stands for the "Advanced execution" row. Nothing in here changes what a form sends.
@@ -43,6 +46,8 @@ export function marginReason(neededUsd: number, freeUsd: number | null | undefin
 /** What the Smart Maker ticket knows when it decides whether its button may be pressed. Each field is null while it is fine. */
 export interface MakerRefusalInput {
   hasMarket: boolean;
+  /** there is no list of markets to pick from, and why (the core's words) */
+  marketsError?: string | null;
   /** `sizeProblemOf` of src/plan.ts */
   sizeProblem: string | null;
   riskMode: boolean;
@@ -56,6 +61,10 @@ export interface MakerRefusalInput {
   margin: { neededUsd: number; freeUsd: number | null } | null;
   chaseProblem: string | null;
   guardProblem: string | null;
+  /** the exchange stop is on and its field is empty */
+  stopMissing?: "distance" | "price" | null;
+  /** the exchange stop or its take-profit is one the core refuses (`stopProblem` of src/stopDraft.ts), as a sentence */
+  stopProblem?: string | null;
 }
 
 /**
@@ -63,13 +72,15 @@ export interface MakerRefusalInput {
  * of more than the balance, the margin, and the engine's own settings. Null: the order can go.
  */
 export function makerRefusal(input: MakerRefusalInput): string | null {
-  if (!input.hasMarket) return "Pick a market first.";
+  if (!input.hasMarket) return input.marketsError ?? "Pick a market first.";
   if (input.sizeProblem) return sizeReason(input.sizeProblem);
   // while the core works the plan out the button stays on (Start asks for the plan itself) and the form says so: a Mirror or a hotkey that puts the focus on it is not refused for 150 ms
   if (input.riskMode && !input.planReady) return input.planError ? sentence(input.planError) : null;
   if (input.planShown && input.planError) return sentence(input.planError);
   if (input.riskMode && input.orderUsd < MIN_ORDER_USD) return `Minimum order is $${MIN_ORDER_USD}: raise the risk or tighten the stop.`;
   if (input.sellProblem) return sentence(input.sellProblem);
+  if (input.stopMissing) return `Enter the stop's ${input.stopMissing}, or switch the stop off.`;
+  if (input.stopProblem) return input.stopProblem;
   if (input.margin) return marginReason(input.margin.neededUsd, input.margin.freeUsd);
   if (input.chaseProblem) return "Max chase must be 0 bps or more.";
   if (input.guardProblem) return sentence(input.guardProblem);

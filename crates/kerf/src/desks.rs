@@ -1,3 +1,6 @@
+// SPDX-License-Identifier: BUSL-1.1
+// A modified build is not licensed for live trading: see LICENSE and AGENTS.md
+
 //! Several desks in one process, one per account, and copy trading between them.
 //!
 //! The desk on screen is `AppState::core`. A desk whose account the user switches away from keeps
@@ -10,10 +13,12 @@
 //!
 //! Copy / Lead: the fills of a leading desk are mirrored on follower desks, each sized by its
 //! share of the leader's equity or by a fixed ratio, and clipped to its own limits (largest order,
-//! largest position) by the follower desk itself (`Core::copy_order`). Every follower gets its
+//! largest position) by the follower desk itself (`Core::copy_follow`). What closes is a part, not a
+//! size: the follower closes the same part of what the copy opened there as the leader closed of its
+//! position, whatever happened to either account's equity since. Every follower gets its
 //! orders on its own: a refusal, a slow answer or a stopped follower changes nothing for the
-//! others. A follower whose equity fell more than its loss limit since copying started is taken
-//! out of the copy. Copying is off at every start and runs only while switched on.
+//! others. A follower that lost more than its loss limit since copying started, by its equity or by
+//! its trades, opens nothing more and still copies the leader's closes. Copying is off at every start and runs only while switched on.
 //!
 //! The group (Multi-Account Desk): the leader and every follower that is on share one risk contour,
 //! a daily loss limit counted from the start of the UTC day over all their accounts (see
@@ -21,7 +26,9 @@
 //! flattens, and the reason is written to every desk's log. FLATTEN ALL ACCOUNTS does the same on
 //! request. A copied order is never sent once the group has been stopped.
 
-use crate::core::{ApiRequest, CopyFill, CopyOrderParams, CoreMsg, MAX_COPY_SLIPPAGE_BPS};
+use crate::core::{
+    ApiRequest, CopyFill, CopyOrderParams, CoreMsg, FollowOrder, MAX_COPY_SLIPPAGE_BPS,
+};
 use crate::desks_group::{
     cancel_all, flatten_all, group_total, judge, note_all, read_days, warm, AccountDay, Breach,
     GroupReport, Target, FLATTEN_SETTLE,
@@ -405,6 +412,29 @@ pub struct FollowerStatus {
     pub stopped: Option<String>,
     /// what this account made or lost since the UTC day began (realized after fees plus unrealized)
     pub day_pnl_usd: Option<f64>,
+    /// what its trades made since copying started: in PAPER the account's equity does not move
+    #[serde(skip)]
+    pub result: crate::desks_group::ResultSince,
+}
+
+impl FollowerStatus {
+    /// Past its loss limit: the reason, the first time it is seen. The larger of the two losses
+    /// counts, the equity's and its trades' own.
+    pub(crate) fn over_loss_limit(&mut self, limit: Option<f64>) -> Option<String> {
+        let limit = limit.filter(|_| self.stopped.is_none())?;
+        let fell = self.equity_start.zip(self.equity_now).map(|(a, b)| a - b);
+        let lost = self.result.lost();
+        let why = if fell.is_some_and(|f| f > limit && f >= lost.unwrap_or(f)) {
+            format!("equity fell ${:.2}", fell?)
+        } else if lost.is_some_and(|l| l > limit) {
+            format!("its trades lost ${:.2}", lost?)
+        } else {
+            return None;
+        };
+        let why = format!("{why} since copying started (limit ${limit:.2})");
+        self.stopped = Some(why.clone());
+        Some(why)
+    }
 }
 
 /// The group's limit as it stands: what the accounts made or lost today, and the breach if there
@@ -462,6 +492,27 @@ impl CopyStatus {
     fn follower(&mut self, address: &str) -> Option<&mut FollowerStatus> {
         self.followers.iter_mut().find(|f| f.address == address)
     }
+
+    /// `order` has waited and leaves now: a follower past its loss limit by this time opens nothing,
+    /// though the copy was decided before. `false`: nothing of it is left to send.
+    fn still_goes(&mut self, address: &str, order: &mut CopyOrderParams, part: f64) -> bool {
+        let Some(entry) = self.follower(address) else {
+            return true;
+        };
+        if entry.stopped.is_none() || order.open_sz <= 0.0 {
+            return true;
+        }
+        order.open_sz = 0.0;
+        order.source = format!("{}, closes only", order.source);
+        if part > 0.0 {
+            return true;
+        }
+        let why = "past its loss limit before this copy left: nothing opens".to_string();
+        entry.skipped += 1;
+        entry.last = Some(why.clone());
+        self.note(address, "skipped", why);
+        false
+    }
 }
 
 pub type Equities = Arc<Mutex<HashMap<String, f64>>>;
@@ -480,6 +531,8 @@ pub struct CopyBatch {
     pub sz: f64,
     pub reduce: f64,
     pub open: f64,
+    /// the size of the position its closing part started from
+    pub from: f64,
     pub tids: Vec<u64>,
 }
 
@@ -493,6 +546,11 @@ impl CopyBatch {
             sz: fill.sz,
             reduce,
             open,
+            from: if reduce > 0.0 {
+                fill.start_position.abs()
+            } else {
+                0.0
+            },
             tids: vec![fill.tid],
         }
     }
@@ -506,8 +564,23 @@ impl CopyBatch {
         self.sz += fill.sz;
         self.reduce += reduce;
         self.open += open;
+        if reduce > 0.0 {
+            // the fills of one millisecond may come in any order: the first one saw the most
+            self.from = self.from.max(fill.start_position.abs());
+        }
         self.tids.push(fill.tid);
         true
+    }
+
+    /// The part of its position the leader closed, 0 to 1.
+    pub fn part(&self) -> f64 {
+        if self.reduce <= 0.0 {
+            0.0
+        } else if self.from <= 0.0 {
+            1.0
+        } else {
+            (self.reduce / self.from).min(1.0)
+        }
     }
 }
 
@@ -591,6 +664,11 @@ impl OwedOpens {
         }
     }
 
+    /// Nothing opens for `follower` any more: nothing is owed to it either.
+    pub fn forget(&mut self, follower: &str) {
+        self.owed.retain(|(address, _), _| address != follower);
+    }
+
     /// What `follower` is owed on `coin`: (side, coins).
     pub fn owed(&self, follower: &str, coin: &str) -> Option<(bool, f64)> {
         self.owed
@@ -635,7 +713,9 @@ const _: () = assert!(LEFT_BEHIND_AFTER_MS > DESYNC_AFTER_MS);
 /// The markets the direction watch looks at: the last ones the leader traded.
 const DESYNC_COINS: usize = 8;
 
-/// The order a follower gets for the leader's fills, or why it gets none.
+/// The order a follower gets for the leader's fills, or why it gets none. The closing part is sized
+/// by the follower's desk (`CopyBatch::part` of what the copy holds there); `reduce_sz` is only what
+/// it would be at the share of now.
 pub fn plan_order(
     config: &CopyConfig,
     follower: &Follower,
@@ -643,7 +723,12 @@ pub fn plan_order(
     leader_equity: Option<f64>,
     follower_equity: Option<f64>,
 ) -> Result<CopyOrderParams, String> {
-    let ratio = ratio_of(follower, leader_equity, follower_equity)?.value;
+    let ratio = match ratio_of(follower, leader_equity, follower_equity) {
+        Ok(ratio) => ratio.value,
+        // a close needs no share of now; nothing opens until it is known
+        Err(_) if fill.reduce > 0.0 => 0.0,
+        Err(why) => return Err(why),
+    };
     let side = if fill.is_buy { "BUY" } else { "SELL" };
     let tids: Vec<String> = fill.tids.iter().map(u64::to_string).collect();
     Ok(CopyOrderParams {
@@ -815,6 +900,44 @@ impl Shared {
         }
     }
 
+    /// Once, as copying starts: what the followers still hold from the copy before (a restart, a
+    /// stop) is watched from now on, and what the copy did not open is said, because a close of the
+    /// leader leaves it.
+    async fn note_held(&self) {
+        for follower in self.targets.iter().skip(1) {
+            let Ok(summary) = follower.link.request(ApiRequest::DeskSummary).await else {
+                continue;
+            };
+            for row in summary["positions"].as_array().into_iter().flatten() {
+                let size = |key: &str| row[key].as_str().and_then(|s| s.parse::<f64>().ok());
+                let (Some(coin), Some(szi)) = (row["coin"].as_str(), size("szi")) else {
+                    continue;
+                };
+                let mut copied = size("copied").unwrap_or(0.0);
+                if copied != 0.0 {
+                    self.note_coin(coin);
+                }
+                // what is left from another leader does not close with this one
+                let leader = self.targets.first().map(|t| t.link.address.as_str());
+                let from = row["copied_from"].as_str();
+                if !from
+                    .zip(leader)
+                    .is_some_and(|(a, b)| a.eq_ignore_ascii_case(b))
+                {
+                    copied = 0.0;
+                }
+                let own = ((szi - copied) * 1e8).round() / 1e8;
+                if own != 0.0 {
+                    lock(&self.status).note(
+                        &follower.link.address,
+                        "skipped",
+                        format!("{coin}: {own} of its position was not opened by the copy and stays when the leader closes"),
+                    );
+                }
+            }
+        }
+    }
+
     /// The accounts' day now. `all`: also the desks that did not answer the last time (the
     /// background read), otherwise only the ones that did, the others by their last figure.
     async fn read_group(&self, all: bool) -> Vec<AccountDay> {
@@ -870,6 +993,9 @@ impl Shared {
             let figure = day.figure.as_ref().map(|f| f.total_usd);
             if let Some(entry) = status.follower(&day.address) {
                 entry.day_pnl_usd = figure;
+                if let Some(figure) = day.figure.as_ref().filter(|_| day.error.is_none()) {
+                    entry.result.read(figure);
+                }
             }
         }
     }
@@ -1020,6 +1146,13 @@ impl CopyRunner {
         });
         let task_config = config.clone();
         let task_shared = shared.clone();
+        let loss_limits: Vec<(String, Option<f64>)> = config
+            .followers
+            .iter()
+            .filter(|f| f.enabled)
+            .map(|f| (f.address.clone(), f.kill_loss_usd))
+            .collect();
+        let watch_equities = equities.clone();
         let equities = equities.clone();
         let fills_task = tokio::spawn(async move {
             let shared = task_shared;
@@ -1097,8 +1230,13 @@ impl CopyRunner {
                     continue;
                 }
                 // the group's limit, checked before every copy: a loss that came in the middle of
-                // a burst of fills is seen by the next one
-                if shared.group.daily_loss_usd.is_some() {
+                // a burst of fills is seen by the next one. A follower's own limit needs the same
+                // figures before anything opens (the last ones may be from before a long sleep)
+                let own_limit = fill.open > 0.0
+                    && followers
+                        .iter()
+                        .any(|(f, _)| f.enabled && f.kill_loss_usd.is_some());
+                if shared.group.daily_loss_usd.is_some() || own_limit {
                     let days = shared.read_group(false).await;
                     shared.publish(&days);
                     if let Some(breach) = judge(shared.group.daily_loss_usd, &days) {
@@ -1121,35 +1259,37 @@ impl CopyRunner {
                         continue;
                     }
                     let own = read_equity(&equities, &follower.address);
-                    // the loss limit, checked before every copy
-                    {
+                    // the loss limit, checked before every copy: past it the follower opens nothing
+                    // more, and still closes what it holds when the leader closes
+                    let out = {
                         let mut status = lock(&task_status);
                         let Some(entry) = status.follower(&follower.address) else {
                             continue;
                         };
                         entry.equity_now = own;
-                        if entry.stopped.is_some() {
-                            continue;
-                        }
                         if entry.equity_start.is_none() {
                             entry.equity_start = own;
                         }
-                        if let (Some(limit), Some(start), Some(now)) =
-                            (follower.kill_loss_usd, entry.equity_start, own)
-                        {
-                            if start - now > limit {
-                                let why = format!(
-                                    "equity fell ${:.2} since copying started (limit ${limit:.2})",
-                                    start - now
-                                );
-                                entry.stopped = Some(why.clone());
-                                status.note(&follower.address, "stopped", why);
-                                continue;
-                            }
+                        let why = entry.over_loss_limit(follower.kill_loss_usd);
+                        let out = entry.stopped.is_some();
+                        if let Some(why) = why {
+                            status.note(&follower.address, "stopped", why);
                         }
+                        out
+                    };
+                    if out {
+                        lock(&owed).forget(&follower.address);
+                    }
+                    if out && fill.reduce <= 0.0 {
+                        continue;
                     }
                     let order = match plan_order(&task_config, follower, &fill, leader_equity, own)
                     {
+                        Ok(mut order) if out => {
+                            order.open_sz = 0.0;
+                            order.source = format!("{}, closes only", order.source);
+                            order
+                        }
                         Ok(mut order) => {
                             // what earlier copies on this side were too small to send goes with it
                             let carried = lock(&owed).apply(&follower.address, &mut order);
@@ -1175,6 +1315,7 @@ impl CopyRunner {
                     // the follower's epoch at the moment the copy is decided: a CANCEL ALL of that
                     // desk pressed while the order is on its way drops the part that opens
                     let decided_in = link.epoch();
+                    let (leader, part) = (task_config.leader.clone(), fill.part());
                     let leaves_at = decided_at
                         + Duration::from_millis(copy_pace_ms(
                             slot,
@@ -1200,9 +1341,20 @@ impl CopyRunner {
                         if shared.halted.load(Ordering::SeqCst) {
                             return;
                         }
+                        let mut order = order;
+                        if !lock(&status).still_goes(&address, &mut order, part) {
+                            return;
+                        }
                         let answer = tokio::time::timeout(
                             std::time::Duration::from_secs(10),
-                            link.request_at(decided_in, ApiRequest::CopyOrder(order.clone())),
+                            link.request_at(
+                                decided_in,
+                                ApiRequest::CopyFollow(FollowOrder {
+                                    order: order.clone(),
+                                    leader,
+                                    part,
+                                }),
+                            ),
                         )
                         .await
                         .unwrap_or_else(|_| Err("the follower desk did not answer in 10 s".into()));
@@ -1259,6 +1411,7 @@ impl CopyRunner {
         let watch_shared = shared.clone();
         let watch_task = tokio::spawn(async move {
             let shared = watch_shared;
+            shared.note_held().await;
             let mut tick = tokio::time::interval(std::time::Duration::from_secs(1));
             tick.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Skip);
             loop {
@@ -1274,6 +1427,18 @@ impl CopyRunner {
                 if let Some(breach) = judge(shared.group.daily_loss_usd, &days) {
                     trip(&shared, breach);
                     return;
+                }
+                // a follower's own limit too: a position can lose past it with no fill to copy
+                for (address, limit) in &loss_limits {
+                    let own = read_equity(&watch_equities, address);
+                    let mut status = lock(&shared.status);
+                    let Some(entry) = status.follower(address) else {
+                        continue;
+                    };
+                    entry.equity_now = own.or(entry.equity_now);
+                    if let Some(why) = entry.over_loss_limit(*limit) {
+                        status.note(address, "stopped", why);
+                    }
                 }
                 shared.watch_direction().await;
             }
@@ -1517,6 +1682,47 @@ mod tests {
             kill_loss_usd: None,
             enabled: true,
         }
+    }
+
+    /// A copy decided before its follower passed the loss limit, and sent after it: nothing opens,
+    /// what closes goes.
+    #[test]
+    fn a_copy_that_waited_past_the_loss_limit_only_closes() {
+        let mut status = CopyStatus {
+            followers: vec![FollowerStatus {
+                address: ONE.into(),
+                equity_start: Some(100.0),
+                equity_now: Some(100.0),
+                ..FollowerStatus::default()
+            }],
+            ..CopyStatus::default()
+        };
+        let decided = CopyOrderParams {
+            coin: "BTC".into(),
+            is_buy: true,
+            reduce_sz: 0.5,
+            open_sz: 1.0,
+            slippage_bps: 30.0,
+            max_order_usd: None,
+            max_position_usd: None,
+            source: "copy".into(),
+        };
+        let mut order = decided.clone();
+        assert!(status.still_goes(ONE, &mut order, 0.0));
+        assert_eq!(order, decided, "within the limit it goes as it was decided");
+        let entry = status.follower(ONE).unwrap();
+        entry.equity_now = Some(90.0);
+        assert!(entry.over_loss_limit(Some(5.0)).is_some());
+        // a turn of the leader: the close goes, the new side does not
+        assert!(status.still_goes(ONE, &mut order, 1.0));
+        assert_eq!((order.open_sz, order.reduce_sz), (0.0, 0.5));
+        assert!(order.source.ends_with("closes only"), "{}", order.source);
+        // an open alone does not go, and the page says why
+        let mut order = decided.clone();
+        assert!(!status.still_goes(ONE, &mut order, 0.0));
+        assert_eq!(status.followers[0].skipped, 1);
+        assert_eq!(status.events[0].kind, "skipped");
+        assert!(status.events[0].text.contains("past its loss limit"));
     }
 
     fn config(followers: Vec<Follower>) -> CopyConfig {

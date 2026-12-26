@@ -113,3 +113,33 @@ test("the strip is honest when a maker fill is not cheaper: the projection goes 
   near(strip.edgeBps, -0.5);
   near(strip.fullUsd, -0.005);
 });
+
+test("L-19: a task's phase is said in a person's words, with why; a phase the page does not know is shown as it came", async () => {
+  const { chasePhaseWords } = await import("../src/chasing.ts");
+  // the engine's names (hl-engines maker_chase.rs `phase`), and the word the card writes before the price
+  const words = { resting: "resting", retreat: "waiting", parked: "waiting", placing: "placing", requoting: "moving", canceling: "canceling", checking: "checking", taking: "taking", settling: "finishing", paused: "paused", waiting: "waiting", done: "done", canceled: "canceled", failed: "failed" };
+  for (const [phase, word] of Object.entries(words)) {
+    const said = chasePhaseWords(phase);
+    assert.equal(said.word, word, phase);
+    assert.ok(said.what.length > 10 && /\.$/.test(said.what), `${phase}: the tooltip says why`);
+    assert.doesNotMatch(`${said.word} ${said.what}`, /retreat|requot|settl|parked|\btaker\b/i, `${phase}: no word of the engine`);
+  }
+  // the two that wait say why each waits
+  assert.match(chasePhaseWords("retreat").what, /stepped back from the best price.*Anti-Snipe Shield/);
+  assert.match(chasePhaseWords("parked").what, /waits at its limit/);
+  assert.deepEqual(chasePhaseWords("a phase of tomorrow"), { word: "a phase of tomorrow", what: "" });
+});
+
+test("L-19: what a finished task's fills came to against a market order: saved, or cost more; long and short", async () => {
+  const { savedWords } = await import("../src/chasing.ts");
+  const sentence = (w, tail) => `${w.lead} ${w.money} ${tail}`;
+  const saved = savedWords(0.22, "$0.22");
+  assert.equal(sentence(saved, saved.long), "saved $0.22 against a market order");
+  assert.equal(sentence(saved, saved.short), "saved $0.22 vs market");
+  assert.equal(saved.worse, false);
+  const worse = savedWords(-0.05, "$0.05");
+  assert.equal(sentence(worse, worse.long), "cost $0.05 more than a market order");
+  assert.equal(sentence(worse, worse.short), "cost $0.05 vs market");
+  assert.equal(worse.worse, true);
+  assert.equal(sentence(savedWords(0, "$0.00"), savedWords(0, "$0.00").long), "saved $0.00 against a market order");
+});

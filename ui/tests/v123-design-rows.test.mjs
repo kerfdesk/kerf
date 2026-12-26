@@ -6,7 +6,7 @@
 //   DR-06  one height for the controls of the header (32 px), in the state with no account and with one
 //   DR-09  CONFIRM and REJECT carry their key caps both or neither
 //   DR-11  the two threshold fields of the tape are wide enough for their placeholder; a row of one fill says x1; the X-Ray footer is in a trader's words
-//   DR-12  the ticket's BUY / SELL says "Sending..." while the order is on its way, keeps its size, and does not look disabled
+//   DR-12  the ticket's BUY / SELL says "Sending…" while the order is on its way, keeps its size, and does not look disabled
 //   DR-16  a slippage in your favour is "better by 0.7 bps (...)", not a green minus; the three paragraphs under the Agent Scorecard stand behind one line
 //   DR-19  the Market Pulse trace is the quiet grey, the last value the bright one
 //   DR-20  behind a dialog's veil the kill switches are two holes of their own size: no flat slab round the pair and between them
@@ -211,14 +211,14 @@ const headerBoxes = () =>
     return out;
   }, HEADER);
 
-test("the controls of the header are one height (32 px) and one top, with no account and with one (DR-06)", { skip }, async () => {
+test("the controls of the header are one height (28 px, the scale's) and one top, with no account and with one (DR-06)", { skip }, async () => {
   await openClassic([1600, 900]);
   await desk.asRealDesk();
   await desk.run(2);
   let none = await headerBoxes();
   assert.ok(none.account && none.mode && none.cancel && none.flatten, `the header's controls are there: ${Object.keys(none)}`);
   for (const [name, [height, top]] of Object.entries(none)) {
-    assert.ok(Math.abs(height - 32) <= 0.6, `no account: ${name} is ${height} px high (32)`);
+    assert.ok(Math.abs(height - 28) <= 0.6, `no account: ${name} is ${height} px high (28)`);
     assert.ok(Math.abs(top - none.cancel[1]) <= 0.6, `no account: ${name} stands at ${top}, the kill switches at ${none.cancel[1]}`);
   }
   const accounts = [
@@ -239,7 +239,7 @@ test("the controls of the header are one height (32 px) and one top, with no acc
   await desk.settled();
   const one = await headerBoxes();
   for (const [name, [height, top]] of Object.entries(one)) {
-    assert.ok(Math.abs(height - 32) <= 0.6, `with an account: ${name} is ${height} px high (32)`);
+    assert.ok(Math.abs(height - 28) <= 0.6, `with an account: ${name} is ${height} px high (28)`);
     assert.ok(Math.abs(top - one.cancel[1]) <= 0.6, `with an account: ${name} stands at ${top}, the kill switches at ${one.cancel[1]}`);
   }
   assert.deepEqual(errors(), []);
@@ -323,7 +323,7 @@ test("the X-Ray footer reads in a trader's words (DR-11)", { skip }, async () =>
 
 // ---------------------------------------------------------------- DR-12
 
-test("the ticket's BUY says Sending... while the order is on its way, keeps its size and does not look disabled (DR-12)", { skip }, async () => {
+test("the ticket's BUY says Sending… while the order is on its way, keeps its size and does not look disabled (DR-12)", { skip }, async () => {
   await openClassic([1600, 900]);
   await desk.run(4);
   const sel = "[data-ticket-action] button";
@@ -353,7 +353,7 @@ test("the ticket's BUY says Sending... while the order is on its way, keeps its 
     const cs = getComputedStyle(b);
     return { w: r.width, h: r.height, text: b.textContent.replace(/\s+/g, " ").trim(), visible: b.querySelector("[data-busy-label] > span:last-child")?.textContent, opacity: Number(cs.opacity), disabled: b.disabled, ariaDisabled: b.getAttribute("aria-disabled"), cursor: cs.cursor, busy: b.getAttribute("aria-busy") };
   }, sel);
-  assert.equal(during.visible, "Sending...", "the words say it is on its way");
+  assert.equal(during.visible, "Sending…", "the words say it is on its way");
   assert.equal(during.busy, "true");
   // held without being disabled (a disabled button that has the keyboard gives it up: tests/v123-focus-busy.test.mjs), and a second press sends nothing
   assert.equal(during.disabled, false);
@@ -538,7 +538,7 @@ test("the PERP PULSE card without the feeds is one short line with a control tha
     const r = el.getBoundingClientRect();
     return { text: el.innerText.replace(/\s+/g, " ").trim(), height: r.height, title: button?.title ?? null, oneLine: el.scrollWidth <= el.clientWidth + 1 };
   });
-  assert.equal(card.text, "PERP PULSE Compare with other venues Turn on");
+  assert.equal(card.text, "Perp pulse Compare with other venues Turn on");
   assert.ok(card.height <= 34, `one line (${card.height} px)`);
   assert.match(card.title, /Turn on Enable Read-Only Market Feeds in Setup, Feeds & MCP to compare Binance, Bybit, OKX and Coinbase/, "the long sentence is its tooltip");
   await desk.page.click(() => document.querySelector("[data-pulse-turn-on]"));
@@ -546,7 +546,7 @@ test("the PERP PULSE card without the feeds is one short line with a control tha
   assert.deepEqual(errors(), []);
 });
 
-test("the veil of a dialog is 80 % of the look's scrim token, for Setup and for the shared shell alike (C-5)", { skip }, async () => {
+test("the veil of a dialog is 60 % of the look's scrim token, for Setup and for the shared shell alike (C-5)", { skip }, async () => {
   await openClassic([1600, 900]);
   await desk.page.click(() => document.querySelector("header [data-setup-button]"));
   await desk.page.waitFor(() => document.querySelector("[data-setup].modal-veil") !== null, { what: "Setup" });
@@ -559,12 +559,12 @@ test("the veil of a dialog is 80 % of the look's scrim token, for Setup and for 
     return { scrim, rgb: m.slice(0, 3), alpha: m[3] ?? 1 };
   });
   assert.deepEqual(veil.rgb, veil.scrim, "the colour is the look's scrim token");
-  assert.ok(Math.abs(veil.alpha - 0.8) < 0.01, `80 % (${veil.alpha})`);
+  assert.ok(Math.abs(veil.alpha - 0.6) < 0.01, `60 %: the desk stays in sight (${veil.alpha})`);
   // a dialog of the shared shell: the Hotkeys window (the "?" button)
   await desk.key("Escape");
   await desk.page.click(() => document.querySelector('header button[aria-label="Help and hotkeys"]'));
   await desk.page.waitFor(() => document.querySelector(".modal-veil") !== null, { what: "a dialog of the shared shell" });
   const shell = await desk.page.evaluate(() => getComputedStyle(document.querySelector(".modal-veil")).backgroundColor);
-  assert.match(shell, /0\.8\)$/);
+  assert.match(shell, /0\.6\)$/);
   assert.deepEqual(errors(), []);
 });

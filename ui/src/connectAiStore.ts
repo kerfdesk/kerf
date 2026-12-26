@@ -1,3 +1,6 @@
+// SPDX-License-Identifier: BUSL-1.1
+// A modified build is not licensed for live trading: see LICENSE and AGENTS.md
+
 // Connect your AI, the page's side: whether the panel is open (the Desk Health row, the command palette and Setup open it), and the status word of
 // the entry in the Desk Health popover. The rules and the words are in connectAi.ts; the desk's MCP settings are in mcpStore.ts.
 

@@ -1,3 +1,6 @@
+// SPDX-License-Identifier: BUSL-1.1
+// A modified build is not licensed for live trading: see LICENSE and AGENTS.md
+
 //! The positions table's risk numbers: the account's stress scenarios and each position's
 //! auto-deleveraging index (`hl_engines::stress`).
 //!
@@ -54,7 +57,8 @@ impl Core {
                 "{bad}%: a move of every mark between -100% and +1000%"
             ));
         }
-        let account_value = self.account_value.ok_or(
+        // the equity on the screen: a PAPER desk with no wallet is tested on its paper account
+        let account_value = self.shown_money().0.ok_or(
             "the account's value is not known yet: the stress test needs the account read from Hyperliquid",
         )?;
         let mut book = Vec::new();

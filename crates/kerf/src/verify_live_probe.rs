@@ -1,3 +1,6 @@
+// SPDX-License-Identifier: BUSL-1.1
+// A modified build is not licensed for live trading: see LICENSE and AGENTS.md
+
 //! A probe of the order path against the real exchange that cannot trade: one post-only buy 28 %
 //! below the best bid (it cannot fill and costs nothing), re-priced once with `batchModify`,
 //! then canceled. It measures what the address budget (`userRateLimit`) is charged for each step
@@ -321,6 +324,7 @@ async fn live_probe_far_post_only_order() -> Result<()> {
                 a: market.asset_id,
                 o: new_oid,
             }],
+            fast: false,
         };
         let (_, timing) = client.exchange(&agent, &cancel).await?;
         println!("3. cancel  ack {:.0} ms", timing.ack_ms);

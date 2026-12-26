@@ -1,3 +1,6 @@
+// SPDX-License-Identifier: BUSL-1.1
+// A modified build is not licensed for live trading: see LICENSE and AGENTS.md
+
 // When a failed panel is put up again by itself (components/PanelBoundary.tsx). No DOM and no React in here: tests/fit-settle.test.mjs.
 
 /**

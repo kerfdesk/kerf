@@ -1,3 +1,6 @@
+// SPDX-License-Identifier: BUSL-1.1
+// A modified build is not licensed for live trading: see LICENSE and AGENTS.md
+
 //! The Agent Scorecard: the maths on a hand-made history (signs, null against zero, PAPER against
 //! LIVE, what is attributed, an open position kept apart, the shadow horizons), then the same
 //! numbers reached through a PAPER core with no network behind it: a fill and its markouts land on
@@ -25,6 +28,7 @@ fn proposal(id: &str, client: &str, status: ProposalStatus) -> Proposal {
         method: ProposalMethod::SmartMaker,
         limit_px: None,
         stop_px: None,
+        urgency: None,
         reason: String::new(),
         ttl_s: 45,
         created_ms: 1_000_000,
@@ -844,6 +848,7 @@ fn propose_as(core: &mut Core, who: &str, coin: &str, usd: f64) -> Result<Value,
             stop_px: None,
             reason: "scorecard test".into(),
             ttl_s: Some(45),
+            urgency: None,
         },
     )))
 }

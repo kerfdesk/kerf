@@ -1,3 +1,6 @@
+// SPDX-License-Identifier: BUSL-1.1
+// A modified build is not licensed for live trading: see LICENSE and AGENTS.md
+
 //! The proposal queue against the mock exchange over real sockets, in LIVE mode: what an agent
 //! may and may not do with every switch on, the confirm that sends the same order a hand would
 //! (method by method), a proposal that ran out of time, LIVE never confirming by itself, and the
@@ -241,6 +244,10 @@ fn smart_maker_form(coin: &str, usd: f64) -> ChaseParams {
         split: false,
         zero_overfill: false,
         toxicity: None,
+        urgency: None,
+        join_best: false,
+        from_bot: false,
+        limit_px: None,
     }
 }
 
@@ -538,6 +545,7 @@ async fn a_confirmed_proposal_is_the_order_a_hand_would_send() {
             is_buy: true,
             px: 39.995,
             usd: 20.0,
+            reduce_only: false,
         })
         .await
         .unwrap();
@@ -626,6 +634,64 @@ async fn a_confirmed_proposal_is_the_order_a_hand_would_send() {
     assert_eq!(shape(&by_proposal), shape(&by_hand));
     assert_eq!(by_proposal.action["orders"][0]["r"], true, "reduce-only");
     assert_eq!(by_proposal.action["orders"][0]["b"], false);
+    stop(desk).await;
+}
+
+/// A close is proposed for the dollars of the position, and more is bought before the confirm and before the account is
+/// read again: the confirm closes the dollars of the card, not the share they were of the position before.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_proposed_close_takes_its_dollars_also_right_after_another_entry() {
+    let (mock, desk) = desk_on(&[PERP_COIN]).await;
+    let state = wire(&desk);
+    state.mcp.configure(Some(true), Some(false)).unwrap();
+    let token = state.mcp.token().unwrap();
+    let buy = |size: f64| {
+        let body = json!({ "coin": PERP_COIN, "is_buy": true, "size": size });
+        ApiRequest::MarketOrder(serde_json::from_value(body).unwrap())
+    };
+    let exchange = &mock;
+    let holds = |size: &'static str| {
+        wait_for("the long at the exchange", move || {
+            let now = exchange.position(PERP_COIN);
+            async move { (now == d(size)).then_some(()) }
+        })
+    };
+    desk.handle.request(buy(2.0)).await.unwrap();
+    holds("2").await;
+    desk.state_where("the desk's long", |s| {
+        s["positions"]
+            .as_array()
+            .is_some_and(|p| p.iter().any(|p| p["coin"] == PERP_COIN && p["szi"] == "2"))
+    })
+    .await;
+    let id = proposed(
+        &state,
+        &token,
+        json!({ "coin": PERP_COIN, "side": "sell", "size_usd": 80, "method": "chase_exit" }),
+    )
+    .await;
+    mock.fail_info("clearinghouseState", None, 503, 100_000);
+    tokio::time::sleep(Duration::from_millis(500)).await;
+    desk.handle.request(buy(2.0)).await.unwrap();
+    holds("4").await;
+    desk.state_where("both fills heard", |s| {
+        s["exec_log"].as_array().is_some_and(|all| {
+            all.iter().filter(|e| e["kind"] == "fill").count() >= mock.fills().len()
+        })
+    })
+    .await;
+    let seen = orders_at_the_exchange(&mock).len();
+    confirmed(&state, &id).await;
+    let close = the_next_order(&mock, seen, "the close of the card").await;
+    let size: f64 = close.action["orders"][0]["s"]
+        .as_str()
+        .unwrap()
+        .parse()
+        .unwrap();
+    assert!(
+        (1.9..2.1).contains(&size),
+        "80 dollars are 2 of the 4 held, not {size}"
+    );
     stop(desk).await;
 }
 

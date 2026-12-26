@@ -1,3 +1,6 @@
+// SPDX-License-Identifier: BUSL-1.1
+// A modified build is not licensed for live trading: see LICENSE and AGENTS.md
+
 // What the chart's drawings do on the desk: the alerts a drawing sets (each asked of the desk, the
 // refusals shown as the desk words them, the ones that went through kept as the drawing's own) and
 // the alerts that go when it does. The arithmetic is in drawingAlerts.ts; this file is the part that

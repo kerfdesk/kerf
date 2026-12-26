@@ -155,13 +155,13 @@ for (const size of SIZES) {
     assert.equal(markoutColumn, width >= 1920, `the +5 s column is in the table of ${at} only if it is wide`);
     if (markoutColumn) {
       const waiting = await sim((seq) => document.querySelector(`[data-log-row="${seq}"]`).querySelectorAll("td")[6].textContent.trim(), fill.seq);
-      assert.equal(waiting, "...", "the +5 s markout is being measured");
+      assert.equal(waiting, "…", "the +5 s markout is being measured");
       // the markout arrives later: the same row, in place
       await desk.page.waitFor(
         (seq) => {
           window.__KERF_SANDBOX__.run(20);
           const cell = document.querySelector(`[data-log-row="${seq}"]`)?.querySelectorAll("td")[6]?.textContent.trim();
-          return cell && cell !== "..." ? cell : null;
+          return cell && cell !== "…" ? cell : null;
         },
         { args: [fill.seq], what: "the +5 s markout filled in", timeout: 20_000 },
       );
@@ -232,12 +232,15 @@ for (const size of SIZES) {
 // ---- item 5: the RESULT column ----
 
 const T_POST_ONLY = "Post only order would have immediately matched, bbo was 63.07@63.08.";
+// a line of the log says the exchange's longest everyday answer in a few words (src/errors.ts shortAnswer); its hover and an open row keep it whole
+const SHORT = new Map([[T_POST_ONLY, "post-only would cross (book 63.07 / 63.08)"]]);
 const T_CANNOT = "Cannot modify canceled or filled order";
 const T_CLEAN = "clean in 689 ms from the press, 512 ms after the last cancel was answered";
-const T_LONG = "Order was never placed, already canceled, or filled. asset=159 oid=394859120044 - the exchange said: Insufficient margin to place order. Cross margin ratio 1.04 over the limit";
+// longer since 1.3.0: with Time 5 px narrower the old text came to fit its two lines at 1920 px, and the check below is of a text that two lines do not hold
+const T_LONG = "Order was never placed, already canceled, or filled. asset=159 oid=394859120044 - the exchange said: Insufficient margin to place order. Cross margin ratio 1.04 over the limit. Nothing of this order rests in the book: free some margin or lower the size, then send it again";
 // two lines of the desk's own that the v1.2.0 paper rehearsal showed cut in ORDER / EVENT at 1920 px, beside a RESULT column with room in it
 const T_VERIFIED = "FLATTEN ALL verified on the exchange: nothing of it is left (REST, look 1)";
-const T_STOP = "STOP SELL 0.19 trigger 62.861 (market, limit 56.574) reduce-only - rests on Hyperliquid";
+const T_STOP = "STOP SELL 0.19 trigger 62.861 (market, limit 56.574) reduce-only, rests on Hyperliquid";
 
 const row =(seq, extra) => ({ seq, t_ms: 1_795_800_000_000 + seq * 1000, owner: "manual", kind: "place", coin: "HYPE", detail: "BUY 1 @ 64.119", result: "ok", ok: true, paper: false, fill: false, ack_ms: 148, decide_us: 816, sign_us: 61, ...extra });
 const LOG = [
@@ -309,7 +312,7 @@ for (const size of SIZES) {
     ];
     for (const [seq, text] of shown) {
       const cells = await cellsOf(seq);
-      assert.equal(cells.result.text, text);
+      assert.equal(cells.result.text, SHORT.get(text) ?? text);
       assert.ok(cells.result.title.includes(text), `the tooltip has the whole text of row ${seq}: "${cells.result.title}"`);
       assert.ok(cells.detail.title.length > 10, "and the detail's tooltip too");
       if (width >= 1920) assert.equal(cells.result.cut, false, `row ${seq}: RESULT is not clipped at ${at} (scrollWidth ${cells.result.scrollWidth}, clientWidth ${cells.result.clientWidth}): "${text}"`);

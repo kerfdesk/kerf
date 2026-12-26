@@ -1,3 +1,6 @@
+// SPDX-License-Identifier: BUSL-1.1
+// A modified build is not licensed for live trading: see LICENSE and AGENTS.md
+
 //! `POST /api/ext/v1/intents` over real sockets on the desk's offline core (paper, no network):
 //! each intent accepted and read back, the idempotency of `client_id`, every refusal with its
 //! exact status and code, PAUSE BOTS and RESUME BOTS, the scopes of the two tokens, the events on
@@ -695,10 +698,25 @@ async fn pause_refuses_new_intents_with_a_clear_code() {
     )
     .await;
     assert_eq!(status, 200, "{body}");
-    // the same signal that was refused goes through after RESUME (a refusal is forgotten)
+    // (1.3.0) CANCEL ALL was pressed on the hold, here with the token itself: from there a person lets the bots go on,
+    // not the token (the_kill_switch_is_lifted_by_a_person_and_not_with_a_token)
     let (status, body) = post(addr, "/api/ext/v1/resume", json!({})).await;
+    assert_eq!(
+        (status, code_of(&body).as_str()),
+        (403, "person_only"),
+        "{body}"
+    );
+    // the same signal that was refused goes through after RESUME (a refusal is forgotten)
+    let cookie = format!("kerf_ui_{}={}", addr.port(), state.session.secret());
+    let (status, body) = http(
+        addr,
+        "POST",
+        "/api/bots/resume",
+        &[("Cookie", cookie.as_str())],
+        Some("{}"),
+    )
+    .await;
     assert_eq!(status, 200, "{body}");
-    assert_eq!(data_of(&body)["paused"], false);
     assert!(!state.ext.flags.is_paused());
     let (status, body) = post(
         addr,
@@ -880,10 +898,12 @@ fn a_smart_maker_intent_becomes_the_buttons_task() {
     let ApiRequest::ChaseStart(p) = request(json!({
         "intent": "smart_maker", "client_id": "a", "coin": "BTC", "side": "sell", "size_usd": 250,
         "anti_snipe": false, "max_slippage_bps": 25, "reduce_only": false, "sl_pct": 1.5, "tp_pct": 3,
-        "offset_ticks": 2, "slice_usd": 100, "stealth": true, "zero_overfill": true
+        "offset_ticks": 2, "slice_usd": 100, "stealth": true, "zero_overfill": true,
+        "urgency": "urgent"
     })) else {
         panic!("a Smart Maker");
     };
+    assert_eq!(p.urgency, Some(hl_engines::urgency::Urgency::Urgent));
     assert_eq!(
         (p.coin.as_str(), p.is_buy, p.usd, p.size),
         ("BTC", false, Some(250.0), None)
@@ -909,6 +929,19 @@ fn a_smart_maker_intent_becomes_the_buttons_task() {
         (None, Some(0.01), None, 50.0)
     );
     assert!(p.exchange_stop.is_none() && !p.reduce_only && !p.split);
+    assert_eq!(p.urgency, None, "no urgency: the passive order of 1.2");
+    assert!(parse(&json!({
+        "intent": "smart_maker", "client_id": "a", "coin": "BTC", "side": "buy", "size": 0.01,
+        "urgency": "soon"
+    }))
+    .is_err());
+    assert!(
+        parse(&json!({
+            "intent": "chase_exit", "client_id": "a", "coin": "BTC", "urgency": "urgent"
+        }))
+        .is_err(),
+        "urgency is a Smart Maker parameter"
+    );
     // reduce-only passes as it is
     let ApiRequest::ChaseStart(p) = request(json!({
         "intent": "smart_maker", "client_id": "a", "coin": "BTC", "side": "sell", "size_usd": 50, "reduce_only": true
@@ -1228,6 +1261,107 @@ async fn a_pause_says_why_it_is_on() {
         .as_str()
         .unwrap()
         .starts_with("CANCEL ALL was pressed"));
+    let _ = std::fs::remove_dir_all(dir);
+}
+
+/// (v1.3.0) What CANCEL ALL or FLATTEN ALL holds is let go by a person. `POST /resume` with the Trade token lifted it
+/// too: a bot that was stopped with the kill switch could start itself again with one request. Now it is refused
+/// `403 person_only`, the hold and its reason stay, and RESUME BOTS on the desk's page lifts it. A hold that was asked
+/// for is lifted with the token as before; one that the kill switch found on already keeps the reason it was given and
+/// is let go as the kill switch's from there (after a restart of the desk too: core_v122_tests).
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn the_kill_switch_is_lifted_by_a_person_and_not_with_a_token() {
+    let (state, addr, dir) = serve(5_000.0, &[]).await;
+    let cookie = format!("kerf_ui_{}={}", addr.port(), state.session.secret());
+    let ui = |path: &'static str| {
+        let cookie = cookie.clone();
+        async move {
+            http(
+                addr,
+                "POST",
+                path,
+                &[("Cookie", cookie.as_str())],
+                Some("{}"),
+            )
+            .await
+        }
+    };
+    let reason = || async {
+        let (_, body) = http(addr, "GET", "/api/ext/v1/intents", &[AUTH_READ], None).await;
+        data_of(&body)["pause"]["reason"].clone()
+    };
+
+    // the control: a pause somebody asked for is lifted with the token
+    let (status, body) = post(addr, "/api/ext/v1/pause", json!({})).await;
+    assert_eq!(status, 200, "{body}");
+    let (status, body) = post(addr, "/api/ext/v1/resume", json!({})).await;
+    assert_eq!(status, 200, "{body}");
+    assert!(!state.ext.flags.is_paused());
+
+    // the kill switch, pressed with the token itself (the API's CANCEL ALL): the token does not lift what it holds
+    let (status, body) = post(addr, "/api/ext/v1/emergency/cancel-all", json!({})).await;
+    assert_eq!(status, 200, "{body}");
+    assert_eq!(reason().await, "kill_switch");
+    let (status, body) = post(addr, "/api/ext/v1/resume", json!({})).await;
+    println!("PPV_REACHED the token's resume after the kill switch: {status}");
+    assert_eq!(
+        (status, code_of(&body).as_str()),
+        (403, "person_only"),
+        "{body}"
+    );
+    assert!(
+        body.contains("CANCEL ALL was pressed: the kill switch holds"),
+        "it says why: {body}"
+    );
+    assert!(
+        body.contains("RESUME BOTS on the desk's page"),
+        "and who lifts it: {body}"
+    );
+    assert!(state.ext.flags.is_paused(), "the hold stays");
+    assert_eq!(reason().await, "kill_switch", "and so does its reason");
+    let (status, body) = intent(addr, maker_body("k-1", 50.0)).await;
+    assert_eq!(
+        (status, code_of(&body).as_str()),
+        (409, "bots_paused"),
+        "{body}"
+    );
+    // asking for a pause on top of it does not make the hold the token's
+    let (status, body) = post(addr, "/api/ext/v1/pause", json!({})).await;
+    assert_eq!(status, 200, "{body}");
+    assert_eq!(reason().await, "kill_switch");
+    let (status, body) = post(addr, "/api/ext/v1/resume", json!({})).await;
+    assert_eq!(
+        (status, code_of(&body).as_str()),
+        (403, "person_only"),
+        "{body}"
+    );
+    assert!(state.ext.flags.is_paused());
+    // the person lifts it, on the desk's page
+    let (status, body) = ui("/api/bots/resume").await;
+    assert_eq!(status, 200, "{body}");
+    assert!(!state.ext.flags.is_paused());
+    let (status, body) = intent(addr, maker_body("k-2", 50.0)).await;
+    assert_eq!(status, 200, "{body}");
+
+    // the other order: the token pauses first, then the kill switch is pressed on the page. The hold keeps the reason
+    // it was given, and is not the token's own to lift any more
+    let (status, body) = post(addr, "/api/ext/v1/pause", json!({})).await;
+    assert_eq!(status, 200, "{body}");
+    assert_eq!(reason().await, "requested");
+    let (status, body) = ui("/api/cancel-all").await;
+    assert_eq!(status, 200, "{body}");
+    assert_eq!(reason().await, "requested", "the reason stays");
+    println!("PPV_REACHED the kill switch pressed on a pause the token had asked for");
+    let (status, body) = post(addr, "/api/ext/v1/resume", json!({})).await;
+    assert_eq!(
+        (status, code_of(&body).as_str()),
+        (403, "person_only"),
+        "{body}"
+    );
+    assert!(state.ext.flags.is_paused());
+    let (status, body) = ui("/api/bots/resume").await;
+    assert_eq!(status, 200, "{body}");
+    assert!(!state.ext.flags.is_paused());
     let _ = std::fs::remove_dir_all(dir);
 }
 

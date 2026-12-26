@@ -169,7 +169,7 @@ test("state.rtt, state.stuck_exits, state.session.simulated and the fee tier thr
   const position = (await desk.state()).positions.find((p) => p.coin === "HYPE");
   await desk.page.evaluate(() => window.__KERF_SANDBOX__.stuckExit({ coin: "HYPE", what: "Chase + IOC" }));
   const [stuck] = (await state()).stuck;
-  const text = `HYPE: Chase + IOC was cut short by STALE_FEED with ${position.szi} still open - escalate to IOC or flatten`;
+  const text = `HYPE: Chase + IOC was cut short by STALE_FEED with ${position.szi} still open - close it at market or FLATTEN ALL`;
   assert.deepEqual([stuck.text, stuck.coin, stuck.what, stuck.why, stuck.auto, stuck.szi], [text, "HYPE", "Chase + IOC", "STALE_FEED", false, position.szi]);
   assert.ok((await desk.state()).alerts.some((a) => a.level === "critical" && a.message === text), "the critical alert has the same text");
   await desk.post("/api/positions/close", { coin: "HYPE", fraction: 1 });

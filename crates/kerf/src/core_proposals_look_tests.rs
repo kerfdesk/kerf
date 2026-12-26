@@ -1,3 +1,6 @@
+// SPDX-License-Identifier: BUSL-1.1
+// A modified build is not licensed for live trading: see LICENSE and AGENTS.md
+
 //! Themes and layouts an agent proposes, on a PAPER core with no network behind it: what is refused
 //! at the call (and makes no proposal), what waits, what applying writes, the kill switches, the
 //! limits that count them, and what is kept apart from the orders' numbers. The queue's clock is
@@ -777,23 +780,34 @@ fn the_dollar_counters_and_the_scorecard_do_not_move() {
     assert_eq!(all["rows"], json!([]));
 }
 
-/// They count toward the queue's length (orders and looks share the limit), one waiting for each
-/// source and kind; the dollar limits are the orders' alone.
+/// They count toward the queue's length (orders and looks share the limit), one waiting of each
+/// kind; the dollar limits are the orders' alone.
 #[test]
-fn they_count_toward_the_queue_and_one_waits_for_each_source_and_kind() {
+fn they_count_toward_the_queue_and_one_waits_of_each_kind() {
     let dir = scratch("limits");
     let (mut core, _rx, _ui) = core_in(&dir);
     core.proposals.settings.max_pending = 2;
     propose_theme(&mut core, nord()).unwrap();
-    // one theme for one agent
+    // one theme waits
     let err = propose_theme(&mut core, dusk()).unwrap_err();
     assert!(err.starts_with("limit_one_per_kind: "), "{err}");
-    // another kind is another proposal; another agent has its own
-    propose(&mut core, layout_params(AGENT, Some("L"), layout())).unwrap();
-    // two wait, the limit is two: a third, from another agent, is refused by the queue's length
-    let err = propose(&mut core, theme_params("other-agent", dusk())).unwrap_err();
+    // and an agent names itself: under another name it has no second one (the audit of 23.12)
+    let renamed = propose(&mut core, theme_params("other-agent", dusk()));
+    println!("PPV_REACHED a theme under another name: {renamed:?}");
+    let err = renamed.expect_err("a second theme under another name");
+    assert!(err.starts_with("limit_one_per_kind: "), "{err}");
+    assert!(
+        err.contains("an agent already has") && !err.contains(AGENT),
+        "{err}"
+    );
+    // one waits, and with a limit of one the other kind is refused by the queue's length
+    core.proposals.settings.max_pending = 1;
+    let err = propose(&mut core, layout_params("other-agent", Some("L"), layout())).unwrap_err();
     assert!(err.starts_with("limit_pending: "), "{err}");
-    assert!(err.contains("2 proposals are waiting"), "{err}");
+    assert!(err.contains("1 proposals are waiting"), "{err}");
+    // another kind is another proposal
+    core.proposals.settings.max_pending = 2;
+    propose(&mut core, layout_params(AGENT, Some("L"), layout())).unwrap();
     assert_eq!(waiting(&core), 2);
     // an order is held to the same length
     let coin = core
@@ -816,6 +830,7 @@ fn they_count_toward_the_queue_and_one_waits_for_each_source_and_kind() {
                 stop_px: None,
                 reason: "x".into(),
                 ttl_s: Some(45),
+                urgency: None,
             },
         )))
         .unwrap_err();
@@ -900,6 +915,8 @@ fn the_time_to_live_is_the_orders_own() {
     long.ttl_s = Some(9_000);
     let answer = propose(&mut core, long).unwrap();
     assert!(answer["expires_in_s"].as_u64().unwrap() <= MAX_TTL_S);
+    // (one theme waits at a time, whatever the agent calls itself: a person decides this one first)
+    reject(&mut core, &id_of(&answer)).unwrap();
     let mut default = theme_params("a-third", nord());
     default.ttl_s = None;
     let answer = propose(&mut core, default).unwrap();
@@ -1054,7 +1071,19 @@ fn an_agent_reads_only_its_own_rows_and_each_says_its_kind() {
     let dir = scratch("mine");
     let (mut core, _rx, _ui) = core_in(&dir);
     let a = id_of(&propose_theme(&mut core, nord()).unwrap());
-    let _b = id_of(&propose(&mut core, theme_params("someone-else", dusk())).unwrap());
+    // (another agent's proposal is of another kind: one theme waits at a time, whatever the agent calls itself)
+    let b = id_of(
+        &propose(
+            &mut core,
+            layout_params("someone-else", Some("L"), layout()),
+        )
+        .unwrap(),
+    );
+    assert_eq!(waiting(&core), 2);
+    let theirs = mine(&mut core, "someone-else");
+    assert_eq!(theirs.len(), 1);
+    assert_eq!(theirs[0]["id"], b.as_str());
+    assert_eq!(theirs[0]["kind"], "layout");
     let rows = mine(&mut core, AGENT);
     assert_eq!(rows.len(), 1);
     assert_eq!(rows[0]["id"], a.as_str());

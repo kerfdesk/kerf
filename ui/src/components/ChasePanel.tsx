@@ -1,7 +1,11 @@
+// SPDX-License-Identifier: BUSL-1.1
+// A modified build is not licensed for live trading: see LICENSE and AGENTS.md
+
 // Smart Maker & Ladder: post-only execution with the Anti-Snipe Shield, a live book-impact
 // estimate of what the same order would cost as a market order, and the scaled ladder.
 
-import { chaseStrip } from "../chasing";
+import { stopWord } from "../stopWord.ts";
+import { chaseName, chasePhaseWords, chaseStrip, savedWords } from "../chasing";
 import { isChaseExit } from "../closing";
 import { placementOfTask } from "../placement";
 import { useSubmitLock } from "../tiltStore";
@@ -9,17 +13,22 @@ import { PlacementBadge } from "./PlacementBadge";
 import { useEffect, useLayoutEffect, useMemo, useRef, useState, type ReactNode } from "react";
 import { isSpot, marketName, NOT_ON_SPOT, sellableSize, spotAvailable, spotFree, spotPctSize, spotSellProblem, spotTokens, type SpotFree } from "../carry";
 import { explain } from "../errors";
+import { share } from "../shareMode";
 import { readPref, writePref } from "../prefs";
+import { useKept } from "../kept";
 import { useAnnounceTicket } from "../ticketPresence";
-import { cx, fmtBps, fmtDuration, fmtFixed, fmtPx, fmtSignedBps, fmtSignedUsd, fmtSizeUsd, fmtSpan, fmtTickPx, fmtUsd } from "../format";
+import { cx, fmtBps, fmtDuration, fmtFixed, fmtPx, fmtSignedBps, fmtSignedUsd, fmtSizeUsd, fmtSpan, fmtTickPx, fmtUsd, pxText } from "../format";
 import { DEFAULT_TRADING, fitDefaultSize, noteSizeField, recordSizeFit, sizeFieldUntouched, sizeFitNote, sizeFitNoteFor, useTrading } from "../tradingDefaults";
 import { prefsStore } from "../prefsStore";
 import { RttBadge } from "./RttBadge";
 import { REDUCE_ONLY_NOTE, REPRICE_OVERFILL_NOTE, SHIELD_NOTE, STRICT_OVERFILL_NOTE, repriceLabel, sliceHint } from "../notices";
 import { MIN_ORDER_USD, sizeForUsd } from "../order";
-import { isRiskMode, orderSize, planRequest, planStopConfig, planValue, sizeProblemOf, typedPrice, type PlanForm } from "../plan";
-import { coreHasBook, coreListedAt, coreLists, getSnapshot, post, priceOf, setMakerForm, setTwapForm, useStore, type MakerForm } from "../store";
-import { toast } from "../toast";
+import { isRiskMode, orderSize, planRequest, planStopConfig, planValue, sizeProblemOf, typedPrice, type PlanForm, type SizeMode } from "../plan";
+import { ticketTouched } from "../ticketOpen";
+import type { Press } from "../pressGuard";
+import { coreHasBook, coreListedAt, coreLists, deskNow as deskOnScreen, deskShown, getSnapshot, post, pressOnDesk, priceOf, setMakerForm, useStore, type MakerForm } from "../store";
+import { deskMoved } from "../askedOn";
+import { startToast, toast } from "../toast";
 import type { Chase, Impact, LeverageView, OrderPlan, RouterSnapshot } from "../types";
 import { isOpenEntry } from "../entry";
 import { isOpenIceberg } from "../iceberg";
@@ -33,14 +42,32 @@ import { showsPerpPulse } from "../cockpit";
 import { LeverageButton } from "./LeverageButton";
 import { LinkChip } from "./LinkChip";
 import { MarketText } from "./MarketText";
-import { useLinkedCoin } from "../linkStore";
+import { moveTicket, ticketCoin, useLinkChoice, useLinkedCoin } from "../linkStore";
 import { PerpPulse } from "./PerpPulse";
 import { PlanBox, PlanFields, SizeModeSwitch } from "./PlanFields";
+import { carrySize, dollarsText, sizeServed, useOwnWay } from "./ticket/ticketSize";
 import { DEFAULT_TOXICITY, HOLD_MAX_S, HOLD_MIN_S, TOXICITY_HELP, TOXICITY_HINT, TOXICITY_TAG, toxicityBadge, toxicityBlocked, toxicityConfig, toxicityProblems, toxicityReadings, toxicityStatsText, toxicitySummary, type ToxicityForm } from "../toxicity";
 import { SizePct, usePlan } from "./sizing";
+import { sendMarket } from "../hotkeyActions";
+import { ticketCost, type TicketMethod } from "../leanTicket";
+import { CostChoice, FigureRow, LeanSize, LeanStop, MethodSwitch, SwitchRow, type LeanAlgo } from "./ticket/LeanParts";
+import { LimitForm } from "./ticket/LimitForm";
+import { AccountRows } from "./trading/AccountTiles";
+import { Caret } from "./workspace/menuKit";
+import { PanelHeadContent } from "./workspace/PanelHead";
+import { Hip3Line } from "./ticket/Hip3Line";
+import { stopBpsOf } from "../liqEstimate";
+import { LiqLine, StopNote } from "./ticket/LiqLine";
+import { MarketCard, UrgencyRow } from "./ticket/MarketCard";
+import { useWholeCard } from "./ticket/wholeCard";
+import { NightLadderCard } from "./trading/LadderCard";
+import { currentDesk, useDesk, type Urgency } from "../deskShell";
+import { URGENCY_LABEL, URGENCY_WHAT, canTake, forecastText, forecastTitle, makerUrgency, takeText } from "../urgency";
 import { riskPctHint, roundedEquity, toNumber, usableEquity } from "../unifiedAccount";
-import { EXCHANGE_STOP_TOOLTIP, ExchangeStopFields, StopBadge, stopConfig, stopSummary } from "./stops";
-import { actionLabel, feeEdge, fmtFeeUsd, ticketMargin, ticketRates, ticketSizeText, type TicketStop } from "../ticket";
+import { EXCHANGE_STOP_TOOLTIP, ExchangeStopFields, StopBadge, exchangeStopText, stopConfig, stopSummary } from "./stops";
+import { stopMissing, stopProblem } from "../stopDraft";
+import { ticketStopServed } from "../stopServed";
+import { actionLabel, feeEdge, fmtFeeUsd, fmtMoneySigned, stopAhead, ticketMargin, ticketRates, ticketSizeText, type TicketStop } from "../ticket";
 import { ShieldChip } from "./ShieldChip";
 import { foldText, planTasks, taskBoxCap, wholeRowsHeight, type TaskItem } from "../taskFold";
 import { foldedNotes, readyCardPref, useCardOpen } from "../taskCards";
@@ -48,7 +75,7 @@ import { SavingsLine, SavingsSplit, TicketGroup, TicketSummary, type SummaryInpu
 import { TwapCard, TwapForm } from "./TwapPanel";
 import { ActionButton, ErrorLine, EventFeed, Field, FoldedNotes, NumberInput, OFFSET_LABEL, OffsetField, Toggle, Truncated, useHeight } from "./ui";
 import { advancedSummary, capFirst, makerRefusal, sentence } from "./ticket/rules";
-import { TicketAction, TicketFootSlot } from "./ticket/TicketAction";
+import { TicketAction, TicketFootSlot, TicketLeverage } from "./ticket/TicketAction";
 import { AdvancedRow, Capsule, SideSwitch } from "./ticket/TicketControls";
 import { ROUTE_TONE, SplitToggle, useVenues, VenueChip, VenueRows } from "./venues";
 
@@ -196,8 +223,9 @@ function ChasingStrip(props: { chase: Chase; szd: number | undefined; pxMax?: nu
     <div
       data-chase-strip={chase.id}
       data-chasing-px={strip.px ?? ""}
-      className="num block truncate border-b border-line bg-ink-900 px-3 py-0 text-read leading-[18px] text-fg-dim"
-      title={`${strip.label}: a post-only order that follows the best ${chase.is_buy ? "bid" : "ask"} and pays the maker fee.\nSaving vs taker so far: the core's figure for what has filled, price and fees against crossing the spread at arrival.\nIf fully filled: that, plus the fee edge of ${fmtFixed(strip.edgeBps, 2)} bps (taker minus maker and builder, this task's rates) on the size still to fill at the resting price.`}
+      data-wrap-large
+      className="num block truncate border-b border-line bg-ink-900 px-3 py-0 text-read leading-[16px] text-fg-dim"
+      title={`${strip.label}: a post-only order that follows the best ${chase.is_buy ? "bid" : "ask"} and pays the maker fee.\nSaving vs taker so far: KERF's figure for what has filled, price and fees against crossing the spread at arrival.\nIf fully filled: that, plus the fee edge of ${fmtFixed(strip.edgeBps, 2)} bps (taker minus maker and builder, this task's rates) on the size still to fill at the resting price.`}
     >
       <span data-chasing-tag={chase.is_buy ? "bid" : "ask"} className={cx("chasing-tag mr-1 border px-1 font-sans text-caption font-bold uppercase leading-[14px] tracking-[0.1em]", chase.is_buy ? "border-bid/60 bg-bid/15 text-bid" : "border-ask/60 bg-ask/15 text-ask")}>
         {strip.label}
@@ -226,6 +254,216 @@ function ChasingStrip(props: { chase: Chase; szd: number | undefined; pxMax?: nu
   );
 }
 
+/** The urgency of a task in its card: "Normal · takes in 42 s · 72% in 30 s". Nothing for a passive order with no forecast. */
+function UrgencyNote(props: { chase: Chase; now: number }) {
+  const { chase } = props;
+  const urgency = chase.urgency ?? "passive";
+  const parts = [urgency !== "passive" ? URGENCY_LABEL[urgency] : null, takeText(chase, props.now), chase.taking ? null : forecastText(chase.forecast)].filter(Boolean);
+  if (parts.length === 0) return null;
+  return (
+    <span className="num whitespace-nowrap text-read text-fg-dim" data-chase-urgency={urgency} title={`${URGENCY_WHAT[urgency]} ${chase.taking ? `Taking what is left: ${chase.taking}.` : forecastTitle(chase.forecast)}`}>
+      {parts.join(" · ")}
+    </span>
+  );
+}
+
+/** What a Smart Maker did, whole: its savings, its guards, its settings and the feed of its orders. `stack`: one column (the ticket of the new desk). */
+function ChaseDetails(props: { chase: Chase; paper: boolean; now: number; error: string; stack?: boolean }) {
+  const { chase, stack } = props;
+  return (
+    <div className={stack ? "space-y-3 pt-2" : "grid grid-cols-[minmax(0,5fr)_minmax(0,6fr)] gap-3 p-3"}>
+      <div className="space-y-2">
+        <SavingsWidget chase={chase} />
+        <ShieldLine chase={chase} now={props.now} />
+        <ToxicityLine chase={chase} now={props.now} />
+        <div className={cx("num grid gap-2 text-read text-fg-dim", stack ? "grid-cols-2" : "grid-cols-4")}>
+          <span>
+            requotes <span className="text-fg">{chase.stats.requotes}</span>
+          </span>
+          <span>
+            alo rejects <span className="text-fg">{chase.stats.alo_rejects}</span>
+          </span>
+          <span>
+            fills <span className="text-fg">{chase.stats.fills}</span>
+          </span>
+          <span title="current minimum time between requotes (widens when the book flickers)">
+            throttle <span className="text-fg">{chase.requote_interval_ms} ms</span>
+          </span>
+          <span>
+            offset <span className="text-fg">{chase.offset_ticks} tick</span>
+          </span>
+          <span>
+            limit <span className="text-fg">{chase.limit_px ?? "—"}</span>
+          </span>
+          <span>
+            slice <span className="text-fg">{chase.slice_sz == null ? "full" : share.amount(String(chase.slice_sz))}</span>
+            {chase.stealth && (
+              <span className="text-fg-strong" title="Stealth Randomization: slices vary +-15 %, 100-400 ms between them">
+                {" "}
+                +-15%
+              </span>
+            )}
+          </span>
+          <span title={chase.zero_overfill ? STRICT_OVERFILL_NOTE : "how a resting order is moved"}>
+            mode <span className="text-fg">{repriceLabel(chase)}</span>
+          </span>
+        </div>
+        {chase.reason && <div className={cx("whitespace-pre-line text-read", chase.outcome === "failed" ? "text-ask" : "text-fg-dim")}>{explain(chase.reason)}</div>}
+        {chase.builder_lost_on_modify && (
+          <div className="border border-amber/40 bg-amber/10 px-2 py-1 text-read text-amber">A fill after batchModify carried no builder fee - switched to cancel + replace.</div>
+        )}
+        <ErrorLine message={props.error} />
+      </div>
+      <div className="rounded-ctl border border-line bg-ink-900">
+        <div className="label border-b border-line px-2 py-1">Order feed · latency per action</div>
+        <EventFeed events={chase.events} paper={props.paper} className="h-[196px]" />
+      </div>
+    </div>
+  );
+}
+
+/**
+ * What a finished task's fills cost against a market order, in words (src/chasing.ts `savedWords`). The long words when the line has room
+ * for them beside its buttons, the short ones when it has not: measured, since the card is as wide as its ticket and the text as large
+ * as the person set it.
+ */
+function SavedWords(props: { usd: number }) {
+  const words = savedWords(props.usd, fmtMoneySigned(Math.abs(props.usd)).replace(/^[+-]/, ""));
+  const box = useRef<HTMLSpanElement>(null);
+  const [short, setShort] = useState(false);
+  useLayoutEffect(() => {
+    const el = box.current;
+    // the line: this text and, at its right, the buttons of the card
+    const line = el?.closest<HTMLElement>("[data-savings-row]");
+    if (!el || !line) return;
+    const measure = () => {
+      const probe = el.querySelector<HTMLElement>("[data-saved-probe]");
+      const buttons = line.querySelector<HTMLElement>("[data-savings-buttons]");
+      if (!probe) return;
+      const gap = Number.parseFloat(getComputedStyle(line).columnGap) || 0;
+      setShort(probe.offsetWidth + (buttons ? buttons.offsetWidth + gap : 0) > line.clientWidth + 0.5);
+    };
+    measure();
+    if (typeof ResizeObserver === "undefined") return;
+    const observer = new ResizeObserver(measure);
+    observer.observe(line);
+    return () => observer.disconnect();
+  }, [words.lead, words.money]);
+  const tail = short ? words.short : words.long;
+  return (
+    <span ref={box} className="relative" data-saved-words={short ? "short" : "long"} data-saved-worse={words.worse ? "" : undefined}>
+      {words.lead} <span className={words.worse ? "text-ask" : "text-bid"}>{words.money}</span> {tail}
+      {/* the long words, where nobody sees them: their width is what the line is asked for */}
+      <span className="pointer-events-none invisible absolute left-0 top-0 whitespace-nowrap" aria-hidden="true" data-saved-probe>
+        {words.lead} {words.money} {words.long}
+      </span>
+    </span>
+  );
+}
+
+/**
+ * A Smart Maker under the button of the ticket (v1.3.1): what it buys and how much of it is done, where it rests, Take now and Cancel. The arrow
+ * opens the whole of it. Finished: what the fills cost less than at market, and Dismiss.
+ */
+function LeanChaseCard(props: { chase: Chase; paper: boolean; now: number }) {
+  const { chase } = props;
+  const [error, setError] = useState("");
+  const active = !chase.outcome;
+  const [open, toggle] = useCardOpen(active);
+  const market = useStore((s) => s.marketByCoin.get(chase.coin));
+  const exit = useStore((s) => isChaseExit(s.state?.chase_exits, chase.id));
+  const szd = market?.sz_decimals;
+  const name = market?.name || chase.coin;
+  const elapsed = (chase.finished_ms ?? props.now) - chase.started_ms;
+  const saved = chase.savings;
+  const act = "inline-flex min-h-6 cursor-pointer items-center whitespace-nowrap rounded-[6px] border border-ink-600 bg-ctl px-1.5 text-read font-medium text-fg-dim hover:bg-ink-650 hover:text-fg";
+  return (
+    <div className="shrink-0 rounded-ctl bg-ink-800 px-3 py-2" data-chase-card={chase.id}>
+      <div className="flex items-baseline gap-2 text-read" title={`#${chase.id} · ${fmtDuration(elapsed)} · ${share.amount(String(chase.filled_sz))} of ${share.amount(String(chase.total_sz))} ${name}`}>
+        <span className="min-w-0 flex-1 truncate font-medium text-fg-strong">
+          {chaseName(chase)}, <span className={chase.is_buy ? "text-bid" : "text-ask"}>{chase.is_buy ? "buy" : "sell"}</span> <span className="num">{share.amount(String(chase.total_sz))}</span> {name}
+        </span>
+        <span className={cx("num shrink-0", chase.outcome === "failed" ? "text-ask" : "text-fg-dim")} data-chase-done>
+          {active ? `${Math.floor(chase.progress * 100)}%` : chasePhaseWords(chase.phase).word}
+        </span>
+      </div>
+      <div className="my-1.5 h-[3px] overflow-hidden rounded-full bg-ink-700">
+        <div className={cx("h-full rounded-full transition-all duration-150", chase.outcome === "failed" ? "bg-ask" : chase.is_buy ? "bg-bid" : "bg-ask")} style={{ width: `${chase.progress * 100}%` }} />
+      </div>
+      <div className="flex flex-wrap items-center gap-x-2 gap-y-0.5 text-read text-fg-faint" data-savings-row>
+        {active ? (
+          <span className="num whitespace-nowrap" title={chasePhaseWords(chase.phase).what || undefined} data-chase-phase={chase.phase}>
+            {chasePhaseWords(chase.phase).word}
+            {chase.resting_px && ` at ${fmtTickPx(Number(chase.resting_px), szd ?? 2, market?.px_max_decimals)}`}
+          </span>
+        ) : chaseName(chase) === "Market" ? (
+          // a market order is not measured against a market order: the price it got and the fee it paid
+          <span className="num whitespace-nowrap" data-market-line>
+            {saved.filled_sz > 0 && saved.fill_vwap != null ? `filled at ${fmtTickPx(saved.fill_vwap, szd ?? 2, market?.px_max_decimals)} · fee ${fmtUsd(saved.fees_paid_usd)}` : "nothing filled"}
+          </span>
+        ) : (
+          <span className="num whitespace-nowrap" data-savings-line title={`Fee saved ${fmtMoneySigned(saved.fee_saved_usd)} (the maker fee against the taker fee on what filled) and price against arrival ${fmtMoneySigned(saved.price_saved_usd)} (the market's drift while the order waited: either sign).`}>
+            {saved.filled_sz > 0 ? <SavedWords usd={saved.saved_usd} /> : "nothing filled"}
+          </span>
+        )}
+        <span className="ml-auto flex items-center" data-savings-buttons>
+          {active && canTake(chase) && (
+            <span data-chase-take={chase.id}>
+              <ActionButton bare className={act} title="Take what is left now, at market. The task stays the same task: its exchange stop and take-profit go on." onError={setError} onClick={() => post("/api/chase/take", { id: chase.id })}>
+                Take now
+              </ActionButton>
+            </span>
+          )}
+          {active ? (
+            <ActionButton bare className={act} title="Stop this task and cancel the order it has resting" onError={setError} onClick={() => post("/api/chase/cancel", { id: chase.id })}>
+              Cancel
+            </ActionButton>
+          ) : (
+            <ActionButton bare className={act} title="Take this finished task off the list" onError={setError} onClick={() => post("/api/dismiss", { id: chase.id })}>
+              Dismiss
+            </ActionButton>
+          )}
+          <button type="button" className={cx(act, "w-6 justify-center px-0")} data-after-order-toggle onClick={toggle} aria-expanded={open} aria-label={open ? "Fold the details" : "Show the details"} title={open ? "Fold the details" : "The whole task: what it saved, its settings and the feed of its orders"}>
+            <Caret className={cx("shrink-0", open && "rotate-180")} />
+          </button>
+        </span>
+      </div>
+      {/* what is out of the ordinary, a line of its own: a stop on the exchange, a guard that holds it, an exit */}
+      <div className="flex flex-wrap items-center gap-1.5 empty:hidden [&:not(:empty)]:pt-1">
+        {active && <ToxicityChip chase={chase} now={props.now} />}
+        {active && <UrgencyNote chase={chase} now={props.now} />}
+        <StopBadge engineId={chase.id} szd={szd} />
+        {exit && (
+          <span className="chip whitespace-nowrap border-ink-600 bg-ink-700 text-fg-strong" data-chase-exit-badge title="Chase exit: a reduce-only Smart Maker that follows the best bid or ask and closes the position. It never goes to market: no taker fee, and it may not fill if the market runs away.">
+            Chase exit
+          </span>
+        )}
+        {chase.reduce_only && (
+          <span className="chip whitespace-nowrap border-line text-fg-dim" data-reduce-only-badge title="reduce-only: it can only shrink the position">
+            reduce-only
+          </span>
+        )}
+      </div>
+      {!open && (
+        <FoldedNotes
+          notes={foldedNotes({
+            reason: chase.reason,
+            failed: chase.outcome === "failed",
+            warn: chase.builder_lost_on_modify ? "A fill after batchModify carried no builder fee - switched to cancel + replace." : null,
+            error,
+          })}
+        />
+      )}
+      {open && (
+        <>
+          {active && <ChasingStrip chase={chase} szd={szd} pxMax={market?.px_max_decimals} />}
+          <ChaseDetails stack chase={chase} paper={props.paper} now={props.now} error={error} />
+        </>
+      )}
+    </div>
+  );
+}
+
 function ChaseCard(props: { chase: Chase; paper: boolean; now: number }) {
   const { chase } = props;
   const [error, setError] = useState("");
@@ -246,16 +484,17 @@ function ChaseCard(props: { chase: Chase; paper: boolean; now: number }) {
           {name}
         </span>
         <span className="num whitespace-nowrap text-read text-fg-dim">
-          {chase.filled_sz} / {chase.total_sz}
+          {share.amount(String(chase.filled_sz))} / {share.amount(String(chase.total_sz))}
         </span>
-        <span className={cx("chip min-w-[76px] justify-center", PHASE_TONE[chase.phase] ?? "border-line text-fg-dim")}>
+        <span className={cx("chip min-w-[76px] justify-center", PHASE_TONE[chase.phase] ?? "border-line text-fg-dim")} title={chasePhaseWords(chase.phase).what || undefined} data-chase-phase={chase.phase}>
           {active && chase.phase === "resting" && <span className="pulse h-1.5 w-1.5 rounded-full bg-fg-strong" />}
-          {chase.phase}
+          {chasePhaseWords(chase.phase).word}
         </span>
         {active && <ToxicityChip chase={chase} now={props.now} />}
+        {active && <UrgencyNote chase={chase} now={props.now} />}
         {chase.resting_px && (
           <span className="num whitespace-nowrap text-read text-fg">
-            {chase.resting_sz} @ <span className="text-fg">{chase.resting_px}</span>
+            {share.amount(String(chase.resting_sz))} @ <span className="text-fg">{pxText(chase.resting_px)}</span>
           </span>
         )}
         <StopBadge engineId={chase.id} szd={szd} />
@@ -278,6 +517,13 @@ function ChaseCard(props: { chase: Chase; paper: boolean; now: number }) {
           <button className="btn btn-ghost w-7 shrink-0 px-0 py-0.5" onClick={toggle} title={open ? "Collapse" : "Expand"} aria-expanded={open}>
             {open ? "−" : "+"}
           </button>
+          {active && canTake(chase) && (
+            <span data-chase-take={chase.id}>
+              <ActionButton className="py-0.5" title="Take what is left now, at market. The task stays the same task: its exchange stop and take-profit go on." onError={setError} onClick={() => post("/api/chase/take", { id: chase.id })}>
+                Take
+              </ActionButton>
+            </span>
+          )}
           {active ? (
             <ActionButton className="btn-ask py-0.5" title="Stop this task and cancel the order it has resting" onError={setError} onClick={() => post("/api/chase/cancel", { id: chase.id })}>
               Cancel
@@ -315,56 +561,7 @@ function ChaseCard(props: { chase: Chase; paper: boolean; now: number }) {
         />
       )}
 
-      {open && (
-        <div className="grid grid-cols-[minmax(0,5fr)_minmax(0,6fr)] gap-3 p-3">
-          <div className="space-y-2">
-            <SavingsWidget chase={chase} />
-            <ShieldLine chase={chase} now={props.now} />
-            <ToxicityLine chase={chase} now={props.now} />
-            <div className="num grid grid-cols-4 gap-2 text-read text-fg-dim">
-              <span>
-                requotes <span className="text-fg">{chase.stats.requotes}</span>
-              </span>
-              <span>
-                alo rejects <span className="text-fg">{chase.stats.alo_rejects}</span>
-              </span>
-              <span>
-                fills <span className="text-fg">{chase.stats.fills}</span>
-              </span>
-              <span title="current minimum time between requotes (widens when the book flickers)">
-                throttle <span className="text-fg">{chase.requote_interval_ms} ms</span>
-              </span>
-              <span>
-                offset <span className="text-fg">{chase.offset_ticks} tick</span>
-              </span>
-              <span>
-                limit <span className="text-fg">{chase.limit_px ?? "—"}</span>
-              </span>
-              <span>
-                slice <span className="text-fg">{chase.slice_sz ?? "full"}</span>
-                {chase.stealth && (
-                  <span className="text-fg-strong" title="Stealth Randomization: slices vary +-15 %, 100-400 ms between them">
-                    {" "}
-                    +-15%
-                  </span>
-                )}
-              </span>
-              <span title={chase.zero_overfill ? STRICT_OVERFILL_NOTE : "how a resting order is moved"}>
-                mode <span className="text-fg">{repriceLabel(chase)}</span>
-              </span>
-            </div>
-            {chase.reason && <div className={cx("whitespace-pre-line text-read", chase.outcome === "failed" ? "text-ask" : "text-fg-dim")}>{explain(chase.reason)}</div>}
-            {chase.builder_lost_on_modify && (
-              <div className="border border-amber/40 bg-amber/10 px-2 py-1 text-read text-amber">A fill after batchModify carried no builder fee - switched to cancel + replace.</div>
-            )}
-            <ErrorLine message={error} />
-          </div>
-          <div className="rounded-ctl border border-line bg-ink-900">
-            <div className="label border-b border-line px-2 py-1">Order feed · latency per action</div>
-            <EventFeed events={chase.events} paper={props.paper} className="h-[196px]" />
-          </div>
-        </div>
-      )}
+      {open && <ChaseDetails chase={chase} paper={props.paper} now={props.now} error={error} />}
     </div>
   );
 }
@@ -417,7 +614,7 @@ function RouterCard(props: { router: RouterSnapshot; paper: boolean; now: number
           <span>
             filled{" "}
             <span className="text-fg">
-              {router.filled_sz} / {router.total_sz}
+              {share.amount(String(router.filled_sz))} / {share.amount(String(router.total_sz))}
             </span>{" "}
             · <span className="text-fg">{fmtSizeUsd(router.filled_usd)}</span>
           </span>
@@ -438,7 +635,7 @@ function RouterCard(props: { router: RouterSnapshot; paper: boolean; now: number
               <span>
                 filled{" "}
                 <span className="text-fg">
-                  {router.filled_sz} / {router.total_sz}
+                  {share.amount(String(router.filled_sz))} / {share.amount(String(router.total_sz))}
                 </span>{" "}
                 · <span className="text-fg">{fmtSizeUsd(router.filled_usd)}</span>
               </span>
@@ -472,10 +669,12 @@ const IMPACT_FUSE_MS = 3000;
 const IMPACT_LOOK_MS = 250;
 
 function useImpact(coin: string, isBuy: boolean, usd: number) {
-  const [impact, setImpact] = useState<Impact | null>(null);
+  // of this market, side and size alone: until the effect has run, the figure of the ones before is still here
+  const at = `${coin}|${isBuy}|${usd}`;
+  const [answer, setAnswer] = useState<{ at: string; impact: Impact } | null>(null);
   const [error, setError] = useState("");
   useEffect(() => {
-    setImpact(null);
+    setAnswer(null);
     if (!coin || !(usd > 0)) return;
     let alive = true;
     let waiting = false;
@@ -491,7 +690,7 @@ function useImpact(coin: string, isBuy: boolean, usd: number) {
         .then((data) => {
           if (!alive) return;
           // "not yet" (the core's book of this market is on its way): no figure, and the next look asks again
-          setImpact("pending" in data ? null : data);
+          setAnswer("pending" in data ? null : { at, impact: data });
           setError("");
         })
         .catch((e: Error) => alive && setError(e.message));
@@ -499,7 +698,7 @@ function useImpact(coin: string, isBuy: boolean, usd: number) {
       waiting = !ready();
       if (!waiting) return void ask();
       // the figure on screen was measured against the book of the core before this one
-      setImpact(null);
+      setAnswer(null);
       setError("");
     };
     const first = setTimeout(run, 120);
@@ -516,7 +715,7 @@ function useImpact(coin: string, isBuy: boolean, usd: number) {
       clearInterval(look);
     };
   }, [coin, isBuy, usd]);
-  return { impact, error };
+  return { impact: answer?.at === at ? answer.impact : null, error };
 }
 
 function ImpactBox(props: { impact: Impact | null; error: string; szd: number; pxMax?: number; usd: number; onSize: (usd: number) => void }) {
@@ -533,20 +732,21 @@ function ImpactBox(props: { impact: Impact | null; error: string; szd: number; p
   if (!impact) {
     return (
       // as tall as the answer it waits for: nothing under it moves when the answer comes
-      <div data-book-impact="waiting" className="h-[64px] space-y-1 overflow-hidden rounded-ctl border border-line bg-ink-900 px-2 py-1 text-read text-fg-faint">
+      <div data-book-impact="waiting" className="min-h-[72px] space-y-1 overflow-hidden rounded-ctl border border-line bg-ink-900 px-2 py-1 text-read text-fg-faint">
         <div className="flex items-center justify-between gap-1.5">
           <span className="label min-w-0 truncate" title="Book impact">Book impact</span>
           {chips}
         </div>
         <div className="truncate" title={props.error || undefined}>
-          {props.error || "Waiting for the order book..."}
+          {props.error || "Waiting for the order book…"}
         </div>
       </div>
     );
   }
   const detail = `Market ${impact.is_buy ? "buy" : "sell"} ${fmtSizeUsd(impact.notional_usd)}: sweep VWAP ${fmtTickPx(impact.sweep_vwap, props.szd, props.pxMax)} over ${impact.sweep_levels} level${impact.sweep_levels === 1 ? "" : "s"}, touch ${fmtUsd(impact.touch_usd, 0)}.\nMarket taker cost ${fmtUsd(impact.taker_cost_usd)} (+${impact.taker_fee_bps.toFixed(2)} bps fee) · Smart Maker cost ${fmtUsd(impact.maker_cost_usd)} (+${(impact.maker_fee_bps + impact.builder_fee_bps).toFixed(2)} bps maker + builder).`;
   return (
-    <div data-book-impact="fresh" className="num h-[64px] overflow-hidden rounded-ctl border border-line bg-ink-900 px-2 py-1 text-read" title={detail}>
+    // as tall as its three lines (72 px at the desk's text size; 64 px cut the feet of the third line since the reading text is 12/17 px)
+    <div data-book-impact="fresh" className="num min-h-[72px] overflow-hidden rounded-ctl border border-line bg-ink-900 px-2 py-1 text-read" title={detail}>
       <div className="flex items-center justify-between gap-1.5">
         <span className="label min-w-0 truncate" title="Book impact">Book impact</span>
         {chips}
@@ -614,7 +814,7 @@ function makerStopText(form: MakerForm, spot: boolean): string {
   if (spot || form.reduceOnly || !form.stopDraft.on) return "off";
   if (typedPrice(form.stop) == null) return stopSummary(form.stopDraft);
   const tp = typedPrice(form.tpPx);
-  return `SL @ ${form.stop}${tp != null ? ` · TP @ ${form.tpPx}` : ""}`;
+  return `${stopWord().sl} @ ${pxText(form.stop)}${tp != null ? ` · ${stopWord().tp} @ ${pxText(form.tpPx)}` : ""}`;
 }
 
 /** Whether the form's order goes to several deployers: a split needs the whole size shown and opens positions. */
@@ -644,8 +844,14 @@ export function makerToxicityProblem(form: MakerForm, spot: boolean): string | n
  * the order is never reduce-only, carries no exchange stop and is never split, and a sell larger
  * than the free balance of the token is refused here (there are no spot shorts).
  */
-export async function startMaker(coin: string, isBuy: boolean, form: MakerForm, shown?: OrderPlan | null): Promise<{ id: number; venues?: string[] }> {
+export async function startMaker(coin: string, isBuy: boolean, form: MakerForm, shown?: OrderPlan | null, asked_urgency?: Urgency, onSent?: () => void, given?: Press): Promise<{ id: number; venues?: string[] }> {
   const snapshot = getSnapshot();
+  let by = given;
+  // v1.3: the new desk sends its makers with the desk's urgency; the classic desk has no such control and sends none (passive, as in 1.2).
+  // `now` is a market order that keeps the form's stop: one order, whole, on this market.
+  const desk = currentDesk();
+  const urgency = asked_urgency ?? (desk.shell === "modes" ? makerUrgency(desk.urgency) : undefined);
+  const atMarket = urgency === "now";
   const market = snapshot.marketByCoin.get(coin);
   const spot = isSpot(market);
   const asked = planFormOf(form, spot);
@@ -653,8 +859,9 @@ export async function startMaker(coin: string, isBuy: boolean, form: MakerForm, 
   if (guardProblem) throw new Error(guardProblem);
   let plan: OrderPlan | null = null;
   if (isRiskMode(asked.sizing)) {
-    const request = planRequest(coin, isBuy, asked);
+    const request = planRequest(coin, isBuy, asked, !atMarket);
     if (!request) throw new Error("Risk sizing needs the risk and a stop-loss price");
+    if (!shown) by ??= pressOnDesk();
     plan = shown ?? (await post<OrderPlan>("/api/order/plan", request));
   }
   const size = orderSize(asked, plan);
@@ -666,25 +873,32 @@ export async function startMaker(coin: string, isBuy: boolean, form: MakerForm, 
     if (problem) throw new Error(problem);
   }
   const guard = makerToxicity(form, spot);
-  return post<{ id: number; venues?: string[] }>("/api/chase/start", {
+  const started = await post<{ id: number; venues?: string[] }>("/api/chase/start", {
     coin,
     is_buy: isBuy,
     usd: size.usd,
     size: size.size,
     offset_ticks: form.offset,
     max_chase_bps: maxChaseBps(form.maxChase) ?? DEFAULT_MAX_CHASE_BPS,
-    slice_usd: Number(form.slice) > 0 ? Number(form.slice) : null,
+    slice_usd: !atMarket && Number(form.slice) > 0 ? Number(form.slice) : null,
     reduce_only: spot ? false : form.reduceOnly,
     shield_enabled: form.shield,
     exchange_stop: makerStop(form, isBuy, spot),
-    stealth: form.stealth && Number(form.slice) > 0,
-    split: !spot && makerSplits(form),
+    stealth: !atMarket && form.stealth && Number(form.slice) > 0,
+    split: !atMarket && !spot && makerSplits(form),
     zero_overfill: form.strict,
     // absent unless Setup names one: the engine's own pace is the default
     ...(Number(form.requoteMs) > 0 ? { min_requote_ms: Number(form.requoteMs) } : {}),
     // absent unless the guard is on: the core's default is off
-    ...(guard ? { toxicity: guard } : {}),
-  });
+    ...(guard && !atMarket ? { toxicity: guard } : {}),
+    // absent on the classic desk: the core's default is passive
+    ...(urgency ? { urgency } : {}),
+    // Normal alone has a price of its own to leave
+    ...(urgency === "normal" && form.joinBest ? { join_best: true } : {}),
+  }, onSent, by);
+  ticketStopServed(form);
+  sizeServed();
+  return started;
 }
 
 export interface ReadyPreview {
@@ -705,7 +919,10 @@ export interface ReadyPreview {
 // less than 45 % of a 1920x1080 window (39 % beside two finished tasks). It has no button of its own: the ticket's one
 // action button (the foot of the form) is the only place an order is started from. The Smart Maker has no card: its summary above the button
 // says the same (see WorkingList); the ladder, the TWAP, the breakout entry and the iceberg have none, so theirs stays.
-function ReadyCard(props: { preview: ReadyPreview; paper: boolean; /** the one line under the task cards, not the card */ line?: boolean }) {
+/** The kinds of order in the words of the ticket's tabs. */
+const LEAN_READY: Record<string, string> = { maker: "Smart Maker", twap: "TWAP", entry: "Breakout", iceberg: "Iceberg", ladder: "Ladder" };
+
+function ReadyCard(props: { preview: ReadyPreview; paper: boolean; /** the one line under the task cards, not the card */ line?: boolean; /** the line of the new desk: the order in the words of its tabs, whole; what it costs is in the figures over it */ lean?: boolean }) {
   const selectedCoin = useStore((s) => s.state?.selected.coin) ?? "";
   // the form's market: the selected one while the order entry's chip is Blue
   const coin = useLinkedCoin("entry") || selectedCoin;
@@ -716,7 +933,7 @@ function ReadyCard(props: { preview: ReadyPreview; paper: boolean; /** the one l
   const spot = isSpot(market);
   // the ticket's own fee model (src/ticket.ts): builder codes do not apply to the buying side of spot trades
   const rates = ticketRates(market, hello, p.isBuy);
-  const edge = rates ? feeEdge(rates, p.usd || 0) : null;
+  const edge = rates ? feeEdge(rates, p.usd || 0, p.mode === "maker" ? "maker" : "algo") : null;
   const maker = edge?.allInBps ?? 0;
   const taker = edge?.takerBps ?? 0;
   const saving = edge?.saveUsd ?? 0;
@@ -734,16 +951,16 @@ function ReadyCard(props: { preview: ReadyPreview; paper: boolean; /** the one l
       </span>
     )
   );
-  const feesTitle = p.mode === "entry" ? "a breakout entry takes liquidity at the cross: the taker fee plus KERF's builder fee" : "all-in maker fee plus KERF's builder fee, against the taker fee a market order would pay";
+  const feesTitle = p.mode === "entry" ? "a breakout entry takes liquidity at the cross: the taker fee, and no KERF fee (KERF's fee is on the post-only orders of its algorithms alone)" : "all-in maker fee plus KERF's builder fee, against the taker fee a market order would pay";
   const fees = (
     <>
       {p.mode === "entry" ? (
         <>
-          an entry takes at the cross: taker <span className="num text-fg">{fmtFixed(taker, 2)} bps</span> + builder <span className="num text-fg">{fmtFixed(spot && p.isBuy ? 0 : (market?.builder_bps ?? 0), 2)} bps</span>
+          an entry takes at the cross: taker <span className="num text-fg">{fmtFixed(taker, 2)} bps</span>, no KERF fee
         </>
       ) : (
         <>
-          {spot && p.isBuy ? "maker (no builder fee on a spot buy)" : "maker + builder"} <span className="num text-fg">{fmtFixed(maker, 2)} bps</span> vs taker <span className="num text-fg">{fmtFixed(taker, 2)} bps</span>
+          {p.mode === "maker" ? "maker, no KERF fee" : spot && p.isBuy ? "maker (no builder fee on a spot buy)" : "maker + builder"} <span className="num text-fg">{fmtFixed(maker, 2)} bps</span> vs taker <span className="num text-fg">{fmtFixed(taker, 2)} bps</span>
         </>
       )}
       {p.mode !== "ladder" && p.mode !== "entry" && p.mode !== "iceberg" && p.usd > 0 && (
@@ -762,7 +979,14 @@ function ReadyCard(props: { preview: ReadyPreview; paper: boolean; /** the one l
         <span className="label shrink-0" title="No task is running: this is what the form on the left would start">
           Ready
         </span>
-        <Truncated className="min-w-0 flex-1">
+        {props.lean ? (
+          <span className="min-w-0 flex-1 break-words" data-ready-words>
+            {name}: {LEAN_READY[p.mode]}, <span className={p.isBuy ? "text-bid" : "text-side-sell"}>{p.isBuy ? "buy" : "sell"}</span>
+            {(p.mode === "maker" || p.mode === "twap") && p.usd > 0 && <span className="num"> {fmtSizeUsd(p.usd)}</span>}
+            {p.mode === "twap" && p.minutes != null && p.minutes > 0 && ` over ${fmtSpan(p.minutes * 60_000)}`}
+          </span>
+        ) : (
+        <Truncated className="min-w-0 flex-1" data-wrap-large>
           {name} ·{" "}
           {p.mode === "maker" ? (
             <>
@@ -782,6 +1006,7 @@ function ReadyCard(props: { preview: ReadyPreview; paper: boolean; /** the one l
           )}
           {leverageWords} · {fees}
         </Truncated>
+        )}
         {/* the word a finished task's folded line ends with: a second "+" would stand next to "+1 earlier finished task" */}
         <button type="button" className="btn btn-sm btn-ghost shrink-0 px-1.5 text-read normal-case tracking-normal" aria-expanded={false} title="Show the whole summary: what the form would start, its fees and its protection" data-ready-toggle onClick={() => readyCardPref.set("open")}>
           Details
@@ -854,7 +1079,7 @@ function ReadyCard(props: { preview: ReadyPreview; paper: boolean; /** the one l
             ) : (
               <>
                 <span className="min-w-0 truncate text-fg-dim">
-                  <span title={SHIELD_NOTE}>Anti-Snipe</span> <span className={p.shield ? "font-semibold text-fg-strong" : "text-fg-faint"}>{p.shield ? "on" : "off"}</span> · Exchange SL{" "}
+                  <span title={SHIELD_NOTE}>Anti-Snipe</span> <span className={p.shield ? "font-semibold text-fg-strong" : "text-fg-faint"}>{p.shield ? "on" : "off"}</span> · {stopWord().exchange}{" "}
                   <span className={stop === "off" || stop.startsWith("off") ? "text-fg-faint" : "font-semibold text-fg-strong"}>{stop}</span>
                 </span>
                 {/* the bare word Shield is the Anti-Snipe Shield only: its honest state, next to the per-order readout */}
@@ -903,7 +1128,22 @@ function formLeast(column: HTMLElement): number {
   return Math.ceil(field.getBoundingClientRect().height + (parseFloat(style.paddingTop) || 0) + fade);
 }
 
-function WorkingList(props: { paper: boolean; preview: ReadyPreview; share?: number; /** the ticket of a workspace panel: the box gives way to the Size field (see TaskBox) */ keep?: boolean; /** margin classes of what the list draws (the box, its "+N more" row and the fold's line), for a list that stands inside a card (the ticket of a workspace panel) */ edge?: string }) {
+/**
+ * What works on the ticket, then the market's card (the position and the resting orders), in the room the form and the Account lines leave.
+ * The card is drawn whole or not at all (ticket/wholeCard.ts): half of it under the Account line says nothing a person can trust.
+ */
+function TicketWorking(props: { paper: boolean; preview: ReadyPreview; coin: string | null | undefined }) {
+  const box = useRef<HTMLDivElement>(null);
+  const whole = useWholeCard(box);
+  return (
+    <div ref={box} className="flex-1 space-y-2 overflow-y-auto" data-ticket-working>
+      <WorkingList paper={props.paper} preview={props.preview} night />
+      {props.coin && <MarketCard coin={props.coin} hidden={!whole} />}
+    </div>
+  );
+}
+
+function WorkingList(props: { paper: boolean; preview: ReadyPreview; share?: number; /** the Night ticket: a ladder is drawn as the Night card (trading/LadderCard.tsx) */ night?: boolean; /** the ticket of a workspace panel: the box gives way to the Size field (see TaskBox) */ keep?: boolean; /** margin classes of what the list draws (the box, its "+N more" row and the fold's line), for a list that stands inside a card (the ticket of a workspace panel) */ edge?: string }) {
   const chases = useStore((s) => s.state?.chases) ?? [];
   const routers = useStore((s) => s.state?.routers) ?? [];
   const twaps = useStore((s) => s.state?.twaps) ?? [];
@@ -922,15 +1162,15 @@ function WorkingList(props: { paper: boolean; preview: ReadyPreview; share?: num
   const readyLine = ready && !readyOpen;
   const items: TaskItem<ReactNode>[] = [
     // a moved grid has a new id: the chain is one row, and the row stays when the grid under it changes
-    ...ladderRows(ladders).map((row) => ({ key: `l${row.chain[0]}`, done: row.pending ? null : (row.ladder.finished_ms ?? null), ids: row.chain, dismissable: true, node: <LadderCard key={`l${row.chain[0]}`} ladder={row.ladder} row={row} paper={props.paper} now={now} /> })),
-    ...twaps.map((twap) => ({ key: `t${twap.id}`, done: twap.outcome ? (twap.finished_ms ?? 0) : null, ids: [twap.id], dismissable: true, node: <TwapCard key={`t${twap.id}`} twap={twap} paper={props.paper} /> })),
-    ...entries.map((entry) => ({ key: `e${entry.id}`, done: isOpenEntry(entry) ? null : (entry.finished_ms ?? 0), ids: [entry.id], dismissable: true, node: <EntryCard key={`e${entry.id}`} entry={entry} paper={props.paper} now={now} /> })),
+    ...ladderRows(ladders).map((row) => ({ key: `l${row.chain[0]}`, done: row.pending ? null : (row.ladder.finished_ms ?? null), ids: row.chain, dismissable: true, well: true, node: props.night ? <NightLadderCard key={`l${row.chain[0]}`} row={row} /> : <LadderCard key={`l${row.chain[0]}`} ladder={row.ladder} row={row} paper={props.paper} now={now} /> })),
+    ...twaps.map((twap) => ({ key: `t${twap.id}`, done: twap.outcome ? (twap.finished_ms ?? 0) : null, ids: [twap.id], dismissable: true, well: twap.outcome === "done", node: <TwapCard key={`t${twap.id}`} twap={twap} paper={props.paper} /> })),
+    ...entries.map((entry) => ({ key: `e${entry.id}`, done: isOpenEntry(entry) ? null : (entry.finished_ms ?? 0), ids: [entry.id], dismissable: true, well: entry.state === "filled", node: <EntryCard key={`e${entry.id}`} entry={entry} paper={props.paper} now={now} /> })),
     // a finished iceberg has no Dismiss: the desk keeps the newest twelve and drops the oldest by itself
-    ...icebergs.map((iceberg) => ({ key: `i${iceberg.id}`, done: isOpenIceberg(iceberg) ? null : (iceberg.finished_ms ?? 0), ids: [iceberg.id], dismissable: false, node: <IcebergCard key={`i${iceberg.id}`} iceberg={iceberg} paper={props.paper} now={now} /> })),
-    ...routers.map((router) => ({ key: `r${router.id}`, done: router.outcome ? (router.finished_ms ?? 0) : null, ids: [router.id], dismissable: true, node: <RouterCard key={`r${router.id}`} router={router} paper={props.paper} now={now} /> })),
-    ...chases.map((chase) => ({ key: `c${chase.id}`, done: chase.outcome ? (chase.finished_ms ?? 0) : null, ids: [chase.id], dismissable: true, node: <ChaseCard key={chase.id} chase={chase} paper={props.paper} now={now} /> })),
+    ...icebergs.map((iceberg) => ({ key: `i${iceberg.id}`, done: isOpenIceberg(iceberg) ? null : (iceberg.finished_ms ?? 0), ids: [iceberg.id], dismissable: false, well: iceberg.state === "filled", node: <IcebergCard key={`i${iceberg.id}`} iceberg={iceberg} paper={props.paper} now={now} /> })),
+    ...routers.map((router) => ({ key: `r${router.id}`, done: router.outcome ? (router.finished_ms ?? 0) : null, ids: [router.id], dismissable: true, well: router.outcome === "done", node: <RouterCard key={`r${router.id}`} router={router} paper={props.paper} now={now} /> })),
+    ...chases.map((chase) => ({ key: `c${chase.id}`, done: chase.outcome ? (chase.finished_ms ?? 0) : null, ids: [chase.id], dismissable: true, well: chase.outcome === "done", node: props.night ? <LeanChaseCard key={chase.id} chase={chase} paper={props.paper} now={now} /> : <ChaseCard key={chase.id} chase={chase} paper={props.paper} now={now} /> })),
   ];
-  const plan = planTasks(items, showAll);
+  const plan = planTasks(items, showAll, props.night ? now : undefined);
   const dismissable = plan.finished.filter((item) => item.dismissable);
   // the list was opened and has nothing left to fold: the next finished tasks are folded again
   useEffect(() => {
@@ -963,7 +1203,7 @@ function WorkingList(props: { paper: boolean; preview: ReadyPreview; share?: num
     <>
       {(plan.fold || readyLine) && (
         <div className={cx("panel flex min-h-[26px] shrink-0 flex-wrap items-center gap-x-3 gap-y-0.5 px-3 text-read text-fg-dim", props.edge)} data-task-line data-task-fold={plan.fold ? (showAll ? "open" : "closed") : undefined}>
-          {readyLine && <ReadyCard preview={props.preview} paper={props.paper} line />}
+          {readyLine && <ReadyCard preview={props.preview} paper={props.paper} line lean={props.night} />}
           {plan.fold && (
             <>
               <span className={cx("num whitespace-nowrap", readyLine && "border-l border-line pl-3")} data-task-fold-count>
@@ -1185,7 +1425,16 @@ function TaskBox(props: { share: number; edge?: string; /** the px the form besi
   );
 }
 
-type TicketMode = "maker" | "ladder" | "twap" | "entry" | "iceberg";
+/** `limit`: the new desk's alone (ticket/LimitForm.tsx). */
+/** The last request for the form that a ticket has taken: one that is drawn anew does not take it a second time, over what was chosen since. */
+let intentTaken = 0;
+
+const TICKET_MODES = ["maker", "limit", "ladder", "twap", "entry", "iceberg"] as const;
+type TicketMode = (typeof TICKET_MODES)[number];
+// what the tab had kept of the ticket before a reload is taken only when it is one of these
+const isTicketMode = (value: unknown): value is TicketMode => TICKET_MODES.includes(value as TicketMode);
+const isTicketMethod = (value: unknown): value is TicketMethod => value === "maker" || value === "taker";
+const isSide = (value: unknown): value is boolean => typeof value === "boolean";
 
 /** Under this height of the classic page's centre column (1280x720: 379 px) the Perp Pulse leaves it and the task box takes a smaller share: the candles keep 300 px, and 260 beside a working task. */
 const SHORT_COLUMN_PX = 420;
@@ -1202,12 +1451,25 @@ const COMPACT_BELOW_STACKED_PX = 600;
  * screen reader and in its tooltip; `line` is the one muted line under the tabs.
  */
 const MODES: { value: TicketMode; lead?: string; word: string; tail?: string; what: string; line: string }[] = [
-  { value: "maker", lead: "Smart ", word: "Maker", what: "Smart Maker: post-only at the best price, re-quoted as the book moves. Never crosses the spread.", line: "Post-only · follows the touch · never crosses the spread" },
+  { value: "maker", lead: "Smart ", word: "Maker", what: "Smart Maker: post-only at the best price, re-quoted as the book moves. It does not cross the spread; Normal and Urgent take the rest at market.", line: "Post-only · follows the touch · Normal and Urgent take the rest at market" },
   { value: "ladder", lead: "Scaled ", word: "Ladder", what: "Scaled Ladder: a grid of orders away from the market, sent as one batch, pulled with one click.", line: "A grid of orders away from the market" },
   { value: "twap", lead: "Passive ", word: "TWAP", what: "Passive TWAP: post-only slices spread over a set time. What a slice leaves unfilled is worked with the next ones.", line: "Post-only slices over a set time" },
   { value: "entry", word: "Breakout", tail: " Entry", what: "Breakout Entry: one capped order when the price crosses a level: watched by this desk, or by a trigger resting on Hyperliquid", line: "One capped order when the price crosses a level" },
   { value: "iceberg", word: "Iceberg", what: "Iceberg: one large order shown in slices: a single visible slice rests at the price, the next goes out when it is done", line: "One large order shown in slices" },
 ];
+
+const LIMIT_WHAT = "Limit: an order at your own price. It waits in the book until it is taken, or fills at once where the price is through the market.";
+
+/** v1.3: the forms beside Smart Maker and Market on the ticket of the new desk (Limit and TWAP in the row, the others behind More), in its order. */
+function leanAlgos(spot: boolean): LeanAlgo<TicketMode>[] {
+  return [
+    { value: "limit", label: "Limit", what: LIMIT_WHAT },
+    ...(["twap", "ladder", "iceberg", "entry"] as const).map((value) => {
+      const mode = MODES.find((entry) => entry.value === value) ?? MODES[0];
+      return { value, label: mode.word, what: mode.what, off: spot && (value === "ladder" || value === "twap") ? NOT_ON_SPOT : undefined };
+    }),
+  ];
+}
 
 /** The order type capsule: five equal segments, a spot pair has no ladder and no Passive TWAP. */
 function ModeTabs(props: { value: TicketMode; onChange: (mode: TicketMode) => void; spot: boolean }) {
@@ -1303,8 +1565,13 @@ function ToxicityFields(props: { guard: ToxicityForm; splitting: boolean; onChan
  * is the panel of the workspace: the form, then the tasks that are working, in ONE column that scrolls (the
  * form's own scroller: the header and the foot, the summary and the action, stay where they are).
  */
-export function ChasePanel(props: { layout?: "page" | "stack" }) {
-  const stacked = props.layout === "stack";
+export function ChasePanel(props: { layout?: "page" | "stack" | "lean" }) {
+  // v1.3, the ticket of the new desk: side, size, how it is sent, the stop, one line of cost, the button; the rest is behind More
+  const lean = props.layout === "lean";
+  const stacked = props.layout === "stack" || lean;
+  // the kind of the order and its side are where they were left: a ticket drawn anew (after Review, in another layout) sends the order that was chosen
+  const [method, setMethod] = useKept<TicketMethod>("ticket.method", "maker", isTicketMethod);
+  const [more, setMore] = useState(false);
   // the desk's one leverage control is here: a panel that also shows the leverage prints it as text while this is on screen
   useAnnounceTicket();
   // a panel too short for the whole form: the form is the short one, so the size field is on screen without a scroll
@@ -1319,14 +1586,7 @@ export function ChasePanel(props: { layout?: "page" | "stack" }) {
   const selectedCoin = useStore((s) => s.state?.selected.coin) ?? "";
   // the form's market: the selected one while the order entry's chip is Blue (as it always was), else its colour's or its own
   const coin = useLinkedCoin("entry") || selectedCoin;
-  // a split and a Price Guard were set for one market: the next one starts without them (the store does the same when the desk's selection moves)
-  const shown = useRef(coin);
-  useEffect(() => {
-    if (shown.current === coin) return;
-    shown.current = coin;
-    setMakerForm({ split: false, entryPx: "", stop: "", tpPx: "" });
-    setTwapForm({ split: false, priceGuard: "" });
-  }, [coin]);
+  // (what was typed for one market - a split, a guard, every price - is gone with it: src/store.ts `forNextMarket`)
   const market = useStore((s) => s.marketByCoin.get(coin));
   const hello = useStore((s) => s.hello);
   const intent = useStore((s) => s.makerIntent);
@@ -1340,11 +1600,16 @@ export function ChasePanel(props: { layout?: "page" | "stack" }) {
   const paper = hello?.exec_mode !== "live";
   const spot = isSpot(market);
   const name = marketName(coin, market);
+  // the ticket is on another market than the desk (its chip is not Blue)
+  const linkChoice = useLinkChoice("entry");
+  const elsewhere = coin !== "" && selectedCoin !== "" && coin !== selectedCoin;
+  const deskName = useStore((s) => marketName(selectedCoin, s.marketByCoin.get(selectedCoin)));
 
-  const [mode, setMode] = useState<TicketMode>("maker");
+  const [mode, setMode] = useKept<TicketMode>("ticket.mode", "maker", isTicketMode);
   // a spot market has no ladder and no Passive TWAP: the form shows the Smart Maker there and
   // comes back to the chosen mode on the next perp (a breakout entry and an iceberg work on spot too)
-  const view = spot && mode !== "entry" && mode !== "iceberg" ? "maker" : mode;
+  // (so does a limit order, which the desk of 1.2.3 has no form for)
+  const view = mode === "limit" ? (lean ? "limit" : "maker") : spot && mode !== "entry" && mode !== "iceberg" ? "maker" : mode;
   // A frame so short that the form, beside the header and the foot as they are, is less than shows its Size field: the line under the button that only says where the order goes gives
   // its room back (`data-lean` on the foot, src/index.css; a refusal under the button stays, it says why the button is off). Measured with the line in place, whole, before a frame is
   // drawn, so the answer does not depend on the state it made; the tasks have given way long before (TaskBox), so they are not in the sum.
@@ -1373,12 +1638,14 @@ export function ChasePanel(props: { layout?: "page" | "stack" }) {
       sizes.disconnect();
     };
   }, [stacked, foot, view]);
-  const [isBuy, setIsBuy] = useState(true);
+  const [isBuy, setIsBuy] = useKept<boolean>("ticket.buy", true, isSide);
   const form = useStore((s) => s.makerForm);
   const twap = useStore((s) => s.twapForm);
   // the Iceberg form has a side of its own (it is kept with the form): the READY line reads that one, not the Maker's
   const icebergIsBuy = useIcebergSide();
   const { usd, coins, risk, riskPct, stop, tpPx, offset, maxChase, slice, reduceOnly, shield, stealth, split, strict, stopDraft } = form;
+  const deskNow = useDesk();
+  const normalUrgency = deskNow.shell === "modes" && makerUrgency(deskNow.urgency) === "normal";
   const guard = form.toxicity ?? DEFAULT_TOXICITY;
   const guardProblem = makerToxicityProblem(form, spot);
   // sizing by a stop-loss is for perps: a spot market sizes by dollars or coins
@@ -1397,6 +1664,8 @@ export function ChasePanel(props: { layout?: "page" | "stack" }) {
     const [value, cross, source, max, allowed] = levKey.split("|");
     return { value: Number(value), cross: cross === "1", source: source as LeverageView["source"], max: max === "" ? null : Number(max), cross_allowed: allowed === "1" };
   }, [levKey]);
+  /** the Margin line of the other forms; null under the Smart Maker, whose own line has the plan's figures */
+  const leverageNow = useMemo(() => (view === "maker" ? null : { view: levView, spot }), [view, levView, spot]);
   const [error, setError] = useState("");
   // The factory size ($1,000) on an account that cannot open it is replaced by a safe one (src/tradingDefaults.ts); a size anyone typed, or Setup saved, never is.
   // Read as one number, so this form still does not follow the state stream.
@@ -1425,12 +1694,17 @@ export function ChasePanel(props: { layout?: "page" | "stack" }) {
   const free = useMemo<SpotFree | null>(() => (market && tokensFree != null ? { token: spotTokens(market).base, available: tokensFree, szDecimals: market.sz_decimals } : null), [market, tokensFree]);
 
   // the radar (or another tab) asked for this form on a market and side
-  const seen = useRef(0);
+  const seen = useRef(intentTaken);
   useEffect(() => {
     if (!intent || intent.nonce === seen.current) return;
-    seen.current = intent.nonce;
+    seen.current = intentTaken = intent.nonce;
+    // the form is asked for on a market: a ticket whose chip keeps it on another one goes there
+    moveTicket(intent.coin);
     setIsBuy(intent.isBuy);
+    if (lean) carrySize(view, intent.mode);
     setMode(intent.mode);
+    // what asks for the form asks for the Smart Maker's
+    setMethod("maker");
   }, [intent]);
 
   // The plan's prices and numbers are shown when a risk mode needs them, when any of them is
@@ -1438,7 +1712,7 @@ export function ChasePanel(props: { layout?: "page" | "stack" }) {
   const planTyped = typedPrice(stop) != null || typedPrice(tpPx) != null || typedPrice(form.entryPx) != null;
   const [planOpen, setPlanOpen] = useState(false);
   const planShown = !spot && (riskMode || planOpen || planTyped);
-  const plan = usePlan(planShown ? planRequest(coin, isBuy, planForm) : null);
+  const plan = usePlan(planShown ? planRequest(coin, isBuy, planForm, !(lean && method === "taker")) : null);
   // in the label of the protection group: the plan's prices open under it
   const planForced = riskMode || planTyped;
   const planToggle = !spot ? (
@@ -1462,6 +1736,21 @@ export function ChasePanel(props: { layout?: "page" | "stack" }) {
   ) : undefined;
   const coinsNumber = Number(coins) > 0 ? Number(coins) : 0;
   const orderUsd = sizing === "usd" ? Number(usd) : (plan.data?.notional_usd ?? (sizing === "size" && price ? coinsNumber * price : 0));
+
+  // the size of the ticket is one: coins typed here are its dollars at once, and another way of giving it starts from what stands on the button
+  const typeCoins = (value: string) => {
+    const worth = price ? dollarsText(Number(value) * price) : null;
+    setMakerForm(worth === null ? { coins: value } : { coins: value, usd: worth });
+  };
+  const sizeBy = (next: SizeMode) => {
+    const worth = dollarsText(orderUsd);
+    if (next === "usd" && sizing !== "usd" && worth !== null) setMakerForm({ sizing: next, usd: worth });
+    else if (next === "size" && sizing !== "size" && worth !== null && price) setMakerForm({ sizing: next, usd: worth, coins: String(sizeForUsd(orderUsd, price, market?.sz_decimals ?? 2) || "") });
+    // KERF's own $100 is not a risk anybody chose: beside a size of $100 it was read as that size, and the order was $4,838
+    else if (lean && next === "risk" && !riskMode && risk === DEFAULT_TRADING.risk && trading.risk === DEFAULT_TRADING.risk) setMakerForm({ sizing: next, risk: "" });
+    else setMakerForm({ sizing: next });
+  };
+  useOwnWay("maker", view !== "maker" || sizing === "usd" ? null : { usd: orderUsd, risk: riskMode, toDollars: () => setMakerForm({ sizing: "usd", coins: "" }) });
 
   const { impact, error: impactError } = useImpact(coin, isBuy, Math.round(orderUsd * 100) / 100);
 
@@ -1490,11 +1779,16 @@ export function ChasePanel(props: { layout?: "page" | "stack" }) {
   const chaseBps = maxChaseBps(maxChase);
   const chaseProblem = chaseBps == null ? "0 bps or more" : null;
   // asked only while this form is the one on screen
-  const venues = useVenues(coin, isBuy, view === "maker" ? orderUsd : 0);
+  const venues = useVenues(coin, isBuy, view === "maker" ? orderUsd : 0, lean && method === "taker");
 
   async function start() {
-    const started = await startMaker(coin, isBuy, form, plan.data);
-    toast(`Smart Maker #${started.id} started · ${isBuy ? "BUY" : "SELL"} ${fmtSizeUsd(orderUsd)} ${spot ? name : (started.venues?.join(" + ") ?? coin)}${exchangeStop ? ` · Exchange SL ${makerStopText(form, spot)}` : ""}`, "ok");
+    const desk = deskShown();
+    const started = await startMaker(coin, isBuy, form, plan.data).catch((e: Error) => {
+      // a desk that has gone to Live, or to another account, meanwhile begins its form anew, and the reason under the button went with the old one
+      if (deskMoved(desk, deskOnScreen()) !== null) toast(`Smart Maker: ${e.message}`, "warn");
+      throw e;
+    });
+    startToast(`Smart Maker #${started.id} started: ${isBuy ? "buy" : "sell"} ${fmtSizeUsd(orderUsd)} of ${spot ? name : (started.venues?.join(" + ") ?? coin)}${exchangeStop ? ` · ${exchangeStopText(makerStopText(form, spot))}` : ""}`);
   }
 
   // an answer of the exchange or the core to a press is about the form as it stood: gone as soon as the form, the side or the market changes
@@ -1526,10 +1820,13 @@ export function ChasePanel(props: { layout?: "page" | "stack" }) {
     attached: stopPx != null ? stopDraft.on : true,
     stopWords: makerStopText(form, spot) === "off" ? "" : makerStopText(form, spot),
     entryPx: typedPrice(form.entryPx) ?? price ?? null,
-    edge: rates ? feeEdge(rates, orderUsd) : null,
+    edge: rates ? feeEdge(rates, orderUsd, "maker") : null,
     ratesSource: rates?.source ?? null,
     simulated: hello?.builder.simulated === true,
   };
+  const liqLine = <LiqLine coin={coin} isBuy={isBuy} size={size} price={price ?? null} reduceOnly={reduceOnly} leverage={levView?.source === "unread" ? null : (levView?.value ?? null)} cross={levView?.cross !== false} />;
+  // the stop of the order: the form's own, or the price of the plan when its switch is on
+  const nearStop = spot || reduceOnly ? null : <StopNote stopBps={planStop && stopPx != null && price ? (Math.abs(stopPx - price) / price) * 10_000 : stopBpsOf(stopDraft, price ?? 0)} halfSpreadBps={impact?.half_spread_bps} />;
   const action = actionLabel({ isBuy, size, szDecimals: szd, token: spot ? name : token, usd: orderUsd, engine: "Smart Maker" });
   // An order the exchange would refuse (no size, under its $10 minimum, more margin than is free, no stop-loss in a risk mode): the button is OFF and says why right
   // under itself, in one short sentence (./ticket/rules.ts). The numbers of the margin are the summary's.
@@ -1538,6 +1835,7 @@ export function ChasePanel(props: { layout?: "page" | "stack" }) {
   const marginShort = !spot && !reduceOnly && needsMargin != null && (planShown && plan.data ? plan.data.margin_ok === false : freeMargin !== null && needsMargin > freeMargin + 1e-9) ? { neededUsd: needsMargin, freeUsd: freeMargin } : null;
   const refusal = makerRefusal({
     hasMarket: !!coin,
+    marketsError: hello?.universe_error,
     sizeProblem,
     riskMode,
     planReady: plan.data !== null,
@@ -1548,16 +1846,18 @@ export function ChasePanel(props: { layout?: "page" | "stack" }) {
     margin: marginShort,
     chaseProblem,
     guardProblem,
+    stopMissing: !spot && !reduceOnly && stopDraft.on && !planStop ? stopMissing(stopDraft) : null,
+    stopProblem: !spot && !reduceOnly && !planStop ? stopProblem(stopDraft, isBuy, price) : null,
   });
   const modeNow = MODES.find((entry) => entry.value === view) ?? MODES[0];
 
   const preview: ReadyPreview =
     view === "twap"
-      ? { mode: view, isBuy: twap.isBuy, usd: Number(twap.usd) || 0, minutes: Number(twap.duration), offset: twap.offset, shield: twap.shield, stop: stopSummary(twap.stopDraft), reduceOnly: false }
-      : { mode: view, isBuy: view === "iceberg" ? icebergIsBuy : isBuy, usd: orderUsd, offset, shield, stop: makerStopText(form, spot), reduceOnly: reduceOnly && !spot };
+      ? { mode: view, isBuy: twap.isBuy, usd: Number(deskNow.shell === "modes" ? form.usd : twap.usd) || 0, minutes: Number(twap.duration), offset: twap.offset, shield: twap.shield, stop: stopSummary(twap.stopDraft), reduceOnly: false }
+      : { mode: view === "limit" ? "maker" : view, isBuy: view === "iceberg" ? icebergIsBuy : isBuy, usd: orderUsd, offset, shield, stop: makerStopText(form, spot), reduceOnly: reduceOnly && !spot };
 
   // in a short panel the size field comes first and the way the size is given follows it: the field is on screen without a scroll
-  const sizeModes = <SizeModeSwitch value={sizing} onChange={(value) => setMakerForm({ sizing: value })} spot={spot} />;
+  const sizeModes = <SizeModeSwitch value={sizing} onChange={sizeBy} spot={spot} />;
   const sideLabels = spot
     ? { buy: { label: "Buy", title: "Buy the token with spot USDC." }, sell: { label: "Sell", title: "Sell the token for USDC: at most its free balance (no shorts on spot)." } }
     : undefined;
@@ -1572,6 +1872,358 @@ export function ChasePanel(props: { layout?: "page" | "stack" }) {
         Leverage: not read
       </span>
     );
+  const sizeFields = sizing === "usd" ? (
+                    <>
+                      <Field label="Size" hint={sizeHint} title={sizeTitle}>
+                        <NumberInput value={usd} onChange={(value) => setMakerForm({ usd: value })} suffix="USD" invalid={!!(sizeProblem ?? sellProblem)} />
+                      </Field>
+                      <SizePct
+                        coin={coin}
+                        onUsd={(value) => setMakerForm({ usd: String(value) })}
+                        local={spot ? (pct) => spotPctSize(pct, isBuy, usdcFree, free, price) : undefined}
+                        title={spot ? "Size from the spot wallet: the USDC free for a buy, the token's free balance for a sell." : undefined}
+                      />
+                      {fitNote && (
+                        <div className="text-read text-amber" data-size-fit-note>
+                          {fitNote}
+                        </div>
+                      )}
+                    </>
+                  ) : sizing === "size" ? (
+                    <>
+                      <Field label="Size" hint={sizeHint} title={`The order's size in ${token}, rounded down to the lot`}>
+                        <NumberInput value={coins} onChange={typeCoins} suffix={token} invalid={!!(sizeProblem ?? sellProblem)} />
+                      </Field>
+                      <SizePct
+                        coin={coin}
+                        onUsd={(value) => typeCoins(price ? String(sizeForUsd(value, price, szd) || "") : "")}
+                        local={spot ? (pct) => spotPctSize(pct, isBuy, usdcFree, free, price) : undefined}
+                        title={spot ? "Size from the spot wallet: the USDC free for a buy, the token's free balance for a sell." : "The share of the available margin, as a size in coins at the mid."}
+                      />
+                    </>
+                  ) : (
+                    <Field
+                      label="Max risk"
+                      hint={sizing === "risk" ? "Loss at the stop-loss" : riskPctHint(riskPct, equityNow)}
+                      title="KERF sizes the order so that a fill at the entry price, stopped out at the stop-loss, loses at most this much: the price move, the entry and exit fees and the slippage buffer of the stop's market exit"
+                    >
+                      <NumberInput
+                        value={sizing === "risk" ? risk : riskPct}
+                        onChange={(value) => setMakerForm(sizing === "risk" ? { risk: value } : { riskPct: value })}
+                        suffix={sizing === "risk" ? "$" : "% eq"}
+                        invalid={!(planValue(planForm) > 0)}
+                      />
+                    </Field>
+                  );
+  const planPart = (
+    <>
+                  {planShown && (
+                    <>
+                      <PlanFields coin={coin} form={planForm} set={(patch) => ticketCoin() === coin && setMakerForm(patch)} stopNeeded={riskMode} problem={levelProblem && !levelProblem.startsWith("set the stop") ? sentence(levelProblem) : null} />
+                      {/* the sentence that says what is missing is under the button (the foot): the box says nothing while there is nothing to show */}
+                      <PlanBox plan={plan.data} error={plan.error} token={token} hasStop={stopPx != null} waiting={sizeProblem ? null : "Working out the plan…"} />
+                    </>
+                  )}
+    </>
+  );
+  /** the switch that puts the plan's own stop on the exchange */
+  const attachPlan = (
+                    <div className={cx("rounded-ctl border px-2 py-1.5", stopDraft.on ? "border-ink-600 bg-ink-800" : "border-line bg-ink-900")} title={EXCHANGE_STOP_TOOLTIP}>
+                      <Toggle
+                        checked={stopDraft.on}
+                        onChange={(on) => setMakerForm({ stopDraft: { ...stopDraft, on } })}
+                        label={`Attach ${stopWord().sl} / ${stopWord().tp} on Hyperliquid`}
+                        hint={`Reduce-only stop-market at ${pxText(stop)}${typedPrice(tpPx) != null ? ` and take-profit at ${pxText(tpPx)}` : ""}, from the first fill`}
+                      />
+                      {!stopDraft.on && <div className="mt-1 text-read text-amber">The stop-loss only sizes the order: nothing rests on Hyperliquid until this is on.</div>}
+                    </div>
+  );
+  const protectionFields = (
+    <>
+                  {planPart}
+                  {/* a size by risk has one stop, the plan's: the plain one beside it stood on at 2 % while the form asked for a stop-loss */}
+                  {planStop ? (
+                    attachPlan
+                  ) : lean && riskMode ? null : (
+                    <ExchangeStopFields
+                      draft={stopDraft}
+                      onChange={(value) => setMakerForm({ stopDraft: value })}
+                      isBuy={isBuy}
+                      size={size}
+                      price={price}
+                      szd={szd}
+                      blocked={spot ? NOT_ON_SPOT : reduceOnly ? "Off while Reduce only is on: a stop protects a position being built." : undefined}
+                    />
+                  )}
+    </>
+  );
+  const advancedFields = (
+    <>
+                    <ImpactBox impact={impact} error={impactError} szd={szd} pxMax={market?.px_max_decimals} usd={orderUsd} onSize={(value) => setMakerForm({ sizing: "usd", usd: String(value) })} />
+                    <VenueChip coin={coin} view={venues} />
+                    <OffsetField value={offset} onChange={(value) => setMakerForm({ offset: value })} auto={normalUrgency && form.joinBest !== true} />
+                    <div className="grid grid-cols-2 gap-2">
+                      <Field label="Max chase" error={chaseProblem}>
+                        <NumberInput value={maxChase} onChange={(value) => setMakerForm({ maxChase: value })} suffix="bps" placeholder={String(DEFAULT_MAX_CHASE_BPS)} invalid={!!chaseProblem} />
+                      </Field>
+                      <Field label="Iceberg slice" hint={sliceHint(slice, !paper, MIN_ORDER_USD, strict)} title={REPRICE_OVERFILL_NOTE}>
+                        <NumberInput value={slice} onChange={(value) => setMakerForm({ slice: value })} suffix="USD" placeholder="off" />
+                      </Field>
+                    </div>
+                    {Number(slice) > 0 && (
+                      <Toggle
+                        checked={stealth}
+                        onChange={(value) => setMakerForm({ stealth: value })}
+                        label="Randomize +-15%"
+                        hint="Stealth: each slice varies +-15 % (lot grid, never below $10) and the next one waits 100-400 ms, so the iceberg shows no pattern"
+                      />
+                    )}
+                    <div className="grid grid-cols-[1fr_auto] items-start gap-2">
+                      <Toggle checked={shield} onChange={(value) => setMakerForm({ shield: value })} label="Anti-Snipe Shield" hint="Steps back from toxic flow" title={SHIELD_NOTE} />
+                      <Toggle
+                        checked={reduceOnly && !spot}
+                        onChange={(value) => setMakerForm({ reduceOnly: value })}
+                        label="Reduce only"
+                        hint={spot ? capFirst(NOT_ON_SPOT) : "Only shrinks a position"}
+                        title={spot ? NOT_ON_SPOT : REDUCE_ONLY_NOTE}
+                        disabled={spot}
+                      />
+                    </div>
+                    <SplitToggle
+                      view={venues}
+                      checked={split && !spot}
+                      onChange={(value) => setMakerForm({ split: value })}
+                      blocked={spot ? NOT_ON_SPOT : reduceOnly ? "Not with Reduce only: a split opens a position on several deployers." : Number(slice) > 0 ? "Not with an Iceberg slice: a split shows its whole share on each deployer." : undefined}
+                    />
+                    {normalUrgency && (
+                      <Toggle
+                        checked={form.joinBest === true && offset === 0}
+                        onChange={(value) => setMakerForm({ joinBest: value })}
+                        label="Join the best price"
+                        hint={offset === 0 ? "Normal waits in the queue instead of a tick inside" : "Only without an offset of your own"}
+                        title="Urgency Normal rests one tick inside the spread where there is room and moves as the best price moves. With this on it joins the best price and steps in front only when a fill within 30 s looks unlikely."
+                        disabled={offset !== 0}
+                      />
+                    )}
+                    <Toggle checked={strict} onChange={(value) => setMakerForm({ strict: value })} label="Strict Zero-Overfill" hint="Cancel + replace, never more than the size" title={STRICT_OVERFILL_NOTE} />
+                    <ToxicityFields guard={guard} splitting={guardSplit(form, spot)} onChange={(patch) => setMakerForm({ toxicity: { ...guard, ...patch } })} />
+    </>
+  );
+
+  if (lean) {
+    const taker = view === "maker" && method === "taker";
+    const cost = view === "maker" ? ticketCost({ method, isBuy, size, usd: orderUsd, rates, book: impact }) : null;
+    // a Taker with the form's stop goes as a Smart Maker of urgency Now (src/hotkeyActions.ts `sendMarket`): the stop is kept
+    const leanRefusal = refusal;
+    // the size in dollars is in the field and the way of sending is lit right over the button: the button says the side and the coins, and "at market" when it takes
+    const leanAction = actionLabel({ isBuy, size, szDecimals: szd, token: spot ? name : token, usd: 0, engine: taker ? "Taker" : "Maker" });
+    const goTo = (next: TicketMode) => {
+      carrySize(view, next);
+      setMode(next);
+    };
+    const chooseMethod = (next: TicketMethod) => {
+      goTo("maker");
+      setMethod(next);
+    };
+    const ahead = stopAhead({ isBuy, stop: ticketStop, entryPx: typedPrice(form.entryPx) ?? price ?? null, usd: orderUsd, formatPx: (px) => fmtTickPx(px, szd, market?.px_max_decimals) });
+    const stopPrice = ahead ? fmtTickPx(ahead.px, szd, market?.px_max_decimals) : undefined;
+    const marginText = summary.margin.usd != null ? fmtUsd(summary.margin.usd) : summary.margin.text.replace(/ at \d.*$/, "");
+    const stopBlocked = spot ? NOT_ON_SPOT : reduceOnly ? "Off while Reduce only is on: a stop protects a position being built." : undefined;
+    return (
+      <div ref={panelRef} className="flex h-full min-h-0 flex-col" data-order-entry="panel">
+        <TicketFootSlot.Provider value={foot}>
+        <TicketLeverage.Provider value={leverageNow}>
+          <section className="flex min-h-0 w-full flex-1 flex-col" data-ticket={view} data-ticket-lean="" data-ticket-method={view === "maker" ? method : undefined} data-toast-keepout>
+            {/* the ticket follows the desk's market, which its size and its button name; a chip that has taken it off the desk's selection stands in the
+                panel's head with the market, there to bring it back */}
+            <PanelHeadContent row="flex shrink-0 items-center gap-1.5 border-b border-line px-3 py-1.5">
+              <span className="flex min-w-0 items-center gap-1.5" data-ticket-market={coin}>
+                {(linkChoice !== "blue" || elsewhere) && coin && <MarketText name={name} className={cx("num min-w-0 truncate text-read", elsewhere ? "font-semibold text-amber" : "text-fg-dim")} />}
+                {linkChoice !== "blue" && <LinkChip panel="entry" coin={coin} labeled />}
+              </span>
+            </PanelHeadContent>
+            {/* another market than the desk's is said in words, over the form */}
+            {elsewhere && (
+              <div className="shrink-0 bg-amber/10 px-3.5 py-1.5 text-read text-amber" data-ticket-elsewhere title={`The desk shows ${deskName}. Order stays on ${name}: set its link to Blue to follow the desk`}>
+                This order is for {name}: the desk is on {deskName}
+              </div>
+            )}
+            <div className="min-h-0 shrink space-y-2 overflow-y-auto px-3.5 pb-2 pt-1.5" data-ticket-form data-ticket-stacked="" onFocusCapture={() => ticketTouched(coin, post)} onPointerDownCapture={() => ticketTouched(coin, post)}>
+              <MethodSwitch
+                method={method}
+                algo={view === "maker" ? null : view}
+                algos={leanAlgos(spot)}
+                advanced={more}
+                onMethod={chooseMethod}
+                onAlgo={goTo}
+                onAdvanced={(open) => {
+                  goTo("maker");
+                  setMore(open);
+                }}
+              />
+              {view === "limit" ? (
+                <LimitForm coin={coin} market={market} isBuy={isBuy} setIsBuy={setIsBuy} paper={paper} leverage={levView} />
+              ) : view === "ladder" ? (
+                <div className="space-y-2">
+                  <LadderForm coin={coin} isBuy={isBuy} setIsBuy={setIsBuy} paper={paper} />
+                </div>
+              ) : view === "twap" ? (
+                <div className="space-y-2">
+                  <TwapForm coin={coin} market={market} price={price} paper={paper} />
+                </div>
+              ) : view === "entry" ? (
+                <div className="space-y-2">
+                  <EntryForm coin={coin} market={market} paper={paper} />
+                </div>
+              ) : view === "iceberg" ? (
+                <div className="space-y-2">
+                  <IcebergForm coin={coin} market={market} paper={paper} />
+                </div>
+              ) : (
+                <>
+                  <SideSwitch isBuy={isBuy} onChange={setIsBuy} buy={sideLabels?.buy ?? { label: "Buy", title: "Buy / long" }} sell={sideLabels?.sell ?? { label: "Sell", title: "Sell / short" }} />
+                  {sizing === "usd" ? (
+                    <LeanSize
+                      coin={coin}
+                      usd={usd}
+                      onUsd={(value) => setMakerForm({ usd: value })}
+                      invalid={!!(sizeProblem ?? sellProblem)}
+                      hint={sizeHint}
+                      hintTitle={sizeTitle}
+                      local={spot ? (pct) => spotPctSize(pct, isBuy, usdcFree, free, price) : undefined}
+                      leverage={levView && levView.source !== "unread" ? levView.value : undefined}
+                      note={
+                        fitNote ? (
+                          <div className="text-read text-amber" data-size-fit-note>
+                            {fitNote}
+                          </div>
+                        ) : undefined
+                      }
+                    />
+                  ) : (
+                    sizeFields
+                  )}
+                  {more ? (
+                    <div className="space-y-2" data-ticket-advanced>
+                      <TicketGroup name="size" label="Size by" aside={leverageControl(orderUsd > 0 ? orderUsd : null)}>
+                        {sizeModes}
+                      </TicketGroup>
+                      <TicketGroup name="protection" label="Protection" aside={planToggle}>
+                        {protectionFields}
+                      </TicketGroup>
+                      <TicketGroup name="execution" label="Execution" aside={<ShieldChip />}>
+                        {advancedFields}
+                      </TicketGroup>
+                      <button type="button" className="btn btn-sm w-full text-read text-fg-dim hover:text-fg" data-ticket-advanced-hide onClick={() => setMore(false)}>
+                        Hide advanced settings
+                      </button>
+                    </div>
+                  ) : (
+                    <>
+                    {/* a size by risk is counted from the plan's stop-loss, a price: the plain Stop switch has none to give, and with it alone the button stayed off
+                        under "Add a stop-loss to size by risk." with no field to add it in, and no way back to dollars (LEDGER, 24.12) */}
+                    {sizing !== "usd" && (
+                      <TicketGroup name="size" label="Size by">
+                        {sizeModes}
+                      </TicketGroup>
+                    )}
+                    {riskMode && !spot && (
+                      <div className="space-y-2" data-ticket-risk-stop>
+                        {planPart}
+                        {planStop && attachPlan}
+                      </div>
+                    )}
+                    <div>
+                      {(!riskMode || spot) && <LeanStop draft={stopDraft} onChange={(value) => setMakerForm({ stopDraft: value })} isBuy={isBuy} blocked={stopBlocked} planPx={planStop ? stop : undefined} at={stopPrice} />}
+                      {nearStop}
+                      {!spot && <SwitchRow label="Reduce only" checked={reduceOnly} onChange={(value) => setMakerForm({ reduceOnly: value })} title={REDUCE_ONLY_NOTE} data={{ "data-ticket-reduce-only": reduceOnly ? "on" : "off" }} />}
+                    </div>
+                    </>
+                  )}
+                </>
+              )}
+              {coin && <Hip3Line coin={coin} venues={venues} />}
+              {view === "maker" && <UrgencyRow method={method} />}
+            </div>
+            {/* the price of the order both ways, the button, and what it takes: always on screen, right after the form */}
+            <div data-ticket-foot className="shrink-0 space-y-1.5 px-3.5 pb-1 pt-1">
+              {view === "maker" && <CostChoice cost={cost} method={method} onMethod={chooseMethod} isBuy={isBuy} size={size} rates={rates} book={impact} />}
+              <div ref={setFoot} data-ticket-action-slot />
+              {view === "maker" && (
+                <div data-ticket-figures>
+                  <FigureRow
+                    title={summary.margin.title}
+                    tone={summary.margin.tone === "warn" ? "text-amber" : undefined}
+                    data={{ "data-ticket-margin": "" }}
+                    label={
+                      <>
+                        <span className="mr-2">Margin </span>
+                        {!spot && levView && !reduceOnly && <LeverageButton plain floating answers coin={coin} view={levView} live={!paper} orderUsd={orderUsd > 0 ? orderUsd : null} />}
+                      </>
+                    }
+                  >
+                    {marginText}
+                  </FigureRow>
+                  {ahead?.lossUsd != null && (
+                    <FigureRow label="If the stop fires" title="The loss from the entry to the stop at this size. Estimated at the price of now, before fees and slippage: the stop itself is counted from your average entry." data={{ "data-ticket-stop-loss": "" }}>
+                      −{fmtUsd(ahead.lossUsd)}
+                    </FigureRow>
+                  )}
+                  <LiqLine row coin={coin} isBuy={isBuy} size={size} price={price ?? null} reduceOnly={reduceOnly} leverage={levView?.source === "unread" ? null : (levView?.value ?? null)} cross={levView?.cross !== false} />
+                </div>
+              )}
+            </div>
+            {/* what is working, then the account at the foot of the panel: they take the room that is left and scroll in it */}
+            <div className="flex min-h-0 flex-1 flex-col gap-2 overflow-y-auto px-3.5 pb-3 pt-1" data-ticket-below>
+              <TicketWorking paper={paper} preview={preview} coin={coin} />
+              <AccountRows />
+            </div>
+            {view === "maker" && (
+              <TicketAction
+                id={MAKER_START_ID}
+                side={isBuy ? "buy" : "sell"}
+                paper={paper}
+                fees={{ coin, usd: orderUsd > 0 ? orderUsd : null, method: taker ? "taker" : "maker" }}
+                form={[form, method]}
+                reason={leanRefusal}
+                locked={submitLock !== null}
+                lockReason={submitLock?.reason}
+                onError={setError}
+                // A size by risk is counted from the price, and a stop near it makes a small move of the price a large one of the size: the plan the button
+                // shows is the one that goes, as the Smart Maker sends it. Asked again at the press it was another size: 50,047 kPEPE for 49,428.
+                onClick={taker ? () => sendMarket(coin, isBuy, riskMode && plan.data ? { coin, form, size: orderSize(planForm, plan.data), plan: plan.data } : undefined) : start}
+                inlineError
+                quiet
+                className="h-11 px-2 py-0"
+              >
+                {submitLock ? (
+                  submitLock.label
+                ) : (
+                  <span className="flex max-w-full items-center justify-center gap-1.5 text-title font-semibold" title={`${leanAction.order}, ${taker ? "at market: right now, at the best prices of the book, within the slippage cap" : MODES[0].what}`}>
+                    <span className="min-w-0 truncate" data-action-order>
+                      {leanAction.order}
+                    </span>
+                    {taker && (
+                      <span className="shrink-0" data-action-engine>
+                        at market
+                      </span>
+                    )}
+                    {reduceOnly && !spot && (
+                      <span className="chip shrink-0 border-current/50 !text-current" data-action-reduce-only title={REDUCE_ONLY_NOTE}>
+                        reduce-only
+                      </span>
+                    )}
+                  </span>
+                )}
+              </TicketAction>
+            )}
+          </section>
+        </TicketLeverage.Provider>
+        </TicketFootSlot.Provider>
+      </div>
+    );
+  }
+
   return (
     <div ref={panelRef} className={cx("flex h-full min-h-0", stacked ? "flex-col" : "gap-[6px]")} data-order-entry={stacked ? "panel" : undefined}>
       <TicketFootSlot.Provider value={foot}>
@@ -1580,7 +2232,12 @@ export function ChasePanel(props: { layout?: "page" | "stack" }) {
           <div className="panel-hd flex-wrap gap-y-1 py-1" data-ticket-header>
             <span className="panel-title">Order entry</span>
             <LinkChip panel="entry" coin={coin} />
-            {coin ? <MarketText name={name} className="num text-read text-fg-dim" /> : <span className="num text-read text-fg-dim">—</span>}
+            {coin ? <MarketText name={name} className={cx("num text-read", elsewhere ? "font-semibold text-amber" : "text-fg-dim")} /> : <span className="num text-read text-fg-dim">—</span>}
+            {elsewhere && (
+              <span className="text-read text-amber" data-ticket-elsewhere title={`The desk shows ${deskName}. The ticket stays on ${name}: set its link to Blue to follow the desk`}>
+                desk: {deskName}
+              </span>
+            )}
             <span className="ml-auto flex shrink-0 items-center gap-1.5" data-ticket-status>
               <ShieldChip />
               <RttBadge />
@@ -1589,7 +2246,7 @@ export function ChasePanel(props: { layout?: "page" | "stack" }) {
           {/* THE scroller of ORDER ENTRY: the form (and, in a workspace panel, the tasks under it) scrolls above the foot, which stays where it is */}
           {/* no floor of its own in a workspace panel (TICKET_FORM_FLOOR_PX is the room the task box leaves it, TaskBox): a frame too short for the head, the form's floor, the tasks and the foot
               takes the room from the form, which scrolls, never from the foot: the BUY / SELL button is whole in every frame the panel draws in */}
-          <div className={cx(compact ? "space-y-2 p-2" : "space-y-3 p-3", "min-h-0 flex-1 overflow-y-auto")} data-ticket-form data-ticket-stacked={stacked ? "" : undefined}>
+          <div className={cx(compact ? "space-y-2 p-2" : "space-y-3 p-3", "min-h-0 flex-1 overflow-y-auto")} data-ticket-form data-ticket-stacked={stacked ? "" : undefined} onFocusCapture={() => ticketTouched(coin, post)} onPointerDownCapture={() => ticketTouched(coin, post)}>
             {/* 1. what: the order type and the side */}
             <TicketGroup name="type" label="Order type" bare={compact}>
               <ModeTabs value={view} onChange={setMode} spot={spot} />
@@ -1635,82 +2292,13 @@ export function ChasePanel(props: { layout?: "page" | "stack" }) {
                   aside={leverageControl(orderUsd > 0 ? orderUsd : null)}
                 >
                   {!compact && sizeModes}
-                  {sizing === "usd" ? (
-                    <>
-                      <Field label="Size" hint={sizeHint} title={sizeTitle}>
-                        <NumberInput value={usd} onChange={(value) => setMakerForm({ usd: value })} suffix="USD" invalid={!!(sizeProblem ?? sellProblem)} />
-                      </Field>
-                      <SizePct
-                        coin={coin}
-                        onUsd={(value) => setMakerForm({ usd: String(value) })}
-                        local={spot ? (pct) => spotPctSize(pct, isBuy, usdcFree, free, price) : undefined}
-                        title={spot ? "Size from the spot wallet: the USDC free for a buy, the token's free balance for a sell." : undefined}
-                      />
-                      {fitNote && (
-                        <div className="text-read text-amber" data-size-fit-note>
-                          {fitNote}
-                        </div>
-                      )}
-                    </>
-                  ) : sizing === "size" ? (
-                    <>
-                      <Field label="Size" hint={sizeHint} title={`The order's size in ${token}, rounded down to the lot`}>
-                        <NumberInput value={coins} onChange={(value) => setMakerForm({ coins: value })} suffix={token} invalid={!!(sizeProblem ?? sellProblem)} />
-                      </Field>
-                      <SizePct
-                        coin={coin}
-                        onUsd={(value) => setMakerForm({ coins: price ? String(sizeForUsd(value, price, szd) || "") : "" })}
-                        local={spot ? (pct) => spotPctSize(pct, isBuy, usdcFree, free, price) : undefined}
-                        title={spot ? "Size from the spot wallet: the USDC free for a buy, the token's free balance for a sell." : "The share of the available margin, as a size in coins at the mid."}
-                      />
-                    </>
-                  ) : (
-                    <Field
-                      label="Max risk"
-                      hint={sizing === "risk" ? "Loss at the stop-loss" : riskPctHint(riskPct, equityNow)}
-                      title="The core sizes the order so that a fill at the entry price, stopped out at the stop-loss, loses at most this much: the price move, the entry and exit fees and the slippage buffer of the stop's market exit"
-                    >
-                      <NumberInput
-                        value={sizing === "risk" ? risk : riskPct}
-                        onChange={(value) => setMakerForm(sizing === "risk" ? { risk: value } : { riskPct: value })}
-                        suffix={sizing === "risk" ? "$" : "% eq"}
-                        invalid={!(planValue(planForm) > 0)}
-                      />
-                    </Field>
-                  )}
+                  {sizeFields}
                   {compact && sizeModes}
                 </TicketGroup>
 
                 {/* 3. protection: the plan's prices and the stop that rests on the exchange */}
                 <TicketGroup name="protection" label="Protection" aside={planToggle}>
-                  {planShown && (
-                    <>
-                      <PlanFields form={planForm} set={(patch) => setMakerForm(patch)} stopNeeded={riskMode} problem={levelProblem && !levelProblem.startsWith("set the stop") ? sentence(levelProblem) : null} />
-                      {/* the sentence that says what is missing is under the button (the foot): the box says nothing while there is nothing to show */}
-                      <PlanBox plan={plan.data} error={plan.error} token={token} hasStop={stopPx != null} waiting={sizeProblem ? null : "Working out the plan..."} />
-                    </>
-                  )}
-                  {planStop ? (
-                    <div className={cx("rounded-ctl border px-2 py-1.5", stopDraft.on ? "border-ink-600 bg-ink-800" : "border-line bg-ink-900")} title={EXCHANGE_STOP_TOOLTIP}>
-                      <Toggle
-                        checked={stopDraft.on}
-                        onChange={(on) => setMakerForm({ stopDraft: { ...stopDraft, on } })}
-                        label="Attach SL / TP on Hyperliquid"
-                        hint={`Reduce-only stop-market at ${stop}${typedPrice(tpPx) != null ? ` and take-profit at ${tpPx}` : ""}, from the first fill`}
-                      />
-                      {!stopDraft.on && <div className="mt-1 text-read text-amber">The stop-loss only sizes the order: nothing rests on Hyperliquid until this is on.</div>}
-                    </div>
-                  ) : (
-                    <ExchangeStopFields
-                      draft={stopDraft}
-                      onChange={(value) => setMakerForm({ stopDraft: value })}
-                      isBuy={isBuy}
-                      size={size}
-                      price={price}
-                      szd={szd}
-                      blocked={spot ? NOT_ON_SPOT : reduceOnly ? "Off while Reduce only is on: a stop protects a position being built." : undefined}
-                    />
-                  )}
+                  {protectionFields}
                 </TicketGroup>
 
                 {/* how it is worked: what the same size costs at market and the engine's tuning, folded into one row */}
@@ -1729,44 +2317,7 @@ export function ChasePanel(props: { layout?: "page" | "stack" }) {
                       guard: guardSplit(form, spot) ? "" : toxicitySummary(guard),
                     })}
                   >
-                    <ImpactBox impact={impact} error={impactError} szd={szd} pxMax={market?.px_max_decimals} usd={orderUsd} onSize={(value) => setMakerForm({ sizing: "usd", usd: String(value) })} />
-                    <VenueChip coin={coin} view={venues} />
-                    <OffsetField value={offset} onChange={(value) => setMakerForm({ offset: value })} />
-                    <div className="grid grid-cols-2 gap-2">
-                      <Field label="Max chase" error={chaseProblem}>
-                        <NumberInput value={maxChase} onChange={(value) => setMakerForm({ maxChase: value })} suffix="bps" placeholder={String(DEFAULT_MAX_CHASE_BPS)} invalid={!!chaseProblem} />
-                      </Field>
-                      <Field label="Iceberg slice" hint={sliceHint(slice, !paper, MIN_ORDER_USD, strict)} title={REPRICE_OVERFILL_NOTE}>
-                        <NumberInput value={slice} onChange={(value) => setMakerForm({ slice: value })} suffix="USD" placeholder="off" />
-                      </Field>
-                    </div>
-                    {Number(slice) > 0 && (
-                      <Toggle
-                        checked={stealth}
-                        onChange={(value) => setMakerForm({ stealth: value })}
-                        label="Randomize +-15%"
-                        hint="Stealth: each slice varies +-15 % (lot grid, never below $10) and the next one waits 100-400 ms, so the iceberg shows no pattern"
-                      />
-                    )}
-                    <div className="grid grid-cols-[1fr_auto] items-start gap-2">
-                      <Toggle checked={shield} onChange={(value) => setMakerForm({ shield: value })} label="Anti-Snipe Shield" hint="Steps back from toxic flow" title={SHIELD_NOTE} />
-                      <Toggle
-                        checked={reduceOnly && !spot}
-                        onChange={(value) => setMakerForm({ reduceOnly: value })}
-                        label="Reduce only"
-                        hint={spot ? capFirst(NOT_ON_SPOT) : "Only shrinks a position"}
-                        title={spot ? NOT_ON_SPOT : REDUCE_ONLY_NOTE}
-                        disabled={spot}
-                      />
-                    </div>
-                    <SplitToggle
-                      view={venues}
-                      checked={split && !spot}
-                      onChange={(value) => setMakerForm({ split: value })}
-                      blocked={spot ? NOT_ON_SPOT : reduceOnly ? "Not with Reduce only: a split opens a position on several deployers." : Number(slice) > 0 ? "Not with an Iceberg slice: a split shows its whole share on each deployer." : undefined}
-                    />
-                    <Toggle checked={strict} onChange={(value) => setMakerForm({ strict: value })} label="Strict Zero-Overfill" hint="Cancel + replace, never more than the size" title={STRICT_OVERFILL_NOTE} />
-                    <ToxicityFields guard={guard} splitting={guardSplit(form, spot)} onChange={(patch) => setMakerForm({ toxicity: { ...guard, ...patch } })} />
+                    {advancedFields}
                   </AdvancedRow>
                 </TicketGroup>
               </>
@@ -1777,6 +2328,9 @@ export function ChasePanel(props: { layout?: "page" | "stack" }) {
           {stacked && <WorkingList paper={paper} preview={preview} share={compact ? 0.24 : 0.3} edge="mx-3 mb-2" keep />}
           {/* the foot: the summary and the one action, always on screen; the form (and the tasks) scroll above them */}
           <div data-ticket-foot className="shrink-0 space-y-1.5 rounded-b-[5px] border-t border-line bg-ink-850 px-3 pb-2 pt-2 shadow-[0_-10px_12px_-10px_rgba(var(--k-shadow),0.7)]">
+            {coin && <Hip3Line coin={coin} venues={venues} />}
+            {view === "maker" && nearStop}
+            {view === "maker" && !compact && liqLine}
             {view === "maker" && <TicketSummary input={summary} refusal={error} onDismiss={() => setError("")} compact={compact} />}
             <div ref={setFoot} data-ticket-action-slot />
           </div>
@@ -1784,6 +2338,8 @@ export function ChasePanel(props: { layout?: "page" | "stack" }) {
             <TicketAction
               id={MAKER_START_ID}
               side={isBuy ? "buy" : "sell"}
+              coin={coin}
+              form={form}
               paper={paper}
               reason={refusal}
               locked={submitLock !== null}

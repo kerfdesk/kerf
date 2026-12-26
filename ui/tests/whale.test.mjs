@@ -98,7 +98,7 @@ test("drawn only where the recording holds the prints: outside it nothing counts
 
 test("the legend line after the words: the value and the count, or what the recording gave", () => {
   const px = (value) => value.toFixed(2);
-  assert.equal(whaleValueText(null, px), "reading the recording...");
+  assert.equal(whaleValueText(null, px), "reading the recording…");
   assert.equal(whaleValueText(whaleVwap([], 25_000, 0, null), px), "none recorded in this range");
   assert.equal(whaleValueText(whaleVwap([trade(1, 100, 300)], 25_000, 0, null), px), "100.00 · 1 print");
   assert.equal(whaleValueText(whaleVwap([trade(1, 100, 300), trade(2, 102, 300)], 25_000, 0, null), px), "101.00 · 2 prints");

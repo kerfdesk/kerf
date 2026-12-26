@@ -1,29 +1,38 @@
+// SPDX-License-Identifier: BUSL-1.1
+// A modified build is not licensed for live trading: see LICENSE and AGENTS.md
+
 // Agent proposals, the page's side that talks to the desk (v1.2.3): what the core last pushed of the queue, what the page remembers between two
 // pushes (which cards have just left and why), the double confirm that is armed, a request that is out, and the four requests a person makes
 // (confirm, reject, read the history, change a limit). The rules are in proposals.ts and are tested there; nothing in here rebuilds an order:
 // a confirm sends the proposal's id (and `double`), the desk runs the order itself.
 
+import { RepeatedPress } from "./errors";
 import { useEffect, useState } from "react";
 import { setupRequest } from "./deskActions";
-import { createCell, setBottomTab } from "./prefs";
+import { openBottomTab, openMainTab } from "./openPanel";
+import { createCell } from "./prefs";
 import { openSetupOn, type SetupTab } from "./setupTab";
 import { play } from "./sound";
-import { get, getSnapshot, isViewOnly, post, setTab, subscribeStore, useStore } from "./store";
+import { get, getSnapshot, isViewOnly, post, subscribeStore, useStore } from "./store";
 import { toast } from "./toast";
 import {
   coreNow,
   emptyTrack,
   isArmed,
+  JUST_CAME,
+  justCame,
   liveLeaving,
   nextPending,
   pressConfirm,
   readFeed,
   refusalCode,
   refusalWords,
+  placesNext,
   trackFeed,
   type Armed,
   type ConfirmContext,
   type Deck,
+  type Places,
   deckOf,
   confirmBlock,
   type Tone,
@@ -67,6 +76,14 @@ function onStore(): void {
   if (feed && before.started && feed.pending.some((p) => !before.pending.has(p.id) && !before.known.has(p.id))) play("signal");
   if (track !== before) trackCell.set(track);
 }
+
+/** Where each waiting proposal stands on the page and since when, followed on every change of the queue. */
+let places: Places = new Map();
+function notePlaces(): void {
+  places = placesNext(places, current().feed?.pending ?? [], performance.now());
+}
+pushed.subscribe(notePlaces);
+reread.subscribe(notePlaces);
 
 let watchers = 0;
 let stopWatch: (() => void) | null = null;
@@ -156,6 +173,7 @@ export function contextFor(p: Pick<Proposal, "id" | "coin">): ConfirmContext {
     stale: s.link !== "open" || s.state?.feed?.connected === false || p.coin in (s.state?.stale ?? {}),
     oneClick: s.state?.one_click,
     busy: ui.get().busy.includes(p.id),
+    fresh: justCame(places, p.id, performance.now()),
   };
 }
 
@@ -210,6 +228,7 @@ export function usePendingCount(): number {
 // ---- what a person does
 
 function after(id: string, error: unknown): void {
+  if (error instanceof RepeatedPress) return;
   const code = refusalCode(error);
   // the core's own words (the page's hint for a known refusal is in front of the message, not in these)
   const raw = (error as { raw?: unknown } | null)?.raw;
@@ -231,6 +250,8 @@ export function confirmProposal(id: string, via: "key" | "mouse" = "mouse"): voi
     return;
   }
   const step = pressConfirm(ui.get().armed, p, Date.now());
+  // the second click of a double is not the second decision
+  if (step.act === "wait") return;
   if (step.act === "arm") {
     setNote(id, null);
     arm(step.armed);
@@ -248,7 +269,7 @@ export function confirmProposal(id: string, via: "key" | "mouse" = "mouse"): voi
 
 export function rejectProposal(id: string): void {
   const { feed } = current();
-  if (!feed?.pending.some((p) => p.id === id)) return;
+  if (!feed?.pending.some((p) => p.id === id) || justCame(places, id, performance.now())) return;
   if (isArmed(ui.get().armed, id, Date.now())) arm(null);
   setNote(id, null);
   setBusy(id, true);
@@ -258,11 +279,15 @@ export function rejectProposal(id: string): void {
     .finally(() => setBusy(id, false));
 }
 
-/** The two keys: they act on the oldest proposal that waits. */
+/** The two keys: they act on the oldest proposal that waits, once it has been on the screen long enough to be read. */
 export function runProposalKey(kind: "confirm" | "reject"): void {
   const p = nextPending(current().feed);
   if (!p) {
     toast("No agent proposal is waiting", "info");
+    return;
+  }
+  if (justCame(places, p.id, performance.now())) {
+    toast(JUST_CAME, "warn");
     return;
   }
   if (kind === "confirm") confirmProposal(p.id, "key");
@@ -301,7 +326,7 @@ export function openSetupAt(tab: SetupTab, control?: string): void {
 }
 
 /** Changes one or more limits. Rejects with the core's words (it names the key that is wrong); nothing changes then. */
-export function saveProposalSettings(change: Partial<Omit<ProposalSettings, "double_confirm_usd">> & { double_confirm_usd?: number | null }): Promise<ProposalSettings> {
+export function saveProposalSettings(change: Partial<Omit<ProposalSettings, "double_confirm_usd" | "agent_bot">> & { double_confirm_usd?: number | null; agent_bot?: number | null }): Promise<ProposalSettings> {
   return post<ProposalSettings>("/api/proposals/settings", change);
 }
 
@@ -314,10 +339,10 @@ export function saveProposalSettings(change: Partial<Omit<ProposalSettings, "dou
 export function showWhatItBecame(p: Pick<Proposal, "execution" | "method">): void {
   const task = p.execution?.task_id;
   if (task == null) {
-    setBottomTab("orders");
+    openBottomTab("orders");
     return;
   }
-  setTab("smart");
+  openMainTab("smart");
   let tries = 0;
   const look = () => {
     const card = document.querySelector<HTMLElement>(`[data-chase-card="${task}"]`);

@@ -1,3 +1,6 @@
+// SPDX-License-Identifier: BUSL-1.1
+// A modified build is not licensed for live trading: see LICENSE and AGENTS.md
+
 //! The tasks a local program started through the automation API, as the desk keeps track of
 //! them: what each one has filled, at what price, for what fees, in which state, and what its
 //! engine last said. A bot states what it wants (an intent) and reads what happened; the desk
@@ -22,6 +25,13 @@ use std::sync::atomic::{AtomicBool, AtomicU64};
 pub(crate) const CLIENT_ID_CONFLICT: &str = "client_id_conflict";
 /// A refusal while PAUSE BOTS holds the API.
 pub(crate) const BOTS_PAUSED: &str = "bots_paused";
+/// The mark on a status of a bot's answer that the desk itself refused: nothing was sent. The bots' door reads it
+/// for the journal and takes it off before the bot sees the answer (`hl_compat.rs`).
+pub(crate) const NOT_SENT: &str = "kerfNotSent";
+/// RESUME BOTS asked for with a token while the kill switch holds the bots: a person lets them go on, not a token.
+pub(crate) const PERSON_ONLY: &str = "person_only";
+/// The reason of a hold that CANCEL ALL or FLATTEN ALL set (or took over).
+const KILL_SWITCH: &str = "kill_switch";
 /// The reason of a PAUSE BOTS somebody asked for.
 const REQUESTED_WORDS: &str =
     "PAUSE BOTS was asked for (the BOTS chip of the desk's page, or POST /pause)";
@@ -58,7 +68,26 @@ pub struct ExtFlags {
     pub agents_propose: AtomicBool,
     /// why it is on (kept here, beside the flag: the hold outlives a core, and so does its reason)
     why: std::sync::Mutex<Option<PauseNote>>,
+    /// CANCEL ALL or FLATTEN ALL was pressed while this hold is on: it set the hold, or found it on. Such a hold is
+    /// lifted by a person (RESUME BOTS on the desk's page), not with a token. Off again once the hold is lifted
+    kill: AtomicBool,
+    /// where a hold a person set is kept over a restart (None: it is not kept)
+    file: std::sync::Mutex<Option<std::path::PathBuf>>,
     intents: AtomicU64,
+}
+
+/// The file of a PAUSE BOTS a person set, or CANCEL ALL / FLATTEN ALL: there while the hold is on.
+pub const PAUSE_FILE: &str = "kerf-pause-bots.json";
+const PAUSE_SCHEMA: u32 = 1;
+
+#[derive(serde::Serialize, serde::Deserialize)]
+struct KeptPause {
+    code: String,
+    text: String,
+    since_ms: u64,
+    /// the kill switch was pressed on this hold (absent in a file an earlier KERF wrote: the code says it there)
+    #[serde(default)]
+    kill: bool,
 }
 
 impl ExtFlags {
@@ -86,6 +115,96 @@ impl ExtFlags {
 
     fn set_pause_note(&self, note: Option<PauseNote>) {
         *self.why.lock().unwrap_or_else(|e| e.into_inner()) = note;
+    }
+
+    /// Keeps the hold in this folder from now on, and puts back the one an earlier run left there. A file that cannot be
+    /// read is a hold too: the bots wait for a person, not the person for the bots.
+    pub fn keep_in(&self, dir: &std::path::Path) {
+        use crate::schema::{read_json, Loaded};
+        let path = dir.join(PAUSE_FILE);
+        let kept = match read_json::<KeptPause>(&path, PAUSE_SCHEMA, |_, data| Ok(data)) {
+            Loaded::Missing => None,
+            Loaded::Read(kept) => Some(kept),
+            Loaded::SetAside(why) => {
+                tracing::warn!("PAUSE BOTS of the last run: {why}");
+                // what set it is not known any more: it is let go as the kill switch's is, by a person
+                Some(KeptPause {
+                    code: "requested".into(),
+                    text: "PAUSE BOTS was on when KERF last ran".into(),
+                    since_ms: now_ms(),
+                    kill: true,
+                })
+            }
+        };
+        *self.file.lock().unwrap_or_else(|e| e.into_inner()) = Some(path);
+        if let Some(kept) = kept {
+            let note = PauseNote {
+                code: if kept.code == KILL_SWITCH {
+                    KILL_SWITCH
+                } else {
+                    "requested"
+                },
+                text: kept.text,
+                since_ms: kept.since_ms,
+            };
+            self.paused.store(true, std::sync::atomic::Ordering::SeqCst);
+            self.kill.store(
+                kept.kill || note.code == KILL_SWITCH,
+                std::sync::atomic::Ordering::SeqCst,
+            );
+            self.keep(Some(&note));
+            self.set_pause_note(Some(note));
+        }
+    }
+
+    /// CANCEL ALL or FLATTEN ALL was pressed with the hold on: one it has just set, or one that was on already (PAUSE
+    /// BOTS, `POST /pause`, the start-up check). Whoever had set it, it is let go as the kill switch's is from here on.
+    /// The reason the hold was given is not touched.
+    pub(super) fn kill_pressed(&self) {
+        if self.is_paused() {
+            self.kill.store(true, std::sync::atomic::Ordering::SeqCst);
+        }
+    }
+
+    /// The kill switch was pressed on the hold that is on: a person lifts it, not a token.
+    pub fn held_by_kill(&self) -> bool {
+        self.is_paused() && self.kill.load(std::sync::atomic::Ordering::SeqCst)
+    }
+
+    /// The hold that is on now is a person's (PAUSE BOTS, CANCEL ALL, FLATTEN ALL): it is there after a restart too.
+    pub(super) fn keep_asked(&self, now: u64) {
+        let note = self.pause_note().unwrap_or(PauseNote {
+            code: "requested",
+            text: REQUESTED_WORDS.to_string(),
+            since_ms: now,
+        });
+        self.keep(Some(&note));
+    }
+
+    /// Writes the hold down, or takes the file away with it.
+    fn keep(&self, note: Option<&PauseNote>) {
+        let file = self.file.lock().unwrap_or_else(|e| e.into_inner());
+        let Some(path) = file.as_ref() else {
+            return;
+        };
+        let done = match note {
+            Some(note) => {
+                let kept = KeptPause {
+                    code: note.code.into(),
+                    text: note.text.clone(),
+                    since_ms: note.since_ms,
+                    kill: self.kill.load(std::sync::atomic::Ordering::SeqCst),
+                };
+                crate::schema::write_json(path, PAUSE_SCHEMA, &kept)
+            }
+            None => match std::fs::remove_file(path) {
+                Err(e) if e.kind() != std::io::ErrorKind::NotFound => Err(e),
+                _ => Ok(()),
+            },
+        };
+        if let Err(e) = done {
+            tracing::warn!("PAUSE BOTS could not be kept over a restart: {e}");
+        }
     }
 
     /// The hold as `GET /intents`, `GET /state` and the page read it: null while the bots run.
@@ -379,7 +498,7 @@ impl Core {
     }
 
     /// PAUSE BOTS switched on by the desk itself, with its reason (a hold that is already on
-    /// keeps the reason it has).
+    /// keeps the reason it has). The kill switch is a person's: its hold is kept over a restart.
     pub(super) fn ext_pause_because(
         &mut self,
         code: &'static str,
@@ -393,7 +512,7 @@ impl Core {
                 since_ms: now,
             }));
         }
-        self.ext_pause(true, now)
+        self.ext_hold(true, now)
     }
 
     /// `ApiRequest::ExtIntent`: the path of `Ext` (cap, then the desk's own checks), with the
@@ -435,7 +554,7 @@ impl Core {
                 self.ext_pause_why()
             ));
         }
-        if let Some(refusal) = self.spot_refusal(&inner) {
+        if let Some(refusal) = self.request_refusal(&inner) {
             return Err(refusal);
         }
         let exit = matches!(inner.as_ref(), ApiRequest::ChaseExit(_));
@@ -783,12 +902,42 @@ impl Core {
     /// their resting orders; positions and exchange stops stay. A ladder cannot be put back once
     /// its entries are pulled, so the pause ends it (its take-profits keep working).
     pub(super) fn ext_pause(&mut self, paused: bool, now: u64) -> Value {
+        let view = self.ext_hold(paused, now);
+        // a person asked: the hold is there after a restart too, whatever had set it first
+        if paused {
+            self.ext_flags.keep_asked(now);
+        }
+        view
+    }
+
+    /// RESUME BOTS asked for with a token (`POST /api/ext/v1/resume`). A hold somebody asked for, or one the desk set
+    /// at its start, is lifted as before. A hold on which CANCEL ALL or FLATTEN ALL was pressed is not, whoever set it
+    /// and whoever pressed: the kill switch is pressed to stop what trades by itself, and the program that was stopped
+    /// does not start itself again. A person lets it go on, with RESUME BOTS on the desk's page.
+    pub(super) fn ext_resume_by_token(&mut self, now: u64) -> Result<Value, String> {
+        if self.ext_flags.held_by_kill() {
+            let why = self
+                .ext_flags
+                .pause_note()
+                .map(|note| note.text)
+                .unwrap_or_default();
+            return Err(format!(
+                "{PERSON_ONLY}: CANCEL ALL or FLATTEN ALL was pressed while the bots are held, and after it a token does not let them go on. Why the hold is on: {why}"
+            ));
+        }
+        Ok(self.ext_pause(false, now))
+    }
+
+    fn ext_hold(&mut self, paused: bool, now: u64) -> Value {
         let was = self.ext_flags.is_paused();
         self.ext_flags
             .paused
             .store(paused, std::sync::atomic::Ordering::SeqCst);
         if !paused {
             self.ext_flags.set_pause_note(None);
+            self.ext_flags
+                .kill
+                .store(false, std::sync::atomic::Ordering::SeqCst);
         } else if !was && self.ext_flags.pause_note().is_none() {
             // not switched on by the desk itself (`ext_pause_because`): somebody asked for it
             self.ext_flags.set_pause_note(Some(PauseNote {
@@ -796,6 +945,12 @@ impl Core {
                 text: REQUESTED_WORDS.to_string(),
                 since_ms: now,
             }));
+        }
+        if !paused {
+            self.ext_flags.keep(None);
+        }
+        if paused {
+            self.bot_pause_pull(now);
         }
         let pause = self.ext_flags.pause_view();
         let why = pause["text"].as_str().unwrap_or_default().to_string();

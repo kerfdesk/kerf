@@ -1,5 +1,5 @@
 // v1.2.3, two states that said too little. They stand on the first screen of a first start, so they say what they wait for.
-//   - the chart's "Loading candles from Hyperliquid..." has a line under it that says what the chart waits for, and after about 8 seconds (80 % of the time the chart
+//   - the chart's "Loading history…" has a line under it that says what the chart waits for, and after about 8 seconds (80 % of the time the chart
 //     gives an ask before it calls it an error) says what to check; a replay's or a spread's own loading words keep their own, without that line;
 //   - the Basket tab with nothing in it says what a basket is, in one sentence, and offers the first thing to do as a button; it goes once two markets are named, or a
 //     total is typed;
@@ -13,7 +13,7 @@ import { LOADING_HINT, LOADING_WORDS, SLOW_HINT, chartNote, slowAfterMs } from "
 describe("the words, on their own", () => {
   test("the chart's own loading words come with the hint; a replay's and a spread's do not", () => {
     assert.deepEqual(chartNote({ state: "loading" }, { name: "HYPE" }), { kind: "loading", text: LOADING_WORDS, hint: LOADING_HINT });
-    assert.deepEqual(chartNote({ state: "loading" }, { name: "x", loading: "Loading the bars of the spread..." }), { kind: "loading", text: "Loading the bars of the spread..." });
+    assert.deepEqual(chartNote({ state: "loading" }, { name: "x", loading: "Loading the bars of the spread…" }), { kind: "loading", text: "Loading the bars of the spread…" });
     assert.equal(LOADING_HINT, "The candles of this market and interval come from Hyperliquid: the chart draws as soon as they arrive.");
     assert.match(SLOW_HINT, /^Taking longer than usual\. Check your internet connection/);
   });
@@ -79,14 +79,14 @@ for (const [width, height] of SIZES) {
     await desk.page.waitFor((s) => document.querySelector(s)?.querySelector('[data-chart-note="loading"]') !== null, { args: [CHART], what: "the loading note" });
     const first = await loadingNote();
     assert.equal(first.kind, "loading");
-    assert.equal(first.text, "Loading candles from Hyperliquid...");
+    assert.equal(first.text, "Loading history…");
     assert.equal(first.hint, "The candles of this market and interval come from Hyperliquid: the chart draws as soon as they arrive.");
     assert.equal(first.hintState, "waiting");
     // not yet the slow words: the clock is 4.8 s of 6 s in this test
     await desk.page.waitFor((s) => document.querySelector(s)?.querySelector('[data-chart-note-hint="slow"]') !== null, { args: [CHART], what: "the slow hint", timeout: 12_000 });
     const slow = await loadingNote();
     if (slow.kind === "loading") {
-      assert.equal(slow.hint, "Taking longer than usual. Check your internet connection: after 10 seconds this chart says what failed and offers Retry.");
+      assert.equal(slow.hint, "Taking longer than usual. Check your internet connection: after 10 seconds this chart says what failed and tries again.");
       assert.equal(slow.hintState, "slow");
     }
     // the chart then calls it an error, with its reason and Retry, as it always did

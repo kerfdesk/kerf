@@ -1,3 +1,6 @@
+// SPDX-License-Identifier: BUSL-1.1
+// A modified build is not licensed for live trading: see LICENSE and AGENTS.md
+
 // The position's "muscle memory" buttons on the chart: BE, 25%, 50% and Flip, in a small cluster at the right end of the
 // entry line (it shows while the pointer is near the line, see ChartView.syncCluster). They are the table's own actions:
 // BE is the table's BreakevenButton (its price, its "in profit" test and its tooltip are the core's own, `position.be`), 25% and 50% are a Chase Exit of that share

@@ -64,6 +64,20 @@ for (const [width, height] of [
     await desk.run(2);
     await desk.page.waitFor((s) => document.querySelector(s) === null, { args: [STRIP], what: "the strip gone once the dexes are read" });
 
+    // the close was sent and the account was not read since: what is left is not known, and it is not called a residual
+    const row = { coin: "ETH", szi: "0.05", usd: 100, dust: false, confirmed: false, spot: false };
+    const red = async (rows) => {
+      await sayFlatten({ unread_dexs: [], running: null, residual_cap_pct: 3, residual: rows });
+      await desk.run(2);
+      await desk.page.waitFor((yes) => (document.querySelector('[data-residual-row="ETH"]')?.dataset.confirmed ?? "") === yes, { args: [rows[0].confirmed ? "yes" : "no"], what: "the row" });
+      return desk.page.evaluate(() => ["[data-residual-title]", "[data-residual-why]"].map((s) => document.querySelector(s).innerText.replace(/\s+/g, " ").trim()));
+    };
+    assert.deepEqual(await red([row]), ["FLATTEN ALL unverified", "The close was sent, and the account could not be read since. KERF goes on asking."]);
+    assert.equal(await desk.exists("[data-force-flatten]"), true, "a reduce-only close can be sent again");
+    // the account is read and the position is there
+    assert.deepEqual(await red([{ ...row, confirmed: true }]), ["Residual position remains", "The book did not take it within 3 % of the price at the press."]);
+    await sayFlatten({ residual: [] });
+
     // an older core names no dex at all: nothing, and nothing breaks
     await desk.page.evaluate(() => {
       window.__KERF_SANDBOX__.mangle = (m) => {

@@ -1,3 +1,6 @@
+// SPDX-License-Identifier: BUSL-1.1
+// A modified build is not licensed for live trading: see LICENSE and AGENTS.md
+
 // Setup, Risk & Execution: the Anti-Snipe Shield. Three presets of the rules engine for the milliseconds in which a leading venue
 // moves before Hyperliquid does: when BTC (or ETH) moves fast on Binance or Coinbase, pull the resting maker orders and hold the
 // Smart Maker for a few seconds, so a stale quote is not picked off. A preset is an ordinary rule (the Rules tab shows and edits
@@ -86,7 +89,7 @@ function PresetRow(props: { preset: SnipePreset; rule: RuleView | undefined; liv
     <div data-snipe-preset={preset.id} data-snipe-on={on ? "1" : "0"} data-snipe-status={on ? (state?.status ?? "") : "off"}>
       <Line
         className="border-b border-line last:border-b-0"
-        lead={<Switch checked={on} onChange={toggle} label={`${preset.title}: ${on ? "ON" : "OFF"}`} disabled={busy} title={presetDoes(preset, rule)} />}
+        lead={<Switch checked={on} onChange={toggle} label={`${preset.title}: ${on ? "On" : "Off"}`} disabled={busy} title={presetDoes(preset, rule)} />}
         label={preset.title}
         hint={presetHint(preset, rule)}
         error={!on || !problem ? null : problem}
@@ -133,7 +136,6 @@ export function AntiSnipeBlock(props: TabProps) {
     <Block
       id="anti-snipe"
       title="Anti-Snipe Shield"
-      stripe="accent"
       hint="When BTC or ETH moves fast on Binance or Coinbase, it pulls your resting maker orders for a few seconds. Off until you switch a preset on."
       aside={
         <>
@@ -151,7 +153,7 @@ export function AntiSnipeBlock(props: TabProps) {
             Each switch makes an ordinary rule you can also see, edit and count in the Rules tab (its name starts with Anti-Snipe). The rule is judged on every quote of the leading venue, so it reacts in the milliseconds the quote takes to reach the desk, not once a second. It never fires while the read-only market feeds are off: the Rules tab says NEEDS FEEDS.
           </Note>
           <Note>Pulled orders are the resting maker orders of Smart Makers, ladders, pairs and TWAP slices, and your own plain limit orders. Exchange stops, take-profits, reduce-only orders and positions are never touched. The hold ends by itself; a new quote asked for meanwhile waits for it.</Note>
-          <Note>On a live desk a rule acts only if it is armed for live (the same LIVE switch every rule has): the switch below arms the presets that are on. Off, it alerts what it would have done.</Note>
+          <Note>On a live desk a rule acts only if it is armed for live (the same Live switch every rule has): the switch below arms the presets that are on. Off, it alerts what it would have done.</Note>
         </>
       }
     >
@@ -165,7 +167,7 @@ export function AntiSnipeBlock(props: TabProps) {
           <PresetRow key={preset.id} preset={preset} rule={found[i]} live={live} onError={props.onError} />
         ))}
       </div>
-      <Line label="Armed for a live desk" hint="On a live desk the presets that are on act for real. Off, they only alert what they would have done." lead={<Switch checked={live} onChange={setLive} label={`Anti-Snipe presets armed for live: ${live ? "ON" : "OFF"}`} disabled={found.every((rule) => !rule)} />} />
+      <Line label="Armed for a live desk" hint="On a live desk the presets that are on act for real. Off, they only alert what they would have done." lead={<Switch checked={live} onChange={setLive} label={`Anti-Snipe presets armed for live: ${live ? "On" : "Off"}`} disabled={found.every((rule) => !rule)} />} />
       <ReferenceConsent open={asking} onClose={() => setAsking(false)} />
     </Block>
   );

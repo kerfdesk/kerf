@@ -1,3 +1,6 @@
+// SPDX-License-Identifier: BUSL-1.1
+// A modified build is not licensed for live trading: see LICENSE and AGENTS.md
+
 //! v1.2.3 tests of the market data recording as a setting: the config section, the core taking a
 //! new size while it records (and again after the desk went off screen and came back), and the
 //! answers the routes give for a desk that does not record.

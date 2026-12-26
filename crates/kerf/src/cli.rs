@@ -1,3 +1,6 @@
+// SPDX-License-Identifier: BUSL-1.1
+// A modified build is not licensed for live trading: see LICENSE and AGENTS.md
+
 //! Command-line tools that do not need the web UI: market scan, signing self-test, benchmarks
 //! and the onboarding steps (agent wallet, approvals).
 
@@ -36,7 +39,7 @@ fn percentile(sorted: &[u64], p: f64) -> u64 {
 /// A request to Hyperliquid that failed, with what to do next. The transport's own text ("http
 /// error: error sending request for url ...") does not tell a person whether to check the line,
 /// to wait or to look for a newer build.
-fn api_failure(network: Network, what: &str, error: &hl_core::Error) -> anyhow::Error {
+pub(crate) fn api_failure(network: Network, what: &str, error: &hl_core::Error) -> anyhow::Error {
     let advice = match error {
         hl_core::Error::Http(_) => format!("Check the internet connection (a VPN, a firewall, a proxy) and that {} can be reached, then run the command again.", network.api_url()),
         hl_core::Error::RateLimited => "Wait a minute, then run the command again.".to_string(),
@@ -47,7 +50,7 @@ fn api_failure(network: Network, what: &str, error: &hl_core::Error) -> anyhow::
     anyhow!("{what} failed on {network}: {error}. {advice}")
 }
 
-fn client_for(network: Network) -> Result<HlClient> {
+pub(crate) fn client_for(network: Network) -> Result<HlClient> {
     HlClient::new(network)
         .map_err(|error| api_failure(network, "setting up the connection", &error))
 }
@@ -417,6 +420,7 @@ pub async fn doctor(cfg: &Config, network: Network) -> Result<()> {
                     a: perp.asset_id,
                     o: 1,
                 }],
+                fast: false,
             },
         ),
         (
@@ -463,6 +467,7 @@ pub async fn doctor(cfg: &Config, network: Network) -> Result<()> {
                         o,
                     })
                     .collect(),
+                fast: false,
             },
         ),
         (
@@ -506,6 +511,7 @@ pub async fn doctor(cfg: &Config, network: Network) -> Result<()> {
                     asset: perp.asset_id,
                     cloid: hl_engines::make_cloid(7, hl_engines::bracket::LEG_SL, 1).to_hex(),
                 }],
+                fast: false,
             },
         ),
         (
@@ -1108,7 +1114,7 @@ pub async fn approve_agent(cfg: &Config, network: Network, yes_mainnet: bool) ->
     let client = client_for(network)?;
     let payload = ApproveAgent {
         agent_address: agent.address(),
-        agent_name: Some("kerf".into()),
+        agent_name: Some(cfg.agent_name(hl_core::now_ms())),
         nonce: client.next_nonce(&main.address()),
     }
     .payload(network, DEFAULT_SIGNATURE_CHAIN_ID);

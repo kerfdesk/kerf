@@ -67,14 +67,14 @@ const statuses = (wizard) => wizard.steps.map((step) => step.status);
 
 test("a step has one status, from the words Ready, Action needed, Locked and Checking; the steps are numbered and named as the brief says", () => {
   assert.deepEqual(STEP_IDS, ["wallet", "agent", "live"]);
-  assert.deepEqual(STEP_TITLES, { wallet: "Wallet", agent: "Trade-Only Agent", live: "Go Live" });
+  assert.deepEqual(STEP_TITLES, { wallet: "Wallet", agent: "Trade-only agent", live: "Go live" });
   assert.deepEqual(STATUS_WORDS, { ready: "Ready", action: "Action needed", locked: "Locked", checking: "Checking" });
   assert.deepEqual(STATUS_GLYPH, { ready: "✓", action: "●", locked: "○", checking: "…" });
   // the cards carry the control the search scrolls to, and the index knows each of them
   assert.deepEqual(STEP_CONTROL, { wallet: "connect-wallet", agent: "agent", live: "mode" });
   for (const id of Object.values(STEP_CONTROL)) assert.equal(controlById(id)?.tab, "account", id);
   const wizard = wizardOf(facts());
-  assert.deepEqual(wizard.steps.map((step) => [step.n, step.id, step.title]), [[1, "wallet", "Wallet"], [2, "agent", "Trade-Only Agent"], [3, "live", "Go Live"]]);
+  assert.deepEqual(wizard.steps.map((step) => [step.n, step.id, step.title]), [[1, "wallet", "Wallet"], [2, "agent", "Trade-only agent"], [3, "live", "Go live"]]);
 });
 
 // every state the brief names, with what the tab must say about it
@@ -384,17 +384,17 @@ test("the facts of a hello, and of the answer of a route that is newer than it",
 });
 
 test("the words of the main button follow the action, the network and where the wallet is", () => {
-  assert.equal(mainLabel("connect", { network: "mainnet" }, "extension"), "Connect Browser Wallet (1-Click)");
-  assert.equal(mainLabel("connect", { network: "mainnet" }, "native"), "Connect Wallet in Your Browser");
-  assert.equal(mainLabel("connect", { network: "mainnet" }, "none"), "Use This Account");
+  assert.equal(mainLabel("connect", { network: "mainnet" }, "extension"), "Connect browser wallet (1-Click)");
+  assert.equal(mainLabel("connect", { network: "mainnet" }, "native"), "Connect wallet in Your Browser");
+  assert.equal(mainLabel("connect", { network: "mainnet" }, "none"), "Use this account");
   assert.equal(mainLabel("approve", { network: "mainnet" }, "extension"), "Approve in Wallet (1-Click)");
   assert.equal(mainLabel("approve", { network: "mainnet" }, "native"), "Approve in Wallet (1-Click)");
   assert.equal(mainLabel("approve", { network: "mainnet" }, "none"), "Open Setup in Your Browser");
-  assert.equal(mainLabel("unlock", { network: "mainnet" }, "none"), "Unlock & Go Live on Mainnet");
-  assert.equal(mainLabel("go-live", { network: "mainnet" }, "none"), "Go Live on MAINNET");
-  assert.equal(mainLabel("go-live", { network: "testnet" }, "none"), "Go Live on TESTNET");
-  assert.equal(mainLabel("lock", { network: "mainnet" }, "none"), "Lock to PAPER");
-  assert.equal(mainLabel("back-to-paper", { network: "testnet" }, "none"), "Back to PAPER");
+  assert.equal(mainLabel("unlock", { network: "mainnet" }, "none"), "Unlock & go live on mainnet");
+  assert.equal(mainLabel("go-live", { network: "mainnet" }, "none"), "Go live on mainnet");
+  assert.equal(mainLabel("go-live", { network: "testnet" }, "none"), "Go live on testnet");
+  assert.equal(mainLabel("lock", { network: "mainnet" }, "none"), "Lock to Paper");
+  assert.equal(mainLabel("back-to-paper", { network: "testnet" }, "none"), "Back to Paper");
   assert.match(mainLabel("wait", { network: "mainnet" }, "none"), /^Checking with Hyperliquid/);
   assert.equal(roleText({ kind: "master" }), "Master account");
   assert.equal(roleText({ kind: "sub", master: "0xabcdefabcdefabcdefabcdefabcdefabcdefabcd" }), "Sub-account of 0xabcd...abcd");
@@ -412,15 +412,15 @@ test("the top bar's LIVE: the switch when nothing stands in the way, the unlock 
   assert.equal(liveSwitchClick(facts({ account: null, role: { kind: "unknown" }, blockers: ["account address is not set"] })), "setup");
   assert.equal(liveSwitchClick(facts({ allowMainnetLive: true, blockers: [NEWER] })), "setup");
   // the tooltip says what a click does: no dead end, no file to edit
-  assert.match(liveSwitchTitle(facts()), /^Mainnet LIVE is locked on this desk\. Click to unlock it: the last check of the Connect Wallet window, two ticks and the word LIVE/);
+  assert.match(liveSwitchTitle(facts()), /^Mainnet Live is locked on this desk\. Click to unlock it: the last check of the Connect wallet window, two ticks and the word LIVE/);
   assert.doesNotMatch(liveSwitchTitle(facts()), /kerf\.toml|restart the desk|allow_mainnet_live = true/);
-  assert.match(liveSwitchTitle(facts({ allowMainnetLive: true, blockers: [] })), /^Switch to LIVE: real orders, signed by your agent wallet \(asks first\)/);
+  assert.match(liveSwitchTitle(facts({ allowMainnetLive: true, blockers: [] })), /^Switch to Live: real orders, signed by your agent wallet \(asks first\)/);
   const noKey = liveSwitchTitle(facts({ agent: null, agentApproved: null, blockers: [NO_KEY, LOCK] }));
   assert.match(noKey, /^Not available yet: /);
   assert.match(noKey, /Click to approve the trading agent\.$/);
   assert.match(liveSwitchTitle(facts({ account: null, role: { kind: "unknown" }, blockers: [] })), /Click to connect your wallet\.$/);
   // what is left for Setup keeps its words
-  assert.match(liveSwitchTitle(facts({ allowMainnetLive: true, blockers: [NEWER] })), /Click to open Setup, step 3 \(Go Live\)\.$/);
+  assert.match(liveSwitchTitle(facts({ allowMainnetLive: true, blockers: [NEWER] })), /Click to open Setup, step 3 \(Go live\)\.$/);
 });
 
 test("the top bar's LIVE has one door: the wizard while the wallet or the trading agent is missing, the unlock dialog when only the lock is left, the plain switch, Setup for the rest", () => {
@@ -558,7 +558,7 @@ test("the first start: Setup opens by itself once, on a desk with no account tha
 });
 
 test("a step's badge says its own word: a wallet is Connected, an agent Verified, a finished Go Live is LIVE", () => {
-  assert.deepEqual(["wallet", "agent", "live"].map((id) => statusWord(id, "ready")), ["Connected", "Verified", "LIVE"]);
+  assert.deepEqual(["wallet", "agent", "live"].map((id) => statusWord(id, "ready")), ["Connected", "Verified", "Live"]);
   assert.deepEqual(["wallet", "agent", "live"].map((id) => statusWord(id, "action")), ["Action needed", "Action needed", "Not live"]);
   for (const id of ["wallet", "agent", "live"]) {
     assert.equal(statusWord(id, "locked"), "Locked");
@@ -591,6 +591,7 @@ test("a failure is one plain problem with the fix named: the core's 5 s timeout,
   assert.deepEqual([timeout.kind, timeout.title, timeout.retry, timeout.detail], ["timeout", "Hyperliquid did not answer in 5 seconds", true, null]);
   assert.match(timeout.fix, /Check your internet connection, then press Retry/);
   assert.equal(humanProblem("Hyperliquid did not answer for 0xeeee: timed out").title, "Hyperliquid did not answer in time");
+  assert.notEqual(humanProblem("exchange rejected the request: Must sign with another key.").kind, "rejected", "Hyperliquid said no, nobody closed a prompt");
   const rejected = humanProblem("The request was declined in the wallet, so nothing was signed.\nUser rejected the request.");
   assert.deepEqual([rejected.kind, rejected.title], ["rejected", "The wallet prompt was closed"]);
   assert.match(rejected.fix, /Nothing was signed/);

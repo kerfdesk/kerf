@@ -61,8 +61,8 @@
   },
   {
     "name": "text that is not ASCII is kept as it is",
-    "input": "ошибка — 512.40 USDC · 31 877,19",
-    "output": "ошибка — # USDC · 31 #"
+    "input": "\u043e\u0448\u0438\u0431\u043a\u0430 — 512.40 USDC · 31 877,19",
+    "output": "\u043e\u0448\u0438\u0431\u043a\u0430 — # USDC · 31 #"
   },
   {
     "name": "a stack frame of the minified bundle keeps its file, line and column, and the local desk its port",

@@ -1,3 +1,6 @@
+// SPDX-License-Identifier: BUSL-1.1
+// A modified build is not licensed for live trading: see LICENSE and AGENTS.md
+
 // Trading on the candle chart, the parts that need no DOM: which order a Shift+Click places (the side
 // and the type by where the price is against the last price, the refusals of the chart menu's orders),
 // the four readings on the plate of a level that is dragged (price, size, distance, what it would
@@ -6,6 +9,7 @@
 
 import { menuItems, type MenuInput } from "./chartMenu.ts";
 import { distanceBps, triggerPnl, type GridInfo, type LevelMove } from "./chart.ts";
+import { feeBpsNoRebate } from "./cost.ts";
 import { fmtFixed, fmtPct, fmtSignedBps, fmtSignedUsd, fmtSizeUsd, pnlSign } from "./format.ts";
 import type { FeeTier, Hello, Market } from "./types.ts";
 import { createCell } from "./prefs.ts";
@@ -43,6 +47,10 @@ export interface ShiftContext {
   oneClick: boolean;
   /** the size of the Smart Maker form, USD (0: none) */
   sizeUsd: number;
+  /** the form sizes by risk: what it says of the size ("max risk $100"). The dollars are the core's to say, for the price of the click (`sizeUsd` is then the risk). */
+  risk?: string | null;
+  /** the form's stop-loss, for a size by risk */
+  stopPx?: number | null;
   /** why the market's data cannot be trusted now */
   stale?: string;
   /** a Bar Replay is on the chart: only its own paper orders go there */
@@ -52,9 +60,11 @@ export interface ShiftContext {
   /** this is a pop-out window, and whether the desk page's Smart Maker form has reached it */
   popout: boolean;
   formReady: boolean;
+  /** Reduce only is on in that form (never on a spot pair): a limit order from the chart is reduce-only too, a stop entry only opens */
+  reduceOnly?: boolean;
 }
 
-export type ShiftPlan = { ok: true; side: ShiftSide; type: "limit" | "stop"; usd: number; send: boolean; text: string } | { ok: false; reason: string };
+export type ShiftPlan = { ok: true; side: ShiftSide; type: "limit" | "stop"; /** null: a size by risk, asked of the core when the order is sent */ usd: number | null; send: boolean; text: string } | { ok: false; reason: string };
 
 /**
  * The order a click places, or why it does not. The refusals are those of the execution hotkeys (no size,
@@ -62,7 +72,7 @@ export type ShiftPlan = { ok: true; side: ShiftSide; type: "limit" | "stop"; usd
  * book, under the minimum). With 1-click unlocked the order is sent; without it, the order form opens with the price.
  */
 export function shiftPlan(input: ShiftContext): ShiftPlan {
-  if (input.replay) return { ok: false, reason: "a Bar Replay trades with its own paper account: use its right-click menu, not the desk's orders" };
+  if (input.replay) return { ok: false, reason: "a Replay trades with its own paper account: use its right-click menu, not the desk's orders" };
   if (input.spread) return { ok: false, reason: "a spread has no price to trade" };
   const side = shiftSide(input.px, input.last, input.stop);
   if (!side) return { ok: false, reason: "this price is the last price: click below it to buy or above it to sell (Shift+Alt: the other way round)" };
@@ -70,16 +80,43 @@ export function shiftPlan(input: ShiftContext): ShiftPlan {
   if (input.popout && !input.formReady) return { ok: false, reason: "the Smart Maker form of the desk page has not reached this window: keep the desk page open" };
   if (!(input.sizeUsd > 0)) return { ok: false, reason: "no size in the Smart Maker form" };
   const sideText = side === "buy" ? "BUY" : "SELL";
+  const risk = input.risk ?? null;
+  // a size by risk is the distance to the stop-loss: on the wrong side of this price there is none
+  if (risk !== null && input.stopPx != null && (side === "buy" ? input.stopPx >= input.px : input.stopPx <= input.px))
+    return { ok: false, reason: `the size is by risk, and the form's stop-loss is ${side === "buy" ? "above" : "below"} this price` };
+  const usd = risk === null ? input.sizeUsd : null;
+  const sizeWords = risk ?? fmtSizeUsd(input.sizeUsd);
   if (input.stop) {
     if (input.popout && !input.oneClick) return { ok: false, reason: "the breakout entry form is on the desk page" };
+    if (input.oneClick && input.reduceOnly) return { ok: false, reason: "Reduce only is on in the order entry, and a stop entry opens a position" };
     const type = "stop" as const;
-    return { ok: true, side, type, usd: input.sizeUsd, send: input.oneClick, text: `${sideText} STOP ${fmtSizeUsd(input.sizeUsd)} @ ${input.pxText}` };
+    return { ok: true, side, type, usd, send: input.oneClick, text: `${sideText} STOP ${sizeWords} @ ${input.pxText}` };
   }
   if (!input.oneClick && input.popout) return { ok: false, reason: "the order forms are on the desk page: unlock 1-click to place an order from this window" };
-  const menu: MenuInput = { px: input.px, pxText: input.pxText, last: input.last, bestBid: input.bestBid, bestAsk: input.bestAsk, oneClick: input.oneClick, quickUsd: input.sizeUsd, stale: input.stale };
+  const menu: MenuInput = { px: input.px, pxText: input.pxText, last: input.last, bestBid: input.bestBid, bestAsk: input.bestAsk, oneClick: input.oneClick, quickUsd: usd ?? Infinity, stale: input.stale };
   const item = menuItems(menu).find((candidate) => candidate.action === side);
   if (item && !item.enabled) return { ok: false, reason: item.why ?? "the order is not available" };
-  return { ok: true, side, type: "limit", usd: input.sizeUsd, send: input.oneClick, text: `${sideText} ${fmtSizeUsd(input.sizeUsd)} @ ${input.pxText}` };
+  return { ok: true, side, type: "limit", usd, send: input.oneClick, text: `${sideText} ${sizeWords} @ ${input.pxText}${input.oneClick && input.reduceOnly ? " reduce-only" : ""}` };
+}
+
+/** What the line at the pointer said of the order a Shift+Click places. */
+export interface ShiftLine {
+  px: number;
+  ok: boolean;
+  side: ShiftSide;
+  stop: boolean;
+}
+
+/**
+ * Whether a click would place another order than the line at the pointer names: the price went through the pointer, or the scale moved under it, since the
+ * line was drawn (the pointer rests, the market does not). Another price, the other side, a limit for a stop entry, or an order where the line said "refused".
+ * A line that says "refused" for a click that is refused too is the same answer. The size is not compared: a form sized in coins is worth other dollars at
+ * every tick, and the order is the same one.
+ */
+export function shiftLineMoved(shown: ShiftLine, px: number, now: Omit<ShiftLine, "px"> | null): boolean {
+  if (!now) return true;
+  if (!shown.ok && !now.ok) return false;
+  return shown.ok !== now.ok || shown.px !== px || shown.side !== now.side || shown.stop !== now.stop;
 }
 
 // ---- the plate of a level being dragged ----
@@ -128,11 +165,12 @@ export function movedBps(from: number, to: number): number {
 }
 
 /**
- * What a resting limit order pays when it fills at `px`: the maker rate and the builder fee on its whole notional (a rebate is not
- * counted on, as for a take-profit). The fee of the entry of a position it closes is paid already and is not in it.
+ * What a resting limit order pays when it fills at `px`: the maker rate on its whole notional (a rebate is not counted on, as for
+ * a take-profit). A limit placed from the chart is a manual order: no KERF fee (the builder rule, src/cost.ts). The fee of the
+ * entry of a position it closes is paid already and is not in it.
  */
 export function limitFeeUsd(px: number, sz: number, fees: ExitFees): number {
-  return (Math.abs(sz) * px * Math.max(Math.max(fees.makerBps, 0) + Math.max(fees.builderBps, 0), 0)) / 10_000;
+  return (Math.abs(sz) * px * feeBpsNoRebate("limit", fees)) / 10_000;
 }
 
 /**
@@ -205,7 +243,11 @@ export interface PlateFormat {
   fees?: ExitFees | null;
 }
 
-/** What closing a position costs, in basis points of the notional: the rates the plate takes the exit's fee from. */
+/**
+ * The rates of a market, in basis points of the notional: what the plate takes an exit's fee from. `builderBps` is KERF's rate on
+ * the market; an exit does not pay it (a stop, a take-profit and a manual limit carry no builder code), an algorithm's post-only
+ * entry does.
+ */
 export interface ExitFees {
   takerBps: number;
   makerBps: number;
@@ -231,11 +273,11 @@ export function exitFeesOf(market: Pick<Market, "taker_bps" | "maker_bps" | "bui
 /**
  * What a stop or a take-profit that fires at `px` pays to close `szi` coins, in dollars: a stop is a trigger market order and
  * pays the taker rate, a take-profit is a limit order and pays the maker rate (never less than nothing: a rebate is not counted
- * on), and both pay the builder fee. The fee of the entry is paid already and is not in it.
+ * on). Neither pays KERF's fee: a trigger order carries no builder code (the builder rule, src/cost.ts). The fee of the entry is
+ * paid already and is not in it.
  */
 export function exitFeeUsd(kind: "sl" | "tp", px: number, szi: number, fees: ExitFees): number {
-  const rate = (kind === "sl" ? fees.takerBps : Math.max(fees.makerBps, 0)) + Math.max(fees.builderBps, 0);
-  return (Math.abs(szi) * px * Math.max(rate, 0)) / 10_000;
+  return (Math.abs(szi) * px * feeBpsNoRebate(kind === "sl" ? "taker" : "limit", fees)) / 10_000;
 }
 
 /** The P&L a stop or take-profit at `px` would realize against the position's `entry`, the exit's fee taken off. */

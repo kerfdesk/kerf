@@ -1,3 +1,6 @@
+// SPDX-License-Identifier: BUSL-1.1
+// A modified build is not licensed for live trading: see LICENSE and AGENTS.md
+
 use super::*;
 
 const T0: u64 = 1_800_000_000_000; // a moment well inside a UTC day
@@ -202,8 +205,23 @@ fn an_entry_much_larger_than_the_trade_that_just_lost_is_held_back() {
     assert!(view.revenge.active);
     assert_eq!(view.revenge.max_entry_usd, Some(600.0));
     assert!(view.lock.is_none(), "a size limit is not a lock");
-    // a size the caller cannot name is not guessed at
-    assert_eq!(tilt.check_entry(None, T0 + 2_000), Verdict::Allow);
+    // an entry nobody can tell the worth of (no price of the market yet) is not within a size limit
+    let blocked = tilt.view(T0 + 2_000).blocked;
+    assert!(tilt.would_refuse(None, T0 + 2_000) && tilt.would_refuse(Some(601.0), T0 + 2_000));
+    assert!(!tilt.would_refuse(Some(600.0), T0 + 2_000));
+    assert_eq!(
+        tilt.view(T0 + 2_000).blocked,
+        blocked,
+        "asking counts nothing"
+    );
+    let refused = match tilt.check_entry(None, T0 + 2_000) {
+        Verdict::Refuse(message) => message,
+        other => panic!("{other:?}"),
+    };
+    assert!(
+        refused.contains("cannot be told") && refused.contains("$600.00"),
+        "{refused}"
+    );
     // after the window the limit is gone
     assert_eq!(
         tilt.check_entry(Some(9_000.0), T0 + 1_001 + 30 * MIN),
@@ -535,6 +553,9 @@ fn fuzz_tilt_guard_keeps_its_word() {
                         revenge_window_min: 1 + (next() % 120) as u32,
                         cooldown_min: 1 + (next() % 120) as u32,
                         day_start_utc_hour: (next() % 24) as u8,
+                        max_trades_day: (next() % 2 == 0).then_some(1 + (next() % 30) as u32),
+                        close_at_utc_min: (next() % 2 == 0).then_some((next() % 1_440) as u32),
+                        close_positions: next() % 2 == 0,
                     };
                     let _ = tilt.set_config(config, now);
                 }
@@ -597,5 +618,161 @@ fn fuzz_tilt_guard_keeps_its_word() {
             let _: TiltState =
                 serde_json::from_str(&serde_json::to_string(tilt.state()).unwrap()).unwrap();
         }
+    }
+}
+
+#[test]
+fn the_last_trade_of_the_day_locks_new_ones_until_the_day_ends() {
+    let config = TiltConfig {
+        max_trades_day: Some(2),
+        ..hard()
+    };
+    let mut tilt = Tilt::new(config.clone(), TiltState::default());
+    tilt.on_tick(T0, None);
+    round_trip(&mut tilt, "ETH", 1.0, 3_000.0, 5.0, T0);
+    assert_eq!(tilt.check_entry(Some(100.0), T0 + 5), Verdict::Allow);
+    // the second one counts when it opens, not when it closes; adding to it is not a third
+    let events = tilt.on_fill(
+        &fill("BTC", true, 0.1, 90_000.0, 0.0, 0.01, T0 + 10),
+        T0 + 10,
+    );
+    assert!(
+        matches!(&events[..], [TiltEvent::Locked(l)] if l.kind == LockKind::TradeCount
+        && l.reason == "2 trades opened today, the limit is 2"),
+        "{events:?}"
+    );
+    tilt.on_fill(
+        &fill("BTC", true, 0.1, 90_000.0, 0.0, 0.01, T0 + 11),
+        T0 + 11,
+    );
+    let view = tilt.view(T0 + 12);
+    assert_eq!((view.day.opened, view.day.max_trades), (2, Some(2)));
+    assert!(matches!(
+        tilt.check_entry(Some(100.0), T0 + 12),
+        Verdict::Refuse(_)
+    ));
+    // held by a hard lock: not raised, not taken off
+    for max in [None, Some(3)] {
+        let next = TiltConfig {
+            max_trades_day: max,
+            ..config.clone()
+        };
+        assert!(tilt
+            .set_config(next, T0 + 13)
+            .unwrap_err()
+            .contains("the limit of trades a day"));
+    }
+    let next_day = view.day.ends_ms;
+    let events = tilt.on_tick(next_day, None);
+    assert!(events.contains(&TiltEvent::Unlocked(LockKind::TradeCount)));
+    assert_eq!(tilt.check_entry(Some(100.0), next_day), Verdict::Allow);
+    // a turn to the other side is a trade closed and another opened
+    tilt.on_fill(
+        &fill("BTC", false, 0.5, 90_000.0, 1.0, 0.01, next_day),
+        next_day,
+    );
+    assert_eq!(tilt.view(next_day).day.opened, 1);
+}
+
+#[test]
+fn the_closing_time_comes_once_a_day_and_keeps_new_entries_out_until_it_ends() {
+    let day = T0 / DAY_MS * DAY_MS;
+    let at = day + 21 * HOUR_MS + 30 * MIN;
+    let config = TiltConfig {
+        close_at_utc_min: Some(21 * 60 + 30),
+        ..hard()
+    };
+    let run = |from: u64| {
+        let mut tilt = Tilt::new(TiltConfig::default(), TiltState::default());
+        tilt.on_tick(from, None);
+        tilt.set_config(config.clone(), from).unwrap();
+        tilt
+    };
+    let mut tilt = run(day + HOUR_MS);
+    assert_eq!(tilt.view(at - 1).day.closes_ms, Some(at));
+    assert!(tilt.on_tick(at - 1, None).is_empty());
+    // a fill at that moment closes nothing: the next tick does
+    assert!(tilt
+        .on_fill(&fill("ETH", true, 1.0, 3_000.0, 0.0, 0.0, at), at)
+        .is_empty());
+    let events = tilt.on_tick(at, None);
+    assert!(
+        matches!(&events[..], [TiltEvent::ClosingTime { positions: true, late: false }, TiltEvent::Locked(l)]
+        if l.kind == LockKind::ClosingTime && l.until_ms == day + DAY_MS),
+        "{events:?}"
+    );
+    assert!(tilt.on_tick(at + 100, None).is_empty(), "once a day");
+    assert!(matches!(
+        tilt.check_entry(Some(10.0), at + 200),
+        Verdict::Refuse(_)
+    ));
+    let later = TiltConfig {
+        close_at_utc_min: Some(22 * 60),
+        ..config.clone()
+    };
+    assert!(tilt
+        .set_config(later, at + 300)
+        .unwrap_err()
+        .contains("the closing time"));
+    // a restart does not close a second time
+    let mut again = Tilt::new(config.clone(), tilt.state().clone());
+    assert!(again.on_tick(at + 400, None).is_empty());
+    assert_eq!(
+        tilt.on_tick(day + DAY_MS, None),
+        [
+            TiltEvent::DayRolled,
+            TiltEvent::Unlocked(LockKind::ClosingTime)
+        ]
+    );
+    assert_eq!(tilt.check_entry(Some(10.0), day + DAY_MS), Verdict::Allow);
+
+    // set after its moment: it counts from the next day
+    let mut tilt = run(at + HOUR_MS);
+    assert!(tilt.on_tick(at + HOUR_MS + 1, None).is_empty());
+    assert_eq!(
+        tilt.check_entry(Some(10.0), at + HOUR_MS + 2),
+        Verdict::Allow
+    );
+    // the desk was off at that moment: nothing is closed an hour later, new entries stay out
+    let mut tilt = run(day + HOUR_MS);
+    let events = tilt.on_tick(at + HOUR_MS, None);
+    assert!(
+        matches!(
+            events[..],
+            [
+                TiltEvent::ClosingTime { late: true, .. },
+                TiltEvent::Locked(_)
+            ]
+        ),
+        "{events:?}"
+    );
+}
+
+#[test]
+fn the_new_limits_are_checked() {
+    for (config, words) in [
+        (
+            TiltConfig {
+                max_trades_day: Some(0),
+                ..hard()
+            },
+            "trades a day",
+        ),
+        (
+            TiltConfig {
+                close_at_utc_min: Some(1_440),
+                ..hard()
+            },
+            "closing time",
+        ),
+        (
+            TiltConfig {
+                close_at_utc_min: Some(0),
+                ..hard()
+            },
+            "the moment the day starts",
+        ),
+    ] {
+        assert!(config.checked().unwrap_err().contains(words));
     }
 }

@@ -1,3 +1,6 @@
+// SPDX-License-Identifier: BUSL-1.1
+// A modified build is not licensed for live trading: see LICENSE and AGENTS.md
+
 //! Spot (HIP-1) on the desk: discovery, the spot wallet, the gate every spot order passes, and
 //! Spot-Perp Cash & Carry (radar rows, preview, the checks before a start, the funding average).
 
@@ -233,9 +236,9 @@ impl Core {
             ApiRequest::TwapStart(p) | ApiRequest::TwapPreview(p) => {
                 (spot(&p.coin), "a Passive TWAP")
             }
-            ApiRequest::PositionStop { coin, .. } | ApiRequest::BreakevenStop { coin } => {
-                (spot(coin), "an exchange stop")
-            }
+            ApiRequest::PositionStop { coin, .. }
+            | ApiRequest::PositionStopCover { coin, .. }
+            | ApiRequest::BreakevenStop { coin } => (spot(coin), "an exchange stop"),
             ApiRequest::Protect { coin, cfg: Some(_) } => (spot(coin), "a stop protector"),
             // no oracle, no deployer and no position to protect on spot
             ApiRequest::GuardWatch { coin, on: true }
@@ -755,7 +758,8 @@ impl Core {
             spot_maker_fee: spot_market.fees.maker,
             perp_taker_fee: perp_market.fees.taker,
             perp_maker_fee: perp_market.fees.maker,
-            builder_fee: self.fee_stamp(perp).rate(),
+            // the legs of a pair carry no KERF fee
+            builder_fee: self.free_stamp(perp).rate(),
         })
     }
 
@@ -1441,6 +1445,8 @@ mod tests {
             cloid: None,
             closed_pnl: None,
             start_position: None,
+            dir: None,
+            hash: None,
         };
         core.route_user_fill(fill);
         let sell = |core: &mut Core| {
@@ -1537,6 +1543,8 @@ mod tests {
             cloid: None,
             closed_pnl: None,
             start_position: None,
+            dir: None,
+            hash: None,
         };
         let converted = convert_fill(fill.clone(), "SOAK0");
         assert_eq!(
@@ -1575,6 +1583,10 @@ mod tests {
             split: false,
             zero_overfill: false,
             toxicity: None,
+            urgency: None,
+            join_best: false,
+            from_bot: false,
+            limit_px: None,
         };
         let refused = |request: ApiRequest| core.spot_refusal(&request);
         assert!(refused(ApiRequest::SetLeverage {
@@ -2282,6 +2294,8 @@ mod tests {
             fills,
             [(true, 5.0, owner.as_str()), (false, 4.99, owner.as_str())]
         );
+        let tools: Vec<&str> = data.fills.iter().map(|f| f.fill.tool.as_str()).collect();
+        assert_eq!(tools, ["carry", "carry"], "the tool beside the number");
         assert_eq!(data.tasks.len(), 1, "{:?}", data.tasks);
         assert_eq!(
             (data.tasks[0].id, data.tasks[0].kind),

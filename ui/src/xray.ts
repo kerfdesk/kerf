@@ -1,3 +1,6 @@
+// SPDX-License-Identifier: BUSL-1.1
+// A modified build is not licensed for live trading: see LICENSE and AGENTS.md
+
 // X-Ray: what the tape, the wallets list, Mirror / Fade and the liquidation zones need that is not
 // drawing. The row filters, the address check of the watch form, the Smart Maker an order of the
 // tape turns into (its side, its size from a dollar risk, its stop on the market's tick grid, and
@@ -5,7 +8,7 @@
 // on its own (tests/xray.test.mjs).
 
 import { snapPx, tickAt } from "./chart.ts";
-import { fmtCompact, fmtSignedBps } from "./format.ts";
+import { fmtCompact, fmtSignedBps, pxText } from "./format.ts";
 import { MIN_ORDER_USD } from "./order.ts";
 import type { Market, Xray, XrayIntent, XrayMagnet, XrayPosition, XrayRow } from "./types";
 
@@ -85,27 +88,27 @@ export function isWatchedRow(row: Pick<XrayRow, "source" | "taker" | "tag">, wat
 export function intentLabel(intent: XrayIntent): string {
   switch (intent) {
     case "open_long":
-      return "OPEN LONG";
+      return "Open long";
     case "add_long":
-      return "ADD LONG";
+      return "Add long";
     case "close_long":
-      return "CLOSE LONG";
+      return "Close long";
     case "open_short":
-      return "OPEN SHORT";
+      return "Open short";
     case "add_short":
-      return "ADD SHORT";
+      return "Add short";
     case "close_short":
-      return "CLOSE SHORT";
+      return "Close short";
     case "flip":
-      return "FLIP / REVERSE";
+      return "Flip / reverse";
     case "liquidation":
-      return "LIQUIDATION";
+      return "Liquidation";
   }
 }
 
 /** The full tooltip of a row: what it is, who, the size of the account's position before and after, the other side. */
 export function rowTitle(row: XrayRow, label: string | null, fmtSz: (sz: number) => string): string {
-  const lines = [`${row.source === "read" ? "position change seen between two reads" : `${row.prints} print${row.prints === 1 ? "" : "s"} of one taker order`}: ${row.buy ? "buyer" : "seller"} ${Math.round(row.usd).toLocaleString("en-US")} USD at ${row.px}`];
+  const lines = [`${row.source === "read" ? "position change seen between two reads" : `${row.prints} print${row.prints === 1 ? "" : "s"} of one taker order`}: ${row.buy ? "buyer" : "seller"} ${Math.round(row.usd).toLocaleString("en-US")} USD at ${pxText(row.px)}`];
   if (label) lines.push(`${label}${row.intent !== null && !row.confirmed ? " (estimated from the last read: not confirmed yet)" : ""}`);
   else lines.push(row.intent === null ? "the account was not read yet" : "");
   if (row.before_szi !== null && row.after_szi !== null) lines.push(`position ${fmtSz(row.before_szi)} -> ${fmtSz(row.after_szi)}`);
@@ -255,12 +258,12 @@ export function followOrder<F extends FollowBase>(input: FollowInput<F>): Follow
 
 /** What a Mirror or Fade button says in its tooltip: the Smart Maker it makes, and whether it starts at once or waits for START. */
 export function followHint(mode: FollowMode, rowBuy: boolean, symbol: string, riskText: string, oneClick: boolean): string {
-  return `${mode === "mirror" ? "Mirror" : "Fade"}: a Smart Maker ${followSide(rowBuy, mode) ? "BUY" : "SELL"} on ${symbol}, sized by ${riskText}, with its stop on the exchange. ${oneClick ? "1-click is unlocked: it starts at once." : "It fills the Smart Maker form in and waits for START."}`;
+  return `${mode === "mirror" ? "Mirror" : "Fade"}: a Smart Maker ${followSide(rowBuy, mode) ? "Buy" : "Sell"} on ${symbol}, sized by ${riskText}, with its stop on the exchange. ${oneClick ? "1-click is unlocked: it starts at once." : "It fills the Smart Maker form in and waits for START."}`;
 }
 
 /** What a started Mirror / Fade says in its toast. */
 export function followToast(mode: FollowMode, isBuy: boolean, name: string, id: number, notionalUsd: number, riskUsd: number, stopPx: number, fmtPx: (px: number) => string): string {
-  return `${mode === "mirror" ? "Mirror" : "Fade"}: Smart Maker #${id} started · ${isBuy ? "BUY" : "SELL"} ${name} $${Math.round(notionalUsd).toLocaleString("en-US")} · risk $${riskUsd} · Exchange SL ${fmtPx(stopPx)}`;
+  return `${mode === "mirror" ? "Mirror" : "Fade"}: Smart Maker #${id} started · ${isBuy ? "Buy" : "Sell"} ${name} $${Math.round(notionalUsd).toLocaleString("en-US")} · risk $${riskUsd} · Exchange stop ${fmtPx(stopPx)}`;
 }
 
 // Mirror and Fade from a dossier: the Order Entry form is filled in and nothing is sent
@@ -309,38 +312,38 @@ const money = (text: string) => `$${Number(text).toLocaleString("en-US", { maxim
  */
 export function followPrefill(input: PrefillInput): Prefill {
   const { market, form, mode } = input;
-  if (input.popout) return { ok: false, short: "form is in the desk window", reason: "Mirror and Fade fill in the Order Entry form, and that form is in the desk's main window, not in this pop-out" };
+  if (input.popout) return { ok: false, short: "the order panel is in the desk window", reason: "Mirror and Fade fill in the Order panel, and that panel is in the desk's main window, not in this pop-out" };
   if (!input.marketsLoaded) return { ok: false, short: "markets not loaded", reason: "the market list has not loaded here yet: try again in a moment" };
   if (!market) return { ok: false, short: "not on this network", reason: `${symbolOnly(input.coin)} is not a market of this network (${input.network})` };
   const name = market.name || market.coin;
   if (market.kind === "spot") return { ok: false, short: "spot market", reason: `${name} is a spot market: Mirror and Fade open a perp position` };
   const isBuy = followSide(input.long, mode);
-  const side = isBuy ? "BUY" : "SELL";
+  const side = isBuy ? "Buy" : "Sell";
   const sameMarket = input.selectedCoin === market.coin;
   const usd = positiveNumber(form.usd) !== null ? form.usd.trim() : positiveNumber(input.defaults.usd) !== null ? input.defaults.usd.trim() : "1000";
   const patch: Partial<PrefillForm> & { reduceOnly: false; split: false } = { reduceOnly: false, split: false };
   let size = money(usd);
-  let whatNext = "review and press START";
+  let whatNext = "check it and press its button";
   if (form.sizing === "size" && sameMarket && positiveNumber(form.coins) !== null) {
     size = `size ${form.coins.trim()}`;
   } else if (form.sizing === "risk" && positiveNumber(form.risk) !== null) {
     size = `risk ${money(form.risk)}`;
-    if (!sameMarket || positiveNumber(form.stop) === null) whatNext = "set the stop-loss, review and press START";
+    if (!sameMarket || positiveNumber(form.stop) === null) whatNext = "set the stop, check it and press its button";
   } else if (form.sizing === "risk_pct" && positiveNumber(form.riskPct) !== null) {
     size = `risk ${form.riskPct.trim()}% of equity`;
-    if (!sameMarket || positiveNumber(form.stop) === null) whatNext = "set the stop-loss, review and press START";
+    if (!sameMarket || positiveNumber(form.stop) === null) whatNext = "set the stop, check it and press its button";
   } else {
     // a notional, the form's own or the default: the one size that means the same on every market
     patch.sizing = "usd";
     patch.usd = usd;
   }
-  return { ok: true, coin: market.coin, isBuy, name, patch, size, toast: `Order form set: ${side} ${name} ${size} - ${whatNext}` };
+  return { ok: true, coin: market.coin, isBuy, name, patch, size, toast: `Order panel set: ${side} ${name} ${size} - ${whatNext}` };
 }
 
 /** What a dossier's Mirror or Fade button says in its tooltip. */
 export function prefillHint(mode: FollowMode, long: boolean, name: string): string {
   const isBuy = followSide(long, mode);
-  return `${mode === "mirror" ? "Mirror (Follow)" : "Fade"}: the account is ${long ? "long" : "short"} ${name}, so this sets the Order Entry form to ${isBuy ? "BUY" : "SELL"} ${name} with your own size (the form's, never the account's). Nothing is sent: review the form and press START.`;
+  return `${mode === "mirror" ? "Mirror (Follow)" : "Fade"}: the account is ${long ? "long" : "short"} ${name}, so this sets the Order panel to ${isBuy ? "Buy" : "Sell"} ${name} with your own size (the panel's, never the account's). Nothing is sent: check the panel and press its button.`;
 }
 
 const symbolOnly = (coin: string) => (coin.includes(":") ? coin.slice(coin.indexOf(":") + 1) : coin);
@@ -429,7 +432,7 @@ export function magnetNote(state: string): string | null {
 /** An account's position on the market as one line: "LONG 12.4 @ 3,512.0 · liq 3,201.5 · 10x cross". */
 export function positionLine(position: XrayPosition | null, fmtPx: (px: number) => string, fmtSz: (sz: number) => string): string {
   if (!position) return "no position";
-  const side = position.szi > 0 ? "LONG" : "SHORT";
+  const side = position.szi > 0 ? "Long" : "Short";
   const liq = position.liquidation_px === null ? "no liquidation price" : `liq ${fmtPx(position.liquidation_px)}`;
   return `${side} ${fmtSz(Math.abs(position.szi))} @ ${fmtPx(position.entry_px)} · ${liq} · ${Number.isInteger(position.leverage) ? position.leverage : position.leverage.toFixed(1)}x ${position.cross ? "cross" : "isolated"}`;
 }

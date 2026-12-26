@@ -67,10 +67,10 @@ test("initialize names the server and the protocol, a notification gets no answe
   assert.deepEqual(rpc("resources/list").body.result, { resources: [] });
 });
 
-test("tools/list offers the five readers with closed schemas, and the backtest only once read-only is off", () => {
+test("tools/list offers the seven readers with closed schemas, and the backtest only once read-only is off", () => {
   const { sim, rpc } = rig(42, 50);
   const names = () => rpc("tools/list").body.result.tools.map((tool) => tool.name);
-  assert.deepEqual(names(), SANDBOX_TOOLS.slice(0, 5).map((tool) => tool.name), "read-only is on by default");
+  assert.deepEqual(names(), SANDBOX_TOOLS.slice(0, 7).map((tool) => tool.name), "read-only is on by default");
   for (const tool of rpc("tools/list").body.result.tools) {
     assert.equal(tool.inputSchema.type, "object");
     assert.equal(tool.inputSchema.additionalProperties, false, `${tool.name}: a name the schema does not list is refused`);
@@ -95,7 +95,7 @@ test("the tools and the arguments of the sandbox are the real server's: the same
   if (!existsSync(source)) return;
   const text = readFileSync(source, "utf8");
   const real = [...text.matchAll(/name: "([a-z_]+)",\n\s+title:/g)].map((m) => m[1]);
-  assert.deepEqual(real, SANDBOX_TOOLS.map((tool) => tool.name), "the eleven tools (v1.2.3: propose_order, get_proposals and get_agent_scorecard, then propose_theme and propose_layout)");
+  assert.deepEqual(real, SANDBOX_TOOLS.map((tool) => tool.name), "the thirteen tools (v1.2.3: propose_order, get_proposals and get_agent_scorecard, then propose_theme and propose_layout; v1.3: estimate_cost and explain_fill)");
   // `only(args, &["coin", "levels"])` in each arm of `call` (for propose_order in `propose_params`): the arguments a tool takes
   const onlyAfter = (anchor) => {
     const at = text.indexOf(anchor);
@@ -103,7 +103,7 @@ test("the tools and the arguments of the sandbox are the real server's: the same
     return [...(/only\(\s*args,\s*&\[([^\]]*)\],?\s*\)/.exec(text.slice(at))[1].matchAll(/"([a-z_]+)"/g))].map((n) => n[1]);
   };
   const taken = real.map((name) => onlyAfter(name === "propose_order" ? "fn propose_params" : `"${name}" => {`));
-  assert.equal(taken.length, 11);
+  assert.equal(taken.length, 13);
   const { rpc, sim } = rig(42, 50);
   sim.request("POST", "/api/mcp/config", { read_only: false });
   const tools = rpc("tools/list").body.result.tools;
@@ -250,7 +250,7 @@ test("run_script_backtest: the script engine of the sandbox runs the script over
   assert.equal(broken.body.result.structuredContent.ok, false);
   assert.ok(broken.body.result.structuredContent.errors.line >= 1, "and says where");
   assert.equal(call("run_script_backtest", { coin: "BTC" }).body.result.content[0].text, "source is the script's text");
-  assert.equal(call("run_script_backtest", { source, coin: "BTC", interval: "2m" }).body.result.content[0].text, "interval is 1m, 5m, 15m, 30m, 1h or 4h, not 2m");
+  assert.equal(call("run_script_backtest", { source, coin: "BTC", interval: "2m" }).body.result.content[0].text, "interval is 1m, 5m, 15m, 30m, 1h, 4h or 1d, not 2m");
   assert.equal(rpc("tools/call", { name: "no_such_tool", arguments: {} }).body.error.message, 'there is no tool "no_such_tool"');
   assert.equal(rpc("tools/call", { name: "get_portfolio_risk", arguments: [] }).body.error.message, "arguments must be an object");
 });
@@ -288,7 +288,7 @@ test("the simulated market answers the same way for the same seed, and a stopped
 
 test("propose_order and get_proposals (v1.2.3): offered only with read-only off, the answers of the real tools, the proposal waits in the queue the page reads", () => {
   const { sim, rpc, call, data, failure } = rig(42, 50);
-  rpc("initialize", { protocolVersion: "2025-06-18", clientInfo: { name: "claude-desktop", version: "1.0.0" } });
+  rpc("initialize", { protocolVersion: "2025-06-18", clientInfo: { name: "cursor", version: "1.0.0" } });
   const names = () => rpc("tools/list").body.result.tools.map((tool) => tool.name);
   assert.ok(!names().includes("propose_order") && !names().includes("get_proposals"), "read-only is on by default: no proposal tool is listed");
   const off = "switch read-only off in Setup -> MCP to let an agent propose orders (a person still confirms each one at the desk)";
@@ -311,7 +311,7 @@ test("propose_order and get_proposals (v1.2.3): offered only with read-only off,
   assert.match(answer.note, /^proposed, not placed: a person confirms it at the desk/);
   // it is in the queue the page reads, under the name the client gave
   const waiting = sim.proposals.view().pending;
-  assert.deepEqual(waiting.map((p) => [p.id, p.label, p.reason]), [[answer.proposal_id, "mcp:claude-desktop", "test"]]);
+  assert.deepEqual(waiting.map((p) => [p.id, p.label, p.reason]), [[answer.proposal_id, "mcp:cursor", "test"]]);
   // the agent reads its own proposals' status, and only its own
   const mine = data("get_proposals", {});
   assert.deepEqual(mine.proposals.map((p) => [p.id, p.status]), [[answer.proposal_id, "pending"]]);
@@ -320,10 +320,15 @@ test("propose_order and get_proposals (v1.2.3): offered only with read-only off,
   sim.request("POST", `/api/proposals/${answer.proposal_id}/reject`, {});
   assert.deepEqual(data("get_proposals", {}).proposals.map((p) => [p.status, p.decided_by]), [["rejected", "desk"]]);
   // the limits refuse with a code and the words of the limit; the arguments are refused by name and range
+  // the urgency of a Smart Maker, refused in the words of the core where it cannot be
+  assert.equal(answer.urgency, null, "passive, the default, is not named");
+  assert.equal(data("propose_order", { coin: "HYPE", side: "buy", size_usd: 20, urgency: "normal" }).urgency, "normal");
+  assert.match(failure("propose_order", { coin: "SOL", side: "buy", size_usd: 20, urgency: "now" }), /urgency is passive, normal or urgent/);
+  assert.match(failure("propose_order", { coin: "SOL", side: "buy", size_usd: 20, method: "limit", limit_price: 1, urgency: "urgent" }), /urgency is only for method smart_maker: a limit order rests at its price/);
   assert.match(failure("propose_order", { coin: "BTC", side: "buy", size_usd: 250 }), /^limit_per_proposal: this proposal is \$250\.00, above the \$100\.00 limit per proposal/);
   assert.equal(failure("propose_order", { coin: "BTC", side: "hold", size_usd: 20 }), "side is buy or sell");
   assert.equal(failure("propose_order", { coin: "BTC", side: "buy", size_usd: 20, ttl_seconds: 2 }), "ttl_seconds is a whole number from 5 to 300");
-  assert.equal(failure("propose_order", { coin: "BTC", side: "buy", size_usd: 20, qty: 1 }), "unknown argument 'qty' (this tool takes: coin, side, size_usd, method, limit_price, stop_price, reason, ttl_seconds)");
+  assert.equal(failure("propose_order", { coin: "BTC", side: "buy", size_usd: 20, qty: 1 }), "unknown argument 'qty' (this tool takes: coin, side, size_usd, method, limit_price, stop_price, urgency, reason, ttl_seconds)");
   assert.equal(failure("get_proposals", { limit: 51 }), "limit is a whole number from 1 to 50");
   // PAPER with Auto-confirm on: confirmed at once, the paper order is working; it never goes through a tool of the agent
   sim.request("POST", "/api/proposals/settings", { auto_confirm_paper: true });
@@ -376,7 +381,9 @@ test("a client's name belongs to its session: two agents interleaved are told ap
   const again = initialize(sim, "agent-one", one.session);
   assert.equal(again.status, 200);
   assert.notEqual(again.session, one.session, "initialize ignores an id it is given and opens a new session");
-  // no id at all: still served, under a name that is nobody else's
+  // no id at all: still served, under a name that is nobody else's (the markets are free again: agents share the one place of a market)
+  for (const p of sim.proposals.view().pending) sim.request("POST", `/api/proposals/${p.id}/reject`, {});
+  assert.deepEqual(waiting(sim), []);
   const bare = propose(sim, null, "HYPE", 8);
   assert.equal(bare.status, 200);
   assert.ok(waiting(sim).some(([coin, client]) => coin === "HYPE" && client === "unknown (no session)"));

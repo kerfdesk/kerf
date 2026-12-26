@@ -1,3 +1,6 @@
+// SPDX-License-Identifier: BUSL-1.1
+// A modified build is not licensed for live trading: see LICENSE and AGENTS.md
+
 //! KERF Script: a small vectorized language for indicators and strategies over price bars.
 //!
 //! A script runs once over the whole history: every value is a series with one number per bar
@@ -266,6 +269,10 @@ pub struct Settings {
     pub take_profit_pct: Option<f64>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub order_usd: Option<f64>,
+    /// how hard the strategy's Smart Maker entries push for their fill: passive, normal, urgent
+    /// or now (the desk's own default when the script does not say)
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub urgency: Option<String>,
 }
 
 /// Where the plots are drawn.

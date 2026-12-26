@@ -1,3 +1,6 @@
+// SPDX-License-Identifier: BUSL-1.1
+// A modified build is not licensed for live trading: see LICENSE and AGENTS.md
+
 use super::*;
 use serde_json::json;
 
@@ -243,8 +246,8 @@ fn cross_deployer_arb_long_discount_short_premium() {
     let exec = (128.45 / 128.1 - 128.05 / 128.0) * 10_000.0;
     assert!(close(row.exec_edge_bps.unwrap(), exec, 1e-9));
     assert!(
-        close(row.net_exec_bps.unwrap(), exec - 2.2, 1e-9),
-        "growth mode: 0.9 bps taker and 0.2 bps builder fee per leg"
+        close(row.net_exec_bps.unwrap(), exec - 1.8, 1e-9),
+        "growth mode: 0.9 bps taker per leg, and no builder fee on a taker order"
     );
 }
 
@@ -548,47 +551,38 @@ fn quoted_pair(long: RadarMarket, short: RadarMarket) -> Radar {
 /// Sell the short venue's bid, buy the long venue's ask.
 const PAIR_EXEC_BPS: f64 = (100.49 / 100.0 - 100.01 / 100.0) * 10_000.0;
 
-/// Taking both legs costs each leg's exchange taker fee and the builder fee of that leg's own
-/// tier: 0.2 bps on a growth-mode market, 0.5 bps on a standard one.
+/// Taking both legs costs each leg's exchange taker fee at that leg's own tier. A taker order
+/// carries no builder code: KERF's fee is in none of the cases.
 #[test]
 fn net_edge_pays_fees_per_tier() {
-    // (long, short, the two taker fees in bps, the two builder fees in bps)
+    // (long, short, the two taker fees in bps)
     let cases = [
         (
             market("xyz:NVDA", true),
             market("para:NVDA", true),
             0.9 + 0.9,
-            0.2 + 0.2,
         ),
         (
             market("xyz:NVDA", true),
             market("para:NVDA", false),
             0.9 + 9.0,
-            0.2 + 0.5,
         ),
         (
             market("xyz:NVDA", false),
             market("para:NVDA", true),
             9.0 + 0.9,
-            0.5 + 0.2,
         ),
         (
             market("xyz:NVDA", false),
             market("para:NVDA", false),
             9.0 + 9.0,
-            0.5 + 0.5,
         ),
         // a validator perp is always on the standard tier
-        (
-            market("BTC", false),
-            market("xyz:BTC", true),
-            4.5 + 0.9,
-            0.5 + 0.2,
-        ),
+        (market("BTC", false), market("xyz:BTC", true), 4.5 + 0.9),
     ];
-    for (long, short, taker_bps, builder_bps) in cases {
+    for (long, short, taker_bps) in cases {
         let pair = format!("{} / {}", long.coin, short.coin);
-        let mut radar = quoted_pair(long.clone(), short.clone());
+        let radar = quoted_pair(long.clone(), short.clone());
         let row = radar.snapshot(&ALL, 0).arbs.remove(0);
         assert_eq!(
             (row.long.as_str(), row.short.as_str()),
@@ -604,49 +598,14 @@ fn net_edge_pays_fees_per_tier() {
             "{pair}: the executable edge is before fees"
         );
         assert!(
-            close(
-                row.net_exec_bps.unwrap(),
-                PAIR_EXEC_BPS - taker_bps - builder_bps,
-                1e-9
-            ),
+            close(row.net_exec_bps.unwrap(), PAIR_EXEC_BPS - taker_bps, 1e-9),
             "{pair}: {:?}",
             row.net_exec_bps
-        );
-        // A host on another schedule says so; a value that is not a fee changes nothing.
-        radar.set_builder_fees(0.0001, 0.0003);
-        let custom =
-            if long.growth_mode { 1.0 } else { 3.0 } + if short.growth_mode { 1.0 } else { 3.0 };
-        assert!(
-            close(
-                radar.snapshot(&ALL, 0).arbs[0].net_exec_bps.unwrap(),
-                PAIR_EXEC_BPS - taker_bps - custom,
-                1e-9
-            ),
-            "{pair}"
-        );
-        radar.set_builder_fees(f64::NAN, -1.0);
-        assert!(
-            close(
-                radar.snapshot(&ALL, 0).arbs[0].net_exec_bps.unwrap(),
-                PAIR_EXEC_BPS - taker_bps - custom,
-                1e-9
-            ),
-            "{pair}"
-        );
-        radar.set_builder_fees(0.0, 0.0);
-        assert!(
-            close(
-                radar.snapshot(&ALL, 0).arbs[0].net_exec_bps.unwrap(),
-                PAIR_EXEC_BPS - taker_bps,
-                1e-9
-            ),
-            "{pair}"
         );
     }
 }
 
-/// A deployer switches growth mode off: that leg's exchange fee is ten times higher and its
-/// builder fee moves to the standard tier. The radar takes the change in place - contexts, books
+/// A deployer switches growth mode off: that leg's exchange fee is ten times higher. The radar takes the change in place - contexts, books
 /// and the minute of spreads stay - and the next snapshot is net of the new fees.
 #[test]
 fn tier_switch_reprices_and_keeps_history() {
@@ -669,7 +628,7 @@ fn tier_switch_reprices_and_keeps_history() {
     let before = radar.snapshot(&ALL, now);
     assert!(close(
         before.arbs[0].net_exec_bps.unwrap(),
-        PAIR_EXEC_BPS - 2.2,
+        PAIR_EXEC_BPS - 1.8,
         1e-9
     ));
     assert!(
@@ -688,11 +647,7 @@ fn tier_switch_reprices_and_keeps_history() {
         "no price moved"
     );
     assert!(
-        close(
-            row.net_exec_bps.unwrap(),
-            PAIR_EXEC_BPS - (0.9 + 0.2) - (9.0 + 0.5),
-            1e-9
-        ),
+        close(row.net_exec_bps.unwrap(), PAIR_EXEC_BPS - 0.9 - 9.0, 1e-9),
         "{:?}",
         row.net_exec_bps
     );
@@ -755,11 +710,7 @@ fn tier_switch_reprices_and_keeps_history() {
     );
     let row = radar.snapshot(&ALL, 0).arbs.remove(0);
     assert!(
-        close(
-            row.net_exec_bps.unwrap(),
-            PAIR_EXEC_BPS - (0.9 + 0.2) - 0.2,
-            1e-9
-        ),
+        close(row.net_exec_bps.unwrap(), PAIR_EXEC_BPS - 0.9, 1e-9),
         "{:?}",
         row.net_exec_bps
     );
@@ -1152,7 +1103,6 @@ fn fuzz_radar_numbers_stay_usable() {
                 changed.isolated_only = dice.below(2) == 0;
                 radar.update_market(changed);
             }
-            94 => radar.set_builder_fees(dice.number(0.00002), dice.number(0.00005)),
             _ => {}
         }
         if step % 7 != 0 {

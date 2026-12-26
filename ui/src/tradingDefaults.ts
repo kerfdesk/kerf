@@ -1,3 +1,6 @@
+// SPDX-License-Identifier: BUSL-1.1
+// A modified build is not licensed for live trading: see LICENSE and AGENTS.md
+
 // What a new order and a new protection start with, and the cap on a hotkey order: the settings of Setup's
 // Risk & Execution tab, kept in the settings section `trading` with their version. The size mode and the
 // risks are the Smart Maker form's; the maker defaults are what every Smart Maker is started with; the Auto-BE
@@ -64,6 +67,11 @@ export interface TradingDefaults {
    * every position at once, for a crash. Off unless the user switched it on here. The on-screen button and the palette always ask.
    */
   instant_flatten: boolean;
+  /**
+   * Allow repeat clicks: off, one press is one entry (./pressGuard.ts); on, every click is an order, for a person who clicks one price many times on purpose.
+   * Off unless the user switched it on here.
+   */
+  allow_repeat_clicks: boolean;
   /** the Toxicity Guard of the Smart Maker form: off unless the user switched it on here */
   toxicity: ToxicityForm;
   protect: ProtectDefaults;
@@ -94,6 +102,7 @@ export const DEFAULT_TRADING: TradingDefaults = {
   max_notional_usd: null,
   maker: DEFAULT_MAKER,
   instant_flatten: false,
+  allow_repeat_clicks: false,
   toxicity: DEFAULT_TOXICITY,
   protect: DEFAULT_PROTECT_SETTINGS,
 };
@@ -207,6 +216,7 @@ export function readTrading(section: unknown): TradingDefaults {
     maker: readMaker(own.maker),
     // only a real true turns it on: a damaged value is the safe default (the confirmation)
     instant_flatten: own.instant_flatten === true,
+    allow_repeat_clicks: own.allow_repeat_clicks === true,
     toxicity: readToxicity(own.toxicity),
     protect: readProtect(own.protect),
   };
@@ -334,7 +344,7 @@ export function sizeFitNoteFor(value: string): string {
   return sizeFit.applied !== null && value === sizeFit.applied && !sizeFit.touched ? sizeFit.note : "";
 }
 
-/** For tests: forget what the ticket knows of its size field. */
+/** Forgets what the ticket knows of its size field: the sizes start anew on another desk (store.ts), and in the tests. */
 export function resetSizeFit(): void {
   sizeFit.applied = null;
   sizeFit.touched = false;

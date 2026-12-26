@@ -27,7 +27,8 @@ test("a box given the plan's size is worked out for that size: the chart's label
   const estimate = riskLive(BOX);
   const plan = { size: "1.25", notional_usd: 1.25 * 64, margin_ok: true, required_margin_usd: 8 };
   // the estimate counts the fees alone; the plan also counts the slippage of the stop's exit: several lots apart here
-  assert.equal(estimate.size, 1.31);
+  // (v1.3: the stop's exit is a trigger order and pays the taker rate with no builder fee, so the same risk buys one lot more than before)
+  assert.equal(estimate.size, 1.32);
   const planned = riskLive({ ...BOX, planned: { size: plan.size, notionalUsd: plan.notional_usd, lossUsd: 0.9, winUsd: 1.7 } });
   assert.equal(planned.size, 1.25, "the plan's size, as it is");
   assert.equal(planned.notionalUsd, 1.25 * 64);
@@ -144,7 +145,7 @@ async function placeBox(side = "Long", dx = 300, dy = 100) {
   await planReady();
 }
 
-/** the panel has the plan's numbers (not "computing the plan...") */
+/** the panel has the plan's numbers (not "computing the plan…") */
 const planReady = () => desk.page.waitFor(() => /Est\. Max Loss/.test(document.querySelector("[data-rr-numbers]")?.innerText ?? ""), { what: "the plan's numbers in the box's panel" });
 
 /** The size and the notional as the panel under the chart writes them. */
@@ -287,6 +288,92 @@ async function chartExecute(until = null) {
     await sleep(80);
   }
 }
+
+/** Presses the chart's EXECUTE 3 px inside its right edge and holds: a new candle then takes the button from under the finger. Returns where it is held. */
+async function holdUntilMoved() {
+  const rect = await chartRect();
+  const on = await chartExecute((b) => b.enabled === true);
+  assert.equal(on.enabled, true, "EXECUTE is on before the press");
+  const at = { x: rect.left + on.x + on.w - 3, y: rect.top + on.y + on.h / 2 };
+  await desk.page.mouse("mouseMoved", at.x, at.y);
+  await sleep(100);
+  await desk.page.mouse("mousePressed", at.x, at.y);
+  for (let i = 0; i < 400; i += 1) {
+    const now = (await chartBoxes())?.buttons.find((b) => b.action === "execute");
+    if (now && at.x - rect.left > now.x + now.w) return { at, now };
+    await desk.run(8);
+  }
+  assert.fail("no new candle moved the box");
+}
+
+test("Execute stays where it is while another risk is worked out and when its figures are longer", { skip }, async () => {
+  const figures = (what) => desk.page.waitFor(() => document.querySelector("[data-rr-size]") !== null, { what });
+  const heights = [];
+  for (const width of [1280, 1440, 1920]) {
+    await openDesk(width, 900);
+    await placeBox("Long");
+    await setField("Risk", 60);
+    await figures(`${width}: the figures of $60`);
+    const before = await executePlace();
+    await setField("Risk", 240);
+    const during = await executePlace();
+    await figures(`${width}: the figures of $240`);
+    const after = await executePlace();
+    heights.push({ width, before: before.buttonTop, during: during.buttonTop, after: after.buttonTop });
+  }
+  for (const at of heights) assert.deepEqual([at.during, at.after], [at.before, at.before], `${at.width}: Execute moved: ${JSON.stringify(heights)}`);
+  assert.deepEqual(errors(), []);
+});
+
+test("a new candle moves the box under a finger that holds EXECUTE: the order of the press goes, once", { skip }, async () => {
+  await openDesk();
+  await placeBox("Long");
+  await desk.clearRequests();
+  const { at } = await holdUntilMoved();
+  await desk.page.mouse("mouseReleased", at.x, at.y);
+  await desk.page.waitFor(() => window.__KERF_SANDBOX__.requests.some((r) => /^\/api\/(chase|entry)\/start$/.test(r.path)), { what: "the order of the press" });
+  await desk.run(4);
+  assert.equal((await orders()).length, 1);
+  assert.deepEqual(errors(), []);
+});
+
+test("a finger drawn away from EXECUTE before it comes up takes the press back", { skip }, async () => {
+  await openDesk();
+  await placeBox("Long");
+  await desk.clearRequests();
+  const { at } = await holdUntilMoved();
+  await desk.page.cdp("Input.dispatchMouseEvent", { type: "mouseMoved", x: at.x + 40, y: at.y + 60, button: "left", buttons: 1 });
+  await desk.page.mouse("mouseReleased", at.x + 40, at.y + 60);
+  await desk.run(8);
+  await sleep(300);
+  assert.equal((await orders()).length, 0);
+  assert.deepEqual(errors(), []);
+});
+
+test("EXECUTE that went off while it was held sends nothing and says why", { skip }, async () => {
+  await openDesk();
+  await placeBox("Long");
+  const mark = await markOf();
+  await setField("TP1", mark * 1.02);
+  await setField("Stop", mark * 0.99);
+  await setField("Entry", mark);
+  await setField("Risk", 50);
+  await bothFigures("before the press");
+  await desk.clearRequests();
+  const rect = await chartRect();
+  const on = await chartExecute((b) => b.enabled === true);
+  const at = { x: rect.left + on.x + on.w / 2, y: rect.top + on.y + on.h / 2 };
+  await desk.page.mouse("mouseMoved", at.x, at.y);
+  await sleep(100);
+  await desk.page.mouse("mousePressed", at.x, at.y);
+  await setField("Risk", 0.05);
+  const off = await chartExecute((b) => b.enabled === false);
+  assert.equal(off.enabled, false, "the order fell under the minimum");
+  await desk.page.mouse("mouseReleased", at.x, at.y);
+  await desk.page.waitFor(() => [...document.querySelectorAll('[role="status"], [role="alert"]')].some((e) => /R:R box not placed: below Hyperliquid's \$10 minimum order/.test(e.innerText)), { what: "the word about the press" });
+  assert.equal((await orders()).length, 0);
+  assert.deepEqual(errors(), []);
+});
 
 test("an order under Hyperliquid's $10 minimum: EXECUTE is disabled with aria-disabled, says why right under itself, and a click sends nothing", { skip }, async () => {
   await openDesk();

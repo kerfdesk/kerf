@@ -1,12 +1,15 @@
+// SPDX-License-Identifier: BUSL-1.1
+// A modified build is not licensed for live trading: see LICENSE and AGENTS.md
+
 // The price alerts of the bottom panel: a level on a market that raises an alert once the price
 // reaches it. The core follows the exchange's own price (a perp's mark, a spot pair's mid) and
 // refuses a level the price has already crossed; its message is shown as it is.
 
 import { placementOfTask } from "../placement";
 import { PlacementBadge } from "./PlacementBadge";
-import { useState } from "react";
+import { useEffect, useState } from "react";
 import { nameOf } from "../carry";
-import { cx, fmtPct, fmtTickPx } from "../format";
+import { cx, fmtPct, fmtTickPx, pxAlone } from "../format";
 import { alertKindText, alertLevelNow } from "../drawingAlerts";
 import { alertBody, alertProblem, alertTime, distancePct, resolveMarket, sortAlerts, wayMark, wayWords, type AlertForm, type WayChoice } from "../priceAlerts";
 import { post, priceOf, useStore } from "../store";
@@ -27,12 +30,25 @@ function AlertFormPanel() {
   const selected = useStore((s) => s.state?.selected.coin ?? "");
   // empty until the user types: the field then shows the selected market
   const [typed, setTyped] = useState<string | null>(null);
-  const [px, setPx] = useState("");
+  const [typedPx, setTypedPx] = useState("");
+  // the market the price was set for; "" while none is named
+  const [pxFor, setPxFor] = useState("");
   const [way, setWay] = useState<WayChoice>("auto");
   const [note, setNote] = useState("");
   const [error, setError] = useState("");
   const text = typed ?? (selected ? nameOf(selected, marketByCoin) : "");
   const coin = resolveMarket(text, markets);
+  // a price is of the market it was set for: when the form goes to another one it is gone, and one typed before any market was named is that market's
+  const px = coin && pxFor !== "" && pxFor !== coin ? "" : typedPx;
+  const setPx = (value: string) => {
+    setTypedPx(value);
+    setPxFor(coin ?? "");
+  };
+  useEffect(() => {
+    if (!coin || coin === pxFor) return;
+    if (pxFor !== "") setTypedPx("");
+    setPxFor(coin);
+  }, [coin, pxFor]);
   const form: AlertForm = { coin: coin ?? "", px, way, note };
   const problem = text.trim() && !coin ? `no market called "${text.trim()}"` : alertProblem(form);
   return (
@@ -49,7 +65,7 @@ function AlertFormPanel() {
           spellCheck={false}
           onChange={(event) => setTyped(event.target.value)}
         />
-        <PriceInput id="alert-price" label="alert price" value={px} onChange={setPx} placeholder="Price" />
+        <PriceInput id="alert-price" coin={coin ?? ""} label="alert price" value={px} onChange={setPx} placeholder="Price" />
       </div>
       <datalist id="kerf-alert-markets">
         {markets.map((market) => (
@@ -70,7 +86,7 @@ function AlertFormPanel() {
           onClick={async () => {
             const answer = await post<{ id: number; way: "up" | "down" }>("/api/alerts", alertBody(form));
             const market = marketByCoin.get(form.coin);
-            toast(`Alert set: ${nameOf(form.coin, marketByCoin)} ${wayWords(answer.way)} ${fmtTickPx(Number(px), market?.sz_decimals ?? 2, market?.px_max_decimals)}`, "ok");
+            toast(`Alert set: ${nameOf(form.coin, marketByCoin)} ${wayWords(answer.way)} ${pxAlone(fmtTickPx(Number(px), market?.sz_decimals ?? 2, market?.px_max_decimals), market?.quote)}`, "ok");
             setPx("");
             setNote("");
           }}

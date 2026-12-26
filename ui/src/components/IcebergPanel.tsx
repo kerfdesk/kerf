@@ -1,21 +1,30 @@
+// SPDX-License-Identifier: BUSL-1.1
+// A modified build is not licensed for live trading: see LICENSE and AGENTS.md
+
 // Iceberg: one large order shown in slices. One visible slice rests at the chosen price; the next
 // goes out only once the exchange has the last one's final word, so what filled never exceeds the
 // total. The form and the card of a running iceberg.
 
 import { placementOfTask } from "../placement";
 import { PlacementBadge } from "./PlacementBadge";
-import { useMemo, useState, useSyncExternalStore } from "react";
+import { useEffect, useMemo, useState, useSyncExternalStore } from "react";
 import { isSpot, marketName, NOT_ON_SPOT, spotTokens } from "../carry";
 import { explain } from "../errors";
-import { cx, fmtDuration, fmtSizeUsd, fmtTickPx } from "../format";
-import { crossNote, DEFAULT_ICEBERG_FORM, DISPLAY_SHARES, MAX_VARIANCE_PCT, displayShare, icebergBlocked, icebergChip, icebergProblems, icebergRequest, icebergStartedText, icebergSummary, isOpenIceberg, pxOf, sliceCount, varianceOf, type IcebergForm as Form } from "../iceberg";
-import { post, useStore } from "../store";
+import { cx, fmtDuration, fmtFixed, fmtSizeUsd, fmtTickPx, pxText } from "../format";
+import { crossNote, DEFAULT_ICEBERG_FORM, DISPLAY_SHARES, MAX_VARIANCE_PCT, displayShare, icebergBlocked, icebergChip, icebergOf, icebergProblems, icebergRequest, icebergStartedText, icebergSummary, isOpenIceberg, pxOf, sliceCount, varianceOf, type IcebergForm as Form } from "../iceberg";
+import { useDesk } from "../deskShell";
+import { sizeForUsd } from "../order";
+import { floorToLot } from "../replayPaper";
+import { formLike } from "../formLike";
+import { keepForm } from "../kept";
+import { onSizesAnew, post, setMakerForm, useStore } from "../store";
 import { useSubmitLock } from "../tiltStore";
-import { toast } from "../toast";
+import { startToast } from "../toast";
 import type { IcebergSnapshot, IcebergState, Market } from "../types";
 import { ActionButton, ErrorLine, EventFeed, Field, FoldedNotes, NumberInput, PriceInput, Segmented, Toggle } from "./ui";
 import { TicketAction } from "./ticket/TicketAction";
 import { capFirst } from "./ticket/rules";
+import { sizeServed } from "./ticket/ticketSize";
 import { SideSwitch } from "./ticket/TicketControls";
 import { foldedNotes, useCardOpen } from "../taskCards";
 
@@ -28,6 +37,12 @@ function setForm(patch: Partial<Form>) {
   // at once, so a typed character is in the field within the same event
   listeners.forEach((listener) => listener());
 }
+
+// after a reload of the tab the form is the one that was there: its price and its sizes say which market they are of
+keepForm<Form>("form.iceberg", { get: () => form, put: setForm, subscribe: (listener) => listeners.add(listener), valid: formLike(DEFAULT_ICEBERG_FORM, { tif: ["alo", "gtc"] }), first: () => DEFAULT_ICEBERG_FORM });
+
+// the desk went to another mode or account: the sizes typed for the one before are gone
+onSizesAnew(() => setForm({ total: DEFAULT_ICEBERG_FORM.total, display: DEFAULT_ICEBERG_FORM.display }));
 
 function useForm(): Form {
   return useSyncExternalStore(
@@ -46,7 +61,7 @@ export function useIcebergSide(): boolean {
 
 export function IcebergForm(props: { coin: string; market: Market | undefined; paper: boolean }) {
   const { coin, market } = props;
-  const f = useForm();
+  const f = icebergOf(useForm(), coin);
   const spot = isSpot(market);
   const szd = market?.sz_decimals ?? 2;
   const pxMax = market?.px_max_decimals;
@@ -59,6 +74,20 @@ export function IcebergForm(props: { coin: string; market: Market | undefined; p
     return known && known.mark > 0 ? known.mark : undefined;
   });
   const context = useMemo(() => ({ coin, spot, price: mid, szDecimals: szd }), [coin, spot, mid, szd]);
+  // the new desk has one size for every tab: this form is in coins, so the ticket's dollars are counted at the mid when they or the market change
+  // (not with the price: a total does not walk under a person's eyes), and a total typed here is the ticket's size from then on
+  const lean = useDesk().shell === "modes";
+  const usd = useStore((s) => s.makerForm.usd);
+  const from = `${coin}|${usd}`;
+  const counted = lean && f.totalFor !== from && mid !== undefined && Number(usd) > 0 ? sizeForUsd(Number(usd), mid, szd) : null;
+  useEffect(() => {
+    if (counted !== null) setForm({ total: counted > 0 ? String(counted) : "", totalFor: from });
+  }, [counted, from]);
+  const typeTotal = (value: string) => {
+    const worth = lean && mid !== undefined && Number(value) > 0 ? String(Math.round(Number(value) * mid * 100) / 100) : usd;
+    setForm({ total: value, totalFor: lean ? `${coin}|${worth}` : coin });
+    if (worth !== usd) setMakerForm({ usd: worth });
+  };
   const px = pxOf(f, coin);
   const problems = icebergProblems(f, context);
   const blocked = icebergBlocked(f, context);
@@ -75,7 +104,8 @@ export function IcebergForm(props: { coin: string; market: Market | undefined; p
   async function start() {
     if (!body) return;
     const started = await post<{ id: number; px: string; total_sz: string; display_sz: string }>("/api/iceberg/start", body);
-    toast(icebergStartedText(started, name, f.isBuy, f.tif), "ok");
+    sizeServed();
+    startToast(icebergStartedText(started, name, f.isBuy, f.tif));
   }
 
   return (
@@ -88,14 +118,14 @@ export function IcebergForm(props: { coin: string; market: Market | undefined; p
         sell={spot ? { label: "Sell", title: "Sell the token for USDC: at most its free balance (no shorts on spot)." } : undefined}
       />
       <Field label="Price" hint={mid ? `mid ${fmtTickPx(mid, szd, pxMax)}` : undefined} error={px.trim() === "" ? null : problems.px} title="Every slice rests at this price, put on the market's tick grid (a buy rounds down, a sell up)">
-        <PriceInput id="iceberg-px" label="Iceberg price" value={px} onChange={(value) => setForm({ px: value, pxFor: coin })} placeholder={mid ? fmtTickPx(mid, szd, pxMax) : "price"} suffix="px" />
+        <PriceInput id="iceberg-px" coin={coin} label="Iceberg price" value={px} onChange={(value) => setForm({ px: value, pxFor: coin })} placeholder={mid ? fmtTickPx(mid, szd, pxMax) : "price"} suffix="px" />
       </Field>
       <div className="grid grid-cols-2 gap-2">
         <Field label="Total" hint={total > 0 && pxNumber > 0 ? fmtSizeUsd(total * pxNumber) : undefined} error={f.total.trim() === "" ? null : problems.total} title="The whole size, in coins. What filled never exceeds it.">
-          <NumberInput value={f.total} onChange={(value) => setForm({ total: value })} suffix={token} invalid={f.total.trim() !== "" && !!problems.total} />
+          <NumberInput value={f.total} onChange={typeTotal} suffix={token} invalid={f.total.trim() !== "" && !!problems.total} />
         </Field>
         <Field label="Visible" hint={slices > 0 ? `${slices} slice${slices === 1 ? "" : "s"}` : undefined} error={f.display.trim() === "" ? null : problems.display} title="The size on the book at a time, in coins">
-          <NumberInput value={f.display} onChange={(value) => setForm({ display: value })} suffix={token} invalid={f.display.trim() !== "" && !!problems.display} />
+          <NumberInput value={f.display} onChange={(value) => setForm({ display: value, displayFor: coin })} suffix={token} invalid={f.display.trim() !== "" && !!problems.display} />
         </Field>
       </div>
       <div className="flex items-center justify-between gap-2">
@@ -106,7 +136,7 @@ export function IcebergForm(props: { coin: string; market: Market | undefined; p
               key={pct}
               type="button"
               disabled={!(total > 0)}
-              onClick={() => setForm({ display: String(displayShare(total, pct, szd)) })}
+              onClick={() => setForm({ display: String(displayShare(total, pct, szd)), displayFor: coin })}
               className={cx("seg num px-1.5", !(total > 0) && "cursor-not-allowed opacity-40")}
               title={`Show ${pct}% of the total at a time`}
             >
@@ -139,6 +169,8 @@ export function IcebergForm(props: { coin: string; market: Market | undefined; p
       <TicketAction
         side={f.isBuy ? "buy" : "sell"}
         paper={props.paper}
+        fees={{ coin, usd: total * pxNumber || null, method: "maker", reduceOnly: f.reduceOnly }}
+        form={body}
         inlineError
         keepNote
         locked={submitLock !== null}
@@ -148,7 +180,7 @@ export function IcebergForm(props: { coin: string; market: Market | undefined; p
         before="CANCEL ALL, FLATTEN ALL and Stop All stop it; after a restart it comes back stopped · "
         onClick={start}
       >
-        {submitLock ? submitLock.label : `Start iceberg · ${f.isBuy ? "Buy" : "Sell"} ${name}`}
+        {submitLock ? submitLock.label : `Start iceberg · ${f.isBuy ? "Buy" : "Sell"}${total > 0 ? ` ${fmtFixed(floorToLot(total, szd), szd)}` : ""} ${name}`}
       </TicketAction>
     </div>
   );
@@ -214,7 +246,7 @@ export function IcebergCard(props: { iceberg: IcebergSnapshot; paper: boolean; n
         <div className="task-grid grid grid-cols-[minmax(0,5fr)_minmax(0,6fr)] gap-3 p-3">
           <div className="space-y-2">
             <div className="num text-read text-fg" title={icebergSummary(iceberg, token)}>
-              {iceberg.is_buy ? "BUY" : "SELL"} {iceberg.total_sz} {token} at {iceberg.px}
+              {iceberg.is_buy ? "BUY" : "SELL"} {iceberg.total_sz} {token} at {pxText(iceberg.px)}
             </div>
             <div className="num grid grid-cols-2 gap-x-3 gap-y-0.5 text-read text-fg-dim">
               <span>

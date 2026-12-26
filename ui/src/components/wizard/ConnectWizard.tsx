@@ -1,8 +1,12 @@
-// The Connect Wallet wizard: three steps from a first start to a connected, trade-only agent. Mounted once by App.tsx
+// SPDX-License-Identifier: BUSL-1.1
+// A modified build is not licensed for live trading: see LICENSE and AGENTS.md
+
+// The Connect wallet wizard: three steps from a first start to a connected, trade-only agent. Mounted once by App.tsx
 // (`ConnectWizardHost`); opened through src/wizardStore.ts (the first start, the header's wallet chip, Setup).
 //
 //   1. Choose how to start: Paper at once (no wallet), or a Hyperliquid wallet for live trading.
-//   2. Paste the public wallet address: checked while it is typed, looked up on Hyperliquid, saved as the account.
+//   2. Connect the wallet: a desk with no account takes the address from the browser wallet (right here where the page has the extension, else on
+//      a one-time page the core opens in the system browser). Or paste the public address: checked while it is typed, looked up, saved.
 //   3. Approve the trading agent: the desk's own window has no wallet extension, so the core opens a one-time page in the
 //      system browser where the two signatures are made; this window follows what happens there from the desk's own pushes
 //      (`hello`) and closes itself into the working desk once both are in.
@@ -13,21 +17,21 @@
 // A dialog by DESIGN.md: about 720 px wide, a header that says where you are, Back, Esc and a click on the veil close it (the desk
 // stays in Paper, nothing is lost), `Open full Setup` for whoever wants every setting.
 
-import { Fragment, useEffect, useRef, useState, type ReactNode } from "react";
+import { useEffect, useRef, useState, type ReactNode } from "react";
 import { createPortal } from "react-dom";
 import { WIZARD_STEPS, factsOfHello, isConnected, openStepFor, stepBefore, stepNumber, type OpenStep, type WizardStepId } from "../../connectWizard";
 import { blockInSandbox } from "../../demoLock";
 import { setupRequest } from "../../deskActions";
-import { cx } from "../../format";
 import { requestGoLive } from "../../modeLine";
 import { factsOf, liveSwitchClick } from "../../setupSteps";
 import { markWelcomed, openLiveWay, openSetupOn } from "../../setupTab";
+import { toast } from "../../toast";
 import { useStore } from "../../store";
 import { closeConnectWizard, useConnectWizard, type WizardStep } from "../../wizardStore";
-import { KerfMark } from "../KerfLogo";
-import { AddressStep, ApproveStep, ConnectedStep, ModeStep } from "./steps";
+import { AddressStep, ApproveStep, ConnectedStep, ModeStep, type HandedLink } from "./steps";
+import { useWalletPick } from "./WalletPick";
 import { LiveCheckStep } from "./LiveCheck";
-import { CloseIcon } from "../header/icons";
+import { FrameContext } from "./parts";
 import { trapTab, useKillPass } from "../header/killPass";
 
 /**
@@ -37,38 +41,8 @@ import { trapTab, useKillPass } from "../header/killPass";
 export const COMPLETE_BEAT_MS = 800;
 export const CONNECTED_BEAT_MS = 1200;
 
-/** The header's row of steps: which one this is, which are behind. */
-function Stepper(props: { at: number }) {
-  return (
-    <ol className="ml-auto flex items-center gap-2" aria-label="Steps" data-wizard-stepper>
-      {WIZARD_STEPS.map((item, index) => {
-        const n = index + 1;
-        const state = n < props.at ? "done" : n === props.at ? "current" : "todo";
-        return (
-          <Fragment key={item.id}>
-            {index > 0 && <li aria-hidden className={cx("h-px w-5", n <= props.at ? "bg-ink-500" : "bg-line-strong")} />}
-            <li className="flex items-center gap-2" data-wizard-dot={item.id} data-state={state} aria-current={state === "current" ? "step" : undefined}>
-              <span
-                className={cx(
-                  "num flex h-6 w-6 items-center justify-center rounded-full border text-read font-bold",
-                  state === "current" && "border-accent bg-accent-soft text-fg-strong",
-                  state === "done" && "border-ink-600 bg-ink-700 text-fg-strong",
-                  state === "todo" && "border-line-strong text-fg-faint",
-                )}
-              >
-                {state === "done" ? "✓" : n}
-              </span>
-              <span className={cx("hidden text-read font-semibold sm:inline", state === "current" ? "text-fg-strong" : state === "done" ? "text-fg-dim" : "text-fg-faint")}>{item.title}</span>
-            </li>
-          </Fragment>
-        );
-      })}
-    </ol>
-  );
-}
-
 /** The dialog: veil, header with the stepper and the close button, and the step's own body and foot. */
-function Frame(props: { step: OpenStep; onClose: () => void; children: ReactNode }) {
+function Frame(props: { step: OpenStep; watch: boolean; onClose: () => void; children: ReactNode }) {
   const panel = useRef<HTMLDivElement>(null);
   const veil = useRef<HTMLDivElement>(null);
   const latest = useRef(props.onClose);
@@ -119,20 +93,12 @@ function Frame(props: { step: OpenStep; onClose: () => void; children: ReactNode
       // the card stands in the upper middle and not under the window's edge: 40 px at 720 (the bar's two kill switches end at 40: the hole in the veil stops there), 112 at 864, 194 at 1080
       className="modal-veil z-[60] pb-6 pt-[clamp(5vh,calc(50vh-320px),18vh)]"
       onMouseDown={(event) => {
-        // a click on the veil itself, not the end of a drag that began inside the dialog
-        if (event.target === event.currentTarget) props.onClose();
+        // a click on the veil itself: not the end of a drag that began inside the dialog, nor the second press of a double click on Live or Connect wallet
+        if (event.target === event.currentTarget && event.detail < 2) props.onClose();
       }}
     >
-      <div ref={panel} className="modal pop-in max-h-full w-[720px]" role="dialog" aria-modal="true" aria-label="Connect wallet">
-        <div className="modal-hd">
-          <KerfMark size={20} className="shrink-0" />
-          <span className="modal-title">Connect wallet</span>
-          <Stepper at={at} />
-          <button type="button" className="btn btn-icon btn-ghost -mr-1 shrink-0" aria-label="Close" title="Close (Esc). The desk stays in Paper." data-wizard-close onClick={props.onClose}>
-            <CloseIcon size={14} />
-          </button>
-        </div>
-        {props.children}
+      <div ref={panel} className="modal bv bv-modal pop-in max-h-full w-[660px]" role="dialog" aria-modal="true" aria-label="Connect wallet">
+        <FrameContext.Provider value={{ at, watch: props.watch, onClose: props.onClose }}>{props.children}</FrameContext.Provider>
       </div>
     </div>,
     document.body,
@@ -153,7 +119,12 @@ function Wizard(props: { requested: WizardStep; goLive: boolean }) {
   const facts = hello ? factsOfHello(hello) : null;
   const connected = facts ? isConnected(facts) : false;
   // `mode` is what `openConnectWizard()` sends when nobody named a step: the wizard picks the first one that is not done
+  // "Watch an address": step 2 only, the address is saved as the account to read and nothing is approved after it
+  const [watch, setWatch] = useState(false);
   const [step, setStep] = useState<OpenStep>(() => (props.requested !== "mode" ? props.requested : facts ? openStepFor(facts) : "mode"));
+  // the account the wallet gave (it outlives the change from step 2 to step 3), and the page or the link step 2 handed to the browser
+  const pick = useWalletPick();
+  const [link, setLink] = useState<HandedLink | null>(null);
   // the wizard saw the approvals missing while it was on the approval step: when they come, it says Connected and closes itself
   const seenPending = useRef(false);
   const closing = useRef(false);
@@ -163,6 +134,14 @@ function Wizard(props: { requested: WizardStep; goLive: boolean }) {
   useEffect(() => {
     if (props.requested !== "mode") setStep(props.requested);
   }, [props.requested]);
+
+  // the page in the browser saved an account while this window stood on step 2 (Back was pressed, or the link was copied by hand): on to step 3
+  const account = hello?.account ?? null;
+  const hadAccount = useRef(account !== null);
+  useEffect(() => {
+    if (step === "address" && !watch && !hadAccount.current && account !== null) setStep("approve");
+    hadAccount.current = account !== null;
+  }, [step, watch, account]);
 
   // both approvals are in: "2 of 2" for a moment, then Connected (and, on a desk that is LIVE already, the wizard closes into the working desk)
   const isLive = (hello?.mode ?? hello?.exec_mode) === "live";
@@ -218,7 +197,7 @@ function Wizard(props: { requested: WizardStep; goLive: boolean }) {
   const view: OpenStep = step === "approve" && connected && !seenPending.current ? "connected" : step;
 
   return (
-    <Frame step={view} onClose={closeConnectWizard}>
+    <Frame step={view} watch={watch && view === "address"} onClose={closeConnectWizard}>
       {view === "mode" && (
         <ModeStep
           {...common}
@@ -227,12 +206,42 @@ function Wizard(props: { requested: WizardStep; goLive: boolean }) {
             markWelcomed();
             closeConnectWizard();
           }}
-          onWallet={() => setStep("address")}
+          onWallet={() => {
+            setWatch(false);
+            setStep("address");
+          }}
+          onWatch={() => {
+            setWatch(true);
+            setStep("address");
+          }}
           onClose={closeConnectWizard}
         />
       )}
-      {view === "address" && <AddressStep {...common} saved={hello.account} sandbox={sandbox} onBack={back("address")} onSaved={() => setStep("approve")} />}
-      {view === "approve" && <ApproveStep {...common} hello={hello} facts={facts} onBack={back("approve")} />}
+      {view === "address" && (
+        <AddressStep
+          {...common}
+          saved={hello.account}
+          sandbox={sandbox}
+          watch={watch}
+          pick={pick}
+          onLink={(next) => {
+            setLink(next);
+            setStep("approve");
+          }}
+          onPicked={() => setStep("approve")}
+          onBack={back("address")}
+          onSaved={() => {
+            if (!watch) {
+              setLink(null);
+              return setStep("approve");
+            }
+            markWelcomed();
+            toast("Watching this address: nothing is signed or sent", "ok");
+            closeConnectWizard();
+          }}
+        />
+      )}
+      {view === "approve" && <ApproveStep {...common} hello={hello} facts={facts} pick={pick} link={link} onBack={back("approve")} onOpenDesk={closeConnectWizard} />}
       {view === "connected" && <ConnectedStep {...common} hello={hello} facts={facts} closing={closing.current} onDone={closeConnectWizard} onChange={() => setStep("address")} onGoLive={goLive} />}
       {view === "live" && <LiveCheckStep hello={hello} goLive={props.goLive} onBack={() => setStep("connected")} onClose={closeConnectWizard} onSetup={toSetup} />}
     </Frame>

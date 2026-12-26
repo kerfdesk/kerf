@@ -1,3 +1,6 @@
+// SPDX-License-Identifier: BUSL-1.1
+// A modified build is not licensed for live trading: see LICENSE and AGENTS.md
+
 // Functions: the guide to each function of the desk, rendered from src/docs/data/features.ts (another file: it holds the words, this
 // file draws them). One entry: its name and summary; three short blocks (The problem, How it works, When to use it); How to enable, as
 // numbered steps each with its code block when it has one; the notes in the warning tone. Anchor: #feature-<id>.
@@ -21,7 +24,7 @@ function Facts(props: { title: string; id: string; children: ReactNode }) {
       <h4 id={props.id} className="label">
         {props.title}
       </h4>
-      <div className="mt-2.5 space-y-2.5 text-[14px] leading-6 text-fg-dim">{props.children}</div>
+      <div className="mt-2.5 space-y-2.5 text-[15px] leading-6 text-fg">{props.children}</div>
     </section>
   );
 }
@@ -50,7 +53,7 @@ function FeatureEntry(props: { feature: FeatureDoc }) {
         {feature.name}
         <AnchorGlyph target={base} label={feature.name} />
       </h3>
-      <p className="mt-1 max-w-[68ch] text-[15px] leading-6 text-fg-dim">
+      <p className="mt-1 max-w-[68ch] text-[15px] leading-6 text-fg">
         <Rich text={feature.summary} />
       </p>
       <div className="mt-4 grid gap-3 xl:grid-cols-3">

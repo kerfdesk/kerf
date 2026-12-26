@@ -322,7 +322,8 @@ test("from three positions each is one line with its P&L and its stop in it; the
     assert.match(line.upnl, /^[+-]?\$|^[+-]\$?\d/, `${line.coin}: the P&L is in the line (${line.upnl})`);
     assert.ok(line.height <= 40, `${line.coin}: ${line.height} px`);
   }
-  assert.match(lines.find((l) => l.coin === "HYPE").chips, /^SL \d.* TP \d/, "an armed stop is in the line, with its take-profit");
+  // (v1.3.1: a price that stands alone says its dollar, src/format.ts `pxAlone`)
+  assert.match(lines.find((l) => l.coin === "HYPE").chips, /^SL \$\d.* TP \$\d/, "an armed stop is in the line, with its take-profit");
   assert.equal(lines.find((l) => l.coin === "ETH").chips, "no SL", "no stop says so");
   const state = (coin) => desk.page.evaluate((c) => document.querySelector(`[data-position-card="${c}"]`).dataset.fold, coin);
   // the chevron

@@ -1,3 +1,6 @@
+// SPDX-License-Identifier: BUSL-1.1
+// A modified build is not licensed for live trading: see LICENSE and AGENTS.md
+
 //! Turning a script's signals into trades over the same bars.
 //!
 //! A signal raised on a bar's close is filled at the next bar's open, with the taker and builder

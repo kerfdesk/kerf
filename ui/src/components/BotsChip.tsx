@@ -1,12 +1,19 @@
+// SPDX-License-Identifier: BUSL-1.1
+// A modified build is not licensed for live trading: see LICENSE and AGENTS.md
+
 // The BOTS chip of the top bar (Desk Health has a Bots row with the same two controls): there only while programs on this machine are trading
 // through the desk's local automation API (a task they started is listed, PAUSE BOTS holds them, or the API is on in a headless engine). A click opens the list: each
 // task with its market, how far it got and the bot's own id for it, and the two buttons that matter when something is wrong:
 // PAUSE BOTS (they stop quoting, positions and exchange stops stay; RESUME BOTS brings them back) and the desk's FLATTEN ALL.
 
 import { useEffect, useRef, useState } from "react";
+import { useInsideWindow } from "../placeMenu";
 import { botsChip, botsSummary, cancelBotTask, isActive, pauseWhy, setBotsPaused, taskRow, useBots, type BotTask } from "../bots";
 import { cx } from "../format";
+import { pauseHint } from "../botsDesk";
+import { openConnectBot } from "../connectBot";
 import { toast, toastError } from "../toast";
+import { usePausePress } from "../usePausePress";
 import { CHIP_TONE } from "./header/HealthChips";
 import { requestFlatten } from "./RiskControls";
 
@@ -50,10 +57,13 @@ function TaskLine(props: { task: BotTask; busy: boolean; onCancel: (task: BotTas
 export function BotsChip() {
   const view = useBots();
   const chip = botsChip(view);
+  const counts = usePausePress(view?.paused ?? false);
   const [open, setOpen] = useState(false);
   const [busy, setBusy] = useState(false);
   const ref = useRef<HTMLDivElement>(null);
   const trigger = useRef<HTMLButtonElement>(null);
+  const panel = useRef<HTMLDivElement>(null);
+  useInsideWindow(open, panel);
   useEffect(() => {
     if (!open) return;
     const close = (event: MouseEvent) => {
@@ -103,7 +113,7 @@ export function BotsChip() {
         <span className="fit-short-1">{chip.short}</span>
       </button>
       {open && (
-        <div data-overlay data-bots-panel role="dialog" aria-label="Bots" className="absolute right-0 top-full z-50 mt-2 w-[440px] max-w-[92vw] rounded-card border border-line-strong bg-elevated shadow-[0_16px_40px_rgba(var(--k-shadow),0.55)]">
+        <div ref={panel} data-overlay data-bots-panel role="dialog" aria-label="Bots" className="absolute right-0 top-full z-50 mt-2 w-[440px] max-w-[92vw] rounded-card border border-line-strong bg-elevated shadow-[0_16px_40px_rgba(var(--k-shadow),0.55)]">
           <div className="flex items-baseline justify-between gap-2 px-3 py-1.5">
             <span className="label">Bots · local automation API{view.headless ? " · headless engine" : ""}</span>
             <span className="num text-read text-fg-faint">{view.working} working</span>
@@ -131,16 +141,28 @@ export function BotsChip() {
               className={cx("btn px-2.5 text-read", view.paused ? "border-amber/70 text-amber" : "")}
               disabled={busy}
               data-bots-pause={view.paused ? "resume" : "pause"}
-              title={view.paused ? "RESUME BOTS: the tasks of the bots quote again and new intents are taken" : "PAUSE BOTS: the tasks of the bots pull their resting orders and new intents are refused. Positions and exchange stops stay."}
-              onClick={() => run(view.paused ? "Resume bots" : "Pause bots", () => setBotsPaused(!view.paused), view.paused ? "Bots resumed" : "Bots paused: their orders are pulled, new intents are refused")}
+              title={pauseHint(view.paused)}
+              onClick={(event) => counts(event) && run(view.paused ? "Resume bots" : "Pause bots", () => setBotsPaused(!view.paused), view.paused ? "Bots resumed" : "Bots paused: their orders are pulled, new intents are refused")}
             >
               {view.paused ? "Resume bots" : "Pause bots"}
             </button>
             <button
               type="button"
+              className="btn px-2.5 text-read"
+              data-bots-connect
+              title="Make a token for a bot and copy the line that connects it: a bot written for the Python SDK changes one line"
+              onClick={() => {
+                setOpen(false);
+                openConnectBot();
+              }}
+            >
+              Connect a bot
+            </button>
+            <button
+              type="button"
               className="btn px-2.5 text-read text-ask"
               data-bots-flatten
-              title="FLATTEN ALL: cancel every order, then close every position with reduce-only orders (asks first)"
+              title="FLATTEN ALL: cancel the resting orders, then close every perp position with reduce-only orders; their stops and targets go with them (asks first)"
               onClick={() => {
                 setOpen(false);
                 requestFlatten();

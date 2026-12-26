@@ -1,3 +1,6 @@
+// SPDX-License-Identifier: BUSL-1.1
+// A modified build is not licensed for live trading: see LICENSE and AGENTS.md
+
 //! Launch modes, the command line and the local HTTP server.
 //!
 //! Desktop (`kerf.exe` started without arguments, e.g. by a double-click) runs the safe default,
@@ -5,7 +8,7 @@
 //! opens the browser and shows fatal errors in a message box (there is no console). If a desk
 //! already runs on the same config folder, it says so, opens that one in the browser and exits.
 //!
-//! Console (`kerf-cli`, shipped as `kerf.com` on Windows, and `kerf.exe` with arguments) is the
+//! Console (`kerf-cli`, on Windows `kerf-cli.exe`, and `kerf.exe` with arguments) is the
 //! usual command-line tool.
 //!
 //! A desk writes `kerf.log` next to its config however it was started, and only one desk runs per
@@ -29,14 +32,14 @@ use std::time::Duration;
 pub enum Frontend {
     /// `kerf.exe`: GUI subsystem on Windows, no console window
     Desktop,
-    /// `kerf-cli` / `kerf.com`
+    /// `kerf-cli`
     Console,
 }
 
 #[derive(Parser, Debug)]
 #[command(
     name = "kerf",
-    // Usage lines say `kerf` whichever file was started (kerf.exe, kerf.com, kerf-cli).
+    // Usage lines say `kerf` whichever file was started (kerf.exe, kerf-cli).
     bin_name = "kerf",
     version,
     about = "KERF - Microstructure Execution Desk. A local, non-custodial execution terminal for Hyperliquid perps and HIP-3 markets.\n\nTo start the desk, run `kerf` with nothing after it. It opens in PAPER mode: simulated fills on live mainnet market data, and nothing is sent to the exchange.",
@@ -50,11 +53,15 @@ pub struct Cli {
     #[arg(long, global = true)]
     pub config: Option<PathBuf>,
     /// Serve the running desk's MCP server over stdio, for an AI client that starts a program
-    /// (Claude Desktop and the like). Read-only tools by default; with May propose orders on, an
+    /// (an MCP client). Read-only tools by default; with May propose orders on, an
     /// agent can propose an order that a person confirms on the desk. No tool places one. Switch
     /// MCP on in Setup first
     #[arg(long)]
     pub mcp: bool,
+    /// With --mcp: where the desk listens, when it was started with --bind (default: bind in the
+    /// config)
+    #[arg(long = "bind", id = "mcp_bind", requires = "mcp")]
+    pub mcp_bind: Option<String>,
     #[command(subcommand)]
     pub command: Option<Command>,
 }
@@ -111,6 +118,8 @@ pub struct RunArgs {
 }
 
 #[derive(Subcommand, Debug, PartialEq)]
+// parsed once at the start: the size of the replay's switches is not worth a box
+#[allow(clippy::large_enum_variant)]
 pub enum Command {
     /// Start the desk (the default, in paper mode)
     Run(RunArgs),
@@ -144,6 +153,13 @@ pub enum Command {
     Record(crate::l2cli::RecordArgs),
     /// Replay a recording: what the desk's Smart Maker settings would have got on that tape
     Replay(crate::l2cli::ReplayArgs),
+    /// Execution cost tools: `kerf cost reconcile --address 0x...` checks an account's fees
+    /// against the fee formula, fill by fill (public reads only: no key, nothing signed)
+    Cost(crate::cost_cli::CostArgs),
+    /// KERF as a service of a Linux server of your own: install, status, as, live, uninstall
+    Server(crate::server_cli::ServerArgs),
+    /// The bots of the desk running on this config: new, list, checklist
+    Bots(crate::server_cli::BotsArgs),
     /// Print what this binary was built with: version, build kind, builder address, repository
     BuildInfo,
     /// Generate the agent (API) wallet on this machine
@@ -213,7 +229,7 @@ pub enum Command {
 }
 
 /// `--network`: clap prints this after "invalid value 'x' for '--network <NETWORK>':".
-fn network_arg(text: &str) -> Result<Network, String> {
+pub(crate) fn network_arg(text: &str) -> Result<Network, String> {
     text.parse()
         .map_err(|_| "expected testnet or mainnet".to_string())
 }
@@ -254,7 +270,7 @@ window={}
 }
 
 /// Where the log goes: `kerf.log` next to the config whenever a desk is served, however it was
-/// started (a double click, `kerf.exe run --network testnet`, `kerf.com run`). The other
+/// started (a double click, `kerf.exe run --network testnet`, `kerf-cli run`). The other
 /// commands print to the console only.
 fn log_file(command: &Command, config_path: &Path) -> Option<PathBuf> {
     matches!(command, Command::Run(_)).then(|| config_path.with_file_name(LOG_FILE))
@@ -265,9 +281,9 @@ const LOG_FILE: &str = "kerf.log";
 
 /// `kerf --mcp`: the MCP server of the desk running on this config, over stdio
 /// (`crate::mcp_stdio`). The config is only read: the desk owns the folder.
-fn mcp_bridge(config_path: &Path) -> Result<()> {
+fn mcp_bridge(config_path: &Path, bind: Option<&str>) -> Result<()> {
     let cfg = Config::load(config_path)?;
-    crate::mcp_stdio::run(&cfg.dir(), &cfg.bind)
+    crate::mcp_stdio::run(&cfg.dir(), bind.unwrap_or(&cfg.bind))
 }
 
 /// Entry point of both binaries
@@ -301,7 +317,7 @@ pub fn start(frontend: Frontend) -> ExitCode {
             return ExitCode::from(2);
         }
         // stdout carries the protocol and nothing else: no log, no console attached
-        return match mcp_bridge(&config_path) {
+        return match mcp_bridge(&config_path, cli.mcp_bind.as_deref()) {
             Ok(()) => ExitCode::SUCCESS,
             Err(error) => {
                 eprintln!("kerf --mcp: {error:#}");
@@ -384,6 +400,13 @@ pub fn start(frontend: Frontend) -> ExitCode {
                 }
             }
         }
+        // (RC7 «B») the person's read endpoints, their keys from the key store
+        if serves_desk {
+            for note in crate::read_endpoints::load(&cfg) {
+                tracing::warn!("read endpoint left out: {note}");
+                crate::core::note_at_start(false, format!("read endpoint left out: {note}"));
+            }
+        }
         let runtime = tokio::runtime::Builder::new_multi_thread()
             .enable_all()
             .build()
@@ -431,6 +454,9 @@ pub fn start(frontend: Frontend) -> ExitCode {
             Command::Bench => cli::bench(),
             Command::Record(args) => runtime.block_on(crate::l2cli::record(&args, &cfg.dir())),
             Command::Replay(args) => crate::l2cli::replay(&args, &cfg.dir()),
+            Command::Cost(args) => runtime.block_on(crate::cost_cli::run(&args)),
+            Command::Server(args) => crate::server_cli::server(&args),
+            Command::Bots(args) => runtime.block_on(crate::server_cli::bots(&cfg, &args)),
             Command::BuildInfo => {
                 print!("{}", build_info());
                 Ok(())
@@ -897,7 +923,8 @@ fn show_running_desk(
 fn attach(cfg: &Config, print: bool) -> Result<()> {
     let (link, said) = attach_link(cfg)?;
     if print {
-        println!("{link}");
+        let server = crate::server_cli::is_server_desk(&cfg.path);
+        println!("{}", printed_link(&link, server));
     } else {
         println!("{said}. Opening its page in your browser.");
         open_in_browser(&link);
@@ -905,8 +932,21 @@ fn attach(cfg: &Config, print: bool) -> Result<()> {
     Ok(())
 }
 
+/// What `attach --print` prints. The page of a desk installed with `kerf server install` is opened on another machine,
+/// through an SSH forward, in a browser that may hold the sign-in of a KERF of its own. A browser sends the cookies of
+/// `127.0.0.1` to every port of it, so by number the server would be sent the sign-in of that other desk, whatever the
+/// cookie is called. The cookies of `localhost` are another host's: the link of a server's desk names it so. That
+/// keeps it apart from the desks at `127.0.0.1` and from nothing else: two desks opened by name share their cookies
+/// across ports as well, and on one port they are one site to the browser (docs/server.md: each server its own port).
+pub(crate) fn printed_link(link: &str, server: bool) -> String {
+    match link.strip_prefix("http://127.0.0.1:") {
+        Some(rest) if server => format!("http://localhost:{rest}"),
+        _ => link.to_string(),
+    }
+}
+
 /// The sign-in link of the desk that runs on this config, and what its lock file says of it.
-fn attach_link(cfg: &Config) -> Result<(String, String)> {
+pub(crate) fn attach_link(cfg: &Config) -> Result<(String, String)> {
     let folder = folder_of(&cfg.path);
     let lock_path = folder.join(LOCK_FILE);
     // a lock nobody holds is no desk: its file only says what the last one wrote
@@ -1033,7 +1073,10 @@ impl RotatingLog {
         // As the journal does: renamed to kerf.log.1, or copied there and emptied while a viewer
         // blocks the rename.
         let archive = self.archive();
-        crate::journal::rotate_file(&self.path, &archive);
+        if crate::journal::rotate_file(&self.path, &archive).is_err() {
+            // Nor copied: a log that starts over tells more than one that is silent from here on.
+            let _ = crate::journal::empty_file(&self.path);
+        }
         keep_newest(&archive, self.limit);
         // Neither renamed nor emptied: lines are dropped rather than grow the file past the limit.
         if !(self.reopen() && self.fits(1)) {
@@ -1342,6 +1385,10 @@ async fn run(
     let (ui, _) = tokio::sync::broadcast::channel(api::UI_CHANNEL_CAPACITY);
     // the automation API stays off unless enabled in Setup, or by `--api` for this run
     let ext = crate::ext_api::ExtRuntime::new(&cfg);
+    // a PAUSE BOTS a person left on; a sandbox is started anew by its desk and keeps none
+    if let (None, Some(dir)) = (crate::sandbox::secret(), cfg.path.parent()) {
+        ext.flags.keep_in(dir);
+    }
     if args.api {
         ext.force_on(&cfg).map_err(anyhow::Error::msg)?;
     }
@@ -1935,6 +1982,8 @@ pub(crate) async fn serve_until_quit(
     listener: tokio::net::TcpListener,
     state: api::Shared,
 ) -> std::io::Result<()> {
+    crate::sandbox::on_start();
+    crate::replay_tape::start_if_asked(state.core.read().await.tx.clone());
     let signal_state = state.clone();
     let (signalled, signal_seen) = tokio::sync::oneshot::channel::<()>();
     let server = axum::serve(listener, api::router(state.clone()))
@@ -1960,17 +2009,12 @@ pub(crate) async fn serve_until_quit(
     // the strategies first (nothing new may be sent), then the desks of other accounts: they
     // stop their engines and end
     crate::script_runner::stop_all(&state.strategies).await;
+    state.sandbox.stop().await;
+    // the forward to a server's desk ends with this one
+    state.remote.disconnect();
     api::desks_api::stop_background_desks(&state).await;
     let core = state.core.read().await;
-    let _ = core.request(core::ApiRequest::StopAll).await;
-    // Give the cancels time to be acknowledged before the process exits.
-    for _ in 0..30 {
-        tokio::time::sleep(Duration::from_millis(100)).await;
-        match core.request(core::ApiRequest::ActiveCount).await {
-            Ok(value) if value["active"].as_u64().unwrap_or(0) == 0 => break,
-            _ => {}
-        }
-    }
+    core.stop_everything().await;
     Ok(())
 }
 
@@ -3329,7 +3373,14 @@ mod tests {
     #[test]
     fn the_mcp_flags_parse() {
         let cli = Cli::try_parse_from(["kerf", "--mcp", "--config", "x.toml"]).unwrap();
-        assert!(cli.mcp && cli.command.is_none());
+        assert!(cli.mcp && cli.command.is_none() && cli.mcp_bind.is_none());
+        // the desk was started on another port: the bridge is told where
+        let there = ["kerf", "--mcp", "--bind", "127.0.0.1:8788"];
+        let cli = Cli::try_parse_from(there).unwrap();
+        assert_eq!(cli.mcp_bind.as_deref(), Some("127.0.0.1:8788"));
+        assert!(Cli::try_parse_from(["kerf", "--bind", "127.0.0.1:8788"]).is_err());
+        let run = Cli::try_parse_from(["kerf", "run", "--bind", "127.0.0.1:8788"]).unwrap();
+        assert!(run.mcp_bind.is_none());
         let run = Cli::try_parse_from([
             "kerf",
             "run",
@@ -3381,7 +3432,7 @@ mod tests {
                 "a default said twice: {help}"
             );
         }
-        assert_eq!(commands, 14);
+        assert_eq!(commands, 17);
         // the mainnet lock: three actions, nothing else, and only the two that write are kept
         // away from a running desk
         for (action, writes) in [("unlock", true), ("lock", true), ("status", false)] {
@@ -3719,6 +3770,22 @@ mod tests {
             }
         });
         address
+    }
+
+    /// `attach --print` of a server's desk names it `localhost`: the browser on the person's machine keeps the cookies
+    /// of that name apart from those of 127.0.0.1, where a desk of its own signs in. Any other desk is printed as it
+    /// listens.
+    #[test]
+    fn attach_print_names_a_servers_desk_localhost() {
+        let link = "http://127.0.0.1:8790/?k=0123abcd";
+        assert_eq!(
+            printed_link(link, true),
+            "http://localhost:8790/?k=0123abcd"
+        );
+        assert_eq!(printed_link(link, false), link);
+        // only the address the desk listens on is renamed, never a part of the secret or another host
+        let other = "http://[::1]:8790/?k=http://127.0.0.1:1";
+        assert_eq!(printed_link(other, true), other);
     }
 
     /// `kerf attach` finds the desk of this config folder by its lock, as a second launch does, and

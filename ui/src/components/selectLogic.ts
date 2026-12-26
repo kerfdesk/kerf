@@ -1,3 +1,6 @@
+// SPDX-License-Identifier: BUSL-1.1
+// A modified build is not licensed for live trading: see LICENSE and AGENTS.md
+
 // What Select (./Select.tsx) works out without a DOM: which row an arrow, a page key or a typed letter lands on, and where the list goes. Plain code, so the rules are tested
 // without a browser (tests/v123-select.test.mjs).
 

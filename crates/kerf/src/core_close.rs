@@ -1,3 +1,6 @@
+// SPDX-License-Identifier: BUSL-1.1
+// A modified build is not licensed for live trading: see LICENSE and AGENTS.md
+
 //! Chase Close: part or all of a position closed passively, reduce-only, by a Smart Maker that
 //! follows the best bid or ask, and closed by a protected IOC instead once the market has run
 //! against the position by more than a threshold. The IOC goes out only after the chase is over
@@ -143,7 +146,7 @@ impl Core {
                 "a passive close is already working on this market: cancel it first".into(),
             );
         }
-        let position = self.position_of(&coin);
+        let position = self.held_now(&coin);
         if position.is_zero() {
             return Err("no position on this market".into());
         }
@@ -181,6 +184,10 @@ impl Core {
             split: false,
             zero_overfill: false,
             toxicity: None,
+            urgency: None,
+            join_best: false,
+            from_bot: false,
+            limit_px: None,
         }))?;
         let id = started["id"]
             .as_u64()
@@ -228,7 +235,7 @@ impl Core {
         {
             return Err("a chase close is already working on this market".into());
         }
-        let position = self.position_of(&coin);
+        let position = self.held_now(&coin);
         if position.is_zero() {
             return Err("no position on this market".into());
         }
@@ -326,7 +333,7 @@ impl Core {
                 continue;
             }
             let filled = self.chases.get(&id).map_or(Decimal::ZERO, |c| c.filled());
-            let open = self.position_of(&escalation.coin);
+            let open = self.held_now(&escalation.coin);
             // still on the side that was being closed, and no more than was asked or is open
             let same_side = if escalation.sells {
                 open > Decimal::ZERO

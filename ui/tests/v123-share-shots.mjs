@@ -1,11 +1,12 @@
 // The pictures of share mode for a person to look at (not a test): the four workspaces at 1600x900, and the main desk, the Scorecards, Setup and a
 // pop-out at 1366x768 and 1920x1080, each with share mode on and off.   node tests/v123-share-shots.mjs [out dir]
 import { mkdirSync } from "node:fs";
+import { tmpdir } from "node:os";
 import path from "node:path";
 import { buildSandboxHere } from "./v123-visual-lib.mjs";
 import { walk } from "./v123-share-walk.mjs";
 
-const out = path.resolve(process.argv[2] ?? "D:/kerf-work/v123/tmp/a/shots");
+const out = path.resolve(process.argv[2] ?? path.join(tmpdir(), "kerf-shots"));
 const sandboxDir = buildSandboxHere("kerf-share-shots-");
 const rounds = [
   { size: [1600, 900], tours: /^ws-/ },

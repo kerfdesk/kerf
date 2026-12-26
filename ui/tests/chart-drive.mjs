@@ -1,6 +1,7 @@
 // What the chart tests share: the sandbox desk with its chart shown, and a hand on the pointer (a drag, the
 // wheel, a double click, a click with modifiers) that reads what a chart says of itself from the `data-chart-*`
 // attributes of its box, the way a user sees it. Not a test file itself.
+import { chooseIn } from "./select-drive.mjs";
 import { sleep } from "./desk-page.mjs";
 
 export const CHART = "main [data-axis-rows]";
@@ -118,4 +119,12 @@ export function parts(s) {
     axis: { x: s.left + s.paneW + GUTTER / 2, y: s.top + s.paneH * 0.4 },
     time: { x: s.left + s.paneW / 2, y: s.top + s.paneH + 10 },
   };
+}
+
+/** Picks the timeframe of one chart of several the way a person can: its button, or its menu where the header has no room for seven buttons
+ *  (tests/v131-narrow-columns-visual.test.mjs). A button that is folded away has no place on the screen, and a click on it lands in the page's corner. */
+export async function pickTimeframe(page, cell, label) {
+  const header = `[data-chart-cell-header="${cell}"]`;
+  if (await page.evaluate((s) => document.querySelector(s)?.dataset.gives === "menu", header)) return chooseIn(page, `${header} [data-cell-timeframe] [data-select]`, label);
+  await page.click((s, l) => [...document.querySelectorAll(`${s} button`)].find((b) => b.offsetParent !== null && b.textContent.trim() === l), header, label);
 }

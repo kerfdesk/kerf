@@ -1,3 +1,6 @@
+// SPDX-License-Identifier: BUSL-1.1
+// A modified build is not licensed for live trading: see LICENSE and AGENTS.md
+
 //! Recordings for the tests of the L2 modules: a random market on the exchange's own price grid,
 //! written with the real encoder and writer.
 

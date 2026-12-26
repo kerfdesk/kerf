@@ -12,35 +12,39 @@
   it reports before posting again, so a fill still in transit cannot over-fill the task. The
   paper exchange reports final statuses the same way, so paper runs the live path. The wait for a
   final status is bounded (2 s): if the order stream stalls longer, the fast mode goes on with
-  the fills it has seen (Strict Zero-Overfill does not).
+  the fills it has seen (Strict Zero-Overfill does not). An order whose answer was lost is not
+  bounded, in either mode: KERF asks the exchange for its status by client order id and sends
+  nothing in its place until it is told, with an alert after 5 s.
 - Re-pricing. Live, the Smart Maker moves an order in place (`batchModify`) only while it chases
   a market moving away from it, or when even a full fill of the old order could not over-fill (an
   iceberg slice with room). At the touch, when the book moves toward the order, after an
   unexplained trade at its price, or before the order a modify replaced has reported, it cancels
   and places again. Residual risk: an order that fills in the instant before a `batchModify` lands
   can over-fill the task by less than one order - at most one iceberg slice, or the whole
-  remaining size without one. In the engine fuzzer (10,000 live episodes with every in-flight race)
-  that happened 6 times, the worst by 27.5% of the size (36 times and 91.9% before this rule).
+  remaining size without one. A long run of the engine fuzzer, with every in-flight race, meets it in
+  a few episodes of ten thousand.
   Paper applies every command and every trade print at once, its fills handed to the engines as
   they happen, so it has no such race.
-- Strict Zero-Overfill (Smart Maker, `Execution tuning`, `zero_overfill` in the APIs). No
+- The next slice. Before it posts one, a Smart Maker waits up to 2 s for the final status of an
+  order that a `batchModify` replaced, in both modes: that order may have filled whole on its way.
+- Strict Zero-Overfill (Smart Maker, `Advanced execution`, or Setup -> Risk & Execution; `zero_overfill` in the APIs). No
   `batchModify` unless full fills of every order in doubt could not over-fill (an iceberg slice
   with room); every other re-price cancels, waits for the final status and places the rest, sized
   on it. An order whose final status is late keeps its unfilled size counted as filled until it
   reports, its fills cover it, or 10 s of unpaused time have passed (the stale-data guard pauses
-  the chase while the stream is down). Engine fuzzer, 10,000 episodes per profile (atomic, paper,
-  racy with trade prints, racy with order and fill streams stalling 3-6 s): no over-fill. The
-  fast mode in the same stalling profile over-filled 72 of 10,000 episodes, the worst by 156.6% of
-  the size. Strict is slower to follow a moving market: two requests and a wait per re-price.
+  the chase while the stream is down). The engine fuzzer fails on any over-fill of this mode in its
+  four profiles (atomic, paper, racy with trade prints, racy with order and fill streams stalling
+  3-6 s). The fast mode does over-fill in the stalling profile, at worst by more than the size of the
+  order. Strict is slower to follow a moving market: two requests and a wait per re-price.
 - Stale data guard. No book or socket data for 5 s, a book that disagrees with the market's own
-  context, or a dropped connection: the order book shows STALE DATA, 1-click is blocked and every
+  context, or a dropped connection: the order book shows Stale data, 1-click is blocked and every
   engine pauses new entries until the data is live again. Exits keep working.
 - Breakout entries across stale data, sleeps and restarts. Readings on stale data, with the dead
   man's switch deadline passed, with the request budget low or with the account not yet verified
   do not count, and the cross is counted afresh afterwards. When the desk has not ticked for 5 s
   (the computer slept, the process was suspended) or its clock was set back, no reading counts
   for the next 2 s, whatever the socket hands over first, and no new entry is armed in that time.
-  CANCEL ALL, FLATTEN ALL and cancel-market drop waiting entries and cancel a resting remainder
+  Cancel all, Flatten all and cancel-market drop waiting entries and cancel a resting remainder
   and a resting exchange trigger; a HIP-3 Guard pause pulls an exchange trigger too; a dead man's
   switch that fired drops them all. Waiting entries are kept in
   `kerf-standing-<network>-<account>.json` next to the config (section `entries`), written before
@@ -55,9 +59,9 @@
 - Rate guard. A token bucket in front of every optional action (re-quotes, new entries), and the
   exchange's two limits kept apart. The wallet's quota (`userRateLimit`, one request per USDC
   traded) is charged per action, as Hyperliquid charges it: a batch of 20 orders costs 20. 15 % of
-  the largest budget seen (300 to 5,000 actions) is the panic reserve, kept for CANCEL ALL,
-  FLATTEN ALL and Anti-Snipe: Smart Maker, ladders and the copier are slowed at twice the reserve
-  and paused at it. The IP address's limit (HTTP 429) has its own counters and its own push-back
+  the largest budget seen (300 to 5,000 actions) is the panic reserve, kept for Cancel all,
+  Flatten all and Anti-Snipe: Smart Maker, ladders and the copier are slowed at twice the reserve
+  (never later than at 2,000 left) and paused at it. The IP address's limit (HTTP 429) has its own counters and its own push-back
   (1 -> 60 s); on a shared VPS address it can be another tenant's traffic, and the header and
   Diagnostics say which of the two it is. The desk's own share of that address's 1200 of weight a
   minute is small since 1.2.0: a dex the account has nothing on is read in turns every 30 s
@@ -65,34 +69,40 @@
   order, and a re-sync or a later round of the kill switch's check reads the dexes the desk works
   on ([docs/api-spec.md](api-spec.md) 3.3 has the table). Cancels, stops, hedges and reduce-only exits always go
   out; a click or a guard protection the guard holds back is queued and sent as soon as it allows.
-- Kill switch barrier and check. CANCEL ALL, FLATTEN ALL and an Anti-Snipe action start a new
+- Kill switch barrier and check. Cancel all, Flatten all and an Anti-Snipe action start a new
   panic epoch. Anything an older epoch decided that has not reached the exchange is dropped where
   orders are sent: a command of an engine that was running when the switch was pressed, a bot's
   intent or a copied order admitted before it (the copied order keeps the part that closes).
-  CANCEL ALL and FLATTEN ALL also put the bots on PAUSE BOTS until you press RESUME BOTS: the
+  Cancel all and Flatten all also pause the bots until you press Resume bots: the
   automation API, and, on a desk where an agent may propose (MCP on, Read-only off), the queue of
   proposals, which they empty and which refuses a new proposal until then. Then the desk asks the exchange what is left - the open orders over REST, beside a fresh
   account snapshot - and cancels again whatever survived (an order placed or modified in the same
   instant), until an answer shows nothing left. The check never holds anything up: it runs beside
   the desk, its first look comes 200 ms after the exchange answered the last cancel of the press
   (every dex read at once), later looks follow only when something was left (250 ms, then longer),
-  and after eight seconds it ends with what it knows. On mainnet, with three orders to cancel, the
-  verdict came 0.5 s after the cancel was answered. Exchange stops and take-profits stay. The
-  header shows `CANCEL ALL: verifying`, `sweeping`, `clean` or `N left`.
-- FLATTEN ALL in two steps. Step 1: CANCEL ALL as above, then every position is closed with a
+  and after eight seconds it ends with what it knows. Exchange stops and take-profits stay. The
+  header shows `Cancel all: verifying`, `sweeping`, `clean` or `N left`.
+- Flatten all in two steps. Step 1: Cancel all as above, then every position is closed with a
   reduce-only IOC bounded by the Flatten Slippage Cap - 3 % by default, 0.1 to 10 %, set in Setup
   -> Risk & Execution. `Capped IOC` uses that cap for every closing round; `Escalating IOC` goes
   2 % -> 5 % -> 10 %, each round only after the account was read again. Every cap is measured from
   the price at the first round, so a second round cannot follow a thin book down. Step 2: if the
   book did not take the whole position inside the cap, the desk says so and keeps saying so - a
-  red `RESIDUAL POSITION REMAINS` with the size, read from the exchange after the last round -
-  and one click on `FORCE FLATTEN (10% CAP)` closes the rest. A position is never left open
+  red `Residual position remains` with the size, read from the exchange after the last round -
+  and one click on `Force flatten (10% CAP)` closes the rest. A position is never left open
   silently, and never sold beyond a cap nobody chose. Every closing order of the run goes out
   without the builder code from its first request (a close must not spend a round trip on a
   fee), and `state.flatten.last.caps_pct` lists one cap per round sent.
-- FLATTEN ALL before the account is read (1.2.2). FLATTEN ALL closes what Hyperliquid shows on
+- What the desk knows after the close. While Flatten all or Force flatten runs, the reads of the
+  account go at once and do not wait behind the other reads of the minute. If a close was sent and
+  the account could not be read after it, what is left is unknown: the alert says
+  `FLATTEN ALL unverified`, with the size seen before the close, and the desk goes on asking. When
+  the account is read, the alert goes away if the position is closed, or says
+  `Residual position remains` with the size that is left. A stop that Hyperliquid took off as the
+  position closed is not placed again before the account is read, for 30 s at most.
+- Flatten all before the account is read (1.2.2). Flatten all closes what Hyperliquid shows on
   the account - `clearinghouseState` of every dex - whoever opened it and whenever. A desk that
-  has just gone LIVE may not have that answer yet. The run then does not wait for its next
+  has just gone Live may not have that answer yet. The run then does not wait for its next
   scheduled look: from the press on the account is asked for again every 2 s, and the first
   answer that arrives is acted on at once. The answer to the press says what the run found, not
   only what it cancelled: `closing` (with every close it sent), `flat` (the account was read
@@ -100,7 +110,7 @@
   within 4 s - `unverified`: the positions are UNKNOWN, not closed. That one is never shown as a
   success: the page's message is red, and the automation API answers `503 account_unread`. A
   run that cannot read a dex for 20 s ends as `unverified` and says which.
-- FLATTEN ALL while the IP address is rate limited (1.2.2). Hyperliquid's REST limit, 1200 of
+- Flatten all while the IP address is rate limited (1.2.2). Hyperliquid's REST limit, 1200 of
   weight a minute, belongs to the IP address and is shared by every program behind it - on a
   VPN or another shared exit address, by every other user of that address too. A close
   the exchange answers with HTTP 429 never reached the book, so it does not spend one of the
@@ -108,22 +118,22 @@
   rate guard spaces them 1 to 10 s apart while the exchange pushes back), and no verdict is
   passed on a close that is still held, for up to 60 s after the press. A critical alert says
   what stops the close, and the answer to the press and `flatten` in the state carry the count
-  as `refused_429`. A run that runs out of that minute ends with RESIDUAL POSITION REMAINS and
+  as `refused_429`. A run that runs out of that minute ends with Residual position remains and
   says its closes were refused. What helps then is to stop whatever else polls Hyperliquid from
-  this address and press FLATTEN ALL again; FORCE FLATTEN, a wider price cap, changes nothing
+  this address and press Flatten all again; Force flatten, a wider price cap, changes nothing
   about a request the exchange does not take.
 - The closing price stays inside the exchange's corridor (1.2.0). Hyperliquid refuses an order
   priced too far from its mark / oracle (`Order price cannot be more than 80% away from the
   reference price`); in a flash crash the cap of a closing IOC, measured from a book that ran
-  away, can lie outside, and the close is refused whole. Every closing IOC of FLATTEN ALL, FORCE
-  FLATTEN and the protective closes is clamped inside that corridor before it is sent, from a
+  away, can lie outside, and the close is refused whole. Every closing IOC of Flatten all, Force
+  flatten and the protective closes is clamped inside that corridor before it is sent, from a
   reference the stream delivered in the last minute; one the exchange refuses for its price all
   the same is priced again and sent again (three times at most) instead of stopping in an error.
   `state.price_corridor` counts the clamps and the resends.
-- FLATTEN ALL and the spot leg of a carry. A delta-neutral carry is long spot and short the
+- Flatten all and the spot leg of a carry. A delta-neutral carry is long spot and short the
   perp: closing the perp alone would leave the account long that spot. With `Unwind spot carry
   legs` on (Setup -> Risk & Execution, the default; one checkbox in the confirmation, shown when
-  there is such a leg) FLATTEN ALL sells the spot leg of every Cash & Carry pair opened in KERF
+  there is such a leg) Flatten all sells the spot leg of every Cash & Carry pair opened in KERF
   and still active - the pair sells its own, after the cancellation of the spot orders that hold
   its balance is confirmed. Off, only its perp is closed and the alert names the spot left
   unhedged. Spot that is not a leg of such a pair is never sold, whatever the switch says
@@ -131,10 +141,25 @@
   scalp, a carry built by hand, one from before a restart (pairs are not resumed) - stay, the
   short is closed, and the confirmation and the alert say that this spot is left without a
   hedge. (Up to 1.1.4 a heuristic sold such spot for the hedged quantity.)
+- A pair's leg closed by hand (1.3.0). If you close a leg of an open pair yourself (Close, Chase
+  Exit, a hotkey, another client), the pair counts it as closed by that trade, says so and goes on
+  with what is left; it does not make the leg up. With both legs closed the pair is over and sends
+  nothing. On a market a bot holds too, what the bot holds by its own count is left out of the leg.
+  The same holds while the pair is opening (its entry stops, and what it has not hedged yet it still
+  hedges), while it is closing, and after it has failed with a leg left. Where two pairs hold one market
+  nobody can say whose part the close took: a failed pair gives its leg first, then the newest one.
+  The spot leg of a Cash & Carry counts too, by the balance of the token: tokens you held besides are
+  taken as sold first. Not covered: a token of that leg sent away, or sold on another spot pair (for
+  another quote token). Close such a pair on its card before you buy the token again.
+  `Flatten all` closes the pairs itself.
+- What a pair leaves below $10 (1.3.0). Hyperliquid refuses an order worth less than $10 unless it closes
+  the whole position. When you or a bot hold the same market, the pair's last piece under $10 is only a part of
+  it and cannot be sold. The closed pair says how much is left, and that no stop is on it: close it together
+  with your own position, or cover both with one stop (`Cover all` in Positions).
 - An exit caught by a network stall (1.2.0). A closing engine (Chase Exit, Chase + IOC, a
   reduce-only close) whose market data stalls, or whose request waits 5 s for its answer, while
   the position is open raises a critical alert and a banner with two one-click ways out:
-  `Escalate to IOC` and `Flatten`. A Chase + IOC that may escalate finishes by itself: the
+  `Close` with the name of the market, and `Flatten all`. A Chase + IOC that may escalate finishes by itself: the
   moment the feed is back the distance is judged on the book as it stands and the rest goes out
   as a reduce-only IOC.
 - A cancel answered, an order still listed. When the exchange has answered a cancel and the order
@@ -151,14 +176,29 @@
   a pong, for five seconds is dropped and opened again (`STALE_FEED`), all three at once (the fourth is reopened on its own); in
   live mode the engines stay held until the open orders and the account have been read over REST
   after the reconnect; cancels and exits are never held. The second contour is a beacon: the
-  trading socket also carries the best bid / offer of BTC (`bbo`, about eleven frames of 145
-  bytes a second on mainnet), and pongs that come back while that stream has been silent for ten
+  trading socket also carries the best bid / offer of BTC (`bbo`, several small
+  frames a second on mainnet), and pongs that come back while that stream has been silent for ten
   seconds are a stalled fan-out behind a healthy socket, handled the same way. The beacon is not
-  `allMids`: its 26 KB frames would stand in front of the account's own events on that
+  `allMids`: its large frames would stand in front of the account's own events on that
   connection, and it pauses for more than ten seconds by itself.
 - Session-tagged order ids. Every client order id carries this session's tag, so an earlier
   session's exchange stops are never mistaken for this session's leftovers or for its stops with
   the same number: the ones still protecting a position are adopted under a fresh id.
+- A stop from before a restart. It keeps the size it had. If you add to that position after the
+  restart, the added part has no stop until you press `Cover all` in Positions. `BE`, and
+  `POST /api/positions/stop` without `cover`, move the stop but keep its old size. The button
+  appears in the row, with how much the stop covers (such as `1.69 of 3.38`), once KERF has read the
+  new size: in a minute crowded with requests that can take up to a minute. After `Cover all` the stop
+  follows the position's size. A program that sends `cover` before the new size is read changes
+  nothing: the answer holds `"covered": false`, and it has to send `cover` again.
+- A crowded minute. Hyperliquid limits the requests of an IP address in a minute. When your bots, or
+  a second KERF on the same address, have used most of them, a Live desk reads the account later:
+  - A size you have just added: the stop can take up to a minute to cover it. The stop for the size
+    you had before stays on Hyperliquid all that time, and a stop sent with the order itself is placed at once.
+  - Right after a start: `Close` and `Set stop` can answer `no position on this market` for up to a
+    minute, until KERF has read the position. The position is still there. `Flatten all` works at
+    once, but it closes everything; one position can also be closed on Hyperliquid's own site.
+  - After a lost connection: new orders can be refused for up to a minute.
 - Rounding. Prices are rounded on Hyperliquid's 5-significant-figure grid across every power of
   ten (`9.9999 -> 10.000`, `99.999 -> 100.00`, `999.99 -> 1000.0`). Orders below the $10 minimum
   are refused before they are signed, with the reason next to the field, and a remainder below
@@ -169,11 +209,12 @@
   keeps one previous file; neither ever holds more than 8 MiB: the size is read from the file before
   every line, and what an earlier run left over the limit is cut back to its newest lines at start.
 - Files. `kerf.toml` is written to a temporary file and renamed over the old one, so a crash never
-  leaves half a config. The agent key lives in the system's credential store or the encrypted
+  leaves half a config; only when another program holds the file open is it rewritten in place. The agent key lives in the system's credential store or the encrypted
   vault (see [Trust model](trust-model.md#trust-model)); a key file exists only when neither is available. The
   vault, a key file, the API tokens, the webhook secret, the browser-session secret and
   `kerf.log` are readable by your account only (mode 0600 on Linux and macOS, a protected ACL on
-  Windows). A switch of account or agent key locks the engine and checks that nothing runs before
+  Windows); on a volume that keeps no permissions (FAT32, exFAT, some network shares) that cannot be done,
+  and KERF writes a warning. A switch of account or agent key locks the engine and checks that nothing runs before
   it writes `kerf.toml` or the key: a refused switch leaves every file as it was, and one whose
   new engine cannot start puts the reference in `kerf.toml` and a replaced key file back as they
   were; a replaced key is deleted from its store only once the new one is in use. Every file the
@@ -187,17 +228,17 @@
   is disarmed and the journal is synced to disk. The console is answered until KERF has stopped, so
   a second `Ctrl+C` or a closed window does not cut the shutdown short; once the window is closed,
   Windows allows about 5 seconds before it ends the process. On Linux and macOS `SIGHUP` is not a
-  stop but a request to read `kerf-theme.toml` and `kerf.toml` again ([Start](getting-started.md#start));
+  stop but a request to read `kerf-theme.toml` and `kerf.toml` again ([Commands](commands.md#reloading-kerftoml-with-sighup));
   only when the terminal the desk was started in has gone does it stop the desk, by this same
   path. Windows logging off or shutting down
   takes the same path, also for a double-clicked `kerf.exe` without a console: a hidden window
   (never shown, no taskbar button) holds the session's end until the desk has stopped, at most 20
   seconds; after about 5 seconds Windows names KERF as the program keeping the session open.
-- One desk per config folder (see [Start](getting-started.md#start)): a second start on the same folder writes
+- One desk per config folder (see [How the desk starts](commands.md#how-the-desk-starts)): a second start on the same folder writes
   nothing there and shows the running desk.
 
-- CANCEL ALL and FLATTEN ALL under a dialog. They stay usable while any dialog is open: the dark veil is cut open over
-  them, they are not dimmed, a click reaches them (FLATTEN ALL still asks for its second click),
+- Cancel all and Flatten all under a dialog. They stay usable while any dialog is open: the dark veil is cut open over
+  them, they are not dimmed, a click reaches them (Flatten all still asks for its second click),
   and Tab reaches them after the dialog's own controls. The two dialogs that keep the veil whole
-  are FLATTEN ALL's own question and Quit. The command palette (`Ctrl+K`) keeps them in its own
+  are Flatten all's own question and Quit. The command palette (`Ctrl+K`) keeps them in its own
   Tab order, after its field.

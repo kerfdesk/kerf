@@ -1,3 +1,6 @@
+// SPDX-License-Identifier: BUSL-1.1
+// A modified build is not licensed for live trading: see LICENSE and AGENTS.md
+
 //! (v1.2.3) `expiresAfter` on the mock exchange: an ordinary placement carries an expiry in the
 //! exchange's time, everything else carries none; an action that arrives late is refused with a
 //! reason of its own and not sent again, two in a row turn the expiry off for the session, and a
@@ -61,6 +64,7 @@ async fn ticket(desk: &LiveDesk, px: f64) {
             is_buy: true,
             px,
             usd: 15.0,
+            reduce_only: false,
         })
         .await
         .unwrap();

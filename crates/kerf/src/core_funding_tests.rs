@@ -1,3 +1,6 @@
+// SPDX-License-Identifier: BUSL-1.1
+// A modified build is not licensed for live trading: see LICENSE and AGENTS.md
+
 //! Funding on the desk core, offline: the paper exchange's hourly settlement, the split between a
 //! pair and the account, the reads of `userFunding` (pages, the rate guard, reconnects, the
 //! cross-check against `cumFunding`), and one journal line per payment whichever way and however
@@ -452,6 +455,58 @@ fn paper_carry_card_matches_journal() {
 /// One payment through every way it reaches a LIVE desk - the push, the snapshot after a
 /// reconnect, the page of a read - is one journal line. A restart on the same journal (rotated
 /// meanwhile) books nothing twice and reads what it missed while it was down.
+/// This machine's clock is five minutes ahead of the exchange's. A funding payment of the session's first minutes
+/// carries the exchange's time, earlier than the session's start by this clock: it was history and was never booked.
+/// And a payment that comes before the clock has been read waits for the reading.
+#[test]
+fn a_clock_that_is_ahead_does_not_make_this_sessions_funding_history() {
+    let push = |core: &mut Core, fundings: Vec<FundingPayment>| {
+        core.on_ws(WsEvent::UserFundings {
+            is_snapshot: false,
+            fundings,
+        });
+    };
+    let booked =
+        |dir: &Path| -> Vec<u64> { written_lines(dir).into_iter().map(|l| l.t_ms).collect() };
+    let dir = temp_dir("clock");
+    let mut core = live_core(&dir, 1 << 20);
+    core.clock_skew_ms = Some(300_000);
+    let started_there = core.started_ms - 300_000;
+    let now = now_ms();
+    let before = payment(started_there - 60_000, "SOAK0", "0.02", "-1", "0.0000125");
+    let in_it = payment(started_there + 60_000, "SOAK0", "0.01", "-1", "0.0000125");
+    assert!(
+        in_it.time < core.started_ms,
+        "earlier than the start by this clock"
+    );
+    core.funding_second(now);
+    push(&mut core, vec![before.clone(), in_it.clone()]);
+    core.fills_watermark_ms = now;
+    core.funding_second(now);
+    assert_eq!(
+        booked(&dir),
+        [in_it.time],
+        "the session's payment is booked; the one before the session is history"
+    );
+    // the reading of the clock is on its way: a payment that comes first waits for it
+    let dir = temp_dir("clock-waits");
+    let mut core = live_core(&dir, 1 << 20);
+    core.clock_asked_ms = Some(now);
+    let started_there = core.started_ms - 300_000;
+    let in_it = payment(started_there + 60_000, "SOAK0", "0.01", "-1", "0.0000125");
+    push(&mut core, vec![in_it.clone()]);
+    core.funding_second(now);
+    assert!(
+        !core.funding.started,
+        "not told apart by this machine's clock"
+    );
+    core.on_clock_skew(300_000, 20.0);
+    core.fills_watermark_ms = now;
+    core.funding_second(now);
+    core.funding_second(now);
+    assert_eq!(booked(&dir), [in_it.time]);
+}
+
 #[test]
 fn every_source_books_a_payment_once() {
     let dir = temp_dir("sources");

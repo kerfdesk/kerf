@@ -1,3 +1,6 @@
+// SPDX-License-Identifier: BUSL-1.1
+// A modified build is not licensed for live trading: see LICENSE and AGENTS.md
+
 // What the chart's overlay buttons keep: which of the order flow overlays (Walls, Whale Liq, Ghost, Whale Bubbles,
 // My Fills) and the key levels are on, and the threshold each one asks. Everything is off until the user turns it on,
 // so a fresh profile draws nothing new. The choice is one small JSON text kept in this browser (`kerf.chart.overlays`),

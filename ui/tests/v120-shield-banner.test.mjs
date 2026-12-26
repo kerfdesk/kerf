@@ -5,7 +5,7 @@
 //      exactly one POST /api/rules/pause {paused: false}
 //   2. FLATTEN ALL names itself as who paused it
 //   3. the banner is not there while the Shield is OFF or has no feeds (nothing to resume), and it is whole, on screen and covers nothing
-//   4. while the request is out the button says `Resuming...` and takes no second press (two presses, one request); a refusal stays in the banner and the
+//   4. while the request is out the button says `Resuming…` and takes no second press (two presses, one request); a refusal stays in the banner and the
 //      button is there to try again
 //   5. a pop-out window only reads: the banner says it, and has no Resume button
 // KERF_SHOTS=<folder> saves a screenshot of each. Needs Chrome, Chromium or Edge (CHROME_PATH names another one); skipped without one.
@@ -163,7 +163,7 @@ test("no banner while the Shield is OFF (feeds on, no Anti-Snipe rule) or has no
   assert.deepEqual(errors(), []);
 });
 
-test("while the request is out the button says `Resuming...` and takes no second press (two presses, one request); a refusal stays in the banner, and the button is there to try again", { skip }, async () => {
+test("while the request is out the button says `Resuming…` and takes no second press (two presses, one request); a refusal stays in the banner, and the button is there to try again", { skip }, async () => {
   await openDesk([1920, 1080]);
   await desk.press("^Cancel all$", "header");
   await desk.page.waitFor((sel) => document.querySelector(sel) !== null, { args: [BANNER], what: "the PAUSED banner" });
@@ -184,7 +184,7 @@ test("while the request is out the button says `Resuming...` and takes no second
   });
   await desk.frame();
   const during = await bannerFacts();
-  assert.equal(during.button, "Resuming...", "the button says what is going on");
+  assert.equal(during.button, "Resuming…", "the button says what is going on");
   assert.equal(during.disabled, true, "and takes no second press");
   await desk.page.waitFor((sel) => document.querySelector(sel) === null, { args: [BANNER], what: "the banner gone once the engine answered", timeout: 5000 });
   assert.equal((await pauseBodies()).length, 1, "two presses, one request");

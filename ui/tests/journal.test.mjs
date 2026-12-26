@@ -19,9 +19,9 @@ const row = (extra = {}) => ({
   ...extra,
 });
 
-test("the four ranges, in the order of the chips", () => {
-  assert.deepEqual(JOURNAL_RANGES, ["session", "7d", "30d", "all"]);
-  assert.deepEqual(JOURNAL_RANGES.map(rangeLabel), ["Session", "7D", "30D", "All"]);
+test("the ranges, in the order of the chips", () => {
+  assert.deepEqual(JOURNAL_RANGES, ["session", "today", "7d", "30d", "all"]);
+  assert.deepEqual(JOURNAL_RANGES.map(rangeLabel), ["Session", "Today", "7D", "30D", "All"]);
   for (const range of JOURNAL_RANGES) assert.ok(rangeHint(range).length > 0, range);
 });
 
@@ -33,9 +33,13 @@ test("a remembered range is read back, anything else is the session", () => {
 });
 
 test("the journal and its CSV are asked for with the range", () => {
-  assert.deepEqual(JOURNAL_RANGES.map(journalUrl), ["/api/journal?range=session", "/api/journal?range=7d", "/api/journal?range=30d", "/api/journal?range=all"]);
-  assert.deepEqual(JOURNAL_RANGES.map(journalCsvUrl), [
+  // the day begins at the hour the desk was told (00:00 UTC unless the person chose another)
+  assert.equal(journalUrl("today", 21), "/api/journal?range=today&start_h=21");
+  assert.equal(journalUrl("30d", 21), "/api/journal?range=30d");
+  assert.deepEqual(JOURNAL_RANGES.map((range) => journalUrl(range)), ["/api/journal?range=session", "/api/journal?range=today", "/api/journal?range=7d", "/api/journal?range=30d", "/api/journal?range=all"]);
+  assert.deepEqual(JOURNAL_RANGES.map((range) => journalCsvUrl(range)), [
     "/api/journal.csv?range=session",
+    "/api/journal.csv?range=today",
     "/api/journal.csv?range=7d",
     "/api/journal.csv?range=30d",
     "/api/journal.csv?range=all",
@@ -85,8 +89,8 @@ test("a row without trades has no maker share", () => {
   const cells = journalCells(row({ trades: 0, volume_usd: 0, maker_pct: 0, saved_vs_taker_usd: 0, net_pnl_usd: 0 }));
   assert.equal(cells.maker, "—");
   assert.equal(cells.volume, "$0");
-  assert.equal(cells.saved, "+$0.00");
-  assert.equal(cells.net, "+$0.00");
+  assert.equal(cells.saved, "$0.00");
+  assert.equal(cells.net, "$0.00");
 });
 
 test("money fits its column: cents, 4 decimals under a dollar, compact from $10,000", () => {

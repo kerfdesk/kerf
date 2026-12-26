@@ -2,7 +2,7 @@
 // the passive close, the basket and the stress test as the page words them.
 import assert from "node:assert/strict";
 import { test } from "node:test";
-import { basketBody, basketSplit, nextKey, planBasket, resolveMarket } from "../src/basket.ts";
+import { basketBody, basketFills, basketSplit, legSays, newestRow, nextKey, planBasket, resolveMarket } from "../src/basket.ts";
 import { bulkBody, bulkLabel, bulkNothing, bulkPicks, bulkPreview, bulkSummary } from "../src/bulk.ts";
 import { chaseCloseAsk, chaseCloseBody, chaseCloseToast, chaseFallbackNote, closeShare, escalationProblem } from "../src/closing.ts";
 import { defaultBindings, withBinding } from "../src/hotkeyCatalog.ts";
@@ -29,12 +29,12 @@ test("ADL: the rank with the index and the honest note, and why there is none", 
   assert.match(ADL_NOTE, /index = \(mark \/ entry\) x \(notional \/ account value\) for a long, \(entry \/ mark\) x \(notional \/ account value\) for a short/);
   // a position that is not in profit has an index and no rank
   const losing = adlCell({ adl_rank: null, adl_index: 0.02 });
-  assert.equal(losing.text, "—");
+  assert.equal(losing.text, "none");
   assert.match(losing.title, /^ADL \(est\.\): not in profit, so not in the ADL queue · index 0\.0200/);
   // an older core, or an account whose value is not known: neither
   const none = adlCell({});
-  assert.equal(none.text, "—");
-  assert.match(none.title, /account's value/);
+  assert.equal(none.text, "none yet");
+  assert.match(none.title, /no index yet, it needs the account's value/);
 });
 
 test("margin mode, margin and liquidation price are shown only when the core sent them", () => {
@@ -49,7 +49,7 @@ test("margin mode, margin and liquidation price are shown only when the core sen
   assert.equal(liquidationCell({ liquidation_px: null, mark_px: 64 }, 2), null);
   assert.equal(liquidationCell({ liquidation_px: 0, mark_px: 64 }, 2), null);
   const liq = liquidationCell({ liquidation_px: 58.21, mark_px: 64.03 }, 3);
-  assert.equal(liq.text, "liq 58.210");
+  assert.equal(liq.text, "liq $58.210");
   assert.match(liq.title, /-9\.09% from the mark/);
 });
 
@@ -91,10 +91,12 @@ test("bulk: the request, the labels and the answer in a line", () => {
   assert.deepEqual(bulkBody({ action: "close_losers" }, true), { action: "close_losers", maker: true });
   assert.deepEqual(bulkBody({ action: "trim", fraction: 0.5 }, false), { action: "trim", fraction: 0.5, maker: false });
   assert.equal(bulkLabel({ action: "close_winners" }), "Close winners");
-  assert.equal(bulkLabel({ action: "trim", fraction: 0.25 }), "Trim 25%");
+  assert.equal(bulkLabel({ action: "trim", fraction: 0.25 }), "Close 25% of all");
+  assert.equal(bulkLabel({ action: "trim", fraction: 0.1 }), "Close 10% of all");
   assert.equal(bulkNothing({ action: "close_losers" }), "Close losers: no position is in loss");
-  assert.equal(bulkNothing({ action: "trim", fraction: 0.5 }), "Trim 50%: no open position");
+  assert.equal(bulkNothing({ action: "trim", fraction: 0.5 }), "Close 50% of all: no open position");
   assert.equal(bulkSummary({ action: "trim 25%", closed: [{}, {}], skipped: [{}] }), "trim 25%: 2 positions closing, 1 left alone");
+  assert.equal(bulkSummary({ action: "trim 25%", closed: [{}], skipped: [] }, "Close 25% of all"), "Close 25% of all: 1 position closing, 0 left alone", "the toast says the words of the button");
   assert.equal(bulkSummary({ action: "close losers", closed: [{}], skipped: [] }), "close losers: 1 position closing, 0 left alone");
 });
 
@@ -335,4 +337,42 @@ test("basket: the request, with the slippage only for IOC legs", () => {
   assert.deepEqual(basketBody(plan, "900", true, "40"), { legs: [{ coin: "ETH", is_buy: true, weight: 1 }, { coin: "@107", is_buy: false, weight: 2 }], total_usd: 900, maker: true });
   assert.equal(nextKey([leg(1, "a"), leg(5, "b")]), 6);
   assert.equal(nextKey([]), 1);
+});
+
+// what became of a basket: the page promises the size and the price of each market
+
+test("the result of a basket: each market's size and average price from its own fills, never those of another order", () => {
+  const row = (seq, coin, detail, more = {}) => ({ seq, t_ms: seq, owner: "manual", kind: "fill", coin, detail, result: "taker", ok: true, paper: true, fill: true, ...more });
+  const log = [
+    row(9, "SOL", "SELL 1.5 @ 100 ($150.00)"),
+    row(8, "ETH", "BUY 0.2 @ 1540 ($308.00)", { owner: "bot#1" }),
+    row(7, "BTC", "BUY 0.003 @ 48,010 ($144.03)"),
+    row(6, "BTC", "BUY 0.001 @ 48,002 ($48.00)"),
+    row(5, "BTC", "BUY 0.004 @ 47,000 ($188.00)"),
+  ];
+  const leg = (coin, is_buy, size, more) => ({ coin, name: coin, is_buy, usd: 200, size, ...more });
+  const btc = leg("BTC", true, "0.004", { limit_px: "48240" });
+  const eth = leg("ETH", true, "0.2", { limit_px: "1550" });
+  const sol = leg("SOL", false, "2", { limit_px: "99.5" });
+  assert.equal(newestRow(log), 9);
+  const got = basketFills({ legs: [btc, eth, sol, leg("HYPE", true, "3", { id: 4 })] }, log, 5);
+  assert.deepEqual(Object.keys(got), ["BTC", "SOL"], "a bot's fill is not the basket's");
+  assert.equal(got.BTC.sz, 0.004);
+  assert.equal(got.BTC.px.toFixed(2), "48008.00");
+  const px = (value) => value.toLocaleString("en-US");
+  assert.equal(legSays(btc, got.BTC, undefined, false, px), "0.004 filled at 48,008");
+  assert.equal(legSays(sol, got.SOL, undefined, true, px), "1.5 of 2 filled at 100");
+  assert.equal(legSays(eth, undefined, undefined, false, px), "0.2 · sent, no worse than 1,550");
+  assert.equal(legSays(eth, undefined, undefined, true, px), "0.2 · not filled, nothing within 1,550");
+  assert.deepEqual(basketFills({ legs: [btc] }, log, 7), {}, "an earlier fill is not the basket's");
+});
+
+test("the result of a Smart Maker basket: what it got, or that it waits", () => {
+  const leg = { coin: "HYPE", name: "HYPE", is_buy: true, usd: 200, size: "3", id: 4 };
+  const chase = (filled_sz, outcome = null, fill_vwap = null) => ({ filled_sz, total_sz: "3", outcome, savings: { fill_vwap } });
+  assert.equal(legSays(leg, undefined, chase("0"), false, String), "3 · Smart Maker #4, waiting for a fill");
+  assert.equal(legSays(leg, undefined, chase("1.2", null, 44.1), false, String), "1.2 of 3 filled at 44.1 · Smart Maker #4");
+  assert.equal(legSays(leg, undefined, chase("3", "done", 44.2), true, String), "3 filled at 44.2 · Smart Maker #4");
+  assert.equal(legSays(leg, undefined, chase("0", "canceled"), true, String), "3 · Smart Maker #4, ended with nothing filled");
+  assert.equal(legSays({ ...leg, error: "no price" }, undefined, undefined, true, String), "no price");
 });

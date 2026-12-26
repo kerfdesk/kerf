@@ -1,3 +1,6 @@
+// SPDX-License-Identifier: BUSL-1.1
+// A modified build is not licensed for live trading: see LICENSE and AGENTS.md
+
 // The order ticket's fixed parts: the label of a group of its form, and the summary block in the foot
 // right above the action button. The summary is always there and always the same height, whatever
 // the form holds: the margin, the risk and the fee edge each keep their line (the button names the
@@ -102,7 +105,7 @@ export function TicketSummary(props: { input: SummaryInput; refusal: string; onD
             {words && <span className="min-w-0 truncate text-fg-faint">{input.stopWords}</span>}
           </span>
         </div>
-        <div data-summary="fees" data-fee-tone={fee?.tone ?? "none"} className={cx("mt-1 overflow-hidden border-t border-line pt-1", props.compact ? "h-[21px]" : "h-[37px]")} title={input.edge ? `${feeLineText(input.edge)}\nPriced with ${tier}${input.simulated ? "; the builder fee is simulated in paper mode" : ""}. The fee edge of a maker fill over a taker fill of the same size, before the spread a taker also pays.${input.edge.spotBuy ? " Builder codes do not apply to the buying side of a spot pair." : ""}` : undefined}>
+        <div data-summary="fees" data-fee-tone={fee?.tone ?? "none"} className={cx("mt-1 overflow-hidden border-t border-line pt-1", props.compact ? "h-[21px]" : "h-[37px]")} title={input.edge ? `${feeLineText(input.edge)}\nPriced with ${tier}${input.simulated ? "; the fees are simulated in paper mode" : ""}. The fee edge of a maker fill over a taker fill of the same size, before the spread a taker also pays.${input.edge.spotBuy ? " Builder codes do not apply to the buying side of a spot pair." : ""}` : undefined}>
           {fee && props.compact ? (
             <div className="flex min-w-0 items-baseline gap-1.5">
               <span className="label w-[44px] shrink-0 leading-4">Fees</span>

@@ -152,11 +152,11 @@ for (const size of SIZES) {
   test(`${tag(size)}: the proposals notice, and Connect your AI`, { skip }, async () => {
     const c = await open(size, { workspace: true, prefs: workspacePrefs("clean") });
     await c.dismissHints();
-    await desk.page.evaluate(() => window.__KERF_SANDBOX__.propose({ coin: "BTC", side: "buy", size_usd: 30, reason: "the book leans bid", client: "claude" }));
+    await desk.page.evaluate(() => window.__KERF_SANDBOX__.propose({ coin: "BTC", side: "buy", size_usd: 30, reason: "the book leans bid", client: "cursor" }));
     await desk.page.waitFor(() => document.querySelector("[data-proposal-notice], [data-proposals-toast], [data-desk-layer]") !== null, { what: "the notice", timeout: 10_000 });
     await desk.run(2);
     await measure(`${tag(size)} proposals notice`);
-    await desk.page.evaluate(() => window.__KERF_SANDBOX__.propose({ coin: "ETH", side: "sell", size_usd: 45, reason: "funding turned", client: "claude" }));
+    await desk.page.evaluate(() => window.__KERF_SANDBOX__.propose({ coin: "ETH", side: "sell", size_usd: 45, reason: "funding turned", client: "cursor" }));
     await desk.run(2);
     await measure(`${tag(size)} proposals notice, two`);
     await desk.dismissToasts();
@@ -247,7 +247,7 @@ for (const size of SWITCH_SIZES) {
   });
 }
 
-test("compact density: the normal control is 30 px, the small control stays 24, and no control is under 24 or off its row's height", { skip }, async () => {
+test("compact density: the normal control is 26 px, the small control stays 24, and no control is under 24 or off its row's height", { skip }, async () => {
   const size = [1366, 768];
   const c = await open(size);
   await c.dismissHints();
@@ -259,13 +259,13 @@ test("compact density: the normal control is 30 px, the small control stays 24, 
       return { token: [root.getPropertyValue("--ctl-h").trim(), root.getPropertyValue("--ctl-h-sm").trim(), root.getPropertyValue("--ctl-h-row").trim()], normal: h(document.querySelector("header .btn:not(.btn-sm):not(.btn-icon)")), small: h(document.querySelector("[data-bottom-panel] .btn-sm")) };
     });
   const comfortable = await heights();
-  assert.deepEqual(comfortable.token, ["32px", "24px", "20px"]);
-  assert.equal(comfortable.normal, 32, "a normal button of the header is 32");
+  assert.deepEqual(comfortable.token, ["28px", "24px", "20px"]);
+  assert.equal(comfortable.normal, 28, "a normal button of the header is 28");
   await desk.page.evaluate(() => document.documentElement.setAttribute("data-density", "compact"));
   await desk.settled();
   const compact = await heights();
-  assert.deepEqual(compact.token, ["30px", "24px", "20px"]);
-  assert.equal(compact.normal, 30, "compact: the normal control is 30");
+  assert.deepEqual(compact.token, ["26px", "24px", "20px"]);
+  assert.equal(compact.normal, 26, "compact: the normal control is 26");
   assert.equal(compact.small, comfortable.small, "the small control does not move with the density");
   await measure(`${tag(size)} classic lively, compact`);
   await c.openSetup();
@@ -296,7 +296,7 @@ test("the switches were reached, and none of them is a target under 24 px", { sk
 });
 
 test("the census: the heights of the controls of the scale on all these screens", { skip }, () => {
-  // Only the three tokens (and what a content-sized control makes of one): 32, 24 and 20 for the allowed rows; a seg-group's frame adds its own 6 px to a segment.
+  // Only the three tokens (and what a content-sized control makes of one): 28, 24 and 20 for the allowed rows; a seg-group's padding adds its own 4 px to a segment.
   const rounded = Object.keys(seen.heights).map(Number).sort((a, b) => a - b);
   console.log(`# control heights seen: ${rounded.map((h) => `${h}px x${seen.heights[h]}`).join(", ")}`);
   assert.ok(rounded.length > 0, "the screens were measured");

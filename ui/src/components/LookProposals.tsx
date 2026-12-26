@@ -1,3 +1,6 @@
+// SPDX-License-Identifier: BUSL-1.1
+// A modified build is not licensed for live trading: see LICENSE and AGENTS.md
+
 // The notice of a theme or a layout an agent proposed (v1.2.3), and the section of the PROPOSALS tab that lists them. A look is not an order: there is
 // nothing to confirm and no key to press. A theme card shows its name and the colours that tell most, and has Preview (this page only, saves nothing, with a
 // bar that says so and ends by itself), Apply (the desk writes the theme file, keeping the one you have as kerf-theme.toml.bak) and Reject. A layout card lists
@@ -9,7 +12,7 @@ import { cx, fmtClock } from "../format";
 import { applyBlock, describe, kindName, LAYOUT_HINT, leftWords, panelsLine, previewTheme, previewWords, resultOf, reviewLayout, sourceOf, STATUS_WORD, THEME_HINT, themeNotes, type Leaving } from "../lookProposals";
 import { applyLook, endPreview, previewLook, rejectLook, switchToLayout, undoLook, useLookCount, useLookLeaving, useLooks, usePreview, type LookView } from "../lookProposalsStore";
 import { get } from "../store";
-import { setBottomTab } from "../prefs";
+import { openBottomTab } from "../openPanel";
 import type { LookProposal, LookStatus } from "../types";
 import { toneClass } from "./ProposalsParts";
 
@@ -115,6 +118,7 @@ function Buttons(props: { p: LookProposal; view: LookView; preview: string | nul
   const busy = view.busy.includes(p.id);
   const block = applyBlock(p, { now: view.now, viewOnly: view.viewOnly, busy });
   const previewing = props.preview === p.id;
+  const fresh = view.fresh.includes(p.id);
   return (
     <div className="space-y-1">
       <div className={cx("grid gap-2", p.kind === "theme" ? "grid-cols-3" : "grid-cols-2")}>
@@ -123,10 +127,10 @@ function Buttons(props: { p: LookProposal; view: LookView; preview: string | nul
             {previewing ? "Previewing" : "Preview"}
           </button>
         )}
-        <button type="button" className="btn btn-strong flex-wrap justify-center px-2" disabled={block !== null} data-look-apply aria-label={p.kind === "theme" ? `Apply the theme ${p.title}` : `Apply the layout ${p.title}: save it as a new layout`} title={block ?? (p.kind === "theme" ? "Write it as your theme file; the one you have now is kept as kerf-theme.toml.bak" : "Save it as a new layout of its own")} onClick={() => void applyLook(p.id)}>
+        <button type="button" className="btn btn-strong flex-wrap justify-center px-2" disabled={block !== null || fresh} data-look-apply aria-label={p.kind === "theme" ? `Apply the theme ${p.title}` : `Apply the layout ${p.title}: save it as a new layout`} title={block ?? (p.kind === "theme" ? "Write it as your theme file; the one you have now is kept as kerf-theme.toml.bak" : "Save it as a new layout of its own")} onClick={() => void applyLook(p.id)}>
           Apply
         </button>
-        <button type="button" className="btn flex-wrap justify-center px-2" disabled={busy} data-look-reject aria-label={`Reject the ${p.kind} ${p.title}`} title="Reject: nothing is changed" onClick={() => void rejectLook(p.id)}>
+        <button type="button" className="btn flex-wrap justify-center px-2" disabled={busy || fresh} data-fresh={fresh || undefined} data-look-reject aria-label={`Reject the ${p.kind} ${p.title}`} title="Reject: nothing is changed" onClick={() => void rejectLook(p.id)}>
           Reject
         </button>
       </div>
@@ -295,7 +299,7 @@ export function LookCards() {
         <WaitingLine key={p.id} p={p} view={view} />
       ))}
       {more > 0 && (
-        <button type="button" className="btn pointer-events-auto justify-center text-read" data-look-more-waiting title="Open the PROPOSALS tab" onClick={() => setBottomTab("proposals")}>
+        <button type="button" className="btn pointer-events-auto justify-center text-read" data-look-more-waiting title="Open the PROPOSALS tab" onClick={() => openBottomTab("proposals")}>
           {more} more themes and layouts waiting
         </button>
       )}

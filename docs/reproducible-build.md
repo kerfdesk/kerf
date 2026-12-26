@@ -17,7 +17,7 @@ It needs Docker with BuildKit, the default since Docker 23. Nothing is written t
 
 ```sh
 cat out/kerf.sha256        # <hash>  kerf
-sha256sum out/kerf         # the same line, computed again
+sha256sum out/kerf         # the same hash, computed again
 ```
 
 On Windows: `Get-FileHash out\kerf -Algorithm SHA256`. Compare it with the hash of a second build of
@@ -51,15 +51,16 @@ What is not expected to match:
   without these flags, and they are verified another way: `SHA256SUMS.txt` and a signed build
   provenance attestation (`gh attestation verify <file> --repo kerfdesk/kerf`);
 - the Windows and macOS binaries, which are built with their own toolchains, carry their own window
-  and resources, and are packed and signed differently from the Linux one;
+  and resources, and are packed differently from the Linux one;
 - a binary from your own `cargo build`: another compiler, other paths, other system libraries.
 
 The build is set up for byte-for-byte repeatability, and it is confirmed only when two builds you made
 print the same hash. If they do not, that is a bug: open an issue with both hashes and the output of
 `docker build ... --progress=plain`.
 
-The binary is linked against the glibc and OpenSSL 3 (`libssl.so.3`) of Debian 12, so it needs a system
-at least that new: Debian 12 or later, Ubuntu 24.04 or later, or a container of those.
+The binary is linked against the glibc of Debian 12 and needs no OpenSSL (TLS is rustls, as in the
+release), so it needs a system at least that new: Debian 12 or later, Ubuntu 24.04 or later, or a container
+of those. The release's own Linux binary is built with cargo-zigbuild for glibc 2.31 and runs on older systems too.
 
 ## Run it headless on a VPS over an SSH tunnel
 
@@ -72,7 +73,12 @@ agent key lives on the server and your machine shows a page.
    sign-in link, `http://127.0.0.1:8787/?k=...`.
 3. On your machine: `ssh -N -L 8787:127.0.0.1:8787 user@vps`. Use the same port on both sides: the
    desk accepts only its own port as the origin of a page.
-4. Open the link of step 2 in your browser. On a server the agent key goes into the encrypted vault
+4. Open the link of step 2 in your browser with `localhost` in place of `127.0.0.1`
+   (`http://localhost:8787/?k=...`). A browser sends the cookies of `127.0.0.1` to every port of it,
+   so by number the server's page would be sent the sign-in of a KERF that runs on your own machine;
+   by name it is another host. (Two desks opened by name still share cookies, so each server gets a port of
+   its own.) (`kerf server install` does all of this in one command,
+   and its link says `localhost` already: [server.md](server.md).) On a server the agent key goes into the encrypted vault
    next to the config (`KERF_VAULT_PASSWORD` or `KERF_VAULT_PASSWORD_FILE`), never to your machine.
 5. Never publish port 8787 itself: no reverse proxy, no firewall rule, no public tunnel. The
    forward above is the only way in. Details: [features.md](features.md#headless-desk-bots-and-intents), "Headless desk, bots and intents" and [trust-model.md](trust-model.md), "Trust

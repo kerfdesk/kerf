@@ -10,6 +10,7 @@ const readings = (patch = {}) => ({
   obi: 0.31,
   vpin: 0.71,
   xray: true,
+  prints_from: 100_000,
   absorbed: { bid: null, ask: null },
   prints: [],
   zones: [],
@@ -54,6 +55,7 @@ test("a whale print is the biggest row of the last ten seconds that passes the s
   assert.deepEqual(whale("buy", []), { truth: true, reading: "buy $300k opens a long" }, "the older, larger row is past the window");
   assert.deepEqual(whale("any", []), { truth: true, reading: "sell $400k closes a long" });
   assert.deepEqual(whale("sell", ["open_long"]), { truth: false, reading: "no print" });
+  assert.deepEqual(j({ kind: "whale_print", min_usd: 20_000, side: "any", intents: [] }), { truth: false, reading: "no print; X-Ray keeps prints from $100k" }, "a sum X-Ray never shows says so");
   assert.equal(whale("buy", ["open_long"]).truth, true);
   assert.equal(whale("buy", [], 500_000).truth, false);
   assert.deepEqual(j({ kind: "whale_print", min_usd: 250_000, side: "any", intents: [] }, { xray: false, prints }), { truth: null, reading: "X-Ray does not read this market" });

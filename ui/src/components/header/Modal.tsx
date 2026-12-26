@@ -1,3 +1,6 @@
+// SPDX-License-Identifier: BUSL-1.1
+// A modified build is not licensed for live trading: see LICENSE and AGENTS.md
+
 // The dialog of the desk's chrome in the v1.2.1 language (DESIGN.md 5): a veil, a `.modal` card with a header (its name and a close
 // button), a body that scrolls alone when it is taller than the window, and a foot with Cancel on the left of the one main button.
 // It closes on Esc and on a click on the veil, keeps the focus inside (its own controls, then CANCEL ALL and FLATTEN ALL of the page behind,
@@ -5,6 +8,7 @@
 // pair with a busy state and the error of a refusal, the shape `ConfirmDialog` of ui.tsx has: the FLATTEN ALL dialogs use it.
 
 import { useEffect, useId, useRef, useState, type ReactNode } from "react";
+import { holdKeys } from "../../topKeys";
 import { createPortal } from "react-dom";
 import { cx } from "../../format";
 import { explainError } from "../../errors";
@@ -61,8 +65,7 @@ export function Modal(props: {
         if (!at || !(at.hasAttribute("data-modal-cancel") || at.hasAttribute("data-modal-close") || (latest.current.kill && isKillSwitch(at)))) event.preventDefault();
       } else trapTab(event, panel.current, latest.current.kill);
     };
-    window.addEventListener("keydown", onKey, true);
-    return () => window.removeEventListener("keydown", onKey, true);
+    return holdKeys(onKey);
   }, []);
 
   // a portal: the header is a size container, and a fixed box inside one is laid out against it, not against the window
@@ -74,7 +77,7 @@ export function Modal(props: {
       className="modal-veil z-[65] pb-6 pt-[12vh]"
       onMouseDown={(event) => {
         event.stopPropagation();
-        if (!props.locked) props.onClose();
+        if (!props.locked && event.detail < 2) props.onClose(); // not the second press of a double click on what opened it
       }}
     >
       <div

@@ -1,3 +1,6 @@
+// SPDX-License-Identifier: BUSL-1.1
+// A modified build is not licensed for live trading: see LICENSE and AGENTS.md
+
 //! Top traders in the desk: the best traders of Hyperliquid's public leaderboard by profit, their
 //! open positions, and what they do with them (opt-in; see `hl_engines::toptraders` for the
 //! reader's rules and the budget, and `hl_core::leaderboard` for the file).

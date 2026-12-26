@@ -1,6 +1,6 @@
 // v1.2.3, CANCEL ALL and FLATTEN ALL in the pop-out windows where orders are sent or cancelled (UI audit row 5). The windows that read have none.
 // Which windows is a decision of src/popout.ts (`popTrades`): the chart, the DOM ladder, Positions, Open orders, Order Entry, Pairs / Spread and the
-// Script strategies. For every one of the 18 windows this checks, at the size the desk opens it at (src/popout.ts SIZES; the DOM ladder's 380 x 720
+// Script strategies, and of the three windows of BOTS (v1.3.1) the list and the card of a bot, where a bot is stopped (Activity only reads). For every one of the 21 windows this checks, at the size the desk opens it at (src/popout.ts SIZES; the DOM ladder's 380 x 720
 // is the narrowest), that the pair is there or is not, that it lies wholly inside the window and answers at all five points, that a click on CANCEL ALL
 // reaches the simulated core, and that FLATTEN ALL asks for its second click. On the simulated core as a real desk. Needs Chrome, Chromium or Edge.
 import assert from "node:assert/strict";
@@ -26,11 +26,12 @@ const windows = [
   ...POP_KINDS.map((kind) => ({ id: `panel-${kind}`, request: { panel: "panel", kind }, query: `&pop=panel&kind=${kind}`, size: [900, 640] })),
 ];
 
-test("the list of windows that carry the pair is the code's: 7 of the 18", () => {
-  assert.equal(windows.length, 18);
+test("the list of windows that carry the pair is the code's: 9 of the 21", () => {
+  assert.equal(windows.length, 21);
+  assert.deepEqual(windows.slice(-3).map((w) => w.id), ["panel-bots-list", "panel-bots-card", "panel-bots-log"], "the three panels of BOTS");
   assert.deepEqual(
     windows.filter((w) => popTrades(w.request)).map((w) => w.id),
-    ["chart", "dom", "positions", "orders", "panel-order", "panel-script", "panel-pairs"],
+    ["chart", "dom", "positions", "orders", "panel-order", "panel-script", "panel-pairs", "panel-bots-list", "panel-bots-card"],
   );
   assert.equal(popTrades({ panel: "panel" }), false, "a panel window that names no panel carries none");
 });
@@ -52,7 +53,8 @@ for (const w of windows) {
       });
       const hits = buttons.map((b) => {
         const r = b.getBoundingClientRect();
-        const points = [[r.left + 2, r.top + 2], [r.right - 2, r.top + 2], [r.left + 2, r.bottom - 2], [r.right - 2, r.bottom - 2], [r.left + r.width / 2, r.top + r.height / 2]];
+        // 3 px in from each corner: a button's corner is rounded by 7 px (v1.3.1), and a point 2 px in lies outside the curve, on the row behind it
+        const points = [[r.left + 3, r.top + 3], [r.right - 3, r.top + 3], [r.left + 3, r.bottom - 3], [r.right - 3, r.bottom - 3], [r.left + r.width / 2, r.top + r.height / 2]];
         return points.filter(([x, y]) => {
           const top = document.elementFromPoint(x, y);
           return top === b || b.contains(top);

@@ -1,3 +1,6 @@
+// SPDX-License-Identifier: BUSL-1.1
+// A modified build is not licensed for live trading: see LICENSE and AGENTS.md
+
 // What the page says about the read-only market feeds of other venues (Binance, Coinbase, Bybit, OKX): the name of the
 // switch in Setup, the pointer other screens give to it, the points of the consent dialog and the words of each state of
 // the switch. No DOM, no React and no requests in here, so it is tested on its own (tests/reference-feeds.test.mjs).

@@ -17,10 +17,10 @@ test("each kind of drawing offers the alerts it can carry, and one that set aler
   assert.deepEqual(actions(on("fibext")), ["drawing-remove", "drawing-alert-levels"]);
   assert.deepEqual(actions(on("note")), ["drawing-remove"], "a note has nothing to alert on");
   assert.deepEqual(actions(on("long")), ["drawing-remove"], "an R:R box is executed, not alerted");
-  assert.equal(by(on("trend"), "drawing-alert-cross").label, "Alert when crossed...");
+  assert.equal(by(on("trend"), "drawing-alert-cross").label, "Alert when crossed…");
   assert.match(by(on("trend", { extend: "right" }), "drawing-alert-cross").detail, /on to the right/);
-  assert.equal(by(on("rect"), "drawing-alert-enter").label, "Alert on enter...");
-  assert.equal(by(on("rect"), "drawing-alert-exit").label, "Alert on exit...");
+  assert.equal(by(on("rect"), "drawing-alert-enter").label, "Alert on enter…");
+  assert.equal(by(on("rect"), "drawing-alert-exit").label, "Alert on exit…");
   assert.equal(by(on("long"), "drawing-remove").label, "Delete long R:R box");
   assert.equal(by(on("fib"), "drawing-remove").label, "Delete Fib retracement");
   assert.deepEqual(actions(on("trend", { linked: 2 })), ["drawing-remove", "drawing-alert-cross", "drawing-alerts-clear"]);

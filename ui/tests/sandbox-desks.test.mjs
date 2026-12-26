@@ -282,7 +282,7 @@ test("without an equity to size by, the order is skipped and says so; a spot fil
   assert.equal(r.status().fills, 2);
 });
 
-test("a follower whose equity fell more than its loss limit leaves the copy; the others go on", () => {
+test("a follower past its loss limit opens nothing more and still closes with the leader; the others go on", () => {
   const r = rig();
   r.desks.start({ address: B1 });
   r.desks.start({ address: B2 });
@@ -291,19 +291,26 @@ test("a follower whose equity fell more than its loss limit leaves the copy; the
   r.fill({ sz: 1 });
   r.settle();
   assert.equal(r.status().followers[0].copied, 1, "the first order goes: nothing was lost yet");
-  // bought at the ask of 2001 with the mid at 2000, and a fee: more than $0.50 down
+  // bought at the ask of 2001 with the mid at 2000, and the taker fee (a copied order carries no builder code): more than $0.50 down
   r.fill({ sz: 1, startPosition: 1 });
   r.settle();
   const [one, two] = r.status().followers;
-  assert.match(one.stopped, /^equity fell \$2\.00 since copying started \(limit \$0\.50\)$/);
+  assert.match(one.stopped, /^equity fell \$1\.90 since copying started \(limit \$0\.50\)$/);
   assert.equal(one.copied, 1, "no second order");
   assert.equal(two.copied, 2);
   const stopped = r.status().events.find((event) => event.kind === "stopped");
   assert.deepEqual([stopped.follower, stopped.text], [B1, one.stopped]);
-  // it stays out: later fills are not asked of it, and it is not counted as skipped
+  // it opens nothing more: later entries are not asked of it, and it is not counted as skipped
   r.fill({ sz: 1, startPosition: 2 });
   r.settle();
   assert.deepEqual([r.status().followers[0].copied, r.status().followers[0].skipped, r.status().followers[1].copied], [1, 0, 3]);
+  // the leader turns over in one order: the follower's position closes with it, and only that
+  r.fill({ sz: 5, isBuy: false, startPosition: 3 });
+  r.settle();
+  const last = r.status().followers[0];
+  assert.equal(last.copied, 2, "the close is copied");
+  assert.match(last.last, /"reduce_only":true,"size":"1"/);
+  assert.doesNotMatch(last.last, /"reduce_only":false/, "nothing opened on the other side");
 });
 
 test("a follower that is switched off is listed as out, and gets nothing", () => {

@@ -259,7 +259,7 @@ test("an absorption is a badge on the row of its price, in the book and in the l
   assert.equal(ask.text, "ABS");
   assert.match(ask.title, /^Absorption at the best ask [\d.,]+: resistance\nbuys hit \$410,300 into \$120,000 shown, and the level held\n\d+ s ago$/);
   assert.match(bid.title, /^Absorption at the best bid [\d.,]+: support\nsells hit \$96,000 into \$30,000 shown, and the level held\n\d+ s ago$/);
-  assert.ok(/text-ask/.test(ask.cls) && /text-bid/.test(bid.cls), "the colour of the side that held");
+  assert.ok(/border-ask/.test(ask.cls) && /border-bid/.test(bid.cls), "the colour of the side that held (its border and tint; the word is in the text colour for contrast)");
   assert.ok(ask.opacity > 0.9 && ask.opacity <= 1, `a fresh one is strong: ${ask.opacity}`);
   assert.ok(ask.rowTitle.includes("Absorption at the best ask"), "the whole row says it too");
   // the badge stands clear of the price beside it: it was flush against the first digit of the price on a narrow book
@@ -411,6 +411,8 @@ test("the Toxicity Guard is sent only when it is on, with the thresholds as type
   assert.equal((await requests("/api/chase/start")).length, 0, "nothing was sent");
   assert.match(await text("main"), /Toxicity Guard, VPIN pause: not under VPIN high\./);
   await typeInto("[data-toxicity-guard] label:nth-of-type(2) input", "0.6");
+  // one press is one order: a button takes the next press 0.4 s after its answer
+  await sleep(450);
   await page.click(() => document.getElementById("maker-start"));
   await page.waitFor(() => window.__KERF_SANDBOX__.requests.some((r) => r.path === "/api/chase/start"), { what: "the start with the guard" });
   const guarded = (await requests("/api/chase/start")).at(-1);
@@ -418,11 +420,11 @@ test("the Toxicity Guard is sent only when it is on, with the thresholds as type
   assert.deepEqual(guarded.body.toxicity, { enabled: true, vpin_high: 0.3, vpin_pause: 0.6, obi_against: 0.05, retreat_ticks: 1, hold_ms: 2000, vpin_release: 0.1, absorption_returns: true });
   // the task says it is on, and what it is doing; with these thresholds the simulated flow sets it off
   await page.waitFor(() => Boolean(document.querySelector("[data-toxicity-badge]")), { what: "the guard's badge" });
-  assert.match(await page.evaluate(() => document.querySelector("[data-toxicity-badge]").dataset.toxicityBadge), /^(ARMED|RETREAT|OFF BOOK)$/);
+  assert.match(await page.evaluate(() => document.querySelector("[data-toxicity-badge]").dataset.toxicityBadge), /^(Armed|Retreat|Off book)$/);
   const moved = await runUntil((desk) => desk.state().chases.some((chase) => chase.toxicity.state !== "none"), 6_000);
   assert.ok(moved >= 0, "the guard held the order back at least once");
   await run(1);
-  assert.match(await page.evaluate(() => document.querySelector("[data-toxicity-badge]").dataset.toxicityBadge), /^(RETREAT|OFF BOOK)$/);
+  assert.match(await page.evaluate(() => document.querySelector("[data-toxicity-badge]").dataset.toxicityBadge), /^(Retreat|Off book)$/);
   assert.match(await page.evaluate(() => document.querySelector("[data-toxicity-badge]").closest(".panel").innerText.replace(/\s+/g, " ")), /\b(retreat|off book)\b/i, "the state chip of the task says it too");
   // the guard's line is in the body of the card: its + opens it (the badge of the header says the state on a folded card)
   await page.evaluate(() => document.querySelector("[data-toxicity-badge]").closest(".panel").querySelector('button[aria-expanded="false"]')?.click());
@@ -528,6 +530,8 @@ test("Adaptive Slice is sent only when it is on; the TWAP card shows what its la
   await typeInto("[data-adaptive-slice] label:nth-of-type(5) input", "400");
   await press("^5m$", "main");
   await clearRequests();
+  // one press is one order: a button takes the next press 0.4 s after its answer
+  await sleep(450);
   await press("^Start Passive TWAP", "main");
   await page.waitFor(() => window.__KERF_SANDBOX__.requests.some((r) => r.path === "/api/twap/start"), { what: "the adaptive start" });
   const sent = (await requests("/api/twap/start")).at(-1);

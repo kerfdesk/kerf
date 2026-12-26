@@ -41,7 +41,7 @@ test("zero is neutral, dust is zero, and nothing negative is written with a plus
     assert.equal(pnlTone(v, true), "text-fg-faint", String(v));
   }
   // the shared formatter: an exact zero keeps its plus (accounts, analytics and the journal write it so), a loss that is noise has no sign
-  assert.equal(fmtSignedUsd(0), "+$0.00");
+  assert.equal(fmtSignedUsd(0), "$0.00");
   assert.equal(fmtSignedUsd(-1e-12), "$0.00");
   // a null is a dash, never a zero
   for (const odd of [null, undefined, NaN, Infinity]) {
@@ -244,7 +244,7 @@ for (const size of SIZES) {
     assert.equal(read[1][1].text, "+1.2");
     assert.ok(read[1][1].cls.includes("text-bid"));
     assert.equal(read[2][0].text, "0.0");
-    assert.equal(read[2][0].title, "+5 s markout +0.00 bps · +$0.00", "an exact zero keeps its plus");
+    assert.equal(read[2][0].title, "+5 s markout +0.00 bps · $0.00", "an exact zero has no sign");
     assert.equal(read[2][1].text, "0.0");
     assert.equal(read[2][1].title, "+30 s markout 0.00 bps · $0.00", "a loss of 0.004 bps and of 0.00004 dollars is an unsigned zero, never a plus");
     assert.ok(read.every((cells) => cells.every((c) => !/^\+0\.0$/.test(c.text))), "no +0.0 cell");

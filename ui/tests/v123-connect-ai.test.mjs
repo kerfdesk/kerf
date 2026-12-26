@@ -24,7 +24,7 @@ import {
   tokenLine,
 } from "../src/connectAi.ts";
 import { DemoDesk } from "../src/demo/sim.ts";
-import { HTTP_COPY_HINT, configText, httpClipboard, httpText, stdioLine } from "../src/mcp.ts";
+import { HTTP_COPY_HINT, configText, httpClipboard, httpText, stdioLine, stdioShort } from "../src/mcp.ts";
 
 const view = (patch = {}) => ({ enabled: true, read_only: true, token_hint: "ab12…", backtest_flag: false, ...patch });
 const open = { sandbox: false, viewOnly: false };
@@ -70,9 +70,9 @@ test("each state says its consequence in one line, and none of the lines is a pr
   assert.match(serverLine({ sandbox: false, serving: true }), /^On: an assistant that holds the token can reach this desk\. It answers on this machine only\.$/);
   assert.match(serverLine({ sandbox: true, serving: true }), /^Not in this sandbox: a server cannot run in a browser page\./);
   assert.match(proposeLine(false), /^Off: the assistant reads market data, your journal and your risk, and nothing else\.$/);
-  assert.match(proposeLine(true), /^On: the assistant may also propose orders\. Each one waits for your key and is never sent without it\.$/);
+  assert.match(proposeLine(true), /^On: the assistant may also propose orders; each one waits for your key and is never sent without it\.$/);
   assert.match(CONNECT_INTRO, /The assistant cannot place an order, change one or cancel one\.$/);
-  assert.match(PAPER_OFFER, /^Try it in PAPER first: let an agent propose with auto-confirm on, read its scorecard, then let it propose in LIVE, where every order waits for your key\.$/);
+  assert.match(PAPER_OFFER, /^Try it in Paper first: let an agent propose with auto-confirm on, read its scorecard, then let it propose in Live, where every order waits for your key\.$/);
   assert.equal(PAPER_OFFER.split(/[.?!] /).length, 1, "the paper offer is one sentence");
   for (const line of [CONNECT_INTRO, PAPER_OFFER, serverLine({ sandbox: false, serving: true }), proposeLine(true), ...CANNOT, tokenLine(view(), false)]) {
     assert.ok(!/[—–]/.test(line), `no long dash: ${line}`);
@@ -87,6 +87,12 @@ test("the token: said as its first characters, never in full; before the first s
   // what the panel shows of the two blocks: the same helpers as Setup, and the token only in Copy
   const copy = { client_config: { mcpServers: { kerf: { command: "kerf", args: ["--mcp", "--config", "kerf.toml"] } } }, http: { url: "http://127.0.0.1:8787/mcp" }, token_hint: "ab12…", stdio: { command: "kerf", args: ["--mcp", "--config", "kerf.toml"] } };
   assert.equal(stdioLine(copy), "kerf --mcp --config kerf.toml", "the line under the stdio block");
+  // owner 22.12: what a card shows has the files' names only; Copy keeps the paths
+  const win = { stdio: { command: "D:\\KERF\\kerf.exe", args: ["--mcp", "--config", "D:\\KERF\\desk\\kerf.toml"] } };
+  assert.equal(stdioShort(win), "kerf.exe --mcp --config kerf.toml");
+  assert.equal(stdioLine(win), "D:\\KERF\\kerf.exe --mcp --config D:\\KERF\\desk\\kerf.toml");
+  assert.equal(stdioShort({ stdio: { command: "/home/me/kerf/kerf", args: ["--mcp", "--config=/home/me/kerf/kerf.toml"] } }), "kerf --mcp --config=kerf.toml");
+  assert.equal(stdioShort(copy), "kerf --mcp --config kerf.toml");
   assert.match(configText(copy), /"mcpServers"/);
   assert.equal(httpText(copy), "URL: http://127.0.0.1:8787/mcp\nAuthorization: Bearer ab12…");
   assert.ok(!httpText(copy).includes("SECRET"));
@@ -222,7 +228,7 @@ test("the palette: Connect your AI and Open agent scorecard are commands of the 
 
 test("Turn on: what the one button of a PAPER desk says, and that the assistant can only propose while a person confirms on the desk", () => {
   assert.equal(TURN_ON_LABEL, "Turn on");
-  assert.match(TURN_ON_WORDS, /^PAPER desk: one press turns MCP on and lets an assistant propose orders\./);
+  assert.match(TURN_ON_WORDS, /^Paper desk: one press turns MCP on and lets an assistant propose orders\./);
   assert.match(TURN_ON_WORDS, /An assistant can only propose; you confirm each order here\.$/);
   assert.doesNotMatch(TURN_ON_WORDS, /—|robust|seamless|effortless/);
 });

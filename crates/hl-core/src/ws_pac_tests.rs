@@ -1,3 +1,6 @@
+// SPDX-License-Identifier: BUSL-1.1
+// A modified build is not licensed for live trading: see LICENSE and AGENTS.md
+
 //! The documented `pac` stream: frames recorded from Hyperliquid's public WebSocket on 2026-12-10
 //! (trimmed to a few dexes and markets, positions kept), the merge of a snapshot and its diffs, and
 //! the frames that are not what they should be. The docs and the wire agree on the shape: base64

@@ -1,3 +1,6 @@
+// SPDX-License-Identifier: BUSL-1.1
+// A modified build is not licensed for live trading: see LICENSE and AGENTS.md
+
 //! What a core read at its start and the core started after it in the same process does not ask
 //! the exchange for again.
 //!
@@ -17,12 +20,13 @@
 //! minutes and only when every one of them was read and in order. The clocks of the periodic
 //! reads start from the moment the exchange was asked, not from the handover.
 
-use super::AccountRole;
+use super::{AccountRole, CandleKey};
 use hl_core::account::AccountMode;
+use hl_core::candles::Candle;
 use hl_core::hip3::Universe;
 use hl_core::signing::Address;
 use std::collections::HashMap;
-use std::sync::{Mutex, OnceLock, PoisonError};
+use std::sync::{Arc, Mutex, OnceLock, PoisonError};
 
 /// The markets a core discovered stand for the next core this long.
 pub(super) const MARKETS_KEPT_MS: u64 = 600_000;
@@ -56,6 +60,48 @@ struct Kept {
     onboarding: Option<(Onboarding, u64)>,
 }
 
+/// The candles of a chart stand for the next core while the last of them is no older than this (and its own length): the
+/// desk shows them at once and reads only what came after (`core_candles.rs`).
+pub(super) const CANDLES_KEPT_MS: u64 = 600_000;
+/// Of so many charts.
+const CHARTS_KEPT: usize = 16;
+
+type Charts = HashMap<(String, CandleKey), (u64, Arc<Vec<Candle>>)>;
+
+fn charts() -> &'static Mutex<Charts> {
+    static CHARTS: OnceLock<Mutex<Charts>> = OnceLock::new();
+    CHARTS.get_or_init(Default::default)
+}
+
+/// The history of a chart as a core holds it, with no hole in it. Candles are the exchange's, whatever the account.
+pub(super) fn keep_candles(host: &str, key: &CandleKey, candles: Vec<Candle>, now: u64) {
+    let Some(last) = candles.last().map(|c| c.t) else {
+        return;
+    };
+    let mut charts = charts().lock().unwrap_or_else(PoisonError::into_inner);
+    let place = (host.to_string(), key.clone());
+    // a core on its way out does not put its older candles over those of the core after it
+    let newer = |(_, held): &(u64, Arc<Vec<Candle>>)| held.last().is_some_and(|c| c.t > last);
+    if charts.get(&place).is_some_and(newer) {
+        return;
+    }
+    charts.insert(place, (now, Arc::new(candles)));
+    if charts.len() > CHARTS_KEPT {
+        let oldest = charts.iter().min_by_key(|(_, (at, _))| *at);
+        if let Some(oldest) = oldest.map(|(place, _)| place.clone()) {
+            charts.remove(&oldest);
+        }
+    }
+}
+
+/// The candles a core of this process held for this chart a few minutes ago at most.
+pub(super) fn candles(host: &str, key: &CandleKey, now: u64) -> Option<Arc<Vec<Candle>>> {
+    let charts = charts().lock().unwrap_or_else(PoisonError::into_inner);
+    let (_, candles) = charts.get(&(host.to_string(), key.clone()))?;
+    let last = candles.last()?.t;
+    (now.saturating_sub(last) <= CANDLES_KEPT_MS + key.1.ms()).then(|| candles.clone())
+}
+
 fn kept() -> &'static Mutex<HashMap<Key, Kept>> {
     static KEPT: OnceLock<Mutex<HashMap<Key, Kept>>> = OnceLock::new();
     KEPT.get_or_init(Default::default)
@@ -77,6 +123,24 @@ pub(super) fn markets(key: &Key, now: u64) -> Option<(Universe, u64)> {
             !universe.markets.is_empty() && now.saturating_sub(*read_ms) < MARKETS_KEPT_MS
         })
         .cloned()
+}
+
+/// The same for a core of another account: a wallet has just been connected, or the account was switched. The list of
+/// markets is the exchange's; only the fee rates in it are the account's, and they go back to the base tier, said to be
+/// unknown, until this account's own are read.
+pub(super) fn markets_of_another_account(key: &Key, now: u64) -> Option<(Universe, u64)> {
+    let kept = kept().lock().unwrap_or_else(PoisonError::into_inner);
+    let (universe, read_ms) = kept
+        .iter()
+        .filter(|(of, _)| of.host == key.host && of.featured == key.featured)
+        .filter_map(|(_, kept)| kept.markets.as_ref())
+        .filter(|(universe, read_ms)| {
+            !universe.markets.is_empty() && now.saturating_sub(*read_ms) < MARKETS_KEPT_MS
+        })
+        .max_by_key(|(_, read_ms)| *read_ms)?;
+    let mut universe = universe.clone();
+    universe.reprice(hl_core::hip3::UserFeeRates::default(), false);
+    Some((universe, *read_ms))
 }
 
 /// The role and the approvals `key`'s core read at `read_ms`, every one of them in order.
@@ -157,6 +221,57 @@ mod tests {
         }
         keep_markets(&key, &Universe::default(), t0 + 5);
         assert!(markets(&key, t0 + 6).is_none(), "no markets, no handover");
+    }
+
+    /// A core of another account takes the list, the newest one, and none of the fees of the account before it.
+    #[test]
+    fn another_account_takes_the_markets_without_the_fees() {
+        let mine = key("another");
+        let (t0, now) = (1_000_000, 1_044_000);
+        let cheap = hl_core::hip3::UserFeeRates {
+            taker: 0.0001,
+            maker: 0.0,
+            ..Default::default()
+        };
+        let mut read = one_market();
+        read.reprice(cheap, true);
+        keep_markets(&mine, &read, t0);
+        let other = Key {
+            user: Some(Address([8; 20])),
+            ..mine.clone()
+        };
+        let (taken, read_ms) = markets_of_another_account(&other, now).expect("taken");
+        assert_eq!((taken.markets.len(), read_ms), (1, t0));
+        assert!(!taken.user_fees_known);
+        let mut base = one_market();
+        base.reprice(Default::default(), false);
+        assert_eq!(taken.markets[0].fees.taker, base.markets[0].fees.taker);
+        assert!(taken.markets[0].fees.taker > read.markets[0].fees.taker);
+        // the account itself has its own fees still
+        assert!(markets(&mine, now).unwrap().0.user_fees_known);
+        // the newest of two, and not for ever
+        keep_markets(
+            &Key {
+                user: None,
+                ..mine.clone()
+            },
+            &read,
+            t0 + 9,
+        );
+        assert_eq!(markets_of_another_account(&other, now).unwrap().1, t0 + 9);
+        assert!(markets_of_another_account(&other, t0 + 9 + MARKETS_KEPT_MS).is_none());
+        for other in [
+            Key {
+                host: "https://api.hyperliquid-testnet.xyz".into(),
+                ..other.clone()
+            },
+            Key {
+                featured: Vec::new(),
+                ..other.clone()
+            },
+        ] {
+            assert!(markets_of_another_account(&other, now).is_none());
+        }
     }
 
     /// The role and the approvals stand for two minutes, for the agent and the builder they were

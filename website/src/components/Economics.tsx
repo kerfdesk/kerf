@@ -1,9 +1,14 @@
+// SPDX-License-Identifier: BUSL-1.1
+// A modified build is not licensed for live trading: see LICENSE and AGENTS.md
+
 import type { ReactNode } from "react";
 import { FEES, VIP, repoDir, repoFile } from "../config";
+import { OTHER_FEES_CHECKED, OTHER_FEES } from "../otherFees";
 import { Ext, SectionHead } from "./ui";
 
 const growth = FEES.markets.growth;
 const standard = FEES.markets.standard;
+const rates = OTHER_FEES.map((app) => app.bps);
 const f2 = (x: number) => x.toFixed(2);
 
 const ROWS: Array<{ label: string; other: ReactNode; kerf: ReactNode }> = [
@@ -12,8 +17,9 @@ const ROWS: Array<{ label: string; other: ReactNode; kerf: ReactNode }> = [
     other: (
       <>
         <span className="num">
-          {FEES.thirdPartyRangeBps[0].toFixed(1)} - {FEES.thirdPartyRangeBps[1].toFixed(1)} bps
-        </span>
+          {Math.min(...rates).toFixed(1)} - {Math.max(...rates).toFixed(1)} bps
+        </span>{" "}
+        on every order
       </>
     ),
     kerf: (
@@ -46,7 +52,7 @@ const ROWS: Array<{ label: string; other: ReactNode; kerf: ReactNode }> = [
     kerf: <span className="num text-fg-strong">${FEES.subscriptionUsd}</span>,
   },
   {
-    label: "Maker through KERF vs taker on Hyperliquid directly, HIP-3 growth mode, base fee tier",
+    label: "Maker fill of a Passive TWAP or a bot's Smart Maker vs taker on Hyperliquid directly, HIP-3 growth mode, base fee tier",
     other: <>Depends on the fee</>,
     kerf: (
       <span className="num">
@@ -55,7 +61,7 @@ const ROWS: Array<{ label: string; other: ReactNode; kerf: ReactNode }> = [
     ),
   },
   {
-    label: "Maker through KERF vs taker on Hyperliquid directly, standard perps, base fee tier",
+    label: "Maker fill of a Passive TWAP or a bot's Smart Maker vs taker on Hyperliquid directly, standard perps, base fee tier",
     other: <>Depends on the fee</>,
     kerf: (
       <span className="num">
@@ -77,7 +83,7 @@ Content-Type: application/json
   "side": "buy",
   "size_usd": 2000,
   "duration_min": 30,
-  "mode": "strict_passive",
+  "mode": "carry",
   "price_guard": 99000,
   "source": "tv-strategy"
 }`;
@@ -88,8 +94,8 @@ export function Economics() {
   return (
     <section id="fees" aria-labelledby="fees-title" className="screen">
       <div className="page">
-        <SectionHead id="fees-title" index="06" eyebrow="Fees" title="Fees, and the local API">
-          KERF is paid in one way: a Hyperliquid builder fee on filled notional, which falls with your 14-day volume or, for a high-volume account that joined through KERF&rsquo;s referral code, is replaced by Hyperliquid&rsquo;s referral program. No subscription. A
+        <SectionHead id="fees-title" title="Fees, and the local API">
+          What you pay KERF is one fee: a Hyperliquid builder fee on the post-only fills of a Passive TWAP and of an order your bot asks KERF to fill (your own Smart Maker, limit and market orders, ladders, stops and emergency closes pay none), which falls with your 14-day volume or, for a high-volume account that joined through KERF&rsquo;s referral code, is waived. Hyperliquid also pays KERF a part of its own fee for accounts that joined with that code. No subscription. A
           release build without a builder address does not compile, so the fee path is the same in every official binary.
         </SectionHead>
 
@@ -102,7 +108,7 @@ export function Economics() {
               {ROWS.map((r) => (
                 <div key={r.label} className="px-3 py-3">
                   <dt className="label">{r.label}</dt>
-                  <dd className="mt-2 grid grid-cols-[92px_minmax(0,1fr)] gap-x-3 gap-y-1.5 text-[13px] leading-5">
+                  <dd className="mt-2 grid grid-cols-[92px_minmax(0,1fr)] gap-x-3 gap-y-1.5 text-[14px] leading-[21px]">
                     <span className="text-fg-faint">Third-party</span>
                     <span className="text-fg-dim">{r.other}</span>
                     <span className="text-fg-faint">KERF</span>
@@ -145,7 +151,7 @@ export function Economics() {
               </table>
             </div>
             <p className="mt-auto border-t border-line px-3 py-3 text-xs leading-[18px] text-fg-faint">
-              The third-party range is a typical builder fee of third-party terminals as we understand it, not a measurement of any one product: check the fee you approved for the terminal you use. KERF's rates are base-tier figures from{" "}
+              The third-party range is what {OTHER_FEES.map((app) => app.name).join(", ").replace(/, ([^,]*)$/, " and $1")} publish, read on {OTHER_FEES_CHECKED}: check the fee you approved for the terminal you use. KERF's rates are base-tier figures from{" "}
               <Ext href={repoFile("docs/api-spec.md")} className="link">
                 docs/api-spec.md
               </Ext>
@@ -156,10 +162,10 @@ export function Economics() {
           <div id="extensions" className="panel flex scroll-mt-28 flex-col lg:scroll-mt-20">
             <div className="panel-hd justify-between">
               <h3 className="panel-title">Local Extensions API</h3>
-              <span className="chip num">127.0.0.1 only</span>
+              <span className="chip font-mono">127.0.0.1 only</span>
             </div>
             <div className="flex flex-1 flex-col gap-3 px-4 py-4">
-              <p className="text-[14px] leading-6 text-fg-dim">
+              <p className="text-[15px] leading-6 text-fg-dim">
                 Scripts on the same computer start KERF's engines through a local HTTP API. Separate read-only and trade tokens. A signal is idempotent by its <span className="code">signal_id</span>: a retried webhook never starts a second task.
               </p>
               <pre className="codeblock" aria-label="Example: a passive_twap signal">
@@ -175,7 +181,7 @@ export function Economics() {
                 </Ext>
               </div>
               <p className="mt-auto text-xs leading-[18px] text-fg-faint">
-                Python examples, standard library only: <span className="num">{EXAMPLES.join(" · ")}</span>
+                Python examples, standard library only: <span className="font-mono text-[14px]">{EXAMPLES.join(" · ")}</span>
               </p>
             </div>
           </div>
@@ -190,7 +196,7 @@ export function Economics() {
             {VIP.tiers.map((tier) => (
               <div key={tier.id} className="px-3 py-3">
                 <dt className="label">{tier.name}</dt>
-                <dd className="mt-2 grid grid-cols-[92px_minmax(0,1fr)] gap-x-3 gap-y-1.5 text-[13px] leading-5">
+                <dd className="mt-2 grid grid-cols-[92px_minmax(0,1fr)] gap-x-3 gap-y-1.5 text-[14px] leading-[21px]">
                   <span className="text-fg-faint">14-day volume</span>
                   <span className="text-fg-dim">{tier.volume}</span>
                   <span className="text-fg-faint">KERF&rsquo;s fee</span>
@@ -234,8 +240,7 @@ export function Economics() {
           </div>
           <div className="space-y-2 border-t border-line px-3 py-3 text-xs leading-[18px] text-fg-faint">
             <p>
-              A builder fee and Hyperliquid&rsquo;s referral program cannot both apply to one trade. For an account in the Pro or Desk tier that is bound to the code <span className="num">{VIP.referralCode}</span>, the order carries no builder field and the exchange pays KERF through its referral program
-              instead, while the account&rsquo;s own cumulative traded volume is below <span className="num">$1B</span>; from there the Pro or Desk rate applies again. A Standard account pays the standard schedule with or without the code. Join with{" "}
+              For an account in the Pro or Desk tier that is bound to the code <span className="num">{VIP.referralCode}</span>, KERF waives its own fee, so the order carries no builder field, while the account&rsquo;s own cumulative traded volume is below <span className="num">$1B</span>; from there the Pro or Desk rate applies again. A Standard account pays the standard schedule with or without the code. Join with{" "}
               <Ext href={VIP.referralUrl} className="link">
                 {VIP.referralUrl}
               </Ext>{" "}
@@ -246,7 +251,7 @@ export function Economics() {
               <Ext href={repoFile("crates/hl-core/src/builder.rs")} className="link">
                 builder.rs
               </Ext>
-              . The calculator above models the Standard tier only. The waiver has been tested against a local mock exchange, not with real orders.
+              . The waiver has been tested against a local mock exchange, not with real orders.
             </p>
           </div>
         </div>

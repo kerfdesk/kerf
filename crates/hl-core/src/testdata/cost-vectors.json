@@ -1,0 +1,690 @@
+{
+  "estimates": [
+    {
+      "cost": {
+        "builder_fee_usd": 0.0,
+        "delay_notional_usd": 0.0,
+        "delay_usd": 0.0,
+        "exchange_fee_usd": 0.45000225,
+        "fills": 1,
+        "funding_usd": 0.0,
+        "missed_usd": 0.0,
+        "notional_usd": 1000.005,
+        "priority_fee_usd": 0.0,
+        "slippage_notional_usd": 1000.005,
+        "slippage_usd": 0.005,
+        "unpriced_fees": 0
+      },
+      "is_buy": true,
+      "method": "taker",
+      "mid": 100000.0,
+      "px": 100000.5,
+      "rates": "standard",
+      "sz": 0.01,
+      "total_bps": 4.54999975000125,
+      "total_usd": 0.45500225
+    },
+    {
+      "cost": {
+        "builder_fee_usd": 0.0,
+        "delay_notional_usd": 0.0,
+        "delay_usd": 0.0,
+        "exchange_fee_usd": 0.44999775,
+        "fills": 1,
+        "funding_usd": 0.0,
+        "missed_usd": 0.0,
+        "notional_usd": 999.995,
+        "priority_fee_usd": 0.0,
+        "slippage_notional_usd": 999.995,
+        "slippage_usd": 0.005,
+        "unpriced_fees": 0
+      },
+      "is_buy": false,
+      "method": "taker",
+      "mid": 100000.0,
+      "px": 99999.5,
+      "rates": "standard",
+      "sz": 0.01,
+      "total_bps": 4.55000025000125,
+      "total_usd": 0.45499775
+    },
+    {
+      "cost": {
+        "builder_fee_usd": 0.0,
+        "delay_notional_usd": 0.0,
+        "delay_usd": 0.0,
+        "exchange_fee_usd": 0.45986715,
+        "fills": 1,
+        "funding_usd": 0.0,
+        "missed_usd": 0.0,
+        "notional_usd": 1021.927,
+        "priority_fee_usd": 0.0,
+        "slippage_notional_usd": 1021.927,
+        "slippage_usd": -0.0729999999999336,
+        "unpriced_fees": 0
+      },
+      "is_buy": true,
+      "method": "taker",
+      "mid": 140.0,
+      "px": 139.99,
+      "rates": "standard",
+      "sz": 7.3,
+      "total_bps": 3.785663261662197,
+      "total_usd": 0.3868671500000664
+    },
+    {
+      "cost": {
+        "builder_fee_usd": 0.0,
+        "delay_notional_usd": 0.0,
+        "delay_usd": 0.0,
+        "exchange_fee_usd": 4.446,
+        "fills": 1,
+        "funding_usd": 0.0,
+        "missed_usd": 0.0,
+        "notional_usd": 9880.0,
+        "priority_fee_usd": 0.0,
+        "slippage_notional_usd": 9880.0,
+        "slippage_usd": -5.000000000000782,
+        "unpriced_fees": 0
+      },
+      "is_buy": false,
+      "method": "taker",
+      "mid": 39.5,
+      "px": 39.52,
+      "rates": "standard",
+      "sz": 250.0,
+      "total_bps": -0.5607287449400626,
+      "total_usd": -0.5540000000007819
+    },
+    {
+      "cost": {
+        "builder_fee_usd": 0.0,
+        "delay_notional_usd": 0.0,
+        "delay_usd": 0.0,
+        "exchange_fee_usd": 0.15000075,
+        "fills": 1,
+        "funding_usd": 0.0,
+        "missed_usd": 0.0,
+        "notional_usd": 1000.005,
+        "priority_fee_usd": 0.0,
+        "slippage_notional_usd": 1000.005,
+        "slippage_usd": 0.005,
+        "unpriced_fees": 0
+      },
+      "is_buy": true,
+      "method": "limit",
+      "mid": 100000.0,
+      "px": 100000.5,
+      "rates": "standard",
+      "sz": 0.01,
+      "total_bps": 1.54999975000125,
+      "total_usd": 0.15500075
+    },
+    {
+      "cost": {
+        "builder_fee_usd": 0.0,
+        "delay_notional_usd": 0.0,
+        "delay_usd": 0.0,
+        "exchange_fee_usd": 0.14999925,
+        "fills": 1,
+        "funding_usd": 0.0,
+        "missed_usd": 0.0,
+        "notional_usd": 999.995,
+        "priority_fee_usd": 0.0,
+        "slippage_notional_usd": 999.995,
+        "slippage_usd": 0.005,
+        "unpriced_fees": 0
+      },
+      "is_buy": false,
+      "method": "limit",
+      "mid": 100000.0,
+      "px": 99999.5,
+      "rates": "standard",
+      "sz": 0.01,
+      "total_bps": 1.5500002500012502,
+      "total_usd": 0.15499925
+    },
+    {
+      "cost": {
+        "builder_fee_usd": 0.0,
+        "delay_notional_usd": 0.0,
+        "delay_usd": 0.0,
+        "exchange_fee_usd": 0.15328904999999998,
+        "fills": 1,
+        "funding_usd": 0.0,
+        "missed_usd": 0.0,
+        "notional_usd": 1021.927,
+        "priority_fee_usd": 0.0,
+        "slippage_notional_usd": 1021.927,
+        "slippage_usd": -0.0729999999999336,
+        "unpriced_fees": 0
+      },
+      "is_buy": true,
+      "method": "limit",
+      "mid": 140.0,
+      "px": 139.99,
+      "rates": "standard",
+      "sz": 7.3,
+      "total_bps": 0.7856632616621968,
+      "total_usd": 0.08028905000006638
+    },
+    {
+      "cost": {
+        "builder_fee_usd": 0.0,
+        "delay_notional_usd": 0.0,
+        "delay_usd": 0.0,
+        "exchange_fee_usd": 1.4819999999999998,
+        "fills": 1,
+        "funding_usd": 0.0,
+        "missed_usd": 0.0,
+        "notional_usd": 9880.0,
+        "priority_fee_usd": 0.0,
+        "slippage_notional_usd": 9880.0,
+        "slippage_usd": -5.000000000000782,
+        "unpriced_fees": 0
+      },
+      "is_buy": false,
+      "method": "limit",
+      "mid": 39.5,
+      "px": 39.52,
+      "rates": "standard",
+      "sz": 250.0,
+      "total_bps": -3.5607287449400626,
+      "total_usd": -3.518000000000782
+    },
+    {
+      "cost": {
+        "builder_fee_usd": 0.05000025,
+        "delay_notional_usd": 0.0,
+        "delay_usd": 0.0,
+        "exchange_fee_usd": 0.15000075,
+        "fills": 1,
+        "funding_usd": 0.0,
+        "missed_usd": 0.0,
+        "notional_usd": 1000.005,
+        "priority_fee_usd": 0.0,
+        "slippage_notional_usd": 1000.005,
+        "slippage_usd": 0.005,
+        "unpriced_fees": 0
+      },
+      "is_buy": true,
+      "method": "algo",
+      "mid": 100000.0,
+      "px": 100000.5,
+      "rates": "standard",
+      "sz": 0.01,
+      "total_bps": 2.04999975000125,
+      "total_usd": 0.205001
+    },
+    {
+      "cost": {
+        "builder_fee_usd": 0.04999975,
+        "delay_notional_usd": 0.0,
+        "delay_usd": 0.0,
+        "exchange_fee_usd": 0.14999925,
+        "fills": 1,
+        "funding_usd": 0.0,
+        "missed_usd": 0.0,
+        "notional_usd": 999.995,
+        "priority_fee_usd": 0.0,
+        "slippage_notional_usd": 999.995,
+        "slippage_usd": 0.005,
+        "unpriced_fees": 0
+      },
+      "is_buy": false,
+      "method": "algo",
+      "mid": 100000.0,
+      "px": 99999.5,
+      "rates": "standard",
+      "sz": 0.01,
+      "total_bps": 2.05000025000125,
+      "total_usd": 0.20499900000000001
+    },
+    {
+      "cost": {
+        "builder_fee_usd": 0.051096350000000006,
+        "delay_notional_usd": 0.0,
+        "delay_usd": 0.0,
+        "exchange_fee_usd": 0.15328904999999998,
+        "fills": 1,
+        "funding_usd": 0.0,
+        "missed_usd": 0.0,
+        "notional_usd": 1021.927,
+        "priority_fee_usd": 0.0,
+        "slippage_notional_usd": 1021.927,
+        "slippage_usd": -0.0729999999999336,
+        "unpriced_fees": 0
+      },
+      "is_buy": true,
+      "method": "algo",
+      "mid": 140.0,
+      "px": 139.99,
+      "rates": "standard",
+      "sz": 7.3,
+      "total_bps": 1.2856632616621968,
+      "total_usd": 0.13138540000006638
+    },
+    {
+      "cost": {
+        "builder_fee_usd": 0.49400000000000005,
+        "delay_notional_usd": 0.0,
+        "delay_usd": 0.0,
+        "exchange_fee_usd": 1.4819999999999998,
+        "fills": 1,
+        "funding_usd": 0.0,
+        "missed_usd": 0.0,
+        "notional_usd": 9880.0,
+        "priority_fee_usd": 0.0,
+        "slippage_notional_usd": 9880.0,
+        "slippage_usd": -5.000000000000782,
+        "unpriced_fees": 0
+      },
+      "is_buy": false,
+      "method": "algo",
+      "mid": 39.5,
+      "px": 39.52,
+      "rates": "standard",
+      "sz": 250.0,
+      "total_bps": -3.060728744940062,
+      "total_usd": -3.0240000000007816
+    },
+    {
+      "cost": {
+        "builder_fee_usd": 0.0,
+        "delay_notional_usd": 0.0,
+        "delay_usd": 0.0,
+        "exchange_fee_usd": 0.09000045000000001,
+        "fills": 1,
+        "funding_usd": 0.0,
+        "missed_usd": 0.0,
+        "notional_usd": 1000.005,
+        "priority_fee_usd": 0.0,
+        "slippage_notional_usd": 1000.005,
+        "slippage_usd": 0.005,
+        "unpriced_fees": 0
+      },
+      "is_buy": true,
+      "method": "taker",
+      "mid": 100000.0,
+      "px": 100000.5,
+      "rates": "growth",
+      "sz": 0.01,
+      "total_bps": 0.9499997500012501,
+      "total_usd": 0.09500045000000001
+    },
+    {
+      "cost": {
+        "builder_fee_usd": 0.0,
+        "delay_notional_usd": 0.0,
+        "delay_usd": 0.0,
+        "exchange_fee_usd": 0.08999955000000001,
+        "fills": 1,
+        "funding_usd": 0.0,
+        "missed_usd": 0.0,
+        "notional_usd": 999.995,
+        "priority_fee_usd": 0.0,
+        "slippage_notional_usd": 999.995,
+        "slippage_usd": 0.005,
+        "unpriced_fees": 0
+      },
+      "is_buy": false,
+      "method": "taker",
+      "mid": 100000.0,
+      "px": 99999.5,
+      "rates": "growth",
+      "sz": 0.01,
+      "total_bps": 0.9500002500012502,
+      "total_usd": 0.09499955000000002
+    },
+    {
+      "cost": {
+        "builder_fee_usd": 0.0,
+        "delay_notional_usd": 0.0,
+        "delay_usd": 0.0,
+        "exchange_fee_usd": 0.09197343000000001,
+        "fills": 1,
+        "funding_usd": 0.0,
+        "missed_usd": 0.0,
+        "notional_usd": 1021.927,
+        "priority_fee_usd": 0.0,
+        "slippage_notional_usd": 1021.927,
+        "slippage_usd": -0.0729999999999336,
+        "unpriced_fees": 0
+      },
+      "is_buy": true,
+      "method": "taker",
+      "mid": 140.0,
+      "px": 139.99,
+      "rates": "growth",
+      "sz": 7.3,
+      "total_bps": 0.18566326166219707,
+      "total_usd": 0.018973430000066405
+    },
+    {
+      "cost": {
+        "builder_fee_usd": 0.0,
+        "delay_notional_usd": 0.0,
+        "delay_usd": 0.0,
+        "exchange_fee_usd": 0.8892000000000001,
+        "fills": 1,
+        "funding_usd": 0.0,
+        "missed_usd": 0.0,
+        "notional_usd": 9880.0,
+        "priority_fee_usd": 0.0,
+        "slippage_notional_usd": 9880.0,
+        "slippage_usd": -5.000000000000782,
+        "unpriced_fees": 0
+      },
+      "is_buy": false,
+      "method": "taker",
+      "mid": 39.5,
+      "px": 39.52,
+      "rates": "growth",
+      "sz": 250.0,
+      "total_bps": -4.160728744940062,
+      "total_usd": -4.110800000000782
+    },
+    {
+      "cost": {
+        "builder_fee_usd": 0.0,
+        "delay_notional_usd": 0.0,
+        "delay_usd": 0.0,
+        "exchange_fee_usd": 0.03000015,
+        "fills": 1,
+        "funding_usd": 0.0,
+        "missed_usd": 0.0,
+        "notional_usd": 1000.005,
+        "priority_fee_usd": 0.0,
+        "slippage_notional_usd": 1000.005,
+        "slippage_usd": 0.005,
+        "unpriced_fees": 0
+      },
+      "is_buy": true,
+      "method": "limit",
+      "mid": 100000.0,
+      "px": 100000.5,
+      "rates": "growth",
+      "sz": 0.01,
+      "total_bps": 0.34999975000124994,
+      "total_usd": 0.03500015
+    },
+    {
+      "cost": {
+        "builder_fee_usd": 0.0,
+        "delay_notional_usd": 0.0,
+        "delay_usd": 0.0,
+        "exchange_fee_usd": 0.02999985,
+        "fills": 1,
+        "funding_usd": 0.0,
+        "missed_usd": 0.0,
+        "notional_usd": 999.995,
+        "priority_fee_usd": 0.0,
+        "slippage_notional_usd": 999.995,
+        "slippage_usd": 0.005,
+        "unpriced_fees": 0
+      },
+      "is_buy": false,
+      "method": "limit",
+      "mid": 100000.0,
+      "px": 99999.5,
+      "rates": "growth",
+      "sz": 0.01,
+      "total_bps": 0.35000025000125,
+      "total_usd": 0.03499985
+    },
+    {
+      "cost": {
+        "builder_fee_usd": 0.0,
+        "delay_notional_usd": 0.0,
+        "delay_usd": 0.0,
+        "exchange_fee_usd": 0.03065781,
+        "fills": 1,
+        "funding_usd": 0.0,
+        "missed_usd": 0.0,
+        "notional_usd": 1021.927,
+        "priority_fee_usd": 0.0,
+        "slippage_notional_usd": 1021.927,
+        "slippage_usd": -0.0729999999999336,
+        "unpriced_fees": 0
+      },
+      "is_buy": true,
+      "method": "limit",
+      "mid": 140.0,
+      "px": 139.99,
+      "rates": "growth",
+      "sz": 7.3,
+      "total_bps": -0.414336738337803,
+      "total_usd": -0.042342189999933603
+    },
+    {
+      "cost": {
+        "builder_fee_usd": 0.0,
+        "delay_notional_usd": 0.0,
+        "delay_usd": 0.0,
+        "exchange_fee_usd": 0.2964,
+        "fills": 1,
+        "funding_usd": 0.0,
+        "missed_usd": 0.0,
+        "notional_usd": 9880.0,
+        "priority_fee_usd": 0.0,
+        "slippage_notional_usd": 9880.0,
+        "slippage_usd": -5.000000000000782,
+        "unpriced_fees": 0
+      },
+      "is_buy": false,
+      "method": "limit",
+      "mid": 39.5,
+      "px": 39.52,
+      "rates": "growth",
+      "sz": 250.0,
+      "total_bps": -4.760728744940062,
+      "total_usd": -4.703600000000781
+    },
+    {
+      "cost": {
+        "builder_fee_usd": 0.0200001,
+        "delay_notional_usd": 0.0,
+        "delay_usd": 0.0,
+        "exchange_fee_usd": 0.03000015,
+        "fills": 1,
+        "funding_usd": 0.0,
+        "missed_usd": 0.0,
+        "notional_usd": 1000.005,
+        "priority_fee_usd": 0.0,
+        "slippage_notional_usd": 1000.005,
+        "slippage_usd": 0.005,
+        "unpriced_fees": 0
+      },
+      "is_buy": true,
+      "method": "algo",
+      "mid": 100000.0,
+      "px": 100000.5,
+      "rates": "growth",
+      "sz": 0.01,
+      "total_bps": 0.5499997500012499,
+      "total_usd": 0.055000249999999994
+    },
+    {
+      "cost": {
+        "builder_fee_usd": 0.0199999,
+        "delay_notional_usd": 0.0,
+        "delay_usd": 0.0,
+        "exchange_fee_usd": 0.02999985,
+        "fills": 1,
+        "funding_usd": 0.0,
+        "missed_usd": 0.0,
+        "notional_usd": 999.995,
+        "priority_fee_usd": 0.0,
+        "slippage_notional_usd": 999.995,
+        "slippage_usd": 0.005,
+        "unpriced_fees": 0
+      },
+      "is_buy": false,
+      "method": "algo",
+      "mid": 100000.0,
+      "px": 99999.5,
+      "rates": "growth",
+      "sz": 0.01,
+      "total_bps": 0.55000025000125,
+      "total_usd": 0.05499975
+    },
+    {
+      "cost": {
+        "builder_fee_usd": 0.02043854,
+        "delay_notional_usd": 0.0,
+        "delay_usd": 0.0,
+        "exchange_fee_usd": 0.03065781,
+        "fills": 1,
+        "funding_usd": 0.0,
+        "missed_usd": 0.0,
+        "notional_usd": 1021.927,
+        "priority_fee_usd": 0.0,
+        "slippage_notional_usd": 1021.927,
+        "slippage_usd": -0.0729999999999336,
+        "unpriced_fees": 0
+      },
+      "is_buy": true,
+      "method": "algo",
+      "mid": 140.0,
+      "px": 139.99,
+      "rates": "growth",
+      "sz": 7.3,
+      "total_bps": -0.21433673833780303,
+      "total_usd": -0.021903649999933605
+    },
+    {
+      "cost": {
+        "builder_fee_usd": 0.19760000000000003,
+        "delay_notional_usd": 0.0,
+        "delay_usd": 0.0,
+        "exchange_fee_usd": 0.2964,
+        "fills": 1,
+        "funding_usd": 0.0,
+        "missed_usd": 0.0,
+        "notional_usd": 9880.0,
+        "priority_fee_usd": 0.0,
+        "slippage_notional_usd": 9880.0,
+        "slippage_usd": -5.000000000000782,
+        "unpriced_fees": 0
+      },
+      "is_buy": false,
+      "method": "algo",
+      "mid": 39.5,
+      "px": 39.52,
+      "rates": "growth",
+      "sz": 250.0,
+      "total_bps": -4.560728744940063,
+      "total_usd": -4.506000000000782
+    }
+  ],
+  "fees": [
+    {
+      "fee": "0.077430",
+      "px": "440.75",
+      "rate": 0.00009,
+      "sz": "1.952"
+    },
+    {
+      "fee": "0.003867",
+      "px": "686.06",
+      "rate": 6.8e-6,
+      "sz": "0.829"
+    },
+    {
+      "fee": "57.506868",
+      "px": "127.88",
+      "rate": 0.0005,
+      "sz": "899.388"
+    },
+    {
+      "fee": "-0.001234",
+      "px": "100",
+      "rate": -0.00001,
+      "sz": "1.23456789"
+    },
+    {
+      "fee": "0.004668",
+      "px": "94321.5",
+      "rate": 0.00045,
+      "sz": "0.00011"
+    }
+  ],
+  "fill": {
+    "cost": {
+      "builder_fee_usd": 0.01,
+      "delay_notional_usd": 200.1,
+      "delay_usd": 0.19999999999998863,
+      "exchange_fee_usd": 0.09000000000000001,
+      "fills": 1,
+      "funding_usd": 0.03,
+      "missed_usd": 0.0,
+      "notional_usd": 200.1,
+      "priority_fee_usd": 0.0,
+      "slippage_notional_usd": 200.1,
+      "slippage_usd": 0.09999999999999432,
+      "unpriced_fees": 0
+    },
+    "total_usd": 0.22999999999999432
+  },
+  "funding": [
+    {
+      "from": 84600000,
+      "n": 1,
+      "to": 88200000
+    },
+    {
+      "from": 87000000,
+      "n": 0,
+      "to": 89400000
+    },
+    {
+      "from": 86400000,
+      "n": 3,
+      "to": 97200000
+    }
+  ],
+  "funding_estimate": 0.26,
+  "markout_horizons_s": [
+    1,
+    5,
+    30
+  ],
+  "markouts": [
+    {
+      "bps": 20.00000000000028,
+      "usd": 1.0000000000000142
+    },
+    {
+      "bps": -20.00000000000028,
+      "usd": -1.0000000000000142
+    },
+    null
+  ],
+  "note": "written by crates/hl-core/src/cost.rs (the_vectors_of_the_typescript_port_are_current); do not edit by hand",
+  "order": {
+    "cost": {
+      "builder_fee_usd": 0.02,
+      "delay_notional_usd": 0.0,
+      "delay_usd": 0.0,
+      "exchange_fee_usd": 0.06,
+      "fills": 2,
+      "funding_usd": 0.0,
+      "missed_usd": 3.0,
+      "notional_usd": 399.95,
+      "priority_fee_usd": 0.0,
+      "slippage_notional_usd": 399.95,
+      "slippage_usd": -0.05000000000001137,
+      "unpriced_fees": 0
+    },
+    "filled_pct": 40.0,
+    "filled_sz": 4.0,
+    "unfilled_sz": 6.0,
+    "vwap": 99.9875
+  },
+  "order_total_usd": 3.0299999999999887,
+  "saved": {
+    "fee_usd": 2.5010999999999997,
+    "net_usd": 5.501100000000113,
+    "price_usd": 3.0000000000001137
+  }
+}

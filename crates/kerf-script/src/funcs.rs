@@ -1,3 +1,6 @@
+// SPDX-License-Identifier: BUSL-1.1
+// A modified build is not licensed for live trading: see LICENSE and AGENTS.md
+
 //! The functions of KERF Script. Windowed functions give "no value" (NaN) until their window is
 //! full and while it holds a bar without a value.
 

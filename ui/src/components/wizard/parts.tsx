@@ -1,70 +1,45 @@
-// The small parts the Connect Wallet wizard (ConnectWizard.tsx) and the page of the system browser (../ConnectWalletPage.tsx) share:
+// SPDX-License-Identifier: BUSL-1.1
+// A modified build is not licensed for live trading: see LICENSE and AGENTS.md
+
+// The small parts the Connect wallet wizard (ConnectWizard.tsx) and the page of the system browser (../ConnectWalletPage.tsx) share:
 // the heading of a step, the one problem block, the list of the two signatures with the progress above it, a copy button and the
 // glyphs. The look is DESIGN.md: an elevated card holds the signatures, level 1 for what is happening, level 2 for why, level 3 only
 // for what is said elsewhere too.
 
-import { useEffect, useRef, useState, type ReactNode } from "react";
-import { CONNECTED_WORDS, SIGNATURE_STATE_WORDS, approvalProgress, idleWords, signatureStates, type ConnectFacts, type RunStatus, type SignatureKind, type SignatureState } from "../../connectWizard";
+import { copyOut } from "../../copyOut";
+import { Fragment, createContext, useContext, useEffect, useRef, useState, type ReactNode } from "react";
+import { CONNECTED_WORDS, SIGNATURE_STATE_WORDS, WATCH_STEP_TITLE, WIZARD_STEPS, approvalProgress, idleWords, signatureStates, waitWords, type ConnectFacts, type RunStatus, type SignatureKind, type SignatureState, type WaitFor } from "../../connectWizard";
 import { cx } from "../../format";
 import type { Problem } from "../../setupSteps";
+import { useStore } from "../../store";
+import { CloseIcon } from "../header/icons";
 
 /**
- * Whether the page's Permissions-Policy lets it use the asynchronous clipboard. The website's /demo switches it off (`clipboard-write=()`), and
- * a call the policy refuses is logged by the browser as an error: there the selection copy goes first and the call is not made.
+ * Copies text to the clipboard: the page's one way (src/copyOut.ts). True: it is there. False: the window keeps the clipboard closed, and
+ * the desk's dialog is open with the text selected, to copy by hand. Never rejects.
  */
-function asyncClipboardAllowed(): boolean {
-  type Policy = { allowsFeature(name: string): boolean };
-  const page = document as unknown as { permissionsPolicy?: Policy; featurePolicy?: Policy };
-  const policy = page.permissionsPolicy ?? page.featurePolicy;
-  try {
-    return policy ? policy.allowsFeature("clipboard-write") : true;
-  } catch {
-    return true;
-  }
-}
-
-/** Copies text to the clipboard; a window that does not let the page use it falls back to the selection copy. Rejects when neither works. */
-export async function copyText(text: string): Promise<void> {
-  if (asyncClipboardAllowed()) {
-    try {
-      await navigator.clipboard.writeText(text);
-      return;
-    } catch {
-      // no clipboard permission here: the selection copy below
-    }
-  }
-  const area = document.createElement("textarea");
-  area.value = text;
-  area.setAttribute("readonly", "");
-  area.style.position = "fixed";
-  area.style.opacity = "0";
-  document.body.appendChild(area);
-  area.select();
-  const copied = document.execCommand("copy");
-  area.remove();
-  if (!copied) throw new Error("The browser did not allow copying. Select the text and copy it by hand.");
+export function copyText(text: string, what = "the text", secret = false): Promise<boolean> {
+  return copyOut(text, what, { secret });
 }
 
 /** A small text button that copies `text` and says "Copied" for a moment. */
-export function CopyButton(props: { text: string; label?: string; title?: string; data?: string; onError?: (message: string) => void }) {
+export function CopyButton(props: { text: string; label?: string; title?: string; data?: string; /** the text in a few words, for the dialog of a clipboard that is closed */ what?: string }) {
   const [copied, setCopied] = useState(false);
   const timer = useRef(0);
   useEffect(() => () => window.clearTimeout(timer.current), []);
   return (
     <button
       type="button"
-      className="rounded-ctl px-1.5 text-read font-semibold text-fg-dim underline decoration-ink-500 underline-offset-2 hover:text-fg-strong"
+      className="link-btn"
       title={props.title ?? `Copy ${props.text}`}
       data-wizard-copy={props.data}
       onClick={() =>
-        copyText(props.text).then(
-          () => {
-            setCopied(true);
-            window.clearTimeout(timer.current);
-            timer.current = window.setTimeout(() => setCopied(false), 2200);
-          },
-          (failed) => props.onError?.(failed instanceof Error ? failed.message : String(failed)),
-        )
+        void copyText(props.text, props.what ?? "the address").then((ok) => {
+          if (!ok) return;
+          setCopied(true);
+          window.clearTimeout(timer.current);
+          timer.current = window.setTimeout(() => setCopied(false), 2200);
+        })
       }
     >
       {copied ? "Copied" : (props.label ?? "Copy")}
@@ -72,12 +47,72 @@ export function CopyButton(props: { text: string; label?: string; title?: string
   );
 }
 
-/** The heading of a step: what it is for in level 1, one sentence of why in level 2. */
-export function StepHeading(props: { title: string; children: ReactNode }) {
+/**
+ * What the dialog of the wizard tells its heading: which step of the three this is and how to close it. The Frame (ConnectWizard.tsx) provides it;
+ * a heading drawn without one (the page of the system browser has its own header) is the plain title and line.
+ */
+export interface FrameInfo {
+  /** 1..3 for the steps of the header; one past the last for Connected and the last check */
+  at: number;
+  /** step 2 is an address to watch, no wallet takes part */
+  watch?: boolean;
+  onClose: () => void;
+}
+export const FrameContext = createContext<FrameInfo | null>(null);
+
+/** The header's row of steps: a ring with the number, the name after it; a step behind is ticked, the last one is filled while it is the one asked for. */
+export function Stepper(props: { at: number; watch?: boolean }) {
+  return (
+    <ol className="flex items-center gap-4" aria-label="Steps" data-wizard-stepper>
+      {WIZARD_STEPS.map((item, index) => {
+        const n = index + 1;
+        const state = n < props.at ? "done" : n === props.at ? "current" : "todo";
+        const filled = state === "current" && n === WIZARD_STEPS.length;
+        return (
+          <Fragment key={item.id}>
+            <li className={cx("mono flex items-center gap-1.5 text-value", state === "todo" ? "text-fg-faint" : "text-lime")} data-wizard-dot={item.id} data-state={state} aria-current={state === "current" ? "step" : undefined}>
+              <span className={cx("flex h-5 w-5 items-center justify-center rounded-full border text-caption", state === "todo" ? "border-line-strong" : "border-lime", filled && "bg-lime text-canvas")}>
+                {state === "done" ? "✓" : n}
+              </span>
+              <span className="hidden sm:inline">{props.watch && item.id === "address" ? WATCH_STEP_TITLE : item.title}</span>
+            </li>
+          </Fragment>
+        );
+      })}
+    </ol>
+  );
+}
+
+/**
+ * The top of a step: inside the dialog it is the header (the cap line with the step, the title, the steps, the close button) and under its rule
+ * the one sentence of why, all of it the step's heading; outside a dialog it is the title and the sentence.
+ */
+export function StepHeading(props: { title: string; /** the line above the title: "CONNECT WALLET", with the step after it */ cap?: string; children: ReactNode }) {
+  const frame = useContext(FrameContext);
+  if (!frame) {
+    return (
+      <div data-wizard-heading>
+        <h2 className="text-hero font-semibold leading-tight text-fg-strong">{props.title}</h2>
+        <p className="mt-1.5 text-value leading-relaxed text-fg-dim">{props.children}</p>
+      </div>
+    );
+  }
   return (
     <div data-wizard-heading>
-      <h2 className="text-hero font-semibold leading-tight text-fg-strong">{props.title}</h2>
-      <p className="mt-1.5 text-value leading-relaxed text-fg-dim">{props.children}</p>
+      <div className="modal-hd !gap-4 !px-6 !py-4">
+        {/* the title comes first in the page (a reader says it before the cap line), and the cap line stands above it; a title that wraps is balanced, never a lone last word */}
+        <div className="flex min-w-0 flex-1 flex-col-reverse gap-1">
+          <h2 className="text-balance text-hero font-semibold leading-tight text-fg-strong">{props.title}</h2>
+          <div className="bv-cap" data-wizard-cap>
+            {props.cap ?? "Connect wallet"}
+          </div>
+        </div>
+        <Stepper at={frame.at} watch={frame.watch} />
+        <button type="button" className="btn btn-icon btn-ghost -mr-1 shrink-0" aria-label="Close" title="Close (Esc). The desk stays in Paper." data-wizard-close onClick={frame.onClose}>
+          <CloseIcon size={14} />
+        </button>
+      </div>
+      <p className="px-6 pt-3.5 text-title leading-snug text-fg-dim">{props.children}</p>
     </div>
   );
 }
@@ -115,42 +150,57 @@ export function WizProblem(props: { problem: Problem; onRetry?: () => void; clas
   );
 }
 
-const MARK: Record<SignatureState, string> = { done: "✓", sign: "", waiting: "", failed: "×" };
+const MARK: Record<SignatureState, string> = {
+  done: "✓",
+  sign: "",
+  waiting: "",
+  failed: "×",
+};
 
-/** One signature: its number, what it is, the one line that says why, and where it stands. */
+/** One signature: its ring (ticked when signed), what it is, the mono line of what it asks and why, and where it stands. */
 function SignatureItem(props: { kind: SignatureKind; n: number; of: number; title: string; reason: string; state: SignatureState }) {
   const { state } = props;
   return (
-    <li className="flex items-start gap-3.5 px-4 py-2.5" data-wizard-signature={props.kind} data-state={state}>
+    <li className="flex items-center gap-3 border-t border-line py-2" data-wizard-signature={props.kind} data-state={state}>
       <span
         className={cx(
-          "num mt-px flex h-7 w-7 shrink-0 items-center justify-center rounded-full border text-read font-bold",
-          state === "done" && "border-bid/50 bg-bid/[0.14] text-bid",
-          state === "sign" && "border-accent bg-accent-soft text-fg-strong",
-          state === "waiting" && "border-line-strong text-fg-dim",
-          state === "failed" && "border-ask/60 bg-ask/[0.12] text-ask",
+          "mono flex h-6 w-6 shrink-0 items-center justify-center rounded-full border text-read font-semibold",
+          state === "done" && "border-bid bg-bid text-canvas",
+          state === "sign" && "border-amber text-amber",
+          state === "waiting" && "border-line-strong text-fg-faint",
+          state === "failed" && "border-ask text-ask",
         )}
         aria-hidden
       >
         {MARK[state] || props.n}
       </span>
       <div className="min-w-0 flex-1">
-        <div className="flex flex-wrap items-baseline gap-x-2.5">
-          <span className="text-value font-semibold text-fg-strong">{props.title}</span>
-          <span className="num text-read text-fg-faint" data-wizard-signature-count>
+        <div className="flex items-baseline gap-x-2.5">
+          <span className="text-title font-semibold text-fg-strong">{props.title}</span>
+          <span className="mono text-read text-fg-faint" data-wizard-signature-count>
             {props.n} of {props.of}
           </span>
+          <span className="flex-1" />
+          {/* the sign of an ask and of a refusal is a mark of its own: a warning is never the colour alone */}
+          {(state === "sign" || state === "failed") && (
+            <span className={cx("mono text-value", state === "sign" ? "text-amber" : "text-ask")} aria-hidden>
+              {state === "sign" ? "!" : "✕"}
+            </span>
+          )}
+          <span
+            className={cx("mono shrink-0 whitespace-nowrap text-value", state === "done" && "text-bid", state === "sign" && "text-amber", state === "waiting" && "text-fg-faint", state === "failed" && "text-ask")}
+            data-wizard-signature-state
+          >
+            {state === "done" ? "Done ✓" : SIGNATURE_STATE_WORDS[state]}
+          </span>
         </div>
-        <p className="mt-0.5 text-read leading-snug text-fg-dim" data-wizard-signature-reason>
-          {props.reason}
+        <p className="mono mt-0.5 text-read leading-snug text-fg-faint">
+          <span>{props.kind}</span> ·{" "}
+          <span className="font-sans text-fg-dim" data-wizard-signature-reason>
+            {props.reason}
+          </span>
         </p>
       </div>
-      <span
-        className={cx("shrink-0 whitespace-nowrap pt-0.5 text-read font-semibold", state === "done" && "text-bid", state === "sign" && "text-accent", state === "waiting" && "text-fg-faint", state === "failed" && "text-ask")}
-        data-wizard-signature-state
-      >
-        {state === "done" ? "Done ✓" : SIGNATURE_STATE_WORDS[state]}
-      </span>
     </li>
   );
 }
@@ -167,30 +217,133 @@ export function SignatureCard(props: { facts: ConnectFacts; run: Partial<Record<
   const idle = progress.phase === "waiting" && !props.started;
   const phase = props.connected ? "connected" : idle ? "idle" : progress.phase;
   return (
-    <div className="set-card overflow-hidden" data-wizard-signatures>
-      <div className="flex min-h-[44px] items-center gap-2.5 border-b border-line px-4 py-2.5" role="status" aria-live="polite" data-wizard-progress data-phase={phase}>
-        {props.connected ? (
-          <span className="text-value font-semibold text-bid">{CONNECTED_WORDS}</span>
-        ) : idle ? (
-          <span className="text-value font-semibold text-fg-dim">{idleWords(progress.total)}</span>
-        ) : progress.phase === "waiting" ? (
-          <>
-            <span className="pulse h-2 w-2 shrink-0 rounded-full bg-accent" aria-hidden />
-            <span className="text-value font-semibold text-fg-strong">{progress.words}</span>
-          </>
-        ) : (
-          <>
-            <span className="num rounded-full bg-accent-soft px-2 py-0.5 text-read font-bold text-fg-strong">{progress.count}</span>
-            <span className="text-value font-semibold text-fg-strong">{progress.label}</span>
-          </>
-        )}
+    <div data-wizard-signatures>
+      <div className="flex items-center gap-2.5 pb-2">
+        <span className="text-read font-semibold text-fg-strong">{rows.length === 1 ? "One signature in your wallet" : "Two signatures in your wallet"}</span>
+        <span className="flex-1" />
+        <span className="flex items-center gap-2.5" role="status" aria-live="polite" data-wizard-progress data-phase={phase}>
+          {props.connected ? (
+            <span className="mono text-value font-semibold text-bid">{CONNECTED_WORDS}</span>
+          ) : idle ? (
+            <span className="mono text-value text-fg-faint">{idleWords(rows.filter(({ state }) => state !== "done").length)}</span>
+          ) : progress.phase === "waiting" ? (
+            <>
+              <span className="pulse h-1.5 w-1.5 shrink-0 rounded-full bg-amber" aria-hidden />
+              {/* both are signed and Hyperliquid does not show them yet: the wallet is not what is waited for */}
+              <span className="mono text-value text-amber">{rows.every(({ state }) => state === "done") ? idleWords(0) : progress.words}</span>
+            </>
+          ) : (
+            <>
+              <span className="mono rounded-full border border-bid/40 px-2 text-read font-semibold text-bid">{progress.count}</span>
+              <span className="mono text-value text-fg">{progress.label}</span>
+            </>
+          )}
+        </span>
       </div>
-      <ol className="divide-y divide-line">
+      <ol>
         {rows.map(({ row, state }) => (
           <SignatureItem key={row.kind} kind={row.kind} n={row.n} of={row.of} title={row.title} reason={row.reason} state={state} />
         ))}
       </ol>
     </div>
+  );
+}
+
+/**
+ * What the page waits for, once that takes a second, and after five why it does and a Retry where one more question can help. Its place is kept from the
+ * first moment of a wait, so nothing moves under the pointer when the words come. `said`: what is waited for stands on the screen already, and only the
+ * reason comes here. A Retry starts the wait again: the next one is offered five seconds later.
+ */
+export function WaitLine(props: { on: WaitFor | null; said?: boolean; onRetry?: () => void }) {
+  const { on } = props;
+  const line = useStore((s) => (on === null ? null : (s.state?.rate_guard?.ip_429?.waiting ?? null)));
+  const [round, setRound] = useState(0);
+  // the time belongs to its own wait: a step that begins never shows the seconds of the one before it, not for one frame
+  const wait = `${on}:${round}`;
+  const [passed, setPassed] = useState({ wait, ms: 0 });
+  useEffect(() => {
+    if (on === null) return;
+    const from = performance.now();
+    const timer = window.setInterval(() => setPassed({ wait, ms: performance.now() - from }), 250);
+    return () => window.clearInterval(timer);
+  }, [on, wait]);
+  if (on === null) return null;
+  const words = waitWords(on, passed.wait === wait ? passed.ms : 0, line);
+  if (props.said && !words?.why) return null;
+  return (
+    <div className={cx("flex items-start gap-3", !props.said && "min-h-[44px]")} data-wait-line={on}>
+      {words && (
+        <>
+          {!props.said && <span className="pulse mt-1.5 h-1.5 w-1.5 shrink-0 rounded-full bg-amber" aria-hidden />}
+          <div className="min-w-0 flex-1 text-value leading-snug">
+            {!props.said && (
+              <p className="text-fg" role="status" data-wait-what>
+                {words.what}
+              </p>
+            )}
+            {words.why && (
+              <p className="text-read leading-snug text-fg-dim" data-wait-why>
+                {words.why}
+              </p>
+            )}
+          </div>
+          {words.retry && props.onRetry && (
+            <button
+              type="button"
+              className="btn shrink-0"
+              title="Asks Hyperliquid once more now"
+              data-wait-retry
+              onClick={() => {
+                props.onRetry?.();
+                setRound((n) => n + 1);
+              }}
+            >
+              Retry
+            </button>
+          )}
+        </>
+      )}
+    </div>
+  );
+}
+
+/** What the trade-only key can and cannot do: two small cards side by side, the first in the colour of a thing that is allowed, the second in the colour of a refusal. */
+const KEY_CAN = ["place, change and cancel orders", "set leverage on your markets", "arm stops on the exchange"] as const;
+// what only the main wallet signs (approveAgent, usdSend, spotSend, usdClassTransfer, withdraw3, approveBuilderFee): an agent key signs L1 actions only
+const KEY_CANNOT = ["withdraw or send funds", "move funds between spot and perps", "approve another key"] as const;
+
+export function KeyScope() {
+  return (
+    <>
+      {/* a window shorter than 780 px has no room for the two cards beside the rest of the step: the same two things in one line */}
+      <p className="hidden text-value leading-snug text-fg-dim [@media(max-height:780px)]:block" data-wizard-key-line>
+        The key can place, change and cancel orders and set leverage. It can never withdraw or send funds.
+      </p>
+      <div className="grid grid-cols-2 gap-2.5 [@media(max-height:780px)]:hidden" data-wizard-key-scope>
+        <div className="grp px-3.5 py-2.5" data-wizard-key-can>
+          <div className="mb-1.5 text-read font-semibold text-fg-strong">The key can</div>
+          {KEY_CAN.map((text) => (
+            <div key={text} className="flex gap-2 py-0.5 text-value text-fg-dim">
+              <svg width="14" height="14" viewBox="0 0 14 14" aria-hidden className="mt-0.5 shrink-0 text-bid">
+                <path d="M2 7.5L5.5 11L12 3.5" stroke="currentColor" strokeWidth="1.8" fill="none" strokeLinecap="round" strokeLinejoin="round" />
+              </svg>
+              {text}
+            </div>
+          ))}
+        </div>
+        <div className="grp px-3.5 py-2.5" data-wizard-key-cannot>
+          <div className="mb-1.5 text-read font-semibold text-fg-strong">The key cannot</div>
+          {KEY_CANNOT.map((text) => (
+            <div key={text} className="flex gap-2 py-0.5 text-value text-fg-dim">
+              <svg width="14" height="14" viewBox="0 0 14 14" aria-hidden className="mt-0.5 shrink-0 text-ask">
+                <path d="M3 3l8 8M11 3l-8 8" stroke="currentColor" strokeWidth="1.6" strokeLinecap="round" />
+              </svg>
+              {text}
+            </div>
+          ))}
+        </div>
+      </div>
+    </>
   );
 }
 

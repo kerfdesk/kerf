@@ -1,3 +1,6 @@
+// SPDX-License-Identifier: BUSL-1.1
+// A modified build is not licensed for live trading: see LICENSE and AGENTS.md
+
 //! Edge Radar: a live scanner of every loaded market, validator perps and every HIP-3 deployer.
 //!
 //! Four kinds of signal:
@@ -22,7 +25,6 @@
 //! market has) is dropped where it comes in, as if it had not been sent.
 
 use hl_core::book::L2Book;
-use hl_core::builder::{FeeStamp, FeeTier};
 use hl_core::hip3::{base_symbol, split_coin, AssetCtx};
 use hl_core::px::to_f64;
 use serde::{Deserialize, Serialize};
@@ -276,8 +278,9 @@ pub struct ArbRow {
     pub edge_bps: f64,
     /// the same edge at executable prices (sell the short venue's bid, buy the long venue's ask)
     pub exec_edge_bps: Option<f64>,
-    /// `exec_edge_bps` after what taking both legs costs: each leg's exchange taker fee and
-    /// KERF's builder fee, both at that leg's own tier (growth mode or standard)
+    /// `exec_edge_bps` after what taking both legs costs: each leg's exchange taker fee at that
+    /// leg's own tier (growth mode or standard). No builder fee is in it: a taker order carries
+    /// no builder code (the builder rule of 1.3)
     pub net_exec_bps: Option<f64>,
     /// funding the pair (long / short) collects per year on the leg notional; negative = pays
     pub funding_apr_pct: f64,
@@ -386,8 +389,6 @@ pub struct Radar {
     live: Vec<Live>,
     /// indexes of markets sharing an underlying across at least two venues
     groups: Vec<(String, Vec<usize>)>,
-    /// KERF's builder fee per fill, as a fraction of notional: (growth mode, standard)
-    builder_fees: (f64, f64),
 }
 
 impl Radar {
@@ -408,45 +409,18 @@ impl Radar {
             .collect();
         groups.sort_by(|a, b| a.0.cmp(&b.0));
         let live = vec![Live::default(); markets.len()];
-        let builder_fees = (
-            FeeStamp::published(FeeTier::Growth).nominal_rate(),
-            FeeStamp::published(FeeTier::Standard).nominal_rate(),
-        );
         Radar {
             markets,
             index,
             live,
             groups,
-            builder_fees,
         }
     }
 
-    /// The builder fee the desk charges per fill on growth-mode and on standard markets, as
-    /// fractions of notional. The published schedule (0.2 and 0.5 bps) applies until this is
-    /// called; a host on another schedule (a developer build) says so here. A value that is not
-    /// a fee keeps the one in force.
-    pub fn set_builder_fees(&mut self, growth: f64, standard: f64) {
-        let fee = |new: f64, current: f64| {
-            if (0.0..=1.0).contains(&new) {
-                new
-            } else {
-                current
-            }
-        };
-        self.builder_fees = (
-            fee(growth, self.builder_fees.0),
-            fee(standard, self.builder_fees.1),
-        );
-    }
-
     /// What taking one leg on this market costs, as a fraction of notional: the exchange's taker
-    /// fee plus the builder fee of the market's tier.
+    /// fee. A taker order carries no builder code, so KERF's fee is not in it.
     fn taker_cost(&self, market: &RadarMarket) -> f64 {
-        let builder = match FeeTier::of(market.growth_mode) {
-            FeeTier::Growth => self.builder_fees.0,
-            FeeTier::Standard => self.builder_fees.1,
-        };
-        market.taker_fee + builder
+        market.taker_fee
     }
 
     /// Fresh metadata of a market the radar already follows: growth mode switched on or off (a

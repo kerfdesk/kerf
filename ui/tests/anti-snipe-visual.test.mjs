@@ -79,7 +79,7 @@ for (const [width, height] of [
     assert.deepEqual(saved[0].actions, [{ kind: "cancel_makers", scope: "all" }, { kind: "pause_smart_maker", seconds: 10 }]);
     // it waits for the feeds, and says so, in Setup and on the Rules tab
     await desk.page.waitFor((id) => document.querySelector(`[data-snipe-preset="${id}"]`)?.dataset.snipeStatus === "needs_feeds", { args: ["btc-shock"], what: "the rule needs the feeds" });
-    assert.match((await rowOf("btc-shock")).state, /NEEDS FEEDS · needs Read-Only Market Feeds/);
+    assert.match((await rowOf("btc-shock")).state, /Needs feeds · needs Read-Only Market Feeds/);
     await desk.page.click(() => document.querySelector('[data-setup] button[aria-label="Close"], [data-setup-close]') ?? [...document.querySelectorAll("[data-setup] button")].find((b) => b.textContent.trim() === "Close"));
     await desk.page.waitFor(() => !document.querySelector("[data-setup]"), { what: "Setup closed" });
     await desk.bottomTab("^Rules");
@@ -87,7 +87,7 @@ for (const [width, height] of [
       const tr = [...document.querySelectorAll("[data-rules-tab] [data-rule-row]")].find((r) => r.textContent.includes(name));
       return { status: tr?.dataset.ruleStatus, chip: tr?.querySelector("[data-rule-status-chip]")?.textContent.trim(), link: tr?.querySelector("[data-rule-feeds]")?.textContent.trim(), actions: [...(tr?.querySelectorAll("[data-action-chip]") ?? [])].map((c) => c.textContent.trim()) };
     }, NAME);
-    assert.deepEqual(row, { status: "needs_feeds", chip: "NEEDS FEEDS", link: "Needs Read-Only Market Feeds: turn on", actions: ["Cancel makers: all markets", "Pause maker 10 s"] });
+    assert.deepEqual(row, { status: "needs_feeds", chip: "Needs feeds", link: "Needs Read-Only Market Feeds: turn on", actions: ["Cancel makers: all markets", "Pause maker 10 s"] });
 
     // the way to the switch: the consent dialog, in place
     await desk.page.click(() => document.querySelector("[data-rules-tab] [data-rule-feeds]"));

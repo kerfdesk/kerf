@@ -242,8 +242,8 @@ test("above 1366 px nothing changes: the market list and the order book card sha
 test("CLEAN at 1280x720: the ladder shows 7 asks and 7 bids whole in BOOK and in DOM, and the open market's chip in the panel's head opens the market list; a click on a row opens that market", { skip }, async () => {
   await openClean(1280, 720);
   // CLEAN's short-window tree: the DOM and MARKETS are tabs of one box
-  const tabsOfBox = await desk.page.evaluate(() => [...document.querySelectorAll('[data-ws-tab], [role="tab"]')].map((t) => t.textContent.trim().toUpperCase()).filter((t) => t === "DOM" || t === "MARKETS"));
-  assert.deepEqual(tabsOfBox, ["DOM", "MARKETS"]);
+  const tabsOfBox = await desk.page.evaluate(() => [...document.querySelectorAll('[data-ws-tab], [role="tab"]')].map((t) => t.textContent.trim().toUpperCase()).filter((t) => t === "ORDER BOOK" || t === "MARKETS"));
+  assert.deepEqual(tabsOfBox, ["ORDER BOOK", "MARKETS"]);
   await desk.press("^Book$", "[data-dom-card]");
   await settle();
   const book = await rows();

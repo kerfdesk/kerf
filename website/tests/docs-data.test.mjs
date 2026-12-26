@@ -278,14 +278,16 @@ test("the security model has 8 to 12 entries and names the facts of the brief", 
   assert.match(extApi, /TRADE_BUCKET: \(f64, f64\) = \(5\.0, 10\.0\)/);
   assert.match(extApi, /MAX_STREAMS: usize = 16/);
   assert.match(extApi, /BODY_LIMIT: u64 = 2 \* 1024 \* 1024/);
-  assert.match(read("crates/kerf/src/config.rs"), /DEFAULT_EXT_MAX_ORDER_USD: f64 = 5_000\.0/);
+  // 0f88098: max_order_usd = "none" is the default, no cap
+  assert.match(read("crates/kerf/src/config.rs"), /DEFAULT_EXT_MAX_ORDER_USD: f64 = f64::INFINITY/);
+  assert.ok(text.includes("max_order_usd") && !/\$5,000 by default/.test(read("website/src/docs/data/api.ts")));
 });
 
 // ---- MCP ----
 
 test("every MCP tool is in mcp_tools.rs, and every tool of mcp_tools.rs is documented", () => {
   const real = [...mcpTools.matchAll(/ToolSpec \{\s*name: "([a-z_]+)"/g)].map((match) => match[1]);
-  assert.equal(real.length, 11, "the TOOLS table has 11 entries");
+  assert.equal(real.length, 13, "the TOOLS table has 13 entries");
   assert.deepEqual(MCP.tools.map((tool) => tool.name).sort(), [...real].sort());
   for (const tool of MCP.tools) {
     assert.ok(mcpTools.includes(`name: "${tool.name}"`), tool.name);

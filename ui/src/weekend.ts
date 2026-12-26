@@ -1,3 +1,6 @@
+// SPDX-License-Identifier: BUSL-1.1
+// A modified build is not licensed for live trading: see LICENSE and AGENTS.md
+
 // The HIP-3 Guard's weekend schedule on the page: the countdown, the window editor's check and
 // the sentence that says what is in force and why. The core decides what is in force and when it
 // switches; the page counts down from the core's own clock (`state.now` of the latest frame),
@@ -16,17 +19,17 @@ const WEEK_MS = WEEK_MINUTES * MINUTE_MS;
 /** 1970-01-01 was a Thursday: the epoch lies three days into a week that starts on Monday. */
 const EPOCH_INTO_WEEK_MS = 3 * DAY_MINUTES * MINUTE_MS;
 
-const PROFILE_LABEL: Record<GuardProfile, string> = { standard: "STANDARD", weekend_strict: "WEEKEND STRICT", scalp: "SCALP" };
+const PROFILE_LABEL: Record<GuardProfile, string> = { standard: "Standard", weekend_strict: "Weekend strict", scalp: "Scalp" };
 
 /**
- * The countdown of the AUTO mode: "WEEKEND STRICT in 3h 12m" outside the window, "WEEKEND STRICT
+ * The countdown of the AUTO mode: "Weekend strict in 3h 12m" outside the window, "Weekend strict
  * - ends in 1d 4h" inside it; null when the mode is not AUTO. `now` is the core's clock.
  */
 export function weekendCountdown(weekend: GuardWeekend | undefined, now: number | undefined): string | null {
   if (!weekend || weekend.mode !== "auto") return null;
-  if (weekend.next_change_ms == null || now == null) return "WEEKEND STRICT - waiting for the clock";
+  if (weekend.next_change_ms == null || now == null) return "Weekend strict - waiting for the clock";
   const left = fmtCountdown(weekend.next_change_ms - now);
-  return weekend.strict ? `WEEKEND STRICT - ends in ${left}` : `WEEKEND STRICT in ${left}`;
+  return weekend.strict ? `Weekend strict - ends in ${left}` : `Weekend strict in ${left}`;
 }
 
 const DAY_NAMES = ["monday", "tuesday", "wednesday", "thursday", "friday", "saturday", "sunday"];
@@ -143,17 +146,17 @@ export function inForceText(guard: Guard): string {
     case "off":
       return `${labelOf(guard.profile, "Custom thresholds")} in force. The calendar is ignored: what you pick stays until you pick another.`;
     case "on":
-      return `WEEKEND STRICT in force until you switch it off. Then ${comesBack}.`;
+      return `Weekend strict in force until you switch it off. Then ${comesBack}.`;
     case "auto":
       if (weekend.next_change_ms == null) return `${weekdayFirst} in force until the desk has read the clock.`;
-      if (weekend.strict) return `WEEKEND STRICT in force: the weekend window runs until ${weekend.end} UTC. Then ${comesBack}; STANDARD or SCALP picked now is what comes back.`;
-      return `${weekdayFirst} in force. WEEKEND STRICT from ${weekend.start} to ${weekend.end} UTC, every week.`;
+      if (weekend.strict) return `Weekend strict in force: the weekend window runs until ${weekend.end} UTC. Then ${comesBack}; Standard or Scalp picked now is what comes back.`;
+      return `${weekdayFirst} in force. Weekend strict from ${weekend.start} to ${weekend.end} UTC, every week.`;
   }
 }
 
 /** The tooltip of the countdown: the schedule, and that it is UTC only. */
 export function weekendTitle(weekend: GuardWeekend | undefined, clickable = true): string {
   if (!weekend) return "";
-  const schedule = `HIP-3 Guard, weekend mode AUTO: WEEKEND STRICT every week from ${weekend.start} to ${weekend.end} UTC (no time zones, no daylight saving; exchange holidays are not known).`;
+  const schedule = `HIP-3 Guard, weekend mode AUTO: Weekend strict every week from ${weekend.start} to ${weekend.end} UTC (no time zones, no daylight saving; exchange holidays are not known).`;
   return clickable ? `${schedule} Click to open the HIP-3 GUARD tab.` : schedule;
 }

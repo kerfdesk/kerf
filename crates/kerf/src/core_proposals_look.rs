@@ -1,3 +1,6 @@
+// SPDX-License-Identifier: BUSL-1.1
+// A modified build is not licensed for live trading: see LICENSE and AGENTS.md
+
 //! Look proposals: an AI agent proposes a THEME or a LAYOUT for the desk, and a person applies it.
 //!
 //! They ride the proposal bus (the queue, the time to live, the limits on how many wait, the kill
@@ -320,16 +323,22 @@ impl Core {
             origin_name
         };
         let source = ProposalSource::Mcp;
-        if self
+        // one of a kind for the agents together: an agent names itself, so its name is no key
+        let waits = self
             .proposals
             .look_pending
             .iter()
-            .any(|q| q.source == source && q.client == client && q.kind == kind)
-        {
+            .find(|q| q.source == source && q.kind == kind);
+        if let Some(waits) = waits {
+            let whose = if waits.client == client {
+                client.clone()
+            } else {
+                "an agent".to_string()
+            };
             return Err(refuse(
                 LIMIT_ONE_PER_KIND,
                 format!(
-                    "{client} already has a {} proposal waiting: one per source and kind, until a person decides it or it expires",
+                    "{whose} already has a {} proposal waiting: one per kind for agents, whatever the name, until a person decides it or it expires",
                     kind.word()
                 ),
             ));

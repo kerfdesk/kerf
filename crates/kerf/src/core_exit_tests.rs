@@ -1,3 +1,6 @@
+// SPDX-License-Identifier: BUSL-1.1
+// A modified build is not licensed for live trading: see LICENSE and AGENTS.md
+
 //! The exits of the positions table: the breakeven stop and its preview (the account's own rates and
 //! tier, the entry fee the opening fills really paid) and CHASE EXIT of a share of the position.
 
@@ -56,19 +59,17 @@ fn the_preview_shows_the_stop_the_button_places_and_sends_nothing() {
     assert_eq!(view["fee_tier"], "standard");
     let entry = core.entry_of(&coin).unwrap();
     assert_eq!(view["entry_px"].as_f64(), Some(entry));
-    // KERF's share at the standard tier, the account's own taker rate on both ways (the entry was a taker fill)
+    // the account's own taker rate on both ways (the entry was a taker fill), and no share of
+    // KERF's in either: an order that takes carries no builder code
     let taker = core.universe.get(&coin).unwrap().fees.taker * 10_000.0;
-    assert!(close(bps(&view, "builder_bps"), 0.5), "{view}");
-    assert!(close(bps(&view, "exit_fee_bps"), taker + 0.5), "{view}");
+    assert!(close(bps(&view, "builder_bps"), 0.0), "{view}");
+    assert!(close(bps(&view, "exit_fee_bps"), taker), "{view}");
     assert_eq!(
         view["entry_fee_known"], true,
         "the opening fill is in this session"
     );
-    assert!(close(bps(&view, "entry_fee_bps"), taker + 0.5), "{view}");
-    assert!(
-        close(bps(&view, "round_trip_bps"), 2.0 * (taker + 0.5)),
-        "{view}"
-    );
+    assert!(close(bps(&view, "entry_fee_bps"), taker), "{view}");
+    assert!(close(bps(&view, "round_trip_bps"), 2.0 * taker), "{view}");
     // the button, then, puts the very stop the preview showed, and answers with the same fee numbers
     let moved = core
         .on_api(ApiRequest::BreakevenStop { coin: coin.clone() })
@@ -92,8 +93,10 @@ fn the_preview_shows_the_stop_the_button_places_and_sends_nothing() {
     );
 }
 
+/// Since 1.3 the stop's way out carries no builder code at any tier: the breakeven stop of a
+/// position stands at the same price whatever the account's standing with KERF.
 #[test]
-fn the_stop_is_at_another_price_at_another_tier() {
+fn the_stop_is_at_the_same_price_at_every_tier() {
     let (mut core, mut rx, coin) = holding(true);
     rally(&mut core, &mut rx, &coin, 61_500.0);
     let standard = preview(&core, &coin);
@@ -101,47 +104,30 @@ fn the_stop_is_at_another_price_at_another_tier() {
         (standard["fee_tier"].as_str(), standard["ok"].as_bool()),
         (Some("standard"), Some(true))
     );
-    // a Pro account bound to the KERF code sends its orders with no builder field: the way out is cheaper
-    // by KERF's 0.5 bps, the way in stays what it was (it was paid at the standard rate)
-    core.fee_standing = FeeStanding::new(30_000_000.0, true, 100_000_000.0);
-    let waived = preview(&core, &coin);
-    assert_eq!(
-        (waived["fee_tier"].as_str(), waived["ok"].as_bool()),
-        (Some("pro"), Some(true)),
-        "{waived}"
-    );
-    assert!(close(bps(&waived, "builder_bps"), 0.0), "{waived}");
-    assert!(close(
-        bps(&waived, "exit_fee_bps"),
-        bps(&standard, "exit_fee_bps") - 0.5
-    ));
-    assert!(close(
-        bps(&waived, "entry_fee_bps"),
-        bps(&standard, "entry_fee_bps")
-    ));
-    assert!(close(
-        bps(&waived, "round_trip_bps"),
-        bps(&standard, "round_trip_bps") - 0.5
-    ));
-    let (a, b) = (
-        standard["stop_px"].as_f64().unwrap(),
-        waived["stop_px"].as_f64().unwrap(),
-    );
-    assert!(
-        b < a,
-        "a long's breakeven is lower when the way out costs less: {b} against {a}"
-    );
-    assert!(
-        (1.0..=4.0).contains(&(a - b)),
-        "about 0.5 bps of 60,000 apart: {a} and {b}"
-    );
-    // a Pro account without the code pays 0.2 bps; a Desk account 0.1 bps
-    core.fee_standing = FeeStanding::new(30_000_000.0, false, 0.0);
-    assert!(close(bps(&preview(&core, &coin), "builder_bps"), 0.2));
-    core.fee_standing = FeeStanding::new(150_000_000.0, false, 0.0);
-    let desk = preview(&core, &coin);
-    assert_eq!(desk["fee_tier"], "desk");
-    assert!(close(bps(&desk, "builder_bps"), 0.1));
+    for (standing, tier) in [
+        // a Pro account bound to the KERF code, a Pro account without it, a Desk account
+        (FeeStanding::new(30_000_000.0, true, 100_000_000.0), "pro"),
+        (FeeStanding::new(30_000_000.0, false, 0.0), "pro"),
+        (FeeStanding::new(150_000_000.0, false, 0.0), "desk"),
+    ] {
+        core.fee_standing = standing;
+        let other = preview(&core, &coin);
+        assert_eq!(
+            (other["fee_tier"].as_str(), other["ok"].as_bool()),
+            (Some(tier), Some(true)),
+            "{other}"
+        );
+        for key in [
+            "builder_bps",
+            "exit_fee_bps",
+            "entry_fee_bps",
+            "round_trip_bps",
+            "stop_px",
+        ] {
+            assert_eq!(other[key], standard[key], "{key} at {tier}");
+        }
+        assert!(close(bps(&other, "builder_bps"), 0.0), "{other}");
+    }
 }
 
 #[test]
@@ -156,7 +142,7 @@ fn the_way_out_is_the_accounts_own_taker_rate() {
         maker: market.fees.maker,
     };
     let after = preview(&core, &coin);
-    assert!(close(bps(&after, "exit_fee_bps"), 3.0 + 0.5), "{after}");
+    assert!(close(bps(&after, "exit_fee_bps"), 3.0), "{after}");
     assert!(
         close(bps(&after, "entry_fee_bps"), bps(&before, "entry_fee_bps")),
         "what the entry paid does not follow the schedule"
@@ -243,6 +229,11 @@ fn fill(
         m5_usd: None,
         m30_bps: None,
         m30_usd: None,
+        m1_bps: None,
+        m1_usd: None,
+        mid_at_send: None,
+        mid_at_open: None,
+        hl: Default::default(),
     }
 }
 
@@ -316,8 +307,8 @@ fn a_position_from_before_the_session_is_given_the_taker_fee_and_the_preview_say
     assert_eq!(view["entry_fee_known"], false, "{view}");
     let taker = core.universe.get(&coin).unwrap().fees.taker * 10_000.0;
     assert!(
-        close(bps(&view, "entry_fee_bps"), taker + 0.5),
-        "the dearest case: a taker fill at the standard tier"
+        close(bps(&view, "entry_fee_bps"), taker),
+        "the dearest case: a taker fill"
     );
 }
 

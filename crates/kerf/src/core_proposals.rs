@@ -1,3 +1,6 @@
+// SPDX-License-Identifier: BUSL-1.1
+// A modified build is not licensed for live trading: see LICENSE and AGENTS.md
+
 //! Proposals: a source that may only ask (an MCP agent today; KERF Script strategies and plugins
 //! later) puts an order in the desk's queue, and a person at the desk page confirms or rejects it.
 //! Nothing here reaches the exchange by itself:
@@ -61,6 +64,8 @@ pub const LIMIT_PER_HOUR: &str = "limit_per_hour";
 pub const LIMIT_PENDING: &str = "limit_pending";
 pub const LIMIT_ONE_PER_MARKET: &str = "limit_one_per_market";
 pub const BAD_PROPOSAL: &str = "bad_proposal";
+/// the firewall of the bot named for AI agents refused it (the rule's name follows)
+pub const AGENT_LIMITS: &str = "agent_limits";
 pub const NO_POSITION: &str = "no_position";
 pub const AUTO_REFUSED: &str = "auto_confirm_refused";
 /// A confirm of a theme or a layout: there is nothing to confirm.
@@ -172,18 +177,22 @@ impl DecidedBy {
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(default)]
 pub struct ProposalSettings {
-    /// the largest proposal, in USD (a `chase_exit` is exempt: it only reduces a position)
+    /// the largest proposal, in USD (a `chase_exit` is exempt: it only reduces a position); 0 = no limit (every limit here is
+    /// the person's choice, owner 19.12: a person still confirms each proposal unless they turned that off)
     pub max_usd_per_proposal: f64,
-    /// the most that may be proposed (and not rejected) within a rolling hour, in USD (`chase_exit`s are not counted)
+    /// the most that may be proposed (and not rejected) within a rolling hour, in USD (`chase_exit`s are not counted); 0 = no limit
     pub max_usd_per_hour: f64,
-    /// the most proposals waiting at once
+    /// the most proposals waiting at once; 0 = no limit
     pub max_pending: u32,
-    /// a proposal above this size needs a second confirmation; none: half the limit per proposal
+    /// a proposal above this size needs a second confirmation; none: half the limit per proposal (no limit per proposal: no second press)
     pub double_confirm_usd: Option<f64>,
     /// PAPER only: the core confirms a proposal at once (never in LIVE)
     pub auto_confirm_paper: bool,
     /// how long a proposal waits when the agent names no time, in seconds
     pub ttl_default_s: u64,
+    /// the bot whose limits judge every proposal before it is queued, as if it were that bot's order (its largest order,
+    /// position and total, price, hours and orders a minute): one firewall for bots and AI agents. None: the limits above only
+    pub agent_bot: Option<u32>,
 }
 
 impl Default for ProposalSettings {
@@ -195,6 +204,7 @@ impl Default for ProposalSettings {
             double_confirm_usd: None,
             auto_confirm_paper: false,
             ttl_default_s: DEFAULT_TTL_S,
+            agent_bot: None,
         }
     }
 }
@@ -202,18 +212,22 @@ impl Default for ProposalSettings {
 impl ProposalSettings {
     /// The size above which a confirm needs a second press.
     pub fn double_confirm_at(&self) -> f64 {
-        self.double_confirm_usd
-            .unwrap_or(self.max_usd_per_proposal * 0.5)
+        match (self.double_confirm_usd, self.max_usd_per_proposal > 0.0) {
+            (Some(at), _) => at,
+            (None, true) => self.max_usd_per_proposal * 0.5,
+            (None, false) => f64::INFINITY,
+        }
     }
 
-    /// A change from the page: a JSON object with any of the five names; anything else is refused
-    /// by name. `"double_confirm_usd": null` goes back to half the limit per proposal. Nothing
-    /// changes unless the whole change is valid.
+    /// A change from the page: a JSON object with any of the six names; anything else is refused
+    /// by name. `"double_confirm_usd": null` goes back to half the limit per proposal. A limit that is
+    /// `null` or 0 is no limit. Nothing changes unless the whole change is valid.
     pub fn apply(&mut self, patch: &Value) -> Result<(), String> {
         let map = patch
             .as_object()
             .ok_or("the settings change is a JSON object")?;
         let mut next = self.clone();
+        let none = |value: &Value| value.is_null() || value.as_f64() == Some(0.0);
         for (key, value) in map {
             let number = |lo: f64, hi: f64| -> Result<f64, String> {
                 value
@@ -222,14 +236,25 @@ impl ProposalSettings {
                     .ok_or_else(|| format!("{key} is a number from {lo} to {hi}"))
             };
             match key.as_str() {
+                // null or 0: no limit
+                "max_usd_per_proposal" if none(value) => next.max_usd_per_proposal = 0.0,
+                "max_usd_per_hour" if none(value) => next.max_usd_per_hour = 0.0,
+                "max_pending" if none(value) => next.max_pending = 0,
                 "max_usd_per_proposal" => next.max_usd_per_proposal = number(10.0, 100_000.0)?,
                 "max_usd_per_hour" => next.max_usd_per_hour = number(10.0, 1_000_000.0)?,
                 "max_pending" => {
                     next.max_pending = value
                         .as_u64()
                         .filter(|n| (1..=50).contains(n))
-                        .ok_or("max_pending is a whole number from 1 to 50")?
+                        .ok_or("max_pending is a whole number from 1 to 50, or empty for no limit")?
                         as u32;
+                }
+                "agent_bot" => {
+                    next.agent_bot = if value.is_null() {
+                        None
+                    } else {
+                        Some(value.as_u64().filter(|n| *n > 0 && *n <= u32::MAX as u64).ok_or("agent_bot is a bot's id, or null")? as u32)
+                    };
                 }
                 "double_confirm_usd" => {
                     next.double_confirm_usd = if value.is_null() {
@@ -258,7 +283,10 @@ impl ProposalSettings {
                 }
             }
         }
-        if next.max_usd_per_hour < next.max_usd_per_proposal {
+        if next.max_usd_per_hour > 0.0
+            && next.max_usd_per_proposal > 0.0
+            && next.max_usd_per_hour < next.max_usd_per_proposal
+        {
             return Err("the limit per hour cannot be smaller than the limit per proposal".into());
         }
         *self = next;
@@ -422,6 +450,9 @@ pub struct Proposal {
     pub method: ProposalMethod,
     pub limit_px: Option<f64>,
     pub stop_px: Option<f64>,
+    /// a Smart Maker's urgency, when the source asked for one other than passive
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub urgency: Option<hl_engines::urgency::Urgency>,
     /// the source's words, cleaned: shown to a person, never trusted
     #[serde(default)]
     pub reason: String,
@@ -474,6 +505,9 @@ pub struct ProposeParams {
     pub reason: String,
     /// how long it waits for a person, in seconds; none: the desk's default (`ttl_default_s`)
     pub ttl_s: Option<u64>,
+    /// a Smart Maker's urgency (none: passive); never `now` - a proposal does not start as a
+    /// market order
+    pub urgency: Option<hl_engines::urgency::Urgency>,
 }
 
 /// The two things an MCP client may ask of the queue: to add to it, and to read what became of
@@ -1060,6 +1094,72 @@ impl Core {
         }
     }
 
+    /// The firewall of the bot named for AI agents, on a proposal: the same check a bot's order meets before it is signed,
+    /// with the rule's name in the refusal. A proposal is a resting order at its limit price, or at the mid.
+    #[allow(clippy::too_many_arguments)]
+    fn proposal_agent_wall(
+        &mut self,
+        bot: u32,
+        coin: &str,
+        is_buy: bool,
+        usd: f64,
+        limit_px: Option<f64>,
+        mid: Option<f64>,
+        now: u64,
+    ) -> Result<(), String> {
+        let grant = self
+            .bots
+            .watch
+            .roster
+            .lock()
+            .ok()
+            .and_then(|all| all.iter().find(|g| g.id == bot).cloned());
+        let Some(grant) = grant else {
+            return Err(refuse(
+                AGENT_LIMITS,
+                format!("the bot #{bot} whose limits AI agents trade under is gone: name another in Automation -> AI assistant, or none"),
+            ));
+        };
+        if grant.max_order_usd > 0.0 && usd > grant.max_order_usd + 1e-9 {
+            return Err(refuse(
+                AGENT_LIMITS,
+                format!(
+                    "limit max_order: {} is above the {} of {}'s token",
+                    usd_words(usd),
+                    usd_words(grant.max_order_usd),
+                    grant.name
+                ),
+            ));
+        }
+        if !grant.coins.is_empty() && !grant.coins.iter().any(|c| c == coin) {
+            return Err(refuse(
+                AGENT_LIMITS,
+                format!("limit markets: {}'s token does not name {coin}", grant.name),
+            ));
+        }
+        // its price as a bot's order would have it: the limit, the mid, the mark; with none the size cannot be told
+        let px = limit_px
+            .or(mid)
+            .filter(|x| *x > 0.0)
+            .unwrap_or_else(|| self.bot_mark(coin));
+        if px <= 0.0 {
+            return Err(refuse(AGENT_LIMITS, format!("limit max_position: the desk has no price of {coin} yet, so it cannot tell what the proposal is worth")));
+        }
+        let to_dec = |x: f64| rust_decimal::Decimal::from_f64_retain(x).unwrap_or_default();
+        let sz = to_dec(usd / px);
+        let kind = json!({ "limit": { "tif": "Alo" } });
+        let wanted = super::bot_wall_desk::Wanted {
+            coin,
+            spot: coin.contains('/') || coin.starts_with('@'),
+            is_buy,
+            sz,
+            px: to_dec(px),
+            kind: &kind,
+        };
+        self.bot_wall_check(&grant, &wanted, now)
+            .map_err(|words| refuse(AGENT_LIMITS, words))
+    }
+
     /// A proposal asked for: checked against the desk's state and the limits, put in the queue,
     /// and - PAPER with `auto_confirm_paper` on - confirmed at once.
     fn proposals_propose(&mut self, p: ProposeParams, now: u64) -> Result<Value, String> {
@@ -1120,6 +1220,12 @@ impl Core {
                         "a stop comes only with method smart_maker: a limit order carries none",
                     ));
                 }
+                if p.urgency.is_some() {
+                    return Err(refuse(
+                        BAD_PROPOSAL,
+                        "urgency is only for method smart_maker: a limit order rests at its price",
+                    ));
+                }
                 if let Some(book) = self.books.get(&coin) {
                     let crosses = if p.is_buy {
                         book.best_ask().is_some_and(|ask| px >= to_f64(ask.px))
@@ -1141,6 +1247,18 @@ impl Core {
                         "limit_price is only for method limit: a Smart Maker follows the touch itself",
                     ));
                 }
+                if p.method == ProposalMethod::ChaseExit && p.urgency.is_some() {
+                    return Err(refuse(
+                        BAD_PROPOSAL,
+                        "urgency is only for method smart_maker: a chase_exit never goes to market",
+                    ));
+                }
+                if p.urgency == Some(hl_engines::urgency::Urgency::Now) {
+                    return Err(refuse(
+                        BAD_PROPOSAL,
+                        "urgency now is a market order, which a proposal cannot ask for: use passive, normal or urgent",
+                    ));
+                }
                 if p.method == ProposalMethod::ChaseExit && p.stop_px.is_some() {
                     return Err(refuse(
                         BAD_PROPOSAL,
@@ -1156,6 +1274,9 @@ impl Core {
                     }
                     if !(stop.is_finite() && stop > 0.0) {
                         return Err(refuse(BAD_PROPOSAL, "stop_price is a price above zero"));
+                    }
+                    if let Some(why) = self.far_from_market(&market.coin, "stop", stop) {
+                        return Err(refuse(BAD_PROPOSAL, why));
                     }
                     if let Some(mid) = mid {
                         let config = BracketConfig {
@@ -1176,7 +1297,7 @@ impl Core {
                     "chase_exit closes a perp position: a spot pair is sold with a smart_maker",
                 ));
             }
-            let position = self.position_of(&coin);
+            let position = self.held_now(&coin);
             if position.is_zero() {
                 return Err(refuse(
                     NO_POSITION,
@@ -1206,26 +1327,36 @@ impl Core {
             // a person reads is what the confirm can close at most: the part of the position this
             // size is of, never more (the confirm sizes the reduce-only order from the position it
             // finds then, `proposal_request_of`).
-            if let Some(mid) = mid.filter(|m| *m > 0.0) {
-                let held = round_to(to_f64(position.abs()) * mid, 2);
-                if usd > held {
-                    usd = held;
-                }
-                if usd < hl_engines::MIN_ORDER_NOTIONAL {
-                    return Err(refuse(
-                        "below_minimum",
-                        format!(
-                            "the position on {coin} is worth {} now, under the {} minimum of a passive close on Hyperliquid: close it at market",
-                            usd_words(held),
-                            usd_words(hl_engines::MIN_ORDER_NOTIONAL)
-                        ),
-                    ));
-                }
+            // Without a price there is no cap, and the card would say the size the agent named,
+            // whatever is held: nothing is proposed until the market has a price.
+            let Some(mid) = mid.filter(|m| *m > 0.0) else {
+                return Err(refuse(
+                    "no_price",
+                    format!(
+                        "the desk has no price of {coin} yet, so it cannot tell what part of the position {} is: propose it again when the market has a price",
+                        usd_words(usd)
+                    ),
+                ));
+            };
+            let held = round_to(to_f64(position.abs()) * mid, 2);
+            if usd > held {
+                usd = held;
+            }
+            if usd < hl_engines::MIN_ORDER_NOTIONAL {
+                return Err(refuse(
+                    "below_minimum",
+                    format!(
+                        "the position on {coin} is worth {} now, under the {} minimum of a passive close on Hyperliquid: close it at market",
+                        usd_words(held),
+                        usd_words(hl_engines::MIN_ORDER_NOTIONAL)
+                    ),
+                ));
             }
         }
         // the start-up check of a LIVE desk: nothing new from a bot before it is done
-        let request =
-            self.proposal_request_of(&coin, p.is_buy, usd, p.method, p.limit_px, p.stop_px, mid);
+        let request = self.proposal_request_of(
+            &coin, p.is_buy, usd, p.method, p.limit_px, p.stop_px, p.urgency, mid,
+        );
         if let Some(why) = request.as_ref().and_then(|r| self.ext_startup_refusal(r)) {
             return Err(why);
         }
@@ -1235,11 +1366,14 @@ impl Core {
         // the double confirm, and a person still confirms it in LIVE)
         let reduces = p.method == ProposalMethod::ChaseExit;
         let settings = self.proposals.settings.clone();
-        if !reduces && usd > settings.max_usd_per_proposal + 1e-9 {
+        if !reduces
+            && settings.max_usd_per_proposal > 0.0
+            && usd > settings.max_usd_per_proposal + 1e-9
+        {
             return Err(refuse(
                 LIMIT_PER_PROPOSAL,
                 format!(
-                    "this proposal is {}, above the {} limit per proposal (Setup -> Feeds & MCP, Proposals)",
+                    "this proposal is {}, above the {} limit per proposal (Automation -> AI assistant)",
                     usd_words(usd),
                     usd_words(settings.max_usd_per_proposal)
                 ),
@@ -1254,21 +1388,28 @@ impl Core {
         } else {
             origin.name.clone()
         };
-        if self
-            .proposals
-            .pending
-            .iter()
-            .any(|q| q.source == origin.source && q.client == client && q.coin == coin)
-        {
+        // An agent names itself (`clientInfo.name` of its `initialize`), so its name is no key: under
+        // another name it would have a second card on the market. The agents share the one place
+        // of a market; a strategy has the name the person gave it, and that name is its own.
+        let named_by_itself = origin.source != ProposalSource::Script;
+        let waits = self.proposals.pending.iter().find(|q| {
+            q.source == origin.source && q.coin == coin && (named_by_itself || q.client == client)
+        });
+        if let Some(waits) = waits {
+            let whose = if waits.client == client {
+                client.clone()
+            } else {
+                "an agent".to_string()
+            };
             return Err(refuse(
                 LIMIT_ONE_PER_MARKET,
                 format!(
-                    "{client} already has a proposal waiting on {}: one per source and market, until a person decides it or it expires",
+                    "{whose} already has a proposal waiting on {}: one per market for agents, whatever the name, until a person decides it or it expires",
                     self.display_name(&coin)
                 ),
             ));
         }
-        if self.proposals.waiting() >= settings.max_pending as usize {
+        if settings.max_pending > 0 && self.proposals.waiting() >= settings.max_pending as usize {
             return Err(refuse(
                 LIMIT_PENDING,
                 format!(
@@ -1278,8 +1419,14 @@ impl Core {
                 ),
             ));
         }
+        if let (Some(bot), false) = (settings.agent_bot, reduces) {
+            self.proposal_agent_wall(bot, &coin, p.is_buy, usd, p.limit_px, mid, now)?;
+        }
         let used = self.proposals.hour_usd(now);
-        if !reduces && used + usd > settings.max_usd_per_hour + 1e-9 {
+        if !reduces
+            && settings.max_usd_per_hour > 0.0
+            && used + usd > settings.max_usd_per_hour + 1e-9
+        {
             return Err(refuse(
                 LIMIT_PER_HOUR,
                 format!(
@@ -1296,7 +1443,8 @@ impl Core {
         if !self.fine_subs.contains(&coin) || self.mcp_follow.contains_key(&coin) {
             self.mcp_follow_market(&coin, now_ms());
         }
-        let estimate = self.proposal_estimate(&coin, p.is_buy, usd, p.method, p.limit_px);
+        let estimate =
+            self.proposal_estimate(&coin, p.is_buy, usd, p.method, p.limit_px, p.urgency);
         let ttl_s = p
             .ttl_s
             .unwrap_or(settings.ttl_default_s)
@@ -1322,6 +1470,7 @@ impl Core {
             method: p.method,
             limit_px: p.limit_px,
             stop_px: p.stop_px,
+            urgency: p.urgency,
             reason: clean_text(&p.reason, REASON_MAX_CHARS),
             ttl_s,
             created_ms: now,
@@ -1384,6 +1533,7 @@ impl Core {
         method: ProposalMethod,
         limit_px: Option<f64>,
         stop_px: Option<f64>,
+        urgency: Option<hl_engines::urgency::Urgency>,
         mid: Option<f64>,
     ) -> Option<ApiRequest> {
         match method {
@@ -1406,15 +1556,20 @@ impl Core {
                 split: false,
                 zero_overfill: false,
                 toxicity: None,
+                urgency,
+                join_best: false,
+                from_bot: false,
+                limit_px: None,
             })),
             ProposalMethod::Limit => Some(ApiRequest::OneClickOrder {
                 coin: coin.to_string(),
                 is_buy,
                 px: limit_px?,
                 usd,
+                reduce_only: false,
             }),
             ProposalMethod::ChaseExit => {
-                let position = self.position_of(coin);
+                let position = self.held_now(coin);
                 let mid = mid.filter(|m| *m > 0.0)?;
                 let notional = to_f64(position.abs()) * mid;
                 if position.is_zero() || notional <= 0.0 {
@@ -1442,6 +1597,7 @@ impl Core {
         usd: f64,
         method: ProposalMethod,
         limit_px: Option<f64>,
+        urgency: Option<hl_engines::urgency::Urgency>,
     ) -> Value {
         let (Some(market), Some(book)) = (self.universe.get(coin), self.books.get(coin)) else {
             return json!({
@@ -1459,12 +1615,24 @@ impl Core {
             market.sz_decimals,
             market.fees.taker,
             market.fees.maker,
-            self.fee_stamp(coin),
+            self.free_stamp(coin),
         );
         let Some(impact) = impact else {
             return json!({ "available": false, "note": "the order is below one lot" });
         };
-        let maker_fee_bps = impact.maker_fee_bps + impact.builder_fee_bps;
+        // a person confirms a proposal and it becomes their own order: a limit, their Smart Maker
+        // or their passive close, and none of them carries KERF's fee
+        let kerf_bps = impact.builder_fee_bps;
+        // a Smart Maker of normal urgency or more takes what is left at market: it is counted as the
+        // taker order it may turn into, so the card never promises the maker's fee for it
+        let takes = method == ProposalMethod::SmartMaker
+            && urgency.and_then(|u| u.plan().take_after_ms).is_some();
+        let (fee_bps, slippage_bps) = if takes {
+            (impact.taker_fee_bps, impact.impact_bps)
+        } else {
+            // a maker order rests at its price: it slips nothing, and it may not fill
+            (impact.maker_fee_bps + kerf_bps, 0.0)
+        };
         let expected_px = match method {
             ProposalMethod::Limit => limit_px.unwrap_or(impact.maker_px),
             _ => impact.maker_px,
@@ -1474,17 +1642,21 @@ impl Core {
             "mid": mid,
             "touch_px": impact.touch_px,
             "expected_px": expected_px,
-            "fee_bps": round_to(maker_fee_bps, 3),
-            "fee_usd": round_to(usd * maker_fee_bps / 10_000.0, 4),
-            // a maker order rests at its price: it slips nothing, and it may not fill
-            "slippage_bps": 0.0,
+            "fee_bps": round_to(fee_bps, 3),
+            "fee_usd": round_to(usd * fee_bps / 10_000.0, 4),
+            "slippage_bps": round_to(slippage_bps, 3),
             "market_slippage_bps": round_to(impact.impact_bps, 3),
             "market_cost_bps": round_to(impact.taker_cost_bps, 3),
             "maker_cost_bps": round_to(impact.maker_cost_bps, 3),
             "savings_vs_market_usd": round_to(impact.est_savings_usd, 4),
             "half_spread_bps": round_to(impact.half_spread_bps, 3),
             "book_complete": impact.book_complete,
-            "basis": "a passive order: the maker fee plus KERF's builder fee, no slippage, no promise of a fill; market_* is what an order at market of this size would cost now",
+            "kerf_fee_bps": round_to(kerf_bps, 3),
+            "basis": if takes {
+                "an order that turns into a taker order: the taker fee, no KERF fee and the slippage of the whole size at market now; it costs less if it fills as a maker first"
+            } else {
+                "a passive order: the maker fee and no KERF fee, no slippage, no promise of a fill; market_* is what an order at market of this size would cost now"
+            },
         })
     }
 
@@ -1592,14 +1764,27 @@ impl Core {
             proposal.method,
             proposal.limit_px,
             proposal.stop_px,
+            proposal.urgency,
             mid,
         );
+        // the card said which way a close goes: a position that has turned since is another close
+        let held = self.held_now(&proposal.coin);
+        let turned = proposal.method == ProposalMethod::ChaseExit
+            && !held.is_zero()
+            && proposal.is_buy() != (held < Decimal::ZERO);
         let started = match request {
+            _ if turned => Err(format!(
+                "the card was a {} that closes a {} and the position on {} is {} now: nothing was sent, a new proposal says the right side",
+                if proposal.is_buy() { "BUY" } else { "SELL" },
+                if proposal.is_buy() { "short" } else { "long" },
+                proposal.name,
+                px::wire(held),
+            )),
             None => Err(format!(
                 "there is no position on {} to close any more",
                 proposal.name
             )),
-            Some(request) => match self.spot_refusal(&request) {
+            Some(request) => match self.request_refusal(&request) {
                 Some(why) => Err(why),
                 None => {
                     let order = self.on_api(request);
@@ -1989,6 +2174,10 @@ impl Core {
         let Some(p) = self.proposals.finished.iter_mut().find(|p| p.id == id) else {
             return;
         };
+        // the Agent Scorecard judges a proposal by +5 s and +30 s; the +1 s markout is the journal's
+        if result.horizon_s == 1 {
+            return;
+        }
         let five = result.horizon_s == 5;
         let sum = if five {
             &mut p.fills.m5
@@ -2131,7 +2320,49 @@ impl Core {
             }
         }
         v["warnings"] = json!(warnings);
+        if p.status == ProposalStatus::Pending {
+            v["way"] = self.proposal_way(p, now_ms());
+        }
         v
+    }
+
+    /// The order a pending proposal asks for, as the ticket would estimate it now: how it would
+    /// be sent, what it would cost (the middle outcome, in dollars and in bps), how long it
+    /// would take and the chance of a complete fill as a maker - with what a taker order of the
+    /// size would cost beside it. The same numbers as the ticket's line (`core_estimate`), made
+    /// again at every push, so the person decides on the market as it is and not as it was when
+    /// the agent asked. `null` for a plain limit (it rests where the agent said, which the queue
+    /// model does not price) and while the desk has no book of the market.
+    fn proposal_way(&self, p: &Proposal, now: u64) -> Value {
+        if p.method == ProposalMethod::Limit {
+            return Value::Null;
+        }
+        let Some(mid) = self.books.get(&p.coin).and_then(|book| book.mid()) else {
+            return Value::Null;
+        };
+        let urgency = p.urgency.unwrap_or_default();
+        let ways = self.ways_for(
+            &p.coin,
+            p.side == "buy",
+            px::from_f64(p.size_usd / mid),
+            urgency,
+            false,
+            estimate_desk::TWAP_DEFAULT_S,
+            now,
+        );
+        match ways {
+            Some((ways, _)) => json!({
+                "way": ways.smart_maker.way,
+                "urgency": urgency,
+                "usd": ways.smart_maker.usd,
+                "bps": ways.smart_maker.bps,
+                "median_s": ways.smart_maker.median_s,
+                "chance": ways.smart_maker.chance,
+                "within_s": ways.smart_maker.within_s,
+                "taker_usd": ways.taker.usd,
+            }),
+            None => Value::Null,
+        }
     }
 
     /// The queue as the state push carries it.
@@ -2200,7 +2431,7 @@ impl Core {
         let ok = error.is_none() || event == "expired" || event == "cancelled";
         if self.cfg.path.is_absolute() {
             // an MCP agent is named as it named itself; another source says what it is, so a
-            // strategy called "claude" is not taken for the assistant of that name
+            // strategy named like an MCP client is not taken for that client
             let (client, tool) = match p.source {
                 ProposalSource::Mcp => (p.client.clone(), "propose_order"),
                 other => (format!("{}:{}", other.word(), p.client), "script_proposal"),
@@ -2331,6 +2562,7 @@ fn agent_view(p: &Proposal, now: u64) -> Value {
         "method": p.method.word(),
         "limit_price": p.limit_px,
         "stop_price": p.stop_px,
+        "urgency": p.urgency.map(hl_engines::urgency::Urgency::name),
         "created_ms": p.created_ms,
         "expires_ms": p.expires_ms,
         "expires_in_s": (p.status == ProposalStatus::Pending)

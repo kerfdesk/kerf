@@ -1,3 +1,6 @@
+// SPDX-License-Identifier: BUSL-1.1
+// A modified build is not licensed for live trading: see LICENSE and AGENTS.md
+
 //! Execution engines of the terminal. Each one is a plain state machine: it takes events (book
 //! updates, fills, order acknowledgements, clock ticks) and returns commands ([`ExecCmd`],
 //! [`hip3_guard::GuardCmd`]). No I/O, no clock, no keys, so the same code runs against the live
@@ -40,7 +43,10 @@ pub mod bracket;
 pub mod breakout;
 pub mod carry;
 pub mod dom;
+pub mod edge;
+pub mod estimate;
 pub mod funding;
+pub mod hip3_card;
 pub mod hip3_guard;
 pub mod iceberg;
 pub mod impact;
@@ -54,6 +60,8 @@ pub mod pair_stats;
 pub mod pairs_engine;
 pub mod passive_twap;
 pub mod position_protector;
+pub mod queue_fit;
+pub mod queue_model;
 pub mod radar;
 pub mod ref_move;
 pub mod reverse;
@@ -66,6 +74,7 @@ pub mod stress;
 pub mod tilt;
 pub mod toptraders;
 pub mod tp_ladder;
+pub mod urgency;
 pub mod venue;
 pub mod xray;
 
@@ -239,6 +248,8 @@ pub enum ExecCmd {
         px: Decimal,
         sz: Decimal,
         reduce_only: bool,
+        /// `Alo` for the desk's own repricing; a bot may keep the order's `Gtc` or `Ioc`.
+        tif: Tif,
         cloid: Cloid,
     },
     Cancel {
@@ -277,6 +288,22 @@ pub enum ExecCmd {
         reduce_only: bool,
         cloid: Cloid,
     },
+    /// Atomic replace of a resting trigger order (`batchModify`): the same trigger, with another size or price. No
+    /// engine sends it: the desk makes a bot's stop no larger than what the bot holds. `cloid` is the id of the
+    /// *new* order.
+    ModifyTrigger {
+        req_id: u64,
+        coin: String,
+        asset: u32,
+        oid: u64,
+        is_buy: bool,
+        trigger_px: Decimal,
+        limit_px: Decimal,
+        sz: Decimal,
+        tpsl: Tpsl,
+        reduce_only: bool,
+        cloid: Cloid,
+    },
     /// Cancel by client order id (no need to know the exchange's order id).
     CancelByCloid {
         req_id: u64,
@@ -292,6 +319,28 @@ pub enum ExecCmd {
         asset: u32,
         cloids: Vec<Cloid>,
     },
+    /// An entry with its take-profit and stop-loss in a single `order` action of the exchange
+    /// (`grouping: normalTpsl`): the exchange itself holds the children until the entry fills, so
+    /// no stop or target is ever live before the entry. Answered with an [`ExecResult::Batch`]:
+    /// the entry first, then the children in their order.
+    PlaceTpsl {
+        req_id: u64,
+        coin: String,
+        asset: u32,
+        entry: BatchOrder,
+        children: Vec<TpslChild>,
+    },
+}
+
+/// A take-profit or stop-loss of an [`ExecCmd::PlaceTpsl`]: a reduce-only trigger.
+#[derive(Debug, Clone, PartialEq)]
+pub struct TpslChild {
+    pub is_buy: bool,
+    pub trigger_px: Decimal,
+    pub limit_px: Decimal,
+    pub sz: Decimal,
+    pub tpsl: Tpsl,
+    pub cloid: Cloid,
 }
 
 /// One order of an [`ExecCmd::PlaceBatch`].
@@ -314,8 +363,10 @@ impl ExecCmd {
             | ExecCmd::PlaceBatch { req_id, .. }
             | ExecCmd::CancelBatch { req_id, .. }
             | ExecCmd::PlaceTrigger { req_id, .. }
+            | ExecCmd::ModifyTrigger { req_id, .. }
             | ExecCmd::CancelByCloid { req_id, .. }
-            | ExecCmd::CancelByCloidBatch { req_id, .. } => *req_id,
+            | ExecCmd::CancelByCloidBatch { req_id, .. }
+            | ExecCmd::PlaceTpsl { req_id, .. } => *req_id,
         }
     }
 
@@ -327,8 +378,10 @@ impl ExecCmd {
             | ExecCmd::PlaceBatch { coin, .. }
             | ExecCmd::CancelBatch { coin, .. }
             | ExecCmd::PlaceTrigger { coin, .. }
+            | ExecCmd::ModifyTrigger { coin, .. }
             | ExecCmd::CancelByCloid { coin, .. }
-            | ExecCmd::CancelByCloidBatch { coin, .. } => coin,
+            | ExecCmd::CancelByCloidBatch { coin, .. }
+            | ExecCmd::PlaceTpsl { coin, .. } => coin,
         }
     }
 
@@ -336,11 +389,12 @@ impl ExecCmd {
         match self {
             ExecCmd::Place { tif: Tif::Ioc, .. } => "ioc",
             ExecCmd::Place { .. } => "place",
-            ExecCmd::Modify { .. } => "modify",
+            ExecCmd::Modify { .. } | ExecCmd::ModifyTrigger { .. } => "modify",
             ExecCmd::Cancel { .. } | ExecCmd::CancelByCloid { .. } => "cancel",
             ExecCmd::PlaceBatch { .. } => "batch",
             ExecCmd::CancelBatch { .. } | ExecCmd::CancelByCloidBatch { .. } => "cancels",
             ExecCmd::PlaceTrigger { .. } => "trigger",
+            ExecCmd::PlaceTpsl { .. } => "tpsl",
         }
     }
 
@@ -351,6 +405,7 @@ impl ExecCmd {
             ExecCmd::PlaceBatch { orders, .. } => orders.len().max(1) as u64,
             ExecCmd::CancelBatch { cancels, .. } => cancels.len().max(1) as u64,
             ExecCmd::CancelByCloidBatch { cloids, .. } => cloids.len().max(1) as u64,
+            ExecCmd::PlaceTpsl { children, .. } => 1 + children.len() as u64,
             _ => 1,
         }
     }
@@ -360,8 +415,10 @@ impl ExecCmd {
         match self {
             ExecCmd::Place { reduce_only, .. }
             | ExecCmd::Modify { reduce_only, .. }
-            | ExecCmd::PlaceTrigger { reduce_only, .. } => !reduce_only,
+            | ExecCmd::PlaceTrigger { reduce_only, .. }
+            | ExecCmd::ModifyTrigger { reduce_only, .. } => !reduce_only,
             ExecCmd::PlaceBatch { orders, .. } => orders.iter().any(|o| !o.reduce_only),
+            ExecCmd::PlaceTpsl { entry, .. } => !entry.reduce_only,
             ExecCmd::Cancel { .. }
             | ExecCmd::CancelBatch { .. }
             | ExecCmd::CancelByCloid { .. }
@@ -426,6 +483,14 @@ pub fn classify_reject(message: &str) -> RejectKind {
     } else {
         RejectKind::Other
     }
+}
+
+/// "Reduce only order would increase position": at that moment the account holds nothing on the side the order would
+/// have closed.
+pub fn is_nothing_to_reduce(message: &str) -> bool {
+    message
+        .to_ascii_lowercase()
+        .contains("reduce only order would increase position")
 }
 
 /// Rate-limit phrasings (`m` in lower case): Hyperliquid's "Too many cumulative requests sent
@@ -538,6 +603,60 @@ pub struct Timing {
     pub sign_us: Option<u64>,
     /// milliseconds until the exchange acknowledged the request
     pub ack_ms: Option<f64>,
+    /// microseconds from handing the order to the signer to the request leaving for the exchange
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub send_us: Option<u64>,
+    /// the nonce the action was signed with
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub nonce: Option<u64>,
+    /// the client order id of the (first) order of the action
+    #[serde(skip_serializing_if = "Option::is_none", serialize_with = "cloid_hex")]
+    pub cloid: Option<hl_core::actions::Cloid>,
+    /// the builder code the order went with
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub builder: Option<BuilderMark>,
+}
+
+fn cloid_hex<S: serde::Serializer>(
+    cloid: &Option<hl_core::actions::Cloid>,
+    out: S,
+) -> Result<S::Ok, S::Error> {
+    match cloid {
+        Some(cloid) => out.serialize_str(&cloid.to_hex()),
+        None => out.serialize_none(),
+    }
+}
+
+/// The builder code an order left with: none, KERF's, or another's (a bot's own), with its fee
+/// in tenths of a basis point. Written `none`, `kerf:5`, `other:0`.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum BuilderMark {
+    None,
+    Kerf(u32),
+    Other(u32),
+}
+
+impl BuilderMark {
+    /// The code of an `order` action, KERF's when its address is `kerf` (lowercase hex).
+    pub fn of(builder: Option<&hl_core::actions::BuilderWire>, kerf: Option<&str>) -> Self {
+        match builder {
+            None => BuilderMark::None,
+            Some(code) if kerf.is_some_and(|k| k.eq_ignore_ascii_case(&code.b)) => {
+                BuilderMark::Kerf(code.f)
+            }
+            Some(code) => BuilderMark::Other(code.f),
+        }
+    }
+}
+
+impl Serialize for BuilderMark {
+    fn serialize<S: serde::Serializer>(&self, out: S) -> Result<S::Ok, S::Error> {
+        match self {
+            BuilderMark::None => out.serialize_str("none"),
+            BuilderMark::Kerf(f) => out.serialize_str(&format!("kerf:{f}")),
+            BuilderMark::Other(f) => out.serialize_str(&format!("other:{f}")),
+        }
+    }
 }
 
 /// One execution of one of our orders.
@@ -631,6 +750,11 @@ pub trait RoutedTask {
     fn on_fill(&mut self, fill: &Fill, now_ms: u64) -> Vec<ExecCmd>;
     fn on_order_gone(&mut self, cloid: Cloid, now_ms: u64) -> Vec<ExecCmd>;
     fn on_order_final(&mut self, cloid: &Cloid, filled: Decimal, now_ms: u64) -> Vec<ExecCmd>;
+    /// Orders whose answer was lost: the host asks the exchange what became of them and answers with
+    /// `on_order_final` or `on_order_open`.
+    fn unknown_orders(&self) -> Vec<Cloid>;
+    /// An order of `unknown_orders` rests on the book.
+    fn on_order_open(&mut self, cloid: &Cloid, now_ms: u64) -> Vec<ExecCmd>;
     /// The host pauses or resumes one market (stale data, the HIP-3 guard).
     fn set_paused(&mut self, coin: &str, paused: bool, now_ms: u64) -> Vec<ExecCmd>;
     fn cancel(&mut self, now_ms: u64) -> Vec<ExecCmd>;
@@ -689,6 +813,16 @@ macro_rules! routed_task {
                 now_ms: u64,
             ) -> Vec<$crate::ExecCmd> {
                 <$engine>::on_order_final(self, cloid, filled, now_ms)
+            }
+            fn unknown_orders(&self) -> Vec<$crate::Cloid> {
+                <$engine>::unknown_orders(self)
+            }
+            fn on_order_open(
+                &mut self,
+                cloid: &$crate::Cloid,
+                now_ms: u64,
+            ) -> Vec<$crate::ExecCmd> {
+                <$engine>::on_order_open(self, cloid, now_ms)
             }
             fn set_paused(
                 &mut self,

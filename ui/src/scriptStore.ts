@@ -1,14 +1,17 @@
+// SPDX-License-Identifier: BUSL-1.1
+// A modified build is not licensed for live trading: see LICENSE and AGENTS.md
+
 // KERF Script on the page: the library and the saved scripts, the editor and its runs, the scripts
 // that charts hold and what they draw, a backtest, the strategies the desk runs. The pure parts are
 // in scriptFile.ts, scriptChart.ts, scriptReport.ts and scriptStrategy.ts; this file keeps what
 // changes while the page is open and asks the desk (or the sandbox) for the rest.
 
 import { useEffect, useMemo, useRef } from "react";
-import { INTERVALS } from "./chart";
 import { SCRIPT_SAMPLE_COLOR } from "./theme/palette";
 import { pickedDataset, sourceBlocked, sourcePart } from "./dataImport";
 import { backtestSource, datasetsCell } from "./dataImportStore";
-import { chartScriptsPref, scriptDraftPref } from "./deskPrefs";
+import { candleIntervalPref, chartScriptsPref, scriptDraftPref } from "./deskPrefs";
+import { useDesk } from "./deskShell";
 import { useLabs } from "./labs";
 import { scriptAlertText } from "./notices";
 import { createCell, useBottomTab } from "./prefs";
@@ -21,7 +24,7 @@ import { toast } from "./toast";
 import type { Candle, CandleInterval } from "./types";
 import type { BacktestAnswer, SavedScript, ScriptLibrary, ScriptOutput, ScriptTrade, StrategyStartBody, StrategyView } from "./scriptTypes";
 
-export const INTERVAL_MS: Record<CandleInterval, number> = { "1m": 60_000, "5m": 300_000, "15m": 900_000, "30m": 1_800_000, "1h": 3_600_000, "4h": 14_400_000 };
+export const INTERVAL_MS: Record<CandleInterval, number> = { "1m": 60_000, "5m": 300_000, "15m": 900_000, "30m": 1_800_000, "1h": 3_600_000, "4h": 14_400_000, "1d": 86_400_000 };
 /** the bars a chart's script runs over */
 const CHART_RUN_BARS = 500;
 /** a closed bar is final on the exchange this long after it ended */
@@ -105,6 +108,10 @@ export const chartInfoCell = createCell<Record<number, ChartInfo>>({});
 /** The chart the pointer was last on: scripts are added to it and run on its market. */
 export const activeChartCell = createCell<number>(0);
 
+/** The timeframe scripts run on where no chart is on show (the page Strategies): the one chosen there, else the first chart's. */
+export const awayIntervalCell = createCell<CandleInterval>(candleIntervalPref.get());
+candleIntervalPref.subscribe(() => awayIntervalCell.set(candleIntervalPref.get()));
+
 export function registerChart(index: number, info: ChartInfo): () => void {
   const now = chartInfoCell.get();
   const had = now[index];
@@ -122,8 +129,7 @@ export function runTarget(): ChartInfo & { chart: number } {
   const active = activeChartCell.get();
   const chart = info[active] ? active : info[0] ? 0 : -1;
   if (chart >= 0) return { ...info[chart], chart };
-  const interval = INTERVALS[0];
-  return { coin: getSnapshot().state?.selected.coin ?? "", interval, chart: 0 };
+  return { coin: getSnapshot().state?.selected.coin ?? "", interval: awayIntervalCell.get(), chart: 0 };
 }
 
 // ---- the editor ----
@@ -315,8 +321,10 @@ const NO_SCRIPTS: ChartScript[] = [];
 export function useChartScripts(chart: number, coin: string, interval: CandleInterval, candles: readonly Candle[], market: string, spread?: SpreadConfig | null): { layers: ScriptLayerData[]; scripts: ChartScript[] } {
   const text = chartScriptsPref.use();
   // the scripts on a chart are KERF Script's (a Labs module): with the switch off none runs or is drawn, and no legend stands over the chart
+  // (on the new desk the page Strategies stands open whatever the switch says, so what it puts on a chart is drawn)
   const labs = useLabs();
-  const scripts = useMemo(() => (labs ? (parseChartScripts(text)[chart] ?? []) : NO_SCRIPTS), [text, chart, labs]);
+  const open = useDesk().shell === "modes" || labs;
+  const scripts = useMemo(() => (open ? (parseChartScripts(text)[chart] ?? []) : NO_SCRIPTS), [text, chart, open]);
   const version = runsVersion.use();
   const seen = useRef({ base: "", closed: null as number | null });
   const timer = useRef<ReturnType<typeof setTimeout> | undefined>(undefined);
@@ -368,6 +376,8 @@ export interface BacktestState {
   coin: string;
   interval: CandleInterval | null;
   chart: number;
+  /** the text that was tested */
+  source?: string;
   /** the imported file the test ran over, by its name; null for a market */
   imported: string | null;
 }
@@ -406,7 +416,10 @@ export async function runBacktest(form: BacktestForm): Promise<void> {
   try {
     const answer = await post<BacktestAnswer>("/api/script/backtest", { source, coin, interval: target.interval, bars: parsed.bars, inputs, config: parsed.config, ...(dataset ? sourcePart("file", dataset) : spreadPart(target.spread)) });
     if (seq !== backtestSeq) return;
-    backtestCell.set({ busy: false, error: "", answer, script: name || "script", coin, interval: target.interval, chart: target.chart, imported: dataset ? (answer.output.market.imported?.name ?? "imported file") : null });
+    backtestCell.set({ busy: false, error: "", answer, source, script: name || "script", coin, interval: target.interval, chart: target.chart, imported: dataset ? (answer.output.market.imported?.name ?? "imported file") : null });
+    // the test ran this very text: what a check would say is known, and the line under the code says it
+    if (!dataset && editorCell.get().source === source && runCell.get().ranSource !== source)
+      runCell.set({ busy: false, output: answer.output, error: "", ranSource: source, coin, interval: target.interval, at: Date.now() });
   } catch (error) {
     if (seq !== backtestSeq) return;
     backtestCell.set({ ...backtestCell.get(), busy: false, error: (error as Error).message });

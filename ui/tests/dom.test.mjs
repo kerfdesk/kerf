@@ -3,7 +3,8 @@
 // on a row means.
 import assert from "node:assert/strict";
 import { test } from "node:test";
-import { buildLadder, clickAffordance, clickSide, depthTo, ladderGrid, ladderRowCount, nextCenter, oneClickChip, ownByPrice, rowAt, shiftCenter, snapToGrid } from "../src/dom.ts";
+import { buildLadder, clickAffordance, clickSide, depthTo, ladderGrid, ladderRowCount, nextCenter, oneClickChip, ownByPrice, rowAt, shiftCenter, snapToGrid, rowOrderPx } from "../src/dom.ts";
+import { pxDecimals } from "../src/format.ts";
 import { fmtClock } from "../src/format.ts";
 import { VOLUME_MAX_LEVELS, emptyVolume, volumeAppend, volumeAt, volumeInit, volumeNote } from "../src/volume.ts";
 
@@ -264,4 +265,33 @@ test("the depth from the touch to a row: coins and dollars resting up to it, its
   const far = depthTo(book, 90);
   assert.equal(far.sz, 10);
   assert.equal(far.complete, false);
+});
+
+// v1.3.1 (look-131, L): a ladder has one tick, the one at its centre. Around 99.99 (a lot of 0.01) the tick is 0.001, and the rows above 100 are
+// 100.001 ... 100.009: Hyperliquid takes five significant figures, so none of them is a price there. A click on "100.003" said "SELL at 100.003"
+// and the core put the order at 100.01, seven rows away. The click now sends, and the row says, the price the order gets.
+test("a row past a change of the number of digits sends the price the exchange takes, away from the other side", () => {
+  const ladder = buildLadder({ book: { bids: [["99.985", "5"]], asks: [["99.995", "5"]] }, centerPx: 99.99, count: 41, szDecimals: 2 });
+  assert.equal(ladder.tick, 0.001);
+  const above = ladder.rows.filter((row) => row.px > 100).map((row) => row.px);
+  assert.deepEqual(above.slice(-3), [100.003, 100.002, 100.001], "the ladder does have such rows");
+  const takes = (px) => Number(px.toFixed(pxDecimals(px, 2))) === px;
+  assert.equal(above.some((px) => !takes(px)), true, "and the exchange does not take them");
+  for (const row of ladder.rows) {
+    for (const isBuy of [true, false]) {
+      const sent = rowOrderPx(row.px, isBuy, 2);
+      assert.equal(takes(sent), true, `${row.px} ${isBuy ? "buy" : "sell"}: ${sent} is a price of the exchange`);
+      // never toward the other side: a buy is not raised, a sell is not lowered
+      assert.ok(isBuy ? sent <= row.px : sent >= row.px, `${row.px} ${isBuy ? "buy" : "sell"}: ${sent}`);
+      assert.ok(Math.abs(sent - row.px) < 0.01, `${row.px}: ${sent} is within one tick of the exchange`);
+    }
+  }
+  assert.equal(rowOrderPx(100.003, false, 2), 100.01);
+  assert.equal(rowOrderPx(100.003, true, 2), 100);
+  assert.equal(rowOrderPx(100.01, false, 2), 100.01, "a row that is a price is sent as it is");
+  assert.equal(rowOrderPx(99.987, true, 2), 99.987);
+  assert.equal(rowOrderPx(99.987, false, 2), 99.987);
+  // a spot pair keeps its eight decimals less the lot
+  assert.equal(rowOrderPx(0.123456, true, 2, 8), 0.12345);
+  assert.equal(rowOrderPx(0.123456, false, 2, 8), 0.12346);
 });

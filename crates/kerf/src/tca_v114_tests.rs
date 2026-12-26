@@ -1,3 +1,6 @@
+// SPDX-License-Identifier: BUSL-1.1
+// A modified build is not licensed for live trading: see LICENSE and AGENTS.md
+
 //! v1.1.4: the two arithmetic disagreements of Post-Trade TCA.
 //!
 //! 1. SESSION FEE SAVINGS (header) against SAVED BY MAKER FILLS (card): one function says what a
@@ -10,6 +13,7 @@
 use super::*;
 use crate::analytics::{analytics, Analytics};
 use crate::journal::{JournalFill, JournalFunding};
+use hl_core::cost::{maker_fee_saving, Fees};
 
 // a small deterministic generator (xorshift), so the property loops replay the same sequences
 
@@ -65,7 +69,14 @@ fn entry(
             realized_pnl_usd: realized,
             decision_px: None,
             trigger_px: None,
+            open_px: None,
+            spread_bps: None,
+            est: None,
+            fill_mid: None,
+            kerf_free: false,
+            tool: String::new(),
         },
+        m1: None,
         m5: None,
         m30: None,
     }
@@ -430,39 +441,41 @@ fn the_identity_holds_over_a_few_hundred_random_journals() {
 
 // problem 1: one figure for the fee savings
 
-/// What each kind of fill saves, by hand: a maker fill at the taker rate less what it cost the
-/// exchange (the builder's part is the same either way); a taker fill nothing; a maker fill without
-/// a fee or a market is unpriced, never zero.
+/// What each kind of fill saves, by hand: what a taker would have paid for the same notional
+/// (the taker rate; a taker order carries no builder code) less every fee the maker fill paid,
+/// KERF's included; a taker fill nothing; a maker fill without a fee or a market is unpriced,
+/// never zero.
 #[test]
 fn one_function_says_what_a_maker_fill_saved() {
-    // $10,000 at a 4.5 bps taker rate = 4.50; it paid 1.50 of which 0.50 is KERF's: 4.50 - 1.00
+    let paid = |fee: f64, builder: Option<f64>| Some(Fees::reported(fee, builder));
+    // $10,000 at a 4.5 bps taker rate = 4.50; it paid 1.50, KERF's 0.50 inside: 4.50 - 1.50
     assert_eq!(
-        maker_fee_saving(true, 10_000.0, Some(0.00045), Some(1.5), Some(0.5)),
-        FillSaving::Saved(4.5 - 1.0)
+        maker_fee_saving(true, 10_000.0, Some(0.00045), paid(1.5, Some(0.5))),
+        FillSaving::Saved(4.5 - 1.5)
     );
-    // no builder fee on it (a spot buy, another app's fill)
+    // no builder fee on it (a spot buy, another app's fill): the same arithmetic
     assert_eq!(
-        maker_fee_saving(true, 10_000.0, Some(0.00045), Some(1.5), None),
+        maker_fee_saving(true, 10_000.0, Some(0.00045), paid(1.5, None)),
         FillSaving::Saved(4.5 - 1.5)
     );
     // a rebate: the exchange paid
     assert_eq!(
-        maker_fee_saving(true, 1_000.0, Some(0.00045), Some(-0.1), None),
+        maker_fee_saving(true, 1_000.0, Some(0.00045), paid(-0.1, None)),
         FillSaving::Saved(0.45 + 0.1)
     );
-    // it can be negative: a growth market where KERF's fee is the only difference
-    match maker_fee_saving(true, 5_000.0, Some(0.00009), Some(1.0), Some(0.1)) {
-        FillSaving::Saved(usd) => assert!(near(usd, 0.45 - 0.9), "{usd}"),
+    // it can be negative: a growth market where the maker fill, with KERF's fee, cost more
+    match maker_fee_saving(true, 5_000.0, Some(0.00009), paid(1.0, Some(0.1))) {
+        FillSaving::Saved(usd) => assert!(near(usd, 0.45 - 1.0), "{usd}"),
         other => panic!("{other:?}"),
     }
     assert_eq!(
-        maker_fee_saving(false, 10_000.0, Some(0.00045), Some(4.5), Some(0.5)),
+        maker_fee_saving(false, 10_000.0, Some(0.00045), paid(4.5, Some(0.5))),
         FillSaving::NotMaker
     );
     for unknown in [
-        maker_fee_saving(true, 10_000.0, None, Some(1.5), Some(0.5)),
-        maker_fee_saving(true, 10_000.0, Some(0.00045), None, None),
-        maker_fee_saving(true, f64::NAN, Some(0.00045), Some(1.0), None),
+        maker_fee_saving(true, 10_000.0, None, paid(1.5, Some(0.5))),
+        maker_fee_saving(true, 10_000.0, Some(0.00045), None),
+        maker_fee_saving(true, f64::NAN, Some(0.00045), paid(1.0, None)),
     ] {
         assert_eq!(unknown, FillSaving::Unpriced);
     }
@@ -528,15 +541,10 @@ fn every_maker_fill_counts_whatever_sent_the_order() {
             Some(0.05)
         };
         let e = labelled(1_000 + i as u64, "BTC", owner, true, Some(fee), builder);
-        let saving = maker_fee_saving(
-            true,
-            e.fill.notional_usd,
-            Some(0.00045),
-            e.fill.fee_usd,
-            e.fill.builder_fee_usd,
-        );
+        let saving = maker_fee_saving(true, e.fill.notional_usd, Some(0.00045), e.fill.fees());
         running.add(saving);
-        by_hand += 100.0 * 0.00045 - (fee - builder.unwrap_or(0.0));
+        let _ = builder;
+        by_hand += 100.0 * 0.00045 - fee;
         fills.push(e);
     }
     // takers of every owner add nothing
@@ -546,8 +554,7 @@ fn every_maker_fill_counts_whatever_sent_the_order() {
             false,
             e.fill.notional_usd,
             Some(0.00045),
-            e.fill.fee_usd,
-            e.fill.builder_fee_usd,
+            e.fill.fees(),
         ));
         fills.push(e);
     }
@@ -572,8 +579,7 @@ fn a_taker_only_session_saved_exactly_nothing() {
             e.fill.maker,
             e.fill.notional_usd,
             Some(0.00045),
-            e.fill.fee_usd,
-            e.fill.builder_fee_usd,
+            e.fill.fees(),
         ));
     }
     assert_eq!(running.value(), Some(0.0));
@@ -607,8 +613,7 @@ fn unknown_market_facts_are_unknown_in_both_places() {
             true,
             e.fill.notional_usd,
             facts(&e.fill.coin).map(|f| f.taker_rate),
-            e.fill.fee_usd,
-            e.fill.builder_fee_usd,
+            e.fill.fees(),
         ));
     }
     assert_eq!((running.priced, running.unpriced), (0, 2));
@@ -635,8 +640,7 @@ fn unknown_market_facts_are_unknown_in_both_places() {
             true,
             e.fill.notional_usd,
             facts(&e.fill.coin).map(|f| f.taker_rate),
-            e.fill.fee_usd,
-            e.fill.builder_fee_usd,
+            e.fill.fees(),
         ));
     }
     let report = tca(&data(mixed, vec![]), "session", 0, 100_000, &facts);
@@ -675,13 +679,12 @@ fn header_and_card_agree_over_random_sessions() {
                 maker,
                 e.fill.notional_usd,
                 rate,
-                fee,
-                builder,
+                fee.map(|fee| Fees::reported(fee, builder)),
             ));
             if maker {
                 match (rate, fee) {
                     (Some(rate), Some(fee)) => {
-                        by_hand += e.fill.notional_usd * rate - (fee - builder.unwrap_or(0.0));
+                        by_hand += e.fill.notional_usd * rate - fee;
                         priced += 1;
                     }
                     _ => unpriced += 1,

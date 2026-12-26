@@ -1,3 +1,6 @@
+// SPDX-License-Identifier: BUSL-1.1
+// A modified build is not licensed for live trading: see LICENSE and AGENTS.md
+
 // Adaptive Slice of the Passive TWAP form: the settings as typed, what is wrong with them, the
 // `adaptive` object the TWAP routes take, what a slice would be on the book now (the preview), and
 // how a running TWAP says what its last slice was sized on. The sizing is the core's

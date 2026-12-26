@@ -1,3 +1,6 @@
+// SPDX-License-Identifier: BUSL-1.1
+// A modified build is not licensed for live trading: see LICENSE and AGENTS.md
+
 // The candle chart on TradingView Lightweight Charts (Apache-2.0, bundled: nothing is loaded from
 // outside). The library draws the candles, the volume, the indicator lines, the panes and the time
 // axis; the desk's own layers (chartDesk, chartFlow, chartDrawings) draw everything it puts on them.
@@ -42,9 +45,9 @@ import { CHART_FAMILY, CHART_PX } from "./typeScale";
 import { isCrashMode } from "./crashMode";
 import { boxesTouch, chartPrefs, navAttributes, onNavChange, pointerOn, regionAt, registerNav, sameNav, type NavCommand, type NavHandle, type NavRegion, type NavSnapshot, type TimeView } from "./chartNav";
 import { ChartPan, type PanSurface } from "./chartPan";
-import { goneMoveText, gridProblem, isMoveCanceled, movedGrid } from "./chartTrade";
+import { goneMoveText, gridProblem, isMoveCanceled, movedGrid, shiftLineMoved } from "./chartTrade";
 import { publishSync, registerSync, syncMoved, syncTimeOf, syncWanted, type SyncView } from "./chartSync";
-import { DrawLayer, type DraftDrawing, type RiskCaptions, type RiskLiveView } from "./chartDrawings";
+import { DrawLayer, type DraftDrawing, type RiskButton, type RiskCaptions, type RiskLiveView } from "./chartDrawings";
 import { READOUT_PX } from "./chartOverlayLayer";
 import type { Rect } from "./chartLabelLayout";
 import type { BellState } from "./drawingAlerts";
@@ -54,7 +57,9 @@ import { rrRiskPref } from "./deskPrefs";
 import { magnetActive } from "./magnetSnap";
 import { riskLive, type RiskLive } from "./rrLive";
 import type { RiskContext } from "./chartRiskContext";
-import { FlowLayer, clock } from "./chartFlow";
+import { FlowLayer } from "./chartFlow";
+import { currentDeskZone, deskDayMonth, deskMinute } from "./deskTime";
+import { prefsStore } from "./prefsStore";
 import { NO_ANALYSIS, type AnalysisChoice, type AnalysisTool } from "./analysis";
 import { AnalysisLayer } from "./chartAnalysis";
 import { MagnetLayer } from "./chartMagnets";
@@ -93,7 +98,7 @@ import {
   type FootBar,
   type Span,
 } from "./flow";
-import { fmtTickPx } from "./format";
+import { fmtTickPx, pxAlone } from "./format";
 import { ScriptSeries } from "./chartScripts";
 import type { ScriptLayerData, TradeMark } from "./scriptChart";
 import { toast, toastError } from "./toast";
@@ -149,6 +154,8 @@ export interface ChartProps {
   feedsOn?: boolean | null;
   /** the chart's header carries a second row (the info line): the tags of the lines that are off the chart stand below it */
   infoRow?: boolean;
+  /** the new desk: the names of the levels at the right of the candles, in words and with their dollars (src/chartDesk.ts, `tidy`), and room kept for them */
+  tidy?: { money(usd: number): string | null } | null;
 }
 
 /** What the order flow layers of a chart take from the page around it. */
@@ -349,6 +356,8 @@ export const OVERLAY_STYLE = "[data-chart-chasing] { position: absolute; width: 
 const INFO_ROW_PX = 15;
 
 /** The name of the position's entry line, as chartLevels gives it. */
+/** The new desk: the room kept at the right of the last candle for the names of the levels ("Long +$1,234.50"), px. */
+const LABEL_ROOM_PX = 104;
 const ENTRY_LINE = /^ENTRY (LONG|SHORT)$/;
 /** How far above and below the entry line (px) the pointer shows its quick buttons: they stand above the line, so the reach above is longer. */
 const CLUSTER_REACH_UP = 32;
@@ -497,6 +506,8 @@ export class ChartView {
   private shownKey = "";
   private fitted = "";
   private footprintOn = false;
+  /** the bar width the footprint widened for its cells (null: it did not widen; 0: the chart's own default, it was not fitted yet): the chart goes back to it when the footprint goes off */
+  private widenedFrom: number | null = null;
   private pending: PendingMove[] = [];
   private held: Held | null = null;
   /** the market a held line was taken on, and whether its price scale was on Auto when it was taken (it stands still until the line is let go) */
@@ -504,6 +515,8 @@ export class ChartView {
   private frozenAuto = false;
   private listening: AbortController | null = null;
   private pointer: { x: number; y: number } | null = null;
+  /** where the pointer was when the line of a Shift+Click was last counted: a click there is a click on that line */
+  private ghostAt: { x: number; y: number } | null = null;
   private frame = 0;
   private cursor = "";
   private drawings: Drawing[] = [];
@@ -601,12 +614,13 @@ export class ChartView {
         tickMarkFormatter: (time: unknown, type: number) => {
           // a tick so near the left edge that its label would be cut (":40" for "01:40") is left without one (src/chartAxis.ts)
           if (labelWouldBeCut(this.chart?.timeScale().timeToCoordinate(time as never), CHART_PX.label)) return "";
-          const d = new Date(Number(time) * 1000);
-          const pad = (n: number) => String(n).padStart(2, "0");
-          return type <= 2 ? `${pad(d.getDate())}.${pad(d.getMonth() + 1)}` : `${pad(d.getHours())}:${pad(d.getMinutes())}`;
+          const ms = Number(time) * 1000;
+          // a daily candle is a day of UTC: its date is that day's wherever the desk runs, and the first of a year says the year
+          if (this.props.interval === "1d") return type === 0 ? String(new Date(ms).getUTCFullYear()) : deskDayMonth(ms, "utc");
+          return type <= 2 ? deskDayMonth(ms) : deskMinute(ms);
         },
       },
-      localization: { timeFormatter: (time: unknown) => timeLabel(Number(time) * 1000, this.props.interval, true) },
+      localization: this.timeWords(),
     });
     this.candleSeries = this.chart.addSeries(CandlestickSeries, {
       upColor: COLORS.up,
@@ -640,6 +654,9 @@ export class ChartView {
     this.candleSeries.attachPrimitive(this.drawLayer);
     this.candleSeries.attachPrimitive(this.desk);
     this.desk.onFrame = (rows, ms, names, boxes, edges, places, axisTags, timeTag) => {
+      // the line of a Shift+Click is counted again with every frame drawn while Shift is held: the pointer rests, the price and the scale do not, and the
+      // line has to name the order a click would place now (its side is the side of the last price the pointer's price is on)
+      if (this.shift) this.updateGhost();
       if (this.wrap.dataset.chartPlaces !== places) this.wrap.dataset.chartPlaces = places;
       if (this.wrap.dataset.chartAxisTags !== axisTags) this.wrap.dataset.chartAxisTags = axisTags;
       if (timeTag === "") {
@@ -788,6 +805,7 @@ export class ChartView {
     this.unregisterSync = registerSync(this.syncView);
     this.offPrefs = onNavChange(() => this.applyLooks());
     this.offTheme = theme.onChange(() => this.applyTheme());
+    this.offClock = prefsStore.subscribe(() => this.applyClock());
     this.applyLooks();
     this.apply(props, true);
   }
@@ -818,6 +836,8 @@ export class ChartView {
   private navHandle: NavHandle;
   private unregister: () => void;
   private offPrefs: () => void;
+  private offClock: () => void;
+  private zone = currentDeskZone();
   private offTheme: () => void;
   private navKey = "";
   private lastNav: NavSnapshot | null = null;
@@ -1025,6 +1045,23 @@ export class ChartView {
     }
   }
 
+  /** The words of a moment for the library's own labels. A new object: the library forgets the labels of the axis it has kept when it is given one. */
+  private timeWords() {
+    return { timeFormatter: (time: unknown) => timeLabel(Number(time) * 1000, this.props.interval, true) };
+  }
+
+  /** The desk's clock was changed between Local and UTC: the axis and every label of the chart are written anew. */
+  private applyClock() {
+    const zone = currentDeskZone();
+    if (this.disposed || zone === this.zone) return;
+    this.zone = zone;
+    this.chart.applyOptions({ localization: this.timeWords() });
+    this.publishNotes();
+    // the words "recorded from 14:03" are made with the read
+    this.scheduleRead(0);
+    this.schedule();
+  }
+
   /** Hands the chart new props. Cheap when nothing changed. */
   setProps(props: ChartProps) {
     this.apply(props, false);
@@ -1047,6 +1084,7 @@ export class ChartView {
     this.unregister();
     forgetLabelHook(this);
     this.offPrefs();
+    this.offClock();
     this.offTheme();
     this.tools.dispose();
     this.studies.dispose();
@@ -1151,9 +1189,15 @@ export class ChartView {
   /** The bar width a chart starts with (and Reset and a double click on the time axis go back to): about 120 candles over the pane. */
   private defaultSpacing(): number {
     const { candles, width } = this.props;
-    const plot = Math.max(60, width - GUTTER);
+    const plot = Math.max(60, width - GUTTER - (this.props.tidy ? LABEL_ROOM_PX : 0));
     // a footprint needs room for its cells whatever the number of candles
     return this.props.flow.footprint ? FOOTPRINT_SLOT_PX + 8 : Math.max(4, Math.min(14, plot / Math.min(Math.max(candles.length, 1), 120)));
+  }
+
+  /** The bar width and the room at the right a chart starts with: on the new desk the names of the levels stand in that room, clear of the candles. */
+  private startTime(): { barSpacing: number; rightOffset: number } {
+    const barSpacing = this.defaultSpacing();
+    return { barSpacing, rightOffset: this.props.tidy && !this.props.flow.footprint ? Math.ceil(LABEL_ROOM_PX / barSpacing) : 3 };
   }
 
   /** The command of the scale bar, the palette and Alt+R. */
@@ -1334,6 +1378,7 @@ export class ChartView {
     desk.fees = this.host.fees?.(props.market) ?? null;
     desk.movable = this.host.move != null;
     desk.headInset = props.infoRow ? INFO_ROW_PX : 0;
+    this.desk.tidy = props.tidy ?? null;
     if (marksChanged) desk.marks = this.drawMarks();
     const flow = this.flowLayer.view;
     flow.choice = props.flow;
@@ -1642,9 +1687,19 @@ export class ChartView {
     if (on) {
       const spacing = this.chart.timeScale().options().barSpacing;
       if (spacing < FOOTPRINT_SLOT_PX + 8) {
+        this.widenedFrom = this.fitted ? spacing : 0;
         this.chart.timeScale().applyOptions({ barSpacing: FOOTPRINT_SLOT_PX + 8 });
         this.chart.timeScale().scrollToRealTime();
       }
+    } else if (this.widenedFrom !== null) {
+      // (v1.3) the bars were widened for the cells and nobody zoomed since: without the cells they are back at the width they had.
+      // A layout of the desk that has no footprint, chosen after one that has, keeps this chart: it must not keep twelve candles.
+      const spacing = this.chart.timeScale().options().barSpacing;
+      if (Math.abs(spacing - (FOOTPRINT_SLOT_PX + 8)) < 0.5) {
+        this.chart.timeScale().applyOptions(this.widenedFrom > 0 ? { barSpacing: this.widenedFrom } : this.startTime());
+        this.chart.timeScale().scrollToRealTime();
+      }
+      this.widenedFrom = null;
     }
   }
 
@@ -1654,7 +1709,7 @@ export class ChartView {
     const key = `${market}|${interval}`;
     if (candles.length === 0 || this.fitted === key) return;
     this.fitted = key;
-    this.chart.timeScale().applyOptions({ barSpacing: this.defaultSpacing() });
+    this.chart.timeScale().applyOptions(this.startTime());
     this.chart.timeScale().scrollToRealTime();
   }
 
@@ -1898,7 +1953,7 @@ export class ChartView {
   /** a press and drag with the R:R tool: the entry it began at and where the pointer is now (the box is stretched between) */
   private stretch: { entry: DrawPoint; moved: boolean } | null = null;
   /** a button of an R:R box the press began on */
-  private pressedButton: string | null = null;
+  private pressedButton: RiskButton | null = null;
 
   /** Whether the magnet snaps now: the saved choice, turned over while Ctrl is held. */
   private magnetOn(): boolean {
@@ -1945,6 +2000,7 @@ export class ChartView {
       const info = px > 0 ? this.host.ghost?.(px, this.alt) : null;
       if (info) next = { px, ...info };
     }
+    this.ghostAt = next && p ? { x: p.x, y: p.y } : null;
     const before = view.ghost;
     if (before === next || (before && next && before.px === next.px && before.text === next.text && before.ok === next.ok)) return;
     view.ghost = next;
@@ -2038,8 +2094,15 @@ export class ChartView {
     const pressedButton = this.pressedButton;
     this.pressedButton = null;
     if (pressedButton) {
-      const button = this.drawLayer.buttonAt(point.x, point.y);
-      if (button && `${button.id}:${button.action}` === pressedButton) this.boxButton(button.id, button.action, button.enabled);
+      // The box moves with the chart: a new candle or a new scale carried the button from under a finger that stood still, and the press was lost
+      // without a word. A finger that has not moved presses what it went down on, wherever the button is now; one drawn away takes the press back.
+      const { id, action, enabled } = pressedButton;
+      const under = this.drawLayer.buttonAt(point.x, point.y);
+      const still = Math.hypot(point.x - down.x, point.y - down.y) <= DRAG_SLOP;
+      const button = under?.id === id && under.action === action ? under : still ? this.drawLayer.buttonOf(id, action) : null;
+      if (button) this.boxButton(id, action, button.enabled);
+      // it could be sent when it was pressed and cannot now: said, or the person thinks the order went
+      if (still && action === "execute" && enabled && !button?.enabled) toast(`R:R box not placed: ${button ? button.hint.replace(/^cannot send: /, "") : "it is no longer on the chart"}`, "warn");
       return;
     }
     const stretched = this.stretch;
@@ -2056,7 +2119,22 @@ export class ChartView {
     if (event.shiftKey && !(this.props.tool || this.props.pick || this.props.analysisTool)) {
       // a dialog or a menu over the page has the click (it was open when the press began, or is now): no order is placed under it
       const px = this.pressedBusy || busyElsewhere(this.wrap) ? 0 : this.shiftPx(point);
-      if (px > 0) this.host.order?.(px, event.altKey);
+      if (px > 0) {
+        // the click places what the line at the pointer says, or nothing: if the price or the scale has moved under the resting pointer since the line was
+        // drawn, the order would be another one (the other side, another price). The line is drawn anew, and the next click is a click on it
+        const shown = this.desk.view.ghost;
+        const at = this.ghostAt;
+        if (shown && at && Math.hypot(point.x - at.x, point.y - at.y) <= DRAG_SLOP) {
+          const now = this.host.ghost?.(px, event.altKey) ?? null;
+          if (shiftLineMoved(shown, px, now)) {
+            this.pointer = { x: point.x, y: point.y };
+            this.updateGhost();
+            toast(`Shift+Click not sent: the price moved under the pointer. The line said "${shown.ok ? "" : "refused: "}${shown.text}"${now ? `, now it says "${now.ok ? "" : "refused: "}${now.text}"` : ""}`, "warn");
+            return;
+          }
+        }
+        this.host.order?.(px, event.altKey);
+      }
       return;
     }
     this.onClick(point, this.chart.timeScale().coordinateToLogical(point.x));
@@ -2087,7 +2165,7 @@ export class ChartView {
     if (button) {
       event.preventDefault();
       event.stopPropagation();
-      this.pressedButton = `${button.id}:${button.action}`;
+      this.pressedButton = button;
       return;
     }
     const handle = this.drawLayer.handleAt(this.selectedOne(), x, y);
@@ -2277,7 +2355,7 @@ export class ChartView {
       problem = gridProblem(move.long, move.long ? Math.max(...next.levels) : Math.min(...next.levels), last);
     } else problem = moveProblem(move.kind, move.long, px, last, move.other);
     if (problem) {
-      toast(`${who}${problem} (${fmtTickPx(last, szDecimals, pxMaxDecimals)}) - nothing sent`, "warn");
+      toast(`${who}${problem} (${pxAlone(fmtTickPx(last, szDecimals, pxMaxDecimals))}) - nothing sent`, "warn");
       return;
     }
     const entry: PendingMove = { market, level: held.level, px, timer: 0 };
@@ -2971,7 +3049,7 @@ export class ChartView {
       uncovered: on && uncovered,
       answered: Boolean(data || books),
       // the recording starts inside the stretch on show: what is left of it is not recorded
-      start: on && !uncovered && times && coverage && this.flowLayer.view.start != null && this.flowLayer.view.start > times[0] && this.flowLayer.view.start <= times[1] ? clock(this.flowLayer.view.start) : null,
+      start: on && !uncovered && times && coverage && this.flowLayer.view.start != null && this.flowLayer.view.start > times[0] && this.flowLayer.view.start <= times[1] ? deskMinute(this.flowLayer.view.start) : null,
     };
     const key = JSON.stringify(status);
     if (key === this.statusKey) return;

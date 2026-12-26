@@ -1,3 +1,6 @@
+// SPDX-License-Identifier: BUSL-1.1
+// A modified build is not licensed for live trading: see LICENSE and AGENTS.md
+
 //! `kerf record` and `kerf replay`: the L2 recorder and the replay from the command line.
 //!
 //! The recorder reads public Hyperliquid market data only (the same client and the same two hosts
@@ -10,6 +13,7 @@ use anyhow::{anyhow, bail, Result};
 use clap::Args;
 use hl_core::client::HlClient;
 use hl_core::hip3::{self, DiscoverOptions};
+use hl_core::reference::{self, RefEvent};
 use hl_core::ws::{Subscription, WsClient, WsEvent};
 use hl_core::{now_ms, Network};
 use hl_engines::l2lab::{Params, Report, SideKind, StrategyKind, Tier};
@@ -36,6 +40,11 @@ pub struct RecordArgs {
     /// testnet or mainnet (read-only market data on either)
     #[arg(long, default_value = "mainnet", value_parser = network_arg)]
     pub network: Network,
+    /// Also record the best bid and ask of the market's perp on Binance, the venue the crypto
+    /// perps follow, so a replay can try the shield against it. Reads Binance's public market
+    /// data: off unless asked for
+    #[arg(long)]
+    pub allow_reference_feeds: bool,
 }
 
 #[derive(Args, Debug, Clone, PartialEq)]
@@ -45,8 +54,9 @@ pub struct ReplayArgs {
     /// One way, decision to effect at the exchange; answers and fills come back as late
     #[arg(long, default_value_t = 50)]
     pub latency_ms: u64,
-    /// What trades: the desk's Smart Maker, or a plain post-only order at the best price
-    #[arg(long, default_value = "smart_maker", value_parser = ["smart_maker", "join"])]
+    /// What trades: the desk's Smart Maker, a plain post-only order at the best price, or the
+    /// exchange's own Chase order (post-only a tick inside the best price, moved by modify)
+    #[arg(long, default_value = "smart_maker", value_parser = ["smart_maker", "join", "chase_hl"])]
     pub strategy: String,
     /// Which side quotes: buy, sell, or both (one engine per side)
     #[arg(long, default_value = "buy", value_parser = ["buy", "sell", "both"])]
@@ -69,6 +79,46 @@ pub struct ReplayArgs {
     /// The account is bound to KERF's referral code (waives the builder fee from Pro up)
     #[arg(long)]
     pub referral: bool,
+    /// Smart Maker: how hard an order pushes for its fill
+    #[arg(long, default_value = "passive", value_parser = ["passive", "normal", "urgent", "now"])]
+    pub urgency: String,
+    /// Start a new order every this many seconds, the one before it filled or not (0: when the
+    /// one before it is filled)
+    #[arg(long, default_value_t = 0)]
+    pub every_s: u64,
+    /// Smart Maker: other numbers for the urgency than its own, as JSON (to try them on a tape)
+    #[arg(long, hide = true)]
+    pub urgency_plan: Option<String>,
+    /// Smart Maker: rules of the order's edge to try on a tape, as JSON
+    #[arg(long, hide = true)]
+    pub edge: Option<String>,
+    /// Smart Maker: the leading venue's quotes arrive this many ms late (to try the lead rule on a slower line)
+    #[arg(long, hide = true, default_value_t = 0)]
+    pub lead_delay_ms: u64,
+    /// The book and the trades reach the engine this many ms after the exchange has them
+    #[arg(long, hide = true, default_value_t = 0)]
+    pub feed_ms: u64,
+    /// Answers and fills come back this many ms late (not given: as late as a request goes out)
+    #[arg(long, hide = true)]
+    pub answer_ms: Option<u64>,
+    /// Size ahead of an order the book does not show in time: times the size of the level joined
+    #[arg(long, hide = true, default_value_t = 0.0)]
+    pub unseen_join: f64,
+    /// ... and times the best level's size for an order that improves the price
+    #[arg(long, hide = true, default_value_t = 0.0)]
+    pub unseen_inside: f64,
+    /// Orders start at the moments of this file (JSON: [[time ms, "buy" | "sell"], ...]), not at a pace
+    #[arg(long, hide = true)]
+    pub arrivals: Option<PathBuf>,
+    /// The delays measured through a live run (JSON: [[from time ms, out, back, feed], ...])
+    #[arg(long, hide = true)]
+    pub delays: Option<PathBuf>,
+    /// Smart Maker: show an order in slices of this many USD
+    #[arg(long, hide = true)]
+    pub slice_usd: Option<f64>,
+    /// Smart Maker: the shortest time between two re-prices, ms
+    #[arg(long, hide = true)]
+    pub min_requote_ms: Option<u64>,
     /// Print the report as JSON
     #[arg(long)]
     pub json: bool,
@@ -85,10 +135,10 @@ impl ReplayArgs {
             _ => SideKind::Buy,
         };
         let params = Params {
-            strategy: if self.strategy == "join" {
-                StrategyKind::Join
-            } else {
-                StrategyKind::SmartMaker
+            strategy: match self.strategy.as_str() {
+                "join" => StrategyKind::Join,
+                "chase_hl" => StrategyKind::ChaseHl,
+                _ => StrategyKind::SmartMaker,
             },
             side,
             size_usd: self.size_usd,
@@ -98,6 +148,42 @@ impl ReplayArgs {
             cancel_model: CancelModel::parse(&self.cancel_model).unwrap_or_default(),
             tier: Tier::parse(&self.tier).unwrap_or_default(),
             referral: self.referral,
+            urgency: hl_engines::urgency::Urgency::parse(&self.urgency).unwrap_or_default(),
+            urgency_plan: match &self.urgency_plan {
+                Some(text) => Some(
+                    serde_json::from_str(text)
+                        .map_err(|e| anyhow!("--urgency-plan is not a plan: {e}"))?,
+                ),
+                None => None,
+            },
+            edge: match &self.edge {
+                Some(text) => serde_json::from_str(text)
+                    .map_err(|e| anyhow!("--edge is not a set of rules: {e}"))?,
+                None => Default::default(),
+            },
+            slice_usd: self.slice_usd,
+            min_requote_ms: self
+                .min_requote_ms
+                .unwrap_or(Params::default().min_requote_ms),
+            round_every_ms: self.every_s.saturating_mul(1_000),
+            lead_delay_ms: self.lead_delay_ms,
+            feed_ms: self.feed_ms,
+            answer_ms: self.answer_ms,
+            unseen_join: self.unseen_join,
+            unseen_inside: self.unseen_inside,
+            delays: match &self.delays {
+                None => Vec::new(),
+                Some(path) => serde_json::from_str(&std::fs::read_to_string(path)?)?,
+            },
+            arrivals: match &self.arrivals {
+                None => Vec::new(),
+                Some(path) => {
+                    serde_json::from_str::<Vec<(u64, String)>>(&std::fs::read_to_string(path)?)?
+                        .into_iter()
+                        .map(|(t, side)| (t, side == "buy"))
+                        .collect()
+                }
+            },
             ..Params::default()
         };
         params.checked().map_err(|e| anyhow!(e))
@@ -111,10 +197,12 @@ pub fn locate(file: &Path, data_dir: &Path) -> Result<PathBuf> {
     }
     let folder = data_dir.join(l2rec::SUBDIR);
     let name = file.to_string_lossy();
-    if let Ok(path) = l2rec::resolve(&folder, &name) {
+    let samples = l2rec::samples_dir();
+    if let Ok(path) = l2rec::find(&folder, samples.as_deref(), &name) {
         return Ok(path);
     }
-    if let Ok(path) = l2rec::resolve(&folder, &format!("{name}.{}", crate::l2fmt::EXTENSION)) {
+    let whole = format!("{name}.{}", crate::l2fmt::EXTENSION);
+    if let Ok(path) = l2rec::find(&folder, samples.as_deref(), &whole) {
         return Ok(path);
     }
     bail!(
@@ -214,6 +302,7 @@ fn settings(report: &Report) -> String {
             if p.anti_snipe { "on" } else { "off" }
         ),
         StrategyKind::Join => "join the best price".to_string(),
+        StrategyKind::ChaseHl => "Chase order of the exchange, a tick inside the best".to_string(),
     };
     let side = match p.side {
         SideKind::Buy => "buy",
@@ -404,6 +493,17 @@ pub async fn record(args: &RecordArgs, data_dir: &Path) -> Result<()> {
     let market = found.ok_or_else(|| {
         anyhow!("{wanted} is not a market on {network}: use a name as `kerf scan` prints it (BTC, xyz:NVDA, HYPE/USDC)")
     })?;
+    let leader = match args.allow_reference_feeds {
+        true => Some(
+            reference::leader_symbol(&market.coin, reference::Source::Binance).ok_or_else(|| {
+                anyhow!(
+                    "{} has no counterpart on Binance to record beside it: run the command without --allow-reference-feeds",
+                    market.coin
+                )
+            })?,
+        ),
+        false => None,
+    };
     let header = l2rec::header_of(&l2rec::Market {
         coin: &market.coin,
         network: &network.to_string(),
@@ -414,7 +514,7 @@ pub async fn record(args: &RecordArgs, data_dir: &Path) -> Result<()> {
         growth_mode: market.growth_mode,
         maker_fee: market.fees.maker,
         taker_fee: market.fees.taker,
-        reference: false,
+        reference: leader.is_some(),
     });
     let mut recorder = L2Recorder::new();
     let started = now_ms();
@@ -440,6 +540,23 @@ pub async fn record(args: &RecordArgs, data_dir: &Path) -> Result<()> {
     );
     println!("(public market data only: no account, no key; Ctrl+C ends it early and keeps what was recorded)");
 
+    let (ref_tx, mut ref_rx) = tokio::sync::mpsc::unbounded_channel();
+    let _feed = match &leader {
+        Some(symbol) => {
+            hl_core::endpoints::allow_reference_feeds();
+            recorder.follow_reference(symbol.symbol.clone(), symbol.scale);
+            println!(
+                "with the best bid and ask of {} on Binance (public market data)",
+                symbol.symbol
+            );
+            let feed = reference::spawn(symbol.clone(), move |event| {
+                let _ = ref_tx.send(event);
+            })
+            .map_err(|e| anyhow!("the Binance feed could not start: {e}"))?;
+            Some(feed)
+        }
+        None => None,
+    };
     let (tx, mut rx) = tokio::sync::mpsc::unbounded_channel();
     let ws = WsClient::spawn(network.ws_url(), move |message| {
         let _ = tx.send(message);
@@ -483,6 +600,15 @@ pub async fn record(args: &RecordArgs, data_dir: &Path) -> Result<()> {
                 );
                 if s.books == 0 && s.elapsed_ms > 20_000 {
                     println!("  nothing recorded yet: is {} quiet, or is the connection blocked?", market.coin);
+                }
+            }
+            Some(event) = ref_rx.recv() => {
+                match event {
+                    RefEvent::Quote(quote) => recorder.on_reference_quote(&quote.symbol, quote.bid, quote.ask, now_ms()),
+                    RefEvent::Status { status, .. } => println!(
+                        "  Binance: {}",
+                        serde_json::to_string(&status).unwrap_or_default()
+                    ),
                 }
             }
             message = rx.recv() => {

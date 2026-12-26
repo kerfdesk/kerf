@@ -1,3 +1,6 @@
+// SPDX-License-Identifier: BUSL-1.1
+// A modified build is not licensed for live trading: see LICENSE and AGENTS.md
+
 // Setup, Feeds & MCP: the switch of Top traders (X-Ray, opt-in). The same shape as the read-only market feeds' row: its name, one line of plain words, its state and
 // a switch on the right. Switching it on asks first (the dialog names the host, src/components/setup/TopTradersConsent.tsx); switching it off is one click and asks
 // nothing; started with --allow-top-traders it is on and locked (the command line wins). The words are in src/topTraders.ts.

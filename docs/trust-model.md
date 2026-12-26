@@ -2,8 +2,8 @@
 
 [SECURITY.md](../SECURITY.md) has the threat model, including what KERF does not defend against.
 
-- Setup -> Feeds & MCP has a check run in the live process, the row "Network lock" with its
-  `Verified` tag: the host
+- Setup -> Feeds & MCP has a check run in the live process, under "Connections", with its
+  `Self-check OK` tag: the host
   allow-list, telemetry `0`, the key scope, and the list of hosts actually contacted (the
   reference hosts, when that option is on, apart from the exchange's).
 - Your main key stays in your wallet. Orders are signed by a trade-only *agent wallet*: a key
@@ -70,17 +70,23 @@
   `stream.bybit.com` and `ws.okx.com` (`wss://` only, public quotes, no key, no order) behind a gate
   of its own ([`endpoints.rs`](../crates/hl-core/src/endpoints.rs),
   `check_reference_url`). The two-host list and its check are not touched: without the option or
-  the switch every reference host is refused like any other. The header says `REF-FEEDS: ON (READ-ONLY)`
+  the switch every reference host is refused like any other. The header says `Ref prices on (read-only)`
   while it runs.
+- A third opt-in exception: read endpoints, addresses of the info API that you type in yourself (Setup -> Feeds & MCP; a node
+  of your own, for example). `https` anywhere, plain `http` only on this machine or a private network, no redirect followed.
+  Market reads of your bots go there, with the key you gave that endpoint; the account's reads and every order go to
+  Hyperliquid alone. The Test button, when you press it, also asks the endpoint for the state of your public address ([bots.md](bots.md), [`read_endpoints.rs`](../crates/kerf/src/read_endpoints.rs)).
 - The server listens on loopback only. A request whose `Host` is not this machine, or whose
   `Origin` is not the desk's own page on its exact port, is refused. The desk's own endpoints and
   its WebSocket also need the session cookie the browser gets from the link KERF opens at start;
   other programs use the automation API and its tokens. The UI is served with a strict
   Content-Security-Policy.
 - The builder code is attached in exactly one place ([`builder.rs`](../crates/hl-core/src/builder.rs)),
-  and left off in exactly one: an emergency close (a FLATTEN ALL round, a guard's protective
-  close, an exchange stop-loss) goes out without it, so that no close waits on a fee.
-- One signed action is new in 1.1.0: `setReferrer` with the code `KERF`, signed by the agent in LIVE
+  and a fee goes with it only on a post-only order of a Passive TWAP or of an order a bot asks KERF to
+  fill; other orders carry it at a fee of 0. An emergency close (a Flatten all round, a guard's protective
+  close, an exchange stop-loss) goes out without it, so that no close waits on a fee. The other cases
+  without a code are in [fees.md](fees.md).
+- One signed action is new in 1.1.0: `setReferrer` with the code `KERF`, signed by the agent in Live
   mode only, sent only when you press `Apply Code KERF` (any other code is refused). The
   whale-name list is compiled into the page and never fetched while the desk runs.
 - Release binaries are built by [`.github/workflows/release.yml`](../.github/workflows/release.yml) on

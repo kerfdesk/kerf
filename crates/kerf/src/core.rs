@@ -1,3 +1,6 @@
+// SPDX-License-Identifier: BUSL-1.1
+// A modified build is not licensed for live trading: see LICENSE and AGENTS.md
+
 //! The trading core: one task that owns all mutable state.
 //!
 //! Market data, user commands, order acknowledgements and clock ticks all arrive on a single
@@ -20,11 +23,14 @@
 use crate::config::{Config, ExecMode, SavedAccount};
 use crate::extensions::{ExtensionSet, Level, RuleEngine, RuleHit};
 use crate::paper::{PaperExchange, PaperFees, PaperFinal};
+use crate::worth::Written;
 use hl_core::account::{AccountBalance, AccountMode};
 use hl_core::actions::Cloid;
 use hl_core::actions::{Action, CancelByCloidWire, CancelWire, ModifyWire, OidOrCloid, OrderWire};
 use hl_core::book::L2Book;
-use hl_core::builder::{BuilderConfig, CertifiedOrderBatch, FeeStamp, FeeStanding, FeeTier};
+use hl_core::builder::{
+    BuilderConfig, CertifiedOrderBatch, FeeStamp, FeeStanding, FeeTier, OrderSource,
+};
 use hl_core::candles::{self, Candle, Interval};
 use hl_core::client::{sign_action, HlClient, OrderStatus};
 use hl_core::discovery::DiscoveryPart;
@@ -99,6 +105,8 @@ const STATE_EVERY_MS: u64 = 250;
 const STATE_DIRTY_MIN_MS: u64 = 100;
 const MIDS_EVERY_MS: u64 = 1_000;
 const ACCOUNT_EVERY_MS: u64 = 5_000;
+/// A read of the account that is not answered for this long is taken for lost, and the next one goes.
+const ACCOUNT_LOST_MS: u64 = 15_000;
 const CTX_REFRESH_EVERY_MS: u64 = 60_000;
 /// Market metadata (growth mode, fees, margin flags) is read again this often, so a deployer's
 /// change reaches the fee stamps without a restart.
@@ -107,6 +115,8 @@ const META_REFRESH_EVERY_MS: u64 = 600_000;
 const USER_FEES_EVERY_MS: u64 = 600_000;
 const USER_FEES_RETRY_MS: u64 = 60_000;
 const ONBOARDING_EVERY_MS: u64 = 60_000;
+/// After an approval was sent it is looked for this long at the pace of a person who waits.
+const APPROVAL_WATCHED_MS: u64 = 30_000;
 /// The API connection is used at least this often (see `Core::keep_warm`).
 const KEEP_WARM_IDLE_MS: u64 = 20_000;
 /// After the exchange refused the agent, an approval counts only when read this much later (the
@@ -147,6 +157,19 @@ const FRESH_CTX_MS: u64 = 10_000;
 /// has been applied, at most this long and this many.
 const CLOSED_OIDS_KEEP_MS: u64 = 600_000;
 const MAX_CLOSED_OIDS: usize = 4_096;
+/// The node that answers a read of the open orders may be this far behind the order stream: it still lists an
+/// order that closed this long before the read was asked for.
+const READ_LAGS_MS: u64 = 5_000;
+
+/// Whether a read of the account is from after the stop's position was last heard of. A Reverse sets its stop on the
+/// answer to its order, before the stream tells of the fills, so neither the time of the last streamed fill nor the time
+/// the read was asked for says it alone: Hyperliquid may answer with a state (`state`, by its own clock) from before the
+/// order. A read that is not says nothing against the stop; the next one, some seconds later, does.
+fn knows_stop(stop: &Bracket, requested: u64, state: Option<u64>, skew_ms: i64) -> bool {
+    let heard = stop.last_fill_ms();
+    let by_exchange = heard.saturating_add_signed(-skew_ms);
+    heard < requested && state.is_none_or(|at| at > by_exchange)
+}
 /// Orders on their way to the book the desk keeps until their answers (`Core::placing`).
 const MAX_PLACING: usize = 1_024;
 /// Protective closes waiting for an account snapshot to tell whether they left something open.
@@ -246,6 +269,16 @@ const BOOK_PUSH_MS: u64 = 40;
 /// Prefix of the local rate-guard refusals (to tell them from the exchange's own answers).
 const RATE_GUARD: &str = "KERF rate guard";
 /// Fills kept for the session journal (Export Session CSV); bounded so a 24/7 desk stays flat.
+/// What the fills of one market have settled since the core began.
+#[derive(Debug, Default, Clone, Copy)]
+struct MarketSettled {
+    /// what they closed, before fees: the exchange's `closedPnl` in LIVE, the session's own arithmetic in PAPER
+    closed_usd: f64,
+    /// the fees they paid, the builder's share in them
+    fees_usd: f64,
+    fills: u64,
+}
+
 const MAX_FILL_JOURNAL: usize = 5_000;
 /// Funding guards, cross-deployer oracle checks and extension rules run once a second.
 const SECOND_MS: u64 = 1_000;
@@ -301,6 +334,24 @@ pub enum Owner {
 }
 
 impl Owner {
+    /// Who placed the order, as the fee rule sees it (`hl_core::builder::carries_builder`): the
+    /// algorithm KERF is paid for, the ones it is not, the person's own orders (the API's and an
+    /// agent's with them), and what only protects. A bot's Smart Maker is told from a person's by
+    /// [`Core::source_of`].
+    fn source(&self) -> OrderSource {
+        match self {
+            Owner::Twap(_) => OrderSource::Algorithm,
+            Owner::Chase(_)
+            | Owner::Router(_)
+            | Owner::Pair(_)
+            | Owner::Ladder(_)
+            | Owner::Entry(_)
+            | Owner::Iceberg(_) => OrderSource::FreeAlgorithm,
+            Owner::Reverse(_) | Owner::Manual => OrderSource::Manual,
+            Owner::Bracket(_) | Owner::Guard | Owner::Resync => OrderSource::Protective,
+        }
+    }
+
     fn label(&self) -> String {
         match self {
             Owner::Chase(id) => format!("chase#{id}"),
@@ -326,7 +377,7 @@ impl Owner {
 fn action_class(owner: Owner, cmd: &ExecCmd, spot: bool) -> ActionClass {
     let essential = match cmd {
         _ if cmd.is_cancel() => true,
-        ExecCmd::PlaceTrigger { .. } => true,
+        ExecCmd::PlaceTrigger { .. } | ExecCmd::ModifyTrigger { .. } => true,
         ExecCmd::Place {
             reduce_only: true, ..
         }
@@ -339,6 +390,7 @@ fn action_class(owner: Owner, cmd: &ExecCmd, spot: bool) -> ActionClass {
         ExecCmd::PlaceBatch { orders, .. } => {
             orders.iter().all(|o| o.reduce_only || (spot && !o.is_buy))
         }
+        ExecCmd::PlaceTpsl { entry, .. } => entry.reduce_only,
         // a pair's hedge, a guard's protective close, a manual click; the catch-up of a TWAP
         // is an entry like any other and waits its turn
         ExecCmd::Place { tif: Tif::Ioc, .. } => !matches!(owner, Owner::Router(_) | Owner::Twap(_)),
@@ -713,6 +765,19 @@ pub struct ExecDone {
     detail: String,
 }
 
+/// The size an order that takes was sent with, when the exchange filled less of it: the rest is
+/// cancelled at once (Hyperliquid fills what the free margin allows, not only what the book has).
+fn short_fill(done: &ExecDone) -> Option<String> {
+    let ExecResult::Filled { total_sz, .. } = &done.result else {
+        return None;
+    };
+    if done.kind != "ioc" {
+        return None;
+    }
+    let asked = Decimal::from_str(done.detail.split(' ').nth(1)?).ok()?;
+    (asked > *total_sz).then(|| px::wire(asked))
+}
+
 /// An essential action of an owner with no retry logic of its own (a click, a guard protection, a
 /// re-sync cleanup) that the rate guard spaced out: it is sent again once the guard allows.
 struct Deferred {
@@ -766,6 +831,24 @@ pub(crate) const AGENT_GONE: &str = "AGENT_INVALID: Hyperliquid does not know th
 /// The clock of this machine may differ from the exchange's by this much before the desk says so.
 const CLOCK_SKEW_WARN_MS: i64 = 2_000;
 
+/// See `Core::listed_but_closed`: the same over the two lists, for a caller that holds another part of the core.
+fn listed_but_closed(
+    closed: &HashMap<u64, u64>,
+    went_on: &HashSet<u64>,
+    oid: u64,
+    asked_ms: u64,
+) -> bool {
+    let Some(at) = closed.get(&oid) else {
+        return false;
+    };
+    let lag = if went_on.contains(&oid) {
+        0
+    } else {
+        READ_LAGS_MS
+    };
+    at.saturating_add(lag) >= asked_ms
+}
+
 fn is_reduce_only_refusal(message: &str) -> bool {
     message
         .to_ascii_lowercase()
@@ -775,6 +858,9 @@ fn is_reduce_only_refusal(message: &str) -> bool {
 fn default_max_chase() -> f64 {
     50.0
 }
+
+/// Markets whose tape is kept for the queue model before the ones without a book are dropped.
+const MAX_FLOW_METERS: usize = 48;
 
 fn default_beta() -> f64 {
     1.0
@@ -817,6 +903,21 @@ pub struct ChaseParams {
     /// Toxicity Guard of the task (`None`: the guard's defaults, off).
     #[serde(default)]
     pub toxicity: Option<hl_engines::maker_chase::ToxicityConfig>,
+    /// How hard the order pushes for its fill: passive (never takes; what `None` means, and what
+    /// the Smart Maker of 1.2 did), normal, urgent or now (`hl_engines::urgency`).
+    #[serde(default)]
+    pub urgency: Option<hl_engines::urgency::Urgency>,
+    /// Normal waits at the best price and steps in front only while its chance is low, instead of
+    /// resting a tick inside the spread (`UrgencyPlan::joining`). Off by default; no other
+    /// urgency reads it.
+    #[serde(default)]
+    pub join_best: bool,
+    /// The task of a bot (the extension API sets it, a request cannot): KERF's fee rides on it.
+    #[serde(skip)]
+    pub from_bot: bool,
+    /// Nothing rests or takes beyond it (a bot's `limit_px`).
+    #[serde(skip)]
+    pub limit_px: Option<Decimal>,
 }
 
 #[derive(Debug, Clone, Deserialize)]
@@ -851,6 +952,23 @@ pub struct PairParams {
     /// `beta` (leg B = `beta` x leg A) or `dollar_neutral` (equal notionals, `beta` ignored).
     #[serde(default)]
     pub hedge: PairHedge,
+}
+
+impl PairParams {
+    /// Which way the spread faces and the beta its engine works with: a carry buys the spot and shorts the same base
+    /// quantity of the perp, a dollar-neutral pair has two equal legs, whatever beta the request names.
+    pub fn works_with(&self) -> (bool, f64) {
+        match (self.kind, self.hedge) {
+            (PairKind::Carry, _) => (true, 1.0),
+            (_, PairHedge::DollarNeutral) => (self.long_spread, 1.0),
+            _ => (self.long_spread, self.beta),
+        }
+    }
+
+    /// What the two legs come to, before the lot rounding.
+    pub fn both_legs_usd(&self) -> f64 {
+        self.usd_per_leg * (1.0 + self.works_with().1.max(0.0))
+    }
 }
 
 fn default_ladder_orders() -> u32 {
@@ -889,6 +1007,10 @@ pub struct LadderParams {
     /// and fees included, stays within this many dollars (`total_usd` is then ignored).
     #[serde(default)]
     pub risk_usd: Option<f64>,
+    /// With `risk_usd`: the grid is never larger than this, whatever the risk allows at the prices of
+    /// the moment. The page sends the total its button shows.
+    #[serde(default)]
+    pub max_total_usd: Option<f64>,
     /// plain limit orders instead of post-only
     #[serde(default)]
     pub limit: bool,
@@ -923,6 +1045,32 @@ pub struct RiskParams {
 
 #[derive(Debug)]
 pub enum ApiRequest {
+    /// An `info` request of a bot (`core_bots.rs`).
+    BotInfo {
+        grant: crate::bots::BotGrant,
+        body: Value,
+    },
+    /// An `exchange` action of a bot, in Hyperliquid's own shape (`core_bots.rs`); answered when the
+    /// exchange has answered.
+    BotAction {
+        grant: crate::bots::BotGrant,
+        action: Value,
+        cap_usd: f64,
+        /// the nonce and the hash of the signed request (none: it carried no nonce)
+        request: Option<String>,
+    },
+    /// A person lets a bot go on after its daily loss or somebody else's trade on its market.
+    BotResume {
+        bot: u32,
+    },
+    /// A bot's markets as a person named them, in the exchange's spelling (`crate::bots::exact_coins`).
+    BotCoins {
+        coins: Vec<String>,
+    },
+    /// Is this name, as it is written, a market the desk has read of the exchange?
+    BotListed {
+        coin: String,
+    },
     Select {
         coin: String,
     },
@@ -999,6 +1147,11 @@ pub enum ApiRequest {
     ChaseCancel {
         id: u32,
     },
+    /// Take what is left of a working Smart Maker order now (an IOC through the spread). The
+    /// task stays the same task, so its exchange stop and take-profit go on.
+    ChaseTake {
+        id: u32,
+    },
     LadderStart(LadderParams),
     /// The grid a ladder would place right now, without placing it.
     LadderPreview(LadderParams),
@@ -1024,6 +1177,8 @@ pub enum ApiRequest {
     ChaseExit(ChaseExitParams),
     /// An IOC through the touch, within a slippage cap (the Buy Market / Sell Market hotkeys).
     MarketOrder(MarketOrderParams),
+    /// A limit order at a price of the person's own (the ticket's Limit).
+    LimitOrder(LimitOrderParams),
     /// Cancel the newest resting order (on one market, or on any).
     CancelLast {
         coin: Option<String>,
@@ -1034,6 +1189,11 @@ pub enum ApiRequest {
     PositionsBulk(BulkParams),
     /// 2 to 6 orders at once, a total split by weight.
     Basket(BasketParams),
+    /// The markets an order is about to name: the desk listens to them from now on, and answers which of them have
+    /// no order book yet (`waiting`).
+    Listen {
+        coins: Vec<String>,
+    },
     /// A conditional entry: one capped order when the price crosses a level.
     EntryStart(EntryParams),
     /// The size, the capped price and the trigger price an entry would have, without arming it.
@@ -1125,12 +1285,14 @@ pub enum ApiRequest {
     DmsEnable {
         on: bool,
     },
-    /// 1-click: a post-only order at a clicked price level.
+    /// 1-click: a post-only order at a clicked price level. `reduce_only`: it only closes, no more
+    /// than the position.
     OneClickOrder {
         coin: String,
         is_buy: bool,
         px: f64,
         usd: f64,
+        reduce_only: bool,
     },
     /// 1-click: cancel our resting orders at a price level (right click).
     OneClickCancelLevel {
@@ -1175,6 +1337,23 @@ pub enum ApiRequest {
         is_buy: bool,
         usd: f64,
     },
+    /// What an order of `usd` on `coin` would cost now, three ways (`core_cost.rs`). A read.
+    EstimateCost {
+        coin: String,
+        is_buy: bool,
+        usd: f64,
+        method: Option<hl_core::cost::Method>,
+        limit_px: Option<f64>,
+        /// the urgency of the Smart Maker in the outlook (default: passive)
+        urgency: Option<hl_engines::urgency::Urgency>,
+        /// the duration of its Passive TWAP, in seconds (default: five minutes)
+        twap_s: Option<f64>,
+    },
+    /// The page opened the ticket of `coin`: the mid now is kept for the order that follows
+    /// (`core_decision.rs`). Changes nothing else.
+    TicketOpened {
+        coin: String,
+    },
     /// Arm (`Some`) or clear (`None`) a user oracle-anchored stop.
     GuardOracleStop {
         coin: String,
@@ -1211,6 +1390,14 @@ pub enum ApiRequest {
         coin: String,
         cfg: BracketConfig,
     },
+    /// Positions table, Cover all: the stop of a position that closes only a part of it (a
+    /// task's stop after the position grew, one adopted from an earlier session) covers all of
+    /// it from now on and follows the account, as a stop set on the position does. With `cfg`
+    /// the stop is moved as well, as by `PositionStop`.
+    PositionStopCover {
+        coin: String,
+        cfg: Option<BracketConfig>,
+    },
     Dismiss {
         id: u32,
     },
@@ -1220,6 +1407,14 @@ pub enum ApiRequest {
     ActiveCount,
     /// One line of the list of running desks (one per account).
     DeskSummary,
+    /// What the fills of one market have settled since this desk began: what they closed (`closed_usd`), the fees
+    /// they paid (`fees_usd`), how many they were (`fills`); and the funding booked on it since `since_ms` of this
+    /// machine's clock (`funding_usd`, negative paid). A running strategy counts its loss limit from the change of
+    /// these (`script_runner.rs`).
+    MarketResult {
+        coin: String,
+        since_ms: u64,
+    },
     /// The account's Volume-Tiered VIP tier and the builder fee it gives (`GET /api/fee-tier`).
     FeeTier,
     /// What the Execution Leak Audit needs of these markets: the exchange's taker rate, growth
@@ -1237,8 +1432,20 @@ pub enum ApiRequest {
     },
     /// A copier's order on this (follower) desk's account.
     CopyOrder(CopyOrderParams),
+    /// A copier's order that closes the leader's part of what the copy holds here.
+    CopyFollow(FollowOrder),
+    /// A strategy's IOC with the stop and target of its script (see `core_strategy_stop.rs`).
+    StrategyEntry {
+        order: CopyOrderParams,
+        stop: BracketConfig,
+    },
+    /// What became of the stop of a strategy's entry.
+    StrategyStop {
+        id: u32,
+    },
     /// What a copier's order would come to on this account, worked out and not sent.
     CopyPreview(CopyOrderParams),
+    CopyFollowPreview(FollowOrder),
     /// This desk's last burst of fills as a copier would take it (the preview's example).
     CopyLastFill,
     /// What this account made or lost since the UTC day began (the group's loss limit).
@@ -1246,6 +1453,28 @@ pub enum ApiRequest {
     /// The journal's rows of today from before this session, read off the trading thread.
     DayPnlBackfilled {
         rows: Vec<(u64, u64, f64)>,
+    },
+    /// Today's fees and what resting saved against taking, for a day that begins at `start_h`
+    /// o'clock UTC (`core_today`).
+    CostToday {
+        start_h: u8,
+    },
+    /// `GET /api/queue/fit`: the desk's own fit of the queue model, and its forecasts against
+    /// what happened.
+    QueueFit,
+    /// `GET /api/priority`: how cancels are sent and what holds a non-trading action now.
+    Priority,
+    /// `POST /api/priority/allow`: non-trading actions may go for half a minute.
+    PriorityAllow,
+    /// Whether a non-trading action of this kind may be sent now (the approvals a browser wallet
+    /// signed are forwarded by the API, not by the core): `Err` with the reason when not.
+    NonTradingCheck {
+        kind: String,
+    },
+    /// The journal's rows of the last two days, read off the trading thread.
+    CostTodayBackfilled {
+        rows: Vec<TodayRow>,
+        start_h: u8,
     },
     /// The group's word for this desk's log and alerts (a breached limit, FLATTEN ALL ACCOUNTS).
     GroupNote {
@@ -1310,6 +1539,9 @@ pub enum ApiRequest {
     ExtPause {
         paused: bool,
     },
+    /// RESUME BOTS asked for with a token (`POST /api/ext/v1/resume`). It lifts a hold somebody asked for; what
+    /// CANCEL ALL or FLATTEN ALL holds is a person's to let go, with RESUME BOTS on the desk's page.
+    ExtResumeByToken,
     /// Extension API: the position on a market and its mid, to size an exit from a size or an
     /// amount in USD.
     ExtPosition {
@@ -1385,6 +1617,7 @@ pub enum ApiRequest {
         coin: String,
         is_buy: bool,
         usd: f64,
+        taker: bool,
     },
     /// Positions table -> Protect: Auto-BE or a step trailing stop (`None` removes it).
     Protect {
@@ -1518,6 +1751,14 @@ impl FillWindow {
     }
 }
 
+/// What `userRateLimit` answered; nothing of it when it could not be read.
+pub struct AddressBudget {
+    requested_ms: u64,
+    used: Option<u64>,
+    cap: Option<u64>,
+    cum_vlm: Option<f64>,
+}
+
 pub struct AccountUpdate {
     /// request order of this snapshot (monotonic, unlike the wall clock): answers can overtake
     /// each other, and an older one never replaces what a newer one read
@@ -1550,6 +1791,8 @@ pub struct AccountUpdate {
 
 pub enum CoreMsg {
     Ws(WsMessage),
+    /// REPLAY: the tape's market, played in place of the exchange's (`replay_tape.rs`)
+    Tape(WsMessage),
     WsCoarse(WsMessage),
     WsRadar(WsMessage),
     Exec(ExecDone),
@@ -1595,6 +1838,8 @@ pub enum CoreMsg {
     /// Every request of the start's discovery has been answered or has failed.
     UniverseDone,
     Ctxs(Vec<(String, AssetCtx)>),
+    /// What the deployer of a HIP-3 market says of it.
+    Hip3About(String, hip3_desk::Hip3About),
     /// The loaded dexes' metadata, read again (periodic refresh).
     MetaRefreshed(Vec<hip3::Market>),
     /// The account's fee rates read again (`None`: the request failed).
@@ -1611,6 +1856,8 @@ pub enum CoreMsg {
     /// `cumFunding` of the positions an account snapshot read (live).
     CumFunding(funding_desk::CumFundingRead),
     Account(AccountUpdate),
+    /// The address budget, asked for beside an account snapshot: the positions do not wait for its answer.
+    AddressBudget(AddressBudget),
     /// The markets discovered again on the person's request, or why not (`core_v121.rs`).
     MarketsRefreshed {
         result: Result<Universe, String>,
@@ -1637,6 +1884,16 @@ pub enum CoreMsg {
     },
     /// The exchange's view of the account, fetched to re-synchronize (live).
     Resync(ResyncSnapshot),
+    /// The same after a gap, of the dexes read so far: the others wait for room, and the whole answer comes after them.
+    ResyncPart(ResyncSnapshot),
+    /// The fills made since the journal's last one, read at the start (`core_journal_gap.rs`).
+    MissedFills(Option<Vec<UserFill>>),
+    /// What became of the bots' orders while KERF was closed (`core_bot_memory.rs`).
+    BotPast(bot_memory_desk::BotPast),
+    /// What the exchange holds of a bot that exits.
+    BotExitRead(bot_memory_desk::BotExitRead),
+    /// What the exchange says of an order whose answer was lost.
+    OrderFate(order_fate_desk::OrderFate),
     /// The exchange's open orders, read to check a CANCEL ALL / FLATTEN ALL (see `core_panic.rs`).
     PanicSweep(PanicSnapshot),
     ApiPing(f64),
@@ -1644,6 +1901,20 @@ pub enum CoreMsg {
     BuilderDropped {
         coin: String,
         reason: String,
+    },
+    /// The exchange refused KERF's code at a fee of 0: the order went again without it.
+    ZeroCodeRefused {
+        coin: String,
+        reason: String,
+    },
+    /// The journal's samples of the queue model, read off the trading thread
+    /// (`core_queue_fit.rs`).
+    QueueHistory(Vec<(u64, hl_engines::queue_fit::Sample)>),
+    /// A cancel went out again without the fast flag (`core_priority.rs`).
+    FastCancelRefused {
+        coin: String,
+        reason: String,
+        whole: bool,
     },
     /// An order that carried an `expiresAfter` was answered: refused for it, or not (`core_expiry.rs`).
     ExpiryAnswer {
@@ -1657,6 +1928,8 @@ pub enum CoreMsg {
         skew_ms: i64,
         rtt_ms: f64,
     },
+    /// The reading of the exchange's clock failed: nothing waits for it any longer.
+    ClockUnread,
     /// The exchange answered a `scheduleCancel`.
     DmsAck {
         until: Option<u64>,
@@ -1674,6 +1947,8 @@ pub enum CoreMsg {
         interval: Interval,
         result: Result<Vec<Candle>, String>,
     },
+    /// The history of a shown chart, or its end, was read (`core_candles.rs`).
+    ChartRead(candle_watches::ChartRead),
     /// The account's leverage on a market, as Hyperliquid reports it (`activeAssetData`, live).
     LeverageRead {
         coin: String,
@@ -1820,6 +2095,9 @@ pub struct PositionView {
     pub notional: Option<f64>,
     pub upnl: Option<f64>,
     pub realized: Option<f64>,
+    /// of `realized`, what came in since the position held now was opened (paper; none when flat)
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub realized_open: Option<f64>,
     /// the exchange's margin of the position (live), or notional / leverage (paper)
     pub margin_used: Option<f64>,
     /// the exchange's liquidation price (live; none on paper)
@@ -1852,6 +2130,10 @@ struct ExecLogEntry {
     #[serde(skip_serializing_if = "std::ops::Not::not")]
     fill: bool,
     #[serde(skip_serializing_if = "Option::is_none")]
+    m1_bps: Option<f64>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    m1_usd: Option<f64>,
+    #[serde(skip_serializing_if = "Option::is_none")]
     m5_bps: Option<f64>,
     #[serde(skip_serializing_if = "Option::is_none")]
     m5_usd: Option<f64>,
@@ -1859,6 +2141,18 @@ struct ExecLogEntry {
     m30_bps: Option<f64>,
     #[serde(skip_serializing_if = "Option::is_none")]
     m30_usd: Option<f64>,
+    /// A fill row: what it cost against the mid its order was sent at (`hl_core::cost`), when
+    /// that mid is known. Positive: worse than the mid.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    slip_usd: Option<f64>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    slip_bps: Option<f64>,
+    /// its fees, the builder's share inside
+    #[serde(skip_serializing_if = "Option::is_none")]
+    fee_usd: Option<f64>,
+    /// the estimate its order was sent with (`GET /api/cost/receipt?est=`), when it had one
+    #[serde(skip_serializing_if = "Option::is_none")]
+    est: Option<u64>,
 }
 
 impl ExecLogEntry {
@@ -1887,10 +2181,16 @@ impl ExecLogEntry {
             timing,
             fill_id: None,
             fill: false,
+            m1_bps: None,
+            m1_usd: None,
             m5_bps: None,
             m5_usd: None,
             m30_bps: None,
             m30_usd: None,
+            slip_usd: None,
+            slip_bps: None,
+            fee_usd: None,
+            est: None,
         }
     }
 }
@@ -1918,6 +2218,29 @@ struct FillRecord {
     m5_usd: Option<f64>,
     m30_bps: Option<f64>,
     m30_usd: Option<f64>,
+    m1_bps: Option<f64>,
+    m1_usd: Option<f64>,
+    /// the mid when the order of the fill was sent, and when its ticket was opened
+    mid_at_send: Option<f64>,
+    mid_at_open: Option<f64>,
+    /// what Hyperliquid writes on the row beside these (`core_bots.rs`)
+    #[serde(skip)]
+    hl: bots_desk::HlFill,
+}
+
+impl FillRecord {
+    /// What the fill cost (`hl_core::cost::fill_cost`).
+    fn cost(&self) -> hl_core::cost::Cost {
+        hl_core::cost::fill_cost(
+            &hl_core::cost::FillFacts::new(self.is_buy, self.px, self.sz)
+                .fees(
+                    self.fee
+                        .map(|fee| hl_core::cost::Fees::reported(fee, self.builder_fee)),
+                )
+                .sent_at(self.mid_at_send)
+                .opened_at(self.mid_at_open),
+        )
+    }
 }
 
 /// `2026-11-21T14:03:07.123Z` from epoch milliseconds (no date library needed).
@@ -1965,17 +2288,17 @@ fn fills_csv(
     let cell =
         |v: Option<f64>, decimals: usize| v.map(|x| format!("{x:.decimals$}")).unwrap_or_default();
     let mut out = String::from(
-        "time_utc,trade_id,market,name,owner,side,price,size,notional_usd,liquidity,fee_usd,builder_fee_usd,markout_5s_bps,markout_5s_usd,markout_30s_bps,markout_30s_usd,funding_usd,funding_rate\n",
+        "time_utc,trade_id,market,name,owner,side,price,size,notional_usd,liquidity,fee_usd,builder_fee_usd,markout_5s_bps,markout_5s_usd,markout_30s_bps,markout_30s_usd,funding_usd,funding_rate,markout_1s_bps,markout_1s_usd,mid_at_send,mid_at_open,slippage_usd,slippage_bps\n",
     );
     let mut funding = funding.iter().peekable();
     for f in fills {
         while let Some(payment) = funding.next_if(|p| p.t_ms < f.t_ms) {
-            out.push_str(&crate::journal::session_funding_csv_rows(payment, "\n"));
+            out.push_str(&session_funding_rows(payment));
         }
         // Text cells as in the journal's export: a spot coin starts with `@`, which a spreadsheet
         // runs as a formula, and names come from the exchange.
         out.push_str(&format!(
-            "{},{},{},{},{},{},{},{},{:.2},{},{},{},{},{},{},{},,\n",
+            "{},{},{},{},{},{},{},{},{:.2},{},{},{},{},{},{},{},,,{},{},{},{},{},{}\n",
             utc_iso(f.t_ms),
             f.tid,
             crate::journal::csv_text(&f.coin),
@@ -1992,12 +2315,27 @@ fn fills_csv(
             cell(f.m5_usd, 4),
             cell(f.m30_bps, 2),
             cell(f.m30_usd, 4),
+            cell(f.m1_bps, 2),
+            cell(f.m1_usd, 4),
+            f.mid_at_send.map(|px| px.to_string()).unwrap_or_default(),
+            f.mid_at_open.map(|px| px.to_string()).unwrap_or_default(),
+            cell(f.mid_at_send.map(|_| f.cost().slippage_usd), 6),
+            cell(f.cost().slippage_bps(), 2),
         ));
     }
     for payment in funding {
-        out.push_str(&crate::journal::session_funding_csv_rows(payment, "\n"));
+        out.push_str(&session_funding_rows(payment));
     }
     out
+}
+
+/// A funding payment's rows under the session export's header (six cost cells after
+/// `funding_rate`, empty for a payment).
+fn session_funding_rows(payment: &crate::journal::JournalFunding) -> String {
+    crate::journal::session_funding_csv_rows(payment, "\n")
+        .lines()
+        .map(|line| format!("{line},,,,,,\n"))
+        .collect()
 }
 
 #[derive(Debug, Clone, Serialize)]
@@ -2075,7 +2413,9 @@ fn owner_of_cloid(cloid: Option<&str>) -> String {
         .and_then(cloid_session)
         .is_some_and(|tag| tag != hl_engines::current_cloid_session());
     match cloid.as_ref().and_then(parse_cloid) {
-        Some((0, _, _)) => "manual".into(),
+        // a bot's order: engine 0 like the person's (re-sync keeps it), written as the bot's
+        Some((0, leg, seq)) if leg == bots_desk::BOT_LEG => format!("bot#{}", seq >> 48),
+        Some((0, _, _)) | Some((_, strategy_stop_desk::STRATEGY_LEG, _)) => "manual".into(),
         // Engine ids start again at 1 every session: an earlier session's order (its exchange
         // stop, a leftover) belongs to no task or stop of this one that has the same id.
         Some((id, _, _)) if earlier => format!("earlier#{id}"),
@@ -2115,7 +2455,8 @@ pub fn mode_view(network: Network, exec_mode: ExecMode, blockers: &[String]) -> 
     } else if blockers.is_empty() {
         Some(format!(
             "PAPER by choice: the account and the agent key are in place. The LIVE switch \
-             (POST /api/session with exec_mode \"live\" and expect_network \"{network}\") goes LIVE without a restart"
+             (POST /api/session with exec_mode \"live\", expect_network \"{network}\" and expect_account, the account's \
+             address) goes LIVE without a restart"
         ))
     } else {
         Some(format!("LIVE is not possible yet: {}", blockers.join("; ")))
@@ -2170,7 +2511,27 @@ impl CoreHandle {
         }
     }
 
+    /// Tests: a core that never answers what Hyperliquid says of its agent, as in a minute with no room for a read.
+    #[cfg(test)]
+    pub(crate) fn silent_on_the_agent(mut self) -> CoreHandle {
+        let (tx, mut rx) = mpsc::unbounded_channel();
+        let core = std::mem::replace(&mut self.tx, tx);
+        tokio::spawn(async move {
+            let mut unanswered = Vec::new();
+            while let Some(message) = rx.recv().await {
+                if matches!(message, CoreMsg::Api(ApiRequest::LiveReadiness, _)) {
+                    unanswered.push(message);
+                } else if core.send(message).is_err() {
+                    return;
+                }
+            }
+        });
+        self
+    }
+
     pub async fn request(&self, request: ApiRequest) -> Result<Value, String> {
+        // the entry of a window that shows another mode, network or account than this core's is not sent
+        crate::request_key::as_shown(self.exec_mode, self.network)?;
         let (reply, response) = oneshot::channel();
         self.tx
             .send(CoreMsg::Api(request, reply))
@@ -2207,7 +2568,8 @@ fn take_start_notes() -> Vec<(bool, String)> {
 }
 
 /// The client order id tag of the next core: random for the first core of the process (an
-/// earlier process's orders carry another tag, but for a 1-in-255 chance), then the next value
+/// earlier process's orders carry another tag, but for a 1-in-255 chance; LIVE,
+/// `StandingStore::unused_tag` takes that away), then the next value
 /// for each core after it, never 0 (unit tests' tag), so the desks of one process never share one.
 fn next_cloid_tag() -> u8 {
     static NEXT: std::sync::OnceLock<std::sync::atomic::AtomicU8> = std::sync::OnceLock::new();
@@ -2457,10 +2819,15 @@ pub fn spawn(
     core.top = top_desk::TopDesk::open(core.cfg.dir());
     // this desk's account and connections count against what the exchange allows one address
     core.top.live.join(network.ws_url(), user);
+    core.hip3 = hip3_desk::Hip3Desk::open(core.cfg.dir(), network);
     core.tilt = tilt_desk::TiltDesk::open(
         core.cfg.dir(),
         tilt_desk::tilt_key(network, exec_mode == ExecMode::Paper, user),
     );
+    // PAPER keeps no account between starts: the day begins with the new one
+    if exec_mode == ExecMode::Paper {
+        core.tilt.new_paper_account(now_ms());
+    }
     core.rule_book = rules_desk::RulesDesk::open(core.cfg.dir());
     core.proposals = proposals_desk::ProposalDesk::open(core.cfg.dir());
     core.proposals_recover(now_ms());
@@ -2479,6 +2846,15 @@ pub fn spawn(
         crate::journal::JOURNAL_LIMIT,
     ));
     core.standing = crate::standing::StandingStore::open(standing);
+    core.copied_restore();
+    // LIVE, orders of earlier starts may rest on the exchange: none of their tags is drawn again
+    if exec_mode == ExecMode::Live {
+        let mut first = Some(tag);
+        core.cloid_tag = core
+            .standing
+            .unused_tag(|| first.take().unwrap_or_else(next_cloid_tag));
+    }
+    core.bot_open_memory();
     core.recording_dir = Some(recording.clone());
     core.recorder = crate::recorder::Recorder::start_with(
         recording,
@@ -2544,7 +2920,10 @@ fn new_core(
         ws_radar,
         ext,
     } = links;
+    let exit_room = (exec_mode == ExecMode::Live)
+        .then(|| hl_core::client::ip_weight::ExitRoom::keep(&client.host_key()));
     Core {
+        _exit_room: exit_room,
         builder: cfg.builder_config(),
         guard: Hip3Guard::new(cfg.guard.clone()),
         theme: crate::theme::Watcher::new(cfg.dir()),
@@ -2599,6 +2978,8 @@ fn new_core(
         accounts,
         account_seq: 0,
         account_applied_seq: 0,
+        account_asked: None,
+        account_answered: 0,
         balance_seq: 0,
         dex_seq: HashMap::new(),
         dex_requested_ms: HashMap::new(),
@@ -2612,6 +2993,7 @@ fn new_core(
         startup: None,
         last_keep_warm_ms: now_ms(),
         clock_skew_ms: None,
+        clock_asked_ms: None,
         agent_gone_ms: None,
         builder_dropped_ms: 0,
         selected: String::new(),
@@ -2620,12 +3002,14 @@ fn new_core(
         start_watch_done: false,
         start_grace_ms: START_BOOK_GRACE_MS,
         books: HashMap::new(),
+        flows: HashMap::new(),
         ctxs: HashMap::new(),
         mids: HashMap::new(),
         fine_subs: HashSet::new(),
         trade_subs: HashSet::new(),
         coarse_subs: HashMap::new(),
         chases: BTreeMap::new(),
+        bot_chases: HashSet::new(),
         routers: BTreeMap::new(),
         twaps: BTreeMap::new(),
         entries: entries::EntryDesk::default(),
@@ -2657,6 +3041,7 @@ fn new_core(
         rate_cap: None,
         agent_approved: None,
         approved_tenths: None,
+        zero_code: true,
         exec_log: VecDeque::new(),
         exec_log_seq: 0,
         rtt: v120::RttDesk::default(),
@@ -2671,6 +3056,7 @@ fn new_core(
         stats: SessionStats::default(),
         seen_tids: BoundedSet::new(SEEN_TIDS),
         fill_history_loaded: false,
+        missed_fills: Default::default(),
         fills_snapshot_seen: false,
         fills_watermark_ms: 0,
         fill_exchange_ms: HashMap::new(),
@@ -2679,6 +3065,7 @@ fn new_core(
         last_ws_rx_ms: now_ms(),
         book_rx: HashMap::new(),
         ctx_rx: HashMap::new(),
+        mark_ms: HashMap::new(),
         stale: HashSet::new(),
         engines_paused: HashSet::new(),
         gap_started_ms: None,
@@ -2697,6 +3084,8 @@ fn new_core(
         last_fill_by_coin: HashMap::new(),
         origin: None,
         modify_strips_builder: false,
+        fast_cancel_off: false,
+        non_trading_ok_until: 0,
         dms: DmsState {
             simulated: exec_mode == ExecMode::Paper,
             ..DmsState::default()
@@ -2711,9 +3100,13 @@ fn new_core(
         last_account_ms: 0,
         last_ctx_ms: now_ms(),
         last_onboarding_ms: 0,
+        approval_sent_ms: 0,
         fee_standing: FeeStanding::STANDARD,
         fee_tier: fee_desk::FeeTierState::default(),
         sent: decision_desk::DecisionLog::default(),
+        estimates: estimate_desk::EstimateLog::default(),
+        today: today_desk::TodayLedger::default(),
+        queue: queue_fit_desk::QueueDesk::default(),
         last_resync_ms: 0,
         started_ms: now_ms(),
         markout: MarkoutTracker::new(),
@@ -2725,6 +3118,8 @@ fn new_core(
         ext_set: ext.set,
         ext_flags: ext.flags,
         ext_book: intents_desk::ExtBook::default(),
+        bots: bots_desk::BotDesk::default(),
+        fates: order_fate_desk::Fates::default(),
         quiet: false,
         last_second_ms: 0,
         warm: HashMap::new(),
@@ -2751,10 +3146,13 @@ fn new_core(
         leverage_ask: HashMap::new(),
         leverage_retry: HashMap::new(),
         closed_oids: HashMap::new(),
+        went_on: HashSet::new(),
         cancel_oids: HashMap::new(),
         cancel_watch: Vec::new(),
         placing: HashMap::new(),
         cancel_on_rest: HashSet::new(),
+        placing_more: HashMap::new(),
+        rested_ms: HashMap::new(),
         stop_alarms: HashMap::new(),
         guard_closes: HashMap::new(),
         guard_close_checks: Vec::new(),
@@ -2769,6 +3167,7 @@ fn new_core(
         fills_desk: fill_history_desk::HistoryDesk::default(),
         chase_exits: HashSet::new(),
         tilt: tilt_desk::TiltDesk::in_memory(),
+        hip3: hip3_desk::Hip3Desk::default(),
         proposals: proposals_desk::ProposalDesk::in_memory(),
         tilt_bypass: false,
         micro: micro_desk::MicroDesk::default(),
@@ -2788,10 +3187,14 @@ fn new_core(
         last_tape_push_ms: 0,
         paper_prints: HashMap::new(),
         journal: None,
+        disk_trouble: disk_desk::DiskTrouble::default(),
         standing: crate::standing::StandingStore::in_memory(),
         journal_pnl: crate::journal::RealizedPnl::default(),
+        market_results: HashMap::new(),
         incoming_closed_pnl: None,
         journaled: BoundedSet::new(4_096),
+        maker_tally: Default::default(),
+        maker_tallied: BoundedSet::new(4_096),
         limit_moves: HashMap::new(),
         last_spot_ms: now_ms(),
         funding_samples: HashMap::new(),
@@ -2811,7 +3214,9 @@ fn new_core(
         day_ledger: copy_desk::DayLedger::default(),
         copy_tx: broadcast::channel(copy_desk::COPY_FILLS).0,
         incoming_start_position: None,
+        incoming_hl: None,
         copy_book: copy_desk::CopyBook::default(),
+        unfilled_stops: HashMap::new(),
         expiry: expiry_desk::ExpiryState::default(),
     }
 }
@@ -2912,6 +3317,9 @@ struct Core {
     account_seq: u64,
     /// the newest snapshot applied (rate budget)
     account_applied_seq: u64,
+    /// the newest read of the account asked for (its number and when), and the newest answered
+    account_asked: Option<(u64, u64)>,
+    account_answered: u64,
     /// the newest complete snapshot applied (balances add up every dex and spot)
     balance_seq: u64,
     /// per dex, the snapshot its positions come from: an overtaken answer still updates the dexes
@@ -2936,6 +3344,8 @@ struct Core {
     last_keep_warm_ms: u64,
     /// this machine's clock minus the exchange's, as read at the start
     clock_skew_ms: Option<i64>,
+    /// when that reading was asked for (none in a core that asks for none)
+    clock_asked_ms: Option<u64>,
     /// when the exchange said it does not know the agent wallet (see `is_agent_gone`)
     agent_gone_ms: Option<u64>,
     /// when the alert about a close sent without its builder code was last raised
@@ -2950,6 +3360,9 @@ struct Core {
     /// how long after its first frame the start market's book is judged
     start_grace_ms: u64,
     books: HashMap<String, L2Book>,
+    /// the tape of each market with a book, as the queue model reads it: a Smart Maker order
+    /// starts with what the desk has already read
+    flows: HashMap<String, hl_engines::queue_model::FlowMeter>,
     ctxs: HashMap<String, AssetCtx>,
     mids: HashMap<String, f64>,
     fine_subs: HashSet<String>,
@@ -2958,6 +3371,8 @@ struct Core {
     coarse_subs: HashMap<String, u8>,
 
     chases: BTreeMap<u32, MakerChase>,
+    /// The chases a bot started through the automation API: one that takes at once is not the person's market order.
+    bot_chases: HashSet<u32>,
     pairs: BTreeMap<u32, PairsEngine>,
     guard: Hip3Guard,
     next_engine_id: u32,
@@ -2995,6 +3410,9 @@ struct Core {
     rate_cap: Option<u64>,
     agent_approved: Option<bool>,
     approved_tenths: Option<u64>,
+    /// Orders that pay KERF nothing carry its code at a fee of 0 (so they are seen as KERF's),
+    /// until the exchange refuses such a code once in this session.
+    zero_code: bool,
 
     exec_log: VecDeque<ExecLogEntry>,
     /// the number of the last row of the execution log
@@ -3024,6 +3442,8 @@ struct Core {
     seen_tids: BoundedSet<u64>,
     /// the first fill snapshot of the session is history; later ones (after a reconnect) are not
     fill_history_loaded: bool,
+    /// Fills made while KERF was closed, on their way into the journal (`core_journal_gap.rs`).
+    missed_fills: journal_gap_desk::Missed,
     /// the user-fill stream delivered its snapshot since the last (re)connect
     fills_snapshot_seen: bool,
     /// the fill stream is known to be complete up to this time
@@ -3039,6 +3459,9 @@ struct Core {
     last_ws_rx_ms: u64,
     book_rx: HashMap<String, u64>,
     ctx_rx: HashMap<String, u64>,
+    /// when the mark of a market last came, from any source: the bots' day is judged by a mark of
+    /// that day only (`core_bot_ledger.rs`)
+    mark_ms: HashMap<String, u64>,
     /// markets whose engines are paused because their market data is stale
     stale: HashSet<String>,
     /// markets whose engines are currently paused (guard or stale data)
@@ -3071,6 +3494,10 @@ struct Core {
     origin: Option<Instant>,
     /// Learned at runtime: fills of modified orders carried no builder fee.
     modify_strips_builder: bool,
+    /// the exchange refused a whole cancel that carried the fast flag: none carries it until the next start
+    fast_cancel_off: bool,
+    /// non-trading actions may go until then although algorithms work (`core_priority.rs`)
+    non_trading_ok_until: u64,
     dms: DmsState,
     /// Markets with a `bbo` subscription: every followed market plus the cross-deployer
     /// alternatives of the selected one (BBO only, for the venue hint).
@@ -3089,12 +3516,22 @@ struct Core {
     last_account_ms: u64,
     last_ctx_ms: u64,
     last_onboarding_ms: u64,
+    /// a LIVE core, on the screen or in the background: the room of its exits is nobody else's while it lives
+    _exit_room: Option<hl_core::client::ip_weight::ExitRoom>,
+    /// when an approval signed in the wallet was last sent to Hyperliquid
+    approval_sent_ms: u64,
     /// the account's Volume-Tiered VIP standing as the order path reads it: plain numbers, made
     /// off the hot path (`core_fee_tier`)
     fee_standing: FeeStanding,
     fee_tier: fee_desk::FeeTierState,
     /// what taker orders and stops were sent at, until their fills come (`core_decision`)
     sent: decision_desk::DecisionLog,
+    /// which estimate the fills of an order belong to (`core_estimate`)
+    estimates: estimate_desk::EstimateLog,
+    /// the fees and the savings of the last two days by the hour (`core_today`)
+    today: today_desk::TodayLedger,
+    /// the desk's own fit of the queue model (`core_queue_fit.rs`)
+    queue: queue_fit_desk::QueueDesk,
     last_resync_ms: u64,
     started_ms: u64,
 
@@ -3112,6 +3549,10 @@ struct Core {
     ext_flags: Arc<ExtFlags>,
     /// the tasks the automation API started: fills, state, the hold of PAUSE BOTS
     ext_book: intents_desk::ExtBook,
+    /// what the bots of the desk have in flight (`core_bots.rs`)
+    bots: bots_desk::BotDesk,
+    /// orders whose answer was lost, and what the exchange says of them (`core_order_fate.rs`)
+    fates: order_fate_desk::Fates,
     /// `kerf run --headless`: no page push is built while no page listens (`page_attached`)
     quiet: bool,
     rules: RuleEngine,
@@ -3172,8 +3613,11 @@ struct Core {
     /// moment still lists them. Kept until a re-sync requested after the close has been applied
     /// (bounded by `CLOSED_OIDS_KEEP_MS` and `MAX_CLOSED_OIDS`).
     closed_oids: HashMap<u64, u64>,
+    /// Those of `closed_oids` that go on as an order under the same id (a trigger that fired): a read asked for
+    /// after that names an order that is there.
+    went_on: HashSet<u64>,
     /// Cancels on their way to the exchange: the request and the orders it names.
-    cancel_oids: HashMap<u64, Vec<u64>>,
+    cancel_oids: HashMap<(Owner, u64), Vec<u64>>,
     /// Orders whose cancel the exchange answered while the desk still lists them: (orders, when
     /// to look). If the order stream has not closed them by then, a frame was lost: the account
     /// is read over REST (`cancel_watch_tick`).
@@ -3181,10 +3625,14 @@ struct Core {
     /// Live: the orders on their way to the book, by request id, until the exchange answers. An
     /// order the exchange says rests is in `live_orders` from that answer on, before the order
     /// stream tells of it: CANCEL ALL pressed in between must not miss it.
-    placing: HashMap<u64, OrderView>,
+    placing: HashMap<(Owner, u64), OrderView>,
     /// Requests of `placing` that CANCEL ALL caught on their way: an order of one that rests is
     /// canceled as soon as the exchange says so.
-    cancel_on_rest: HashSet<u64>,
+    cancel_on_rest: HashSet<(Owner, u64)>,
+    /// Live: the same for a move (with the order it takes the place of), a batch and a trigger.
+    placing_more: HashMap<(Owner, u64), (Option<u64>, Vec<OrderView>)>,
+    /// When this desk learned that an order rests, by its own clock.
+    rested_ms: HashMap<u64, u64>,
     /// When a protector last moved a stop: the protectors of a desk share one move a second.
     last_stop_move_ms: u64,
     /// Stop alarms already raised (stop id, text) -> when: the same refusal repeated by the stop's
@@ -3229,6 +3677,8 @@ struct Core {
     fills_desk: fill_history_desk::HistoryDesk,
     /// Tilt Guard: the day's loss limit, the losing streak's cooldown (see `core_tilt.rs`)
     tilt: tilt_desk::TiltDesk,
+    /// the HIP-3 line of the ticket
+    hip3: hip3_desk::Hip3Desk,
     /// what agents proposed and what became of it (`core_proposals.rs`)
     proposals: proposals_desk::ProposalDesk,
     /// `kerf-theme.toml` next to the config: what the desk shows of it (`core_theme.rs`)
@@ -3268,15 +3718,21 @@ struct Core {
     /// The Execution Journal of this network, mode and account, next to the config. `None` for an
     /// offline core that was not given one (tests, benchmarks).
     journal: Option<crate::journal::Journal>,
+    disk_trouble: disk_desk::DiskTrouble,
     /// What the desk was told to keep doing and only it knows about (see `crate::standing`), kept
     /// next to the journal. In memory only for an offline core.
     standing: crate::standing::StandingStore,
     /// Paper: the realized PnL of each fill, from the session's own positions.
     journal_pnl: crate::journal::RealizedPnl,
+    /// What the fills of each market closed and paid since this core began (`ApiRequest::MarketResult`).
+    market_results: HashMap<String, MarketSettled>,
     /// Live: the exchange's `closedPnl` of the fill being routed right now.
     incoming_closed_pnl: Option<f64>,
     /// Tasks already written to the journal as finished.
     journaled: BoundedSet<u32>,
+    /// the Smart Maker tasks of the session for the scorecard, and those already counted in it
+    maker_tally: hl_engines::savings::MakerTally,
+    maker_tallied: BoundedSet<u32>,
     /// 1-click limit orders being moved on the chart, by the request id of their cancel.
     limit_moves: HashMap<u64, tasks::LimitMove>,
     /// When the spot contexts were last read over REST.
@@ -3313,9 +3769,13 @@ struct Core {
     copy_tx: broadcast::Sender<copy_desk::CopyFill>,
     /// `startPosition` of the exchange fill being routed (live)
     incoming_start_position: Option<Decimal>,
+    /// what else the exchange wrote on that fill (`dir`, `hash`, the fee's token)
+    incoming_hl: Option<bots_desk::HlIncoming>,
     /// (v1.2.2) what a follower desk knows of its position beyond the account snapshot, and the
     /// copied closes it still owes
     copy_book: copy_desk::CopyBook,
+    /// the stops of a strategy's entries that wait for the first fill, with the time the entry was sent
+    unfilled_stops: HashMap<u32, u64>,
     /// (v1.2.3) the exchange's clock as its frames show it, and how `expiresAfter` has fared
     expiry: expiry_desk::ExpiryState,
 }
@@ -3458,13 +3918,27 @@ impl Core {
         if self.markets_read_ms != 0 && !self.offline {
             handover::keep_markets(&self.handover_key(), &self.universe, self.markets_read_ms);
         }
+        self.keep_charts(now_ms());
         self.disarm_dms_on_exit().await;
+        // the core after this one (if any) takes the lists of markets this one read moments ago (a discovery cut short by the stop)
+        self.client.hand_over();
         tracing::info!("core for {} stopped", self.network);
     }
 
     /// Clean exit: nothing of ours rests any more, so the switch must not fire later and cancel
     /// orders the user placed elsewhere (it also counts toward the exchange's 10 triggers a day).
+    /// An order of a bot that could not be taken off is what the switch is for: then it stays.
     async fn disarm_dms_on_exit(&mut self) {
+        let left = self.bot_opening_orders().len();
+        if self.exec_mode == ExecMode::Live && left > 0 {
+            let armed = if self.dms.armed_until.is_some() {
+                "the dead man's switch is left on Hyperliquid and cancels them within 35 s"
+            } else {
+                "cancel them on Hyperliquid"
+            };
+            tracing::warn!("{left} order(s) of bots may still rest: {armed}");
+            return;
+        }
         if self.exec_mode != ExecMode::Live
             || (self.dms.armed_until.is_none() && !self.dms.inflight)
         {
@@ -3534,18 +4008,21 @@ impl Core {
         // or closed, a setting restarted the core) is not asked for again: see `core_handover`.
         let now = now_ms();
         let key = self.handover_key();
-        let markets = handover::markets(&key, now);
+        let markets = handover::markets(&key, now)
+            .or_else(|| handover::markets_of_another_account(&key, now));
         let discover = markets.is_none();
         // The clock is read beside the markets, not before them: the first prices wait for the
         // main dex alone (`core_discovery.rs`).
+        self.clock_asked_ms = Some(now);
         tokio::spawn(async move {
             if let Ok(rtt) = client.ping().await {
                 let _ = tx.send(CoreMsg::ApiPing(rtt));
             }
             // on the connection the ping just warmed: the round trip is one request, not a handshake
-            if let Ok((skew_ms, rtt_ms)) = client.clock_skew().await {
-                let _ = tx.send(CoreMsg::ClockSkew { skew_ms, rtt_ms });
-            }
+            let _ = tx.send(match client.clock_skew().await {
+                Ok((skew_ms, rtt_ms)) => CoreMsg::ClockSkew { skew_ms, rtt_ms },
+                Err(_) => CoreMsg::ClockUnread,
+            });
         });
         if discover {
             self.spawn_discovery(Duration::ZERO);
@@ -3576,6 +4053,11 @@ impl Core {
                 now.saturating_sub(read_ms) / 1_000
             );
             self.on_universe_read(universe, read_ms);
+            // taken from another account's core: this account's own rates are asked for now
+            if !self.universe.user_fees_known {
+                self.last_fees_ms = now;
+                self.refresh_user_fees();
+            }
         }
     }
 
@@ -3598,12 +4080,26 @@ impl Core {
 
     fn handle(&mut self, message: CoreMsg) {
         match message {
-            CoreMsg::Ws(message) => {
+            CoreMsg::Ws(mut message) => {
+                // a sandbox that plays a tape has that market from the tape only
+                if let Some(tape) = crate::replay_tape::active() {
+                    if tape.hides(&mut message.event) {
+                        return;
+                    }
+                }
                 self.origin = Some(message.recv_at);
                 self.on_ws(message.event);
                 self.origin = None;
             }
-            CoreMsg::WsCoarse(message) => {
+            CoreMsg::Tape(message) => {
+                self.origin = Some(message.recv_at);
+                self.on_ws(message.event);
+                self.origin = None;
+            }
+            CoreMsg::WsCoarse(mut message) => {
+                if crate::replay_tape::active().is_some_and(|tape| tape.hides(&mut message.event)) {
+                    return;
+                }
                 if let WsEvent::Book(book) = message.event {
                     let commands = self.guard.on_book(&book, now_ms());
                     self.run_guard(commands);
@@ -3611,6 +4107,17 @@ impl Core {
             }
             CoreMsg::WsRadar(message) => self.on_ws_radar(message.event),
             CoreMsg::Resync(snapshot) => self.on_resync(snapshot),
+            CoreMsg::ResyncPart(snapshot) => {
+                // (what is on its way still is, and what is asked for behind it waits for it)
+                let wanted = self.resync_wanted.take();
+                self.on_resync(snapshot);
+                self.resync_inflight = true;
+                self.resync_wanted = wanted;
+            }
+            CoreMsg::MissedFills(read) => self.missed_fills_read(read, now_ms()),
+            CoreMsg::BotPast(past) => self.bot_past(past),
+            CoreMsg::BotExitRead(read) => self.bot_exit_read(read),
+            CoreMsg::OrderFate(fate) => self.on_order_fate(fate),
             CoreMsg::Exec(done) => self.on_exec_done(done),
             CoreMsg::PaperFill(fill) => self.route_fill(fill),
             CoreMsg::PaperFinal(last) => self.route_paper_finals(vec![last]),
@@ -3633,6 +4140,12 @@ impl Core {
                             .map_err(|error| self.shown(error));
                         let _ = reply.send(answer);
                     }
+                    Ok((ApiRequest::CopyFollow(params), true)) => {
+                        let answer = self
+                            .copy_follow(&params, now_ms(), true)
+                            .map_err(|error| self.shown(error));
+                        let _ = reply.send(answer);
+                    }
                     Ok((request, _)) => self.handle(CoreMsg::Api(request, reply)),
                     Err(why) => {
                         let _ = reply.send(Err(why));
@@ -3640,9 +4153,21 @@ impl Core {
                 }
             }
             CoreMsg::PanicSweep(snapshot) => self.on_panic_sweep(snapshot),
-            CoreMsg::Api(request, reply) if self.spot_refusal(&request).is_some() => {
-                let _ = reply.send(Err(self.spot_refusal(&request).unwrap_or_default()));
+            CoreMsg::Api(request, reply) if self.request_refusal(&request).is_some() => {
+                let _ = reply.send(Err(self.request_refusal(&request).unwrap_or_default()));
             }
+            CoreMsg::Api(ApiRequest::BotInfo { grant, body }, reply) => {
+                self.bot_info(grant, body, reply)
+            }
+            CoreMsg::Api(
+                ApiRequest::BotAction {
+                    grant,
+                    action,
+                    cap_usd,
+                    request,
+                },
+                reply,
+            ) => self.bot_action_of(grant, action, cap_usd, request, reply),
             // Requests answered after a round trip carry their reply along; the rest answer now.
             CoreMsg::Api(
                 ApiRequest::SetLeverage {
@@ -3676,6 +4201,9 @@ impl Core {
             }
             CoreMsg::Api(ApiRequest::AccountsOverview, reply) => self.accounts_overview(reply),
             CoreMsg::Api(ApiRequest::DayPnl, reply) => self.day_pnl_request(reply),
+            CoreMsg::Api(ApiRequest::CostToday { start_h }, reply) => {
+                self.cost_today_request(start_h, reply)
+            }
             CoreMsg::Api(ApiRequest::SubAccounts { master }, reply) => {
                 self.sub_accounts(master, reply)
             }
@@ -3694,7 +4222,8 @@ impl Core {
                 coin,
                 interval,
                 result,
-            } => self.on_candles_fetched(coin, interval, result),
+            } => self.on_script_candles(coin, interval, result),
+            CoreMsg::ChartRead(read) => self.on_chart_read(read),
             CoreMsg::LeverageRead {
                 coin,
                 setting,
@@ -3784,12 +4313,13 @@ impl Core {
             CoreMsg::UniverseLoaded(Ok(universe)) => self.on_universe(universe),
             CoreMsg::UniverseLoaded(Err(error)) => {
                 tracing::error!("market discovery failed: {error}");
-                self.universe_error = Some(error.clone());
-                self.alert(
-                    AlertLevel::Critical,
-                    "",
-                    format!("market discovery failed: {error}"),
-                );
+                let words = discovery_desk::no_markets_words(&error, &self.client.host());
+                // it is asked again every few seconds: the same answer is said once
+                if self.universe_error.as_deref() != Some(&words) {
+                    self.universe_error = Some(words.clone());
+                    self.alert(AlertLevel::Critical, "", words);
+                    self.push_hello();
+                }
                 // Try again shortly.
                 if !self.offline {
                     self.spawn_discovery(Duration::from_secs(5));
@@ -3816,18 +4346,21 @@ impl Core {
                     .retain(|coin, _| open.contains(coin));
                 self.funding_cross_check(&read)
             }
+            CoreMsg::Hip3About(coin, about) => self.hip3_about(coin, about),
             CoreMsg::Ctxs(ctxs) => {
                 let now = now_ms();
                 for (coin, ctx) in ctxs {
                     if let Some(market) = self.universe.get_mut(&coin) {
                         market.ctx = Some(ctx);
                     }
+                    note_mark(&mut self.mark_ms, &coin, now);
                     self.ctx_extras_ms.insert(coin.clone(), now);
                     self.radar.on_ctx(&coin, &ctx, false, now);
                 }
                 self.markets_dirty = true;
             }
             CoreMsg::Account(update) => self.on_account(update),
+            CoreMsg::AddressBudget(budget) => self.on_address_budget(budget),
             CoreMsg::FeeTier { result, reply } => self.on_fee_tier(result, reply),
             CoreMsg::FeeTierRefused { reply, words } => self.on_fee_tier_refused(reply, words),
             CoreMsg::Theme(probe) => self.on_theme_probe(*probe, now_ms()),
@@ -3896,7 +4429,15 @@ impl Core {
                 self.rtt.note_api(now_ms(), rtt);
             }
             CoreMsg::BuilderDropped { coin, reason } => self.on_builder_dropped(&coin, reason),
+            CoreMsg::ZeroCodeRefused { coin, reason } => self.on_zero_code_refused(&coin, reason),
+            CoreMsg::FastCancelRefused {
+                coin,
+                reason,
+                whole,
+            } => self.on_fast_cancel_refused(&coin, reason, whole),
+            CoreMsg::QueueHistory(rows) => self.queue_history_in(rows, now_ms()),
             CoreMsg::ClockSkew { skew_ms, rtt_ms } => self.on_clock_skew(skew_ms, rtt_ms),
+            CoreMsg::ClockUnread => self.clock_asked_ms = None,
             CoreMsg::ExpiryAnswer {
                 expired,
                 coin,
@@ -3982,6 +4523,7 @@ impl Core {
             universe.loaded_dexs().len()
         );
         self.universe = universe;
+        crate::bots::note_markets(&self.universe);
         self.markets_read_ms = read_ms;
         // the discovery read the premium and the impact prices with the rest of each context
         for market in self.universe.markets.iter().filter(|m| m.ctx.is_some()) {
@@ -4002,6 +4544,7 @@ impl Core {
         self.restore_entries(now_ms());
         self.restore_icebergs(now_ms());
         self.restore_alerts();
+        self.copied_restore();
         // (a dead market is traded for BTC once, a few seconds in: `core_start_market.rs`)
         self.pick_start_market();
         self.resync_subscriptions();
@@ -4036,10 +4579,6 @@ impl Core {
             })
             .collect();
         self.radar = Radar::new(markets);
-        self.radar.set_builder_fees(
-            self.fee_stamp_for_tier(FeeTier::Growth).rate(),
-            self.fee_stamp_for_tier(FeeTier::Standard).rate(),
-        );
         for market in self
             .universe
             .markets
@@ -4188,6 +4727,7 @@ impl Core {
                 if let Some(market) = self.universe.get_mut(&coin) {
                     market.ctx = Some(ctx);
                 }
+                note_mark(&mut self.mark_ms, &coin, now);
                 self.ctx_extras_ms.insert(coin.clone(), now);
                 self.radar.on_ctx(&coin, &ctx, true, now);
             }
@@ -4353,6 +4893,29 @@ impl Core {
         (savings, shield)
     }
 
+    /// Counts each Smart Maker task once as it finishes, for the scorecard's Smart Maker line.
+    fn tally_finished_makers(&mut self) {
+        let done: Vec<(u32, bool, bool, bool, u64)> = self
+            .chases
+            .iter()
+            .filter(|(id, c)| c.is_terminal() && !self.maker_tallied.contains(id))
+            .map(|(id, c)| {
+                let (started, finished) = c.span_ms();
+                (
+                    *id,
+                    c.stats().placed > 0,
+                    c.outcome() == Some(hl_engines::maker_chase::ChaseOutcome::Done),
+                    !c.taken().is_zero(),
+                    finished.unwrap_or(started).saturating_sub(started),
+                )
+            })
+            .collect();
+        for (id, sent, filled, crossed, took) in done {
+            self.maker_tallied.insert(id);
+            self.maker_tally.note(sent, filled, crossed, took);
+        }
+    }
+
     fn scorecard(&self) -> Scorecard {
         let (savings, shield) = self.savings_totals();
         Scorecard::build(
@@ -4364,6 +4927,7 @@ impl Core {
             self.stats.volume_usd,
         )
         .with_twap(&self.twap_totals())
+        .with_makers(&self.maker_tally)
     }
 
     /// Finished tasks go to the journal once, with what they saved: a Smart Maker or a split order
@@ -4374,9 +4938,11 @@ impl Core {
     /// line. A task that filled nothing is not written.
     fn journal_finished_tasks(&mut self, now: u64) {
         use crate::journal::{JournalTask, TaskKind};
+        self.tally_finished_makers();
         if self.journal.is_none() {
             return;
         }
+        self.queue_history_ask(now);
         let task =
             |id: u32, kind: TaskKind, coin: &str, totals: &SavingsTotals, vs_twap: Option<f64>| {
                 JournalTask {
@@ -4398,11 +4964,16 @@ impl Core {
             totals
         };
         let mut finished: Vec<(u32, Option<JournalTask>)> = Vec::new();
+        // the Smart Maker orders that finished: what the queue model is fitted on
+        let mut samples = Vec::new();
         for (id, chase) in self
             .chases
             .iter()
             .filter(|(id, c)| c.is_terminal() && !self.journaled.contains(id))
         {
+            if let Some((at, sample)) = chase.queue_sample() {
+                samples.push((*id, chase.coin().to_string(), at, sample));
+            }
             finished.push((
                 *id,
                 Some(task(
@@ -4484,6 +5055,9 @@ impl Core {
             finished.push((*id, None));
         }
         finished.extend(self.entries_finished(now));
+        for (id, coin, at, sample) in samples {
+            self.queue_sample_in(id, &coin, at, sample, now);
+        }
         for (id, line) in finished {
             self.journaled.insert(id);
             if let (Some(line), Some(journal)) =
@@ -4578,6 +5152,7 @@ impl Core {
                 self.l2.on_connection(true, now);
                 self.connected_ms = now;
                 self.fills_snapshot_seen = false;
+                self.charts_reconnected();
                 tracing::info!("websocket connected");
                 // Back after a gap: books are stale until their snapshots return (the stale guard
                 // holds the engines), and the account is re-synchronized with the exchange.
@@ -4618,6 +5193,7 @@ impl Core {
                 self.l2.on_book(&book, now);
                 if self.exec_mode == ExecMode::Paper {
                     let fees = self.paper_fees(&book.coin);
+                    self.paper_margin_now(&book.coin);
                     let fills = self.paper.on_book(&book, fees, now);
                     // taken now: requests the engines send while the fills are routed bring their own
                     let finals = self.paper.take_finals();
@@ -4645,6 +5221,20 @@ impl Core {
                         self.books.insert(book.coin.clone(), book.clone());
                     }
                 }
+                {
+                    let top = |level: Option<&hl_core::book::Level>| {
+                        level.map(|l| (to_f64(l.px), to_f64(l.sz)))
+                    };
+                    let (bid, ask) = (top(book.best_bid()), top(book.best_ask()));
+                    if self.flows.len() > MAX_FLOW_METERS && !self.flows.contains_key(&book.coin) {
+                        let books = &self.books;
+                        self.flows.retain(|coin, _| books.contains_key(coin));
+                    }
+                    self.flows
+                        .entry(book.coin.clone())
+                        .or_default()
+                        .on_book(now, bid, ask);
+                }
                 if self.guard.is_watching(&book.coin) {
                     let commands = self.guard.on_fine_book(&book, now);
                     self.run_guard(commands);
@@ -4665,6 +5255,7 @@ impl Core {
                 if let Some(market) = self.universe.get_mut(&coin) {
                     market.ctx = Some(ctx);
                 }
+                note_mark(&mut self.mark_ms, &coin, now);
                 self.radar.on_ctx(&coin, &ctx, true, now);
                 self.recorder.context(
                     &coin,
@@ -4738,6 +5329,7 @@ impl Core {
                 if let Some(market) = self.universe.get_mut(&coin).filter(|m| m.is_spot()) {
                     let ctx = AssetCtx::spot(mark_px, mid_px, day_ntl_vlm, prev_day_px);
                     market.ctx = Some(ctx);
+                    note_mark(&mut self.mark_ms, &coin, now);
                     self.ctx_rx.insert(coin.clone(), now);
                     self.ctxs.insert(coin, ctx);
                 }
@@ -4755,6 +5347,9 @@ impl Core {
             }
             WsEvent::Trades(trades) => {
                 for trade in &trades {
+                    if let Some(flow) = self.flows.get_mut(&trade.coin) {
+                        flow.on_trade(now, to_f64(trade.px), to_f64(trade.sz), trade.side == "B");
+                    }
                     self.tape.on_trade(trade, now);
                     self.recorder.trade(trade);
                     self.l2.on_trade(trade, now);
@@ -4767,6 +5362,7 @@ impl Core {
                     // applied: an engine that re-prices on a fill sizes the order on everything the
                     // paper exchange has filled, never on part of a batch.
                     for trade in self.fresh_prints(trades) {
+                        self.paper_margin_now(&trade.coin);
                         let universe = &self.universe;
                         let (builder, standing) = (&self.builder, &self.fee_standing);
                         let fills = self.paper.on_trades(
@@ -4832,7 +5428,9 @@ impl Core {
                                 .values()
                                 .find_map(|b| b.trigger_of(c))
                                 .or_else(|| self.entries.map.values().find_map(|e| e.trigger_of(c)))
+                                .or_else(|| self.bots.safety.triggers.get(&c).copied())
                         });
+                        self.rested_ms.entry(order.oid).or_insert(now);
                         self.live_orders.insert(
                             order.oid,
                             OrderView {
@@ -4861,13 +5459,19 @@ impl Core {
                         // stop-entry's entry learns it fired before its fills arrive.
                         self.live_orders.remove(&order.oid);
                         self.remember_closed(order.oid, now);
+                        self.went_on.insert(order.oid);
                         if self.exec_mode == ExecMode::Live {
+                            self.bot_stream_word(&order, &update.status);
                             if let Some(cloid) = order.cloid.as_deref().and_then(Cloid::from_hex) {
                                 self.entry_trigger_fired(&cloid, now);
                             }
                         }
                     } else {
                         self.live_orders.remove(&order.oid);
+                        self.bot_order_ended(order.cloid.as_deref(), now);
+                        if self.exec_mode == ExecMode::Live {
+                            self.bot_stream_word(&order, &update.status);
+                        }
                         // A re-sync answer in flight may still list it (see `on_resync`).
                         self.remember_closed(order.oid, now);
                         // A final status (filled, canceled, marginCanceled, rejected, ...; a fired
@@ -4887,6 +5491,11 @@ impl Core {
                                         self.brackets.values_mut().find(|b| b.owns(cloid))
                                     {
                                         stop.on_leg_removed(cloid, now);
+                                        self.stop_leg_removed(
+                                            &order.coin,
+                                            update.status_timestamp,
+                                            now,
+                                        );
                                     }
                                 } else if update.status != "filled" && order.sz > Decimal::ZERO {
                                     self.on_stop_ended(cloid, &order.coin, &update.status, now);
@@ -4901,6 +5510,11 @@ impl Core {
             WsEvent::UserFills { is_snapshot, fills } => {
                 let live = self.exec_mode == ExecMode::Live;
                 let mut recovered = 0;
+                // what was traded before this session is told to the copying first: a fill of this
+                // session, applied before it, would make it old
+                let mut away = Vec::new();
+                let mut before = Vec::new();
+                let mut sorted = Vec::with_capacity(fills.len());
                 for fill in fills {
                     let followed = live
                         && fill
@@ -4908,6 +5522,22 @@ impl Core {
                             .as_deref()
                             .and_then(Cloid::from_hex)
                             .is_some_and(|c| self.entry_holding(&c).is_some());
+                    let fired = followed && !self.fill_seen(fill.tid);
+                    let history = is_snapshot && live && !fired && self.fill_is_history(&fill);
+                    if history {
+                        away.push(copy_desk::AwayFill::from(&fill));
+                        if !self.fill_history_loaded {
+                            before.push(fill.clone());
+                        }
+                    }
+                    sorted.push((fill, followed, history));
+                }
+                if is_snapshot {
+                    // (it says whether the list goes back far enough: the copying counts no part of the time)
+                    self.fills_from_before(before, now);
+                    self.copied_while_away(away);
+                }
+                for (fill, followed, history) in sorted {
                     if !is_snapshot {
                         if live {
                             self.route_user_fill(fill);
@@ -4917,8 +5547,8 @@ impl Core {
                         // was closed: its entry learns what filled, and its stop is placed now.
                         recovered += 1;
                         self.route_user_fill(fill);
-                    } else if !self.fill_history_loaded || fill.time < self.started_ms || !live {
-                        // The first snapshot of the session is history: remember it, never replay.
+                    } else if !live || history {
+                        // Older than this session: remember it, never replay.
                         self.seen_tids.insert(fill.tid);
                     } else if !self.fill_seen(fill.tid) {
                         // A snapshot after a reconnect: whatever filled during the gap is ours to
@@ -4928,10 +5558,20 @@ impl Core {
                     }
                 }
                 if is_snapshot {
-                    self.fill_history_loaded = true;
+                    self.copied_before_done();
+                    let first = !std::mem::replace(&mut self.fill_history_loaded, true);
                     self.fills_snapshot_seen = true;
                     if recovered > 0 {
-                        self.alert(AlertLevel::Info, "", format!("{recovered} fill(s) that happened while the connection was down were applied"));
+                        let when = if first {
+                            "as KERF was starting"
+                        } else {
+                            "while the connection was down"
+                        };
+                        self.alert(
+                            AlertLevel::Info,
+                            "",
+                            format!("{recovered} fill(s) that happened {when} were applied"),
+                        );
                     }
                     // the engines held for the fills of a gap may go on (see `staleness`)
                     self.refresh_stale(now);
@@ -5230,6 +5870,7 @@ impl Core {
     /// Every fill of the account: a row in the execution log (its markouts arrive later), a
     /// line in the session journal, a deferred +5 s / +30 s markout, and a `fill` event.
     fn record_fill(&mut self, fill: &Fill) {
+        self.write_missed_fills_now();
         let (px, sz) = (to_f64(fill.px), to_f64(fill.sz));
         let owner = self.owner_of(fill.cloid.as_ref());
         let notional = px * sz;
@@ -5253,6 +5894,26 @@ impl Core {
         );
         entry.fill = true;
         entry.fill_id = Some(fill.tid);
+        // what the order was sent at (and its ticket opened at), and the trigger of a stop
+        let (decision_px, trigger_px) = self.sent_for(fill.cloid.as_ref());
+        let open_px = self.opened_for(fill.cloid.as_ref());
+        let spread_bps = self.spread_for(fill.cloid.as_ref());
+        let est = fill.cloid.as_ref().and_then(|c| self.estimates.of(c));
+        let fees = fill
+            .fee
+            .map(|fee| hl_core::cost::Fees::reported(fee, fill.builder_fee));
+        let cost = hl_core::cost::fill_cost(
+            &hl_core::cost::FillFacts::new(fill.is_buy, px, sz)
+                .fees(fees)
+                .sent_at(decision_px)
+                .opened_at(open_px),
+        );
+        entry.fee_usd = fees.map(|fees| fees.total_usd());
+        entry.est = est;
+        if decision_px.is_some() {
+            entry.slip_usd = Some(cost.slippage_usd);
+            entry.slip_bps = cost.slippage_bps();
+        }
         self.push_log(entry);
         if self.fill_journal.len() >= MAX_FILL_JOURNAL {
             self.fill_journal.pop_front();
@@ -5280,6 +5941,11 @@ impl Core {
             m5_usd: None,
             m30_bps: None,
             m30_usd: None,
+            m1_bps: None,
+            m1_usd: None,
+            mid_at_send: decision_px,
+            mid_at_open: open_px,
+            hl: bots_desk::HlFill::default(),
         });
         let at = if fill.time_ms > 0 {
             fill.time_ms
@@ -5290,16 +5956,63 @@ impl Core {
             .register(fill.tid, &fill.coin, fill.is_buy, px, sz, at);
         // Live: what the exchange says this fill realized. Paper: what the session's own position
         // says (the paper exchange does the same arithmetic).
+        let paper_start = self.journal_pnl.size_of(&fill.coin);
         let realized = match self.exec_mode {
             ExecMode::Live => self.incoming_closed_pnl.take(),
             ExecMode::Paper => Some(self.journal_pnl.on_fill(&fill.coin, fill.is_buy, sz, px)),
         };
+        let settled = self.market_results.entry(fill.coin.clone()).or_default();
+        settled.closed_usd += realized.filter(|r| r.is_finite()).unwrap_or(0.0);
+        settled.fees_usd += fees.map_or(0.0, |fees| fees.total_usd());
+        settled.fills += 1;
+        // The row as Hyperliquid writes it. Live: the exchange's own words. Paper: the session's
+        // position before the fill, and what the fill realized against it.
+        let heard = self.incoming_hl.take().unwrap_or_default();
+        let (spot, base) = self
+            .universe
+            .get(&fill.coin)
+            .filter(|m| m.is_spot())
+            .map_or((false, String::new()), |m| (true, m.base.clone()));
+        let start = match self.exec_mode {
+            ExecMode::Live => heard.start_position.unwrap_or(0.0),
+            ExecMode::Paper => paper_start,
+        };
+        let hl = bots_desk::HlFill {
+            start_position: start,
+            dir: heard
+                .dir
+                .unwrap_or_else(|| bots_desk::hl_dir(spot, start, fill.is_buy, sz)),
+            closed_pnl: realized.unwrap_or(0.0),
+            hash: heard.hash.unwrap_or_else(|| bots_desk::NO_HASH.to_string()),
+            fee: match fill.fee_base {
+                Some(in_base) => px::wire(in_base),
+                None => bots_desk::hl_num(fill.fee.unwrap_or(0.0), 6),
+            },
+            fee_token: heard.fee_token.unwrap_or_else(|| {
+                if fill.fee_base.is_some() && !base.is_empty() {
+                    base
+                } else {
+                    "USDC".to_string()
+                }
+            }),
+            builder_fee: fill.builder_fee,
+            cloid: fill.cloid,
+        };
+        if let Some(row) = self.fill_journal.back_mut() {
+            row.hl = hl;
+        }
         self.proposal_on_fill(fill, &owner, realized);
         self.tilt_fill(fill, realized, at);
         self.day_ledger_fill(fill, realized, at);
-        // what the order was sent at (taker orders) and its trigger (stops), for the audit
-        let (decision_px, trigger_px) = self.sent_for(fill.cloid.as_ref());
         self.book_fee_savings(fill, notional, at);
+        self.today_fill(fill, notional, at);
+        let fill_mid = self.mid_of(&fill.coin);
+        let kerf_free = !fill.crossed && self.of_free_algorithm(fill.cloid.as_ref());
+        let tool = if owner.starts_with("engine#") {
+            self.tool_of(fill.cloid.as_ref()).to_string()
+        } else {
+            String::new()
+        };
         if let Some(journal) = self.journal.as_mut() {
             journal.append_fill(crate::journal::JournalFill {
                 t_ms: at,
@@ -5317,8 +6030,15 @@ impl Core {
                 realized_pnl_usd: realized,
                 decision_px,
                 trigger_px,
+                open_px,
+                spread_bps,
+                est,
+                fill_mid,
+                kerf_free,
+                tool,
             });
         }
+        self.bot_on_fill(fill);
         self.ext_event(
             "fill",
             json!({ "coin": fill.coin, "side": side, "px": px, "sz": sz, "notional": notional, "liquidity": liquidity, "fee": fill.fee, "owner": owner, "trade_id": fill.tid }),
@@ -5354,19 +6074,17 @@ impl Core {
     }
 
     fn apply_markout(&mut self, result: &MarkoutResult) {
-        let five = result.horizon_s == 5;
+        let measured = (Some(result.bps), Some(result.usd));
         if let Some(entry) = self
             .exec_log
             .iter_mut()
             .rev()
             .find(|e| e.fill_id == Some(result.id))
         {
-            if five {
-                entry.m5_bps = Some(result.bps);
-                entry.m5_usd = Some(result.usd);
-            } else {
-                entry.m30_bps = Some(result.bps);
-                entry.m30_usd = Some(result.usd);
+            match result.horizon_s {
+                1 => (entry.m1_bps, entry.m1_usd) = measured,
+                5 => (entry.m5_bps, entry.m5_usd) = measured,
+                _ => (entry.m30_bps, entry.m30_usd) = measured,
             }
         }
         if let Some(record) = self
@@ -5375,18 +6093,17 @@ impl Core {
             .rev()
             .find(|f| f.tid == result.id)
         {
-            if five {
-                record.m5_bps = Some(result.bps);
-                record.m5_usd = Some(result.usd);
-            } else {
-                record.m30_bps = Some(result.bps);
-                record.m30_usd = Some(result.usd);
+            match result.horizon_s {
+                1 => (record.m1_bps, record.m1_usd) = measured,
+                5 => (record.m5_bps, record.m5_usd) = measured,
+                _ => (record.m30_bps, record.m30_usd) = measured,
             }
         }
         if let Some(journal) = self.journal.as_mut() {
             journal.append_markout(result.id, result.horizon_s, result.bps, result.usd);
         }
         self.proposal_on_markout(result);
+        self.bot_on_markout(result.id, u64::from(result.horizon_s));
         self.ext_event("markout", serde_json::to_value(result).unwrap_or_default());
     }
 
@@ -5420,7 +6137,12 @@ impl Core {
         // know) resting trigger orders. An exchange stop has to survive this program, so while one
         // is managed the switch stays disarmed.
         // Not known (it needs $1M of volume to try): whether scheduleCancel leaves triggers alone.
-        let working = self.dms.enabled && self.active_engine_count() > 0 && !self.stops_active();
+        // A stop of a bot holds it off the same way, and bots alone arm it only when no trigger order
+        // of anybody rests (`core_bot_safety.rs`).
+        let working = self.dms.enabled
+            && !self.stops_active()
+            && ((self.active_engine_count() > 0 && self.bot_stop_rests().is_none())
+                || self.bots_need_switch());
         if let Some(time) = self.dms.due(now, working) {
             self.send_dms(time, now);
         }
@@ -5487,6 +6209,7 @@ impl Core {
 
     fn on_tick(&mut self) {
         let now = now_ms();
+        self.bot_tick(now);
         // The clock is far ahead of the last message (the machine slept, the process was
         // suspended, the connection is half-open): the engines are held before they act on this
         // tick, not by the once-a-second check further down, after they have.
@@ -5506,6 +6229,7 @@ impl Core {
         self.crash_tick(now);
         self.snipe_tick(now);
         self.panic_tick(now);
+        self.order_fates_tick(now);
         let ids: Vec<u32> = self.chases.keys().copied().collect();
         for id in ids {
             let commands = self
@@ -5546,6 +6270,7 @@ impl Core {
         self.rules_tick(now);
         self.proposals_tick(now);
         self.theme_tick(now);
+        self.removed_stops_tick(now);
         let ids: Vec<u32> = self.brackets.keys().copied().collect();
         for id in ids {
             let commands = self
@@ -5564,13 +6289,16 @@ impl Core {
         self.poll_markouts(now);
         if now.saturating_sub(self.last_second_ms) >= SECOND_MS {
             self.last_second_ms = now;
+            self.write_missed_fills(now);
             self.start_market_tick(now);
             self.asset_ctxs_tick(now);
+            self.charts_second(now);
             self.ext_tick(now);
             self.feed_funding_guards(now);
             self.feed_peer_oracles(now);
             self.protect_tick(now);
             self.journal_finished_tasks(now);
+            self.disk_tick(now);
             self.spot_second(now);
             self.funding_second(now);
             self.expire_limit_moves(now);
@@ -5656,6 +6384,7 @@ impl Core {
         if now.saturating_sub(self.last_pulse_ms) >= PULSE_EVERY_MS {
             self.last_pulse_ms = now;
             self.sample_pulse(now);
+            self.hip3_tick(now);
             self.sample_pair(now);
         }
         if now.saturating_sub(self.last_radar_ms) >= RADAR_EVERY_MS {
@@ -5711,7 +6440,10 @@ impl Core {
                 self.follow_account_positions(None, None, |_| true);
             }
         }
-        if self.user.is_some() && now.saturating_sub(self.last_account_ms) >= ACCOUNT_EVERY_MS {
+        if self.user.is_some()
+            && now.saturating_sub(self.last_account_ms) >= self.account_every_ms(now)
+            && !self.account_read_spared(now)
+        {
             self.last_account_ms = now;
             // the dexes this desk has something on; every dex when its turn comes (30 s)
             self.refresh_account_hot();
@@ -5747,19 +6479,7 @@ impl Core {
             self.last_fees_ms = now;
             self.refresh_user_fees();
         }
-        // Live orders wait for the account role, and the wallet step shows "Checking" until it
-        // is known: ask again soon while it is unknown, in PAPER (every 10 s) as well.
-        let role_pending = self.user.is_some() && self.account_role == AccountRole::Unknown;
-        let every = match (role_pending, self.exec_mode) {
-            (true, ExecMode::Live) => 5_000,
-            (true, _) => 10_000,
-            // the agent was refused: look for its new approval four times a minute
-            _ if self.agent_gone_ms.is_some() => 15_000,
-            // nothing left that changes on its own: two `userRole` reads cost 120 of the IP
-            // address's 1200 a minute
-            _ if self.onboarding_settled() => v120::ONBOARDING_SETTLED_EVERY_MS,
-            _ => ONBOARDING_EVERY_MS,
-        };
+        let every = self.onboarding_every(now);
         if now.saturating_sub(self.last_onboarding_ms) >= every {
             self.refresh_onboarding();
         }
@@ -5826,6 +6546,42 @@ impl Core {
         self.fee_stamp_for_tier(self.builder_tier(coin))
     }
 
+    /// The stamp an algorithm KERF takes nothing for accounts with (a person's Smart Maker, Ladder,
+    /// Iceberg, a pair): no builder code, nothing charged.
+    fn free_stamp(&self, coin: &str) -> FeeStamp {
+        let tier = self.builder_tier(coin);
+        match hl_core::builder::exempt_source(OrderSource::FreeAlgorithm) {
+            Some(exempt) => FeeStamp::exempt(tier, exempt),
+            None => self.fee_stamp_for_tier(tier),
+        }
+    }
+
+    /// Whether a task KERF takes nothing for placed the order: any task but a Passive TWAP and a
+    /// bot's Smart Maker.
+    fn of_free_algorithm(&self, cloid: Option<&Cloid>) -> bool {
+        cloid.and_then(parse_cloid).is_some_and(|(id, _, _)| {
+            id != 0
+                && self.source_of(Owner::Chase(id)) != OrderSource::Algorithm
+                && !matches!(self.task_of_engine(id), Some(Owner::Twap(_)))
+        })
+    }
+
+    /// [`Owner::source`], with a bot's Smart Maker told from a person's by the stamp it was
+    /// started with: what the task accounts with is what its orders carry.
+    fn source_of(&self, owner: Owner) -> OrderSource {
+        match owner {
+            Owner::Chase(id)
+                if self
+                    .chases
+                    .get(&id)
+                    .is_some_and(|chase| chase.config().fee.exempt_reason().is_none()) =>
+            {
+                OrderSource::Algorithm
+            }
+            _ => owner.source(),
+        }
+    }
+
     fn paper_fees(&self, coin: &str) -> PaperFees {
         let market = self.universe.get(coin);
         let fees = market.map(|m| m.fees);
@@ -5837,12 +6593,68 @@ impl Core {
         }
     }
 
-    /// One `order` action through the certified fee path.
-    fn certified(&self, coin: &str, orders: Vec<OrderWire>) -> Result<Action, String> {
-        let stamp = self.action_stamp_for_tier(self.builder_tier(coin));
-        CertifiedOrderBatch::new(orders.into_iter().map(|o| stamp.stamp(o)).collect())
-            .and_then(|batch| batch.into_action(&self.builder))
-            .map_err(|e| e.to_string())
+    /// One `order` action through the certified fee path: the builder code on a post-only order
+    /// of an algorithm, no `builder` field on anything else (`hl_core::builder::exemption`).
+    fn certified(
+        &self,
+        coin: &str,
+        source: OrderSource,
+        orders: Vec<OrderWire>,
+    ) -> Result<Action, String> {
+        let tier = self.builder_tier(coin);
+        let exempt = hl_core::builder::exemption(source, &orders);
+        let stamp = match exempt {
+            Some(exempt) => FeeStamp::exempt(tier, exempt),
+            None => self.action_stamp_for_tier(tier),
+        };
+        let mut action =
+            CertifiedOrderBatch::new(orders.into_iter().map(|o| stamp.stamp(o)).collect())
+                .and_then(|batch| batch.into_action(&self.builder))
+                .map_err(|e| e.to_string())?;
+        // an account the VIP rule lets go free carries no code, as in 1.2
+        if exempt.is_some() && !self.action_stamp_for_tier(tier).is_waived() {
+            self.zero_code(&mut action);
+        }
+        Ok(action)
+    }
+
+    /// An order the rule lets go free carries KERF's code at a fee of 0, as in 1.2 every order
+    /// carried it: only on an account that has approved KERF's builder (an account that has not
+    /// would have it refused), and not after the exchange refused such a code in this session.
+    fn zero_code(&self, action: &mut Action) {
+        let approved = self.approved_tenths.is_some_and(|t| t > 0);
+        if let (true, Some(address), Action::Order { builder, .. }) =
+            (self.zero_code && approved, self.builder.address, action)
+        {
+            if builder.is_none() {
+                *builder = Some(hl_core::actions::BuilderWire {
+                    b: address.to_hex(),
+                    f: 0,
+                });
+            }
+        }
+    }
+
+    fn on_zero_code_refused(&mut self, coin: &str, reason: String) {
+        let first = self.zero_code;
+        self.zero_code = false;
+        self.log_exec(
+            "builder",
+            "zero code",
+            coin,
+            format!("the exchange refused KERF's code at a fee of 0 ({reason}) - the order went again at once without it; orders that pay KERF nothing go without the code for the rest of this session"),
+            "sent without the builder code".into(),
+            true,
+            Timing::default(),
+        );
+        if first {
+            self.alert(
+                AlertLevel::Info,
+                coin,
+                "orders that pay KERF nothing now go without its code (the exchange refused a code at a fee of 0)".into(),
+            );
+        }
+        self.state_dirty = true;
     }
 
     fn mid_of(&self, coin: &str) -> Option<f64> {
@@ -5858,9 +6670,29 @@ impl Core {
             })
     }
 
-    /// Builds the exchange action for a command. This is the only place orders are assembled,
-    /// and every order goes through the certified fee path ([`Core::certified`]).
-    fn build_action(&self, cmd: &ExecCmd) -> Result<Action, String> {
+    /// The price a PAPER position is valued at: the exchange's mark, as Hyperliquid counts a live one, and the same
+    /// number the market's header shows. The middle of the book while the mark has not come for a while, and for spot,
+    /// which has no mark of its own.
+    pub(super) fn paper_mark(&self, coin: &str) -> Option<f64> {
+        let heard = self.ctx_rx.get(coin).copied().unwrap_or_default();
+        self.ctxs
+            .get(coin)
+            .filter(|_| self.is_perp(coin) && now_ms().saturating_sub(heard) <= STALE_SILENT_MS)
+            .map(|ctx| ctx.mark_px)
+            .filter(|px| *px > 0.0)
+            .or_else(|| self.mid_of(coin))
+    }
+
+    /// Builds the exchange action for a command of `owner`. This is the only place orders are
+    /// assembled, and every order goes through the certified fee path ([`Core::certified`]).
+    fn build_action(&self, owner: Owner, cmd: &ExecCmd) -> Result<Action, String> {
+        let mut action = self.assemble_action(owner, cmd)?;
+        self.bot_dress(cmd, &mut action);
+        Ok(action)
+    }
+
+    fn assemble_action(&self, owner: Owner, cmd: &ExecCmd) -> Result<Action, String> {
+        let source = self.source_of(owner);
         Ok(match cmd {
             ExecCmd::Place {
                 coin,
@@ -5874,6 +6706,7 @@ impl Core {
                 ..
             } => self.certified(
                 coin,
+                source,
                 vec![OrderWire::limit(
                     *asset,
                     *is_buy,
@@ -5891,6 +6724,7 @@ impl Core {
                 px,
                 sz,
                 reduce_only,
+                tif,
                 cloid,
                 ..
             } => Action::BatchModify {
@@ -5901,14 +6735,43 @@ impl Core {
                         *is_buy,
                         *px,
                         *sz,
-                        Tif::Alo,
+                        *tif,
                         *reduce_only,
+                        Some(*cloid),
+                    ),
+                }],
+            },
+            // The same trigger with another size: one atomic replace, so the position is never without its stop.
+            ExecCmd::ModifyTrigger {
+                asset,
+                oid,
+                is_buy,
+                trigger_px,
+                limit_px,
+                sz,
+                tpsl,
+                reduce_only,
+                cloid,
+                ..
+            } => Action::BatchModify {
+                modifies: vec![ModifyWire {
+                    oid: OidOrCloid::Oid(*oid),
+                    order: OrderWire::trigger(
+                        *asset,
+                        *is_buy,
+                        *limit_px,
+                        *sz,
+                        *reduce_only,
+                        *trigger_px,
+                        true,
+                        *tpsl,
                         Some(*cloid),
                     ),
                 }],
             },
             ExecCmd::Cancel { asset, oid, .. } => Action::Cancel {
                 cancels: vec![CancelWire { a: *asset, o: *oid }],
+                fast: self.fast_by_oid(std::iter::once(*oid)),
             },
             // One `order` action for the whole grid: one request, one signature, the builder
             // code on every order.
@@ -5919,6 +6782,7 @@ impl Core {
                 ..
             } => self.certified(
                 coin,
+                source,
                 orders
                     .iter()
                     .map(|o| {
@@ -5939,7 +6803,52 @@ impl Core {
                     .iter()
                     .map(|(asset, oid)| CancelWire { a: *asset, o: *oid })
                     .collect(),
+                fast: self.fast_by_oid(cancels.iter().map(|(_, oid)| *oid)),
             },
+            // An entry with its target and stop: Hyperliquid's own `normalTpsl` group, whole. The
+            // exchange holds the children until the entry fills; the desk never sends them apart.
+            ExecCmd::PlaceTpsl {
+                coin,
+                asset,
+                entry,
+                children,
+                ..
+            } => {
+                let mut wires = vec![OrderWire::limit(
+                    *asset,
+                    entry.is_buy,
+                    entry.px,
+                    entry.sz,
+                    entry.tif,
+                    entry.reduce_only,
+                    Some(entry.cloid),
+                )];
+                wires.extend(children.iter().map(|c| {
+                    OrderWire::trigger(
+                        *asset,
+                        c.is_buy,
+                        c.limit_px,
+                        c.sz,
+                        true,
+                        c.trigger_px,
+                        true,
+                        c.tpsl,
+                        Some(c.cloid),
+                    )
+                }));
+                let mut action = self.certified(coin, source, wires)?;
+                if let Action::Order {
+                    grouping, builder, ..
+                } = &mut action
+                {
+                    *grouping = hl_core::actions::Grouping::NormalTpsl;
+                    // a group of an entry and its stops goes without the code at a fee of 0
+                    if builder.as_ref().is_some_and(|b| b.f == 0) {
+                        *builder = None;
+                    }
+                }
+                action
+            }
             // A market trigger resting on Hyperliquid's servers: an exchange stop (reduce-only) or
             // a stop-entry.
             ExecCmd::PlaceTrigger {
@@ -5955,6 +6864,7 @@ impl Core {
                 ..
             } => self.certified(
                 coin,
+                source,
                 vec![OrderWire::trigger(
                     *asset,
                     *is_buy,
@@ -5972,6 +6882,7 @@ impl Core {
                     asset: *asset,
                     cloid: cloid.to_hex(),
                 }],
+                fast: self.fast_by_cloid(std::iter::once(cloid)),
             },
             ExecCmd::CancelByCloidBatch { asset, cloids, .. } => Action::CancelByCloid {
                 cancels: cloids
@@ -5981,6 +6892,7 @@ impl Core {
                         cloid: c.to_hex(),
                     })
                     .collect(),
+                fast: self.fast_by_cloid(cloids.iter()),
             },
         })
     }
@@ -6009,11 +6921,13 @@ impl Core {
         let req_id = cmd.req_id();
         let spot = self.universe.get(&coin).is_some_and(|m| m.is_spot());
         // A trigger this session sent: never taken for an earlier session's (see `own_trigger`).
-        if let ExecCmd::PlaceTrigger { cloid, .. } = &cmd {
+        if let ExecCmd::PlaceTrigger { cloid, .. } | ExecCmd::ModifyTrigger { cloid, .. } = &cmd {
             self.placed_triggers.insert(*cloid);
         }
-        self.note_placing(&cmd);
-        self.note_sent(&cmd);
+        self.note_placing(owner, &cmd);
+        self.note_placing_more(owner, &cmd);
+        self.note_sent(owner, &cmd);
+        self.bot_work_order(&cmd);
         // Spot gate: nothing reduce-only, no stop, and no sell beyond the free tokens.
         let cmd = match self.spot_gate(cmd) {
             Ok(cmd) => cmd,
@@ -6107,7 +7021,7 @@ impl Core {
             // nobody to do that: it is held and sent as soon as the guard allows - never dropped.
             if class == ActionClass::Essential
                 && matches!(owner, Owner::Manual | Owner::Guard | Owner::Resync)
-                && self.deferred.len() < MAX_DEFERRED
+                && self.deferred.len() < self.held_room(req_id)
             {
                 let wait = retry_in_ms.max(1);
                 if !self.resending_held {
@@ -6153,7 +7067,7 @@ impl Core {
             return;
         }
         if cmd.is_cancel() {
-            self.panic_note_cancel(req_id);
+            self.panic_note_cancel(owner, req_id);
             let oids: Vec<u64> = match &cmd {
                 ExecCmd::Cancel { oid, .. } => vec![*oid],
                 ExecCmd::CancelBatch { cancels, .. } => {
@@ -6162,19 +7076,20 @@ impl Core {
                 _ => Vec::new(),
             };
             if !oids.is_empty() && self.exec_mode == ExecMode::Live {
-                self.cancel_oids.insert(req_id, oids);
+                self.cancel_oids.insert((owner, req_id), oids);
             }
         }
         self.stats.orders_sent += match &cmd {
             ExecCmd::PlaceBatch { orders, .. } => orders.len() as u64,
             ExecCmd::CancelBatch { cancels, .. } => cancels.len() as u64,
             ExecCmd::CancelByCloidBatch { cloids, .. } => cloids.len() as u64,
+            ExecCmd::PlaceTpsl { children, .. } => 1 + children.len() as u64,
             _ => 1,
         };
 
         // whether this went out as an emergency close, without the builder code
         let mut bare_close = false;
-        let action = match self.build_action(&cmd) {
+        let action = match self.build_action(owner, &cmd) {
             Ok(action) => {
                 // `build_action` assembles every placement through `CertifiedOrderBatch`.
                 if matches!(
@@ -6182,6 +7097,7 @@ impl Core {
                     ExecCmd::Place { .. }
                         | ExecCmd::PlaceBatch { .. }
                         | ExecCmd::PlaceTrigger { .. }
+                        | ExecCmd::PlaceTpsl { .. }
                 ) {
                     self.stats.certified += 1;
                 }
@@ -6244,6 +7160,9 @@ impl Core {
                 },
             );
         }
+        // the journal's ids of the line: the client order id and the builder code it leaves with
+        let (line_cloid, line_builder) =
+            line_ids_of(&action, self.builder.address.map(|a| a.to_hex()).as_deref());
         match self.exec_mode {
             ExecMode::Paper => {
                 // Sign with a throw-away key: same code path as live, honest signing time,
@@ -6258,18 +7177,36 @@ impl Core {
                 .map(|signed| signed.sign_us)
                 .ok();
                 let mut fees = self.paper_fees(&coin);
-                // as live: an emergency close pays no builder fee
-                if bare_close {
+                // as live: only an order that leaves with the builder code pays the builder fee
+                // (a post-only order of an algorithm; never an emergency close)
+                let by_rule = match &action {
+                    Action::Order { orders, .. } => {
+                        hl_core::builder::exemption(self.source_of(owner), orders).is_none()
+                    }
+                    _ => false,
+                };
+                if bare_close || !by_rule {
                     fees.builder = 0.0;
                 }
-                let (result, fills) =
-                    self.paper
-                        .execute(&cmd, self.books.get(&coin), fees, now_ms());
+                if let Some(theirs) = self.bot_paper_extra(&cmd).filter(|_| !bare_close) {
+                    fees.builder = theirs;
+                }
+                let cut = self.paper.cut_to(&cmd);
+                let (result, fills) = match self.paper_refusal(&cmd) {
+                    Some((words, status)) => (self.paper.refuse(&cmd, words, status), Vec::new()),
+                    None => self
+                        .paper
+                        .execute(&cmd, self.books.get(&coin), fees, now_ms()),
+                };
                 let finals = self.paper.take_finals();
+                self.bot_paper_done(req_id, &result, cut, &finals);
                 let timing = Timing {
                     decide_us,
                     sign_us,
                     ack_ms: None,
+                    cloid: line_cloid,
+                    builder: line_builder,
+                    ..Default::default()
                 };
                 let _ = self.tx.send(CoreMsg::Exec(ExecDone {
                     owner,
@@ -6353,19 +7290,27 @@ impl Core {
                 // an IOC is remembered until its answer: refused for its price, it goes again
                 self.band_note_sent(owner, &cmd);
                 // an ordinary placement carries an expiry in the exchange's time (`core_expiry.rs`)
-                let expires_after = self.expires_after_for(owner, &cmd, now_ms());
+                let desks = self.expires_after_for(owner, &cmd, now_ms());
+                // a bot's own `expiresAfter` goes with its order when it is the sooner one; its refusal says
+                // nothing of this machine's clock
+                let expires_after = [desks, self.bot_expiry(&cmd)].into_iter().flatten().min();
+                let desks_expiry = expires_after.is_some() && expires_after == desks;
                 let expiry_s = self.cfg.expires_after_s;
-                if expires_after.is_some() {
+                if desks_expiry {
                     self.expiry.sent += 1;
                 }
                 let vault = self.vault;
                 let (client, tx) = (self.client.clone(), self.tx.clone());
                 let is_cancel = cmd.is_cancel();
-                let is_trigger = matches!(cmd, ExecCmd::PlaceTrigger { .. });
+                let is_trigger = matches!(
+                    cmd,
+                    ExecCmd::PlaceTrigger { .. } | ExecCmd::ModifyTrigger { .. }
+                );
                 let batch_len = match &cmd {
                     ExecCmd::PlaceBatch { orders, .. } => Some(orders.len()),
                     ExecCmd::CancelBatch { cancels, .. } => Some(cancels.len()),
                     ExecCmd::CancelByCloidBatch { cloids, .. } => Some(cloids.len()),
+                    ExecCmd::PlaceTpsl { children, .. } => Some(1 + children.len()),
                     _ => None,
                 };
                 tokio::spawn(async move {
@@ -6387,6 +7332,13 @@ impl Core {
                         Some(OrderStatus::Success | OrderStatus::Other(_)) if is_trigger => {
                             ExecResult::Resting { oid: 0 }
                         }
+                        // a child of a `normalTpsl` group: held by the exchange until its entry
+                        // fills ("waitingForFill"), or already armed ("waitingForTrigger")
+                        Some(OrderStatus::Other(Value::String(word)))
+                            if word.starts_with("waitingFor") =>
+                        {
+                            ExecResult::Resting { oid: 0 }
+                        }
                         other => ExecResult::rejected(format!("unexpected status: {other:?}")),
                     };
                     let mut answer = client
@@ -6398,12 +7350,34 @@ impl Core {
                     // approval revoked, a fee cap, a market that takes none) goes again at once
                     // without the code. Only what cannot add exposure has such a copy.
                     if let Some(reason) = builder_refusal_of(&answer) {
-                        if let Some(bare) = hl_core::builder::emergency_without_builder(&action) {
+                        // a code at a fee of 0 the exchange will not take: the order goes again
+                        // at once without it, never refused to the person for it
+                        if let Some(bare) = hl_core::builder::without_zero_code(&action) {
+                            let _ = tx.send(CoreMsg::ZeroCodeRefused {
+                                coin: coin.clone(),
+                                reason,
+                            });
+                            answer = client.exchange_for(&agent, &bare, vault.as_ref()).await;
+                        } else if let Some(bare) =
+                            hl_core::builder::emergency_without_builder(&action)
+                        {
                             let _ = tx.send(CoreMsg::BuilderDropped {
                                 coin: coin.clone(),
                                 reason,
                             });
                             answer = client.exchange_for(&agent, &bare, vault.as_ref()).await;
+                        }
+                    }
+                    // A cancel that went with the fast flag and was refused for anything but the
+                    // order being gone (a trigger takes none) goes again at once without it.
+                    if let Some(plain) = action.without_fast() {
+                        if let Some(refusal) = priority_desk::fast_refusal_of(&answer) {
+                            let _ = tx.send(CoreMsg::FastCancelRefused {
+                                coin: coin.clone(),
+                                reason: refusal.reason,
+                                whole: refusal.whole,
+                            });
+                            answer = client.exchange_for(&agent, &plain, vault.as_ref()).await;
                         }
                     }
                     let (result, timing) = match answer {
@@ -6425,6 +7399,10 @@ impl Core {
                                     decide_us,
                                     sign_us: Some(t.sign_us),
                                     ack_ms: Some(t.ack_ms),
+                                    send_us: Some(t.send_us),
+                                    nonce: Some(t.nonce),
+                                    cloid: line_cloid,
+                                    builder: line_builder,
                                 },
                             )
                         }
@@ -6454,7 +7432,7 @@ impl Core {
                         ),
                     };
                     // an order that carried an expiry: refused for it (in the desk's own words), or not
-                    let result = if expires_after.is_some() {
+                    let result = if desks_expiry {
                         let (result, expired) = expiry_desk::relabel(result, expiry_s);
                         if heard {
                             let message = match &result {
@@ -6513,6 +7491,16 @@ impl Core {
             ExecCmd::Modify { px, sz, oid, .. } => {
                 format!("oid {oid} -> {} @ {}", px::wire(*sz), tick_px(*px))
             }
+            ExecCmd::ModifyTrigger {
+                trigger_px,
+                sz,
+                oid,
+                ..
+            } => format!(
+                "oid {oid} -> {} trigger {}",
+                px::wire(*sz),
+                tick_px(*trigger_px)
+            ),
             ExecCmd::Cancel { oid, .. } => format!("oid {oid}"),
             ExecCmd::PlaceBatch { orders, .. } => {
                 let side = if orders.first().is_some_and(|o| o.is_buy) {
@@ -6533,6 +7521,15 @@ impl Core {
             ExecCmd::CancelBatch { cancels, .. } => {
                 format!("{} orders - one request", cancels.len())
             }
+            ExecCmd::PlaceTpsl {
+                entry, children, ..
+            } => format!(
+                "{} {} @ {} with {} TP/SL held by Hyperliquid until it fills - one request",
+                if entry.is_buy { "BUY" } else { "SELL" },
+                px::wire(entry.sz),
+                tick_px(entry.px),
+                children.len()
+            ),
             ExecCmd::PlaceTrigger {
                 is_buy,
                 trigger_px,
@@ -6542,7 +7539,7 @@ impl Core {
                 reduce_only: false,
                 ..
             } => format!(
-                "ENTRY {} {} trigger {} (market, limit {}) - rests on Hyperliquid, opens when the mark {} it",
+                "ENTRY {} {} trigger {} (market, limit {}) rests on Hyperliquid, opens when the mark {} it",
                 if *is_buy { "BUY" } else { "SELL" },
                 px::wire(*sz),
                 tick_px(*trigger_px),
@@ -6561,7 +7558,7 @@ impl Core {
                 tpsl,
                 ..
             } => format!(
-                "{} {} {} trigger {} (market, limit {}) reduce-only - rests on Hyperliquid",
+                "{} {} {} trigger {} (market, limit {}) reduce-only, rests on Hyperliquid",
                 if *tpsl == Tpsl::Sl {
                     "STOP"
                 } else {
@@ -6690,9 +7687,28 @@ impl Core {
                 self.on_agent_gone(&message.clone(), now);
             }
         }
-        self.panic_cancel_answered(done.req_id, now);
-        self.cancel_answered(done.req_id, &done.result, now);
-        self.placed_answer(done.req_id, &done.result);
+        // Every owner numbers its requests from one: an answer belongs to the owner AND the number.
+        // A bot's orders go out as the person's.
+        let asked = (done.owner, done.req_id);
+        // a bot's own order that the exchange refused is told to the bot (its answer and its journal),
+        // not raised on the desk as a failure of the person's; a bot's exit that fails still is
+        let bots_order = done.owner == Owner::Manual && self.bots.is_order_in_flight(done.req_id);
+        // the log names the bot whose action this was (its order, cancel or exit), not the person
+        let label = match self.bots.bot_of_req(done.req_id) {
+            Some(bot) if done.owner == Owner::Manual => format!("bot#{bot}"),
+            _ => done.owner.label(),
+        };
+        if done.owner == Owner::Manual {
+            self.bot_answer(done.req_id, &done.result);
+        }
+        self.panic_cancel_answered(asked, now);
+        self.cancel_answered(asked, &done.result, now);
+        self.placed_answer(asked, &done.result);
+        self.placed_more_answer(asked, &done.result);
+        // a new closing order of a bot rests now: with it its stops, or its targets, may be more than it holds
+        if done.owner == Owner::Manual {
+            self.bot_oversize_answered();
+        }
         // the exchange's own acknowledgement of an order action: what the desk's maker races with
         if self.exec_mode == ExecMode::Live {
             if let Some(ack_ms) = done.timing.ack_ms {
@@ -6743,13 +7759,21 @@ impl Core {
             ExecResult::Rejected { message, .. } if message.starts_with(ORDER_CHECK) => {}
             _ => self.limiter.on_accepted(now),
         }
+        let short = short_fill(&done);
         let (ok, result_text) = match &done.result {
             ExecResult::Resting { oid } => (true, format!("resting oid {oid}")),
             ExecResult::Filled {
                 total_sz, avg_px, ..
             } => (
                 true,
-                format!("filled {} @ {}", px::wire(*total_sz), px::wire(*avg_px)),
+                match &short {
+                    Some(asked) => format!(
+                        "filled {} of {asked} @ {}",
+                        px::wire(*total_sz),
+                        px::wire(*avg_px)
+                    ),
+                    None => format!("filled {} @ {}", px::wire(*total_sz), px::wire(*avg_px)),
+                },
             ),
             ExecResult::Canceled => (true, "canceled".to_string()),
             ExecResult::Rejected { message, .. } => (false, message.clone()),
@@ -6788,7 +7812,7 @@ impl Core {
         };
         let entry = ExecLogEntry::new(
             now,
-            done.owner.label(),
+            label,
             done.kind,
             done.coin.clone(),
             done.detail.clone(),
@@ -6802,6 +7826,26 @@ impl Core {
         // owner hears of the answer of that one.
         if self.band_resend(&done, now) {
             return;
+        }
+        if done.owner == Owner::Manual {
+            self.rule_close_answered(done.req_id, &done.result);
+            // an entry of a person the exchange took in part: a close that did has its own words
+            if let (Some(asked), ExecResult::Filled { total_sz, .. }) = (&short, &done.result) {
+                if !done.detail.ends_with("reduce-only") {
+                    let side = match done.detail.starts_with("BUY") {
+                        true => "BUY",
+                        false => "SELL",
+                    };
+                    let coin = done.coin.clone();
+                    let name = self.display_name(&coin);
+                    // each size beside its coin: Share mode hides them so
+                    let text = format!(
+                        "{name}: {side} filled in part, {} {name} of {asked} {name}. The rest was cancelled: the book had no more within the price limit, or the free margin was not enough for it",
+                        px::wire(*total_sz)
+                    );
+                    self.alert(AlertLevel::Info, &coin, text);
+                }
+            }
         }
         match done.owner {
             Owner::Chase(id) => {
@@ -6857,6 +7901,9 @@ impl Core {
                     .map(|b| b.on_exec_result(done.req_id, done.result, done.timing, now))
                     .unwrap_or_default();
                 self.run_cmds(Owner::Bracket(id), commands);
+                if done.kind == "trigger" {
+                    self.close_past_refused_stop(id, now);
+                }
                 // A protector waiting for this stop learns what became of its move with the
                 // answer itself, not on a later tick.
                 if self.protect_pending.contains_key(&done.coin) {
@@ -6879,7 +7926,7 @@ impl Core {
                     self.finish_limit_move(done.req_id, &done.result);
                 }
                 self.flatten_close_answered(done.req_id, &done.result, now);
-                self.copy_order_answered(done.req_id, &done.result, now);
+                let sent_again = self.copy_order_answered(done.req_id, &done.result, now);
                 // A protective close that filled only in part: the guard closes the rest when it
                 // fires again, but the user should know the position is still partly open - if it
                 // is (the close may have asked for more than was left).
@@ -6900,7 +7947,12 @@ impl Core {
                             flatten.dust.insert(done.coin.clone());
                             true
                         });
-                    if !matches!(kind, RejectKind::MissingOrder) && !nothing_to_close && !dust {
+                    if !matches!(kind, RejectKind::MissingOrder)
+                        && !nothing_to_close
+                        && !sent_again
+                        && !dust
+                        && !bots_order
+                    {
                         self.alert(
                             AlertLevel::Critical,
                             &done.coin,
@@ -7062,6 +8114,12 @@ impl Core {
         self.poll.touch(hip3::split_coin(&fill.coin).0, now_ms());
         self.incoming_closed_pnl = fill.closed_pnl.map(to_f64).filter(|pnl| pnl.is_finite());
         self.incoming_start_position = fill.start_position;
+        self.incoming_hl = Some(bots_desk::HlIncoming {
+            start_position: fill.start_position.map(to_f64),
+            dir: fill.dir.clone(),
+            hash: fill.hash.clone(),
+            fee_token: fill.fee_token.clone(),
+        });
         let newest = self
             .fill_exchange_ms
             .entry(fill.coin.clone())
@@ -7075,10 +8133,12 @@ impl Core {
             .unwrap_or_default();
         if !base.is_empty() {
             self.spot_fill_ms.insert(fill.coin.clone(), now_ms());
+            self.poll.spot_unseen_ms = Some(now_ms());
         }
         self.route_fill(convert_fill(fill, &base));
         self.incoming_closed_pnl = None;
         self.incoming_start_position = None;
+        self.incoming_hl = None;
     }
 
     fn route_fill(&mut self, fill: Fill) {
@@ -7097,8 +8157,16 @@ impl Core {
         let notional = to_f64(fill.px) * to_f64(fill.sz);
         self.stats.fills += 1;
         self.stats.volume_usd += notional;
-        self.stats.fees_usd += fill.fee.unwrap_or(0.0);
-        self.stats.builder_fees_usd += fill.builder_fee.unwrap_or(0.0);
+        // the exchange's one fee, split once: its builder share is inside it
+        if let Some(fees) = fill
+            .fee
+            .map(|fee| hl_core::cost::Fees::reported(fee, fill.builder_fee))
+        {
+            self.stats.fees_usd += fees.total_usd();
+            self.stats.builder_fees_usd += fees.builder_usd;
+        }
+        // taken by the copier below
+        let start = self.incoming_start_position;
         self.record_fill(&fill);
         self.ext_fill(&fill);
         // (v1.2.2) a copied order is cut to the position after this fill, not to the last snapshot
@@ -7112,6 +8180,7 @@ impl Core {
         // the fill...
         self.paper_stops_see_flat(&fill.coin);
         self.deliver_fill(&fill, now);
+        self.pair_leg_outside(&fill, start, now);
         // ...and so does the size it left (a task's stop shrinks, a stop set on a position follows).
         if self.exec_mode == ExecMode::Paper {
             let coin = fill.coin.clone();
@@ -7251,6 +8320,15 @@ impl Core {
     /// or a Passive TWAP that is still working stops (a ladder's stop lies beyond its last level,
     /// so nothing of it is left to fill).
     fn stop_task_after_stop_loss(&mut self, engine_id: u32, coin: &str, now: u64) {
+        self.stop_task_of(
+            engine_id,
+            coin,
+            "its exchange stop-loss fired: the task stops",
+            now,
+        );
+    }
+
+    fn stop_task_of(&mut self, engine_id: u32, coin: &str, why: &str, now: u64) {
         if self.stop_entry_after_stop_loss(engine_id, now) {
             return;
         }
@@ -7284,7 +8362,7 @@ impl Core {
             owner.label(),
             "stop",
             coin,
-            "its exchange stop-loss fired: the task stops".into(),
+            why.into(),
             "stopped".into(),
             true,
             Timing::default(),
@@ -7611,8 +8689,8 @@ impl Core {
     /// moment and then the account is read over REST. A cancel refused because the order is gone
     /// ("never placed, already canceled, or filled") while the desk still lists it means the desk
     /// missed a fill or a cancel: that read comes at once.
-    fn cancel_answered(&mut self, req_id: u64, result: &ExecResult, now: u64) {
-        let Some(oids) = self.cancel_oids.remove(&req_id) else {
+    fn cancel_answered(&mut self, asked: (Owner, u64), result: &ExecResult, now: u64) {
+        let Some(oids) = self.cancel_oids.remove(&asked) else {
             return;
         };
         // The exchange took these orders off the book: it holds nothing for them any more,
@@ -7718,14 +8796,73 @@ impl Core {
         let requested_ms = now_ms();
         let expected = self.engines_resting();
         let since = self.fills_request_start();
-        let (dexs, scope) = self.resync_scope(full, requested_ms);
+        let (mut dexs, scope) = self.resync_scope(full, requested_ms);
+        // the dexes this desk has something on are read first and in the room of its orders and fills; the others (20
+        // each) there as well when everything must be known (the start, a reconnect), else with every other read
+        let mut held = self.hot_dexs(requested_ms);
+        for (owner, _) in &expected {
+            let coins = self.owner_coins(*owner).into_iter();
+            held.extend(coins.map(|coin| hip3::split_coin(&coin).0.to_string()));
+        }
+        dexs.sort_by_key(|dex| !held.contains(dex));
+        // the first look of the session: what is read is not kept waiting for what has no room in this minute, and what was
+        // read already is not read again for it
+        let gap = self.gap_started_ms.is_some();
+        let first = !self.poll.every_dex_read() && !gap;
+        let asked = dexs.len();
+        if first && (full || std::mem::take(&mut self.poll.unread_only)) {
+            dexs.retain(|dex| !self.poll.orders_read_on(dex));
+        }
+        let mut part = dexs.len() < asked;
         let (client, tx) = (self.client.clone(), self.tx.clone());
         tokio::spawn(async move {
+            use hl_core::client::ip_weight::{cap, LOOK_SHARE_PCT, READ_SHARE_PCT};
+            // what the first look has read is not kept waiting for the rest of it: it is owed (`first_orders_read`)
+            let too_long = |weight: u32, share: u32| {
+                let wait = client.read_room(weight, cap() * share / 100);
+                wait.unwrap_or(0) > v120::START_ORDERS_WAIT_MS
+            };
             let mut orders = Some(Vec::new());
+            let (mut read_dexs, mut told) = (HashSet::new(), false);
             for dex in dexs {
+                let known = held.contains(&dex);
+                let look = (first || gap) && known;
+                // (after a start the fills come over the stream, and the page of them can wait; later a dex leaves room for it)
+                let (weight, share) = match (look, first) {
+                    (true, _) => (20, LOOK_SHARE_PCT),
+                    (false, true) => (20, READ_SHARE_PCT),
+                    (false, false) => (40, READ_SHARE_PCT),
+                };
+                let more = first && !read_dexs.is_empty();
+                if more && too_long(weight, share) {
+                    part = true;
+                    break;
+                }
+                if gap && !told && !read_dexs.is_empty() && too_long(weight, share) {
+                    // only the whole answer covers the gap; the dexes the desk trades on are shown before it
+                    told = true;
+                    let _ = tx.send(CoreMsg::ResyncPart(ResyncSnapshot {
+                        reason,
+                        requested_ms,
+                        expected: expected.clone(),
+                        orders: orders.clone(),
+                        fills: None,
+                        dexs: Some(read_dexs.clone()),
+                    }));
+                }
                 let request =
-                    json!({ "type": "frontendOpenOrders", "user": user.to_hex(), "dex": dex });
-                match client.info::<Value>(request).await {
+                    json!({ "type": "frontendOpenOrders", "user": user.to_hex(), "dex": &dex });
+                let read = async {
+                    if look {
+                        client.info_look::<Value>(request).await
+                    } else if full || known {
+                        client.info_money::<Value>(request).await
+                    } else {
+                        client.info::<Value>(request).await
+                    }
+                };
+                let read = v120::in_time(more, read).await;
+                match read {
                     Ok(raw) => {
                         if let Some(list) = orders.as_mut() {
                             list.extend(
@@ -7736,15 +8873,26 @@ impl Core {
                                     .map(order_view_from_wire),
                             );
                         }
+                        read_dexs.insert(dex);
                     }
+                    // one dex without an answer is owed, and takes nothing from what the others said
+                    Err(_) if first => part = true,
                     Err(_) => orders = None,
                 }
             }
+            if first && read_dexs.is_empty() {
+                orders = None;
+            }
             // One answer holds at most 2,000 fills: a busy stretch takes several pages.
             let mut pages = FillPages::new(since);
+            // (those since a start are few and come over the stream: they are read when the minute has room to spare)
+            if first && too_long(60, READ_SHARE_PCT) {
+                pages.fail();
+            }
             while let Some(start) = pages.next_start() {
                 let request = json!({ "type": "userFillsByTime", "user": user.to_hex(), "startTime": start, "aggregateByTime": false });
-                match client.info::<Vec<UserFill>>(request).await {
+                let page = client.info_money::<Vec<UserFill>>(request);
+                match v120::in_time(first, page).await {
                     Ok(page) => pages.take(page),
                     Err(_) => pages.fail(),
                 }
@@ -7756,7 +8904,7 @@ impl Core {
                 expected,
                 orders,
                 fills,
-                dexs: scope,
+                dexs: if part { Some(read_dexs) } else { scope },
             }));
         });
     }
@@ -7766,10 +8914,39 @@ impl Core {
         self.seen_tids.contains(&tid) || self.fill_window.contains(tid)
     }
 
+    /// Whether a fill the exchange lists was made before this session. This machine's clock against the exchange's
+    /// time of the fill does not say it alone, the clock may be behind or ahead: a fill of an earlier order of a bot is
+    /// told by what was read of the time KERF was closed ([`Core::bot_past_has`]), and an order of this session by the
+    /// tag in its id, give or take the clock (one session in 256 draws the same tag). The start of the session is
+    /// taken by the exchange's clock once the difference is measured ([`Core::session_start_there`]).
+    fn fill_is_history(&mut self, fill: &UserFill) -> bool {
+        const CLOCK_OFF_MS: u64 = 10_000;
+        let cloid = fill.cloid.as_deref().and_then(Cloid::from_hex);
+        if let Some(cloid) = &cloid {
+            if let Some(had) = self.bot_past_has(cloid, fill) {
+                return had;
+            }
+        }
+        let ours = cloid.is_some_and(|c| {
+            hl_engines::cloid_session(&c) == Some(hl_engines::current_cloid_session())
+        });
+        let slack = if ours { CLOCK_OFF_MS } else { 0 };
+        fill.time < self.session_start_there().saturating_sub(slack)
+    }
+
+    /// When this session started, by the exchange's clock: the times of fills are the exchange's. With this machine's
+    /// clock a minute ahead, the fills of the session's first minute are earlier than its start by this clock: read
+    /// as history they were never applied when they came in a snapshot after a break, and a read of the fills that
+    /// starts at the session's start did not ask for them. With the clock behind, the fills of the minute before the
+    /// session were read as made in it. (Until the difference is measured, a moment after the start, this clock.)
+    fn session_start_there(&self) -> u64 {
+        self.exchange_clock(self.started_ms)
+    }
+
     /// Where the next re-sync's fills start: the overlap before the cursor (the session start until
     /// a complete answer arrived), not before what the window still covers, never past the cursor.
     fn fills_request_start(&self) -> u64 {
-        let cursor = self.fills_cursor_ms.max(self.started_ms);
+        let cursor = self.fills_cursor_ms.max(self.session_start_there());
         cursor
             .saturating_sub(FILLS_OVERLAP_MS)
             .max(self.fill_window.floor_ms)
@@ -7781,7 +8958,7 @@ impl Core {
         self.fills_cursor_ms = self.fills_cursor_ms.max(newest);
         let floor = self
             .fills_cursor_ms
-            .max(self.started_ms)
+            .max(self.session_start_there())
             .saturating_sub(FILLS_OVERLAP_MS);
         self.fill_window.raise_floor(floor);
     }
@@ -7794,19 +8971,27 @@ impl Core {
         let complete = snapshot.orders.is_some() && snapshot.fills.is_some();
         // only the orders of every dex cover a gap of the stream
         let whole = complete && snapshot.dexs.is_none();
+        // the first whole look, after one at some of the dexes: a reconnect's, say
+        let rest = snapshot.dexs.is_none() && self.poll.some_dexs_read();
+        self.first_fills_read(snapshot.fills.is_some(), snapshot.orders.is_some());
         if snapshot.orders.is_some() && snapshot.dexs.is_none() {
             self.poll.orders_read_whole(snapshot.requested_ms);
+            self.first_orders_paid();
         }
         if snapshot.orders.is_some() && self.startup_orders_ms == 0 {
             self.startup_orders_ms = snapshot.requested_ms.max(1);
         }
-        let (mut recovered, mut gone, mut orphans, mut leftovers) = (0, 0, 0, 0);
+        let answered = match (&snapshot.orders, &snapshot.dexs) {
+            (None, _) => Some(HashSet::new()),
+            (Some(_), read) => read.clone(),
+        };
+        let (mut recovered, mut orphans, mut leftovers) = (0, 0, 0);
         if let Some(mut fills) = snapshot.fills {
             // Oldest first; two pages repeat the fills of the millisecond they meet at.
             fills.sort_by_key(|f| f.time);
             let newest = fills.iter().map(|f| f.time).max();
             for fill in fills {
-                if live && fill.time >= self.started_ms && !self.fill_seen(fill.tid) {
+                if live && !self.fill_seen(fill.tid) && !self.fill_is_history(&fill) {
                     recovered += 1;
                     self.route_user_fill(fill);
                 }
@@ -7814,6 +8999,7 @@ impl Core {
             if let Some(newest) = newest.filter(|_| live) {
                 self.advance_fills_cursor(newest);
             }
+            self.bot_fills_read(snapshot.requested_ms);
             // REST fills are complete up to the moment they were asked for.
             if snapshot.requested_ms > self.fills_watermark_ms {
                 self.fills_watermark_ms = snapshot.requested_ms;
@@ -7829,22 +9015,20 @@ impl Core {
             }
         }
         if let Some(orders) = snapshot.orders {
-            // An order the stream saw closed after the request is gone, whatever the answer says.
-            let closed = &self.closed_oids;
+            // An order the stream saw closed is gone, whatever the answer says (`listed_but_closed`).
             let orders: Vec<OrderView> = orders
                 .into_iter()
-                .filter(|o| {
-                    closed
-                        .get(&o.oid)
-                        .is_none_or(|at| *at < snapshot.requested_ms)
-                })
+                .filter(|o| !self.listed_but_closed(o.oid, snapshot.requested_ms))
                 .collect();
-            // The book as the exchange sees it, plus anything placed after the request.
+            // The book as the exchange sees it, plus anything this desk learned of just before the
+            // request or after it (by one clock, the desk's own).
             let recent: Vec<OrderView> = self
                 .live_orders
                 .values()
                 .filter(|o| {
-                    o.t_ms + 2_000 >= snapshot.requested_ms
+                    self.rested_ms
+                        .get(&o.oid)
+                        .is_some_and(|at| at + 2_000 >= snapshot.requested_ms)
                         && !orders.iter().any(|x| x.oid == o.oid)
                 })
                 .cloned()
@@ -7859,62 +9043,58 @@ impl Core {
                     .collect(),
                 None => Vec::new(),
             };
+            // An order that came to rest just before the read may be missing from it, the node that
+            // answers had not caught up: it stays in the book, and nobody is asked about it.
+            let open: HashSet<Cloid> = orders
+                .iter()
+                .chain(&recent)
+                .filter_map(|o| o.cloid)
+                .collect();
+            // An order an engine has resting that the answer does not name: one read is no word that
+            // it is gone. The exchange is asked what became of it (`core_order_fate.rs`), and until it
+            // says that the order is over the order rests, for the engine and on the page. (An engine
+            // on a dex this re-sync did not read: nothing is known of its order.)
+            let resting: HashSet<(Owner, Cloid)> = self.engines_resting().into_iter().collect();
+            let missing: Vec<(Owner, Cloid)> = snapshot
+                .expected
+                .into_iter()
+                .filter(|(_, cloid)| !open.contains(cloid))
+                .filter(|(owner, _)| {
+                    snapshot
+                        .dexs
+                        .as_ref()
+                        .is_none_or(|read| self.owner_on(*owner, read))
+                })
+                .filter(|asked| resting.contains(asked))
+                .collect();
+            for (owner, cloid) in &missing {
+                self.order_missing(*owner, *cloid);
+            }
+            let asked: HashSet<Cloid> = missing.iter().map(|(_, cloid)| *cloid).collect();
+            let waiting: Vec<OrderView> = self
+                .live_orders
+                .values()
+                .filter(|o| o.cloid.is_some_and(|c| asked.contains(&c)))
+                .cloned()
+                .collect();
+            let before = std::mem::take(&mut self.live_orders);
             self.live_orders = orders.iter().map(|o| (o.oid, o.clone())).collect();
-            for order in recent.into_iter().chain(unread) {
+            for order in recent.into_iter().chain(unread).chain(waiting) {
                 self.live_orders.insert(order.oid, order);
             }
-            let open: HashSet<Cloid> = orders.iter().filter_map(|o| o.cloid).collect();
-            // Orders our engines thought were resting and the exchange no longer has.
-            for (owner, cloid) in snapshot.expected {
-                if open.contains(&cloid) {
-                    continue;
-                }
-                // an engine on a dex this re-sync did not read: nothing is known of its order
-                if snapshot
-                    .dexs
-                    .as_ref()
-                    .is_some_and(|read| !self.owner_on(owner, read))
+            // The same for an order no engine has resting (a person's, a bot's): it is asked about
+            // by its id, and stays in the list until the exchange says that it is over.
+            for (oid, order) in before {
+                if let std::collections::btree_map::Entry::Vacant(place) =
+                    self.live_orders.entry(oid)
                 {
-                    continue;
+                    place.insert(order);
+                    self.order_strayed(oid, now);
                 }
-                let still = self
-                    .engines_resting()
-                    .iter()
-                    .any(|(o, c)| *o == owner && *c == cloid);
-                if !still {
-                    continue;
-                }
-                gone += 1;
-                let commands = match owner {
-                    Owner::Chase(id) => self
-                        .chases
-                        .get_mut(&id)
-                        .map(|c| c.on_order_gone(cloid, now)),
-                    Owner::Pair(id) => self.pairs.get_mut(&id).map(|p| p.on_order_gone(cloid, now)),
-                    Owner::Ladder(id) => self
-                        .ladders
-                        .get_mut(&id)
-                        .map(|l| l.on_order_gone(cloid, now)),
-                    Owner::Bracket(id) => self
-                        .brackets
-                        .get_mut(&id)
-                        .map(|b| b.on_order_gone(cloid, now)),
-                    Owner::Router(_) | Owner::Twap(_) => {
-                        self.task_mut(owner).map(|t| t.on_order_gone(cloid, now))
-                    }
-                    Owner::Entry(id) => {
-                        self.entry_order_gone(id, cloid, now);
-                        None
-                    }
-                    Owner::Iceberg(id) => {
-                        self.iceberg_gone(id, cloid, now);
-                        None
-                    }
-                    _ => None,
-                }
-                .unwrap_or_default();
-                self.run_cmds(owner, commands);
             }
+            let live_orders = &self.live_orders;
+            self.rested_ms
+                .retain(|oid, _| live_orders.contains_key(oid));
             // Orders of ours that no engine owns: orphans of this session (e.g. one that landed
             // although its answer was lost) and leftovers of an earlier one. Exchange stops of an
             // earlier session are protective: never canceled here, adopted below when they protect
@@ -7928,7 +9108,8 @@ impl Core {
                 let Some((engine_id, _, _)) = parse_cloid(&cloid) else {
                     continue;
                 };
-                if engine_id == 0 || order.t_ms + 1_500 > snapshot.requested_ms {
+                let requested = self.exchange_clock(snapshot.requested_ms);
+                if engine_id == 0 || order.t_ms + 1_500 > requested {
                     continue; // manual orders are the user's; very new ones may still be acknowledged
                 }
                 let is_trigger = order.trigger_px.is_some();
@@ -7984,15 +9165,17 @@ impl Core {
             self.adopt_earlier_stops(now);
         }
         // Re-syncs run one at a time: every later answer was requested after this one, so an order
-        // closed before this request needs no remembering any more.
+        // closed longer before this request than a node may lag needs no remembering any more.
         self.closed_oids
-            .retain(|_, at| *at >= snapshot.requested_ms);
-        if recovered + gone + orphans + leftovers > 0 {
+            .retain(|_, at| at.saturating_add(READ_LAGS_MS) >= snapshot.requested_ms);
+        let closed = &self.closed_oids;
+        self.went_on.retain(|oid| closed.contains_key(oid));
+        if recovered + orphans + leftovers > 0 {
             self.alert(
                 AlertLevel::Info,
                 "",
                 format!(
-                    "re-sync ({}): {recovered} missed fill(s) applied, {gone} order(s) no longer on the book, {orphans} orphan(s) and {leftovers} leftover order(s) canceled",
+                    "re-sync ({}): {recovered} missed fill(s) applied, {orphans} orphan(s) and {leftovers} leftover order(s) canceled",
                     snapshot.reason
                 ),
             );
@@ -8011,10 +9194,102 @@ impl Core {
             self.gap_started_ms = None;
             self.refresh_stale(now);
         }
+        if let Some(read) = answered {
+            self.first_orders_read(&read, snapshot.requested_ms);
+        } else if rest {
+            self.startup_check_of_the_rest();
+        }
         if let Some(reason) = self.resync_wanted.take() {
             let full = std::mem::take(&mut self.poll.resync_wanted_full);
             self.resync(reason, full);
         }
+    }
+
+    /// An order of an engine is not on the book any more, in the exchange's words. Nothing for an
+    /// engine that knows it already.
+    fn engine_order_gone(&mut self, owner: Owner, cloid: Cloid, now: u64) {
+        if !self.engines_resting().contains(&(owner, cloid)) {
+            return;
+        }
+        let commands = match owner {
+            Owner::Chase(id) => self
+                .chases
+                .get_mut(&id)
+                .map(|c| c.on_order_gone(cloid, now)),
+            Owner::Pair(id) => self.pairs.get_mut(&id).map(|p| p.on_order_gone(cloid, now)),
+            Owner::Ladder(id) => self
+                .ladders
+                .get_mut(&id)
+                .map(|l| l.on_order_gone(cloid, now)),
+            Owner::Bracket(id) => self
+                .brackets
+                .get_mut(&id)
+                .map(|b| b.on_order_gone(cloid, now)),
+            Owner::Router(_) | Owner::Twap(_) => {
+                self.task_mut(owner).map(|t| t.on_order_gone(cloid, now))
+            }
+            Owner::Entry(id) => {
+                self.entry_order_gone(id, cloid, now);
+                None
+            }
+            Owner::Iceberg(id) => {
+                self.iceberg_gone(id, cloid, now);
+                None
+            }
+            _ => None,
+        }
+        .unwrap_or_default();
+        self.run_cmds(owner, commands);
+        self.drain_notes();
+    }
+
+    /// Is the reading of the exchange's clock still on its way? It comes a moment after the start. What is told
+    /// apart by that clock (a funding payment of this session from one before it) waits for it, ten seconds at most.
+    fn clock_awaited(&self, now: u64) -> bool {
+        const CLOCK_WAIT_MS: u64 = 10_000;
+        let asked = self.clock_asked_ms;
+        self.clock_skew_ms.is_none()
+            && asked.is_some_and(|at| now.saturating_sub(at) < CLOCK_WAIT_MS)
+    }
+
+    /// A moment of this machine's clock by the exchange's (as measured at the start).
+    fn exchange_clock(&self, ms: u64) -> u64 {
+        ms.saturating_add_signed(-self.clock_skew_ms.unwrap_or(0))
+    }
+
+    /// `ApiRequest::MarketResult`. The fills are counted as they come, so nothing is compared with a clock; a funding
+    /// payment carries the exchange's time, and `since_ms` is moved to that clock.
+    fn market_result(&self, coin: &str, since_ms: u64) -> Value {
+        let settled = self.market_results.get(coin).copied().unwrap_or_default();
+        let since = self.exchange_clock(since_ms);
+        let funding: f64 = self
+            .funding
+            .session
+            .iter()
+            .filter(|paid| paid.coin == coin && paid.t_ms >= since)
+            .map(|paid| paid.usdc)
+            .sum();
+        json!({
+            "coin": coin,
+            "closed_usd": settled.closed_usd,
+            "fees_usd": settled.fees_usd,
+            "fills": settled.fills,
+            "funding_usd": funding,
+        })
+    }
+
+    /// An order of the account rests, as an answer of the exchange says.
+    fn order_rests(&mut self, oid: u64, mut order: OrderView, now: u64) {
+        if self.closed_oids.contains_key(&oid) {
+            return;
+        }
+        self.rested_ms.entry(oid).or_insert(now);
+        order.oid = oid;
+        if self.live_orders.contains_key(&oid) {
+            return;
+        }
+        self.live_orders.insert(oid, order);
+        self.state_dirty = true;
     }
 
     fn set_engines_paused(&mut self, coin: &str, paused: bool) {
@@ -8028,7 +9303,7 @@ impl Core {
             .collect();
         for id in ids {
             // what PAUSE BOTS holds stays held when the market's data comes back
-            let hold = paused || self.ext_book.holds(id);
+            let hold = paused || self.ext_book.holds(id) || self.bots.works.held(id);
             let commands = self
                 .chases
                 .get_mut(&id)
@@ -8055,7 +9330,8 @@ impl Core {
             self.run_cmds(Owner::Pair(id), commands);
         }
         // A routed task pauses that venue only; its other venues take over.
-        let bots_held = self.ext_book.held_ids();
+        let mut bots_held = self.ext_book.held_ids();
+        bots_held.extend(self.twaps.keys().filter(|id| self.bots.works.held(**id)));
         self.drive_tasks(Some(coin), |task| {
             let hold = paused || task.venues().iter().any(|(id, _)| bots_held.contains(id));
             task.set_paused(coin, hold, now)
@@ -8079,7 +9355,7 @@ impl Core {
 
     /// Remembers an order the order stream saw closed, for the re-sync answers still in flight.
     /// Live: a limit order on its way to the book, kept until its answer (`placed_answer`).
-    fn note_placing(&mut self, cmd: &ExecCmd) {
+    fn note_placing(&mut self, owner: Owner, cmd: &ExecCmd) {
         let ExecCmd::Place {
             req_id,
             coin,
@@ -8103,7 +9379,7 @@ impl Core {
         }
         let hex = cloid.to_hex();
         self.placing.insert(
-            *req_id,
+            (owner, *req_id),
             OrderView {
                 oid: 0,
                 is_buy: *is_buy,
@@ -8123,9 +9399,9 @@ impl Core {
 
     /// The exchange's answer to an order of `note_placing`: one that rests is an open order of the
     /// account from now on, unless the order stream already said it is gone.
-    fn placed_answer(&mut self, req_id: u64, result: &ExecResult) {
-        let caught = self.cancel_on_rest.remove(&req_id);
-        let Some(mut view) = self.placing.remove(&req_id) else {
+    fn placed_answer(&mut self, asked: (Owner, u64), result: &ExecResult) {
+        let caught = self.cancel_on_rest.remove(&asked);
+        let Some(view) = self.placing.remove(&asked) else {
             return;
         };
         let ExecResult::Resting { oid } = result else {
@@ -8160,14 +9436,132 @@ impl Core {
                 );
             }
         }
-        if !self.live_orders.contains_key(oid) {
-            view.oid = *oid;
-            self.live_orders.insert(*oid, view);
-            self.state_dirty = true;
+        self.order_rests(*oid, view, now_ms());
+    }
+
+    /// The orders of a request that is no single limit order (a move, a batch, a trigger, an entry
+    /// with its stop and target), as they will rest.
+    fn note_placing_more(&mut self, owner: Owner, cmd: &ExecCmd) {
+        if self.exec_mode != ExecMode::Live {
+            return;
+        }
+        let view = |coin: &str,
+                    is_buy: bool,
+                    px: Decimal,
+                    sz: Decimal,
+                    reduce_only: bool,
+                    cloid: Cloid| OrderView {
+            oid: 0,
+            is_buy,
+            px: px::wire(px),
+            sz: px::wire(sz),
+            orig_sz: px::wire(sz),
+            owner: owner_of_cloid(Some(&cloid.to_hex())),
+            reduce_only,
+            t_ms: now_ms(),
+            trigger_px: None,
+            tpsl: None,
+            cloid: Some(cloid),
+            coin: coin.to_string(),
+        };
+        let (moved, orders) = match cmd {
+            ExecCmd::Modify {
+                coin,
+                oid,
+                is_buy,
+                px,
+                sz,
+                reduce_only,
+                cloid,
+                ..
+            } => (
+                Some(*oid),
+                vec![view(coin, *is_buy, *px, *sz, *reduce_only, *cloid)],
+            ),
+            ExecCmd::PlaceBatch { coin, orders, .. } => (
+                None,
+                orders
+                    .iter()
+                    .map(|o| view(coin, o.is_buy, o.px, o.sz, o.reduce_only, o.cloid))
+                    .collect(),
+            ),
+            ExecCmd::PlaceTrigger {
+                coin,
+                is_buy,
+                trigger_px,
+                limit_px,
+                sz,
+                tpsl,
+                reduce_only,
+                cloid,
+                ..
+            } => {
+                let mut order = view(coin, *is_buy, *limit_px, *sz, *reduce_only, *cloid);
+                order.trigger_px = Some(px::wire(*trigger_px));
+                order.tpsl = Some(if *tpsl == Tpsl::Sl { "sl" } else { "tp" }.to_string());
+                (None, vec![order])
+            }
+            ExecCmd::ModifyTrigger {
+                coin,
+                oid,
+                is_buy,
+                trigger_px,
+                limit_px,
+                sz,
+                tpsl,
+                reduce_only,
+                cloid,
+                ..
+            } => {
+                let mut order = view(coin, *is_buy, *limit_px, *sz, *reduce_only, *cloid);
+                order.trigger_px = Some(px::wire(*trigger_px));
+                order.tpsl = Some(if *tpsl == Tpsl::Sl { "sl" } else { "tp" }.to_string());
+                (Some(*oid), vec![order])
+            }
+            _ => return,
+        };
+        if self.placing_more.len() >= MAX_PLACING {
+            self.placing_more.clear();
+        }
+        self.placing_more
+            .insert((owner, cmd.req_id()), (moved, orders));
+    }
+
+    /// The answer to a request of `note_placing_more`: its orders that rest are open orders of the
+    /// account from now on, and the one that was moved is not.
+    fn placed_more_answer(&mut self, asked: (Owner, u64), result: &ExecResult) {
+        let Some((moved, orders)) = self.placing_more.remove(&asked) else {
+            return;
+        };
+        let now = now_ms();
+        let each = match result {
+            ExecResult::Batch(each) => each.as_slice(),
+            one => std::slice::from_ref(one),
+        };
+        for (order, answer) in orders.into_iter().zip(each) {
+            let ExecResult::Resting { oid } = answer else {
+                continue;
+            };
+            if let Some(old) = moved.filter(|old| old != oid) {
+                self.live_orders.remove(&old);
+                self.remember_closed(old, now);
+            }
+            self.order_rests(*oid, order, now);
         }
     }
 
+    /// Does a read of the open orders asked for at `asked_ms` name an order this desk saw closed? One closed after
+    /// the request, or up to [`READ_LAGS_MS`] before it: the node that answers may be behind the order stream, and
+    /// an order closed a moment before the request came back among the open ones until the next read - on the
+    /// page, in a bot's limits, and as an orphan to cancel (D.6). An order id is not used twice, so a closed one
+    /// that is listed is never news; only a trigger that fired goes on under its id, and for it the request alone
+    /// counts.
+    pub(super) fn listed_but_closed(&self, oid: u64, asked_ms: u64) -> bool {
+        listed_but_closed(&self.closed_oids, &self.went_on, oid, asked_ms)
+    }
+
     fn remember_closed(&mut self, oid: u64, now: u64) {
+        self.went_on.remove(&oid);
         self.closed_oids
             .retain(|_, at| now.saturating_sub(*at) < CLOSED_OIDS_KEEP_MS);
         while self.closed_oids.len() >= MAX_CLOSED_OIDS {
@@ -8191,7 +9585,9 @@ impl Core {
             return;
         }
         let now = now_ms();
+        self.paper_margin_said();
         for last in finals {
+            self.bot_paper_word(&last);
             // a stop-entry fired: not final, it goes on as a market order
             if last.status == "triggered" {
                 self.entry_trigger_fired(&last.cloid, now);
@@ -8237,6 +9633,11 @@ impl Core {
                 self.task_mut(owner)
                     .map(|t| t.on_order_final(&cloid, filled, now))
                     .unwrap_or_default(),
+            )
+        } else if let Some(reverse) = self.reverses.get_mut(&engine_id) {
+            (
+                Owner::Reverse(engine_id),
+                reverse.on_order_final(&cloid, filled, now),
             )
         } else if self.iceberg_final(engine_id, &cloid, filled, now) {
             return;
@@ -8481,6 +9882,15 @@ impl Core {
         ))
     }
 
+    /// How many actions the rate guard may hold when this one asks for a place: the bots take half of them at most.
+    fn held_room(&self, req_id: u64) -> usize {
+        if self.bots.waits_for(req_id) {
+            MAX_DEFERRED / 2
+        } else {
+            MAX_DEFERRED
+        }
+    }
+
     fn send_deferred(&mut self, now: u64) {
         if !self.deferred.iter().any(|d| d.due_ms <= now) {
             return;
@@ -8490,8 +9900,12 @@ impl Core {
                 .into_iter()
                 .partition(|d| d.due_ms <= now);
         self.deferred = waiting;
+        // the person's and the desk's own go out first, what a bot asked for after them
+        let (own, of_bots): (VecDeque<Deferred>, VecDeque<Deferred>) = due
+            .into_iter()
+            .partition(|d| !self.bots.waits_for(d.cmd.req_id()));
         self.resending_held = true;
-        for item in due {
+        for item in own.into_iter().chain(of_bots) {
             if let Some(cmd) = self.refresh_deferred(item.owner, item.cmd) {
                 self.exec(item.owner, cmd);
             }
@@ -8578,9 +9992,24 @@ impl Core {
         else {
             return Some(cmd);
         };
+        // a bot's IOC goes at the bot's own price and size, or the bot is told otherwise: the desk
+        // does not choose another price for it, and the account's position is not the bot's
+        if self.bot_owner(&cloid).is_some() {
+            return Some(ExecCmd::Place {
+                req_id,
+                coin,
+                asset,
+                is_buy,
+                px: limit,
+                sz,
+                tif: Tif::Ioc,
+                reduce_only,
+                cloid,
+            });
+        }
         let mut sz = sz;
         if reduce_only {
-            let position = self.position_of(&coin);
+            let position = self.held_now(&coin);
             if !((position > Decimal::ZERO && !is_buy) || (position < Decimal::ZERO && is_buy)) {
                 let detail = format!(
                     "{} {} reduce-only, held by the rate guard",
@@ -8624,6 +10053,13 @@ impl Core {
                 .and_then(|p| Decimal::from_str(&p.szi).ok())
                 .unwrap_or(Decimal::ZERO),
         }
+    }
+
+    /// The signed position a close works with. LIVE, the read of the account comes seconds after a fill, and the fill
+    /// itself says where it left the position: a close of 100 % pressed five seconds after an entry sold the size of
+    /// the position before it (25.12: 0.0075 of 0.0088). It is the read's as soon as a read taken after the fill is in.
+    pub(super) fn held_now(&self, coin: &str) -> Decimal {
+        self.copy_view(coin).0
     }
 
     fn sync_guard_positions(&mut self) {
@@ -8862,8 +10298,9 @@ impl Core {
         tokio::spawn(async move {
             let mut out = Vec::new();
             for dex in dexs {
+                // a copy of the last few seconds (the start's discovery) is as fresh as this once-a-minute read needs
                 let Ok(raw) = client
-                    .info::<Value>(json!({ "type": "metaAndAssetCtxs", "dex": dex }))
+                    .info_kept::<Value>(json!({ "type": "metaAndAssetCtxs", "dex": dex }), 5_000)
                     .await
                 else {
                     continue;
@@ -8899,8 +10336,9 @@ impl Core {
         tokio::spawn(async move {
             let mut markets = Vec::new();
             for (name, index) in dexs {
+                // the lists of markets read within half a minute (the start's discovery) are not read again
                 let Ok(raw) = client
-                    .info::<Value>(json!({ "type": "metaAndAssetCtxs", "dex": name }))
+                    .info_kept::<Value>(json!({ "type": "metaAndAssetCtxs", "dex": name }), 30_000)
                     .await
                 else {
                     continue;
@@ -9033,6 +10471,7 @@ impl Core {
             // of them besides the per-market stream (the `pac` stream has none).
             if let Some(ctx) = market.ctx {
                 known.ctx = Some(ctx);
+                note_mark(&mut self.mark_ms, &market.coin, now_ms());
                 self.ctx_extras_ms.insert(market.coin.clone(), now_ms());
                 self.radar.on_ctx(&market.coin, &ctx, false, now_ms());
             }
@@ -9136,11 +10575,25 @@ impl Core {
     /// The same on the dexes this desk has something on ([`Core::hot_dexs`]). The others keep what
     /// was last read of them and are read again when their turn comes (every 30 s).
     pub(super) fn refresh_account_hot(&mut self) {
+        if self.account_read_urgent() && self.urgent_read_flying(now_ms()) {
+            return;
+        }
         self.read_account(false);
     }
 
+    /// In a crowded minute one read of the account is on its way at a time, and one a second goes: every fill asks for
+    /// one, and those of a busy second would use up the room they have to themselves.
+    pub(super) fn account_read_spared(&self, now: u64) -> bool {
+        self.exec_mode == ExecMode::Live
+            && self.account_asked.is_some_and(|(seq, at)| {
+                let flying = self.account_answered < seq && now < at + ACCOUNT_LOST_MS;
+                flying || now < at + SECOND_MS
+            })
+            && self.live_minute_crowded(now)
+    }
+
     /// Reads the account: the positions and margin of each dex (`clearinghouseState`, weight 2 a
-    /// dex), the spot wallet (2) and - once a minute - the address budget (`userRateLimit`, 20).
+    /// dex) and the spot wallet (2); once a minute the address budget is asked for beside it.
     /// Read whole every 5 s, as up to v1.1.4, that was 44 of weight a time on mainnet's eleven
     /// dexes: 528 of the IP address's 1200 a minute before the desk had done anything.
     fn read_account(&mut self, full: bool) {
@@ -9151,9 +10604,18 @@ impl Core {
         let requested_ms = now_ms();
         self.account_seq += 1;
         let seq = self.account_seq;
-        let (dexs, cold, full) = self.account_scope(full, requested_ms);
-        let rate_asked = self.rate_read_due(requested_ms);
+        let (dexs, cold, full, with_spot) = self.account_scope(full, requested_ms);
+        if !self.account_read_urgent() && self.rate_read_due(requested_ms) {
+            self.read_address_budget(user, requested_ms);
+        }
         let mode = self.account_mode;
+        // FLATTEN ALL works on these positions until it ends, not only while its cancels are
+        // looked after, and a stop the exchange took off waits for them: they do not wait at the
+        // door. The address budget is not theirs to wait for.
+        let urgent = self.account_read_urgent();
+        self.flat.urgent_read = urgent.then_some((seq, requested_ms));
+        self.account_asked = Some((seq, requested_ms));
+        let live = self.exec_mode == ExecMode::Live;
         let (client, tx) = (self.client.clone(), self.tx.clone());
         tokio::spawn(async move {
             let user = user.to_hex();
@@ -9162,7 +10624,7 @@ impl Core {
                 seq,
                 requested_ms,
                 full,
-                rate_asked,
+                rate_asked: false,
                 states: Vec::new(),
                 positions: Vec::new(),
                 read_dexs: Vec::new(),
@@ -9180,15 +10642,22 @@ impl Core {
             // sweep) worked on the account from before the fill for that long.
             let ask = |body: Value| {
                 let client = client.clone();
-                tokio::spawn(async move { client.info::<Value>(body).await })
+                tokio::spawn(async move {
+                    if urgent {
+                        client.info_urgent::<Value>(body).await
+                    } else if live {
+                        client.info_position::<Value>(body).await
+                    } else {
+                        client.info::<Value>(body).await
+                    }
+                })
             };
             let dex_calls: Vec<_> = dexs
                 .iter()
                 .map(|dex| ask(json!({ "type": "clearinghouseState", "user": user, "dex": dex })))
                 .collect();
-            let rate_call =
-                rate_asked.then(|| ask(json!({ "type": "userRateLimit", "user": user })));
-            let spot_call = ask(json!({ "type": "spotClearinghouseState", "user": user }));
+            let spot_call =
+                with_spot.then(|| ask(json!({ "type": "spotClearinghouseState", "user": user })));
             let mut states: Vec<(String, Value)> = Vec::new();
             let mut cum_funding = Vec::new();
             for (dex, call) in dexs.into_iter().zip(dex_calls) {
@@ -9230,6 +10699,7 @@ impl Core {
                         notional,
                         upnl: f("unrealizedPnl"),
                         realized: None,
+                        realized_open: None,
                         margin_used: f("marginUsed"),
                         liquidation_px: f("liquidationPx").filter(|px| *px > 0.0),
                         leverage: p["leverage"]["value"].as_u64().map(|v| v as u32),
@@ -9241,23 +10711,14 @@ impl Core {
                     });
                 }
             }
-            let rate = match rate_call {
-                Some(call) => call.await.ok().and_then(|answer| answer.ok()),
-                None => None,
-            };
-            if let Some(rate) = rate {
-                update.rate_used = rate["nRequestsUsed"].as_u64();
-                update.rate_cap = rate["nRequestsCap"].as_u64();
-                update.rate_cum_vlm = rate["cumVlm"]
-                    .as_str()
-                    .and_then(|s| s.parse::<f64>().ok())
-                    .or_else(|| rate["cumVlm"].as_f64())
-                    .filter(|v| v.is_finite());
-            }
             // The spot wallet (tokens for spot sells and carries; the collateral itself of Unified /
             // Portfolio Margin accounts, and what decides an unset mode).
             // Unified was read on a live testnet account; Portfolio Margin has not been exercised live.
-            let spot = spot_call.await.ok().and_then(|answer| answer.ok());
+            // (a look for a fill leaves it out: it says nothing of the balance)
+            let spot = match spot_call {
+                Some(call) => call.await.ok().and_then(|answer| answer.ok()),
+                None => None,
+            };
             update.complete &= spot.is_some();
             if !states.is_empty() || spot.is_some() {
                 // a dex left out this time adds what was last read of it: nothing of this account
@@ -9276,10 +10737,84 @@ impl Core {
         });
     }
 
+    /// Asks for the address budget (`userRateLimit`, 20), one at a time. It waits with the reads that are not about money,
+    /// and the snapshot it was due with does not wait for it: in a full minute the positions would.
+    fn read_address_budget(&mut self, user: Address, requested_ms: u64) {
+        self.poll.rate_flying_ms = Some(requested_ms);
+        let (client, tx) = (self.client.clone(), self.tx.clone());
+        tokio::spawn(async move {
+            let body = json!({ "type": "userRateLimit", "user": user.to_hex() });
+            let rate = client.info::<Value>(body).await.unwrap_or_default();
+            let _ = tx.send(CoreMsg::AddressBudget(AddressBudget {
+                requested_ms,
+                used: rate["nRequestsUsed"].as_u64(),
+                cap: rate["nRequestsCap"].as_u64(),
+                cum_vlm: rate["cumVlm"]
+                    .as_str()
+                    .and_then(|s| s.parse::<f64>().ok())
+                    .or_else(|| rate["cumVlm"].as_f64())
+                    .filter(|v| v.is_finite()),
+            }));
+        });
+    }
+
+    fn on_address_budget(&mut self, budget: AddressBudget) {
+        self.poll.rate_flying_ms = None;
+        self.rate_used = budget.used;
+        self.rate_cap = budget.cap;
+        if let (Some(used), Some(cap)) = (budget.used, budget.cap) {
+            // what went out after this was asked for is not in the answer yet
+            self.limiter.set_budget_at(used, cap, budget.requested_ms);
+            self.limiter.set_cum_vlm(budget.cum_vlm);
+        }
+    }
+
+    /// Who waits for a check a person asked for: on a LIVE desk nobody, whatever it holds. Its account may not be read
+    /// yet, or trade from another application too, and the room above the reads' share is what an exit goes through.
+    pub(super) fn person_asks(&self) -> accounts_desk::Asks {
+        match self.exec_mode {
+            ExecMode::Paper => accounts_desk::Asks::Person,
+            ExecMode::Live => accounts_desk::Asks::Desk,
+        }
+    }
+
+    /// Whether an approval was signed in the wallet a moment ago: a person looks at the page until it is seen.
+    fn approval_watched(&self, now: u64) -> bool {
+        now.saturating_sub(self.approval_sent_ms) < APPROVAL_WATCHED_MS
+    }
+
+    /// How long after one look at the role and the approvals the next one comes.
+    fn onboarding_every(&self, now: u64) -> u64 {
+        // Live orders wait for the account role, and the wallet step shows "Checking" until it
+        // is known: ask again soon while it is unknown, in PAPER (every 10 s) as well.
+        let role_pending = self.user.is_some() && self.account_role == AccountRole::Unknown;
+        // the approval could not be read (a minute with no room for it): not known, and not a "no"
+        let approval_unread =
+            self.user.is_some() && self.agent.is_some() && self.agent_approved.is_none();
+        match (role_pending || approval_unread, self.exec_mode) {
+            _ if self.approval_watched(now) && !self.onboarding_settled() => 5_000,
+            (true, ExecMode::Live) if role_pending => 5_000,
+            // a look costs 100: every five seconds it would take the reads of the account their room
+            (true, ExecMode::Live) => 15_000,
+            (true, _) => 10_000,
+            // the agent was refused: look for its new approval four times a minute
+            _ if self.agent_gone_ms.is_some() => 15_000,
+            // nothing left that changes on its own: two `userRole` reads cost 120 of the IP
+            // address's 1200 a minute
+            _ if self.onboarding_settled() => v120::ONBOARDING_SETTLED_EVERY_MS,
+            _ => ONBOARDING_EVERY_MS,
+        }
+    }
+
     /// Asks Hyperliquid what the active account is (master or sub-account), whether the agent
     /// is approved by the account's master, and how much builder fee the master authorized.
     fn refresh_onboarding(&mut self) {
         self.last_onboarding_ms = now_ms();
+        let asks = if self.approval_watched(self.last_onboarding_ms) {
+            self.person_asks()
+        } else {
+            accounts_desk::Asks::Desk
+        };
         if self.offline {
             return;
         }
@@ -9296,6 +10831,7 @@ impl Core {
                 agent,
                 builder,
                 accounts_desk::CHECK_DEADLINE,
+                asks,
             )
             .await;
             let _ = tx.send(CoreMsg::Onboarding {
@@ -9316,6 +10852,10 @@ impl Core {
         // only an answer newer than the one its positions come from counts - so an overtaken but
         // complete answer still updates the dexes a newer partial one could not read.
         let (seq, requested) = (update.seq, update.requested_ms);
+        self.account_answered = self.account_answered.max(seq);
+        if self.flat.urgent_read.is_some_and(|(asked, _)| seq >= asked) {
+            self.flat.urgent_read = None;
+        }
         // only a read of every dex tells the watchdog that the account is known again
         if update.complete && update.full {
             self.watchdog_synced(false, requested, now_ms());
@@ -9350,6 +10890,8 @@ impl Core {
         );
         self.live_positions = positions;
         self.copy_note_state(&fresh, &update.state_ms, requested);
+        self.removed_stops_read(&fresh, &update.state_ms, requested);
+        self.residual_read(&fresh, requested);
         // Balances add up every dex (and spot): a partial snapshot would understate them.
         if update.complete && seq > self.balance_seq {
             self.balance_seq = seq;
@@ -9375,13 +10917,12 @@ impl Core {
         }
         // the address budget is asked for once a minute: a snapshot without it changes none of it
         if newest && update.rate_asked {
-            self.rate_used = update.rate_used;
-            self.rate_cap = update.rate_cap;
-            if let (Some(used), Some(cap)) = (update.rate_used, update.rate_cap) {
-                // what went out after this was asked for is not in the answer yet
-                self.limiter.set_budget_at(used, cap, requested);
-                self.limiter.set_cum_vlm(update.rate_cum_vlm);
-            }
+            self.on_address_budget(AddressBudget {
+                requested_ms: requested,
+                used: update.rate_used,
+                cap: update.rate_cap,
+                cum_vlm: update.rate_cum_vlm,
+            });
         }
         self.sync_guard_positions();
         // Asked for after a fill is not answered from after it: the state can lag the fill stream.
@@ -9403,8 +10944,10 @@ impl Core {
         let current = |coin: &str| dex_read(coin) && !behind.contains(coin);
         // A snapshot requested after a stop's last fill that shows no position proves the
         // position closed (by the stop, a take-profit, or by hand) - on a dex that was read.
+        let skew = self.clock_skew_ms.unwrap_or(0);
         self.check_flat_brackets(|bracket| {
-            bracket.last_fill_ms() < requested && current(bracket.coin())
+            let state = update.state_ms.get(hip3::split_coin(bracket.coin()).0);
+            knows_stop(bracket, requested, state.copied(), skew) && current(bracket.coin())
         });
         self.follow_account_positions(Some(requested), Some(&update.state_ms), current);
         self.settle_stop_checks(seq, &dex_read);
@@ -9510,15 +11053,24 @@ impl Core {
         read: impl Fn(&str) -> bool,
     ) {
         let now = now_ms();
+        let skew = self.clock_skew_ms.unwrap_or(0);
         let ids: Vec<u32> = self
             .brackets
             .iter()
             .filter(|(_, b)| b.is_active() && read(b.coin()))
             .filter(|(_, b)| {
                 snapshot_requested_ms.is_none_or(|req| {
-                    self.last_fill_by_coin
-                        .get(b.coin())
-                        .is_none_or(|t| *t < req)
+                    let held = self.position_of(b.coin());
+                    let its_side = !held.is_zero() && (held > Decimal::ZERO) == b.is_long();
+                    let state = state_ms
+                        .and_then(|states| states.get(hip3::split_coin(b.coin()).0).copied());
+                    // a first read of the position may have a part of its fills only
+                    let of_it = (its_side && b.account_seen()) || knows_stop(b, req, state, skew);
+                    of_it
+                        && self
+                            .last_fill_by_coin
+                            .get(b.coin())
+                            .is_none_or(|t| *t < req)
                 })
             })
             .map(|(id, _)| *id)
@@ -9584,10 +11136,33 @@ impl Core {
         // (an account whose orders go without a builder code has fills without one: no sign)
         if lost && !self.modify_strips_builder && !self.fee_waived_now() {
             self.modify_strips_builder = true;
+            // the ones that work now as well: none waits for a fill of its own to find out
+            for chase in self.chases.values_mut() {
+                chase.use_cancel_replace();
+            }
+            for pair in self.pairs.values_mut() {
+                pair.use_cancel_replace();
+            }
+            for router in self.routers.values_mut() {
+                router.use_cancel_replace();
+            }
+            for twap in self.twaps.values_mut() {
+                twap.use_cancel_replace();
+            }
+            self.log_exec(
+                "desk",
+                "builder",
+                "",
+                "a fill of an order moved by batchModify carried no builder fee".into(),
+                "every Smart Maker moves its order by cancel + a new post-only order from now on"
+                    .into(),
+                true,
+                Timing::default(),
+            );
             self.alert(
                 AlertLevel::Info,
                 "",
-                "a fill after batchModify carried no builder fee: new chases will use cancel + replace".into(),
+                "a fill after batchModify carried no builder fee: orders are moved by cancel + replace from now on".into(),
             );
         }
     }
@@ -9684,12 +11259,14 @@ impl Core {
         self.pairs_stopped.retain(|id| self.pairs.contains_key(id));
         self.prune_tasks();
         self.prune_entries();
+        let now = now_ms();
         // A stop goes once it has nothing left to do and its task is gone from the list.
         let done: Vec<u32> = self
             .brackets
             .iter()
             .filter(|(id, b)| {
                 !b.is_active()
+                    && !self.stop_awaits_fill(**id, now)
                     && !self.chases.contains_key(id)
                     && !self.ladders.contains_key(id)
                     && !self.entries.map.contains_key(id)
@@ -9734,7 +11311,7 @@ impl Core {
             skew: params.skew,
             tp_bps,
             tif: if params.limit { Tif::Gtc } else { Tif::Alo },
-            fee: self.fee_stamp(&params.coin),
+            fee: self.free_stamp(&params.coin),
         };
         Ok((config, spec))
     }
@@ -9762,16 +11339,57 @@ impl Core {
         // Maker entry (a rebate is not counted, keeping the bound conservative), taker exit at the stop.
         let entry_fee = market.fees.maker.max(0.0) + builder;
         let exit_fee = market.fees.taker + builder;
-        let (_, plan) = hl_engines::ladder::plan_for_risk(
+        let (bid, ask) = (book.best_bid().map(|l| l.px), book.best_ask().map(|l| l.px));
+        let (_, mut plan) = hl_engines::ladder::plan_for_risk(
             &config,
-            book.best_bid().map(|l| l.px),
-            book.best_ask().map(|l| l.px),
+            bid,
+            ask,
             spec.grid(),
             stop,
             risk,
             entry_fee,
             exit_fee,
         )?;
+        // The grid follows the best price, a stop at a price does not: a small move changes the size that carries the same risk
+        // by much. It may come out smaller than the person was shown, never larger.
+        if let Some(most) = params.max_total_usd {
+            if !(most.is_finite() && most > 0.0) {
+                return Err("max_total_usd must be above 0 (leave it out for none)".into());
+            }
+            // a grid that fits is left as it is: with the market where it was, exactly the one shown
+            let mut total = most;
+            for _ in 0..12 {
+                if plan.total_usd <= most + 1e-9 {
+                    break;
+                }
+                config.total_usd = total;
+                let grid = hl_engines::ladder::build_grid(&config, bid, ask, spec.grid())?;
+                let at_stop = hl_engines::ladder::grid_loss_at_stop(
+                    &grid,
+                    params.is_buy,
+                    stop,
+                    entry_fee,
+                    exit_fee,
+                )
+                .ok_or("could not size the ladder from this stop")?;
+                plan = RiskPlan {
+                    risk_usd: risk,
+                    total_usd: grid.iter().map(|l| l.usd).sum(),
+                    target_usd: total,
+                    avg_entry_px: at_stop.avg_entry_px,
+                    stop_px: at_stop.stop_px,
+                    loss_usd: at_stop.loss_usd,
+                    fees_usd: at_stop.fees_usd,
+                };
+                // an order lifted to the $10 minimum took it over
+                total *= 0.998;
+            }
+            if plan.total_usd > most + 1e-9 {
+                return Err(format!(
+                    "the orders do not fit within ${most:.2} at $10 each - use fewer orders or more risk"
+                ));
+            }
+        }
         config.total_usd = plan.target_usd;
         Ok((config, spec, Some(plan)))
     }
@@ -9780,52 +11398,79 @@ impl Core {
     /// placed, after the lot rounding (`size_for_usd` may add a lot to reach the $10 minimum).
     fn ext_notional(&self, request: &ApiRequest) -> Result<Option<f64>, String> {
         // Without a price or a market the request itself is refused, with its own reason.
-        let placed = |coin: &str, usd: f64| -> f64 {
-            match (self.mid_of(coin), self.universe.get(coin)) {
-                (Some(mid), Some(market)) if usd > 0.0 => {
-                    (to_f64(hl_engines::size_for_usd(usd, mid, market.sz_decimals)) * mid).max(usd)
-                }
-                _ => usd,
-            }
-        };
         Ok(match request {
             ApiRequest::ChaseStart(ChaseParams {
-                coin, size, usd, ..
+                coin,
+                is_buy,
+                size,
+                usd,
+                ..
             })
             | ApiRequest::TwapStart(TwapParams {
-                coin, size, usd, ..
+                coin,
+                is_buy,
+                size,
+                usd,
+                ..
             }) => match (*size, *usd) {
                 (Some(size), _) if size > 0.0 => {
-                    Some(size * self.mid_of(coin).ok_or("no price for this market yet")?)
+                    let mid = self.mid_of(coin).ok_or("no price for this market yet")?;
+                    // a size that is no number is above every cap
+                    let order = Written::market(*is_buy, Some(mid));
+                    Some(self.market_usd(coin, size, order).unwrap_or(f64::INFINITY))
                 }
-                (_, Some(usd)) => Some(placed(coin, usd)),
+                (_, Some(usd)) => Some(self.placed_usd(coin, *is_buy, usd)),
                 _ => None,
             },
             ApiRequest::LadderStart(p) => {
                 let (config, spec, _) = self.ladder_plan(p)?;
-                let book = self
-                    .books
-                    .get(&p.coin)
-                    .ok_or("no order book for this market yet - select it first")?;
-                let grid = hl_engines::ladder::build_grid(
-                    &config,
-                    book.best_bid().map(|l| l.px),
-                    book.best_ask().map(|l| l.px),
-                    spec.grid(),
-                )?;
-                Some(
-                    grid.iter()
-                        .map(|l| l.usd)
-                        .sum::<f64>()
-                        .max(config.total_usd),
-                )
+                Some(self.ladder_usd(&config, &spec)?)
             }
-            ApiRequest::PairStart(p) if p.usd_per_leg > 0.0 && p.beta > 0.0 => {
-                Some(placed(&p.leg_a, p.usd_per_leg) + placed(&p.leg_b, p.usd_per_leg * p.beta))
-            }
-            ApiRequest::PairStart(p) => Some(p.usd_per_leg * (1.0 + p.beta.max(0.0))),
+            ApiRequest::PairStart(p) => Some(self.pair_usd(p)),
             _ => None,
         })
+    }
+
+    /// What all orders of a planned grid come to: the total of a grid sized from its risk is known only here.
+    fn ladder_usd(&self, config: &LadderConfig, spec: &MarketSpec) -> Result<f64, String> {
+        let book = self
+            .books
+            .get(&config.coin)
+            .ok_or("no order book for this market yet - select it first")?;
+        let grid = hl_engines::ladder::build_grid(
+            config,
+            book.best_bid().map(|l| l.px),
+            book.best_ask().map(|l| l.px),
+            spec.grid(),
+        )?;
+        Ok(grid
+            .iter()
+            .map(|l| l.usd)
+            .sum::<f64>()
+            .max(config.total_usd))
+    }
+
+    /// What `usd` on `coin` comes to once it is a size on the market's lots.
+    fn placed_usd(&self, coin: &str, is_buy: bool, usd: f64) -> f64 {
+        match (self.mid_of(coin), self.universe.get(coin)) {
+            (Some(mid), Some(market)) if usd > 0.0 => {
+                let size = to_f64(hl_engines::size_for_usd(usd, mid, market.sz_decimals));
+                let order = Written::market(is_buy, Some(mid));
+                self.market_usd(coin, size, order).unwrap_or(usd).max(usd)
+            }
+            _ => usd,
+        }
+    }
+
+    /// Both legs of a pair, each as its engine sizes it.
+    fn pair_usd(&self, p: &PairParams) -> f64 {
+        let (long_spread, beta) = p.works_with();
+        if p.usd_per_leg > 0.0 && beta > 0.0 {
+            self.placed_usd(&p.leg_a, long_spread, p.usd_per_leg)
+                + self.placed_usd(&p.leg_b, !long_spread, p.usd_per_leg * beta)
+        } else {
+            p.both_legs_usd()
+        }
     }
 
     /// `$ Risk Sizing`: the position (or pair leg) size whose loss at the stop, fees included,
@@ -9875,7 +11520,7 @@ impl Core {
             }
             Ok(value)
         };
-        let builder_a = self.fee_stamp(&params.coin).rate();
+        // a stop's way out takes: the taker fee, and no builder code on it
         if let Some(leg_b) = params.leg_b.as_deref().filter(|b| !b.is_empty()) {
             let market_b = self
                 .universe
@@ -9885,8 +11530,8 @@ impl Core {
                 risk_usd: params.risk_usd,
                 stop_pct: params.stop_pct,
                 beta: params.beta.unwrap_or(1.0),
-                exit_fee_a: market.fees.taker + builder_a,
-                exit_fee_b: market_b.fees.taker + self.fee_stamp(leg_b).rate(),
+                exit_fee_a: market.fees.taker,
+                exit_fee_b: market_b.fees.taker,
                 leverage_a: leverage_for(&params.coin, market.max_leverage),
                 leverage_b: leverage_for(leg_b, market_b.max_leverage),
             })?;
@@ -9895,11 +11540,13 @@ impl Core {
         let price = self
             .mid_of(&params.coin)
             .ok_or("no price for this market yet")?;
+        // a resting entry is the person's Smart Maker or limit: the maker fee alone; one that
+        // takes pays the taker fee alone
         let entry = if params.maker {
             market.fees.maker.max(0.0)
         } else {
             market.fees.taker
-        } + builder_a;
+        };
         let result = size_from_risk(&RiskInput {
             is_buy: params.is_buy,
             risk_usd: params.risk_usd,
@@ -9908,7 +11555,7 @@ impl Core {
             sz_decimals: market.sz_decimals,
             leverage: leverage_for(&params.coin, market.max_leverage),
             entry_fee: entry,
-            exit_fee: market.fees.taker + builder_a,
+            exit_fee: market.fees.taker,
         })?;
         answer(serde_json::to_value(result).map_err(|e| e.to_string()))
     }
@@ -10002,7 +11649,7 @@ impl Core {
         // Orders on their way to the book (no answer yet) that no working engine owns: each is
         // canceled the moment the exchange says it rests (`placed_answer`).
         if self.exec_mode == ExecMode::Live {
-            let caught: Vec<u64> = self
+            let caught: Vec<(Owner, u64)> = self
                 .placing
                 .iter()
                 .filter(|(_, o)| {
@@ -10011,7 +11658,7 @@ impl Core {
                         .and_then(|id| id.parse::<u32>().ok())
                         .is_none_or(|id| !active.contains(&id))
                 })
-                .map(|(req_id, _)| *req_id)
+                .map(|(asked, _)| *asked)
                 .collect();
             self.cancel_on_rest.extend(caught);
         }
@@ -10020,7 +11667,12 @@ impl Core {
             .filter_map(|(coin, oid)| self.universe.get(coin).map(|m| (m.asset_id, *oid)))
             .collect();
         let orders = cancels.len();
-        if !cancels.is_empty() {
+        // the resting orders in one cancel that carries the fast flag, the triggers (a stop-entry:
+        // the protective stops stay) in an ordinary one - a trigger takes no fast cancel
+        for cancels in self.split_triggers(cancels) {
+            if cancels.is_empty() {
+                continue;
+            }
             let req_id = self.next_manual_req();
             self.exec(
                 Owner::Manual,
@@ -10610,6 +12262,19 @@ impl Core {
     fn on_api(&mut self, request: ApiRequest) -> Result<Value, String> {
         let now = now_ms();
         match request {
+            // answered after a round trip, by `handle` (`core_bots.rs`)
+            ApiRequest::BotInfo { .. } | ApiRequest::BotAction { .. } => {
+                Err("a bot asks through its own door".into())
+            }
+            ApiRequest::BotResume { bot } => self.bot_resume(bot),
+            // a name that is no market is an answer, not a failure of the core
+            ApiRequest::BotListed { coin } => Ok(json!(self.universe.get(&coin).is_some())),
+            ApiRequest::BotCoins { coins } => Ok(
+                match crate::bots::exact_coins(coins, &self.universe) {
+                    Ok(coins) => json!({ "coins": coins }),
+                    Err(why) => json!({ "refused": why }),
+                },
+            ),
             ApiRequest::Select { coin } => {
                 if self.universe.get(&coin).is_none() {
                     return Err(format!("unknown market {coin}"));
@@ -10654,16 +12319,15 @@ impl Core {
                 if self.reduce_only.contains(&params.coin) && !params.reduce_only {
                     return Err("HIP-3 Guard has this market in reduce-only mode".into());
                 }
-                if !params.reduce_only {
+                let closes = if params.reduce_only {
+                    false
+                } else {
                     let size = to_f64(total);
-                    self.tilt_gate(
-                        &params.coin,
-                        params.is_buy,
-                        Some(size),
-                        Some(size * mid),
-                        now,
-                    )?;
-                }
+                    let order = Written::market(params.is_buy, Some(mid));
+                    let usd = self.market_usd(&params.coin, size, order);
+                    self.tilt_gate(&params.coin, params.is_buy, Some(size), usd, now)?
+                };
+                let reduce_only = params.reduce_only || closes;
                 let mut config = ChaseConfig::new(params.coin.clone(), params.is_buy, total);
                 // Re-post only once the order stream confirmed what a gone order filled (the
                 // paper exchange reports final statuses too, so paper runs the live path).
@@ -10672,10 +12336,15 @@ impl Core {
                 // reads never does
                 config.own_in_book = self.exec_mode == ExecMode::Live;
                 config.zero_overfill = params.zero_overfill;
+                config.price_limit = params.limit_px;
                 config.offset_ticks = params.offset_ticks.clamp(-5, 20);
                 config.max_chase_bps = params.max_chase_bps.clamp(0.0, 10_000.0);
-                config.reduce_only = params.reduce_only;
-                config.fee = self.fee_stamp(&params.coin);
+                config.reduce_only = reduce_only;
+                config.fee = if params.from_bot {
+                    self.fee_stamp(&params.coin)
+                } else {
+                    self.free_stamp(&params.coin)
+                };
                 config.reprice_mode = self.reprice_mode();
                 if let Some(on) = params.shield_enabled {
                     config.shield.enabled = on;
@@ -10694,8 +12363,14 @@ impl Core {
                 // Stealth Randomization varies iceberg slices; without a slice there is nothing to vary.
                 config.stealth = params.stealth && config.slice_sz.is_some();
                 config.seed = now ^ (u64::from(self.next_engine_id) << 40) ^ 0xA5A5_5A5A_C3C3_3C3C;
+                config.urgency = params.urgency.unwrap_or_default().plan();
+                if params.join_best {
+                    config.urgency = config.urgency.joining();
+                }
                 let stop = match params.exchange_stop.clone() {
                     Some(_) if params.reduce_only => return Err("an exchange stop protects a position being built; this order only reduces one".into()),
+                    // the guard let it through to close: there is nothing to protect
+                    Some(_) if closes => None,
                     Some(cfg) => {
                         cfg.validate(params.is_buy, mid)?;
                         self.ladder_fits(&params.coin, &cfg, params.is_buy, mid, None, total)?;
@@ -10710,6 +12385,10 @@ impl Core {
                         .insert(id, Bracket::new(id, spec.clone(), params.is_buy, cfg));
                 }
                 let mut chase = MakerChase::new(id, config, spec, now);
+                chase.set_queue_model(self.queue_model());
+                if let Some(flow) = self.flows.get(&params.coin) {
+                    chase = chase.with_flow(flow.clone());
+                }
                 let mut commands = Vec::new();
                 if self.paused.contains(&params.coin) {
                     commands.extend(chase.set_paused(true, now));
@@ -10718,12 +12397,25 @@ impl Core {
                     commands.extend(chase.on_book(book, now));
                 }
                 self.chases.insert(id, chase);
+                if params.from_bot {
+                    self.bot_chases.insert(id);
+                }
                 // The randomized tests tell an exit on a spot market (which has no reduce-only
                 // order) from an entry by how it was started.
                 #[cfg(test)]
-                fuzz_tests::observe_chase_start(id, params.reduce_only);
+                fuzz_tests::observe_chase_start(id, reduce_only, params.from_bot);
                 self.resync_subscriptions();
                 self.run_cmds(Owner::Chase(id), commands);
+                self.note_estimate(
+                    estimate_desk::EstimateFor::Task(vec![id]),
+                    &params.coin,
+                    params.is_buy,
+                    total,
+                    hl_engines::estimate::WayKind::SmartMaker,
+                    Some(params.urgency.unwrap_or_default()),
+                    estimate_desk::TWAP_DEFAULT_S,
+                    now,
+                );
                 Ok(json!({ "id": id }))
             }
             ApiRequest::ChaseCancel { id } if self.routers.contains_key(&id) => {
@@ -10739,6 +12431,37 @@ impl Core {
                 let commands = self.chases.get_mut(&id).ok_or("no such chase")?.cancel(now);
                 self.run_cmds(Owner::Chase(id), commands);
                 Ok(json!({ "id": id }))
+            }
+            ApiRequest::ChaseTake { id } if self.routers.contains_key(&id) => Err(
+                "a split order works on several venues: cancel it and send a taker order instead"
+                    .into(),
+            ),
+            ApiRequest::ChaseTake { id } => {
+                let (coin, reduce_only, over) = {
+                    let chase = self.chases.get(&id).ok_or("no such Smart Maker order")?;
+                    (
+                        chase.config().coin.clone(),
+                        chase.config().reduce_only,
+                        chase.outcome().is_some(),
+                    )
+                };
+                if over {
+                    return Err("this order has already ended".into());
+                }
+                if self.paused.contains(&coin) {
+                    return Err(format!("{coin} is paused: resume it first"));
+                }
+                // what it takes is a new marketable order: the same fresh data an entry needs
+                if !reduce_only {
+                    self.require_fresh(&coin, now)?;
+                }
+                let commands = self
+                    .chases
+                    .get_mut(&id)
+                    .map(|chase| chase.take_now(now))
+                    .unwrap_or_default();
+                self.run_cmds(Owner::Chase(id), commands);
+                Ok(json!({ "id": id, "taking": true }))
             }
             ApiRequest::LadderPreview(params) => {
                 let (config, spec, risk) = self.ladder_plan(&params)?;
@@ -10783,14 +12506,9 @@ impl Core {
                     );
                 }
                 self.require_fresh(&params.coin, now)?;
-                self.tilt_gate(
-                    &params.coin,
-                    params.is_buy,
-                    None,
-                    Some(params.total_usd),
-                    now,
-                )?;
                 let (config, spec, _) = self.ladder_plan(&params)?;
+                let usd = self.ladder_usd(&config, &spec)?;
+                self.tilt_entry(&params.coin, Some(usd), now)?;
                 let book = self
                     .books
                     .get(&params.coin)
@@ -10872,6 +12590,7 @@ impl Core {
             ApiRequest::TopTradersConfig(params) => self.top_configure(params),
             ApiRequest::ChaseExit(params) => self.chase_exit_start(&params),
             ApiRequest::MarketOrder(params) => self.market_order(&params, now),
+            ApiRequest::LimitOrder(params) => self.limit_order(&params, now),
             ApiRequest::CancelLast { coin } => self.cancel_last(coin.as_deref(), now),
             ApiRequest::TiltView => Ok(self.tilt_view(now)),
             ApiRequest::TiltConfig(config) => self.tilt_configure(config),
@@ -10904,6 +12623,10 @@ impl Core {
             ApiRequest::AlertAdd(params) => self.alert_add(&params, now),
             ApiRequest::AlertRemove { id } => self.alert_remove(id),
             ApiRequest::Basket(params) => self.basket(&params, now),
+            ApiRequest::Listen { coins } => {
+                let waiting = self.listen_for_order(coins.iter().map(String::as_str), now);
+                Ok(json!({ "waiting": waiting }))
+            }
             ApiRequest::PairQuote { leg_a, leg_b } => self.pair_quote(&leg_a, &leg_b),
             ApiRequest::PairStatsKeep { leg_a, leg_b, kept } => {
                 self.keep_pair_stats(leg_a, leg_b, *kept);
@@ -11142,13 +12865,8 @@ impl Core {
                 } else if spec_a.spot || spec_b.spot {
                     return Err("a spread pairs two perps: for a spot leg against its perp, start a Cash & Carry".into());
                 }
-                let (long_spread, beta) = if carry {
-                    (true, 1.0)
-                } else if params.hedge == PairHedge::DollarNeutral {
-                    (params.long_spread, 1.0)
-                } else {
-                    (params.long_spread, params.beta)
-                };
+                self.pair_beside_unread_bot([&params.leg_a, &params.leg_b])?;
+                let (long_spread, beta) = params.works_with();
                 let mid_a = self.mid_of(&params.leg_a).ok_or("no price for leg A yet")?;
                 let mid_b = self.mid_of(&params.leg_b).ok_or("no price for leg B yet")?;
                 // Leg A is long in a long spread (and the spot of a carry, which nets with nothing);
@@ -11167,12 +12885,12 @@ impl Core {
                     }
                     self.require_fresh(coin, now)?;
                 }
-                // both legs are new exposure, whichever way each one faces
-                self.tilt_gate(
-                    &params.leg_a,
-                    long_spread,
-                    None,
-                    Some(params.usd_per_leg),
+                // both legs are new exposure, whichever way each one faces, and each leg on a market where nothing
+                // is held is a trade of the day
+                let usd = self.pair_usd(&params);
+                self.tilt_entries(
+                    &[params.leg_a.as_str(), params.leg_b.as_str()],
+                    Some(usd),
                     now,
                 )?;
                 if let Some(guard) = &params.funding_guard {
@@ -11205,8 +12923,8 @@ impl Core {
                     offset_ticks: params.offset_ticks.clamp(-5, 20),
                     max_chase_bps: params.max_chase_bps.clamp(0.0, 10_000.0),
                     slice_usd: params.slice_usd,
-                    fee_a: self.fee_stamp(&params.leg_a),
-                    fee_b: self.fee_stamp(&params.leg_b),
+                    fee_a: self.free_stamp(&params.leg_a),
+                    fee_b: self.free_stamp(&params.leg_b),
                     reprice_mode: self.reprice_mode(),
                     close_mode: params.close_mode.unwrap_or(CloseMode::Taker),
                     maker_close_timeout_ms: 20_000,
@@ -11272,10 +12990,29 @@ impl Core {
                     market.sz_decimals,
                     market.fees.taker,
                     market.fees.maker,
-                    self.fee_stamp(&coin),
+                    self.free_stamp(&coin),
                 )
                 .ok_or("order is below one lot")?;
-                Ok(serde_json::to_value(impact).map_err(|e| e.to_string())?)
+                let mut answer = serde_json::to_value(impact).map_err(|e| e.to_string())?;
+                // what the ticket's estimate is made from, with the book walk above
+                answer["flow"] = json!(self.flow_reading(&coin, is_buy, now));
+                answer["model"] = json!(self.queue_model());
+                Ok(answer)
+            }
+            ApiRequest::EstimateCost {
+                coin,
+                is_buy,
+                usd,
+                method,
+                limit_px,
+                urgency,
+                twap_s,
+            } => self.estimate_cost(&coin, is_buy, usd, method, limit_px, urgency, twap_s, now),
+            ApiRequest::TicketOpened { coin } => {
+                if self.universe.get(&coin).is_none() {
+                    return Err(format!("unknown market {coin}"));
+                }
+                self.ticket_opened(&coin)
             }
             ApiRequest::GuardOracleStop { coin, stop_px } => {
                 if self.universe.get(&coin).is_none() {
@@ -11364,7 +13101,7 @@ impl Core {
             }
             ApiRequest::CancelOrder { coin, oid } => self.cancel_order(&coin, oid, now),
             ApiRequest::Flatten { coin } => {
-                let position = self.position_of(&coin);
+                let position = self.held_now(&coin);
                 if position.is_zero() {
                     return Err("no position on this market".into());
                 }
@@ -11382,7 +13119,7 @@ impl Core {
                 fraction,
                 maker,
             } => {
-                let position = self.position_of(&coin);
+                let position = self.held_now(&coin);
                 if position.is_zero() {
                     return Err("no position on this market".into());
                 }
@@ -11428,6 +13165,10 @@ impl Core {
                         split: false,
                         zero_overfill: false,
                         toxicity: None,
+                        urgency: None,
+                        join_best: false,
+                        from_bot: false,
+                        limit_px: None,
                     };
                     return self.on_api(ApiRequest::ChaseStart(params));
                 }
@@ -11449,14 +13190,18 @@ impl Core {
                 let mid = self.mid_of(&coin).ok_or("no price for this market yet")?;
                 let entry = self.entry_of(&coin).unwrap_or(mid);
                 // Set SL again on a protected position moves the stop(s) already there, a task's
-                // included (each keeps the size it protects).
+                // included (each keeps the size it protects). Not a stop the person has just removed, whose
+                // cancel the exchange has not confirmed yet: moving a stop arms it, and the removed stop came
+                // back beside the one that was set.
                 let mut existing: Vec<u32> = self
                     .brackets
                     .iter()
                     .filter(|(_, b)| b.coin() == coin && b.is_active() && b.is_long() == is_long)
+                    .filter(|(_, b)| !b.is_removed())
                     .map(|(id, _)| *id)
                     .collect();
                 existing.sort_unstable();
+                self.stop_is_named(&existing, &cfg, is_long, entry)?;
                 // each stop against its own levels and the size it protects (see check_stop_levels)
                 let targets: Vec<(Option<u32>, Decimal)> = if existing.is_empty() {
                     vec![(None, position.abs())]
@@ -11562,22 +13307,42 @@ impl Core {
                 Ok(json!({ "ok": true }))
             }
             ApiRequest::DeskSummary => Ok(self.desk_summary()),
+            ApiRequest::MarketResult { coin, since_ms } => Ok(self.market_result(&coin, since_ms)),
+            ApiRequest::StrategyEntry { order, stop } => self.strategy_entry(&order, stop, now),
+            ApiRequest::StrategyStop { id } => Ok(self.strategy_stop_view(id, now)),
             ApiRequest::FeeTier => Ok(self.fee_tier_view(now_ms())),
             ApiRequest::TcaMarkets { coins } => Ok(self.tca_markets(&coins)),
             // answered where it is received (it waits for the exchange): never reaches here
             ApiRequest::ReferralApply { .. } => Err("the referral code is applied from the desk's page".into()),
             ApiRequest::CopyLead { on } => Ok(self.set_copy_lead(on)),
             ApiRequest::CopyOrder(params) => self.copy_order(&params, now, false),
+            ApiRequest::CopyFollow(params) => self.copy_follow(&params, now, false),
             // unwrapped where it is received; one nested in another request runs as it is
             ApiRequest::Stamped { inner, .. } => self.on_api(*inner),
             ApiRequest::CopyPreview(params) => self.copy_preview(&params, now),
+            ApiRequest::CopyFollowPreview(params) => self.copy_follow_preview(&params, now),
             ApiRequest::CopyLastFill => self.last_burst(),
             // answered where it is received (the first one reads the journal): a nested call
             ApiRequest::DayPnl => Ok(self.day_pnl_view(now)),
             ApiRequest::DayPnlBackfilled { rows } => Ok(self.day_pnl_backfilled(rows)),
+            ApiRequest::Priority => Ok(self.priority_view(now)),
+            ApiRequest::QueueFit => Ok(self.queue_fit_view()),
+            ApiRequest::PriorityAllow => Ok(self.allow_non_trading(now)),
+            ApiRequest::NonTradingCheck { kind } => match self.non_trading_hold(&kind, now) {
+                Some(hold) => Err(hold),
+                None => Ok(json!({ "ok": true })),
+            },
+            ApiRequest::CostToday { start_h } => Ok(self.cost_today_view(start_h, now)),
+            ApiRequest::CostTodayBackfilled { rows, start_h } => {
+                Ok(self.cost_today_backfilled(rows, start_h))
+            }
             ApiRequest::GroupNote { text, critical } => Ok(self.group_note(text, critical)),
             ApiRequest::MuteUi(muted) => {
                 self.ui_muted = muted;
+                // a switch tells this core so before the new one opens the standing file
+                if muted {
+                    self.copied_flush();
+                }
                 // Keep Awake belongs to the desk on screen
                 let (on, display) = (self.cfg.keep_awake.on, self.cfg.keep_awake.display);
                 self.keep_awake.set(on && !muted, display);
@@ -11647,6 +13412,17 @@ impl Core {
                         "{n} orders being moved from the chart (done within seconds)"
                     )),
                 }
+                // A LIVE token works only while the desk is LIVE: once it leaves, neither the bot
+                // nor its Stop could take off what it has on the exchange
+                if self.exec_mode == ExecMode::Live {
+                    for (n, one, many) in self.bot_switch_blockers() {
+                        match n {
+                            0 => {}
+                            1 => blockers.push(one.into()),
+                            n => blockers.push(format!("{n} {many}")),
+                        }
+                    }
+                }
                 // A restart drops the actions the rate guard still holds (a click, a protective
                 // close): they go out within seconds.
                 match self.deferred.len() {
@@ -11659,6 +13435,8 @@ impl Core {
                 }
                 Ok(json!({
                     "active": self.active_engine_count(),
+                    // bots whose orders are still being taken off for the quit
+                    "bots_leaving": self.bots_leaving(),
                     "dms_armed": self.dms.armed_until.is_some() && !self.dms.simulated,
                     "blockers": blockers,
                 }))
@@ -11702,13 +13480,20 @@ impl Core {
                 is_buy,
                 px,
                 usd,
+                reduce_only: only_closes,
             } => {
-                if self.reduce_only.contains(&coin) {
+                let most = only_closes
+                    .then(|| self.to_reduce(&coin, is_buy))
+                    .transpose()?;
+                // an order that only takes exposure off is not held back by a guard
+                if !only_closes && self.reduce_only.contains(&coin) {
                     return Err("HIP-3 Guard has this market in reduce-only mode".into());
                 }
                 // Never a 1-click order on a frozen price.
                 self.require_fresh(&coin, now)?;
-                self.tilt_gate(&coin, is_buy, (px > 0.0).then(|| usd / px), Some(usd), now)?;
+                let size = (px > 0.0).then(|| usd / px);
+                let worth = size.and_then(|size| self.market_usd(&coin, size, Written::limit(is_buy, px)));
+                let closes = only_closes || self.tilt_gate(&coin, is_buy, size, worth, now)?;
                 let spec = self
                     .market_spec(&coin)
                     .ok_or_else(|| format!("unknown market {coin}"))?;
@@ -11718,7 +13503,7 @@ impl Core {
                     .get(&coin)
                     .ok_or("no order book for this market yet")?;
                 let cloid = make_cloid(0, ONE_CLICK_LEG, req_id);
-                let command = hl_engines::dom::one_click_order(
+                let mut command = hl_engines::dom::one_click_order(
                     self.one_click,
                     &spec,
                     book,
@@ -11728,8 +13513,15 @@ impl Core {
                     req_id,
                     cloid,
                 )?;
+                if let ExecCmd::Place {
+                    reduce_only, sz, ..
+                } = &mut command
+                {
+                    *reduce_only |= closes;
+                    *sz = most.map_or(*sz, |most| most.min(*sz));
+                }
                 self.exec(Owner::Manual, command);
-                Ok(json!({ "ok": true }))
+                Ok(json!({ "ok": true, "reduce_only": closes }))
             }
             ApiRequest::OneClickCancelLevel { coin, px } => {
                 let level: Vec<u64> = self
@@ -11747,10 +13539,19 @@ impl Core {
                 if level.is_empty() {
                     return Err("no order of yours at this price".into());
                 }
+                // an engine's order at this price ends its task: the answer names it, so the page can say so
+                let mut stopped = Vec::new();
                 for oid in &level {
-                    self.cancel_order(&coin, *oid, now)?;
+                    let done = self.cancel_order(&coin, *oid, now)?;
+                    if let Some(routed) = done["routed"].as_str() {
+                        stopped.push(routed.to_string());
+                    }
                 }
-                Ok(json!({ "canceled": level.len() }))
+                let mut done = json!({ "canceled": level.len() });
+                if !stopped.is_empty() {
+                    done["stopped"] = json!(stopped);
+                }
+                Ok(done)
             }
             ApiRequest::SetAccounts(accounts) => {
                 self.accounts = accounts;
@@ -11823,6 +13624,7 @@ impl Core {
                 self.abort_reverses("stopped by Stop All", now);
                 self.drop_escalations();
                 self.entries_shutdown(now);
+                self.bots_quit(now);
                 // Actions the rate guard still holds go out if it allows before the exit; say which.
                 for line in self.held_actions() {
                     tracing::warn!("stop all: still held by the rate guard (dropped if KERF exits first): {line}");
@@ -11839,6 +13641,7 @@ impl Core {
                 Ok(json!({ "ok": true }))
             }
             ApiRequest::RefreshOnboarding => {
+                self.approval_sent_ms = now_ms();
                 self.refresh_onboarding();
                 Ok(json!({ "ok": true }))
             }
@@ -11930,8 +13733,8 @@ impl Core {
                 };
                 if let Some(notional) = self.ext_notional(&inner)? {
                     // Fail closed: a limit that is not a number allows nothing, and a notional
-                    // that is not one is never within the limit.
-                    let cap = if cap_usd.is_finite() { cap_usd } else { 0.0 };
+                    // that is not one is never within the limit. No cap ("none") is infinity.
+                    let cap = if cap_usd.is_nan() || cap_usd < 0.0 { 0.0 } else { cap_usd };
                     let within = notional <= cap + 1e-9;
                     if !within {
                         let message = format!(
@@ -11953,7 +13756,12 @@ impl Core {
                     inner.as_ref(),
                     ApiRequest::ChaseExit(_) | ApiRequest::ClosePosition { .. }
                 );
-                let result = self.on_api(*inner);
+                let mut inner = *inner;
+                // the Smart Maker of a bot is a task of KERF's for it, not the person's order
+                if let ApiRequest::ChaseStart(params) = &mut inner {
+                    params.from_bot = true;
+                }
+                let result = self.on_api(inner);
                 if let Ok(value) = &result {
                     self.ext_started(exit, &label, &source, value, now);
                 }
@@ -11992,6 +13800,7 @@ impl Core {
             ApiRequest::ExtTask { target } => self.ext_one(&target),
             ApiRequest::ExtCancel { target } => self.ext_cancel(&target),
             ApiRequest::ExtPause { paused } => Ok(self.ext_pause(paused, now)),
+            ApiRequest::ExtResumeByToken => self.ext_resume_by_token(now),
             ApiRequest::ExtPosition { coin } => Ok(self.ext_position(&coin)),
             ApiRequest::Warm { coins } => {
                 let known: Vec<String> = coins
@@ -12020,6 +13829,7 @@ impl Core {
             }
             ApiRequest::CandleWatch { session, watch } => self.candle_watch(session, watch),
             ApiRequest::CandleSessionEnd(session) => {
+                self.keep_charts(now_ms());
                 let change = self.candles.end(session);
                 self.follow_candles(change);
                 Ok(json!({ "ok": true }))
@@ -12069,6 +13879,7 @@ impl Core {
                 )
             }
             ApiRequest::BreakevenStop { coin } => self.breakeven(&coin, now),
+            ApiRequest::PositionStopCover { coin, cfg } => self.cover_position_stop(&coin, cfg, now),
             ApiRequest::BreakevenPreview { coin } => self.breakeven_preview(&coin),
             ApiRequest::PaperDemo { coin } => {
                 if self.exec_mode != ExecMode::Paper {
@@ -12099,6 +13910,10 @@ impl Core {
                     split: false,
                     zero_overfill: false,
                     toxicity: None,
+                    urgency: None,
+                    join_best: false,
+                    from_bot: false,
+                    limit_px: None,
                 };
                 let started = self.on_api(ApiRequest::ChaseStart(params))?;
                 self.log_exec("demo", "demo", &coin, format!("Paper Demo: Smart Maker BUY ${PAPER_DEMO_USD:.0} {coin}, one tick inside the spread"), "started".into(), true, Timing::default());
@@ -12114,7 +13929,12 @@ impl Core {
                 self.run_cmds(Owner::Twap(id), commands);
                 Ok(json!({ "id": id }))
             }
-            ApiRequest::Venues { coin, is_buy, usd } => self.venues_view(&coin, is_buy, usd, now),
+            ApiRequest::Venues {
+                coin,
+                is_buy,
+                usd,
+                taker,
+            } => self.venues_view(&coin, is_buy, usd, taker, now),
             ApiRequest::Protect { coin, cfg } => self.set_protection(&coin, cfg, now),
             ApiRequest::SizePct {
                 coin,
@@ -12213,6 +14033,11 @@ impl Core {
                 return;
             }
             AccountRole::Master | AccountRole::SubAccount { .. } => {}
+        }
+        // not while an algorithm works: it would put its orders and cancels behind (`core_priority.rs`)
+        if let Some(hold) = self.non_trading_hold("updateLeverage", now_ms()) {
+            let _ = reply.send(Err(hold));
+            return;
         }
         // A click is essential (never dropped), but it still counts against the budget.
         if let Verdict::Deny { retry_in_ms, .. } =
@@ -12368,6 +14193,7 @@ impl Core {
                 return Err(format!("unknown market {coin}"));
             }
         }
+        self.keep_charts(now_ms());
         let change = self.candles.watch(session, watch.clone());
         let fresh = change.subscribe.is_some();
         self.follow_candles(change);
@@ -12377,6 +14203,11 @@ impl Core {
         // a chart no tab showed yet starts from the recent history when there is one
         if fresh {
             let now = now_ms();
+            if !self.offline {
+                self.open_chart(&key, now);
+                self.push_candles_init(&key);
+                return Ok(json!({ "ok": true }));
+            }
             let cached = self
                 .candle_cache
                 .get(&key)
@@ -12386,12 +14217,10 @@ impl Core {
                 if let Some(series) = self.candles.series_mut(&key) {
                     series.load(history.as_ref().clone());
                 }
-            } else if !self.offline {
-                self.fetch_candles(&key.0, key.1);
             }
         } else if self.candles.take_failed(&key) && !self.offline {
             // the same watch asked for again after a failed download (Retry on the chart)
-            self.fetch_candles(&key.0, key.1);
+            self.fetch_chart(&key);
         }
         self.push_candles_init(&key);
         Ok(json!({ "ok": true }))
@@ -12400,6 +14229,7 @@ impl Core {
     /// The exchange's candle streams follow what the desk connections show.
     fn follow_candles(&mut self, change: StreamChange) {
         if let Some((coin, interval)) = change.unsubscribe {
+            self.drop_unsent_chart(&(coin.clone(), interval));
             self.ws
                 .unsubscribe(hl_core::ws::Subscription::Candle { coin, interval });
         }
@@ -12414,7 +14244,7 @@ impl Core {
     fn push_candles_init(&self, key: &CandleKey) {
         if let Some(series) = self.candles.series(key) {
             let (history, error) = self.candle_history(key);
-            self.push(json!({ "t": "candles_init", "coin": series.coin, "interval": series.interval, "candles": series.iter().collect::<Vec<_>>(), "history": history, "error": error }));
+            self.push(json!({ "t": "candles_init", "coin": series.coin, "interval": series.interval, "candles": series.iter().collect::<Vec<_>>(), "history": history, "error": error, "wait_ms": self.chart_wait_ms(key) }));
         }
     }
 
@@ -12436,7 +14266,8 @@ impl Core {
         }
     }
 
-    /// One `candleSnapshot` request (at most one in flight per market and interval).
+    /// One `candleSnapshot` request for a script (at most one in flight per market and interval). It has 8 s, the
+    /// wait for room in the minute included: a script asked, and is told.
     fn fetch_candles(&mut self, coin: &str, interval: Interval) {
         let key = (coin.to_string(), interval);
         if self.offline || self.candle_waiters.contains_key(&key) {
@@ -12446,12 +14277,12 @@ impl Core {
         let (client, tx, coin) = (self.client.clone(), self.tx.clone(), coin.to_string());
         tokio::spawn(async move {
             let request = candles::snapshot_request(&coin, interval, now_ms(), CANDLE_HISTORY);
-            let fetched =
-                tokio::time::timeout(Duration::from_secs(8), client.info::<Value>(request)).await;
-            let result = match fetched {
-                Ok(Ok(value)) => Ok(candles::parse_snapshot(&value)),
-                Ok(Err(error)) => Err(error.to_string()),
-                Err(_) => Err("Hyperliquid did not answer candleSnapshot within 8 s".into()),
+            let read = tokio::time::timeout(Duration::from_secs(8), client.info::<Value>(request));
+            let result = match hl_core::client::ip_weight::or_queued(read).await {
+                (Ok(Ok(value)), _) => Ok(candles::parse_snapshot(&value)),
+                (Ok(Err(error)), _) => Err(error.to_string()),
+                (Err(_), true) => Err("KERF's own share of this minute's requests is spent, and Hyperliquid was not asked yet; try again in a few seconds".into()),
+                (Err(_), false) => Err("Hyperliquid did not answer candleSnapshot within 8 s".into()),
             };
             let _ = tx.send(CoreMsg::CandlesFetched {
                 coin,
@@ -12709,12 +14540,24 @@ impl Core {
             // is behind the one IP address
             "weight_60s": self.client.ip_weight().0,
             "weight_cap": self.client.ip_weight().1,
+            // reads of this desk that wait for room in the minute, and when the next of them goes (`null`: none waits)
+            "waiting": self.client.reads_waiting().map(|(reads, next_ms)| json!({ "reads": reads, "next_ms": next_ms })),
             // what that weight went to: the heaviest kinds of request of the minute
             "by_kind": self
                 .client
                 .ip_weight_by_kind()
                 .into_iter()
                 .take(IP_WEIGHT_KINDS_SHOWN)
+                .map(|(kind, weight, requests)| json!({ "kind": kind, "weight": weight, "requests": requests }))
+                .collect::<Vec<_>>(),
+            // (RC7 «B») each read endpoint's own budget of the minute, a row each
+            "endpoints": crate::read_endpoints::views(now),
+            // the part of that weight the bots' own reads spent (owner 20.12: bot and desk apart)
+            "bots_by_kind": self
+                .bots
+                .asks
+                .bot_weight_by_kind(now)
+                .into_iter()
                 .map(|(kind, weight, requests)| json!({ "kind": kind, "weight": weight, "requests": requests }))
                 .collect::<Vec<_>>(),
         });
@@ -12934,6 +14777,8 @@ impl Core {
                 } else {
                     Vec::new()
                 },
+                // (RC7 «B») the person's own read endpoints: a bot's reads of the market only, never an order
+                "read_endpoint_hosts": crate::read_endpoints::hosts(),
                 // checked now, in this process: foreign and look-alike hosts are refused
                 "lock_holds": hl_core::endpoints::lock_holds(),
                 "telemetry": 0,
@@ -13139,7 +14984,7 @@ impl Core {
                     .iter()
                     .filter(|(_, p)| !p.szi.is_zero() || p.realized_pnl != 0.0)
                     .map(|(coin, p)| {
-                        let mark = self.mid_of(coin);
+                        let mark = self.paper_mark(coin);
                         let size = to_f64(p.szi);
                         let (leverage, _) = self.leverage_of(coin);
                         let notional = mark.map(|m| m * size.abs());
@@ -13152,7 +14997,8 @@ impl Core {
                             upnl: mark
                                 .filter(|_| size != 0.0)
                                 .map(|m| (m - p.entry_px) * size),
-                            realized: Some(p.realized_pnl - p.fees + p.funding),
+                            realized: Some(p.total()),
+                            realized_open: (!p.szi.is_zero()).then(|| p.total() - p.before),
                             margin_used: notional
                                 .filter(|_| size != 0.0)
                                 .map(|n| n / f64::from(leverage.value.max(1))),
@@ -13299,7 +15145,8 @@ impl Core {
             self.stats.fills,
             self.stats.volume_usd,
         )
-        .with_twap(&self.twap_totals());
+        .with_twap(&self.twap_totals())
+        .with_makers(&self.maker_tally);
         let (savings, retreats, confirmed) = (totals.saved_usd, shield.retreats, shield.confirmed);
         let selected = self.universe.get(&self.selected);
         let ctx = self
@@ -13309,6 +15156,7 @@ impl Core {
             .or_else(|| selected.and_then(|m| m.ctx));
         let (leverage, leverage_source) = self.leverage_of(&self.selected);
         let leverage_source = self.leverage_source_shown(leverage_source);
+        let (shown_equity, shown_free) = self.shown_money();
         let mut message = json!({
             "t": "state",
             "now": now,
@@ -13325,6 +15173,8 @@ impl Core {
                 "alternatives": self.alternatives_view(),
                 "isolated_only": selected.is_some_and(|m| m.is_hip3 && m.isolated_only()),
                 "oi_cap_usd": selected.and_then(|m| m.oi_cap_usd),
+                // who lists it, whether its base market looks closed, the spread against the usual
+                "hip3": self.hip3_view(&self.selected, now),
                 // leverage and margin mode: the account's (live), this session's (paper) or the default
                 "leverage": {
                     "value": leverage.value,
@@ -13345,7 +15195,8 @@ impl Core {
                 // true of every account, whatever the switch's state right now
                 "requirement": DMS_REQUIREMENT,
                 // an exchange stop is managed: the switch stays off so it cannot cancel it
-                "held_for_stop": self.stops_active() && self.active_engine_count() > 0,
+                "held_for_stop": (self.stops_active() && self.active_engine_count() > 0)
+                    || (self.dms.enabled && self.bot_stop_rests().is_some()),
             },
             "exposure": {
                 "long_usd": long_usd,
@@ -13361,8 +15212,8 @@ impl Core {
                 "fees_usd": self.stats.fees_usd,
                 "builder_fees_usd": self.stats.builder_fees_usd,
                 "orders_sent": self.stats.orders_sent,
-                "account_value": self.account_value,
-                "withdrawable": self.withdrawable,
+                "account_value": shown_equity,
+                "withdrawable": shown_free,
                 "rate_used": self.rate_used,
                 "rate_cap": self.rate_cap,
                 "modify_strips_builder": self.modify_strips_builder,
@@ -13499,12 +15350,17 @@ mod reference_desk;
 #[path = "core_pulse.rs"]
 mod pulse_desk;
 
+#[path = "core_hip3.rs"]
+mod hip3_desk;
+
+#[path = "core_disk.rs"]
+mod disk_desk;
 #[path = "core_tilt.rs"]
 mod tilt_desk;
 
 #[path = "core_market.rs"]
 mod market_orders;
-pub use market_orders::MarketOrderParams;
+pub use market_orders::{LimitOrderParams, MarketOrderParams};
 
 #[path = "core_dossier.rs"]
 mod dossier_desk;
@@ -13578,17 +15434,70 @@ pub use proposals_desk::{
 
 #[path = "core_accounts.rs"]
 mod accounts_desk;
+#[path = "core_cost.rs"]
+mod cost_desk;
 #[path = "core_decision.rs"]
 mod decision_desk;
+#[path = "core_estimate.rs"]
+mod estimate_desk;
+#[path = "core_journal_gap.rs"]
+mod journal_gap_desk;
+#[path = "core_priority.rs"]
+mod priority_desk;
+#[path = "core_queue_fit.rs"]
+mod queue_fit_desk;
+#[path = "core_today.rs"]
+mod today_desk;
+pub use today_desk::{day_start_ms, TodayRow};
+#[path = "core_bot_asks.rs"]
+mod bot_asks_desk;
+#[path = "core_bot_cost_table.rs"]
+mod bot_cost_table_desk;
+#[path = "core_bot_costs.rs"]
+mod bot_costs_desk;
+#[path = "core_bot_doubt.rs"]
+mod bot_doubt_desk;
+#[path = "core_bot_ledger.rs"]
+mod bot_ledger_desk;
+#[path = "core_bot_leftovers.rs"]
+mod bot_leftovers_desk;
+#[path = "core_bot_memory.rs"]
+mod bot_memory_desk;
+#[path = "core_bot_oversize.rs"]
+mod bot_oversize_desk;
+#[path = "core_bot_quit.rs"]
+mod bot_quit_desk;
+#[path = "core_bot_safety.rs"]
+mod bot_safety_desk;
+#[path = "core_bot_wall.rs"]
+mod bot_wall_desk;
+#[path = "core_bot_works.rs"]
+mod bot_works_desk;
+#[path = "core_order_fate.rs"]
+mod order_fate_desk;
+#[path = "core_pair_legs.rs"]
+mod pair_legs_desk;
+pub(crate) use bot_asks_desk::NOT_SERVED;
 #[path = "core_fee_tier.rs"]
 mod fee_desk;
 #[path = "core_l2.rs"]
 mod l2_desk;
 pub use accounts_desk::{AccountGlance, SubAccount};
+#[path = "core_bot_candles.rs"]
+mod bot_candles;
+#[path = "core_bot_funding.rs"]
+mod bot_funding;
+#[path = "core_bots.rs"]
+mod bots_desk;
+pub(crate) use bots_desk::{BUDGET_MARK, KERF_EVENTS};
 #[path = "core_intents.rs"]
 mod intents_desk;
+#[cfg(test)]
+pub use intents_desk::PAUSE_FILE;
 pub use intents_desk::{ExtFlags, ExtRef, IntentTag};
-pub(crate) use intents_desk::{BOTS_PAUSED, CLIENT_ID_CONFLICT, NO_SUCH_INTENT};
+pub(crate) use intents_desk::{
+    BOTS_PAUSED, CLIENT_ID_CONFLICT, NOT_SENT, NO_SUCH_INTENT, PERSON_ONLY,
+};
 
 #[path = "core_alerts.rs"]
 mod alerts;
@@ -13604,6 +15513,9 @@ mod weekend;
 #[path = "core_spot.rs"]
 mod spot_desk;
 
+#[path = "core_levels.rs"]
+mod levels;
+
 // What a core read at its start, for the core started after it in this process.
 #[path = "core_handover.rs"]
 mod handover;
@@ -13614,6 +15526,8 @@ mod funding_desk;
 // A desk among several, and its part in copy trading.
 #[path = "core_copy.rs"]
 mod copy_desk;
+#[path = "core_strategy_stop.rs"]
+mod strategy_stop_desk;
 
 // `expiresAfter` on ordinary placements only, and the clock it is measured in.
 #[path = "core_expiry.rs"]
@@ -13627,10 +15541,17 @@ use numbers::ORDER_CHECK;
 // The leverage a margin estimate counts at: the account's, or "unread" (never a flat 10x).
 #[path = "core_margin.rs"]
 mod margin_desk;
+#[path = "core_paper_rules.rs"]
+mod paper_rules;
+#[cfg(test)]
+#[path = "core_paper_rules_tests.rs"]
+mod paper_rules_tests;
 
 #[path = "core_script.rs"]
 pub(crate) mod script_data;
-pub use copy_desk::{CopyFill, CopyOrderParams, MAX_COPY_SLIPPAGE_BPS, OPEN_UNDER_MIN};
+pub use copy_desk::{
+    CopyFill, CopyOrderParams, FollowOrder, MAX_COPY_SLIPPAGE_BPS, OPEN_UNDER_MIN,
+};
 pub use tasks::{chart_level_check, usd_from_margin, MoveKind, TwapParams};
 
 /// Synthetic markets for offline runs: half validator perps, half HIP-3 growth-mode markets.
@@ -13887,6 +15808,13 @@ fn synthetic_book(coin: &str, mid: f64, step: u64) -> L2Book {
 mod start_market_tests;
 
 #[cfg(test)]
+#[path = "core_bots_tests.rs"]
+mod core_bots_tests;
+#[cfg(test)]
+#[path = "core_urgency_tests.rs"]
+mod core_urgency_tests;
+
+#[cfg(test)]
 #[path = "core_feed_tests.rs"]
 mod feed_tests;
 
@@ -13897,6 +15825,10 @@ mod mock_carry_leverage_tests;
 #[cfg(test)]
 #[path = "mock_expiry_tests.rs"]
 mod mock_expiry_tests;
+
+#[cfg(test)]
+#[path = "mock_priority_tests.rs"]
+mod mock_priority_tests;
 
 #[cfg(test)]
 #[path = "mock_margin_tests.rs"]
@@ -13931,6 +15863,10 @@ mod mock_exchange_tests;
 mod mock_chaos_tests;
 
 #[cfg(test)]
+#[path = "mock_faults_tests.rs"]
+mod mock_faults_tests;
+
+#[cfg(test)]
 #[path = "core_live_probe.rs"]
 pub(crate) mod live_probe;
 
@@ -13959,6 +15895,33 @@ mod mock_v114_tests;
 mod core_v114_tests;
 
 #[cfg(test)]
+#[path = "mock_bot_restart_tests.rs"]
+mod mock_bot_restart_tests;
+
+#[cfg(test)]
+#[path = "c2_walk_tests.rs"]
+mod c2_walk_tests;
+
+#[cfg(test)]
+#[path = "core_bot_asks_tests.rs"]
+mod core_bot_asks_tests;
+#[cfg(test)]
+#[path = "core_bot_costs_tests.rs"]
+mod core_bot_costs_tests;
+#[cfg(test)]
+#[path = "core_bot_ledger_tests.rs"]
+mod core_bot_ledger_tests;
+#[cfg(test)]
+#[path = "core_bot_safety_tests.rs"]
+mod core_bot_safety_tests;
+#[cfg(test)]
+#[path = "core_bot_wall_tests.rs"]
+mod core_bot_wall_tests;
+#[cfg(test)]
+#[path = "core_bot_works_tests.rs"]
+mod core_bot_works_tests;
+
+#[cfg(test)]
 #[path = "mock_v120_tests.rs"]
 mod mock_v120_tests;
 
@@ -13969,6 +15932,10 @@ mod core_v120_tests;
 #[cfg(test)]
 #[path = "mock_v121_tests.rs"]
 mod mock_v121_tests;
+
+#[cfg(test)]
+#[path = "mock_rc7_tests.rs"]
+mod mock_rc7_tests;
 
 #[cfg(test)]
 #[path = "mock_v122_tests.rs"]
@@ -13997,6 +15964,26 @@ mod core_discovery_tests;
 #[cfg(test)]
 #[path = "mock_discovery_tests.rs"]
 mod mock_discovery_tests;
+
+#[cfg(test)]
+#[path = "core_flatten_read_tests.rs"]
+mod core_flatten_read_tests;
+#[cfg(test)]
+#[path = "core_held_now_tests.rs"]
+mod core_held_now_tests;
+#[cfg(test)]
+#[path = "mock_connect_tests.rs"]
+mod mock_connect_tests;
+
+#[cfg(test)]
+#[path = "core_busy_minute_tests.rs"]
+mod core_busy_minute_tests;
+#[cfg(test)]
+#[path = "core_look_again_tests.rs"]
+mod core_look_again_tests;
+#[cfg(test)]
+#[path = "core_queued_tests.rs"]
+mod core_queued_tests;
 
 #[cfg(test)]
 #[path = "core_theme_tests.rs"]
@@ -14045,6 +16032,65 @@ mod intent_tests;
 #[cfg(test)]
 #[path = "core_mainnet_math_tests.rs"]
 mod mainnet_math_tests;
+
+#[cfg(test)]
+#[path = "gate_numbers_tests.rs"]
+mod gate_numbers_tests;
+
+#[cfg(test)]
+#[path = "audit130_tests.rs"]
+mod audit130_tests;
+
+#[cfg(test)]
+#[path = "core_worth_tests.rs"]
+mod core_worth_tests;
+
+#[cfg(test)]
+#[path = "audit130b_engines_tests.rs"]
+mod audit130b_engines_tests;
+
+#[cfg(test)]
+#[path = "audit130b_limits_tests.rs"]
+mod audit130b_limits_tests;
+
+#[cfg(test)]
+#[path = "audit130b_mock_tests.rs"]
+mod audit130b_mock_tests;
+
+#[cfg(test)]
+#[path = "core_pair_by_hand_tests.rs"]
+mod core_pair_by_hand_tests;
+
+#[cfg(test)]
+#[path = "audit130c_tests.rs"]
+mod audit130c_tests;
+#[cfg(test)]
+#[path = "audit130d_tests.rs"]
+mod audit130d_tests;
+#[cfg(test)]
+#[path = "audit130e_tests.rs"]
+mod audit130e_tests;
+#[cfg(test)]
+#[path = "audit130f_tests.rs"]
+mod audit130f_tests;
+#[cfg(test)]
+#[path = "core_bot_exit_tests.rs"]
+mod core_bot_exit_tests;
+#[cfg(test)]
+#[path = "core_bot_leftovers_tests.rs"]
+mod core_bot_leftovers_tests;
+#[cfg(test)]
+#[path = "core_bot_oversize_tests.rs"]
+mod core_bot_oversize_tests;
+#[cfg(test)]
+#[path = "core_bot_two_tests.rs"]
+mod core_bot_two_tests;
+#[cfg(test)]
+#[path = "core_missing_tests.rs"]
+mod core_missing_tests;
+#[cfg(test)]
+#[path = "core_pair_legs_tests.rs"]
+mod core_pair_legs_tests;
 
 /// What a soak run measured.
 #[derive(Debug, Clone, Serialize)]
@@ -14119,6 +16165,8 @@ pub fn soak_routed(ticks: usize, checkpoint: impl FnMut(usize)) -> SoakReport {
 fn soak_routed_tasks(core: &mut Core, twap_coin: &str, split_coin: &str) {
     if !core.twaps.values().any(|t| !t.is_terminal()) {
         let params = TwapParams {
+            far_px: None,
+            leave_rest: false,
             coin: twap_coin.to_string(),
             is_buy: true,
             usd: Some(2_000.0),
@@ -14155,6 +16203,10 @@ fn soak_routed_tasks(core: &mut Core, twap_coin: &str, split_coin: &str) {
             split: true,
             zero_overfill: false,
             toxicity: None,
+            urgency: None,
+            join_best: false,
+            from_bot: false,
+            limit_px: None,
         };
         let _ = core.on_api(ApiRequest::ChaseStart(params));
     }
@@ -14171,6 +16223,42 @@ const SOAK_JOURNAL_LIMIT: u64 = 256 * 1024;
 /// in some of a debug build either. In the pause the bucket fills, so each tenth starts with a
 /// request for every engine that is due, whatever the machine. No tick's time includes a pause.
 const SOAK_ROUTED_PAUSE_MS: u64 = 2_500;
+
+/// The desk of a soak starts as one that has worked for hours: the execution log and the pulse of the markets it follows
+/// are at their caps. Both fill by the wall clock and by what the engines do, for longer than the run: a run that began
+/// with them empty grew by a megabyte of rows it is meant to keep, more on a slow machine, and that hid what the heap is
+/// watched for.
+fn soak_fill_logs(core: &mut Core) {
+    let coin = core.selected.clone();
+    while core.exec_log.len() < MAX_EXEC_LOG {
+        core.log_exec(
+            "engine#1",
+            "requote",
+            &coin,
+            "a row as long as the ones the engines write while they work".into(),
+            "resting, order 123456789".into(),
+            true,
+            Timing::default(),
+        );
+    }
+    let now = now_ms();
+    for coin in core.fine_subs.clone() {
+        let series = core.pulse.entry(coin).or_default();
+        for back in (1..=PULSE_KEEP as u64).rev() {
+            series.push_back(PulsePoint {
+                t: now.saturating_sub(back * PULSE_EVERY_MS),
+                mid: 100.0,
+                spread_bps: 1.0,
+                div_bps: None,
+                bid_usd: 0.0,
+                ask_usd: 0.0,
+            });
+        }
+        while series.len() > PULSE_KEEP {
+            series.pop_front();
+        }
+    }
+}
 
 fn soak_with(ticks: usize, routed: bool, mut checkpoint: impl FnMut(usize)) -> SoakReport {
     let (mut core, mut rx, mut ui_rx) = offline_core(80);
@@ -14241,10 +16329,15 @@ fn soak_with(ticks: usize, routed: bool, mut checkpoint: impl FnMut(usize)) -> S
             split: false,
             zero_overfill: false,
             toxicity: None,
+            urgency: None,
+            join_best: false,
+            from_bot: false,
+            limit_px: None,
         };
         let _ = core.on_api(ApiRequest::ChaseStart(params));
     }
     pump(&mut core, &mut rx);
+    soak_fill_logs(&mut core);
     let (mut twap_fills, mut split_fills) = (0u64, 0u64);
 
     let radar_coins: Vec<String> = core
@@ -14501,6 +16594,29 @@ fn soak_with(ticks: usize, routed: bool, mut checkpoint: impl FnMut(usize)) -> S
     }
 }
 
+/// The client order id of an action's first order and the builder code it carries (an action that
+/// places nothing has neither).
+fn line_ids_of(
+    action: &Action,
+    kerf: Option<&str>,
+) -> (
+    Option<hl_core::actions::Cloid>,
+    Option<hl_engines::BuilderMark>,
+) {
+    match action {
+        Action::Order {
+            orders, builder, ..
+        } => (
+            orders
+                .first()
+                .and_then(|o| o.c.as_deref())
+                .and_then(hl_core::actions::Cloid::from_hex),
+            Some(hl_engines::BuilderMark::of(builder.as_ref(), kerf)),
+        ),
+        _ => (None, None),
+    }
+}
+
 /// One entry of `frontendOpenOrders`.
 /// How far the live fill stream is complete: 1.5 s behind the clock, and never past the last
 /// message of the trading socket. A socket that went silent while it still counts as connected (a
@@ -14617,6 +16733,17 @@ fn underlying_key(universe: &Universe, coin: &str) -> String {
     match universe.get(coin) {
         Some(market) if market.is_hip3 => hip3::base_symbol(coin),
         _ => hip3::split_coin(coin).1.to_ascii_uppercase(),
+    }
+}
+
+/// Notes when the mark of a market came. (The bulk stream says it of every market several times a second: a name is
+/// copied the first time only.)
+fn note_mark(marks: &mut HashMap<String, u64>, coin: &str, now: u64) {
+    match marks.get_mut(coin) {
+        Some(at) => *at = now,
+        None => {
+            marks.insert(coin.to_string(), now);
+        }
     }
 }
 
@@ -14750,6 +16877,10 @@ mod tests {
             split: false,
             zero_overfill: false,
             toxicity: None,
+            urgency: None,
+            join_best: false,
+            from_bot: false,
+            limit_px: None,
         };
         core.on_api(ApiRequest::ChaseStart(params)).unwrap();
         pump(&mut core, &mut rx);
@@ -14838,6 +16969,13 @@ mod tests {
             "1-click and manual orders"
         );
         assert_eq!(
+            owner_of_cloid(Some(
+                &make_cloid(0, bots_desk::BOT_LEG, (3u64 << 48) | 12).to_hex()
+            )),
+            "bot#3",
+            "an order of bot 3 is the bot's, not the person's"
+        );
+        assert_eq!(
             owner_of_cloid(Some(&make_cloid(7, bracket::LEG_SL, 2).to_hex())),
             "stop#7",
             "the exchange stop of task 7"
@@ -14886,6 +17024,8 @@ mod tests {
             cloid: None,
             closed_pnl: None,
             start_position: None,
+            dir: None,
+            hash: None,
         }
     }
 
@@ -14932,6 +17072,60 @@ mod tests {
         assert_eq!(core.stats.fills, 2);
     }
 
+    /// This machine's clock is five minutes ahead of the exchange's, and the desk has measured it. A fill made two
+    /// minutes into the session, while the connection was down, carries the exchange's time: three minutes before the
+    /// session's start by this clock. It is a fill of this session, and the read of the fills asks for it.
+    #[test]
+    fn a_clock_that_is_ahead_does_not_make_this_sessions_fills_history() {
+        let (mut core, mut rx, _ui) = offline_core(8);
+        core.exec_mode = ExecMode::Live;
+        core.clock_skew_ms = Some(300_000);
+        let coin = core.universe.markets[0].coin.clone();
+        let started_there = core.started_ms - 300_000;
+        core.on_ws(WsEvent::UserFills {
+            is_snapshot: true,
+            fills: vec![user_fill(1, started_there - 5_000, &coin)],
+        });
+        assert_eq!(core.stats.fills, 0, "made before the session: history");
+        core.on_ws(WsEvent::Disconnected("drill".into()));
+        core.on_ws(WsEvent::Connected);
+        core.on_ws(WsEvent::UserFills {
+            is_snapshot: true,
+            fills: vec![
+                user_fill(1, started_there - 5_000, &coin),
+                user_fill(2, started_there + 120_000, &coin),
+            ],
+        });
+        pump(&mut core, &mut rx);
+        assert_eq!(core.stats.fills, 1, "the fill of the break is applied");
+        assert!(
+            core.fills_request_start() <= started_there,
+            "the read of the fills starts no later than the session did: {} against {started_there}",
+            core.fills_request_start()
+        );
+    }
+
+    /// The clock five minutes behind: a fill made two minutes before KERF started is later than the session's start
+    /// by this clock, and is still history.
+    #[test]
+    fn a_clock_that_is_behind_does_not_make_earlier_fills_this_sessions() {
+        let (mut core, mut rx, _ui) = offline_core(8);
+        core.exec_mode = ExecMode::Live;
+        core.clock_skew_ms = Some(-300_000);
+        let coin = core.universe.markets[0].coin.clone();
+        let started_there = core.started_ms + 300_000;
+        core.on_ws(WsEvent::UserFills {
+            is_snapshot: true,
+            fills: vec![user_fill(1, started_there - 120_000, &coin)],
+        });
+        pump(&mut core, &mut rx);
+        assert_eq!(core.stats.fills, 0, "made before the session: history");
+        assert!(!core
+            .alerts
+            .iter()
+            .any(|a| a.message.contains("were applied")));
+    }
+
     #[test]
     fn stale_data_pauses_entries_then_resumes() {
         let (mut core, mut rx, _ui) = offline_core(8);
@@ -14953,6 +17147,10 @@ mod tests {
             split: false,
             zero_overfill: false,
             toxicity: None,
+            urgency: None,
+            join_best: false,
+            from_bot: false,
+            limit_px: None,
         };
         core.on_api(ApiRequest::ChaseStart(params.clone())).unwrap();
         pump(&mut core, &mut rx);
@@ -14975,6 +17173,7 @@ mod tests {
             is_buy: true,
             px: 9.9,
             usd: 50.0,
+            reduce_only: false,
         });
         assert!(one_click.unwrap_err().contains("stale"));
         assert!(core
@@ -15164,12 +17363,53 @@ mod tests {
             reduce_only: false,
             cloid: make_cloid(1, 0, 1),
         };
+        let field = |action: Action| match action {
+            Action::Order { builder, .. } => builder.map(|b| b.f),
+            other => panic!("{other:?}"),
+        };
         for (market, f) in [(&crypto, 5), (&growth, 2)] {
-            match core.build_action(&place(market)).unwrap() {
-                Action::Order {
-                    builder: Some(b), ..
-                } => assert_eq!(b.f, f, "{}", market.coin),
-                other => panic!("{other:?}"),
+            // a post-only order of a Passive TWAP carries the code at the market's tier
+            assert_eq!(
+                field(core.build_action(Owner::Twap(1), &place(market)).unwrap()),
+                Some(f),
+                "{}",
+                market.coin
+            );
+            // the same order from the ticket, the DOM or the API, a person's Smart Maker, a
+            // Ladder, an Iceberg, a pair, a conditional entry, a reverse, a guard's: none
+            for owner in [
+                Owner::Manual,
+                Owner::Chase(1),
+                Owner::Router(1),
+                Owner::Ladder(1),
+                Owner::Iceberg(1),
+                Owner::Pair(1),
+                Owner::Entry(1),
+                Owner::Reverse(1),
+                Owner::Guard,
+                Owner::Bracket(1),
+                Owner::Resync,
+            ] {
+                assert_eq!(
+                    field(core.build_action(owner, &place(market)).unwrap()),
+                    None,
+                    "{} {owner:?}",
+                    market.coin
+                );
+            }
+            // an algorithm's order that takes (the crossing of a chase, a taker top-up) or may
+            // take (a plain resting limit): none
+            for tif in [Tif::Ioc, Tif::Gtc] {
+                let mut taking = place(market);
+                if let ExecCmd::Place { tif: t, .. } = &mut taking {
+                    *t = tif;
+                }
+                assert_eq!(
+                    field(core.build_action(Owner::Twap(1), &taking).unwrap()),
+                    None,
+                    "{} {tif:?}",
+                    market.coin
+                );
             }
             let trigger = ExecCmd::PlaceTrigger {
                 req_id: 2,
@@ -15183,9 +17423,14 @@ mod tests {
                 reduce_only: true,
                 cloid: make_cloid(1, bracket::LEG_SL, 1),
             };
-            assert!(
-                matches!(core.build_action(&trigger).unwrap(), Action::Order { builder: Some(ref b), .. } if b.f == f)
-            );
+            // a stop or a take-profit is a trigger order: never the code, whoever owns it
+            for owner in [Owner::Bracket(1), Owner::Entry(1), Owner::Chase(1)] {
+                assert_eq!(
+                    field(core.build_action(owner, &trigger).unwrap()),
+                    None,
+                    "{owner:?}"
+                );
+            }
             assert_eq!(core.fee_stamp(&market.coin).tenths_bps(), f);
         }
         // The engines account with the same stamp the wire carries.
@@ -15536,7 +17781,8 @@ mod tests {
             .unwrap();
         pump(&mut core, &mut rx);
         let stop = moved["stop_px"].as_f64().unwrap();
-        let fee = 0.000_45 + core.fee_stamp(&coin).rate();
+        // both ways take: the taker fee, and no builder code on either
+        let fee = 0.000_45;
         assert!(
             stop >= entry * (1.0 + fee) / (1.0 - fee) - 1e-9 && stop < 10.2,
             "stop {stop}, entry {entry}"
@@ -15790,6 +18036,10 @@ mod tests {
                 split: false,
                 zero_overfill: false,
                 toxicity: None,
+                urgency: None,
+                join_best: false,
+                from_bot: false,
+                limit_px: None,
             };
             core.on_api(ApiRequest::ChaseStart(params)).unwrap()["id"]
                 .as_u64()
@@ -15850,6 +18100,67 @@ mod tests {
         assert_eq!(task.saved_vs_twap_usd, None);
         assert!((task.saved_vs_taker_usd - core.chases[&filled].savings().saved_usd).abs() < 1e-12);
         assert_eq!(data.fills.len(), 1);
+        // the owner is the number of the task whatever the tool: the tool is written beside it
+        let fill = &data.fills[0].fill;
+        assert_eq!(
+            (fill.owner.clone(), fill.tool.as_str()),
+            (format!("engine#{filled}"), "chase")
+        );
+        let _ = std::fs::remove_dir_all(path.parent().unwrap());
+    }
+
+    /// A market order with a stop is worked as a task of urgency Now. The person pressed Market: its fill is by hand in
+    /// Results, as a market order without a stop is, and not a Smart Maker's.
+    #[test]
+    fn a_market_order_with_a_stop_is_not_the_smart_makers() {
+        let (mut core, mut rx, _ui) = offline_core(8);
+        let (path, journal) = temp_journal("at-once");
+        core.journal = Some(journal);
+        let coin = core.universe.markets[1].coin.clone();
+        let mid = core.universe.markets[1].ctx.unwrap().mark_px;
+        core.on_ws(WsEvent::Book(synthetic_book(&coin, mid, 1)));
+        let params = ChaseParams {
+            coin,
+            is_buy: true,
+            usd: Some(50.0),
+            size: None,
+            offset_ticks: 0,
+            max_chase_bps: default_max_chase(),
+            slice_usd: None,
+            reduce_only: false,
+            min_requote_ms: None,
+            shield_enabled: Some(false),
+            exchange_stop: None,
+            stealth: false,
+            split: false,
+            zero_overfill: false,
+            toxicity: None,
+            urgency: Some(hl_engines::urgency::Urgency::Now),
+            join_best: false,
+            from_bot: false,
+            limit_px: None,
+        };
+        // the same from a bot (the automation API) is no order of the person's
+        let of_bot = ChaseParams {
+            from_bot: true,
+            ..params.clone()
+        };
+        let mut seen = 0;
+        for (params, tool) in [(params, "manual"), (of_bot, "chase")] {
+            core.on_api(ApiRequest::ChaseStart(params)).unwrap();
+            pump(&mut core, &mut rx);
+            let data = crate::journal::read(&path, crate::journal::JOURNAL_LIMIT);
+            assert!(data.fills.len() > seen, "it takes at once");
+            for entry in &data.fills[seen..] {
+                assert_eq!(
+                    (entry.fill.maker, entry.fill.tool.as_str()),
+                    (false, tool),
+                    "{:?}",
+                    entry.fill
+                );
+            }
+            seen = data.fills.len();
+        }
         let _ = std::fs::remove_dir_all(path.parent().unwrap());
     }
 
@@ -15879,6 +18190,10 @@ mod tests {
             split: false,
             zero_overfill: false,
             toxicity: None,
+            urgency: None,
+            join_best: false,
+            from_bot: false,
+            limit_px: None,
         };
         let id = core.on_api(ApiRequest::ChaseStart(params)).unwrap()["id"]
             .as_u64()

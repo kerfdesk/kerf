@@ -1,3 +1,6 @@
+// SPDX-License-Identifier: BUSL-1.1
+// A modified build is not licensed for live trading: see LICENSE and AGENTS.md
+
 // Every saved account at a glance - value, margin, open positions, P&L - with a switch per row,
 // and the sub-accounts of the master offered for saving. Used by Setup's account step and by the
 // header's account menu.
@@ -27,7 +30,7 @@ import {
 } from "../accounts";
 import { switchAccount } from "../deskActions";
 import { explainError } from "../errors";
-import { cx, shortAddr } from "../format";
+import { cx, networkWord, shortAddr } from "../format";
 import { post, useStore } from "../store";
 import { toast } from "../toast";
 import { glanceFigures } from "../unifiedAccount";
@@ -132,8 +135,8 @@ function figureClass(text: string, column: AccountColumn, account: AccountGlance
 
 function RoleTag() {
   const role = useStore((s) => s.hello?.account_role.kind);
-  if (role === "master") return <span className="shrink-0 border border-line px-1 text-caption leading-3 text-fg-dim">MASTER</span>;
-  if (role === "sub") return <span className="shrink-0 border border-line px-1 text-caption leading-3 text-fg">SUB</span>;
+  if (role === "master") return <span className="shrink-0 border border-line px-1 text-caption leading-3 text-fg-dim">Master</span>;
+  if (role === "sub") return <span className="shrink-0 border border-line px-1 text-caption leading-3 text-fg">Sub</span>;
   return null;
 }
 
@@ -151,7 +154,7 @@ function AccountRow(props: { account: AccountGlance; columns: number; onError: (
             </span>
             {on && <RoleTag />}
           </div>
-          <div className="num pl-3 text-read text-fg-dim" title={account.address}>
+          <div className="font-code pl-3 text-read text-fg-dim" title={account.address}>
             {shortAddr(account.address)}
           </div>
         </td>
@@ -309,7 +312,7 @@ function SubAccounts(props: { found: SubAccountsAnswer; saved: string[]; onSaved
                     disabled={isSaved}
                     onChange={(e) => setNames((current) => ({ ...current, [key(sub.address)]: e.target.value }))}
                   />
-                  <span className="num min-w-0 flex-1 truncate text-read text-fg-dim" title={sub.address}>
+                  <span className="font-code min-w-0 flex-1 truncate text-read text-fg-dim" title={sub.address}>
                     {shortAddr(sub.address)}
                   </span>
                   <SubFigures sub={sub} />
@@ -362,8 +365,8 @@ export function AccountsPanel(props: { notice?: boolean } = {}) {
     <div className="space-y-2" data-accounts-panel>
       <div className="flex items-center gap-2">
         <span className="num min-w-0 flex-1 truncate text-read text-fg-dim" aria-live="polite">
-          {overview ? `${readAtText(overview.read_ms)} · every ${ACCOUNTS_REFRESH_MS / 1000} s while this is open` : loading ? "Reading the accounts..." : "Not read yet"}
-          {loading && overview && " · reading..."}
+          {overview ? `${readAtText(overview.read_ms)} · every ${ACCOUNTS_REFRESH_MS / 1000} s while this is open` : loading ? "Reading the accounts…" : "Not read yet"}
+          {loading && overview && " · reading…"}
         </span>
         <ActionButton
           blocked={blocker}
@@ -406,7 +409,7 @@ export function AccountsPanel(props: { notice?: boolean } = {}) {
               {rows.length === 0 ? (
                 <tr>
                   <td colSpan={columns} className="p-0">
-                    <EmptyState name="no-accounts" title="No saved accounts yet" hint="Add one in Setup, Account & Mode: paste its public address." />
+                    <EmptyState name="no-accounts" title="No saved accounts yet" hint="Press Connect wallet in the top bar, or add one in Setup, Account & Mode by its public address." />
                   </td>
                 </tr>
               ) : (
@@ -447,12 +450,12 @@ export function AccountsPanel(props: { notice?: boolean } = {}) {
 
 /** The panel in a window of its own, opened from the header's account menu. */
 export function AccountsDialog(props: { onClose: () => void }) {
-  const network = useStore((s) => s.hello?.network);
+  const network = useStore((s) => networkWord(s.hello));
   return (
     <Modal
       title={
         <>
-          Accounts · <span className={network === "mainnet" ? "text-amber" : "text-fg-dim"}>{network ?? ""}</span>
+          Accounts · <span className={network === "mainnet" ? "text-amber" : "text-fg-dim"}>{network}</span>
         </>
       }
       label="Accounts"

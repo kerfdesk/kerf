@@ -1,3 +1,6 @@
+// SPDX-License-Identifier: BUSL-1.1
+// A modified build is not licensed for live trading: see LICENSE and AGENTS.md
+
 // The Agent Scorecard, the page's side (v1.2.3): what each AI agent that proposes orders did for the desk, per mode and range. The core adds
 // it up (crates/kerf/src/agent_scorecard.rs); this file reads its answer, orders the rows and writes every figure as text with its tone and
 // the reason a number is missing, as plain code so it is tested on its own (tests/v123-agent-scorecard.test.mjs). No DOM, no React.
@@ -25,7 +28,7 @@ export function parseMode(value: unknown, fallback: AgentScorecardMode = "paper"
   return value === "live" ? "live" : value === "paper" ? "paper" : fallback;
 }
 
-export const rangeLabel = (range: AgentScorecardRange): string => ({ session: "Session", "24h": "24 h", "7d": "7 d", all: "All" })[range];
+export const rangeLabel = (range: AgentScorecardRange): string => ({ session: "Session", "24h": "24H", "7d": "7D", all: "All" })[range];
 
 export const rangeHint = (range: AgentScorecardRange): string =>
   ({
@@ -35,7 +38,7 @@ export const rangeHint = (range: AgentScorecardRange): string =>
     all: "Every proposal the desk still holds (the last 300 decided ones)",
   })[range];
 
-export const modeLabel = (mode: AgentScorecardMode): string => (mode === "live" ? "LIVE" : "PAPER");
+export const modeLabel = (mode: AgentScorecardMode): string => (mode === "live" ? "Live" : "Paper");
 
 /** The route of the card; the range and the mode are the core's words. */
 export function scorecardUrl(range: AgentScorecardRange, mode: AgentScorecardMode): string {
@@ -287,7 +290,7 @@ export const SHADOW_LINE = "Shadow P&L ignores fees and slippage.";
 export const ATTRIBUTION_LINE = "Only the fills of the order each proposal started (its exchange stop and the agent's own Chase Exit included) are counted. A position closed another way is not valued; what is still open is marked to market and kept apart.";
 
 export const EMPTY_TITLE = "No agent has a row yet";
-export const EMPTY_HINT = "An agent earns a row when it proposes an order. In PAPER, switch on Auto-confirm so its proposals run; otherwise propose from the agent and confirm here.";
+export const EMPTY_HINT = "An agent earns a row when it proposes an order. In Paper, switch on Auto-confirm so its proposals run; otherwise propose from the agent and confirm here.";
 
 /** The line under the table about the store's bound. */
 export function storeLine(feed: Pick<AgentScorecardFeed, "store" | "truncated" | "range">): string {
@@ -329,14 +332,15 @@ export function headline(row: AgentRow): Headline {
     proposed: c.proposed,
     confirmed: c.confirmed_auto > 0 ? `${c.confirmed_desk} + ${c.confirmed_auto} auto` : `${c.confirmed_desk}`,
     decided: `${c.rejected} rejected · ${c.expired + c.cancelled} lapsed`,
-    pnl: pnlCell(x.pnl_usd, x.pnl_why || nothing, "Realized after fees. What is still open is marked apart."),
+    // nothing filled yet: nothing made or lost and nothing traded, zeros in the faint ink (1.3.0: no dash in a row of the table)
+    pnl: x.with_fills > 0 ? pnlCell(x.pnl_usd, x.pnl_why || nothing, "Realized after fees. What is still open is marked apart.") : { text: plainUsdText(0), tone: FAINT, title: nothing, missing: false },
     open:
       open.proposals === 0
         ? null
         : open.mark_usd == null
-          ? { ...dashCell(open.why || "No current price to mark it with"), text: "open —" }
+          ? { ...dashCell(open.why || "No current price to mark it with"), text: "open unpriced" }
           : { text: `open ${usdText(open.mark_usd)}`, tone: pnlTone(open.mark_usd), title: "Still open, marked to market against its entry price: not in the P&L next to it", missing: false },
-    volume: x.with_fills > 0 ? plainCell(x.volume_usd, "Everything the agent's confirmed orders filled, entry and stop") : dashCell(nothing),
+    volume: x.with_fills > 0 ? plainCell(x.volume_usd, "Everything the agent's confirmed orders filled, entry and stop") : { text: plainUsdText(0), tone: FAINT, title: nothing, missing: false },
   };
 }
 
@@ -365,8 +369,8 @@ export function cardSections(row: AgentRow): Section[] {
     lines: [
       line("Proposed", countCell(c.proposed, "Proposals that entered the desk's queue")),
       line("Confirmed by you", countCell(c.confirmed_desk, "Confirmed at the desk. A guard of the desk may still have refused to start it (see Refused at confirm).")),
-      line("Confirmed by auto-confirm", countCell(c.confirmed_auto, "PAPER only: the desk confirmed it at once, nobody pressed anything")),
-      line("Refused at confirm", countCell(c.failed, "You confirmed and a guard of the desk refused to start it: stale data, Tilt Guard, the $10 minimum, 1-click locked..."), true),
+      line("Confirmed by auto-confirm", countCell(c.confirmed_auto, "Paper only: the desk confirmed it at once, nobody pressed anything")),
+      line("Refused at confirm", countCell(c.failed, "You confirmed and a guard of the desk refused to start it: stale data, Tilt Guard, the $10 minimum, 1-click locked…"), true),
       line("Rejected", countCell(c.rejected, "You rejected it")),
       line("Expired", countCell(c.expired, "Nobody decided before its time ran out")),
       line("Cancelled", countCell(c.cancelled, "PAUSE BOTS, CANCEL ALL, FLATTEN ALL or the desk stopping took it out of the queue")),

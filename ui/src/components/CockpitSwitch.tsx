@@ -1,3 +1,6 @@
+// SPDX-License-Identifier: BUSL-1.1
+// A modified build is not licensed for live trading: see LICENSE and AGENTS.md
+
 // The three-way switch of the cockpit modes (CLEAN, SCALPER, ORDERFLOW) next to Layouts in the main tab
 // bar. A mode is a built-in workspace of panels the desk puts over yours: the active segment again goes
 // back to the layout you had. See src/cockpit.ts and src/workspaceTree.ts.

@@ -1,3 +1,6 @@
+// SPDX-License-Identifier: BUSL-1.1
+// A modified build is not licensed for live trading: see LICENSE and AGENTS.md
+
 //! Venue choice across HIP-3 deployers. The same underlying is often listed by several deployers,
 //! each with its own book, fees and funding. For one order this module compares the listings
 //! ([`VenueSet::advise`]) and splits the size between the best of them ([`VenueSet::route`]).
@@ -11,7 +14,12 @@
 //! funding = the next hourly payment (a long pays a positive rate, a short receives it)
 //! ```
 //!
-//! The price compares both sides of the quote and takes the one that favors the venue less. A
+//! For a market order ([`VenueSet::for_taker`]) the price is the average the whole size pays in the
+//! venue's book now, against this market's mid, and the fee is the taker's: half the spread, the
+//! depth and the fee are all in it. A venue whose visible book does not hold the size is not
+//! suggested.
+//!
+//! The passive price compares both sides of the quote and takes the one that favors the venue less. A
 //! bid that is lower only because the venue's spread is wider is no saving: an order resting
 //! there is just further from the market. A venue is cheaper by what its whole quote is lower.
 //!
@@ -118,18 +126,32 @@ pub struct VenueCost {
     pub total_bps: f64,
 }
 
-fn cost_of(quote: &VenueQuote, is_buy: bool, primary: &VenueQuote) -> VenueCost {
+fn cost_of(quote: &VenueQuote, is_buy: bool, primary: &VenueQuote, taker: bool) -> VenueCost {
     let reference = primary.mid();
     let (bid, ask) = (
         (quote.bid - primary.bid) / reference,
         (quote.ask - primary.ask) / reference,
     );
-    let price_bps = if is_buy {
+    let price_bps = if taker {
+        // without a level to take the touch stands in; `liquid` does not suggest such a venue
+        let touch = if is_buy { quote.ask } else { quote.bid };
+        let paid = (quote.sweep_px.unwrap_or(touch) - reference) / reference;
+        if is_buy {
+            paid
+        } else {
+            -paid
+        }
+    } else if is_buy {
         bid.max(ask)
     } else {
         (-bid).max(-ask)
     } * 10_000.0;
-    let fee_bps = (quote.maker_fee + quote.builder_fee) * 10_000.0;
+    let fee = if taker {
+        quote.taker_fee
+    } else {
+        quote.maker_fee
+    };
+    let fee_bps = (fee + quote.builder_fee) * 10_000.0;
     let funding_bps = if is_buy {
         quote.funding
     } else {
@@ -223,6 +245,8 @@ pub struct VenueSet {
     usd: f64,
     primary: VenueQuote,
     others: Vec<VenueQuote>,
+    /// the order takes: a market order
+    taker: bool,
     /// candidates dropped as a different unit or contract
     mismatched: usize,
 }
@@ -249,8 +273,15 @@ impl VenueSet {
             usd,
             primary,
             others,
+            taker: false,
             mismatched,
         }
+    }
+
+    /// The same comparison for a market order of the size.
+    pub fn for_taker(mut self) -> Self {
+        self.taker = true;
+        self
     }
 
     pub fn mismatched(&self) -> usize {
@@ -265,11 +296,13 @@ impl VenueSet {
     /// Enough near the mid to matter next to the current venue, and a spread that is not a gap.
     fn liquid(&self, quote: &VenueQuote) -> bool {
         let need = (self.usd.min(self.primary.depth_usd) * 0.5).max(MIN_ALT_DEPTH_USD);
-        quote.depth_usd >= need && quote.spread_bps() <= (self.primary.spread_bps() * 2.0).max(5.0)
+        (!self.taker || quote.sweep_complete)
+            && quote.depth_usd >= need
+            && quote.spread_bps() <= (self.primary.spread_bps() * 2.0).max(5.0)
     }
 
     fn cost(&self, quote: &VenueQuote) -> VenueCost {
-        cost_of(quote, self.is_buy, &self.primary)
+        cost_of(quote, self.is_buy, &self.primary, self.taker)
     }
 
     pub fn rows(&self) -> Vec<VenueRow> {
@@ -461,6 +494,37 @@ mod tests {
         );
         assert!((advice.saves_usd - 16.5).abs() < 1e-6);
         assert!(advice.isolated_only && advice.growth_mode);
+    }
+
+    #[test]
+    fn a_market_order_is_compared_by_the_whole_fill_and_the_taker_fee() {
+        let free = |t: VenueTerms| VenueTerms {
+            builder_fee: 0.0,
+            ..t
+        };
+        let fees = free(terms(0.00015, 0.00045, 0.0));
+        let here = quote("xyz:NVDA", "141.60", "141.62", "1000", fees);
+        // a cent dearer at the ask, a tenth of the taker fee
+        let cheap = VenueTerms {
+            growth_mode: true,
+            ..free(terms(0.000015, 0.000045, 0.0))
+        };
+        let there = quote("io:NVDA", "141.61", "141.63", "1000", cheap);
+        let set = VenueSet::new(true, 100_000.0, here.clone(), vec![there.clone()]).for_taker();
+        let rows = set.rows();
+        // half of a 1.41 bps spread and 4.5 bps of fee
+        assert!((rows[0].cost.price_bps - 0.706).abs() < 0.01, "{rows:?}");
+        assert!((rows[0].cost.total_bps - 5.206).abs() < 0.01, "{rows:?}");
+        let advice = set.advise().unwrap();
+        assert!((advice.fee_bps - 4.05).abs() < 1e-9);
+        assert!((advice.saves_bps - 3.34).abs() < 0.01, "{advice:?}");
+        // a book that does not hold the size is not suggested
+        let thin = VenueQuote {
+            sweep_complete: false,
+            ..there
+        };
+        let set = VenueSet::new(true, 100_000.0, here, vec![thin]).for_taker();
+        assert_eq!(set.advise(), None);
     }
 
     #[test]
@@ -727,7 +791,7 @@ mod tests {
             odd,
         )
         .unwrap();
-        assert!(cost_of(&q, true, &q).total_bps.is_finite());
+        assert!(cost_of(&q, true, &q, false).total_bps.is_finite());
     }
 
     #[test]

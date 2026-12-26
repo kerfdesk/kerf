@@ -1,3 +1,6 @@
+// SPDX-License-Identifier: BUSL-1.1
+// A modified build is not licensed for live trading: see LICENSE and AGENTS.md
+
 //! Reverse on the desk (positions table, hotkey): one per market at a time, driven like every
 //! engine. When the old side had an exchange stop set on the position, the same distances can
 //! follow the new position (`keep_stop`): the old stop cancels itself once the account shows the
@@ -75,13 +78,17 @@ impl Core {
             );
         }
         self.require_fresh(&coin, now)?;
-        let signed = self.position_of(&coin);
+        let signed = self.held_now(&coin);
         if signed.is_zero() {
             return Err("no position on this market".into());
         }
         // a reverse closes and then opens the same size the other way: the second half is an entry
-        let notional = self.mid_of(&coin).map(|mid| to_f64(signed.abs()) * mid);
-        self.tilt_gate(&coin, signed < Decimal::ZERO, None, notional, now)?;
+        let usd = self.market_usd(
+            &coin,
+            to_f64(signed),
+            Written::market(signed < Decimal::ZERO, None),
+        );
+        self.tilt_entry(&coin, usd, now)?;
         let spec = self.market_spec(&coin).ok_or("unknown market")?;
         let book = self
             .books
@@ -133,6 +140,20 @@ impl Core {
     pub(super) fn reverses_tick(&mut self, now: u64) {
         let ids: Vec<u32> = self.reverses.keys().copied().collect();
         for id in ids {
+            // the account was read since the answer was lost and shows the new side: that is what the order opened
+            let shown = self.reverses.get(&id).and_then(|r| {
+                let (cloid, lost_ms, is_long) = r.open_unknown()?;
+                let position = self.position_of(r.coin());
+                let read = self.dex_requested_ms.get(hip3::split_coin(r.coin()).0);
+                let its_side = !position.is_zero() && (position > Decimal::ZERO) == is_long;
+                (its_side && read.is_some_and(|at| *at > lost_ms))
+                    .then_some((cloid, position.abs()))
+            });
+            if let Some((cloid, size)) = shown {
+                if let Some(reverse) = self.reverses.get_mut(&id) {
+                    reverse.on_order_final(&cloid, size, now);
+                }
+            }
             let commands = self
                 .reverses
                 .get_mut(&id)

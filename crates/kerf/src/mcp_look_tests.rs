@@ -1,3 +1,6 @@
+// SPDX-License-Identifier: BUSL-1.1
+// A modified build is not licensed for live trading: see LICENSE and AGENTS.md
+
 //! The two tools that propose a look (`propose_theme`, `propose_layout`) over the MCP endpoint and
 //! the desk page's routes that decide them: who is offered them, what is refused at the call, what
 //! a person's apply writes, and what no token of MCP can reach.

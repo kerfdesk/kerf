@@ -1,3 +1,6 @@
+// SPDX-License-Identifier: BUSL-1.1
+// A modified build is not licensed for live trading: see LICENSE and AGENTS.md
+
 // Links that leave the desk. The page has no anchor to an outside address at all: in the desk's own
 // window a link is handed to the window over its IPC channel and opens in the system browser, so
 // the webview never connects to the link's host (not even the preconnect Chromium starts for a

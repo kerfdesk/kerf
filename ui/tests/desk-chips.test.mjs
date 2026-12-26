@@ -11,13 +11,13 @@ const rec = (extra = {}) => ({ on: true, dir: "C:\\Users\\me\\.kerf\\recording\\
 
 test("the chip of a recorder that writes: used and ring size in MiB", () => {
   const chip = recordingChip(rec());
-  assert.equal(chip.label, "REC 12.3/64 MiB");
-  assert.equal(chip.short, "REC");
+  assert.equal(chip.label, "Rec 12.3/64 MiB");
+  assert.equal(chip.short, "Rec");
   assert.equal(chip.tone, "ok");
   assert.equal(mib(12.3 * MIB), "12.3");
   assert.equal(mib(0), "0.0");
-  assert.equal(recordingChip(rec({ bytes: 0 })).label, "REC 0.0/64 MiB");
-  assert.equal(recordingChip(rec({ ring_bytes: 64.5 * MIB })).label, "REC 12.3/64.5 MiB");
+  assert.equal(recordingChip(rec({ bytes: 0 })).label, "Rec 0.0/64 MiB");
+  assert.equal(recordingChip(rec({ ring_bytes: 64.5 * MIB })).label, "Rec 12.3/64.5 MiB");
 });
 
 test("the tooltip: since when, how many records, how many dropped, the folder", () => {
@@ -34,8 +34,8 @@ test("the tooltip: since when, how many records, how many dropped, the folder", 
 test("dropped records make the chip stand out and say the recording has gaps", () => {
   const chip = recordingChip(rec({ dropped: 12 }));
   assert.equal(chip.tone, "warn");
-  assert.equal(chip.short, "REC !");
-  assert.equal(chip.label, "REC 12.3/64 MiB");
+  assert.equal(chip.short, "Rec !");
+  assert.equal(chip.label, "Rec 12.3/64 MiB");
   assert.match(chip.title, /12 dropped/);
   assert.match(chip.title, /gaps/);
 });
@@ -43,7 +43,7 @@ test("dropped records make the chip stand out and say the recording has gaps", (
 test("an error stands out more than dropped records, and carries its words", () => {
   const chip = recordingChip(rec({ dropped: 3, error: "disk full" }));
   assert.equal(chip.tone, "error");
-  assert.equal(chip.short, "REC !");
+  assert.equal(chip.short, "Rec !");
   assert.match(chip.title, /Error: disk full/);
 });
 
@@ -53,8 +53,8 @@ test("a recorder that is off says nothing, unless it is off because it failed", 
   assert.equal(recordingChip(rec({ on: false })), null);
   assert.equal(recordingChip(rec({ on: false, error: null, dropped: 4 })), null);
   const failed = recordingChip(rec({ on: false, written: 0, bytes: 0, first_ms: null, error: "the market data recording is off: access denied" }));
-  assert.equal(failed.label, "REC off");
-  assert.equal(failed.short, "REC off");
+  assert.equal(failed.label, "Rec off");
+  assert.equal(failed.short, "Rec off");
   assert.equal(failed.tone, "error");
   assert.match(failed.title, /^The market data recording is off/);
   assert.match(failed.title, /access denied/);
@@ -71,7 +71,7 @@ test("the reference feeds are on when the hello or the state says so", () => {
 });
 
 test("the badge: its words, in full and in the short form a narrow header keeps", () => {
-  assert.equal(REF_BADGE, "REF-FEEDS: ON (READ-ONLY)");
+  assert.equal(REF_BADGE, "Ref prices on (read-only)");
   assert.equal(REF_BADGE_SHORT + REF_BADGE_REST, REF_BADGE);
   assert.match(REF_BADGE_TITLE, /Binance and Coinbase public market data, no key, no order/);
   assert.match(REF_BADGE_TITLE, /Hyperliquid allow-list is unchanged/);

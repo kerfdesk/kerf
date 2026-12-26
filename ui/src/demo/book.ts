@@ -1,3 +1,6 @@
+// SPDX-License-Identifier: BUSL-1.1
+// A modified build is not licensed for live trading: see LICENSE and AGENTS.md
+
 // The sandbox's account book: what an address that the simulated tape shows holds and did, when there is no
 // simulated account behind it (a maker the scanner never read) or when the account holds more than the scanner
 // reads of it (positions on the other dexs, trades of the last day). Everything here is made up from the address

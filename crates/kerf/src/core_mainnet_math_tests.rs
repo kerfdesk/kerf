@@ -1,3 +1,6 @@
+// SPDX-License-Identifier: BUSL-1.1
+// A modified build is not licensed for live trading: see LICENSE and AGENTS.md
+
 //! The desk's fee and audit arithmetic on what Hyperliquid mainnet really answered: the 77 fills,
 //! the funding payments, `userFees`, `referral` and `userRateLimit` of one account on 2026-12-02
 //! (ids and hashes replaced, no address). The expected totals were summed outside this crate,
@@ -57,7 +60,14 @@ fn journal() -> JournalData {
                 realized_pnl_usd: realized,
                 decision_px: None,
                 trigger_px: None,
+                open_px: None,
+                spread_bps: None,
+                est: None,
+                fill_mid: None,
+                kerf_free: false,
+                tool: String::new(),
             },
+            m1: None,
             m5: None,
             m30: None,
         });

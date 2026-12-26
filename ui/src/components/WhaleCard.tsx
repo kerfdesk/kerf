@@ -1,3 +1,6 @@
+// SPDX-License-Identifier: BUSL-1.1
+// A modified build is not licensed for live trading: see LICENSE and AGENTS.md
+
 // The Whale Dossier of a wallet clicked on the chart (a whale bubble): the same card X-Ray opens in its own panel
 // (components/WalletDossier.tsx), here in a window of its own over the corner of the page, so the chart keeps its room. Esc
 // or the way back closes it; a wallet clicked inside it opens that one in its place.

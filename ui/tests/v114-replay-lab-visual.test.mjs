@@ -27,7 +27,7 @@ const VIEWPORTS = [
 const STALE = "STALE: settings changed (re-run to update)";
 const UPPER = "Fill-through model: adverse selection shown is an upper bound";
 const ESTIMATE = "Queue-position estimate (PROP/OPT): L2 approximation — actual adverse selection may be higher than shown";
-const FILL_NOTE = "Size filled: partial fills follow the tape at the order's price; a print or book move through the price fills what is left at once - an L2 estimate, not L3 precision";
+const FILL_NOTE = "Size filled: partial fills follow the tape at the order's price; a print or book move through the price fills no more than the size that came through, an L2 estimate, not L3 precision";
 
 let out;
 let server;
@@ -163,7 +163,7 @@ for (const [width, height] of VIEWPORTS) {
     assert.equal(await markoutNote(), ESTIMATE, "the note belongs to the result, not to the control");
     assert.match((await runWith()) ?? "", /^run with: QUEUE PROP ·/);
     const amber = await page.evaluate(() => getComputedStyle(document.querySelector('[data-testid="l2lab-stale"]')).color);
-    assert.equal(amber, "rgb(245, 181, 68)", "amber");
+    assert.equal(amber, "rgb(239, 195, 88)", "amber");
     assert.match(await page.evaluate(() => document.querySelector('[data-testid="l2lab-stale"]').title), /QUEUE/);
     await headersWhole();
     await layout("a stale result");

@@ -1,3 +1,6 @@
+// SPDX-License-Identifier: BUSL-1.1
+// A modified build is not licensed for live trading: see LICENSE and AGENTS.md
+
 //! The order check at the door of [`Core::exec`]: nothing whose price or size is not above zero
 //! goes any further.
 //!
@@ -48,9 +51,32 @@ fn first_bad_number(cmd: &ExecCmd) -> Option<BadNumber> {
             limit_px,
             sz,
             ..
+        }
+        | ExecCmd::ModifyTrigger {
+            trigger_px,
+            limit_px,
+            sz,
+            ..
         } => pair(*limit_px, *sz)
             .or_else(|| (!px::positive(*trigger_px)).then_some(("trigger price", *trigger_px)))
             .map(|(what, value)| (None, what, value)),
+        ExecCmd::PlaceTpsl {
+            entry, children, ..
+        } => {
+            let of = 1 + children.len();
+            pair(entry.px, entry.sz)
+                .map(|(what, value)| (Some((1, of)), what, value))
+                .or_else(|| {
+                    children.iter().enumerate().find_map(|(at, child)| {
+                        pair(child.limit_px, child.sz)
+                            .or_else(|| {
+                                (!px::positive(child.trigger_px))
+                                    .then_some(("trigger price", child.trigger_px))
+                            })
+                            .map(|(what, value)| (Some((at + 2, of)), what, value))
+                    })
+                })
+        }
         ExecCmd::Cancel { .. }
         | ExecCmd::CancelBatch { .. }
         | ExecCmd::CancelByCloid { .. }
@@ -141,6 +167,7 @@ mod tests {
             px,
             sz,
             reduce_only: false,
+            tif: Tif::Alo,
             cloid: make_cloid(0, 1, 12),
         }
     }

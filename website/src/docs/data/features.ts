@@ -1,3 +1,6 @@
+// SPDX-License-Identifier: BUSL-1.1
+// A modified build is not licensed for live trading: see LICENSE and AGENTS.md
+
 // The guide to KERF's functions, as data: the Docs page renders it (src/docs/sections/Features.tsx) and its filter searches it.
 // Every statement here was checked against the code of the release named in src/config.ts; `source` lists the files it was checked in
 // (not shown on the page).
@@ -51,21 +54,21 @@ export const FEATURE_IDS = [
   "agent-proposals",
 ] as const;
 
-const API_ON = "Setup -> Feeds & MCP, switch `Enable Local Automation API`, or start with `--api`";
+const API_ON = "Setup -> Feeds & MCP, switch `Local automation API`, or start with `--api`";
 
 export const FEATURES: FeatureDoc[] = [
   {
     id: "smart-maker",
     name: "Smart Maker",
     summary:
-      "Smart Maker: a post-only order (it rests on the book and is refused rather than take liquidity) that follows the best bid or ask until the size is filled.",
+      "Smart Maker: a post-only order (it rests on the book and is refused rather than take liquidity) that follows the best price. At urgency `Normal` it takes what is left at market after 60 s; `Passive` never does.",
     pain: [
       "A market order pays the taker fee: 4.5 bps against 1.5 bps for a maker fill at Hyperliquid's base tier on standard perps. One bps is 0.01 %.",
       "A limit order left alone falls behind the touch. One that sits at the touch is often filled just before the price moves through it.",
     ],
     how: [
-      "The order is post-only. A buy rests at the best bid and a sell at the best ask. The target never comes closer than one tick to the other side, so it cannot cross the spread.",
-      "Offset: `Improve BBO`, `Join BBO` (the default), `+1 tick` or `+2 ticks`. BBO means best bid and offer. A post that the exchange refuses because the book moved steps one tick back and tries again.",
+      "The resting order is post-only. It stands at the best bid or ask, or at `Normal` one tick inside the spread where there is room. The target never comes closer than one tick to the other side, so it cannot cross the spread.",
+      "`Price offset`: `improve`, `join` (it reads `auto` at `Normal`: a tick inside the spread), `+1` or `+2` ticks back. A post that the exchange refuses because the book moved steps one tick back and tries again.",
       "It re-quotes only when the best price really moves, at least 200 ms apart. When the book flickers (more than 4 re-quotes in 2 s) the gap doubles, up to 3 s.",
       "`Max chase` caps how far from the arrival mid the order follows: 50 bps by default. Past it the order parks at the limit instead of chasing a run-away market.",
       "Optional on the same order: an iceberg slice, `Reduce only`, and an exchange stop and take-profit placed on Hyperliquid from the first fill. Stealth Randomization varies the slices by +-15 % and pauses 100-400 ms between them.",
@@ -73,14 +76,14 @@ export const FEATURES: FeatureDoc[] = [
     ],
     when: [
       "Entering or adding on a liquid market when you can wait for a fill and the fee matters more than speed.",
-      "Not when the move is happening now: a post-only order does not fill in a run-away market, and the chase stops at `Max chase`.",
+      "Not when the move is happening now: a resting order does not fill in a run-away market, and the chase stops at `Max chase`.",
       "Not under Hyperliquid's $10 minimum order: an order that small cannot rest.",
     ],
     enable: [
-      { text: "Open the `Order entry` panel and choose the `Maker` tab in the order type row. Its full name is Smart Maker." },
-      { text: "Pick `Buy / Long` or `Sell / Short` and enter the size in `Size` (USD). The size can also be given in coins, as a dollar risk or as a share of equity." },
-      { text: "Optional tuning is in the folded `Advanced execution` row: `Max chase`, `Iceberg slice`, `Anti-Snipe Shield`, `Reduce only` and `Strict Zero-Overfill`." },
-      { text: "Press the button in the foot of the panel. It names the side, the size and `Smart Maker`. In Live it sends a real order." },
+      { text: "Look at the `Order` panel. `Smart Maker` is the first of its order types." },
+      { text: "Pick `Buy` or `Sell` and enter the `Size`, in USD or in coins. `More` -> `Advanced settings` also takes a dollar risk or a share of equity." },
+      { text: "How hard it tries is one choice: `Passive`, `Normal` or `Urgent`. The rest of the tuning is under `More` -> `Advanced settings`: `Max chase`, `Iceberg slice`, `Anti-Snipe Shield`, `Reduce only` and `Strict Zero-Overfill`." },
+      { text: "Press the button under them: it names the side and the size, and the line above it what the order will cost. In Live it sends a real order." },
       { text: "Hotkeys: `Ctrl+Alt+B` buys and `Ctrl+Alt+S` sells with the form's size. Execution hotkeys are off until `Setup -> Risk & Execution -> Execution hotkeys` is on. A hotkey is matched by the physical key." },
       {
         text: "From a script, send an intent with the Trade token to `POST /api/ext/v1/intents` (" + API_ON + "):",
@@ -89,7 +92,7 @@ export const FEATURES: FeatureDoc[] = [
       },
     ],
     notes: [
-      "KERF's builder fee (the fee the app's builder code earns on each fill, approved once in your wallet) is added to the exchange fee: 0.5 bps below $25M of 14-day volume.",
+      "KERF's builder fee (the fee the app's builder code earns, approved once in your wallet) is not charged on your own Smart Maker: you pay the exchange's maker fee alone. A Smart Maker that a bot starts over the API pays 0.5 bps on what its limit orders fill, on standard perps below $25M of 14-day volume.",
       "Paper simulates fills against live market data. Live sends real orders.",
       "Live, an order that fills in the instant before a re-price lands can over-fill by less than one order. `Strict Zero-Overfill` removes that at the cost of two requests and a wait per re-price.",
     ],
@@ -120,7 +123,7 @@ export const FEATURES: FeatureDoc[] = [
       "It never goes to market. There is no taker fee and no promise of a fill: if the market runs away the order can stay open.",
       "The share (25, 50, 75 or 100 %) is taken from the position at the start. A partial close and what it leaves must each be worth $10 or more. A whole position under $10 is refused: close it at market.",
       "One passive close works on a market at a time. It closes perps only: a spot position is sold with a Smart Maker.",
-      "KERF's builder fee applies to its fills. Only stop-losses, protective closes and FLATTEN ALL carry no builder code.",
+      "A passive close is your own order and carries no KERF fee. A market close, a stop-loss, a protective close and Flatten all carry no builder code.",
     ],
     when: [
       "Taking profit or cutting size when you can wait for a fill and the market is not running against you.",
@@ -128,9 +131,9 @@ export const FEATURES: FeatureDoc[] = [
       "A position worth under $10 cannot rest a maker order. Close it at market.",
     ],
     enable: [
-      { text: "Open the `Positions` tab of the bottom panel. Each position row has `Close` (the whole position) and `50%` (reduce-only market closes) on the row itself; its `More` (the three dots) holds `25%` and `75%`, `Chase Exit` with its `+IOC` switch, `Reverse` and `Keep stop`." },
-      { text: "Open `More` on the row and click `Chase Exit`. It takes the share you clicked last, the whole position until you choose another. The dialog shows the size and the estimate. Confirm it, unless 1-click trading is on: then it goes at once." },
-      { text: "On the chart, the position line shows `BE`, `25%`, `50%` and `Flip` when the pointer is near it. `25%` and `50%` start a Chase Exit while the `Chart's 25% / 50% buttons` switch in the row's `More` popover reads `Chase`." },
+      { text: "Open the `Positions` tab. Each position row has `Close` (the whole position, a reduce-only market close), `Set stop` and `Protect` on the row itself; its three dots hold `25%`, `50%` and `75%`, `BE`, `Chase Exit` with its `+IOC` switch, `Reverse` and `Keep stop`." },
+      { text: "Open the three dots on the row and click `Chase Exit`. It takes the share you clicked last, the whole position until you choose another. The dialog shows the size and the estimate. Confirm it, unless 1-click trading is on: then it goes at once." },
+      { text: "On the chart, the position line shows `BE`, `25%`, `50%` and `Flip` when the pointer is near it. `25%` and `50%` start a Chase Exit while the `Chart's 25% / 50% buttons` switch behind the row's three dots reads `Chase`." },
       { text: "Hotkeys: `Ctrl+Alt+Q` closes the whole position with a Chase Exit. `Ctrl+Alt+A` and `Ctrl+Alt+D` are the quick 25 % and 50 % closes. Execution hotkeys must be on." },
       { text: "While one works, the row shows `Cancel chase`. Press it to stop the close." },
       {
@@ -169,14 +172,14 @@ export const FEATURES: FeatureDoc[] = [
       "When the opposite touch has moved against the position by the threshold, the chase stops. The default is 30 bps, the allowed range 2 to 500 bps.",
       "Once the chase is off and its fills are counted, the rest goes out as one reduce-only IOC for what is still open of the asked size. Nothing is closed twice and nothing is opened.",
       "The IOC is priced at most 50 bps through the touch and kept inside Hyperliquid's price corridor (the exchange refuses a price more than 80 % from its reference price).",
-      "The IOC pays the taker fee. CANCEL ALL and FLATTEN ALL drop a pending escalation, so it never sends its IOC after them.",
+      "The IOC pays the taker fee. Cancel all and Flatten all drop a pending escalation, so it never sends its IOC after them.",
     ],
     when: [
       "You prefer the maker fee but want a bounded wait: the position is closed even if the market runs.",
       "Set the threshold wider than the usual noise of the market. A very small value turns the passive close into a market close almost at once.",
     ],
     enable: [
-      { text: "In the `Positions` tab open `More` on the position's row and press `+IOC` next to `Chase Exit` to switch the fallback on. The button then reads `Chase + IOC`." },
+      { text: "In the `Positions` tab open the three dots on the position's row and press `+IOC` next to `Chase Exit` to switch the fallback on. The button then reads `Chase + IOC`." },
       { text: "Set the threshold in the small field that appears next to it (bps, 2 to 500, default 30)." },
       { text: "Press `Chase + IOC`. The dialog button reads `Chase + IOC` with the share, for example `Chase + IOC 100%`. Confirm it, unless 1-click trading is on." },
     ],
@@ -216,10 +219,10 @@ export const FEATURES: FeatureDoc[] = [
       "Each order must be at least $10, so a small total limits the number of levels.",
     ],
     enable: [
-      { text: "In `Order entry` choose the `Ladder` tab (Scaled Ladder). Spot pairs do not offer it." },
+      { text: "In the `Order` panel open `More` and choose `Ladder` (Scaled Ladder). Spot pairs do not offer it." },
       { text: "Pick `Buy ladder` or `Sell ladder`. Enter `Total size` or `Max risk`, `Orders` (2 to 20), and the start and end offsets in bps or two prices." },
       { text: "Open `Advanced execution` for the size profile, `Auto-TP on fill` and `Plain limit orders`. Add the exchange stop in the form." },
-      { text: "Check the `Grid` preview, then press `Place ladder`. The preview shows the orders, the total and the fees if filled." },
+      { text: "Check the preview of the grid, then press `Place ladder`. The preview shows the orders, the total and the fees if filled." },
       {
         text: "From a script: an intent with the Trade token to `POST /api/ext/v1/intents` (" + API_ON + "):",
         code: '{"intent": "scaled_ladder", "client_id": "ladder-1", "coin": "BTC", "side": "buy", "size_usd": 600, "levels": 6, "range": {"start_bps": 10, "end_bps": 80}, "distribution": "front_loaded", "sl_pct": 3}',
@@ -228,7 +231,7 @@ export const FEATURES: FeatureDoc[] = [
     ],
     notes: [
       "Paper simulates fills. Live sends real orders.",
-      "While a ladder works, drag the `LADDER START` and `LADDER END` lines on the chart to move what is not filled: the open levels are pulled and laid out again between the new ends.",
+      "While a ladder works, drag the ladder's start and end lines on the chart to move what is not filled: the open levels are pulled and laid out again between the new ends.",
     ],
     source: [
       "crates/hl-engines/src/ladder.rs",
@@ -247,23 +250,23 @@ export const FEATURES: FeatureDoc[] = [
       "Both pay the taker fee on the whole size.",
     ],
     how: [
-      "The duration (1 minute to 24 hours) is cut into equal windows, at most 240 slices. By default about 20 windows, each between 15 s and 5 min.",
-      "At the start of each window one slice is released and quoted post-only, the way a Smart Maker quotes. What a slice leaves unfilled is worked with the next slices.",
+      "The duration (1 minute to 24 hours) is cut into equal windows, at most 720 slices. By default each window is two minutes.",
+      "At the start of each window one slice is released and quoted post-only: one tick inside the spread when there is room, at the best price when there is not. What a slice leaves unfilled is worked with the next slices. What is left when the time is up is taken with IOC orders, never beyond the Price Guard.",
       "`Randomize` moves release times by up to +-20 % of a window and slice sizes by up to +-15 %. The slices still add up to the total.",
       "Slices average at least $12.50, so a small size gets fewer, longer slices. The total is fixed in contracts at the start, so the dollars traded move with the price.",
       "`Price Guard` (the highest price to buy at, the lowest to sell at), `Max spread guard` and stale market data stop the clock and the releases. The schedule then ends later. Nothing is released in a burst afterwards.",
-      "`Passive + Deadline Catch-up` takes what the schedule is behind by 80 % into each window. It uses up to 3 IOC orders, each at most 10 bps through the touch, never beyond the Price Guard. The default, `Strict Passive`, never takes.",
+      "`Strict schedule` takes what the schedule is behind by 80 % into each window. It uses up to 3 IOC orders, each at most 10 bps through the touch, never beyond the Price Guard. `Never take` leaves the rest unfilled. Both are options, off by default.",
     ],
     when: [
       "A size too large for one order on a thin book, when you can spend minutes or hours and want to stay a maker.",
-      "Not when you must be filled by a time or at a price: in strict mode a part can stay unfilled.",
+      "Not when you must be filled by a time or at a price: with `Never take`, or beyond the Price Guard, a part can stay unfilled.",
       "Each slice must stay above the $10 minimum, so a tiny size gets few slices.",
     ],
     enable: [
-      { text: "In `Order entry` choose the `TWAP` tab (Passive TWAP). Spot pairs do not offer it." },
+      { text: "In the `Order` panel choose `TWAP` (Passive TWAP). Spot pairs do not offer it." },
       { text: "Pick the side, enter `Size` in USD and the `Duration` (a preset or minutes)." },
-      { text: "In `Advanced execution` set `Slice interval`, `Max spread guard`, `Randomize`, the `Price Guard` and the `Slice completion mode`: `Strict Passive` or `Passive + Deadline Catch-up`. `Adaptive Slice` is off by default." },
-      { text: "Press `Start Passive TWAP`. The card shows the saving against taking every slice at its start as `vs Native HL TWAP`." },
+      { text: "In `Advanced execution` set `Slice interval`, `Max spread guard`, `Randomize`, the `Price Guard` and the `Slice completion mode`: `Carry, take the rest at the end`, `Never take` or `Strict schedule`. `Adaptive Slice` is off by default." },
+      { text: "Press `Start TWAP`: the button names the side and the size. The card shows the saving against taking every slice at its start as `vs Native HL TWAP`." },
       {
         text: "From a script: `POST /api/ext/v1/tasks/twap` with the Trade token (" + API_ON + "). The answer lists the planned slices.",
         code: '{"coin": "BTC", "side": "buy", "usd": 2000, "duration_min": 30, "mode": "catch_up", "source": "my-bot"}',
@@ -307,7 +310,7 @@ export const FEATURES: FeatureDoc[] = [
       "Not for a level you want to buy at any price: the cap means a gap through the level can end unfilled.",
     ],
     enable: [
-      { text: "In `Order entry` choose the `Breakout` tab (Breakout Entry)." },
+      { text: "In the `Order` panel open `More` and choose `Breakout` (Breakout Entry)." },
       { text: "Pick `Buy / Long` or `Sell / Short` and enter the `Trigger level`. A buy fires when the price crosses the level going up, a sell going down." },
       { text: "Choose the trigger (`This desk` or `On Hyperliquid`), the size (`Size` or `Max risk`), the style (`IOC` or `Resting limit`) and the `Slippage cap`." },
       { text: "Optional: `Expiry` in minutes, an exchange stop and take-profit, and `Auto-BE / trailing on the fill`." },
@@ -339,7 +342,7 @@ export const FEATURES: FeatureDoc[] = [
       "The next slice goes out only when the one before is settled: filled in full, or ended with a final status from the exchange. What filled never exceeds the total.",
       "A remainder worth under the $10 minimum is folded into the slice before it.",
       "A `Post-only` slice that the market has crossed is refused by the exchange and tried again every second until it rests. Any other refusal ends the iceberg. A `Plain limit` slice at or through the market fills as a taker.",
-      "At most 16 work at once. CANCEL ALL, FLATTEN ALL and Stop All stop an iceberg. After a restart one that was working comes back stopped, with what it had filled.",
+      "At most 16 work at once. Cancel all, Flatten all and Stop All stop an iceberg. After a restart one that was working comes back stopped, with what it had filled.",
     ],
     when: [
       "Working a large size at a price you choose when you want the book to show a small slice.",
@@ -347,7 +350,7 @@ export const FEATURES: FeatureDoc[] = [
       "Slices fill only when the market comes to the price, so it is not a way to close fast.",
     ],
     enable: [
-      { text: "In `Order entry` choose the `Iceberg` tab." },
+      { text: "In the `Order` panel open `More` and choose `Iceberg`." },
       { text: "Pick the side, then enter `Price`, `Total` and `Visible`, and `Size variation` if you want one." },
       { text: "Choose `Post-only` or `Plain limit`. `Reduce only` is available on perps." },
       { text: "Press `Start iceberg`." },
@@ -369,24 +372,24 @@ export const FEATURES: FeatureDoc[] = [
       "The fill then sits at a loss at once. That loss is adverse selection: the price moving against a fill just after it.",
     ],
     how: [
-      "Two parts share the name. One is a switch on each order form (`Anti-Snipe Shield`, on by default) that watches the order's own book. The other is a set of rules that watch the quotes of leading venues.",
+      "Two parts share the name. One is a switch, `Anti-Snipe Shield`, on the forms of Smart Maker and Pairs (on by default) and TWAP (off by default), that watches the order's own book. The other is a set of rules that watch the quotes of leading venues.",
       "Per order, on every book or oracle update, the shield looks for three signals. The depth on the order's side falls 70 % below its recent maximum within 500 ms. The other side reaches 5 times that depth. The oracle price moves 3 bps against the order. On any of them the order steps back 2 ticks for 1 s, then returns to the best price.",
       "Rule presets in `Setup -> Risk & Execution -> Anti-Snipe Shield`, all off. `BTC shock (Binance)` (15 bps in 2 s) and `ETH shock (Binance)` (20 bps in 2 s) cancel the resting makers on every market and hold the Smart Maker for 10 s. `Coinbase lead (BTC)` (12 bps in 1.5 s) holds it for 5 s.",
       "The rules read public quotes: Binance's futures `bookTicker` at `fstream.binance.com` (with `stream.binance.com` as the fallback) and Coinbase at `ws-feed.exchange.coinbase.com`. A rule of your own can also read Bybit or OKX. They need `Enable Read-Only Market Feeds`, off by default.",
       "Stops, take-profits, reduce-only orders and positions are never touched. The hold ends by itself, after 1 to 300 s.",
-      "The chip in the header of `Order entry` says the state in one word: `Shield BOOK ONLY`, `Shield OFF`, `Shield PAUSED`, `Shield DRY (alerts only)`, `Shield DEGRADED (fallback)`, `Shield DEGRADED (feed down)` or `Shield ON`. `Shield ON` needs direct live feeds, a rule on, nothing paused and the rule armed for live.",
+      "The `Shield` chip of the order form says the state in one word: `Shield BOOK ONLY`, `Shield OFF`, `Shield PAUSED`, `Shield DRY (alerts only)`, `Shield DEGRADED (fallback)`, `Shield DEGRADED (feed down)` or `Shield ON`. `Shield ON` needs direct live feeds, a rule on, nothing paused and the rule armed for live.",
     ],
     when: [
       "A desk that quotes maker orders on BTC, ETH or the markets that follow them, on a machine with a fast link to the exchange.",
       "It protects the resting order. It does not close anything and it is not a stop.",
-      "A slow link is said: `High RTT` shows when the median exchange acknowledgement is above 300 ms or five pings in a row are above 200 ms. It warns and blocks nothing.",
+      "A slow link is said: `High RTT` shows when the median exchange acknowledgement is 600 ms or more, or five pings in a row are. It warns and blocks nothing.",
     ],
     enable: [
-      { text: "Per order: leave `Anti-Snipe Shield` on in the `Advanced execution` row of the Maker or TWAP form. It needs no feeds." },
+      { text: "Per order: leave `Anti-Snipe Shield` on in `More` -> `Advanced settings` of the Smart Maker, or switch it on in the `Advanced execution` row of the TWAP. It needs no feeds." },
       { text: "For the rule presets: `Setup -> Feeds & MCP`, switch `Enable Read-Only Market Feeds` and accept the short consent. The flag does the same:", code: "kerf run --allow-reference-feeds", lang: "sh" },
       { text: "Then `Setup -> Risk & Execution -> Anti-Snipe Shield`: switch a preset on. All are off until then." },
       { text: "On a Live desk also switch `Armed for a live desk`. Without it the rules only alert what they would have done, and the chip says `Shield DRY (alerts only)`." },
-      { text: "A click on the chip opens this block. While the rules are paused (by CANCEL ALL, FLATTEN ALL, a rule or you) it reads `Shield PAUSED` with a `Resume` button." },
+      { text: "A click on the chip opens this block. While the rules are paused (by Cancel all, Flatten all, a rule or you) it reads `Shield PAUSED` with a `Resume` button." },
     ],
     notes: [
       "With the feeds off the rules never fire, and the chip says `Shield BOOK ONLY`.",
@@ -416,7 +419,7 @@ export const FEATURES: FeatureDoc[] = [
       "An entry placed first and a stop added later leaves a gap with no stop.",
     ],
     how: [
-      "Draw it with the `R:R` tool of the chart: press at the entry and drag to the stop (a stop above makes a short). A click makes a box sized from the candles. The `Short` tool draws a short box.",
+      "Draw it with `Draw` -> `Long R:R box`: press at the entry and drag to the stop (a stop above makes a short). A click makes a box sized from the candles. `Short R:R box` draws a short one.",
       "`Risk` is set in dollars (`$`) or in percent of equity (`% eq`). A new box starts at $50. On a small account where that is more than 5 % of the equity, it starts at about 1 % of equity (up to 5 %, so that the order reaches $12) until you type a risk of your own.",
       "The plan asks the engine every 2.5 s while the box stands, and again at the press. It gives the size, the notional and the margin. `Est. Max Loss` is the loss if the stop fills, with entry and exit fees and a 5 bps slippage buffer on the stop's exit. Each target shows its reward.",
       "Up to 4 targets (`+ target`), each closing a share of the position. What no target closes stays under the stop.",
@@ -429,7 +432,7 @@ export const FEATURES: FeatureDoc[] = [
       "When the size would need more margin than is free, the panel says so and `Execute` stays off.",
     ],
     enable: [
-      { text: "Pick the `R:R` tool in the chart's drawing tools, or press `Alt+B`." },
+      { text: "On the chart open `Draw` and choose `Long R:R box`, or press `Alt+B`." },
       { text: "Press at the entry and drag to the stop, or click for a default box. Drag its handles, or type `Entry`, `Stop` and `TP1` in the panel under the chart." },
       { text: "Set `Risk` in `$` or `% eq`. Check the size, the margin and `Est. Max Loss` in the panel." },
       { text: "Press `Execute`, which names the side and the market. In Paper it sends at once. In Live the numbers are shown first, unless 1-click trading is on." },
@@ -459,7 +462,7 @@ export const FEATURES: FeatureDoc[] = [
     ],
     how: [
       "The stop price for a long is entry x (1 + entry fee) / (1 - exit fee), mirrored for a short, rounded to the tick toward profit.",
-      "The way out is the stop's market order: the account's own taker rate for the market plus KERF's builder fee at the account's tier. The way in is what this session's opening fills really paid. A position from before the session is given the taker fee, and the preview says so.",
+      "The way out is the stop's market order: the account's own taker rate for the market, and no KERF fee (a stop carries no builder code). The way in is what this session's opening fills really paid. A position from before the session is given the taker fee, and the preview says so.",
       "Funding the position has paid since it opened is added to the cost. Funding received lowers it, never below zero.",
       "It is refused unless the mark is already beyond the stop price: a stop on the wrong side would close the position at once. The message gives the breakeven price and the mark.",
       "An existing exchange stop moves to the new price and keeps its take-profit. Without one, a stop is placed.",
@@ -471,10 +474,10 @@ export const FEATURES: FeatureDoc[] = [
       "The position must be in profit by more than the round-trip fees. Before that the button says why it is off.",
     ],
     enable: [
-      { text: "Open the `Positions` tab and press `BE` on the position's row. On the chart the position line shows `BE`, `25%`, `50%` and `Flip` when the pointer is near it." },
+      { text: "Open the `Positions` tab and press `BE` behind the three dots of the position's row. On the chart the position line shows `BE`, `25%`, `50%` and `Flip` when the pointer is near it." },
       { text: "Hover `BE` first to see the price and the fees it is made of. The toast after the click gives the stop price and the fee buffer in bps." },
       { text: "Hotkey: `Ctrl+Alt+E` (`Move Stop to Breakeven`). Execution hotkeys must be on." },
-      { text: "Automatic: in the `Protect` popover choose `Auto-BE` and set its trigger. Its starting values are in `Setup -> Risk & Execution -> Auto-BE defaults`." },
+      { text: "Automatic: in the `Protect` popover choose `Auto-BE` and set its trigger. Its starting values are in `Setup -> Risk & Execution -> Breakeven stop`." },
     ],
     notes: [
       "The stop rests on Hyperliquid, so it keeps protecting the position when KERF is closed.",
@@ -514,14 +517,14 @@ export const FEATURES: FeatureDoc[] = [
     ],
     enable: [
       { text: "Switch on `Setup -> Workspace -> Experimental / Labs modules`. Pairs / Spread, with Cash & Carry, is a Labs module and is off by default." },
-      { text: "Open the `Pairs / Spread` tab, choose `Spot-Perp Carry` and pick the spot market under `Spot · maker`. The perp is the linked one." },
+      { text: "Open the `Pairs / Spread` panel (`Panels` in the bar), choose `Spot-Perp Carry` and pick the spot market under `Spot · maker`. The perp is the linked one." },
       { text: "Enter `Size per leg` in USD. The preview under it shows what it buys, the margin, the basis, the funding and the costs." },
       { text: "Choose `Close mode` (`Maker close` or `Taker close`). Optional: the `Funding Guard` in `Execution tuning`." },
       { text: "Press `Open carry`. `Unwind Carry` on its card closes it." },
     ],
     notes: [
       "Spot has no shorts and no reduce-only orders. A carry never sells more spot than it holds. A spot buy pays its fee in the token bought, so the pair holds slightly less than it bought.",
-      "FLATTEN ALL sells a carry's spot leg together with its perp (`Unwind spot carry legs`, on by default). Spot you hold outside a pair is never sold.",
+      "Flatten all sells a carry's spot leg together with its perp (`Unwind spot carry legs`, on by default). Spot you hold outside a pair is never sold.",
       "A spot buy pays no builder fee.",
     ],
     source: [
@@ -546,11 +549,11 @@ export const FEATURES: FeatureDoc[] = [
       "Without the audit every execution setting is a guess.",
     ],
     how: [
-      "It reads the Execution Journal: fills with their fee, builder fee and markouts at +5 s and +30 s, and the funding payments. For taker orders it keeps the price they were sent at, for stops their trigger price. The file is `kerf-journal-<network>-<account>.jsonl` next to the config, at most 8 MiB plus one older file.",
+      "It reads the Execution Journal: fills with their fee, builder fee, the mid when their order was sent and markouts at +1 s, +5 s and +30 s, and the funding payments. For taker orders it keeps the price they were sent at, for stops their trigger price. The file is `kerf-journal-<network>-<account>.jsonl` next to the config, at most 8 MiB plus one older file.",
       "Four cards: `Maker vs taker fees`, `Adverse selection`, `Funding impact` and `Slippage & stop overrun`. `Main leak` marks the biggest cost among them. A zero or a gain is never a leak.",
       "Adverse selection: after a maker fill the mid price is read again 5 s and 30 s later. If it moved against the fill, that move times the size is the cost. Only fills with a known later price count.",
       "Slippage: a taker fill's price against the mid at the moment the order was sent. Stop overrun: how far the fill of a fired stop landed beyond its trigger price.",
-      "A number the journal cannot give shows as `not recorded`, never as a made-up zero. For the session, `Saved by maker fills` is the same figure as `Fee savings` in Desk Health.",
+      "A number the journal cannot give shows as a dash, with `Not recorded` in its tip, never as a made-up zero. For the session, `Saved by maker fills` is the same figure as `Fee savings` in Desk Health.",
     ],
     when: [
       "After a session, or after you change an execution setting, to see what changed in the costs.",
@@ -558,7 +561,7 @@ export const FEATURES: FeatureDoc[] = [
       "It audits fills you made. To test settings you did not trade, use L2 Replay.",
     ],
     enable: [
-      { text: "Open the `Analytics` tab of the bottom panel (`Alt+A`)." },
+      { text: "The short answer is Review (F3) -> `Costs`: what trading cost you, in dollars and bps, and where the cost went. The full audit is in the `Results` panel (`Panels` -> `Results`, or `Alt+A`)." },
       { text: "Pick the range: `Session`, `7D`, `30D` or `All`." },
       { text: "Unfold `Execution Leak Audit (TCA)`. The tiles are `Fees paid`, `Slippage vs arrival`, `Markout 30 s`, `Maker share`, `Funding` and `Stop overrun`." },
       { text: "`How these numbers are computed` opens the definitions." },
@@ -588,7 +591,7 @@ export const FEATURES: FeatureDoc[] = [
     how: [
       "Record writes every book and best-price update the desk receives for one market, and every trade, into a `.kl2` file in `recordings/` next to the config. Public market data only: no account, no key. A recording lasts 1 to 240 minutes and is capped at 256 MiB, the folder at 2 GiB.",
       "Replay is deterministic: no clock, no network, no randomness. The same file and settings give the same numbers. What trades is the desk's real Smart Maker or a plain post-only order joining the best price.",
-      "An order joining a level stands behind the size shown there. Trades at that price eat the queue ahead of it first. A trade or a book move through your price fills what is left.",
+      "An order joining a level stands behind the size shown there. Trades at that price eat the queue ahead of it first. A trade or a book move through your price fills no more than the size that came through.",
       "Size that leaves a level without a trade counts as a cancellation. A model splits it between ahead of and behind your order: `Prop.` (proportional, the default), `Pess.` (all behind you) or `Opt.` (all ahead, for comparison only).",
       "Latency (one way, 50 ms by default) delays every order, modify, cancel, answer and fill, so a cancel can lose the race to a fill. `Compare 0 / 50 / 200 ms` runs the same tape three times.",
       "The report gives the fill rate, the net P&L after maker and builder fees marked to the last mid, and the maximum drawdown. It also gives the +5 s and +30 s markouts, the requotes, the post-only rejects and the lost cancel races.",
@@ -599,12 +602,12 @@ export const FEATURES: FeatureDoc[] = [
       "The recording has no oracle, so the shield's oracle signal is not replayed.",
     ],
     enable: [
-      { text: "Open the `Scripts` tab of the bottom panel. It is called `Replay Lab` while the Labs switch is off. Unfold the `L2 Replay Lab` block (with Labs off it is open already)." },
-      { text: "Press `Record L2` for the market on the chart, with the minutes to record. `Stop` ends the recording and keeps what was recorded. In a terminal:", code: "kerf record --coin BTC --minutes 30", lang: "sh" },
-      { text: "Choose the recording, the strategy (`Smart Maker` or `Join best`), the side, `Size`, `Offset`, `Latency`, the `Queue` model and the `Fee` tier. Press `Run replay`. In a terminal:", code: "kerf replay <recording> --latency-ms 50 --size-usd 100 --cancel-model proportional", lang: "sh" },
+      { text: "Open Review (F3) -> `Replay`." },
+      { text: "Under `Record a market` choose the market and the minutes and press `Record`. A stopped recording keeps what was recorded. In a terminal:", code: "kerf record --coin BTC --minutes 30", lang: "sh" },
+      { text: "Choose the recording, the side and the `Size`, and press `Run replay`. `More settings` holds the strategy (`Smart Maker` or `Join best`), the offset, the latency, the `Queue` model and the `Fee` tier. In a terminal:", code: "kerf replay <recording> --latency-ms 50 --size-usd 100 --cancel-model proportional", lang: "sh" },
     ],
     notes: [
-      "A result whose settings were changed after its run is marked `STALE` until the settings are put back or the replay is run again.",
+      "A result whose settings were changed after its run is marked as stale until the settings are put back or the replay is run again.",
       "`Size filled` is an L2 estimate, not L3 precision.",
       "The replay talks to nobody and sends no order.",
     ],
@@ -628,7 +631,7 @@ export const FEATURES: FeatureDoc[] = [
     ],
     how: [
       "Hyperliquid's public `trades` stream names both accounts of every print. X-Ray groups the prints of one taker order and reads the taker's position through `clearinghouseState` (public, no key).",
-      "It compares the position before and after and labels the order `OPEN LONG`, `ADD LONG`, `CLOSE LONG`, the same for shorts, `FLIP / REVERSE` or `LIQUIDATION`. Until the account has been read again the label is an estimate (`est.`, a dashed badge).",
+      "It compares the position before and after and labels the order: it opened, added to or closed a long or a short, flipped the position, or was a liquidation. Until the account has been read again the label is an estimate (`est.`, a dashed badge).",
       "Defaults: an order of $100,000 or more is looked into, and an account with a position of $500,000 or more is followed as a whale. Both can be lowered in `Settings`, to $1,000 and $10,000.",
       "The reads share Hyperliquid's per-IP budget of 1,200 weight a minute with your trading. The scanner has a budget of its own: 200 a minute by default (40 to 240), each read counted at 20. After an HTTP 429 it pauses 30 s, doubling to at most 10 min. Trading never waits for the scanner.",
       "It scans BTC, ETH and HYPE by default (up to 6 `Scan markets`) and follows the market you select. A watched wallet or vault is read every minute. X-Ray draws liquidation zones from the positions it read.",
@@ -640,9 +643,9 @@ export const FEATURES: FeatureDoc[] = [
       "`Mirror` and `Fade` size from your own risk figure, not from the size of the other account.",
     ],
     enable: [
-      { text: "In the order book card use the view switch and pick `X-Ray`." },
-      { text: "`TAPE` lists the large orders. The filters are `All`, `Opens`, `Closes` and `Flip/Liq`, the `Whales` chip and a size of your own. A click on a row opens the account's dossier." },
-      { text: "`WALLETS` lists the wallets and vaults you watch (`Watch`) and the large accounts it found. `Settings` holds the switch `Scan the large orders`, `Min print $`, `Min position $`, `Budget`, `Scan markets` and the `Risk $` and `Stop %` of Mirror and Fade." },
+      { text: "Add the X-Ray panel: `Panels` -> `X-Ray Tape`. The Orderflow layout has it beside the DOM." },
+      { text: "`Tape` lists the large orders. The filters are `All`, `Opens`, `Closes` and `Flip/Liq`, the `Whales` chip and a size of your own. A click on a row opens the account's dossier." },
+      { text: "`Wallets` lists the wallets and vaults you watch (`Watch`) and the large accounts it found. `Settings` holds the switch `Scan the large orders`, `Min print $`, `Min position $`, `Budget`, `Scan markets` and the `Risk $` and `Stop %` of Mirror and Fade." },
       { text: "Hover a row and press `Mirror` or `Fade`. Without 1-click trading the form is filled and the focus is on its start button." },
     ],
     notes: [
@@ -660,30 +663,30 @@ export const FEATURES: FeatureDoc[] = [
   },
   {
     id: "flatten-all",
-    name: "FLATTEN ALL",
+    name: "Flatten all",
     summary:
-      "FLATTEN ALL: the emergency close. It cancels every resting order, then closes every position with reduce-only IOC orders (they fill what they can at once and can only shrink a position).",
+      "Flatten all: the emergency close. It cancels the resting orders, then closes every perp position with reduce-only IOC orders (they fill what they can at once and can only shrink a position). The exchange stops and take-profits of a position stay until it is closed and go with it.",
     pain: [
       "In a crash you have seconds. Closing positions one by one, with orders still resting and bots still sending, leaves exposure open.",
       "A close sent at any price into a thin book can fill far from the market, and a close priced outside Hyperliquid's price corridor is refused whole.",
     ],
     how: [
-      "Step 1: CANCEL ALL at once. It starts a new panic epoch (a counter that only grows), so an order that a bot or the copier decided before the press never opens what the press removed. It also puts the bots on PAUSE BOTS (the automation API, and the queue of agent proposals on a desk where an agent may propose). Then every position is closed with reduce-only IOC orders.",
+      "Step 1: Cancel all at once. It starts a new panic epoch (a counter that only grows), so an order that a bot or the copier decided before the press never opens what the press removed. It also puts the bots on Pause bots (the automation API, and the queue of agent proposals on a desk where an agent may propose). Then every position is closed with reduce-only IOC orders.",
       "Each IOC is priced inside the `Flatten Slippage Cap`. It is measured from the touch at the first round and never moved later. The default is 3 % (`Capped IOC`, two rounds with the same cap). `Escalating IOC` uses rounds of 2 %, 5 % and 10 %. The cap can be 0.1 to 10 %.",
       "Every IOC is also kept inside Hyperliquid's price corridor: the exchange refuses a price more than 80 % from its reference price. A price outside it is sent at the edge instead, with the same size.",
-      "Step 2: if a thin book leaves a position, a red `RESIDUAL POSITION REMAINS` alert shows its size and one button, `FORCE FLATTEN (10% CAP)`. A leftover under $10 shows as `DUST (< $10)`. Nothing is sold through a cap you did not choose, and nothing is left open silently.",
+      "Step 2: if a thin book leaves a position, a red `Residual position remains` alert shows its size and one button, `Force flatten`, with a cap of 10 %. A leftover under $10 is named as dust. Nothing is sold through a cap you did not choose, and nothing is left open silently.",
       "The closes go out without a builder code: 0 builder fee. Spot that is not a leg of a KERF Cash & Carry pair is never sold. The spot leg of a carry is sold with its perp (`Unwind spot carry legs`, on by default).",
-      "The desk reads the account dex by dex. A dex that could not be read within 20 s ends the run as `UNVERIFIED`, naming the dex: a position there is unknown, not closed.",
+      "The desk reads the account dex by dex. A dex that could not be read within 20 s ends the run as unverified, naming the dex: a position there is unknown, not closed. If a close was sent and the account could not be read after it, the alert says `FLATTEN ALL unverified` too, until the account is read.",
     ],
     when: [
       "You want out of everything now: a crash, a lost thesis, a connection you do not trust.",
-      "Not to exit one market. Use `Close 100%` or `Chase Exit` on that position, or CANCEL ALL to leave positions alone.",
+      "Not to exit one market. Use `Close` or `Chase Exit` on that position, or Cancel all to leave positions alone.",
       "Expect slippage. The cap limits it and can leave a residual instead of selling through it.",
     ],
     enable: [
-      { text: "In the header press `Flatten all`. The first click asks again (`Confirm flatten?`). With a Cash & Carry open it opens a dialog with the checkbox `Unwind spot carry legs`." },
+      { text: "In the top bar press `Flatten all`. The first click asks again (`Confirm flatten?`). With a Cash & Carry open it opens a dialog with the checkbox `Unwind spot carry legs`." },
       { text: "Hotkey: `Ctrl+Shift+F` opens the confirmation. `Setup -> Risk & Execution -> Instant Flatten (no confirm)` makes the key flatten at once. The button on the screen always asks." },
-      { text: "`Cancel all` (`Ctrl+Shift+X`) cancels resting orders and stops the engines. Positions and exchange stops stay." },
+      { text: "`Cancel all` (`Ctrl+Shift+X`) cancels resting orders, stops the engines and pauses your bots. Positions and exchange stops stay." },
       { text: "Set the cap in `Setup -> Risk & Execution -> Flatten Slippage Cap`: `Capped IOC (safe)` or `Escalating IOC: 2% -> 5% -> 10%`." },
       {
         text: "From a script: `POST /api/ext/v1/emergency/flatten-all` with the Trade token (" + API_ON + "):",
@@ -725,7 +728,7 @@ export const FEATURES: FeatureDoc[] = [
       "Each copied order is an IOC within a slippage cap of the touch (30 bps by default). `Copy Stagger` spaces the copies by up to 100 ms. Empty means automatic: 25 ms from 3 enabled followers on (with 2 copying at once, as in v1.2.2, the automatic gap does not come into play; a value you set does).",
       "One follower's refusal or absence changes nothing for the others. A follower whose equity falls by more than its own loss limit since the start leaves the copy.",
       "The group shares one daily loss limit, counted from the start of the UTC day over all accounts (realized after fees plus unrealized). At the limit copying stops, every account cancels its orders and, if you left the switch on, flattens.",
-      "`FLATTEN ALL ACCOUNTS` does the same on request. Copying is off at every start. In Live a follower can be armed only when its own agent key is verified.",
+      "`Flatten all accounts` does the same on request. Copying is off at every start. In Live a follower can be armed only when its own agent key is verified.",
     ],
     when: [
       "A master account with sub-accounts, or several accounts of your own, with one risk contour.",
@@ -733,14 +736,14 @@ export const FEATURES: FeatureDoc[] = [
       "Followers copying into a thin book move the price against each other. Every account run from this machine shares one IP address's request limit.",
     ],
     enable: [
-      { text: "Save two or more accounts in `Setup -> Account & Mode` (`Saved accounts and sub-accounts`, an Advanced control). The `Desks` tab of the bottom panel shows only with two or more saved accounts." },
+      { text: "Save two or more accounts in `Setup -> Account & Mode` (`Saved accounts and sub-accounts`, under `All settings`). The `Desks` tab shows only with two or more saved accounts." },
       { text: "In `Desks`, `Show` brings a desk to the screen. `Stop` stops a background desk's engines. Positions and exchange stops stay." },
       { text: "Under the list, in the copy block: choose the `Leader`, press `Add follower`, set `Sizing`, `Multiplier`, `Cap / trade $` and `Max pos. $` for each, and the `Group daily loss limit $`." },
-      { text: "Switch `Flatten every account at the limit` on if you want the accounts closed at the limit and not only canceled. Then press `Start copying` and confirm." },
+      { text: "`Flatten every account at the limit` is on by default: at the limit the accounts are closed. Switch it off if you want their orders canceled only. Then press `Start copying` and confirm." },
     ],
     notes: [
-      "A desk in the background can trade Live. Desk Health says `A desk in the background trades LIVE`.",
-      "The `FLATTEN ALL ACCOUNTS` button needs two clicks: the first arms it for three seconds.",
+      "A desk in the background can trade Live. Desk Health says `A desk in the background trades Live`.",
+      "The `Flatten all accounts` button needs two clicks: the first arms it for three seconds.",
     ],
     source: [
       "crates/kerf/src/desks.rs",
@@ -762,12 +765,12 @@ export const FEATURES: FeatureDoc[] = [
       "Hyperliquid limits every address to one exchange action per USDC traded plus a buffer of 10,000. A re-quoting maker or a bot can burn it unseen.",
     ],
     how: [
-      "The `Desk Health` button (a pulse icon) carries an amber dot with a count while something needs you. The popover says `All clear` otherwise. A reading comes back into the header as a chip only while it is active or needs attention.",
-      "Guardrails: `Share mode`, `Dead Man's Switch (DMS)`, `Crash mode`, `Tilt Guard`, `API budget`, `Keep awake`. Session: `Fee savings`, `Session volume`, `Exposure`, `Recording`, `Execution sounds`, `Desktop notifications`. Running now: `Weekend strict`, `Bots`, `Reference feeds`, `Desks`, `Strategies`. AI assistants: `Connect your AI`, with what the assistant may do and how many proposals wait.",
+      "`Desk Health` opens from the three dots of the top bar. A pulse icon with an amber dot and a count stands in the bar while something needs you. The popover says `All clear` otherwise. A reading comes back into the header as a chip only while it is active or needs attention.",
+      "Guardrails: `Share mode`, `Dead Man's Switch (DMS)`, `Crash mode`, `Tilt Guard`, `API budget`, `Keep awake`. AI and bots: `Connect your AI`, `Bots gateway`, `MCP agent`. Session: `Fee savings`, `Session volume`, `Exposure`, `Recording`, `Execution sounds`, `Desktop notifications`. Running now: `Weekend strict`, `Bots`, `Reference feeds`, `Desks`, `Strategies`.",
       "`API budget` shows used / cap of your address. The core reads `userRateLimit` every minute, charges every action against it locally and keeps a separate meter for the IP's weight (1,200 a minute).",
       "Below 2,000 actions left, optional actions (new entries, re-quotes) slow to one every 5 s. At a panic reserve (15 % of the largest budget seen, between 300 and 5,000 actions) they stop. Cancels, reduce-only exits, protective stops, hedges and your own clicks are never refused by the bucket.",
       "A rate-limit answer backs optional actions off for 1 s, doubling to 60 s. One Critical alert per episode says which limit it was: the IP limit (HTTP 429) or the wallet quota (`userRateLimit`).",
-      "`Dead Man's Switch`: while an engine works, KERF arms Hyperliquid's `scheduleCancel` 35 s ahead and renews it every 10 s. `Tilt Guard` (`Off`, `Soft` or `Hard`) locks new entries after a daily loss limit or a losing streak. It never stops a close or FLATTEN ALL. `Crash mode` slows the secondary panels by a factor of 4 while market data surges.",
+      "`Dead Man's Switch`: while an engine works, KERF arms Hyperliquid's `scheduleCancel` 35 s ahead and renews it every 10 s. `Tilt Guard` (`Off`, `Soft` or `Hard`) locks new entries after a daily loss limit or a losing streak. It never stops a close or Flatten all. `Crash mode` slows the secondary panels by a factor of 4 while market data surges.",
     ],
     when: [
       "Open it before a session and whenever the header shows an amber dot.",
@@ -775,8 +778,8 @@ export const FEATURES: FeatureDoc[] = [
       "A `Hard` Tilt Guard lock cannot be lifted from the desk. While it runs the settings can be tightened, not loosened.",
     ],
     enable: [
-      { text: "Press the `Desk Health` button in the header. The count on it is the number of items that need you." },
-      { text: "Each row has its one control. `Dead Man's Switch`, `Keep awake` and `Execution sounds` have a switch (the dead man's switch asks first). `Crash mode` and `Tilt Guard` have a `Setup` button. `Fee savings` opens the Execution Scorecard." },
+      { text: "Open the three dots of the top bar and choose `Desk Health`. The count on the pulse icon is the number of items that need you." },
+      { text: "Each row has its one control. `Dead Man's Switch`, `Keep awake` and `Execution sounds` have a switch (the dead man's switch asks first). `Crash mode` and `Tilt Guard` have a `Setup` button. `Fee savings` opens the Scorecard." },
       { text: "Tilt Guard: `Setup -> Risk & Execution -> Tilt Guard`. Set the mode, the daily loss limit in dollars and percent, the losing-streak cooldown and the size limit after a loss." },
       { text: "Crash mode: `Auto` (the default) or `Always off` in `Setup -> Risk & Execution`." },
       { text: "`Desktop notifications`: `Off`, `Critical Only` or `All`, here and in `Setup -> Workspace`. `Critical Only` is the default." },
@@ -807,22 +810,22 @@ export const FEATURES: FeatureDoc[] = [
       "An agent that places orders by itself can trade a mistake, a misread headline or a hijacked prompt at full size.",
     ],
     how: [
-      "A proposal is one order with a reason in the agent's words: a `smart_maker` order, a post-only `limit`, or a `chase_exit` of part of a position. There is no market order. It waits under the header and in the `PROPOSALS` tab.",
-      "`Confirm` runs the same guards as the order form's button: stale data, PAUSE BOTS, Tilt Guard, the $10 minimum, margin and the 1-click lock for a limit order. A guard that refuses a click refuses the proposal. `Ctrl+Alt+O` confirms and `Ctrl+Alt+I` rejects the oldest waiting one.",
+      "A proposal is one order with a reason in the agent's words: a `smart_maker` order, a post-only `limit`, or a `chase_exit` of part of a position. There is no market order. It waits on the desk and in Automation (F4) -> `AI assistant`.",
+      "`Confirm` runs the same guards as the order form's button: stale data, Pause bots, Tilt Guard, the $10 minimum, margin and the 1-click lock for a limit order. A guard that refuses a click refuses the proposal. `Ctrl+Alt+O` confirms and `Ctrl+Alt+I` rejects the oldest waiting one.",
       "Limits only the desk's page can change: $100 a proposal, $500 an hour, 10 waiting, one waiting per agent and market, and a second press above half the per-proposal limit. A proposal expires after 45 s unless the agent names 5 to 300 s.",
-      "A `chase_exit` is held to neither dollar limit, because it can only reduce a position. PAUSE BOTS, CANCEL ALL and FLATTEN ALL cancel every waiting proposal. CANCEL ALL and FLATTEN ALL also refuse new ones until RESUME BOTS.",
-      "In LIVE nothing is ever confirmed by itself. In PAPER, `Auto-confirm in PAPER` confirms at once, so that an agent can run with nothing at risk. The core checks its own mode when it confirms.",
-      "The `Agents` mode of the Execution Scorecard has a row for each agent: its proposals and confirms, P&L after fees with open positions marked apart, markouts and slippage, and what a proposal you rejected would have made. PAPER and LIVE are never added together.",
+      "A `chase_exit` is held to neither dollar limit, because it can only reduce a position. Pause bots, Cancel all and Flatten all cancel every waiting proposal. Cancel all and Flatten all also refuse new ones until RESUME BOTS.",
+      "In Live nothing is ever confirmed by itself. In Paper, `Auto-confirm in Paper` confirms at once, so that an agent can run with nothing at risk. The core checks its own mode when it confirms.",
+      "The `Agents` mode of the Scorecard has a row for each agent: its proposals and confirms, P&L after fees with open positions marked apart, markouts and slippage, and what a proposal you rejected would have made. Paper and Live are never added together.",
     ],
     when: [
       "You run an assistant on the desk and want to see its orders before they exist.",
-      "Run it in PAPER with auto-confirm first, read its scorecard, then let it propose in LIVE under your confirmation.",
+      "Run it in Paper with auto-confirm first, read its scorecard, then let it propose in Live under your confirmation.",
       "Not to place orders from a script: use the automation API with the Trade token for that.",
     ],
     enable: [
-      { text: "Open `Connect your AI` in Desk Health. On a PAPER desk press `Turn on`; on a LIVE desk switch `MCP server` and `May propose orders` on. Copy the block for your assistant, and press `Test connection`." },
+      { text: "Open Automation (F4) -> `AI assistant` and press `Turn on`. Press `Copy the text`, paste it into your assistant's settings or chat, and press `Test connection`. `Limits for its proposals` on the same page are optional." },
       { text: "Or in `Setup -> Feeds & MCP`, switch `MCP server` on and `Read-only` off, and set the limits under `Agent proposals`." },
-      { text: "For a strategy: in the Scripts tab, `Run as strategy`, Mode `Propose`." },
+      { text: "For a strategy (Labs): Automation (F4) -> `Strategies`, open or write a script and press `Let it propose orders`." },
     ],
     notes: [
       "A proposal's fills are attributed to it for the session; after a restart its history stays and new fills of it are not counted.",

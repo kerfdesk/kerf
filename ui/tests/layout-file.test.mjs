@@ -22,7 +22,7 @@ test("the file carries the mark, the time and each layout with its name, exactly
 });
 
 test("export then import gives the layouts back, byte for byte", () => {
-  const items = [layoutOf("Flow"), layoutOf("Ж"), { name: "Old", layout: { v: 1, tab: "pairs" } }];
+  const items = [layoutOf("Flow"), layoutOf("\u0416"), { name: "Old", layout: { v: 1, tab: "pairs" } }];
   const read = readImport(fileText(buildFile(items, NOW)));
   assert.equal(read.ok, true);
   assert.deepEqual(read.items, items);
@@ -33,7 +33,7 @@ test("file names: the layout's own name for one, the date for all, letters and d
   assert.equal(fileNameFor([{ name: "My Scalp / ETH-BTC!" }], NOW), "kerf-layout-my-scalp-eth-btc.json");
   assert.equal(fileNameFor([{ name: "///" }], NOW), "kerf-layout-layout.json");
   assert.equal(fileNameFor([{ name: "a" }, { name: "b" }], NOW), `kerf-layouts-${new Date(NOW).toISOString().slice(0, 10)}.json`);
-  assert.ok(/^[a-z0-9.-]+$/.test(fileNameFor([{ name: "Привет мир" }], NOW)));
+  assert.ok(/^[a-z0-9.-]+$/.test(fileNameFor([{ name: "\u041f\u0440\u0438\u0432\u0435\u0442 \u043c\u0438\u0440" }], NOW)));
 });
 
 test("a file that is not a layouts file is refused, with the reason", () => {
@@ -116,5 +116,5 @@ test("a name for a copy: 'Name copy', then 'Name copy 2', never over 40 characte
   assert.equal(Array.from(long).length, 40);
   assert.ok(long.endsWith(" copy"));
   assert.notEqual(copyName("x".repeat(40), [{ name: long }]), long);
-  assert.ok(Array.from(copyName("й".repeat(40), [])).length <= 40);
+  assert.ok(Array.from(copyName("\u0439".repeat(40), [])).length <= 40);
 });

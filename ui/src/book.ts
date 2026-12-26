@@ -1,3 +1,6 @@
+// SPDX-License-Identifier: BUSL-1.1
+// A modified build is not licensed for live trading: see LICENSE and AGENTS.md
+
 // The order book card's memory of its levels between two frames, for the size-jump pulse. No DOM
 // and no React in here, so it is tested on its own (tests/book.test.mjs).
 
@@ -21,16 +24,17 @@ export interface BookMemory {
  * The memory after this frame, of the levels on screen only. A level whose size jumped (by 40 %
  * of itself and 15 % of the largest level on screen) counts one more jump. A frame is compared
  * with the last one of the same market only: another market's sizes at the same prices (the same
- * asset on another deployer) are not a jump.
+ * asset on another deployer) are not a jump. With `minGap` (Calm, src/bookCalm.ts) a level pulses at most once in that many ms: a jump
+ * sooner after its last pulse is remembered as its size only.
  */
-export function rememberLevels(before: BookMemory | null, coin: string, rows: readonly { px: number; sz: number }[], maxSize: number, now: number): BookMemory {
+export function rememberLevels(before: BookMemory | null, coin: string, rows: readonly { px: number; sz: number }[], maxSize: number, now: number, minGap = 0): BookMemory {
   const seen = before && before.coin === coin ? before.levels : null;
   const big = maxSize * 0.15;
   const levels = new Map<number, LevelMemory>();
   for (const row of rows) {
     const prev = seen?.get(row.px);
     const delta = prev ? row.sz - prev.sz : 0;
-    const jumped = prev !== undefined && Math.abs(delta) >= big && Math.abs(delta) >= prev.sz * 0.4;
+    const jumped = prev !== undefined && Math.abs(delta) >= big && Math.abs(delta) >= prev.sz * 0.4 && (prev.n === 0 || now - prev.at >= minGap);
     levels.set(row.px, jumped ? { sz: row.sz, n: prev.n + 1, up: delta > 0, at: now } : { sz: row.sz, n: prev?.n ?? 0, up: prev?.up ?? true, at: prev?.at ?? 0 });
   }
   return { coin, levels };

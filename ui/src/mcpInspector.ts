@@ -1,3 +1,6 @@
+// SPDX-License-Identifier: BUSL-1.1
+// A modified build is not licensed for live trading: see LICENSE and AGENTS.md
+
 // The MCP Inspector of Setup -> MCP: pick one of the desk's tools, fill its arguments from the tool's own
 // JSON Schema, run it and read the answer. This file is the part that needs no page: the fields a schema
 // makes (string, integer, number, boolean, enum, and an object or a list as JSON), the arguments a filled
@@ -137,7 +140,7 @@ export interface Problem {
   message: string;
 }
 
-/** One problem as a sentence that names its argument: "theme is not valid JSON: Expected property name...". The line under the form and the line under the field say it the same way. */
+/** One problem as a sentence that names its argument: "theme is not valid JSON: Expected property name…". The line under the form and the line under the field say it the same way. */
 export const problemSentence = (problem: Problem): string => `${problem.field} ${problem.message}`;
 
 export type Built = { ok: true; args: Record<string, unknown> } | { ok: false; problems: Problem[] };

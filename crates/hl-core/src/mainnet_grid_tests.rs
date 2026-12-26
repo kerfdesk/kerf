@@ -1,3 +1,6 @@
+// SPDX-License-Identifier: BUSL-1.1
+// A modified build is not licensed for live trading: see LICENSE and AGENTS.md
+
 //! The price grid and the lot against Hyperliquid mainnet, on a snapshot taken on 2026-12-02:
 //! the first levels of 264 live books (perps, the busiest spot pairs, HIP-3 markets), and inputs
 //! off the grid around each touch and around the powers of ten next to it. The expected values

@@ -1,3 +1,6 @@
+// SPDX-License-Identifier: BUSL-1.1
+// A modified build is not licensed for live trading: see LICENSE and AGENTS.md
+
 // What the scripts of a chart draw, on the library's chart: lines, bands and bars on the price chart
 // or in a pane of their own under it, the shade over the candles before the recording began, and
 // the markers of marker plots and of a backtest's trades. The plan (which series, with which

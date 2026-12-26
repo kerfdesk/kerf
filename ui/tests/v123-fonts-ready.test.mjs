@@ -20,7 +20,7 @@ test("no document, or no font API: nothing to wait for", async () => {
   await withFonts({}, async () => assert.equal(await within(fontsReady(), 200), "resolved"));
 });
 
-test("it asks for both families and resolves once both are loaded", async () => {
+test("it asks for every family of the desk and resolves once all are loaded", async () => {
   const asked = [];
   let release;
   const gate = new Promise((resolve) => (release = resolve));
@@ -30,7 +30,7 @@ test("it asks for both families and resolves once both are loaded", async () => 
     release([]);
     assert.equal(await within(waiting, 500), "resolved");
   });
-  assert.deepEqual(asked.map((face) => /"([^"]+)"/.exec(face)?.[1]).sort(), ["Inter", "JetBrains Mono"]);
+  assert.deepEqual(asked.map((face) => /"([^"]+)"/.exec(face)?.[1]).sort(), ["Geologica", "Inter", "JetBrains Mono"]);
 });
 
 test("a font that fails to load starts the desk anyway, and so does one that never answers (after the ceiling)", async () => {

@@ -1,4 +1,7 @@
-// The notice of an agent's proposal (v1.2.3), on the desk page's main window: a stack under the header that holds the orders AI agents proposed
+// SPDX-License-Identifier: BUSL-1.1
+// A modified build is not licensed for live trading: see LICENSE and AGENTS.md
+
+// The notice of an agent's proposal (v1.2.3), on the desk page's main window: a stack at the bottom right (on the classic desk under the header) that holds the orders AI agents proposed
 // and that wait for you. The oldest one is a full card (what the order is, in what size, what the agent says, what it costs, how long it waits,
 // and Confirm and Reject with their keys); the next ones are a line each, and "N more" opens the PROPOSALS tab. The keys act on the full card:
 // new proposals join at the bottom, so nothing moves under the pointer while a person is about to press a button. An outcome (started, refused,
@@ -10,9 +13,10 @@
 import { useEffect, useLayoutEffect, useRef, useState } from "react";
 import { cx, fmtSizeUsd } from "../format";
 import { deskLayer } from "../deskLayer";
-import { countdownOf, estimateTitle, estimateWords, kindWord, liveEdgeOf, methodHint, methodWords, placeStack, resultOf, sourceName, stopWords, STACK_WIDTH, type Rect } from "../proposals";
+import { useDesk } from "../deskShell";
+import { countdownOf, estimateTitle, estimateWords, kindWord, liveEdgeOf, methodHint, methodWords, placeStack, resultOf, sourceName, stopWords, NO_STOP, urgencyWords, STACK_WIDTH, type Rect } from "../proposals";
 import { showWhatItBecame, startProposalWatch, useProposalDeck, type ProposalView } from "../proposalsStore";
-import { setBottomTab } from "../prefs";
+import { openBottomTab } from "../openPanel";
 import type { Leaving } from "../proposals";
 import type { Proposal } from "../types";
 import { startLookWatch } from "../lookProposalsStore";
@@ -58,12 +62,24 @@ function readOverlays(own: Element | null): { cards: Rect[]; controls: Rect[]; m
   return { cards, controls, modal };
 }
 
+/** The live edge of every chart in view; the toasts keep off it too (DeskChrome.tsx). */
+export function liveEdges(): Rect[] {
+  const edge: Rect[] = [];
+  document.querySelectorAll<HTMLElement>("[data-axis-rows]").forEach((el) => {
+    const box = boxOf(el);
+    if (!box) return;
+    const plot = Number((el.dataset.chartPaneSize ?? "").split("x")[0]);
+    edge.push(liveEdgeOf(box, Number.isFinite(plot) && plot > 0 ? plot : null));
+  });
+  return edge;
+}
+
 /**
  * What the page holds that the stack must not lie on: the zones marked for the toasts, the header's emergency buttons, and every control in view; and what
  * the open dialogs hold (`dialogs`: their cards, `dialogControls`: the controls in them). Under a veil the page takes no press: of everything under it only
  * CANCEL ALL and FLATTEN ALL (seen through the veil's hole) are kept clear.
  */
-function readPage(own: Element | null): { top: number; keepouts: Rect[]; controls: Rect[]; needed: Rect[]; dialogs: Rect[]; dialogControls: Rect[]; edge: Rect[] } {
+function readPage(own: Element | null): { top: number; keepouts: Rect[]; controls: Rect[]; needed: Rect[]; dialogs: Rect[]; dialogControls: Rect[]; edge: Rect[]; kill: Rect[] } {
   const keepouts: Rect[] = [];
   const kill: Rect[] = [];
   const controls: Rect[] = [];
@@ -111,16 +127,10 @@ function readPage(own: Element | null): { top: number; keepouts: Rect[]; control
     controls.push(box);
   });
   // where the price is right now, on every chart in view: its last candle and the tag on its price axis (liveEdgeOf), kept clear where the page has room
-  const edge: Rect[] = [];
-  document.querySelectorAll<HTMLElement>("[data-axis-rows]").forEach((el) => {
-    const box = boxOf(el);
-    if (!box || own?.contains(el)) return;
-    const plot = Number((el.dataset.chartPaneSize ?? "").split("x")[0]);
-    edge.push(liveEdgeOf(box, Number.isFinite(plot) && plot > 0 ? plot : null));
-  });
+  const edge = liveEdges();
   const over = readOverlays(own);
-  if (over.modal) return { top: top + 6, keepouts: kill, controls: over.controls, needed: [], dialogs: over.cards, dialogControls: over.controls, edge: [] };
-  return { top: top + 6, keepouts, controls, needed, dialogs: over.cards, dialogControls: over.controls, edge };
+  if (over.modal) return { top: top + 6, keepouts: kill, controls: over.controls, needed: [], dialogs: over.cards, dialogControls: over.controls, edge: [], kill };
+  return { top: top + 6, keepouts, controls, needed, dialogs: over.cards, dialogControls: over.controls, edge, kill };
 }
 
 /** The line of a proposal that waits behind the full card. */
@@ -144,7 +154,7 @@ function ResultLine(props: { leaving: Leaving }) {
   const p = props.leaving.proposal;
   const result = resultOf(p);
   const target = p.status === "executed" && (p.execution?.task_id != null || p.execution?.cloid);
-  const text = `${p.name || p.coin} ${p.side === "buy" ? "BUY" : "SELL"} ${fmtSizeUsd(p.size_usd)}: ${result.text}`;
+  const text = `${p.name || p.coin} ${p.side === "buy" ? "Buy" : "Sell"} ${fmtSizeUsd(p.size_usd)}: ${result.text}`;
   return (
     <div className="toast-in pointer-events-auto flex items-start gap-2 overflow-hidden rounded-card border border-line-strong bg-elevated py-1.5 pr-2 shadow-[0_6px_18px_rgba(var(--k-shadow),0.5)]" data-proposal-result={p.status} data-proposal-result-id={p.id} role="status">
       <span className={cx("mt-px h-4 w-[3px] shrink-0", result.tone === "ok" ? "bg-fg-strong" : result.tone === "error" ? "bg-ask" : result.tone === "warn" ? "bg-amber" : "bg-fg-faint")} />
@@ -165,12 +175,13 @@ function FullCard(props: { p: Proposal; view: ProposalView; waiting: number; blo
   const { p, view } = props;
   const left = countdownOf(p, view.now);
   const stop = stopWords(p);
+  const urgency = urgencyWords(p);
   const open = view.open.includes(p.id);
   const warnings = (p.warnings ?? []).filter(Boolean);
   const name = sourceName(p);
   return (
     <article
-      className={cx("toast-in pointer-events-auto relative flex overflow-hidden rounded-card border bg-elevated shadow-[0_12px_32px_rgba(var(--k-shadow),0.55)]", props.waiting > 1 ? "border-accent/60" : "border-line-strong")}
+      className={cx("proposal-in pointer-events-auto relative flex overflow-hidden rounded-card border bg-elevated shadow-[0_12px_32px_rgba(var(--k-shadow),0.55)]", props.waiting > 1 ? "border-accent/60" : "border-line-strong")}
       data-proposal-card={p.id}
       data-proposal-next="1"
       data-side={p.side}
@@ -205,11 +216,16 @@ function FullCard(props: { p: Proposal; view: ProposalView; waiting: number; blo
             {methodWords(p)}
           </span>
           {stop && (
-            <span className="num shrink-0 text-fg-dim" data-proposal-stop>
+            <span className={cx("num shrink-0", stop === NO_STOP ? "font-medium text-amber" : "text-fg-dim")} title={stop === NO_STOP ? "The order brings no exchange stop: nothing on Hyperliquid limits its loss" : undefined} data-proposal-stop>
               {stop}
             </span>
           )}
         </div>
+        {urgency && (
+          <p className="text-read leading-snug text-amber" data-proposal-urgency>
+            {urgency}
+          </p>
+        )}
         <Reason id={p.id} text={p.reason} open={open} />
         {warnings.map((w) => (
           <p key={w} className="text-read leading-snug text-amber" data-proposal-warning>
@@ -223,7 +239,7 @@ function FullCard(props: { p: Proposal; view: ProposalView; waiting: number; blo
           <div className="h-1 min-w-0 flex-1 overflow-hidden rounded-full bg-ink-700" role="progressbar" aria-label="Time left to decide" aria-valuemin={0} aria-valuemax={p.ttl_s ?? 45} aria-valuenow={Math.ceil(left.left_ms / 1000)}>
             <div className={cx("h-full", left.left_ms < 10_000 ? "bg-amber" : "bg-fg-dim")} style={{ width: `${Math.round(left.fraction * 100)}%` }} />
           </div>
-          <span className={cx("num w-12 shrink-0 text-right text-read", left.left_ms < 10_000 ? "text-amber" : "text-fg-dim")} data-proposal-left>
+          <span className={cx("num min-w-12 shrink-0 whitespace-nowrap text-right text-read", left.left_ms < 10_000 ? "text-amber" : "text-fg-dim")} data-proposal-left>
             {left.text}
           </span>
         </div>
@@ -247,7 +263,10 @@ export function ProposalsToasts() {
   const looksShown = useLooksShown();
   const stack = useRef<HTMLDivElement>(null);
   const [at, setAt] = useState<{ left: number; top: number; covers: "nothing" | "passive" | "needed" } | null>(null);
-  const shown = deck.full !== null || deck.results.length > 0 || looksShown;
+  // the Agent page of AUTOMATION draws what waits as its own card (and the earlier ones, the looks and the outcomes): the notice steps aside there, the keys and the queue are the same
+  const desk = useDesk();
+  const onAgentPage = desk.shell === "modes" && desk.mode === "automation" && desk.automation === "agent";
+  const shown = !onAgentPage && (deck.full !== null || deck.results.length > 0 || looksShown);
   const measure = () => {
     const el = stack.current;
     if (!el) return;
@@ -255,7 +274,10 @@ export function ProposalsToasts() {
     const size = { w: el.offsetWidth, h: el.offsetHeight };
     const keep = at && at.left >= 0 ? at : null;
     const viewport = { w: window.innerWidth, h: window.innerHeight };
-    const place = (more: { keepouts?: readonly Rect[]; needed?: readonly Rect[] }) => placeStack({ size, viewport, top: page.top, keepouts: page.keepouts, controls: page.controls, needed: page.needed, keep, ...more });
+    // the desk of 1.3.0 keeps its notices at the bottom right, over the status line; the classic one under the header
+    const foot = document.querySelector("[data-status-line]")?.getBoundingClientRect().top;
+    const where = desk.shell === "modes" ? ({ from: "end", floor: (foot ?? window.innerHeight) - 6 } as const) : {};
+    const place = (more: { keepouts?: readonly Rect[]; needed?: readonly Rect[] }) => placeStack({ size, viewport, top: page.top, keepouts: page.keepouts, controls: page.controls, needed: page.needed, keep, ...where, ...more });
     // Where a dialog, a popover or a menu is open the stack keeps off its box if the window has the room, else off its controls (it may lie on its text),
     // else it stands where it would have (a press on it never closes the dialog: src/deskLayer.ts).
     // And the live edge of the charts (the last candle and the price tag) is kept clear in the places that are clean of every control: a window with no such
@@ -268,6 +290,9 @@ export function ProposalsToasts() {
       }
       if (avoid.length > 0) tiers.push({ keepouts: kept, clean: true });
     }
+    // no room beside the page's own zones either (a small window): what is open is what the person reads, so its controls are kept, the kill switches always,
+    // and the panel under it is covered until the dialog closes or the proposal is decided
+    if (page.dialogs.length > 0) tiers.push({ keepouts: page.kill, needed: page.dialogControls, clean: false });
     let spot = null;
     for (const { clean, ...more } of tiers) {
       const found = place(more);
@@ -313,12 +338,13 @@ export function ProposalsToasts() {
       data-proposal-covers={at?.covers ?? "nothing"}
       data-toast-keepout
     >
-      {deck.full && <FullCard p={deck.full} view={view} waiting={waiting} block={confirmReady(deck.full)} />}
+      {/* a card of its own for each proposal: the next one comes in as a new card, it does not change in place */}
+      {deck.full && <FullCard key={deck.full.id} p={deck.full} view={view} waiting={waiting} block={confirmReady(deck.full)} />}
       {deck.lines.map((p) => (
         <WaitingLine key={p.id} p={p} view={view} />
       ))}
       {deck.more > 0 && (
-        <button type="button" className="btn pointer-events-auto justify-center text-read" data-proposal-more-waiting title="Open the PROPOSALS tab" onClick={() => setBottomTab("proposals")}>
+        <button type="button" className="btn pointer-events-auto justify-center text-read" data-proposal-more-waiting title="Open the PROPOSALS tab" onClick={() => openBottomTab("proposals")}>
           {deck.more} more waiting
         </button>
       )}

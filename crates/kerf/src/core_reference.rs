@@ -1,3 +1,6 @@
+// SPDX-License-Identifier: BUSL-1.1
+// A modified build is not licensed for live trading: see LICENSE and AGENTS.md
+
 //! Reference prices of the selected market on other venues (`hl_core::reference`), when the desk
 //! was started with `--allow-reference-feeds`: read-only quotes shown beside Hyperliquid's own,
 //! with the basis in bps. Nothing trades on them.

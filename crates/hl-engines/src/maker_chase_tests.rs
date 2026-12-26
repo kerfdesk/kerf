@@ -1,3 +1,6 @@
+// SPDX-License-Identifier: BUSL-1.1
+// A modified build is not licensed for live trading: see LICENSE and AGENTS.md
+
 use super::*;
 use serde_json::json;
 use std::str::FromStr;
@@ -2539,11 +2542,11 @@ fn strict_mode_user_cancel_skips_hold() {
 }
 
 /// An order whose placement was never confirmed and is not on the book either may have filled in
-/// full with its fills on their way. Strict mode holds its size back like any late final status;
-/// the fast mode posts again after 2 s.
+/// full with its fills on their way. In both modes its size is not posted again until the exchange says what the
+/// order did, however long that takes (the fast mode posted again after 2 s, and could buy twice).
 #[test]
-fn strict_mode_holds_missing_unconfirmed_order() {
-    for strict in [false, true] {
+fn an_order_whose_answer_was_lost_waits_for_the_exchanges_word() {
+    for (strict, word) in [(false, "0"), (false, "10"), (false, "4"), (true, "0")] {
         let mut cfg = ChaseConfig::new("xyz:NVDA", true, d("10"));
         cfg.zero_overfill = strict;
         cfg.await_order_final = true;
@@ -2571,12 +2574,61 @@ fn strict_mode_holds_missing_unconfirmed_order() {
         assert!(c
             .on_exec_result(*req_id, missing, Timing::default(), t + 10)
             .is_empty());
-        let (posted, cmds) = next_command(&mut c, t + 50, 40_000);
-        place(&cmds);
-        if strict {
-            assert!(posted >= t + 10 + 2_000 + STRICT_HOLD_MS, "{posted}");
+        for now in (t + 50..90_000).step_by(50) {
+            assert!(c.on_tick(now).is_empty(), "sent at {now} with no word");
+        }
+        assert_eq!(c.unknown_orders(), [cloid]);
+        // it came to rest after the cancel: canceled by its client id again, and asked about again
+        let again = c.on_order_open(&cloid, 90_000);
+        let (req_id, target) = cancel_by_cloid(&again);
+        assert_eq!(target, cloid);
+        assert!(c
+            .on_exec_result(req_id, ExecResult::Canceled, Timing::default(), 90_100)
+            .is_empty());
+        assert_eq!(c.unknown_orders(), [cloid]);
+        // the word: what is left goes out once the fills it tells of are in (or 5 s later), and never what filled
+        let mut out = c.on_order_final(&cloid, d(word), 90_200);
+        assert!(c.unknown_orders().is_empty());
+        for now in (90_250..97_000).step_by(50) {
+            out.extend(c.on_tick(now));
+        }
+        if word == "10" {
+            assert!(out.is_empty(), "{out:?}");
+            assert_eq!(c.outcome(), Some(ChaseOutcome::Done));
         } else {
-            assert!(posted < t + 10 + 2_100, "{posted}");
+            assert_eq!(place(&out).2, d("10") - d(word));
+        }
+    }
+}
+
+/// The user cancels a task that waits for the word: it posts nothing more, so it ends without it. A router's venue
+/// does wait: the router gives what is left to another venue.
+#[test]
+fn a_canceled_task_does_not_wait_for_the_word_and_a_routers_venue_does() {
+    for standing in [false, true] {
+        let mut cfg = ChaseConfig::new("xyz:NVDA", true, d("10"));
+        cfg.await_order_final = true;
+        cfg.standing = standing;
+        let mut c = MakerChase::new(7, cfg, spec(), 0);
+        let (req, _, _, cloid) = place(&c.on_book(&default_book(), 1_000));
+        c.on_exec_result(
+            req,
+            ExecResult::transport("timeout"),
+            Timing::default(),
+            1_010,
+        );
+        let (t, cmds) = next_command(&mut c, 1_050, 5_000);
+        let (req_id, _) = cancel_by_cloid(&cmds);
+        let missing = ExecResult::rejected("Order was never placed, already canceled, or filled.");
+        c.on_exec_result(req_id, missing, Timing::default(), t + 10);
+        assert!(c.cancel(t + 20).is_empty());
+        for now in (t + 50..t + 20_000).step_by(50) {
+            assert!(c.on_tick(now).is_empty());
+        }
+        assert_eq!(c.is_terminal(), !standing);
+        if standing {
+            c.on_order_final(&cloid, Decimal::ZERO, t + 21_000);
+            assert!(c.is_terminal(), "the word ends the wait");
         }
     }
 }

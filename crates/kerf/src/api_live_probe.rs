@@ -1,3 +1,6 @@
+// SPDX-License-Identifier: BUSL-1.1
+// A modified build is not licensed for live trading: see LICENSE and AGENTS.md
+
 //! The desk's own HTTP endpoints over a real LIVE core on mainnet, in a way that cannot trade.
 //!
 //! `live_probe_http_desk`: a real core in LIVE mode (real REST client, three real WebSockets, the
@@ -655,7 +658,15 @@ async fn live_probe_http_desk() -> anyhow::Result<()> {
                 "cleanup canceling {} order(s) left by a failed step",
                 cancels.len()
             );
-            let _ = client.exchange(&agent, &Action::Cancel { cancels }).await;
+            let _ = client
+                .exchange(
+                    &agent,
+                    &Action::Cancel {
+                        cancels,
+                        fast: false,
+                    },
+                )
+                .await;
         }
     }
     app.core.write().await.shutdown().await;
@@ -1042,7 +1053,7 @@ async fn live_probe_real_fill_cycle() -> anyhow::Result<()> {
         };
         let id = started["id"].as_u64().context("the task's id")?;
         let entry_started = Instant::now();
-        say(format!("entry   POST /api/chase/start -> Smart Maker #{id}: BUY {} {coin} post-only at the best bid, builder 0.5 bps", px::wire(sz)));
+        say(format!("entry   POST /api/chase/start -> Smart Maker #{id}: BUY {} {coin} post-only at the best bid, no builder code", px::wire(sz)));
         let task = |s: &Value| -> Value {
             s["chases"].as_array().and_then(|l| l.iter().find(|c| c["id"] == id)).cloned().unwrap_or(Value::Null)
         };
@@ -1237,7 +1248,15 @@ async fn live_probe_real_fill_cycle() -> anyhow::Result<()> {
             .collect();
         if !cancels.is_empty() {
             println!("cleanup canceling {} order(s)", cancels.len());
-            let _ = client.exchange(&agent, &Action::Cancel { cancels }).await;
+            let _ = client
+                .exchange(
+                    &agent,
+                    &Action::Cancel {
+                        cancels,
+                        fast: false,
+                    },
+                )
+                .await;
         }
     }
     for attempt in 0..3 {

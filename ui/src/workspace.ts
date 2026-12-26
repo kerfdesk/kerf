@@ -1,3 +1,6 @@
+// SPDX-License-Identifier: BUSL-1.1
+// A modified build is not licensed for live trading: see LICENSE and AGENTS.md
+
 // The workspace the page is in, and what the rest of the page calls to change it: the palette's
 // commands and the hotkeys use the functions at the bottom (`applyWorkspace`, `addPanel`,
 // `toggleMaximise`...), the panels use the cells. The tree and every operation on it are in
@@ -13,14 +16,20 @@ import {
   CLASSIC,
   PANEL_KINDS,
   PANEL_TITLES,
+  activate,
   addPanel as addPanelTo,
+  closePanel,
   isClassic,
+  maxOpen,
+  movePanel,
+  panelsOfKind,
   panelIds,
   patchPanel,
   presetOfWorkspace,
   PRESET_NAMES,
   restoreMaximised,
   toggleMaximise as toggleMaximiseIn,
+  type Drop,
   type PanelKind,
   type Placement,
   type Workspace,
@@ -76,6 +85,9 @@ export const workspaceDialog = createCell<WorkspaceDialog | null>(null);
 
 /** The room each stack of the screen has now, in px, kept by the workspace view for the Add Panel button. */
 export const stackAreas: { current: Record<string, { w: number; h: number }> } = { current: {} };
+
+/** Where a point of the window would put a panel dropped there, with the place drawn for it (window px); the workspace view keeps it while it is on screen. */
+export const dropProbe: { current: ((clientX: number, clientY: number) => { drop: Drop; preview: { x: number; y: number; w: number; h: number } } | null) | null } = { current: null };
 
 /** The built-in workspaces: the fixed page, the three cockpit modes as panels, and the three layouts that came before. */
 export const BUILT_IN = [
@@ -175,6 +187,41 @@ export function addPanel(kind: PanelKind, placement: Placement = {}): string | n
   return done.id;
 }
 
+/** Shows the first open panel of `kind` (the gallery's OPEN): its tab is activated and a panel that fills the screen gives way. Null: none is open. */
+export function showPanel(kind: PanelKind): string | null {
+  const now = workspaceCell.get();
+  const id = panelsOfKind(now.ws, kind)[0];
+  if (!id) return null;
+  const shown = now.ws.maximised && now.ws.maximised !== id ? restoreMaximised(now.ws) : now.ws;
+  const next = activate(shown, id);
+  if (next !== now.ws) workspaceCell.set({ ...now, ws: next, dirty: true });
+  focusedPanel.set(id);
+  return id;
+}
+
+/** A card of the gallery dropped on the screen: the panel opens where it was dropped (one that may be open once and is, moves there). */
+export function placePanel(kind: PanelKind, drop: Drop): string | null {
+  if (!(PANEL_KINDS as readonly string[]).includes(kind)) return null;
+  const now = workspaceCell.get();
+  if (isClassic(now.ws)) return addPanel(kind);
+  const open = panelsOfKind(now.ws, kind);
+  let ws = now.ws;
+  let id: string;
+  let added = false;
+  if (open.length >= maxOpen(kind)) id = open[0];
+  else {
+    const done = addPanelTo(ws, kind, { areas: stackAreas.current });
+    ws = done.ws;
+    id = done.id;
+    added = done.added;
+  }
+  const moved = movePanel(ws, id, drop);
+  if (moved !== now.ws) workspaceCell.set({ ws: moved, name: now.name, dirty: true });
+  focusedPanel.set(id);
+  if (added) host?.opened?.(kind, id);
+  return id;
+}
+
 /** Fills the screen with a panel (the focused one with no id), or puts the screen back when it already does. CLASSIC has no panels: nothing happens. */
 export function toggleMaximise(panelId?: string): void {
   const now = workspaceCell.get();
@@ -183,6 +230,91 @@ export function toggleMaximise(panelId?: string): void {
   if (!id) return;
   setWorkspace(toggleMaximiseIn(now.ws, id));
   if (now.ws.panels[id]) focusedPanel.set(id);
+}
+
+/** A panel that was just hidden: its name, and the screen before and after, so that Undo puts it back where it was with its size. */
+export interface HiddenNotice {
+  title: string;
+  before: WorkspaceState;
+  after: Workspace;
+}
+export const hiddenNotice = createCell<HiddenNotice | null>(null);
+
+/**
+ * Hides a panel: its neighbours take its room, and the screen says "... panel hidden" with an Undo for a few seconds. The last
+ * panel stays (a workspace is never empty). The Panels menu and Add panel bring a hidden panel back later.
+ */
+export function hidePanel(panelId: string, title: string): boolean {
+  const now = workspaceCell.get();
+  const after = closePanel(now.ws, panelId);
+  if (after === now.ws) return false;
+  setWorkspace(after);
+  if (focusedPanel.get() === panelId) focusedPanel.set(null);
+  hiddenNotice.set({ title, before: now, after });
+  hiddenPanels.set([...hiddenPanels.get().filter((entry) => entry.id !== panelId), { id: panelId, kind: now.ws.panels[panelId].kind, title, name: now.name, before: now, after }]);
+  return true;
+}
+
+/** How long after a panel is hidden by its cross no other cross is taken, ms. */
+export const CROSS_HOLD_MS = 400;
+let crossUsedAt = Number.NEGATIVE_INFINITY;
+
+/**
+ * The cross of a panel's head. When a panel leaves, its neighbour takes its room, and the neighbour's cross often comes to stand where the pointer
+ * is: the second click of a double click hid a second panel (a newcomer, 23.12). For `CROSS_HOLD_MS` after a hide by a cross no cross is taken;
+ * the Panels menu, the keys and Undo are not held by this.
+ */
+export function hideByCross(panelId: string, title: string, now: number = performance.now()): boolean {
+  if (now - crossUsedAt < CROSS_HOLD_MS) return false;
+  const done = hidePanel(panelId, title);
+  if (done) crossUsedAt = now;
+  return done;
+}
+
+/**
+ * The panels a person hid on this layout since the page was loaded: the Panels menu keeps each in its list without its tick, and a press
+ * there shows it again. Not kept between visits: after a reload a hidden panel is among the ones to add.
+ */
+export interface HiddenPanel {
+  id: string;
+  kind: PanelKind;
+  title: string;
+  /** the layout it was hidden on: another layout has its own panels */
+  name: string | null;
+  before: WorkspaceState;
+  after: Workspace;
+}
+export const hiddenPanels = createCell<HiddenPanel[]>([]);
+
+/** The hidden panels of the layout on screen that are still away. */
+export function hiddenHere(state: WorkspaceState, hidden: readonly HiddenPanel[]): HiddenPanel[] {
+  return hidden.filter((entry) => entry.name === state.name && state.ws.panels[entry.id] === undefined && state.ws.root !== null);
+}
+
+/** Shows a hidden panel again: where it was at its size while the screen is as the hide left it, else as a panel that is added. */
+export function showHidden(panelId: string): void {
+  const entry = hiddenPanels.get().find((item) => item.id === panelId);
+  hiddenPanels.set(hiddenPanels.get().filter((item) => item.id !== panelId));
+  if (!entry) return;
+  const now = workspaceCell.get();
+  if (now.ws.panels[panelId]) return;
+  if (hiddenNotice.get()?.after === entry.after) hiddenNotice.set(null);
+  if (now.ws === entry.after) {
+    workspaceCell.set(entry.before);
+    focusedPanel.set(panelId);
+    return;
+  }
+  addPanel(entry.kind);
+}
+
+/** Undo of the last hide, while the screen is still as the hide left it. */
+export function undoHide(): boolean {
+  const notice = hiddenNotice.get();
+  hiddenNotice.set(null);
+  if (!notice || workspaceCell.get().ws !== notice.after) return false;
+  workspaceCell.set(notice.before);
+  hiddenPanels.set(hiddenPanels.get().filter((entry) => entry.after !== notice.after));
+  return true;
 }
 
 /** Puts the screen back when a panel fills it. True when it did. */

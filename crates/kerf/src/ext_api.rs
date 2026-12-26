@@ -1,3 +1,6 @@
+// SPDX-License-Identifier: BUSL-1.1
+// A modified build is not licensed for live trading: see LICENSE and AGENTS.md
+
 //! Local automation API: `/api/ext/v1/*` (REST plus a WebSocket event stream).
 //!
 //! For scripts on this machine (a signal bot, a TradingView bridge, a screener, a Telegram or
@@ -144,7 +147,7 @@ struct SourceTag(String);
 struct Presented(String);
 
 /// A token bucket: `rate` requests a second, up to `burst` at once.
-struct Bucket {
+pub(crate) struct Bucket {
     tokens: f64,
     rate: f64,
     burst: f64,
@@ -152,7 +155,7 @@ struct Bucket {
 }
 
 impl Bucket {
-    fn new((rate, burst): (f64, f64)) -> Self {
+    pub(crate) fn new((rate, burst): (f64, f64)) -> Self {
         Bucket {
             tokens: burst,
             rate,
@@ -162,7 +165,7 @@ impl Bucket {
     }
 
     /// Takes one request, or says how long until the next one is allowed (ms).
-    fn take(&mut self, now: Instant) -> Result<(), u64> {
+    pub(crate) fn take(&mut self, now: Instant) -> Result<(), u64> {
         let elapsed = now.saturating_duration_since(self.last).as_secs_f64();
         self.last = now;
         self.tokens = (self.tokens + elapsed * self.rate).min(self.burst);
@@ -555,7 +558,14 @@ fn refused(message: String) -> Response {
             StatusCode::CONFLICT,
             "bots_paused",
             message.trim_start_matches("bots_paused: "),
-            "POST /api/ext/v1/resume (or RESUME BOTS on the desk's page) lets new intents in again; cancels, closes and FLATTEN ALL are never held",
+            "POST /api/ext/v1/resume (or RESUME BOTS on the desk's page) lets new intents in again, after CANCEL ALL or FLATTEN ALL only RESUME BOTS on the page does; cancels, closes and FLATTEN ALL are never held",
+        )
+    } else if message.starts_with(crate::core::PERSON_ONLY) {
+        error(
+            StatusCode::FORBIDDEN,
+            "person_only",
+            message.trim_start_matches("person_only: "),
+            "press RESUME BOTS on the desk's page: what CANCEL ALL or FLATTEN ALL holds is let go by a person, not with a token; cancels, closes and FLATTEN ALL are never held",
         )
     } else if message.starts_with(crate::core::STARTING_UP) {
         error(
@@ -971,13 +981,14 @@ async fn warm(state: &Shared, coins: Vec<String>) {
 
 /// The extension cap in force. One that is not an amount of dollars (kerf.toml is checked when it
 /// loads; this is the second line) refuses every sized task: the cap fails closed.
-fn ext_cap(state: &Shared) -> f64 {
+pub(crate) fn ext_cap(state: &Shared) -> f64 {
     let cap = state
         .cfg
         .read()
         .map(|c| c.extensions.max_order_usd)
         .unwrap_or(0.0);
-    if cap.is_finite() && cap >= 0.0 {
+    // "none" is held as infinity: no task is above it
+    if !cap.is_nan() && cap >= 0.0 {
         cap
     } else {
         0.0
@@ -1208,7 +1219,7 @@ async fn candles(
     let Some(interval) = Interval::parse(&text) else {
         return bad_request(
             format!("unknown interval {text}"),
-            "interval is one of 1m, 5m, 15m, 30m, 1h, 4h",
+            "interval is one of 1m, 5m, 15m, 30m, 1h, 4h, 1d",
         );
     };
     let limit = query.limit.unwrap_or(200);
@@ -1273,7 +1284,7 @@ struct Signal {
     #[serde(default)]
     tp_pct: Option<f64>,
     /// maker and passive_twap: a take-profit ladder on the exchange stop, instead of `tp_pct`
-    #[serde(default)]
+    #[serde(default, deserialize_with = "crate::strict::parts")]
     tp_ladder: Option<Vec<hl_engines::tp_ladder::TpRung>>,
     #[serde(default)]
     source: Option<String>,
@@ -1311,6 +1322,9 @@ struct Signal {
     /// Strict Zero-Overfill (maker only)
     #[serde(default)]
     zero_overfill: Option<bool>,
+    /// Smart Maker: passive (default), normal, urgent or now
+    #[serde(default)]
+    urgency: Option<hl_engines::urgency::Urgency>,
     /// passive_twap: duration, slicing and guards (see `tasks/twap`)
     #[serde(default)]
     duration_min: Option<f64>,
@@ -1474,7 +1488,7 @@ impl Signal {
                         hl_engines::ladder::MIN_ORDERS,
                         hl_engines::ladder::MAX_ORDERS
                     ),
-                    "a ladder places 3 to 12 post-only orders",
+                    "a ladder places 2 to 20 post-only orders",
                 ));
             }
         }
@@ -1601,6 +1615,10 @@ async fn execute_signal(state: &Shared, signal: &Signal) -> Result<Value, Respon
                 split: false,
                 zero_overfill: signal.zero_overfill.unwrap_or(false),
                 toxicity: None,
+                urgency: signal.urgency,
+                join_best: false,
+                from_bot: false,
+                limit_px: None,
             };
             warm(state, vec![coin.clone()]).await;
             ext(
@@ -1638,6 +1656,8 @@ async fn execute_signal(state: &Shared, signal: &Signal) -> Result<Value, Respon
             };
             let duration_min = signal.duration_min.unwrap_or_default();
             let params = TwapParams {
+                far_px: None,
+                leave_rest: false,
                 coin: coin.clone(),
                 is_buy,
                 usd,
@@ -1702,6 +1722,7 @@ async fn execute_signal(state: &Shared, signal: &Signal) -> Result<Value, Respon
                     tp_px: None,
                     tp_ladder: Vec::new(),
                 }),
+                max_total_usd: None,
                 risk_usd: signal.max_risk_usd,
                 limit: false,
             };
@@ -1977,6 +1998,7 @@ struct TwapTask {
     offset_ticks: i32,
     max_chase_bps: Option<f64>,
     shield: Option<bool>,
+    #[serde(default, deserialize_with = "crate::strict::part")]
     exchange_stop: Option<BracketConfig>,
     #[serde(default)]
     source: Option<String>,
@@ -2038,6 +2060,8 @@ async fn task_twap(
         task.usd, task.coin, task.duration_min
     );
     let params = TwapParams {
+        far_px: None,
+        leave_rest: false,
         coin: task.coin,
         is_buy: task.side == Side::Buy,
         usd: Some(task.usd),
@@ -2079,6 +2103,10 @@ struct MakerTask {
     /// Strict Zero-Overfill
     #[serde(default)]
     zero_overfill: bool,
+    /// passive (default: it never takes), normal, urgent or now
+    #[serde(default)]
+    urgency: Option<hl_engines::urgency::Urgency>,
+    #[serde(default, deserialize_with = "crate::strict::part")]
     exchange_stop: Option<BracketConfig>,
     #[serde(default)]
     source: Option<String>,
@@ -2139,6 +2167,10 @@ async fn task_maker(
         split: false,
         zero_overfill: task.zero_overfill,
         toxicity: None,
+        urgency: task.urgency,
+        join_best: false,
+        from_bot: false,
+        limit_px: None,
     };
     warm(&state, vec![params.coin.clone()]).await;
     let response = answer(
@@ -2196,7 +2228,7 @@ async fn task_pair(
         Ok(params) => params,
         Err(response) => return response,
     };
-    let both_legs = params.usd_per_leg * (1.0 + params.beta.max(0.0));
+    let both_legs = params.both_legs_usd();
     if let Err(response) = check_coins(&state, &[&params.leg_a, &params.leg_b])
         .and_then(|()| precheck_cap(&state, Some(both_legs)))
     {
@@ -2680,7 +2712,8 @@ async fn ui_status(State(state): State<Shared>) -> Response {
 #[derive(Deserialize)]
 struct ConfigBody {
     enabled: Option<bool>,
-    max_order_usd: Option<f64>,
+    /// dollars, or "none" (or null) for no cap
+    max_order_usd: Option<Value>,
     /// "BTC, xyz:NVDA" or ["BTC", "xyz:NVDA"]; empty = every market
     allowed_coins: Option<Value>,
     /// the signed webhook (`/api/hook/v1/signals`)
@@ -2729,10 +2762,17 @@ async fn ui_config(State(state): State<Shared>, Json(body): Json<ConfigBody>) ->
         // Checked and saved on a copy first, so a refused or unsaved change leaves what is in
         // force untouched.
         let mut next = cfg.clone();
-        if let Some(usd) = body.max_order_usd {
-            if !(usd.is_finite() && (10.0..=10_000_000.0).contains(&usd)) {
-                return Err("Max Extension Order USD must be between $10 and $10,000,000".into());
-            }
+        if let Some(asked) = &body.max_order_usd {
+            let usd = match asked {
+                Value::Null => f64::INFINITY,
+                Value::String(word) if word.trim().eq_ignore_ascii_case("none") => f64::INFINITY,
+                other => match other.as_f64() {
+                    Some(usd) if usd.is_finite() && (10.0..=10_000_000.0).contains(&usd) => usd,
+                    _ => {
+                        return Err("Max Extension Order USD must be between $10 and $10,000,000, or none for no cap".into())
+                    }
+                },
+            };
             next.extensions.max_order_usd = usd;
         }
         if let Some(allowed) = &body.allowed_coins {
@@ -4755,7 +4795,7 @@ mod tests {
         let (state, addr, dir) = serve_with(true, 50.0, &["xyz:SOAK1"]).await;
         let body = ConfigBody {
             enabled: None,
-            max_order_usd: Some(10_000_000.0),
+            max_order_usd: Some(json!(10_000_000.0)),
             allowed_coins: Some(json!("xyz:SOAK1, not-a-market!")),
             webhook: None,
             webhook_window_s: None,
@@ -5415,3 +5455,7 @@ mod tests {
         let _ = std::fs::remove_dir_all(dir);
     }
 }
+
+#[cfg(test)]
+#[path = "audit130c_ext_tests.rs"]
+mod audit130c_ext_tests;

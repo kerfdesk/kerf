@@ -10,6 +10,7 @@ import { test } from "node:test";
 import { fileURLToPath } from "node:url";
 import { botsChip, botsPalette, botsShown, botsSummary, intentName, isActive, parseBots, stateWord, taskRow } from "../src/botsView.ts";
 import { buildCommands } from "../src/commands.ts";
+import { botRequest, limitsChange, limitsDraft, NEW_LIMITS, nothingSet } from "../src/connectBot.ts";
 import { SimBots } from "../src/demo/bots.ts";
 import { check } from "../scripts/quick-start.mjs";
 
@@ -87,7 +88,7 @@ test("the list's rows carry the progress, the filled dollars and the bot's own i
   const row = taskRow(task());
   assert.deepEqual([row.name, row.market, row.progress, row.filled, row.client], ["Smart Maker", "BTC BUY", "40%", "$160", "grid-1"]);
   assert.match(row.title, /state: working \(resting\)/);
-  assert.match(row.title, /average price 40100/);
+  assert.match(row.title, /average price 40,100/);
   assert.match(row.title, /fees \$0\.0320 in 2 fills/);
   const sell = taskRow(task({ side: "sell", filled_usd: 0, avg_px: null, fees: { total_usd: 0, exchange_usd: 0, builder_usd: 0, fills: 0, maker_fills: 0 }, client_id: null, source: "tv-adapter", progress: 1.4, reason: "filled" }));
   assert.deepEqual([sell.market, sell.filled, sell.client, sell.progress], ["BTC SELL", "-", "tv-adapter", "100%"]);
@@ -273,4 +274,65 @@ test("the Quick Start shows the file of the examples folder, and the file compil
   } finally {
     rmSync(out, { recursive: true, force: true });
   }
+});
+
+test("Connect a bot: a bot is made in PAPER only (LIVE is a move in Bots); every limit is optional, empty is no limit; an unreadable number is not 'no limit'; NO LIMITS sends none", () => {
+  const form = { name: "grid", coins: "BTC, ETH", maxUsd: "", maxPosition: "$1500", maxLoss: "40", silence: "close_60" };
+  assert.deepEqual(botRequest(form), {
+    name: "grid",
+    mode: "paper",
+    coins: ["BTC", "ETH"],
+    max_order_usd: 0,
+    limits: { max_position_usd: 1500, max_day_loss_usd: 40, day_loss: "cancel", silence_s: 60, silence: "close", max_orders_min: 0 },
+  });
+  assert.equal(JSON.stringify(botRequest({ ...form, live: true, confirmed: true })).includes("live"), false, "no form makes a LIVE bot at once");
+  assert.throws(() => botRequest({ ...form, maxUsd: "5oo" }), /not an amount/);
+  // a refusal names the field by the label the dialog gives it, and says which field it is about
+  for (const [patch, words, field] of [
+    [{ maxUsd: "two thousand" }, /^Max order: "two thousand" is not an amount in USD$/, "maxUsd"],
+    [{ maxPosition: "x" }, /^Max position per market: "x" is not an amount in USD$/, "maxPosition"],
+    [{ maxLoss: "x" }, /^Day loss: "x" is not an amount in USD$/, "maxLoss"],
+    [{ ordersMin: "1.5" }, /^Orders per minute: "1.5" is not a whole number$/, "ordersMin"],
+    [{ silence: "close_x" }, /^If it goes silent: "x" is not a number of seconds$/, "silence"],
+  ]) {
+    assert.throws(
+      () => botRequest({ ...form, ...patch }),
+      (error) => words.test(error.message) && error.field === field,
+      `${field}: ${JSON.stringify(patch)}`,
+    );
+  }
+  const paper = botRequest({ ...form, maxPosition: "", maxLoss: "", silence: "" });
+  assert.deepEqual(paper.limits, { max_position_usd: 0, max_day_loss_usd: 0, day_loss: "cancel", silence_s: 0, silence: "stay", max_orders_min: 0 });
+  // one limit: only it is set
+  const one = botRequest({ name: "one", coins: "", maxUsd: "200", maxPosition: "", maxLoss: "", silence: "" });
+  assert.equal(one.max_order_usd, 200);
+  assert.deepEqual(one.coins, []);
+  assert.deepEqual(one.limits, { max_position_usd: 0, max_day_loss_usd: 0, day_loss: "cancel", silence_s: 0, silence: "stay", max_orders_min: 0 });
+  // NO LIMITS: the fields are not read, even one that cannot be; it is said in a word of its own, so the desk knows a person chose it
+  const none = botRequest({ ...form, maxUsd: "5oo", noLimits: true });
+  assert.deepEqual(none, { name: "grid", mode: "paper", coins: [], max_order_usd: 0, limits: { no_limits: true, max_position_usd: 0, max_day_loss_usd: 0, max_price_bps: 0, max_orders_min: 0, silence_s: 0, silence: "stay" } });
+});
+
+test("the limits form of a bot's card: filled with what the bot has, saved with one request; a form with nothing in it is told from NO LIMITS", () => {
+  const bot = { max_order_usd: 100, max_leverage: 5, limits: { max_position_usd: 300, max_total_usd: 900, max_day_loss_usd: 0, day_loss: "close", max_orders_min: 120, silence_s: null, silence: "cancel" } };
+  const draft = limitsDraft(bot);
+  assert.deepEqual(draft, { maxUsd: "100", maxPosition: "300", maxLoss: "", dayLoss: "close", ordersMin: "120", silentS: "", silent: "cancel", leverage: "5", noLimits: false });
+  // what the form has no field for (all markets, hours, the price) is not in the request, so it stays
+  assert.deepEqual(limitsChange({ ...draft, maxLoss: "25", silentS: "90" }), {
+    max_order_usd: 100,
+    max_leverage: 5,
+    limits: { max_position_usd: 300, max_day_loss_usd: 25, day_loss: "close", max_orders_min: 120, silence_s: 90, silence: "cancel" },
+  });
+  assert.deepEqual(limitsChange({ ...draft, noLimits: true }), { max_order_usd: 0, max_leverage: 0, limits: { no_limits: true } });
+  assert.throws(() => limitsChange({ ...draft, leverage: "0" }), (e) => e.field === "leverage");
+  assert.equal(nothingSet(draft), false);
+  const empty = { ...NEW_LIMITS, silentS: "" };
+  assert.equal(nothingSet(empty), true);
+  assert.equal(nothingSet({ ...empty, noLimits: true }), false);
+  assert.equal(limitsDraft({ ...bot, limits: { ...bot.limits, no_limits: true } }).noLimits, true);
+});
+
+test("the page's copy of the TypeScript bot client is the file of the examples folder", async () => {
+  const { check: botClientCheck } = await import("../scripts/bot-client.mjs");
+  assert.equal(botClientCheck().ok, true, "run `node scripts/bot-client.mjs` after changing examples/bots/ts/kerf_bot.ts");
 });

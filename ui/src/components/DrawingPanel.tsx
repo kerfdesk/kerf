@@ -1,3 +1,6 @@
+// SPDX-License-Identifier: BUSL-1.1
+// A modified build is not licensed for live trading: see LICENSE and AGENTS.md
+
 // The panel of a chart's selected drawing (a bar over the lower edge of the chart, or under it for an R:R box): how it looks (color, width, dash,
 // labels, the templates and the default of its tool), what is particular to its kind (a note's text,
 // how far a line goes on, the levels of a Fibonacci), the alerts it can set and its bell, and for an
@@ -302,7 +305,7 @@ export function DrawingPanel(props: DrawingPanelProps) {
                 title={props.alertsOff ?? `${offer.label.replace("...", "")}: ${offer.detail}`}
                 onClick={() => (offer.action === "levels" ? props.onLevels(drawing) : alertNow({ on: offer.action === "exit" ? "exit" : "enter" }))}
               >
-                {offer.action === "enter" ? "Alert on enter" : offer.action === "exit" ? "Alert on exit" : offer.action === "levels" ? "Alert levels…" : "Alert when crossed"}
+                {offer.action === "enter" ? "Alert on enter" : offer.action === "exit" ? "Alert on exit" : offer.action === "levels" ? "Alert levels" : "Alert when crossed"}
               </button>
             ))}
             {bell !== "none" && (

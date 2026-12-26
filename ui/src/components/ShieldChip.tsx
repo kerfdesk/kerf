@@ -1,3 +1,6 @@
+// SPDX-License-Identifier: BUSL-1.1
+// A modified build is not licensed for live trading: see LICENSE and AGENTS.md
+
 // The status chip of the Anti-Snipe Shield ("Shield BOOK ONLY / OFF / PAUSED / DRY (alerts only) / DEGRADED (...) / ON"), next to the
 // Anti-Snipe on / off readout of the forms that print one. The word Shield alone always means the Anti-Snipe Shield. Since v1.2.0 the
 // core judges the Shield and the chip prints its words and nothing else (src/shieldStatus.ts maps the object to a tone, a tooltip and a

@@ -1,3 +1,6 @@
+// SPDX-License-Identifier: BUSL-1.1
+// A modified build is not licensed for live trading: see LICENSE and AGENTS.md
+
 // The geometry of the liquidation magnets drawn on the candle chart: which zone gets which band,
 // how strong it is, where its label stands and which zone a pointer holds. Plain functions, so they
 // are tested on their own (tests/xray-magnets.test.mjs); chartMagnets.ts paints what they make.

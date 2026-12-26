@@ -1,3 +1,6 @@
+// SPDX-License-Identifier: BUSL-1.1
+// A modified build is not licensed for live trading: see LICENSE and AGENTS.md
+
 // How a close is sent from a position's buttons: a share at market, the passive Chase Exit, and the Chase Exit with a
 // fallback (a passive close that escalates to a reduce-only IOC once the book runs against the position). No DOM and no
 // React in here, so it is tested on its own (tests/positions.test.mjs).
@@ -127,7 +130,7 @@ export function chaseExitBody(coin: string, fraction: number): { coin: string; f
   return { coin, fraction };
 }
 
-/** What a close asks before it goes (1-click locked): the size, the estimated proceeds and what is left. */
+/** What a close asks before it goes (1-click locked): the size, the estimated proceeds of a sell (the cost of the buy that closes a short) and what is left. */
 export interface CloseAsk {
   title: string;
   /** the first sentence: what is sent */
@@ -151,7 +154,8 @@ export function closeAsk(input: { name: string; szi: number; upnl: number | null
   return {
     title: `Close ${share.percent}% of ${input.name}`,
     sentence: `${long ? "Sell" : "Buy"} ${input.sizeText} ${input.name} at market, reduce-only: ${part} ${long ? "long" : "short"}.`,
-    estimate: `Estimated proceeds about ${usdText(share.usd)} at the mark${pnl}, before fees and slippage.${share.percent === 100 ? "" : ` It leaves about ${usdText(share.leftUsd)} open.`}`,
+    // closing a short is a buy: it costs about this much, nothing comes in (it read "Estimated proceeds" for both sides until v1.3.1)
+    estimate: `Estimated ${long ? "proceeds" : "cost"} about ${usdText(share.usd)} at the mark${pnl}, before fees and slippage.${share.percent === 100 ? "" : ` It leaves about ${usdText(share.leftUsd)} open.`}`,
   };
 }
 

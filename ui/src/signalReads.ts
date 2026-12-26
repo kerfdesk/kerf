@@ -1,3 +1,6 @@
+// SPDX-License-Identifier: BUSL-1.1
+// A modified build is not licensed for live trading: see LICENSE and AGENTS.md
+
 // What the order flow studies of the chart ask the desk's recording for: the open interest profile
 // of the range on show (`GET /api/record/oi-profile`) and the prints the Whale VWAP is made of
 // (`GET /api/record/trades`). The class keeps the answers, asks again when the range, the rows or
@@ -195,14 +198,14 @@ export class SignalReads {
         const legend = oiLegend(this.oi.totals);
         out.push({ id: "oi", items: [{ text: "OI profile" }, ...legend.kinds.map((kind) => ({ text: kind.text, color: kind.color })), { text: legend.net }], chip: { text: legend.short, swatches: legend.kinds.map((kind) => kind.color) } });
       } else {
-        const text = this.oiError ? `OI profile: ${this.oiError}` : this.oi ? "OI profile: nothing recorded in this range" : "OI profile: reading the recording...";
+        const text = this.oiError ? `OI profile: ${this.oiError}` : this.oi ? "OI profile: nothing recorded in this range" : "OI profile: reading the recording…";
         out.push({ id: "oi", items: [{ text }], chip: { text } });
       }
     }
     if (input.whale) {
       const value = this.whaleError ? this.whaleError : whaleValueText(this.whale, pxText);
       const vwap = this.whale && this.whale.prints > 0 && !this.whaleError ? pxText(this.whale.vwap as number) : null;
-      out.push({ id: "whale", items: [{ text: whaleLegend(input.whaleUsd), color: theme.color("whale") }, { text: value }], chip: { text: vwap ? `Whale VWAP ${vwap}` : `Whale VWAP: ${this.whaleError ?? (this.whale ? "none recorded" : "reading...")}`, swatches: [theme.color("whale")] } });
+      out.push({ id: "whale", items: [{ text: whaleLegend(input.whaleUsd), color: theme.color("whale") }, { text: value }], chip: { text: vwap ? `Whale VWAP ${vwap}` : `Whale VWAP: ${this.whaleError ?? (this.whale ? "none recorded" : "reading…")}`, swatches: [theme.color("whale")] } });
     }
     return out;
   }

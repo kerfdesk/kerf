@@ -1,39 +1,44 @@
+// SPDX-License-Identifier: BUSL-1.1
+// A modified build is not licensed for live trading: see LICENSE and AGENTS.md
+
 import { useEffect, useLayoutEffect, useRef, useState } from "react";
 import type { KeyboardEvent, MouseEvent, RefObject } from "react";
-import { METRICS } from "../config";
+
 import { SectionHead, cx } from "./ui";
 
-// Real screenshots of the terminal (1920x1080, paper execution on live mainnet data).
-// How they were captured: website/README.md.
+// Real screenshots of the desk (1920x1080, Paper on live mainnet data, no wallet), all taken in one run of
+// website/scripts/shots.mjs. How: website/README.md.
 const SHOTS = [
   {
-    id: "edge-radar",
-    tab: "Edge Radar",
-    caption: `Edge Radar: ${METRICS.marketsScanned} markets scanned for cross-deployer gaps, oracle dislocation, funding carry and thin books, with the spot-perp carry card beside the headlines.`,
-    alt: "KERF terminal, Edge Radar tab: the four headline cards next to the spot-perp carry card (basis, funding APR, net entry cost, break-even hours), and a table of cross-deployer price gaps to collect slowly (funding and basis, not a race) with price gap, oracle basis, net execution edge, pair funding APR and an Open arb pair button on every row. The market list and the order book of xyz:NVDA are on the left.",
+    id: "trading",
+    tab: "Trading",
+    caption: "Trading on BTC: the chart with the position, its stop and its target, the order book, and the Order panel, which says what a Smart Maker order and a market order would cost before you send one.",
+    alt: "KERF desk, Trading: 15-minute candles of BTC with the lines of a long position, its stop and its target, the order book, the Order panel with Smart Maker chosen and the two costs side by side, and the table of positions below.",
   },
   {
-    id: "pairs-spread",
-    tab: "Pairs / Spread",
-    caption: "Pairs / Spread: xyz:NVDA against io:NVDA with the live spread, its z-score and the net funding; the Spot-Perp Carry mode sits next to it.",
-    alt: "KERF terminal, Pairs / Spread tab: the pair entry form (Spread | Spot-Perp Carry) with leg A as maker and leg B as hedge, and a live spread chart of xyz:NVDA against io:NVDA with its z-score underneath.",
+    id: "bots",
+    tab: "Bots",
+    caption: "Bots (F8): Freqtrade on XRP, a CCXT quoter on SOL, a grid with the Hyperliquid Python SDK on ETH and the TypeScript SDK on HYPE, all in Paper, each with its own address and limits. The lines show what each one sends through KERF.",
+    alt: "KERF desk, Bots: the day's result and cost of all bots, the requests a minute and the delay KERF adds, a list of four bots with their orders on the way to Hyperliquid, the activity log, and the card of the Freqtrade bot with its limits.",
   },
   {
-    id: "smart-maker-twap",
-    tab: "Smart Maker & Passive TWAP",
-    caption: "Passive TWAP on xyz:NVDA: 20 post-only slices over 30 minutes, the estimate against the native taker TWAP, the venue advisor under the candles.",
-    alt: "KERF terminal, Smart Maker & Ladder tab with Passive TWAP selected: order entry for a 10,000 USD buy over 30 minutes, the estimated savings against the native Hyperliquid TWAP, a one-minute candle chart of xyz:NVDA and the same asset on another deployer.",
+    id: "review",
+    tab: "Review",
+    caption: "Review, Costs: what trading cost, what limit orders saved or cost against sending all at market, and where the rest went: Hyperliquid's fee, spread, slippage and funding, then market by market.",
+    alt: "KERF desk, Review on the Costs page: the total cost, what limit orders saved or cost, the share filled by limit orders and the KERF fee, then a bar for each part of the cost and a table by market.",
   },
   {
-    id: "hip3-guard",
-    tab: "HIP-3 Guard",
-    caption: "HIP-3 Guard on xyz:NVDA: the STANDARD profile, watching oracle divergence, depth, spread and the other deployers' oracles.",
-    alt: "KERF terminal, HIP-3 Guard tab: protection profiles STANDARD, WEEKEND STRICT and SCALP, the switches for cancelling resting orders and the protective mode, and the candle chart of xyz:NVDA.",
+    id: "ai",
+    tab: "AI assistant",
+    caption: "Automation, AI assistant: an order proposed over MCP waits with its reason until you press Confirm. The switches and the limits on the right say what an assistant may do.",
+    alt: "KERF desk, Automation on the AI assistant page: a proposal to sell $100 of BTC with its reason and the buttons Reject and Confirm, how the assistant's ideas did, and on the right what it may do and the limits for its proposals.",
   },
 ] as const;
 
-const src = (id: string) => `/media/${id}.webp`;
-const srcSet = (id: string) => `/media/${id}-960.webp 960w, /media/${id}.webp 1920w`;
+/** the release the pictures were taken for: a new set has new names (/media/ is cached for 30 days) */
+const TAG = "131";
+const src = (id: string) => `/media/${id}-${TAG}.webp`;
+const srcSet = (id: string) => `/media/${id}-${TAG}-960.webp 960w, /media/${id}-${TAG}.webp 1920w`;
 
 type Shot = (typeof SHOTS)[number];
 
@@ -80,7 +85,7 @@ function Lightbox(props: { shot: Shot; closeRef: RefObject<HTMLButtonElement>; o
           {shot.tab} <span className="num font-normal text-fg-faint">1920 &times; 1080</span>
         </p>
         <div className="flex shrink-0 items-center gap-2">
-          <button type="button" className="btn lightbox-zoom" onClick={onZoomButton}>
+          <button type="button" className="btn btn-sm lightbox-zoom" onClick={onZoomButton}>
             {zoomed ? (
               "Fit screen"
             ) : (
@@ -89,7 +94,7 @@ function Lightbox(props: { shot: Shot; closeRef: RefObject<HTMLButtonElement>; o
               </>
             )}
           </button>
-          <button ref={props.closeRef} type="button" className="btn btn-strong" onClick={props.onClose}>
+          <button ref={props.closeRef} type="button" className="btn" onClick={props.onClose}>
             Close <span className="num hidden font-normal text-fg-dim sm:inline">Esc</span>
           </button>
         </div>
@@ -180,7 +185,7 @@ export function Showcase() {
       </div>
 
       <div id="shot-panel" role="tabpanel" aria-labelledby={`shot-tab-${shot.id}`}>
-        <button type="button" className="group relative block w-full cursor-zoom-in bg-ink-950" onClick={() => setOpen(true)} aria-label={`Open the full-size screenshot: ${shot.tab}`}>
+        <button type="button" className="program-edge group relative block w-full cursor-zoom-in bg-well" onClick={() => setOpen(true)} aria-label={`Open the full-size screenshot: ${shot.tab}`}>
           <img
             key={shot.id}
             src={src(shot.id)}
@@ -196,7 +201,12 @@ export function Showcase() {
             Full size 1920 &times; 1080
           </span>
         </button>
-        <p className="border-t border-line px-3 py-2.5 text-[13px] leading-5 text-fg-dim">{shot.caption}</p>
+        {/* the captions of the other pictures stay in the page, hidden: the built HTML holds the whole text */}
+        {SHOTS.map((s, i) => (
+          <p key={s.id} hidden={i !== active} className="border-t border-line px-3 py-2.5 text-[14px] leading-[21px] text-fg-dim">
+            {s.caption}
+          </p>
+        ))}
       </div>
 
       <dialog ref={dialog} className="lightbox" aria-label={`${shot.tab}: full-size screenshot`} onClose={() => setOpen(false)}>
@@ -211,7 +221,7 @@ export function Screens() {
   return (
     <section id="screens" aria-labelledby="screens-title" className="screen">
       <div className="page">
-        <SectionHead id="screens-title" index="02" eyebrow="Screens" title="The desk, as it runs">
+        <SectionHead id="screens-title" title="The desk, as it runs">
           Real screenshots of the desk in Paper mode on live mainnet data, 1920 x 1080. Click a picture for the full size.
         </SectionHead>
         <div className="mt-8">

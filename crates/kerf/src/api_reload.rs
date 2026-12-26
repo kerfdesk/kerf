@@ -1,3 +1,6 @@
+// SPDX-License-Identifier: BUSL-1.1
+// A modified build is not licensed for live trading: see LICENSE and AGENTS.md
+
 //! `SIGHUP` on Linux and macOS: the desk reads `kerf-theme.toml` and `kerf.toml` again, now, without
 //! a restart (a service manager's `ExecReload=kill -HUP $MAINPID`, or `kill -HUP <pid>` by hand).
 //! On Windows nothing listens: there is no such signal, and the theme is still watched once a second.
@@ -98,11 +101,13 @@ pub(crate) fn plan(running: &Config, file: &Config, network: Network) -> Plan {
         exec_mode: run_exec_mode,
         featured_dexs: run_featured_dexs,
         allow_mainnet_live: run_allow_mainnet_live,
+        agent_valid_days: run_agent_valid_days,
         open_browser: run_open_browser,
         prefer_ipv4: run_prefer_ipv4,
         expires_after_s: run_expires_after_s,
         reference_feeds: run_reference_feeds,
         top_traders: run_top_traders,
+        read_endpoints: run_read_endpoints,
         window: run_window,
         builder: run_builder,
         testnet: run_testnet,
@@ -124,11 +129,13 @@ pub(crate) fn plan(running: &Config, file: &Config, network: Network) -> Plan {
         exec_mode: file_exec_mode,
         featured_dexs: file_featured_dexs,
         allow_mainnet_live: file_allow_mainnet_live,
+        agent_valid_days: file_agent_valid_days,
         open_browser: file_open_browser,
         prefer_ipv4: file_prefer_ipv4,
         expires_after_s: file_expires_after_s,
         reference_feeds: file_reference_feeds,
         top_traders: file_top_traders,
+        read_endpoints: file_read_endpoints,
         window: file_window,
         builder: file_builder,
         testnet: file_testnet,
@@ -222,9 +229,19 @@ pub(crate) fn plan(running: &Config, file: &Config, network: Network) -> Plan {
         "it makes the desk read Hyperliquid's leaderboard file from stats-data.hyperliquid.xyz, which needs your consent: switch it on in Setup (it names the host first) or restart the desk; a signal only switches it off",
     );
     restart(
+        "read_endpoints",
+        run_read_endpoints != file_read_endpoints,
+        "a read endpoint is a host the bots' reads go to, your choice in Setup (Feeds & MCP → Read endpoints, with its Test): a signal does not add one",
+    );
+    restart(
         "featured_dexs",
         run_featured_dexs != file_featured_dexs,
         "the markets are discovered when the desk starts",
+    );
+    restart(
+        "agent_valid_days",
+        run_agent_valid_days != file_agent_valid_days,
+        "the agent's term is read when the desk starts",
     );
     restart(
         "open_browser",
@@ -658,8 +675,10 @@ mod tests {
             }],
             // a string that is another string, or another word of the enum or the time of the week
             // the leaf may be
+            // (a cap of "none" becomes one of dollars)
             Value::String(text) => [json!(format!("{text}x")), json!("mainnet"), json!("live")]
                 .into_iter()
+                .chain([json!(5000.0)])
                 .chain([json!("browser"), json!("file"), json!("auto")])
                 .chain([json!("Mon 00:07"), json!("Tue 00:07")])
                 .filter(|v| v != leaf)

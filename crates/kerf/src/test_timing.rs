@@ -1,3 +1,6 @@
+// SPDX-License-Identifier: BUSL-1.1
+// A modified build is not licensed for live trading: see LICENSE and AGENTS.md
+
 //! What a test may say about time (docs/testing.md, "Timed tests").
 //!
 //! A test that compares a measured time with a constant says as much about the machine it runs on

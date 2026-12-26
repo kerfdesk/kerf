@@ -1,3 +1,6 @@
+// SPDX-License-Identifier: BUSL-1.1
+// A modified build is not licensed for live trading: see LICENSE and AGENTS.md
+
 //! What the core answers for the MCP tools (`crate::mcp_tools`): a market's microstructure, the
 //! whale activity X-Ray saw and the portfolio's risk. A market asked about that the desk does not
 //! follow is followed for [`MCP_FOLLOW_MS`] (at most [`MCP_FOLLOW_MAX`] at once), so its book and

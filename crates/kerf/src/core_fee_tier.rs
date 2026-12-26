@@ -1,3 +1,6 @@
+// SPDX-License-Identifier: BUSL-1.1
+// A modified build is not licensed for live trading: see LICENSE and AGENTS.md
+
 //! Volume-Tiered VIP, the desk's side: what the account's tier is, read from Hyperliquid off the
 //! hot path, kept next to the config, and handed to the order path as a plain value.
 //!
@@ -134,20 +137,30 @@ pub(super) async fn read_numbers(
     owner: Address,
 ) -> Result<(Option<String>, f64, f64), String> {
     let user = owner.to_hex();
+    // (the start has just read the fees of this address for its rates)
+    let known = hl_core::hip3::recent_user_fees(client, &owner, 10_000);
+    let fees = async {
+        match known {
+            Some(fees) => Ok(fees),
+            None => {
+                let ask = json!({ "type": "userFees", "user": user });
+                bounded_info(client, ask, READ_DEADLINE).await
+            }
+        }
+    };
     let (referral, fees) = futures_util::join!(
         bounded_info(
             client,
             json!({ "type": "referral", "user": user }),
             READ_DEADLINE
         ),
-        bounded_info(
-            client,
-            json!({ "type": "userFees", "user": user }),
-            READ_DEADLINE
-        ),
+        fees,
     );
     let say = |what: &str, why: Unread| match why {
         Unread::TimedOut => format!("{what} did not answer within {} s", READ_DEADLINE.as_secs()),
+        Unread::Queued => {
+            format!("{what} was not asked: the requests KERF may send this minute are used up")
+        }
         Unread::Failed(error) => format!("{what}: {error}"),
     };
     let referral = referral.map_err(|why| say("referral", why))?;
@@ -281,7 +294,8 @@ impl Core {
             return;
         }
         // the two reads (40 of weight) wait while the minute is heavy: looked at again next tick
-        if !self.ip_room_for(READ_WEIGHT) {
+        // (the open orders the start left for later go before them)
+        if self.first_orders_awaited(now) || !self.ip_room_for(READ_WEIGHT) {
             return;
         }
         // a read yields to trading: not right after a 429
@@ -450,6 +464,11 @@ impl Core {
                 )));
                 return;
             }
+        }
+        // not while an algorithm works: it would put its orders and cancels behind (`core_priority.rs`)
+        if let Some(hold) = self.non_trading_hold("setReferrer", now_ms()) {
+            let _ = reply.send(Err(hold));
+            return;
         }
         // a click is essential (never dropped), but it still counts against the budget
         if let Verdict::Deny { retry_in_ms, .. } =
@@ -701,11 +720,13 @@ mod tests {
         let crypto = core.universe.markets[0].clone();
         let growth = core.universe.markets[1].clone();
         assert!(!crypto.growth_mode && growth.growth_mode);
-        let builder_f =
-            |core: &Core, market: &hip3::Market| match core.build_action(&place(market)).unwrap() {
-                Action::Order { builder, .. } => builder.map(|b| b.f),
-                other => panic!("{other:?}"),
-            };
+        let builder_f = |core: &Core, market: &hip3::Market| match core
+            .build_action(Owner::Twap(1), &place(market))
+            .unwrap()
+        {
+            Action::Order { builder, .. } => builder.map(|b| b.f),
+            other => panic!("{other:?}"),
+        };
         // nothing read yet: the published rates
         assert_eq!(
             (builder_f(&core, &crypto), builder_f(&core, &growth)),
@@ -731,7 +752,15 @@ mod tests {
                 (crypto_f, growth_f),
                 "{vol} {code:?} {cum}"
             );
-            // the stop-loss of a position goes the same certified way
+            // the same order from the ticket carries no code at any standing, nor does a
+            // person's Smart Maker, split or not
+            for owner in [Owner::Manual, Owner::Chase(1), Owner::Router(1)] {
+                assert!(matches!(
+                    core.build_action(owner, &place(&crypto)).unwrap(),
+                    Action::Order { builder: None, .. }
+                ));
+            }
+            // the stop-loss of a position goes the same certified way, and without the code
             let trigger = hl_engines::ExecCmd::PlaceTrigger {
                 req_id: 2,
                 coin: crypto.coin.clone(),
@@ -745,11 +774,11 @@ mod tests {
                 cloid: hl_engines::make_cloid(1, hl_engines::bracket::LEG_SL, 1),
             };
             assert_eq!(
-                match core.build_action(&trigger).unwrap() {
+                match core.build_action(Owner::Bracket(1), &trigger).unwrap() {
                     Action::Order { builder, .. } => builder.map(|b| b.f),
                     other => panic!("{other:?}"),
                 },
-                crypto_f
+                None
             );
             // the engines account with the stamp the wire carries; the paper exchange charges it
             assert_eq!(

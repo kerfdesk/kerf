@@ -1,3 +1,6 @@
+// SPDX-License-Identifier: BUSL-1.1
+// A modified build is not licensed for live trading: see LICENSE and AGENTS.md
+
 // Execution sounds, synthesized with the Web Audio API (no audio files). Every cue is built from
 // short filtered-noise clicks with a little low "body", 15-35 ms each. The on/off switch is kept
 // in localStorage.

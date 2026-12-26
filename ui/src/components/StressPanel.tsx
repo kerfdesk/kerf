@@ -1,3 +1,6 @@
+// SPDX-License-Identifier: BUSL-1.1
+// A modified build is not licensed for live trading: see LICENSE and AGENTS.md
+
 // The stress test: every perp mark moved by the same percent, scenario by scenario, with the cross
 // positions sharing the account's equity and an isolated position on its own margin. The core
 // answers from the account it has read; until it has, it refuses and the panel says so.
@@ -62,7 +65,7 @@ export function StressPanel() {
           value={f.shocks}
           placeholder={DEFAULT_SHOCKS_TEXT}
           aria-label="Stress test moves in percent"
-          title={parsed.problem ?? "Percent moves of every perp mark, separated by commas: up to 12, each above -100% and at most +1000%. Empty runs the core's own list."}
+          title={parsed.problem ?? "Percent moves of every perp mark, separated by commas: up to 12, each above -100% and at most +1000%. Empty runs KERF's own list."}
           onChange={(event) => patch({ shocks: event.target.value })}
           onKeyDown={(event) => event.key === "Enter" && void run().then(() => setError(""), (e: Error) => setError(e.message))}
         />
@@ -148,7 +151,7 @@ export function StressPanel() {
           </div>
         </div>
       ) : (
-        <EmptyState name="stress" title={error ? "No stress result yet" : "Running the stress test"} hint={error ? "Press Run to ask again." : "Asking the core for its scenarios."} />
+        <EmptyState name="stress" title={error ? "No stress result yet" : "Running the stress test"} hint={error ? "Press Run to ask again." : "Running KERF's scenarios."} />
       )}
     </div>
   );

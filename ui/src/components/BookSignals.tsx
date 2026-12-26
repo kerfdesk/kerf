@@ -1,3 +1,6 @@
+// SPDX-License-Identifier: BUSL-1.1
+// A modified build is not licensed for live trading: see LICENSE and AGENTS.md
+
 // The strip under the order book card's title: the order book imbalance as one bar with the bid
 // share on the left in the bid colour and the ask share on the right in the ask colour, both as
 // numbers on the bar, and (where the card has the room) VPIN with its bucket count and a badge
@@ -40,7 +43,7 @@ export function BookSignals(props: { coin: string; flow: boolean }) {
         data-obi-side={share.side}
         data-obi-bid={share.known ? share.bidPct : ""}
         data-obi-ask={share.known ? share.askPct : ""}
-        className="relative h-[14px] min-w-[72px] flex-1 overflow-hidden rounded-[3px] bg-ink-700"
+        className="relative h-[14px] min-w-[calc(72px+8*var(--k-fs-step))] flex-1 overflow-hidden rounded-[3px] bg-ink-700"
         role="img"
         aria-label={share.known ? `Order book imbalance: bids ${share.bidText}, asks ${share.askText}` : "Order book imbalance: not known yet"}
       >
@@ -72,7 +75,7 @@ export function BookSignals(props: { coin: string; flow: boolean }) {
           <span data-vpin-text className={cx("num inline-block w-[4ch] shrink-0 text-right text-read", gauge.tone === "high" || gauge.tone === "extreme" ? "text-amber" : "text-fg-dim")}>
             {gauge.text}
           </span>
-          <span data-vpin-buckets-text className="num inline-block w-[5ch] shrink-0 text-read text-fg-faint" title="full buckets of volume VPIN stands on">
+          <span data-vpin-buckets-text className="num inline-block w-[5ch] min-w-0 shrink truncate text-read text-fg-faint" title="full buckets of volume VPIN stands on">
             {gauge.buckets}
           </span>
           {/* its place is kept while nothing is absorbing: the bar does not change its width when the badge comes and goes */}

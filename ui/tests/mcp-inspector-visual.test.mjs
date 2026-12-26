@@ -44,7 +44,7 @@ const run = async () => {
   await desk.frame();
 };
 
-test("in the sandbox the Inspector is labelled as answered by the simulator, lists the five readers, and draws the form of a tool from its schema", { skip }, async () => {
+test("in the sandbox the Inspector is labelled as answered by the simulator, lists the seven readers, and draws the form of a tool from its schema", { skip }, async () => {
   for (const [width, height] of VIEWPORTS) {
     const at = `${width}x${height}`;
     await desk.open({ width, height });
@@ -52,7 +52,7 @@ test("in the sandbox the Inspector is labelled as answered by the simulator, lis
     assert.equal(await desk.text("[data-mcp-inspector-note]"), "Answered by the simulator", `${at}: it says what answers`);
     assert.equal(await desk.page.evaluate(() => document.querySelector("[data-mcp-inspector]").dataset.mcpInspectorMode), "sandbox");
     assert.equal(await desk.page.evaluate(() => document.querySelector('[data-mcp-switch="enabled"] [role="switch"]').getAttribute("aria-checked")), "false", `${at}: the server switch stays off`);
-    assert.deepEqual(await toolNames(), ["get_market_microstructure", "get_orderflow_profile", "get_whale_activity", "analyze_trade_journal", "get_portfolio_risk"], `${at}: read-only is on, so no backtest`);
+    assert.deepEqual(await toolNames(), ["get_market_microstructure", "get_orderflow_profile", "get_whale_activity", "analyze_trade_journal", "get_portfolio_risk", "estimate_cost", "explain_fill"], `${at}: read-only is on, so no backtest`);
     // a session of its own, then the list: what an assistant does first
     assert.deepEqual((await rpcCalls()).map((r) => r.body.method), ["initialize", "tools/list"], `${at}: initialize, then tools/list`);
     assert.equal((await rpcCalls())[0].body.params.clientInfo.name, "kerf-inspector");
@@ -268,7 +268,7 @@ test("as on a real desk: the token comes from the page's own route for each call
   await openMcp();
   assert.equal(await desk.page.evaluate(() => document.querySelector("[data-mcp-inspector]").dataset.mcpInspectorMode), "desk");
   assert.equal(await desk.text("[data-mcp-inspector-note]"), "Answered by this desk's MCP server, as an assistant's call is");
-  assert.deepEqual(await toolNames(), ["get_market_microstructure", "get_orderflow_profile", "analyze_trade_journal", "get_portfolio_risk"], "only the tools that are on");
+  assert.deepEqual(await toolNames(), ["get_market_microstructure", "get_orderflow_profile", "analyze_trade_journal", "get_portfolio_risk", "estimate_cost", "explain_fill"], "only the tools that are on");
   assert.equal((await desk.requests("/api/mcp/token")).length, 2, "a token for the session's two messages");
   assert.deepEqual((await rpcCalls()).map((r) => r.headers.authorization), ["Bearer SECRET-TOKEN-VALUE", "Bearer SECRET-TOKEN-VALUE"]);
   await desk.typeInto(field("coin"), "BTC");

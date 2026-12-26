@@ -1,3 +1,6 @@
+// SPDX-License-Identifier: BUSL-1.1
+// A modified build is not licensed for live trading: see LICENSE and AGENTS.md
+
 // The MCP panel on the sandbox's simulated core, and the simulated MCP server behind its Inspector.
 //
 // An MCP server is a part of the desk (kerf.exe): it listens on the machine and answers an assistant's
@@ -23,9 +26,12 @@ export const SANDBOX_TOOLS: readonly Pick<McpTool, "name" | "title" | "descripti
   { name: "get_whale_activity", title: "Whale activity", description: "The large taker orders X-Ray saw on a market and the accounts behind them." },
   { name: "analyze_trade_journal", title: "Trade journal analysis", description: "Your fills, fees and markouts over a range, summed up." },
   { name: "get_portfolio_risk", title: "Portfolio risk", description: "Positions, margin, liquidation distances and exposure of the account." },
+  // v1.3: the two that read the desk's one cost calculation (src/cost.ts here, hl_core::cost in the desk)
+  { name: "estimate_cost", title: "Estimate an order's cost", description: "What an order of a dollar amount on a market would cost right now, from the desk's own cost calculation over the live book, three ways side by side: taker (crosses now: the taker fee and the walk through the book, no KERF fee), limit (the person's own resting limit or Smart Maker: the maker fee, no KERF fee) and algo (a post-only order of a KERF algorithm such as Passive TWAP: the maker fee and KERF's fee at the account's tier). Each way has its fees, KERF's part of them, its price against the mid, and the total in dollars, in basis points and per $1M traded. A resting order may never fill: its estimate is the cost of the fill when it comes. Funding is not included. It reads; it does not trade." },
+  { name: "explain_fill", title: "Explain a fill", description: "One fill of this desk's Execution Journal taken apart by the desk's own cost calculation: its fees and whose they are (the exchange's, KERF's), its price against the mid when its order was sent and when its ticket was opened, the overrun of a stop past its trigger, the markouts 1 s, 5 s and 30 s after it, and what the same fill would have paid in fees as a taker. The answer has the numbers and a few lines of plain words. A number that cannot be known is null. It reads; it does not trade." },
   { name: "run_script_backtest", title: "Script backtest", description: "Runs a KERF Script over a market's history and answers its report. Only with --mcp-allow-backtest and read-only switched off." },
   // v1.2.3: the two tools that propose (offered with read-only off): the proposals come from the fake agent's queue, ./proposals.ts
-  { name: "propose_order", title: "Propose an order", description: "Proposes one order to the person at the desk. It does NOT place it: the proposal waits in the desk's queue, the person confirms or rejects it with one key on the desk's own page, and only a confirmed one is sent, through the same engines and guards as an order typed by hand. It expires after ttl_seconds (5 to 300; the desk's own default, 45 s unless the person changed it) if nobody decides, and is cancelled by PAUSE BOTS, CANCEL ALL and FLATTEN ALL. The desk's limits apply (by default $100 a proposal, $500 an hour, 10 waiting, one waiting per market for you): a refusal names the limit. Methods: smart_maker (a passive order that follows the touch; stop_price attaches an exchange stop), limit (a post-only order at limit_price) and chase_exit (a reduce-only passive close of part or all of a position: side is the closing side, size_usd the part). The answer has the proposal id, its status (pending), when it expires and an estimate of its fee and slippage. reason is shown to the person: plain words, at most 280 characters. Read get_proposals for what became of it." },
+  { name: "propose_order", title: "Propose an order", description: "Proposes one order to the person at the desk. It does NOT place it: the proposal waits in the desk's queue, the person confirms or rejects it with one key on the desk's own page, and only a confirmed one is sent, through the same engines and guards as an order typed by hand. It expires after ttl_seconds (5 to 300; the desk's own default, 45 s unless the person changed it) if nobody decides, and is cancelled by PAUSE BOTS, CANCEL ALL and FLATTEN ALL. The desk's limits apply (by default $100 a proposal, $500 an hour, 10 waiting, one waiting per market for you): a refusal names the limit. Methods: smart_maker (a passive order that follows the touch; stop_price attaches an exchange stop; urgency normal or urgent lets it take what is left through the spread after 60 s or 15 s, passive never takes), limit (a post-only order at limit_price) and chase_exit (a reduce-only passive close of part or all of a position: side is the closing side, size_usd the part). The answer has the proposal id, its status (pending), when it expires and an estimate of its fee and slippage. reason is shown to the person: plain words, at most 280 characters. Read get_proposals for what became of it." },
   { name: "get_proposals", title: "My proposals", description: "The status of the proposals this agent made: pending, executed (the desk started the order, with its task id and the fills so far), rejected, expired (nobody decided in time), cancelled (PAUSE BOTS, CANCEL ALL or FLATTEN ALL) or failed (the desk's own guards refused it when the person confirmed). Status only: an agent cannot confirm, reject or change a proposal." },
   { name: "get_agent_scorecard", title: "My scorecard", description: "How this agent's proposals did, from the desk's own records: how many were proposed, confirmed (by a person or by the PAPER auto-confirm), rejected, expired, cancelled or refused by a limit; how long decisions took; for the executed ones the volume, the P&L after fees (realized, with what is still open marked to market and kept apart), the fees, the markouts 5 s and 30 s after each fill, the slippage against the price at the proposal and the fill ratio; and for the ones that were not executed what the proposed size would have been worth 30 s and 5 min after the decision (no fees, no slippage). Only this agent's own row, for one mode (PAPER and LIVE are never added together) and range. A number that cannot be known is null. It reads; it does not trade." },
   { name: "propose_theme", title: "Propose a theme", description: "Proposes a look for the desk (a theme) to the person at the desk. It does NOT change the look: the proposal waits in the desk's queue, the person previews it on the page (a preview saves nothing) and applies it or rejects it, and only an applied one is written, to kerf-theme.toml, through the same save as Setup > Appearance (the theme that was there is kept as kerf-theme.toml.bak and one click puts it back). theme has the structure of the theme file: name, author, colors and chart (token name -> #rgb, #rrggbb or #rrggbbaa), fonts (numbers, labels, headings: family, size_px, weight), shape, borders, panels (opacity), background (a plain image file name that already sits in the config folder, with dim and blur_px: never a URL or a path) and effects. The desk checks it as it checks a theme file and refuses at this call what a file would refuse, and also a key it does not know (a file only leaves it out): the refusal names the key and why, and no proposal is made. Text is plain words: no < or >. It expires after ttl_seconds (5 to 300; the desk's own default, 45 s unless the person changed it) if nobody decides, and is cancelled by PAUSE BOTS, CANCEL ALL and FLATTEN ALL. One theme waits for you at a time; all the proposals waiting together are held to the desk's limit. A theme is not an order: it never counts toward the dollar limits or your scorecard. reason is shown to the person: plain words, at most 280 characters. Read get_proposals for what became of it." },
@@ -80,12 +86,35 @@ const SCHEMAS: Record<string, Json> = {
     additionalProperties: false,
   },
   get_portfolio_risk: { type: "object", properties: {}, additionalProperties: false },
+  estimate_cost: {
+    type: "object",
+    properties: {
+      coin: { type: "string", description: "the market, as the desk names it (BTC, xyz:NVDA, HYPE/USDC)" },
+      is_buy: { type: "boolean" },
+      usd: { type: "number", exclusiveMinimum: 0, description: "the order's dollar amount" },
+      method: { type: "string", enum: ["taker", "limit", "algo"], default: "taker", description: "the way the answer leads with" },
+      px: { type: "number", exclusiveMinimum: 0, description: "the price of the limit (default: the best price of its side)" },
+      urgency: { type: "string", enum: ["passive", "normal", "urgent", "now"], default: "passive", description: "the urgency of the Smart Maker in the outlook" },
+      twap_s: { type: "number", exclusiveMinimum: 0, maximum: 86400, default: 300, description: "the duration of the Passive TWAP in the outlook, in seconds" },
+    },
+    required: ["coin", "is_buy", "usd"],
+    additionalProperties: false,
+  },
+  explain_fill: {
+    type: "object",
+    properties: {
+      trade_id: { type: "integer", minimum: 0, description: "the fill's trade id, as the journal and its CSV name it" },
+      coin: { type: "string", description: "its market, when the id alone is not enough (PAPER numbers its trades from 1 at every start)" },
+    },
+    required: ["trade_id"],
+    additionalProperties: false,
+  },
   run_script_backtest: {
     type: "object",
     properties: {
       source: { type: "string", description: "the KERF Script (docs/kerf-script.md)" },
       coin: { type: "string" },
-      interval: { type: "string", enum: ["1m", "5m", "15m", "30m", "1h", "4h"], default: "15m" },
+      interval: { type: "string", enum: ["1m", "5m", "15m", "30m", "1h", "4h", "1d"], default: "15m" },
       bars: { type: "integer", minimum: 50, maximum: 5000, default: 500 },
       inputs: { type: "object", additionalProperties: { type: "number" } },
       config: {
@@ -113,6 +142,7 @@ const SCHEMAS: Record<string, Json> = {
       method: { type: "string", enum: ["smart_maker", "limit", "chase_exit"], default: "smart_maker" },
       limit_price: { type: "number", exclusiveMinimum: 0, description: "only for method limit: the price of the post-only order (it must not cross the book)" },
       stop_price: { type: "number", exclusiveMinimum: 0, description: "only for method smart_maker on a perp: an exchange stop for what it fills" },
+      urgency: { type: "string", enum: ["passive", "normal", "urgent"], default: "passive", description: "only for method smart_maker: passive rests until it is filled or cancelled and never takes; normal works up to 60 s, urgent up to 15 s, then what is left is taken through the spread at the taker fee" },
       reason: { type: "string", maxLength: 280, description: "why, in plain words: the person reads it before confirming" },
       ttl_seconds: { type: "integer", minimum: 5, maximum: 300, description: "how long the proposal waits for a person; left out: the desk's default" },
     },
@@ -569,14 +599,34 @@ export class SimMcp {
       case "get_portfolio_risk":
         only([]);
         return this.risk(host);
+      case "estimate_cost": {
+        only(["coin", "is_buy", "usd", "method", "px", "urgency", "twap_s"]);
+        const c = coin(true) as string;
+        if (typeof args.is_buy !== "boolean") throw new Error("is_buy is true or false");
+        const usd = num("usd", 0, true);
+        if (usd === null) throw new Error("usd is the order's dollar amount");
+        if (args.method !== undefined && args.method !== null && !["taker", "limit", "algo"].includes(String(args.method))) throw new Error("method is taker, limit or algo");
+        const px = num("px", 0, true);
+        if (args.urgency !== undefined && args.urgency !== null && !["passive", "normal", "urgent", "now"].includes(String(args.urgency))) throw new Error("urgency is passive, normal, urgent or now");
+        const twapS = num("twap_s", 0, true);
+        return host.ask("/api/cost/estimate", { coin: c, is_buy: args.is_buy, usd, ...(args.urgency == null ? {} : { urgency: args.urgency }), ...(twapS === null ? {} : { twap_s: twapS }), ...(args.method == null ? {} : { method: args.method }), ...(px === null ? {} : { limit_px: px }) }) as Json;
+      }
+      case "explain_fill": {
+        only(["trade_id", "coin"]);
+        const tid = args.trade_id;
+        if (typeof tid !== "number" || !Number.isInteger(tid) || tid < 0) throw new Error("trade_id is the fill's trade id (a whole number)");
+        const c = coin(false);
+        return host.read(`/api/cost/fill?tid=${tid}${c ? `&coin=${encodeURIComponent(c)}` : ""}`) as Json;
+      }
       case "propose_order": {
-        only(["coin", "side", "size_usd", "method", "limit_price", "stop_price", "reason", "ttl_seconds"]);
+        only(["coin", "side", "size_usd", "method", "limit_price", "stop_price", "urgency", "reason", "ttl_seconds"]);
         coin(true);
         if (args.side !== "buy" && args.side !== "sell") throw new Error("side is buy or sell");
         if (num("size_usd", 0, true) === null) throw new Error("size_usd is required");
         if (args.method !== undefined && args.method !== null && !["smart_maker", "limit", "chase_exit"].includes(String(args.method))) throw new Error("method is smart_maker, limit or chase_exit");
         num("limit_price", 0, true);
         num("stop_price", 0, true);
+        if (args.urgency !== undefined && args.urgency !== null && !["passive", "normal", "urgent"].includes(String(args.urgency))) throw new Error("urgency is passive, normal or urgent");
         if (args.reason !== undefined && args.reason !== null && typeof args.reason !== "string") throw new Error("reason is a text");
         if (args.ttl_seconds !== undefined && args.ttl_seconds !== null) int("ttl_seconds", 5, 300, 45);
         return host.propose(args, client);
@@ -792,7 +842,7 @@ export class SimMcp {
 
   private backtest(host: McpHost, args: Json, coin: string, bars: number): Json {
     const interval = args.interval === undefined || args.interval === null ? "15m" : args.interval;
-    if (typeof interval !== "string" || !["1m", "5m", "15m", "30m", "1h", "4h"].includes(interval)) throw new Error(`interval is 1m, 5m, 15m, 30m, 1h or 4h, not ${String(interval)}`);
+    if (typeof interval !== "string" || !["1m", "5m", "15m", "30m", "1h", "4h", "1d"].includes(interval)) throw new Error(`interval is 1m, 5m, 15m, 30m, 1h, 4h or 1d, not ${String(interval)}`);
     const source = typeof args.source === "string" && args.source.trim() !== "" ? args.source : null;
     if (!source) throw new Error("source is the script's text");
     const body: Json = { source, coin, interval, bars };
@@ -817,5 +867,5 @@ export class SimMcp {
 /** The arguments as the audit log shows them: compact JSON, cut short. */
 function shown(args: unknown): string {
   const text = JSON.stringify(args) ?? "";
-  return text.length <= MAX_ARGS ? text : `${text.slice(0, MAX_ARGS)}...`;
+  return text.length <= MAX_ARGS ? text : `${text.slice(0, MAX_ARGS)}…`;
 }

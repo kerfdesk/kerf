@@ -1,3 +1,6 @@
+// SPDX-License-Identifier: BUSL-1.1
+// A modified build is not licensed for live trading: see LICENSE and AGENTS.md
+
 // The two questions a drawing asks before it acts: which levels of a Fibonacci get an alert, and
 // whether the alerts a drawing set go with it when it is deleted.
 

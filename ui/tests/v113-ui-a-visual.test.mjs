@@ -100,7 +100,7 @@ test("Instant Flatten: off by default the Flatten All key asks first; on, Ctrl+S
   assert.match(warning.text, /Ctrl\+Shift\+F now closes every position of the account at once, without asking/);
   assert.match(warning.text, /Use it for a crash only/);
   assert.equal(warning.shown && warning.below, true, "visible, right under the switch");
-  assert.match(warning.border, /^rgba?\(245, 181, 68/, "amber");
+  assert.match(warning.border, /^rgba?\(239, 195, 88/, "amber");
   await desk.page.waitFor(() => window.__KERF_SANDBOX__ && JSON.parse(localStorage.getItem("kerf.sandbox.prefs") || "{}").sections?.trading?.instant_flatten === true, { what: "the choice saved" });
   assert.equal(await desk.page.evaluate((c) => document.querySelector(`${c} [data-state]`).dataset.state, card), "on");
   await closeSetup();
@@ -162,8 +162,8 @@ for (const [width, height] of SIZES) {
     assert.equal(scene.folded, false, "not folded away");
     assert.ok(scene.gap >= 0 && scene.gap < 120, `right by the switch (${scene.gap}px under it)`);
     assert.equal(scene.shown, true, "on screen in Setup's body");
-    assert.match(scene.border, /^rgba?\(245, 181, 68/, "amber");
-    assert.match(scene.text, /^! Warning\. When scheduleCancel fires/);
+    assert.match(scene.border, /^rgba?\(239, 195, 88/, "amber");
+    assert.match(scene.text, /^Warning\. When scheduleCancel fires/);
     assert.match(scene.text, /ALL open orders of the account, including your protective exchange stop-losses and take-profits/);
     assert.match(scene.text, /leveraged position is then left open with no stop/);
     assert.equal(scene.whole, true);
@@ -184,7 +184,7 @@ test("no trust claim says withdrawals are impossible: the strip says a leaked ke
   await desk.press("^Setup$", "header");
   await desk.page.waitFor(() => document.querySelector("[data-trust-strip]") !== null, { what: "the strip" });
   const strip = await desk.text("[data-trust-strip]");
-  assert.equal(strip, "Local Rust Engine · Zero Telemetry · Trade-Only Agent (cannot withdraw; a leaked key can still lose funds through trades)");
+  assert.equal(strip, "Local engine · No telemetry · Trade-only agent (cannot withdraw; a leaked key can still lose funds through trades)");
   assert.equal(await desk.page.evaluate(() => { const el = document.querySelector("[data-trust-strip] span"); return el.scrollWidth <= el.clientWidth + 1; }), true, "the strip is whole, not cut");
   const title = await desk.page.evaluate(() => document.querySelector("[data-trust-strip]").title);
   assert.match(title, /a leaked key can still lose funds through trades.*OS keystore or on an isolated VPS \(--headless\)/);
@@ -204,9 +204,10 @@ test("a plain-file agent key is warned about, in the open; a key in the credenti
   // the simulated account: step 2 is Verified, and the hello is the sandbox's own but for what it says of the key store
   await desk.press("^Setup$", "header");
   await desk.page.waitFor(() => Boolean(document.querySelector("[data-setup-tab=account]")), { what: "Setup on Account & Mode" });
+  await desk.unfoldAccount();
   await desk.typeInto("[data-address-field]", "0x00000000000000000000000000000000000000c9");
   await desk.page.waitFor(() => document.querySelector("[data-address-line]")?.dataset.addressLine === "preview", { what: "the preview of the address" });
-  await desk.press("^Use This Account$", "[data-setup-tab=account]");
+  await desk.press("^Use this account$", "[data-setup-tab=account]");
   await desk.page.waitFor(() => document.querySelector("[data-setup-tab=account]")?.dataset.wizardCurrent === "live", { what: "step 3 after the account is bound" });
   const tell = async (patch) => {
     await desk.page.evaluate((over) => {
@@ -266,13 +267,13 @@ for (const [width, height] of SIZES) {
       });
     // the sandbox: one honest status, no network lit, no ping
     let scene = await header();
-    assert.equal(scene.status, "SANDBOX · SIMULATED FEED");
+    assert.equal(scene.status, "Sandbox · simulated feed");
     assert.equal(scene.network, null, "no MAINNET segment lit (or shown) in the simulation");
     assert.doesNotMatch(scene.text, /\bMAINNET\b|\bTESTNET\b/i);
     assert.doesNotMatch(scene.text, /WS live|WS silent|WS reconnecting|ping\s*\d|\d\s*ms\b/i, "no fake WS LIVE ping");
-    assert.equal(scene.ws, "SANDBOX · SIMULATED FEED", "the one status stands where the stream status stood");
+    assert.equal(scene.ws, "Sandbox · simulated feed", "the one status stands where the stream status stood");
     assert.equal(scene.statusWhole, true, "whole, inside the window");
-    assert.notEqual(scene.statusDot, "rgb(255, 255, 255)", "not the green-white live dot");
+    assert.notEqual(scene.statusDot, "rgb(243, 245, 246)", "not the green-white live dot");
     assert.equal(scene.savingsShown, true, "Desk Health, which holds the fee savings, stays on screen");
     assert.equal(scene.overflow, false, "the bar does not overflow");
     await desk.probe(`the sandbox header at ${width}x${height}`);
@@ -331,14 +332,14 @@ test("The fee savings follow a maker fill, even a small one: a fraction of a cen
     }
     return desk.page.evaluate(() => ({ shown: document.querySelector("[data-savings-value]").innerText.trim(), core: window.__KERF_SANDBOX__.desk().state().session.fee_savings_usd, fills: window.__KERF_SANDBOX__.desk().state().session.fills }));
   };
-  assert.equal((await header()).shown, "+$0.00", "nothing filled yet");
+  assert.equal((await header()).shown, "$0.00", "nothing filled yet");
   // one small Smart Maker fill: about a third of a cent saved
   await desk.post("/api/chase/start", { coin: "HYPE", is_buy: true, usd: 11, offset_ticks: 0 });
   await desk.page.waitFor(() => window.__KERF_SANDBOX__.desk().state().session.fills > 0 || (window.__KERF_SANDBOX__.run(20), false), { what: "the fill" });
   await desk.run(8);
   const small = await header();
   assert.ok(small.core > 0 && small.core < 0.01, `the core's number is a fraction of a cent (${small.core})`);
-  assert.notEqual(small.shown, "+$0.00", "the counter moved");
+  assert.notEqual(small.shown, "$0.00", "the counter moved");
   assert.match(small.shown, /^\+\$0\.00\d\d$/, "four decimals under a cent");
   assert.equal(small.shown, `+$${small.core.toFixed(4)}`);
   // the ticket's own order: cents
@@ -491,7 +492,7 @@ test("Pairs / Carry: Funding Guard is OFF by default and waits 8 h once on, unde
     assert.equal(scene.summaryCut, false, `${at}: the tuning line is not clipped`);
     // the guard: off, then on with an 8 h sustain
     const open = await desk.page.evaluate(() => [...document.querySelectorAll("main button[aria-expanded]")].find((b) => /Execution tuning/.test(b.textContent)).getAttribute("aria-expanded"));
-    if (open !== "true") await desk.press("^▸ ?Execution tuning", "main");
+    if (open !== "true") await desk.press("^Execution tuning", "main");
     const guardOf = "[...document.querySelectorAll('main [role=switch]')].find((x) => /^Funding Guard/.test(x.textContent.trim()))";
     await desk.page.waitFor((find) => new Function(`return ${find}`)() !== undefined, { args: [guardOf], what: "the guard switch" });
     const guardSwitch = () => desk.page.evaluate((find) => new Function(`return ${find}`)().getAttribute("aria-checked"), guardOf);
@@ -616,7 +617,7 @@ test("a second window: view-only banner with Take control, the controller's note
   assert.deepEqual(scene.button, ["Take Control Here"]);
   assert.equal(scene.role, "alert");
   assert.equal(scene.under && scene.thin && scene.wide, true, "a thin banner across the window, under the header");
-  assert.equal(scene.amber, "rgb(255, 217, 138)", "amber: a warning");
+  assert.equal(scene.amber, "rgb(222, 200, 160)", "amber: a warning");
   assert.equal((await banner()).headerChips, 0, "nothing in the header");
   // Take control: POST /api/ui/takeover { connection: <my id> }, with the header too
   await desk.clearRequests();
@@ -781,14 +782,14 @@ test("group direction desync: a red line for each follower on the other side of 
         role: document.querySelector("[data-desync-alerts]").getAttribute("role"),
         red: rows.map((r) => {
           const [cr, cg, cb] = parse(getComputedStyle(r.querySelector("[data-desync-text]")).color);
-          return cr > 170 && cg < 120 && cb < 120;
+          return cr > 170 && cr - cg > 90 && cr - cb > 90; // the red of the palette, or its lighter one on a red tint (4.5:1)
         }),
         inside: rows.every((r) => { const b = r.getBoundingClientRect(); return b.left >= 0 && b.right <= innerWidth && r.scrollWidth <= r.clientWidth + 1; }),
       };
     });
     assert.deepEqual(scene.texts, [
-      "GROUP DIRECTION DESYNC: 0x0000...00b1 is LONG 1.5 HYPE while the leader is SHORT 2.5",
-      "GROUP DIRECTION DESYNC: 0x0000...00b1 is SHORT 0.25 HYPE/USDC while the leader is LONG 3",
+      "Group direction desync: 0x0000...00b1 is long 1.5 HYPE while the leader is short 2.5",
+      "Group direction desync: 0x0000...00b1 is short 0.25 HYPE/USDC while the leader is long 3",
     ]);
     assert.deepEqual(scene.buttons, ["Align (close follower's HYPE)", "Align (close follower's HYPE/USDC)"]);
     assert.equal(scene.role, "alert");
@@ -827,7 +828,7 @@ test("start-up check: an amber dismissible banner under the header when the exch
   assert.equal(now.text, "Start-up check: Hyperliquid holds 2 position(s), 3 resting order(s), 1 exchange stop(s). No algorithm of the last session was resumed - compare before trading.");
   assert.equal(now.under && now.thin, true, "a thin banner under the header");
   assert.equal(now.inHeader, false, "not a header chip");
-  assert.equal(now.color, "rgb(255, 217, 138)", "amber");
+  assert.equal(now.color, "rgb(222, 200, 160)", "amber");
   assert.equal(now.button, "Dismiss");
   // with the automation API on PAUSE BOTS
   await feed(check({ bots_paused: true }));
@@ -889,7 +890,7 @@ test("FLATTEN residual: only dust is a calm amber DUST (< $10) status with no FO
         why: el.querySelector("[data-residual-why]").innerText.replace(/\s+/g, " ").trim(),
         force: el.querySelector("[data-force-flatten]") !== null,
         // the warning banner's own ink: the amber of the palette, or the paler amber the banner's words are written in
-        amber: r > 200 && g > 140 && g < 230 && b < 150,
+        amber: r > 200 && g > 140 && g < 235 && r - b > 60,
         // the red alert is a red frame around white words (v1.2.1): the frame's line is what is red
         red: (() => {
           const [fr, fg, fb] = parse(getComputedStyle(el).borderBottomColor);
@@ -901,7 +902,7 @@ test("FLATTEN residual: only dust is a calm amber DUST (< $10) status with no FO
     await feed(residual([{ coin: "HYPE", szi: "0.1", usd: 6.4, confirmed: true, dust: true }]));
     await desk.page.waitFor(() => document.querySelector("[data-residual-alert]") !== null, { what: "the strip" });
     let now = await strip();
-    assert.deepEqual([now.kind, now.role, now.title, now.force, now.amber, now.red, now.whole], ["dust", "status", "DUST (< $10)", false, true, false, true], `${at}: calm amber dust`);
+    assert.deepEqual([now.kind, now.role, now.title, now.force, now.amber, now.red, now.whole], ["dust", "status", "Dust (< $10)", false, true, false, true], `${at}: calm amber dust`);
     assert.equal(now.why, "under Hyperliquid's $10 minimum order - nothing more is sent for it; close it from the position row or leave it");
     assert.match(await desk.text("[data-residual-rows]"), /HYPE 0\.1 long ~\$6/, "the position and what it is worth are still listed");
     await desk.probe(`dust at ${at}`);

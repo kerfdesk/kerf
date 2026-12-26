@@ -1,3 +1,6 @@
+// SPDX-License-Identifier: BUSL-1.1
+// A modified build is not licensed for live trading: see LICENSE and AGENTS.md
+
 //! The desk page's routes of `kerf-theme.toml` (`theme.rs` holds the file's rules, `core_theme.rs`
 //! the watcher that pushes a change to every page). They sit behind the browser session like every
 //! desk route (`needs_session`): an MCP token, an automation-API token and a webhook's signature do
@@ -66,25 +69,35 @@ pub(super) async fn save(
     if view_only(&state, &headers) {
         return view_only_refusal();
     }
-    let Some(theme) = body
+    // an imported file comes as its text; a starter palette as a JSON object
+    let text = body
+        .as_ref()
+        .and_then(|Json(body)| body.get("theme_toml"))
+        .and_then(Value::as_str)
+        .map(str::to_string);
+    let object = body
         .as_ref()
         .and_then(|Json(body)| body.get("theme"))
         .filter(|theme| theme.is_object())
-        .cloned()
-    else {
+        .cloned();
+    if text.is_none() && object.is_none() {
         return refused(
             StatusCode::BAD_REQUEST,
             "bad_request",
-            "send {\"theme\": {...}}: a theme is a JSON object",
+            "send {\"theme\": {...}} (a theme is a JSON object) or {\"theme_toml\": \"...\"} (the text of a kerf-theme.toml)",
         );
-    };
+    }
     let dir = match config_dir(&state) {
         Ok(dir) => dir,
         Err(error) => return reply(Err(error)),
     };
-    let done = tokio::task::spawn_blocking(move || theme::save(&dir, &theme))
-        .await
-        .unwrap_or_else(|_| Err(SaveError::Io("the theme could not be saved".into())));
+    let done = tokio::task::spawn_blocking(move || match (text, object) {
+        (Some(text), _) => theme::save_text(&dir, &text),
+        (None, Some(theme)) => theme::save(&dir, &theme),
+        (None, None) => Err(SaveError::Io("nothing to save".into())),
+    })
+    .await
+    .unwrap_or_else(|_| Err(SaveError::Io("the theme could not be saved".into())));
     let saved = match done {
         Ok(saved) => saved,
         Err(SaveError::Invalid(problems)) => {
@@ -170,6 +183,36 @@ pub(super) async fn background(State(state): State<Shared>) -> Response {
             .body(Body::from(bytes))
             .unwrap_or_else(|_| StatusCode::INTERNAL_SERVER_ERROR.into_response()),
         Err(words) => not_found(&words),
+    }
+}
+
+/// `GET /api/theme/file` - the theme file as it is, for Export (a download named kerf-theme.toml).
+pub(super) async fn file(State(state): State<Shared>) -> Response {
+    let dir = match config_dir(&state) {
+        Ok(dir) => dir,
+        Err(error) => return reply(Err(error)),
+    };
+    let text = tokio::task::spawn_blocking(move || theme::read_text(&dir))
+        .await
+        .ok()
+        .flatten();
+    match text {
+        Some(text) => Response::builder()
+            .status(StatusCode::OK)
+            .header(CONTENT_TYPE, "application/toml; charset=utf-8")
+            .header(X_CONTENT_TYPE_OPTIONS, "nosniff")
+            .header(CACHE_CONTROL, "no-store")
+            .header(
+                axum::http::header::CONTENT_DISPOSITION,
+                "attachment; filename=\"kerf-theme.toml\"",
+            )
+            .body(Body::from(text))
+            .unwrap_or_else(|_| StatusCode::INTERNAL_SERVER_ERROR.into_response()),
+        None => refused(
+            StatusCode::NOT_FOUND,
+            "not_found",
+            "the desk shows its default look: there is no theme file to export",
+        ),
     }
 }
 
@@ -318,6 +361,37 @@ mod tests {
         let mut bytes = b"\x89PNG\r\n\x1a\n".to_vec();
         bytes.extend_from_slice(&[7u8; 40]);
         bytes
+    }
+
+    /// 1.3.0: Import sends the text of a theme file and Export downloads the file as it is.
+    #[tokio::test]
+    async fn a_theme_file_is_imported_as_its_text_and_exported_as_a_download() {
+        let (state, dir) = desk("import", 8988);
+        let cookie = session(&state);
+        let (status, none) = call(&state, "GET", "/api/theme/file", &cookie, "").await;
+        assert_eq!(status, StatusCode::NOT_FOUND, "{none}");
+        let text = "name = \"Imported\"\n[colors]\nbid = \"#1F8F5A\"\n";
+        let body = json!({ "theme_toml": text }).to_string();
+        let (status, saved) = call(&state, "POST", "/api/theme", &cookie, &body).await;
+        assert_eq!(status, StatusCode::OK, "{saved}");
+        let written = std::fs::read_to_string(path_in(&dir)).unwrap();
+        assert!(
+            written.contains("Imported") && written.to_lowercase().contains("#1f8f5a"),
+            "{written}"
+        );
+        let out = raw(&state, "GET", "/api/theme/file", &cookie, "").await;
+        assert_eq!(out.status, StatusCode::OK);
+        assert!(out.headers["content-disposition"]
+            .to_str()
+            .unwrap()
+            .contains("kerf-theme.toml"));
+        assert_eq!(String::from_utf8(out.bytes).unwrap(), written);
+        // a file that is not TOML is refused in words and nothing changes
+        let bad = json!({ "theme_toml": "name = [" }).to_string();
+        let (status, refused) = call(&state, "POST", "/api/theme", &cookie, &bad).await;
+        assert_eq!(status, StatusCode::BAD_REQUEST, "{refused}");
+        assert_eq!(refused["code"], "theme_invalid");
+        assert_eq!(std::fs::read_to_string(path_in(&dir)).unwrap(), written);
     }
 
     #[tokio::test]

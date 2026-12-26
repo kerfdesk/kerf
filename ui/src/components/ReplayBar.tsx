@@ -1,3 +1,6 @@
+// SPDX-License-Identifier: BUSL-1.1
+// A modified build is not licensed for live trading: see LICENSE and AGENTS.md
+
 // The controls of a Bar Replay on a chart of the dock: the switch that starts it, the row that
 // plays it (start, play and pause, one bar on, back to the start, speed, bars loaded, exit), and the
 // frame that carries the REPLAY badge and the keys. The account that trades the replayed bars is in
@@ -24,7 +27,7 @@ export function Choice<T extends string>(props: { value: T; options: { value: T;
   );
 }
 
-const TOGGLE_TITLE = "Bar Replay: play this market's history bar by bar and trade it on a paper account of its own. Nothing is sent to the exchange. It ends when the chart's market or timeframe changes.";
+const TOGGLE_TITLE = "Replay: play this market's history bar by bar and trade it on a paper account of its own. Nothing is sent to the exchange. It ends when the chart's market or timeframe changes.";
 
 /** The switch of a chart's replay: on the dock's tools row (one chart) or on each chart's header. */
 export function ReplayToggle(props: { slot: number; coin: string; interval: CandleInterval }) {
@@ -74,7 +77,7 @@ export function useReplayLevels(session: ReplaySession | null): ChartLevel[] {
 
 /** What the chart says while it has no candles: the bars are on their way, or could not be had. */
 export function replayChartNote(session: ReplaySession): string | undefined {
-  if (session.status === "loading") return session.source === "file" ? `reading the bars of ${session.name}...` : `loading ${session.count} bars of ${session.name} from Hyperliquid...`;
+  if (session.status === "loading") return session.source === "file" ? `reading the bars of ${session.name}…` : `loading ${session.count} bars of ${session.name} from Hyperliquid…`;
   if (session.status === "error") return session.error;
   return undefined;
 }
@@ -159,7 +162,7 @@ export function ReplayBar(props: { session: ReplaySession }) {
         <Choice label="Bars loaded" value={String(session.count)} onChange={(value) => setBarCount(slot, Number(value))} options={REPLAY_BARS.map((n) => ({ value: String(n), label: String(n), title: `load the last ${n} bars (the cursor keeps its moment where the new bars cover it, the paper account starts over)` }))} />
       </span>
       <ImportPanel inline source={session.source} onSource={(source) => setReplaySource(slot, source, session.dataset)} dataset={session.dataset} onDataset={(id) => setReplaySource(slot, "file", id)} busy={session.status === "loading"} marketLabel={session.name} />
-      {session.status === "loading" && <span className="text-fg-faint">{session.source === "file" ? "reading the bars of the file..." : "loading the bars from Hyperliquid..."}</span>}
+      {session.status === "loading" && <span className="text-fg-faint">{session.source === "file" ? "reading the bars of the file…" : "loading the bars from Hyperliquid…"}</span>}
       {session.status === "error" && (
         <span className="flex items-center gap-1.5">
           <span className="text-ask" data-replay-error>

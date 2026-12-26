@@ -1,3 +1,6 @@
+// SPDX-License-Identifier: BUSL-1.1
+// A modified build is not licensed for live trading: see LICENSE and AGENTS.md
+
 //! v1.1.4 tests of the core alone (paper, no exchange): which orders are emergency closes, the
 //! beacon of the trading socket, and FLATTEN ALL on a carry held outside a pair.
 
@@ -156,19 +159,41 @@ fn emergency_closes_are_named_exactly() {
     assert!(core.emergency_close(Owner::Guard, &place(true)));
 
     // what loses the code is decided on the action itself: only what cannot add exposure
-    let closing = core.build_action(&place(true)).unwrap();
-    let opening = core.build_action(&place(false)).unwrap();
+    let closing = core.build_action(Owner::Manual, &place(true)).unwrap();
+    let opening = core.build_action(Owner::Manual, &place(false)).unwrap();
+    // a taker close carries no code since 1.3: there is nothing to take off it
+    assert!(matches!(closing, Action::Order { builder: None, .. }));
+    assert_eq!(hl_core::builder::emergency_without_builder(&closing), None);
+    // the one close that carries it is an algorithm's post-only close (a passive exit)
+    let passive = |reduce_only: bool| ExecCmd::Place {
+        req_id: 3,
+        coin: coin.clone(),
+        asset,
+        is_buy: false,
+        px: dec("10.1"),
+        sz: dec("5"),
+        tif: Tif::Alo,
+        reduce_only,
+        cloid: make_cloid(1, 0, 3),
+    };
+    // a TWAP's: the other algorithms carry no code to strip
+    let passive_close = core.build_action(Owner::Twap(1), &passive(true)).unwrap();
+    let passive_open = core.build_action(Owner::Twap(1), &passive(false)).unwrap();
     if core.builder.is_active() {
-        let bare = hl_core::builder::emergency_without_builder(&closing).expect("a close");
+        let bare = hl_core::builder::emergency_without_builder(&passive_close).expect("a close");
         assert!(matches!(bare, Action::Order { builder: None, .. }));
         assert!(matches!(
-            closing,
+            passive_close,
             Action::Order {
                 builder: Some(_),
                 ..
             }
         ));
     }
+    assert_eq!(
+        hl_core::builder::emergency_without_builder(&passive_open),
+        None
+    );
     assert_eq!(hl_core::builder::emergency_without_builder(&opening), None);
     assert!(hl_core::builder::closes_only(&closing));
     assert!(!hl_core::builder::closes_only(&opening));
@@ -301,6 +326,10 @@ fn a_reduce_only_buy_on_spot_is_refused_not_taken_for_a_close() {
         split: false,
         zero_overfill: false,
         toxicity: None,
+        urgency: None,
+        join_best: false,
+        from_bot: false,
+        limit_px: None,
     };
     // the market data connection is down: nothing may open here
     core.on_ws(WsEvent::Disconnected("drill".into()));

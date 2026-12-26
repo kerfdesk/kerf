@@ -1,3 +1,6 @@
+// SPDX-License-Identifier: BUSL-1.1
+// A modified build is not licensed for live trading: see LICENSE and AGENTS.md
+
 // The candles of a spread chart: the desk makes the bars of the two markets (`POST /api/script/bars`
 // with `spread`), asked once when the chart shows the spread and once for every bar that closes; the
 // forming bar between two asks follows the live prices of the two markets, so the chart is not a

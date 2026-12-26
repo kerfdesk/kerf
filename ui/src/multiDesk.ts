@@ -1,5 +1,8 @@
+// SPDX-License-Identifier: BUSL-1.1
+// A modified build is not licensed for live trading: see LICENSE and AGENTS.md
+
 // The Multi-Account Desk: one leader mirrored on up to seven local follower accounts, each through its own
-// desk and its own verified Trade-Only Agent. What is decided here, with no DOM and no React so it is
+// desk and its own verified Trade-only agent. What is decided here, with no DOM and no React so it is
 // tested on its own (tests/multi-desk.test.mjs): whether any of it shows at all, how a follower's sizing is
 // chosen, what an account lacks before it may be armed (the core makes the same check in
 // crates/kerf/src/desks_group.rs and refuses in the same words), how the preview and the group's day read,
@@ -87,7 +90,7 @@ export function lacksOf(row: DeskRow, name: string): Lack[] {
   const out: Lack[] = [];
   if (row.role?.kind === "unsupported") out.push(lack("role", `${who}: ${row.role.reason || "this kind of account cannot trade through an agent"}`));
   if (row.exec_mode !== "live") return out;
-  if (row.agent == null) out.push(lack("agent_key", `${who}: no agent key of its own on this machine. Open ${STEP} (Trade-Only Agent) for this account`));
+  if (row.agent == null) out.push(lack("agent_key", `${who}: no agent key of its own on this machine. Open ${STEP} (Trade-only agent) for this account`));
   else if (row.agent_approved === false) out.push(lack("agent_not_approved", `${who}: its agent is not approved for this account. Approve it in ${STEP}`));
   else if (row.agent_approved == null) out.push(lack("agent_unverified", `${who}: its agent is not verified yet (Hyperliquid has not answered). Wait a moment, or open ${STEP}`));
   return out;
@@ -128,16 +131,16 @@ export interface ReadyState {
 }
 
 export function readyState(enabled: boolean, row: DeskRow | undefined, name: string): ReadyState {
-  if (!enabled) return { kind: "off", label: "OFF", title: "Left out of the copy by its switch" };
-  if (!row) return { kind: "no_desk", label: "NO DESK", title: `${name} has no desk running: start it in the background` };
+  if (!enabled) return { kind: "off", label: "Off", title: "Left out of the copy by its switch" };
+  if (!row) return { kind: "no_desk", label: "No desk", title: `${name} has no desk running: start it in the background` };
   const lacks = lacksOf(row, name);
   if (lacks.length > 0) {
     const first = lacks[0];
-    const label = first.what === "agent_key" ? "NO AGENT" : first.what === "agent_not_approved" ? "AGENT NOT APPROVED" : first.what === "agent_unverified" ? "AGENT NOT VERIFIED" : first.what === "role" ? "CANNOT TRADE" : "NO ANSWER";
+    const label = first.what === "agent_key" ? "No agent" : first.what === "agent_not_approved" ? "Agent not approved" : first.what === "agent_unverified" ? "Agent not verified" : first.what === "role" ? "Cannot trade" : "No answer";
     return { kind: "lacks", label, title: lacks.map((lack) => lack.text).join("\n") };
   }
-  if (!isSummary(row)) return { kind: "no_desk", label: "NO ANSWER", title: "its desk did not answer" };
-  return row.exec_mode === "live" ? { kind: "ready", label: "LIVE · VERIFIED", title: "Its own agent is approved for this account: real orders" } : { kind: "paper", label: "PAPER", title: "Simulated: this desk sends no real order, so it needs no agent" };
+  if (!isSummary(row)) return { kind: "no_desk", label: "No answer", title: "its desk did not answer" };
+  return row.exec_mode === "live" ? { kind: "ready", label: "Live · verified", title: "Its own agent is approved for this account: real orders" } : { kind: "paper", label: "Paper", title: "Simulated: this desk sends no real order, so it needs no agent" };
 }
 
 // ---------------------------------------------------------------------------------------------
@@ -258,20 +261,20 @@ const num = (value: number) => String(Number(value.toFixed(8)));
 /** "BUY 2 SOAK2 (the leader's last fill): 0 closes, 2 opens". */
 export function previewTitle(preview: CopyPreview, name: string): string {
   const { fill } = preview;
-  const side = fill.is_buy ? "BUY" : "SELL";
+  const side = fill.is_buy ? "Buy" : "Sell";
   const source = preview.source === "example" ? "example" : "the leader's last fill";
   const parts = [fill.reduce > 0 ? `${num(fill.reduce)} closes` : "", fill.open > 0 ? `${num(fill.open)} opens` : ""].filter(Boolean).join(", ");
   return `${side} ${num(fill.sz)} ${name} (${source})${parts ? `: ${parts}` : ""}`;
 }
 
 export const VERDICT_WORDS: Record<PreviewVerdict, string> = {
-  sends: "SENDS",
-  cut: "SENDS, CUT",
-  nothing: "SENDS NOTHING",
-  held: "HELD BACK",
-  off: "OFF",
-  no_desk: "NO DESK",
-  error: "REFUSED",
+  sends: "Sends",
+  cut: "Sends, cut",
+  nothing: "Sends nothing",
+  held: "Held back",
+  off: "Off",
+  no_desk: "No desk",
+  error: "Refused",
 };
 
 /** One order of a follower: "Buys 0.81 open ($19.93)" or "Sells 1 reduce-only ($24.60)". */
@@ -297,6 +300,23 @@ export function rowReasons(row: PreviewRow): string[] {
 
 // ---------------------------------------------------------------------------------------------
 // FLATTEN ALL ACCOUNTS
+
+/** What the question of Start copying says when the core holds other settings than the ones it lists. */
+export const COPY_CHANGED = "The copy settings were changed elsewhere since this question opened. Nothing was started. The question shows them as they are now: read it again, then start.";
+
+/** Whether two answers of the core are the same copy settings: the leader, each follower with its switch and its limits, the slippage, the stagger and the group's limits. */
+export function sameCopyConfig(a: CopyConfig | null, b: CopyConfig | null): boolean {
+  if (a === null || b === null) return a === b;
+  const shape = (config: CopyConfig) =>
+    JSON.stringify({
+      leader: config.leader.toLowerCase(),
+      followers: config.followers.map((follower) => ({ ...follower, address: follower.address.toLowerCase() })),
+      slippage_bps: config.slippage_bps,
+      stagger_ms: config.stagger_ms ?? null,
+      group: config.group ?? null,
+    });
+  return shape(a) === shape(b);
+}
 
 /** An account the emergency button will flatten, with what it holds now (the confirmation lists them). */
 export interface FlattenTarget {
@@ -327,14 +347,42 @@ export function flattenTargets(config: Pick<CopyConfig, "leader" | "followers"> 
 /** The confirmation's lines: what is about to happen, account by account. */
 export function flattenWarning(targets: readonly FlattenTarget[]): string[] {
   const lines = ["Copying stops. Then every account below cancels its resting orders and closes its positions with reduce-only orders, all at once, each through its own desk and its own guards."];
-  if (targets.some((target) => target.live)) lines.push("A desk in LIVE sends real orders to Hyperliquid.");
-  lines.push("Exchange stops stay, as with CANCEL ALL. One account that refuses or does not answer never holds up the others: the report says what each did.");
+  if (targets.some((target) => target.live)) lines.push("A desk in Live sends real orders to Hyperliquid.");
+  lines.push("The stops and targets of a closed position go with it. One account that refuses or does not answer never holds up the others: the report says what each did.");
   return lines;
+}
+
+/** The list is read again when the pointer or the keyboard comes to the button and when the question opens: one older than this was not renewed. */
+export const FLATTEN_LIST_FRESH_MS = 10_000;
+
+/** The older of the two moments the list is made of: the group's settings as the page read them, the desks as KERF pushed them. `null`: one is missing. */
+export function flattenListAt(settingsAt: number | null, desksAt: number | null): number | null {
+  return settingsAt === null || desksAt === null ? null : Math.min(settingsAt, desksAt);
+}
+
+/**
+ * As of when the list in the question is. Who is in the group is what the page last read of the group's settings, and each account's
+ * positions are what KERF last pushed; KERF flattens the group as it has it at the press, and the report names each account. A list that
+ * was not renewed (`heard` false: the page has lost KERF; or the read did not come) says how old it is. `clock` writes a moment as the
+ * desk's clock does.
+ */
+export function flattenListAsOf(at: number | null, now: number, clock: (ms: number) => string, heard: boolean): { text: string; old: boolean; /** beside the button, when the page has lost KERF */ short: string } {
+  const does = "KERF flattens the group as it has it when you press: the report names each account.";
+  if (at === null) return { text: `This page has not read the group from KERF yet: the list may be incomplete. ${does}`, old: true, short: "group not read yet" };
+  const age = Math.max(0, now - at);
+  if (heard && age <= FLATTEN_LIST_FRESH_MS) return { text: `The list as read from KERF at ${clock(at)}. ${does}`, old: false, short: "" };
+  const seconds = Math.round(age / 1000);
+  const ago = seconds < 120 ? `${seconds} s` : `${Math.round(seconds / 60)} min`;
+  return {
+    text: `The list is ${ago} old (read from KERF at ${clock(at)})${heard ? "" : ", and this page does not hear KERF now"}: accounts and positions may have changed since. ${does}`,
+    old: true,
+    short: `list ${ago} old`,
+  };
 }
 
 export function targetLine(target: FlattenTarget): string {
   const held = target.positions === 0 ? "no open position" : target.positions === 1 ? "1 open position" : `${target.positions} open positions`;
-  return `${target.name} · ${held}${target.live ? " · LIVE" : " · PAPER"}${target.off ? " · switched off in the copy" : ""}`;
+  return `${target.name} · ${held}${target.live ? " · Live" : " · Paper"}${target.off ? " · switched off in the copy" : ""}`;
 }
 
 /** The headline of a report: how many accounts took the order and how many are flat. */

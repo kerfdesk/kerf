@@ -149,6 +149,24 @@ test("the Pro metrics switched on while the tags are on screen: the readout grow
   assert.deepEqual(errors(), []);
 });
 
+test("a tag's box is as wide as its words are drawn: measured with the page's tabular digits, not with a canvas off the page", { skip, timeout: 180_000 }, async () => {
+  await scene([1280, 720], "clean", false);
+  const { report } = await read();
+  const drawn = await desk.page.evaluate((texts) => {
+    // in the page, as the chart's own canvas is: it takes the digits' style from there
+    const canvas = document.createElement("canvas");
+    document.body.append(canvas);
+    const on = canvas.getContext("2d");
+    const off = document.createElement("canvas").getContext("2d");
+    on.font = off.font = '10px Inter, "Segoe UI", system-ui, sans-serif';
+    const out = texts.map((t) => ({ on: on.measureText(t).width, off: off.measureText(t).width }));
+    canvas.remove();
+    return out;
+  }, report.tags.map((t) => t.text));
+  assert.ok(drawn.some((w) => Math.abs(w.on - w.off) > 0.5), `the two do differ, so the check says something: ${JSON.stringify(drawn)}`);
+  report.tags.forEach((t, i) => assert.ok(Math.abs(t.w - 4 - drawn[i].on) < 0.1, `${box(t)}: its words are ${drawn[i].on.toFixed(2)} px wide`));
+});
+
 test("a legend of three rows was met (the case the fix is for): the scenes above are not all too wide for the metrics to wrap", { skip }, () => {
   assert.ok(mostRows >= 3, `the most rows of legend seen: ${mostRows}`);
 });

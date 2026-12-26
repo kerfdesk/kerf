@@ -1,3 +1,6 @@
+// SPDX-License-Identifier: BUSL-1.1
+// A modified build is not licensed for live trading: see LICENSE and AGENTS.md
+
 //! The desk's side of the take-profit ladder and of what a protector (trailing stop, Auto-BE)
 //! keeps across a restart.
 //!
@@ -16,6 +19,8 @@ use hl_engines::position_protector::{ProtectFees, ProtectMemory, ProtectMode};
 use hl_engines::tp_ladder::{self, TpRung};
 
 const SECTION: &str = "protect";
+/// Why a stop is not set without its level.
+const NO_STOP_LEVEL: &str = "no stop level: nothing was changed. Send stop_px (a price above 0) or stop_pct (a distance in percent above 0); to take a stop off, cancel its order";
 /// A best mark that moved is written at most this often: after a restart the trail starts from a
 /// mark up to this old, which can only leave the stop where it is a little longer.
 const PEAK_SAVE_MS: u64 = 5_000;
@@ -247,7 +252,7 @@ impl Core {
         let entry = self
             .entry_of(coin)
             .ok_or("no entry price for this position yet")?;
-        let fee = market.fees.taker + self.fee_stamp(coin).rate();
+        let fee = market.fees.taker;
         let mut protector = PositionProtector::new(
             coin,
             item.config,
@@ -342,10 +347,205 @@ impl Core {
         );
     }
 
+    /// Cover all (POST /api/positions/stop with `cover`): the stop of this position closes all
+    /// of it from now on. A task's stop, or one adopted from an earlier session, closes only the
+    /// size it was placed for, and a plain move keeps that size (`ApiRequest::PositionStop`).
+    /// Here the first stop grows to the account's position and follows it, by the rule the
+    /// protector has (`tighten_stops`): one stop grows, never a second one beside it.
+    ///
+    /// Without `cfg` the stop stays at its price: a distance in % is pinned to the price it
+    /// stands at, since the entry it would be counted from is now the whole position's. With
+    /// `cfg` (Move stop on the row) the stop is moved as well; the levels are checked first, so
+    /// a refused move grows nothing. Several stops on one position: with `cfg` the first takes
+    /// the whole position at the new level and the others are taken off (together they would
+    /// close more than the position); without it nothing is done and the answer says why, since
+    /// each of them has a level of its own. A position without a stop gets a plain one, which
+    /// covers it.
+    pub(super) fn cover_position_stop(
+        &mut self,
+        coin: &str,
+        cfg: Option<BracketConfig>,
+        now: u64,
+    ) -> Result<Value, String> {
+        let position = self.position_of(coin);
+        if position.is_zero() {
+            return Err("no position on this market".into());
+        }
+        let is_long = position > Decimal::ZERO;
+        let mut stops: Vec<u32> = self
+            .brackets
+            .iter()
+            .filter(|(_, b)| b.coin() == coin && b.is_active() && b.is_long() == is_long)
+            .map(|(id, _)| *id)
+            .collect();
+        stops.sort_unstable();
+        let Some(&first) = stops.first() else {
+            return match cfg {
+                Some(cfg) => self.on_api(ApiRequest::PositionStop {
+                    coin: coin.to_string(),
+                    cfg,
+                }),
+                None => Err("this position has no exchange stop to widen: set one first".into()),
+            };
+        };
+        let whole = stops
+            .iter()
+            .any(|id| self.brackets.get(id).is_some_and(|b| b.follows_account()));
+        let covered: Decimal = stops
+            .iter()
+            .filter_map(|id| self.brackets.get(id))
+            .map(|b| b.position())
+            .sum();
+        let grows = !whole && covered < position.abs();
+        if !grows {
+            return match cfg {
+                Some(cfg) => {
+                    let mut moved = self.on_api(ApiRequest::PositionStop {
+                        coin: coin.to_string(),
+                        cfg,
+                    })?;
+                    moved["covered"] = json!(false);
+                    Ok(moved)
+                }
+                None => Ok(json!({ "id": first, "covered": false })),
+            };
+        }
+        let others: Vec<u32> = stops.iter().copied().filter(|id| *id != first).collect();
+        if cfg.is_none() && !others.is_empty() {
+            return Err(format!(
+                "this position has {} exchange stops, each at its own level: Move stop sets one level and covers all of it",
+                stops.len()
+            ));
+        }
+        let mid = self.mid_of(coin).ok_or("no price for this market yet")?;
+        let entry = self.entry_of(coin).unwrap_or(mid);
+        if let Some(cfg) = &cfg {
+            self.stop_is_named(&stops, cfg, is_long, entry)?;
+            self.check_stop_levels(coin, Some(first), cfg, is_long, entry, mid, position.abs())?;
+        }
+        // the price the stop stands at, before its entry becomes the whole position's
+        let pinned = match &cfg {
+            Some(_) => None,
+            None => self.brackets.get(&first).and_then(|b| {
+                let kept = b.config();
+                let level = b.armed_trigger(Tpsl::Sl).map(to_f64)?;
+                kept.stop_px.is_none().then_some(BracketConfig {
+                    stop_pct: None,
+                    stop_px: Some(level),
+                    tp_pct: kept.tp_pct,
+                    tp_px: kept.tp_px,
+                    tp_ladder: kept.tp_ladder.clone(),
+                })
+            }),
+        };
+        let commands = self
+            .brackets
+            .get_mut(&first)
+            .map(|b| b.cover_whole_position(position, entry, now))
+            .unwrap_or_default();
+        self.run_cmds(Owner::Bracket(first), commands);
+        self.log_exec(
+            "manual",
+            "stop",
+            coin,
+            format!(
+                "{} now protects the whole position ({}), by user",
+                Owner::Bracket(first).label(),
+                px::wire(position.abs())
+            ),
+            "sent".into(),
+            true,
+            Timing::default(),
+        );
+        if let Some(pinned) = pinned {
+            let commands = self
+                .brackets
+                .get_mut(&first)
+                .map(|b| b.move_levels(pinned, "user: cover all, the price kept", now))
+                .unwrap_or_default();
+            self.run_cmds(Owner::Bracket(first), commands);
+        }
+        // the first stop closes all of it now: the others would close the same size again
+        for id in &others {
+            let commands = self
+                .brackets
+                .get_mut(id)
+                .map(|b| b.disarm(now))
+                .unwrap_or_default();
+            self.run_cmds(Owner::Bracket(*id), commands);
+            self.log_exec(
+                "manual",
+                "stop",
+                coin,
+                format!(
+                    "{} taken off: {} closes the whole position",
+                    Owner::Bracket(*id).label(),
+                    Owner::Bracket(first).label()
+                ),
+                "sent".into(),
+                true,
+                Timing::default(),
+            );
+        }
+        match cfg {
+            // The new levels go to the one stop that is left. Not through `PositionStop`: it moves
+            // every stop of the market that still has a leg on the exchange, and a stop taken off
+            // a moment ago has one until its cancel is answered - moved, it would be armed again
+            // beside the one that now closes everything.
+            Some(cfg) => {
+                let level = cfg.stop_for(is_long, entry);
+                if let Some(level) = level {
+                    self.hand_over_from_protector(coin, is_long, level, now);
+                }
+                let commands = self
+                    .brackets
+                    .get_mut(&first)
+                    .map(|b| b.set_config(cfg, now))
+                    .unwrap_or_default();
+                self.run_cmds(Owner::Bracket(first), commands);
+                let shown = level
+                    .map(|l| format!("{}", (l * 1e8).round() / 1e8))
+                    .unwrap_or_else(|| "the new level".into());
+                self.log_exec(
+                    "manual",
+                    "stop",
+                    coin,
+                    format!("exchange stop moved by user -> {shown}"),
+                    "sent".into(),
+                    true,
+                    Timing::default(),
+                );
+                Ok(json!({ "id": first, "moved": true, "covered": true }))
+            }
+            None => Ok(json!({ "id": first, "covered": true })),
+        }
+    }
+
     fn protector_name(&self, coin: &str) -> &'static str {
         self.protectors
             .get(coin)
             .map_or("protection", |p| protection_name(p.config()))
+    }
+
+    /// The levels of a request replace the ones that stand: without a stop among them the standing one would be taken
+    /// off, and whoever sent it may only have misspelt the field (LEDGER 359). A target alone is for a position whose
+    /// brackets hold no stop.
+    pub(super) fn stop_is_named(
+        &self,
+        standing: &[u32],
+        cfg: &BracketConfig,
+        is_long: bool,
+        entry: f64,
+    ) -> Result<(), String> {
+        let holds_stop = standing
+            .iter()
+            .filter_map(|id| self.brackets.get(id))
+            .any(|b| b.config().stop_for(is_long, entry).is_some());
+        let target = cfg.tp_pct.is_some() || cfg.tp_px.is_some() || !cfg.tp_ladder.is_empty();
+        if cfg.stop_for(is_long, entry).is_some() || (target && !holds_stop) {
+            return Ok(());
+        }
+        Err(NO_STOP_LEVEL.into())
     }
 
     /// New levels for the exchange stop `id` of a position (`None`: a stop not placed yet),

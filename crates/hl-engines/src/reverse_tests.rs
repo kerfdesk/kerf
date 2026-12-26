@@ -1,3 +1,6 @@
+// SPDX-License-Identifier: BUSL-1.1
+// A modified build is not licensed for live trading: see LICENSE and AGENTS.md
+
 use super::*;
 use std::str::FromStr;
 
@@ -171,6 +174,50 @@ fn a_lost_open_answer_is_settled_from_its_fills() {
     rev.on_fill(&fill_of(cloid, "1", 7), 3);
     rev.on_tick(2 + SETTLE_MS);
     assert_eq!((rev.state(), rev.opened()), (ReverseState::Done, d("-1")));
+}
+
+/// No answer and no fill seen: the exchange is asked, and nothing is said to be flat before it told.
+#[test]
+fn an_open_nobody_told_of_is_not_called_flat() {
+    let opening = || {
+        let (mut rev, cmds) = Reverse::new(8, spec(), d("1"), &book(), 50.0, 0).unwrap();
+        let (req, ..) = order(&cmds);
+        let (req, _, _, _, _, cloid) =
+            order(&rev.on_exec_result(req, filled("1"), Timing::default(), 1));
+        rev.on_exec_result(req, ExecResult::transport("timeout"), Timing::default(), 2);
+        rev.on_tick(2 + SETTLE_MS);
+        assert_eq!(rev.state(), ReverseState::Opening, "nothing is known yet");
+        assert_eq!(rev.unknown_orders(), vec![cloid]);
+        (rev, cloid)
+    };
+    let (mut rev, cloid) = opening();
+    rev.on_order_final(&cloid, d("1"), 6_000);
+    assert_eq!((rev.state(), rev.opened()), (ReverseState::Done, d("-1")));
+    assert!(rev.unknown_orders().is_empty());
+    let (mut rev, _) = opening();
+    rev.on_tick(2 + OPEN_WORD_MS);
+    let snap = rev.snapshot();
+    assert_eq!(snap.state, ReverseState::Failed);
+    assert!(snap.reason.contains("may have filled") && !snap.reason.contains("flat now"));
+}
+
+/// The same for the close: the opposite order follows the exchange's word, and none follows silence.
+#[test]
+fn a_close_nobody_told_of_waits_for_the_word_of_the_exchange() {
+    let closing = || {
+        let (mut rev, cmds) = Reverse::new(9, spec(), d("1"), &book(), 50.0, 0).unwrap();
+        let (req, _, _, _, _, cloid) = order(&cmds);
+        rev.on_exec_result(req, ExecResult::transport("timeout"), Timing::default(), 1);
+        assert!(rev.on_tick(1 + SETTLE_MS).is_empty());
+        assert_eq!(rev.state(), ReverseState::Closing);
+        (rev, cloid)
+    };
+    let (mut rev, cloid) = closing();
+    let (_, _, _, sz, _, _) = order(&rev.on_order_final(&cloid, d("1"), 4_000));
+    assert_eq!(sz, d("1"));
+    let (mut rev, _) = closing();
+    assert!(rev.on_tick(1 + CLOSE_WORD_MS).is_empty());
+    assert_eq!(rev.state(), ReverseState::Failed);
 }
 
 #[test]

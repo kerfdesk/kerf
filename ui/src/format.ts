@@ -1,3 +1,7 @@
+// SPDX-License-Identifier: BUSL-1.1
+// A modified build is not licensed for live trading: see LICENSE and AGENTS.md
+
+import { deskClock, deskClockMs } from "./deskTime.ts";
 import { share } from "./shareMode.ts";
 
 /** Power of ten of a positive number: 141.6 -> 2, 0.05 -> -2 (exact, no floating-point log). */
@@ -53,6 +57,12 @@ export function fmtFixed(value: number | null | undefined, decimals: number): st
   return grouping(rounded(value, decimals), decimals);
 }
 
+/** A size of a column with `decimals`: one too small for them is "<0.001", never a "0.000" that reads as an empty price. */
+export function fmtSz(value: number | null | undefined, decimals: number): string {
+  if (value != null && value > 0 && rounded(value, decimals) === 0) return `<${fmtFixed(10 ** -decimals, decimals)}`;
+  return fmtFixed(value, decimals);
+}
+
 /** A price on the market's own tick grid: always the same number of decimals at a price level. */
 export function fmtTickPx(value: number | null | undefined, szDecimals: number, pxMaxDecimals = 6): string {
   if (value == null || !isFinite(value)) return "—";
@@ -65,6 +75,26 @@ export function fmtAvgPx(value: number | null | undefined, szDecimals: number, p
   return fmtFixed(value, pxDecimals(value, szDecimals, pxMaxDecimals) + 1);
 }
 
+/** The network as a person reads it: the demo has none, its market is made up. */
+export const networkWord = (hello: { network?: string | null; sandbox?: boolean } | null | undefined): string => (hello?.sandbox ? "simulated" : (hello?.network ?? ""));
+
+/**
+ * A price that came as text (an answer of the core): its own digits, the thousands apart as everywhere on the desk: "60250.5" is "60,250.5".
+ * The average of an order filled at several levels comes with every digit of the division ("446.0741342551231"): of its decimals it keeps the ones
+ * that make six significant figures, one more than a price has, as `fmtAvgPx`.
+ */
+export function pxText(px: string | number | null | undefined): string {
+  if (px === null || px === undefined) return "";
+  let said = String(px);
+  const [, head, tail] = /^-?(\d+)\.(\d+)$/.exec(said) ?? [];
+  if (tail) {
+    const keep = Number(head) > 0 ? Math.max(0, 6 - head.length) : tail.length - tail.replace(/^0+/, "").length + 6;
+    if (tail.length > keep) said = Number(said).toFixed(Math.min(keep, 100)).replace(/(\.\d*?)0+$/, "$1").replace(/\.$/, "");
+  }
+  const [whole, ...rest] = said.split(".");
+  return [whole.replace(/\B(?=(?:\d{3})+$)/g, ","), ...rest].join(".");
+}
+
 /**
  * A price where the market's tick is not at hand: about five significant figures, from no decimals
  * at 10,000 to eight below 0.0001 (a spot token at 0.0000264 keeps its digits).
@@ -74,6 +104,29 @@ export function fmtPx(value: number | null | undefined): string {
   const abs = Math.abs(value);
   return fmtFixed(value, abs >= 10000 ? 0 : abs >= 1000 ? 1 : abs >= 100 ? 2 : abs >= 1 ? 3 : abs >= 0.01 ? 5 : abs >= 0.0001 ? 6 : 8);
 }
+
+/** The prices of a market are dollars: every perp's, and a spot pair's against USDC. */
+export const inDollars = (quote?: string | null): boolean => !quote || quote === "USDC";
+
+/**
+ * A price that stands alone, in the words of the desk (the market's strip, a window's title, a position's card, a menu, a confirmation, a notice): "$59,949";
+ * of a spot pair against another token, its name after the number, "0.0123 HYPE". `text` is the price as `fmtTickPx`, `fmtAvgPx` or `fmtPx` wrote it. In a
+ * column and on a scale (the book, the chart, the tables, the list of markets) the numbers stay bare and the head of the column says it: `priceHead`.
+ */
+export function pxAlone(text: string, quote?: string | null): string {
+  if (!/\d/.test(text)) return text;
+  if (!inDollars(quote)) return `${text} ${quote}`;
+  return text.startsWith("-") ? `-$${text.slice(1)}` : `$${text}`;
+}
+
+/** The head of a column of prices: "Price, $". */
+export const priceHead = (word: string, quote?: string | null): string => `${word}, ${inDollars(quote) ? "$" : quote}`;
+
+/** A price in a column headed in dollars: the number alone; one that is in another token (a spot pair in the list of markets) keeps the token's name. */
+export const pxInColumn = (text: string, quote?: string | null): string => (inDollars(quote) ? text : pxAlone(text, quote));
+
+/** The number of a price written alone, for a field: "$59,949" and "59,949 HYPE" are "59949". */
+export const pxPlain = (text: string): string => text.replace(/[$,]/g, "").replace(/ .*$/, "");
 
 /** Rounds to `digits` decimals and folds -0 into 0. Signed labels round with this first, so a value that shows as zero never gets a minus sign. */
 export function rounded(value: number, digits: number): number {
@@ -116,13 +169,13 @@ function truthfulDigits(value: number, digits: number, cap: number): number {
 /**
  * Dollars with a sign taken from the RAW value, never from the rounded text: a negative number is never written with a plus, whatever
  * the rounding. Cents; a figure under half a cent that is not dust goes to four decimals (-$0.0015). Dust (a loss of 1e-12) is a zero
- * with no sign at all, and an exact zero keeps its plus (the account, analytics and journal tables write it so).
+ * with no sign at all, and so is anything else that is written as zero.
  */
 export function fmtSignedUsd(value: number | null | undefined, digits = 2): string {
   if (value == null || !isFinite(value)) return "—";
   const d = truthfulDigits(value, digits, digits === 2 ? 4 : digits);
   const r = rounded(value, d);
-  return share.amount(`${r < 0 ? "-" : value < 0 ? "" : "+"}$${grouping(Math.abs(r), d)}`);
+  return share.amount(`${r < 0 ? "-" : r === 0 || value < 0 ? "" : "+"}$${grouping(Math.abs(r), d)}`);
 }
 
 /** The sign of a profit-and-loss figure, from the raw value: 1 gain, -1 loss, 0 for zero and for dust. */
@@ -183,6 +236,21 @@ export function fmtCompact(value: number | null | undefined): string {
 }
 
 /**
+ * How the sizes of a column of the book are written: whole, with the decimals of the column, or all of them short ("580.6M") once the largest is `from` or
+ * more. A token of a fraction of a cent rests by the hundred million, and eleven digits do not stand beside a price.
+ */
+export function columnSizes(largest: number, szDecimals: number, from: number): (value: number) => string {
+  const decimals = sizeDecimals(largest, szDecimals);
+  return largest >= from ? (value) => fmtCompact(value) : (value) => fmtSz(value, decimals);
+}
+
+/** The room a price takes in a column, in em of its text: the digits are of one width, the separators are narrow. */
+export function priceEm(text: string): number {
+  const narrow = (text.match(/[.,]/g) ?? []).length;
+  return (text.length - narrow) * 0.64 + narrow * 0.3 + 0.4;
+}
+
+/**
  * The plus of a signed figure that is not money (a percent, bps): written for a gain and for zero, never for a loss. A loss that rounds to
  * zero (-0.003%) is an unsigned zero, not "+0.00%" and not "-0.00%": the columns of the tables keep their width.
  */
@@ -207,19 +275,11 @@ export function fmtSignedBps(value: number | null | undefined, digits = 2): stri
   return `${plusOf(value, r)}${r.toFixed(digits)} bps`;
 }
 
-const pad = (n: number, width = 2) => String(n).padStart(width, "0");
+/** The time of day by the desk's clock (Local or UTC, src/deskTime.ts), with milliseconds: "14:03:07.250". */
+export const fmtTime = (ms: number): string => deskClockMs(ms);
 
-/** Local time of day with milliseconds: "14:03:07.250". */
-export function fmtTime(ms: number): string {
-  if (!isFinite(ms)) return "—";
-  return `${fmtClock(ms)}.${pad(new Date(ms).getMilliseconds(), 3)}`;
-}
-
-export function fmtClock(ms: number): string {
-  if (!isFinite(ms)) return "—";
-  const d = new Date(ms);
-  return `${pad(d.getHours())}:${pad(d.getMinutes())}:${pad(d.getSeconds())}`;
-}
+/** The same to the second: "14:03:07". */
+export const fmtClock = (ms: number): string => deskClock(ms);
 
 export function fmtDuration(ms: number): string {
   if (!isFinite(ms)) return "—";
@@ -274,6 +334,12 @@ export function fmtMs(ms: number | null | undefined): string {
 export function shortAddr(address: string | null | undefined): string {
   if (!address) return "—";
   return share.address(`${address.slice(0, 6)}...${address.slice(-4)}`);
+}
+
+/** The dex of a HIP-3 market, from its coin: "xyz" of "xyz:NVDA"; null for a market of Hyperliquid's own (BTC, a spot pair "@107" or "PURR/USDC"). */
+export function dexOf(coin: string): string | null {
+  const i = coin.indexOf(":");
+  return i > 0 ? coin.slice(0, i) : null;
 }
 
 /** Strips the dex prefix for display: "xyz:NVDA" -> "NVDA". */

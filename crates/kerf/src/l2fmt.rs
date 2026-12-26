@@ -1,3 +1,6 @@
+// SPDX-License-Identifier: BUSL-1.1
+// A modified build is not licensed for live trading: see LICENSE and AGENTS.md
+
 //! The format of an L2 recording (`*.kl2`), version 1: every update of a market's order book, every
 //! public trade and, when the reference feeds are on, the quotes of another venue, in one compact,
 //! checkable file.
@@ -970,6 +973,7 @@ pub fn inspect(path: &Path) -> Result<Info, String> {
                         Event::Reference { .. } => stats.reference += 1,
                         Event::Gap { up, .. } => stats.gaps += u64::from(!up),
                         Event::Dropped { count, .. } => stats.dropped += count,
+                        Event::Rest { .. } => {}
                     }
                 }
                 summary.add(&stats);
@@ -1047,7 +1051,7 @@ impl FileTape {
 
 fn rank(event: &Event) -> u8 {
     match event {
-        Event::Gap { .. } | Event::Dropped { .. } | Event::Trade { .. } => 0,
+        Event::Gap { .. } | Event::Dropped { .. } | Event::Trade { .. } | Event::Rest { .. } => 0,
         Event::Reference { .. } => 1,
         Event::Book { .. } => 2,
     }

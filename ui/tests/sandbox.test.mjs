@@ -126,7 +126,23 @@ test("a plain Smart Maker re-quotes in place and its savings add up", () => {
   assert.ok(Math.abs(s.saved_usd - (s.price_saved_usd + s.fee_saved_usd)) < 1e-9);
   assert.ok(Math.abs(s.fee_saved_usd - (s.taker_fee_usd - s.fees_paid_usd)) < 1e-9);
   assert.ok(Math.abs(state.session.savings_usd - s.saved_usd) < 1e-9, "the header's savings are the task's");
-  assert.match(s.headline, /^Saved vs Market Taker: [+-]\$\d+\.\d\d \([+-]?\d+\.\d bps\) - net of 0\.5 bps builder fee$/);
+  assert.match(s.headline, /^Saved vs Market Taker: [+-]\$\d+\.\d\d \([+-]?\d+\.\d bps\) - no builder fee$/);
+  assert.equal(s.builder_fee_usd, 0, "a person's own order");
+});
+
+test("Normal rests a tick inside the spread where there is room; asked to join, it stands at the best price", () => {
+  for (const join of [false, true]) {
+    const d = desk(21);
+    const { id } = d.ok("/api/chase/start", { coin: "ETH", is_buy: true, usd: 5000, urgency: "normal", shield_enabled: false, join_best: join });
+    const chase = d.sim.chases.find((c) => c.id === id);
+    const m = d.sim.byCoin.get("ETH");
+    const near = (ticks, px) => Math.abs(d.sim.chaseTarget(chase, m) - px) < m.tick / 2 || assert.fail(`spread of ${ticks}: ${d.sim.chaseTarget(chase, m)} is not ${px}`);
+    m.ask = m.bid + 3 * m.tick;
+    near(3, join ? m.bid : m.bid + m.tick);
+    // a spread of one tick has no room inside: the order stands at the best price
+    m.ask = m.bid + m.tick;
+    near(1, m.bid);
+  }
 });
 
 test("Cash & Carry: the spot fills passively, the perp hedge follows at once, the delta stays near zero, Unwind leaves nothing", () => {
@@ -175,7 +191,8 @@ test("Cash & Carry funding: the perp leg is paid each period, the card, the jour
   // the short receives a positive rate and pays a negative one
   const rate = d.last("radar").carry.find((row) => row.perp === "HYPE").funding_apr_pct;
   assert.equal(Math.sign(pair.funding_usd), Math.sign(rate));
-  assert.ok(pair.leg_b.opened_usd > 1900 && pair.leg_b.builder_fees_usd > 0);
+  // v1.3: the hedge is an IOC, and the builder code rides only on KERF's post-only orders: the perp leg pays the exchange alone
+  assert.ok(pair.leg_b.opened_usd > 1900 && pair.leg_b.builder_fees_usd === 0);
   // the journal row of the perp holds the payments; nothing else is short HYPE
   const journal = d.sim.request("GET", "/api/journal?range=session").body.data;
   const hype = journal.rows.find((row) => row.coin === "HYPE");
@@ -470,9 +487,9 @@ function positionWith(seed, isBuy, ladder = null) {
   return { d, market, entry, moveTo, protector, stopPx };
 }
 
-/** where the stop goes, from the formula: the entry, the round-trip fees (taker + builder, both ways), then the offset */
+/** where the stop goes, from the formula: the entry, the round-trip fees (the taker rate both ways: a stop carries no builder code, v1.3), then the offset */
 function breakeven(market, isLong, entry, offsetBps) {
-  const fee = (market.takerBps + market.builderBps) / 10_000;
+  const fee = market.takerBps / 10_000;
   return isLong ? ((entry * (1 + fee)) / (1 - fee)) * (1 + offsetBps / 10_000) : ((entry * (1 - fee)) / (1 + fee)) * (1 - offsetBps / 10_000);
 }
 
@@ -503,7 +520,7 @@ test("Auto-BE: a trigger in bps, the stop at the fee breakeven plus the offset, 
   }
 });
 
-test("Auto-BE: without an offset the stop is exactly the fee breakeven, and the fees are the market's taker plus builder", () => {
+test("Auto-BE: without an offset the stop is exactly the fee breakeven, and the fees are the market's taker rate both ways", () => {
   const { d, market, entry, moveTo, protector } = positionWith(7, true);
   const armed = d.ok("/api/positions/protect", { coin: "HYPE", protect: { mode: "auto_be", trigger_pct: 1, offset_bps: null, cooldown_ms: 3000 } });
   const raw = breakeven(market, true, entry, 0);

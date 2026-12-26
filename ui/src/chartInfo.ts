@@ -1,3 +1,6 @@
+// SPDX-License-Identifier: BUSL-1.1
+// A modified build is not licensed for live trading: see LICENSE and AGENTS.md
+
 // The info line in the header of the active chart: the funding rate of the market (per hour, signed), the time to the next hourly
 // payment, the 24h volume and the live spread, in one compact line that fits the chart's width by giving up its items from the
 // right (the spread first), never by wrapping or clipping. It reads what the page already receives (the market list and the

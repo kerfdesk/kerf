@@ -1,3 +1,6 @@
+// SPDX-License-Identifier: BUSL-1.1
+// A modified build is not licensed for live trading: see LICENSE and AGENTS.md
+
 // The opt-in read-only market feeds of other venues (Binance, Coinbase, Bybit, OKX): whether they are on, and the
 // switch that turns them on from the page after the user's consent. Keys and orders never go there: the feeds are
 // public quotes only, and the two-host lock on Hyperliquid stays in force for everything else. The words are in

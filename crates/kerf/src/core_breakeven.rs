@@ -1,12 +1,15 @@
+// SPDX-License-Identifier: BUSL-1.1
+// A modified build is not licensed for live trading: see LICENSE and AGENTS.md
+
 //! BE, the exchange stop at the entry plus the round-trip fees, and its preview: the numbers the
 //! stop is made of, worked out once for the button and for the preview that sends nothing.
 //!
 //! The way out is the stop's market order: the account's own taker rate for the market (what the
-//! desk read from `userFees`, with the HIP-3 deployer's share and growth mode in it) plus KERF's
-//! builder share at the account's VIP tier (0.5 bps at Standard down to none for a Pro or Desk
-//! account bound to the referral code). The way in is what the fills that opened the position really
-//! paid when this session made them, a maker fill included; a position from before this session is
-//! given the conservative taker fee, and the preview says so.
+//! desk read from `userFees`, with the HIP-3 deployer's share and growth mode in it). A stop
+//! takes, and since 1.3 an order that takes carries no builder code: KERF's share is in the way in
+//! alone, where a post-only order of an algorithm made it. The way in is what the fills that opened
+//! the position really paid when this session made them, a maker fill included; a position from
+//! before this session is given the conservative taker fee, and the preview says so.
 
 use super::*;
 use hl_core::px::Grid;
@@ -90,23 +93,25 @@ impl Core {
             .entry_of(coin)
             .ok_or("no entry price for this position yet")?;
         let mark = self.mid_of(coin).ok_or("no price for this market yet")?;
-        let builder = self.fee_stamp(coin).rate();
+        // KERF's fee rides on a post-only order of an algorithm alone: a maker fill of the way in
+        // may have paid it, the stop's way out (a taker) never does
+        let builder = self.fee_stamp(coin).rate_on(market.is_spot(), is_long);
         // the stop's order always takes liquidity
-        let exit_fee = market.fees.taker + builder;
+        let exit_fee = market.fees.taker;
         let (maker, taker) = (market.fees.maker, market.fees.taker);
         let paid = paid_entry_rate(
             &self.fill_journal,
             coin,
             is_long,
             to_f64(position.abs()),
-            |fill| fill.notional * (if fill.crossed { taker } else { maker } + builder),
+            |fill| fill.notional * (if fill.crossed { taker } else { maker + builder }),
         );
         Ok(Inputs {
             is_long,
             entry,
             mark,
             // the way in may have been a taker fill: unless the fills say otherwise it is assumed to be
-            entry_fee: paid.unwrap_or(taker + builder),
+            entry_fee: paid.unwrap_or(taker),
             entry_known: paid.is_some(),
             exit_fee,
             funding: self.funding_fraction(coin, entry, to_f64(position.abs())),
@@ -133,7 +138,6 @@ impl Core {
             .universe
             .get(coin)
             .ok_or_else(|| format!("unknown market {coin}"))?;
-        let builder = self.fee_stamp(coin).rate();
         let tier = json!(self.fee_standing.tier());
         let mut view = json!({
             "coin": coin,
@@ -141,13 +145,14 @@ impl Core {
             "stop_px": 0.0,
             "buffer_bps": 0.0,
             // with no position yet: both ways taker, the dearest case
-            "round_trip_bps": (market.fees.taker + builder) * 2.0 * 10_000.0,
+            "round_trip_bps": market.fees.taker * 2.0 * 10_000.0,
             "fee_tier": tier,
             "ok": false,
             "problem": Value::Null,
-            "entry_fee_bps": (market.fees.taker + builder) * 10_000.0,
-            "exit_fee_bps": (market.fees.taker + builder) * 10_000.0,
-            "builder_bps": builder * 10_000.0,
+            "entry_fee_bps": market.fees.taker * 10_000.0,
+            "exit_fee_bps": market.fees.taker * 10_000.0,
+            // KERF's part of the stop's way out: none (a stop takes, and carries no builder code)
+            "builder_bps": 0.0,
             "entry_fee_known": false,
             "funding_bps": 0.0,
             "funding_usd": Value::Null,

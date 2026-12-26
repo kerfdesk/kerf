@@ -1,3 +1,6 @@
+// SPDX-License-Identifier: BUSL-1.1
+// A modified build is not licensed for live trading: see LICENSE and AGENTS.md
+
 // The L2 Replay Lab in SCRIPTS / BACKTEST: record the real book and tape of a market, then replay
 // the desk's own limit-order settings on that tape - queue position, latency, fees - and read what
 // they would have got. Closed by default: nothing of it is on the default screen.
@@ -51,6 +54,7 @@ import { useStore } from "../store";
 import { toast } from "../toast";
 import { MiniSeg } from "./ChartDock";
 import { ActionButton, ConfirmButton, EmptyState, ErrorLine, Toggle } from "./ui";
+import { Arrow } from "./Rows";
 
 const FILL_ROWS = 8;
 
@@ -59,11 +63,11 @@ const FILL_ROWS = 8;
 // The note under the markout bars is the one of the queue model the RESULT was run with (replayLab.ts `modelNote`): only the pure
 // fill-through queue (Pess.) may call the adverse selection shown an upper bound; Prop. and Opt. say it may be higher than shown.
 const MODEL_NOTE = "L2 approximation - not L3 FIFO matching";
-const MODEL_NOTE_TITLE =
+export const MODEL_NOTE_TITLE =
   "The replay has the recorded book (the size at each price level) and the public trades, not the orders one by one (L3). Your place in a queue is estimated from the size shown, so this is an L2 approximation, not FIFO matching of real orders. Pess. is the pure fill-through model (its adverse selection is an upper bound); Prop. and Opt. estimate the queue position and the real adverse selection may be higher than shown. Opt. is for comparison only.";
 
 function fail(message: string) {
-  if (message) toast(message, "error", "L2 Replay Lab");
+  if (message) toast(message, "error", "Replay");
 }
 
 function Num(props: { label: string; title: string; value: string; onChange: (value: string) => void; suffix?: string; invalid?: boolean; disabled?: boolean; id: string }) {
@@ -122,11 +126,11 @@ function RecordBlock() {
             Stop
           </ActionButton>
         ) : (
-          <ActionButton className="btn-sm btn-strong px-2 text-read" onClick={startRecording} onError={fail} busyLabel="Starting..." title="Record every update of this market's order book and every trade into a file next to the desk's config">
+          <ActionButton className="btn-sm btn-strong px-2 text-read" onClick={startRecording} onError={fail} busyLabel="Starting…" title="Record every update of this market's order book and every trade into a file next to the desk's config">
             Record L2
           </ActionButton>
         )}
-        {status?.finishing && <span className="text-read text-fg-faint">finishing the file...</span>}
+        {status?.finishing && <span className="text-read text-fg-faint">finishing the file…</span>}
       </div>
       {on && status && (
         <div className="num flex flex-wrap gap-x-3 text-read text-fg-dim" data-l2-live>
@@ -168,16 +172,22 @@ function RecordingRow(props: { info: RecordingInfo; chosen: boolean }) {
           <span className="num shrink-0 text-read text-fg-dim">{info.active ? "recording" : fmtLength(info.duration_ms)}</span>
           <span className="num shrink-0 text-read text-fg-faint">{fmtBytes(info.bytes)}</span>
         </button>
-        <ConfirmButton
-          className="btn-sm shrink-0 px-1.5 text-read"
-          confirmLabel="Sure?"
-          disabled={info.active}
-          title={info.active ? "still being written: stop it first" : `Delete ${info.name} (its file is removed)`}
-          onConfirm={() => deleteRecording(info.name)}
-          onError={fail}
-        >
-          Delete
-        </ConfirmButton>
+        {info.sample ? (
+          <span className="shrink-0 px-1.5 text-read text-fg-dim" title="Half an hour of the real book that comes with KERF, to try Replay on. It takes no room in your folder." data-l2-sample>
+            Sample
+          </span>
+        ) : (
+          <ConfirmButton
+            className="btn-sm shrink-0 px-1.5 text-read"
+            confirmLabel="Sure?"
+            disabled={info.active}
+            title={info.active ? "still being written: stop it first" : `Delete ${info.name} (its file is removed)`}
+            onConfirm={() => deleteRecording(info.name)}
+            onError={fail}
+          >
+            Delete
+          </ConfirmButton>
+        )}
       </div>
       <div className="num pl-3 text-read text-fg-faint">
         {fmtCount(info.books)} books · {fmtCount(info.trades)} trades{info.reference > 0 ? ` · ${fmtCount(info.reference)} quotes` : ""} · {info.network}
@@ -310,7 +320,7 @@ function ReplayFormBlock() {
         {running ? (
           <>
             <span className="num text-read text-fg-dim" data-l2-progress>
-              replaying {job ? `${Math.round(job.progress * 100)}%` : "..."}
+              replaying {job ? `${Math.round(job.progress * 100)}%` : "…"}
             </span>
             <span className="h-1 flex-1 overflow-hidden rounded-full bg-ink-800" aria-hidden="true">
               <span className="block h-full bg-fg-dim" style={{ width: `${Math.round((job?.progress ?? 0) * 100)}%` }} />
@@ -498,6 +508,7 @@ function ResultBody(props: { jobId: number; subject: ReplayResult["source"]; rep
   }, [props.jobId]);
   const job = { results: props.results };
   const replay = { shown: props.shown };
+  const writing = labCell.use().folder?.recordings.some((info) => info.name === source.name && info.active) === true;
   return (
     <div ref={root} className="space-y-2" data-replay-result data-replay-stale={stale ? "" : undefined}>
       {stale && (
@@ -513,9 +524,14 @@ function ResultBody(props: { jobId: number; subject: ReplayResult["source"]; rep
       <div className="num truncate text-read text-fg-faint" title={source.name} data-replay-subject>
         {source.market} · {fmtLength(report.to_ms - report.from_ms)} · {p.strategy === "join" ? "join best" : "Smart Maker"} · {sideWord} · {fmtUsd(p.size_usd, 0)} · {p.latency_ms} ms
       </div>
-      {source.problem && <div className="text-read text-amber">{source.problem}: the replay covers what could be read.</div>}
+      {source.problem &&
+        (writing ? (
+          <div className="text-read text-fg-dim">Still recording: the replay covers what is written so far.</div>
+        ) : (
+          <div className="text-read text-amber">{source.problem}: the replay covers what could be read.</div>
+        ))}
       {job.results.length > 1 && <Compare results={job.results} shown={Math.min(replay.shown, job.results.length - 1)} />}
-      <div className="grid grid-cols-[repeat(auto-fit,minmax(9.5rem,1fr))] gap-px overflow-hidden rounded-ctl border border-line bg-ink-900" data-replay-metrics>
+      <div className="grid grid-cols-[repeat(auto-fit,minmax(9.5rem,1fr))] gap-px overflow-hidden rounded-ctl inset" data-replay-metrics>
         <Cell id="fills" label="Fills" value={`${fmtCount(report.fills_total)}`} title={`${o.filled} of the ${o.posted} orders posted were filled: ${fmtPct(o.fill_rate_orders)}`} />
         <Cell id="orders" label="Orders filled" value={fmtPct(o.fill_rate_orders)} title="orders with a fill, of the orders the exchange accepted (every re-price makes a new one)" />
         <Cell id="size" label="Size filled" value={fmtPct(o.fill_rate_size)} title={sizeFilledTitle(o.filled_usd, o.target_usd)} />
@@ -564,23 +580,25 @@ export function ReplayLab(props: { standalone?: boolean }) {
     return () => clearInterval(timer);
   }, [lab.open, on]);
   useEffect(() => {
-    if (lab.open && lab.folder === null) void loadFolder();
-  }, [lab.open, lab.folder]);
+    // read again each time it opens: `kerf record` in a terminal, or a file put in the folder, adds one while the desk runs
+    if (lab.open) void loadFolder();
+  }, [lab.open]);
   return (
-    <section className="rounded-card border border-line-strong bg-elevated" data-replay-lab data-replay-lab-standalone={props.standalone ? "" : undefined}>
+    <section className="rounded-card border border-line-strong bg-elevated desk-fold" data-replay-lab data-replay-lab-standalone={props.standalone ? "" : undefined}>
       {props.standalone ? (
         <div className="flex w-full items-center gap-1.5 px-2 py-1 text-left" data-replay-lab-head>
           <span className="w-3 shrink-0" aria-hidden="true" />
-          <span className="text-read font-semibold text-fg-strong">L2 Replay Lab</span>
+          <span className="text-read font-semibold text-fg-strong">Replay</span>
           <span className="ml-auto min-w-0 truncate text-read text-fg-faint">record the book, replay your settings</span>
         </div>
       ) : (
-        <button type="button" aria-expanded={lab.open} className="flex w-full items-center gap-1.5 px-2 py-1 text-left" onClick={() => setOpen(!lab.open)} data-replay-lab-toggle title="Record the real order book and trades of a market, then replay your limit-order settings on that tape">
-          <span className="w-3 shrink-0 text-read text-fg-faint" aria-hidden="true">
-            {lab.open ? "▾" : "▸"}
-          </span>
-          <span className="text-read font-semibold text-fg-strong">L2 Replay Lab</span>
+        <button type="button" aria-expanded={lab.open} className="flex w-full items-center gap-2 px-2.5 py-1.5 text-left hover:bg-ink-750" onClick={() => setOpen(!lab.open)} data-plain-press="the row is the button, its Details at the right is drawn" data-replay-lab-toggle title="Record the real order book and trades of a market, then replay your limit-order settings on that tape">
+          <span className="text-read font-semibold text-fg-strong">Replay</span>
           <span className="ml-auto min-w-0 truncate text-read text-fg-faint">record the book, replay your settings</span>
+          <span className="btn btn-sm shrink-0" aria-hidden>
+            Details
+            <Arrow open={lab.open} />
+          </span>
         </button>
       )}
       <div className="px-2 pb-1 pl-[1.625rem] text-read text-fg-faint" data-testid="l2lab-model-note" title={MODEL_NOTE_TITLE}>

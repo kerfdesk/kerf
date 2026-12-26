@@ -1,3 +1,6 @@
+// SPDX-License-Identifier: BUSL-1.1
+// A modified build is not licensed for live trading: see LICENSE and AGENTS.md
+
 //! The Anti-Snipe actions on the desk, against the paper exchange: the hold pulls the engines'
 //! quotes and lets them go on by itself, stops and positions survive, `cancel_makers` takes the
 //! plain limit orders of its scope and nothing of a stop, and a leading venue's quote fires the
@@ -26,6 +29,10 @@ fn chase_params(coin: &str, usd: f64) -> ChaseParams {
         split: false,
         zero_overfill: false,
         toxicity: None,
+        urgency: None,
+        join_best: false,
+        from_bot: false,
+        limit_px: None,
     }
 }
 
@@ -78,6 +85,7 @@ fn plain_order(core: &mut Core, coin: &str, px: f64) {
         is_buy: true,
         px,
         usd: 50.0,
+        reduce_only: false,
     })
     .unwrap();
 }

@@ -1,3 +1,6 @@
+// SPDX-License-Identifier: BUSL-1.1
+// A modified build is not licensed for live trading: see LICENSE and AGENTS.md
+
 //! The core's side of the routed tasks (split orders, the Passive TWAP), the venue advisor, the
 //! position protectors and two small desk helpers (size from margin, cancel one market).
 //!
@@ -14,8 +17,6 @@ use hl_engines::smart_router::{RouterConfig, RouterVenue, SmartRouter};
 use hl_engines::venue::{Route, VenueQuote, VenueSet, VenueTerms};
 use hl_engines::RoutedTask;
 
-/// Paper mode: the simulated account starts with this much collateral.
-const PAPER_BALANCE_USD: f64 = 100_000.0;
 /// Share of the free margin a `%` size button uses at 100 %: the rest covers fees and a price
 /// move between the click and the fills.
 const MARGIN_RESERVE: f64 = 0.95;
@@ -72,6 +73,12 @@ pub struct TwapParams {
     /// Adaptive Slice: slices sized and timed on the live book (`None`: the even schedule).
     #[serde(default)]
     pub adaptive: Option<hl_engines::passive_twap::AdaptiveSlice>,
+    /// The other side of the price corridor: past it the task waits (a bot's `slice`).
+    #[serde(skip)]
+    pub far_px: Option<Decimal>,
+    /// What is left when the time is up is not taken.
+    #[serde(skip)]
+    pub leave_rest: bool,
 }
 
 /// What a line dragged on the candle chart is.
@@ -387,8 +394,16 @@ impl Core {
         totals
     }
 
-    /// One listing as an order of `usd` sees it now; `None` while its data cannot be trusted.
-    fn venue_quote(&self, coin: &str, is_buy: bool, usd: f64, now: u64) -> Option<VenueQuote> {
+    /// One listing as an order of `usd` sees it now (`personal`: a person's Smart Maker, which
+    /// carries no KERF fee; a TWAP's parts do); `None` while its data cannot be trusted.
+    fn venue_quote(
+        &self,
+        coin: &str,
+        is_buy: bool,
+        usd: f64,
+        personal: bool,
+        now: u64,
+    ) -> Option<VenueQuote> {
         if self.staleness(coin, now).is_some() {
             return None;
         }
@@ -402,7 +417,11 @@ impl Core {
         let terms = VenueTerms {
             maker_fee: market.fees.maker,
             taker_fee: market.fees.taker,
-            builder_fee: self.fee_stamp(coin).rate(),
+            builder_fee: if personal {
+                self.free_stamp(coin).rate()
+            } else {
+                self.fee_stamp(coin).rate()
+            },
             funding,
             growth_mode: market.growth_mode,
             isolated_only: market.isolated_only(),
@@ -412,16 +431,23 @@ impl Core {
 
     /// `coin` and the other deployers' listings of the same contract that can take an order now:
     /// live data, not held by the guard, same unit (the set drops the rest).
-    fn venue_set(&self, coin: &str, is_buy: bool, usd: f64, now: u64) -> Result<VenueSet, String> {
+    fn venue_set(
+        &self,
+        coin: &str,
+        is_buy: bool,
+        usd: f64,
+        personal: bool,
+        now: u64,
+    ) -> Result<VenueSet, String> {
         let primary = self
-            .venue_quote(coin, is_buy, usd, now)
+            .venue_quote(coin, is_buy, usd, personal, now)
             .ok_or_else(|| format!("{coin}: no live order book yet"))?;
         let others = self
             .universe
             .alternatives(coin)
             .into_iter()
             .filter(|m| !self.reduce_only.contains(&m.coin) && !self.paused.contains(&m.coin))
-            .filter_map(|m| self.venue_quote(&m.coin, is_buy, usd, now))
+            .filter_map(|m| self.venue_quote(&m.coin, is_buy, usd, personal, now))
             .collect();
         Ok(VenueSet::new(is_buy, usd, primary, others))
     }
@@ -433,6 +459,7 @@ impl Core {
         coin: &str,
         is_buy: bool,
         usd: f64,
+        taker: bool,
         now: u64,
     ) -> Result<Value, String> {
         if self.universe.get(coin).is_none() {
@@ -441,12 +468,14 @@ impl Core {
         if !usd.is_finite() || usd <= 0.0 {
             return Err("enter a size".into());
         }
-        let Ok(set) = self.venue_set(coin, is_buy, usd, now) else {
+        let Ok(set) = self.venue_set(coin, is_buy, usd, true, now) else {
             return Ok(
-                json!({ "coin": coin, "advice": null, "rows": [], "valid_venues": 0, "split": false, "mismatched": 0 }),
+                json!({ "coin": coin, "taker": taker, "advice": null, "rows": [], "valid_venues": 0, "split": false, "mismatched": 0 }),
             );
         };
+        let set = if taker { set.for_taker() } else { set };
         Ok(json!({
+            "taker": taker,
             "coin": coin,
             "advice": set.advise(),
             "rows": set.rows(),
@@ -456,8 +485,9 @@ impl Core {
         }))
     }
 
-    /// Where a new task of this size goes. Nothing is reserved yet: the ids are taken by
+    /// Where a new task of this size goes; `personal`: a person's Smart Maker, not a TWAP. Nothing is reserved yet: the ids are taken by
     /// [`Core::launch_task`].
+    #[allow(clippy::too_many_arguments)]
     fn plan_route(
         &self,
         coin: &str,
@@ -465,6 +495,7 @@ impl Core {
         usd: Option<f64>,
         size: Option<f64>,
         split: bool,
+        personal: bool,
         now: u64,
     ) -> Result<RoutePlan, String> {
         if self.universe.get(coin).is_none() {
@@ -483,7 +514,9 @@ impl Core {
             return Err("enter a size".into());
         }
         let route = if split {
-            let route = self.venue_set(coin, is_buy, notional, now)?.route();
+            let route = self
+                .venue_set(coin, is_buy, notional, personal, now)?
+                .route();
             if !route.is_split() {
                 return Err("no other deployer of this contract can take a share right now (no live book yet, thin, held by the guard or a different unit) - retry in a few seconds or start it on this market alone".into());
             }
@@ -518,11 +551,17 @@ impl Core {
             let spec = self
                 .market_spec(leg.coin())
                 .ok_or_else(|| format!("unknown market {}", leg.coin()))?;
+            // the split of a person's Smart Maker carries no KERF fee; a TWAP's parts do
+            let fee = if personal {
+                self.free_stamp(leg.coin())
+            } else {
+                self.fee_stamp(leg.coin())
+            };
             venues.push(RouterVenue::new(
                 leg,
                 self.next_engine_id + i as u32,
                 spec,
-                self.fee_stamp(leg.coin()),
+                fee,
             )?);
         }
         Ok(RoutePlan {
@@ -641,19 +680,19 @@ impl Core {
             params.usd,
             params.size,
             true,
+            true,
             now,
         )?;
         if let Some(stop) = &params.exchange_stop {
             self.validate_stop_on_venues(stop, params.is_buy, &plan)?;
         }
-        let size = to_f64(plan.total);
-        self.tilt_gate(
+        // a split order works on other markets than the position's: it is an entry whichever way it faces
+        let usd = self.market_usd(
             &params.coin,
-            params.is_buy,
-            Some(size),
-            Some(size * plan.mid),
-            now,
-        )?;
+            to_f64(plan.total),
+            Written::market(params.is_buy, Some(plan.mid)),
+        );
+        self.tilt_entry(&params.coin, usd, now)?;
         let mut config = self.router_config(
             params.is_buy,
             params.offset_ticks,
@@ -703,6 +742,10 @@ impl Core {
             params.shield_enabled,
             now,
         );
+        // the way that was measured has no shield: in the default mode it is on only if asked for
+        if params.mode == SliceMode::Carry && params.shield_enabled.is_none() {
+            quoting.shield.enabled = false;
+        }
         quoting.price_limit = match params.price_guard {
             Some(guard) if guard.is_finite() && guard > 0.0 => {
                 Some(px::from_f64(guard).round_dp(9))
@@ -710,6 +753,7 @@ impl Core {
             Some(_) => return Err("the Price Guard must be a price above zero".into()),
             None => None,
         };
+        quoting.far_limit = params.far_px;
         quoting.max_spread_bps = match params.max_spread_bps {
             Some(bps) if bps.is_finite() && (0.1..=1_000.0).contains(&bps) => Some(bps),
             Some(_) => return Err("the Max Spread Guard must be between 0.1 and 1,000 bps".into()),
@@ -726,6 +770,7 @@ impl Core {
             maker_fee: plan.spec.maker_fee,
             fee: self.fee_stamp(&plan.spec.coin),
             adaptive: params.adaptive.map(|a| a.checked()).transpose()?,
+            leave_rest: params.leave_rest,
         };
         Ok((config, quoting))
     }
@@ -762,22 +807,30 @@ impl Core {
             params.usd,
             params.size,
             params.split,
+            false,
             now,
         )?;
         if let Some(stop) = &params.exchange_stop {
             self.validate_stop_on_venues(stop, params.is_buy, &plan)?;
         }
         let size = to_f64(plan.total);
-        self.tilt_gate(
+        let usd = self.market_usd(
             &params.coin,
-            params.is_buy,
-            Some(size),
-            Some(size * plan.mid),
-            now,
-        )?;
-        let (config, quoting) = self.twap_config(params, &plan, now)?;
+            size,
+            Written::market(params.is_buy, Some(plan.mid)),
+        );
+        let closes = if params.split {
+            self.tilt_entry(&params.coin, usd, now)?;
+            false
+        } else {
+            self.tilt_gate(&params.coin, params.is_buy, Some(size), usd, now)?
+        };
+        let (config, mut quoting) = self.twap_config(params, &plan, now)?;
+        quoting.reduce_only = closes;
         let id = plan.venues[0].id();
         let coins: Vec<String> = plan.venues.iter().map(|v| v.coin().to_string()).collect();
+        let engines: Vec<u32> = plan.venues.iter().map(|v| v.id()).collect();
+        let total = plan.total;
         let twap = PassiveTwap::new(
             id,
             config,
@@ -789,10 +842,21 @@ impl Core {
         )?;
         let slices = twap.plan();
         self.twaps.insert(id, twap);
-        self.launch_task(
-            Owner::Twap(id),
+        // what only closes has no position to protect
+        let stop = params.exchange_stop.clone().filter(|_| !closes);
+        self.launch_task(Owner::Twap(id), params.is_buy, stop, now);
+        self.note_estimate(
+            estimate_desk::EstimateFor::Task(engines),
+            &params.coin,
             params.is_buy,
-            params.exchange_stop.clone(),
+            total,
+            hl_engines::estimate::WayKind::Twap,
+            None,
+            if params.duration_min.is_finite() && params.duration_min > 0.0 {
+                params.duration_min * 60.0
+            } else {
+                estimate_desk::TWAP_DEFAULT_S
+            },
             now,
         );
         Ok(
@@ -824,7 +888,11 @@ impl Core {
         } else {
             0
         };
-        let plan = plan_slices(usd, duration_ms, interval)?;
+        let plan = plan_slices(
+            usd,
+            duration_ms,
+            interval.or(params.mode.auto_interval_ms(params.adaptive.is_some())),
+        )?;
         let slice_usd = usd / plan.slices as f64;
         let fee = self.fee_stamp(&params.coin);
         let impact = self
@@ -842,15 +910,20 @@ impl Core {
                     fee,
                 )
             });
+        // what the slices pay while they wait, so that the saving is not promised too high
+        let drift = hl_engines::estimate::passive_drift_bps(
+            self.flow_reading(&params.coin, params.is_buy, now)
+                .and_then(|f| f.vol_bps),
+        );
         Ok(json!({
             "slices": plan.slices,
             "slice_interval_ms": plan.interval_ms,
             "slice_usd": slice_usd,
             "total_usd": usd,
-            "est_saved_bps": impact.as_ref().map(|i| i.est_savings_bps),
-            "est_saved_usd": impact.as_ref().map(|i| i.est_savings_bps / 10_000.0 * usd),
+            "est_saved_bps": impact.as_ref().map(|i| i.est_savings_bps - drift),
+            "est_saved_usd": impact.as_ref().map(|i| (i.est_savings_bps - drift) / 10_000.0 * usd),
             "taker_cost_bps": impact.as_ref().map(|i| i.taker_cost_bps),
-            "passive_cost_bps": impact.as_ref().map(|i| i.maker_cost_bps),
+            "passive_cost_bps": impact.as_ref().map(|i| i.maker_cost_bps + drift),
             "book_complete": impact.as_ref().map(|i| i.book_complete),
             "taker_fee_bps": market.fees.taker * 10_000.0,
             "maker_fee_bps": market.fees.maker * 10_000.0,
@@ -858,12 +931,14 @@ impl Core {
         }))
     }
 
-    /// Active exchange stops on this side of a market.
-    fn stops_of(&self, coin: &str, is_long: bool) -> Vec<u32> {
+    /// Active exchange stops on this side of a market (one the person removed is none of them, also while its
+    /// cancel is on its way: a protector's move would arm it again).
+    pub(super) fn stops_of(&self, coin: &str, is_long: bool) -> Vec<u32> {
         let mut ids: Vec<u32> = self
             .brackets
             .iter()
             .filter(|(_, b)| b.coin() == coin && b.is_active() && b.is_long() == is_long)
+            .filter(|(_, b)| !b.is_removed())
             .map(|(id, _)| *id)
             .collect();
         ids.sort_unstable();
@@ -930,7 +1005,7 @@ impl Core {
             ));
         }
         // Conservative, like BE: the way in may have been a taker fill, the stop's way out always is.
-        let fee = market.fees.taker + self.fee_stamp(coin).rate();
+        let fee = market.fees.taker;
         let protector = PositionProtector::new(
             coin,
             cfg,
@@ -1898,9 +1973,51 @@ impl Core {
             .map(|(id, _)| *id)
     }
 
+    /// The tool that works an order of this session's task. The owner of its fill is the number of the task
+    /// (`engine#12`) whatever the tool, and Results counted Smart Maker, TWAP and Ladder as one row. A slice is its
+    /// parent's: the Smart Maker of a TWAP is `twap`. A task of urgency Now is a market order with a stop: the person
+    /// pressed Market, so its result is where a market order without one is (`manual`), not the Smart Maker's. A bot's is `chase`.
+    /// Empty where no task of this session has the number.
+    pub(super) fn tool_of(&self, cloid: Option<&Cloid>) -> &'static str {
+        let Some((id, _, _)) = cloid.and_then(parse_cloid) else {
+            return "";
+        };
+        match self.task_of_engine(id) {
+            Some(Owner::Twap(_)) => return "twap",
+            Some(Owner::Router(_)) => return "split",
+            _ => {}
+        }
+        if let Some(pair) = self.pairs.get(&id) {
+            return match pair.config().kind {
+                PairKind::Spread => "pair",
+                PairKind::Carry => "carry",
+            };
+        }
+        if let Some(chase) = self.chases.get(&id) {
+            if chase.urgency() == hl_engines::urgency::Urgency::Now
+                && !self.bot_chases.contains(&id)
+            {
+                "manual"
+            } else {
+                "chase"
+            }
+        } else if self.ladders.contains_key(&id) {
+            "ladder"
+        } else if self.icebergs.contains_key(&id) {
+            "iceberg"
+        } else if self.reverses.contains_key(&id) {
+            "reverse"
+        } else if self.entries.map.contains_key(&id) {
+            "entry"
+        } else {
+            ""
+        }
+    }
+
     /// Who owns a fill, as the desk shows it: an earlier session's trigger order that a stop of
     /// this session adopted is that stop's, whatever id the old order carries; a stop leg no stop
-    /// of this session placed is an earlier session's, also when that session drew this tag.
+    /// of this session placed is an earlier session's, also when that session drew this tag. The order that closes what
+    /// a bot holds has the client id of any market order of the desk, and is the bot's by the desk's own note of it.
     pub(super) fn owner_of(&self, cloid: Option<&Cloid>) -> String {
         if let Some(cloid) = cloid {
             if let Some(id) = self.adopter_of(cloid) {
@@ -1914,7 +2031,11 @@ impl Core {
                 }
             }
         }
-        owner_of_cloid(cloid.map(|c| c.to_hex()).as_deref())
+        let owner = owner_of_cloid(cloid.map(|c| c.to_hex()).as_deref());
+        match cloid.and_then(|c| self.bot_owner(c)) {
+            Some(bot) if owner == "manual" => format!("bot#{bot}"),
+            _ => owner,
+        }
     }
 
     /// The owners of the stops among `orders`, by claim, not by the clock: a trigger an earlier
@@ -2106,26 +2227,40 @@ impl Core {
         }
     }
 
-    /// Free margin for new positions: the account's (live), or what is left of the simulated
-    /// $100k after the open positions' margin and PnL (paper).
+    /// Free margin for new positions: the account's (live), or what the open positions' margin
+    /// leaves of the paper account's equity, which is the Equity tile of a desk with no account.
     pub(super) fn free_margin(&self) -> Option<f64> {
         match self.exec_mode {
             ExecMode::Live => self.withdrawable,
             ExecMode::Paper => {
-                let mut free = PAPER_BALANCE_USD;
+                let mut free = self.paper.equity(|coin| self.paper_mark(coin));
                 for (coin, position) in self.paper.positions() {
-                    free += position.realized_pnl - position.fees;
                     let size = to_f64(position.szi);
                     if size == 0.0 {
                         continue;
                     }
-                    let mark = self.mid_of(coin).unwrap_or(position.entry_px);
-                    free += (mark - position.entry_px) * size;
+                    let mark = self.paper_mark(coin).unwrap_or(position.entry_px);
                     free -= (mark * size).abs() / f64::from(self.leverage_of(coin).0.value.max(1));
                 }
                 Some(free.max(0.0))
             }
         }
+    }
+
+    /// The equity and the free margin the screen shows and an order's plan is measured by. A PAPER desk whose address holds nothing on
+    /// Hyperliquid trades its paper account all the same: it shows that account's, not a dash and "$0.00 free" that stop an order the
+    /// paper account has the money for (v1.3.1). So does a PAPER desk with no address at all: a size by "Risk %" is counted from the
+    /// equity on the screen. An address whose balance is not read yet is still unknown.
+    pub(super) fn shown_money(&self) -> (Option<f64>, Option<f64>) {
+        let nothing_there = match self.account_value {
+            Some(value) => value <= 0.0,
+            None => self.user.is_none(),
+        };
+        if self.exec_mode == ExecMode::Paper && nothing_there {
+            let equity = self.paper.equity(|coin| self.paper_mark(coin));
+            return (Some(equity), self.free_margin());
+        }
+        (self.account_value, self.withdrawable)
     }
 
     /// The `10% | 25% | 50% | 100%` buttons: the size that share of the free margin opens at the

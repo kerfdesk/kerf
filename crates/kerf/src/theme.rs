@@ -1,3 +1,6 @@
+// SPDX-License-Identifier: BUSL-1.1
+// A modified build is not licensed for live trading: see LICENSE and AGENTS.md
+
 //! The desk's look as a text file: `kerf-theme.toml` next to the config.
 //!
 //! The file is untrusted text that ends up styling a trading desk, so this module is the security
@@ -1312,6 +1315,24 @@ pub fn problem_words(problems: &[Problem]) -> String {
 /// text is the same, so a second click does not push the person's own file out of the backup).
 pub fn save(dir: &Path, theme: &Value) -> Result<Saved, SaveError> {
     let parsed = validate(dir, theme).map_err(SaveError::Invalid)?;
+    write_parsed(dir, parsed)
+}
+
+/// Writes a theme file the person imported (the text of a `kerf-theme.toml`): read and validated
+/// as the file is, then written in the readable layout like [`save`].
+pub fn save_text(dir: &Path, text: &str) -> Result<Saved, SaveError> {
+    let parsed = parse_text(text, dir).map_err(|problem| SaveError::Invalid(vec![problem]))?;
+    if parsed
+        .problems
+        .iter()
+        .any(|problem| problem.level == Level::Error)
+    {
+        return Err(SaveError::Invalid(parsed.problems));
+    }
+    write_parsed(dir, parsed)
+}
+
+fn write_parsed(dir: &Path, parsed: Parsed) -> Result<Saved, SaveError> {
     let text = to_toml(&parsed.theme);
     let path = path_in(dir);
     let _writing = WRITING.lock().unwrap_or_else(PoisonError::into_inner);

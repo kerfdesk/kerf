@@ -1,3 +1,6 @@
+// SPDX-License-Identifier: BUSL-1.1
+// A modified build is not licensed for live trading: see LICENSE and AGENTS.md
+
 //! A market with informed flow, to measure what the Toxicity Guard is worth: the same Smart Maker
 //! buy, worked over and over, with the guard off (a plain chaser at the best bid) and on, its
 //! fills marked out at +5 s and +30 s.

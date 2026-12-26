@@ -1,3 +1,6 @@
+// SPDX-License-Identifier: BUSL-1.1
+// A modified build is not licensed for live trading: see LICENSE and AGENTS.md
+
 // The Anti-Snipe Shield: a few safe rules for the moments a leading venue moves before Hyperliquid does, ready to switch on
 // in Setup, Risk & Execution. A preset is an ordinary rule (the Rules tab lists it, edits it and counts its fires); this
 // file only knows what each one is made of and how to find it again by its name. All of them are off until the person

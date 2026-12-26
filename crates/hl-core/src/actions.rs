@@ -1,3 +1,6 @@
+// SPDX-License-Identifier: BUSL-1.1
+// A modified build is not licensed for live trading: see LICENSE and AGENTS.md
+
 //! Wire shapes of the exchange actions we send.
 //!
 //! Field order is part of the protocol: the action is hashed as MessagePack, where maps are
@@ -201,12 +204,29 @@ pub struct BuilderWire {
     pub f: u32,
 }
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
-#[serde(rename_all = "camelCase")]
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Grouping {
     Na,
     NormalTpsl,
     PositionTpsl,
+    /// `{"p": rate}`: orders that pay for priority, `rate` / 100,000,000 of the notional
+    Priority(u64),
+}
+
+impl Serialize for Grouping {
+    fn serialize<S: serde::Serializer>(&self, out: S) -> std::result::Result<S::Ok, S::Error> {
+        use serde::ser::SerializeMap;
+        match self {
+            Grouping::Na => out.serialize_str("na"),
+            Grouping::NormalTpsl => out.serialize_str("normalTpsl"),
+            Grouping::PositionTpsl => out.serialize_str("positionTpsl"),
+            Grouping::Priority(rate) => {
+                let mut map = out.serialize_map(Some(1))?;
+                map.serialize_entry("p", rate)?;
+                map.end()
+            }
+        }
+    }
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize)]
@@ -247,22 +267,25 @@ pub enum Action {
         builder: Option<BuilderWire>,
     },
     /// Atomic cancel-and-replace. The protocol has no builder field on this action.
-    BatchModify {
-        modifies: Vec<ModifyWire>,
-    },
+    BatchModify { modifies: Vec<ModifyWire> },
     /// `batchModify` with `always_place` (`"a": true`): the replacement is placed even if the
     /// cancel fails, and it may be executable (IOC / crossing GTC). Only `verify-builder` uses it.
     /// Never send `"a": false`; plain [`Action::BatchModify`] covers that case.
     #[serde(rename = "batchModify")]
-    BatchModifyAlwaysPlace {
-        modifies: Vec<ModifyWire>,
-        a: bool,
-    },
+    BatchModifyAlwaysPlace { modifies: Vec<ModifyWire>, a: bool },
+    /// `fast` (`"f": true` on the wire, the key left out when false): the documented flag of a
+    /// cancel that is to be first in the queue. A trigger order takes no fast cancel - the
+    /// exchange refuses it - so the flag is set only on cancels of orders known to rest on the
+    /// book (see `Action::without_fast`).
     Cancel {
         cancels: Vec<CancelWire>,
+        #[serde(rename = "f", skip_serializing_if = "std::ops::Not::not")]
+        fast: bool,
     },
     CancelByCloid {
         cancels: Vec<CancelByCloidWire>,
+        #[serde(rename = "f", skip_serializing_if = "std::ops::Not::not")]
+        fast: bool,
     },
     // Open question: whether scheduleCancel leaves trigger orders alone (it needs $1M of volume
     // to try); KERF assumes it does not.
@@ -282,12 +305,32 @@ pub enum Action {
     /// Binds a referral code to the account: `{"type":"setReferrer","code":"KERF"}`. Places no
     /// order, so there is no builder field. The desk sends it only on the person's click, and
     /// only the code KERF.
-    SetReferrer {
-        code: String,
-    },
+    SetReferrer { code: String },
 }
 
 impl Action {
+    /// The same cancel without the fast flag; `None` for anything that is not a fast cancel.
+    /// What a fast cancel the exchange refused is sent as the second time.
+    pub fn without_fast(&self) -> Option<Action> {
+        match self {
+            Action::Cancel {
+                cancels,
+                fast: true,
+            } => Some(Action::Cancel {
+                cancels: cancels.clone(),
+                fast: false,
+            }),
+            Action::CancelByCloid {
+                cancels,
+                fast: true,
+            } => Some(Action::CancelByCloid {
+                cancels: cancels.clone(),
+                fast: false,
+            }),
+            _ => None,
+        }
+    }
+
     pub fn kind(&self) -> &'static str {
         match self {
             Action::Order { .. } => "order",
@@ -333,8 +376,8 @@ impl Action {
             Action::BatchModify { modifies } | Action::BatchModifyAlwaysPlace { modifies, .. } => {
                 modifies.len()
             }
-            Action::Cancel { cancels } => cancels.len(),
-            Action::CancelByCloid { cancels } => cancels.len(),
+            Action::Cancel { cancels, .. } => cancels.len(),
+            Action::CancelByCloid { cancels, .. } => cancels.len(),
             Action::ScheduleCancel { .. }
             | Action::UpdateLeverage { .. }
             | Action::SetReferrer { .. } => 1,
@@ -529,10 +572,36 @@ mod tests {
 
         let cancel = Action::Cancel {
             cancels: vec![CancelWire { a: 0, o: 5 }],
+            fast: false,
         };
         assert_eq!(
             serde_json::to_string(&cancel).unwrap(),
             r#"{"type":"cancel","cancels":[{"a":0,"o":5}]}"#
+        );
+        // the fast flag: `f` after the cancels, as the docs write the action; left out when false
+        let fast = Action::Cancel {
+            cancels: vec![CancelWire { a: 0, o: 5 }],
+            fast: true,
+        };
+        assert_eq!(
+            serde_json::to_string(&fast).unwrap(),
+            r#"{"type":"cancel","cancels":[{"a":0,"o":5}],"f":true}"#
+        );
+        assert_eq!(fast.without_fast(), Some(cancel.clone()));
+        assert_eq!(cancel.without_fast(), None);
+        // what is signed is the msgpack of the same map, in the same order: type, cancels, f
+        assert_eq!(
+            rmp_serde::to_vec_named(&fast).unwrap(),
+            [
+                &[0x83, 0xa4][..],
+                b"type",
+                &[0xa6],
+                b"cancel",
+                &[0xa7],
+                b"cancels",
+                &[0x91, 0x82, 0xa1, b'a', 0x00, 0xa1, b'o', 0x05, 0xa1, b'f', 0xc3],
+            ]
+            .concat()
         );
 
         // Exchange stop: reduce-only market trigger, as in the documented TP/SL example.
@@ -561,6 +630,7 @@ mod tests {
                 asset: 110002,
                 cloid: cloid.to_hex(),
             }],
+            fast: false,
         };
         assert_eq!(
             serde_json::to_string(&by_cloid).unwrap(),
@@ -799,6 +869,7 @@ mod tests {
         ));
         let cancel = Action::Cancel {
             cancels: vec![CancelWire { a: 0, o: 5 }],
+            fast: false,
         };
         let (nonce, expires) = (1_700_000_000_000u64, 1_700_000_030_000u64);
         // (what, action, vault, expiry, connection id, [mainnet r, s, v], [testnet r, s, v])
@@ -1042,12 +1113,14 @@ mod tests {
         let others = [
             Action::Cancel {
                 cancels: vec![CancelWire { a: 0, o: 5 }],
+                fast: false,
             },
             Action::CancelByCloid {
                 cancels: vec![CancelByCloidWire {
                     asset: 0,
                     cloid: "0x00000000000000000000000000000001".into(),
                 }],
+                fast: false,
             },
             Action::ScheduleCancel { time: None },
             Action::UpdateLeverage {

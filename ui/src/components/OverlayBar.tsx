@@ -1,3 +1,6 @@
+// SPDX-License-Identifier: BUSL-1.1
+// A modified build is not licensed for live trading: see LICENSE and AGENTS.md
+
 // The overlay buttons of the chart's toolbar. Walls, Whale Liq, Ghost, Whales and Fills draw what only a live desk knows (the
 // order book, the accounts X-Ray reads, another venue's price, the user's own fills); each is one toggle, off until it is
 // pressed, with a small popover for its threshold (a caret that appears once it is on). The Panes group has the two sub-panes
@@ -69,7 +72,7 @@ function Heading(props: { children: string; help: string }) {
   );
 }
 
-function WallsPopover() {
+export function WallsPopover() {
   const walls = useOverlays().walls;
   return (
     <div className="space-y-2" data-overlay-popover="walls">
@@ -96,7 +99,7 @@ function WallsPopover() {
   );
 }
 
-function LiqPopover() {
+export function LiqPopover() {
   const liq = useOverlays().liq;
   return (
     <div className="space-y-2" data-overlay-popover="liq">
@@ -107,7 +110,7 @@ function LiqPopover() {
   );
 }
 
-function BubblesPopover() {
+export function BubblesPopover() {
   const bubbles = useOverlays().bubbles;
   return (
     <div className="space-y-2" data-overlay-popover="bubbles">
@@ -117,11 +120,11 @@ function BubblesPopover() {
   );
 }
 
-function GhostPopover() {
+export function GhostPopover() {
   const ghost = useOverlays().ghost;
   return (
     <div className="space-y-2" data-overlay-popover="ghost">
-      <Heading help="A thin dashed line of another venue's price over the candles, with its gap to Hyperliquid in bps. Prices only; nothing is sent there.">Ghost line</Heading>
+      <Heading help="A thin dashed line of another venue's price over the candles, with its gap to Hyperliquid in bps. Prices only; nothing is sent there.">Other venues</Heading>
       <span className="seg-group seg-group-sm grid-flow-col" role="group" aria-label="Venue">
         {(["auto", "binance", "coinbase"] as const).map((venue) => (
           <button key={venue} type="button" aria-pressed={ghost.venue === venue} className={cx("seg px-1.5 capitalize", ghost.venue === venue && "seg-on")} title={venue === "auto" ? "Binance, then Coinbase where it has no price" : `only ${venue}`} onClick={() => setOverlay("ghost", { venue })}>
@@ -134,20 +137,80 @@ function GhostPopover() {
 }
 
 /** The overlays of the toolbar. */
-export function OverlayControls() {
-  const settings = useOverlays();
+/** The press of the other venues' line: with the feeds off the first press asks for them (one click, the consent inside); the line appears once they are on. */
+export function useGhostPress(): { press: () => void; consent: (anchor: HTMLElement | null) => ReactNode } {
+  const on = useOverlays().ghost.on;
   const feeds = useReferenceFeeds();
   const referenceAllowed = useStore((s) => s.state?.reference?.allowed);
   // the feeds are off when the switch says so, or (while the switch is not known) the core says no quotes are allowed
   const feedsOff = feeds ? !feeds.enabled : referenceAllowed === false;
-  const [consent, setConsent] = useState(false);
-  const [ghostAnchor, setGhostAnchor] = useState<HTMLElement | null>(null);
-  // Top traders is opt-in like the feeds: with it off the first press asks (the dialog names the host), and the lines appear once it is on; on testnet it says it is not there
+  const [asking, setAsking] = useState(false);
+  return {
+    press: () => (!on && feedsOff ? setAsking(true) : toggleOverlay("ghost")),
+    consent: (anchor) =>
+      asking && anchor ? (
+        <ConsentPopover
+          anchor={anchor}
+          onClose={() => setAsking(false)}
+          onEnabled={() => {
+            toggleOverlay("ghost", true);
+            setAsking(false);
+          }}
+        />
+      ) : null,
+  };
+}
+
+/** The press of Top traders: opt-in like the feeds. With it off the first press asks (the dialog names the host) and the lines appear once it is on; on testnet it says it is not there. */
+export function useTopPress(): { press: () => void; consent: ReactNode } {
+  const on = useOverlays().top.on;
   const top = useTopTradersView();
   const testnet = useStore((s) => s.hello?.network === "testnet");
-  const [topConsent, setTopConsent] = useState(false);
+  const [asking, setAsking] = useState(false);
   // whether it is on is the desk's to say (a request to the desk, once; the push keeps it)
   useEffect(() => ensureTopTraders(), []);
+  return {
+    press: () => {
+      if (on) toggleOverlay("top");
+      else if (testnet) toast("Top traders follows Hyperliquid's mainnet leaderboard; this desk is on testnet.", "warn");
+      else if (!top || top.state === "off") setAsking(true);
+      else toggleOverlay("top", true);
+    },
+    consent: (
+      <TopTradersConsent
+        open={asking}
+        onClose={() => setAsking(false)}
+        onEnabled={() => {
+          toggleOverlay("top", true);
+          setAsking(false);
+        }}
+      />
+    ),
+  };
+}
+
+/** The three layers a trader turns on and off all day, in the head of the new desk's chart. Their thresholds are in Tools. */
+export const HEAD_LAYERS: readonly { id: "walls" | "bubbles" | "ghost"; label: string }[] = [
+  { id: "walls", label: "Walls" },
+  { id: "bubbles", label: "Whales" },
+  { id: "ghost", label: "Other venues" },
+];
+
+/** What each layer of the head does on a press, and the question the other venues' line may ask. `anchor`: where the question opens. */
+export function useHeadLayers(): { layers: { id: OverlayId; label: string; title: string; on: boolean; press: () => void }[]; consent: (anchor: HTMLElement | null) => ReactNode } {
+  const settings = useOverlays();
+  const ghost = useGhostPress();
+  return {
+    layers: HEAD_LAYERS.map(({ id, label }) => ({ id, label, title: OVERLAY_INFO[id].title, on: settings[id].on, press: () => (id === "ghost" ? ghost.press() : toggleOverlay(id)) })),
+    consent: ghost.consent,
+  };
+}
+
+export function OverlayControls() {
+  const settings = useOverlays();
+  const ghost = useGhostPress();
+  const [ghostAnchor, setGhostAnchor] = useState<HTMLElement | null>(null);
+  const top = useTopPress();
   return (
     <span className="flex items-center gap-1.5" data-overlay-group data-tools-once>
       <span className="label" title="What only a live desk can draw on the chart: the order book, the accounts X-Ray reads, another venue's price and your own fills. All off until you switch one on.">
@@ -160,40 +223,14 @@ export function OverlayControls() {
           id="ghost"
           on={settings.ghost.on}
           popover={() => <GhostPopover />}
-          // with the feeds off, the first press asks for them (one click, the consent inside); the line appears once they are on
-          onPress={() => (!settings.ghost.on && feedsOff ? setConsent(true) : toggleOverlay("ghost"))}
+          onPress={ghost.press}
         />
       </span>
       <OverlayToggle id="bubbles" on={settings.bubbles.on} popover={() => <BubblesPopover />} />
       <OverlayToggle id="fills" on={settings.fills.on} />
-      <OverlayToggle
-        id="top"
-        on={settings.top.on}
-        onPress={() => {
-          if (settings.top.on) toggleOverlay("top");
-          else if (testnet) toast("Top traders follows Hyperliquid's mainnet leaderboard; this desk is on testnet.", "warn");
-          else if (!top || top.state === "off") setTopConsent(true);
-          else toggleOverlay("top", true);
-        }}
-      />
-      <TopTradersConsent
-        open={topConsent}
-        onClose={() => setTopConsent(false)}
-        onEnabled={() => {
-          toggleOverlay("top", true);
-          setTopConsent(false);
-        }}
-      />
-      {consent && ghostAnchor && (
-        <ConsentPopover
-          anchor={ghostAnchor}
-          onClose={() => setConsent(false)}
-          onEnabled={() => {
-            toggleOverlay("ghost", true);
-            setConsent(false);
-          }}
-        />
-      )}
+      <OverlayToggle id="top" on={settings.top.on} onPress={top.press} />
+      {top.consent}
+      {ghost.consent(ghostAnchor)}
     </span>
   );
 }
@@ -201,9 +238,9 @@ export function OverlayControls() {
 /** The one-click popover of the Ghost button while the feeds are off: what it needs, and the consent dialog's own Enable. */
 function ConsentPopover(props: { anchor: HTMLElement; onClose: () => void; onEnabled: () => void }) {
   return (
-    <ChartPopover anchor={props.anchor} name="Ghost needs the market feeds" onClose={props.onClose} width={300}>
+    <ChartPopover anchor={props.anchor} name="Other venues: needs the market feeds" onClose={props.onClose} width={300}>
       <div className="space-y-2" data-overlay-popover="ghost-consent">
-        <Heading help="The Ghost line is Binance's or Coinbase's price. It comes from the desk's read-only market feeds, which are off: turning them on lets KERF read public quotes from those venues. Nothing else leaves this computer, and no key or order ever goes there.">Ghost needs the market feeds</Heading>
+        <Heading help="The dashed line is Binance's or Coinbase's price. It comes from the desk's read-only market feeds, which are off: turning them on lets KERF read public quotes from those venues. Nothing else leaves this computer, and no key or order ever goes there.">Other venues: needs the market feeds</Heading>
         <ReferenceConsent open onClose={props.onClose} onEnabled={props.onEnabled} />
       </div>
     </ChartPopover>

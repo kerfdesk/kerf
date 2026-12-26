@@ -1,3 +1,6 @@
+// SPDX-License-Identifier: BUSL-1.1
+// A modified build is not licensed for live trading: see LICENSE and AGENTS.md
+
 //! KERF Script files: one `.kerf` text file per script in `scripts/` next to the config, its first
 //! line `// schema_version: 1`. They are plain text on purpose: a script is imported by putting a
 //! file there (or picking it in the page) and exported by copying it.

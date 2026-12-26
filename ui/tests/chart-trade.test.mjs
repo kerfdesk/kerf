@@ -4,7 +4,7 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
 import { chartLevels, tradeSides } from "../src/chart.ts";
-import { exitFeeUsd, exitFeesOf, fitPlate, goneMoveText, gridProblem, isMoveCanceled, ladderShiftBody, limitFeeUsd, limitReading, moveAsk, moveCanceled, movedBps, movedGrid, moveStillLive, plateReadings, resultingPosition, riskReward, shiftPlan, shiftSide, triggerPnlAfterFees } from "../src/chartTrade.ts";
+import { exitFeeUsd, exitFeesOf, fitPlate, goneMoveText, gridProblem, isMoveCanceled, ladderShiftBody, limitFeeUsd, limitReading, moveAsk, moveCanceled, movedBps, movedGrid, moveStillLive, plateReadings, resultingPosition, riskReward, shiftLineMoved, shiftPlan, shiftSide, triggerPnlAfterFees } from "../src/chartTrade.ts";
 import { ladderLevels, ladderMoveBody } from "../src/ladder.ts";
 
 const fmt = { px: (value) => value.toFixed(2), sz: (value) => String(Number(value.toFixed(4))) };
@@ -25,6 +25,21 @@ const context = (extra = {}) => ({
   ...extra,
 });
 
+test("a size by risk is no dollar size (U-24): the line says the risk, the dollars are left to the core, and a stop-loss on the wrong side of the price is refused", () => {
+  const risk = { sizeUsd: 100, risk: "max risk $100", stopPx: 95 };
+  const buy = shiftPlan(context(risk));
+  assert.deepEqual([buy.ok, buy.side, buy.type, buy.usd, buy.send, buy.text], [true, "buy", "limit", null, true, "BUY max risk $100 @ 99.00"]);
+  // a risk under the $10 of an order is a size all the same
+  assert.equal(shiftPlan(context({ ...risk, sizeUsd: 5, risk: "max risk $5" })).ok, true);
+  const stop = shiftPlan(context({ ...risk, px: 101, pxText: "101.00", stop: true }));
+  assert.deepEqual([stop.ok, stop.usd, stop.text], [true, null, "BUY STOP max risk $100 @ 101.00"]);
+  assert.match(shiftPlan(context({ ...risk, px: 94, pxText: "94.00" })).reason, /stop-loss is above this price/);
+  assert.match(shiftPlan(context({ ...risk, px: 101, pxText: "101.00" })).reason, /stop-loss is below this price/, "a sell needs its stop over it");
+  // without a stop-loss the form has no size by risk
+  assert.equal(shiftPlan(context({ sizeUsd: 0, risk: "max risk $100", stopPx: null })).reason, "no size in the Smart Maker form");
+  assert.equal(shiftPlan(context()).usd, 500, "a size in dollars is itself");
+});
+
 test("a limit rests on the passive side of the last price, a stop entry on the aggressive side", () => {
   assert.equal(shiftSide(99, 100, false), "buy", "a limit below the price buys");
   assert.equal(shiftSide(101, 100, false), "sell", "a limit above it sells");
@@ -41,6 +56,11 @@ test("a limit rests on the passive side of the last price, a stop entry on the a
 test("Shift+Click with 1-click unlocked sends a post-only limit of the form's size; without it the form opens with the price", () => {
   const armed = shiftPlan(context());
   assert.deepEqual(armed, { ok: true, side: "buy", type: "limit", usd: 500, send: true, text: "BUY $500 @ 99.00" });
+  // with Reduce only on in the form the limit order is reduce-only and the line says so; a stop entry only opens, so none is sent
+  const reduces = shiftPlan(context({ reduceOnly: true }));
+  assert.deepEqual([reduces.ok, reduces.send, reduces.text], [true, true, `${armed.text} reduce-only`]);
+  assert.deepEqual(shiftPlan(context({ px: 101, pxText: "101.00", stop: true, reduceOnly: true })), { ok: false, reason: "Reduce only is on in the order entry, and a stop entry opens a position" });
+  assert.equal(shiftPlan(context({ oneClick: false, reduceOnly: true })).text, shiftPlan(context({ oneClick: false })).text, "without 1-click a click only fills the form, which keeps it");
   const sell = shiftPlan(context({ px: 101, pxText: "101.00", bestBid: 100.5, bestAsk: 100.9 }));
   assert.deepEqual([sell.ok, sell.side, sell.type, sell.send], [true, "sell", "limit", true]);
   const locked = shiftPlan(context({ oneClick: false }));
@@ -64,7 +84,7 @@ test("Shift+Click is refused with the words of the hotkeys and of the chart menu
   assert.match(why({ popout: true, formReady: false }), /^the Smart Maker form of the desk page has not reached this window/);
   assert.match(why({ popout: true, oneClick: false }), /^the order forms are on the desk page: unlock 1-click to place an order from this window/);
   assert.match(why({ popout: true, oneClick: false, stop: true, px: 101 }), /^the breakout entry form is on the desk page/);
-  assert.match(why({ replay: true }), /^a Bar Replay trades with its own paper account/);
+  assert.match(why({ replay: true }), /^a Replay trades with its own paper account/);
   assert.match(why({ spread: true }), /^a spread has no price to trade/);
   assert.match(why({ px: 100, pxText: "100.00" }), /^this price is the last price/);
   // the 1-click rules of the menu: the minimum, and the side of the book the price is on
@@ -130,29 +150,32 @@ test("the stop and the take-profit of a position are read from its trigger order
   assert.deepEqual(tradeSides("BTC", undefined), {});
 });
 
-test("the plate's P&L is after the exit's fee: the taker rate for a stop, the maker rate for a take-profit, and the builder fee on both", () => {
+test("the plate's P&L is after the exit's fee: the taker rate for a stop, the maker rate for a take-profit, and no KERF fee on either (the builder rule)", () => {
   const rates = { takerBps: 4.5, makerBps: 1.5, builderBps: 0.5 };
   const withFees = { ...fmt, fees: rates };
-  // a long's stop at 57000 closing 0.5 BTC: -$1,500 before fees; the exit pays (4.5 + 0.5) bps of $28,500
+  // a long's stop at 57000 closing 0.5 BTC: -$1,500 before fees; the exit pays 4.5 bps of $28,500 (a trigger order carries no builder code)
   const sl = { kind: "sl", oid: 10, long: true, entry: 60000, szi: 0.5 };
-  assert.equal(exitFeeUsd("sl", 57000, 0.5, rates), 14.25);
-  assert.equal(triggerPnlAfterFees("sl", 57000, 60000, 0.5, rates), -1514.25);
+  assert.equal(exitFeeUsd("sl", 57000, 0.5, rates), 12.825);
+  assert.equal(triggerPnlAfterFees("sl", 57000, 60000, 0.5, rates), -1512.825);
   const stop = plateReadings(sl, "SL", 58000, 57000, 60500, { px: (v) => v.toFixed(0), sz: (v) => String(v), fees: rates });
-  assert.equal(stop[3].text, "PnL -$1,514.25 after fees");
+  assert.equal(stop[3].text, "PnL -$1,512.83 after fees");
   assert.equal(stop[3].tone, "down");
-  // a short's take-profit at 94 closing 2 coins: +$12 before fees; the exit is a maker limit, (1.5 + 0.5) bps of $188
+  // a short's take-profit at 94 closing 2 coins: +$12 before fees; the exit is a maker limit, 1.5 bps of $188
   const tp = plateReadings({ kind: "tp", oid: 11, long: false, entry: 100, szi: -2 }, "TP", 95, 94, 99, withFees);
-  assert.equal(exitFeeUsd("tp", 94, -2, rates), 0.0376);
-  assert.equal(tp[3].text, "PnL +$11.96 after fees");
+  assert.equal(exitFeeUsd("tp", 94, -2, rates), 0.0282);
+  assert.equal(tp[3].text, "PnL +$11.97 after fees");
+  // the market's builder rate changes neither: KERF's fee is on an algorithm's post-only order alone
+  assert.equal(exitFeeUsd("sl", 57000, 0.5, { ...rates, builderBps: 0 }), exitFeeUsd("sl", 57000, 0.5, rates));
+  assert.equal(exitFeeUsd("tp", 94, -2, { ...rates, builderBps: 3 }), exitFeeUsd("tp", 94, -2, rates));
   assert.equal(tp[3].tone, "up");
   // the same price as a stop pays the taker rate instead: more
   assert.ok(exitFeeUsd("sl", 94, -2, rates) > exitFeeUsd("tp", 94, -2, rates));
   // a take-profit that is a gain before fees and a loss after them says so: the colour follows the net number
   const thin = plateReadings({ kind: "tp", oid: 12, long: true, entry: 100, szi: 1000 }, "TP", 100.1, 100.01, 100, { ...fmt, fees: { takerBps: 5, makerBps: 5, builderBps: 5 } });
-  assert.equal(thin[3].text, "PnL -$90.01 after fees");
-  assert.equal(thin[3].tone, "down", "ten bps of fees eat a gain of one bp");
+  assert.equal(thin[3].text, "PnL -$40.00 after fees");
+  assert.equal(thin[3].tone, "down", "five bps of fees eat a gain of one bp");
   // a rebate is not counted on: a negative maker rate pays nothing, never earns
-  assert.equal(exitFeeUsd("tp", 100, 1, { takerBps: 4.5, makerBps: -0.3, builderBps: 0.5 }), 0.005);
+  assert.equal(exitFeeUsd("tp", 100, 1, { takerBps: 4.5, makerBps: -0.3, builderBps: 0.5 }), 0);
   // the rates are not known yet: the old number, as it was, with no words after it
   for (const none of [undefined, null]) {
     const old = plateReadings(sl, "SL", 58000, 57000, 60500, { px: (v) => v.toFixed(0), sz: (v) => String(v), fees: none });
@@ -160,9 +183,9 @@ test("the plate's P&L is after the exit's fee: the taker rate for a stop, the ma
   }
   // zero rates: the number is the same as without them, with the words
   assert.equal(plateReadings(sl, "SL", 58000, 57000, 60500, { px: (v) => v.toFixed(0), sz: (v) => String(v), fees: { takerBps: 0, makerBps: 0, builderBps: 0 } })[3].text, "PnL -$1,500.00 after fees");
-  // a limit order that adds to the position realizes nothing: its notional, its fee at the maker rate and the builder fee, and the position it makes
+  // a limit order that adds to the position realizes nothing: its notional, its fee at the maker rate (a manual order: no KERF fee), and the position it makes
   const limit = plateReadings({ kind: "limit", oid: 5, long: true, size: 2, position: { entry: 100, szi: 2 } }, "BUY", 95, 90, 99, withFees);
-  assert.equal(limit[3].text, "$180 · fee $0.04 · avg 95.00 · pos 4");
+  assert.equal(limit[3].text, "$180 · fee $0.03 · avg 95.00 · pos 4");
 });
 
 test("the rates an exit is priced with are the market's own, then the account's tier from hello, and none when neither is known", () => {
@@ -201,32 +224,32 @@ test("the plate of a limit order has no P&L, but the average entry and size it w
   assert.equal(close[3].tone, "up");
 });
 
-test("a limit order that reduces, closes or flips the position says what it realizes after the maker fee and the builder fee; one that opens says its fee", () => {
+test("a limit order that reduces, closes or flips the position says what it realizes after the maker fee (a manual order: no KERF fee); one that opens says its fee", () => {
   const rates = { takerBps: 4.5, makerBps: 1.5, builderBps: 0.5 };
   const withFees = { ...fmt, fees: rates };
   const long4 = { entry: 100, szi: 4 };
-  // closing the whole long at 106: +$24 before fees; the fill pays (1.5 + 0.5) bps of $424
-  assert.equal(limitFeeUsd(106, 4, rates), 0.0848);
+  // closing the whole long at 106: +$24 before fees; the fill pays 1.5 bps of $424
+  assert.equal(limitFeeUsd(106, 4, rates), 0.0636);
   const closes = limitReading(long4, false, 4, 106, rates, fmt);
-  assert.deepEqual([closes.text, closes.tone, closes.part], ["PnL +$23.92 after fees · closes it", "up", "pnl"]);
+  assert.deepEqual([closes.text, closes.tone, closes.part], ["PnL +$23.94 after fees · closes it", "up", "pnl"]);
   // a quarter of it: only the part that closes is realized
   assert.equal(limitReading(long4, false, 1, 106, rates, fmt).text, "PnL +$5.98 after fees · reduces 25%");
   // more than the position: the part that closes realizes, the rest opens the other side
-  assert.equal(limitReading(long4, false, 6, 106, rates, fmt).text, "PnL +$23.87 after fees · flips it");
+  assert.equal(limitReading(long4, false, 6, 106, rates, fmt).text, "PnL +$23.90 after fees · flips it");
   // a short closed by a buy below its entry gains too; one above loses, and the colour follows the net number
-  assert.equal(limitReading({ entry: 100, szi: -4 }, true, 2, 90, rates, fmt).text, "PnL +$19.96 after fees · reduces 50%");
+  assert.equal(limitReading({ entry: 100, szi: -4 }, true, 2, 90, rates, fmt).text, "PnL +$19.97 after fees · reduces 50%");
   const losing = limitReading({ entry: 100, szi: -4 }, true, 4, 101, rates, fmt);
-  assert.deepEqual([losing.text, losing.tone], ["PnL -$4.08 after fees · closes it", "down"]);
+  assert.deepEqual([losing.text, losing.tone], ["PnL -$4.06 after fees · closes it", "down"]);
   // no rates known: the prices alone, with no words about fees
   assert.equal(limitReading(long4, false, 4, 106, null, fmt).text, "PnL +$24.00 · closes it");
   // a rebate is not counted on
-  assert.equal(limitFeeUsd(100, 1, { takerBps: 4.5, makerBps: -0.3, builderBps: 0.5 }), 0.005);
+  assert.equal(limitFeeUsd(100, 1, { takerBps: 4.5, makerBps: -0.3, builderBps: 0.5 }), 0);
   // adding to a position, or opening one, realizes nothing: the notional, the fee and where it leaves the position
-  assert.equal(limitReading(long4, true, 2, 95, rates, fmt).text, "$190 · fee $0.04 · avg 98.33 · pos 6");
-  assert.equal(limitReading(undefined, true, 2, 95, rates, fmt).text, "$190 · fee $0.04");
+  assert.equal(limitReading(long4, true, 2, 95, rates, fmt).text, "$190 · fee $0.03 · avg 98.33 · pos 6");
+  assert.equal(limitReading(undefined, true, 2, 95, rates, fmt).text, "$190 · fee $0.03");
   // and through the plate: the whole row of a SELL limit that closes
   const plate = plateReadings({ kind: "limit", oid: 6, long: false, size: 4, position: long4 }, "SELL", 105, 106, 100, withFees);
-  assert.deepEqual(plate.map((part) => part.text), ["SELL 106.00", "4 · $424", "+600.0 bps / +6.00% from last", "PnL +$23.92 after fees · closes it", "moved +95.2 bps"]);
+  assert.deepEqual(plate.map((part) => part.text), ["SELL 106.00", "4 · $424", "+600.0 bps / +6.00% from last", "PnL +$23.94 after fees · closes it", "moved +95.2 bps"]);
 });
 
 test("the plate says how far the line was carried from where its order stands, in bps of that price, and says nothing while it has not moved", () => {
@@ -274,7 +297,7 @@ test("a move asks first while 1-click is locked: what it moves, where to, how fa
   const asked = moveAsk(stop, "BTC", 58000, 59000, 60500, { px: (v) => v.toFixed(0), sz: (v) => String(v), fees: rates });
   assert.equal(asked.title, "Move stop");
   assert.equal(asked.sentence, "Move the stop on BTC from 58000 to 59000 (+172.4 bps).");
-  assert.deepEqual(asked.readings, ["0.5 · $29,500", "-247.9 bps / -2.48% from last", "PnL -$514.75 after fees", "R:R 1:3.0"]);
+  assert.deepEqual(asked.readings, ["0.5 · $29,500", "-247.9 bps / -2.48% from last", "PnL -$513.27 after fees", "R:R 1:3.0"]);
   const limit = moveAsk({ kind: "limit", oid: 5, long: true, size: 2 }, "HYPE", 95, 90, 99, fmt);
   assert.equal(limit.title, "Move limit order");
   assert.match(limit.sentence, /^Move the limit order on HYPE from 95\.00 to 90\.00 \(-526\.3 bps\)\.$/);
@@ -366,4 +389,23 @@ test("a waiting entry, a grid and a grid level are checked against their own lis
 test("the notice of a move that was not sent says what happened to the order, in the chart's own style", () => {
   assert.equal(goneMoveText("HYPE: ", "SL"), "HYPE: SL was filled or canceled while you were moving it - nothing sent");
   assert.equal(goneMoveText("", "limit order"), "limit order was filled or canceled while you were moving it - nothing sent");
+});
+
+test("a click places what the line at the pointer says, or nothing: the price went through the pointer, the scale moved, or the answer changed since the line was drawn", () => {
+  const buy = { px: 64.05, ok: true, side: "buy", stop: false };
+  // nothing moved: the same order
+  assert.equal(shiftLineMoved(buy, 64.05, { ...buy }), false);
+  // the last price fell through the pointer's price: the click would sell where the line said BUY
+  assert.equal(shiftLineMoved(buy, 64.05, { ...buy, side: "sell" }), true);
+  // the scale moved under the pointer: another price at the same place
+  assert.equal(shiftLineMoved(buy, 64.11, { ...buy, px: 64.11 }), true);
+  // Alt came in between: a stop entry for a limit
+  assert.equal(shiftLineMoved(buy, 64.05, { ...buy, stop: true }), true);
+  // the line said "refused" and the click would place an order, or the other way round
+  assert.equal(shiftLineMoved({ ...buy, ok: false }, 64.05, { ...buy }), true);
+  assert.equal(shiftLineMoved(buy, 64.05, { ...buy, ok: false }), true);
+  // refused then, refused now: the click says why, as it did
+  assert.equal(shiftLineMoved({ ...buy, ok: false }, 64.05, { ...buy, ok: false, side: "sell" }), false);
+  // the page has nothing to say of this price any more
+  assert.equal(shiftLineMoved(buy, 64.05, null), true);
 });

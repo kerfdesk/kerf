@@ -1,3 +1,6 @@
+// SPDX-License-Identifier: BUSL-1.1
+// A modified build is not licensed for live trading: see LICENSE and AGENTS.md
+
 //! The unified account, on the exact profile read from a live mainnet account (v1.1.2's
 //! real-fill proof): the perps wallet reads `accountValue = 0.0` and `withdrawable = 0.0`, the
 //! collateral is the USDC of the spot wallet (13.13), and an open position's `liquidationPx` is
@@ -71,6 +74,7 @@ fn live_core(mode: AccountMode, with_position: bool) -> (Core, mpsc::UnboundedRe
             notional: Some(12.0),
             upnl: Some(0.0),
             realized: None,
+            realized_open: None,
             margin_used: Some(MARGIN_USED),
             liquidation_px: None,
             leverage: Some(3),
@@ -291,6 +295,61 @@ fn risk_percent_and_quick_size_work_from_the_spot_collateral() {
     let sized = core.size_pct(&coin, 100.0, None, None).unwrap();
     let free = sized["available_usd"].as_f64().unwrap();
     assert!((free - (SPOT_USDC - MARGIN_USED)).abs() < 1e-9, "{free}");
+}
+
+/// LEDGER 265: PAPER with no wallet at all. The screen showed "Equity $10,000" and a size by "Risk %" answered "the account's equity is not known
+/// yet"; so did the stress test. Both are counted from the equity on the screen, and in LIVE from the account's own.
+#[test]
+fn a_paper_desk_with_no_wallet_sizes_by_risk_from_the_equity_it_shows() {
+    let (mut core, _rx, _ui) = offline_core(4);
+    let coin = core.universe.markets[0].coin.clone();
+    core.on_ws(WsEvent::Book(synthetic_book(&coin, 10.0, 3)));
+    assert_eq!(core.exec_mode, ExecMode::Paper);
+    assert_eq!((core.user, core.account_value), (None, None));
+    let by_risk = |core: &Core, size_by: SizeBy| {
+        core.order_plan(&OrderPlanParams {
+            coin: coin.clone(),
+            is_buy: true,
+            size_by,
+            entry_px: Some(10.0),
+            stop_px: Some(9.5),
+            tp_px: None,
+            maker: true,
+            slippage_bps: None,
+            leverage: Some(3.0),
+        })
+    };
+    let shown = |core: &Core| {
+        let state = pushed_state(core);
+        let session = &state["session"];
+        (
+            session["account_value"].clone(),
+            session["withdrawable"].clone(),
+        )
+    };
+    let (equity, free) = shown(&core);
+    assert_eq!(equity, json!(10_000.0));
+    assert_eq!(free, json!(core.free_margin()));
+    // 1% of what the screen shows is the same order as that many dollars of risk
+    let plan = by_risk(&core, SizeBy::RiskPctEquity(1.0)).unwrap();
+    assert_eq!(plan, by_risk(&core, SizeBy::RiskUsd(100.0)).unwrap());
+    assert!(core.stress_test(None).is_ok());
+    // a wallet whose balance is not read yet: nothing is sized from the paper account
+    core.user = Some(Address::from_hex("0x00000000000000000000000000000000000000a1").unwrap());
+    assert!(by_risk(&core, SizeBy::RiskPctEquity(1.0)).is_err());
+    assert_eq!(shown(&core).0, Value::Null);
+    // out of PAPER: the account's own money, and words before it is read
+    core.exec_mode = ExecMode::Live;
+    assert_eq!(
+        by_risk(&core, SizeBy::RiskPctEquity(1.0)).unwrap_err(),
+        "the account's equity is not known yet"
+    );
+    core.account_value = Some(500.0);
+    core.withdrawable = Some(500.0);
+    assert_eq!(
+        by_risk(&core, SizeBy::RiskPctEquity(1.0)).unwrap(),
+        by_risk(&core, SizeBy::RiskUsd(5.0)).unwrap()
+    );
 }
 
 /// Before any balance is read the answer is words, not a zero: nothing is sized from `$0`.

@@ -209,9 +209,9 @@ test("the breakeven stop is the entry beyond the round-trip fees, then the offse
 
 test("the preview says where the stop goes and what it is made of, or the formula in words", () => {
   const known = { entry: 100, isLong: true, feeBps: 10, szDecimals: 2 };
-  assert.equal(breakevenPreview(draft(), known), "stop to 100.21 (entry 100.00 + fees)");
-  assert.equal(breakevenPreview(draft({ offset: "40" }), known), "stop to 100.61 (entry 100.00 + fees + 40 bps)");
-  assert.equal(breakevenPreview(draft({ offset: "0" }), { ...known, isLong: false }), "stop to 99.800 (entry 100.00 + fees)");
+  assert.equal(breakevenPreview(draft(), known), "stop to $100.21 (entry $100.00 + fees)");
+  assert.equal(breakevenPreview(draft({ offset: "40" }), known), "stop to $100.61 (entry $100.00 + fees + 40 bps)");
+  assert.equal(breakevenPreview(draft({ offset: "0" }), { ...known, isLong: false }), "stop to $99.800 (entry $100.00 + fees)");
   // an entry that has not filled: the distance from it
   assert.equal(breakevenPreview(draft({ offset: "40" }), { ...known, entry: null }), "stop to entry + fees + 40 bps (+60.1 bps from the entry)");
   assert.equal(breakevenPreview(draft(), { ...known, entry: null, isLong: false }), "stop to entry + fees (-20.0 bps from the entry)");

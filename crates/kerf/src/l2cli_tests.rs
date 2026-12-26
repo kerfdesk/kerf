@@ -1,3 +1,6 @@
+// SPDX-License-Identifier: BUSL-1.1
+// A modified build is not licensed for live trading: see LICENSE and AGENTS.md
+
 use super::*;
 use crate::app::{Cli, Command};
 use crate::l2testdata::{make, scratch};
@@ -252,6 +255,7 @@ fn record_refuses_what_it_cannot_do_before_it_touches_the_network() {
             minutes,
             out: None,
             network: Network::Mainnet,
+            allow_reference_feeds: false,
         };
         let error = runtime
             .block_on(record(&args, &dir))

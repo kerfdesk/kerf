@@ -1,3 +1,6 @@
+// SPDX-License-Identifier: BUSL-1.1
+// A modified build is not licensed for live trading: see LICENSE and AGENTS.md
+
 //! The Execution Leak Audit: where a range of the journal lost money to execution, in the five
 //! places it can go - fees, adverse selection after maker fills, funding, slippage on taker fills
 //! and the overrun of stops - and the largest of them.
@@ -11,12 +14,18 @@
 //! slippage: the taker fills measured; stop overrun: the stopped fills measured; the rest: the
 //! range's volume).
 //!
+//! Every figure is the one calculation of execution cost (`hl_core::cost`) over the journal's
+//! fills: the fees and their split, the saving of a maker fill, slippage against the mid at the
+//! send, the overrun of a stop against its trigger. Nothing is worked out a second way here.
+//!
 //! The journal keeps what it is given: fills (with the fee, the builder fee and the markouts at
 //! +5 s and +30 s), funding payments, and since this audit existed the price a taker order was
 //! sent at (`decision_px`) and the trigger price of a stop (`trigger_px`).
 
 use crate::journal::{JournalData, JournalEntry};
 use hl_core::builder::{charged_on, FeeStamp, FeeTier};
+pub use hl_core::cost::FillSaving;
+use hl_core::cost::{maker_fee_saving, Cost};
 use serde::{Deserialize, Serialize};
 
 /// What the desk knows of a market the journal names.
@@ -29,49 +38,14 @@ pub struct MarketFacts {
     pub spot: bool,
 }
 
-/// What one fill saved by being a maker fill instead of a taker fill.
-#[derive(Debug, Clone, Copy, PartialEq)]
-pub enum FillSaving {
-    /// a taker fill: it saved nothing and is not part of the figure
-    NotMaker,
-    Saved(f64),
-    /// a maker fill whose saving cannot be worked out (a market the desk does not know, a fee the
-    /// exchange did not report): never counted as zero
-    Unpriced,
-}
-
-/// THE definition of the fee savings, the one the header's SESSION FEE SAVINGS and the audit's
-/// SAVED BY MAKER FILLS both come from: what a maker fill would have cost at the exchange's taker
-/// rate on its market, minus what it cost the exchange (KERF's builder fee is the same either way
-/// and is left out of both). It counts EVERY maker fill, whatever sent the order: Smart Maker,
-/// 1-click limit, Ladder, Iceberg, a breakout entry, a TWAP slice, a pair's leg, the router, a plain
-/// resting limit, another app's order on the account. The price a fill got against the book is a
-/// different saving (the engines' scorecard) and is not part of this one.
-///
-/// `fee_usd` is the whole fee of the fill (the builder's included), as the exchange reported it.
-pub fn maker_fee_saving(
-    maker: bool,
-    notional_usd: f64,
-    taker_rate: Option<f64>,
-    fee_usd: Option<f64>,
-    builder_fee_usd: Option<f64>,
-) -> FillSaving {
-    if !maker {
-        return FillSaving::NotMaker;
-    }
-    let (Some(rate), Some(fee)) = (taker_rate, fee_usd) else {
-        return FillSaving::Unpriced;
-    };
-    let exchange_fee = fee - builder_fee_usd.unwrap_or(0.0);
-    let saved = notional_usd * rate - exchange_fee;
-    if saved.is_finite() {
-        FillSaving::Saved(saved)
-    } else {
-        FillSaving::Unpriced
-    }
-}
-
-/// The fee savings of a set of fills: the sum of `maker_fee_saving` over its maker fills. The core
+/// The fee savings of a set of fills: the sum of `hl_core::cost::maker_fee_saving` over its maker
+/// fills - THE definition of the fee savings, the one the header's SESSION FEE SAVINGS and the
+/// audit's SAVED BY MAKER FILLS both come from: what a maker fill would have paid as a taker on its
+/// market (the exchange's taker rate; a taker order carries no builder code) minus every fee it
+/// paid, KERF's included. It counts EVERY maker fill, whatever sent the order: Smart Maker, 1-click
+/// limit, Ladder, Iceberg, a breakout entry, a TWAP slice, a pair's leg, the router, a plain resting
+/// limit, another app's order on the account. The price a fill got against the mid is a different
+/// number (slippage) and is not part of this one. The core
 /// adds one up per fill it books (the session's figure, kept in the state), and the audit adds one
 /// up over the journal's fills of a range; the same type and the same `add` for both.
 #[derive(Debug, Clone, Copy, Default, PartialEq, Serialize, Deserialize)]
@@ -112,8 +86,8 @@ pub struct Fees {
     pub maker_volume_usd: f64,
     pub taker_volume_usd: f64,
     pub maker_pct: Option<f64>,
-    /// what the maker fills would have cost at the exchange's taker rate, minus what they cost
-    /// (KERF's fee is the same either way and is left out of both): `maker_fee_saving` summed over
+    /// what the maker fills would have paid as takers, minus every fee they paid (KERF's
+    /// included): `hl_core::cost::maker_fee_saving` summed over
     /// every maker fill of the range. For the session it is the core's own running sum, the figure
     /// of the header's SESSION FEE SAVINGS (see `Tca::with_session_fee_savings`). `Some(0)` while
     /// the range has no maker fill; `None` when it has some and none can be priced.
@@ -123,8 +97,12 @@ pub struct Fees {
     /// what KERF's fee would have been at the Standard tier, minus what was charged
     pub vip_saved_usd: Option<f64>,
     pub builder_paid_usd: f64,
-    /// the fees if every fill had been a taker fill at the Standard tier
+    /// the fees if every fill had been a taker fill (the exchange's taker rate; a taker order
+    /// carries no builder code)
     pub taker_only_usd: Option<f64>,
+    /// the range's whole cost, from the one calculation: fees in their three parts, slippage
+    /// against the mid at the send over the fills that have one, the cost of the wait
+    pub cost: Cost,
 }
 
 #[derive(Debug, Clone, Default, PartialEq, Serialize)]
@@ -229,8 +207,7 @@ pub fn tca(
     let (mut taker_only, mut taker_only_known) = (0.0, false);
     for entry in &fills {
         let fill = &entry.fill;
-        fees.paid_usd += fill.fee_usd.unwrap_or(0.0);
-        fees.builder_paid_usd += fill.builder_fee_usd.unwrap_or(0.0);
+        fees.cost.add(&fill.cost());
         if fill.maker {
             fees.maker_volume_usd += fill.notional_usd;
         } else {
@@ -241,26 +218,34 @@ pub fn tca(
             fill.maker,
             fill.notional_usd,
             facts.map(|facts| facts.taker_rate),
-            fill.fee_usd,
-            fill.builder_fee_usd,
+            fill.fees(),
         ));
         let Some(facts) = facts else {
             continue;
         };
         let tier = FeeTier::of(facts.growth);
-        // KERF's fee at the Standard tier on this fill (a spot buy carries none)
-        let standard_builder = if ours(entry) && charged_on(facts.spot, fill.is_buy) {
-            fill.notional_usd * FeeStamp::published(tier).rate()
-        } else {
-            0.0
-        };
-        taker_only += fill.notional_usd * facts.taker_rate + standard_builder;
+        // KERF's fee at the Standard tier on this fill, where its order carried the code: a
+        // post-only order of an algorithm (a spot buy pays none, an algorithm KERF takes nothing
+        // for carries no code), and any fill of an earlier
+        // version's order that was charged one
+        let paid_builder = fill.fees().map(|fees| fees.builder_usd).unwrap_or(0.0);
+        let stamped = ours(entry)
+            && (paid_builder > 0.0
+                || (fill.maker && fill.owner.starts_with("engine#") && !fill.kerf_free));
+        taker_only += fill.notional_usd * facts.taker_rate;
         taker_only_known = true;
-        if ours(entry) {
-            vip_saved += standard_builder - fill.builder_fee_usd.unwrap_or(0.0);
+        if stamped {
+            let standard_builder = if charged_on(facts.spot, fill.is_buy) {
+                fill.notional_usd * FeeStamp::published(tier).rate()
+            } else {
+                0.0
+            };
+            vip_saved += standard_builder - paid_builder;
             vip_known = true;
         }
     }
+    fees.paid_usd = fees.cost.fees_usd();
+    fees.builder_paid_usd = fees.cost.builder_fee_usd;
     fees.paid_bps = bps(fees.paid_usd, volume);
     fees.maker_pct = (volume > 0.0).then(|| fees.maker_volume_usd / volume * 100.0);
     fees.maker_saved_usd = maker_saved.value();
@@ -310,30 +295,24 @@ pub fn tca(
     let mut slippage = Slippage::default();
     let (mut slip_usd, mut slip_volume) = (0.0, 0.0);
     let (mut overrun_usd, mut overrun_volume) = (0.0, 0.0);
-    let cost = |is_buy: bool, fill_px: f64, reference: f64, size: f64| {
-        (if is_buy {
-            fill_px - reference
-        } else {
-            reference - fill_px
-        }) * size
-    };
     for entry in &fills {
         let fill = &entry.fill;
         let stop = fill.owner.starts_with("stop#");
         if stop {
             slippage.stops += 1;
-            if let Some(trigger) = fill.trigger_px.filter(|t| *t > 0.0) {
+            if let Some(overrun) = fill.stop_overrun_usd() {
                 slippage.stops_measured += 1;
-                overrun_usd += cost(fill.is_buy, fill.px, trigger, fill.sz);
+                overrun_usd += overrun;
                 overrun_volume += fill.notional_usd;
             }
         }
         // a stop is not judged twice: against its trigger, not against a mid
         if !fill.maker && !stop {
             slippage.taker_fills += 1;
-            if let Some(decision) = fill.decision_px.filter(|d| *d > 0.0) {
+            let cost = fill.cost();
+            if cost.slippage_notional_usd > 0.0 {
                 slippage.measured += 1;
-                slip_usd += cost(fill.is_buy, fill.px, decision, fill.sz);
+                slip_usd += cost.slippage_usd;
                 slip_volume += fill.notional_usd;
             }
         }
@@ -454,7 +433,14 @@ mod tests {
                 realized_pnl_usd: None,
                 decision_px: None,
                 trigger_px: None,
+                open_px: None,
+                spread_bps: None,
+                est: None,
+                fill_mid: None,
+                kerf_free: false,
+                tool: String::new(),
             },
+            m1: None,
             m5: None,
             m30: None,
         }
@@ -485,6 +471,31 @@ mod tests {
 
     fn near(a: Option<f64>, b: f64) -> bool {
         a.is_some_and(|a| (a - b).abs() < 1e-9)
+    }
+
+    /// A maker fill of a person's own Smart Maker pays KERF nothing at any tier, so no tier saved
+    /// it anything; the same fill of an algorithm whose fee was waived did save the Standard fee.
+    #[test]
+    fn a_persons_smart_maker_is_no_saving_of_a_tier() {
+        let free = |own: bool| {
+            let mut one = fill(
+                1,
+                "BTC",
+                "engine#1",
+                true,
+                100.0,
+                100.0,
+                true,
+                Some(1.5),
+                None,
+            );
+            one.fill.kerf_free = own;
+            let mut data = JournalData::default();
+            data.fills.push(one);
+            tca(&data, "all", 0, 10, &market).fees.vip_saved_usd
+        };
+        assert!(near(free(false), 0.5));
+        assert_eq!(free(true), None);
     }
 
     /// A journal by hand, every block worked out on paper.
@@ -641,10 +652,10 @@ mod tests {
         assert!(near(Some(f.maker_volume_usd), 15_100.0));
         assert!(near(Some(f.taker_volume_usd), 15_554.0));
         assert!(near(f.maker_pct, 15_100.0 / 30_654.0 * 100.0));
-        // maker saved (exchange part only, the known markets): BTC 10000 x 4.5 bps - (1.5 - 0.5)
-        // = 4.5 - 1.0 = 3.5 ; NVDA 5000 x 0.9 bps - (1.0 - 0.1) = 0.45 - 0.9 = -0.45 ; OLD unknown
+        // maker saved (against a taker, who pays no KERF fee; the known markets): BTC 10000 x 4.5
+        // bps - 1.5 = 3.0 ; NVDA 5000 x 0.9 bps - 1.0 = -0.55 ; OLD unknown
         assert!(
-            near(f.maker_saved_usd, 3.5 - 0.45),
+            near(f.maker_saved_usd, 3.0 - 0.55),
             "{:?}",
             f.maker_saved_usd
         );
@@ -652,33 +663,30 @@ mod tests {
             f.maker_unpriced_fills, 1,
             "the maker fill of the unknown market"
         );
-        // VIP saved: KERF's fee at the Standard tier minus what was charged, on our fills of known
-        // markets (not the other app's, not the unknown market)
+        // VIP saved: KERF's fee at the Standard tier minus what was charged, on the fills whose
+        // order carried the code: an algorithm's maker fills, and the two fills an earlier version
+        // charged (not the taker fill without a code: since 1.3 no taker order carries one)
         let standard =
             |notional: f64, growth: bool| notional * if growth { 0.00002 } else { 0.00005 };
         let expected_vip = (standard(10_000.0, false) - 0.5)
             + (standard(5_000.0, true) - 0.1)
             + (standard(8_004.0, false) - 0.4)
-            + (standard(3_950.0, false) - 0.2)
-            + (standard(2_000.0, false) - 0.0)
-            + 0.0; // the spot buy carries none and was charged none
+            + (standard(3_950.0, false) - 0.2);
         assert!(
             near(f.vip_saved_usd, expected_vip),
             "{:?} {expected_vip}",
             f.vip_saved_usd
         );
-        // the Desk account's order is nearly all of it: 2000 x 0.5 bps = 0.1 saved, the rest is
-        // the standard rate against what was charged (cents and less)
-        assert!(expected_vip > 0.09 && expected_vip < 0.11, "{expected_vip}");
-        // taker only: every known fill at its taker rate, plus the Standard KERF fee on ours
-        let rate = |n: f64, taker: f64, builder: f64| n * taker + builder;
-        let expected_taker_only = rate(10_000.0, 0.00045, standard(10_000.0, false))
-            + rate(5_000.0, 0.00009, standard(5_000.0, true))
-            + rate(8_004.0, 0.00045, standard(8_004.0, false))
-            + rate(3_950.0, 0.00045, standard(3_950.0, false))
-            + rate(2_000.0, 0.00045, standard(2_000.0, false))
-            + rate(1_000.0, 0.00045, 0.0) // another app's fill: no KERF fee
-            + rate(600.0, 0.00070, 0.0); // a spot buy: none either
+        // the standard rate against what was charged: fractions of a cent
+        assert!(expected_vip.abs() < 0.01, "{expected_vip}");
+        // taker only: every known fill at its taker rate (a taker order carries no KERF fee)
+        let expected_taker_only = 10_000.0 * 0.00045
+            + 5_000.0 * 0.00009
+            + 8_004.0 * 0.00045
+            + 3_950.0 * 0.00045
+            + 2_000.0 * 0.00045
+            + 1_000.0 * 0.00045
+            + 600.0 * 0.00070;
         assert!(
             near(f.taker_only_usd, expected_taker_only),
             "{:?}",

@@ -1,4 +1,7 @@
-// The Connect Wallet wizard as plain facts: what is wrong with an address while it is typed, what Hyperliquid said of it,
+// SPDX-License-Identifier: BUSL-1.1
+// A modified build is not licensed for live trading: see LICENSE and AGENTS.md
+
+// The Connect wallet wizard as plain facts: what is wrong with an address while it is typed, what Hyperliquid said of it,
 // which step the wizard opens on for a given desk, the words of the approval progress ("Waiting for your wallet...",
 // "1 of 2  Agent approved", ...), the two signatures with the one line that says why each is asked, and what a status
 // check found. No DOM and no React in here, so every combination is tested on its own (tests/v121-connect-wizard-logic.test.mjs).
@@ -13,9 +16,12 @@ export type WizardStepId = "mode" | "address" | "approve";
 
 export const WIZARD_STEPS: readonly { id: WizardStepId; title: string }[] = [
   { id: "mode", title: "Start" },
-  { id: "address", title: "Address" },
+  { id: "address", title: "Wallet" },
   { id: "approve", title: "Approve" },
 ];
+
+/** The name of step 2 for whoever only watches an address: no wallet takes part. */
+export const WATCH_STEP_TITLE = "Address";
 
 /** 1, 2 or 3. */
 export const stepNumber = (step: WizardStepId): number => WIZARD_STEPS.findIndex((item) => item.id === step) + 1;
@@ -101,6 +107,9 @@ export interface AddressCheck {
 /** What the field says before anything is typed. */
 export const ADDRESS_HINT = "Your public address: 0x followed by 40 letters and digits (0-9, a-f).";
 
+/** The same before a wallet was connected: the field is the second way in, for what the wallet cannot give. */
+export const ADDRESS_OTHER_HINT = "For a sub-account, or a wallet that is not in this computer's browser.";
+
 /** The caption under the field, always there. */
 export const KEY_STAYS_CAPTION = "Your private key never leaves your wallet.";
 
@@ -161,6 +170,13 @@ export function previewWords(preview: AccountPreview, simulated = false): Previe
 
 // ---- the two signatures ----
 
+/** The optional line for a person who has no Hyperliquid account yet: what the link changes for them, and what KERF gets. */
+export const NEW_ACCOUNT = {
+  ask: "No Hyperliquid account yet?",
+  link: "Open one with the code KERF",
+  terms: "(optional): 4% off Hyperliquid's fees on your first $25M of volume. Hyperliquid pays KERF a part of its fees for it; your price is lower, not higher.",
+} as const;
+
 export type SignatureKind = "approveAgent" | "approveBuilderFee";
 
 export interface SignatureRow {
@@ -175,8 +191,10 @@ export interface SignatureRow {
 }
 
 export const SIGNATURE_TITLES: Record<SignatureKind, string> = { approveAgent: "Approve the trading agent", approveBuilderFee: "Approve the builder fee" };
+/** The orders the fee is on (`exemption` in hl-core's builder.rs): every other one is sent without KERF's code, so it needs no approval and pays nothing. */
+const FEE_ONLY_ON = "only on Passive TWAP and orders a bot asks KERF to fill. Your own orders: $0.";
 /** What the fee's card says while the desk has not told its rate: it says so, it shows no number. */
-const FEE_UNKNOWN = "Allows KERF's builder fee. The rate is not known yet. Without it Hyperliquid rejects orders.";
+const FEE_UNKNOWN = `The rate is not known yet. It is ${FEE_ONLY_ON}`;
 export const SIGNATURE_REASONS: Record<SignatureKind, string> = {
   approveAgent: "Lets KERF place and cancel orders for you. It can never withdraw.",
   approveBuilderFee: FEE_UNKNOWN,
@@ -187,12 +205,12 @@ const bpsText = (bps: number): string => `${Number.isInteger(bps * 10) ? bps.toF
 /**
  * The reason line of the fee's signature: the most the person approves, from the desk's own hello (`max_fee_bps`, never a number kept in the
  * page). The fee charged is that or less (the HIP-3 growth rate and the volume tiers are lower). A desk that has not said a rate gets the line
- * without one. The line is one line wide: a second one pushes step 3 past a 720 px window.
+ * without one. It is two lines of the card at most: step 3 fits a 720 px window with them (v121-connect-wizard, v131-wallet-first-visual).
  */
 export function feeReason(builder: Pick<ConnectFacts["builder"], "max_fee_bps">): string {
   const max = builder.max_fee_bps;
   if (typeof max !== "number" || !Number.isFinite(max) || max <= 0) return FEE_UNKNOWN;
-  return `Allows KERF's builder fee, at most ${bpsText(max)}. Without it Hyperliquid rejects orders.`;
+  return `At most ${bpsText(max)}, and ${FEE_ONLY_ON}`;
 }
 
 /** The signatures this build asks, in order: the agent, then the builder fee when this build charges one. */
@@ -244,15 +262,15 @@ export interface ApprovalProgress {
   count: string;
   /** what the last approval was: "Agent approved", "Builder fee approved"; "" while nothing is approved */
   label: string;
-  /** the progress in the words of the screen: "Waiting for your wallet...", "1 of 2  Agent approved", "2 of 2  Builder fee approved" */
+  /** the progress in the words of the screen: "Waiting for your wallet…", "1 of 2  Agent approved", "2 of 2  Builder fee approved" */
   words: string;
 }
 
-export const WAITING_WORDS = "Waiting for your wallet...";
+export const WAITING_WORDS = "Waiting for your wallet…";
 export const CONNECTED_WORDS = "Connected ✓";
 
-/** What the progress says before the wallet page was opened: nothing is waited for yet, so it does not say "Waiting". */
-export const idleWords = (total: number): string => (total === 1 ? "One signature to approve" : "Two signatures to approve");
+/** What the progress says while nothing is asked of the wallet (before the first press, after one that failed): how many signatures are left, not "Waiting". */
+export const idleWords = (left: number): string => (left <= 0 ? "Signed, not confirmed yet" : left === 1 ? "One signature to approve" : "Two signatures to approve");
 
 /**
  * The approval progress from what Hyperliquid shows: nothing yet, one of two (or of one), all of them. The agent comes first and
@@ -269,6 +287,60 @@ export function approvalProgress(facts: ConnectFacts): ApprovalProgress {
   return { phase: done >= total ? "complete" : "partial", done, total, count, label, words: `${count}  ${label}` };
 }
 
+// ---- a wait: what for, after a second; why it is long and what can be done, after five ----
+
+export const WAIT_SAID_MS = 1_000;
+export const WAIT_WHY_MS = 5_000;
+
+/** What the page waits for: a step of the one-click flow (src/onboarding.ts), or Hyperliquid's word on the wallet's address. */
+export type WaitFor = "connect" | "account" | "agent" | "approveAgent" | "approveFee" | "confirm" | "preview";
+
+const WAIT_WHAT: Record<WaitFor, string> = {
+  connect: "Waiting for your wallet to answer",
+  account: "Saving the account",
+  agent: "Making the trading key on this computer",
+  approveAgent: "Waiting for your signature: the trading key",
+  approveFee: "Waiting for your signature: the builder fee",
+  confirm: "Signed. Waiting for Hyperliquid to show it",
+  preview: "Asking Hyperliquid about this address",
+};
+
+const IN_WALLET = "No window of your wallet? Press its icon in the browser's toolbar.";
+
+const WAIT_WHY: Record<WaitFor, string> = {
+  connect: IN_WALLET,
+  account: "KERF is starting again with this account.",
+  agent: "KERF is starting again with the new key.",
+  approveAgent: IN_WALLET,
+  approveFee: IN_WALLET,
+  confirm: "Hyperliquid has not shown it yet. Nothing has to be signed again.",
+  preview: "Hyperliquid has not answered yet.",
+};
+
+export interface WaitWords {
+  what: string;
+  /** why it is long; null in the first seconds */
+  why: string | null;
+  /** asking Hyperliquid once more can help now */
+  retry: boolean;
+}
+
+/**
+ * The words of a wait that has lasted `ms`; null in its first second. `line`: the desk's own reads wait for room in the minute (`ip_429.waiting`),
+ * which is why Hyperliquid was not asked yet. A Retry is offered only where one more question can help: never while the wallet has the word, and not
+ * while the desk's own line is what is waited for (one more question would stand in the same line).
+ */
+export function waitWords(on: WaitFor, ms: number, line: { reads: number; next_ms: number } | null | undefined): WaitWords | null {
+  if (ms < WAIT_SAID_MS) return null;
+  if (ms < WAIT_WHY_MS) return { what: WAIT_WHAT[on], why: null, retry: false };
+  const asks = on === "confirm" || on === "preview";
+  if (asks && line && line.reads > 0) {
+    const seconds = Math.max(1, Math.ceil(line.next_ms / 1000));
+    return { what: WAIT_WHAT[on], why: `KERF has used its share of requests for this minute and asks again in about ${seconds} s.`, retry: false };
+  }
+  return { what: WAIT_WHAT[on], why: WAIT_WHY[on], retry: asks };
+}
+
 // ---- what Already approved? Check status found ----
 
 export interface CheckWords {
@@ -278,7 +350,7 @@ export interface CheckWords {
 
 /** The answer of `POST /api/onboarding/check`, in words. `builderActive`: this build charges a builder fee. */
 export function checkWords(answer: OnboardingCheckAnswer, builderActive: boolean): CheckWords {
-  if (!answer.account) return { text: "No account is set yet. Go back and paste your public address.", tone: "bad" };
+  if (!answer.account) return { text: "No account is set yet. Connect your wallet on the page in your browser, or go back and paste the address.", tone: "bad" };
   if (!answer.agent) return { text: "No trading agent exists yet. Approve it with the button above.", tone: "bad" };
   if (answer.agent_approved === null) return { text: "Hyperliquid did not answer in time. Try again in a moment.", tone: "pending" };
   if (answer.agent_approved === false) return { text: "Hyperliquid does not show the agent as approved yet.", tone: "pending" };
@@ -291,17 +363,20 @@ export function checkWords(answer: OnboardingCheckAnswer, builderActive: boolean
 // ---- the words of the steps ----
 
 /** Where PAPER and LIVE are switched once the wizard is done. */
-export const MODE_HINT = "Afterwards, switch between PAPER and LIVE with the switch in the top bar. LIVE always asks you to confirm first.";
+export const MODE_HINT = "Afterwards, switch between Paper and Live with the switch in the top bar. Live always asks you to confirm first.";
 
 /** The Connected step's way on: what the button does and what is safe about it, in two plain sentences. */
-export const GO_LIVE_LABEL = "Go LIVE";
-export const GO_LIVE_HINT = "Go LIVE opens a last check: your account and limits, two ticks and the word LIVE. Nothing is sent before you confirm there. The trading key can place and cancel orders, never withdraw.";
+export const GO_LIVE_LABEL = "Go live";
+export const GO_LIVE_HINT = "Go live opens a last check: your account and limits, two ticks and the word LIVE. Nothing is sent before you confirm there. The trading key can place and cancel orders, never withdraw.";
 
 /** What the link says once it was handed to the system browser (the link works once). */
 export function linkNotice(expiresSeconds: number): string {
   const minutes = Math.max(1, Math.round(expiresSeconds / 60));
   return `Continue in your browser. The link works once, for ${minutes} minute${minutes === 1 ? "" : "s"}.`;
 }
+
+/** What the desk says of a link that is past its time while no address has come from the wallet. */
+export const LINK_EXPIRED = "The link's time is over. If the page did not open or says so, open a new one with the button.";
 
 /** Said when the desk is of an older version that cannot hand the link back. */
 export const NO_LINK_WORDS = "This version of KERF cannot hand the link back. Use Open in Chrome / Default Browser.";

@@ -1,3 +1,6 @@
+// SPDX-License-Identifier: BUSL-1.1
+// A modified build is not licensed for live trading: see LICENSE and AGENTS.md
+
 //! `theme.rs`: the validator (what a value may be and what happens to one that is not), the file
 //! that is not TOML, the writer and its round trip, the watcher on explicit times, and a fuzz.
 
@@ -1534,7 +1537,11 @@ fn the_example_themes_are_valid_files() {
         assert_eq!(again.theme, *theme, "{name}: written and read back");
         seen.push(name);
     }
-    assert_eq!(seen.len(), 6, "the six palettes: {seen:?}");
+    assert_eq!(
+        seen.len(),
+        8,
+        "the eight palettes (six MIT, KERF Light, KERF Night): {seen:?}"
+    );
 }
 
 // ------------------------------------------------------------------------------------------

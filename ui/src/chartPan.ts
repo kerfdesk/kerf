@@ -1,3 +1,6 @@
+// SPDX-License-Identifier: BUSL-1.1
+// A modified build is not licensed for live trading: see LICENSE and AGENTS.md
+
 // The pointer side of a chart's navigation: a drag on the pane pans the time axis and the price axis
 // together, 1:1 under the pointer; a drag on the price axis stretches the price scale around its middle,
 // a drag on the time axis stretches the bars around the right edge of the pane; the wheel zooms the bars

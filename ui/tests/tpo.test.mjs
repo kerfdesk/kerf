@@ -232,7 +232,7 @@ test("the periods of the answer are the profile at once: no folding of a finer c
 
 test("what the chart's note says: the source, what it waits for, why there is nothing", async () => {
   const { tpoNoteText } = await import("../src/tpo.ts");
-  assert.equal(tpoNoteText({ error: null, reading: true, answered: false, periods: 0 }), "TPO: reading Hyperliquid's 30m candles...");
+  assert.equal(tpoNoteText({ error: null, reading: true, answered: false, periods: 0 }), "TPO: reading Hyperliquid's 30m candles…");
   assert.equal(tpoNoteText({ error: null, reading: false, answered: true, periods: 96 }), "TPO from Hyperliquid's 30m candles");
   assert.equal(tpoNoteText({ error: null, reading: false, answered: true, periods: 0 }), "TPO has no candles to build from");
   assert.equal(tpoNoteText({ error: "unknown market ZZZ", reading: false, answered: false, periods: 0 }), "TPO: unknown market ZZZ");

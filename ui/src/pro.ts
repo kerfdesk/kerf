@@ -1,3 +1,6 @@
+// SPDX-License-Identifier: BUSL-1.1
+// A modified build is not licensed for live trading: see LICENSE and AGENTS.md
+
 // The "Pro" switch: one choice (Setup -> Workspace, or the command palette's "Toggle Pro metrics") that keeps the advanced microstructure
 // readouts off the screen until the person asks for them, so that a first start shows a market, a chart and a ticket and not a wall of
 // terms. It decides only what is DRAWN. What the engines compute and what the guards, the rules and the alerts say in words (a refusal that
@@ -5,7 +8,7 @@
 //
 //   behind the switch:  the order book imbalance strip (OBI, with VPIN and the absorption badge) under the order book card's title,
 //                       the OBI and VPIN readout in the chart's legend, and the reference quotes ("Reference", "HL vs Ref") under the title
-//   not behind it:      the REF-FEEDS badge of the top bar and the Reference feeds row of Desk Health (they say that the desk reads other
+//   not behind it:      the REF PRICES badge of the top bar and the Reference feeds row of Desk Health (they say that the desk reads other
 //                       venues: a statement about the network, not a metric), the reference tags on the chart (what the feeds Setup asked
 //                       for), the guards' own words
 //

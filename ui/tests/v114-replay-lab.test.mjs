@@ -221,7 +221,7 @@ test("sandbox: a report carries the note of the model it ran with, and a fill mo
 
 test("size filled says how a fill is modelled and is never 100.0% for a tape that ended with a round still working", () => {
   assert.match(FILL_FOOTNOTE, /partial fills follow the tape/);
-  assert.match(FILL_FOOTNOTE, /through the price fills what is left at once/);
+  assert.match(FILL_FOOTNOTE, /through the price fills no more than the size that came through/);
   assert.match(FILL_FOOTNOTE, /not L3 precision/);
   assert.ok(!/atomic/i.test(FILL_FOOTNOTE), "fills against the tape are partial in this model: not called atomic");
   const title = sizeFilledTitle(250, 300);

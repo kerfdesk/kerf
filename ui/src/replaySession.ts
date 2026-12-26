@@ -1,3 +1,6 @@
+// SPDX-License-Identifier: BUSL-1.1
+// A modified build is not licensed for live trading: see LICENSE and AGENTS.md
+
 // Bar Replay of one chart: what is loaded, where the cursor is, whether it plays, what the Replay
 // Paper form holds and what the account has done. One session per chart of the dock, kept here
 // (not in the component) so that a switch of layout or tab does not lose it. The arithmetic is in
@@ -11,7 +14,7 @@ import { isReplayMove, type ChartLevel, type LevelMove } from "./chart";
 import type { Picked } from "./chartView";
 import { pickedDataset, sourceBlocked, sourcePart, type DataSource } from "./dataImport";
 import { datasetsCell } from "./dataImportStore";
-import { fmtTickPx } from "./format";
+import { fmtTickPx, pxAlone } from "./format";
 import { createPref } from "./prefs";
 import {
   atEnd,
@@ -374,7 +377,7 @@ function runTimer(slot: number) {
 
 function fillText(fill: PaperFill, session: ReplaySession): string {
   const pnl = fill.pnl == null ? "" : ` · PnL ${fill.pnl >= 0 ? "+" : "-"}$${Math.abs(fill.pnl).toFixed(2)}`;
-  return `${fillName(fill)} ${fill.side.toUpperCase()} ${fill.size} ${session.name} at ${fmtTickPx(fill.px, session.szDecimals, session.pxMaxDecimals)}${pnl}`;
+  return `${fillName(fill)} ${fill.side.toUpperCase()} ${fill.size} ${session.name} at ${pxAlone(fmtTickPx(fill.px, session.szDecimals, session.pxMaxDecimals))}${pnl}`;
 }
 
 /** One bar on. While playing, the end of the history stops the play. */
@@ -543,7 +546,7 @@ export function placeFromTicket(slot: number, kind: "market" | "limit", side: Pa
     const exits = ticket.attach ? exitsFromText(ticket.stop, ticket.rungs) : null;
     if (typeof exits === "string") return { error: exits };
     const placed = placeOrder(env.run.account, env.market, { kind, side, size, px: kind === "limit" ? px : undefined, reduceOnly: ticket.reduceOnly, exits }, env.ctx);
-    const where = kind === "limit" ? ` at ${fmtTickPx(px, s.szDecimals, s.pxMaxDecimals)}: it fills when a bar trades through it` : ": it fills at the open of the next bar";
+    const where = kind === "limit" ? ` at ${pxAlone(fmtTickPx(px, s.szDecimals, s.pxMaxDecimals))}: it fills when a bar trades through it` : ": it fills at the open of the next bar";
     return fromPlaced(placed, `${kind === "limit" ? "Limit" : "Market"} ${side.toUpperCase()} ${size} ${s.name}${where}`);
   }, true);
 }
@@ -717,7 +720,7 @@ export function runPaperMenu(slot: number, action: string, px: number) {
       const exits = s.ticket.attach ? exitsFromText(s.ticket.stop, s.ticket.rungs) : null;
       if (typeof exits === "string") return { error: exits };
       const placed = placeOrder(env.run.account, env.market, { kind: "limit", side: buy ? "buy" : "sell", size, px, reduceOnly: s.ticket.reduceOnly, exits }, env.ctx);
-      return fromPlaced(placed, `Limit ${buy ? "BUY" : "SELL"} ${size} ${s.name} at ${fmtTickPx(px, s.szDecimals, s.pxMaxDecimals)}: it fills when a bar trades through it`);
+      return fromPlaced(placed, `Limit ${buy ? "BUY" : "SELL"} ${size} ${s.name} at ${pxAlone(fmtTickPx(px, s.szDecimals, s.pxMaxDecimals))}: it fills when a bar trades through it`);
     }, true);
   } else if (action === "paper-stop") {
     act(slot, (_, env) => fromPlaced(setStop(env.run.account, env.market, px, env.ctx), `Stop at ${text}`));

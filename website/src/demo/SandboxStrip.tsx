@@ -1,3 +1,6 @@
+// SPDX-License-Identifier: BUSL-1.1
+// A modified build is not licensed for live trading: see LICENSE and AGENTS.md
+
 import { useState } from "react";
 import { copyDiagnostics } from "../../../ui/src/deskActions";
 import { bugReportUrl, platformOf } from "../../../ui/src/diagnostics.ts";
@@ -15,8 +18,7 @@ const FACTS = ["Interactive sandbox", "Simulated market data", "No wallet", "No 
  * the two links keep the first row and the facts take the next one. One control is the sandbox's own
  * and is nowhere in the desk: "Simulate a losing trade" books a round trip that loses a few dollars
  * on the simulated paper account, so the Tilt Guard (Setup, Risk & Execution) has something to count.
- * The chart opens in the "wow" start (ui/src/demo/wow.ts): the simulated Binance and Coinbase quotes for the Ghost line, Walls,
- * Whale bubbles and a Live R:R box. It is this page's default only; `?wow=0` in the address refuses it.
+ * The chart opens clean, as the desk does; `?wow=1` in the address opens it with its overlays on (ui/src/demo/wow.ts).
  * "Report bug" is a plain link to the repository's bug form with the version and the mode `Browser demo` filled in (it is opened only
  * when pressed, and carries nothing else), and "Copy diagnostics" is the desk's own copy of its sanitized report (ui/src/deskActions.ts).
  */
@@ -40,13 +42,13 @@ export function SandboxStrip() {
     }
   };
   return (
-    <div className="flex shrink-0 flex-wrap items-center gap-x-3 gap-y-1 border-b border-line bg-ink-900 px-3 py-1.5" role="note" aria-label="About this page">
+    <div className="site-strip flex shrink-0 flex-wrap items-center gap-x-3 gap-y-1 px-3 py-1.5" role="note" aria-label="About this page">
       <a href="/" className="btn btn-sm btn-ghost shrink-0 px-2 text-read" title="Back to the KERF home page">
         &larr; kerfdesk.app
       </a>
       <p
-        className="order-last min-w-0 basis-full text-caption font-semibold uppercase tracking-[0.16em] text-fg xl:order-none xl:flex-1 xl:basis-0"
-        title="The chart opens in a wow start: simulated Binance and Coinbase quotes for the Ghost line, Walls, Whale bubbles and a Live R:R box, all made up in this page. Add ?wow=0 to the address to start without them. The sandbox talks to no exchange and no wallet: the market, the fills and the account are computed in this page. The website itself measures page views and load times with Cloudflare Web Analytics, which sets no cookies; the KERF application has no telemetry."
+        className="order-last min-w-0 basis-full text-caption font-semibold text-fg xl:order-none xl:flex-1 xl:basis-0"
+        title="The sandbox talks to no exchange and no wallet: the market, the fills and the account are computed in this page. The website itself measures page views and load times with Cloudflare Web Analytics, which sets no cookies; the KERF application has no telemetry."
       >
         {FACTS.join(" · ")}
         <span className="ml-3 whitespace-nowrap font-normal normal-case tracking-normal text-fg-faint xl:hidden">Best on a desktop screen</span>
@@ -75,7 +77,7 @@ export function SandboxStrip() {
           Copy diagnostics
         </button>
       </span>
-      <a href={RELEASES_URL} rel="noopener" className="btn btn-sm btn-lime ml-auto shrink-0 px-2.5 text-read" title="The native binary: the same desk on live Hyperliquid data, with your own wallet">
+      <a href={RELEASES_URL} rel="noopener" className="btn btn-sm site-main ml-auto shrink-0 px-2.5 text-read" title="The native binary: the same desk on live Hyperliquid data, with your own wallet">
         Download KERF {VERSION}
       </a>
     </div>

@@ -1,23 +1,26 @@
+@import "./fonts.css";
+@import "./tokens.css";
+
 @tailwind base;
 @tailwind components;
 @tailwind utilities;
 
-/* The same building blocks as the terminal (ui/src/index.css), on a page that scrolls. */
+/* A graphite page, the program on ink, one cut of 14 degrees between them. The colours are in tokens.css, their names for the classes in tailwind.config.js. */
 
 @layer base {
   html {
     scroll-behavior: smooth;
     /* anchors stop below the sticky header */
-    scroll-padding-top: 104px;
+    scroll-padding-top: 112px;
     -webkit-text-size-adjust: 100%;
   }
   @media (min-width: 1024px) {
     html {
-      scroll-padding-top: 72px;
+      scroll-padding-top: 80px;
     }
   }
   body {
-    @apply bg-ink-950 font-sans text-[15px] leading-6 text-fg antialiased;
+    @apply bg-ink-950 font-sans text-[16px] leading-[25px] text-fg antialiased;
     /* every number lines up in columns, in the UI font too */
     font-feature-settings: "tnum" 1;
     font-variant-numeric: tabular-nums;
@@ -28,7 +31,8 @@
     overflow: hidden;
   }
   ::selection {
-    background: rgba(148, 163, 184, 0.3);
+    background: rgb(var(--lime));
+    color: rgb(var(--lime-text));
   }
   /* code and numbers are shown character for character: no programming ligatures (-- -> >=) */
   pre,
@@ -53,21 +57,23 @@
     transition-timing-function: ease-out;
   }
   a:focus-visible,
+  pre:focus-visible,
   button:focus-visible,
   summary:focus-visible,
-  input:focus-visible {
-    @apply outline outline-1 outline-offset-2 outline-fg-faint;
+  input:focus-visible,
+  [tabindex="0"]:focus-visible {
+    @apply outline outline-2 outline-offset-2 outline-lime;
   }
   ::-webkit-scrollbar {
     width: 8px;
     height: 8px;
   }
   ::-webkit-scrollbar-thumb {
-    background: #1e2835;
+    background: rgb(var(--frame));
     border-radius: 4px;
   }
   ::-webkit-scrollbar-thumb:hover {
-    background: #2b384a;
+    background: rgb(var(--frame-over));
   }
   ::-webkit-scrollbar-track {
     background: transparent;
@@ -87,91 +93,87 @@
 
 @layer components {
   .page {
-    @apply mx-auto w-full max-w-page px-4 sm:px-6;
+    @apply mx-auto w-full max-w-page px-[18px] sm:px-8;
   }
   /* A module: a surface card on the canvas, with a light header. */
   .panel {
     /* min-w-0: a wide table or code block scrolls inside the card instead of stretching the grid */
-    @apply min-w-0 rounded-card border border-line bg-ink-850;
+    @apply min-w-0 rounded-card border border-edge bg-ink-850;
   }
   .panel-hd {
-    @apply flex min-h-[36px] shrink-0 items-center gap-2 rounded-t-[5px] border-b border-line bg-ink-800 px-3;
+    @apply flex min-h-[48px] shrink-0 items-center gap-2 rounded-t-card border-b border-line px-4;
   }
   .panel-title {
-    @apply font-sans text-[11px] font-semibold uppercase tracking-[0.08em] text-fg;
+    @apply font-sans text-[16px] font-semibold leading-[22px] text-fg;
   }
   .label {
-    @apply font-sans text-2xs font-medium uppercase tracking-[0.1em] text-fg-dim;
+    @apply font-sans text-sm font-medium text-fg-dim;
   }
-  /* data (metrics, dollars, bps, file paths): monospace, tabular figures */
+  /* figures (dollars, bps, counts): Inter, every digit of one width */
   .num {
-    @apply font-mono tabular-nums;
-    font-variant-numeric: tabular-nums slashed-zero;
-    font-variant-ligatures: none;
+    @apply tabular-nums;
   }
+  /* one button for the whole site: 50 px, 38 in a row of small things (btn-sm); a frame of its own, or lime for the first action of a page */
   .btn {
-    @apply inline-flex select-none items-center justify-center gap-1.5 whitespace-nowrap rounded-ctl border border-line bg-ink-800 px-3 py-1.5 font-sans text-xs font-semibold uppercase tracking-[0.06em] text-fg;
+    @apply inline-flex min-h-[50px] select-none items-center justify-center gap-2 whitespace-nowrap rounded-ctl bg-transparent px-6 py-1.5 font-sans text-[16px] font-semibold leading-5 text-fg;
+    box-shadow: inset 0 0 0 1.5px rgb(var(--frame));
+  }
+  .btn-sm {
+    @apply min-h-[38px] px-3.5 py-1 text-[14.5px] font-medium;
   }
   .btn:hover {
-    @apply border-ink-600 bg-ink-750;
+    @apply bg-ink-800;
   }
-  .btn:active {
-    @apply border-ink-600 bg-ink-950;
-    transform: translateY(1px);
+  .btn:disabled {
+    @apply cursor-default bg-transparent text-fg-dim;
   }
-  .btn-lg {
-    @apply px-5 py-3 text-[14px] sm:text-[13px];
+  .btn-main,
+  .btn-main:disabled {
+    background-color: rgb(var(--main));
+    color: rgb(var(--main-text));
+    box-shadow: none;
   }
-  /* the primary action: the only lime control on the page */
-  .btn-lime {
-    @apply border-lime bg-lime text-ink-950;
+  .btn-main:hover {
+    background-color: rgb(var(--main-over));
   }
-  .btn-lime:hover {
-    @apply border-[#d8ff6e] bg-[#d8ff6e];
-  }
-  .btn-lime:active {
-    @apply border-[#a9d932] bg-[#a9d932];
-  }
-  /* an emphasized secondary action: graphite and white, never a color */
-  .btn-strong {
-    @apply border-ink-600 bg-ink-700 text-fg-strong;
-  }
-  .btn-strong:hover {
-    @apply border-[#475569] bg-[#273449];
+  /* the chosen one of a row of buttons */
+  .btn-on {
+    @apply bg-ink-700;
   }
   .chip {
-    @apply inline-flex items-center gap-1 rounded-[3px] border border-ink-600 px-1.5 py-px font-sans text-2xs font-semibold uppercase tracking-[0.06em] text-fg-dim;
+    @apply inline-flex items-center gap-1 rounded-md border border-ink-600 px-2 py-0.5 font-sans text-xs font-medium text-fg-dim;
   }
-  /* Neutral segmented control: graphite off, a light slate pill with white text on. */
+  /* A switch of several parts: the chosen one is lighter. */
   .seg-group {
     @apply grid gap-0.5 rounded-ctl border border-line bg-ink-900 p-0.5;
   }
   .seg {
-    @apply rounded-[3px] border border-transparent px-2 py-1.5 text-center font-sans text-xs font-semibold uppercase tracking-[0.06em] text-fg-dim;
+    @apply rounded-[7px] border border-transparent px-2 py-1.5 text-center font-sans text-sm font-medium text-fg-dim;
   }
   .seg:hover {
     @apply text-fg;
   }
   .seg-on,
-  .seg-on:hover {
-    @apply border-ink-600 bg-ink-700 text-fg-strong;
+  .seg-on:hover,
+  .seg-on span {
+    @apply border-transparent bg-ink-700 text-fg;
   }
-  /* tabs of the terminal preview: a white underline (the lime underline belongs to the terminal) */
+  /* tabs of the pictures: a white underline (the lime one belongs to the desk) */
   .tab {
-    @apply cursor-pointer select-none whitespace-nowrap border-b-2 border-transparent px-3 py-2.5 font-sans text-xs font-semibold uppercase tracking-[0.08em] text-fg-dim;
+    @apply cursor-pointer select-none whitespace-nowrap border-b-2 border-transparent px-3 py-3 font-sans text-[15px] font-medium text-fg-dim;
   }
   .tab:hover {
     @apply text-fg;
   }
   .tab-on,
   .tab-on:hover {
-    @apply border-fg-dim text-fg-strong;
+    @apply border-fg text-fg-strong;
   }
   .th {
-    @apply px-3 py-2 text-left align-bottom font-sans text-2xs font-medium uppercase leading-tight tracking-[0.1em] text-fg-faint;
+    @apply px-4 py-2.5 text-left align-bottom font-sans text-sm font-medium leading-tight text-fg-dim;
   }
   .td {
-    @apply border-t border-line/60 px-3 py-2.5 align-top text-[13px] leading-5;
+    @apply border-t border-line px-4 py-3 align-top text-[15px] leading-[22px];
   }
   /* a link inside running text or a card: quiet, underlined on hover */
   .link {
@@ -189,48 +191,254 @@
     @apply border-ink-600 text-fg-strong;
   }
   .code {
-    @apply rounded-[3px] border border-line bg-ink-900 px-[3px] py-px font-mono text-[12px] text-fg;
+    @apply rounded-[5px] border border-line bg-ink-900 px-[4px] py-px font-mono text-[14px] text-fg;
     font-variant-ligatures: none;
   }
   /* inline code in running text of the cards: a tint, no frame, 14 px on a phone */
   .code-soft {
-    @apply rounded-[3px] bg-ink-700/50 px-1 py-px font-mono text-[14px] text-fg sm:text-[12.5px];
+    @apply rounded-[5px] bg-ink-700/60 px-1 py-px font-mono text-[14px] text-fg;
     font-variant-ligatures: none;
     overflow-wrap: anywhere;
   }
   .codeblock {
-    @apply overflow-x-auto rounded-ctl border border-line bg-ink-900 p-3 font-mono text-[12px] leading-[19px] text-fg-dim;
+    @apply overflow-x-auto rounded-ctl bg-code p-3 font-mono text-[14px] leading-[22px] sm:text-[13px] sm:leading-[21px] text-fg;
     font-variant-ligatures: none;
   }
   /* a command or a block of JSON to copy (CodeBlock in components/ui.tsx): it scrolls sideways inside its own box, never the page */
   .codebox {
-    @apply min-w-0 overflow-hidden rounded-ctl border border-line bg-ink-900;
+    @apply min-w-0 overflow-hidden rounded-ctl bg-code;
   }
   .codebox-hd {
-    @apply flex items-center justify-between gap-2 border-b border-line bg-ink-800 py-1 pl-3 pr-1;
+    @apply flex items-center justify-between gap-2 border-b border-line py-1 pl-3 pr-1;
   }
   .codebox-copy {
-    @apply min-h-[32px] px-2.5 py-1 text-[14px] sm:text-xs;
+    @apply min-h-[36px] px-3 py-1 text-[14px];
   }
   .codebox-pre {
-    @apply m-0 overflow-x-auto whitespace-pre rounded-none border-0 bg-transparent px-2.5 py-2.5 text-[14px] leading-[21px] text-fg sm:text-[12px] sm:leading-5;
+    @apply m-0 overflow-x-auto whitespace-pre rounded-none border-0 bg-transparent px-2.5 py-2.5 text-[14px] leading-[21px] text-fg sm:text-[13px];
   }
   .eyebrow {
-    @apply font-mono text-xs uppercase tracking-[0.14em] text-fg-faint;
-    font-variant-ligatures: none;
+    @apply text-sm text-fg-faint;
+  }
+  /* what KERF says itself: headings, the large figures, the name */
+  .cut {
+    @apply font-cut font-bold;
+    font-feature-settings: normal;
+    font-variant-numeric: normal;
   }
   .h2 {
-    @apply mt-2 text-[26px] font-semibold leading-tight tracking-[-0.01em] text-fg-strong sm:text-[32px];
+    @apply text-balance font-cut text-[clamp(32px,3.62vw,52px)] font-bold leading-[1.04] tracking-[-0.04em] text-fg;
+  }
+  .h1 {
+    @apply text-balance font-cut text-[clamp(42px,5.28vw,76px)] font-bold leading-none tracking-[-0.045em] text-fg;
+  }
+  /* a smaller heading of the same voice, for pages with many of them */
+  .h3 {
+    @apply text-balance font-cut text-[26px] font-bold leading-[1.1] tracking-[-0.025em] text-fg sm:text-[32px];
   }
   .lede {
-    @apply mt-3 max-w-[720px] text-[15px] leading-6 text-fg-dim;
+    @apply mt-4 max-w-[680px] text-pretty text-[18px] leading-[27px] text-fg-dim;
   }
   .screen {
-    @apply border-t border-line py-14 sm:py-20;
+    @apply border-t border-line py-16 sm:py-[96px];
+  }
+  .lead {
+    @apply text-pretty text-[18px] leading-[1.5] text-fg-dim;
+  }
+  .note {
+    @apply text-[14px] leading-[21px] text-fg-faint;
+  }
+  /* words on the left, the thing on the right */
+  .pair {
+    @apply grid gap-9 lg:grid-cols-[minmax(0,0.362fr)_minmax(0,0.638fr)] lg:gap-12 xl:gap-20;
+  }
+
+  /* the first screen: words, and the desk going over the edge of the page with ink behind it; where the ink begins, the lime line of the cut */
+  .hero {
+    @apply relative overflow-hidden;
+  }
+  .hero-plane {
+    @apply absolute inset-0 bg-plane;
+  }
+  /* the words under the picture of a phone */
+  .note-under {
+    @apply relative mt-5 text-[14px] leading-[21px] text-fg-dim;
+  }
+  .hero-desk {
+    @apply program-edge relative overflow-hidden rounded-card bg-well;
+  }
+  @media (max-width: 1023.98px) {
+    /* the plane is the lower part of the screen, the desk lies on it; 14 degrees: a quarter of the height */
+    .hero-stage {
+      @apply relative mt-10 pb-10 pt-10;
+    }
+    .hero-plane {
+      clip-path: polygon(46% 0, 100% 0, 100% 100%, 0 100%, 0 calc((46vw) * 4));
+    }
+    /* the line of the cut goes behind the picture and ends with it: never through the words under it */
+    .hero-cut {
+      @apply relative;
+    }
+    .hero-cut::before {
+      content: "";
+      @apply absolute -top-10 bottom-0 w-1.5 origin-top bg-lime;
+      left: 46vw;
+      transform: skewX(-14.04deg);
+    }
+  }
+  @media (min-width: 1024px) {
+    .hero {
+      min-height: 860px;
+    }
+    .hero-plane {
+      clip-path: polygon(calc(50% + 144px) 0, 100% 0, 100% 100%, calc(50% - 71px) 100%);
+    }
+    .hero-plane::before {
+      content: "";
+      @apply absolute inset-0 bg-lime;
+      clip-path: polygon(calc(50% + 144px) 0, calc(50% + 152px) 0, calc(50% - 63px) 100%, calc(50% - 71px) 100%);
+    }
+    .hero-desk {
+      position: absolute;
+      left: calc(50% - 80px);
+      top: 128px;
+      width: 1130px;
+    }
+    /* the desk itself runs here: whole, in the middle of the screen, over the words */
+    .hero[data-desk="on"] .hero-desk {
+      width: min(1216px, 100% - 48px);
+      left: 50%;
+      top: 84px;
+      transform: translateX(-50%);
+    }
+    .hero[data-desk="on"] .hero-words,
+    body:has(.hero[data-desk="on"]) header:not(.panel-hd) {
+      visibility: hidden;
+    }
+  }
+  /* round the program: a line of 1 px and no shadow, which would put out the lime under it */
+  .program-edge {
+    box-shadow: 0 0 0 1px rgb(var(--program-edge));
+  }
+  /* the desk in the place of its picture: laid out for 1280, scaled to the place by the script */
+  .desk-frame {
+    @apply absolute left-0 top-0 h-[800px] w-[1280px] origin-top-left border-0 bg-well opacity-0;
+  }
+  [data-desk="on"] .desk-frame {
+    @apply opacity-100;
+  }
+
+  /* two bars in one scale, their ends cut; --part is how much of the order is filled */
+  .bar {
+    @apply relative h-12 sm:h-16;
+    --part: 1;
+    --cut: 12px;
+  }
+  .bar::before,
+  .bar::after {
+    content: "";
+    position: absolute;
+    inset: 0;
+    clip-path: polygon(0 0, 100% 0, calc(100% - var(--cut)) 100%, 0 100%);
+  }
+  .bar::before {
+    background: rgb(var(--field));
+  }
+  .bar::after {
+    background: currentColor;
+    clip-path: polygon(0 0, calc(100% * var(--part)) 0, calc(100% * var(--part) - var(--cut)) 100%, 0 100%);
+  }
+  .bar-figure {
+    @apply cut min-h-[1em] whitespace-nowrap text-[38px] leading-none tracking-[-0.04em] text-fg sm:text-[56px];
+  }
+  /* how much of the order is filled: smaller and paler than the price it ends in, so it is not read as one */
+  .bar-filling {
+    @apply align-middle text-[28px] tracking-[-0.02em] text-fg-faint;
+  }
+  @media (min-width: 640px) {
+    .bar {
+      --cut: 16px;
+    }
+  }
+
+  .fee-table {
+    @apply w-full border-collapse text-[16px] leading-[1.35] sm:text-[18px];
+  }
+  .fee-table caption {
+    @apply pb-2.5 text-left text-[18px] font-semibold text-fg sm:text-[20px];
+  }
+  .fee-table th,
+  .fee-table td {
+    @apply border-b border-line py-[13px] pl-3 text-right font-normal sm:py-[15px] sm:pl-5;
+  }
+  .fee-table thead th {
+    @apply align-bottom text-[14px] leading-[1.3] text-fg-faint;
+  }
+  .fee-table th:first-child {
+    @apply pl-0 text-left;
+  }
+  .fee-table small {
+    @apply text-[0.92em] text-fg-faint;
+  }
+  .fee-table .fee-kerf {
+    @apply font-semibold;
+  }
+  .fee-table .fee-ours > * {
+    @apply font-semibold text-lime;
+  }
+
+  /* the line of code that changes */
+  .diff {
+    @apply min-w-0 overflow-hidden rounded-card bg-code;
+  }
+  .diff pre {
+    @apply overflow-x-auto py-[26px] text-[14px] leading-[1.75] text-fg sm:text-[15.5px];
+  }
+  .diff code {
+    @apply block w-max min-w-full font-mono;
+  }
+  .diff code > * {
+    @apply block px-[26px] no-underline;
+  }
+  @media (max-width: 639.98px) {
+    /* a phone: a long line goes on under itself, two letters in, and the address is seen whole */
+    .diff pre {
+      @apply whitespace-pre-wrap text-[13px];
+    }
+    .diff code {
+      @apply w-auto;
+    }
+    .diff code > * {
+      @apply pl-[calc(16px+2ch)] pr-3 -indent-[2ch];
+    }
+    .diff-whole {
+      @apply inline-block indent-0;
+    }
+  }
+  .diff del {
+    @apply mt-1.5 bg-del py-0.5 text-del-text;
+  }
+  .diff ins {
+    @apply mb-1.5 bg-ins py-0.5 text-ins-text;
+  }
+
+  /* the last screen: ink from the left, the line of the cut on the right */
+  .end-plane {
+    @apply absolute inset-0 bg-plane;
+  }
+  @media (min-width: 1024px) {
+    .end-plane {
+      clip-path: polygon(0 0, calc(50% + 290px) 0, calc(50% + 182px) 100%, 0 100%);
+    }
+    .end-plane::before {
+      content: "";
+      @apply absolute inset-0 bg-lime;
+      clip-path: polygon(calc(50% + 282px) 0, calc(50% + 290px) 0, calc(50% + 182px) 100%, calc(50% + 174px) 100%);
+    }
   }
 }
 
-/* Range inputs: a graphite track and a white thumb. The filled part is an SVG rect drawn under the
+/* Range inputs: a grey track and a white thumb. The filled part is an SVG rect drawn under the
    input (see Range in Calculator.tsx), so no inline style is needed under the CSP. */
 .range {
   -webkit-appearance: none;
@@ -258,30 +466,30 @@
   height: 16px;
   margin-top: -6px;
   border-radius: 50%;
-  border: 2px solid #05070a;
-  background: #f1f5f9;
-  box-shadow: 0 0 0 1px #334155;
+  border: 2px solid rgb(var(--page));
+  background: rgb(var(--fg));
+  box-shadow: 0 0 0 1px rgb(var(--frame));
 }
 .range::-moz-range-thumb {
   width: 12px;
   height: 12px;
   border-radius: 50%;
-  border: 2px solid #05070a;
-  background: #f1f5f9;
-  box-shadow: 0 0 0 1px #334155;
+  border: 2px solid rgb(var(--page));
+  background: rgb(var(--fg));
+  box-shadow: 0 0 0 1px rgb(var(--frame));
 }
 .range:hover::-webkit-slider-thumb {
-  background: #f8fafc;
-  box-shadow: 0 0 0 1px #94a3b8;
+  background: rgb(var(--fg));
+  box-shadow: 0 0 0 1px rgb(var(--fg));
 }
 .range:focus-visible {
   outline: none;
 }
 .range:focus-visible::-webkit-slider-thumb {
-  box-shadow: 0 0 0 2px #94a3b8;
+  box-shadow: 0 0 0 2px rgb(var(--lime));
 }
 .range:focus-visible::-moz-range-thumb {
-  box-shadow: 0 0 0 2px #94a3b8;
+  box-shadow: 0 0 0 2px rgb(var(--lime));
 }
 
 /* The lightbox is a native <dialog>: the browser traps focus in it and closes it on Esc. */
@@ -299,7 +507,7 @@ dialog.lightbox {
   overflow: hidden;
 }
 dialog.lightbox::backdrop {
-  background: rgba(2, 4, 7, 0.96);
+  background: rgb(11 13 15 / 0.96);
 }
 dialog.lightbox[open] {
   animation: pop-in 120ms ease-out;
@@ -333,7 +541,7 @@ dialog.lightbox[open] {
 }
 /* a frame that scrolls can take keyboard focus (arrow keys pan it): the same ring as a button */
 .lightbox-frame:focus-visible {
-  outline: 1px solid #94a3b8;
+  outline: 2px solid rgb(var(--lime));
   outline-offset: 2px;
 }
 .lightbox-img {
@@ -377,5 +585,69 @@ details[open] > summary .caret {
   transform: rotate(90deg);
 }
 .feature-fold[open] {
-  border-color: #334155;
+  border-color: rgb(var(--frame));
+}
+
+/* A page of cards without their frames: a line over each, air between them, the words on the page's own edge. */
+.plain .panel {
+  border-width: 1px 0 0;
+  border-radius: 0;
+  background: transparent;
+}
+.plain .panel.p-4 {
+  padding: 18px 0 0;
+}
+.plain .panel > :not(span) {
+  padding-left: 0;
+  padding-right: 0;
+}
+.plain .panel-hd {
+  border-bottom-width: 0;
+}
+.plain .panel :is(th, td):first-child {
+  padding-left: 0;
+}
+.plain .panel :is(th, td):last-child {
+  padding-right: 0;
+}
+.plain :has(> .panel) {
+  gap: 40px 56px;
+}
+
+/* On paper: ink on white everywhere, what is folded is open, and what only a screen can use is left out. */
+@media print {
+  header:not(.panel-hd),
+  nav,
+  footer,
+  button,
+  iframe,
+  dialog,
+  .hero-plane,
+  .hero-cut::before,
+  input[type="range"] {
+    display: none !important;
+  }
+  body {
+    overflow: visible;
+  }
+  pre {
+    white-space: pre-wrap !important;
+    overflow: visible !important;
+    overflow-wrap: anywhere;
+  }
+  tr,
+  pre,
+  li {
+    break-inside: avoid;
+  }
+  h1,
+  h2,
+  h3 {
+    break-after: avoid;
+  }
+  details::details-content {
+    content-visibility: visible;
+    block-size: auto;
+    opacity: 1;
+  }
 }

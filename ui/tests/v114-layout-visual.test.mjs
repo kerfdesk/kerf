@@ -190,7 +190,7 @@ test("CLEAN 1280x720: the open market follows a resize of the window, keeps the 
   await select("SUI");
   now = await marketList();
   assert.equal(now.active?.inside, true, `SUI is in view (${JSON.stringify(now)})`);
-  assert.equal(now.focused, "Search market...", "the search field keeps the focus");
+  assert.equal(now.focused, "Search market", "the search field keeps the focus");
   await desk.page.evaluate(() => document.activeElement.blur());
   // a resize of the window (a smaller and a taller one of the same class) keeps the open market in view
   for (const height of [700, 740, 720]) {
@@ -260,7 +260,7 @@ test("the WORKSPACE row says Custom only once the person has rearranged the scre
   await desk.run(2);
   assert.equal((await workspaceRow()).name, "Clean");
   // a panel closed is a rearranged screen
-  await desk.page.click(() => document.querySelector('[data-ws-btn="close"][aria-label="Close DOM"]'));
+  await desk.page.click(() => document.querySelector('[data-ws-btn="close"][aria-label="Close Order book"]'));
   await desk.run(2);
   row = await workspaceRow();
   assert.equal(row.name, "Custom", `a panel closed: ${JSON.stringify(row)}`);
@@ -310,7 +310,7 @@ test("a markout label near the right edge of the chart stands on the left of its
     // the font the layer draws a label in: 9 px of the chart's face
     const widths = await desk.page.evaluate((labels) => {
       const ctx = document.createElement("canvas").getContext("2d");
-      ctx.font = '9px "JetBrains Mono", "Cascadia Mono", Consolas, ui-monospace, monospace';
+      ctx.font = '9px Inter, "Segoe UI", system-ui, sans-serif';
       return labels.map((label) => ctx.measureText(label).width);
     }, sum.fills.map((f) => f.label));
     let leftOfArrow = 0;

@@ -14,26 +14,27 @@ import { fileURLToPath } from "node:url";
 
 const root = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "..");
 const ACCENT = [0xb8, 0xff, 0x2c];
-const TILE = [0x09, 0x0c, 0x10];
+const TILE = [0x0b, 0x0d, 0x0f];
+const ROUND = 7;
 
-/** The two planes for a kerf of `gap` units, on the 32-unit grid (6..26 square). */
+/** The two planes for a kerf of `gap` units, on the 32-unit grid (7..25 square). */
 function planes(gap) {
   const top = 18.5; // centre of the cut at the top edge
-  const bottom = 13.5; // ... and at the bottom edge
+  const bottom = 14; // ... and at the bottom edge
   const h = gap / 2;
   return [
-    [[6, 6], [top - h, 6], [bottom - h, 26], [6, 26]],
-    [[top + h, 6], [26, 6], [26, 26], [bottom + h, 26]],
+    [[7, 7], [top - h, 7], [bottom - h, 25], [7, 25]],
+    [[top + h, 7], [25, 7], [25, 25], [bottom + h, 25]],
   ];
 }
 
-function svg({ tile }) {
+function svg() {
   const [a, b] = planes(3);
   const pts = (poly) => poly.map(([x, y]) => `${x},${y}`).join(" ");
   const hex = (c) => "#" + c.map((v) => v.toString(16).padStart(2, "0")).join("");
   return (
     `<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 32 32">` +
-    (tile ? `<rect width="32" height="32" rx="3" fill="${hex(TILE)}"/>` : "") +
+    `<rect width="32" height="32" rx="${ROUND}" fill="${hex(TILE)}"/>` +
     `<polygon points="${pts(a)}" fill="${hex(ACCENT)}"/>` +
     `<polygon points="${pts(b)}" fill="${hex(ACCENT)}"/>` +
     `</svg>\n`
@@ -51,7 +52,7 @@ function inside(poly, x, y) {
 }
 
 function inTile(x, y) {
-  const r = 3;
+  const r = ROUND;
   const cx = Math.min(Math.max(x, r), 32 - r);
   const cy = Math.min(Math.max(y, r), 32 - r);
   return x >= 0 && x <= 32 && y >= 0 && y <= 32 && (x - cx) ** 2 + (y - cy) ** 2 <= r * r;
@@ -185,6 +186,7 @@ const write = (rel, data) => {
   console.log(`${rel}  ${data.length} bytes`);
 };
 write("crates/kerf/assets/kerf.ico", ico);
-write("ui/public/favicon.svg", svg({ tile: true }));
-write("docs/kerf-mark.svg", svg({ tile: false }));
+write("ui/public/favicon.svg", svg());
+// README and the PDF are white pages: the mark stands on its ink tile there
+write("docs/kerf-mark.svg", svg());
 write("docs/kerf-icon-128.png", png(128, raster(128)));

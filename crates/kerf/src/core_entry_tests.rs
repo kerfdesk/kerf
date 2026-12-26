@@ -1,3 +1,6 @@
+// SPDX-License-Identifier: BUSL-1.1
+// A modified build is not licensed for live trading: see LICENSE and AGENTS.md
+
 //! Tests of the conditional entries on the desk core (paper mode, no network): arming, the cross
 //! and its confirmation, the one capped order, the exchange stop on what filled, the kill
 //! switches, the dead man's switch, the HIP-3 Guard, stale data, restarts, and a randomized run.
@@ -770,7 +773,8 @@ fn max_risk_is_checked_at_the_cross() {
     let preview = core
         .on_api(ApiRequest::EntryPreview(request.clone()))
         .unwrap();
-    assert_eq!(preview["size"].as_str(), Some("23.67"), "{preview}");
+    // (the way in and the stop's way out both take: the taker fee, no builder code)
+    assert_eq!(preview["size"].as_str(), Some("23.79"), "{preview}");
     assert_eq!(preview["natural"], json!(false));
     let loss = preview["loss_at_stop_usd"].as_f64().unwrap();
     assert!(loss > 4.9 && loss <= 5.0, "{loss}");
@@ -802,8 +806,8 @@ fn max_risk_is_checked_at_the_cross() {
         "{}",
         reason(&core, id)
     );
-    assert_eq!(core.paper.position(&coin), d("-23.67"));
-    assert_eq!(stops_of(&core, &coin, Tpsl::Sl), vec![(d("23.67"), true)]);
+    assert_eq!(core.paper.position(&coin), d("-23.79"));
+    assert_eq!(stops_of(&core, &coin, Tpsl::Sl), vec![(d("23.79"), true)]);
 
     // Max Risk without a stop has nothing to measure
     request.exchange_stop = None;
@@ -1065,6 +1069,70 @@ fn restarted(path: &std::path::Path) -> (Core, mpsc::UnboundedReceiver<CoreMsg>)
     core.standing = StandingStore::open(path.to_path_buf());
     core.restore_entries(now_ms());
     (core, rx)
+}
+
+/// The start-up check in LIVE says what goes on after a restart: a Conditional Entry that waited is armed again, all else
+/// is off. It used to say "every engine is off" beside an entry that could open a position.
+#[test]
+fn the_start_up_check_names_the_entries_that_are_armed_again() {
+    for (waiting, words) in [
+        (0, "was resumed: every engine is off (1 saved task(s)"),
+        (
+            1,
+            "was resumed, except a waiting Conditional Entry, which is armed again (1 saved task(s)",
+        ),
+        (
+            2,
+            "was resumed, except 2 waiting Conditional Entries, which are armed again (1 saved task(s)",
+        ),
+    ] {
+        let dir = temp_dir("start-up");
+        let path = crate::standing::standing_file(&dir, "mainnet", true, None);
+        let (mut core, _rx, coin) = desk();
+        core.standing = StandingStore::open(path.clone());
+        for n in 0..waiting {
+            arm(&mut core, params(&coin, true, 10.05 + f64::from(n) / 100.0));
+        }
+        // one that fired just before the desk went down: shown as interrupted, never armed again
+        let fired = arm(&mut core, params(&coin, false, 9.95));
+        book(&mut core, &coin, 9.96);
+        cross(&mut core, &coin, 9.94);
+        assert_eq!(state(&core, fired), EntryState::Fired);
+        drop(core);
+
+        let (mut core, _rx) = restarted(&path);
+        core.exec_mode = ExecMode::Live;
+        core.user = Some(Address([7; 20]));
+        core.handle(CoreMsg::Account(super::regression_tests::account_update(
+            now_ms(),
+            vec![super::regression_tests::position_view(&coin, "20")],
+            &["", "xyz"],
+            true,
+        )));
+        core.on_resync(ResyncSnapshot {
+            dexs: None,
+            reason: "test",
+            requested_ms: now_ms(),
+            expected: Vec::new(),
+            orders: Some(Vec::new()),
+            fills: Some(Vec::new()),
+        });
+        // the offline core never makes the check: it is made as on a desk that can ask the exchange
+        core.offline = false;
+        core.startup_check(now_ms());
+        core.offline = true;
+        let told = core.startup.clone().unwrap();
+        assert_eq!(told["entries_waiting"], json!(waiting), "{told}");
+        assert_eq!(told["interrupted"], json!(1), "{told}");
+        let said = core
+            .exec_log
+            .iter()
+            .find(|row| row.detail.contains("START-UP CHECK"))
+            .map(|row| row.detail.clone())
+            .unwrap();
+        assert!(said.contains(words), "{said}");
+        let _ = std::fs::remove_dir_all(dir);
+    }
 }
 
 #[test]

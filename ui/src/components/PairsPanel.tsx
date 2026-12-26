@@ -1,13 +1,17 @@
+// SPDX-License-Identifier: BUSL-1.1
+// A modified build is not licensed for live trading: see LICENSE and AGENTS.md
+
 import { useEffect, useMemo, useRef, useState } from "react";
+import { chasePhaseWords } from "../chasing";
 import { placementOfTask } from "../placement";
 import { PlacementBadge } from "./PlacementBadge";
 import { CARRY_PREVIEW_MAX_AGE_MS, aprText, breakevenText, carryBlocked, carryLinks, carryNetAprPct, carryPreviewBody, carryStartBody, defaultGuards, guardChipText, guardSustainWarning, isSpot, marketName, previewFresh, previewProblem, previewText, spotTokens, spreadLegOptions, spreadLegProblem, sustainText, type CarryLink } from "../carry";
 import { explain } from "../errors";
-import { cx, fmtDuration, fmtFixed, fmtPct, fmtPx, fmtSignedBps, fmtSignedUsd, fmtSizeUsd, fmtUsd, rounded, symbolOf } from "../format";
+import { cx, fmtDuration, fmtFixed, fmtPct, fmtPx, fmtSignedBps, fmtSignedUsd, fmtSizeUsd, fmtUsd, rounded, symbolOf, pxText } from "../format";
 import { CLOSE_MODE_NOTE, FUNDING_GUARD_NOTE, SHIELD_NOTE } from "../notices";
 import { MIN_ORDER_USD, floorCents } from "../order";
 import { MAX_BARS, MIN_BARS, DEFAULT_BARS, STATS_INTERVALS, barsProblem, betaOf, betaSent, betaText, betaWarning, cardCells, entryOf, estimateRequest, statsRows, tradedStatsRequest, zAgeText } from "../pairStats";
-import { getSnapshot, post, useStore } from "../store";
+import { getSnapshot, onSizesAnew, post, pressOnDesk, useStore } from "../store";
 import { toast } from "../toast";
 import type { CarryPreview, CarryRow, CloseMode, Pair, PairEntry, PairHedge, PairInterval, PairKind, PairRiskSize, PairStats } from "../types";
 import { ShieldLine } from "./ChasePanel";
@@ -102,8 +106,8 @@ function PairCard(props: { pair: Pair; paper: boolean; now: number }) {
           {closing && ` · ${pair.close_mode}`}
         </span>
         <PlacementBadge info={placementOfTask("pair")} />
-        {/* one unit, so a narrow card wraps it whole onto a second line */}
-        <span className="ml-auto flex items-center gap-2">
+        {/* one unit, so a narrow card wraps it whole onto a second line; a card narrower than that wraps the unit too */}
+        <span className="ml-auto flex min-w-0 flex-wrap items-center justify-end gap-2 gap-y-1">
           <span className={cx("num whitespace-nowrap text-hero-sm font-bold leading-none", pnl > 0 ? "text-bid" : pnl < 0 ? "text-ask" : "text-fg-dim")}>{fmtSignedUsd(pair.pnl_usd)}</span>
           <span className={cx("num whitespace-nowrap text-read", pnl >= 0 ? "text-bid" : "text-ask")}>{fmtPct(pair.pnl_pct, 3)}</span>
           <span className="num whitespace-nowrap text-read text-fg-faint">
@@ -149,6 +153,7 @@ function PairCard(props: { pair: Pair; paper: boolean; now: number }) {
       {open && (
         <div className="task-grid grid grid-cols-[minmax(0,6fr)_minmax(0,5fr)] gap-3 p-3">
           <div className="space-y-2">
+            <div className="overflow-x-auto" data-pair-legs>
             <table className="w-full">
               <thead>
                 <tr>
@@ -180,6 +185,7 @@ function PairCard(props: { pair: Pair; paper: boolean; now: number }) {
                 ))}
               </tbody>
             </table>
+            </div>
             <div className="grid grid-cols-4 gap-1.5" data-pair-hedge-tiles>
               <StatTile label="Unhedged" title="Notional of leg A not yet covered by leg B" valueClass={Math.abs(pair.unhedged_usd) > 25 ? "text-amber" : "text-fg-strong"}>
                 {fmtSignedUsd(pair.unhedged_usd)}
@@ -226,15 +232,15 @@ function PairCard(props: { pair: Pair; paper: boolean; now: number }) {
               </div>
             )}
             <div className="text-read text-fg-faint">
-              entry {pair.chase.phase} · {pair.chase.filled_sz}/{pair.chase.total_sz}
+              entry {chasePhaseWords(pair.chase.phase).word} · {pair.chase.filled_sz}/{pair.chase.total_sz}
               {pair.close_chase && (
                 <span className="text-amber">
                   {" "}
-                  · maker close {pair.close_chase.phase} {pair.close_chase.filled_sz}/{pair.close_chase.total_sz}
-                  {pair.close_chase.resting_px && ` @ ${pair.close_chase.resting_px}`}
+                  · maker close {chasePhaseWords(pair.close_chase.phase).word} {pair.close_chase.filled_sz}/{pair.close_chase.total_sz}
+                  {pair.close_chase.resting_px && ` @ ${pxText(pair.close_chase.resting_px)}`}
                 </span>
               )}{" "}
-              {carry ? `· unwind: ${pair.config.close_mode} · ` : `· ${pair.config.hedge === "dollar_neutral" ? "dollar-neutral" : `β ${pair.config.beta}`} · entry: ${entryOf(pair)} · close: ${pair.config.close_mode} (stop loss: taker) · `}
+              {carry ? `· unwind: ${pair.config.close_mode} · ` : `· ${Number(pair.config.beta) === 1 ? "dollar-neutral (β 1)" : `β ${pair.config.beta}`} · entry: ${entryOf(pair)} · close: ${pair.config.close_mode} (stop loss: taker) · `}
               <TimingReadout timing={pair.last_hedge_timing} paper={props.paper} />
             </div>
             {pair.reason && <div className={cx("whitespace-pre-line text-read", pair.state === "failed" ? "text-ask" : pair.state === "reverted" ? "text-amber" : "text-fg-dim")}>{explain(pair.reason)}</div>}
@@ -330,22 +336,22 @@ function PairReadyCard(props: { preview: PairPreview }) {
         <div className="space-y-1.5 px-3 py-2.5 text-read">
           <div className="flex items-baseline gap-2">
             <span className="label w-16 shrink-0">Carry</span>
-            <span className="min-w-0 truncate text-fg">
+            <span className="min-w-0 text-fg">
               <span className="text-bid">BUY</span> spot <span className="num font-semibold text-fg-strong">{marketName(p.legA, marketA)}</span> / <span className="text-ask">SHORT</span> perp{" "}
               <span className="num font-semibold text-fg-strong">{marketName(p.legB, marketB)}</span> · <span className="num">{fmtSizeUsd(p.legUsd)}</span> per leg
             </span>
           </div>
           <div className="flex items-baseline gap-2">
             <span className="label w-16 shrink-0">Fees</span>
-            <span className="min-w-0 truncate text-fg-dim">
+            <span className="min-w-0 text-fg-dim">
               {/* builder codes do not apply to the buying side of spot trades */}
               spot maker <span className="num text-fg">{fmtFixed(marketA?.maker_bps ?? 0, 2)} bps</span> (no builder fee on a spot buy) · perp taker hedge{" "}
-              <span className="num text-fg">{fmtFixed((marketB?.taker_bps ?? 0) + (marketB?.builder_bps ?? 0), 2)} bps</span>
+              <span className="num text-fg">{fmtFixed(marketB?.taker_bps ?? 0, 2)} bps</span>
             </span>
           </div>
           <div className="flex items-baseline gap-2">
             <span className="label w-16 shrink-0">Exits</span>
-            <span className="min-w-0 truncate text-fg-dim">Unwind Carry on the card · {toggles}</span>
+            <span className="min-w-0 text-fg-dim">Unwind Carry on the card · {toggles}</span>
             <ShieldChip className="self-center" />
           </div>
         </div>
@@ -353,21 +359,21 @@ function PairReadyCard(props: { preview: PairPreview }) {
         <div className="space-y-1.5 px-3 py-2.5 text-read">
           <div className="flex items-baseline gap-2">
             <span className="label w-16 shrink-0">Pair</span>
-            <span className="min-w-0 truncate text-fg">
+            <span className="min-w-0 text-fg">
               <span className={p.long ? "text-bid" : "text-ask"}>{p.long ? "LONG" : "SHORT"}</span> <span className="num font-semibold text-fg-strong">{marketName(p.legA, marketA)}</span> /{" "}
               <span className={p.long ? "text-ask" : "text-bid"}>{p.long ? "SHORT" : "LONG"}</span> <span className="num font-semibold text-fg-strong">{marketName(p.legB, marketB)}</span> · <span className="num">{fmtSizeUsd(p.legUsd)}</span> per leg
             </span>
           </div>
           <div className="flex items-baseline gap-2">
             <span className="label w-16 shrink-0">Fees</span>
-            <span className="min-w-0 truncate text-fg-dim">
-              leg A maker <span className="num text-fg">{fmtFixed((marketA?.maker_bps ?? 0) + (marketA?.builder_bps ?? 0), 2)} bps</span> · leg B taker hedge{" "}
-              <span className="num text-fg">{fmtFixed((marketB?.taker_bps ?? 0) + (marketB?.builder_bps ?? 0), 2)} bps</span> (builder included)
+            <span className="min-w-0 text-fg-dim">
+              leg A maker <span className="num text-fg">{fmtFixed(marketA?.maker_bps ?? 0, 2)} bps</span> · leg B taker hedge{" "}
+              <span className="num text-fg">{fmtFixed(marketB?.taker_bps ?? 0, 2)} bps</span>, no KERF fee
             </span>
           </div>
           <div className="flex items-baseline gap-2">
             <span className="label w-16 shrink-0">Exits</span>
-            <span className="min-w-0 truncate text-fg-dim">
+            <span className="min-w-0 text-fg-dim">
               TP <span className="num text-fg">{p.tp ? `${p.tp}%` : "off"}</span> · SL <span className="num text-fg">{p.sl ? `${p.sl}%` : "off"}</span> · {toggles}
             </span>
             <ShieldChip className="self-center" />
@@ -500,7 +506,7 @@ function CarryPreviewBox(props: { preview: CarryPreview | null; fresh: boolean; 
         </div>
       )}
       {problem && <div className="mt-1 border-t border-ask/30 pt-1 font-sans text-read font-semibold leading-snug text-ask">{problem}</div>}
-      {!props.fresh && <div className="mt-1 border-t border-line pt-1 font-sans text-fg-dim">out of date - refreshing...</div>}
+      {!props.fresh && <div className="mt-1 border-t border-line pt-1 font-sans text-fg-dim">out of date - refreshing…</div>}
     </div>
   );
 }
@@ -551,6 +557,16 @@ export function PairsPanel() {
   const [usd, setUsd] = useState("1000");
   const [sizing, setSizing] = useState<"usd" | "risk">("usd");
   const [risk, setRisk] = useState("50");
+  // the desk went to another mode or account: the sizes typed for the one before are gone
+  useEffect(
+    () =>
+      onSizesAnew(() => {
+        setUsd("1000");
+        setSizing("usd");
+        setRisk("50");
+      }),
+    [],
+  );
   const [leverage, setLeverage] = useState("10");
   const [beta, setBeta] = useState("1");
   const [hedge, setHedge] = useState<PairHedge>("beta");
@@ -679,13 +695,19 @@ export function PairsPanel() {
           : sizing === "usd"
             ? sizeProblem && `Size: ${sizeProblem}.`
             : !(legUsd > 0)
-              ? sized.error || "Waiting for the safe size..."
+              ? sized.error || "Waiting for the safe size…"
               : legUsd < MIN_ORDER_USD
                 ? `The safe size per leg is below Hyperliquid's $${MIN_ORDER_USD} minimum - raise the risk or tighten the stop.`
                 : guardProblem && `Funding Guard: ${guardProblem}.`);
   const guardConfig = fundingGuard ? { min_net_apr_pct: Number(guardApr) || 0, sustain_ms: Math.round(sustainMin * 60_000) } : null;
 
+  // all that a person has set: Max and a percent are counted by the core, and its answer came under the press (src/pressedOn.ts). A size by risk goes with
+  // the market by itself: of it only the risk is here
+  const orderForm = [kind, carry ? [carrySpot, carryPerp] : [legA, legB, direction, beta, hedge, entryMode, tp, sl], sizingMode, sizingMode === "risk" ? [risk, leverage] : usd, slippage, slice, closeMode, shield, guardConfig];
+
   async function start() {
+    // the statistics are asked for before the order goes: a desk that has gone Live meanwhile gets nothing
+    const by = pressOnDesk();
     if (carry && carryPerp) {
       const started = await post<{ id: number }>(
         "/api/pairs/start",
@@ -699,6 +721,8 @@ export function PairsPanel() {
           shield,
           guard: guardConfig,
         }),
+        undefined,
+        by,
       );
       toast(`Carry #${started.id} opening · BUY ${nameA} / SHORT ${nameB} perp · ${fmtSizeUsd(legUsd)} per leg`, "ok");
       return;
@@ -723,7 +747,7 @@ export function PairsPanel() {
       close_mode: closeMode,
       shield_enabled: shield,
       funding_guard: guardConfig,
-    });
+    }, undefined, by);
     toast(`Pair #${started.id} opening · ${direction === "long" ? "LONG" : "SHORT"} ${legA} / ${legB} · ${fmtSizeUsd(legUsd)} per leg`, "ok");
   }
 
@@ -753,7 +777,8 @@ export function PairsPanel() {
   const tuning = `${carry ? "" : `${hedge === "dollar_neutral" ? "Dollar-neutral" : `Beta ${beta || "1"}`} · ${entryMode === "synchronized" ? "Synchronized" : "Passive"} · `}${Number(slice) > 0 ? `Slice $${slice}` : "No slice"} · Anti-Snipe ${shield ? "ON" : "OFF"}`;
 
   return (
-    <div className="flex h-full min-h-0 gap-[6px]">
+    <div className="split-box h-full min-h-0 overflow-y-auto">
+    <div className="split flex h-full min-h-0 gap-[6px]">
       <section className="panel flex w-[310px] shrink-0 flex-col">
         <div className="panel-hd">
           <span className="panel-title">Pair entry</span>
@@ -892,7 +917,7 @@ export function PairsPanel() {
                 error={preview.error}
                 token={spotToken}
                 szDecimals={marketA?.sz_decimals}
-                waiting={!carrySpot || !carryPerp ? "Pick a spot market with a linked perp: what the carry buys, needs and costs shows here." : sizeProblem ? `Enter a size of $${MIN_ORDER_USD} or more per leg.` : "computing the carry..."}
+                waiting={!carrySpot || !carryPerp ? "Pick a spot market with a linked perp: what the carry buys, needs and costs shows here." : sizeProblem ? `Enter a size of $${MIN_ORDER_USD} or more per leg.` : "computing the carry…"}
               />
             </>
           ) : (
@@ -987,7 +1012,7 @@ export function PairsPanel() {
                         </div>
                       </>
                     ) : (
-                      <span className="text-fg-faint">{sized.error || "computing..."}</span>
+                      <span className="text-fg-faint">{sized.error || "computing…"}</span>
                     )}
                   </div>
                 </>
@@ -1032,7 +1057,7 @@ export function PairsPanel() {
             <FundingPayback aprPct={pulseFunding} legUsd={legUsd} feesBps={pairRoundTripBps(marketA, marketB, betaValue, closeMode === "maker")} />
           )}
           <LeggingRisk carry={carry} />
-          <ActionButton className="btn-lime w-full text-value" blocked={blocked} onError={setError} onClick={start}>
+          <ActionButton className="btn-lime w-full text-value" blocked={blocked} form={orderForm} onError={setError} onClick={start}>
             {carry ? "Open carry" : "Open pair"}
             {legUsd > 0 && ` · ${fmtSizeUsd(legUsd)} per leg`}
           </ActionButton>
@@ -1075,10 +1100,10 @@ export function PairsPanel() {
                 {sustainWarning}
               </div>
             )}
-            {marketA && <FeeEdge taker={marketA.taker_bps} maker={marketA.maker_bps} builder={carry ? 0 : marketA.builder_bps} simulated={hello?.builder.simulated} compact />}
+            {marketA && <FeeEdge taker={marketA.taker_bps} maker={marketA.maker_bps} builder={0} simulated={hello?.builder.simulated} compact />}
             {marketB && (
               <div className="num text-read text-fg-faint">
-                {carry ? "perp" : "leg B"} hedge (taker): {fmtFixed(marketB.taker_bps, 2)} + builder {fmtFixed(marketB.builder_bps, 2)} bps
+                {carry ? "perp" : "leg B"} hedge (taker): {fmtFixed(marketB.taker_bps, 2)} bps, no KERF fee
               </div>
             )}
           </Disclosure>
@@ -1095,6 +1120,7 @@ export function PairsPanel() {
         <PairPulse />
         <PairList paper={paper} preview={{ kind, legA: a, legB: b, long, legUsd, tp: carry ? null : Number(tp) || null, sl: carry ? null : Number(sl) || null, fundingGuard, shield }} />
       </div>
+    </div>
     </div>
   );
 }

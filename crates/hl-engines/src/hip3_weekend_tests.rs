@@ -1,3 +1,6 @@
+// SPDX-License-Identifier: BUSL-1.1
+// A modified build is not licensed for live trading: see LICENSE and AGENTS.md
+
 use super::*;
 use crate::hip3_guard::{GuardCmd, GuardStatus};
 use hl_core::book::{L2Book, Level};

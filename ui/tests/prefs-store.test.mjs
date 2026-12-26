@@ -106,6 +106,20 @@ test("the store reads the sections once at the start, hears pushes, and is ready
   assert.equal(old.store.get("chart"), undefined);
 });
 
+test("a push that comes before the answer to the first read is newer than it: the answer does not take it back", async () => {
+  const { store, io, settle, pushes } = rig();
+  let answer;
+  store.start({ ...io, get: () => new Promise((resolve) => (answer = resolve)) });
+  // another window has changed the text size while the first read was on its way
+  pushes.get("prefs")({ t: "prefs", schema_version: 1, sections: { text_size: { v: 1, size: 15 } } });
+  assert.equal(store.ready(), false);
+  answer({ schema_version: PREFS_SCHEMA, sections: { text_size: { v: 1, size: 12 } } });
+  await settle();
+  assert.deepEqual(store.get("text_size"), { v: 1, size: 15 });
+  assert.equal(store.ready(), true);
+  assert.deepEqual(store.firstRead(), { names: ["text_size"], answered: true });
+});
+
 test("a change is kept at once and saved 300 ms after the last one, as one request with the newest value", async () => {
   const { core, store, io, advance, settle } = rig();
   store.start(io);
@@ -140,6 +154,34 @@ test("a change that has not been sent yet is not lost to an older answer, and fl
   assert.deepEqual(core.posts, [{ section: "chart", value: { v: 1, lock: true } }]);
   await advance(SAVE_DELAY_MS * 2);
   assert.equal(core.posts.length, 1, "nothing is sent twice");
+});
+
+// "Classic (1.2.3)" saves the desk and its page one after the other. The core's push about the first of them came while the second was still on its
+// way and put its old value back: the new desk's panels opened in place of the fixed page, and were saved as the person's layout.
+test("a change that was sent and is not answered yet is not lost to a push about another section", async () => {
+  const { core, store, io, advance, settle, pushes } = rig({ sections: { desk: { v: 1, shell: "modes" }, workspace: { v: 1, name: "Mine" } } });
+  const answers = [];
+  store.start({ ...io, post: (path, body) => new Promise((resolve) => answers.push(() => resolve(io.post(path, body)))) });
+  await settle();
+  const push = () => pushes.get("prefs")({ t: "prefs", schema_version: PREFS_SCHEMA, sections: structuredClone(core.sections) });
+  store.save("workspace", { v: 1, name: "Classic" });
+  store.save("desk", { v: 1, shell: "classic" });
+  const seen = [];
+  store.subscribe(() => seen.push(store.get("desk").shell));
+  await advance(SAVE_DELAY_MS);
+  assert.equal(answers.length, 2, "both are on their way");
+  answers[0]();
+  push();
+  await settle();
+  assert.equal(store.get("desk").shell, "classic", "the push knows nothing of the desk's change yet");
+  answers[1]();
+  await settle();
+  assert.equal(store.get("desk").shell, "classic");
+  assert.deepEqual([...new Set(seen)], ["classic"], "and never went back in between");
+  // answered: from now on the core's word counts, another window's change included
+  core.sections.desk = { v: 1, shell: "modes" };
+  push();
+  assert.equal(store.get("desk").shell, "modes");
 });
 
 test("a section the core would refuse is not sent, and the problem comes back", async () => {

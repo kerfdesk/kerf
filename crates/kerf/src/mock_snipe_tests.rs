@@ -1,3 +1,6 @@
+// SPDX-License-Identifier: BUSL-1.1
+// A modified build is not licensed for live trading: see LICENSE and AGENTS.md
+
 //! The Anti-Snipe actions of the rules in LIVE mode against the mock exchange over real sockets: a rule that fires `cancel_makers` and
 //! `pause_smart_maker` pulls the Smart Maker's quote and the person's plain limit order off the exchange, leaves the position and its
 //! exchange stop and take-profit exactly where they are, holds the engine for the time asked and lets it quote again by itself.
@@ -56,6 +59,10 @@ fn maker(size: f64) -> ChaseParams {
         split: false,
         zero_overfill: false,
         toxicity: None,
+        urgency: None,
+        join_best: false,
+        from_bot: false,
+        limit_px: None,
     }
 }
 
@@ -131,6 +138,7 @@ async fn the_actions_pull_the_quote_and_the_plain_order_leave_stops_and_position
             is_buy: true,
             px: 39.0,
             usd: 20.0,
+            reduce_only: false,
         })
         .await
         .expect("the plain limit order goes out");

@@ -1,3 +1,6 @@
+// SPDX-License-Identifier: BUSL-1.1
+// A modified build is not licensed for live trading: see LICENSE and AGENTS.md
+
 // The Tilt Guard block of Setup's Risk & Execution tab: the mode (Off, Soft, Hard), the limits that lock new entries
 // (the day's loss in dollars and in percent, a losing streak with its cooldown, a size limit after a loss with its window),
 // the hour the trading day starts, the day's figures as they stand, and a running lock with its countdown. The guard is the
@@ -21,6 +24,7 @@ import {
   draftOf,
   draftProblem,
   draftProblems,
+  hasLimits,
   hourInLocal,
   leftMs,
   lockedProblem,
@@ -29,6 +33,7 @@ import {
   runningLock,
   sameConfig,
   tiltSummary,
+  withPreset,
   type TiltDraft,
 } from "../tilt";
 import { useTilt, useTiltNow } from "../tiltStore";
@@ -37,7 +42,7 @@ import { AdvancedFold, Block, Details, Line, Note, Switch } from "./setup/shared
 import { ConfirmDialog, ErrorLine, NumberInput } from "./ui";
 
 /** One limit as a line: its switch (off is no limit), its name and a few words, and its value on the right. */
-function Limit(props: { label: string; hint: string; on: boolean; onOn: (on: boolean) => void; value: string; onValue: (value: string) => void; suffix: string; error?: string; title: string; id: string }) {
+function Limit(props: { label: string; hint: string; on: boolean; onOn: (on: boolean) => void; value: string; onValue: (value: string) => void; suffix: string; error?: string; title: string; id: string; text?: boolean }) {
   return (
     <div data-tilt-limit={props.id}>
       <Line
@@ -47,7 +52,7 @@ function Limit(props: { label: string; hint: string; on: boolean; onOn: (on: boo
         lead={<Switch checked={props.on} onChange={props.onOn} label={props.label} title={props.title} />}
         control="w-[140px]"
       >
-        <NumberInput value={props.value} onChange={props.onValue} suffix={props.suffix} invalid={props.on && !!props.error} dim={!props.on} title={`${props.label}: ${props.title}`} />
+        <NumberInput value={props.value} onChange={props.onValue} suffix={props.suffix} invalid={props.on && !!props.error} text={props.text} dim={!props.on} title={`${props.label}: ${props.title}`} />
       </Line>
     </div>
   );
@@ -82,7 +87,7 @@ export function TiltGuardSettings() {
   if (!tilt) {
     return (
       <Block id="tilt-guard" title="Tilt Guard" hint="Discipline limits: they lock new entries, never your exits.">
-        <Note>Waiting for the desk... If this stays, the engine is older than this page: it has no Tilt Guard.</Note>
+        <Note>Waiting for the desk… If this stays, the engine is older than this page: it has no Tilt Guard.</Note>
       </Block>
     );
   }
@@ -96,6 +101,7 @@ export function TiltGuardSettings() {
   const lock = runningLock(tilt, now);
   const locked = next ? lockedProblem(saved, lock, next, now) : null;
   const dirty = next === null || !sameConfig(next, saved);
+  const bare = draft.mode !== "off" && next !== null && !hasLimits(next);
   const shown = error || locked || (dirty ? (draftProblem(draft) ?? "") : "");
   const hour = Number(draft.hour);
   const local = Number.isInteger(hour) && hour >= 0 && hour <= 23 ? hourInLocal(hour, -new Date().getTimezoneOffset()) : null;
@@ -125,12 +131,11 @@ export function TiltGuardSettings() {
     <Block
       id="tilt-guard"
       title="Tilt Guard"
-      stripe={tilt.mode === "hard" ? "ask" : tilt.mode === "soft" ? "amber" : undefined}
       hint="Discipline limits: they lock new entries, never your exits."
       aside={
-        <span className={cx("num text-caption font-bold uppercase tracking-wider", tilt.mode === "hard" ? "text-ask" : tilt.mode === "soft" ? "text-amber" : "text-fg-dim")} data-tilt-mode={tilt.mode}>
-          {tilt.mode}
-          {tilt.paper ? " · paper" : ""}
+        <span className={cx("text-read font-medium", tilt.mode === "hard" ? "text-ask" : tilt.mode === "soft" ? "text-amber" : "text-fg-dim")} data-tilt-mode={tilt.mode}>
+          {{ off: "Off", soft: "Soft", hard: "Hard" }[tilt.mode]}
+          {tilt.paper ? " · Paper" : ""}
         </span>
       }
     >
@@ -157,7 +162,7 @@ export function TiltGuardSettings() {
           <div className={cx("rounded-ctl border px-3 py-2.5", lock.enforced ? "border-ask/60 bg-ask/10" : "border-amber/50 bg-amber/10")} role="status" data-tilt-lock={lock.kind}>
             <div className="flex items-baseline gap-2">
               <span className={cx("num text-value font-bold", lock.enforced ? "text-ask" : "text-amber")} data-tilt-countdown>
-                {lock.enforced ? "LOCKED" : "SOFT LOCK"} {clock(leftMs(lock.until_ms, now))}
+                {lock.enforced ? "Locked" : "Soft lock"} {clock(leftMs(lock.until_ms, now))}
               </span>
               <span className="min-w-0 truncate text-read text-fg" title={lock.reason}>
                 {lock.reason}
@@ -181,6 +186,14 @@ export function TiltGuardSettings() {
         )}
         {held && <Note>{held}</Note>}
 
+        {bare && (
+          <div className="flex items-center gap-3 rounded-ctl border border-amber/50 bg-amber/10 px-3 py-2" role="status" data-tilt-bare>
+            <Note className="min-w-0 flex-1 !text-amber">No limit is on: the guard is on and checks nothing.</Note>
+            <button type="button" className="btn btn-strong shrink-0 px-3" onClick={() => set(withPreset(draft))} data-tilt-preset title="Daily loss 2% of the account, a 30 min pause after 3 losses in a row, no larger size for 30 min after a loss. Nothing is saved until you press Save">
+              Use the usual limits
+            </button>
+          </div>
+        )}
         <div className="divide-y divide-line border-y border-line">
           <Limit
             id="usd"
@@ -232,6 +245,34 @@ export function TiltGuardSettings() {
             title="After a losing trade an entry larger than this many times its size is refused: smaller entries pass. It is a size limit, not a lock"
           />
           <Setting label="Size limit window" hint="After a losing trade" error={problems.windowMin ?? null} title="How long the size limit holds after a losing trade" value={draft.windowMin} onValue={(windowMin) => set({ windowMin })} suffix="min" inputTitle="Size limit window after a losing trade, minutes" dim={!draft.multOn} />
+          <Limit
+            id="trades"
+            label="Max Trades a Day"
+            hint="Locks new entries until the day ends"
+            on={draft.tradesOn}
+            onOn={(on) => set({ tradesOn: on, trades: draft.trades || LIMIT_STARTS.trades })}
+            value={draft.trades}
+            onValue={(trades) => set({ trades })}
+            suffix="trades"
+            error={problems.trades}
+            title="This many trades opened in a day lock new entries until it ends; the last one can be closed, not added to"
+          />
+          <Limit
+            id="close"
+            label="Closing Time"
+            hint={draft.closePositions ? "FLATTEN ALL, then no new entries" : "CANCEL ALL, then no new entries"}
+            on={draft.closeOn}
+            onOn={(on) => set({ closeOn: on, close: draft.close || LIMIT_STARTS.close })}
+            value={draft.close}
+            onValue={(close) => set({ close })}
+            suffix="UTC"
+            text
+            error={problems.close}
+            title="At this minute of the day (UTC) a hard guard closes the desk for the day; a soft one only says so"
+          />
+          <Line label="Close positions too" hint="Off: only working orders are canceled, stops stay" lead={<Switch checked={draft.closePositions} onChange={(closePositions) => set({ closePositions })} label="Close positions too" title="What the closing time does: FLATTEN ALL, or only CANCEL ALL" />}>
+            {null}
+          </Line>
         </div>
         <AdvancedFold id="tilt-day">
           <div className="border-y border-line">

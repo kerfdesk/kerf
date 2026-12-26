@@ -1,3 +1,6 @@
+// SPDX-License-Identifier: BUSL-1.1
+// A modified build is not licensed for live trading: see LICENSE and AGENTS.md
+
 // The connection, as the middle island opens with it: a green dot and the ping while all is well (250-400 ms is normal outside Asia and stays
 // neutral); amber with a word when the link is "High RTT" (from 600 ms), "Slow" (from 1000 ms) or the feed went silent, red with a word when
 // the stream is reconnecting or the local engine is gone. The sandbox has no exchange stream:
@@ -13,7 +16,8 @@ type Tone = "ok" | "warn" | "bad";
 const DOT: Record<Tone, string> = { ok: "bg-bid", warn: "pulse bg-amber", bad: "pulse bg-ask" };
 const TEXT: Record<Tone, string> = { ok: "text-fg-strong", warn: "text-amber", bad: "text-ask" };
 
-export function ConnectionStatus() {
+/** `quiet` (the Night header): a healthy link says nothing here (the status line at the bottom has its round trip); a slow, silent or lost one still does. */
+export function ConnectionStatus(props: { quiet?: boolean } = {}) {
   const hello = useStore((s) => s.hello);
   const state = useStore((s) => s.state);
   const link = useStore((s) => s.link);
@@ -30,12 +34,14 @@ export function ConnectionStatus() {
     return (
       <div className="flex shrink-0 items-center gap-2" data-ws data-ws-state="sandbox" data-sandbox-status title={SANDBOX_CHIP_TITLE}>
         <span className="h-2 w-2 shrink-0 rounded-full border border-fg-faint" aria-hidden="true" />
-        <span className="label fit-long-2 whitespace-nowrap">SANDBOX · SIMULATED FEED</span>
-        <span className="label fit-short-2 whitespace-nowrap">SANDBOX</span>
+        <span className="label fit-long-2 whitespace-nowrap">Sandbox · simulated feed</span>
+        <span className="label fit-short-2 whitespace-nowrap">Sandbox</span>
       </div>
     );
   }
   const ping = fmtMs(ws?.rtt_ms);
+  if (props.quiet && link === "open" && connected && !silent && level === "ok")
+    return null;
   let tone: Tone = "ok";
   let word = ping;
   let kind = "live";

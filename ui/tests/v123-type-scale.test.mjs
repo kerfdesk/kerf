@@ -15,24 +15,25 @@ const withStep = (value, run) => {
   }
 };
 
-test("with no page, or no step set, the base is 11: the roles are their own pixels", () => {
+test("with no page, or no step set, the base is 12: the roles are their own pixels", () => {
   assert.equal(typeStep(), 0);
   assert.deepEqual(Object.fromEntries(Object.keys(TYPE_PX).map((role) => [role, typePx(role)])), TYPE_PX);
   withStep("", () => assert.equal(typeStep(), 0));
   withStep(" nonsense", () => assert.equal(typeStep(), 0));
-  withStep("0px", () => assert.equal(typePx("read"), 11));
+  withStep("0px", () => assert.equal(typePx("read"), 12));
 });
 
-test("a step of 1px moves every role but the caption: 11 becomes 12, a title 14, a hero 21", () => {
+test("a step of 1px moves every role by 1: 12 becomes 13, a title 15, a hero 21; at step 3 (text 15) a caption is 15 like the text it labels", () => {
   withStep(" 1px", () => {
     assert.equal(typeStep(), 1);
-    assert.deepEqual([typePx("caption"), typePx("read"), typePx("value"), typePx("title"), typePx("heroSm"), typePx("hero")], [10, 12, 13, 14, 16, 21]);
+    assert.deepEqual([typePx("caption"), typePx("read"), typePx("value"), typePx("title"), typePx("heroSm"), typePx("hero")], [13, 13, 14, 15, 17, 21]);
   });
+  withStep(" 3px", () => assert.equal(typePx("caption"), 15));
 });
 
-test("the charts' canvas fonts: the label size, the two small tags, in the numbers font", () => {
-  assert.equal(CHART_PX.label, TYPE_PX.caption, "a chart label is caption size and does not follow the step");
-  assert.equal(chartFont(CHART_PX.label), '10px "JetBrains Mono", "Cascadia Mono", Consolas, ui-monospace, monospace');
+test("the charts' canvas fonts: the label size, the two small tags, in the font of the desk", () => {
+  assert.equal(CHART_PX.label, 10, "a chart label has a size of its own and does not follow the step");
+  assert.equal(chartFont(CHART_PX.label), '10px Inter, "Segoe UI", system-ui, sans-serif');
   assert.equal(chartFont(CHART_PX.tag, "sans-serif"), "9px sans-serif");
   assert.equal(chartFont(CHART_PX.place).split(" ")[0], "8.5px");
 });

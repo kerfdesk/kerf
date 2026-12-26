@@ -1,3 +1,6 @@
+// SPDX-License-Identifier: BUSL-1.1
+// A modified build is not licensed for live trading: see LICENSE and AGENTS.md
+
 // What the footprint adds to the candles on show: the stacked imbalances of each (from its rows) and
 // the swing of its delta (from the recorded trades of the newest candles, read when the chart is
 // zoomed in enough to write the numbers or the table wants them). Where the trades were not read, or

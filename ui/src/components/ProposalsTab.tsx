@@ -1,3 +1,6 @@
+// SPDX-License-Identifier: BUSL-1.1
+// A modified build is not licensed for live trading: see LICENSE and AGENTS.md
+
 // The PROPOSALS tab of the bottom panel (v1.2.3): what AI agents proposed. The ones that wait are on top with the same Confirm and Reject as the
 // notice; below them what became of the ones that were decided (time, agent, market, side, size, method, outcome, how long it took, what it
 // became or why it was refused), with a filter by agent and by outcome. The words and the rules are src/proposals.ts.
@@ -118,7 +121,7 @@ function Became(props: { p: Proposal; became: string }) {
   const { p, became } = props;
   const target = p.status === "executed" && (p.execution?.task_id != null || p.execution?.cloid);
   return target ? (
-    <button type="button" className="rounded-ctl text-left text-fg underline decoration-line-strong underline-offset-2 hover:text-fg-strong" data-proposal-show title="Show it" onClick={() => showWhatItBecame(p)}>
+    <button type="button" className="link-btn" data-proposal-show title="Show it" onClick={() => showWhatItBecame(p)}>
       {became}
     </button>
   ) : (
@@ -181,7 +184,7 @@ function HistoryRow(props: { p: Proposal }) {
       <td className="td num text-fg-dim">{decisionTime(p)}</td>
       <td className="td proposal-became-cell max-w-[280px] truncate font-sans text-fg-dim" title={became}>
         {target ? (
-          <button type="button" className="rounded-ctl text-fg underline decoration-line-strong underline-offset-2 hover:text-fg-strong" data-proposal-show title="Show it" onClick={() => showWhatItBecame(p)}>
+          <button type="button" className="link-btn" data-proposal-show title="Show it" onClick={() => showWhatItBecame(p)}>
             {became}
           </button>
         ) : (

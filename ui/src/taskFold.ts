@@ -1,3 +1,6 @@
+// SPDX-License-Identifier: BUSL-1.1
+// A modified build is not licensed for live trading: see LICENSE and AGENTS.md
+
 // The list of task cards beside the chart. A working task always stands as its card. Of the finished ones only the newest stands as a
 // card, and only while nothing works; every other one is behind ONE line ("+N earlier finished tasks", or "N finished tasks" beside a
 // working task) with Show and Dismiss all. Before v1.2.0 every finished task stayed as a card of its own until it was dismissed (the
@@ -13,6 +16,8 @@ export interface TaskItem<T> {
   ids: number[];
   /** whether Dismiss takes it: a finished iceberg has no Dismiss (the desk drops the oldest by itself) */
   dismissable: boolean;
+  /** it ended as it should: on the new desk its card leaves by itself (`DONE_CARD_MS`); one that failed or was stopped stays until the person has seen it */
+  well?: boolean;
   node: T;
 }
 
@@ -31,15 +36,19 @@ export interface TaskPlan<T> {
 
 const newest = (item: TaskItem<unknown>): number => Math.max(...item.ids, 0);
 
-/** What the list shows: `showAll` is the person's own choice (the fold's Show), off by default. */
-export function planTasks<T>(items: readonly TaskItem<T>[], showAll: boolean): TaskPlan<T> {
+/** How long the card of a task that ended well stands in the ticket of the new desk: a minute, then it is behind the fold's line. */
+export const DONE_CARD_MS = 60_000;
+
+/** What the list shows: `showAll` is the person's own choice (the fold's Show), off by default; `now`: the new desk's clock, by which a card that is done leaves. */
+export function planTasks<T>(items: readonly TaskItem<T>[], showAll: boolean, now?: number): TaskPlan<T> {
   const working = items.filter((item) => item.done === null);
   const finished = items
     .filter((item) => item.done !== null)
     // newest first; two that finished in the same millisecond: the later engine id first
     .sort((a, b) => (b.done as number) - (a.done as number) || newest(b) - newest(a));
   // beside a working task every finished one is behind the line; with nothing working the newest finished one is a card
-  const byDefault = working.length > 0 ? 0 : 1;
+  const gone = now !== undefined && finished.length > 0 && finished[0].well === true && now - (finished[0].done as number) >= DONE_CARD_MS;
+  const byDefault = working.length > 0 || gone ? 0 : 1;
   const shown = showAll ? finished : finished.slice(0, byDefault);
   return { working, shown, folded: finished.slice(shown.length), finished, fold: finished.length > byDefault };
 }

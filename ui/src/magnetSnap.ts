@@ -1,3 +1,6 @@
+// SPDX-License-Identifier: BUSL-1.1
+// A modified build is not licensed for live trading: see LICENSE and AGENTS.md
+
 // The wick magnet of the drawing tools: while it is on, the points of a new drawing snap to the open, high, low or close
 // of the candle they are on (the nearest of the four). `M` switches it on and off; holding Ctrl while drawing turns it the
 // other way for that click (a magnet that is on is off while Ctrl is down, and the other way round). No DOM and no React

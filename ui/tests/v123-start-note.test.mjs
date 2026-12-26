@@ -1,6 +1,6 @@
 // v1.2.3, the start no longer waits for every HIP-3 dex: the main dex and BTC show at once and the dexes join the list as they arrive. The core says what is missing
 // (`hello.dexs_missing`, `hello.markets_note`: "Still reading the xyz dex", "The xyz dex did not answer, its markets are missing: asking again") and the market list shows it: the
-// sentence where it shows "Loading markets..." and over its rows, one line per missing dex in the HIP-3 class ("xyz: not loaded yet, retrying"), gone when the list is whole.
+// sentence where it shows "Loading markets…" and over its rows, one line per missing dex in the HIP-3 class ("xyz: not loaded yet, retrying"), gone when the list is whole.
 // Every browser test fails on any pageerror or console.error. Needs Chrome, Chromium or Edge (CHROME_PATH names another one); skipped without one.
 import assert from "node:assert/strict";
 import { after, before, describe, test } from "node:test";
@@ -88,7 +88,7 @@ test("a list that is not whole says what is missing: the core's sentence over th
   assert.deepEqual(errors(), []);
 });
 
-test("while the list is still empty the note stands where it says Loading markets...", { skip, timeout: 120_000 }, async () => {
+test("while the list is still empty the note stands where it says Loading markets…", { skip, timeout: 120_000 }, async () => {
   await desk.open({ width: 1600, height: 900, labs: false });
   await desk.page.evaluate(() => {
     const box = window.__KERF_SANDBOX__;
@@ -99,7 +99,7 @@ test("while the list is still empty the note stands where it says Loading market
   });
   await desk.page.waitFor(() => document.querySelector('[data-empty-state="markets"]') !== null, { what: "the empty list" });
   const empty = await desk.page.evaluate(() => ({ title: document.querySelector('[data-empty-state="markets"] .empty-title')?.textContent, hint: document.querySelector('[data-empty-state="markets"] .empty-hint')?.innerText.replace(/\s+/g, " ").trim(), note: document.querySelector("[data-markets-note]")?.textContent }));
-  assert.equal(empty.title, "Loading markets...");
+  assert.equal(empty.title, "Loading markets…");
   assert.equal(empty.hint, "They appear here as soon as Hyperliquid answers. Still reading the xyz dex.");
   assert.equal(empty.note, "Still reading the xyz dex.");
   assert.deepEqual(errors(), []);

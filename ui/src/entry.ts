@@ -1,13 +1,17 @@
+// SPDX-License-Identifier: BUSL-1.1
+// A modified build is not licensed for live trading: see LICENSE and AGENTS.md
+
 // Breakout entry: what the form's fields may hold, the request it sends, how a standing entry
 // reads and its line on the candle chart. No DOM and no React in here, so it is tested on its own
 // (tests/entry.test.mjs).
 
 import { placementOfEntry } from "./placement.ts";
-import { fmtSizeUsd, pxDecimals } from "./format.ts";
+import { fmtSizeUsd, pxDecimals, pxText } from "./format.ts";
 import { MIN_ORDER_USD } from "./order.ts";
 import { DEFAULT_PROTECT, protectConfig } from "./protect.ts";
 import type { ChartLevel } from "./chart";
 import type { StopDraft } from "./components/stops";
+import { withoutStopPrice } from "./stopDraft.ts";
 import type { ProtectDraft } from "./protect.ts";
 import type { EntrySnapshot, EntryState, EntryTrigger, ExchangeStopConfig, ProtectConfig } from "./types";
 
@@ -52,6 +56,8 @@ export interface EntryForm {
   /** minutes until a waiting entry is dropped; empty = it waits until canceled */
   expiry: string;
   stopDraft: StopDraft;
+  /** the market the stop was set on: its price is not another market's */
+  stopFor?: string;
   /** Auto-BE / trailing on the position once its exchange stop is armed */
   protectOn: boolean;
   protect: ProtectDraft;
@@ -112,6 +118,11 @@ function optional(text: string, min: number, max = Infinity): number | null {
 /** The form's level for `coin`: empty when it was typed for another market. */
 export function levelOf(form: Pick<EntryForm, "level" | "levelFor">, coin: string): string {
   return form.levelFor === coin ? form.level : "";
+}
+
+/** The stop's fields on `coin`: a price typed for another market is not shown and not sent, a distance in percent holds for any. */
+export function stopDraftOf(form: Pick<EntryForm, "stopDraft" | "stopFor">, coin: string): StopDraft {
+  return form.stopFor === coin ? form.stopDraft : withoutStopPrice(form.stopDraft);
 }
 
 export interface EntryContext {
@@ -254,22 +265,22 @@ export function entryHint(entry: Pick<EntrySnapshot, "state" | "held" | "refusal
 /** "IOC capped at 10.070 (20 bps)" / "limit at 10.070 (20 bps), rests 60s". */
 export function orderText(entry: Pick<EntrySnapshot, "style" | "limit_px" | "cap_bps" | "rest_ms"> & { trigger_mode?: EntryTrigger }): string {
   const cap = `${entry.cap_bps} bps`;
-  if (entry.trigger_mode === "exchange") return `market trigger on Hyperliquid, capped at ${entry.limit_px} (${cap})`;
-  return entry.style === "ioc" ? `IOC capped at ${entry.limit_px} (${cap})` : `limit at ${entry.limit_px} (${cap}), rests ${Math.round(entry.rest_ms / 1000)}s`;
+  if (entry.trigger_mode === "exchange") return `market trigger on Hyperliquid, capped at ${pxText(entry.limit_px)} (${cap})`;
+  return entry.style === "ioc" ? `IOC capped at ${pxText(entry.limit_px)} (${cap})` : `limit at ${pxText(entry.limit_px)} (${cap}), rests ${Math.round(entry.rest_ms / 1000)}s`;
 }
 
 /** "BUY 19.9 when the mark price crosses up 10.05 · IOC capped at 10.070 (20 bps)". */
 export function entrySummary(entry: Pick<EntrySnapshot, "is_buy" | "total_sz" | "trigger" | "cross" | "level" | "style" | "limit_px" | "cap_bps" | "rest_ms"> & { trigger_mode?: EntryTrigger }): string {
-  return `${entry.is_buy ? "BUY" : "SELL"} ${entry.total_sz} when the ${entry.trigger} crosses ${entry.cross} ${entry.level} · ${orderText(entry)}`;
+  return `${entry.is_buy ? "BUY" : "SELL"} ${entry.total_sz} when the ${entry.trigger} crosses ${entry.cross} ${pxText(entry.level)} · ${orderText(entry)}`;
 }
 
 /** The toast of an entry that was armed. */
 export function entryArmedText(answer: { id: number; level: string; limit_px: string; size: string; notional_usd: number; trigger: string; cross: Cross; is_buy: boolean; trigger_mode?: EntryTrigger }, name: string, style: EntryStyle): string {
   if (answer.trigger_mode === "exchange") {
-    return `Breakout entry #${answer.id} armed on Hyperliquid · ${answer.is_buy ? "BUY" : "SELL"} ${answer.size} ${name} (${fmtSizeUsd(answer.notional_usd)}) when the ${answer.trigger} crosses ${answer.cross} ${answer.level} · market capped at ${answer.limit_px} · it fires with this desk closed, its exchange stop is attached only while KERF runs`;
+    return `Breakout entry #${answer.id} armed on Hyperliquid · ${answer.is_buy ? "BUY" : "SELL"} ${answer.size} ${name} (${fmtSizeUsd(answer.notional_usd)}) when the ${answer.trigger} crosses ${answer.cross} ${pxText(answer.level)} · market capped at ${pxText(answer.limit_px)} · it fires with this desk closed, its exchange stop is attached only while KERF runs`;
   }
-  const order = style === "ioc" ? `IOC capped at ${answer.limit_px}` : `limit at ${answer.limit_px}`;
-  return `Breakout entry #${answer.id} armed · ${answer.is_buy ? "BUY" : "SELL"} ${answer.size} ${name} (${fmtSizeUsd(answer.notional_usd)}) when the ${answer.trigger} crosses ${answer.cross} ${answer.level} · ${order} · nothing rests on the exchange until then`;
+  const order = style === "ioc" ? `IOC capped at ${pxText(answer.limit_px)}` : `limit at ${pxText(answer.limit_px)}`;
+  return `Breakout entry #${answer.id} armed · ${answer.is_buy ? "BUY" : "SELL"} ${answer.size} ${name} (${fmtSizeUsd(answer.notional_usd)}) when the ${answer.trigger} crosses ${answer.cross} ${pxText(answer.level)} · ${order} · nothing rests on the exchange until then`;
 }
 
 /**
@@ -288,7 +299,7 @@ export function entryLevels(coin: string, entries: readonly EntrySnapshot[] | un
     const arrow = entry.cross === "up" ? "▲" : "▼";
     const kind = isNatural(entry.is_buy, entry.cross) ? "BREAKOUT" : "FADE";
     const where = entry.state === "armed" ? (entry.on_exchange ? "ARMED ON HL · " : "ARMING · ") : "";
-    const level: ChartLevel = { px, label: `${side} ${arrow} ${kind} · ${where}cap ${entry.limit_px}`, tone: "breakout", placement: placementOfEntry(entry).placement };
+    const level: ChartLevel = { px, label: `${side} ${arrow} ${kind} · ${where}cap ${pxText(entry.limit_px)}`, tone: "breakout", placement: placementOfEntry(entry).placement };
     if (!entry.restored && entry.state === "waiting" && !isExchangeEntry(entry)) level.move = { kind: "entry", oid: entry.id, long: entry.cross === "up" };
     levels.push(level);
   }

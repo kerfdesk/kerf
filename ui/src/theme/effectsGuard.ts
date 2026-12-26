@@ -1,3 +1,6 @@
+// SPDX-License-Identifier: BUSL-1.1
+// A modified build is not licensed for live trading: see LICENSE and AGENTS.md
+
 // The frame-rate guard of the theme's panel effects (`[panels] opacity`, `[background] blur_px`).
 //
 // A translucent panel with a blur behind it makes the browser blur what lies under the panel again on every frame the panel repaints, and a panel that

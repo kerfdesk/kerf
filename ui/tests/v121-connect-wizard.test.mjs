@@ -1,4 +1,4 @@
-// v1.2.1, the Connect Wallet wizard and the page the desk opens in the system browser, in headless Chrome on the desk's simulated core.
+// v1.2.1, the Connect wallet wizard and the page the desk opens in the system browser, in headless Chrome on the desk's simulated core.
 //
 // The core's answers for the onboarding routes are replaced in the page by a fake that records every call (the simulated core has no
 // connect-link, no check, and its account route approves everything at once), and `window.ethereum` is a fake wallet that answers
@@ -16,7 +16,7 @@ import assert from "node:assert/strict";
 import { mkdirSync } from "node:fs";
 import path from "node:path";
 import { after, before, test } from "node:test";
-import { skip, startDesk } from "./desk-page.mjs";
+import { skip, sleep, startDesk } from "./desk-page.mjs";
 
 const MAIN = "0x8c967e73e7b15087c42a10d344cff4c96d877f1d";
 const AGENT = "0xa9a9a9a9a9a9a9a9a9a9a9a9a9a9a9a9a9a9a9a9";
@@ -232,15 +232,18 @@ test("the CONNECT WALLET chip opens the wizard on step 1, not Setup; Try Paper M
   assert.deepEqual(await dots(), [["mode", "current"], ["address", "todo"], ["approve", "todo"]], "the header says where you are");
   assert.match(await words("[data-wizard-heading]"), /^Choose how to start/i);
   const paper = await words("[data-wizard-choice=paper]");
-  assert.match(paper, /Try Paper Mode Now/i);
-  assert.match(paper, /real market data/i);
-  assert.match(paper, /No wallet needed/i);
-  assert.match(paper, /Nothing is sent to the exchange\./i, "one line that says nothing is sent");
+  assert.match(paper, /Try Paper now/i);
+  assert.match(paper, /live Hyperliquid book/i);
+  assert.match(paper, /No wallet/i);
+  assert.match(await words("[data-wizard-heading]"), /Nothing reaches the exchange until you go live\./i, "one line that says nothing is sent");
+  assert.match(await words("[data-wizard-choice=watch]"), /Watch an address.*nothing signed or sent/i, "the third way in: read only");
   const wallet = await words("[data-wizard-choice=wallet]");
-  assert.match(wallet, /Connect Hyperliquid Wallet/i);
-  assert.match(wallet, /Your private key never leaves your wallet\./);
+  assert.match(wallet, /Connect a Hyperliquid wallet/i);
+  assert.match(wallet, /The private key never leaves the wallet\./);
   // the step takes the focus on its next frame: wait for it instead of asking in the same frame
-  await desk.page.waitFor(() => document.querySelector("[data-wizard-choice=paper]") === document.activeElement, { what: "the focus on the first card" });
+  // owner 20.12: the wallet leads (first, lime frame, focused: Enter takes it), then Watch, then PAPER last
+  assert.deepEqual(await desk.page.evaluate(() => [...document.querySelectorAll("[data-wizard-choice]")].map((e) => e.dataset.wizardChoice)), ["wallet", "watch", "paper"]);
+  await desk.page.waitFor(() => document.querySelector("[data-wizard-choice=wallet]") === document.activeElement, { what: "the focus on the wallet card" });
   assert.equal(await desk.page.evaluate(() => document.querySelector("[role=dialog]").getAttribute("aria-modal")), "true");
   // Paper: the wizard closes, the desk is in PAPER and works, nothing was sent anywhere
   await desk.clearRequests();
@@ -293,14 +296,18 @@ test("step 2 validates as you type, says exactly what is wrong, looks the addres
   await visit({ query: "&real=1", setup: EMPTY_DESK });
   await toAddress();
   assert.deepEqual(await dots(), [["mode", "done"], ["address", "current"], ["approve", "todo"]]);
-  assert.match(await words("[data-wizard-heading]"), /^Paste your public wallet address/i);
+  assert.match(await words("[data-wizard-heading]"), /^Connect your wallet/i);
   assert.match(await words("[data-wizard-key-caption]"), /^Your private key never leaves your wallet\.$/);
-  await desk.page.waitFor(() => document.querySelector("[data-wizard-address]") === document.activeElement, { what: "the focus in the field" });
+  // the wallet leads (v1.3.0): its button has the focus, the field is the second way in, and Continue comes with the first key typed
+  await desk.page.waitFor(() => document.querySelector("[data-wizard-open-browser]") === document.activeElement, { what: "the focus on the wallet's button" });
+  assert.deepEqual(await desk.page.evaluate(() => [document.querySelector("[data-wizard-continue]"), document.querySelector("[data-wizard-why]")]), [null, null]);
+  // the optional link of a person who has no account yet: what the code gives, and who gains by it
+  assert.match(await desk.text("[data-wizard-new-account]"), /^No Hyperliquid account yet\? Open one with the code KERF.*\(optional\): 4% off .*first \$25M.*pays KERF a part of its fees/);
+  assert.equal(await desk.page.evaluate(() => document.querySelector("[data-wizard-new-account] [data-external-link]").dataset.externalLink), "https://app.hyperliquid.xyz/join/KERF");
+  if (process.env.KERF_SHOTS) await desk.page.screenshot(path.join(process.env.KERF_SHOTS, "wizard-address.png"));
   const continueOff = () => desk.page.evaluate(() => document.querySelector("[data-wizard-continue]").disabled);
-  // nothing typed: a hint and a reason for the off button
-  assert.deepEqual(await lineOf(), { state: "empty", text: "Your public address: 0x followed by 40 letters and digits (0-9, a-f)." });
-  assert.equal(await continueOff(), true);
-  assert.equal(await words("[data-wizard-why]"), "Enter your address to continue.");
+  // nothing typed: what the field is for
+  assert.deepEqual(await lineOf(), { state: "empty", text: "For a sub-account, or a wallet that is not in this computer's browser." });
   // what is wrong, as typed
   const wrong = [
     ["8c967e73e7b15087c42a10d344cff4c96d877f1d", "bad", "Missing 0x: an address starts with 0x."],
@@ -383,18 +390,18 @@ async function toApprove(options = {}) {
 
 test("step 3 hands the link to the system browser once, copies it on request, and says plainly what is waited for", { skip }, async () => {
   await toApprove();
-  assert.match(await words("[data-wizard-heading]"), /^Approve the trading agent/i);
+  assert.match(await words("[data-wizard-heading]"), /^Approve a trade-only key/i);
   assert.match(await words("[data-wizard-heading]"), /not in this window/i, "the desk's window has no wallet extension: it says so");
   // the two signatures, each with its one line of why, honestly counted
   assert.deepEqual(await signatures(), [["approveAgent", "waiting"], ["approveBuilderFee", "waiting"]]);
   assert.deepEqual(await desk.page.evaluate(() => [...document.querySelectorAll("[data-wizard-signature]")].map((el) => el.querySelector("[data-wizard-signature-count]").textContent.trim())), ["1 of 2", "2 of 2"]);
   assert.deepEqual(await desk.page.evaluate(() => [...document.querySelectorAll("[data-wizard-signature-reason]")].map((el) => el.textContent.trim())), [
     "Lets KERF place and cancel orders for you. It can never withdraw.",
-    "Allows KERF's builder fee, at most 0.5 bps. Without it Hyperliquid rejects orders.",
+    "At most 0.5 bps, and only on Passive TWAP and orders a bot asks KERF to fill. Your own orders: $0.",
   ]);
   // nothing is waited for before the page was opened
   assert.deepEqual(await progress(), { phase: "idle", text: "Two signatures to approve" });
-  assert.match(await words("[data-wizard-mode-hint]"), /switch between PAPER and LIVE with the switch in the top bar\. LIVE always asks you to confirm first\./);
+  assert.match(await words("[data-wizard-mode-hint]"), /switch between Paper and Live with the switch in the top bar\. Live always asks you to confirm first\./);
   assert.match(await words("[data-wizard-open-browser]"), /Open in Chrome \/ Default Browser/i);
   assert.equal(await desk.exists("[data-wizard-connect]"), false, "no wallet in this window: no button that signs here");
 
@@ -402,10 +409,10 @@ test("step 3 hands the link to the system browser once, copies it on request, an
   await click("[data-wizard-open-browser]");
   await waitWords("[data-wizard-link-note]", "Continue in your browser. The link works once, for 10 minutes.");
   assert.deepEqual((await calls("/api/onboarding/connect-link")).map((c) => c.body), [{ open: true }], "one request, asking the core to open it");
-  assert.deepEqual(await progress(), { phase: "waiting", text: "Waiting for your wallet..." });
+  assert.deepEqual(await progress(), { phase: "waiting", text: "Waiting for your wallet…" });
   assert.deepEqual(await signatures(), [["approveAgent", "sign"], ["approveBuilderFee", "waiting"]], "the first signature is the one asked for");
 
-  // Copy Link: the core opens nothing and the link is on the clipboard
+  // Copy link: the core opens nothing and the link is on the clipboard
   await click("[data-wizard-copy-link]");
   await waitWords("[data-wizard-link-note]", "Link copied.");
   assert.deepEqual((await calls("/api/onboarding/connect-link")).map((c) => c.body), [{ open: true }, { open: false }]);
@@ -443,7 +450,7 @@ test("the wizard follows the desk's own pushes: Waiting -> 1 of 2 Agent approved
   // the agent key is made on this machine while the page runs: the address shows, nothing is approved
   await tell({ agent: AGENT, agent_approved: false });
   await waitWords("[data-wizard-agent]", "0xa9a9...a9a9");
-  assert.deepEqual(await progress(), { phase: "waiting", text: "Waiting for your wallet..." });
+  assert.deepEqual(await progress(), { phase: "waiting", text: "Waiting for your wallet…" });
   // the first signature is in
   await tell({ agent_approved: true });
   await waitWords("[data-wizard-progress]", "1 of 2 Agent approved");
@@ -465,7 +472,7 @@ test("the wizard follows the desk's own pushes: Waiting -> 1 of 2 Agent approved
   await click("[data-wizard-done]");
   await waitClosed();
   assert.equal(await desk.exists("[data-setup]"), false, "the desk is in front, not Setup");
-  assert.equal(await desk.page.evaluate(() => window.__KERF_SANDBOX__.desk().hello().exec_mode), "paper", "the desk stays in PAPER");
+  assert.equal(await desk.page.evaluate(() => window.__KERF_SANDBOX__.desk().hello().exec_mode), "paper", "the desk stays in Paper");
   assert.deepEqual(errors(), []);
 });
 
@@ -545,11 +552,11 @@ test("approvals that were all in before the wizard came to step 3 are Connected,
   assert.match(await words("[data-wizard-summary]"), /Account\s+0x8c96\.\.\.7f1d/);
   assert.match(await words("[data-wizard-summary]"), /Trading agent\s+0xa9a9\.\.\.a9a9/);
   assert.match(await words("[data-wizard-summary]"), /It can never withdraw\./);
-  assert.match(await words("[data-wizard-mode-hint]"), /switch between PAPER and LIVE with the switch in the top bar/);
-  assert.match(await words("[data-wizard-heading]"), /The desk is in PAPER/);
+  assert.match(await words("[data-wizard-mode-hint]"), /switch between Paper and Live with the switch in the top bar/);
+  assert.match(await words("[data-wizard-heading]"), /The desk is in Paper/);
   // what Go LIVE does is said beside it, in plain words, and that the trading key cannot withdraw
   assert.match(await words("[data-wizard-go-live]"), /^go live$/i);
-  assert.equal(await words("[data-wizard-go-live-hint]"), "Go LIVE opens a last check: your account and limits, two ticks and the word LIVE. Nothing is sent before you confirm there. The trading key can place and cancel orders, never withdraw.");
+  assert.equal(await words("[data-wizard-go-live-hint]"), "Go live opens a last check: your account and limits, two ticks and the word LIVE. Nothing is sent before you confirm there. The trading key can place and cancel orders, never withdraw.");
   await click("[data-wizard-copy=agent]");
   assert.deepEqual(await desk.page.evaluate(() => window.__COPIED__), [AGENT]);
   await click("[data-wizard-change]");
@@ -592,7 +599,7 @@ test("Go LIVE on the Connected step goes on to the wizard's last step when the m
   assert.equal(await desk.exists("[data-setup]"), false, "it is a step of the wizard: Setup is not opened");
   assert.equal(await desk.page.evaluate(() => document.querySelector("[data-unlock-confirm]").disabled), true, "the button is off until both ticks and the word are there");
   assert.equal((await desk.requests("/api/session")).length + (await desk.requests("/api/live/unlock")).length, 0, "nothing was sent: the step only asks");
-  assert.equal(await desk.page.evaluate(() => window.__KERF_SANDBOX__.desk().hello().exec_mode), "paper", "still PAPER");
+  assert.equal(await desk.page.evaluate(() => window.__KERF_SANDBOX__.desk().hello().exec_mode), "paper", "still Paper");
   // the lock is open: the top bar's question
   await toConnected({ allow_mainnet_live: true });
   await desk.clearRequests();
@@ -609,7 +616,7 @@ test("a desk that is LIVE already has no Go LIVE on Connected; it asks nothing m
   await toConnected({ exec_mode: "live", mode: "live" });
   assert.equal(await desk.exists("[data-wizard-go-live]"), false);
   assert.equal(await desk.exists("[data-wizard-go-live-hint]"), false);
-  assert.match(await words("[data-wizard-heading]"), /The desk is LIVE\./);
+  assert.match(await words("[data-wizard-heading]"), /The desk is Live\./);
   assert.deepEqual(errors(), []);
 });
 
@@ -661,6 +668,12 @@ async function openPage({ wallet = true, setup = EMPTY_DESK, width = 1280, heigh
 }
 const pageProgress = () => desk.page.evaluate(() => document.querySelector("[data-wizard-progress]")?.innerText.replace(/\s+/g, " ").trim());
 
+/** The first press of the page: the wallet gives its account, and Hyperliquid's word on it is there. */
+async function takeAccount() {
+  await click("[data-pick-connect]");
+  await desk.page.waitFor(() => document.querySelector("[data-wallet-pick]")?.dataset.walletPick === "ok", { what: "the wallet's account with what is on it" });
+}
+
 test("the wallet page: the KERF mark, the network, one button, the two signatures; it asks exactly two signatures in order and ends with the last words", { skip }, async () => {
   await openPage();
   assert.equal(await desk.page.evaluate(() => document.title), "Connect wallet | KERF");
@@ -668,15 +681,20 @@ test("the wallet page: the KERF mark, the network, one button, the two signature
   assert.match(await words("[data-connect-wallet]"), /KERF/);
   assert.equal(await desk.page.evaluate(() => document.querySelectorAll("[data-connect-wallet] svg").length > 0 && /mainnet/i.test(document.querySelector("[data-connect-wallet]").innerText)), true, "the mark and the network");
   assert.equal(await desk.page.evaluate(() => [...document.querySelectorAll("button")].filter((b) => b.classList.contains("btn-lime")).length), 1, "the one button of the screen");
-  assert.match(await words("[data-connect-wallet] .btn-lime"), /^Connect wallet & approve$/i);
+  assert.match(await words("[data-connect-wallet] .btn-lime"), /^Connect wallet$/i);
   assert.deepEqual(await signatures(), [["approveAgent", "waiting"], ["approveBuilderFee", "waiting"]]);
   assert.deepEqual(await desk.page.evaluate(() => [...document.querySelectorAll("[data-wizard-signature-reason]")].map((el) => el.textContent.trim())), [
     "Lets KERF place and cancel orders for you. It can never withdraw.",
-    "Allows KERF's builder fee, at most 0.5 bps. Without it Hyperliquid rejects orders.",
+    "At most 0.5 bps, and only on Passive TWAP and orders a bot asks KERF to fill. Your own orders: $0.",
   ]);
   assert.equal(await pageProgress(), "Two signatures to approve");
 
-  // pressed: the wallet is asked for the first signature
+  // pressed: the wallet gives its account, which stands on the page before anything is saved or signed
+  await takeAccount();
+  assert.deepEqual([await calls("/api/onboarding/account"), (await walletCalls()).includes("eth_signTypedData_v4")], [[], false]);
+  assert.equal(await desk.page.evaluate(() => [...document.querySelectorAll("button")].filter((b) => b.classList.contains("btn-lime")).length), 1, "still one lime button");
+  assert.match(await words("[data-connect-wallet] .btn-lime"), /^Approve with this account$/i);
+  // pressed again: the wallet is asked for the first signature
   await desk.page.evaluate(() => {
     window.__WALLET__.hold = true;
   });
@@ -684,7 +702,7 @@ test("the wallet page: the KERF mark, the network, one button, the two signature
   await desk.page.waitFor(() => typeof window.__WALLET__.release === "function", { what: "the wallet asked for the first signature" });
   assert.deepEqual(await signatures(), [["approveAgent", "sign"], ["approveBuilderFee", "waiting"]]);
   assert.equal(await desk.page.evaluate(() => document.querySelector("[data-wizard-signature=approveAgent] [data-wizard-signature-state]").textContent.trim()), "Sign in your wallet");
-  assert.equal(await pageProgress(), "Waiting for your wallet...");
+  assert.equal(await pageProgress(), "Waiting for your wallet…");
   // the first is signed: "1 of 2", and the wallet is asked for the second
   await desk.page.evaluate(() => {
     window.__WALLET__.hold = true;
@@ -709,6 +727,7 @@ test("the wallet page: the KERF mark, the network, one button, the two signature
 
 test("a wallet that rejects the first signature leaves a plain message and a Retry that goes on from there", { skip }, async () => {
   await openPage();
+  await takeAccount();
   await desk.page.evaluate(() => {
     window.__WALLET__.reject = true;
   });
@@ -725,6 +744,8 @@ test("a wallet that rejects the first signature leaves a plain message and a Ret
   await desk.page.evaluate(() => {
     window.__WALLET__.reject = false;
   });
+  // a person's second press: a button that has just sent holds for 0.4 s (one press, one order)
+  await sleep(450);
   await click("[data-connect-wallet] .btn-lime");
   await desk.page.waitFor(() => document.querySelector("[data-connect-done]") !== null, { what: "the end of the flow", timeout: 30_000 });
   assert.equal((await walletCalls()).filter((m) => m === "eth_signTypedData_v4").length, 3, "the refused one and the two that were signed");
@@ -902,6 +923,9 @@ for (const [width, height] of SIZES) {
     await openPage({ width, height });
     await desk.probe(`${at} · the wallet page`);
     await shot(`page-1-ready-${at}`);
+    await takeAccount();
+    await desk.probe(`${at} · the wallet page with the account`);
+    await shot(`page-1b-account-${at}`);
     await desk.page.evaluate(() => {
       window.__WALLET__.reject = true;
     });
@@ -912,6 +936,8 @@ for (const [width, height] of SIZES) {
     await desk.page.evaluate(() => {
       window.__WALLET__.reject = false;
     });
+    // a person's second press: a button that has just sent holds for 0.4 s (one press, one order)
+    await sleep(450);
     await click("[data-connect-wallet] .btn-lime");
     await desk.page.waitFor(() => document.querySelector("[data-connect-done]") !== null, { what: "the end of the flow", timeout: 30_000 });
     await desk.probe(`${at} · the finished wallet page`);

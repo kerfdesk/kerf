@@ -263,10 +263,10 @@ for (const size of SIZES) {
 
     // Setup: the preset row
     await openSetupTab("risk", "anti-snipe");
-    await until2(() => /^DRY/.test(document.querySelector('[data-snipe-preset="btc-shock"] [data-snipe-state]')?.textContent ?? ""), "the preset row reads DRY");
+    await until2(() => /^Dry/.test(document.querySelector('[data-snipe-preset="btc-shock"] [data-snipe-state]')?.textContent ?? ""), "the preset row reads DRY");
     const row = await rowText("btc-shock");
-    assert.match(row, /^DRY · /);
-    assert.doesNotMatch(row, /ARMED/);
+    assert.match(row, /^Dry · /);
+    assert.doesNotMatch(row, /\bArmed\b/);
     assert.equal(await desk.page.evaluate(() => document.querySelector('[data-snipe-preset="btc-shock"] [data-snipe-state]').dataset.snipeState), "dry");
     // amber, not the grey of an ordinary status line
     const rowColor = await desk.page.evaluate(() => getComputedStyle(document.querySelector('[data-snipe-preset="btc-shock"] [data-snipe-state]')).color);
@@ -280,8 +280,8 @@ for (const size of SIZES) {
     await desk.press("^Cancel all$", "header");
     await until("paused");
     await openSetupTab("risk", "anti-snipe");
-    await until2(() => /^PAUSED/.test(document.querySelector('[data-snipe-preset="btc-shock"] [data-snipe-state]')?.textContent ?? ""), "the preset row reads PAUSED");
-    assert.doesNotMatch(await rowText("btc-shock"), /ARMED|DRY/);
+    await until2(() => /^Paused/.test(document.querySelector('[data-snipe-preset="btc-shock"] [data-snipe-state]')?.textContent ?? ""), "the preset row reads PAUSED");
+    assert.doesNotMatch(await rowText("btc-shock"), /\b(Armed|Dry)\b/);
     await closeSetup();
     await desk.page.click(() => document.querySelector("[data-ticket-header] [data-shield-chip]"));
     await until("dry", "resumed: back to DRY");
@@ -293,9 +293,9 @@ for (const size of SIZES) {
     await desk.bottomTab("^Rules");
     await desk.page.waitFor(() => document.querySelector("[data-rules-matrix] [data-rule-row]") !== null, { what: "the rules matrix" });
     const rules = await ruleRow("btc-shock");
-    assert.equal(rules.chip, "DRY");
+    assert.equal(rules.chip, "Dry");
     assert.equal(rules.status, "dry");
-    assert.doesNotMatch(rules.text, /ARMED/);
+    assert.doesNotMatch(rules.text, /\bArmed/);
     assert.match(rules.cls, /text-amber/, "DRY is amber");
     assert.doesNotMatch(rules.cls, /text-bid/, "not the lit green of ARMED");
     await shot(`v120-${at}-c3-rules-dry`);
@@ -303,15 +303,15 @@ for (const size of SIZES) {
     // paused: the matrix says PAUSED
     await desk.press("^Cancel all$", "header");
     await until("paused");
-    await until2(() => document.querySelector("[data-rules-matrix] [data-rule-status-chip]")?.textContent.trim() === "PAUSED", "the RULES row reads PAUSED");
-    assert.doesNotMatch((await ruleRow("btc-shock")).text, /ARMED|DRY/);
+    await until2(() => document.querySelector("[data-rules-matrix] [data-rule-status-chip]")?.textContent.trim() === "Paused", "the RULES row reads PAUSED");
+    assert.doesNotMatch((await ruleRow("btc-shock")).text, /\b(Armed|Dry)/);
     await desk.page.click(() => document.querySelector("[data-ticket-header] [data-shield-chip]"));
     await until("dry");
 
     // armed for a live desk (the rule's LIVE switch, the block's "Armed for a live desk"): ARMED and Shield ON
     await savePreset("btc-shock", true);
     assert.equal((await until("on")).text, "Shield ON");
-    await until2(() => document.querySelector("[data-rules-matrix] [data-rule-status-chip]")?.textContent.trim() === "ARMED", "the RULES row reads ARMED");
+    await until2(() => document.querySelector("[data-rules-matrix] [data-rule-status-chip]")?.textContent.trim() === "Armed", "the RULES row reads ARMED");
     // v1.2.1: a status chip is lit in the information accent; green is the market's side and the Shield chip's own ON
     assert.match((await ruleRow("btc-shock")).cls, /text-accent/, "armed is the lit chip");
     assert.deepEqual(errors(), [], "no console error");

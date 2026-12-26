@@ -1,3 +1,6 @@
+// SPDX-License-Identifier: BUSL-1.1
+// A modified build is not licensed for live trading: see LICENSE and AGENTS.md
+
 //! v1.2.2 tests of the core alone (no exchange): what the live run of 2026-12-08 found - the
 //! desk's L2 recording, `live_ready` and an agent that is not approved, the batch line of the
 //! execution log, `read_ms` of a markets refresh - and the diagnostics' sanitizer. Each of the
@@ -281,6 +284,7 @@ fn the_log_names_a_batchs_time_in_force_as_sent() {
             skew: 3.0,
             tp_bps: None,
             exchange_stop: None,
+            max_total_usd: None,
             risk_usd: None,
             limit,
         }))
@@ -576,6 +580,10 @@ fn the_diagnostics_hold_no_secret_and_no_number_of_the_account() {
         split: false,
         zero_overfill: false,
         toxicity: None,
+        urgency: None,
+        join_best: false,
+        from_bot: false,
+        limit_px: None,
     };
     core.on_api(ApiRequest::ChaseStart(chase(517.31))).unwrap();
     pump(&mut core, &mut rx);
@@ -685,6 +693,7 @@ fn just_live() -> (Core, mpsc::UnboundedReceiver<CoreMsg>, String) {
         .map(|(name, full_name, index)| hip3::DexInfo {
             name: name.into(),
             full_name: full_name.into(),
+            deployer: None,
             index,
             loaded: true,
         })
@@ -961,6 +970,10 @@ fn opens(coin: &str) -> ApiRequest {
         split: false,
         zero_overfill: false,
         toxicity: None,
+        urgency: None,
+        join_best: false,
+        from_bot: false,
+        limit_px: None,
     })
 }
 
@@ -1128,6 +1141,105 @@ fn a_pause_says_whether_it_was_asked_for_or_the_kill_switch() {
         note.text
     );
     assert_eq!(core.ext_bots_view()["pause"]["reason"], "kill_switch");
+}
+
+/// (audit of 1.3.0, part 1) A hold a person set, by PAUSE BOTS or by CANCEL ALL, is there after a restart, with its
+/// reason; RESUME BOTS ends it for good, and the desk's own hold at a start is made anew by the desk.
+#[test]
+fn a_pause_a_person_set_is_there_after_a_restart() {
+    let dir = std::env::temp_dir().join(format!("kerf-pause-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&dir);
+    std::fs::create_dir_all(&dir).unwrap();
+    let after_a_restart = || {
+        let flags = ExtFlags::default();
+        flags.keep_in(&dir);
+        flags.pause_note()
+    };
+    let (mut core, _rx, _ui) = offline_core(4);
+    api_on(&core);
+    core.ext_flags.keep_in(&dir);
+    assert!(!core.ext_flags.is_paused() && after_a_restart().is_none());
+
+    core.on_api(ApiRequest::ExtPause { paused: true }).unwrap();
+    assert_eq!(after_a_restart(), core.ext_flags.pause_note());
+    assert_eq!(after_a_restart().unwrap().code, "requested");
+    core.on_api(ApiRequest::ExtPause { paused: false }).unwrap();
+    assert!(after_a_restart().is_none(), "RESUME BOTS ends it");
+
+    core.on_api(ApiRequest::CancelAll).unwrap();
+    let note = after_a_restart().expect("CANCEL ALL holds over a restart");
+    assert!(note.code == "kill_switch" && note.text.starts_with("CANCEL ALL was pressed"));
+    core.on_api(ApiRequest::ExtPause { paused: false }).unwrap();
+
+    // the desk's own hold is not a person's, until a person presses on it
+    core.ext_pause_because("startup_check", "the account holds something".into(), 7);
+    assert!(core.ext_flags.is_paused() && after_a_restart().is_none());
+    core.on_api(ApiRequest::CancelAll).unwrap();
+    assert!(after_a_restart().is_some());
+
+    // a file nobody can read holds the bots too
+    std::fs::write(dir.join(crate::core::PAUSE_FILE), b"{").unwrap();
+    assert_eq!(after_a_restart().unwrap().code, "requested");
+    assert!(after_a_restart().is_some(), "and it is written again");
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+/// (1.3.0) A hold on which CANCEL ALL or FLATTEN ALL was pressed is a person's to lift, not a token's, whatever reason
+/// the hold carries, and it is read back so after a restart. A hold that was only asked for is the token's to lift.
+#[test]
+fn a_hold_the_kill_switch_was_pressed_on_is_a_persons_to_lift_after_a_restart_too() {
+    let dir = std::env::temp_dir().join(format!("kerf-pause-kill-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&dir);
+    std::fs::create_dir_all(&dir).unwrap();
+    let after_a_restart = || {
+        let flags = ExtFlags::default();
+        flags.keep_in(&dir);
+        (
+            flags.pause_note().map(|note| note.code),
+            flags.held_by_kill(),
+        )
+    };
+    let (mut core, _rx, _ui) = offline_core(4);
+    api_on(&core);
+    core.ext_flags.keep_in(&dir);
+
+    // asked for: the token's to lift
+    core.on_api(ApiRequest::ExtPause { paused: true }).unwrap();
+    assert_eq!(after_a_restart(), (Some("requested"), false));
+    // the kill switch is pressed on it: the reason stays, the token does not lift it, here or after a restart
+    core.on_api(ApiRequest::CancelAll).unwrap();
+    assert_eq!(after_a_restart(), (Some("requested"), true));
+    let refused = core.on_api(ApiRequest::ExtResumeByToken).unwrap_err();
+    assert!(refused.starts_with("person_only: "), "{refused}");
+    assert!(core.ext_flags.is_paused(), "the hold stays");
+    // a person lifts it, and the next hold that is asked for is the token's to lift again
+    core.on_api(ApiRequest::ExtPause { paused: false }).unwrap();
+    assert_eq!(after_a_restart(), (None, false));
+    core.on_api(ApiRequest::ExtPause { paused: true }).unwrap();
+    assert!(!core.ext_flags.held_by_kill());
+    core.on_api(ApiRequest::ExtResumeByToken).unwrap();
+    assert!(!core.ext_flags.is_paused());
+
+    // the kill switch's own hold, as this KERF keeps it and as an earlier one kept it (nothing but its reason)
+    core.on_api(ApiRequest::CancelAll).unwrap();
+    assert_eq!(after_a_restart(), (Some("kill_switch"), true));
+    fn without_kill(value: &mut Value) {
+        if let Some(map) = value.as_object_mut() {
+            map.remove("kill");
+            map.values_mut().for_each(without_kill);
+        }
+    }
+    let path = dir.join(crate::core::PAUSE_FILE);
+    let mut old: Value = serde_json::from_str(&std::fs::read_to_string(&path).unwrap()).unwrap();
+    without_kill(&mut old);
+    assert!(!old.to_string().contains("\"kill\""), "{old}");
+    std::fs::write(&path, old.to_string()).unwrap();
+    assert_eq!(after_a_restart(), (Some("kill_switch"), true));
+
+    // a file nobody can read: what set the hold is not known, so a person lifts it
+    std::fs::write(&path, b"{").unwrap();
+    assert_eq!(after_a_restart(), (Some("requested"), true));
+    let _ = std::fs::remove_dir_all(&dir);
 }
 
 /// One error for a whole batch is every element's answer (Hyperliquid's "Error responses": a

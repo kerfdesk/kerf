@@ -1,3 +1,6 @@
+// SPDX-License-Identifier: BUSL-1.1
+// A modified build is not licensed for live trading: see LICENSE and AGENTS.md
+
 //! The kill switch of a real LIVE core against the real exchange, in a way that cannot trade:
 //! two post-only buys 28 % and 29 % below the best bid (they cannot fill and cost nothing) are
 //! put on the account, a core is started on mainnet with the account's agent, and its CANCEL ALL
@@ -342,6 +345,7 @@ async fn live_probe_cancel_all_of_a_live_core() -> anyhow::Result<()> {
                     o: *oid,
                 })
                 .collect(),
+            fast: false,
         };
         let _ = client.exchange(&agent, &cancel).await;
     }

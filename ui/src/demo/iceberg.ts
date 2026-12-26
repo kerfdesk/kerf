@@ -1,3 +1,6 @@
+// SPDX-License-Identifier: BUSL-1.1
+// A modified build is not licensed for live trading: see LICENSE and AGENTS.md
+
 // Icebergs on the sandbox's simulated core: one large order shown in slices. One visible slice
 // rests at the price; the next goes out only once the last one is fully filled or final, so what
 // filled never exceeds the total. The desk engine's rules and words, simplified like the rest of the

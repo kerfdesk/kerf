@@ -1,3 +1,6 @@
+// SPDX-License-Identifier: BUSL-1.1
+// A modified build is not licensed for live trading: see LICENSE and AGENTS.md
+
 //! The Agent Scorecard on a LIVE desk against the mock exchange, over real sockets: an agent
 //! proposes, a person confirms on the desk's page, another trader fills the order, and the agent's
 //! row - on the desk page's route, in the automation API's scorecard answer and in the agent's own

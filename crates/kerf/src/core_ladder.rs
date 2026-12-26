@@ -1,3 +1,6 @@
+// SPDX-License-Identifier: BUSL-1.1
+// A modified build is not licensed for live trading: see LICENSE and AGENTS.md
+
 //! A ladder's bounds dragged on the chart: the entries still resting are pulled, and once they
 //! are off the book (and a moment longer, for fills under way) a new grid of what is left goes
 //! out between the new bounds, with the same profile, take-profits and exchange stop. The two
@@ -253,6 +256,7 @@ impl Core {
             skew: cfg.skew,
             tp_bps: cfg.tp_bps,
             exchange_stop: self.brackets.get(&id).map(|b| b.config().clone()),
+            max_total_usd: None,
             risk_usd: None,
             limit: cfg.tif == Tif::Gtc,
         };

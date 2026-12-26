@@ -1,10 +1,13 @@
+// SPDX-License-Identifier: BUSL-1.1
+// A modified build is not licensed for live trading: see LICENSE and AGENTS.md
+
 // FLATTEN ALL, step 2 (a banner of the same family as the others under the header: a glyph, one sentence, one button). When the closing rounds are spent inside the Flatten Slippage Cap and the account still shows a position (a
 // thin book did not take it), the core keeps the position in `state.flatten.residual` and this strip says so, in red, under the
 // header: RESIDUAL POSITION REMAINS, each position with its size and about what it is worth, "as last seen" when the account could not
-// be read after the last round, and one click - FORCE FLATTEN (10% CAP) - that closes it at the widest cap (`POST /api/flatten/force`).
+// be read after the last round, and one click - Force flatten (10% CAP) - that closes it at the widest cap (`POST /api/flatten/force`).
 // It is drawn only while there is a residual: nothing in the header or the work area moves when there is none. A refusal of the
 // request is said here, in the core's words. When every position left is dust (under Hyperliquid's $10 minimum order: `dust` on each row,
-// src/startup.ts) nothing can close it: the strip is a calm amber status, DUST (< $10), with no FORCE FLATTEN, and a normal row among them
+// src/startup.ts) nothing can close it: the strip is a calm amber status, DUST (< $10), with no Force flatten, and a normal row among them
 // keeps the red alert.
 //
 // v1.2.1: a run that ended without a residual but could not read a dex of the account (`state.flatten.unread_dexs`) is not "flat": the
@@ -59,6 +62,8 @@ export function ResidualAlert() {
   // nothing left that the desk saw, but a dex it could not see: not a clean end
   if (rows.length === 0) return unread.length > 0 && flatten.running === null ? <UnverifiedAlert dexs={unread} /> : null;
   const dust = allDust(rows);
+  // the closes were sent and the account was not read since: what is left is not known
+  const unverified = !dust && !flatten.last?.refused_429 && rows.every((row) => row.dust || !row.confirmed);
 
   // a forced run is closing it now: the button is held until the core says how it ended
   const closing = busy || flatten.running !== null;
@@ -68,7 +73,7 @@ export function ResidualAlert() {
     setError("");
     try {
       const answer = await post<FlattenForceAnswer>("/api/flatten/force", {});
-      toast(`FORCE FLATTEN: closing ${answer.positions} position${answer.positions === 1 ? "" : "s"} with reduce-only IOC orders capped at ${answer.cap_pct} % of the touch`, "warn", "FORCE FLATTEN");
+      toast(`Force flatten: closing ${answer.positions} position${answer.positions === 1 ? "" : "s"} with reduce-only IOC orders capped at ${answer.cap_pct} % of the touch`, "warn", "Force flatten");
     } catch (failed) {
       setError(explainError(failed));
     } finally {
@@ -88,7 +93,7 @@ export function ResidualAlert() {
         <WarnIcon size={14} />
       </span>
       <span className="font-semibold" data-residual-title>
-        {dust ? DUST_TITLE : "Residual position remains"}
+        {dust ? DUST_TITLE : unverified ? "FLATTEN ALL unverified" : "Residual position remains"}
       </span>
       <ul className="flex min-w-0 flex-wrap items-baseline gap-x-4 gap-y-0.5" data-residual-rows>
         {rows.slice(0, SHOWN_ROWS).map((row) => {
@@ -124,7 +129,7 @@ export function ResidualAlert() {
         {rows.length > SHOWN_ROWS && <li className="text-fg-dim">+{rows.length - SHOWN_ROWS} more</li>}
       </ul>
       <span className="min-w-0 text-read text-fg-dim" data-residual-why>
-        {dust ? DUST_WHY : flatten.residual_cap_pct > 0 ? `The book did not take it within ${flatten.residual_cap_pct} % of the price at the press.` : "The book did not take it inside the cap."}
+        {dust ? DUST_WHY : unverified ? "The close was sent, and the account could not be read since. KERF goes on asking." : flatten.residual_cap_pct > 0 ? `The book did not take it within ${flatten.residual_cap_pct} % of the price at the press.` : "The book did not take it inside the cap."}
       </span>
       {!dust && (
         <span className="ml-auto flex shrink-0 items-center gap-2">
@@ -141,7 +146,7 @@ export function ResidualAlert() {
             data-force-flatten
             onClick={() => void force()}
           >
-            {closing ? "Closing..." : `FORCE FLATTEN (${cap}% CAP)`}
+            {closing ? "Closing…" : `Force flatten (${cap}% cap)`}
           </button>
         </span>
       )}

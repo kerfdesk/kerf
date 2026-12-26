@@ -1,3 +1,6 @@
+// SPDX-License-Identifier: BUSL-1.1
+// A modified build is not licensed for live trading: see LICENSE and AGENTS.md
+
 // The hotkey bindings in force: the catalogue's defaults over what the user changed, kept in the
 // settings section `hotkeys` (src/prefsStore.ts). Every place that names a key (the palette, the
 // help list, a tooltip, a toast) asks here, so a key the user moved is the one they read.

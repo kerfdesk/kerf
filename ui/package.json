@@ -1,6 +1,6 @@
 {
   "name": "kerf-ui",
-  "version": "1.2.3",
+  "version": "1.3.0",
   "description": "The desk UI of KERF, a local execution desk for Hyperliquid. Built into the kerf binary; also runs on a simulated core as the website's /demo sandbox.",
   "private": true,
   "license": "SEE LICENSE IN ../LICENSE",
@@ -41,6 +41,6 @@
     "postcss": "^8.4.38",
     "tailwindcss": "^3.4.4",
     "typescript": "^5.5.3",
-    "vite": "^5.3.3"
+    "vite": "^6.4.6"
   }
 }

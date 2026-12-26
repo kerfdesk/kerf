@@ -1,3 +1,6 @@
+// SPDX-License-Identifier: BUSL-1.1
+// A modified build is not licensed for live trading: see LICENSE and AGENTS.md
+
 //! `expiresAfter` on ordinary placements only (v1.2.3).
 //!
 //! Hyperliquid rejects an action that arrives after the `expiresAfter` it was signed with, and its
@@ -72,6 +75,9 @@ pub(super) fn expiry_of(
         | ExecCmd::CancelByCloidBatch { .. } => return Expiry::Never("a cancel"),
         ExecCmd::PlaceTrigger {
             reduce_only: true, ..
+        }
+        | ExecCmd::ModifyTrigger {
+            reduce_only: true, ..
         } => return Expiry::Never("a stop or a take-profit"),
         ExecCmd::Place {
             reduce_only: true, ..
@@ -82,10 +88,13 @@ pub(super) fn expiry_of(
         ExecCmd::PlaceBatch { orders, .. } if orders.iter().any(|o| o.reduce_only) => {
             return Expiry::Never("a reduce-only order")
         }
+        // the group's children are reduce-only: an expiry of the action would drop them too
+        ExecCmd::PlaceTpsl { .. } => return Expiry::Never("an entry with its stop and target"),
         ExecCmd::Place { .. }
         | ExecCmd::Modify { .. }
         | ExecCmd::PlaceBatch { .. }
-        | ExecCmd::PlaceTrigger { .. } => {}
+        | ExecCmd::PlaceTrigger { .. }
+        | ExecCmd::ModifyTrigger { .. } => {}
     }
     if emergency {
         return Expiry::Never("an emergency close");
@@ -95,7 +104,7 @@ pub(super) fn expiry_of(
     }
     let sells = match cmd {
         ExecCmd::Place { is_buy, .. } | ExecCmd::Modify { is_buy, .. } => !*is_buy,
-        ExecCmd::PlaceTrigger { is_buy, .. } => !*is_buy,
+        ExecCmd::PlaceTrigger { is_buy, .. } | ExecCmd::ModifyTrigger { is_buy, .. } => !*is_buy,
         ExecCmd::PlaceBatch { orders, .. } => orders.iter().any(|o| !o.is_buy),
         _ => false,
     };
@@ -326,6 +335,7 @@ mod tests {
             px: d("24"),
             sz: d("1"),
             reduce_only,
+            tif: hl_core::actions::Tif::Alo,
             cloid: make_cloid(0, 1, 2),
         }
     }
@@ -584,6 +594,7 @@ mod tests {
             notional: None,
             upnl: None,
             realized: None,
+            realized_open: None,
             margin_used: None,
             liquidation_px: None,
             leverage: None,

@@ -1,3 +1,6 @@
+// SPDX-License-Identifier: BUSL-1.1
+// A modified build is not licensed for live trading: see LICENSE and AGENTS.md
+
 // How a candle chart is moved and scaled: the arithmetic of a pan, a wheel and an axis drag, the little
 // state machine of the price scale (Auto or manual, with the price-to-bar lock), the saved choices of the
 // chart (crosshair, magnet, lock, the first-run hint), and the one door the rest of the page uses to

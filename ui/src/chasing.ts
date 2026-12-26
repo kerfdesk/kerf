@@ -1,3 +1,6 @@
+// SPDX-License-Identifier: BUSL-1.1
+// A modified build is not licensed for live trading: see LICENSE and AGENTS.md
+
 // The order a Smart Maker or a Chase Exit is moving, as the book, the DOM ladder, the chart and the
 // task card name it: `CHASING BID` for a buy that follows the best bid, `CHASING ASK` for a sell that
 // follows the best ask. One source for all of them, read from the tasks of the core's state: the
@@ -58,6 +61,62 @@ export function chasingByPrice(marks: readonly ChasingMark[], coin: string): Map
     if (mark.coin === coin && !at.has(mark.px)) at.set(mark.px, mark);
   }
   return at;
+}
+
+/**
+ * A task's phase in a person's words (L-19). KERF names the phase by what its engine does ("retreat", "requoting", "settling", "parked"):
+ * a card that said "retreat at 1,494.9" told a person nothing. `word` goes before the price on the card ("waiting at 1,494.9"); `what`
+ * is the tooltip: why it is so and what comes next. A name this list does not know is shown as it came.
+ */
+export function chasePhaseWords(phase: string): { word: string; what: string } {
+  switch (phase) {
+    case "resting":
+      return { word: "resting", what: "The order rests at the best price and moves with it." };
+    case "retreat":
+      return { word: "waiting", what: "The order stepped back from the best price: the flow turned against this side of the book (Anti-Snipe Shield). It moves up again when the flow calms." };
+    case "parked":
+      return { word: "waiting", what: "The price ran further than this task may follow it: the order waits at its limit for the price to come back." };
+    case "placing":
+      return { word: "placing", what: "The order is on its way to the exchange." };
+    case "requoting":
+      return { word: "moving", what: "The order is being moved to the new best price." };
+    case "canceling":
+      return { word: "canceling", what: "The resting order is being canceled." };
+    case "checking":
+      return { word: "checking", what: "An answer of the exchange did not come: KERF asks it what became of the order before it sends another." };
+    case "taking":
+      return { word: "taking", what: "What is left is being taken at market." };
+    case "settling":
+      return { word: "finishing", what: "Nothing more is sent: the task waits for the exchange to confirm its last fills." };
+    case "paused":
+      return { word: "paused", what: "The task is paused: nothing rests on the book until it goes on." };
+    case "waiting":
+      return { word: "waiting", what: "Nothing rests on the book right now: the task waits to place its next order." };
+    case "done":
+      return { word: "done", what: "All of it is filled." };
+    case "canceled":
+      return { word: "canceled", what: "The task was stopped before all of it filled." };
+    case "failed":
+      return { word: "failed", what: "The task stopped on an error: the reason is on its card." };
+    default:
+      return { word: phase, what: "" };
+  }
+}
+
+/**
+ * What a task is called where the person reads it. A market order with the form's stop is worked by the same engine, urgency Now, so that its stop is
+ * placed for what it fills: the person pressed Market and paid the market's fee, and the card said "Smart Maker, buy ... saved $0.00 vs market".
+ */
+export const chaseName = (chase: Pick<Chase, "urgency">): "Market" | "Smart Maker" => (chase.urgency === "now" ? "Market" : "Smart Maker");
+
+/**
+ * What a finished task's fills cost against a market order of the same size, in words (L-19: the card said "against a taker +$0.22").
+ * "saved $0.22 against a market order", in a narrow card "saved $0.22 vs market"; when it came out dearer, "cost $0.05 more than a market
+ * order" ("cost $0.05 vs market"). `money` is the amount without its sign, as the card writes money.
+ */
+export function savedWords(usd: number, money: string): { lead: string; money: string; long: string; short: string; worse: boolean } {
+  const worse = usd < 0;
+  return worse ? { lead: "cost", money, long: "more than a market order", short: "vs market", worse } : { lead: "saved", money, long: "against a market order", short: "vs market", worse };
 }
 
 /** The live strip of a working task: every number is the task's own, or counted from the task's own. */

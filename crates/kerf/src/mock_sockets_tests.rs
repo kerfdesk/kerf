@@ -1,3 +1,6 @@
+// SPDX-License-Identifier: BUSL-1.1
+// A modified build is not licensed for live trading: see LICENSE and AGENTS.md
+
 //! The sockets a desk and its mock exchange hold (Linux: read from `/proc/self/fd`).
 //!
 //! The suite runs a dozen desks at once, each on a mock of its own over real loopback sockets, and
@@ -159,8 +162,9 @@ async fn a_burst_of_reads_leaves_only_a_few_idle_connections_behind() {
         .map(|_| {
             let client = client.clone();
             tokio::spawn(async move {
+                // urgent: a burst of the same ordinary read would go out once (one read on its way serves them all)
                 client
-                    .info::<Value>(json!({"type": "metaAndAssetCtxs", "dex": HIP3_DEX}))
+                    .info_urgent::<Value>(json!({"type": "metaAndAssetCtxs", "dex": HIP3_DEX}))
                     .await
             })
         })
@@ -200,7 +204,7 @@ async fn a_burst_of_reads_leaves_only_a_few_idle_connections_behind() {
 /// one moment (`ten_accounts_copying_hold_a_bounded_number_of_sockets`). Each desk holds three
 /// WebSockets and at most [`IDLE_CONNECTIONS_PER_HOST`] idle connections to its mock, both ends in
 /// this process: ten desks are 140 sockets, and the start of the desk that is just coming up adds
-/// the connections its burst has open at once. Measured on the runner (Kubuntu, 12 threads, other
+/// the connections its burst has open at once. Measured on the runner (Linux, 12 threads, other
 /// jobs running): 158 and 160 with a bound of four, 120 with two, 378 with none. 200 leaves room for
 /// a slow machine and fails for a pool that keeps more than about six.
 pub(super) const TEN_ACCOUNTS_SOCKET_BOUND: usize = 200;

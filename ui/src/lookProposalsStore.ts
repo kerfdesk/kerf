@@ -1,3 +1,6 @@
+// SPDX-License-Identifier: BUSL-1.1
+// A modified build is not licensed for live trading: see LICENSE and AGENTS.md
+
 // Themes and layouts an agent proposes (v1.2.3), the page's side that talks to the desk: what the core last pushed of them, what the page remembers between two
 // pushes (which cards have just left and why), the preview of a theme, a request that is out, and the requests a person makes (read it, apply it, reject it, take
 // it back). The rules and the words are lookProposals.ts and are tested there. Nothing here applies anything by itself: every route that applies is a click,
@@ -7,7 +10,7 @@ import { useEffect, useState } from "react";
 import { applyNamed, loadLayouts } from "./layoutStore";
 import { emptyTrack, kindName, liveLeaving, previewEnd, previewTheme, readLooks, refusalCode, refusalWords, reviewLayout, savedName, sourceOf, takenIn, trackLooks, type Leaving, type PreviewState, type Tone, type Track } from "./lookProposals";
 import { createCell } from "./prefs";
-import { coreNow } from "./proposals";
+import { coreNow, justCame, placesNext, type Places } from "./proposals";
 import { refreshFeed, useProposals } from "./proposalsStore";
 import { get, getSnapshot, isViewOnly, post, subscribeStore } from "./store";
 import { applyPlan, planTheme } from "./theme/apply";
@@ -31,14 +34,29 @@ let lastRaw: unknown = undefined;
 let track: Track = emptyTrack();
 const trackCell = createCell<Track>(track);
 
+/**
+ * Where each look stands in the stack and since when, as for the trade proposals (src/proposals.ts): the looks stand under the trade proposal's card, so a
+ * look moves up as that one leaves too, and its Apply may be where another button was a moment ago.
+ */
+let places: Places = new Map();
+let under = false;
+function notePlaces(): void {
+  const trade = (getSnapshot().state?.proposals?.pending?.length ?? 0) > 0;
+  places = placesNext(trade === under ? places : new Map(), pushed.get().feed?.pending ?? [], performance.now());
+  under = trade;
+}
+const fresh = (id: string) => justCame(places, id, performance.now());
+
 function onStore(): void {
   const state = getSnapshot().state;
+  if ((state?.proposals?.pending?.length ?? 0) > 0 !== under) notePlaces();
   const raw = state?.proposals?.looks;
   if (raw === lastRaw) return;
   lastRaw = raw;
   const feed = readLooks(raw);
   const now = state?.now ?? Date.now();
   pushed.set({ feed, now, at: performance.now() });
+  notePlaces();
   const next = trackLooks(track, feed, now);
   if (next !== track) {
     track = next;
@@ -112,6 +130,8 @@ export interface LookView {
   busy: string[];
   notes: Ui["notes"];
   viewOnly: boolean;
+  /** those that have just come to their place on the page: Apply and Reject take no press yet */
+  fresh: string[];
 }
 
 /**
@@ -122,7 +142,7 @@ export function useLooks(every = 250): LookView {
   const view = useProposals(every);
   const u = ui.use();
   const feed = readLooks(view.feed?.looks) ?? { pending: [], finished: [], finished_total: 0 };
-  return { feed, now: view.now, busy: u.busy, notes: u.notes, viewOnly: isViewOnly() };
+  return { feed, now: view.now, busy: u.busy, notes: u.notes, viewOnly: isViewOnly(), fresh: feed.pending.filter((p) => fresh(p.id)).map((p) => p.id) };
 }
 
 /** What waits, for the tab's badge and the stack. */
@@ -215,7 +235,7 @@ function after(id: string, error: unknown): void {
 /** Applies a proposal. A theme is written by the desk (the save Setup uses); a layout is read by the page's own import first and saved as a new one. */
 export async function applyLook(id: string): Promise<void> {
   const p = current()?.pending.find((look) => look.id === id);
-  if (!p) return;
+  if (!p || fresh(id)) return;
   setNote(id, null);
   setBusy(id, true);
   try {
@@ -260,7 +280,7 @@ async function applyLayout(p: LookProposal): Promise<void> {
 
 /** Rejects a proposal that waits: nothing is changed. */
 export async function rejectLook(id: string): Promise<void> {
-  if (!current()?.pending.some((look) => look.id === id)) return;
+  if (!current()?.pending.some((look) => look.id === id) || fresh(id)) return;
   if (previewCell.get()?.id === id) endPreview(true);
   setNote(id, null);
   setBusy(id, true);
@@ -295,6 +315,6 @@ export function switchToLayout(look: Pick<LookProposal, "applied" | "title">): v
   if (name) void applyNamed(name);
 }
 
-/** The words of a card's heading: "Theme from mcp:claude". */
+/** The words of a card's heading: "Theme from mcp:night-desk". */
 export const headingOf = (p: LookProposal): string => `${kindName(p)} from ${sourceOf(p)}`;
 

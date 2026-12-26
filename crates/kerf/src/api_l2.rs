@@ -1,3 +1,6 @@
+// SPDX-License-Identifier: BUSL-1.1
+// A modified build is not licensed for live trading: see LICENSE and AGENTS.md
+
 //! The L2 Replay Lab's routes: the recording of a market's L2 book and tape (start, stop, the list
 //! of recordings, delete, open the folder) and the replay of a recording on a worker thread, with
 //! progress, that can be cancelled.
@@ -52,15 +55,24 @@ async fn folder(state: &Shared) -> Result<Value, String> {
         .then(|| status["file"].as_str().map(str::to_string))
         .flatten();
     let shown = dir.clone();
-    let (recordings, held) =
-        tokio::task::spawn_blocking(move || (l2rec::list(&shown), l2rec::folder_bytes(&shown)))
-            .await
-            .map_err(|_| "the recordings could not be read".to_string())?;
+    let (recordings, samples, held) = tokio::task::spawn_blocking(move || {
+        (
+            l2rec::list(&shown),
+            l2rec::samples(l2rec::samples_dir().as_deref(), &shown),
+            l2rec::folder_bytes(&shown),
+        )
+    })
+    .await
+    .map_err(|_| "the recordings could not be read".to_string())?;
+    // the person's own first; a sample that comes with KERF says so (it is not in the folder)
     let recordings: Vec<Value> = recordings
         .iter()
-        .map(|info| {
+        .map(|info| (info, false))
+        .chain(samples.iter().map(|info| (info, true)))
+        .map(|(info, sample)| {
             let mut v = serde_json::to_value(info).unwrap_or(Value::Null);
-            v["active"] = json!(busy.as_deref() == Some(info.name.as_str()));
+            v["active"] = json!(!sample && busy.as_deref() == Some(info.name.as_str()));
+            v["sample"] = json!(sample);
             v
         })
         .collect();
@@ -245,7 +257,7 @@ fn spawn_replay(
     compare: bool,
 ) -> Result<Value, String> {
     let params = params.checked()?;
-    let path = l2rec::resolve(dir, &name)?;
+    let path = l2rec::find(dir, l2rec::samples_dir().as_deref(), &name)?;
     let latencies: Vec<u64> = if compare {
         COMPARE_MS.to_vec()
     } else {

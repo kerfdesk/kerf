@@ -1,3 +1,6 @@
+// SPDX-License-Identifier: BUSL-1.1
+// A modified build is not licensed for live trading: see LICENSE and AGENTS.md
+
 //! The core's side of the theme file: what a tick does, what a page that starts gets, what a desk
 //! that is off screen does, and who may ask (`core_theme.rs`).
 

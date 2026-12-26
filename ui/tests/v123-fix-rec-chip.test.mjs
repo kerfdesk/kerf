@@ -1,6 +1,6 @@
 // v1.2.3, the recorder chip of the bar: a ring that is full is how a recording of a fixed size works (the oldest segment goes as new ones are
 // written), so it is no warning. "REC AT CAP" in amber was on every healthy desk after a day or two. Now a full ring is a neutral chip that says how
-// much history the ring keeps ("REC 3.2 d"); amber and red stay for dropped records, an error and a recorder that stopped (the disk is short, the folder
+// much history the ring keeps ("Rec 3.2 d"); amber and red stay for dropped records, an error and a recorder that stopped (the disk is short, the folder
 // cannot be written). The words are src/recording.ts (`keptWords`, `fullRingChip`); the bar is read in a real browser on the simulated core.
 import assert from "node:assert/strict";
 import { after, before, test } from "node:test";
@@ -26,15 +26,15 @@ test("fullRingChip: neutral, says the history the ring keeps and why it is full;
   const now = Date.now();
   const full = rec({ bytes: 63.5 * MIB, first_ms: now - 2.5 * 24 * HOUR });
   const chip = fullRingChip(full, recordingChip(full), now);
-  assert.equal(chip.label, "REC 2.5 d");
-  assert.equal(chip.short, "REC");
+  assert.equal(chip.label, "Rec 2.5 d");
+  assert.equal(chip.short, "Rec");
   assert.equal(chip.tone, "ok");
   assert.match(chip.title, /^The recording is full, as designed: the oldest segment goes as new ones are written\. It keeps the last 2\.5 d of the followed markets, since \d{4}-\d{2}-\d{2} \d{2}:\d{2}\.\n/);
   assert.match(chip.title, /records written/);
   assert.doesNotMatch(chip.title + chip.label, /cap/i, "no word of a limit that is hit");
   // nothing written yet: the words do not invent a span
   const none = rec({ bytes: 63.5 * MIB, first_ms: null });
-  assert.equal(fullRingChip(none, recordingChip(none), now).label, "REC full");
+  assert.equal(fullRingChip(none, recordingChip(none), now).label, "Rec full");
 });
 
 let desk;
@@ -82,7 +82,7 @@ for (const size of [
     // full: neutral, the span of history, and no count on the Desk Health button
     await inject(rec({ bytes: 63.5 * MIB, first_ms: Date.now() - 3.2 * 24 * HOUR }));
     let c = await chip();
-    assert.equal(c.text, "REC 3.2 d");
+    assert.equal(c.text, "Rec 3.2 d");
     assert.equal(c.tone, "ok");
     assert.equal(c.full, true);
     assert.equal(c.amber, false, "a full ring is not amber");
@@ -92,7 +92,7 @@ for (const size of [
     // full and dropping records: the gaps are real, so it is amber with the usual words
     await inject(rec({ bytes: 63.5 * MIB, dropped: 9 }));
     c = await chip();
-    assert.deepEqual([c.text, c.tone, c.amber, c.full], ["REC 63.5/64 MiB", "warn", true, false]);
+    assert.deepEqual([c.text, c.tone, c.amber, c.full], ["Rec 63.5/64 MiB", "warn", true, false]);
     assert.equal(c.dotCounts, 1);
     // the recorder failed (the disk is short, the folder cannot be written): red; stopped because of it: red
     await inject(rec({ bytes: 63.5 * MIB, error: "disk full" }));
@@ -100,7 +100,7 @@ for (const size of [
     assert.deepEqual([c.tone, c.red, c.full], ["error", true, false]);
     await inject(rec({ on: false, error: "the market data recording is off: access denied" }));
     c = await chip();
-    assert.deepEqual([c.text, c.tone], ["REC off", "error"]);
+    assert.deepEqual([c.text, c.tone], ["Rec off", "error"]);
     assert.deepEqual(desk.page.errors.filter((e) => !/favicon/i.test(e)), []);
   });
 }

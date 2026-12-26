@@ -1,3 +1,6 @@
+// SPDX-License-Identifier: BUSL-1.1
+// A modified build is not licensed for live trading: see LICENSE and AGENTS.md
+
 // What the BE button remembers about a position, and for how long. Two things are kept, each under the position's own identity
 // (`beKey`: market + side + entry, see src/protect.ts) and dropped the moment that position closes, flips or changes its entry, so the
 // tooltip of a new long never carries the words of the short that was closed on the same market:

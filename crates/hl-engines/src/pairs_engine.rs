@@ -1,3 +1,6 @@
+// SPDX-License-Identifier: BUSL-1.1
+// A modified build is not licensed for live trading: see LICENSE and AGENTS.md
+
 //! Pairs trader: two legs traded against each other, e.g. long `xyz:NVDA` / short `xyz:XYZ100`.
 //!
 //! Leg A (the less liquid market) is entered with a resting post-only order chased by a
@@ -234,9 +237,11 @@ const MAX_RETRIES: u32 = 6;
 const RETRY_SLIPPAGE_MAX_TIMES: u32 = 3;
 /// ...and never further than this through the opposite best (10%), whatever the configuration.
 pub const MAX_SLIPPAGE_BPS: f64 = 1_000.0;
-/// An IOC whose answer was lost is settled from the fill stream once the host confirms the
-/// stream is current up to this long after the send.
-const UNCERTAIN_SETTLE_MS: u64 = 1_000;
+/// The fees of an unwind's last IOCs count as in once the host says the fill stream is current up to this long
+/// after they were answered.
+const LAST_FEES_MS: u64 = 1_000;
+/// IOCs settled by the exchange's word whose fills may still come (the newest are kept).
+const SETTLED_KEEP: usize = 64;
 /// Back-off after an answer that says "not sent, try later" (rate limit, local refusal). Grows
 /// with each such answer in a row, up to the cap. It uses up no attempt and does not widen the
 /// price, since the order never went out.
@@ -416,6 +421,23 @@ struct Leg {
     /// "try later" answers in a row for this leg's close (rate limit, local refusal)
     close_backoff: u32,
     dust: bool,
+    /// what the fill stream has shown of the pair's own trades on this leg (signed), and the time of the newest one:
+    /// `pos` runs ahead of it while the fills of an answered IOC are still on their way
+    streamed: Decimal,
+    last_fill_ms: u64,
+    /// how many trades of the pair have opened or added to the leg
+    entries: u32,
+    /// what was taken off the leg because the exchange had nothing to close there (a size), and the price it was
+    /// counted at
+    gone: Decimal,
+    gone_at: f64,
+    /// something was: the stream may still tell of the trade that took it, after the pair is closed too
+    written_off: bool,
+    /// a close outside the pair the stream told of before the answer that brings what it closed (a size), and its price
+    owed: Decimal,
+    owed_at: f64,
+    /// all that trades outside the pair closed of the leg (a size): it is not opened again
+    by_hand: Decimal,
 }
 
 impl Leg {
@@ -440,6 +462,15 @@ impl Leg {
             close_retry_at: 0,
             close_backoff: 0,
             dust: false,
+            streamed: Decimal::ZERO,
+            last_fill_ms: 0,
+            entries: 0,
+            gone: Decimal::ZERO,
+            gone_at: 0.0,
+            written_off: false,
+            owed: Decimal::ZERO,
+            owed_at: 0.0,
+            by_hand: Decimal::ZERO,
         }
     }
 
@@ -464,6 +495,18 @@ impl Leg {
     }
 
     fn apply(&mut self, is_buy: bool, sz: Decimal, at: f64) {
+        // A close of the pair's own heard of late, after the exchange had nothing left to close (see `write_off`): that
+        // part is off the leg already, and only its price was not known.
+        let known = if is_buy == self.buy_to_open {
+            Decimal::ZERO
+        } else {
+            (sz - self.pos.abs()).max(Decimal::ZERO).min(self.gone)
+        };
+        if !known.is_zero() {
+            self.gone -= known;
+            self.reprice(is_buy, known, self.gone_at, at);
+        }
+        let sz = sz - known;
         let signed = if is_buy { sz } else { -sz };
         let before = self.pos.abs();
         self.pos += signed;
@@ -473,8 +516,62 @@ impl Leg {
         }
         self.cash -= to_f64(signed) * at;
         if is_buy == self.buy_to_open {
+            self.entries += 1;
             self.opened_sz += to_f64(sz);
             self.opened_notional += to_f64(sz) * at;
+            let back = sz.min(self.owed);
+            if !back.is_zero() {
+                self.owed -= back;
+                self.apply(!is_buy, back, self.owed_at);
+            }
+        }
+    }
+
+    /// A trade outside the pair closed `sz` of the leg. What no answer has brought into the leg yet is taken off when
+    /// it comes.
+    fn close_outside(&mut self, sz: Decimal, at: f64) {
+        self.by_hand += sz;
+        let held = if self.buy_to_open {
+            self.pos
+        } else {
+            -self.pos
+        };
+        let now = sz.min(held.max(Decimal::ZERO) + self.gone);
+        if !now.is_zero() {
+            self.apply(!self.buy_to_open, now, at);
+        }
+        let later = sz - now;
+        if !later.is_zero() {
+            let before = to_f64(self.owed) * self.owed_at;
+            self.owed += later;
+            self.owed_at = (before + to_f64(later) * at) / to_f64(self.owed);
+        }
+    }
+
+    /// The exchange has nothing to close on the leg's side: what the pair still counted there is not on the account.
+    /// Counted as closed at the price of the moment, as nobody told the pair of the trade that took it. Returns its
+    /// size.
+    fn write_off(&mut self) -> Decimal {
+        let sz = self.pos.abs();
+        if sz.is_zero() {
+            return sz;
+        }
+        let at = self.mark_px();
+        self.apply(self.pos < Decimal::ZERO, sz, at);
+        let before = to_f64(self.gone) * self.gone_at;
+        self.gone += sz;
+        self.written_off = true;
+        self.gone_at = (before + to_f64(sz) * at) / to_f64(self.gone);
+        self.close_retries = 0;
+        sz
+    }
+
+    /// A part already counted at one price filled at another.
+    fn reprice(&mut self, is_buy: bool, sz: Decimal, was: f64, at: f64) {
+        let signed = if is_buy { sz } else { -sz };
+        self.cash -= to_f64(signed) * (at - was);
+        if is_buy == self.buy_to_open {
+            self.opened_notional += to_f64(sz) * (at - was);
         }
     }
 
@@ -539,6 +636,7 @@ impl Leg {
             .min(fill.sz);
         let usd = reported.unwrap_or(to_f64(in_kind) * at);
         self.pos -= in_kind;
+        self.streamed -= in_kind;
         self.fees += usd;
         self.fees_in_kind += usd;
     }
@@ -558,6 +656,22 @@ impl Leg {
                 self.spec.grid(),
                 Round::Down,
             )
+        })
+    }
+
+    /// The limit of an order that closes `sz` of the leg at once. Hyperliquid judges the $10 minimum by the limit: a
+    /// sale worth $10 at the bid is not priced below that, or it is refused beside a position the person has there too.
+    fn close_px(&self, is_buy: bool, sz: Decimal, slippage_bps: f64) -> Option<Decimal> {
+        let limit = self.aggressive_px(is_buy, slippage_bps)?;
+        if is_buy || sz <= Decimal::ZERO {
+            return Some(limit);
+        }
+        let worth = px::from_f64(MIN_ORDER_NOTIONAL) / sz;
+        let floor = px::round_px(worth, self.spec.grid(), Round::Up);
+        Some(if self.bid.is_some_and(|bid| floor <= bid) {
+            limit.max(floor)
+        } else {
+            limit
         })
     }
 
@@ -593,25 +707,39 @@ struct OwnRequest {
     is_buy: bool,
     sz: Decimal,
     cloid: Cloid,
-    sent_ms: u64,
     /// What the fill stream showed for it while the request was in flight. Ignored when the
     /// answer arrives (that is definitive); the starting point if the answer is lost.
     early_filled: Decimal,
     early_cost: f64,
+    /// [`Leg::entries`] of its leg when it was sent
+    entries: u32,
 }
 
-/// A hedge or close IOC whose answer was lost (network error). An IOC never rests, so what it did
-/// is exactly what the fill stream reports for its client id. Nothing is re-sent for that purpose
-/// until the host confirms the stream is current past the moment it was sent.
+/// A hedge or close IOC whose answer was lost (network error). It is settled by its fills when they cover it, or by
+/// the exchange's word on it (`orderStatus` by its client id, or its final status on the order stream): fills not seen
+/// yet say nothing, they may be late. Nothing is re-sent for that purpose until then.
 #[derive(Debug, Clone)]
 struct UncertainIoc {
     purpose: Purpose,
     cloid: Cloid,
     is_buy: bool,
     sz: Decimal,
-    sent_ms: u64,
     filled: Decimal,
     cost: f64,
+    /// what the exchange says it filled
+    word: Option<Decimal>,
+}
+
+/// An IOC settled by the exchange's word: what of it was counted before its fills came.
+#[derive(Debug, Clone)]
+struct SettledIoc {
+    cloid: Cloid,
+    leg_a: bool,
+    is_buy: bool,
+    counted: Decimal,
+    unseen: Decimal,
+    /// the price the unseen part was counted at
+    at: f64,
 }
 
 pub struct PairsEngine {
@@ -677,6 +805,7 @@ pub struct PairsEngine {
     seq: u64,
     hedge_inflight: Option<u64>,
     uncertain: Vec<UncertainIoc>,
+    settled: VecDeque<SettledIoc>,
     /// the fill stream is known to be complete up to this time (set by the host)
     fills_watermark_ms: u64,
     hedge_retries: u32,
@@ -720,6 +849,19 @@ pub struct PairsEngine {
     held_since_ms: Option<u64>,
     /// the pair's own events that the host mirrors into its execution log (funding flip)
     notes: Vec<EngineEvent>,
+    /// a leg was closed, whole or in part, by a trade that is not the pair's: leg B is not hedged up again
+    outside: bool,
+    /// the exchange's id of the order that did it last: one order may fill in many trades
+    outside_oid: Option<u64>,
+}
+
+/// What a trade outside a pair left of it (see [`PairsEngine::closed_outside`]).
+#[derive(Debug, Clone, PartialEq)]
+pub enum Outside {
+    /// the pair goes on with what is left of its legs; `first`: the first trade of that order, the one to tell aloud
+    Reduced { text: String, first: bool },
+    /// nothing is left for the pair to close: it is over, and it sent nothing
+    Over(String),
 }
 
 impl PairsEngine {
@@ -850,6 +992,7 @@ impl PairsEngine {
             seq: 0,
             hedge_inflight: None,
             uncertain: Vec::new(),
+            settled: VecDeque::new(),
             fills_watermark_ms: 0,
             hedge_retries: 0,
             hedge_retry_at: 0,
@@ -880,6 +1023,8 @@ impl PairsEngine {
             funding_times: VecDeque::new(),
             held_since_ms: None,
             notes: Vec::new(),
+            outside: false,
+            outside_oid: None,
         };
         let text = match engine.cfg.kind {
             PairKind::Spread => {
@@ -953,7 +1098,8 @@ impl PairsEngine {
 
     /// The exchange's final status of one of the pair's orders (`orderUpdates`; `filled` is the
     /// original size minus the remaining size), routed to the passive leg that owns it. The pair's
-    /// own IOCs (hedge, taker close) are sized from their answers and need no final status.
+    /// own IOCs (hedge, taker close) are sized from their answers; one whose answer was lost is
+    /// settled by this word, whether it came on the stream or was asked for (`unknown_orders`).
     pub fn on_order_final(&mut self, cloid: &Cloid, filled: Decimal, now_ms: u64) -> Vec<ExecCmd> {
         let Some((engine_id, leg, _)) = parse_cloid(cloid) else {
             return Vec::new();
@@ -968,10 +1114,71 @@ impl PairsEngine {
                 .as_mut()
                 .map(|c| c.on_order_final(cloid, filled, now_ms))
                 .unwrap_or_default(),
+            _ => {
+                self.ioc_word(cloid, filled.max(Decimal::ZERO), now_ms);
+                Vec::new()
+            }
+        };
+        out.extend(self.step(now_ms));
+        out
+    }
+
+    /// Orders whose fate only the exchange can tell: the host asks for their status by client id and answers with
+    /// [`Self::on_order_final`] (zero when it was never placed) or [`Self::on_order_open`].
+    pub fn unknown_orders(&self) -> Vec<Cloid> {
+        let mut out: Vec<Cloid> = self.uncertain.iter().map(|u| u.cloid).collect();
+        out.extend(self.chase.unknown_orders());
+        out.extend(self.close_chase.iter().flat_map(|c| c.unknown_orders()));
+        out
+    }
+
+    /// An order of [`Self::unknown_orders`] rests on the book (a passive leg's: an IOC never does).
+    pub fn on_order_open(&mut self, cloid: &Cloid, now_ms: u64) -> Vec<ExecCmd> {
+        let mut out = match parse_cloid(cloid) {
+            Some((id, LEG_A_ENTRY, _)) if id == self.id => self.chase.on_order_open(cloid, now_ms),
+            Some((id, LEG_A_CLOSE, _)) if id == self.id => match self.close_chase.as_mut() {
+                Some(close) => close.on_order_open(cloid, now_ms),
+                None => Vec::new(),
+            },
             _ => Vec::new(),
         };
         out.extend(self.step(now_ms));
         out
+    }
+
+    /// The exchange's word on one of the pair's own IOCs.
+    fn ioc_word(&mut self, cloid: &Cloid, filled: Decimal, now_ms: u64) {
+        if let Some(uncertain) = self.uncertain.iter_mut().find(|u| u.cloid == *cloid) {
+            uncertain.word = Some(uncertain.word.unwrap_or(filled).max(filled));
+            return;
+        }
+        // it reached the book after the exchange had said it was not there: it counts now
+        let Some(done) = self.settled.iter_mut().find(|s| s.cloid == *cloid) else {
+            return;
+        };
+        let more = filled - done.counted;
+        if more > Decimal::ZERO {
+            done.counted += more;
+            done.unseen += more;
+            let (leg_a, is_buy, at) = (done.leg_a, done.is_buy, done.at);
+            self.count_late(leg_a, is_buy, more, at, now_ms);
+        }
+    }
+
+    /// Adds to a leg what one of its IOCs filled after it had been settled.
+    fn count_late(&mut self, leg_a: bool, is_buy: bool, sz: Decimal, at: f64, now_ms: u64) {
+        let leg = if leg_a { &mut self.a } else { &mut self.b };
+        leg.apply(is_buy, sz, at);
+        let text = format!(
+            "a late fill of {} {} on an order settled earlier - counted in the leg",
+            px::wire(sz),
+            leg.spec.coin
+        );
+        self.log(now_ms, "sync", text, Timing::default());
+        if matches!(self.state, PairState::Closed | PairState::Reverted) && !self.keep_spot {
+            self.state = PairState::Closing;
+            self.finished_ms = None;
+        }
     }
 
     pub fn id(&self) -> u32 {
@@ -1031,6 +1238,14 @@ impl PairsEngine {
         self.finished_ms
     }
 
+    /// The market of one of the pair's orders.
+    pub fn coin_of(&self, cloid: &Cloid) -> &str {
+        match parse_cloid(cloid) {
+            Some((_, LEG_B_HEDGE | LEG_B_CLOSE, _)) => &self.cfg.leg_b,
+            _ => &self.cfg.leg_a,
+        }
+    }
+
     pub fn coins(&self) -> [&str; 2] {
         [&self.cfg.leg_a, &self.cfg.leg_b]
     }
@@ -1045,6 +1260,24 @@ impl PairsEngine {
             position += self.b.pos;
         }
         position
+    }
+
+    /// A closed pair wrote off a leg on `coin`, and the stream still shows it there: the trade that took it is on its way.
+    pub fn awaits_word(&self, coin: &str) -> bool {
+        matches!(self.state, PairState::Closed | PairState::Reverted)
+            && !self.keep_spot
+            && [(&self.cfg.leg_a, &self.a), (&self.cfg.leg_b, &self.b)]
+                .into_iter()
+                .any(|(leg, own)| leg == coin && own.written_off && !own.streamed.is_zero())
+    }
+
+    /// What the fill stream has shown of the pair's own position on `coin`, signed: `position_on` may run ahead of it.
+    pub fn streamed_on(&self, coin: &str) -> Decimal {
+        [(&self.cfg.leg_a, &self.a), (&self.cfg.leg_b, &self.b)]
+            .into_iter()
+            .filter(|(leg, _)| *leg == coin)
+            .map(|(_, leg)| leg.streamed)
+            .sum()
     }
 
     pub fn config(&self) -> &PairConfig {
@@ -1066,6 +1299,15 @@ impl PairsEngine {
             parts.push(close.shield_stats().clone());
         }
         parts
+    }
+
+    /// See `MakerChase::use_cancel_replace`: both chases, and the ones this pair starts later.
+    pub fn use_cancel_replace(&mut self) {
+        self.cfg.reprice_mode = RepriceMode::CancelReplace;
+        self.chase.use_cancel_replace();
+        if let Some(close) = self.close_chase.as_mut() {
+            close.use_cancel_replace();
+        }
     }
 
     pub fn builder_lost_on_modify(&self) -> bool {
@@ -1193,6 +1435,15 @@ impl PairsEngine {
         } else {
             now_ms
         });
+        let own = match leg {
+            LEG_B_HEDGE | LEG_B_CLOSE => Some(&mut self.b),
+            LEG_A_ENTRY | LEG_A_CLOSE | LEG_A_CLOSE_TAKER | LEG_A_ENTRY_TAKER => Some(&mut self.a),
+            _ => None,
+        };
+        if let Some(own) = own {
+            own.streamed += if fill.is_buy { fill.sz } else { -fill.sz };
+            own.last_fill_ms = own.last_fill_ms.max(fill.time_ms);
+        }
         let mut out = Vec::new();
         match leg {
             LEG_A_ENTRY => {
@@ -1231,7 +1482,7 @@ impl PairsEngine {
             // adds the exact fee.
             LEG_B_HEDGE | LEG_B_CLOSE => {
                 self.b.book_fee(fill, false, self.cfg.fee_b);
-                self.note_uncertain_fill(fill);
+                self.note_uncertain_fill(fill, now_ms);
             }
             // passive close: the chase owns the order, count only the fills it accepts
             LEG_A_CLOSE => {
@@ -1247,17 +1498,155 @@ impl PairsEngine {
             // taker close: the quantity came with the IOC response, only the fee is new
             LEG_A_CLOSE_TAKER => {
                 self.a.book_fee(fill, false, self.cfg.fee_a);
-                self.note_uncertain_fill(fill);
+                self.note_uncertain_fill(fill, now_ms);
             }
             // synchronized entry of leg A: the same, an IOC
             LEG_A_ENTRY_TAKER => {
                 self.a.book_fee(fill, false, self.cfg.fee_a);
-                self.note_uncertain_fill(fill);
+                self.note_uncertain_fill(fill, now_ms);
             }
             _ => {}
         }
         out.extend(self.step(now_ms));
         out
+    }
+
+    /// A trade of the account that is not this pair's took from the position a leg is part of: `after` is what the
+    /// account holds on that market once the trade is done, by the exchange's own word on that trade (never a read of
+    /// the account, which may be missing or behind). The leg cannot be more than that. What the trade took is counted
+    /// as closed at its price, so the pair never sells it a second time out of a position the person opens later.
+    ///
+    /// Judged in every state a leg can be held in, against what the fill stream has shown of the leg: the stream has the
+    /// account's trades in their order, while an answer may have run ahead of it or be on its way still. An entry that
+    /// is still working is stopped, and so is a passive close sized on what is there no more: the host lets the pair act
+    /// at once (`after_outside`). A spot leg is judged the same way: `after` is the balance of the token then, and what
+    /// the person sold of tokens they had besides leaves the leg whole. None: the trade took nothing from the pair.
+    ///
+    /// A pair that is closed counts such a trade in silence, when a leg of it was written off before the stream told of
+    /// the trade: a fill of its own that comes later still would else open the leg again, and be closed out of what the
+    /// person has bought since.
+    pub fn closed_outside(&mut self, fill: &Fill, after: Decimal, now_ms: u64) -> Option<Outside> {
+        let over = matches!(self.state, PairState::Closed | PairState::Reverted);
+        if over && !self.awaits_word(&fill.coin) {
+            return None;
+        }
+        let failed = self.state == PairState::Failed;
+        let closing = self.is_closing();
+        let answered = self.requests.is_empty() && self.uncertain.is_empty();
+        let on_a = self.cfg.leg_a == fill.coin;
+        let leg = if on_a {
+            &mut self.a
+        } else if self.cfg.leg_b == fill.coin {
+            &mut self.b
+        } else {
+            return None;
+        };
+        let long = leg.streamed > Decimal::ZERO;
+        if leg.streamed.is_zero()
+            || long != leg.buy_to_open
+            || fill.is_buy == long
+            // older than a fill of the pair's own: `after` does not know of that one
+            || (fill.time_ms > 0 && fill.time_ms < leg.last_fill_ms)
+        {
+            return None;
+        }
+        let there = if long { after } else { -after };
+        let mut taken = leg.streamed.abs() - there.max(Decimal::ZERO);
+        if !answered || leg.streamed != leg.pos {
+            // more than this trade took is put right only when nothing of the pair's own is on its way
+            taken = taken.min(fill.sz);
+        }
+        if taken <= Decimal::ZERO {
+            return None;
+        }
+        leg.close_outside(taken, to_f64(fill.px));
+        leg.streamed += if long { -taken } else { taken };
+        if over {
+            return None;
+        }
+        let short_gone = leg.is_flat() && !leg.spec.spot;
+        self.outside = true;
+        let took = format!(
+            "{} {} was closed outside the pair",
+            px::wire(taken),
+            fill.coin
+        );
+        let first = self.outside_oid.replace(fill.oid) != Some(fill.oid);
+        if closing {
+            // the post-only order at work is for the size the leg had
+            let resting = on_a && self.close_chase.as_ref().is_some_and(|c| !c.is_terminal());
+            if resting {
+                self.close_mode = CloseMode::Taker;
+            }
+            let how = if resting {
+                ", at the market now: its post-only order was for the size before"
+            } else {
+                ""
+            };
+            let text = format!("{took} while the pair was closing: it closes what is left{how}");
+            self.log(now_ms, "outside", text.clone(), Timing::default());
+            return Some(Outside::Reduced { text, first });
+        }
+        // an entry or a hedge that may still bring something in
+        let on_its_way = !answered || !self.chase.is_terminal();
+        let over = if self.a.is_flat() && self.b.is_flat() {
+            Some(if on_its_way && !failed {
+                format!("{took}: nothing is left of the pair, and what it still had on its way is taken back")
+            } else {
+                format!("{took}: nothing is left of the pair, and it sent nothing")
+            })
+        } else if self.cfg.kind == PairKind::Carry && short_gone && !failed {
+            // without its short the spot is the person's to keep or to sell, as after a FLATTEN ALL that keeps it
+            self.keep_spot = true;
+            Some(format!(
+                "{took}: the spot stays in the wallet with nothing against it"
+            ))
+        } else {
+            None
+        };
+        if let Some(reason) = over {
+            if failed {
+                // it stays a pair that failed, with nothing left for its card to close
+                self.reason = format!("{} - since then {reason}", self.reason);
+                self.log(now_ms, "outside", reason.clone(), Timing::default());
+            } else if on_its_way {
+                self.close_requested = Some(reason.clone());
+                self.close_mode = CloseMode::Taker;
+                self.log(now_ms, "outside", reason.clone(), Timing::default());
+            } else {
+                self.finish(PairState::Closed, reason.clone(), now_ms);
+            }
+            return Some(Outside::Over(reason));
+        }
+        let left = format!(
+            "{} {} and {} {}",
+            px::wire(self.a.pos),
+            self.cfg.leg_a,
+            px::wire(self.b.pos),
+            self.cfg.leg_b
+        );
+        let text = if failed {
+            format!("{took}: {left} are left of the failed pair")
+        } else if self.state == PairState::Opening {
+            format!("{took}: the entry is stopped, the pair goes on with {left}, and does not make it up")
+        } else {
+            format!("{took}: the pair goes on with {left}, and does not make it up")
+        };
+        self.log(now_ms, "outside", text.clone(), Timing::default());
+        Some(Outside::Reduced { text, first })
+    }
+
+    /// What the pair does at once after [`Self::closed_outside`]. Not a tick: that lets a passive leg post again on the
+    /// size it had, before it is taken off.
+    pub fn after_outside(&mut self, now_ms: u64) -> Vec<ExecCmd> {
+        self.step(now_ms)
+    }
+
+    /// Closing, or asked to and about to.
+    pub fn is_closing(&self) -> bool {
+        self.state == PairState::Closing
+            || (matches!(self.state, PairState::Opening | PairState::Open)
+                && self.close_requested.is_some())
     }
 
     pub fn on_exec_result(
@@ -1401,7 +1790,7 @@ impl PairsEngine {
         let mut out = self.sync_spot_close(now_ms);
         let spot_sale = self.state == PairState::Closing
             && (self.close_ended_ms.is_some() || self.reverting.is_some());
-        if self.uncertain.is_empty() && !spot_sale {
+        if !spot_sale {
             return out;
         }
         out.extend(self.step(now_ms));
@@ -1438,8 +1827,9 @@ impl PairsEngine {
 
     /// A fill of one of the pair's own IOCs (hedge or taker close). Its size only counts if the
     /// IOC's answer was lost. A fill that arrives while the request is still in flight (the usual
-    /// order when an answer times out) is remembered for that case.
-    fn note_uncertain_fill(&mut self, fill: &Fill) {
+    /// order when an answer times out) is remembered for that case. One that arrives after the exchange's word had
+    /// settled the IOC gives that part its real price, and what the word did not name is added to the leg.
+    fn note_uncertain_fill(&mut self, fill: &Fill, now_ms: u64) {
         let cost = to_f64(fill.sz) * to_f64(fill.px);
         if let Some(uncertain) = self
             .uncertain
@@ -1455,6 +1845,22 @@ impl PairsEngine {
         {
             request.early_filled += fill.sz;
             request.early_cost += cost;
+        } else if let Some(done) = self
+            .settled
+            .iter_mut()
+            .find(|s| Some(s.cloid) == fill.cloid)
+        {
+            let known = done.unseen.min(fill.sz);
+            let more = fill.sz - known;
+            done.unseen -= known;
+            done.counted += more;
+            let (leg_a, is_buy, was) = (done.leg_a, done.is_buy, done.at);
+            let px = to_f64(fill.px);
+            let leg = if leg_a { &mut self.a } else { &mut self.b };
+            leg.reprice(is_buy, known, was, px);
+            if more > Decimal::ZERO {
+                self.count_late(leg_a, is_buy, more, px, now_ms);
+            }
         }
     }
 
@@ -1462,23 +1868,38 @@ impl PairsEngine {
         self.uncertain.iter().any(|u| u.purpose == purpose)
     }
 
-    /// Settles the unconfirmed IOCs that the fill stream now fully accounts for.
+    /// Settles the unconfirmed IOCs that their fills cover or the exchange has given its word on.
     fn resolve_uncertain(&mut self, now_ms: u64) {
         if self.uncertain.is_empty() {
             return;
         }
-        let watermark = self.fills_watermark_ms;
         let (settled, waiting): (Vec<UncertainIoc>, Vec<UncertainIoc>) =
             std::mem::take(&mut self.uncertain)
                 .into_iter()
-                .partition(|u| watermark >= u.sent_ms + UNCERTAIN_SETTLE_MS);
+                .partition(|u| u.filled >= u.sz || u.word.is_some());
         self.uncertain = waiting;
-        for u in settled {
+        for mut u in settled {
+            let leg_a = matches!(u.purpose, Purpose::CloseA | Purpose::EntryA);
+            let leg = if leg_a { &self.a } else { &self.b };
+            // what the exchange says it filled and no fill has shown yet: at the price of the fills seen, else the market's
+            let unseen = (u.word.unwrap_or(u.filled) - u.filled).max(Decimal::ZERO);
             let avg_px = if u.filled > Decimal::ZERO {
                 u.cost / to_f64(u.filled)
             } else {
-                0.0
+                leg.mid().unwrap_or(leg.ref_mid)
             };
+            u.filled += unseen;
+            self.settled.push_back(SettledIoc {
+                cloid: u.cloid,
+                leg_a,
+                is_buy: u.is_buy,
+                counted: u.filled,
+                unseen,
+                at: avg_px,
+            });
+            while self.settled.len() > SETTLED_KEEP {
+                self.settled.pop_front();
+            }
             let label = match u.purpose {
                 Purpose::Hedge => "hedge",
                 Purpose::CloseA => "close of leg A",
@@ -1524,7 +1945,11 @@ impl PairsEngine {
                 }
             }
             let text = format!(
-                "unconfirmed {label} settled from the fill stream: {} of {} filled",
+                "unconfirmed {label} settled by {}: {} of {} filled",
+                match u.word {
+                    Some(_) => "the exchange's word on it",
+                    None => "its fills",
+                },
                 px::wire(u.filled),
                 px::wire(u.sz)
             );
@@ -1568,6 +1993,25 @@ impl PairsEngine {
         }
     }
 
+    /// What leg A has bought or sold to open, by the entry's own count.
+    fn entered(&self) -> Decimal {
+        self.chase.filled() + self.a_taker_filled
+    }
+
+    /// `hedge_target` for what is left of leg A once trades outside the pair took from it, less what they closed of
+    /// leg B: that is not opened again, and what the pair itself has not hedged yet still is.
+    fn hedge_wanted(&self) -> Decimal {
+        let target = self.hedge_target();
+        let (entered, gone) = (self.entered(), self.a.by_hand);
+        let target = if gone.is_zero() || entered.is_zero() {
+            target
+        } else {
+            let left = (entered - gone).max(Decimal::ZERO) / entered;
+            px::round_sz(target * left, self.b.spec.sz_decimals)
+        };
+        (target - self.b.by_hand).max(Decimal::ZERO)
+    }
+
     /// Size of leg B that should exist for the amount of leg A filled so far.
     fn hedge_target(&self) -> Decimal {
         if self.a.target_sz.is_zero() {
@@ -1587,8 +2031,7 @@ impl PairsEngine {
         {
             return self.b.target_sz;
         }
-        let filled = self.chase.filled() + self.a_taker_filled;
-        let progress = (filled / self.a.target_sz).min(Decimal::ONE);
+        let progress = (self.entered() / self.a.target_sz).min(Decimal::ONE);
         px::round_sz(self.b.target_sz * progress, self.b.spec.sz_decimals)
     }
 
@@ -1622,7 +2065,10 @@ impl PairsEngine {
         if excess < px::lot(self.b.spec.sz_decimals) {
             return Decimal::ZERO;
         }
-        let worth = self.b.mid().map_or(0.0, |mid| to_f64(excess) * mid);
+        // never worth $0 for want of one side of the book: the pair would be "in place" with the excess on it
+        // (a long excess is sold: what the bid gives for it is what the order can be worth)
+        let bid = self.b.bid.filter(|_| self.b.buy_to_open).map(to_f64);
+        let worth = to_f64(excess) * bid.unwrap_or_else(|| self.b.mark_px());
         if excess < have && worth < MIN_ORDER_NOTIONAL {
             return Decimal::ZERO;
         }
@@ -1657,7 +2103,7 @@ impl PairsEngine {
         self.sync_wait_since = None;
         self.sync_sent = true;
         let (is_buy, sz) = (self.a.buy_to_open, self.a.target_sz);
-        let (req_id, cloid) = self.own_request(Purpose::EntryA, is_buy, sz, now_ms);
+        let (req_id, cloid) = self.own_request(Purpose::EntryA, is_buy, sz);
         self.entry_ioc = Some(req_id);
         let text = format!(
             "synchronized entry: {} {} {} IOC @ {}, the hedge on {} in the same step",
@@ -1720,14 +2166,14 @@ impl PairsEngine {
                     cloid: request.cloid,
                     is_buy: request.is_buy,
                     sz: request.sz,
-                    sent_ms: request.sent_ms,
                     filled: request.early_filled,
                     cost: request.early_cost,
+                    word: None,
                 });
                 self.log(
                     now_ms,
                     "sync",
-                    format!("entry of leg A not confirmed ({message}) - settling it from the fill stream"),
+                    format!("entry of leg A not confirmed ({message}) - asking the exchange what became of it"),
                     timing,
                 );
             }
@@ -1767,7 +2213,7 @@ impl PairsEngine {
         }
         let is_buy = !self.b.buy_to_open;
         let slippage = retry_slippage_bps(self.cfg.hedge_slippage_bps, self.trim_retries);
-        let Some(limit) = self.b.aggressive_px(is_buy, slippage) else {
+        let Some(limit) = self.b.close_px(is_buy, due, slippage) else {
             let since = *self.trim_blocked_since.get_or_insert(now_ms);
             if now_ms.saturating_sub(since) >= HEDGE_BLOCKED_MAX_MS {
                 let text = format!(
@@ -1780,7 +2226,7 @@ impl PairsEngine {
             return Vec::new();
         };
         self.trim_blocked_since = None;
-        let (req_id, cloid) = self.own_request(Purpose::TrimB, is_buy, due, now_ms);
+        let (req_id, cloid) = self.own_request(Purpose::TrimB, is_buy, due);
         self.trim_inflight = Some(req_id);
         vec![ExecCmd::Place {
             req_id,
@@ -1847,14 +2293,14 @@ impl PairsEngine {
                     cloid: request.cloid,
                     is_buy: request.is_buy,
                     sz: request.sz,
-                    sent_ms: request.sent_ms,
                     filled: request.early_filled,
                     cost: request.early_cost,
+                    word: None,
                 });
                 self.log(
                     now_ms,
                     "sync",
-                    format!("take-back of leg B not confirmed ({message}) - settling it from the fill stream"),
+                    format!("take-back of leg B not confirmed ({message}) - asking the exchange what became of it"),
                     timing,
                 );
             }
@@ -1891,16 +2337,10 @@ impl PairsEngine {
     }
 
     fn hedge_due(&self) -> Decimal {
-        (self.hedge_target() - self.b.pos.abs() - self.hedge_inflight_sz()).max(Decimal::ZERO)
+        (self.hedge_wanted() - self.b.pos.abs() - self.hedge_inflight_sz()).max(Decimal::ZERO)
     }
 
-    fn own_request(
-        &mut self,
-        purpose: Purpose,
-        is_buy: bool,
-        sz: Decimal,
-        now_ms: u64,
-    ) -> (u64, Cloid) {
+    fn own_request(&mut self, purpose: Purpose, is_buy: bool, sz: Decimal) -> (u64, Cloid) {
         let req_id = self.next_req;
         self.next_req += 1;
         self.seq += 1;
@@ -1911,14 +2351,18 @@ impl PairsEngine {
             Purpose::EntryA => LEG_A_ENTRY_TAKER,
         };
         let cloid = make_cloid(self.id, leg, self.seq);
+        let entries = match purpose {
+            Purpose::CloseA | Purpose::EntryA => self.a.entries,
+            Purpose::Hedge | Purpose::CloseB | Purpose::TrimB => self.b.entries,
+        };
         let request = OwnRequest {
             purpose,
             is_buy,
             sz,
             cloid,
-            sent_ms: now_ms,
             early_filled: Decimal::ZERO,
             early_cost: 0.0,
+            entries,
         };
         self.requests.insert(req_id, request);
         (req_id, cloid)
@@ -1966,7 +2410,7 @@ impl PairsEngine {
             let secs = HEDGE_BLOCKED_MAX_MS / 1000;
             return self.hedge_refused(format!("hedge could not be sent for {secs} s"), now_ms);
         }
-        let (req_id, cloid) = self.own_request(Purpose::Hedge, is_buy, due, now_ms);
+        let (req_id, cloid) = self.own_request(Purpose::Hedge, is_buy, due);
         self.hedge_inflight = Some(req_id);
         vec![ExecCmd::Place {
             req_id,
@@ -2043,11 +2487,11 @@ impl PairsEngine {
                     cloid: request.cloid,
                     is_buy: request.is_buy,
                     sz: request.sz,
-                    sent_ms: request.sent_ms,
                     filled: request.early_filled,
                     cost: request.early_cost,
+                    word: None,
                 });
-                self.log(now_ms, "sync", format!("hedge not confirmed ({message}) - settling it from the fill stream before hedging again"), timing);
+                self.log(now_ms, "sync", format!("hedge not confirmed ({message}) - asking the exchange what became of it before hedging again"), timing);
             }
             ExecResult::Rejected {
                 kind: RejectKind::RateLimited | RejectKind::Blocked,
@@ -2141,10 +2585,11 @@ impl PairsEngine {
         }
         // passive close being converted to a taker close: wait until its order is gone, or the
         // resting order and the IOC could both fill
-        if self.close_mode == CloseMode::Taker
-            && self.close_chase.as_ref().is_some_and(|c| !c.is_terminal())
-        {
-            return out;
+        if self.close_mode == CloseMode::Taker {
+            if let Some(close) = self.close_chase.as_mut().filter(|c| !c.is_terminal()) {
+                out.extend(close.cancel(now_ms));
+                return out;
+            }
         }
         // A carry buys its perp short back before it sells the spot that short covers. In a maker
         // close the perp goes first too (as a taker, as it always did), and the spot is worked
@@ -2270,7 +2715,7 @@ impl PairsEngine {
                 }
             }
             let Some(mut limit) =
-                leg.aggressive_px(is_buy, retry_slippage_bps(slippage, leg.close_retries))
+                leg.close_px(is_buy, sz, retry_slippage_bps(slippage, leg.close_retries))
             else {
                 if reverting {
                     unpriced = Some(format!(
@@ -2324,7 +2769,7 @@ impl PairsEngine {
                 }
                 limit = limit.max(floor);
             }
-            let (req_id, cloid) = self.own_request(purpose, is_buy, sz, now_ms);
+            let (req_id, cloid) = self.own_request(purpose, is_buy, sz);
             let leg = if purpose == Purpose::CloseA {
                 &mut self.a
             } else {
@@ -2372,7 +2817,7 @@ impl PairsEngine {
                 // The reason gives the net of the round trip: it waits for the fees of the last
                 // IOCs, which come with their fills.
                 if self.revert_last_ioc_ms > 0
-                    && self.fills_watermark_ms < self.revert_last_ioc_ms + UNCERTAIN_SETTLE_MS
+                    && self.fills_watermark_ms < self.revert_last_ioc_ms + LAST_FEES_MS
                 {
                     return out;
                 }
@@ -2394,6 +2839,16 @@ impl PairsEngine {
                     px::wire(self.a.pos),
                     self.cfg.leg_a
                 );
+            }
+            // a perp's rest is refused only beside a position that is not the pair's: nobody watches it from here on
+            for leg in [&self.a, &self.b] {
+                if leg.dust && !leg.spec.spot && !leg.pos.is_zero() {
+                    reason = format!(
+                        "{reason} - {} {} is left on the account with no stop: Hyperliquid refuses an order below $10",
+                        px::wire(leg.pos.abs()),
+                        leg.spec.coin
+                    );
+                }
             }
             self.finish(PairState::Closed, reason, now_ms);
         }
@@ -2496,12 +2951,12 @@ impl PairsEngine {
         {
             let is_buy = self.b.pos < Decimal::ZERO;
             let slippage = retry_slippage_bps(self.cfg.hedge_slippage_bps, self.b.close_retries);
-            if let Some(limit) = self.b.aggressive_px(is_buy, slippage) {
+            if let Some(limit) = self.b.close_px(is_buy, due, slippage) {
                 if to_f64(due) * to_f64(limit) >= MIN_ORDER_NOTIONAL
                     || b_target >= self.close_b_total
                 {
                     let (coin, asset) = (self.b.spec.coin.clone(), self.b.spec.asset_id);
-                    let (req_id, cloid) = self.own_request(Purpose::CloseB, is_buy, due, now_ms);
+                    let (req_id, cloid) = self.own_request(Purpose::CloseB, is_buy, due);
                     self.b.close_inflight = Some(req_id);
                     out.push(ExecCmd::Place {
                         req_id,
@@ -2616,11 +3071,11 @@ impl PairsEngine {
                     cloid: request.cloid,
                     is_buy: request.is_buy,
                     sz: request.sz,
-                    sent_ms: request.sent_ms,
                     filled: request.early_filled,
                     cost: request.early_cost,
+                    word: None,
                 });
-                self.log(now_ms, "sync", format!("close of {coin} not confirmed ({message}) - settling it from the fill stream"), timing);
+                self.log(now_ms, "sync", format!("close of {coin} not confirmed ({message}) - asking the exchange what became of it"), timing);
             }
             ExecResult::Rejected {
                 kind: RejectKind::RateLimited | RejectKind::Blocked,
@@ -2635,6 +3090,30 @@ impl PairsEngine {
                     format!("close of {coin} not sent: {message}"),
                     timing,
                 );
+            }
+            // Closed outside the pair, or netted away. A rest kept here would be tried again until the pair fails with
+            // "POSITION STILL OPEN" over an empty account, and the next close would take what the person opens there
+            // later. The other leg goes on closing.
+            // A fill of the entry that came while this close was on its way may have filled after the exchange judged
+            // the close (the entry's order was still resting): that much is there, and one more close asks for it.
+            ExecResult::Rejected { message, .. }
+                if !leg.spec.spot
+                    && leg.entries == request.entries
+                    && crate::is_nothing_to_reduce(&message) =>
+            {
+                let gone = leg.write_off();
+                if gone.is_zero() {
+                    return;
+                }
+                let what = format!(
+                    "{} {coin} of the pair was not on the account any more, nothing to close there",
+                    px::wire(gone)
+                );
+                self.close_requested = self
+                    .close_requested
+                    .take()
+                    .map(|reason| format!("{reason} - {what}"));
+                self.log(now_ms, "outside", what, timing);
             }
             ExecResult::Rejected { message, .. } => {
                 leg.close_retries += 1;
@@ -2677,6 +3156,10 @@ impl PairsEngine {
         }
         match self.state {
             PairState::Opening => {
+                if self.outside && !self.chase.is_terminal() {
+                    // the person closed a part of it by hand: no more is bought
+                    out.extend(self.chase.cancel(now_ms));
+                }
                 if self.cfg.entry == PairEntry::Synchronized
                     && !self.sync_sent
                     && self.close_requested.is_none()
@@ -2712,13 +3195,15 @@ impl PairsEngine {
                     self.state = PairState::Closing;
                     out.extend(self.drive_close(now_ms));
                 } else if entry_finished && hedged {
-                    if self.a.pos.is_zero() && self.cfg.entry == PairEntry::Synchronized {
+                    // leg A closed by hand, leg B not: the pair goes on with it
+                    let nothing_in = self.a.pos.is_zero() && !(self.outside && !self.b.is_flat());
+                    if nothing_in && self.cfg.entry == PairEntry::Synchronized {
                         let reason = format!(
                             "synchronized entry: {} took nothing within {} bps - leg B was taken back",
                             self.cfg.leg_a, self.cfg.hedge_slippage_bps
                         );
                         self.finish(PairState::Closed, reason, now_ms);
-                    } else if self.a.pos.is_zero() {
+                    } else if nothing_in {
                         let reason = match self.chase.outcome() {
                             Some(ChaseOutcome::Failed) => {
                                 format!("entry failed: {}", self.chase.snapshot().reason)
@@ -2736,7 +3221,11 @@ impl PairsEngine {
                         self.log(
                             now_ms,
                             "open",
-                            "both legs in place".into(),
+                            if self.outside {
+                                "the entry is stopped: the pair goes on with what is left".into()
+                            } else {
+                                "both legs in place".into()
+                            },
                             Timing::default(),
                         );
                     }

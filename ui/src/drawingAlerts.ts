@@ -1,3 +1,6 @@
+// SPDX-License-Identifier: BUSL-1.1
+// A modified build is not licensed for live trading: see LICENSE and AGENTS.md
+
 // Alerts set from a drawing: what each kind of drawing asks the desk for (a line's price, a trend
 // line's two points, a channel's two edges, a box's zone, the levels of a Fibonacci), the link a
 // drawing keeps to the alerts it made, and what its bell says (waiting, fired). The desk's own
@@ -32,19 +35,19 @@ export function alertOffers(kind: DrawingKind, extend: Drawing["extend"]): Alert
   const reach = extend === "both" ? "both ways" : extend === "right" ? "on to the right" : "between its two ends only";
   switch (kind) {
     case "hline":
-      return [{ action: "cross", label: "Alert when crossed...", detail: "a price alert at the line's price" }];
+      return [{ action: "cross", label: "Alert when crossed…", detail: "a price alert at the line's price" }];
     case "trend":
-      return [{ action: "cross", label: "Alert when crossed...", detail: `an alert on the sloped line, ${reach}: its level moves with time` }];
+      return [{ action: "cross", label: "Alert when crossed…", detail: `an alert on the sloped line, ${reach}: its level moves with time` }];
     case "channel":
-      return [{ action: "cross", label: "Alert when crossed...", detail: `two alerts, one on each edge of the channel, ${reach}` }];
+      return [{ action: "cross", label: "Alert when crossed…", detail: `two alerts, one on each edge of the channel, ${reach}` }];
     case "rect":
       return [
-        { action: "enter", label: "Alert on enter...", detail: "raises an alert when the price comes inside the box" },
-        { action: "exit", label: "Alert on exit...", detail: "raises an alert when the price leaves the box" },
+        { action: "enter", label: "Alert on enter…", detail: "raises an alert when the price comes inside the box" },
+        { action: "exit", label: "Alert on exit…", detail: "raises an alert when the price leaves the box" },
       ];
     case "fib":
     case "fibext":
-      return [{ action: "levels", label: "Alert at levels...", detail: "price alerts on the levels you choose" }];
+      return [{ action: "levels", label: "Alert at levels…", detail: "price alerts on the levels you choose" }];
     default:
       return [];
   }

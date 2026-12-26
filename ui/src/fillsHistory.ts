@@ -1,3 +1,6 @@
+// SPDX-License-Identifier: BUSL-1.1
+// A modified build is not licensed for live trading: see LICENSE and AGENTS.md
+
 // My Fills from the exchange's history: the session's fills (the execution log, which a restart forgets) are merged with what
 // `GET /api/fills/history?coin=` says Hyperliquid has of this account on the market (its last 30 days), so the entries, exits and
 // markouts stay on the candles after a restart. The route is asked once when a market opens and again after a minute while it

@@ -311,7 +311,7 @@ test("sandbox: the card carries the ratio, the combined funding and the net PnL"
   assert.ok(Math.abs(card.net_funding_apr_pct - netFundingApr(true, 1.5, a.funding, b.funding)) < 1e-9);
   assert.equal(card.net_pnl_usd, card.pnl_usd + card.funding_usd);
   assert.equal(card.config.entry, "passive");
-  assert.equal(card.config.hedge, "beta");
+  assert.equal("hedge" in card.config, false, "the core keeps the beta, not the word");
   assert.equal(card.config.beta, 1.5);
   for (const value of [card.ratio, card.net_funding_apr_pct, card.net_pnl_usd]) assert.ok(Number.isFinite(value));
 });
@@ -342,7 +342,7 @@ test("sandbox: a dollar-neutral pair sizes leg B at the notional of leg A and re
   const d = desk(56);
   const started = d.ok("/api/pairs/start", { kind: "spread", ...legs, long_spread: true, usd_per_leg: 4000, beta: 3.7, hedge: "dollar_neutral", entry: "synchronized", close_mode: "taker" });
   const card = d.pair(started.id);
-  assert.equal(card.config.hedge, "dollar_neutral");
+  assert.equal(Number(card.config.beta), 1);
   assert.equal(card.config.beta, 1, "the beta given is ignored");
   const a = d.sim.byCoin.get("ETH");
   const b = d.sim.byCoin.get("BTC");

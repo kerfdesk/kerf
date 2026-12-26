@@ -1,3 +1,6 @@
+// SPDX-License-Identifier: BUSL-1.1
+// A modified build is not licensed for live trading: see LICENSE and AGENTS.md
+
 // Desktop notifications, the one control for it: Off, Critical only, All. In Setup (with what the choice sends, why nothing is sent on a desk
 // in a browser tab, and a test notification) and, compact, in the header's Desk Health next to the execution sounds. The choice goes to the
 // desk (`POST /api/window/notifications`), which keeps it in kerf.toml and says it back in `hello.window` to every window.

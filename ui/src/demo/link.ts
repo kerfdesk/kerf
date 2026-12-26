@@ -1,3 +1,6 @@
+// SPDX-License-Identifier: BUSL-1.1
+// A modified build is not licensed for live trading: see LICENSE and AGENTS.md
+
 // The round trips of the sandbox's simulated link (v1.2.0, CONTRACTS.md C6): `state.rtt`, from the last acknowledgements and the last pings of
 // the simulated trading socket. The simulated link is fast (about 110 ms to acknowledge, 40 ms a ping), so `high` is false until a test
 // slows it with `setRtt` (`window.__KERF_SANDBOX__.rtt`). The samples are made from hashes of the clock, never from the desk's random

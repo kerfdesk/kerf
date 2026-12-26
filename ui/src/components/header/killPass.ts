@@ -1,3 +1,6 @@
+// SPDX-License-Identifier: BUSL-1.1
+// A modified build is not licensed for live trading: see LICENSE and AGENTS.md
+
 // CANCEL ALL and FLATTEN ALL stay usable while a modal dialog is open (v1.2.3, UI audit row 4). Their veil used to lie over the two buttons:
 // dimmed, visible and dead. A person in a dialog who sees the market run has to be able to cancel without closing the dialog first, so:
 //   - the veil of the dialog is cut open over the two buttons (a `clip-path` with a hole: the buttons are then the real ones, undimmed,

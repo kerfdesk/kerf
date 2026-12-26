@@ -60,17 +60,17 @@ const flipAgents = async (want) => {
   await desk.settled();
 };
 
-/** A desk in share mode with a theme and a layout of the same agent, and a theme of an agent whose name holds an address, all waiting. Returns the layout's id. */
+/** A desk in share mode: a layout of an agent, rejected; a theme of the same agent and a layout of an agent whose name holds an address, both waiting (one of a kind waits, whatever the agents call themselves). */
 async function open() {
   await desk.open({ width: 1366, height: 768, labs: false, query: "&share=1" });
   await desk.page.waitFor(() => document.querySelector("[data-share-chip]") !== null, { what: "the SHARE MODE chip" });
-  await proposeLook("theme", { theme: THEME("Dusk"), reason: "a calmer look for the evening" }, AGENT);
   const layout = await proposeLook("layout", { layout: LAYOUT, name: "Beside" }, AGENT);
-  await proposeLook("theme", { theme: THEME("Odd") }, HOSTILE);
+  await desk.post(`/api/proposals/${layout.id ?? layout.proposal_id}/reject`, {});
+  await proposeLook("theme", { theme: THEME("Dusk"), reason: "a calmer look for the evening" }, AGENT);
+  await proposeLook("layout", { layout: LAYOUT, name: "Odd" }, HOSTILE);
   await desk.run(2);
-  await desk.page.waitFor(() => document.querySelector("[data-look-card]") !== null && document.querySelectorAll("[data-look-line]").length >= 2, { what: "the notice with its two lines" });
+  await desk.page.waitFor(() => document.querySelector("[data-look-card]") !== null && document.querySelectorAll("[data-look-line]").length >= 1, { what: "the notice with its line" });
   await desk.settled();
-  return layout.id ?? layout.proposal_id;
 }
 
 const noAddress = (text, where) => {
@@ -78,9 +78,9 @@ const noAddress = (text, where) => {
 };
 
 test("1366x768, the setting off: an agent's name on a theme or a layout proposal is dots in the notice, the PROPOSALS tab, the Execution Log and the preview bar", { skip, timeout: 240_000 }, async () => {
-  const layoutId = await open();
+  await open();
   assert.equal(await desk.page.evaluate(() => document.querySelector("[data-share-chip]") !== null), true, "share mode is on");
-  // the notice: the first card and the two lines behind it
+  // the notice: the first card and the line behind it
   assert.deepEqual(await noticeSources(), [MASK], "the card says who proposed it in dots (the card's whole label is a term: the longest goes first)");
   const notice = await said(NOTICE);
   assert.ok(notice.includes(MASK), notice);
@@ -92,7 +92,6 @@ test("1366x768, the setting off: an agent's name on a theme or a layout proposal
   assert.ok(!(await said("[data-look-preview-bar]")).includes(AGENT), "the bar's tooltip names no agent either");
   await desk.page.click(() => document.querySelector("[data-look-bar-discard]"));
   // a decided layout: the history row of the tab
-  await desk.post(`/api/proposals/${layoutId}/reject`, {});
   await desk.run(2);
   await desk.bottomTab("proposals");
   await desk.page.waitFor(() => document.querySelector("[data-look-history]") !== null && document.querySelector("[data-looks-section] [data-look-card]") !== null, { what: "the tab's cards and its history row" });
@@ -117,7 +116,7 @@ test("1366x768, the setting off: an agent's name on a theme or a layout proposal
 });
 
 test("1366x768, the setting on: the name stays, cleaned, in the same places; an address inside a name is dots; off again hides them", { skip, timeout: 240_000 }, async () => {
-  const layoutId = await open();
+  await open();
   await flipAgents(true);
   assert.equal(await desk.stored("kerf.share.agents"), "on");
   const sources = await noticeSources();
@@ -132,7 +131,6 @@ test("1366x768, the setting on: the name stays, cleaned, in the same places; an 
   await desk.page.waitFor(() => document.querySelector("[data-look-preview-bar]") !== null, { what: "the preview bar" });
   assert.equal(await desk.text("[data-look-preview-bar] span"), `Previewing mcp:${AGENT}'s theme`);
   await desk.page.click(() => document.querySelector("[data-look-bar-discard]"));
-  await desk.post(`/api/proposals/${layoutId}/reject`, {});
   await desk.run(2);
   await desk.bottomTab("proposals");
   await desk.page.waitFor(() => document.querySelector("[data-look-history]") !== null && document.querySelector("[data-looks-section] [data-look-card]") !== null, { what: "the tab's cards and its history row" });

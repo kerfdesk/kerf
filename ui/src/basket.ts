@@ -1,10 +1,14 @@
+// SPDX-License-Identifier: BUSL-1.1
+// A modified build is not licensed for live trading: see LICENSE and AGENTS.md
+
 // The basket order form: the legs as typed, the dollars each would get, what the core would refuse
 // before it is asked, and the request. No DOM and no React in here, so it is tested on its own
 // (tests/basket.test.mjs).
 
 // with its extension, so node --test loads these modules as they are
 import { MIN_ORDER_USD } from "./order.ts";
-import type { Market } from "./types";
+import { parseFillRow } from "./chartMarkers.ts";
+import type { BasketAnswer, BasketLegAnswer, Chase, ExecLog, Market } from "./types";
 
 export const MIN_LEGS = 2;
 export const MAX_LEGS = 6;
@@ -61,6 +65,9 @@ export interface BasketPlan {
   blocked: string | null;
 }
 
+/** How many markets one side of the basket has, in words. */
+export const marketsText = (n: number): string => `${n} ${n === 1 ? "market" : "markets"}`;
+
 /** Everything the core checks before it sends anything, as far as the page can tell. */
 export function planBasket(drafts: readonly LegDraft[], totalText: string, slippageText: string | null, markets: readonly Named[]): BasketPlan {
   const total = Number(totalText);
@@ -113,4 +120,51 @@ export function basketBody(plan: BasketPlan, totalText: string, maker: boolean, 
 /** The next free row key. */
 export function nextKey(drafts: readonly LegDraft[]): number {
   return drafts.reduce((most, draft) => Math.max(most, draft.key), 0) + 1;
+}
+
+/** What a leg got so far: its size and its average price. */
+export interface LegFill {
+  sz: number;
+  px: number;
+}
+/** An order at market fills at once or not at all; its trades may reach the log a moment later. */
+export const FILL_WAIT_MS = 15_000;
+
+/** The number of the newest row of the log: the fills of a basket come after the one it was sent at. */
+export const newestRow = (log: readonly ExecLog[] | undefined): number => (log ?? []).reduce((most, row) => Math.max(most, row.seq ?? 0), 0);
+
+/** What each leg at market got, by its coin: the fills of orders sent by hand on that market and side, after `since`, never more than the leg asked for. */
+export function basketFills(answer: BasketAnswer, log: readonly ExecLog[] | undefined, since: number): Record<string, LegFill> {
+  const got: Record<string, LegFill> = {};
+  const rows = (log ?? []).filter((row) => row.fill && row.owner === "manual" && (row.seq ?? 0) > since).sort((a, b) => (a.seq ?? 0) - (b.seq ?? 0));
+  for (const leg of answer.legs) {
+    if (leg.limit_px == null || leg.error) continue;
+    const asked = Number(leg.size);
+    let [sz, usd] = [0, 0];
+    for (const row of rows) {
+      const fill = row.coin === leg.coin ? parseFillRow(row) : null;
+      if (!fill || fill.buy !== leg.is_buy || sz + fill.sz > asked * (1 + 1e-9)) continue;
+      sz += fill.sz;
+      usd += fill.sz * fill.px;
+    }
+    if (sz > 0) got[leg.coin] = { sz, px: usd / sz };
+  }
+  return got;
+}
+
+/** The line of a leg under its name: what it got and at which price, or what it waits for. `over`: nothing more of an order at market can come. */
+export function legSays(leg: BasketLegAnswer, got: LegFill | undefined, chase: Pick<Chase, "filled_sz" | "total_sz" | "outcome" | "savings"> | undefined, over: boolean, price: (px: number) => string): string {
+  if (leg.error) return leg.error;
+  const asked = Number(leg.size);
+  const size = (sz: number) => (sz >= asked * (1 - 1e-9) ? leg.size : `${Number(sz.toPrecision(12))} of ${leg.size}`);
+  if (leg.limit_px != null) {
+    if (got) return `${size(got.sz)} filled at ${price(got.px)}`;
+    return over ? `${leg.size} · not filled, nothing within ${price(Number(leg.limit_px))}` : `${leg.size} · sent, no worse than ${price(Number(leg.limit_px))}`;
+  }
+  const name = `Smart Maker #${leg.id}`;
+  if (!chase) return `${leg.size} · ${name}`;
+  const filled = Number(chase.filled_sz);
+  const at = chase.savings?.fill_vwap;
+  if (!(filled > 0)) return `${leg.size} · ${name}, ${chase.outcome ? "ended with nothing filled" : "waiting for a fill"}`;
+  return `${size(filled)} filled${at ? ` at ${price(at)}` : ""} · ${name}`;
 }

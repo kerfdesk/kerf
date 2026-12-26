@@ -70,8 +70,8 @@ test("the header's chip and the card's row print a figure with one formatter: th
 });
 
 test("zero is exactly zero in both, and a figure the core could not give is a dash in both", () => {
-  assert.equal(feeSavingsText(0), "+$0.00");
-  assert.equal(makerRow(contract(0)).value, "+$0.00");
+  assert.equal(feeSavingsText(0), "$0.00");
+  assert.equal(makerRow(contract(0)).value, "$0.00");
   assert.equal(makerRow(contract(0)).missing, false);
   for (const odd of [null, undefined, Number.NaN, Infinity]) {
     assert.equal(feeSavingsText(odd), "—");
@@ -116,8 +116,9 @@ test("maker fills the desk could not price are counted and named in the first ca
 // the sandbox's twin of the definition
 
 test("the sandbox's one function says what a maker fill saved, as the core's does", () => {
-  // $10,000 at 4.5 bps taker = 4.50; paid 1.50 of which 0.50 is KERF's: 4.50 - 1.00
-  assert.deepEqual(makerFeeSaving(true, 10_000, 0.00045, 1.5, 0.5), { kind: "saved", usd: 4.5 - 1.0 });
+  // $10,000 at 4.5 bps taker = 4.50 (a taker order carries no builder code); paid 1.50 in all, KERF's 0.50 inside: 4.50 - 1.50 (v1.3:
+  // what was saved is net of everything the fill paid)
+  assert.deepEqual(makerFeeSaving(true, 10_000, 0.00045, 1.5, 0.5), { kind: "saved", usd: 4.5 - 1.5 });
   assert.deepEqual(makerFeeSaving(true, 10_000, 0.00045, 1.5, null), { kind: "saved", usd: 4.5 - 1.5 });
   assert.deepEqual(makerFeeSaving(false, 10_000, 0.00045, 4.5, 0.5), { kind: "taker" });
   for (const unknown of [makerFeeSaving(true, 10_000, null, 1.5, 0.5), makerFeeSaving(true, 10_000, 0.00045, null, null), makerFeeSaving(true, Number.NaN, 0.00045, 1, null)]) assert.deepEqual(unknown, { kind: "unpriced" });
@@ -157,20 +158,20 @@ test("unknown market facts are unknown in the header's figure and the card's the
   for (const fill of mixed) bookFeeSavings(sum, fill, known(fill.coin));
   const card = tcaOf({ fills: mixed, fundings: [], market: known, from_ms: 0, to_ms: 10_000, session_fee_savings: sum }, "session");
   assert.equal(card.fees.maker_saved_usd, feeSavingsValue(sum));
-  assert.ok(near(card.fees.maker_saved_usd, 4.5 - 1.0));
+  assert.ok(near(card.fees.maker_saved_usd, 4.5 - 1.5));
   assert.equal(card.fees.maker_unpriced_fills, 2);
   assert.equal(makerRow(readTca(card)).value, feeSavingsText(feeSavingsValue(sum)));
 });
 
-test("a taker-only session: the header and the card both read exactly +$0.00", () => {
+test("a taker-only session: the header and the card both read exactly $0.00", () => {
   const fills = [fillRec(1000, "BTC", false, 10_000, 4.5, 0.5), fillRec(2000, "@107", false, 2_000, 1.4, 0)];
   const running = newFeeSavings();
   for (const fill of fills) bookFeeSavings(running, fill, known(fill.coin));
   assert.equal(feeSavingsValue(running), 0);
   const card = tcaOf({ fills, fundings: [], market: known, from_ms: 0, to_ms: 10_000, session_fee_savings: running }, "session");
   assert.equal(card.fees.maker_saved_usd, 0);
-  assert.equal(makerRow(readTca(card)).value, "+$0.00");
-  assert.equal(feeSavingsText(feeSavingsValue(running)), "+$0.00");
+  assert.equal(makerRow(readTca(card)).value, "$0.00");
+  assert.equal(feeSavingsText(feeSavingsValue(running)), "$0.00");
 });
 
 test("random sessions: the running sum, the audit of the range and the per-fill sum by hand are one figure", () => {
@@ -192,7 +193,7 @@ test("random sessions: the running sum, the audit of the range and the per-fill 
       fills.push(fill);
       bookFeeSavings(running, fill, known(coin));
       if (maker) {
-        if (known(coin)) byHand += usd * (known(coin).takerBps / 10_000) - (fee - builder);
+        if (known(coin)) byHand += usd * (known(coin).takerBps / 10_000) - fee;
         else unpriced += 1;
       }
     }
@@ -255,7 +256,7 @@ test("the sandbox: maker fills of every kind of order are in the header's figure
   assert.ok(maker.length >= 4, `${maker.length} maker fills`);
   const owners = new Set(maker.map((f) => f.owner));
   assert.ok(owners.size >= 3, `maker fills of ${owners.size} different orders: ${[...owners]}`);
-  const byHand = maker.reduce((sum, f) => sum + f.notional * ((FEE_RATE[f.market] ?? 4.5) / 10_000) - (f.fee - f.builder), 0);
+  const byHand = maker.reduce((sum, f) => sum + f.notional * ((FEE_RATE[f.market] ?? 4.5) / 10_000) - f.fee, 0);
   const header = d.session().fee_savings_usd;
   const card = d.tca("session").fees.maker_saved_usd;
   // (the CSV prints its dollars to six decimals at best: the by-hand sum is that close)
@@ -280,8 +281,8 @@ test("the sandbox: a taker-only session reads exactly zero in the header and the
   assert.ok(fills.length >= 3 && fills.every((f) => f.liquidity === "taker"), JSON.stringify(fills.map((f) => f.liquidity)));
   assert.equal(d.session().fee_savings_usd, 0);
   assert.equal(d.tca("session").fees.maker_saved_usd, 0);
-  assert.equal(feeSavingsText(d.session().fee_savings_usd), "+$0.00");
-  assert.equal(makerRow(readTca(d.tca("session"))).value, "+$0.00");
+  assert.equal(feeSavingsText(d.session().fee_savings_usd), "$0.00");
+  assert.equal(makerRow(readTca(d.tca("session"))).value, "$0.00");
 });
 
 // problem 2: closed trades
@@ -393,10 +394,10 @@ test("a position still open, or open before the range, reports what no closed tr
   assert.ok(near(m.open_costs_usd, -0.08));
   identity(a, "open at the end");
   const note = openCostsNote(m);
-  assert.match(note, /Still open: -\$0\.0800 of entry fees and funding/);
-  assert.match(note, /Closed trades \+\$0\.2900 \+ open -\$0\.0800 = net P&L \+\$0\.2100/);
+  assert.match(note, /Still open: -\$0\.08 of entry fees and funding/);
+  assert.match(note, /Closed trades \+\$0\.29 \+ open -\$0\.08 = net P&L \+\$0\.21/);
   const rows = Object.fromEntries(metricRows(m).map((r) => [r.key, r]));
-  assert.match(rows.net.hint, /Still open: -\$0\.0800/);
+  assert.match(rows.net.hint, /Still open: -\$0\.08/);
   // open before the range: no entry fee in it, the funding of the range goes with the close
   const late = analyticsOf(source(fills, [pay(1_500, "BTC", -0.06), pay(1_900, "BTC", -0.02)], { from_ms: 1_800 }), "all");
   assert.ok(near(late.metrics.closed_net_usd, 0.36));

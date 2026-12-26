@@ -1,3 +1,6 @@
+// SPDX-License-Identifier: BUSL-1.1
+// A modified build is not licensed for live trading: see LICENSE and AGENTS.md
+
 // The tape's whale filter: the smallest print shown (presets of $10k, $25k and $100k, or a size typed),
 // remembered in this browser. The chart's Whale VWAP counts prints from the same size.
 
@@ -10,7 +13,7 @@ export function WhaleFilter(props: { /** prints the tape holds, and how many of 
   const text = whaleMinUsdPref.use();
   const value = parseUsd(text);
   return (
-    <div data-whale-filter className="flex h-6 shrink-0 items-center gap-1.5 px-2">
+    <div data-whale-filter className="flex min-h-6 shrink-0 flex-wrap items-center gap-x-1.5 gap-y-1 px-2">
       <span className="label" title={`${unit === "rows" ? "Rows" : "Prints"} under this size are hidden. The chart's Whale VWAP counts prints from the same size (${usdShort(WHALE_DEFAULT_USD)} while none is set).`}>
         Min
       </span>
@@ -24,7 +27,7 @@ export function WhaleFilter(props: { /** prints the tape holds, and how many of 
           </button>
         ))}
       </span>
-      <div className="relative w-[64px]">
+      <div className="relative w-[5.7em] shrink-0 text-read">
         <input
           className="field field-sm pl-3.5 pr-1 text-read"
           type="number"
@@ -39,7 +42,7 @@ export function WhaleFilter(props: { /** prints the tape holds, and how many of 
         />
         <span className="pointer-events-none absolute left-1.5 top-1/2 -translate-y-1/2 text-read text-fg-faint">$</span>
       </div>
-      <span data-whale-count className="num min-w-0 truncate text-read text-fg-faint" title={`${props.shown} of the ${props.held} ${unit} the tape holds are ${value === null ? "shown" : `${usdShort(value)} or more`}`}>
+      <span data-whale-count className="num shrink-0 whitespace-nowrap text-read text-fg-faint" title={`${props.shown} of the ${props.held} ${unit} the tape holds are ${value === null ? "shown" : `${usdShort(value)} or more`}`}>
         {value === null ? "" : `${props.shown}/${props.held}`}
       </span>
     </div>

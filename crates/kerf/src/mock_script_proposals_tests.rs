@@ -1,3 +1,6 @@
+// SPDX-License-Identifier: BUSL-1.1
+// A modified build is not licensed for live trading: see LICENSE and AGENTS.md
+
 //! A strategy started in Propose mode on a LIVE desk over a mock exchange: its signals become
 //! proposals on the desk's queue and reach the exchange only when the desk page confirms; the
 //! bus's limits and clock apply; a proposal that is rejected, expired or refused leaves the
@@ -85,6 +88,7 @@ impl Run {
             entry: EntryMode::SmartMaker,
             exit: ExitMode::ChaseClose,
             order_usd: Some(20.0),
+            urgency: None,
         };
         let started = script_runner::start_with_clock_as(
             &self.strategies,
@@ -569,7 +573,7 @@ async fn an_exempt_close_reaches_the_exchange_as_a_reduce_only_sell_of_the_posit
             ProposeParams {
                 origin: Origin {
                     source: ProposalSource::Mcp,
-                    name: "claude".into(),
+                    name: "cursor".into(),
                 },
                 coin: PERP_COIN.into(),
                 is_buy: false,
@@ -579,6 +583,7 @@ async fn an_exempt_close_reaches_the_exchange_as_a_reduce_only_sell_of_the_posit
                 stop_px: None,
                 reason: "get out".into(),
                 ttl_s: Some(120),
+                urgency: None,
             },
         )))
         .await
@@ -592,7 +597,7 @@ async fn an_exempt_close_reaches_the_exchange_as_a_reduce_only_sell_of_the_posit
             ProposeParams {
                 origin: Origin {
                     source: ProposalSource::Mcp,
-                    name: "claude".into(),
+                    name: "cursor".into(),
                 },
                 coin: PERP_COIN.into(),
                 is_buy: true,
@@ -602,6 +607,7 @@ async fn an_exempt_close_reaches_the_exchange_as_a_reduce_only_sell_of_the_posit
                 stop_px: None,
                 reason: "more".into(),
                 ttl_s: Some(120),
+                urgency: None,
             },
         )))
         .await

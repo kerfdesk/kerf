@@ -1,3 +1,6 @@
+// SPDX-License-Identifier: BUSL-1.1
+// A modified build is not licensed for live trading: see LICENSE and AGENTS.md
+
 //! UTC calendar fields of a time in ms.
 
 /// (year, month 1-12, day 1-31) of a day counted from 1970-01-01.

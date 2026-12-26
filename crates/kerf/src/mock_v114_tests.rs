@@ -1,3 +1,6 @@
+// SPDX-License-Identifier: BUSL-1.1
+// A modified build is not licensed for live trading: see LICENSE and AGENTS.md
+
 //! v1.1.4 tests: the desk in LIVE mode against the mock exchange.
 //!
 //! * An emergency close carries no builder code from its FIRST request: every round of FLATTEN
@@ -8,8 +11,8 @@
 //! * FLATTEN ALL sells the spot leg of a Cash & Carry pair with the perp it hedged.
 
 use super::mock_chaos_tests::{
-    critical_alerts, d, desk_on, flat_and_empty, flatten_state, long_position, maker, open_carry,
-    shown_position, stop, thin_eth_book, until,
+    bots, critical_alerts, d, desk_on, flat_and_empty, flatten_state, long_position, maker,
+    open_carry, shown_position, stop, thin_eth_book, until,
 };
 use super::*;
 use crate::mock_exchange::{MockRequest, BASE_TOKEN, PERP_COIN, SPOT_COIN};
@@ -41,7 +44,7 @@ fn caps_match_rounds(last: &Value) {
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn flatten_all_sends_no_builder_code_from_its_first_request() {
     let (mock, desk) = desk_on(&["ETH"]).await;
-    long_position(&mock, &desk, maker("ETH", true, 0.05), "1999.9").await;
+    long_position(&mock, &desk, bots(maker("ETH", true, 0.05)), "1999.9").await;
     let opening = order_actions(&mock.requests())
         .into_iter()
         .filter(|r| has_builder(r))
@@ -187,9 +190,9 @@ async fn a_stop_loss_goes_out_bare_and_a_take_profit_keeps_its_code() {
                 }
                 Some("tp") => {
                     seen.1 += 1;
-                    assert!(
-                        has_builder(request),
-                        "a take-profit is a planned order: it keeps its code: {}",
+                    assert_eq!(
+                        request.action["builder"]["f"], 0,
+                        "a take-profit is a trigger order: KERF's code at a fee of 0 since 1.3: {}",
                         request.action
                     );
                 }
@@ -202,14 +205,15 @@ async fn a_stop_loss_goes_out_bare_and_a_take_profit_keeps_its_code() {
     stop(desk).await;
 }
 
-/// The other side of the rule. A close from the position's row is a planned order: it carries the
-/// builder code. Only when the exchange refuses the code does the same order go again without it
+/// The other side of the rule. A close a bot works with a Smart Maker is a planned order: it
+/// carries the builder code. Only when the exchange refuses the code does the same order go again without it
 /// (the path v1.1.3 added, still there for everything that is not an emergency).
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn a_planned_close_keeps_the_builder_code_until_the_exchange_refuses_it() {
     let (mock, desk) = desk_on(&["ETH"]).await;
     long_position(&mock, &desk, maker("ETH", true, 0.05), "1999.9").await;
     let before = mock.requests().len();
+    // a close at market takes: since 1.3 it pays KERF nothing and carries its code at a fee of 0
     desk.handle
         .request(ApiRequest::ClosePosition {
             coin: "ETH".into(),
@@ -223,33 +227,34 @@ async fn a_planned_close_keeps_the_builder_code_until_the_exchange_refuses_it() 
     let requests = mock.requests();
     let planned = order_actions(&requests[before..]);
     assert_eq!(planned.len(), 1, "{planned:?}");
-    assert!(
-        has_builder(planned[0]),
-        "a planned close carries the builder code: {}",
+    assert_eq!(
+        planned[0].action["builder"]["f"], 0,
+        "a close that takes carries the code at a fee of 0: {}",
         planned[0].action
     );
     assert_eq!(planned[0].action["orders"][0]["r"], true);
 
+    // a bot's Smart Maker that closes carries the code, and goes again without it when the
+    // exchange refuses the code
     mock.revoke_builder(true);
     let before = mock.requests().len();
     desk.handle
-        .request(ApiRequest::ClosePosition {
-            coin: "ETH".into(),
-            fraction: 1.0,
-            maker: false,
-        })
+        .request(ApiRequest::ChaseStart(ChaseParams {
+            reduce_only: true,
+            ..bots(maker("ETH", false, 0.02))
+        }))
         .await
         .unwrap();
-    until("closed", || mock.position("ETH").is_zero()).await;
+    until("the stamped close and its bare copy", || {
+        order_actions(&mock.requests()[before..]).len() >= 2
+    })
+    .await;
     let requests = mock.requests();
     let sent = order_actions(&requests[before..]);
-    assert_eq!(
-        sent.len(),
-        2,
-        "the stamped close, then its bare copy: {sent:?}"
-    );
-    assert!(has_builder(sent[0]) && !has_builder(sent[1]));
+    assert!(has_builder(sent[0]) && !has_builder(sent[1]), "{sent:?}");
     assert_eq!(sent[0].action["orders"], sent[1].action["orders"]);
+    assert_eq!(sent[0].action["orders"][0]["t"]["limit"]["tif"], "Alo");
+    assert_eq!(sent[0].action["orders"][0]["r"], true);
     let said = desk
         .state_where("the fallback said", |s| {
             critical_alerts(s)
@@ -258,6 +263,45 @@ async fn a_planned_close_keeps_the_builder_code_until_the_exchange_refuses_it() 
         })
         .await;
     assert!(!critical_alerts(&said).is_empty());
+    stop(desk).await;
+}
+
+/// An order that pays KERF nothing carries its code at a fee of 0. When the exchange refuses that
+/// code, the order goes again at once without it, and the orders after it go without the code.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_refused_code_at_a_fee_of_0_goes_again_without_it() {
+    let (mock, desk) = desk_on(&["ETH"]).await;
+    long_position(&mock, &desk, maker("ETH", true, 0.04), "1999.9").await;
+    mock.revoke_builder(true);
+    let close = |fraction: f64| ApiRequest::ClosePosition {
+        coin: "ETH".into(),
+        fraction,
+        maker: false,
+    };
+    let before = mock.requests().len();
+    desk.handle.request(close(0.5)).await.unwrap();
+    desk.state_where("half closed", |s| shown_position(s, "ETH") < d("0.04"))
+        .await;
+    let requests = mock.requests();
+    let sent = order_actions(&requests[before..]);
+    assert_eq!(sent.len(), 2, "{sent:?}");
+    assert_eq!(sent[0].action["builder"]["f"], 0, "{}", sent[0].action);
+    assert!(!has_builder(sent[1]), "{}", sent[1].action);
+    assert_eq!(sent[0].action["orders"], sent[1].action["orders"]);
+
+    // the next one goes without the code at once
+    let before = mock.requests().len();
+    desk.handle.request(close(1.0)).await.unwrap();
+    desk.state_where("flat", |s| shown_position(s, "ETH") == Decimal::ZERO)
+        .await;
+    let requests = mock.requests();
+    let sent = order_actions(&requests[before..]);
+    assert_eq!(sent.len(), 1, "{sent:?}");
+    assert!(!has_builder(sent[0]), "{}", sent[0].action);
+    assert!(
+        critical_alerts(&desk.state()).is_empty(),
+        "nothing to approve again: no alarm"
+    );
     stop(desk).await;
 }
 

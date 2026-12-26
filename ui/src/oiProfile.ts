@@ -1,9 +1,13 @@
+// SPDX-License-Identifier: BUSL-1.1
+// A modified build is not licensed for live trading: see LICENSE and AGENTS.md
+
 // The open interest profile of the candle chart: where open interest was added or taken out, by price
 // row and by what changed it (new longs, new shorts, longs closing, shorts closing), read from the
 // desk's own recording (`GET /api/record/oi-profile`). This file chooses the rows, stacks the bars,
 // says what the legend and the tooltips read and when the answer is read again. No DOM and no
 // React in here, so it is tested on its own (tests/oi-profile.test.mjs).
 
+import { deskMinute } from "./deskTime.ts";
 import { chooseBucket, compactSize, mergeSpans } from "./flow.ts";
 import { theme } from "./theme/theme.ts";
 import type { OiLevel, RecordOiProfile } from "./types";
@@ -135,12 +139,6 @@ export function oiRowLines(row: OiRow, bucket: number, pxText: (px: number) => s
   ];
 }
 
-const clock = (t: number) => {
-  const d = new Date(t);
-  const pad = (n: number) => String(n).padStart(2, "0");
-  return `${pad(d.getHours())}:${pad(d.getMinutes())}`;
-};
-
 /**
  * What the recording says about its own reach: where it begins in the range, how many stretches it
  * stopped in, and how much open interest moved without a trade to place it. Honest, so nobody
@@ -150,7 +148,7 @@ export function oiCoverageNote(profile: RecordOiProfile, from: number, to: numbe
   const spans = mergeSpans(profile.coverage?.intervals ?? []).filter(([a, b]) => b >= from && a <= to);
   if (spans.length === 0 || profile.intervals === 0) return "OI profile: the desk recorded no open interest in this range";
   const first = Math.max(spans[0][0], from);
-  const parts = [first > from + 60_000 ? `recorded from ${clock(first)}` : "recorded for the whole range"];
+  const parts = [first > from + 60_000 ? `recorded from ${deskMinute(first)}` : "recorded for the whole range"];
   if (profile.skipped > 0) parts.push(`${profile.skipped} gap${profile.skipped === 1 ? "" : "s"} in the recording not read`);
   if (profile.unplaced_oi > 0) parts.push(`${compactSize(profile.unplaced_oi)} of open interest moved with no trade to place it`);
   if (profile.truncated) parts.push("only the first rows were read: zoom in");

@@ -1,3 +1,6 @@
+// SPDX-License-Identifier: BUSL-1.1
+// A modified build is not licensed for live trading: see LICENSE and AGENTS.md
+
 // The sub-accounts of the connected master wallet as a short list in the Multi-Account Desk: which wallet is asked about, what each
 // row says, and which button each row gets (add it to the desk, say that it is in already, or say why it cannot be added now). The
 // list is asked once when the wallet is connected or the panel opens, never in a loop. No DOM and no React in here, so it is tested

@@ -1,6 +1,10 @@
+// SPDX-License-Identifier: BUSL-1.1
+// A modified build is not licensed for live trading: see LICENSE and AGENTS.md
+
 //! The session's fee savings, the header's SESSION FEE SAVINGS: the core adds up what each fill it
 //! books saved by being a maker fill instead of a taker fill, with THE one function that says so
-//! (`crate::tca::maker_fee_saving`), over EVERY fill of the session whatever sent the order.
+//! (`hl_core::cost::maker_fee_saving`: the taker fee the same notional would have paid, minus
+//! every fee the fill paid, KERF's included), over EVERY fill of the session whatever sent the order.
 //!
 //! The same running figure goes into the state (`session.fee_savings_usd`, the header) and into the
 //! answer of the audit for the session range (`Tca::with_session_fee_savings`, the card's SAVED BY
@@ -9,7 +13,7 @@
 //! router and TWAP, net of KERF's fee) is a different saving and keeps its own name.
 
 use super::*;
-use crate::tca::maker_fee_saving;
+use hl_core::cost::{maker_fee_saving, Fees};
 
 impl Core {
     /// Books what one fill saved. Called once per fill the desk books (a fill seen again after a
@@ -26,8 +30,7 @@ impl Core {
             !fill.crossed,
             notional,
             taker_rate,
-            fill.fee,
-            fill.builder_fee,
+            fill.fee.map(|fee| Fees::reported(fee, fill.builder_fee)),
         ));
     }
 }
@@ -36,7 +39,8 @@ impl Core {
 mod tests {
     use super::*;
     use crate::journal::{read, Journal, JOURNAL_LIMIT};
-    use crate::tca::{tca, FeeSavings, FillSaving, MarketFacts};
+    use crate::tca::{tca, FeeSavings, MarketFacts};
+    use hl_core::cost::FillSaving;
 
     fn fill_of(coin: &str, tid: u64, cloid: Option<Cloid>, maker: bool, sz: u32) -> Fill {
         Fill {
@@ -91,7 +95,8 @@ mod tests {
         for (i, cloid) in makers.into_iter().enumerate() {
             let fill = fill_of(&coin, 10 + i as u64, cloid, true, 1 + i as u32);
             let notional = f64::from(1 + i as u32) * 100.0;
-            match maker_fee_saving(true, notional, Some(rate), fill.fee, fill.builder_fee) {
+            let fees = fill.fee.map(|fee| Fees::reported(fee, fill.builder_fee));
+            match maker_fee_saving(true, notional, Some(rate), fees) {
                 FillSaving::Saved(usd) => expected += usd,
                 other => panic!("a priced maker fill: {other:?}"),
             }

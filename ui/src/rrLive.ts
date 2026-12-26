@@ -1,10 +1,15 @@
+// SPDX-License-Identifier: BUSL-1.1
+// A modified build is not licensed for live trading: see LICENSE and AGENTS.md
+
 // The live numbers of an R:R box on the chart: how large a position the risk buys, what the box wins and loses after
-// the fees the account really pays (the exchange's maker and taker rates plus KERF's builder fee at the account's tier),
+// the fees the account really pays (the exchange's maker and taker rates; none of its orders carries KERF's fee),
 // the reward-to-risk, where the average entry would stand if the box fills on top of a position that is open, and
 // where the position would be liquidated. They are estimates drawn on the box while it is dragged; the order itself is
 // sized by `/api/order/plan` at the moment it is sent. No DOM and no React in here, so it is tested on its own
 // (tests/rr-live.test.mjs).
 
+import { stopWord } from "./stopWord.ts";
+import { feeBpsNoRebate } from "./cost.ts";
 import type { RiskTarget } from "./drawings.ts";
 import { fmtSizeUsd } from "./format.ts";
 import { marginProblem, minOrderProblem } from "./riskBox.ts";
@@ -20,14 +25,13 @@ export interface FeeRates {
 }
 
 /**
- * What each leg of a box pays. A Smart Maker entry rests as a maker order; a take-profit is a limit order (maker); the
- * stop is a stop-market (taker). A negative maker rate is a rebate the estimate does not count on, as the plate of a line does.
+ * What each leg of a box pays, by the builder rule of the cost module (src/cost.ts). A Smart Maker entry is the person's own
+ * post-only order: the maker rate alone, no KERF fee. A take-profit is a limit order (maker) and the stop a stop-market
+ * (taker): trigger orders, no KERF fee; an entry that takes pays the taker rate alone. A negative maker rate is a rebate the
+ * estimate does not count on, as the plate of a line does.
  */
 export function legBps(rates: FeeRates, leg: "entry" | "tp" | "sl", entryMaker = true): number {
-  const maker = Math.max(rates.makerBps, 0);
-  const taker = Math.max(rates.takerBps, 0);
-  const base = leg === "sl" ? taker : leg === "tp" ? maker : entryMaker ? maker : taker;
-  return base + Math.max(rates.builderBps, 0);
+  return feeBpsNoRebate(leg === "sl" ? "taker" : leg === "tp" ? "limit" : entryMaker ? "maker" : "taker", rates);
 }
 
 export interface PositionNow {
@@ -295,10 +299,10 @@ export function signedUsd(value: number): string {
   return `${value > 0 ? "+" : value < 0 ? "-" : ""}$${text}`;
 }
 
-/** The line a box says of its fees: "fees 0.5 bps KERF + 1.5 / 4.5 bps exchange". */
+/** The line a box says of its fees: "1.5 maker / 4.5 taker, no KERF fee". */
 export function feeLine(rates: FeeRates): string {
   const num = (value: number) => (Math.round(value * 100) / 100).toString();
-  return `${num(rates.builderBps)} bps KERF + ${num(rates.makerBps)} maker / ${num(rates.takerBps)} taker`;
+  return `${num(rates.makerBps)} maker / ${num(rates.takerBps)} taker, no KERF fee`;
 }
 
 // ---- what the box says of itself ----
@@ -365,9 +369,9 @@ export function panelLines(input: {
   ]);
   lines.push([
     { text: "net ", tone: "dim" },
-    { text: `${live.rows.length > 1 ? "all TP " : "TP "}${signedUsd(live.winNetUsd)}`, tone: live.winNetUsd >= 0 ? "gain" : "loss" },
+    { text: `${live.rows.length > 1 ? `all ${stopWord().tp} ` : `${stopWord().tp} `}${signedUsd(live.winNetUsd)}`, tone: live.winNetUsd >= 0 ? "gain" : "loss" },
     { text: " · ", tone: "dim" },
-    { text: `SL ${signedUsd(live.stopNetUsd)}`, tone: "loss" },
+    { text: `${stopWord().sl} ${signedUsd(live.stopNetUsd)}`, tone: "loss" },
   ]);
   const average = live.average;
   if (average && average.effect !== "open") {

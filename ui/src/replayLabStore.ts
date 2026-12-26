@@ -1,3 +1,6 @@
+// SPDX-License-Identifier: BUSL-1.1
+// A modified build is not licensed for live trading: see LICENSE and AGENTS.md
+
 // The L2 Replay Lab on the page: the folder of recordings and the recording that is running, the
 // form and the replay that runs on the core, and how they are kept up to date. The pure parts are
 // in replayLab.ts; this file asks the desk (or the sandbox) for the rest.

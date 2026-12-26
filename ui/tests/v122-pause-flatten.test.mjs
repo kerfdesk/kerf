@@ -15,7 +15,8 @@ const FOUND = "the start-up check found 1 position(s), 0 resting order(s) and 0 
 test("a pause carries its reason, and only a pause does", () => {
   const held = view({ paused: true, pause: { reason: "startup_check", text: FOUND, since_ms: 1765000000000 } });
   assert.deepEqual(held.pause, { reason: "startup_check", text: FOUND, since_ms: 1765000000000 });
-  assert.deepEqual(pauseWhy(held), { name: "start-up check", text: FOUND });
+  // (the words are for the person: the button is named as it reads on the screen)
+  assert.deepEqual(pauseWhy(held), { name: "start-up check", text: FOUND.replace("RESUME BOTS", "Resume bots") });
   // the chip's tooltip says it too, and the first line of the panel stays what it was
   assert.match(botsChip(held).title, /new intents are refused\. Why: the start-up check found 1 position\(s\)/);
   assert.match(botsSummary(held), /^PAUSED: new intents are refused/);

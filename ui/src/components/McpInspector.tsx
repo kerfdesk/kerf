@@ -1,3 +1,6 @@
+// SPDX-License-Identifier: BUSL-1.1
+// A modified build is not licensed for live trading: see LICENSE and AGENTS.md
+
 // The MCP Inspector, in Setup -> MCP: pick a tool of the desk's server, fill its arguments (the fields
 // come from the tool's own JSON Schema), run it and read what it answered: the data as a tree that opens and
 // closes, or the error's words, with how long it took and how large the answer was. On the desk it is a
@@ -6,6 +9,7 @@
 // is in the audit log like any other. In the browser sandbox there is no server: the simulator answers the
 // same messages with the simulated market and says so. The logic is in src/mcpInspector.ts.
 
+import { copyOut } from "../copyOut";
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { cx } from "../format";
 import { bytesText } from "../mcp";
@@ -43,7 +47,7 @@ import {
 } from "../mcpInspector";
 import { share } from "../shareMode";
 import { post, rawRequest } from "../store";
-import { toastError } from "../toast";
+import { PagePanel } from "./page/parts";
 import type { McpView } from "../types";
 import { EmptyState } from "./ui";
 import { Select } from "./Select";
@@ -82,7 +86,7 @@ interface Result {
   bytes: number;
 }
 
-export function McpInspector(props: { view: McpView; sandbox: boolean; onCalled: () => void }) {
+export function McpInspector(props: { view: McpView; sandbox: boolean; onCalled: () => void; /** a panel of the MCP & API page, not a card of Setup */ panel?: boolean }) {
   const { view, sandbox, onCalled } = props;
   const [listed, setListed] = useState<ToolSpec[] | null>(null);
   const [loadError, setLoadError] = useState("");
@@ -165,43 +169,30 @@ export function McpInspector(props: { view: McpView; sandbox: boolean; onCalled:
   }, [tool, running, fields, draft, sandbox, onCalled]);
 
   const note = sandbox ? "Answered by the simulator" : view.enabled ? "Answered by this desk's MCP server, as an assistant's call is" : "";
-  return (
-    <section className="set-card" data-setting-card data-mcp-inspector data-mcp-inspector-mode={sandbox ? "sandbox" : view.enabled ? "desk" : "off"}>
-      <div className="set-card-hd !items-center !border-b-0">
-        <div className="min-w-0 flex-1">
-          <h3 className="set-card-title" data-setting-name title="Try a tool of this desk's MCP server here: choose it, fill its arguments, run it and read the answer. No tool places an order: an agent can only propose, a person confirms.">
-            Inspector
-          </h3>
-          <p className="set-card-hint" data-setting-hint>
-            Try a tool of this desk's MCP server and read the answer. No tool places an order: a proposal waits for you.
-          </p>
-        </div>
-        {note && (
-          <span className={cx("min-w-0 max-w-[45%] truncate text-read", sandbox ? "font-semibold text-amber" : "text-fg-dim")} data-mcp-inspector-note title={note}>
-            {note}
-          </span>
-        )}
-      </div>
+  const rule = props.panel ? undefined : "border-t border-line";
+  const mode = sandbox ? "sandbox" : view.enabled ? "desk" : "off";
+  const body = (
+    <>
       {!serving ? (
-        <div className="border-t border-line" data-mcp-inspector-off>
+        <div className={rule} data-mcp-inspector-off>
           <EmptyState name="mcp-off" title="The MCP server is off" hint="Switch it on above to try its tools here. The Inspector calls the same endpoint an assistant does." />
         </div>
       ) : loadError ? (
-        <div className="border-t border-line px-4 py-3 text-read text-ask" role="alert" data-mcp-inspector-error>
+        <div className={cx(rule, "px-3 py-3 text-read text-ask")} role="alert" data-mcp-inspector-error>
           The tools could not be read: {loadError}
         </div>
       ) : !listed ? (
-        <div className="border-t border-line px-4 py-3 text-read text-fg-dim">Reading the tools...</div>
+        <div className={cx(rule, "px-3 py-3 text-read text-fg-dim")}>Reading the tools…</div>
       ) : listed.length === 0 ? (
-        <div className="border-t border-line">
+        <div className={rule}>
           <EmptyState name="no-tool" title="No tool is on" hint="Turn a tool on to try it here." />
         </div>
       ) : (
-        <div className="space-y-3 border-t border-line px-4 py-3.5">
+        <div className={cx(rule, props.panel ? "space-y-3 p-3" : "space-y-3 px-4 py-3.5")}>
           <div className="grid grid-cols-[1fr_auto] items-center gap-2">
             <Select label="Tool" title="The tool to run. Only the tools that are on are listed." data={{ "mcp-inspector-tool": "" }} value={tool?.name ?? ""} options={listed.map((candidate) => ({ value: candidate.name, label: candidate.name }))} onChange={setSelected} />
-            <button type="button" className="btn btn-strong" data-mcp-inspector-run disabled={running} title={`Call ${tool?.name ?? "the tool"} with these arguments`} onClick={() => void run()}>
-              {running ? "Running..." : "Run"}
+            <button type="button" className="btn" data-mcp-inspector-run disabled={running} title={`Call ${tool?.name ?? "the tool"} with these arguments`} onClick={() => void run()}>
+              {running ? "Running…" : "Run"}
             </button>
           </div>
           {tool && (
@@ -226,6 +217,44 @@ export function McpInspector(props: { view: McpView; sandbox: boolean; onCalled:
           {result && <ResultView result={result} />}
         </div>
       )}
+    </>
+  );
+  if (props.panel)
+    return (
+      <PagePanel
+        title="Inspector"
+        sub="try a tool and read the answer; no tool places an order, a proposal waits for you"
+        flush
+        data={{ "data-mcp-inspector": "", "data-mcp-inspector-mode": mode }}
+        right={
+          note && (
+            <span className="truncate text-read text-fg-faint" data-mcp-inspector-note title={note}>
+              {note}
+            </span>
+          )
+        }
+      >
+        {body}
+      </PagePanel>
+    );
+  return (
+    <section className="set-card" data-setting-card data-mcp-inspector data-mcp-inspector-mode={mode}>
+      <div className="set-card-hd !items-center !border-b-0">
+        <div className="min-w-0 flex-1">
+          <h3 className="set-card-title" data-setting-name title="Try a tool of this desk's MCP server here: choose it, fill its arguments, run it and read the answer. No tool places an order: an agent can only propose, a person confirms.">
+            Inspector
+          </h3>
+          <p className="set-card-hint" data-setting-hint>
+            Try a tool of this desk's MCP server and read the answer. No tool places an order: a proposal waits for you.
+          </p>
+        </div>
+        {note && (
+          <span className={cx("min-w-0 max-w-[45%] truncate text-read", sandbox ? "font-semibold text-amber" : "text-fg-dim")} data-mcp-inspector-note title={note}>
+            {note}
+          </span>
+        )}
+      </div>
+      {body}
     </section>
   );
 }
@@ -245,7 +274,7 @@ function FieldControl(props: { field: Field; value: string; problem?: string; on
         data={{ "mcp-field": field.name }}
         invalid={invalid}
         value={value}
-        options={[...(!field.required ? [{ value: "", label: "(not set)" }] : field.required && value === "" ? [{ value: "", label: "choose..." }] : []), ...options.map((option) => ({ value: option, label: option }))]}
+        options={[...(!field.required ? [{ value: "", label: "(not set)" }] : field.required && value === "" ? [{ value: "", label: "choose…" }] : []), ...options.map((option) => ({ value: option, label: option }))]}
         onChange={props.onChange}
       />
     );
@@ -343,13 +372,9 @@ function ResultView(props: { result: Result }) {
           className="btn btn-sm btn-ghost px-1.5 text-read"
           title="Copy the answer as JSON"
           onClick={async () => {
-            try {
-              await navigator.clipboard.writeText(outcome.text);
-              setCopied(true);
-              setTimeout(() => setCopied(false), 2000);
-            } catch (error) {
-              toastError("Not copied", error);
-            }
+            if (!(await copyOut(outcome.text, "the answer"))) return;
+            setCopied(true);
+            setTimeout(() => setCopied(false), 2000);
           }}
         >
           {copied ? "Copied" : "Copy"}

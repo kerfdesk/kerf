@@ -43,12 +43,13 @@ test("Setup has five tabs, and every control is on exactly one of them", () => {
 
 test("Basic and Advanced: the controls the brief names are in the level it names", () => {
   const level = (id) => controlById(id)?.level;
-  for (const id of ["account", "agent", "builder-fee", "mode", "network"]) assert.equal(level(id), "basic", id);
-  for (const id of ["key-storage", "saved-accounts", "rotate-agent"]) assert.equal(level(id), "advanced", id);
-  for (const id of ["size-mode", "max-notional", "auto-be", "trailing", "one-click", "exec-hotkeys"]) assert.equal(level(id), "basic", id);
-  for (const id of ["smart-maker", "toxicity", "dms", "sounds-fills"]) assert.equal(level(id), "advanced", id);
-  for (const id of ["layouts", "panel-linking", "keep-awake", "density", "sounds"]) assert.equal(level(id), "basic", id);
-  for (const id of ["webhook", "diagnostics", "quit"]) assert.equal(level(id), "advanced", id);
+  // v1.3.1: Basic is what a first day needs; the rest is one press away, in All settings, and a link to a setting opens the level it is in
+  for (const id of ["account", "agent", "builder-fee", "mode"]) assert.equal(level(id), "basic", id);
+  for (const id of ["key-storage", "saved-accounts", "rotate-agent", "network"]) assert.equal(level(id), "advanced", id);
+  for (const id of ["size-mode", "max-notional", "one-click", "exec-hotkeys", "dms"]) assert.equal(level(id), "basic", id);
+  for (const id of ["smart-maker", "toxicity", "sounds-fills", "auto-be", "trailing", "flatten-cap", "instant-flatten"]) assert.equal(level(id), "advanced", id);
+  for (const id of ["density", "sounds", "agent-proposals", "connect-bot"]) assert.equal(level(id), "basic", id);
+  for (const id of ["webhook", "diagnostics", "quit", "layouts", "panel-linking", "keep-awake"]) assert.equal(level(id), "advanced", id);
   assert.ok(SETUP_CONTROLS.some((item) => item.level === "advanced") && SETUP_CONTROLS.some((item) => item.level === "basic"));
 });
 
@@ -73,7 +74,7 @@ test("every action of the hotkey catalogue is a control of the Hotkeys tab, foun
   // the Flatten Slippage Cap card (v1.1.2) and the Instant Flatten card (v1.1.3) are the other things a person means by "flatten": the three come first
   assert.deepEqual(searchSetup("flatten").slice(0, 3).map((hit) => hit.control.id).sort(), ["flatten-cap", "hotkey:flatten_all", "instant-flatten"]);
   assert.equal(controlById("instant-flatten").tab, "risk");
-  assert.equal(controlById("instant-flatten").level, "basic");
+  assert.equal(controlById("instant-flatten").level, "advanced");
 });
 
 test("the search is instant and fuzzy: the label first, then what it says, then letters in order and a swapped pair", () => {
@@ -141,7 +142,8 @@ test("the page has a block for every control of the index (and no block the inde
   const walk = (dir) => {
     for (const name of readdirSync(dir)) {
       const file = path.join(dir, name);
-      if (name === "demo") continue;
+      // the pages of the desk fold panels too (components/page/fold.tsx): those are not blocks of Setup
+      if (name === "demo" || name === "automation" || name === "review") continue;
       if (readdirSync(dir, { withFileTypes: true }).find((entry) => entry.name === name)?.isDirectory()) walk(file);
       else if (/\.tsx$/.test(name)) files.push(readFileSync(file, "utf8"));
     }

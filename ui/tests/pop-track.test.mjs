@@ -24,16 +24,18 @@ test("every panel of the workspace opens in a window: the ones with a window of 
     const url = popUrl(given.request);
     assert.deepEqual(parsePop(url.slice(url.indexOf("?"))), given.request, `${kind}: its address reads back`);
   }
-  assert.equal(POP_KINDS.length, 11);
+  // 11 panels of the workspace go through the panel request, and the three panels of BOTS with them (v1.3.1)
+  assert.equal(POP_KINDS.filter((kind) => PANEL_KINDS.includes(kind)).length, 11);
+  assert.deepEqual(POP_KINDS.filter((kind) => !PANEL_KINDS.includes(kind)), ["bots-list", "bots-card", "bots-log"]);
 });
 
 test("a panel window: named after the panel, one window for one panel, and an address that names no panel of the workspace is no pop-out", () => {
   const request = { panel: "panel", kind: "order" };
   assert.equal(popUrl(request), "/?pop=panel&kind=order");
   assert.equal(popWindowName(request), "kerf-pop-panel-order");
-  assert.equal(popName(request), "Order Entry");
+  assert.equal(popName(request), "Order");
   assert.equal(popName({ panel: "dom" }), POP_TITLES.dom);
-  assert.equal(popTitle(request, "", ""), "Order Entry | KERF");
+  assert.equal(popTitle(request, "", ""), "Order | KERF");
   for (const search of ["?pop=panel", "?pop=panel&kind=", "?pop=panel&kind=chart", "?pop=panel&kind=hologram", "?pop=panel&kind=dom"]) assert.equal(parsePop(search), null, search);
   assert.deepEqual(parsePop("?pop=panel&kind=guard"), { panel: "panel", kind: "guard" });
   // a kind is for the panel request only

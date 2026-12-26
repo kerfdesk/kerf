@@ -1,3 +1,6 @@
+// SPDX-License-Identifier: BUSL-1.1
+// A modified build is not licensed for live trading: see LICENSE and AGENTS.md
+
 // The venue advisor of the sandbox's simulated core: one contract listed by several HIP-3
 // deployers, each with its own book, fees and funding. For one order it compares the listings and
 // says whether another is cheaper (`/api/venues`), and it splits the size between the best of them
@@ -24,7 +27,11 @@ export interface VenueQuote {
   ask: number;
   /** USD resting within 10 bps of the mid, both sides */
   depthUsd: number;
+  /** average price of taking the whole size now; null when there is nothing to take */
+  sweepPx: number | null;
+  sweepComplete: boolean;
   makerFee: number;
+  takerFee: number;
   builderFee: number;
   funding: number;
   growthMode: boolean;
@@ -93,9 +100,12 @@ export class VenueSet {
   private readonly usd: number;
   private readonly primary: VenueQuote;
   private readonly others: VenueQuote[] = [];
+  /** the order takes: a market order */
+  private readonly taker: boolean;
 
-  constructor(isBuy: boolean, usd: number, primary: VenueQuote, candidates: VenueQuote[]) {
+  constructor(isBuy: boolean, usd: number, primary: VenueQuote, candidates: VenueQuote[], taker = false) {
     this.isBuy = isBuy;
+    this.taker = taker;
     this.usd = usd;
     this.primary = primary;
     const reference = mid(primary);
@@ -111,16 +121,17 @@ export class VenueSet {
   /** Enough near the mid to matter next to the current venue, and a spread that is not a gap. */
   private liquid(quote: VenueQuote): boolean {
     const need = Math.max(Math.min(this.usd, this.primary.depthUsd) * 0.5, MIN_ALT_DEPTH_USD);
-    return quote.depthUsd >= need && spreadBps(quote) <= Math.max(spreadBps(this.primary) * 2, 5);
+    return (!this.taker || quote.sweepComplete) && quote.depthUsd >= need && spreadBps(quote) <= Math.max(spreadBps(this.primary) * 2, 5);
   }
 
-  /** Cost of a passive entry on one venue, in bps of the market the order is for: lower is better. */
+  /** Cost of the entry on one venue, passive or a market order's, in bps of the market the order is for: lower is better. */
   private cost(quote: VenueQuote): VenueCost {
     const reference = mid(this.primary);
     const bid = (quote.bid - this.primary.bid) / reference;
     const ask = (quote.ask - this.primary.ask) / reference;
-    const price = (this.isBuy ? Math.max(bid, ask) : Math.max(-bid, -ask)) * 10_000;
-    const fee = (quote.makerFee + quote.builderFee) * 10_000;
+    const paid = ((quote.sweepPx ?? (this.isBuy ? quote.ask : quote.bid)) - reference) / reference;
+    const price = (this.taker ? (this.isBuy ? paid : -paid) : this.isBuy ? Math.max(bid, ask) : Math.max(-bid, -ask)) * 10_000;
+    const fee = ((this.taker ? quote.takerFee : quote.makerFee) + quote.builderFee) * 10_000;
     const funding = (this.isBuy ? quote.funding : -quote.funding) * 10_000;
     return { price_bps: price, fee_bps: fee, funding_bps: funding, total_bps: price + fee + funding };
   }

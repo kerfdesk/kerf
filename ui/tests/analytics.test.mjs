@@ -48,6 +48,9 @@ import {
   valueAt,
 } from "../src/analytics.ts";
 
+// the times of the page follow the clock of the computer (src/deskTime.ts): this file reads them on one that keeps UTC
+process.env.TZ = "UTC";
+
 const DAY = 86_400_000;
 const UI = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "..");
 
@@ -101,22 +104,26 @@ const answer = (extra = {}) => ({
   ...extra,
 });
 
-test("the four ranges are asked for by name and the calendar has its own CSV", () => {
-  assert.deepEqual(ANALYTICS_RANGES, ["session", "7d", "30d", "all"]);
-  assert.deepEqual(ANALYTICS_RANGES.map(analyticsUrl), ["/api/analytics?range=session", "/api/analytics?range=7d", "/api/analytics?range=30d", "/api/analytics?range=all"]);
-  assert.deepEqual(ANALYTICS_RANGES.map(analyticsCsvUrl), ["/api/analytics.csv?range=session", "/api/analytics.csv?range=7d", "/api/analytics.csv?range=30d", "/api/analytics.csv?range=all"]);
-  assert.deepEqual(ANALYTICS_RANGES.map(rangeTitle), ["This session", "Last 7 days", "Last 30 days", "All time"]);
+test("the ranges are asked for by name (today with the hour the day starts at) and the calendar has its own CSV", () => {
+  assert.deepEqual(ANALYTICS_RANGES, ["session", "today", "7d", "30d", "all"]);
+  assert.equal(analyticsUrl("today", 3), "/api/analytics?range=today&start_h=3");
+  assert.equal(analyticsUrl("7d", 3), "/api/analytics?range=7d");
+  assert.deepEqual(ANALYTICS_RANGES.map((range) => analyticsUrl(range)), ["/api/analytics?range=session", "/api/analytics?range=today", "/api/analytics?range=7d", "/api/analytics?range=30d", "/api/analytics?range=all"]);
+  assert.deepEqual(ANALYTICS_RANGES.map((range) => analyticsCsvUrl(range)), ["/api/analytics.csv?range=session", "/api/analytics.csv?range=today", "/api/analytics.csv?range=7d", "/api/analytics.csv?range=30d", "/api/analytics.csv?range=all"]);
+  assert.deepEqual(ANALYTICS_RANGES.map(rangeTitle), ["This session", "Today", "Last 7 days", "Last 30 days", "All time"]);
 });
 
-test("money: signed, four decimals under a dollar, a dash for what the core could not compute", () => {
+test("money: signed, cents from a cent up and four decimals under it, a dash for what the core could not compute", () => {
   assert.equal(analyticsMoney(-0.0024), "-$0.0024");
   assert.equal(analyticsMoney(12.34), "+$12.34");
   assert.equal(analyticsMoney(1234.5), "+$1,234.50");
-  assert.equal(analyticsMoney(0), "+$0.00");
+  assert.equal(analyticsMoney(0), "$0.00");
   assert.equal(analyticsMoney(null), "—");
   assert.equal(analyticsMoney(undefined), "—");
   assert.equal(analyticsMoney(NaN), "—");
-  assert.equal(plainMoney(0.0312), "$0.0312");
+  assert.equal(plainMoney(0.0312), "$0.03");
+  assert.equal(plainMoney(0.0042), "$0.0042");
+  assert.equal(analyticsMoney(-0.3198), "-$0.32");
   assert.equal(plainMoney(7252.489), "$7,252.49");
   assert.equal(plainMoney(12_345.6), "$12,346");
   assert.equal(plainMoney(null), "—");
@@ -124,7 +131,7 @@ test("money: signed, four decimals under a dollar, a dash for what the core coul
   assert.equal(drawdownMoney(3.65), "-$3.65");
   assert.equal(drawdownMoney(-3.65), "-$3.65");
   assert.equal(drawdownMoney(0), "$0.00");
-  assert.equal(drawdownMoney(0.5), "-$0.5000");
+  assert.equal(drawdownMoney(0.5), "-$0.50");
   assert.equal(drawdownMoney(null), "—");
 });
 
@@ -281,10 +288,19 @@ test("a cell's net fits five characters", () => {
   assert.equal(cellNet(15_000), "+15K");
   assert.equal(cellNet(150.4), "+150");
   assert.equal(cellNet(5.234), "+5.23");
-  assert.equal(cellNet(0.003), "+0.003");
-  assert.equal(cellNet(-0.0123), "-0.012");
+  // a sixth character pushed the minus under the cell's border: on the real desk a day of -$0.09 read "0.090" (24.12)
+  assert.equal(cellNet(-0.09), "-0.09");
+  assert.equal(cellNet(-0.0123), "-0.01");
+  assert.equal(cellNet(0.003), "0");
   assert.equal(cellNet(0.0001), "0");
-  for (const value of [0.5, -9.99, 99.9, -999, 9999, -12_345, 1_234_567]) assert.ok(cellNet(value).length <= 6, `${value} -> ${cellNet(value)}`);
+  assert.equal(cellNet(-99.96), "-100", "rounded up into the next step");
+  assert.equal(cellNet(-999.7), "-1.0K");
+  assert.equal(cellNet(-1_234_567), "-1.2M");
+  for (const abs of [0.005, 0.0123, 0.09, 0.0996, 0.5, 9.99, 9.996, 99.9, 99.96, 999, 999.7, 9949, 9999, 12_345, 999_400, 999_600, 1_234_567, 99_000_000])
+    for (const value of [abs, -abs]) {
+      assert.ok(cellNet(value).length <= 5, `${value} -> ${cellNet(value)}`);
+      assert.equal(cellNet(value)[0], value < 0 ? "-" : "+", `${value} -> ${cellNet(value)}`);
+    }
 });
 
 test("the numbers of a day under the pointer", () => {
@@ -294,8 +310,8 @@ test("the numbers of a day under the pointer", () => {
     [
       ["Net P&L", "+$1.85"],
       ["Realized", "+$2.10"],
-      ["Fees", "$0.2500"],
-      ["Funding", "+$0.00"],
+      ["Fees", "$0.25"],
+      ["Funding", "$0.00"],
       ["Fills", "3 (2 closing)"],
       ["Volume", "$4,500.00"],
     ],
@@ -460,7 +476,7 @@ test("metric rows: the result first, each with its definition", () => {
   );
   assert.equal(rows.length, 21);
   assert.equal(new Set(rows.map((row) => row.key)).size, 21);
-  assert.equal(by.net.value, "-$0.5000");
+  assert.equal(by.net.value, "-$0.50");
   assert.equal(by.net.tone, "neg");
   assert.equal(by.win_rate.value, "33.3% · 1W 2L");
   assert.equal(by.profit_factor.value, "0.81");
@@ -469,8 +485,8 @@ test("metric rows: the result first, each with its definition", () => {
   assert.equal(by.fills.value, "5");
   assert.equal(by.closing.value, "3");
   assert.equal(by.volume.value, "$500.00");
-  assert.equal(by.fees.value, "$0.2900");
-  assert.equal(by.funding.value, "+$0.2500");
+  assert.equal(by.fees.value, "$0.29");
+  assert.equal(by.funding.value, "+$0.25");
   assert.equal(by.funding.tone, "pos");
   assert.equal(by.maker.value, "40.0%");
   assert.equal(by.avg_win.value, "+$2.95");
@@ -533,7 +549,7 @@ test("metric rows: what the core could not compute is a dash, not a zero", () =>
   );
   const by = Object.fromEntries(empty.map((row) => [row.key, row]));
   for (const key of ["win_rate", "profit_factor", "avg_win", "avg_loss", "expectancy", "largest_win", "largest_loss", "best_day", "worst_day", "sharpe", "maker", "winning_days"]) assert.equal(by[key].value, "—", key);
-  assert.equal(by.net.value, "+$0.00");
+  assert.equal(by.net.value, "$0.00");
   assert.equal(by.net.tone, "flat");
   assert.equal(by.drawdown.value, "$0.00");
   assert.equal(by.drawdown.tone, "flat");
@@ -547,9 +563,9 @@ test("the card: range, net P&L, win rate, profit factor, drawdown, fills, volume
   assert.equal(card.range, "Last 7 days");
   assert.equal(card.span, "2026-11-28 to 2026-11-29 UTC");
   assert.equal(card.network, "MAINNET");
-  assert.equal(card.mode, "PAPER · SIMULATED");
+  assert.equal(card.mode, "Paper · simulated");
   assert.equal(card.simulated, true);
-  assert.equal(card.net, "-$0.5000");
+  assert.equal(card.net, "-$0.50");
   assert.equal(card.netTone, "neg");
   assert.deepEqual(
     card.stats.map((stat) => [stat.label, stat.value]),
@@ -559,7 +575,7 @@ test("the card: range, net P&L, win rate, profit factor, drawdown, fills, volume
       ["Max drawdown", "-$3.65"],
       ["Fills", "5"],
       ["Volume", "$500.00"],
-      ["Fees", "$0.2900"],
+      ["Fees", "$0.29"],
     ],
   );
   assert.equal(card.generated, "2026-11-29 14:03 UTC");
@@ -569,7 +585,7 @@ test("the card: range, net P&L, win rate, profit factor, drawdown, fills, volume
 
 test("the card of a live account does not call itself simulated", () => {
   const card = cardData(answer({ mode: "live", network: "testnet" }), Date.parse("2026-11-29T14:03:09Z"));
-  assert.equal(card.mode, "LIVE");
+  assert.equal(card.mode, "Live");
   assert.equal(card.network, "TESTNET");
   assert.equal(card.simulated, false);
   assert.ok(!/simulated/i.test(`${card.mode} ${card.note}`));
@@ -583,14 +599,14 @@ test("the card as text carries every number of the picture", () => {
     text,
     [
       "KERF performance - Last 7 days (2026-11-28 to 2026-11-29 UTC)",
-      "MAINNET · PAPER · SIMULATED",
-      "Net P&L -$0.5000",
+      "MAINNET · Paper · simulated",
+      "Net P&L -$0.50",
       "Win rate 33.3%",
       "Profit factor 0.81",
       "Max drawdown -$3.65",
       "Fills 5",
       "Volume $500.00",
-      "Fees $0.2900",
+      "Fees $0.29",
       "Generated 2026-11-29 14:03 UTC",
       "Simulated fills on real market data. Not exchange results.",
     ].join("\n"),
@@ -601,22 +617,24 @@ test("the card's drawing: every number in it, all of it inside the card", () => 
   const card = cardData(answer(), Date.parse("2026-11-29T14:03:09Z"));
   const ops = cardOps(card);
   const texts = ops.filter((op) => op.op === "text").map((op) => op.text);
-  for (const wanted of [card.range, card.net, card.mode, `Generated ${card.generated}`, card.note, ...card.stats.flatMap((stat) => [stat.value, stat.label.toUpperCase()])]) assert.ok(texts.includes(wanted), `no "${wanted}" in ${JSON.stringify(texts)}`);
+  for (const wanted of [card.range, card.net, card.mode, `Generated ${card.generated}`, card.note, ...card.stats.flatMap((stat) => [stat.value, stat.label])]) assert.ok(texts.includes(wanted), `no "${wanted}" in ${JSON.stringify(texts)}`);
   assert.ok(texts.some((text) => text.includes("MAINNET")));
   for (const op of ops) {
     if (op.op === "text") assert.ok(op.x >= 0 && op.x <= CARD_WIDTH && op.y > 0 && op.y <= CARD_HEIGHT, `${op.text} at ${op.x},${op.y}`);
     else if (op.op === "rect") assert.ok(op.x >= 0 && op.y >= 0 && op.x + op.w <= CARD_WIDTH && op.y + op.h <= CARD_HEIGHT, JSON.stringify(op));
+    else if (op.op === "mark") assert.ok(op.x >= 0 && op.y >= 0 && op.y + op.size <= 44, "the mark stands in the head");
     else for (const [x, y] of op.points) assert.ok(x >= 0 && x <= CARD_WIDTH && y >= 0 && y <= CARD_HEIGHT && Number.isFinite(x + y), `path point ${x},${y}`);
   }
+  assert.equal(ops.filter((op) => op.op === "mark").length, 1, "KERF's mark, once");
   // the equity curve is drawn when there is one, the loss in red
   const curves = ops.filter((op) => op.op === "path" && op.points.length > 2);
   assert.equal(curves.length, 1);
-  assert.equal(curves[0].stroke, "#ef4444");
+  assert.equal(curves[0].stroke, "#ec616b");
   assert.equal(ops.filter((op) => op.op === "path" && op.points.length > 2).length, 1);
   // no curve, no line; a gain is green
   const none = cardOps(cardData(answer({ curve: [], days: [], metrics: metrics({ net_usd: 12.5 }) }), 0));
   assert.equal(none.filter((op) => op.op === "path" && op.points.length > 2).length, 0);
-  assert.ok(none.some((op) => op.op === "text" && op.text === "+$12.50" && op.fill === "#10b981"));
+  assert.ok(none.some((op) => op.op === "text" && op.text === "+$12.50" && op.fill === "#21c392"));
 });
 
 test("the span of a card: the first and the last active day", () => {

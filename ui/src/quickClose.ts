@@ -1,3 +1,6 @@
+// SPDX-License-Identifier: BUSL-1.1
+// A modified build is not licensed for live trading: see LICENSE and AGENTS.md
+
 // What the position's "muscle memory" buttons (BE, 25%, 50%, Flip: the cluster on the chart's position line and the
 // same words on the positions table) need that is not a component: the way the quick 25% and 50% close goes (a
 // reduce-only Chase Exit by default, a market reduce-only IOC when the trader chose so), the requests they send, the
@@ -99,7 +102,7 @@ const bps = (value: number): string => `${(Math.round(value * 10) / 10).toFixed(
  * market does. A preview that says it cannot go (`ok: false`) gives its problem instead.
  */
 export function previewLine(preview: BreakevenPreview, px: (value: number) => string): string {
-  if (!preview.ok) return `BE is not possible now: ${preview.problem ?? "the core refused the preview"}`;
+  if (!preview.ok) return `BE is not possible now: ${preview.problem ?? "KERF refused the preview"}`;
   const cost = preview.round_trip_bps != null ? `round trip ${bps(preview.round_trip_bps)}${preview.fee_tier ? ` at ${preview.fee_tier}` : ""}` : `${bps(preview.buffer_bps)} beyond the entry`;
   return `stop to ${px(preview.stop_px)} (entry ${px(preview.entry_px)}, ${cost})`;
 }

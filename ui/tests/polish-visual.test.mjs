@@ -139,7 +139,7 @@ test("the top bar with every readout on says every value whole at three sizes, c
       assert.equal(shown.agentWord, null, `${at}: an approved agent says nothing in the bar (its row is in the account menu)`);
       assert.match(shown.exposure, /^Net \+\$12,840$/, `${at}: the net exposure whole`);
       assert.match(shown.exposureTitle, /Open positions: 3 · gross \$28\.0K · long \$20\.4K \/ short \$7\.6K/, `${at}: the split in the tooltip`);
-      assert.ok(shown.refText === "REF-FEEDS: ON (READ-ONLY)" || shown.refText === "REF-FEEDS: ON" || shown.refText === "REF ON" || !shown.ref, `${at}: the reference badge says it is on: ${shown.refText}`);
+      assert.ok(shown.refText === "Ref prices on (read-only)" || shown.refText === "Ref prices on" || shown.refText === "Ref on" || !shown.ref, `${at}: the reference badge says it is on: ${shown.refText}`);
       if (width >= 1920) assert.ok(shown.ref && shown.desks && shown.strategies && shown.dms, `${at}: every chip is on the bar at 1920`);
       const defects = await desk.page.evaluate(probeLayout);
       assert.deepEqual(defects, [], `${at}: the layout holds, the top bar's values included`);
@@ -149,7 +149,7 @@ test("the top bar with every readout on says every value whole at three sizes, c
       const rows = await desk.page.evaluate(() => Object.fromEntries([...document.querySelectorAll("[data-health-row]")].map((el) => [el.dataset.healthRow, el.querySelector("[data-health-value]")?.innerText.trim() ?? null])));
       assert.equal(rows.awake, "On", `${at}: Keep Awake is on`);
       assert.equal(rows.dms, "Armed", `${at}: the dead man's switch is armed`);
-      assert.equal(rows.api, "ACT 1.8K", `${at}: the rate guard counts the actions sent`);
+      assert.equal(rows.api, "Act 1.8K", `${at}: the rate guard counts the actions sent`);
       assert.match(rows.rec, /MiB$/, `${at}: the recorder`);
       assert.equal(rows.reference, "On", `${at}: the reference feeds`);
       assert.equal(rows.desks, "2 desks");
@@ -260,7 +260,7 @@ test("a legend that says the recording is off or dropped records is amber on its
   await desk.page.waitFor(() => /7 records dropped/.test(document.querySelector("[data-flow-notes]")?.innerText ?? ""), { what: "the note about dropped records", timeout: 60_000 });
   assert.match(await desk.text('[data-legend-chip="notes"]'), /^! \d$/, "a warning's chip says ! and not i");
   // the chip's colour eases in: read it once the transition has ended
-  await desk.page.waitFor(() => getComputedStyle(document.querySelector('[data-legend-chip="notes"]')).color === "rgb(245, 181, 68)", { what: "the amber chip", timeout: 5_000 });
+  await desk.page.waitFor(() => getComputedStyle(document.querySelector('[data-legend-chip="notes"]')).color === "rgb(239, 195, 88)", { what: "the amber chip", timeout: 5_000 });
   const first = await desk.page.evaluate(() => document.querySelector("[data-flow-notes]").firstElementChild.innerText);
   assert.match(first, /7 records dropped/, "the warning is the first note");
 });
@@ -310,7 +310,9 @@ test("all twelve bottom tabs are reachable without scrolling sideways at three s
     // their own under the strip (shown once a position is open), so choosing Positions no longer sends half the tabs into the More menu
     // (v1.2.3: with PROPOSALS as the twelfth tab the row holds all of them and the bulk buttons only above 1920 px: see the test after this one)
     const bulkInRow = await desk.exists('[data-bottom-panel] [role="tablist"] [data-bulk-bar]');
-    assert.equal(bulkInRow, false, `${at}: the bulk buttons are a line of their own, so the strip holds its twelve tabs`);
+    // the narrower type of v1.3.1 leaves room for both at 1920: in the row they are allowed only when no tab pays for it
+    if (width < 1920) assert.equal(bulkInRow, false, `${at}: the bulk buttons are a line of their own, so the strip holds its twelve tabs`);
+    if (bulkInRow) assert.deepEqual(hiddenIds, [], `${at}: the bulk buttons stand in the row and every tab is still there`);
     const onLog = await (async () => {
       await desk.press("^Execution log", '[data-bottom-panel] [role="tablist"]');
       await desk.run(2);
@@ -515,11 +517,11 @@ test("the new badges and chips read on the dark theme: ON-EXCHANGE and LOCAL, th
   await desk.run(30);
   assert.ok(await desk.exists("[data-pulse-state]"), "the pulse card's venue states are on screen");
   const maker = await measure("smart maker");
-  assert.ok(maker.some((r) => r.selector.startsWith("span[local]")) || maker.some((r) => r.text === "LOCAL"), "a LOCAL badge was measured");
+  assert.ok(maker.some((r) => r.selector.startsWith("span[local]")) || maker.some((r) => r.text === "Local"), "a LOCAL badge was measured");
   assert.ok(maker.some((r) => /^chart\d|blue|lime/.test(r.selector) || r.selector.includes("[")), "the link chips were measured");
   await desk.bottomTab("^Open orders");
   const orders = await measure("open orders");
-  assert.ok(orders.some((r) => r.text === "EXCH" || r.text === "ON-EXCHANGE"), "an ON-EXCHANGE badge was measured");
+  assert.ok(orders.some((r) => r.text === "Exch" || r.text === "On-exchange"), "an ON-EXCHANGE badge was measured");
   await desk.bottomTab("^Rules");
   await measure("rules");
   await desk.press("^Orderflow$", "[data-cockpit-switch]");

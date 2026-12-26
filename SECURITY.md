@@ -7,14 +7,17 @@ how to report a vulnerability and how to verify a download.
 
 ### What KERF defends
 
-- **Outgoing connections: two hosts.** Every outgoing HTTP and WebSocket URL is checked against
+- **Outgoing connections: two hosts, and what you add.** Every outgoing HTTP and WebSocket URL is checked against
   `api.hyperliquid.xyz` and `api.hyperliquid-testnet.xyz` before it is used
   ([`crates/hl-core/src/endpoints.rs`](crates/hl-core/src/endpoints.rs)). Only `https://` and
   `wss://` pass. A URL with credentials, another Hyperliquid subdomain
   (`stats-data.hyperliquid.xyz`) or a look-alike host (`api.hyperliquid.xyz.evil.example`) is
   refused, and HTTP redirects are disabled. There is no
-  telemetry, analytics or update check. Setup shows the same check run in the live process
-  (the "Network lock" row, `Verified`) with the list of hosts actually contacted.
+  telemetry, analytics or update check. The only other addresses are the opt-in gates of the next two points and
+  the read endpoints you name yourself (Setup -> Feeds & MCP): `https`, or `http` on this machine or a private
+  network, for the market reads of your bots, never an order. Test of such an endpoint sends it the desk's public
+  address once. Setup shows the same check run in the live process (the `Connections` card, `Self-check OK`)
+  with the list of hosts actually contacted.
 - **Reference prices only when asked for.** `--allow-reference-feeds` (off unless given on the
   command line), or since 1.1.0 the switch in Setup -> Feeds & MCP (it asks for consent first and
   keeps the choice in `kerf.toml` as `reference_feeds`; only the desk's own page can turn it on,
@@ -23,7 +26,7 @@ how to report a vulnerability and how to verify a download.
   perps and the Perp Pulse), `ws-feed.exchange.coinbase.com`, `stream.bybit.com` and `ws.okx.com`
   (the Perp Pulse) behind a gate of its own (`check_reference_url`, `wss://` only): read-only
   WebSockets, no key, no order, no account. The two-host list above is not touched, the desk shows
-  `REF-FEEDS: ON (READ-ONLY)` while it runs, and Setup lists the reference hosts contacted apart
+  `Ref prices on (read-only)` while it runs, and Setup lists the reference hosts contacted apart
   from the exchange's. The same option lets the desk take News-to-Trade headlines on its signed
   webhook; it fetches no news itself, and a headline trades only through a rule the user armed.
 - **The leaderboard file only when asked for.** `--allow-top-traders`, or the Top traders switch in Setup, in the Top view of X-Ray or on the chart (each
@@ -39,8 +42,8 @@ how to report a vulnerability and how to verify a download.
   uses: an address is all that goes with a subscription. Setup's connections card and the bug-report diagnostics name the host while it is on.
 - **The MCP server reads, and can only propose.** Off until switched on in Setup; on the desk's
   loopback listener behind its Host / Origin check (no web page reaches it), every call with the
-  bearer token from the owner-only `kerf-mcp.token`, every call in the audit log. It has eleven tools.
-  Six read or compute and none can place, change or cancel an order; the one that runs a backtest,
+  bearer token from the owner-only `kerf-mcp.token`, every call in the audit log. It has thirteen tools.
+  Eight read or compute and none can place, change or cancel an order; the one that runs a backtest,
   `run_script_backtest`, is off by default: it is offered only with the start flag
   `--mcp-allow-backtest` and Read-only (on by default) switched off. Three belong to proposals and
   are offered only while Read-only is off: `propose_order`, which asks the desk to hold one order
@@ -73,11 +76,11 @@ how to report a vulnerability and how to verify a download.
   BOTS, Tilt Guard, the $10 minimum, the spot guards, margin, the 1-click lock for a limit order);
   a guard that would refuse the click refuses the proposal. A proposal is decided once. In LIVE
   nothing is ever confirmed by itself. In PAPER, and only when the person switched `Auto-confirm
-  in PAPER` on, the desk confirms proposals at once; the core reads its own mode at the moment it
+  in Paper` on, the desk confirms proposals at once; the core reads its own mode at the moment it
   confirms, twice, so a LIVE desk with the switch on still leaves every proposal waiting, and
-  Setup's switch says "Never in LIVE". What an agent can cost is bounded by limits that only the
+  Setup's switch says "Never in Live". What an agent can cost is bounded by limits that only the
   desk's page can change: $100 per proposal and $500 in any rolling hour, 10 waiting, one waiting per
-  agent and market, and a second press above half the per-proposal limit; a Chase Exit is
+  market for all agents together, and a second press above half the per-proposal limit; a Chase Exit is
   held to neither dollar limit, because it can only reduce a position, and is capped to the
   position. A proposal expires if nobody decides it (45 s unless the agent names 5 to 300 s), and
   PAUSE BOTS, CANCEL ALL and FLATTEN ALL cancel every waiting one; CANCEL ALL and FLATTEN ALL
@@ -119,7 +122,7 @@ how to report a vulnerability and how to verify a download.
   like an order's proposal and is applied only by a click on the desk's own page (`POST /api/look-proposals/<id>/apply`,
   behind the browser session: no MCP token, automation-API token or webhook reaches it). A theme is previewed on that page
   first and applied through the same save as Setup, the earlier file kept as `kerf-theme.toml.bak`; a layout is saved
-  as a new layout and never over one of yours. `Auto-confirm in PAPER` never applies one.
+  as a new layout and never over one of yours. `Auto-confirm in Paper` never applies one.
 - **A layouts file is untrusted input, and holds an arrangement only.** "Export layouts" writes from an
   allow-list: panels and their own settings, charts, timeframes, studies, panel links, density, the
   tape's settings, the bottom panel, the order book and the market; never an account, an address,
@@ -141,11 +144,12 @@ how to report a vulnerability and how to verify a download.
   the account read, never the user's own. The dossier of an account clicked in X-Ray
   (`clearinghouseState` on every dex and `userFillsByTime`) is read from the same host inside the
   same 240: its weight is reserved before the read, and the scanner stands back meanwhile.
-- **Tilt Guard only ever refuses new exposure.** The daily loss limit, the losing-streak cooldown
+- **Tilt Guard refuses new exposure, and closes the desk only at a closing time you set.** The daily loss limit, the losing-streak cooldown
   and the size limit after a loss stand before orders that open or add to a position, from
   whatever path (the page, a hotkey, a rule, a script, the extensions API, the webhook). Closing
   a position, a reduce-only order, stops, take-profits, CANCEL ALL and FLATTEN ALL are never
-  refused by it. A hard lock cannot be lifted through any local API: while it runs the settings
+  refused by it. With a closing time set, a hard guard presses CANCEL ALL or FLATTEN ALL itself at that time; a
+  soft one only says so. A hard lock cannot be lifted through any local API: while it runs the settings
   can only be tightened. Its settings and figures are kept in `kerf-tilt.json` next to the
   config; the page's own settings (hotkeys, workspace) in `kerf-prefs.json`, which the desk
   stores without reading.
@@ -224,7 +228,10 @@ how to report a vulnerability and how to verify a download.
   never shown to the page that asked for it. It signs that browser in like the start link does;
   the local-only checks apply to it as to every request. The agent key is generated by the desk
   and stored in its key store; the browser sees only the agent's address and signs the approval in
-  the wallet.
+  the wallet. A desk with no account yet takes the public address from the wallet there. The page
+  shows it whole, with its balance on Hyperliquid; it is saved and signed for only after
+  `Approve with this account`, and if the wallet has moved to another account by then, nothing is.
+  The clipboard is never read.
 - **Several desks, one process.** Desks of other accounts running in the background keep their own
   engines, stops and files and say nothing to the page or the automation API, which stay the desk's
   on screen. Copy / Lead trades on follower accounts only while the user has started it (it is off
@@ -247,9 +254,9 @@ how to report a vulnerability and how to verify a download.
   `kerf.toml` holds no secret.
 - **Mainnet live trading is locked** until you open the lock yourself (`allow_mainnet_live` in
   `kerf.toml`). A plain start is paper mode: nothing is sent to the exchange. The lock is opened
-  in the last step of the Connect Wallet window (the header's LIVE and Setup's Go Live step open it), which shows the
+  in the last step of the Connect wallet window (the header's LIVE and Setup's Go live step open it), which shows the
   account, its balance and the risk limits in force and wants two ticks and the word `LIVE` typed; the desk then writes the setting
-  (atomically) and switches to LIVE without a restart, and `Lock to PAPER` closes it again in one
+  (atomically) and switches to LIVE without a restart, and `Lock to Paper` closes it again in one
   click. The request must name the network and the account the page showed, and only the desk's
   own page can send it (the browser session of the local UI): the automation API, a webhook and
   the MCP server have no call that opens the lock. `kerf mainnet-live unlock | lock | status` does
@@ -282,11 +289,11 @@ how to report a vulnerability and how to verify a download.
 - **A confirm you did not read.** A proposal shows the agent's words, the size and the estimate; the desk limits what one
   proposal and one hour can cost, but it cannot judge an order for you. An agent that is persuasive, wrong or hijacked
   (a page it read, a file it was given) can ask for an order that fits the limits and is a bad one. Read what you confirm. In
-  PAPER, `Auto-confirm in PAPER` is for running an agent with nothing at risk; the setting is ignored in LIVE.
+  PAPER, `Auto-confirm in Paper` is for running an agent with nothing at risk; the setting is ignored in LIVE.
 - **The exchange-side dead man's switch.** It is off by default. When `scheduleCancel` fires, the
-  exchange removes ALL open orders of the account, protective exchange stop-losses and
-  take-profits included, and a leveraged position is left unprotected. KERF holds the switch off
-  (`DMS: HELD FOR SL`) while it manages an exchange stop; turn it on only if you accept that.
+  exchange cancels the open orders of the account. KERF takes it that protective exchange stop-losses and
+  take-profits go too (this was not tried), and a leveraged position is then left unprotected. KERF holds the switch off
+  (`DMS: held for SL`) while it manages an exchange stop; turn it on only if you accept that.
 - **The exchange and the market.** KERF does not protect against Hyperliquid's own failures,
   liquidations, auto-deleveraging or trading losses. The known limits of the engines are listed
   under "What is and is not verified" in [docs/verification.md](docs/verification.md#what-is-and-is-not-verified).
@@ -341,17 +348,17 @@ build-provenance attestation per archive and per main binary (`kerf.exe` / `kerf
    ```
 
    ```powershell
-   (Get-FileHash .\kerf-v1.2.3-windows-x64.zip -Algorithm SHA256).Hash   # compare with SHA256SUMS.txt
+   (Get-FileHash .\kerf-v1.3.0-windows-x64.zip -Algorithm SHA256).Hash   # compare with SHA256SUMS.txt
    ```
 
 2. Provenance. With the GitHub CLI:
 
    ```sh
-   gh attestation verify kerf-v1.2.3-windows-x64.zip --repo kerfdesk/kerf
+   gh attestation verify kerf-v1.3.0-windows-x64.zip --repo kerfdesk/kerf
    ```
 
    It confirms that the file was built by a workflow run of this repository. The extracted
-   `kerf.exe` or `kerf` verifies the same way. `kerf.com` has no attestation of its own; the
+   `kerf.exe` or `kerf` verifies the same way. `kerf-cli.exe` has no attestation of its own; the
    archive's covers it.
 
 3. What the binary carries:
@@ -377,5 +384,5 @@ neither signed with a Developer ID nor notarised. A system that puts a mark on w
 it. The warning is about the missing signature, not about the file. What tells you the file is the one this
 project built is the checksum and the attestation above, not the absence of a warning. A file fetched from a
 command line (`Invoke-WebRequest`, `curl`) carries no such mark and is not warned about, which is no
-proof either way: check it the same way. The steps for each system are in the
-[README](README.md#install-without-the-browser-warning).
+proof either way: check it the same way. The steps for each system are in
+[Getting started](docs/getting-started.md#install-from-the-command-line).

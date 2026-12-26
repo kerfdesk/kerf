@@ -1,3 +1,6 @@
+// SPDX-License-Identifier: BUSL-1.1
+// A modified build is not licensed for live trading: see LICENSE and AGENTS.md
+
 //! Paper exchange: simulates order execution locally against live market data.
 //!
 //! Lets the terminal be tried with no funds and no keys: the engines run exactly as they do live,
@@ -103,6 +106,10 @@ pub struct PaperOrder {
     pub placed_ms: u64,
     /// a spot order: it holds wallet funds while it rests
     pub spot: bool,
+    /// The builder fee the order carries, as a fraction of notional: the rate it was placed with
+    /// (a post-only order of an algorithm carries the code; a plain limit carries none), whatever
+    /// the market's schedule says on the frame that fills it.
+    pub builder: f64,
     /// displayed size at our price that must trade before we do
     queue_ahead: Decimal,
     /// false for what a marketable limit order left after its sweep: the live book still shows
@@ -120,6 +127,15 @@ pub struct PaperPosition {
     pub fees: f64,
     /// funding settled on the position: positive received, negative paid
     pub funding: f64,
+    /// `total` when the position held now was opened
+    pub before: f64,
+}
+
+impl PaperPosition {
+    /// What the market came to in this session, fees and funding included, less what is still open.
+    pub fn total(&self) -> f64 {
+        self.realized_pnl - self.fees + self.funding
+    }
 }
 
 /// Fee schedule of one market, as fractions of notional.
@@ -149,14 +165,45 @@ pub struct PaperFinal {
     /// `triggered` is not final: a stop-entry fired and goes on as a market order.
     pub status: &'static str,
     pub filled: Decimal,
+    /// the size it stood with: a reduce-only order is cut to the position as it is placed (a stop, as it fires).
+    /// `None`: it ended with the size it was sent with
+    pub of: Option<Decimal>,
+}
+
+/// What the account has free for the fills of one moment on one perp, as the desk counts it (the paper exchange
+/// keeps positions, not markets and leverage).
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct PaperMargin {
+    pub free_usd: f64,
+    pub leverage: f64,
+}
+
+/// An order the exchange took off because the account had no margin to fill it, for the desk's log.
+#[derive(Debug, Clone, PartialEq)]
+pub struct MarginCanceled {
+    pub cloid: Cloid,
+    pub coin: String,
+    pub is_buy: bool,
+    pub sz: Decimal,
+    pub px: Decimal,
+    /// the margin the fill needed, and what was free
+    pub need_usd: f64,
+    pub free_usd: f64,
+    /// `marginCanceled` (a resting order) or `perpMarginRejected` (a trigger that fired)
+    pub status: &'static str,
 }
 
 #[derive(Default)]
 pub struct PaperExchange {
+    /// the margin free for the fills of the book or the prints being applied (`margin_now`); `None`: not judged
+    margin: Option<PaperMargin>,
+    margin_canceled: Vec<MarginCanceled>,
     next_oid: u64,
     next_tid: u64,
     orders: BTreeMap<u64, PaperOrder>,
     triggers: BTreeMap<u64, PaperTrigger>,
+    /// the triggers that become a limit order when they fire (`isMarket: false`), by cloid
+    limit_triggers: std::collections::HashSet<Cloid>,
     positions: HashMap<String, PaperPosition>,
     /// client ids of orders the exchange removed on its own, for the engines that own them
     gone: Vec<Cloid>,
@@ -165,6 +212,8 @@ pub struct PaperExchange {
     /// the spot wallet: USDC, and tokens by the spot coin that trades them
     spot_usdc: Decimal,
     spot_tokens: BTreeMap<String, Decimal>,
+    /// what the tokens held were bought for, USD
+    spot_cost: BTreeMap<String, Decimal>,
     /// the last hour (since the epoch) whose funding was settled, or the one the session began in
     funding_hour: Option<u64>,
 }
@@ -183,6 +232,22 @@ impl SpotBalance {
     }
 }
 
+/// The price of a taker fill as PAPER writes it. A sweep's average is a quotient with up to twenty-eight digits, and it
+/// went to a bot as it was (`"avgPx":"445.98573759529222950381168918"`), into its fill and into the journal. The
+/// exchange writes a price with eight digits after the point at most: so does PAPER, with eight significant digits
+/// where the price is too small for that. The fill, the position and the bot's answer all carry this one number.
+pub(crate) fn written_px(px: Decimal) -> Decimal {
+    let by_place = px.round_dp(8);
+    match px.round_sf(8) {
+        Some(by_digit) if by_digit.scale() > by_place.scale() => by_digit.normalize(),
+        _ => by_place.normalize(),
+    }
+}
+
+fn swept_at(sweep: &hl_core::book::Sweep) -> Option<Decimal> {
+    sweep.vwap().map(written_px)
+}
+
 impl PaperExchange {
     pub fn new() -> Self {
         PaperExchange {
@@ -191,6 +256,28 @@ impl PaperExchange {
             spot_usdc: from_f64(PAPER_SPOT_USDC),
             ..Default::default()
         }
+    }
+
+    /// The paper account's value: the spot wallet's USDC and its tokens at `mid`, and each perp
+    /// position's realized P&L less its fees plus its funding, with what is open marked at `mid` (a
+    /// market without a mid is marked at its entry). What the Equity tile shows on a desk with no
+    /// account of its own (the sandbox).
+    pub fn equity(&self, mid: impl Fn(&str) -> Option<f64>) -> f64 {
+        let tokens: f64 = self
+            .spot_tokens
+            .iter()
+            .map(|(coin, total)| to_f64(*total) * mid(coin).unwrap_or(0.0))
+            .sum();
+        let perps: f64 = self
+            .positions
+            .iter()
+            .map(|(coin, p)| {
+                let open = to_f64(p.szi);
+                let mark = mid(coin).unwrap_or(p.entry_px);
+                p.realized_pnl - p.fees + p.funding + open * (mark - p.entry_px)
+            })
+            .sum();
+        to_f64(self.spot_usdc) + tokens + perps
     }
 
     /// USDC in the spot wallet; resting spot buys hold their notional.
@@ -267,6 +354,11 @@ impl PaperExchange {
         })
     }
 
+    /// What the tokens of a pair were bought for (`entryNtl` of the exchange's spot account).
+    pub fn spot_cost(&self, coin: &str) -> Decimal {
+        self.spot_cost.get(coin).copied().unwrap_or_default()
+    }
+
     /// A spot fill moves the wallet. A buy pays its fee in the token (it receives `sz - fee`) and
     /// no builder fee; a sell receives USDC less both fees.
     fn spot_fill(
@@ -284,13 +376,22 @@ impl PaperExchange {
                 .round_dp(SPOT_TOKEN_DECIMALS)
                 .max(Decimal::ZERO);
             *token += sz - fee_base;
+            *self.spot_cost.entry(coin.to_string()).or_default() += px * sz;
             self.spot_usdc -= px * sz;
             (to_f64(fee_base * px), Some(fee_base), 0.0)
         } else {
             let notional = to_f64(px) * to_f64(sz);
             let builder_fee = notional * builder;
             let fee = notional * rate + builder_fee;
-            *token = (*token - sz).max(Decimal::ZERO);
+            let before = *token;
+            *token = (before - sz).max(Decimal::ZERO);
+            if let Some(cost) = self.spot_cost.get_mut(coin) {
+                *cost = if before.is_zero() {
+                    Decimal::ZERO
+                } else {
+                    *cost * *token / before
+                };
+            }
             self.spot_usdc += px * sz - from_f64(fee);
             (fee, None, builder_fee)
         }
@@ -298,6 +399,11 @@ impl PaperExchange {
 
     pub fn orders(&self) -> impl Iterator<Item = &PaperOrder> {
         self.orders.values()
+    }
+
+    /// The trigger of this cloid, sent next, becomes a limit order at its limit price when it fires.
+    pub fn limit_trigger(&mut self, cloid: Cloid) {
+        self.limit_triggers.insert(cloid);
     }
 
     pub fn triggers(&self) -> impl Iterator<Item = &PaperTrigger> {
@@ -392,25 +498,32 @@ impl PaperExchange {
     }
 
     fn note_final(&mut self, cloid: Cloid, oid: u64, status: &'static str, filled: Decimal) {
-        if self.finals.len() >= MAX_FINALS {
-            self.finals.remove(0);
-        }
-        self.finals.push(PaperFinal {
+        self.keep_final(PaperFinal {
             cloid,
             oid,
             status,
             filled: filled.max(Decimal::ZERO),
+            of: None,
         });
+    }
+
+    fn keep_final(&mut self, last: PaperFinal) {
+        if self.finals.len() >= MAX_FINALS {
+            self.finals.remove(0);
+        }
+        self.finals.push(last);
     }
 
     /// An order leaves the book with `left` of it unfilled.
     fn end_order(&mut self, order: &PaperOrder, status: &'static str, left: Decimal) {
-        self.note_final(
-            order.cloid,
-            order.oid,
+        let filled = order.orig_sz - left.max(Decimal::ZERO);
+        self.keep_final(PaperFinal {
+            cloid: order.cloid,
+            oid: order.oid,
             status,
-            order.orig_sz - left.max(Decimal::ZERO),
-        );
+            filled: filled.max(Decimal::ZERO),
+            of: Some(order.orig_sz),
+        });
     }
 
     /// Cancels a resting order or a stop by its id, with its final status; false if there is none.
@@ -426,6 +539,54 @@ impl PaperExchange {
         }
     }
 
+    /// The desk's word on the margin, before a book or prints that may fill what rests: Hyperliquid judges an
+    /// order's margin when it is placed and once more when a resting order comes to be filled, and takes the order
+    /// off when the account cannot hold the fill (`marginCanceled`). Good for the next `on_book` or `on_trades` only.
+    pub fn margin_now(&mut self, margin: Option<PaperMargin>) {
+        self.margin = margin;
+    }
+
+    /// Does anything on this perp wait that a fill of would need margin (the desk counts the margin only then)?
+    pub fn fills_need_margin(&self, coin: &str) -> bool {
+        self.orders
+            .values()
+            .any(|o| o.coin == coin && !o.reduce_only && !o.spot)
+            || self
+                .triggers
+                .values()
+                .any(|t| t.coin == coin && !t.reduce_only)
+    }
+
+    pub fn take_margin_canceled(&mut self) -> Vec<MarginCanceled> {
+        std::mem::take(&mut self.margin_canceled)
+    }
+
+    /// The margin a fill of `sz` at `px` adds to what the position holds: taken from what is free when it fits, and
+    /// `Err((needed, free))` when it does not. A fill that only closes needs none.
+    fn margin_takes(
+        &mut self,
+        coin: &str,
+        is_buy: bool,
+        sz: Decimal,
+        px: f64,
+    ) -> Result<(), (f64, f64)> {
+        let held = to_f64(self.position(coin));
+        let Some(margin) = self.margin.as_mut() else {
+            return Ok(());
+        };
+        let signed = if is_buy { to_f64(sz) } else { -to_f64(sz) };
+        let adds = (held + signed).abs() - held.abs();
+        if adds <= 0.0 {
+            return Ok(());
+        }
+        let need = adds * px / margin.leverage.max(1.0);
+        if need > margin.free_usd + 1e-9 {
+            return Err((need, margin.free_usd));
+        }
+        margin.free_usd -= need;
+        Ok(())
+    }
+
     /// How much an order on this side would still reduce the position (zero if it would open or
     /// add to one)
     fn reduce_room(&self, coin: &str, is_buy: bool) -> Decimal {
@@ -435,6 +596,28 @@ impl PaperExchange {
         } else {
             Decimal::ZERO
         }
+    }
+
+    /// The size this request's order would stand with when that is less than it asks for: a reduce-only order is cut
+    /// to the position as it is placed.
+    pub fn cut_to(&self, cmd: &ExecCmd) -> Option<Decimal> {
+        let (coin, is_buy, sz, reduces) = match cmd {
+            ExecCmd::Place {
+                coin,
+                is_buy,
+                sz,
+                reduce_only,
+                ..
+            } => (coin, *is_buy, *sz, *reduce_only),
+            // the replacement reduces when the order it replaces does
+            ExecCmd::Modify { oid, sz, .. } => {
+                let existing = self.orders.get(oid)?;
+                (&existing.coin, existing.is_buy, *sz, existing.reduce_only)
+            }
+            _ => return None,
+        };
+        let room = self.reduce_room(coin, is_buy);
+        (reduces && !room.is_zero() && room < sz).then_some(room)
     }
 
     /// Fills up to `want` of a resting order at its own price, as a maker. A reduce-only order
@@ -448,9 +631,34 @@ impl PaperExchange {
         now_ms: u64,
     ) -> Option<Fill> {
         let order = self.orders.get(&oid)?.clone();
+        // the fee of the order as it was placed, not of the frame that fills it
+        let fees = PaperFees {
+            builder: order.builder,
+            ..fees
+        };
         let mut take = want.min(order.sz).max(Decimal::ZERO);
         if order.reduce_only {
             take = take.min(self.reduce_room(&order.coin, order.is_buy));
+        }
+        // the exchange judges the margin again as the resting order comes to be filled
+        if take > Decimal::ZERO && !order.reduce_only && !order.spot {
+            let judged = self.margin_takes(&order.coin, order.is_buy, take, to_f64(order.px));
+            if let Err((need_usd, free_usd)) = judged {
+                self.orders.remove(&oid);
+                self.margin_canceled.push(MarginCanceled {
+                    cloid: order.cloid,
+                    coin: order.coin.clone(),
+                    is_buy: order.is_buy,
+                    sz: order.sz,
+                    px: order.px,
+                    need_usd,
+                    free_usd,
+                    status: "marginCanceled",
+                });
+                self.note_gone(order.cloid);
+                self.end_order(&order, "marginCanceled", order.sz);
+                return None;
+            }
         }
         let fill =
             (take > Decimal::ZERO).then(|| self.fill(&order, order.px, take, false, fees, now_ms));
@@ -511,6 +719,9 @@ impl PaperExchange {
     fn apply_position(&mut self, coin: &str, is_buy: bool, sz: Decimal, px: f64, fee: f64) {
         let position = self.positions.entry(coin.to_string()).or_default();
         let signed = if is_buy { sz } else { -sz };
+        if position.szi.is_zero() {
+            position.before = position.total();
+        }
         position.fees += fee;
         let same_direction = position.szi.is_zero() || (position.szi > Decimal::ZERO) == is_buy;
         if same_direction {
@@ -533,11 +744,30 @@ impl PaperExchange {
             position.szi += signed;
             if sz > closing {
                 position.entry_px = px; // flipped: the excess opens a new position here
+                position.before = position.total() + fee * to_f64(sz - closing) / to_f64(sz);
             }
         }
         if position.szi.is_zero() {
             position.entry_px = 0.0;
         }
+    }
+
+    #[cfg(test)]
+    pub fn on_fill_for_test(&mut self, coin: &str, is_buy: bool, sz: i64, px: f64) {
+        self.apply_position(coin, is_buy, Decimal::from(sz), px, 0.0);
+    }
+
+    /// An order the desk knows the exchange refuses (`Core::paper_refusal`): its words, and the
+    /// final status the order stream gives it.
+    pub fn refuse(&mut self, cmd: &ExecCmd, words: String, status: &'static str) -> ExecResult {
+        if let ExecCmd::Place { cloid, .. }
+        | ExecCmd::Modify { cloid, .. }
+        | ExecCmd::ModifyTrigger { cloid, .. }
+        | ExecCmd::PlaceTrigger { cloid, .. } = cmd
+        {
+            self.note_final(*cloid, 0, status, Decimal::ZERO);
+        }
+        ExecResult::rejected(words)
     }
 
     pub fn execute(
@@ -553,6 +783,7 @@ impl PaperExchange {
         if let (
             ExecCmd::Place { cloid, .. }
             | ExecCmd::Modify { cloid, .. }
+            | ExecCmd::ModifyTrigger { cloid, .. }
             | ExecCmd::PlaceTrigger { cloid, .. },
             ExecResult::Rejected { kind, .. },
         ) = (cmd, &result)
@@ -648,6 +879,7 @@ impl PaperExchange {
                     reduce_only: *reduce_only,
                     placed_ms: now_ms,
                     spot: fees.spot,
+                    builder: fees.builder,
                     queue_ahead: book.size_at(*is_buy, *px),
                     fills_on_cross: true,
                 };
@@ -661,7 +893,7 @@ impl PaperExchange {
                     }
                     Tif::Ioc => {
                         let sweep = book.sweep(*is_buy, sz, Some(*px));
-                        let Some(vwap) = sweep.vwap() else {
+                        let Some(vwap) = swept_at(&sweep) else {
                             return (
                                 ExecResult::rejected(
                                     "Order could not immediately match against any resting orders.",
@@ -694,7 +926,7 @@ impl PaperExchange {
                     Tif::Gtc => {
                         let sweep = book.sweep(*is_buy, sz, Some(*px));
                         let mut fills = Vec::new();
-                        if let Some(vwap) = sweep.vwap() {
+                        if let Some(vwap) = swept_at(&sweep) {
                             fills.push(self.fill(&order, vwap, sweep.filled, true, fees, now_ms));
                         }
                         let remaining = sz - sweep.filled;
@@ -713,7 +945,7 @@ impl PaperExchange {
                             );
                             (ExecResult::Resting { oid }, fills)
                         } else {
-                            let avg_px = sweep.vwap().unwrap_or(*px);
+                            let avg_px = swept_at(&sweep).unwrap_or(*px);
                             self.end_order(&order, "filled", Decimal::ZERO);
                             (
                                 ExecResult::Filled {
@@ -728,7 +960,16 @@ impl PaperExchange {
                 }
             }
             ExecCmd::Modify {
-                oid, px, sz, cloid, ..
+                req_id,
+                coin,
+                asset,
+                is_buy,
+                oid,
+                px,
+                sz,
+                reduce_only,
+                tif,
+                cloid,
             } => {
                 let Some(existing) = self.orders.get(oid).cloned() else {
                     return (
@@ -776,7 +1017,24 @@ impl PaperExchange {
                     }
                 }
                 if would_cross(book, existing.is_buy, *px) {
-                    return (ExecResult::rejected(alo_reject(book)), Vec::new());
+                    if *tif == Tif::Alo {
+                        return (ExecResult::rejected(alo_reject(book)), Vec::new());
+                    }
+                    // A modify to a limit that crosses fills like a new order, as one step.
+                    self.orders.remove(oid);
+                    self.end_order(&existing, "canceled", existing.sz);
+                    let placed = ExecCmd::Place {
+                        req_id: *req_id,
+                        coin: coin.clone(),
+                        asset: *asset,
+                        is_buy: *is_buy,
+                        px: *px,
+                        sz,
+                        tif: *tif,
+                        reduce_only: *reduce_only,
+                        cloid: *cloid,
+                    };
+                    return self.execute(&placed, Some(book), fees, now_ms);
                 }
                 // the replaced order ends with what it filled; the new one starts from nothing
                 self.orders.remove(oid);
@@ -840,6 +1098,14 @@ impl PaperExchange {
                 }
                 (ExecResult::Batch(results), fills)
             }
+            // PAPER runs an entry with its stop and target in the desk (`core_bots.rs`): the
+            // children are placed when the entry fills. The whole group is a live action only.
+            ExecCmd::PlaceTpsl { .. } => (
+                ExecResult::rejected(
+                    "an entry with its stop and target is run by the desk in PAPER, not sent whole",
+                ),
+                Vec::new(),
+            ),
             ExecCmd::CancelBatch { cancels, .. } => {
                 let results = cancels
                     .iter()
@@ -901,6 +1167,50 @@ impl PaperExchange {
                     },
                 );
                 (ExecResult::Resting { oid }, Vec::new())
+            }
+            // The same trigger with another size or price: the old one ends and the new one rests in one step.
+            ExecCmd::ModifyTrigger {
+                oid,
+                trigger_px,
+                limit_px,
+                sz,
+                cloid,
+                ..
+            } => {
+                let Some(existing) = self.triggers.get(oid).cloned() else {
+                    return (
+                        ExecResult::rejected("Cannot modify canceled or filled order"),
+                        Vec::new(),
+                    );
+                };
+                if let Some(refusal) = invalid_size_or_price(*sz, (*trigger_px).min(*limit_px)) {
+                    return (refusal, Vec::new());
+                }
+                if existing.reduce_only
+                    && self.reduce_room(&existing.coin, existing.is_buy).is_zero()
+                {
+                    return (
+                        ExecResult::rejected("Reduce only order would increase position."),
+                        Vec::new(),
+                    );
+                }
+                self.triggers.remove(oid);
+                self.note_final(existing.cloid, existing.oid, "canceled", Decimal::ZERO);
+                let new_oid = self.next_oid;
+                self.next_oid += 1;
+                self.triggers.insert(
+                    new_oid,
+                    PaperTrigger {
+                        oid: new_oid,
+                        trigger_px: *trigger_px,
+                        limit_px: *limit_px,
+                        sz: *sz,
+                        cloid: *cloid,
+                        placed_ms: now_ms,
+                        ..existing
+                    },
+                );
+                (ExecResult::Resting { oid: new_oid }, Vec::new())
             }
             ExecCmd::CancelByCloid { cloid, .. } => {
                 let order = self
@@ -978,14 +1288,48 @@ impl PaperExchange {
                 self.note_final(trigger.cloid, trigger.oid, "canceled", Decimal::ZERO);
                 continue;
             }
-            if !trigger.reduce_only {
-                self.note_final(trigger.cloid, trigger.oid, "triggered", Decimal::ZERO);
-            }
             let sz = if trigger.reduce_only {
                 trigger.sz.min(position.abs())
             } else {
                 trigger.sz
             };
+            if !trigger.reduce_only {
+                // A stop-entry becomes an order when it fires, and the exchange judges that order's margin then: an
+                // order through the market is worth what it costs there, not its limit.
+                let limit = to_f64(trigger.limit_px);
+                let worth = if trigger.is_buy {
+                    limit.min(to_f64(mid))
+                } else {
+                    limit.max(to_f64(mid))
+                };
+                let judged = self.margin_takes(&trigger.coin, trigger.is_buy, sz, worth);
+                if let Err((need_usd, free_usd)) = judged {
+                    self.limit_triggers.remove(&trigger.cloid);
+                    self.margin_canceled.push(MarginCanceled {
+                        cloid: trigger.cloid,
+                        coin: trigger.coin.clone(),
+                        is_buy: trigger.is_buy,
+                        sz,
+                        px: trigger.limit_px,
+                        need_usd,
+                        free_usd,
+                        status: "perpMarginRejected",
+                    });
+                    self.note_gone(trigger.cloid);
+                    self.note_final(
+                        trigger.cloid,
+                        trigger.oid,
+                        "perpMarginRejected",
+                        Decimal::ZERO,
+                    );
+                    continue;
+                }
+                self.note_final(trigger.cloid, trigger.oid, "triggered", Decimal::ZERO);
+            }
+            if self.limit_triggers.remove(&trigger.cloid) {
+                fills.extend(self.fire_limit(&trigger, sz, book, fees, now_ms));
+                continue;
+            }
             let side = usize::from(trigger.is_buy);
             let before = book.sweep(trigger.is_buy, taken[side], None);
             let reach = book.sweep(trigger.is_buy, taken[side] + sz, Some(trigger.limit_px));
@@ -995,7 +1339,7 @@ impl PaperExchange {
                 ..reach
             };
             taken[side] += sweep.filled;
-            let Some(vwap) = sweep.vwap() else {
+            let Some(vwap) = swept_at(&sweep) else {
                 // Its market order found nothing within the limit: the exchange cancels it, and
                 // the stop's owner must learn that the position is no longer protected.
                 self.note_gone(trigger.cloid);
@@ -1013,6 +1357,7 @@ impl PaperExchange {
                 reduce_only: trigger.reduce_only,
                 placed_ms: trigger.placed_ms,
                 spot: false,
+                builder: trigger.builder,
                 queue_ahead: Decimal::ZERO,
                 fills_on_cross: true,
             };
@@ -1031,6 +1376,44 @@ impl PaperExchange {
                 },
                 sz - sweep.filled,
             );
+        }
+        fills
+    }
+
+    /// A fired `isMarket: false` trigger: a Gtc limit order under the same id at its limit price. What the book does
+    /// not give at once rests there, so the price can leave a stop of this kind behind.
+    fn fire_limit(
+        &mut self,
+        trigger: &PaperTrigger,
+        sz: Decimal,
+        book: &L2Book,
+        fees: PaperFees,
+        now_ms: u64,
+    ) -> Vec<Fill> {
+        let limit = ExecCmd::Place {
+            req_id: 0,
+            coin: trigger.coin.clone(),
+            asset: 0,
+            is_buy: trigger.is_buy,
+            px: trigger.limit_px,
+            sz,
+            tif: Tif::Gtc,
+            reduce_only: trigger.reduce_only,
+            cloid: trigger.cloid,
+        };
+        let stamped = PaperFees {
+            builder: trigger.builder,
+            ..fees
+        };
+        let next = std::mem::replace(&mut self.next_oid, trigger.oid);
+        let said = self.finals.len();
+        let (result, fills) = self.execute(&limit, Some(book), stamped, now_ms);
+        self.next_oid = next;
+        if matches!(result, ExecResult::Rejected { .. }) {
+            // one end, under the number the stop rested with
+            self.finals.truncate(said);
+            self.note_gone(trigger.cloid);
+            self.note_final(trigger.cloid, trigger.oid, "canceled", Decimal::ZERO);
         }
         fills
     }
@@ -1071,6 +1454,7 @@ impl PaperExchange {
             let want = order.sz;
             fills.extend(self.fill_resting(oid, want, fees, now_ms));
         }
+        self.margin = None;
         fills
     }
 
@@ -1131,6 +1515,7 @@ impl PaperExchange {
                 }
             }
         }
+        self.margin = None;
         fills
     }
 }
@@ -1170,6 +1555,20 @@ fn alo_reject(book: &L2Book) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn the_paper_equity_is_the_wallet_and_the_pnl_of_the_positions() {
+        let mut ex = PaperExchange::new();
+        assert_eq!(ex.equity(|_| None), PAPER_SPOT_USDC);
+        ex.apply_position("BTC", true, Decimal::ONE, 100.0, 0.1);
+        let at = |px: f64| move |_: &str| Some(px);
+        assert!((ex.equity(at(110.0)) - (PAPER_SPOT_USDC - 0.1 + 10.0)).abs() < 1e-9);
+        ex.apply_position("BTC", false, Decimal::new(5, 1), 120.0, 0.1);
+        // 10 realized on the half closed, 10 open on the other half at 120, 0.2 of fees
+        assert!((ex.equity(at(120.0)) - (PAPER_SPOT_USDC + 20.0 - 0.2)).abs() < 1e-9);
+        // a market without a mid is marked at its entry: only what was realized counts
+        assert!((ex.equity(|_| None) - (PAPER_SPOT_USDC + 10.0 - 0.2)).abs() < 1e-9);
+    }
     use hl_engines::{make_cloid, RejectKind};
     use serde_json::json;
     use std::str::FromStr;
@@ -1311,6 +1710,30 @@ mod tests {
         assert_eq!(paper.position("ETH"), d("1"));
     }
 
+    /// What a position realized is counted from its own opening: the trades closed before it are the market's, not its.
+    #[test]
+    fn a_new_position_starts_its_realized_count_with_its_own_fee() {
+        let mut paper = PaperExchange::new();
+        let mut trade = |is_buy: bool, sz: i64, px: f64, fee: f64| {
+            paper.apply_position("ETH", is_buy, Decimal::from(sz), px, fee);
+            let p = &paper.positions["ETH"];
+            (p.total(), p.total() - p.before)
+        };
+        let near = |(all, own): (f64, f64), want: (f64, f64)| {
+            assert!(
+                (all - want.0).abs() < 1e-9 && (own - want.1).abs() < 1e-9,
+                "{all} {own}, not {want:?}"
+            );
+        };
+        near(trade(true, 2, 100.0, 0.1), (-0.1, -0.1));
+        near(trade(false, 2, 90.0, 0.1), (-20.2, -20.2));
+        // a new position: only the fee of opening it
+        near(trade(true, 2, 90.0, 0.1), (-20.3, -0.1));
+        near(trade(false, 1, 95.0, 0.1), (-15.4, 4.8));
+        // through zero: 1 closed, 3 opened the other way, and three quarters of the fee are the new one's
+        near(trade(false, 4, 100.0, 0.4), (-5.8, -0.3));
+    }
+
     #[test]
     fn print_through_or_crossing_book_fills() {
         let mut paper = PaperExchange::new();
@@ -1402,6 +1825,37 @@ mod tests {
                 ..
             }
         ));
+    }
+
+    /// A sweep of two levels: 0.3 at 445.9 and 0.4 at 446.1 is 0.7 at 446.0142857142857142857142857. That whole
+    /// quotient went to a bot as its `avgPx`, into the fill and into the journal.
+    #[test]
+    fn the_price_of_a_sweep_has_eight_digits_after_the_point_at_most() {
+        let mut paper = PaperExchange::new();
+        let b = L2Book::from_wire(json!({
+            "coin": "ETH", "time": 1,
+            "levels": [[{"px":"445","sz":"5","n":1}], [{"px":"445.9","sz":"0.3","n":1},{"px":"446.1","sz":"5","n":1}]]
+        }))
+        .unwrap();
+        let (result, fills) = paper.execute(
+            &place(true, "447", "0.7", Tif::Ioc, false, 1),
+            Some(&b),
+            FEES,
+            0,
+        );
+        assert_eq!(
+            result,
+            ExecResult::Filled {
+                oid: oid_of(&result),
+                total_sz: d("0.7"),
+                avg_px: d("446.01428571")
+            }
+        );
+        assert_eq!(fills[0].px, d("446.01428571"), "the fill says the same");
+        assert_eq!(paper.position("ETH"), d("0.7"));
+        // a price too small for eight places keeps eight digits that count
+        assert_eq!(written_px(d("0.000012345678912345")), d("0.000012345679"));
+        assert_eq!(written_px(d("2001")), d("2001"));
     }
 
     #[test]
@@ -1533,6 +1987,7 @@ mod tests {
             px: d("2002"),
             sz: d(sz),
             reduce_only: true,
+            tif: Tif::Alo,
             cloid: make_cloid(1, 0, 5),
         };
         let (result, _) = paper.execute(&modify("0.003"), Some(&b), FEES, 0);
@@ -1773,6 +2228,7 @@ mod tests {
             px: d("2000"),
             sz: d("0.8"),
             reduce_only: false,
+            tif: Tif::Alo,
             cloid: make_cloid(1, 0, 2),
         };
         let (result, _) = paper.execute(&modify, Some(&b), FEES, 1);
@@ -1873,6 +2329,7 @@ mod tests {
             px: d("1999.5"),
             sz: d(sz),
             reduce_only: false,
+            tif: Tif::Alo,
             cloid: cloid(seq),
         };
         paper.execute(&modify(first, "1", 4), Some(&b), FEES, 4);
@@ -2367,6 +2824,7 @@ mod tests {
             px: d("1999"),
             sz: d(sz),
             reduce_only: false,
+            tif: Tif::Alo,
             cloid: make_cloid(1, 0, 4),
         };
         for sz in ["0", "-1", "0.001"] {
@@ -2608,6 +3066,7 @@ mod tests {
             px: d(px),
             sz: d(sz),
             reduce_only: false,
+            tif: Tif::Alo,
             cloid: make_cloid(2, 0, 3),
         };
         assert!(
@@ -2663,6 +3122,25 @@ mod tests {
             "only 65.93 is free"
         );
         assert_eq!(paper.spot_tokens().len(), 1);
+    }
+
+    /// `entryNtl` of the exchange: what the tokens held were bought for, not what they are worth now.
+    #[test]
+    fn the_wallet_knows_what_its_tokens_were_bought_for() {
+        let mut paper = PaperExchange::new();
+        let b = spot_book("60.50", "60.52");
+        let mut go = |is_buy: bool, px: &str, sz: &str, n: u64| {
+            let order = spot_order(is_buy, px, sz, Tif::Ioc, n);
+            let (result, _) = paper.execute(&order, Some(&b), SPOT, 0);
+            assert!(matches!(result, ExecResult::Filled { .. }), "{result:?}");
+            (paper.spot_cost("@107"), paper.spot_token("@107").total)
+        };
+        let (cost, held) = go(true, "60.60", "10", 1);
+        assert_eq!(cost, d("605.2"));
+        let (left, rest) = go(false, "60.4", "4", 2);
+        assert_eq!(rest, held - d("4"));
+        assert_eq!(left, cost * rest / held, "the part that is left");
+        assert_eq!(paper.spot_cost("@1"), Decimal::ZERO);
     }
 
     #[test]

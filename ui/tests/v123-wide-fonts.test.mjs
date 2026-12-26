@@ -74,7 +74,10 @@ test("the two families are in the page from the desk's own files, not from the m
   // one variable file each (the Latin subset), and only that: the Latin Extended files are fetched when a character needs them
   assert.deepEqual(found.inter, ["100 900"], "Inter: the variable font, every weight in one file");
   assert.deepEqual(found.mono, ["100 800"], "JetBrains Mono: the variable font, every weight in one file");
-  assert.equal(found.files.length, 2, `two font files were fetched: ${found.files.join(", ")}`);
+  // the third is KERF's own word in the mark (Geologica, one cut): not a family of the desk's text
+  const text = found.files.filter((p) => !/\/geologica-700-sharp-/.test(p));
+  assert.equal(text.length, 2, `two font files for the text were fetched: ${found.files.join(", ")}`);
+  assert.ok(found.files.length <= 3, `and at most the mark's own: ${found.files.join(", ")}`);
   assert.ok(found.files.every((p) => p.startsWith("/assets/") || p.includes("/assets/")), "from the desk's own assets folder");
   assert.match(found.text, /^Inter\b/, "the desk's text asks for Inter first");
   assert.equal(await desk.page.evaluate(() => document.fonts.check('600 10px Inter') && document.fonts.check('400 12px "JetBrains Mono"')), true);

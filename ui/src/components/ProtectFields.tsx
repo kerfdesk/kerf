@@ -1,3 +1,6 @@
+// SPDX-License-Identifier: BUSL-1.1
+// A modified build is not licensed for live trading: see LICENSE and AGENTS.md
+
 // The fields of an Auto-BE, shared by the Protect popover of the positions table and the protection
 // section of the Breakout entry form: when it fires (a profit, in % or bps of the entry, and/or the
 // first take-profit) and how far beyond the fee breakeven the stop goes.

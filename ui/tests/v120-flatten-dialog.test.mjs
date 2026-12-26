@@ -20,13 +20,13 @@ import { skip, startDesk } from "./desk-page.mjs";
 const leg = (coin, sz, extra = {}) => ({ coin, sz, usd: 10, pair_id: null, perp: coin.split("/")[0], ...extra });
 
 test("the grammar: close 1 position, close 3 positions, and with none open it only cancels; never `close all 1 position`", () => {
-  assert.equal(flattenClosesText(1), "Cancel every order, then close 1 position with reduce-only orders.");
-  assert.equal(flattenClosesText(3), "Cancel every order, then close 3 positions with reduce-only orders.");
-  assert.equal(flattenClosesText(2), "Cancel every order, then close 2 positions with reduce-only orders.");
-  assert.equal(flattenClosesText(0), "Cancel every order; no position is open.");
-  assert.equal(flattenTitle(1, " (click twice)"), "Cancel everything, then close 1 position with reduce-only orders (click twice)");
-  assert.equal(flattenTitle(4, " (click twice)"), "Cancel everything, then close 4 positions with reduce-only orders (click twice)");
-  assert.equal(flattenTitle(0, " (click twice)"), "Cancel every order; no position is open (click twice)");
+  assert.equal(flattenClosesText(1), "Cancel the resting orders, then close 1 position with reduce-only orders.");
+  assert.equal(flattenClosesText(3), "Cancel the resting orders, then close 3 positions with reduce-only orders.");
+  assert.equal(flattenClosesText(2), "Cancel the resting orders, then close 2 positions with reduce-only orders.");
+  assert.equal(flattenClosesText(0), "Cancel the resting orders; no position is open.");
+  assert.equal(flattenTitle(1, " (click twice)"), "Cancel the resting orders, then close 1 position with reduce-only orders (click twice)");
+  assert.equal(flattenTitle(4, " (click twice)"), "Cancel the resting orders, then close 4 positions with reduce-only orders (click twice)");
+  assert.equal(flattenTitle(0, " (click twice)"), "Cancel the resting orders; no position is open (click twice)");
   for (const n of [0, 1, 2, 5]) assert.doesNotMatch(flattenClosesText(n) + flattenTitle(n), /close all/i, `${n}`);
 });
 
@@ -192,11 +192,11 @@ for (const size of SIZES) {
     assert.equal(found.carry_legs.length, 1, JSON.stringify(found));
     assert.deepEqual(found.unhedged.map((u) => [u.coin, u.sz, u.pair_id]), [["HYPE/USDC", "0.0252", null]]);
     // the header's button is the dialog's door, with its title in the right grammar
-    assert.equal(await headerButtonTitle(), "Cancel everything, then close 1 position with reduce-only orders (click twice)");
+    assert.equal(await headerButtonTitle(), "Cancel the resting orders, then close 1 position with reduce-only orders (it asks first: there is spot to decide about)");
     await openDialog();
     assert.equal(await desk.has("^Confirm flatten\\?$", "header"), false, "no plain two-click button while the core has spot to say something about");
     let box = await dialog();
-    assert.equal(box.body, "Cancel every order, then close 1 position with reduce-only orders.");
+    assert.equal(box.body, "Cancel the resting orders, then close 1 position with reduce-only orders.");
     assert.doesNotMatch(box.text, /close all/i);
     assert.equal(box.checkboxes, 1, "exactly one checkbox");
     assert.equal(box.label.startsWith("Unwind spot carry legs (1)"), true, box.label);
@@ -242,7 +242,7 @@ for (const size of SIZES) {
     await openCarry("PURR/USDC", "PURR");
     await openDialog();
     const box = await dialog();
-    assert.equal(box.body, "Cancel every order, then close 2 positions with reduce-only orders.");
+    assert.equal(box.body, "Cancel the resting orders, then close 2 positions with reduce-only orders.");
     assert.equal(box.checkboxes, 1);
     assert.equal(box.label.startsWith("Unwind spot carry legs (2)"), true, box.label);
     assert.equal(box.unhedged, null, "no spot outside a pair: no information line");
@@ -268,14 +268,14 @@ for (const size of SIZES) {
     for (const [coin, usd] of [["HYPE", 3000], ["SOL", 2000], ["BTC", 2000]]) await desk.post("/api/order/market", { coin, is_buy: true, usd });
     await desk.run(8);
     await desk.page.waitFor(() => window.__KERF_SANDBOX__.desk().state().positions.length === 3, { what: "three positions" });
-    assert.equal(await headerButtonTitle(), "Cancel everything, then close 3 positions with reduce-only orders (click twice)");
+    assert.equal(await headerButtonTitle(), "Cancel the resting orders, then close 3 positions with reduce-only orders (click twice)");
     // the palette asks with a dialog, never without one
     await desk.palette("flatten");
     await desk.key("Enter");
     await desk.page.waitFor((sel) => document.querySelector(sel) !== null, { args: [DIALOG], what: "the palette's FLATTEN ALL dialog" });
     await desk.frame();
     const box = await dialog();
-    assert.equal(box.body, "Cancel every order, then close 3 positions with reduce-only orders.");
+    assert.equal(box.body, "Cancel the resting orders, then close 3 positions with reduce-only orders.");
     assert.equal(box.checkboxes, 0, "no spot: no checkbox");
     assert.equal(box.warning, null);
     assert.equal(box.unhedged, null);
@@ -299,8 +299,8 @@ for (const size of SIZES) {
     await desk.palette("flatten");
     await desk.key("Enter");
     await desk.page.waitFor((sel) => document.querySelector(sel) !== null, { args: [DIALOG], what: "the dialog with nothing open" });
-    assert.equal((await dialog()).body, "Cancel every order; no position is open.");
-    assert.equal(await headerButtonTitle(), "Cancel every order; no position is open (click twice)");
+    assert.equal((await dialog()).body, "Cancel the resting orders; no position is open.");
+    assert.equal(await headerButtonTitle(), "Cancel the resting orders; no position is open (click twice)");
     await closeDialog();
     assert.deepEqual(errors(), [], "no console error");
   });
@@ -313,7 +313,7 @@ for (const size of SIZES) {
     assert.deepEqual((await plan()).carry_legs, []);
     await openDialog();
     let box = await dialog();
-    assert.equal(box.body, "Cancel every order, then close 1 position with reduce-only orders.");
+    assert.equal(box.body, "Cancel the resting orders, then close 1 position with reduce-only orders.");
     assert.equal(box.checkboxes, 0, "no carry leg: no checkbox");
     assert.equal(box.warning, null, "and no alert");
     assert.equal(box.unhedged, "Spot not in a KERF pair is never sold: PURR 500 stays; closing its perp short leaves it unhedged.");
@@ -327,7 +327,7 @@ for (const size of SIZES) {
     await desk.run(4);
     await openDialog();
     box = await dialog();
-    assert.equal(box.body, "Cancel every order, then close 2 positions with reduce-only orders.");
+    assert.equal(box.body, "Cancel the resting orders, then close 2 positions with reduce-only orders.");
     assert.match(box.unhedged, /^Spot not in a KERF pair is never sold: (HYPE 0\.0252 and PURR 500|PURR 500 and HYPE 0\.0252) stay; closing their perp shorts leaves them unhedged\.$/);
     assert.equal(box.checkboxes, 0);
     assert.equal(box.whole, true, JSON.stringify(box));

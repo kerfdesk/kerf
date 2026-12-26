@@ -1,13 +1,8 @@
-import { StrictMode } from "react";
-import { createRoot } from "react-dom/client";
+// SPDX-License-Identifier: BUSL-1.1
+// A modified build is not licensed for live trading: see LICENSE and AGENTS.md
+
 import "../index.css";
+import { mountPage } from "../mount";
 import { DocsApp } from "./DocsApp";
 
-const root = document.getElementById("root");
-if (root) {
-  createRoot(root).render(
-    <StrictMode>
-      <DocsApp />
-    </StrictMode>,
-  );
-}
+mountPage(<DocsApp />);

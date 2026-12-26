@@ -1,3 +1,6 @@
+// SPDX-License-Identifier: BUSL-1.1
+// A modified build is not licensed for live trading: see LICENSE and AGENTS.md
+
 //! Top traders, live: what the engine does with the fills of a few followed accounts that arrive
 //! over a `userFills` stream, and which accounts those few are. No I/O and no clock, like the rest
 //! of the engine; the desk owns the connection, the budget of unique users and the queue

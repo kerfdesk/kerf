@@ -1,3 +1,6 @@
+// SPDX-License-Identifier: BUSL-1.1
+// A modified build is not licensed for live trading: see LICENSE and AGENTS.md
+
 // The time axis of the charts: which tick gets no label. The library draws a label centred on its tick; a tick nearer the chart's left edge than half a label has its
 // label cut by the edge (":40" for "01:40"), so it is given none (the next tick's label is the first one). No DOM and no React in here.
 

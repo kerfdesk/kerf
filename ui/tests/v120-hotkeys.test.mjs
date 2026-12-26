@@ -101,7 +101,7 @@ test("the defaults are the table of v1.2.0, exactly, and nothing else of the cat
   assert.equal(defaults.palette, "Ctrl+K");
   assert.equal(defaults.hotkey_help, "?");
   assert.equal(defaults.open_setup, "Ctrl+,");
-  assert.equal(ACTIONS.length, 69, "no action was added or taken away: the two keys of an agent's proposal and the share mode key (v1.2.3) are the only new ones");
+  assert.equal(ACTIONS.length, 82, "no action was taken away: the two keys of an agent's proposal, the share mode key (v1.2.3), the eleven keys of the new desk (v1.3: its modes with Bots, the focus mode, the sliding panels) Take Now (v1.3) and the daily timeframe on 7 (v1.3) are the only new ones");
 });
 
 test("invariants: no default holds Alt and Shift together, no action that sends has a default on a digit, every key is unique and passes the editor's own checks", () => {
@@ -148,30 +148,30 @@ test("a letter is the physical key: the same Ctrl+Alt+B on an EN and a RU layout
   const bindings = defaultBindings();
   const found = (event) => actionOfEvent(bindings, event)?.id ?? null;
   assert.equal(found(down("KeyB", "b", CTRL_ALT)), "buy_maker", "EN layout");
-  assert.equal(found(down("KeyB", "и", CTRL_ALT)), "buy_maker", "RU layout: the B key types a Cyrillic letter");
+  assert.equal(found(down("KeyB", "\u0438", CTRL_ALT)), "buy_maker", "RU layout: the B key types a Cyrillic letter");
   assert.equal(found(down("KeyB", "B", CTRL_ALT)), "buy_maker", "CapsLock");
   assert.equal(found(down("KeyB", "x", CTRL_ALT)), "buy_maker", "Dvorak-like: the B place types an x, the key is still B");
   assert.equal(found(down(undefined, "b", CTRL_ALT)), "buy_maker", "a synthetic event without a code is read by what it types");
   assert.equal(found(down("", "b", CTRL_ALT)), "buy_maker", "an empty code is no code");
   // the key that types "b" on another layout is another key by its place
   assert.equal(found(down("KeyX", "b", CTRL_ALT)), null, "Ctrl+Alt+X is bound to nothing");
-  assert.equal(found(down("KeyS", "ы", CTRL_ALT)), "sell_maker");
-  assert.equal(found(down("KeyZ", "я", CTRL_ALT)), "cancel_last");
+  assert.equal(found(down("KeyS", "\u044b", CTRL_ALT)), "sell_maker");
+  assert.equal(found(down("KeyZ", "\u044f", CTRL_ALT)), "cancel_last");
   // the layout switched in the middle of the chord does not matter either: the key reports the same place
-  assert.equal(found(down("KeyE", "у", CTRL_ALT)), "stop_to_be");
+  assert.equal(found(down("KeyE", "\u0443", CTRL_ALT)), "stop_to_be");
   // the old keys of v1.1.4 trade nothing
   assert.equal(found(down("KeyB", "B", { altKey: true, shiftKey: true })), null);
   assert.equal(found(down("Digit1", "!", { altKey: true, shiftKey: true })), null);
   // the market order is Ctrl+Shift+B on any layout too
-  assert.equal(found(down("KeyB", "И", { ctrlKey: true, shiftKey: true })), "buy_market");
+  assert.equal(found(down("KeyB", "\u0418", { ctrlKey: true, shiftKey: true })), "buy_market");
   // the readers
-  assert.equal(hotkeyLetter({ key: "и", code: "KeyB" }), "b");
+  assert.equal(hotkeyLetter({ key: "\u0438", code: "KeyB" }), "b");
   assert.equal(hotkeyLetter({ key: "b" }), "b");
   assert.equal(hotkeyLetter({ key: "b", code: "KeyQ" }), "q");
-  assert.equal(eventKeyName({ key: "и", code: "KeyB" }), "B");
-  assert.equal(printCombo(comboOfEvent(down("KeyB", "и", CTRL_ALT))), "Ctrl+Alt+B", "the editor records a key the way it is matched");
+  assert.equal(eventKeyName({ key: "\u0438", code: "KeyB" }), "B");
+  assert.equal(printCombo(comboOfEvent(down("KeyB", "\u0438", CTRL_ALT))), "Ctrl+Alt+B", "the editor records a key the way it is matched");
   // the palette's key is physical as well
-  assert.equal(paletteKey({ key: "л", code: "KeyK", ctrlKey: true, metaKey: false, altKey: false }, false), "toggle");
+  assert.equal(paletteKey({ key: "\u043b", code: "KeyK", ctrlKey: true, metaKey: false, altKey: false }, false), "toggle");
   assert.equal(paletteKey({ key: "k", ctrlKey: true, metaKey: false, altKey: false }, false), "toggle");
 });
 
@@ -379,26 +379,29 @@ const synthetic = (code, key, altGraph) =>
 test("the keys that trade work by the physical key: Ctrl+Alt+B starts a Smart Maker buy on a RU layout, with CapsLock and on a Dvorak-like layout; the old Alt+Shift+B does nothing; Alt+1 switches the workspace and sends no order", { skip }, async () => {
   await desk.open({ width: 1536, height: 864, prefs: EXEC_ON });
   await desk.clearRequests();
-  // a RU layout: the B key types "и"; Ctrl 2 + Alt 1 = 3
-  await desk.chord("и", "KeyB", 3, 66);
+  // a RU layout: the B key types "\u0438"; Ctrl 2 + Alt 1 = 3
+  await desk.chord("\u0438", "KeyB", 3, 66);
   await waitRequest("/api/chase/start", "Ctrl+Alt+B on a RU layout to start the Smart Maker");
   let body = (await desk.requests("/api/chase/start")).at(-1).body;
   assert.deepEqual([body.coin, body.is_buy, body.usd, body.offset_ticks], ["HYPE", true, 1000, 0], "a Smart Maker buy with the form's size");
   await desk.post("/api/cancel-all", {});
-  // CapsLock: the same key types a capital
+  // CapsLock: the same key types a capital (the same key within 0.4 s of its answer sends nothing: src/pressGuard.ts)
+  const again = () => new Promise((done) => setTimeout(done, 450));
+  await again();
   await desk.clearRequests();
   await desk.chord("B", "KeyB", 3, 66);
   await waitRequest("/api/chase/start", "Ctrl+Alt+B with CapsLock");
   assert.equal((await desk.requests("/api/chase/start")).at(-1).body.is_buy, true);
   await desk.post("/api/cancel-all", {});
   // a Dvorak-like layout: the B place types an "x"
+  await again();
   await desk.clearRequests();
   await desk.chord("x", "KeyB", 3, 66);
   await waitRequest("/api/chase/start", "Ctrl+Alt+B on a Dvorak-like layout");
   await desk.post("/api/cancel-all", {});
-  // the sell key, RU layout ("ы")
+  // the sell key, RU layout ("\u044b")
   await desk.clearRequests();
-  await desk.chord("ы", "KeyS", 3, 83);
+  await desk.chord("\u044b", "KeyS", 3, 83);
   await waitRequest("/api/chase/start", "Ctrl+Alt+S on a RU layout");
   body = (await desk.requests("/api/chase/start")).at(-1).body;
   assert.equal(body.is_buy, false, "Ctrl+Alt+S sells");
@@ -406,7 +409,7 @@ test("the keys that trade work by the physical key: Ctrl+Alt+B starts a Smart Ma
   // the key v1.1.4 used does nothing now, on either layout, and neither do the old keys of the closes
   await desk.clearRequests();
   for (const combo of ["Alt+Shift+B", "Alt+Shift+S", "Alt+Shift+J", "Alt+Shift+Z", "Alt+Shift+E", "Alt+Shift+1", "Alt+Shift+X", "Alt+Shift+3", "Alt+Shift+4", "Alt+Shift+Q", "Alt+Shift+A", "Alt+Shift+D"]) await press(desk, combo);
-  await desk.chord("И", "KeyB", 9, 66);
+  await desk.chord("\u0418", "KeyB", 9, 66);
   await desk.run(2);
   assert.deepEqual(await tradingSent(), [], "the Alt+Shift keys of v1.1.4 send nothing");
   // Alt+1 is the workspace key: it switches the page and sends no order
@@ -427,7 +430,7 @@ test("a keydown made with AltGr starts nothing; the same chord without it does",
   assert.equal(await synthetic("KeyQ", "@", true), true);
   await desk.run(2);
   assert.deepEqual(await tradingSent(), [], "AltGr+Q (an @ on a German layout) is no Chase Exit");
-  assert.equal(await synthetic("KeyB", "и", false), false);
+  assert.equal(await synthetic("KeyB", "\u0438", false), false);
   await waitRequest("/api/chase/start", "Ctrl+Alt+B without AltGr");
   await desk.post("/api/cancel-all", {});
   // the editor does not record it as Ctrl+Alt+...
@@ -438,7 +441,7 @@ test("a keydown made with AltGr starts nothing; the same chord without it does",
   assert.equal(await keyOfRow("tf_3"), "3", "nothing was recorded");
   assert.equal(await savedSection(), null, "nothing was saved");
   // the same chord without AltGr is recorded, by its place
-  assert.equal(await synthetic("KeyG", "п", false), false);
+  assert.equal(await synthetic("KeyG", "\u043f", false), false);
   await desk.page.waitFor(() => document.querySelector('[data-hotkey-row="tf_3"]')?.dataset.hotkeyKey === "Ctrl+Alt+G", { what: "Ctrl+Alt+G recorded by its place" });
   assert.deepEqual(desk.page.errors, []);
 });
@@ -466,7 +469,7 @@ test("the editor lists the new keys and no key on the four closes; it says once 
   await press(desk, "Alt+Shift+G");
   await desk.page.waitFor(() => document.querySelector('[data-hotkey-row="tool_hline"]')?.dataset.hotkeyKey === "Alt+Shift+G", { what: "Alt+Shift+G recorded" });
   assert.equal(await hasAltShiftNote("tool_hline"), ALT_SHIFT_NOTE);
-  assert.equal(await desk.page.evaluate(() => getComputedStyle(document.querySelector('[data-hotkey-row="tool_hline"] [data-hotkey-altshift]')).color), "rgb(245, 181, 68)", "the note is amber");
+  assert.equal(await desk.page.evaluate(() => getComputedStyle(document.querySelector('[data-hotkey-row="tool_hline"] [data-hotkey-altshift]')).color), "rgb(239, 195, 88)", "the note is amber");
   await desk.page.waitFor(() => JSON.parse(localStorage.getItem("kerf.sandbox.prefs") || "{}").sections?.hotkeys?.bindings?.tool_hline === "Alt+Shift+G", { what: "the chord saved" });
   assert.deepEqual(await savedSection(), { v: HOTKEYS_VERSION, bindings: { tool_hline: "Alt+Shift+G" } });
   assert.equal(await desk.count("[data-hotkey-altshift]"), 1, "the note is on that row only");

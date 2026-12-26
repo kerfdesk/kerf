@@ -1,3 +1,6 @@
+// SPDX-License-Identifier: BUSL-1.1
+// A modified build is not licensed for live trading: see LICENSE and AGENTS.md
+
 //! FLATTEN ALL as an explicit two-step protocol.
 //!
 //! **Step 1.** CANCEL ALL at once (a new panic epoch, PAUSE BOTS when the automation API is on),
@@ -33,6 +36,28 @@
 //! in the answer).
 
 use super::*;
+
+/// How long a stop the exchange took off (`reduceOnlyCanceled`) waits for the account to be read.
+const REMOVED_STOP_WAIT_MS: u64 = 30_000;
+/// How often the account is asked for meanwhile, when a read of it failed...
+const REMOVED_STOP_ASK_MS: u64 = 2_000;
+/// ...and how soon again when another stop was taken off since the last read: FLATTEN ALL closes
+/// every position at once, and one read of the account shows them all.
+const REMOVED_STOP_BURST_MS: u64 = 500;
+
+/// How soon the account is read again past the door while the last such read is not answered.
+const URGENT_READ_EVERY_MS: u64 = 2_000;
+
+/// A stop the exchange took off with the position it protected, until the account is read.
+#[derive(Debug, Clone, Copy)]
+struct RemovedStop {
+    /// when this desk heard of the first one: the wait is counted from there
+    since: u64,
+    /// when it heard of the last one
+    at: u64,
+    /// the exchange's own time of that
+    status_ms: u64,
+}
 
 const PREFS_SECTION: &str = "flatten";
 /// The cap of a new profile, in percent of the touch.
@@ -119,6 +144,14 @@ pub(super) struct FlattenDesk {
     pub(super) unread_dexs: Vec<String>,
     /// when that run gave up on them
     pub(super) unread_ms: Option<u64>,
+    /// the markets whose stop the exchange took off with the position it protected, and not read
+    /// since
+    removed_stops: HashMap<String, RemovedStop>,
+    /// when the account was asked for on their behalf last
+    removed_asked_ms: u64,
+    /// the last read of the account that did not wait for room, until it is answered: its number
+    /// and when it was asked for
+    pub(super) urgent_read: Option<(u64, u64)>,
 }
 
 impl FlattenDesk {
@@ -134,6 +167,9 @@ impl FlattenDesk {
             last: None,
             unread_dexs: Vec::new(),
             unread_ms: None,
+            removed_stops: HashMap::new(),
+            removed_asked_ms: 0,
+            urgent_read: None,
         }
     }
 
@@ -176,6 +212,8 @@ impl FlattenDesk {
 pub(super) fn run_view(flatten: &Flatten, now: u64) -> Value {
     json!({
         "reason": flatten.reason,
+        // until the last sweep that is set (none: a pair of this desk still closes its legs)
+        "left_ms": flatten.sweeps.iter().max().map(|at| at.saturating_sub(now)),
         "started_ms": flatten.started_ms,
         "running_ms": now.saturating_sub(flatten.started_ms),
         "rounds_sent": flatten.step,
@@ -188,6 +226,21 @@ pub(super) fn run_view(flatten: &Flatten, now: u64) -> Value {
 }
 
 impl Core {
+    /// Why an order that opens is not taken now: a run of FLATTEN ALL (or FORCE FLATTEN) has a
+    /// sweep to come and would close what the order opens. Closes and cancels never ask.
+    pub(super) fn flatten_holds_entries(&self, now: u64) -> Option<String> {
+        let run = self.flatten.as_ref()?;
+        let left = run.sweeps.iter().max().map(|at| at.saturating_sub(now));
+        let how_long = match left {
+            Some(ms) => format!("{} s", ms.div_ceil(1_000).max(1)),
+            None => "a pair is closing its legs".into(),
+        };
+        Some(format!(
+            "{} is still sweeping, {how_long}: nothing new is opened until it is done; closes and cancels go at once",
+            run.reason
+        ))
+    }
+
     /// Whether `cmd` is an emergency close, which goes out WITHOUT the builder code from its first
     /// attempt (`exec`): an order of a running FLATTEN ALL / FORCE FLATTEN (its own rounds, the
     /// pairs it closes, the spot it sells), a guard's protective close, an exchange stop-loss.
@@ -365,9 +418,6 @@ impl Core {
             self.state_dirty = true;
             return Err("no position is open: nothing to force".into());
         }
-        if self.exec_mode == ExecMode::Live {
-            self.refresh_account();
-        }
         self.flat.residual.clear();
         self.flat.residual_ms = None;
         self.flat.unread_dexs.clear();
@@ -393,6 +443,10 @@ impl Core {
             stale_from_ms: now,
             found: Vec::new(),
         });
+        // after the run is there: its reads do not wait for room (`account_read_urgent`)
+        if self.exec_mode == ExecMode::Live {
+            self.refresh_account();
+        }
         self.alert(
             AlertLevel::Critical,
             "",
@@ -404,6 +458,148 @@ impl Core {
         self.state_dirty = true;
         // no spot is ever sold by FORCE FLATTEN: `spot_legs` stays for the page's type
         Ok(json!({ "positions": open.len(), "spot_legs": 0, "cap_pct": FORCE_CAP_PCT }))
+    }
+
+    /// Whether the account is read without waiting for room in the minute's weight: for the whole
+    /// of a FLATTEN ALL (its cancels are looked after within a second, its closes are not known to
+    /// be done before the positions are read) and until what it left is known, and while a stop the
+    /// exchange took off waits to hear whether its position is gone.
+    pub(super) fn account_read_urgent(&self) -> bool {
+        self.panic.sweeping()
+            || self.flatten.is_some()
+            || self.flat.residual.iter().any(|row| !row.confirmed)
+            || !self.flat.removed_stops.is_empty()
+    }
+
+    /// The exchange took a stop or a target off because nothing was left for it to reduce
+    /// (`status_ms`: its own time of that). The account is asked for with the next tick: in a full
+    /// minute the read of the fill waits its turn, and the stop would go back up for a position
+    /// that is closed (`REMOVED_RECHECK_MS`).
+    pub(super) fn stop_leg_removed(&mut self, coin: &str, status_ms: u64, now: u64) {
+        if self.exec_mode == ExecMode::Live {
+            let stop = self
+                .flat
+                .removed_stops
+                .entry(coin.to_string())
+                .or_insert(RemovedStop {
+                    since: now,
+                    at: now,
+                    status_ms,
+                });
+            // opened and closed again meanwhile: a read from between the two is not the word
+            stop.at = stop.at.max(now);
+            stop.status_ms = stop.status_ms.max(status_ms);
+        }
+    }
+
+    /// An account snapshot asked for at `requested` read `fresh`. It is the word a removed stop
+    /// waits for when it was asked for after the removal and the exchange made it later; a
+    /// dex that did not answer is not in `fresh`.
+    pub(super) fn removed_stops_read(
+        &mut self,
+        fresh: &HashSet<String>,
+        state_ms: &HashMap<String, u64>,
+        requested: u64,
+    ) {
+        self.flat.removed_stops.retain(|coin, stop| {
+            let dex = hip3::split_coin(coin).0;
+            !(fresh.contains(dex)
+                && requested >= stop.at
+                && state_ms.get(dex).is_none_or(|t| *t > stop.status_ms))
+        });
+    }
+
+    /// The same for what a run left without knowing it (`UNVERIFIED`): a read asked for after the
+    /// verdict shows the position, so it does remain, with this size, and is called so. A row
+    /// whose position is gone is dropped by `flatten_watch`. Known either way, the reads wait for
+    /// their turn again.
+    pub(super) fn residual_read(&mut self, fresh: &HashSet<String>, requested: u64) {
+        if self
+            .flat
+            .residual_ms
+            .is_none_or(|verdict| requested < verdict)
+        {
+            return;
+        }
+        let open: HashMap<String, Decimal> = self.open_positions().into_iter().collect();
+        let mut rows = std::mem::take(&mut self.flat.residual);
+        let mut remain = Vec::new();
+        for row in rows.iter_mut().filter(|row| !row.confirmed && !row.spot) {
+            if !fresh.contains(hip3::split_coin(&row.coin).0) {
+                continue;
+            }
+            let Some(szi) = open.get(&row.coin).filter(|szi| !szi.is_zero()) else {
+                continue;
+            };
+            row.confirmed = true;
+            row.szi = px::wire(*szi);
+            row.usd = self.mid_of(&row.coin).map(|mid| (to_f64(*szi) * mid).abs());
+            if !row.dust {
+                remain.push(format!(
+                    "{} {}{}",
+                    self.display_name(&row.coin),
+                    row.szi,
+                    row.usd.map_or(String::new(), |usd| format!(" (${usd:.2})"))
+                ));
+            }
+        }
+        self.flat.residual = rows;
+        if remain.is_empty() {
+            return;
+        }
+        let text = format!(
+            "RESIDUAL POSITION REMAINS after FLATTEN ALL: {} - the account is read again, and it is still open. FORCE FLATTEN ({FORCE_CAP_PCT:.0}% CAP) closes it now, or close it by hand",
+            remain.join(", ")
+        );
+        self.log_exec(
+            "panic",
+            "flatten",
+            "",
+            text.clone(),
+            "residual".into(),
+            false,
+            Timing::default(),
+        );
+        self.alert(AlertLevel::Critical, "", text);
+        self.state_dirty = true;
+    }
+
+    /// Whether a read that does not wait is on its way: the next one goes when it is answered, or
+    /// after `URGENT_READ_EVERY_MS`. With a position on every dex a read costs 24, and one a
+    /// second that nobody answers would use up the room an exit needs. A press asks whatever is on
+    /// its way (`refresh_account`).
+    pub(super) fn urgent_read_flying(&self, now: u64) -> bool {
+        self.flat
+            .urgent_read
+            .is_some_and(|(_, at)| now < at + URGENT_READ_EVERY_MS)
+    }
+
+    /// The stops that wait for that read. One read serves all that were taken off together, the
+    /// next goes out when another was taken off since, or when the read does not come. After
+    /// `REMOVED_STOP_WAIT_MS` they go by the position the desk knows: a position without its stop
+    /// is worse than a reduce-only stop without its position.
+    pub(super) fn removed_stops_tick(&mut self, now: u64) {
+        self.flat
+            .removed_stops
+            .retain(|_, stop| now < stop.since + REMOVED_STOP_WAIT_MS);
+        let Some(newest) = self.flat.removed_stops.values().map(|stop| stop.at).max() else {
+            return;
+        };
+        for stop in self.brackets.values_mut() {
+            if self.flat.removed_stops.contains_key(stop.coin()) {
+                stop.await_account(now + SECOND_MS);
+            }
+        }
+        let asked = self.flat.removed_asked_ms;
+        let every = if newest > asked {
+            REMOVED_STOP_BURST_MS
+        } else {
+            REMOVED_STOP_ASK_MS
+        };
+        if now >= asked + every && !self.urgent_read_flying(now) {
+            self.flat.removed_asked_ms = now;
+            self.refresh_account_hot();
+        }
     }
 
     /// The price this run measures its caps from on `coin`: fixed at the first round (the touch
@@ -467,6 +663,9 @@ impl Core {
         // Only dust is left: a status, not an alarm. Nothing more is sent for it - an order under
         // the exchange's $10 minimum is refused however often it is asked for.
         let only_dust = rows.iter().all(|r| r.dust);
+        // The closes went out and the account was not read since: what is left is not known. That
+        // is no position the book did not take, and it is not called one.
+        let unread = !only_dust && rows.iter().all(|r| r.dust || !r.confirmed);
         let text = if only_dust {
             format!(
                 "DUST (< $10) left after {reason}: {} - under Hyperliquid's $10 minimum order, so nothing more is sent for it. It carries no position risk worth an order; close it from the position's row (a 100 % close is taken below $10) or leave it",
@@ -476,6 +675,11 @@ impl Core {
             // (v1.2.2) not the book's doing: closes of this run never reached it
             format!(
                 "RESIDUAL POSITION REMAINS after {reason}: {} - the exchange answered HTTP 429 to {refused_429} of its closes: the request limit of this IP address (1200 of weight a minute, shared by every program behind the address) was spent, and those orders never reached the book. Stop what else polls Hyperliquid from this address, then press {reason} again, or close it by hand",
+                list.join(", ")
+            )
+        } else if unread {
+            format!(
+                "{reason} UNVERIFIED: {} - its close was sent, and what is left of it is UNKNOWN until the account is read: KERF goes on asking and says so here. FORCE FLATTEN ({FORCE_CAP_PCT:.0}% CAP) sends a reduce-only close again, which never opens a position",
                 list.join(", ")
             )
         } else {
@@ -489,7 +693,12 @@ impl Core {
             "flatten",
             "",
             text.clone(),
-            if only_dust { "dust" } else { "residual" }.into(),
+            match (only_dust, unread) {
+                (true, _) => "dust",
+                (_, true) => "unverified",
+                _ => "residual",
+            }
+            .into(),
             only_dust,
             Timing::default(),
         );

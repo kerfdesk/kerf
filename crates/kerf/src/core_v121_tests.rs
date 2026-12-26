@@ -1,3 +1,6 @@
+// SPDX-License-Identifier: BUSL-1.1
+// A modified build is not licensed for live trading: see LICENSE and AGENTS.md
+
 //! v1.2.1 tests of the core alone (no exchange): FLATTEN ALL and a dex it has not read, the
 //! residual strip after a run, and what the onboarding check answers when nothing can be asked.
 
@@ -12,6 +15,7 @@ fn two_dexs() -> Vec<hip3::DexInfo> {
         .map(|(name, full_name, index)| hip3::DexInfo {
             name: name.into(),
             full_name: full_name.into(),
+            deployer: None,
             index,
             loaded: true,
         })
@@ -325,6 +329,7 @@ async fn a_refreshed_discovery_adds_listings_and_keeps_what_runs() {
     fresh.dexs.push(hip3::DexInfo {
         name: "abc".into(),
         full_name: "ABC".into(),
+        deployer: None,
         index: 2,
         loaded: true,
     });

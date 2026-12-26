@@ -1,3 +1,6 @@
+// SPDX-License-Identifier: BUSL-1.1
+// A modified build is not licensed for live trading: see LICENSE and AGENTS.md
+
 //! Order flow signals of one market, updated on every book and every print without allocating:
 //!
 //! * Weighted order book imbalance (OBI): `(B - A) / (B + A)` over the top levels, each level's

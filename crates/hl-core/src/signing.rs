@@ -1,3 +1,6 @@
+// SPDX-License-Identifier: BUSL-1.1
+// A modified build is not licensed for live trading: see LICENSE and AGENTS.md
+
 //! Hyperliquid request signing.
 //!
 //! Kept small, with no network or file I/O, so it can be read in one sitting. A private key

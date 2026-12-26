@@ -6,17 +6,15 @@ cargo clippy --workspace --all-targets -- -D warnings
 cargo fmt --all --check
 ```
 
-2450 Rust tests in a debug build on Windows (hl-core 193, hl-engines 814, kerf 1419, the whole-core
-soak test 3, KERF Script 18 + 1 doc test, its WebAssembly build 2; kerf has 9 more, ignored in the
+3412 Rust tests in a debug build on Linux (hl-core 225, hl-engines 933, kerf 2229, the whole-core
+soak test 3, KERF Script 19 + 1 doc test, its WebAssembly build 2; kerf has 20 more, ignored in the
 normal run: 2 are started by other tests in a process of their own, 5 are probes of the real
-exchange, 1 reads a Parquet file by hand and 1 builds a recording ring of gigabytes on disk), all
-green in the v1.2.3 gate of 2026-12-11 (`cargo test --workspace --locked`). The same gate ran the
-workspace three times in a row in a release build on Linux: 2430 tests each time (191, 810, 1405,
-3, 18 + 1, 2). The v1.2.1 gate of 2026-12-05 also counted a release build:
-2012 of the 2018 of that day (149, 765, 1074, 3, 18 + 1, 2). A release build, as the release workflow
-runs it, compiles out the developer-only fee constructors and their 6 tests. The counts are those
-of Windows: a few tests (file permissions, saving while another program holds a file) exist for
-one platform only. CI also runs a `native-window` job on windows-latest and macos-14: clippy and
+exchange, 8 are long random walks, 1 needs a real server, 1 reads a Parquet file by hand, 2 are measurements and 1 builds
+a recording ring of gigabytes on disk), all green in the v1.3.0 gate of 2026-12-25.
+A release build, as the release workflow
+runs it, compiles out the developer-only fee constructors and their 6 tests. Counts differ a little
+by platform: a few tests (file permissions, saving while another program holds a file) exist for
+one platform only. CI also runs a `native-window` job on windows-latest and macos-latest: clippy and
 `cargo test -p kerf` with the window compiled in, and a check that `kerf build-info` prints
 `window=native`; the Linux job asserts `window=browser`.
 
@@ -33,14 +31,14 @@ What they cover:
   batches and the release-only builder invariants, log rotation.
 - The automation API end to end over real HTTP: scopes, idempotency, the cap, Allowed Markets,
   request buckets, the stream limits, the error envelope. Penetration tests: DNS rebinding, CSRF,
-  token tricks, a 3 MiB body, 10,000-level JSON, path traversal, wrong methods, 200 idle sockets
+  token tricks, a 3 MiB body, 10,000-level JSON, path traversal, wrong methods, 100 idle sockets
   plus a 400-request flood.
 - A local mock of the exchange over real HTTP and WebSocket (its info and exchange endpoints,
   book, order and fill streams): a two-legged Cash & Carry from entry to unwind, the journal and
   both CSV exports reconciled with the mock's fills to the cent, no order and no position left.
   The mock tests open real sockets, so they count them: a desk's client holds at most 7 connections to
   the mock (3 WebSockets and at most 4 idle HTTP ones), which keeps `cargo test -p kerf --lib` at 12
-  threads near 500 open files on Linux, under the usual limit of 1,024 (`mock_sockets_tests`, and a
+  threads at a few hundred open files on Linux, under the usual limit of 1,024 (`mock_sockets_tests`, and a
   guard on ten accounts copying, fail when the bound is lost).
 - Breakout entries: the engine (every side and direction, the confirmation, a 2-hour sleep, a
   clock set back, the cap in both order styles, partial fills, refusals, restarts), the desk core
@@ -79,7 +77,7 @@ What they cover:
   $100M, $1B, a volume that is not a number), the `setReferrer` signature against a fixed vector
   on both networks, and mock-exchange runs of a Standard account, a Pro account under the code
   (no `builder` field), a Pro account without it, a Desk account past $1B, the apply flow with its
-  refusals, and a restart from the kept numbers while the exchange fails; the Execution Leak Audit
+  refusals, and a restart from the kept numbers while the exchange fails; the Execution Leak Audit (TCA)
   worked out on paper from a hand-built journal; the config-path rules on temporary folders for
   Windows, macOS and Linux layouts, and the port diagnostics; Crash Mode's detector (enter, hold,
   leave, no flapping) and the request priority (a flood of queued book updates, then CANCEL ALL);
@@ -114,7 +112,7 @@ is `fuzz_carry_keeps_its_invariants`).
 `kerf doctor --network testnet` checks 22 request formats against the real testnet API, and
 `kerf doctor --network mainnet` the same 22 in the mainnet signing domain (see below).
 
-The UI has its own 4267 tests in 391 files (`cd ui && npm test`, Node 22.18 or newer; the chart's frame-rate threshold is measured apart, alone, by `npm run test:perf`). Most are plain unit
+The UI has its own 5341 tests in 566 files (`cd ui && npm test`, Node 22.18 or newer; the chart's frame-rate threshold is measured apart, alone, by `npm run test:perf`). Most are plain unit
 tests of its logic: the order forms and their requests, the chart's levels, drag and indicators,
 the order-flow views, drawings and alerts, the DOM ladder, the plan and the basket, the
 positions table, analytics, the command palette, hotkeys and layouts, pop-outs, and Setup's
@@ -169,7 +167,7 @@ measured on the real page the same way.
 `tests/sandbox.test.mjs` checks the simulated core itself: the same seed gives the same market,
 a carry stays hedged, a Smart Maker never fills more than its size, FLATTEN ALL leaves no order
 and no position; `tests/sandbox-*.test.mjs` hold its recording, analytics and accounts answers
-to the definitions of the real core. The website has 109 tests of its own (`cd website && npm run build && npm test`), among them an audit of the built site in headless Chrome: `/`, `/demo` and `/demo/` served with the headers of `_headers` (the CSP included) answer 200 and make no request to any other host, with no CSP violation and no console error. That is the build; the published pages also carry the Cloudflare Web Analytics script that Cloudflare adds, and `tests/analytics-csp.test.mjs` checks that the policy lets that one script run and report and still refuses every other host.
+to the definitions of the real core. The website has 167 tests of its own (`cd website && npm run build && npm test`), among them an audit of the built site in headless Chrome: `/`, `/demo` and `/demo/` served with the headers of `_headers` (the CSP included) answer 200 and make no request to any other host, with no CSP violation and no console error. That is the build; the published pages also carry the Cloudflare Web Analytics script that Cloudflare adds, and `tests/analytics-csp.test.mjs` checks that the policy lets that one script run and report and still refuses every other host.
 
 ## Timed tests
 

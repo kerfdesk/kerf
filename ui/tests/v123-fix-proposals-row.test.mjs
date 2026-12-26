@@ -65,7 +65,7 @@ const propose = (spec) => desk.page.evaluate((s) => window.__KERF_SANDBOX__.prop
 
 /** Two decided (one started, one rejected) and two waiting: a long reason and a short one. Returns the waiting ones' ids. */
 async function fill() {
-  const done = await propose({ coin: "BTC", side: "buy", size_usd: 30, reason: "started", client: "claude-desktop" });
+  const done = await propose({ coin: "BTC", side: "buy", size_usd: 30, reason: "started", client: "cursor" });
   await desk.run(1);
   const refused = await propose({ coin: "ETH", side: "sell", size_usd: 40, reason: "refused", client: "mcp-strategy-runner-with-a-long-name" });
   await desk.run(1);
@@ -171,6 +171,8 @@ async function holdsAndRejects(scene, ids) {
   for (const [name, id] of Object.entries(ids)) {
     await desk.page.evaluate((want) => document.querySelector(`[data-proposal-row="${want}"]`).scrollIntoView({ block: "center" }), id);
     await desk.frame();
+    // a row that has moved up takes no press for 0.7 s: the one aimed at the row before it is not for this one
+    await desk.page.waitFor((want) => document.querySelector(`[data-proposal-row="${want}"] [data-proposal-reject]:not([data-fresh])`) !== null, { args: [id], what: `${scene}: the ${name}-reason row takes a press` });
     await desk.page.click((want) => document.querySelector(`[data-proposal-row="${want}"] [data-proposal-reject]`), id);
     await desk.page.waitFor((want) => document.querySelector(`[data-proposal-row="${want}"]`) === null, { args: [id], what: `${scene}: the ${name}-reason proposal leaves the waiting rows after Reject` });
     const sent = (await desk.requests(`/api/proposals/${id}/reject`)).length;
@@ -274,6 +276,7 @@ test("the double confirm: the first press arms Confirm, its words are longer, an
     await desk.page.waitFor((want) => document.querySelector(`[data-proposal-row="${want}"]`) !== null, { args: [big.id], what: `${scene}: the waiting row` });
     await desk.page.evaluate((want) => document.querySelector(`[data-proposal-row="${want}"]`).scrollIntoView({ block: "center" }), big.id);
     await desk.frame();
+    await desk.page.waitFor((want) => document.querySelector(`[data-proposal-row="${want}"] [data-proposal-reject]:not([data-fresh])`) !== null, { args: [big.id], what: `${scene}: the row takes a press` });
     await desk.page.click((want) => document.querySelector(`[data-proposal-row="${want}"] [data-proposal-confirm]`), big.id);
     await desk.page.waitFor((want) => document.querySelector(`[data-proposal-row="${want}"] [data-proposal-confirm]`)?.getAttribute("data-armed") === "1", { args: [big.id], what: `${scene}: Confirm armed` });
     await desk.settled();

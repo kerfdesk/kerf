@@ -1,3 +1,6 @@
+// SPDX-License-Identifier: BUSL-1.1
+// A modified build is not licensed for live trading: see LICENSE and AGENTS.md
+
 // What the chart's analysis tools keep: the fixed range volume profiles (a time range each) and the
 // anchored VWAPs (a time each) of a market, saved in this browser beside the market's drawings, and
 // the choice of studies the Studies menu makes (TPO, the derivative panes, the footprint table). A

@@ -11,84 +11,96 @@
  */
 :root {
 
-  /* Surfaces. Three levels of depth and the field. `canvas` shows through the gaps between cards; `panel` is a card; `elevated` stands over a card; `input` is a field, a step darker than its card. The ink steps are the tones between them (hover, active, strong border). */
-  --k-canvas: 5, 7, 10; /* #05070a the page; ink-950 */
-  --k-ink-900: 8, 11, 16; /* #080b10 an inset inside a card */
-  --k-panel: 11, 15, 21; /* #0b0f15 a card; ink-850 */
-  --k-ink-800: 15, 21, 31; /* #0f151f a card header, hover */
-  --k-ink-750: 20, 28, 40; /* #141c28 */
-  --k-ink-700: 30, 41, 59; /* #1e293b active segment, strong hover */
-  --k-ink-650: 39, 52, 73; /* #273449 hover of a strong button */
-  --k-ink-600: 51, 65, 85; /* #334155 strong border; the zero line of a pane */
-  --k-ink-550: 71, 85, 105; /* #475569 border of a strong button on hover */
-  --k-ink-300: 203, 213, 225; /* #cbd5e1 the accent of a native control: a checkbox, a range */
-  --k-ink-500: 100, 116, 139; /* #64748b separators, glyphs, disabled ink: not for text (4.0:1 on a card) */
-  --k-elevated: 19, 26, 38; /* #131a26 popovers, menus, dialogs, the cards of Setup */
-  --k-input: 7, 10, 15; /* #070a0f a field */
-  --k-line: 30, 40, 54; /* #1e2836 the border of a card */
-  --k-line-strong: 44, 57, 76; /* #2c394c the border of a field and of a dialog */
+  /* Surfaces. `canvas` is the page and shows through the gaps between panels; `panel` is a panel, with the line `frame` around it; `elevated` is the head of a panel and
+     what stands over one (a popover, a menu). What is pressed is lighter than the panel and has a line (`ctl`), what is typed in is darker than it (`input`), what is chosen is `ink-700`. Inside a panel there is no second
+     frame: room, or the thin rule `line`. */
+  --k-canvas: 9, 10, 12; /* #090a0c the page; ink-950 */
+  --k-ink-900: 14, 16, 18; /* #0e1012 an inset inside a card, a field */
+  --k-panel: 18, 20, 23; /* #121417 a panel; ink-850 */
+  --k-bar: 21, 23, 27; /* #15171b the bar of the desk and its status line: surfaces with a line, as the panels are */
+  --k-ink-800: 28, 31, 35; /* #1c1f23 a quiet fill, a hover */
+  --k-ink-750: 34, 37, 42; /* #22252a a hover of a row */
+  --k-ctl: 39, 43, 48; /* #272b30 a button, the tile of an icon: what can be pressed is always seen */
+  --k-ink-700: 47, 51, 57; /* #2f3339 what is chosen; a strong hover */
+  --k-ink-650: 57, 62, 69; /* #393e45 hover of a strong button */
+  --k-ink-600: 78, 84, 92; /* #4e545c the border of a button; the zero line of a pane */
+  --k-ink-550: 96, 102, 111; /* #60666f the border of a dialog, of what is chosen, of a button under the pointer */
+  --k-ink-300: 212, 216, 220; /* #d4d8dc the accent of a native control: a checkbox, a range */
+  --k-ink-500: 112, 118, 127; /* #70767f separators, glyphs, disabled ink: not for text (4.0:1 on a card) */
+  --k-elevated: 25, 28, 32; /* #191c20 the head of a panel, popovers, menus */
+  --k-input: var(--k-ink-900); /* a field, the track of a segmented control */
+  --k-line: 44, 48, 54; /* #2c3036 a rule inside a panel */
+  --k-frame: 56, 61, 68; /* #383d44 the frame of a panel: 1.8:1 on the page */
+  --k-frame-focus: 110, 116, 125; /* #6e747d the frame of the panel in focus */
+  --k-line-strong: 72, 77, 85; /* #484d55 the border of a field */
 
   /* Text. Three levels and the strong one. All pass WCAG AA (4.5:1) on every surface up to ink-700. */
-  --k-fg: 241, 245, 249; /* #f1f5f9 numbers, prices, the main value of a row */
-  --k-fg-strong: 255, 255, 255; /* #ffffff active tabs, the text of a field */
-  --k-fg-dim: 182, 194, 209; /* #b6c2d1 the names of fields, descriptions */
-  --k-fg-faint: 131, 145, 166; /* #8391a6 secondary hints, units */
+  --k-fg: 243, 245, 246; /* #f3f5f6 numbers, prices, the main value of a row */
+  --k-fg-strong: var(--k-fg); /* active tabs, the text of a field */
+  --k-fg-dim: 182, 187, 193; /* #b6bbc1 the names of fields, descriptions */
+  --k-fg-faint: 140, 146, 154; /* #8c929a secondary hints, units */
 
-  /* Meaning. One palette: bid = buy / long / profit; ask = sell / short / loss / danger; amber = warning; accent = information, selection, focus; lime = the brand and a switch that is ON; sky = information that is never an accent. */
-  --k-bid: 16, 185, 129; /* #10b981 buy / long / profit / bids / funding received */
-  --k-ask: 239, 68, 68; /* #ef4444 sell / short / loss / danger / asks / FLATTEN ALL */
-  --k-ask-soft: 248, 113, 113; /* #f87171 red text on a red tint over an elevated surface (4.5:1) */
-  --k-ask-bg: 28, 15, 18; /* #1c0f12 the backing of an error line */
+  /* Meaning. One palette: bid = buy / long / profit; ask = sell / short / loss / danger; amber = warning; accent = information, selection, focus (a grey in the default look); lime = the brand: the active tab, the one primary action of a screen, the mark of LIVE (a switch that is on is green); sky = information that is never an accent. */
+  --k-bid: 33, 195, 146; /* #21c392 buy / long / profit / bids / funding received */
+  --k-ask: 236, 97, 107; /* #ec616b sell / short / loss / danger / asks / FLATTEN ALL */
+  --k-ask-soft: 245, 141, 149; /* #f58d95 red text on a red tint over an elevated surface (4.5:1) */
+  --k-ask-bg: 40, 24, 30; /* #28181e the backing of an error line */
   --k-buy: var(--k-bid); /* the solid fill of the ticket's buy button */
-  --k-buy-hover: 52, 211, 153; /* #34d399 */
-  --k-buy-press: 14, 163, 113; /* #0ea371 */
+  --k-buy-hover: 64, 211, 165; /* #40d3a5 */
+  --k-buy-press: 28, 174, 129; /* #1cae81 */
   --k-buy-ink: 3, 19, 12; /* #03130c dark ink on emerald (7.6:1) */
-  --k-sell: 214, 58, 58; /* #d63a3a the solid fill of the ticket's sell button: the deeper red, white on it 4.6:1 */
-  --k-sell-hover: 201, 50, 50; /* #c93232 */
-  --k-sell-press: 184, 44, 44; /* #b82c2c */
-  --k-sell-ink: var(--k-fg-strong);
-  --k-obi-bid: var(--k-bid); /* the fill of the bid side of the order book imbalance bar: the figures on it are light, so a pale palette darkens it */
-  --k-obi-ask: var(--k-ask); /* the fill of the ask side */
-  --k-lime: 184, 255, 44; /* #b8ff2c the KERF brand: the logo, the one primary action, a switch that is ON */
+  --k-sell: 200, 54, 66; /* #c83642 the solid fill of the ticket's sell button: the deeper red, the light ink on it 4.6:1 */
+  --k-sell-hover: 188, 48, 60; /* #bc303c */
+  --k-sell-press: 172, 42, 53; /* #ac2a35 */
+  --k-sell-ink: 255, 255, 255; /* #ffffff the words on a red button */
+  --k-obi-bid: 20, 140, 104; /* #148c68 the fill of the bid side of the order book imbalance bar: the figures on it are light, so it is darker than the bid */
+  --k-obi-ask: 196, 60, 72; /* #c43c48 the fill of the ask side */
+  --k-side-sell: var(--k-ask); /* the side of a sale where it is not a loss: the asks of the book and the DOM, a sell on the tape, a sale in the bots' flow; a theme may set it apart from the ask (KERF Night: sky) */
+  --k-side-sell-soft: var(--k-ask-soft); /* a sale's word on the tint of its side (an order tag on the book) */
+  --k-side-sell-fill: var(--k-sell); /* the ticket's SELL button: the red of every red button unless a theme gives a sale its own colour (KERF Night); FLATTEN ALL keeps `sell` */
+  --k-side-sell-hover: var(--k-sell-hover);
+  --k-side-sell-press: var(--k-sell-press);
+  --k-side-sell-ink: var(--k-sell-ink);
+  --k-lime: 184, 255, 44; /* #b8ff2c the KERF brand: the logo, the active tab, the one primary action, LIVE */
   --k-lime-hover: 216, 255, 110; /* #d8ff6e */
   --k-lime-press: 169, 217, 50; /* #a9d932 */
-  --k-amber: 245, 181, 68; /* #f5b544 warning / paused / high RTT / view-only */
-  --k-amber-hover: 255, 207, 112; /* #ffcf70 */
-  --k-warn-bg: 42, 31, 10; /* #2a1f0a the backing of a warning banner */
-  --k-warn-ink: 255, 217, 138; /* #ffd98a the text of a warning banner */
-  --k-accent: 56, 189, 248; /* #38bdf8 information, the active selection, focus */
-  --k-accent-soft: 14, 42, 58; /* #0e2a3a */
-  --k-sky: 143, 163, 186; /* #8fa3ba informational, never an accent */
+  --k-amber: 239, 195, 88; /* #efc358 warning / paused / high RTT / view-only */
+  --k-amber-hover: 255, 210, 120; /* #ffd278 */
+  --k-warn-bg: 33, 30, 24; /* #211e18 the backing of a warning banner */
+  --k-warn-ink: 222, 200, 160; /* #dec8a0 the text of a warning banner */
+  --k-accent: var(--k-fg-dim); /* information, the active selection, focus: a grey here, a theme may give it a colour */
+  --k-accent-soft: 36, 39, 44; /* #24272c */
+  --k-sky: 156, 164, 174; /* #9ca4ae informational, never an accent */
   --k-link-blue: 96, 165, 250; /* #60a5fa a panel link chip */
   --k-link-lime: var(--k-lime);
   --k-link-amber: var(--k-amber);
   --k-link-violet: 167, 139, 250; /* #a78bfa */
-  --k-seg-on: 34, 47, 68; /* #222f44 the active segment of a control */
-  --k-seg-on-line: 61, 77, 102; /* #3d4d66 */
-  --k-neutral: 148, 163, 184; /* #94a3b8 flat / unchanged, the text of a chart axis, a muted fill */
-  --k-bright: 226, 232, 240; /* #e2e8f0 a bright line on a chart: the last price, CVD, the white swatch */
-  --k-focus: 248, 250, 252; /* #f8fafc the ring of a focused control and its fade */
+  --k-seg-on: var(--k-ink-700); /* the active segment of a control */
+  --k-seg-on-line: var(--k-ink-550);
+  --k-neutral: 156, 162, 170; /* #9ca2aa flat / unchanged, the text of a chart axis, a muted fill */
+  --k-bright: 229, 232, 235; /* #e5e8eb a bright line on a chart: the last price, CVD, the white swatch */
+  --k-focus: 250, 251, 252; /* #fafbfc the ring of a focused control and its fade */
   --k-hazard: 255, 176, 32; /* #ffb020 the stripe of a caution surface */
 
   /* Overlays. Black on the page: the veil behind a dialog, a drop shadow, and the mask of a fading edge (its alpha is what counts, not its colour). */
-  --k-scrim: 0, 0, 0; /* #000000 the veil behind a dialog */
-  --k-shadow: var(--k-scrim); /* a drop shadow */
-  --k-mask: var(--k-scrim); /* the mask of a fading edge */
+  --k-scrim: var(--k-canvas); /* the veil behind a dialog: the page itself, never black */
+  --k-shadow: 0, 0, 0; /* #000000 a drop shadow */
+  --k-mask: var(--k-shadow); /* the mask of a fading edge */
 
   /* Chart. What the candle chart and its overlays draw. The candle colours follow bid / ask until a theme sets them apart. */
   --k-candle-up: var(--k-bid);
   --k-candle-down: var(--k-ask);
   --k-wick-up: var(--k-candle-up);
   --k-wick-down: var(--k-candle-down);
-  --k-chart-grid: 21, 29, 41; /* #151d29 */
-  --k-chart-sep: 27, 35, 48; /* #1b2330 the line between two panes; the rule of a card drawn on a canvas */
-  --k-chart-credit: 61, 71, 87; /* #3d4757 the library's credit line */
-  --k-chart-stale: 86, 98, 114; /* #566272 a quote that is stale */
+  --k-chart-grid: 32, 35, 39; /* #202327 */
+  --k-chart-sep: var(--k-line); /* the line between two panes; the rule of a card drawn on a canvas */
+  --k-chart-credit: 66, 70, 76; /* #42464c the library's credit line */
+  --k-chart-stale: 92, 97, 104; /* #5c6168 a quote that is stale */
   --k-chart-breakout: var(--k-ink-300); /* the level of a conditional entry */
-  --k-chart-ladder: 169, 184, 202; /* #a9b8ca an end of a scaled ladder */
+  --k-chart-ladder: 178, 184, 190; /* #b2b8be an end of a scaled ladder */
   --k-chart-fired: 140, 122, 82; /* #8c7a52 an alert that fired */
-  --k-pulse-grid: 39, 50, 63; /* #27323f the rules of the Pulse and the sparklines */
-  --k-band-line: 75, 85, 101; /* #4b5565 the +-2 band of a spread */
+  --k-pulse-grid: 38, 41, 46; /* #26292e the rules of the Pulse and the sparklines */
+  --k-band-line: 80, 85, 92; /* #50555c the +-2 band of a spread */
   --k-spark-up: 34, 197, 94; /* #22c55e a take-profit line, a rising sparkline */
   --k-gain-soft: 95, 208, 166; /* #5fd0a6 a gain read on a dark tag */
   --k-loss-soft: 240, 138, 138; /* #f08a8a a loss read on a dark tag */

@@ -78,7 +78,7 @@ test("Shift+Click places a limit on the passive side at the clicked price with t
   // locked: the form opens with the price and nothing is sent
   const below = yOfPrice(s, last * 0.9994);
   await modClick(desk, where.pane.x, below, 8);
-  await desk.page.waitFor(() => [...document.querySelectorAll('[role="status"] .toast-in')].some((t) => /BUY limit at [\d.,]+: the Smart Maker form has it as its entry price/.test(t.innerText)), { what: "the form's toast" });
+  await desk.page.waitFor(() => [...document.querySelectorAll('[role="status"] .toast-in')].some((t) => /BUY limit at \$[\d.,]+: the Smart Maker form has it as its entry price/.test(t.innerText)), { what: "the form's toast" });
   assert.deepEqual(await desk.requests("/api/oneclick/order"), [], "1-click is locked: no order was sent");
   await desk.dismissToasts();
   // unlocked: one click, one post-only order at the clicked price, sized by the form
@@ -119,9 +119,9 @@ test("while Shift is held a line follows the pointer with the side, the price an
   await desk.run(2);
   await desk.page.cdp("Input.dispatchKeyEvent", { type: "rawKeyDown", key: "Shift", code: "ShiftLeft", modifiers: 8, windowsVirtualKeyCode: 16 });
   await desk.page.cdp("Input.dispatchMouseEvent", { type: "mouseMoved", x: where.pane.x, y: yOfPrice(s, last * 0.9994), modifiers: 8 }).catch(() => {});
-  await desk.page.waitFor((selector) => /^BUY \$1,000 @ [\d.,]+$/.test(document.querySelector(selector).dataset.chartGhost ?? ""), { args: [CHART], what: "the ghost line of a buy" });
+  await desk.page.waitFor((selector) => /^BUY \$1,000 @ \$[\d.,]+$/.test(document.querySelector(selector).dataset.chartGhost ?? ""), { args: [CHART], what: "the ghost line of a buy" });
   await desk.page.cdp("Input.dispatchMouseEvent", { type: "mouseMoved", x: where.pane.x, y: yOfPrice(s, last * 1.0006), modifiers: 8 | 1 }).catch(() => {});
-  await desk.page.waitFor((selector) => /^SELL STOP \$1,000 @ [\d.,]+$/.test(document.querySelector(selector).dataset.chartGhost ?? ""), { args: [CHART], what: "the ghost line of a sell stop is not drawn above the price: it is a buy stop" }).catch(() => {});
+  await desk.page.waitFor((selector) => /^SELL STOP \$1,000 @ \$[\d.,]+$/.test(document.querySelector(selector).dataset.chartGhost ?? ""), { args: [CHART], what: "the ghost line of a sell stop is not drawn above the price: it is a buy stop" }).catch(() => {});
   await desk.page.cdp("Input.dispatchKeyEvent", { type: "keyUp", key: "Shift", code: "ShiftLeft", windowsVirtualKeyCode: 16 });
   await desk.page.cdp("Input.dispatchMouseEvent", { type: "mouseMoved", x: where.pane.x, y: yOfPrice(s, last * 0.9994) }).catch(() => {});
   await desk.page.waitFor((selector) => (document.querySelector(selector).dataset.chartGhost ?? "") === "", { args: [CHART], what: "the ghost gone with Shift" });

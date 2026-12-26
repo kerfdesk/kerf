@@ -13,6 +13,7 @@ import path from "node:path";
 import { after, before, test } from "node:test";
 import { fileURLToPath, pathToFileURL } from "node:url";
 import { findBrowser, launch } from "../../ui/tests/browser.mjs";
+import { headersFor, parseHeaders, resolveLikeTheHost } from "./dist-host.mjs";
 
 const SITE = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "..");
 const ROOT = path.resolve(SITE, "..");
@@ -34,7 +35,7 @@ test("hotkeys: the list holds every action of ui/src/hotkeyCatalog.ts once, with
   const catalog = await module("ui/src/hotkeyCatalog.ts");
   const { HOTKEY_GROUPS } = await module("website/src/docs/data/hotkeys.ts");
   const byId = new Map(catalog.ACTIONS.map((action) => [action.id, action]));
-  assert.equal(catalog.ACTIONS.length, 69, "the catalogue has 69 actions: the page and docs/hotkeys.md say so");
+  assert.equal(catalog.ACTIONS.length, 82, "the catalogue has 82 actions: the page and docs/hotkeys.md say so");
   assert.ok(read("docs/hotkeys.md").includes(`lists all ${catalog.ACTIONS.length} actions and rebinds any of them`), "docs/hotkeys.md counts the actions of the catalogue");
   assert.deepEqual(HOTKEY_GROUPS.map((group) => group.title), catalog.ACTION_GROUPS, "the groups of the catalogue, in its order");
   const seen = new Set();
@@ -71,11 +72,12 @@ test("hotkeys: the list holds every action of ui/src/hotkeyCatalog.ts once, with
   assert.ok(read("ui/src/setupSearch.ts").includes('"Execution hotkeys"'), "the switch is called that in Setup");
 });
 
-test("cli: every command, flag and default of the tables is in crates/kerf/src/app.rs or l2cli.rs", async () => {
+test("cli: every command, flag and default of the tables is in crates/kerf/src/app.rs, l2cli.rs or server_cli.rs", async () => {
   const { CLI_GROUPS, BINARIES } = await module("website/src/docs/data/cli.ts");
   const app = read("crates/kerf/src/app.rs");
   const l2 = read("crates/kerf/src/l2cli.rs");
-  const rust = `${app}\n${l2}`;
+  // `kerf bots` and `kerf server` take their flags from server_cli.rs
+  const rust = `${app}\n${l2}\n${read("crates/kerf/src/server_cli.rs")}`;
   // the attributes above each field: `#[arg(long, default_value = "mainnet")] network: Network` and the like
   const fields = new Map();
   for (const match of rust.matchAll(/((?:[ \t]*\/\/\/[^\n]*\n|[ \t]*#\[[^\n]*\n)+)[ \t]*(?:pub\s+)?([a-z_0-9]+):\s*[^,\n]+,/g)) {
@@ -105,7 +107,7 @@ test("cli: every command, flag and default of the tables is in crates/kerf/src/a
       const flagTexts = [...command.flags.map((flag) => flag.flag), command.example, command.what, ...command.flags.map((flag) => flag.what), ...command.flags.map((flag) => flag.default ?? "")];
       for (const flag of new Set(flagTexts.flatMap(flagsIn))) {
         const field = flag.slice(2).replace(/-/g, "_");
-        assert.ok(fields.has(field), `${command.id}: ${flag} is no flag of app.rs or l2cli.rs`);
+        assert.ok(fields.has(field), `${command.id}: ${flag} is no flag of app.rs, l2cli.rs or server_cli.rs`);
         checked += 1;
       }
       for (const flag of command.flags) {
@@ -126,11 +128,15 @@ test("cli: every command, flag and default of the tables is in crates/kerf/src/a
   for (const [commandId, struct] of [["cmd-replay", "ReplayArgs"], ["cmd-record", "RecordArgs"], ["cmd-run", "RunArgs"]]) {
     const command = CLI_GROUPS.flatMap((group) => group.commands).find((candidate) => candidate.id === commandId);
     const body = new RegExp(`pub struct ${struct} \\{([\\s\\S]*?)\\n\\}`).exec(rust)?.[1] ?? "";
-    const declared = [...body.matchAll(/\n    pub ([a-z_0-9]+):/g)].map((match) => match[1]).filter((field) => field !== "no_open" && field !== "file");
+    // a flag kept out of --help ("hide = true": the lab's own switches) is not in the tables either
+    const declared = [...body.matchAll(/\n((?:[ \t]*(?:\/\/\/|#\[)[^\n]*\n)*)    pub ([a-z_0-9]+):/g)]
+      .filter((match) => !match[1].includes("hide = true"))
+      .map((match) => match[2])
+      .filter((field) => field !== "no_open" && field !== "file");
     const documented = command.flags.map((flag) => /^--([a-z-]+)/.exec(flag.flag)[1].replace(/-/g, "_"));
     assert.deepEqual([...documented].sort(), [...declared].sort(), `${command.id}: the flags of ${struct}`);
   }
-  assert.ok(BINARIES.some((binary) => binary.file === "kerf.com"));
+  assert.ok(BINARIES.some((binary) => binary.file === "kerf-cli.exe"));
   // the config: the order and the file names
   const places = read("crates/kerf/src/places.rs");
   for (const phrase of ["KERF_CONFIG", "APPDATA", "Application Support", "XDG_CONFIG_HOME", ".config"]) assert.ok(places.includes(phrase), `places.rs: ${phrase}`);
@@ -144,31 +150,32 @@ test("cli: every command, flag and default of the tables is in crates/kerf/src/a
 test("the interface: every label of the interface that the page prints is in ui/src", () => {
   // [the text, a file of ui/src that holds it, the page file that prints it]
   const labels = [
-    ["Try Paper Mode Now", "ui/src/components/wizard/steps.tsx", "QuickStart.tsx"],
-    ["Connect Hyperliquid Wallet", "ui/src/components/wizard/steps.tsx", "QuickStart.tsx"],
-    ["Connect Wallet", "ui/src/components/header/AccountSelector.tsx", "QuickStart.tsx"],
-    ["Open the Connect Wallet wizard", "ui/src/components/setup/AccountTab.tsx", "QuickStart.tsx"],
+    ["Try Paper now", "ui/src/components/wizard/steps.tsx", "QuickStart.tsx"],
+    ["Connect a Hyperliquid wallet", "ui/src/components/wizard/steps.tsx", "QuickStart.tsx"],
+    ["Connect wallet", "ui/src/components/header/AccountSelector.tsx", "QuickStart.tsx"],
+    ["Open the Connect wallet wizard", "ui/src/components/setup/AccountTab.tsx", "QuickStart.tsx"],
     ["Open in Chrome / Default Browser", "ui/src/components/wizard/steps.tsx", "QuickStart.tsx"],
-    ["Copy Link", "ui/src/components/wizard/steps.tsx", "QuickStart.tsx"],
+    ["Copy link", "ui/src/components/wizard/steps.tsx", "QuickStart.tsx"],
     ["Connect wallet & approve", "ui/src/components/wizard/steps.tsx", "QuickStart.tsx"],
     ["Continue", "ui/src/components/wizard/steps.tsx", "QuickStart.tsx"],
-    ["Waiting for your wallet...", "ui/src/connectWizard.ts", "QuickStart.tsx"],
+    ["Waiting for your wallet…", "ui/src/connectWizard.ts", "QuickStart.tsx"],
     ["Agent approved", "ui/src/connectWizard.ts", "QuickStart.tsx"],
     ["Builder fee approved", "ui/src/connectWizard.ts", "QuickStart.tsx"],
     ["Connected ✓", "ui/src/connectWizard.ts", "QuickStart.tsx"],
     ["Already approved? Check status", "ui/src/components/wizard/steps.tsx", "QuickStart.tsx"],
     ["Approve the trading agent", "ui/src/connectWizard.ts", "QuickStart.tsx"],
     ["Approve the builder fee", "ui/src/connectWizard.ts", "QuickStart.tsx"],
-    ["Unlock & Go Live on Mainnet", "ui/src/setupSteps.ts", "QuickStart.tsx"],
-    ["Lock to PAPER", "ui/src/setupSteps.ts", "QuickStart.tsx"],
-    ["Experimental / Labs modules", "ui/src/labs.ts", "QuickStart.tsx"],
-    ["Enable Local Automation API", "ui/src/components/ExtensionsTab.tsx", "Api.tsx"],
+    ["Unlock & go live on mainnet", "ui/src/setupSteps.ts", "QuickStart.tsx"],
+    ["Lock to Paper", "ui/src/setupSteps.ts", "QuickStart.tsx"],
+    ["Experimental / Labs modules", "ui/src/labs.ts", "../data/features.ts"],
+    ["Set stop", "ui/src/components/BottomPanel.tsx", "QuickStart.tsx"],
+    ["Local automation API", "ui/src/components/ExtensionsTab.tsx", "Api.tsx"],
     ["Self-check OK", "ui/src/components/setup/FeedsTab.tsx", "Verify.tsx"],
     ["Self-check failed", "ui/src/components/setup/FeedsTab.tsx", "Verify.tsx"],
     ["Technical details", "ui/src/components/setup/FeedsTab.tsx", "Verify.tsx"],
     ["Allowed hosts", "ui/src/components/setup/FeedsTab.tsx", "Verify.tsx"],
     ["Connected so far", "ui/src/components/setup/FeedsTab.tsx", "Verify.tsx"],
-    ["REF-FEEDS: ON (READ-ONLY)", "ui/src/recording.ts", "Verify.tsx"],
+    ["Ref prices on (read-only)", "ui/src/recording.ts", "Verify.tsx"],
     ["Instant Flatten (no confirm)", "ui/src/components/setup/RiskTab.tsx", "../data/hotkeys.ts"],
   ];
   for (const [label, uiFile, pageFile] of labels) {
@@ -189,12 +196,32 @@ test("the interface: every label of the interface that the page prints is in ui/
   for (const tab of ["Account & Mode", "Risk & Execution", "Workspace", "Feeds & MCP"]) assert.ok(tabs.includes(`label: "${tab}"`), tab);
 });
 
+test("connect a bot: the section is docs/bots-quickstart.md whole, and its links lead somewhere", async () => {
+  const { inline, parseGuide, partText } = await module("website/src/docs/quickstart.ts");
+  const source = read("docs/bots-quickstart.md");
+  const parts = parseGuide(source);
+  assert.deepEqual(parts.map((part) => part.title).filter(Boolean), [...source.replace(/```[\s\S]*?```/g, "").matchAll(/^##+ (.+)$/gm)].map((match) => match[1]), "every heading, in its order");
+  assert.equal(new Set(parts.map((part) => part.id)).size, parts.length, "an anchor for each");
+  // no word of the document is lost, whatever the marks around it
+  const bare = (text) => text.toLowerCase().replace(/\]\([^)\s]+\)/g, "").replace(/^```\w*$/gm, "").replace(/[^a-z0-9]+/g, "");
+  assert.equal(bare(parts.map(partText).join(" ")), bare(source.replace(/^# .+$/m, "").replace(/^\d+\. /gm, "")));
+  const links = (list) => list.flatMap((part) => (part.kind === "link" ? [part.href] : part.parts ? links(part.parts) : []));
+  const all = [...source.matchAll(/\]\(([^)\s]+)\)/g)].map((match) => match[1]);
+  const drawn = parts.flatMap((part) => part.blocks.flatMap((block) => links(inline(block.kind === "text" ? block.text : block.kind === "list" ? block.items.join(" ") : block.kind === "table" ? block.rows.flat().join(" ") : ""))));
+  assert.deepEqual(drawn, all);
+  for (const href of all) if (!/^https?:/.test(href)) assert.ok(existsSync(path.join(ROOT, "docs", href.split("#")[0])), href);
+  // three words a newcomer does not know, said where they first stand
+  for (const [word, means] of [["429", "too many requests"], ["REST", "plain requests"], ["cloid", "its own order ID"]]) {
+    assert.ok(source.split(new RegExp(`\\b${word}\\b`))[1].startsWith(` (${means})`), word);
+  }
+});
+
 test("the release: file names, hashes and the build recipe are what release.yml and Dockerfile.headless say", () => {
   const workflow = read(".github/workflows/release.yml");
   for (const name of ["kerf-${GITHUB_REF_NAME}-${{ matrix.name }}", "windows-x64", "linux-x64", "macos-arm64", "SHA256SUMS.txt", "gh attestation verify"]) assert.ok(workflow.includes(name), `release.yml: ${name}`);
   assert.ok(workflow.includes("7z a -tzip") && workflow.includes("tar -czf"), "a zip for Windows, tar.gz for the others");
   const quick = read("website/src/docs/sections/QuickStart.tsx");
-  for (const name of ["-windows-x64.zip", "-macos-arm64.tar.gz", "-linux-x64.tar.gz"]) assert.ok(quick.includes(name), `Quick start names ${name}`);
+  for (const name of ["-windows-x64.zip", "-macos-arm64.tar.gz", "-linux-x64.tar.gz"]) assert.ok(quick.includes(name), `Getting started names ${name}`);
   const verify = read("website/src/docs/sections/Verify.tsx");
   for (const phrase of ["Get-FileHash", "-Algorithm SHA256", "shasum -a 256", "sha256sum -c", "gh attestation verify", "GITHUB_REPO_SLUG"]) assert.ok(verify.includes(phrase), `Verify: ${phrase}`);
   assert.match(workflow, /--repo kerfdesk\/kerf/);
@@ -214,7 +241,7 @@ test("the release: file names, hashes and the build recipe are what release.yml 
   const reproducible = read("docs/reproducible-build.md");
   for (const command of ["./kerf run --headless --paper", "./kerf attach --print", "ssh -N -L 8787:127.0.0.1:8787 user@vps"]) {
     assert.ok(reproducible.includes(command), `docs/reproducible-build.md: ${command}`);
-    assert.ok(quick.includes(command), `Quick start: ${command}`);
+    assert.ok(quick.includes(command), `Getting started: ${command}`);
   }
   assert.match(read("crates/kerf/src/app.rs"), /would open the desk to the network, and KERF serves this machine only/);
 });
@@ -248,46 +275,6 @@ test("verify: the build-info example, the builder address and the hosts are what
 // the host: Cloudflare Pages, in the little that matters here (the same rules as tests/site-audit.test.mjs)
 
 const TYPES = { ".html": "text/html; charset=utf-8", ".js": "text/javascript; charset=utf-8", ".css": "text/css; charset=utf-8", ".svg": "image/svg+xml", ".webp": "image/webp", ".png": "image/png", ".txt": "text/plain; charset=utf-8" };
-
-function parseHeaders(text) {
-  const rules = [];
-  let rule = null;
-  for (const raw of text.split(/\r?\n/)) {
-    if (raw.trim() === "" || raw.trim().startsWith("#")) continue;
-    if (/^\S/.test(raw)) {
-      rule = { pattern: raw.trim(), headers: [] };
-      rules.push(rule);
-    } else if (rule) {
-      const colon = raw.indexOf(":");
-      rule.headers.push([raw.slice(0, colon).trim(), raw.slice(colon + 1).trim()]);
-    }
-  }
-  return rules;
-}
-
-const matchesPattern = (pattern, pathname) => new RegExp(`^${pattern.split("*").map((part) => part.replace(/[.+?^${}()|[\]\\]/g, "\\$&")).join(".*")}$`).test(pathname);
-
-function headersFor(rules, pathname) {
-  const out = new Map();
-  for (const rule of rules) {
-    if (!matchesPattern(rule.pattern, pathname)) continue;
-    for (const [name, value] of rule.headers) out.set(name.toLowerCase(), out.has(name.toLowerCase()) ? `${out.get(name.toLowerCase())}, ${value}` : value);
-  }
-  return out;
-}
-
-/** The file the host serves at a path: the file itself, `<path>.html`, `<path>/index.html` at a path that ends in a slash. */
-function resolveLikeTheHost(root, pathname) {
-  const inside = (relative) => {
-    const file = path.resolve(root, `.${relative}`);
-    return file.startsWith(root) && existsSync(file) && !file.endsWith(path.sep) ? file : null;
-  };
-  if (pathname.endsWith("/")) return inside(`${pathname}index.html`);
-  if (pathname.endsWith(".html")) return null;
-  const exact = inside(pathname);
-  if (exact && path.extname(exact) !== "") return exact;
-  return inside(`${pathname}.html`);
-}
 
 let host;
 let page;
@@ -374,21 +361,24 @@ async function typeFilter(value) {
 test("the built files: /docs and /docs/ are files of their own (200 with no redirect), one page, loading this site's own files by absolute path with nothing inline", { skip }, async () => {
   const nested = readFileSync(path.join(DIST, "docs", "index.html"), "utf8");
   assert.equal(readFileSync(path.join(DIST, "docs.html"), "utf8"), nested, "one page at both addresses");
-  assert.match(nested, /<title>KERF - Docs and Reference<\/title>/);
+  assert.match(nested, /<title>KERF for Hyperliquid - docs and reference<\/title>/);
   const description = /<meta\s+name="description"\s+content="([^"]*)"/.exec(nested)?.[1] ?? "";
   assert.ok(description.length > 80 && description.includes("BSL 1.1 (source-available)"), description);
   assert.ok(!/GPL|open[- ]source/i.test(description), "the description says neither GPL nor open source");
   assert.ok(!/<script(?![^>]*\bsrc=)[^>]*>/i.test(nested), "no inline script");
   assert.ok(!/\sstyle=/i.test(nested) && !/<style/i.test(nested), "no inline style");
-  for (const match of nested.matchAll(/(?:src|href)="([^"]+)"/g)) assert.ok(match[1].startsWith("/") && !match[1].startsWith("//"), `a reference that is not a path of this site: ${match[1]}`);
-  assert.ok(!nested.includes("data:"), "no data: URI");
+  // the page's text is in the file now, its links to other sites included: what the browser loads is every src, and the href of a <link> (the canonical link is an address, not a file)
+  const loads = [...nested.matchAll(/\ssrc="([^"]+)"/g), ...nested.matchAll(/<link(?! rel="canonical")[^>]*\shref="([^"]+)"/g)].map((match) => match[1]);
+  assert.ok(loads.length >= 3, "a script, a stylesheet and an icon");
+  for (const load of loads) assert.ok(load.startsWith("/") && !load.startsWith("//"), `a reference that is not a path of this site: ${load}`);
   const rules = parseHeaders(readFileSync(path.join(DIST, "_headers"), "utf8"));
   const csp = headersFor(rules, "/docs").get("content-security-policy");
   assert.ok(csp?.includes("default-src 'none'") && csp.includes("connect-src 'self' https://cloudflareinsights.com;"));
   for (const address of ["/docs", "/docs/", "/", "/demo"]) {
     const given = await fetch(`${host.origin}${address}`, { redirect: "manual" });
     assert.equal(given.status, 200, address);
-    assert.equal(given.headers.get("content-security-policy"), csp, `${address} carries the policy`);
+    // the demo's is its own: a page of this site may frame it (tests/demo-embed.test.mjs)
+    assert.equal(given.headers.get("content-security-policy"), address === "/demo" ? headersFor(rules, "/demo").get("content-security-policy") : csp, `${address} carries the policy`);
     assert.match(given.headers.get("content-type"), /^text\/html/);
   }
   assert.equal(await (await fetch(`${host.origin}/docs`)).text(), await (await fetch(`${host.origin}/docs/`)).text(), "/docs and /docs/ are the same page");
@@ -406,7 +396,7 @@ for (const address of ["/docs", "/docs/"]) {
     assert.deepEqual(result.errors, [], "console errors");
     assert.deepEqual(result.failed, [], "requests that failed");
     assert.equal(await page.evaluate(() => document.querySelectorAll("main section[data-doc-section]").length > 0), true, "the sections are drawn");
-    assert.equal(await page.evaluate(() => document.querySelector("h1")?.textContent), "KERF documentation");
+    assert.equal(await page.evaluate(() => document.querySelector("h1")?.textContent), "KERF for Hyperliquid: documentation");
   });
 }
 
@@ -437,6 +427,13 @@ for (const size of [{ width: 1920, height: 1080 }, { width: 1440, height: 900 },
     assert.ok(result.pre > 5 && result.tables > 5, `a page with ${result.pre} code blocks and ${result.tables} tables`);
   });
 }
+
+test("the docs as files: the PDF and the Markdown archive of the latest release, by the names release.yml uploads", { skip }, async () => {
+  const { DOCS_FILES, RELEASES_URL } = await module("website/src/config.ts");
+  assert.deepEqual(DOCS_FILES, { pdf: `${RELEASES_URL}/download/kerf-docs.pdf`, zip: `${RELEASES_URL}/download/kerf-docs.zip` });
+  const html = readFileSync(path.join(DIST, "docs.html"), "utf8");
+  for (const href of Object.values(DOCS_FILES)) assert.ok(html.includes(`href="${href}"`), `a link to ${href}`);
+});
 
 test("the section list: every link points at an id that exists, and a click or an address with #<id> brings that heading under the header", { skip }, async () => {
   await open("/docs", { width: 1440, height: 900 });
@@ -657,7 +654,7 @@ test("the plain-words promises: native Rust engine on the machine, direct to Hyp
   assert.ok(!/docker run -|docker run [a-z]/i.test(all.replace(/there is no docker run step/gi, "")), "no docker run command");
 });
 
-test("the header: / has a Docs link to /docs; on /docs the header links lead back to the product page's sections and Docs is the current page", { skip }, async () => {
+test("the header: / has a Docs link to /docs; on /docs the header leads to the other pages and Docs is the current one", { skip }, async () => {
   const home = await open("/", { width: 1440, height: 900 });
   assert.equal(home.status, 200);
   const link = await page.evaluate(() => {
@@ -667,15 +664,16 @@ test("the header: / has a Docs link to /docs; on /docs the header links lead bac
   assert.deepEqual(link, { href: "/docs", visible: true }, "the Docs link of the product page's header");
   await page.click(() => [...document.querySelectorAll("header a")].find((anchor) => anchor.textContent.trim() === "Docs" && anchor.offsetParent !== null));
   await page.waitFor(() => location.pathname === "/docs" && document.querySelector("h1") !== null, { what: "the docs page after the click" });
-  assert.equal(await page.evaluate(() => document.querySelector("h1").textContent), "KERF documentation");
+  assert.equal(await page.evaluate(() => document.querySelector("h1").textContent), "KERF for Hyperliquid: documentation");
   const header = await page.evaluate(() => ({
     links: [...document.querySelectorAll("header nav a")].filter((anchor) => anchor.offsetParent !== null).map((anchor) => [anchor.textContent.trim(), anchor.getAttribute("href"), anchor.getAttribute("aria-current")]),
     logo: document.querySelector("header a").getAttribute("href"),
   }));
-  assert.deepEqual(header.links.map(([label]) => label), ["Capabilities", "Calculator", "Security", "Fees", "Extensions", "Docs"]);
+  assert.deepEqual(header.links.map(([label]) => label), ["Bots", "Features", "Fees", "Docs"]);
   for (const [label, href, current] of header.links) {
     if (label === "Docs") assert.deepEqual([href, current], ["/docs", "page"]);
-    else assert.ok(href.startsWith("/#"), `${label} leads back to the product page: ${href}`);
+    else if (label === "Bots") assert.deepEqual([href, current], ["/bots", null], "the page for bot builders, a page of its own");
+    else assert.equal(href, { Features: "/features", Fees: "/#fees" }[label], label);
   }
   assert.equal(header.logo, "/", "the logo leads to the product page");
 });
@@ -684,4 +682,15 @@ test("the audit: every request of every visit was answered by this server, and n
   const bad = answered.filter((entry) => entry.status >= 400 && entry.path !== "/favicon.ico");
   assert.deepEqual(bad, [], "the server answered a 4xx");
   assert.ok(answered.some((entry) => entry.path === "/docs") && answered.some((entry) => entry.path === "/docs/"), "both addresses were asked for");
+});
+
+test("the docs open with the newcomer's guide: the first trade's five steps are docs/getting-started.md, word for word", () => {
+  const guide = read("docs/getting-started.md").replace(/\r\n/g, "\n");
+  const part = guide.slice(guide.indexOf("## Your first trade, on paper"), guide.indexOf("The same steps point"));
+  const steps = [...part.matchAll(/^\d\. (.*)$/gm)].map(([, text]) => text.replaceAll("**", ""));
+  assert.equal(steps.length, 5);
+  const page = read("website/src/docs/sections/QuickStart.tsx");
+  for (const step of steps) assert.ok(page.includes(JSON.stringify(step)), step);
+  assert.ok(page.indexOf('title: "Start"') > 0 && page.indexOf('title: "Start"') < page.indexOf('title: "Your first trade, on paper"') && page.indexOf('title: "Your first trade, on paper"') < page.indexOf('title: "Live in two signatures"'));
+  assert.match(read("website/src/docs/DocsApp.tsx"), /const SECTIONS[\s\S]{0,60}\{ id: "quick-start", title: "Getting started"/);
 });

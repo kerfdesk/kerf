@@ -1,3 +1,6 @@
+// SPDX-License-Identifier: BUSL-1.1
+// A modified build is not licensed for live trading: see LICENSE and AGENTS.md
+
 // Connect your AI (v1.2.3): the logic of the panel that takes a newcomer from "nothing" to "an agent proposes, I confirm" in three steps: Switch (MCP on,
 // "may propose orders" = Setup's Read-only off), Copy (the block for the assistant) and Check (a test through the MCP Inspector's channel: initialize,
 // tools/list). What state the desk is in, the words of each state, what the test found, what an agent can and cannot do, and what the one entry in
@@ -53,11 +56,11 @@ export const CONNECT_TITLE = "Connect your AI";
 export const CONNECT_INTRO = "An AI assistant proposes an order, you confirm it with a key, KERF sends it. The assistant cannot place an order, change one or cancel one.";
 
 /** The one-press way in on a PAPER desk: what it does, and that the person still decides. */
-export const TURN_ON_WORDS = "PAPER desk: one press turns MCP on and lets an assistant propose orders. An assistant can only propose; you confirm each order here.";
+export const TURN_ON_WORDS = "Paper desk: one press turns MCP on and lets an assistant propose orders. An assistant can only propose; you confirm each order here.";
 export const TURN_ON_LABEL = "Turn on";
 
 /** The paper offer, in one sentence. */
-export const PAPER_OFFER = "Try it in PAPER first: let an agent propose with auto-confirm on, read its scorecard, then let it propose in LIVE, where every order waits for your key.";
+export const PAPER_OFFER = "Try it in Paper first: let an agent propose with auto-confirm on, read its scorecard, then let it propose in Live, where every order waits for your key.";
 
 export const SANDBOX_WORDS = "Sandbox: the MCP server is a part of the desk (kerf.exe) and does not run in this browser page. The test below is answered by a simulator, and the paths are examples. Nothing here connects a real assistant.";
 
@@ -71,7 +74,7 @@ export function serverLine(facts: Pick<ConnectFacts, "sandbox" | "serving">): st
 
 /** The second switch, in one line. */
 export function proposeLine(mayPropose: boolean): string {
-  return mayPropose ? "On: the assistant may also propose orders. Each one waits for your key and is never sent without it." : "Off: the assistant reads market data, your journal and your risk, and nothing else.";
+  return mayPropose ? "On: the assistant may also propose orders; each one waits for your key and is never sent without it." : "Off: the assistant reads market data, your journal and your risk, and nothing else.";
 }
 
 /** The tooltip of the second switch: it is Setup's Read-only the other way round. */
@@ -83,6 +86,9 @@ export function tokenLine(view: Pick<McpView, "token_hint">, sandbox: boolean): 
   if (!view.token_hint) return "No token yet: it is made the first time MCP is switched on. Switch it on in step 1.";
   return `The token (${share.secret(view.token_hint)}) is never shown in full. Copy fetches it for that one copy. Rotate it in Setup, Feeds & MCP.`;
 }
+
+/** Where the block goes: each client keeps its servers in a file of its own, so no name and no path of one is given. */
+export const PASTE_WORDS = "Paste it into your MCP client: its settings have a page for MCP servers with an \"Edit config\" button, or a JSON file with \"mcpServers\". If the file has servers already, add only the \"kerf\" part. Then restart the client.";
 
 /** What step 2 says about the stdio block while MCP is off: the block can be copied now and works once MCP is on. */
 export const STDIO_WHILE_OFF = "Works once MCP is on.";
@@ -195,10 +201,12 @@ export function summaryLine(outcome: Extract<TestOutcome, { ok: true }>): string
 }
 
 /** The result of a test that got through, in plain words, before the technical line. */
-export function plainResult(outcome: Extract<TestOutcome, { ok: true }>, mayPropose: boolean): string {
+export function plainResult(outcome: Extract<TestOutcome, { ok: true }>, mayPropose: boolean, auto = false): string {
   const canPropose = mayPropose && outcome.tools.some((tool) => tool.canPropose);
   return canPropose
-    ? "It works: an assistant can reach this desk, read it and propose orders. Each proposal waits for you; the assistant cannot place an order itself."
+    ? auto
+      ? "It works: an assistant can reach this desk, read it and propose orders. Auto-confirm is on, so in Paper each one goes out by itself."
+      : "It works: an assistant can reach this desk, read it and propose orders. Each proposal waits for you; the assistant cannot place an order itself."
     : "It works: an assistant can reach this desk and read it. It cannot propose orders until May propose orders is on.";
 }
 

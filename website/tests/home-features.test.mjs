@@ -1,7 +1,7 @@
 // The product page's six main functions (src/features.ts, src/components/Features.tsx) and the plain words of the page around them.
 //
 // What it checks: the six cards and their folds (by click and by keyboard), the layout at 1920x1080, 1440x900 and 390x844 (no horizontal
-// scroll, code blocks inside the screen or scrolling in their own box, the first card on the first screen, text of 14 px and up on a phone), the
+// scroll, code blocks inside the screen or scrolling in their own box, the frame of the desk on the first screen, text of 14 px and up on a phone), the
 // links into /docs, the Copy buttons, the words of the page (BSL 1.1, no GPL, no "open source", none of the banned words, no long dash), every
 // flag against the Rust sources, the MCP block as JSON, every label against the interface's own sources, and a clean network log.
 //
@@ -40,6 +40,7 @@ function everywhereHeaders(text) {
   assert.ok(block, "dist/_headers has a /* block");
   const out = {};
   for (const line of block.split(/\r?\n/).slice(1)) {
+    if (line.trim().startsWith("#")) continue;
     const colon = line.indexOf(":");
     if (colon > 0) out[line.slice(0, colon).trim()] = line.slice(colon + 1).trim();
   }
@@ -109,12 +110,12 @@ after(async () => {
   await host?.close();
 });
 
-/** Opens the product page at a size, as a phone when asked, and lets it settle. */
+/** Opens /features (until 1.3.0 all of it was the first page) at a size, as a phone when asked, and lets it settle. */
 async function visit(width, height, mobile = false) {
   await page.viewport(width, height, { mobile });
   page.requests.length = 0;
   page.errors.length = 0;
-  await page.goto(`${host.origin}/`);
+  await page.goto(`${host.origin}/features.html`);
   await page.waitFor(() => document.readyState === "complete" && document.querySelectorAll("[data-feature]").length === 6, { what: "the six cards" });
   await page.evaluate(() => {
     document.documentElement.style.scrollBehavior = "auto";
@@ -127,7 +128,7 @@ const folds = (open) => page.evaluate((state) => document.querySelectorAll("deta
 // ---------------------------------------------------------------------------------------------
 // the cards
 
-const ORDER = ["smart-maker", "anti-snipe-shield", "post-trade-tca", "vps", "mcp", "safety"];
+const ORDER = ["bots", "smart-maker", "anti-snipe-shield", "post-trade-tca", "mcp", "safety"];
 
 test("the data: six functions in the order of the brief, each with a problem, facts and steps", () => {
   assert.deepEqual(
@@ -138,25 +139,30 @@ test("the data: six functions in the order of the brief, each with a problem, fa
     assert.ok(f.problem.length > 40 && f.problem.length < 420, `${f.id}: the problem is one or two sentences`);
     assert.ok(f.does.length >= 2 && f.does.length <= 4, `${f.id}: two to four facts`);
     assert.ok(f.enable.steps.length >= 4 && f.enable.steps.length <= 6, `${f.id}: four to six steps`);
-    assert.equal(f.enable.label, f.id === "vps" || f.id === "mcp" ? "How to connect" : "How to enable", `${f.id}: the label of the fold`);
-    assert.match(f.docs.href, /^\/docs#[a-z0-9-]+$/, `${f.id}: the docs link`);
+    assert.equal(f.enable.label, f.id === "bots" || f.id === "mcp" ? "How to connect" : "How to enable", `${f.id}: the label of the fold`);
+    assert.match(f.docs.href, f.id === "bots" ? /^\/bots$/ : /^\/docs#[a-z0-9-]+$/, `${f.id}: the docs link`);
   }
   // the names the product uses, in the titles
   const title = (id) => FEATURES.find((f) => f.id === id).title;
   for (const name of ["Smart Maker", "Chase Exit", "Chase + IOC"]) assert.ok(title("smart-maker").includes(name), name);
   assert.ok(title("anti-snipe-shield").includes("Anti-Snipe Shield"));
   assert.ok(title("post-trade-tca").includes("Post-Trade TCA") && title("post-trade-tca").includes("L2 Replay"));
-  assert.ok(title("vps").includes("--headless") && title("vps").includes("Docker"));
+  assert.ok(title("bots").includes("bots"));
+  // the first screen promises bots: the first card is about them, from paper to live, with the one button
+  const bots = JSON.stringify(FEATURES[0]);
+  for (const word of ["changes the address", "`Paper`", "`Replay`", "`Chaos`", "`Live`", "or not to set", "`Stop all`"]) assert.ok(bots.includes(word), `the bots card says ${word}`);
   assert.ok(title("mcp").includes("MCP"));
   for (const name of ["Safety", "Hyperliquid"]) assert.ok(title("safety").includes(name), name);
   // the numbers of the fee line are the page's own (config.ts), not typed twice
-  const first = FEATURES[0].problem;
+  const maker = FEATURES.find((f) => f.id === "smart-maker");
+  const first = maker.problem;
   const standard = FEES.markets.standard;
-  for (const number of [standard.takerBps, standard.makerBps, standard.kerfBuilderBps, standard.makerBps + standard.kerfBuilderBps]) assert.ok(first.includes(`${number.toFixed(1)} bps`) || first.includes(`${number.toFixed(1)} against`) || first.includes(`${number.toFixed(1)}.`), `the fee line says ${number}`);
-  assert.ok(JSON.stringify(FEATURES[0].enable.steps).includes(FEES.builderCapPct), "the cap of the builder fee");
+  for (const number of [standard.takerBps, standard.makerBps]) assert.ok(first.includes(`${number.toFixed(1)} bps`) || first.includes(`${number.toFixed(1)} against`) || first.includes(`${number.toFixed(1)}.`), `the fee line says ${number}`);
+  assert.match(first, /KERF adds no fee to a Smart Maker you start/);
+  assert.ok(JSON.stringify(maker.enable.steps).includes(FEES.builderCapPct), "the cap of the builder fee");
 });
 
-test("/: six cards in order, each with The problem, What it does and a fold that opens and closes by click and by keyboard", { skip, timeout: 120_000 }, async () => {
+test("/features: six cards in order, each with The problem, What it does and a fold that opens and closes by click and by keyboard", { skip, timeout: 120_000 }, async () => {
   await visit(1920, 1080);
   const cards = await page.evaluate(() =>
     [...document.querySelectorAll("[data-feature]")].map((card) => ({
@@ -206,7 +212,7 @@ test("/: six cards in order, each with The problem, What it does and a fold that
     await page.cdp("Input.dispatchKeyEvent", { type: "keyUp", key, code, windowsVirtualKeyCode });
     await sleep(150);
   };
-  for (const id of ["smart-maker", "vps"]) {
+  for (const id of ["bots", "smart-maker"]) {
     assert.ok(await page.evaluate((card) => (document.querySelector(`[data-feature="${card}"] [data-feature-enable] > summary`).focus(), document.activeElement.tagName === "SUMMARY"), id), `${id}: the summary can take the focus`);
     await press("Enter", "Enter", 13, "\r");
     assert.equal(await isOpen(id), true, `${id}: Enter opens the fold`);
@@ -227,7 +233,7 @@ for (const [width, height, mobile] of [
   [1440, 900, false],
   [390, 844, true],
 ]) {
-  test(`/ at ${width}x${height}: no horizontal scroll, code blocks inside the screen or scrolling in their own box, the first card on the first screen`, { skip, timeout: 120_000 }, async () => {
+  test(`/features at ${width}x${height}: no horizontal scroll, code blocks inside the screen or scrolling in their own box`, { skip, timeout: 120_000 }, async () => {
     await visit(width, height, mobile);
     const measure = () =>
       page.evaluate(() => {
@@ -245,8 +251,6 @@ for (const [width, height, mobile] of [
       });
     const closed = await measure();
     assert.ok(closed.wide <= 0, `the page scrolls sideways by ${closed.wide}px with every fold closed`);
-    const first = await page.evaluate(() => document.querySelector("[data-feature]").getBoundingClientRect().top);
-    assert.ok(first > 0 && first < height, `the first card starts at ${Math.round(first)}px, the screen is ${height}px tall`);
     await folds(true);
     await sleep(250);
     const open = await measure();
@@ -262,7 +266,7 @@ for (const [width, height, mobile] of [
   });
 }
 
-test("/ at 768x1024: two columns, no horizontal scroll", { skip, timeout: 120_000 }, async () => {
+test("/features at 768x1024: two columns, no horizontal scroll", { skip, timeout: 120_000 }, async () => {
   await visit(768, 1024);
   assert.ok((await page.evaluate(() => document.documentElement.scrollWidth - document.documentElement.clientWidth)) <= 0, "no horizontal scroll");
   await folds(true);
@@ -271,14 +275,14 @@ test("/ at 768x1024: two columns, no horizontal scroll", { skip, timeout: 120_00
   assert.equal(await page.evaluate(() => new Set([...document.querySelectorAll("[data-feature]")].map((card) => Math.round(card.getBoundingClientRect().left))).size), 2);
 });
 
-test("/ on a phone: the text of the first screen, the six cards and the list is 14 px and up", { skip, timeout: 120_000 }, async () => {
+test("/features on a phone: the text of the first screen, the six cards and the list is 14 px and up", { skip, timeout: 120_000 }, async () => {
   await visit(390, 844, true);
   await folds(true);
   await sleep(200);
   // section labels and chips are small caps by design; everything that is read as a sentence, a step, a button or a code block is not
   const small = await page.evaluate(() => {
     const out = [];
-    for (const scope of ["#top", "#features", "[data-cap-group]", "#quick-start", "footer"]) {
+    for (const scope of ["#top", "#who-for", "#is-not", "#features", "[data-cap-group]", "#quick-start", "footer"]) {
       for (const root of document.querySelectorAll(scope)) {
         const walker = document.createTreeWalker(root, NodeFilter.SHOW_TEXT);
         for (let node = walker.nextNode(); node; node = walker.nextNode()) {
@@ -299,7 +303,7 @@ test("/ on a phone: the text of the first screen, the six cards and the list is 
 // ---------------------------------------------------------------------------------------------
 // the links, the Copy buttons, the words
 
-test("every `Details in the docs` link points into /docs, at the anchors of the brief", { skip, timeout: 120_000 }, async () => {
+test("every `Details in the docs` link points into /docs, at the anchors of the brief, and the bots card to /bots", { skip, timeout: 120_000 }, async () => {
   await visit(1920, 1080);
   const links = await page.evaluate(() =>
     [...document.querySelectorAll("[data-feature]")].map((card) => ({
@@ -307,10 +311,10 @@ test("every `Details in the docs` link points into /docs, at the anchors of the 
       links: [...card.querySelectorAll("[data-feature-docs] a")].map((a) => ({ text: a.textContent.replace(/\s+/g, " ").trim(), href: a.getAttribute("href") })),
     })),
   );
-  const allowed = new Set(["smart-maker", "chase-exit", "chase-ioc", "anti-snipe-shield", "post-trade-tca", "l2-replay", "flatten-all", "live-rr-box", "be"].map((id) => `/docs#feature-${id}`).concat(["/docs#quick-start", "/docs#mcp"]));
-  const primary = { "smart-maker": "/docs#feature-smart-maker", "anti-snipe-shield": "/docs#feature-anti-snipe-shield", "post-trade-tca": "/docs#feature-post-trade-tca", vps: "/docs#quick-start", mcp: "/docs#mcp", safety: "/docs#feature-flatten-all" };
+  const allowed = new Set(["smart-maker", "chase-exit", "chase-ioc", "anti-snipe-shield", "post-trade-tca", "l2-replay", "flatten-all", "live-rr-box", "be"].map((id) => `/docs#feature-${id}`).concat(["/bots", "/docs#mcp"]));
+  const primary = { "smart-maker": "/docs#feature-smart-maker", "anti-snipe-shield": "/docs#feature-anti-snipe-shield", "post-trade-tca": "/docs#feature-post-trade-tca", bots: "/bots", mcp: "/docs#mcp", safety: "/docs#feature-flatten-all" };
   for (const card of links) {
-    assert.match(card.links[0].text, /^Details in the docs/, `${card.id}: the first link`);
+    assert.match(card.links[0].text, card.id === "bots" ? /^The page for bot builders/ : /^Details in the docs/, `${card.id}: the first link`);
     assert.equal(card.links[0].href, primary[card.id], `${card.id}: where it goes`);
     for (const link of card.links) assert.ok(allowed.has(link.href), `${card.id}: ${link.href} is one of the anchors of the brief`);
   }
@@ -354,27 +358,23 @@ test("the words of the page: BSL 1.1, the version, no GPL, no open source, none 
   assert.ok(text.includes("source-available"), "and source-available");
   assert.ok(text.includes(VERSION), `it prints ${VERSION}`);
   assert.ok(!/GPL/i.test(text), "no GPL");
-  assert.ok(!/open[- ]source/i.test(text), "no open source, in any case");
+  assert.ok(!/open[- ]source/i.test(text.replaceAll("under BSL 1.1, not open source.", "")), "open source is named once, to say that KERF is not");
   assert.ok(!/—/.test(text), "no long dash");
   assert.ok(!/ – /.test(text), "no spaced en dash");
   const banned = [/\bdelve/i, /seamless/i, /\bempower/i, /supercharge/i, /\belevate/i, /cutting-edge/i, /next-generation/i, /institutional-grade/i, /game-changer/i, /revolutioni[sz]e/i, /\brobust/i, /comprehensive/i, /effortless/i, /not just .{1,60}it'?s/i, /whether you'?re/i, /\bleverag(e|es|ing) (the|our|your|this)\b/i, /\bunlock(s|ing)? (the|your|new|more|full|hidden|real|true)\b/i];
   for (const pattern of banned) assert.ok(!pattern.test(text), `a banned phrase: ${pattern}`);
   // the headings of the sections say what the section holds
   const headings = await page.evaluate(() => [...document.querySelectorAll("main h2")].map((h) => h.textContent.trim()));
-  assert.deepEqual(headings, ["Six main functions", "The desk, as it runs", "What the desk does", "Savings calculator", "Security model", "Fees, and the local API", "Quick start"]);
+  assert.deepEqual(headings, ["KERF adds $0 to almost everything", "Who it is for", "Six main functions", "The desk, as it runs", "What the desk does", "Savings calculator", "Security model", "Fees, and the local API", "What KERF is not", "KERF for Hyperliquid in short", "Quick start"]);
   assert.ok(!/Core Execution Alpha|Zero-Trust|Strict 2-Host|Transparent Economics|60-Second|100% Open/i.test(text), "no heading of the old page is left");
-  // the hero: one sentence for what KERF is, the three buttons
-  const buttons = await page.evaluate(() => [...document.querySelectorAll("#top a.btn")].map((a) => a.textContent.replace(/\s+/g, " ").trim()));
-  assert.equal(buttons.length, 3);
-  assert.equal(buttons[0], "Download Latest Release");
-  assert.ok(buttons[1].startsWith("Try Interactive Demo"), buttons[1]);
-  assert.equal(buttons[2], "Read the source (BSL 1.1)");
+  // the list at the top leads to every part of the page
+  const parts = await page.evaluate(() => [...document.querySelectorAll('[aria-label="On this page"] a')].map((a) => Boolean(document.querySelector(a.getAttribute("href")))));
+  assert.deepEqual(parts, Array(11).fill(true));
   // the title and the description, in the page's own head
   const head = await page.evaluate(() => ({ title: document.title, description: document.querySelector('meta[name="description"]').content, og: document.querySelector('meta[property="og:description"]').content }));
   for (const words of [head.title, head.description, head.og]) {
     assert.ok(!/GPL|open[- ]source/i.test(words), `the head says no GPL and no open source: ${words}`);
   }
-  assert.ok(head.description.includes("BSL 1.1"));
 });
 
 test("the Docker commands are the one that exists: a build, never a run or a compose file", { skip, timeout: 120_000 }, async () => {
@@ -385,7 +385,7 @@ test("the Docker commands are the one that exists: a build, never a run or a com
   assert.ok(!/docker-compose|compose\.ya?ml|ENTRYPOINT|EXPOSE/.test(text));
   const dockerfile = readFileSync(path.join(REPO, "Dockerfile.headless"), "utf8");
   assert.ok(!/^\s*(ENTRYPOINT|CMD|EXPOSE)\b/m.test(dockerfile), "Dockerfile.headless is a build recipe: no ENTRYPOINT, CMD or EXPOSE");
-  assert.ok(FEATURES.some((f) => f.enable.steps.some((s) => s.code?.text === "docker build -f Dockerfile.headless -o out .")), "the build command is the documented one");
+  assert.ok(text.includes("docker build -f Dockerfile.headless -o out ."), "the build command is the documented one");
 });
 
 test("the network log: no console error, no policy violation, no 404, no request to another host, with every fold open and every Copy pressed", { skip, timeout: 180_000 }, async () => {
@@ -421,11 +421,13 @@ test("every flag printed in a card is a flag of crates/kerf/src/app.rs or l2cli.
   const l2 = readFileSync(path.join(REPO, "crates/kerf/src/l2cli.rs"), "utf8");
   const known = new Set([...flagsOf(app), ...flagsOf(l2)]);
   assert.ok(known.has("--headless") && known.has("--latency-ms") && known.has("--coin"), "the extraction found the flags of the files");
-  const printed = new Set([...dataText().matchAll(/(?<![\w-])--[a-z][a-z0-9-]*/g)].map((m) => m[0]));
-  for (const flag of ["--headless", "--paper", "--live", "--api", "--mcp", "--config", "--mcp-server", "--mcp-allow-backtest", "--allow-reference-feeds", "--print", "--coin", "--minutes", "--latency-ms", "--size-usd"]) assert.ok(printed.has(flag), `the cards print ${flag}`);
+  // the cards, and the rows of "What the desk does" under them
+  const all = `${dataText()}\n${read("src/components/Capabilities.tsx")}`;
+  const printed = new Set([...all.matchAll(/(?<![\w-])--[a-z][a-z0-9-]*/g)].map((m) => m[0]));
+  for (const flag of ["--headless", "--paper", "--api", "--mcp", "--config", "--mcp-server", "--mcp-allow-backtest", "--allow-reference-feeds", "--coin", "--minutes", "--latency-ms", "--size-usd"]) assert.ok(printed.has(flag), `the cards print ${flag}`);
   for (const flag of printed) assert.ok(known.has(flag), `${flag} is a flag of app.rs or l2cli.rs`);
   // `kerf <command>` is a variant of the Command enum
-  const commands = new Set([...dataText().matchAll(/\bkerf\s+([a-z]+)\b/g)].map((m) => m[1]));
+  const commands = new Set([...all.matchAll(/\bkerf\s+([a-z]+)\b/g)].map((m) => m[1]));
   for (const command of ["run", "attach", "record", "replay"]) assert.ok(commands.has(command), `the cards print kerf ${command}`);
   for (const command of commands) assert.match(app, new RegExp(`\\n    ${command[0].toUpperCase()}${command.slice(1)}\\b\\s*[({,]`), `kerf ${command} is a command`);
   // the ports and the addresses: the desk's own default, loopback only
@@ -442,7 +444,8 @@ test("the MCP block parses as JSON, and is the block Setup's Copy button writes"
   assert.equal(MCP_CLIENT_BLOCK, JSON.stringify(parsed, null, 2), "pretty-printed the way Setup's configText prints it");
   const mcp = readFileSync(path.join(REPO, "crates/kerf/src/mcp.rs"), "utf8");
   assert.match(mcp, /"client_config": \{ "mcpServers": \{ "kerf": \{ "command": command, "args": args \} \} \}/, "the core writes this shape");
-  assert.match(mcp, /let args = vec!\["--mcp"\.to_string\(\), "--config"\.to_string\(\), config_path\];/, "with these arguments");
+  assert.match(mcp, /let mut args = vec!\["--mcp"\.to_string\(\), "--config"\.to_string\(\), config_path\];/, "with these arguments");
+  assert.match(mcp, /if !written\.unwrap_or\(true\) \{\s+args\.extend\(\["--bind"/, "and an address only for a desk that is not where its config says");
   const stdio = readFileSync(path.join(REPO, "ui/src/mcp.ts"), "utf8");
   assert.match(stdio, /JSON\.stringify\(view\.client_config, null, 2\)/, "and the page copies it as it is");
   const card = FEATURES.find((f) => f.id === "mcp");
@@ -463,7 +466,7 @@ test("every label in `backquotes` in a card is a label, a command or a name that
   walk(path.join(REPO, "crates"), (name) => name.endsWith(".rs"));
   // the README is a short page now: the words of the desk's features are in the documents of docs/ (all of them are read)
   for (const extra of ["README.md", "Dockerfile.headless", ".github/workflows/release.yml", ...readdirSync(path.join(REPO, "docs")).filter((name) => name.endsWith(".md")).map((name) => `docs/${name}`)]) files.push(path.join(REPO, extra));
-  // the page's own words in the sources differ in small ways: &amp; for &, case set by CSS (ORDER ENTRY), spaces
+  // the page's own words in the sources differ in small ways: &amp; for &, case set by CSS, spaces
   const norm = (text) => text.replace(/&amp;/g, "&").replace(/ /g, " ").replace(/\s+/g, " ").toLowerCase();
   const corpus = norm(files.map((file) => readFileSync(file, "utf8")).join("\n"));
   const labels = new Set();
@@ -472,8 +475,6 @@ test("every label in `backquotes` in a card is a label, a command or a name that
   const missing = [];
   for (const label of labels) {
     if (/^\d+%$/.test(label)) continue; // the share buttons are drawn from a list of fractions
-    // the folded row of Advanced execution is made as `Anti-Snipe ${shield ? "on" : "off"}` (components/ticket/rules.ts advancedSummary)
-    if (/^Anti-Snipe (on|off)$/.test(label) && corpus.includes(norm('Anti-Snipe ${input.shield ? "on" : "off"}'))) continue;
     if (!corpus.includes(norm(label))) missing.push(label);
   }
   assert.deepEqual(missing, [], "labels that no source of the release has");
@@ -516,4 +517,19 @@ test("the list of the rest: grouped rows that open by keyboard, 16 cards in four
   await sleep(200);
   assert.equal(await page.evaluate(() => document.querySelector("[data-cap-row]").open), true);
   assert.ok((await page.evaluate(() => document.querySelector("[data-cap-row] ul").getBoundingClientRect().height)) > 0, "the facts show");
+});
+
+test("on paper: every heading of the page is printed, and what only a screen can press is not", { skip, timeout: 60_000 }, async () => {
+  await visit(1440, 900);
+  const heads = () => page.evaluate(() => [...document.querySelectorAll("main h1, main h2, main h3")].filter((el) => el.getClientRects().length > 0).map((el) => el.textContent.trim()));
+  const screen = await heads();
+  await page.cdp("Emulation.setEmulatedMedia", { media: "print" });
+  try {
+    const paper = await heads();
+    assert.ok(screen.length > 12, `${screen.length} headings`);
+    assert.deepEqual(screen.filter((name) => !paper.includes(name)), [], "a heading is lost on paper");
+    assert.equal(await page.evaluate(() => [...document.querySelectorAll("body > div > header, nav, footer, button")].filter((el) => el.getClientRects().length > 0).length), 0);
+  } finally {
+    await page.cdp("Emulation.setEmulatedMedia", { media: "" });
+  }
 });

@@ -261,8 +261,9 @@ def main():
     parser.add_argument("--side", required=True, choices=["buy", "sell"], help="buy or sell")
     parser.add_argument("--usd", required=True, type=float, help="total size in USD (at least 10, at most KERF's Max Order USD)")
     parser.add_argument("--minutes", required=True, type=float, help="duration in minutes, 1 to 1440")
-    parser.add_argument("--mode", choices=["strict_passive", "catch_up"], default="strict_passive",
-                        help="strict_passive: post-only orders only (default); catch_up: 80%% into each slice window, "
+    parser.add_argument("--mode", choices=["carry", "strict_passive", "catch_up"], default="carry",
+                        help="carry: what a slice leaves goes into the next, the rest is taken at the end (default); "
+                             "strict_passive: post-only orders only; catch_up: 80%% into each slice window, "
                              "take what the schedule is behind by with IOC orders")
     parser.add_argument("--price-guard", type=float, default=None, metavar="PRICE",
                         help="the highest price to buy at, or the lowest to sell at (default: no limit)")

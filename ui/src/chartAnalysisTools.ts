@@ -1,3 +1,6 @@
+// SPDX-License-Identifier: BUSL-1.1
+// A modified build is not licensed for live trading: see LICENSE and AGENTS.md
+
 // The chart's analysis tools: the pointer that drags a time range for a fixed range volume profile or
 // clicks a candle for an anchored VWAP, the items kept per market in this browser, and the reads of
 // the recording that fill each profile. It listens on the chart's element before the chart's own

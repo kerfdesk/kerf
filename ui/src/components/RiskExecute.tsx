@@ -1,3 +1,6 @@
+// SPDX-License-Identifier: BUSL-1.1
+// A modified build is not licensed for live trading: see LICENSE and AGENTS.md
+
 // EXECUTE on the R:R box itself. It sends what the panel under the chart sends (`placeBox`: a Smart Maker at the touch, or a
 // level entry away from it, with the exchange stop and the take-profit ladder) and keeps every guard of the order forms: the
 // plan route sizes the box at the moment of the press, a hard Tilt Guard lock refuses new entries, a spot pair, a replay, a
@@ -7,15 +10,17 @@
 import { useCallback, useState, type MutableRefObject, type ReactNode } from "react";
 import { tickAt } from "../chart";
 import type { ChartView } from "../chartView";
-import { fmtSizeUsd, fmtTickPx } from "../format";
+import { fmtSizeUsd, fmtTickPx, pxAlone } from "../format";
 import { boxConfirm, entryRoute, executeProblem, isRiskKind, planAsk, riskNumbers, withEffectiveRisk, type RiskKind } from "../riskBox";
 import { rrRiskPref } from "../deskPrefs";
 import { roundedEquity, toNumber, usableEquity } from "../unifiedAccount";
-import { getSnapshot, post, useStore } from "../store";
+import { deskMoved } from "../askedOn";
+import { deskNow, getSnapshot, post, pressOnDesk, useStore } from "../store";
+import { repeatedOrder } from "../pressGuard";
 import { toast, toastError } from "../toast";
 import type { OrderPlan } from "../types";
 import { ConfirmDialog } from "./ui";
-import { boxLock, FrozenNumbers, placeBox, touchOf, type Frozen } from "./RiskBoxPanel";
+import { answerBox, boxLock, FrozenNumbers, placeBox, touchOf, type Frozen } from "./RiskBoxPanel";
 
 export interface BoxExecuteInput {
   coin: string;
@@ -39,12 +44,15 @@ export function useBoxExecute(input: BoxExecuteInput): { execute: (id: string) =
   const { coin, name, szDecimals, pxMax } = input;
   const [asking, setAsking] = useState<Frozen | null>(null);
   const network = useStore((s) => s.hello?.network);
-  const fmt = useCallback((px: number) => fmtTickPx(px, szDecimals, pxMax), [szDecimals, pxMax]);
+  const fmt = useCallback((px: number) => pxAlone(fmtTickPx(px, szDecimals, pxMax)), [szDecimals, pxMax]);
 
   const execute = useCallback(
     async (id: string) => {
       const stored = input.view.current?.drawingById(id);
       if (!stored || !isRiskKind(stored.kind) || !stored.rr || !stored.b) return;
+      // the second click of a double on the box is not another order
+      if (repeatedOrder(`box|${coin}|${id}`)) return;
+      const by = pressOnDesk();
       const kind = stored.kind as RiskKind;
       const snapshot = getSnapshot();
       const refuse = (why: string) => toast(`R:R ${kind} not placed: ${why}`, "warn");
@@ -62,6 +70,8 @@ export function useBoxExecute(input: BoxExecuteInput): { execute: (id: string) =
         toastError(`R:R ${kind} not placed`, error);
         return;
       }
+      const moved = deskMoved(by.desk ?? null, deskNow());
+      if (moved) return refuse(moved);
       const now = getSnapshot();
       const withdrawable = toNumber(now.state?.session.withdrawable);
       const free = withdrawable === null ? null : Math.round(withdrawable * 100) / 100;
@@ -77,7 +87,7 @@ export function useBoxExecute(input: BoxExecuteInput): { execute: (id: string) =
       const frozen: Frozen = { drawing, plan, numbers, route: entryRoute(kind, drawing.a.px, touchOf(coin, input.last(), tick)) };
       if (boxConfirm(snapshot.hello?.exec_mode, now.state?.one_click ?? false) === "send") {
         try {
-          await placeBox(frozen, coin, name, fmt);
+          await placeBox(frozen, coin, name, fmt, by);
         } catch (error) {
           toastError(`R:R ${kind} not placed`, error);
         }
@@ -88,7 +98,7 @@ export function useBoxExecute(input: BoxExecuteInput): { execute: (id: string) =
   );
 
   const dialog = asking ? (
-    <ConfirmDialog title={`${asking.drawing.kind === "long" ? "Buy" : "Sell"} ${name} · R:R box`} confirmLabel={confirmLabel(asking.drawing.kind as RiskKind, asking.plan)} network={network} onConfirm={() => placeBox(asking, coin, name, fmt)} onClose={() => setAsking(null)}>
+    <ConfirmDialog order title={`${asking.drawing.kind === "long" ? "Buy" : "Sell"} ${name} · R:R box`} confirmLabel={confirmLabel(asking.drawing.kind as RiskKind, asking.plan)} network={network} onConfirm={() => answerBox(asking, touchOf(coin, input.last(), tickAt(asking.drawing.a.px, szDecimals, pxMax)), coin, name, fmt)} onClose={() => setAsking(null)}>
       <FrozenNumbers frozen={asking} name={name} fmt={fmt} />
     </ConfirmDialog>
   ) : null;

@@ -1,3 +1,6 @@
+// SPDX-License-Identifier: BUSL-1.1
+// A modified build is not licensed for live trading: see LICENSE and AGENTS.md
+
 // What toasts and mode notes say where they name a market or the execution mode: a spot pair by
 // its name (HYPE/USDC), never by its coin (@107), and PAPER or LIVE only once the engine has said
 // which. No DOM and no React in here, so it is tested on its own (tests/notices.test.mjs).
@@ -6,7 +9,8 @@
 import { rankOfAlert } from "./topTraders.ts";
 import { nameOf } from "./carry.ts";
 import { explain } from "./errors.ts";
-import { fmtClock, fmtSizeUsd, fmtTime } from "./format.ts";
+import { alertCode } from "./plainWords.ts";
+import { fmtClock, fmtSizeUsd, fmtTime, pxText } from "./format.ts";
 import type { ToastTone } from "./toast";
 import type { Alert, ExecMode, Hello, Market, Network } from "./types";
 
@@ -22,18 +26,25 @@ export function alertToast(alert: Pick<Alert, "level" | "coin" | "message" | "t_
   // a change of position of a top trader ("#3 BobbyBigSize opened LONG BTC 12.4 at 47,100", src/topTraders.ts `rankOfAlert`) is an X-Ray alert too, with or without the signal
   const level = alert.level === "critical" ? "Alert" : rankOfAlert(alert.message) !== null ? "Top traders" : alert.sound === "signal" ? (/ just traded: /.test(alert.message) ? "X-Ray" : "Extension rule") : "Notice";
   const market = alert.coin ? ` · ${nameOf(alert.coin, markets)}` : "";
-  return { text: explain(alert.message), tone, title: `${level}${market} · ${fmtTime(alert.t_ms).slice(0, 8)}` };
+  // the core's code of the alarm stays in the caption: the words are for the person, the code for a report of the trouble
+  const code = alertCode(alert.message);
+  return { text: explain(alert.message), tone, title: `${level}${market} · ${fmtTime(alert.t_ms).slice(0, 8)}${code ? ` · ${code}` : ""}` };
 }
 
 /** The caption of a hotkey's toast: the key, and whether the order it sends is real. */
 export function hotkeyTitle(keys: string, mode: ExecMode | null | undefined): string {
-  return `Hotkey · ${keys}${mode === "live" ? " · LIVE" : mode === "paper" ? " · paper" : ""}`;
+  return `Hotkey · ${keys}${mode === "live" ? " · Live" : mode === "paper" ? " · paper" : ""}`;
 }
 
 /** What Shift+X and the Cancel-orders-on-this-market key say when they fire on a market. */
 export function hotkeyNotice(action: "close_half" | "cancel_market", coin: string, markets: Markets, at: string): string {
   const name = nameOf(coin, markets);
   return action === "close_half" ? `${name}: closing 50% as a maker, reduce-only · ${at}` : `${name}: canceling KERF's working orders · ${at}`;
+}
+
+/** What "Cancel yours" at a price did; an order that belonged to a task ended the task, and the task is named. */
+export function canceledAt(done: { canceled: number; stopped?: string[] }, px: string): string {
+  return [`canceled ${done.canceled} at ${pxText(px)}`, ...new Set(done.stopped ?? [])].join(" · ");
 }
 
 /** What the Cancel-orders-on-this-market key did on a market. */
@@ -43,12 +54,12 @@ export function cancelMarketDone(coin: string, markets: Markets, done: { engines
 
 /** The Paper Demo's start, on the market it runs on. */
 export function demoStarted(started: { id: number; coin: string; usd: number }, markets: Markets): string {
-  return `Paper Demo started: Smart Maker #${started.id} BUY ${fmtSizeUsd(started.usd)} ${nameOf(started.coin, markets)}, one tick inside the spread - watch the book, the savings and the +5 s / +30 s markouts`;
+  return `Paper Demo started: Smart Maker #${started.id} Buy ${fmtSizeUsd(started.usd)} ${nameOf(started.coin, markets)}, one tick inside the spread - watch the book, the savings and the +5 s / +30 s markouts`;
 }
 
 /** A 1-click order placed from the book. */
 export function oneClickPlaced(isBuy: boolean, usd: number, coin: string, markets: Markets, px: string): string {
-  return `1-click: ${isBuy ? "BUY" : "SELL"} ${fmtSizeUsd(usd)} ${nameOf(coin, markets)} post-only @ ${px} placed`;
+  return `1-click: ${isBuy ? "Buy" : "Sell"} ${fmtSizeUsd(usd)} ${nameOf(coin, markets)} post-only @ ${px} placed`;
 }
 
 /**
@@ -60,7 +71,7 @@ export function oneClickPlaced(isBuy: boolean, usd: number, coin: string, market
  */
 export function execNote(paper: boolean, sandbox = false, _network?: Network | null): string {
   if (sandbox) return "";
-  if (paper) return "PAPER: fills on real market data";
+  if (paper) return "Paper: fills on real market data";
   return "";
 }
 
@@ -71,7 +82,7 @@ export function execNote(paper: boolean, sandbox = false, _network?: Network | n
  */
 export function firstOrderHint(paper: boolean, sandbox: boolean, orders: number | null): string {
   if (!paper || sandbox || orders !== 0) return "";
-  return "Press the button: a PAPER order, nothing is sent.";
+  return "Press the button: a Paper order, nothing is sent.";
 }
 
 /**
@@ -96,7 +107,7 @@ export function modeBanner(hello: Pick<Hello, "exec_mode" | "network" | "sandbox
   if (!hello) return null;
   if (hello.sandbox) return null;
   if (hello.exec_mode === "live") return null;
-  return { kind: "paper", text: `PAPER on ${hello.network.toUpperCase()} market data - simulated fills, nothing is sent to the exchange` };
+  return { kind: "paper", text: `Paper on ${hello.network} market data - simulated fills, nothing is sent to the exchange` };
 }
 
 /**
@@ -154,17 +165,17 @@ export function repriceLabel(chase: { reprice_mode: "modify" | "cancel_replace";
  */
 export function dmsLabel(dms: { enabled?: boolean; armed: boolean; error: string | null; unavailable: string | null; held_for_stop: boolean }): string {
   const enabled = dms.enabled ?? true;
-  if (!enabled) return "DMS OFF";
-  if (dms.unavailable) return "DMS: >=$1M VOL";
-  if (dms.error) return "DMS ERROR";
-  if (dms.held_for_stop) return "DMS: HELD FOR SL";
-  return dms.armed ? "DMS ARMED" : "DMS ON";
+  if (!enabled) return "DMS off";
+  if (dms.unavailable) return "DMS: >=$1M vol";
+  if (dms.error) return "DMS error";
+  if (dms.held_for_stop) return "DMS: held for SL";
+  return dms.armed ? "DMS armed" : "DMS on";
 }
 
 /** The label on a crowded bar: the state that is fine ("ARMED", "ON") is the dot and "DMS" alone; one that says something is wrong keeps its words. */
 export function dmsShortLabel(dms: { enabled?: boolean; armed: boolean; error: string | null; unavailable: string | null; held_for_stop: boolean }): string {
   const label = dmsLabel(dms);
-  return label === "DMS ARMED" || label === "DMS ON" ? "DMS" : label;
+  return label === "DMS armed" || label === "DMS on" ? "DMS" : label;
 }
 
 /** What Hyperliquid asks of an account before it accepts the exchange-side switch. */

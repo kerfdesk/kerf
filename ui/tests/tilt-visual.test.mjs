@@ -48,6 +48,11 @@ const closeSetup = async () => {
   await desk.page.waitFor(() => !document.querySelector("[data-setup]"), { what: "Setup closed" });
 };
 const choose = (id) => desk.page.click((i) => document.querySelector(`[data-tilt-choice="${i}"]`), id);
+/** Save, once it can be pressed: it is off while the last save is on its way, though nothing else on the page says so */
+const pressSave = async () => {
+  await desk.page.waitFor(() => document.querySelector("[data-tilt-save]")?.disabled === false, { what: "Save to be on" });
+  await desk.page.click(() => document.querySelector("[data-tilt-save]"));
+};
 const saveState = () => desk.page.evaluate(() => { const b = document.querySelector("[data-tilt-save]"); return { disabled: b.disabled, title: b.title }; });
 const shown = () => desk.page.evaluate(() => document.querySelector("[data-tilt-guard] [data-error-line]")?.innerText.replace(/\s+/g, " ").trim() ?? "");
 /** the field of a limit by its id, or of the three plain ones by the label's words */
@@ -64,9 +69,9 @@ test("Setup, Risk & Execution: the block has Off, Soft and Hard with a line unde
     const choices = await desk.page.evaluate(() => [...document.querySelectorAll("[data-tilt-choice]")].map((b) => ({ id: b.dataset.tiltChoice, text: b.textContent.trim(), on: b.getAttribute("aria-pressed") === "true", line: b.parentElement.querySelector("p")?.textContent ?? "" })));
     assert.deepEqual(choices.map((c) => [c.id, c.text, c.on]), [["off", "Off", true], ["soft", "Soft", false], ["hard", "Hard", false]], at);
     assert.deepEqual(choices.map((c) => c.line), ["No limit is checked.", "Warns, and shows what a hard guard would do. Nothing is refused.", "Refuses new entries while a limit is reached. A lock cannot be lifted from the desk."]);
-    // the four limits, each with its switch (off), the cooldown, the window and the hour
-    assert.deepEqual(await desk.page.evaluate(() => [...document.querySelectorAll("[data-tilt-limit]")].map((el) => [el.dataset.tiltLimit, el.querySelector('[role="switch"]').getAttribute("aria-checked")])), [["usd", "false"], ["pct", "false"], ["streak", "false"], ["mult", "false"]], at);
-    assert.match(await textOf("[data-tilt-summary]"), /^Today [+-]\$0\.00 \(no daily limit\) · 0 losses in a row · day ends in (\d+ h \d+ m|\d+ m|\d+ s)$/, at);
+    // the six limits, each with its switch (off), the cooldown, the window and the hour
+    assert.deepEqual(await desk.page.evaluate(() => [...document.querySelectorAll("[data-tilt-limit]")].map((el) => [el.dataset.tiltLimit, el.querySelector('[role="switch"]').getAttribute("aria-checked")])), [["usd", "false"], ["pct", "false"], ["streak", "false"], ["mult", "false"], ["trades", "false"], ["close", "false"]], at);
+    assert.match(await textOf("[data-tilt-summary]"), /^Today [+-]?\$0\.00 \(no daily limit\) · 0 losses in a row · day ends in (\d+ h \d+ m|\d+ m|\d+ s)$/, at);
     assert.deepEqual(await saveState(), { disabled: true, title: "Nothing changed" }, `${at}: nothing to save yet`);
     // how it works, said plainly
     await desk.page.click(() => [...document.querySelectorAll("[data-tilt-guard] button")].find((b) => /How it works/i.test(b.textContent)));
@@ -85,6 +90,12 @@ test("the form checks the ranges in the core's words; Save sends the settings; H
   // Soft, with the dollar limit on
   await choose("soft");
   assert.equal((await saveState()).disabled, false, "a change can be saved");
+  // on without a limit: said as a warning, and one press fills in the usual ones
+  assert.match(await textOf("[data-tilt-bare]"), /^No limit is on: the guard is on and checks nothing\./);
+  await desk.page.click(() => document.querySelector("[data-tilt-preset]"));
+  assert.deepEqual(await desk.page.evaluate(() => [...document.querySelectorAll("[data-tilt-limit]")].filter((el) => el.querySelector('[role="switch"]').getAttribute("aria-checked") === "true").map((el) => el.dataset.tiltLimit)), ["pct", "streak", "mult"]);
+  assert.equal(await desk.page.evaluate(() => document.querySelector("[data-tilt-bare]")), null);
+  for (const id of ["pct", "streak", "mult"]) await desk.page.click((s) => document.querySelector(s), switchOf(id));
   await desk.page.click((s) => document.querySelector(s), switchOf("usd"));
   assert.equal(await desk.page.evaluate((s) => document.querySelector(s).value, limitField("usd")), "50", "it starts with a limit");
   await desk.typeInto(limitField("usd"), "0.5");
@@ -103,20 +114,26 @@ test("the form checks the ranges in the core's words; Save sends the settings; H
   await desk.typeInto('input[aria-label="Hour the trading day starts, UTC, 0 to 23"]', "24");
   assert.equal(await shown(), "the day starts at an hour between 0 and 23 (UTC)");
   await desk.typeInto('input[aria-label="Hour the trading day starts, UTC, 0 to 23"]', "2");
+  await desk.page.click((s) => document.querySelector(s), switchOf("trades"));
+  await desk.typeInto(limitField("trades"), "12");
+  await desk.page.click((s) => document.querySelector(s), switchOf("close"));
+  await desk.typeInto('[data-tilt-limit="close"] input[type="text"]', "25:00");
+  assert.equal(await shown(), "the closing time is between 00:00 and 23:59 (UTC)");
+  await desk.typeInto('[data-tilt-limit="close"] input[type="text"]', "21:30");
   assert.match(await desk.page.evaluate(() => document.querySelector("[data-tilt-guard]").innerText), /\d\d:\d\d local/, "the hour is also said in local time");
   assert.equal(await shown(), "");
-  await desk.page.click(() => document.querySelector("[data-tilt-save]"));
+  await pressSave();
   await desk.page.waitFor(() => window.__KERF_SANDBOX__.requests.some((r) => r.path === "/api/tilt/config"), { what: "the save" });
   const [saved] = await desk.requests("/api/tilt/config");
   assert.equal(saved.ok, true, saved.error);
-  assert.deepEqual(saved.body, { mode: "soft", daily_max_loss_usd: 25, daily_max_loss_pct: 2, max_consecutive_losses: 3, revenge_multiplier: null, revenge_window_min: 30, cooldown_min: 30, day_start_utc_hour: 2 });
+  assert.deepEqual(saved.body, { mode: "soft", daily_max_loss_usd: 25, daily_max_loss_pct: 2, max_consecutive_losses: 3, revenge_multiplier: null, revenge_window_min: 30, cooldown_min: 30, day_start_utc_hour: 2, max_trades_day: 12, close_at_utc_min: 1290, close_positions: true });
   await desk.page.waitFor(() => document.querySelector("[data-tilt-mode]").dataset.tiltMode === "soft", { what: "the mode in the block's header" });
-  assert.match(await textOf("[data-tilt-summary]"), /^Today [+-]\$0\.00 of -\$\d+\.\d\d limit · 0 losses in a row of 3 · day ends in /);
+  assert.match(await textOf("[data-tilt-summary]"), /^Today [+-]?\$0\.00 of -\$\d+\.\d\d limit · 0 losses in a row of 3 · day ends in /);
   assert.deepEqual(await saveState(), { disabled: true, title: "Nothing changed" });
   // Hard asks first: Cancel sends nothing
   await choose("hard");
   await desk.clearRequests();
-  await desk.page.click(() => document.querySelector("[data-tilt-save]"));
+  await pressSave();
   await desk.page.waitFor(() => document.querySelectorAll('[role="dialog"]:not([data-setup-panel])').length === 1, { what: "the confirmation" });
   const ask = await desk.page.evaluate(() => document.querySelector('[role="dialog"]:not([data-setup-panel])').innerText.replace(/\s+/g, " "));
   assert.match(ask, /^TURN ON A HARD TILT GUARD A hard lock cannot be lifted from the desk until it ends\./i);
@@ -124,7 +141,7 @@ test("the form checks the ranges in the core's words; Save sends the settings; H
   assert.deepEqual(await desk.requests("/api/tilt/config"), [], "nothing was sent");
   assert.equal((await desk.state()).tilt.mode, "soft");
   // Confirm sends it
-  await desk.page.click(() => document.querySelector("[data-tilt-save]"));
+  await pressSave();
   await desk.page.waitFor(() => document.querySelectorAll('[role="dialog"]:not([data-setup-panel])').length === 1, { what: "the confirmation again" });
   await desk.press("^Turn on Hard$", '[role="dialog"]:not([data-setup-panel])');
   await desk.page.waitFor(() => document.querySelector("[data-tilt-mode]")?.dataset.tiltMode === "hard", { what: "Hard" });
@@ -133,7 +150,7 @@ test("the form checks the ranges in the core's words; Save sends the settings; H
   // from Hard to Hard again asks nothing; the guard's help is on the page
   await desk.typeInto(limitField("usd"), "30");
   await desk.clearRequests();
-  await desk.page.click(() => document.querySelector("[data-tilt-save]"));
+  await pressSave();
   await desk.page.waitFor(() => window.__KERF_SANDBOX__.requests.some((r) => r.path === "/api/tilt/config"), { what: "a save that asks nothing" });
   assert.equal(await desk.exists('[role="dialog"]:not([data-setup-panel])'), false);
   assert.deepEqual(desk.page.errors, []);
@@ -151,7 +168,7 @@ test("a hard lock: the chip of the top bar counts down by itself, every order fo
   await desk.run(4);
   const first = await chip();
   assert.equal(first.kind, "lock");
-  assert.match(first.text, /^TILT LOCK (19:5\d|20:00)$/);
+  assert.match(first.text, /^Tilt lock (19:5\d|20:00)$/);
   assert.match(first.cls, /text-ask/, "red while the guard enforces the lock");
   assert.match(first.title, /1 losing trade in a row/);
   assert.match(first.title, /Closing stays available/);
@@ -161,7 +178,7 @@ test("a hard lock: the chip of the top bar counts down by itself, every order fo
   await desk.mainTab("Smart Maker & Ladder", "ORDER ENTRY");
   const start = () => desk.page.evaluate(() => { const b = document.getElementById("maker-start"); return b ? { text: b.textContent.trim(), disabled: b.disabled, title: b.title } : null; });
   const locked = await start();
-  assert.match(locked.text, /^LOCKED \d+:\d\d$/);
+  assert.match(locked.text, /^Locked \d+:\d\d$/);
   assert.equal(locked.disabled, true);
   assert.match(locked.title, /^Tilt Guard: new entries are locked for \d+:\d\d more \(1 losing trade in a row\)\. Closing positions, reduce-only orders and FLATTEN ALL stay available$/);
   // a reduce-only Smart Maker only takes exposure off: its button is not locked
@@ -173,14 +190,14 @@ test("a hard lock: the chip of the top bar counts down by itself, every order fo
   assert.equal(reduce.disabled, false, "a reduce-only order is never refused");
   await desk.page.evaluate(() => [...document.querySelectorAll("main [role=switch]")].find((b) => /^Reduce only/.test(b.textContent.trim())).click());
   await desk.frame();
-  assert.match((await start()).text, /^LOCKED/, "off again: locked");
+  assert.match((await start()).text, /^Locked/, "off again: locked");
   // the other forms
   for (const form of ["^Scaled", "^Passive TWAP", "^Breakout", "^Iceberg"]) {
     await desk.press(form, "main");
     await desk.frame();
     const button = await desk.page.evaluate(() => { const b = document.querySelector("[data-ticket-foot] [data-ticket-action] button"); return b ? { text: b.textContent.trim(), disabled: b.disabled, title: b.title } : null; });
     assert.ok(button, `${form}: a submit button`);
-    assert.match(button.text, /^LOCKED \d+:\d\d$/, form);
+    assert.match(button.text, /^Locked \d+:\d\d$/, form);
     assert.equal(button.disabled, true, form);
     assert.match(button.title, /^Tilt Guard: new entries are locked for/, form);
   }
@@ -228,7 +245,7 @@ test("a refusal that comes back from the core anyway is toasted in the core's wo
   assert.equal(await chip(), null, "the page knows nothing of the lock");
   await desk.page.click(() => document.getElementById("maker-start"));
   await desk.page.waitFor(() => [...document.querySelectorAll('[data-error-line], [role="status"] .toast-in')].some((e) => /^Tilt Guard: new entries are locked for/.test(e.innerText.trim()) || /Tilt Guard: new entries are locked for \d+:\d\d more \(1 losing trade in a row\)/.test(e.innerText)), { what: "the core's refusal" });
-  assert.match(await desk.page.evaluate(() => document.querySelector("main [data-error-line]").innerText.replace(/\s+/g, " ")), /Tilt Guard: new entries are locked for \d+:\d\d more \(1 losing trade in a row\)\. Closing positions, reduce-only orders and FLATTEN ALL stay available/);
+  assert.match(await desk.page.evaluate(() => document.querySelector("main [data-error-line]").innerText.replace(/\s+/g, " ")), /Tilt Guard: new entries are locked for \d+:\d\d more \(1 losing trade in a row\)\. Closing positions, reduce-only orders and Flatten all stay available/);
   assert.deepEqual(await desk.requests("/api/chase/start").then((r) => r.map((x) => x.ok)), [false]);
   await desk.page.evaluate(() => { window.__KERF_SANDBOX__.mangle = null; });
 });
@@ -239,7 +256,7 @@ test("while a hard lock runs the settings can be tightened and not loosened: the
   await losingTrade();
   await desk.run(4);
   await openSetupRisk();
-  assert.match(await textOf("[data-tilt-countdown]"), /^LOCKED (19:5\d|20:00)$/);
+  assert.match(await textOf("[data-tilt-countdown]"), /^Locked (19:5\d|20:00)$/);
   assert.match(await textOf("[data-tilt-lock]"), /A hard lock cannot be lifted from the desk: the settings can only be tightened until it ends\./);
   // Soft is a loosening of the mode
   await choose("soft");
@@ -257,7 +274,7 @@ test("while a hard lock runs the settings can be tightened and not loosened: the
   assert.equal(await shown(), "");
   assert.equal((await saveState()).disabled, false);
   await desk.clearRequests();
-  await desk.page.click(() => document.querySelector("[data-tilt-save]"));
+  await pressSave();
   await desk.page.waitFor(() => window.__KERF_SANDBOX__.requests.some((r) => r.path === "/api/tilt/config"), { what: "the tighter save" });
   assert.equal((await desk.requests("/api/tilt/config"))[0].ok, true);
   assert.equal((await desk.state()).tilt.config.cooldown_min, 60);
@@ -293,7 +310,7 @@ test("soft mode: an amber chip with (soft) and the countdown, and nothing is blo
   const cap = await desk.page.evaluate(() => { const el = document.querySelector("[data-tilt-room]"); return el ? { tone: el.dataset.tiltRoom, text: el.textContent.replace(/\s+/g, " ").trim(), title: el.title, cls: el.className } : null; });
   assert.ok(cap, "the head-room of the bar carries it");
   assert.equal(cap.tone, "amber");
-  assert.match(cap.text, /CAP \$\d[\d,]*/);
+  assert.match(cap.text, /Cap \$\d[\d,]*/);
   assert.match(cap.title, /Size limit: after the losing \$\d+(\.\d\d)? trade on \w+ an entry may be at most \$\d[\d,.]* for (29:5\d|30:00) more\. Smaller entries pass\./);
   await desk.mainTab("Smart Maker & Ladder", "ORDER ENTRY");
   assert.match(await textOf("#maker-start"), /^(Buy|Sell) .* · Smart Maker$/, "a size limit is no lock: the button is on");
@@ -317,8 +334,8 @@ test("the chip at three sizes: it sits next to the mode chip, is read whole, and
       const barBox = bar.getBoundingClientRect();
       return { text: shownText, mode: mode?.textContent.trim(), fit: Number(bar.dataset.fit), cut: el.scrollWidth > el.clientWidth + 1, inside: box.left >= barBox.left && box.right <= barBox.right, afterMode: box.left >= mode.getBoundingClientRect().right - 1, width: box.width };
     });
-    assert.match(facts.text, /^(TILT LOCK|LOCK) (19:5\d|20:00)$/, at);
-    assert.ok(/^(PAPER|LIVE)/.test(facts.mode), `${at}: the mode chip is whole: ${facts.mode}`);
+    assert.match(facts.text, /^(Tilt lock|Lock) (19:5\d|20:00)$/, at);
+    assert.ok(/^(Paper|Live)/.test(facts.mode), `${at}: the mode chip is whole: ${facts.mode}`);
     assert.equal(facts.cut, false, `${at}: the chip is not cut`);
     assert.equal(facts.inside, true, `${at}: inside the bar`);
     assert.equal(facts.afterMode, true, `${at}: after the mode chip`);

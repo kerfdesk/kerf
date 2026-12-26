@@ -1,3 +1,6 @@
+// SPDX-License-Identifier: BUSL-1.1
+// A modified build is not licensed for live trading: see LICENSE and AGENTS.md
+
 // Colours that are DATA, not the look of a theme: they are written into a person's saved drawings and layouts as plain hex, compared with what
 // was saved, or stand for somebody else's brand. A theme does not change them (a drawing keeps the colour it was drawn in), so they are kept as
 // literals here, the one place besides tokens.css where the linter lets a hex stand.

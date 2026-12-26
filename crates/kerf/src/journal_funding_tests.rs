@@ -1,3 +1,6 @@
+// SPDX-License-Identifier: BUSL-1.1
+// A modified build is not licensed for live trading: see LICENSE and AGENTS.md
+
 //! Funding records of the journal: one line per payment, read back once however often it was
 //! written, kept across a rotation, summed into the per-ticker table and exported as rows a
 //! spreadsheet can add up.
@@ -65,12 +68,19 @@ fn fill(tid: u64, t_ms: u64, coin: &str, fee: f64, realized: f64) -> JournalFill
         realized_pnl_usd: Some(realized),
         decision_px: None,
         trigger_px: None,
+        open_px: None,
+        spread_bps: None,
+        est: None,
+        fill_mid: None,
+        kerf_free: false,
+        tool: String::new(),
     }
 }
 
 fn entry(fill: JournalFill) -> JournalEntry {
     JournalEntry {
         fill,
+        m1: None,
         m5: None,
         m30: None,
     }
@@ -181,6 +191,7 @@ fn old_journal_reads_without_funding() {
         realized_pnl_usd: None,
         decision_px: None,
         trigger_px: None,
+        open_px: None,
         ..fill(1, 1_000, "BTC", 0.015, 0.0)
     });
     journal.append_fill(fill(2, 2_000, "BTC", 0.015, 1.0));
@@ -210,7 +221,7 @@ fn old_journal_reads_without_funding() {
     assert_eq!(table.len(), 3);
     assert!(table[1..]
         .iter()
-        .all(|r| r.len() == 19 && r[17].is_empty() && r[18].is_empty()));
+        .all(|r| r.len() == 25 && r[17].is_empty() && r[18].is_empty()));
     assert!(near(spreadsheet_net(&csv), total.net_pnl_usd));
     assert!(funding_keys(&path, JOURNAL_LIMIT, 0).is_empty());
     let _ = std::fs::remove_dir_all(&dir);
@@ -283,7 +294,7 @@ fn funding_rows_add_up_to_the_payment() {
     let csv = data.csv(0);
     let table = rows(&csv);
     assert_eq!(table[0].join(","), CSV_HEADER);
-    assert!(table.iter().all(|r| r.len() == 19), "{csv}");
+    assert!(table.iter().all(|r| r.len() == 25), "{csv}");
     let shown: Vec<(String, &str, &str, &str, &str, &str)> = table[1..]
         .iter()
         .map(|r| {

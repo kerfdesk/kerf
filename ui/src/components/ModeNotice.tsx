@@ -1,3 +1,6 @@
+// SPDX-License-Identifier: BUSL-1.1
+// A modified build is not licensed for live trading: see LICENSE and AGENTS.md
+
 // What the desk says about its mode in the places where an account is bound or switched (the onboarding
 // flow, the accounts panel, Setup next to the mode switch): "PAPER - <why>", and either one button that goes
 // LIVE through the page's own confirmation (no restart), or the list of what stands in its way with what to
@@ -10,7 +13,8 @@ import { blockInSandbox } from "../demoLock";
 import { postSession } from "../deskActions";
 import { cx } from "../format";
 import { useStore } from "../store";
-import { ActionButton, ConfirmDialog, ErrorLine } from "./ui";
+import { GoLiveDialog } from "./GoLiveDialog";
+import { ActionButton, ErrorLine } from "./ui";
 
 /** The mode as the page should say it now. */
 export function useModeFacts() {
@@ -26,7 +30,7 @@ export function ModeNotice(props: { className?: string }) {
   if (!facts || !network) return null;
   const live = facts.mode === "live";
   return (
-    <div className={cx("space-y-1.5 border bg-ink-950 px-2 py-1.5 text-read", live ? "border-amber/60" : "border-line", props.className)} data-mode-notice={facts.mode} data-live-ready={facts.ready ? "yes" : "no"}>
+    <div className={cx("space-y-1.5 rounded-ctl border bg-elevated px-3 py-2 text-read", live ? "border-amber/60" : "border-line", props.className)} data-mode-notice={facts.mode} data-live-ready={facts.ready ? "yes" : "no"}>
       <div className={cx(live ? "font-bold text-amber" : "text-fg")} data-mode-line>
         {modeLine(facts, network)}
       </div>
@@ -34,7 +38,7 @@ export function ModeNotice(props: { className?: string }) {
         <div className="flex flex-wrap items-center gap-2">
           <ActionButton className="btn-strong px-2 text-caption font-bold uppercase tracking-[0.1em]" onError={setError} onClick={async () => {
               if (!blockInSandbox("live")) setAsking(true);
-            }} title="Switches this desk to LIVE after you confirm: real orders, signed by your agent wallet. No restart.">
+            }} title="Switches this desk to Live after you confirm: real orders, signed by your agent wallet. No restart.">
             {goLiveLabel(network)}
           </ActionButton>
           <span className="text-read text-fg-faint">asks first</span>
@@ -58,12 +62,7 @@ export function ModeNotice(props: { className?: string }) {
       )}
       <ErrorLine message={error} />
       {asking && (
-        <ConfirmDialog title="Go live" confirmLabel="Go LIVE" network={network} onClose={() => setAsking(false)} onConfirm={() => postSession({ exec_mode: "live", expect_network: network })}>
-          <p>
-            Switch to LIVE execution on <span className={cx("font-semibold", network === "mainnet" ? "text-amber" : "text-fg")}>{network.toUpperCase()}</span>?
-          </p>
-          <p>From then on every order is real: signed by your agent wallet and sent to the exchange.</p>
-        </ConfirmDialog>
+        <GoLiveDialog network={network} onClose={() => setAsking(false)} onConfirm={postSession} />
       )}
     </div>
   );

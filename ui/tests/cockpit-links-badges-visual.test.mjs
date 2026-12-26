@@ -206,7 +206,7 @@ test("every panel is Blue by default and follows the selected market as it alway
 test("a colour joins panels: the chart that joins Lime gives it its market, a market chosen in one moves the others, a card that follows another market than the one the desk streams says so and offers to stream it", { skip }, async () => {
   await desk.open({ prefs: { "kerf.pulseChart": "candles", "kerf.chart.layout": "4" } });
   await desk.mainTab("Smart Maker & Ladder", "ORDER ENTRY");
-  const coinOf = (index) => desk.page.evaluate((i) => document.querySelector(`[data-chart-cell-header="${i}"] [data-select]`)?.dataset.value ?? document.querySelector(`[data-chart-cell-header="${i}"] .num`).textContent.trim(), index);
+  const coinOf = (index) => desk.page.evaluate((i) => document.querySelector(`[data-chart-cell-header="${i}"] > [data-select], [data-chart-cell-header="${i}"] > :not([data-cell-timeframe]) [data-select]`)?.dataset.value ?? document.querySelector(`[data-chart-cell-header="${i}"] .num`).textContent.trim(), index);
   const second = await coinOf(1);
   await chooseLink("chart1", "lime");
   assert.equal(await link("chart1"), "lime");
@@ -224,7 +224,7 @@ test("a colour joins panels: the chart that joins Lime gives it its market, a ma
   // the order entry joins Lime: its form is on SOL while the desk streams HYPE; sizes and orders go by the market the form shows
   await chooseLink("entry", "lime");
   await desk.run(2);
-  assert.match(await desk.text("main section.panel .panel-hd"), /^ORDER ENTRY\s*SOL(\s+Shield\b.*)?$/i);
+  assert.match(await desk.text("main section.panel .panel-hd"), /^ORDER ENTRY\s*SOL\s+desk: HYPE(\s+Shield\b.*)?$/i, "the ticket is on SOL and says that the desk is on another market");
   // the book card joins Lime: the core streams one book, so the card says so
   await chooseLink("book", "lime");
   await desk.run(2);
@@ -321,14 +321,14 @@ test("every order and task says where it lives: resting limits and the exchange 
     await desk.bottomTab("^Open orders");
     const rows = await desk.page.evaluate(() => [...document.querySelectorAll("[data-bottom-panel] tbody tr")].map((tr) => ({ owner: tr.children[7]?.textContent.trim(), place: tr.querySelector("[data-placement]")?.dataset.placement ?? null, word: tr.querySelector("[data-placement]")?.dataset.word ?? null, title: tr.querySelector("[data-placement]")?.title ?? "", text: tr.textContent })));
     const by = (prefix) => rows.filter((row) => row.owner?.startsWith(prefix));
-    assert.ok(by("manual").length > 0 && by("manual").every((r) => r.place === "exchange" && r.word === "EXCH"), `${at}: a 1-click limit rests on the exchange`);
-    assert.ok(by("chase#").length > 0 && by("chase#").every((r) => r.place === "local" && r.word === "LOCAL"), `${at}: a Smart Maker's order is KERF's`);
+    assert.ok(by("manual").length > 0 && by("manual").every((r) => r.place === "exchange" && /^(Exch|On-exchange)$/.test(r.word)), `${at}: a 1-click limit rests on the exchange`);
+    assert.ok(by("chase#").length > 0 && by("chase#").every((r) => r.place === "local" && r.word === "Local"), `${at}: a Smart Maker's order is KERF's`);
     assert.ok(by("ladder#").length > 0 && by("ladder#").every((r) => r.place === "exchange"), `${at}: a ladder level rests on the exchange`);
     assert.ok(by("iceberg#").length > 0 && by("iceberg#").every((r) => r.place === "exchange"), `${at}: the slice on the book`);
     assert.ok(by("twap#").every((r) => r.place === "local"), `${at}: a TWAP slice`);
-    assert.match(by("manual")[0].title, /^ON-EXCHANGE: A resting limit order you placed \(1-click\)/, `${at}: the reason`);
+    assert.match(by("manual")[0].title, /^On-exchange: A resting limit order you placed \(1-click\)/, `${at}: the reason`);
     assert.match(by("manual")[0].title, /paper: nothing is sent to the exchange, this is where it would live on a live desk$/, `${at}: paper says so`);
-    assert.ok(rows.every((r) => !/EXCH|LOCAL|ON-EXCHANGE/.test(r.text)), `${at}: the word is a mark on the row, not a part of its text`);
+    assert.ok(rows.every((r) => !/exch|local|on-exchange/i.test(r.text)), `${at}: the word is a mark on the row, not a part of its text`);
     await desk.probe(`${at} · orders`);
     // the task cards
     await desk.mainTab("Smart Maker & Ladder", "ORDER ENTRY");
@@ -337,8 +337,8 @@ test("every order and task says where it lives: resting limits and the exchange 
     assert.ok(placeOf("passive twap").includes("local"), `${at}: the Passive TWAP card is LOCAL`);
     assert.ok(placeOf("iceberg").includes("local"), `${at}: the iceberg card is LOCAL (its refills)`);
     assert.ok(placeOf("breakout").includes("local") && placeOf("breakout").includes("exchange"), `${at}: a local trigger and an exchange trigger`);
-    assert.ok(cards.some((c) => c[1] === "exchange" && c[2] === "ON-EXCHANGE"), `${at}: the ladder card says ON-EXCHANGE in full`);
-    assert.ok(cards.some((c) => c[1] === "local" && c[2] === "LOCAL"));
+    assert.ok(cards.some((c) => c[1] === "exchange" && c[2] === "On-exchange"), `${at}: the ladder card says ON-EXCHANGE in full`);
+    assert.ok(cards.some((c) => c[1] === "local" && c[2] === "Local"));
     await desk.probe(`${at} · task cards`);
   }
 });
@@ -363,7 +363,7 @@ test("the exchange stop in the Positions row says ON-EXCHANGE and an armed prote
     await desk.run(8);
     await desk.bottomTab("^Positions");
     assert.ok(await desk.exists("[data-bottom-panel] tbody tr td [data-placement='exchange']"), `${at}: the stop is ON-EXCHANGE`);
-    assert.equal(await desk.page.evaluate(() => document.querySelector("[data-bottom-panel] tbody tr td [data-placement='exchange']").dataset.word), "EXCH");
+    assert.equal(await desk.page.evaluate(() => document.querySelector("[data-bottom-panel] tbody tr td [data-placement='exchange']").dataset.word), "Exch");
     assert.ok(await desk.exists("[data-protector-line] [data-placement='local']"), `${at}: the protector's moves are LOCAL`);
     assert.match(await desk.text("[data-protector-line]"), /^BE ARMED/, `${at}: and the line says which`);
     await desk.probe(`${at} · positions`);

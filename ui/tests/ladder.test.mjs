@@ -120,7 +120,7 @@ test("sandbox: a ladder of 2 to 20 orders, never 1 and never 21", () => {
     assert.equal(answer.body.error, "number of orders must be between 2 and 20");
   }
   // a grid whose levels would be under $10 is refused with the reason
-  assert.match(d.post("/api/ladder/start", grid(d, { orders: 20, total_usd: 150 })).body.error, /every level must be worth at least \$10/);
+  assert.match(d.post("/api/ladder/start", grid(d, { orders: 20, total_usd: 150 })).body.error, /^level 1 would be \$\d\.\d\d - every order needs at least \$10; raise the total or use fewer orders$/);
 });
 
 test("sandbox: the linear profile grows in equal steps from the nearest level to the deepest", () => {

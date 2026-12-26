@@ -1,3 +1,6 @@
+// SPDX-License-Identifier: BUSL-1.1
+// A modified build is not licensed for live trading: see LICENSE and AGENTS.md
+
 //! The size of the recording as a setting: what the desk offers, whether the disk can hold it, and
 //! what a smaller ring would drop, said before anything is deleted.
 

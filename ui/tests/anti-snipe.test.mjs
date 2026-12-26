@@ -135,7 +135,7 @@ test("the rule editor knows the new trigger and the two actions: their fields, t
   assert.match(triggerTitle({ kind: "reference_move", venue: "coinbase", coin: "BTC", bps: 12, window_ms: 1500, direction: "up" }), /BTC on Coinbase moved up 12 bps or more within 1.5 s/);
   assert.equal(actionChip({ kind: "cancel_makers", scope: "alts" }), "Cancel makers: alts");
   assert.equal(actionChip({ kind: "pause_smart_maker", seconds: 10 }), "Pause maker 10 s");
-  assert.equal(STATUS_LABEL.needs_feeds, "NEEDS FEEDS");
+  assert.equal(STATUS_LABEL.needs_feeds, "Needs feeds");
   assert.equal(statusTone("needs_feeds"), "wait");
 });
 

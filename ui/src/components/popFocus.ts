@@ -1,3 +1,6 @@
+// SPDX-License-Identifier: BUSL-1.1
+// A modified build is not licensed for live trading: see LICENSE and AGENTS.md
+
 // What every dialog, popover and menu of the desk owes the keyboard, in one place: the focus moves into it when it opens, and goes back to
 // the control that opened it when it closes (Esc, a pick, a press outside that landed on nothing). Before this file each popover had its own
 // copy of half of it, and Desk Health, the Execution scorecard, the leverage and market popovers, the chart's Tools and Setup left the

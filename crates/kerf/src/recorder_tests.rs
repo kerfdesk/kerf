@@ -1,3 +1,6 @@
+// SPDX-License-Identifier: BUSL-1.1
+// A modified build is not licensed for live trading: see LICENSE and AGENTS.md
+
 use super::*;
 use std::str::FromStr;
 use std::time::Instant;
@@ -1182,4 +1185,61 @@ fn a_big_ring_is_read_in_milliseconds() {
     assert!(hour < Duration::from_secs(3), "{hour:?}");
     assert!(flow_day < Duration::from_secs(10), "{flow_day:?}");
     let _ = fs::remove_dir_all(&dir);
+}
+
+/// A full disk stops the recording, and it goes on by itself once there is room: the hole is in the coverage and in
+/// the count of dropped records, and the tries leave no empty segments behind.
+#[test]
+fn a_full_disk_stops_the_recording_until_there_is_room() {
+    let dir = temp_dir("full");
+    let t0 = hl_core::now_ms();
+    let mut recorder = Recorder::start(dir.clone(), t0);
+    recorder.connection(true, t0);
+    recorder.follow(&followed(&["SOL"]), t0);
+    recorder.trade(&trade("SOL", t0, "150", "1", true, 1));
+    wait_for("the first trade in the file", || {
+        read_trades(&dir, "SOL", 0, u64::MAX, 10, None).is_ok_and(|read| read.trades.len() == 1)
+    });
+
+    crate::disk::leave_room(&dir, Some(0));
+    recorder.trade(&trade("SOL", t0 + 1, "151", "1", true, 2));
+    wait_for("the full disk to be noticed", || {
+        recorder.status().error.is_some()
+    });
+    assert!(recorder.disk_full() && recorder.is_on());
+    recorder.follow(&followed(&["SOL", "BTC"]), hl_core::now_ms());
+    recorder.trade(&trade("SOL", t0 + 2, "152", "1", true, 3));
+    // several tries fail
+    std::thread::sleep(Duration::from_millis(3 * RESUME_MS));
+    assert!(recorder.disk_full());
+    assert_eq!(segments_in(&dir).len(), 1, "a try leaves nothing behind");
+    let status = recorder.status();
+    assert_eq!(
+        (status.written, status.dropped >= 2),
+        (3, true),
+        "{status:?}"
+    );
+
+    crate::disk::leave_room(&dir, None);
+    wait_for("the recording to go on", || {
+        recorder.status().error.is_none()
+    });
+    assert!(!recorder.disk_full());
+    let back = hl_core::now_ms();
+    recorder.trade(&trade("SOL", back, "153", "1", true, 4));
+    recorder.trade(&trade("BTC", back, "90000", "1", true, 5));
+    recorder.finish();
+
+    let read = read_trades(&dir, "SOL", 0, u64::MAX, 10, None).unwrap();
+    let prices: Vec<f64> = read.trades.iter().map(|t| t.1).collect();
+    assert_eq!(prices, [150.0, 153.0], "{read:?}");
+    assert_eq!(read.coverage.intervals.len(), 2, "{read:?}");
+    assert!(read.dropped >= 2, "{read:?}");
+    let read = read_trades(&dir, "BTC", 0, u64::MAX, 10, None).unwrap();
+    assert_eq!(
+        (read.trades.len(), read.coverage.intervals.len()),
+        (1, 1),
+        "a market followed while the disk was full: {read:?}"
+    );
+    let _ = fs::remove_dir_all(dir);
 }

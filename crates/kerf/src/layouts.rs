@@ -1,3 +1,6 @@
+// SPDX-License-Identifier: BUSL-1.1
+// A modified build is not licensed for live trading: see LICENSE and AGENTS.md
+
 //! Named desk layouts: which tab is open, the charts and their markets, the panels and their
 //! sizes, as the page describes them. They are kept next to the config (`kerf-layouts.json`), so
 //! the desk's own window, a browser and a pop-out share them. The desk stores what the page sends

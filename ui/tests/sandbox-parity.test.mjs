@@ -120,7 +120,7 @@ const COVERAGE = { intervals: [[N, N]], first_ms: nullable(N) };
 
 const MATRIX = {
   "GET /ws": { kind: "socket" },
-  "GET /api/health": { kind: "unused", simulated: false, why: "a second launch of the desk asks whether one runs" },
+  "GET /api/health": { kind: "simulated", note: "a page whose socket was refused asks it whether a KERF runs (ui/src/signIn.ts); the core answers it outside its envelope, and so does the sandbox" },
   "GET /api/ui/sessions": { kind: "unused", simulated: false, why: "the page learns the open windows from the ui_sessions push of its socket" },
   "POST /api/copy/align": { kind: "refused", why: /^aligning a follower: the sandbox never has a group direction desync/ },
   "POST /api/quit": { kind: "simulated" },
@@ -138,6 +138,7 @@ const MATRIX = {
   "POST /api/onboarding/check": { kind: "simulated", note: "the simulated account is approved once it is bound" },
   "POST /api/oneclick/arm": { kind: "simulated" },
   "POST /api/oneclick/order": { kind: "simulated" },
+  "POST /api/order/limit": { kind: "simulated", note: "through the touch it fills whole at the touch: the sandbox's book has no depth of its own" },
   "POST /api/oneclick/cancel-level": { kind: "simulated" },
   "POST /api/accounts/save": { kind: "refused", why: /^saving an account: the sandbox has no config file/ },
   "POST /api/accounts/select": { kind: "refused", why: /^switching account: the sandbox has its one simulated paper account/ },
@@ -150,6 +151,7 @@ const MATRIX = {
   "POST /api/select": { kind: "simulated" },
   "POST /api/chase/start": { kind: "simulated" },
   "POST /api/chase/cancel": { kind: "simulated" },
+  "POST /api/chase/take": { kind: "simulated", note: "what is left is taken at the simulated book, as the urgency's own take" },
   "POST /api/ladder/preview": { kind: "simulated" },
   "POST /api/ladder/start": { kind: "simulated" },
   "POST /api/ladder/pull": { kind: "simulated" },
@@ -190,6 +192,9 @@ const MATRIX = {
   "POST /api/carry/preview": { kind: "simulated" },
   "POST /api/dms": { kind: "simulated" },
   "POST /api/impact": { kind: "simulated" },
+  "POST /api/cost/estimate": { kind: "unused", simulated: true, why: "the MCP tool estimate_cost and scripts ask it; the page's own fee line is worked out by the same module in the page (src/cost.ts)" },
+  "GET /api/cost/fill": { kind: "unused", simulated: true, why: "the MCP tool explain_fill asks it; the sandbox keeps no mid of the send, so that part of its answer is null" },
+  "POST /api/ticket/open": { kind: "simulated", note: "answers the mid now; the core keeps it for the fills of the ticket's order" },
   "POST /api/guard/oracle-stop": { kind: "simulated" },
   "POST /api/guard/config": { kind: "simulated" },
   "POST /api/guard/profile": { kind: "simulated" },
@@ -254,6 +259,14 @@ const MATRIX = {
   "GET /api/journal.csv": { kind: "link" },
   "GET /api/analytics": { kind: "simulated" },
   "GET /api/analytics.csv": { kind: "link" },
+  "GET /api/analytics/leaks": { kind: "simulated", note: "the Leak Audit of the sandbox's own fills; it keeps no spread of the send, so Spread is not measured and Slippage is the whole distance from the mid" },
+  "GET /api/analytics/leaks.csv": { kind: "link" },
+  "GET /api/cost/today": { kind: "simulated", note: "the day's fees and what the maker fills saved, from the sandbox's fills" },
+  "GET /api/cost/accuracy": { kind: "simulated", note: "no order of the sandbox keeps an estimate: zero orders, no medians" },
+  "GET /api/cost/receipt": { kind: "refused", why: /^the receipt of an order \(its estimate next to its fills\): not available in the sandbox/ },
+  "GET /api/queue/fit": { kind: "simulated", note: "the model of the recorded tapes, with no orders of its own: the sandbox's fills say nothing of a market's queue" },
+  "GET /api/priority": { kind: "simulated", note: "paper sends nothing to an exchange: no cancel carries the fast flag and nothing is held" },
+  "POST /api/priority/allow": { kind: "simulated", note: "paper holds nothing back: the answer is the same half minute" },
   "GET /api/analytics/tca": { kind: "simulated", note: "the Execution Leak Audit of the sandbox's own fills, the same range words as /api/analytics" },
   "GET /api/fee-tier": { kind: "simulated", note: "a simulated account's 14-day volume and referral state; the rule is the core's" },
   "POST /api/referral/apply": { kind: "simulated", note: "PAPER refuses in the core's words; nothing is signed, nothing is sent" },
@@ -301,6 +314,9 @@ const MATRIX = {
   "POST /api/import/remove": { kind: "simulated" },
   // the MCP server is a part of the desk: the sandbox shows the panel with the server off, and refuses to start it or to make a token
   "GET /api/mcp": { kind: "simulated" },
+  // the person's own info API addresses: the list is empty in the sandbox, testing one needs the desk and its key store
+  "GET /api/read-endpoints": { kind: "simulated" },
+  "POST /api/read-endpoints/test": { kind: "refused", why: /^read endpoints: the sandbox reads its simulated market itself/ },
   "POST /api/mcp/config": { kind: "simulated" },
   "POST /api/mcp/token": { kind: "simulated" },
   "POST /api/mcp/rotate-token": { kind: "simulated" },
@@ -317,6 +333,7 @@ const MATRIX = {
   // the theme file: kept in memory (it names no background picture, so the picture's route answers as the core does when none is named)
   "GET /api/theme": { kind: "simulated", note: "the same path answers POST (save) and DELETE (back to the default)" },
   "GET /api/theme/background": { kind: "simulated" },
+  "GET /api/theme/file": { kind: "refused", why: /^exporting the theme: the sandbox keeps no kerf-theme.toml/ },
 };
 
 /** the routes the desk's router lists, from the Rust source: the table is checked against it */
@@ -420,6 +437,15 @@ test("Smart Maker: start answers its id, a cancel answers it again and a second 
   d.run(8);
   assert.equal(d.sim.state().chases.find((c) => c.id === id).outcome, "canceled");
   assert.deepEqual(d.ok("/api/chase/cancel", { id }), { id }, "a task that is over stays over");
+  // TAKE: what is left of a resting order is taken at the book, and the task is done
+  const resting = d.ok("/api/chase/start", { coin: "HYPE", is_buy: true, usd: 1000, offset_ticks: 8 });
+  d.run(10);
+  assert.deepEqual(d.ok("/api/chase/take", { id: resting.id }), { id: resting.id, taking: true });
+  d.run(8);
+  const taken = d.sim.state().chases.find((c) => c.id === resting.id);
+  assert.equal(taken.outcome, "done");
+  assert.equal(d.refused("/api/chase/take", { id: resting.id }), "this order has already ended");
+  assert.equal(d.refused("/api/chase/take", { id: 987654 }), "no such Smart Maker order");
   assert.equal(d.refused("/api/chase/cancel", { id: 9999 }), "no such chase");
   assert.equal(d.refused("/api/select", { coin: "NOPE" }), "unknown market NOPE");
   // a finished task leaves the list when it is dismissed, once; what is still running cannot be
@@ -437,6 +463,35 @@ test("the book impact: what a taker pays against what a Smart Maker would", () =
   shaped(impact, { coin: S, is_buy: B, size: N, notional_usd: N, mid: N, touch_px: N, touch_usd: N, maker_px: N, sweep_vwap: nullable(N), sweep_worst_px: nullable(N), sweep_levels: N, book_complete: B, impact_bps: nullable(N), half_spread_bps: N, taker_fee_bps: N, maker_fee_bps: N, builder_fee_bps: N, taker_cost_usd: N, taker_cost_bps: N, maker_cost_usd: N, maker_cost_bps: N, est_savings_usd: N, est_savings_bps: N });
   assert.ok(impact.est_savings_usd > 0 && impact.taker_cost_usd > impact.maker_cost_usd);
   assert.equal(d.refused("/api/impact", { coin: "HYPE", is_buy: true, usd: 0 }), "enter a size");
+});
+
+test("the cost of an order three ways, and a fill taken apart: the builder rule in the answers", () => {
+  const d = desk();
+  const COST = { notional_usd: N, exchange_fee_usd: N, builder_fee_usd: N, priority_fee_usd: N, unpriced_fees: N, slippage_usd: N, slippage_notional_usd: N, delay_usd: N, delay_notional_usd: N, missed_usd: N, funding_usd: N, fills: N };
+  const WAY = { method: S, fills_as: S, fill_px: N, cost: COST, fees_usd: N, kerf_fee_usd: N, slippage_usd: N, total_usd: N, total_bps: nullable(N), usd_per_million: nullable(N), note: nullable(S) };
+  const answer = d.ok("/api/cost/estimate", { coin: "HYPE", is_buy: true, usd: 5000, method: "algo" });
+  shaped(answer, { coin: S, name: S, is_buy: B, size: N, notional_usd: N, mid: N, book_complete: B, rates: { taker_bps: N, maker_bps: N, kerf_bps: N, kerf_tier: S }, estimate: WAY, ways: [WAY], t_ms: N });
+  const [taker, limit, algo] = answer.ways;
+  assert.deepEqual(answer.ways.map((way) => way.method), ["taker", "limit", "algo"]);
+  assert.equal(answer.estimate.method, "algo");
+  // KERF's fee is in the algorithm's order alone
+  assert.deepEqual([taker.kerf_fee_usd, limit.kerf_fee_usd], [0, 0]);
+  assert.ok(algo.kerf_fee_usd > 0 && Math.abs(algo.fees_usd - limit.fees_usd - algo.kerf_fee_usd) < 1e-9);
+  assert.ok(taker.total_usd > algo.total_usd && algo.total_usd > limit.total_usd);
+  assert.match(limit.note, /^manual order - no KERF fee/);
+  // a limit through the touch takes
+  const crossing = d.ok("/api/cost/estimate", { coin: "HYPE", is_buy: true, usd: 5000, method: "limit", limit_px: answer.mid * 1.01 });
+  assert.deepEqual([crossing.estimate.method, crossing.estimate.fills_as, crossing.estimate.kerf_fee_usd], ["limit", "taker", 0]);
+  assert.equal(d.refused("/api/cost/estimate", { coin: "HYPE", is_buy: true, usd: 0 }), "enter a size");
+  assert.equal(d.refused("/api/cost/estimate", { coin: "HYPE", is_buy: true, usd: 100, method: "fast" }), "method is taker, limit or algo");
+  shaped(d.ok("/api/ticket/open", { coin: "HYPE" }), { coin: S, mid: N, t_ms: N });
+  // a market order of the person's own: a taker fill, no KERF fee, and the words say so
+  d.ok("/api/order/market", { coin: "HYPE", is_buy: true, usd: 500 });
+  assert.equal(d.sim.state().session.builder_fees_usd, 0, "a manual taker order carries no builder code");
+  const explained = d.read("/api/cost/fill?tid=1");
+  shaped(explained, { tid: N, t_ms: N, time_utc: S, coin: S, name: S, owner: S, is_buy: B, px: N, size: N, notional_usd: N, maker: B, mid_at_send: nullable(N), mid_at_open: nullable(N), trigger_px: nullable(N), cost: COST, fees: { exchange_usd: N, builder_usd: N, priority_usd: N }, total_usd: N, total_bps: nullable(N), slippage_bps: nullable(N), delay_bps: nullable(N), stop_overrun_usd: nullable(N), fee_saved_vs_taker_usd: nullable(N), markouts: [{ horizon_s: N, bps: nullable(N), usd: nullable(N) }], realized_pnl_usd: nullable(N), lines: [S], network: S, mode: S });
+  assert.deepEqual([explained.maker, explained.fees.builder_usd, explained.fee_saved_vs_taker_usd], [false, 0, null]);
+  assert.match(explained.lines[1], /no KERF fee on this fill$/);
 });
 
 test("sizing: risk, the share buttons and the order plan follow the leverage the market is set to and the account's free margin", () => {
@@ -602,7 +657,7 @@ test("order flow: state.micro of the selected market, the Toxicity Guard of a Sm
 test("the venue advisor: the listings of one contract by other deployers; a market with none says so", () => {
   const d = desk();
   const nvda = d.ok("/api/venues", { coin: "xyz:NVDA", is_buy: true, usd: 2000 });
-  keysOf(nvda, ["coin", "advice", "rows", "valid_venues", "split", "mismatched"]);
+  keysOf(nvda, ["coin", "taker", "advice", "rows", "valid_venues", "split", "mismatched"]);
   shaped(nvda, { coin: S, rows: [{ coin: S, current: B, cost: { price_bps: N, fee_bps: N, funding_bps: N, total_bps: N }, depth_usd: N, spread_bps: N, growth_mode: B, isolated_only: B }], valid_venues: N, split: B, mismatched: N });
   assert.ok(nvda.rows.length >= 2 && nvda.rows.filter((row) => row.current).length === 1);
   assert.equal(nvda.rows[0].coin, "xyz:NVDA", "the market the order is for is the first row");
@@ -731,7 +786,7 @@ test("pairs: the statistics, the chart of a pair, a synchronized entry and a clo
   const pair = d.sim.state().pairs.find((p) => p.id === started.id);
   assert.ok(pair, "the pair is listed");
   assert.equal(pair.config.entry, "synchronized");
-  assert.equal(pair.config.hedge, "dollar_neutral");
+  assert.equal(Number(pair.config.beta), 1);
   assert.ok(d.sim.state().positions.some((p) => p.coin === "ETH") && d.sim.state().positions.some((p) => p.coin === "BTC"), "both legs are open");
   assert.deepEqual(d.ok("/api/pairs/close", { id: started.id, mode: "taker" }), { id: started.id });
   d.run(40);
@@ -773,7 +828,7 @@ test("closing: a share at market or as a maker, the whole market flatten, breake
   assert.deepEqual(d.ok("/api/positions/stop", { coin: "HYPE", stop_pct: 1.5 }), { id: stop.id, moved: true });
   assert.match(d.refused("/api/positions/stop", { coin: "HYPE", stop_px: d.mark("HYPE") * 1.01 }), /^a long's stop must stay below the price/);
   assert.equal(d.refused("/api/positions/stop", { coin: "HYPE" }), "enter a stop distance or a stop price");
-  // breakeven: the entry plus the round-trip fees (the way out at the taker rate and the builder's share, the way in as the opening fills paid it), on the tick grid toward profit
+  // breakeven: the entry plus the round-trip fees (the way out at the taker rate: a stop carries no builder code; the way in as the opening fills paid it), on the tick grid toward profit
   assert.match(d.refused("/api/positions/breakeven", { coin: "HYPE" }), /^the long is not far enough in profit for a breakeven stop: breakeven after fees is /);
   d.jump("HYPE", 1.01);
   d.run(80);
@@ -786,8 +841,8 @@ test("closing: a share at market or as a maker, the whole market flatten, breake
   assert.equal(be.entry_px, entry);
   assert.ok(be.stop_px > entry && Math.abs((be.stop_px / entry - 1) * 10_000 - be.buffer_bps) < 1e-6);
   const market = d.sim.byCoin.get("HYPE");
-  // the way out costs a taker's fee and the builder's share; the way in what the opening fills paid, at most a taker's
-  const out = market.takerBps + market.builderBps;
+  // the way out costs a taker's fee; the way in what the opening fills paid, at most a taker's
+  const out = market.takerBps;
   assert.ok(be.round_trip_bps >= out - 1e-6 && be.round_trip_bps <= 2 * out + 1e-6, `${be.round_trip_bps} bps for the round trip, the way out alone ${out}`);
   assert.ok(be.buffer_bps >= be.round_trip_bps - 1e-6 && be.buffer_bps < be.round_trip_bps + (market.tick / entry) * 10_000 + 1e-6, `${be.buffer_bps} bps against a round trip of ${be.round_trip_bps}`);
   assert.equal(d.sim.state().stops[0].sl.trigger_px, String(be.stop_px));
@@ -938,6 +993,37 @@ test("chase close, reverse, bulk, the basket and the stress test answer as the c
 
 // ---------------------------------------------------------------------------------------------
 // the DOM ladder: 1-click orders and moving a resting order
+
+test("the ticket's Limit rests at its price without the 1-click lock, takes through the touch, and asks about a slip", () => {
+  const d = desk();
+  const m = d.sim.byCoin.get("HYPE");
+  const at = (px, more = {}) => ({ coin: "HYPE", is_buy: true, px: Number(px.toFixed(m.d)), usd: 100, ...more });
+  d.ok("/api/oneclick/arm", { on: false });
+  const rests = d.ok("/api/order/limit", at(m.bid - 6 * m.tick));
+  assert.deepEqual([rests.side, rests.crosses, rests.reduce_only], ["buy", false, false]);
+  assert.equal(d.sim.state().orders.filter((o) => o.coin === "HYPE" && !o.tpsl).length, 1);
+  assert.match(d.refused("/api/order/limit", at(m.ask, { post_only: true })), /would fill at once/);
+  assert.match(d.refused("/api/order/limit", at(m.bid / 10)), /^far_price: .* below the market/);
+  assert.match(d.refused("/api/order/limit", at(m.ask * 1.1)), /^far_price: .* through the best ask/);
+  assert.equal(d.ok("/api/order/limit", at(m.bid / 10, { far_ok: true })).crosses, false);
+  assert.match(d.refused("/api/order/limit", at(0)), /price above zero/);
+  assert.match(d.refused("/api/order/limit", at(m.bid, { usd: 5 })), /at least \$10/);
+  assert.match(d.refused("/api/order/limit", at(m.ask + 40 * m.tick, { reduce_only: true })), /no position|no position on this market/);
+  assert.equal(d.ok("/api/order/limit", at(m.ask)).crosses, true);
+  // a sell far under the market sells the dollars typed, counted where it fills
+  const sold = d.ok("/api/order/limit", { ...at(m.bid / 2, { far_ok: true }), is_buy: false });
+  assert.ok(Number(sold.size) * m.bid <= 100.01 && sold.notional_usd > 95 && sold.notional_usd <= 100.01, JSON.stringify(sold));
+});
+
+test("Cancel yours at a price where a task works ends the task and names it, as the core does", () => {
+  const d = desk();
+  const { id } = d.ok("/api/chase/start", { coin: "HYPE", is_buy: true, usd: 1000, offset_ticks: 8 });
+  d.run(8);
+  const order = d.sim.state().orders.find((o) => o.coin === "HYPE" && !o.tpsl);
+  assert.ok(order, "the task's order rests");
+  assert.deepEqual(d.ok("/api/oneclick/cancel-level", { coin: "HYPE", px: Number(order.px) }), { canceled: 1, stopped: [`Smart Maker #${id} stopped`] });
+  assert.equal(d.sim.state().chases.find((c) => c.id === id).outcome, "canceled");
+});
 
 test("the DOM ladder: 1-click is locked until armed, a click places a post-only order, a level is cleared, an order moves", () => {
   const d = desk();
@@ -1136,6 +1222,33 @@ test("analytics and the journal: the days, the metrics and the CSV are one set o
   d.open("HYPE", true, 2000);
   d.ok("/api/positions/close", { coin: "HYPE", fraction: 1 });
   d.run(40);
+  // the Leak Audit, the day counter and the queue model's fit (v1.3)
+  const leaks = d.read("/api/analytics/leaks?range=today");
+  shaped(leaks, { range: S, from_ms: N, to_ms: N });
+  shaped(leaks.total, { fills: N, volume_usd: N, fees_usd: N, kerf_fee_usd: N, funding_usd: N, priority_usd: N, total_usd: N });
+  assert.equal(leaks.by_hour.length, 24);
+  // the spread: the book's half spread at the booking (the sandbox's send), a cost on a taker fill and a gain on a maker one
+  assert.equal(typeof leaks.total.spread_usd, "number", "the sandbox measures the half spread at its booking");
+  assert.equal(leaks.total.spread_fills, leaks.total.fills);
+  assert.equal(leaks.by_market.reduce((sum, row) => sum + row.fills, 0), leaks.total.fills);
+  assert.ok(Math.abs(leaks.by_hour.reduce((sum, row) => sum + row.total_usd, 0) - leaks.total.total_usd) < 1e-6);
+  assert.equal(d.read("/api/analytics/leaks?range=30d").range, "30d");
+  assert.equal(d.answer("GET", "/api/analytics/leaks?range=forever").body.ok, false);
+  assert.equal(d.answer("GET", "/api/analytics/leaks?range=today&start_h=24").body.ok, false);
+  const today = d.read("/api/cost/today?start_h=3");
+  shaped(today, { start_ms: N, start_h: N, fees_usd: N, fills: N, complete: B });
+  assert.equal(today.start_h, 3);
+  assert.equal(d.answer("GET", "/api/cost/today?start_h=x").body.ok, false);
+  const accuracy = d.read("/api/cost/accuracy?range=today");
+  shaped(accuracy, { range: S, from_ms: N });
+  assert.deepEqual(accuracy.total, { orders: 0, compared: 0, median_abs_diff_bps: null, median_diff_bps: null, median_abs_wait_bps: null, median_abs_diff_less_wait_bps: null, in_range_pct: null });
+  assert.equal(d.answer("GET", "/api/cost/accuracy?range=forever").body.ok, false);
+  const fit = d.read("/api/queue/fit");
+  shaped(fit, { orders: N, own_share: N, complete: B });
+  assert.deepEqual(fit.model, fit.tapes);
+  assert.deepEqual(fit.calibration.map((c) => c.horizon_s), [10, 30, 60]);
+  shaped(d.read("/api/priority"), { fast_cancels: B, working: N });
+  shaped(d.ok("/api/priority/allow"), { until_ms: N, working: N });
   const analytics = d.read("/api/analytics?range=7d");
   shaped(analytics, { from_ms: N, to_ms: N, curve: [[N, N]], days: [{ date: S, start_ms: N, net_usd: N, realized_usd: N, fees_usd: N, funding_usd: N, fills: N, closing_fills: N, volume_usd: N }], metrics: { net_usd: N, realized_usd: N, fees_usd: N, funding_usd: N, volume_usd: N, maker_pct: nullable(N), fills: N, closing_fills: N, wins: N, losses: N, win_rate_pct: nullable(N), profit_factor: nullable(N), avg_win_usd: nullable(N), avg_loss_usd: nullable(N), expectancy_usd: nullable(N), largest_win_usd: nullable(N), largest_loss_usd: nullable(N), max_drawdown_usd: N, best_day: nullable(ANY), worst_day: nullable(ANY), active_days: N, winning_days: N, sharpe_active_days: nullable(N) } });
   const journal = d.read("/api/journal?range=session");
@@ -1359,7 +1472,7 @@ test("layouts: renamed to a name no other layout has (its own name in another le
 // shapes of crates/kerf/src/api_script.rs (the engine itself is the desk's, as WebAssembly)
 
 const PLOT = { name: S, kind: oneOf("line", "histogram", "band", "marker"), color: S, values: [nullable(N)] };
-const MARKET = { coin: S, name: S, interval: oneOf("1m", "5m", "15m", "30m", "1h", "4h"), spot: B, complete: B, taker_bps: N, maker_bps: N, builder_bps: N, fees_source: oneOf("account", "base"), recorded: nullable({ intervals: [[N, N]], flow_bars: N, context_bars: N, dropped: N }), funding_rows: N };
+const MARKET = { coin: S, name: S, interval: oneOf("1m", "5m", "15m", "30m", "1h", "4h", "1d"), spot: B, complete: B, taker_bps: N, maker_bps: N, builder_bps: N, fees_source: oneOf("account", "base"), recorded: nullable({ intervals: [[N, N]], flow_bars: N, context_bars: N, dropped: N }), funding_rows: N };
 const OUTPUT = { ok: B, inputs: [{ name: S, default: N, value: N }], plots: [PLOT], alerts: [{ name: S, bars: [N] }], signals: { enter_long: [N], exit_long: [N], enter_short: [N], exit_short: [N] }, settings: ANY, pane: oneOf("price", "below"), ops: N, ops_limit: N, bars: N, time: [N], closed: N, market: MARKET };
 const TRADE = { side: oneOf("long", "short"), entry_ms: N, entry_px: N, exit_ms: N, exit_px: N, size: N, pnl: N, fees: N, funding: N, bars_held: N, entry_bar: N, exit_bar: N, reason: oneOf("signal", "reverse", "stop", "take_profit", "end") };
 const STRATEGY = { id: N, name: S, coin: S, interval: S, entry: oneOf("smart_maker", "scaled", "ioc"), exit: oneOf("chase_close", "flatten"), limits: { max_notional_usd: N, max_trades_per_hour: N, kill_on_drawdown_usd: N }, order_usd: nullable(N), status: oneOf("running", "stopped", "killed", "failed"), reason: nullable(S), started_ms: N, last_bar_ms: N, evaluations: N, pnl: N, peak_pnl: N, position: N, actions: [{ t_ms: N, bar_ms: N, action: S, detail: S, ok: B }] };
@@ -1381,7 +1494,7 @@ test("scripts: the library, a run, the bars and a backtest answer in the shapes 
   assert.equal(half.market.interval, "30m");
   assert.equal(half.time.length, 100);
   assert.ok(half.time.every((t, i) => t % 1_800_000 === 0 && (i === 0 || t - half.time[i - 1] === 1_800_000)), "one candle every thirty minutes, on the half hour");
-  assert.equal(d.refused("/api/script/bars", { coin: "HYPE", interval: "2m" }), 'unknown variant "2m", expected one of "1m", "5m", "15m", "30m", "1h", "4h"');
+  assert.equal(d.refused("/api/script/bars", { coin: "HYPE", interval: "2m" }), 'unknown variant "2m", expected one of "1m", "5m", "15m", "30m", "1h", "4h", "1d"');
   const test_ = d.ok("/api/script/backtest", { source: "enter_long(close > sma(close, 5))\nexit_long(close < sma(close, 5))", coin: "HYPE", interval: "5m", bars: 300 });
   shaped(test_, {
     output: OUTPUT,
@@ -1650,7 +1763,8 @@ test("the mainnet lock: unlock and lock walk the same states on the simulated de
   assert.equal(paper.exec_mode, "paper");
   assert.equal(hellos().at(-1).allow_mainnet_live, true, "PAPER from the switch leaves the lock open");
   // LIVE again from the switch with the lock open
-  assert.equal(d.ok("/api/session", { exec_mode: "live", expect_network: "mainnet" }).exec_mode, "live");
+  assert.match(d.refused("/api/session", { exec_mode: "live", expect_network: "mainnet" }), /^account mismatch: the page did not say which account it shows - reload the desk before going LIVE$/);
+  assert.equal(d.ok("/api/session", { exec_mode: "live", expect_network: "mainnet", expect_account: ACCOUNT_A }).exec_mode, "live");
   // engines at work: closing the lock of a LIVE desk, and going LIVE, wait for them
   d.ok("/api/session", { exec_mode: "paper" });
   d.ok("/api/chase/start", { coin: "BTC", is_buy: true, usd: 500, offset_ticks: 2, max_chase_bps: 500, zero_overfill: true });
@@ -2222,8 +2336,14 @@ test("the header: the dead man's switch, the reconnect drill, the diagnostics an
   const diagnostics = d.ok("/api/diagnostics");
   assert.deepEqual(Object.keys(diagnostics), ["text"]);
   assert.ok(!/0x[0-9a-fA-F]{40}/.test(diagnostics.text), "no address in a report for a bug ticket");
+  // the route a page asks when its socket is refused: the core's own answer, outside the envelope; an engine that has quit answers nothing
+  const health = d.answer("GET", "/api/health");
+  assert.equal(health.status, 200);
+  assert.deepEqual(Object.keys(health.body), ["app", "version", "stopping"]);
+  assert.deepEqual([health.body.app, typeof health.body.version, health.body.stopping], ["kerf", "string", false]);
   assert.deepEqual(d.ok("/api/quit"), { stopping: true });
   assert.equal(d.sim.stopped, true);
+  assert.equal(d.answer("GET", "/api/health").status, 503);
   assert.equal(d.answer("POST", "/api/select", { coin: "ETH" }).status, 503);
 });
 
@@ -2354,8 +2474,12 @@ test("the page walked: the order forms, the sizing buttons, a split order, the t
   for (const route of ["ladder/preview", "ladder/start", "ladder/pull"]) assert.ok(ladder.paths.includes(route), route);
   assert.deepEqual(ladder.refused, []);
 
+  // the start buttons of the forms stand in one place: a click there within 0.5 s of the last order is no second one (src/pressGuard.ts)
+  const nextOrder = () => sleep(550);
+
   // Passive TWAP: start, cancel
   await press("^Passive");
+  await nextOrder();
   await press("^Start Passive TWAP");
   await press("^Cancel$");
   const twap = await asked();
@@ -2365,7 +2489,7 @@ test("the page walked: the order forms, the sizing buttons, a split order, the t
   await press("^Breakout");
   await press("^On Hyperliquid$");
   await type("above*", (mid * 1.01).toFixed(3));
-  await sleep(300);
+  await nextOrder();
   await press("^Arm breakout");
   const entry = await asked();
   assert.ok(entry.paths.includes("entry/start"));
@@ -2377,6 +2501,7 @@ test("the page walked: the order forms, the sizing buttons, a split order, the t
   await typeNth(0, (mid * 0.99).toFixed(3));
   await typeNth(1, 20);
   await typeNth(2, 2);
+  await nextOrder();
   await press("^Start iceberg");
   assert.ok((await asked()).paths.includes("iceberg/start"));
 
@@ -2436,16 +2561,17 @@ test("the page walked: Setup, the accounts, the extensions and the webhook, the 
   await openDesk();
   await asked();
   await press("^Setup$");
-  await press("^Advanced$", "[data-overlay]");
+  await press("^All settings$", "[data-overlay]");
   // the saved accounts are a folded section of Advanced: unfolded, Setup reads the accounts overview
-  await page.click(() => document.querySelector('[data-setup-control="saved-accounts"] [data-fold-toggle]'));
+  await page.click(() => document.querySelector('[data-setup-control="saved-accounts"][data-fold-open="0"] > button'));
   await page.waitFor(() => /Sandbox paper account/i.test(document.body.innerText), { what: "the accounts overview" });
   assert.ok((await asked()).paths.includes("accounts/overview"), "Setup reads the accounts overview");
   // step 1: the sandbox has no wallet, the public address is the way in; it looks the address up, then binds a simulated account
+  await page.click(() => document.querySelector("[data-manual-toggle]"));
   await type("Account address", "0x00000000000000000000000000000000000000a1", "[data-overlay]");
   await page.waitFor(() => document.querySelector("[data-address-line]")?.dataset.addressLine === "preview", { what: "the preview of the address" });
   assert.match(await pageText(), /Master account · \$[\d,]+\.\d\d available \(simulated\)/);
-  await press("^Use This Account$", "[data-overlay]");
+  await press("^Use this account$", "[data-overlay]");
   await page.waitFor(() => document.querySelector("[data-wizard-current]")?.dataset.wizardCurrent === "live", { what: "step 3 once the account is bound" });
   const bound = await asked();
   assert.ok(bound.paths.includes("accounts/preview") && bound.paths.includes("onboarding/account"), "the address was looked up and bound");
@@ -2476,7 +2602,7 @@ test("the page walked: Setup, the accounts, the extensions and the webhook, the 
   await asked();
   // Extensions & API: the status, a self-test of an API that is off, a reload, the webhook refused
   await press("^Feeds & MCP", "[data-overlay]");
-  await press("^Advanced$", "[data-overlay]");
+  await press("^All settings$", "[data-overlay]");
   await page.waitFor(() => /Local automation API/i.test(document.body.innerText), { what: "the extensions tab" });
   await press("^Test API Connection|^Test API", "[data-overlay]");
   await page.waitFor(() => /The API is off/i.test(document.body.innerText), { what: "the self-test's answer" });
@@ -2549,9 +2675,9 @@ test("Bar Replay: what the page replays is what /api/script/bars answers, for ev
     assert.equal(data.bars.length, answer.closed);
     assert.ok(data.bars.length >= bars - 1);
     assert.ok(data.bars.every((b, i) => (i === 0 || b.t > data.bars[i - 1].t) && b.h >= Math.max(b.o, b.c) && b.l <= Math.min(b.o, b.c) && b.t + data.barMs <= answer.time[answer.time.length - 1] + data.barMs));
-    // what the paper account pays: the market's taker and maker fee, the builder fee on both
-    assert.equal(data.fees.taker, (answer.market.taker_bps + answer.market.builder_bps) / 10_000);
-    assert.equal(data.fees.maker, (answer.market.maker_bps + answer.market.builder_bps) / 10_000);
+    // what the paper account pays: the market's taker and maker fee, and no builder fee (a replay's orders are manual)
+    assert.equal(data.fees.taker, answer.market.taker_bps / 10_000);
+    assert.equal(data.fees.maker, answer.market.maker_bps / 10_000);
   }
   // another timeframe and another market are answered the same way
   assert.equal(typeof parseReplay(d.ok("/api/script/bars", { coin: "ETH", interval: "1h", bars: 500 }), "1h"), "object");
@@ -2574,7 +2700,7 @@ test("the page walked: Bar Replay reads /api/script/bars, plays it up to a curso
   await type("Order size", "500", "[data-replay-paper]");
   await press("^Market buy$", "[data-replay-paper]");
   await press("^\\+1 bar$", "[data-replay-bar]");
-  assert.match(await pageText(), /LONG [\d.]+ HYPE at/);
+  assert.match(await pageText(), /Long [\d.]+ HYPE at/);
   const walked = await asked();
   assert.deepEqual(walked.paths.filter((route) => /^(oneclick|chase|ladder|twap|entry|iceberg|orders|positions|cancel|flatten)/.test(route)), []);
   assert.equal((await state()).positions.length, 0, "the desk holds no position");
@@ -2825,14 +2951,23 @@ test("rules: a condition that turns true fires once, the log keeps what each act
   assert.equal(d.ok("/api/rules/pause", { paused: false }).paused, false);
 });
 
+test("read endpoints: the list is empty in the sandbox, and saving or testing one is refused with its reason", () => {
+  const d = desk();
+  const view = d.read("/api/read-endpoints");
+  shaped(view, { endpoints: [], default_budget: N, max: N });
+  assert.deepEqual([view.endpoints, view.default_budget, view.max], [[], 600, 8]);
+  assert.match(d.refused("/api/read-endpoints", { endpoints: [{ url: "https://node.example/info" }] }), /^read endpoints: the sandbox reads its simulated market itself/);
+  assert.match(d.refused("/api/read-endpoints/test", { url: "https://node.example/info" }), /^read endpoints: the sandbox reads its simulated market itself/);
+});
+
 test("MCP: the panel's view with the server off, the read-only switch, and the plain refusals of what a web page cannot run", () => {
   const d = desk();
   const view = d.read("/api/mcp");
   shaped(view, { enabled: B, read_only: B, backtest_flag: B, tools: [{ name: S, title: S, description: S, enabled: B, why_off: nullable(S) }], http: { url: S }, stdio: { command: S, args: [S] }, client_config: { mcpServers: ANY }, token_hint: nullable(S), clients: [{ name: S, version: S, transport: oneOf("stdio", "http"), last_ms: N }], audit: [{ t_ms: N, client: S, transport: oneOf("stdio", "http", "core", "desk", "auto_paper"), method: S, tool: nullable(S), args: S, ok: B, error: nullable(S), ms: N, bytes: N }] });
   // the simulated desk was started with --mcp-allow-backtest, so read-only is the one switch left for the backtest tool
   assert.deepEqual([view.enabled, view.read_only, view.backtest_flag], [false, true, true]);
-  // the eleven tools of the real core, in its order: six that read (one runs a backtest), the three of the agents' proposals and the two that propose a theme or a layout
-  assert.deepEqual(view.tools.map((tool) => tool.name), ["get_market_microstructure", "get_orderflow_profile", "get_whale_activity", "analyze_trade_journal", "get_portfolio_risk", "run_script_backtest", "propose_order", "get_proposals", "get_agent_scorecard", "propose_theme", "propose_layout"]);
+  // the thirteen tools of the real core, in its order: eight that read (one runs a backtest), the three of the agents' proposals and the two that propose a theme or a layout
+  assert.deepEqual(view.tools.map((tool) => tool.name), ["get_market_microstructure", "get_orderflow_profile", "get_whale_activity", "analyze_trade_journal", "get_portfolio_risk", "estimate_cost", "explain_fill", "run_script_backtest", "propose_order", "get_proposals", "get_agent_scorecard", "propose_theme", "propose_layout"]);
   assert.ok(view.tools.every((tool) => tool.enabled === false && tool.why_off === "MCP is off"));
   assert.deepEqual(view.clients.concat(view.audit), [], "nothing is simulated as if it ran");
   assert.equal(d.ok("/api/mcp/config", { read_only: false }).read_only, false);
@@ -3088,10 +3223,10 @@ test("agent proposals: the queue, the limits, a confirm and a reject, the scorec
   const PROPOSAL = { id: S, source: oneOf("mcp", "script", "plugin"), client: S, label: S, coin: S, name: S, side: oneOf("buy", "sell"), size_usd: N, method: oneOf("smart_maker", "limit", "chase_exit"), limit_px: nullable(N), stop_px: nullable(N), reason: S, ttl_s: N, created_ms: N, expires_ms: N, needs_double_confirm: B, status: oneOf("pending", "executed", "failed", "rejected", "expired", "cancelled"), status_reason: nullable(S), decided_ms: nullable(N), decided_by: nullable(oneOf("desk", "auto_paper")), mid_at_proposal: nullable(N), mid_at_decision: nullable(N), time_to_decision_ms: nullable(N), estimate: ANY, mode: oneOf("paper", "live"), network: S, warnings: [S], execution: ANY, fills: { count: N, usd: N, fee_usd: N } };
   const FEED = { pending: [PROPOSAL], finished: [PROPOSAL], finished_total: N, seq: N, mode: oneOf("paper", "live"), auto_confirm_active: B, bots_paused: B, settings: { max_usd_per_proposal: N, max_usd_per_hour: N, max_pending: N, double_confirm_usd: N, double_confirm_is_default: B, auto_confirm_paper: B, ttl_default_s: N }, used: { hour_usd: N, pending: N }, ttl: { default_s: N, min_s: N, max_s: N }, note: nullable(S) };
   // an agent proposes (the sandbox has no agent in a tab: a test is the agent), the page reads the queue
-  const first = d.sim.proposals.propose({ coin: "BTC", side: "buy", size_usd: 20, client: "claude", reason: "the book leans bid" });
+  const first = d.sim.proposals.propose({ coin: "BTC", side: "buy", size_usd: 20, client: "cursor", reason: "the book leans bid" });
   const feed = d.read("/api/proposals?finished=5");
   shaped(feed, FEED);
-  assert.deepEqual([feed.pending.length, feed.pending[0].id, feed.pending[0].label, feed.used], [1, first.id, "mcp:claude", { hour_usd: 20, pending: 1, look_pending: 0 }]);
+  assert.deepEqual([feed.pending.length, feed.pending[0].id, feed.pending[0].label, feed.used], [1, first.id, "mcp:cursor", { hour_usd: 20, pending: 1, look_pending: 0 }]);
   // the limits: whole or not at all, in the core's words; a close is not held to the dollar limits
   const settings = d.ok("/api/proposals/settings", { max_usd_per_proposal: 200, ttl_default_s: 90 });
   shaped(settings, FEED.settings);
@@ -3107,7 +3242,7 @@ test("agent proposals: the queue, the limits, a confirm and a reject, the scorec
   assert.match(d.refused("/api/proposals/pr-00000000/confirm", {}, 404), /^not_found: /);
   assert.match(d.refused("/api/proposals/pr-00000000/reject", {}, 404), /^not_found: /);
   // a reject
-  const second = d.sim.proposals.propose({ coin: "ETH", side: "buy", size_usd: 30, client: "claude" });
+  const second = d.sim.proposals.propose({ coin: "ETH", side: "buy", size_usd: 30, client: "cursor" });
   const no = d.ok(`/api/proposals/${second.id}/reject`, {});
   assert.deepEqual([no.status, no.decided_by, no.status_reason], ["rejected", "desk", "rejected at the desk"]);
   assert.deepEqual(d.read("/api/proposals?finished=5").finished.map((p) => p.status), ["rejected", "executed"], "newest first");
@@ -3120,7 +3255,7 @@ test("agent proposals: the queue, the limits, a confirm and a reject, the scorec
 test("themes and layouts an agent proposes: a queue of their own, read, applied and taken back by the page's routes, in the core's shapes and words", () => {
   const d = desk();
   const LOOK = { id: S, kind: oneOf("theme", "layout"), source: S, client: S, label: S, title: S, reason: S, ttl_s: N, created_ms: N, expires_ms: N, expires_in_ms: nullable(N), status: oneOf("pending", "applied", "rejected", "expired", "cancelled", "refused"), status_reason: nullable(S), decided_ms: nullable(N), decided_by: nullable(S), mode: S, summary: ANY, applied: ANY, can_undo: B };
-  const theme = d.sim.proposals.mcpProposeLook("theme", { theme: { name: "Dusk", colors: { canvas: "#101018", accent: "#c49bff" } }, reason: "calmer" }, "claude");
+  const theme = d.sim.proposals.mcpProposeLook("theme", { theme: { name: "Dusk", colors: { canvas: "#101018", accent: "#c49bff" } }, reason: "calmer" }, "cursor");
   assert.match(theme.proposal_id, /^th-/);
   const feed = d.read("/api/proposals?finished=5");
   shaped(feed.looks, { pending: [LOOK], finished: [LOOK], finished_total: N });
@@ -3138,14 +3273,14 @@ test("themes and layouts an agent proposes: a queue of their own, read, applied 
   assert.equal(d.read("/api/theme").source, "default");
   assert.match(d.refused(`/api/look-proposals/${theme.proposal_id}/undo`, {}, 409), /^not_undoable: /);
   // a layout: applied with the name and the layout the page read, as a new one; a name that is taken waits
-  const layout = d.sim.proposals.mcpProposeLook("layout", { layout: { v: 1, tab: "smart" }, name: "Beside" }, "claude");
+  const layout = d.sim.proposals.mcpProposeLook("layout", { layout: { v: 1, tab: "smart" }, name: "Beside" }, "cursor");
   d.ok("/api/layouts/save", { name: "Mine", layout: { v: 1, tab: "radar" } });
   assert.match(d.refused(`/api/look-proposals/${layout.proposal_id}/apply`, { name: "mine", layout: { v: 1 } }, 409), /^name_taken: /);
-  const saved = d.ok(`/api/look-proposals/${layout.proposal_id}/apply`, { name: "claude: Beside", layout: { v: 1, tab: "smart" } });
+  const saved = d.ok(`/api/look-proposals/${layout.proposal_id}/apply`, { name: "cursor: Beside", layout: { v: 1, tab: "smart" } });
   shaped(saved, { proposal: LOOK, saved_as: S, layouts: ANY });
-  assert.deepEqual(d.read("/api/layouts").layouts.map((l) => l.name), ["Mine", "claude: Beside"]);
+  assert.deepEqual(d.read("/api/layouts").layouts.map((l) => l.name), ["Mine", "cursor: Beside"]);
   // a reject is the orders' route
-  const third = d.sim.proposals.mcpProposeLook("theme", { theme: { name: "Third" } }, "claude");
+  const third = d.sim.proposals.mcpProposeLook("theme", { theme: { name: "Third" } }, "cursor");
   assert.equal(d.ok(`/api/proposals/${third.proposal_id}/reject`, {}).status, "rejected");
 });
 
@@ -3171,4 +3306,29 @@ test("every route the table calls simulated was driven above, and answered", () 
     .filter((route) => !driven.has(route));
   // the routes only the page's own links or its other core drive: the CSV links are built in the page
   assert.deepEqual(missing, [], `routes the table calls simulated that no test above sent to the simulated core: ${missing.join(", ")}`);
+});
+
+test("a stop or a take-profit the core refuses is refused by the sandbox in the core's words, in every order that carries one", () => {
+  const d = desk(21);
+  const mark = d.mark("HYPE");
+  const orders = {
+    maker: ["/api/chase/start", { coin: "HYPE", usd: 1000 }],
+    ladder: ["/api/ladder/start", { coin: "HYPE", total_usd: 3000, orders: 5, start_bps: 10, end_bps: 80, profile: "flat" }],
+    twap: ["/api/twap/start", { coin: "HYPE", usd: 3000, duration_min: 5 }],
+  };
+  for (const [name, [path, body]] of Object.entries(orders)) {
+    const said = (is_buy, exchange_stop) => d.refused(path, { ...body, is_buy, exchange_stop });
+    assert.equal(said(true, { stop_pct: 120 }), "the stop distance must be below 50%", name);
+    assert.equal(said(true, { stop_pct: 60000 }), "the stop distance must be below 50%", name);
+    assert.equal(said(true, {}), "set a stop distance (%) or a stop price", name);
+    assert.match(said(true, { stop_px: mark * 2 }), /^a long's stop must be below the price \(stop /, name);
+    assert.match(said(false, { stop_px: mark / 2 }), /^a short's stop must be above the price \(stop /, name);
+    assert.equal(said(true, { stop_pct: 2, tp_pct: 500 }), "the take-profit distance must be between 0 and 500%", name);
+    assert.equal(said(false, { stop_pct: 2, tp_pct: 120 }), "a short's take-profit distance must be below 100%", name);
+    assert.equal(said(false, { stop_pct: 2, tp_ladder: [{ pct: 120, share_pct: 50 }] }), "rung 1: a short's take-profit distance must be below 100%", name);
+  }
+  const entry = { coin: "HYPE", is_buy: true, level: mark * 1.02, cross: "up", usd: 1000 };
+  assert.equal(d.refused("/api/entry/start", { ...entry, exchange_stop: { stop_pct: 120 } }), "the stop distance must be below 50%");
+  // what the core takes goes
+  d.ok("/api/chase/start", { coin: "HYPE", is_buy: true, usd: 1000, exchange_stop: { stop_pct: 49, tp_pct: 120 } });
 });

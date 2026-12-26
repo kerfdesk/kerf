@@ -1,3 +1,6 @@
+// SPDX-License-Identifier: BUSL-1.1
+// A modified build is not licensed for live trading: see LICENSE and AGENTS.md
+
 // News-to-Trade on the sandbox's simulated core: the `news` of the main state push and
 // `POST /api/news/test`. The sandbox has no network, so no headline ever arrives from outside: the
 // only items are the ones this page puts in with the test button, and the webhook says it is off.

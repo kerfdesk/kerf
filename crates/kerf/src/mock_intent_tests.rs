@@ -1,3 +1,6 @@
+// SPDX-License-Identifier: BUSL-1.1
+// A modified build is not licensed for live trading: see LICENSE and AGENTS.md
+
 //! An intent's order against the mock exchange over real sockets: it goes through the certified
 //! fee path like the button's, so it carries the builder fee of the account's VIP tier - and no
 //! `builder` field at all where the tier waives it. The intents here are the ones a bot posts to
@@ -66,9 +69,10 @@ async fn cancel(desk: &LiveDesk, mock: &MockExchange, client_id: &str) {
     .await;
 }
 
-/// Each intent's order carries the Standard tier's rate: 0.5 bps (`f` = 5), whichever intent.
+/// A bot's Smart Maker and its TWAP carry the Standard tier's rate, 0.5 bps (`f` = 5); its ladder
+/// carries no code.
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
-async fn every_intent_pays_the_fee_of_the_standard_tier() {
+async fn a_bots_maker_and_twap_pay_the_standard_fee_and_its_ladder_pays_none() {
     let (mock, desk) = desk_on(&[PERP_COIN]).await;
     let bodies = [
         json!({ "intent": "smart_maker", "client_id": "fee-maker", "coin": PERP_COIN, "side": "buy", "size_usd": 20, "anti_snipe": false }),
@@ -79,7 +83,8 @@ async fn every_intent_pays_the_fee_of_the_standard_tier() {
         let id = body["client_id"].as_str().unwrap().to_string();
         let (answer, order) = order_of(&desk, &mock, body).await;
         assert_eq!(answer["client_id"], id.as_str(), "{answer}");
-        assert_eq!(builder_of(&order), Some(5), "{id}: {order}");
+        let fee = if id == "fee-ladder" { Some(0) } else { Some(5) };
+        assert_eq!(builder_of(&order), fee, "{id}: {order}");
         cancel(&desk, &mock, &id).await;
     }
     stop(desk).await;

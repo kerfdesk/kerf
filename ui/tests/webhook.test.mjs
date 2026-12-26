@@ -174,9 +174,9 @@ test("the secret is masked down to its last six characters; none yet says how to
 test("the limits line states what the desk enforces; the state chip waits for the automation API", () => {
   const line = limitsText({ per_s: 2, burst: 5, body_limit: 65536, window_s: 30 });
   assert.equal(line, "2/s with bursts of 5 (429 beyond) · body up to 64 KiB · timestamp within 30 s of this machine's clock · 409 for a request already accepted");
-  assert.deepEqual(hookState({ enabled: false }, true), { label: "off", on: false });
-  assert.deepEqual(hookState({ enabled: true }, true), { label: "accepting", on: true });
-  assert.deepEqual(hookState({ enabled: true }, false), { label: "on, waiting for the API", on: false });
+  assert.deepEqual(hookState({ enabled: false }, true), { label: "Off", on: false });
+  assert.deepEqual(hookState({ enabled: true }, true), { label: "Accepting", on: true });
+  assert.deepEqual(hookState({ enabled: true }, false), { label: "On, waiting for the API", on: false });
 });
 
 test("the refusals listed are the ones the desk answers", () => {

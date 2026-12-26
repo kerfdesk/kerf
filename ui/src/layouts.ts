@@ -1,3 +1,6 @@
+// SPDX-License-Identifier: BUSL-1.1
+// A modified build is not licensed for live trading: see LICENSE and AGENTS.md
+
 // Named layouts: what the page decides about its own arrangement (the main tab, the charts and what
 // each shows, the bottom panel, the market card), written as a versioned object the core stores
 // without reading it. Capturing reads the page into that object; applying reads an object back

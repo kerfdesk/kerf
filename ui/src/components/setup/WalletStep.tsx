@@ -1,13 +1,18 @@
+// SPDX-License-Identifier: BUSL-1.1
+// A modified build is not licensed for live trading: see LICENSE and AGENTS.md
+
 // Setup, Account & Mode, step 1: Wallet. With an account bound it is a clean profile - its name, Connected, the short address
 // with Copy, its type, what is available, the current VIP tier - with Switch and Add account; an account Hyperliquid refuses
 // is one plain block with the reason and what to do (`WalletStep`, the card of the step). With none the way in is the one card at the top of the tab
-// (AccountTab.tsx: the Connect Wallet wizard is its button); what the wizard does not cover is folded under it as `ManualConnect`, two ways: Connect Browser
+// (AccountTab.tsx: the Connect wallet wizard is its button); what the wizard does not cover is folded under it as `ManualConnect`, two ways: Connect Browser
 // Wallet (1-Click) (the flow of ../../onboarding.ts, up to the saved account; the desk's own window opens its wallet page in the system browser) or Paste
 // Public Address (0x...), checked while it is typed and looked up on Hyperliquid before it is saved. The card's foot, `ConnectFoot`, is always in view: that
 // only the public address is needed, and one discreet link, Explore in PAPER Mode. Whatever goes wrong is said once, as one block that names the fix
 // (setupSteps.ts `humanProblem`): never a mark for done and a mark for failed side by side.
 
+import { copyOut } from "../../copyOut";
 import { useEffect, useReducer, useRef, useState } from "react";
+import { holdKeys } from "../../topKeys";
 import { switchAccount } from "../../deskActions";
 import { blockInSandbox } from "../../demoLock";
 import { explainError } from "../../errors";
@@ -79,7 +84,7 @@ function AddressForm(props: { kind: "use" | "add"; main: boolean; taken: readonl
   const save = async () => {
     if (props.kind === "use") {
       await post("/api/onboarding/account", { address: typed });
-      toast(`Account connected: ${shortAddr(typed)}. The desk stays in PAPER until you go LIVE in step 3`, "ok");
+      toast(`Account connected: ${shortAddr(typed)}. The desk stays in Paper until you go live in step 3`, "ok");
     } else {
       const saved = name.trim() || defaultAccountName(props.taken);
       await post("/api/accounts/save", { name: saved, address: typed });
@@ -102,7 +107,7 @@ function AddressForm(props: { kind: "use" | "add"; main: boolean; taken: readonl
       {props.kind === "add" && <input className="field" placeholder="Name, e.g. Scalps" aria-label="Account name" maxLength={40} value={name} onChange={(event) => setName(event.target.value)} />}
       <input
         className={cx("field", (problem || refused) && typed !== "" && "field-bad")}
-        placeholder={props.kind === "use" ? "Paste Public Address (0x...)" : "0x… public address"}
+        placeholder={props.kind === "use" ? "Paste public address (0x...)" : "0x… public address"}
         aria-label="Account address"
         aria-invalid={Boolean(problem || refused) || undefined}
         spellCheck={false}
@@ -139,9 +144,10 @@ export function useAvailable(address: string): { available: number | null; colla
   const [preview, setPreview] = useState<AccountPreview | null>(null);
   const has = own !== null;
   useEffect(() => {
-    if (has) return;
-    let alive = true;
     setPreview(null);
+    // no account yet: there is nothing to ask about
+    if (has || address === "") return;
+    let alive = true;
     post<AccountPreview>("/api/accounts/preview", { address }).then(
       (answer) => alive && setPreview(answer),
       () => {},
@@ -166,8 +172,7 @@ function SwitchMenu(props: { others: SavedAccount[]; onClose: () => void; onErro
       event.stopImmediatePropagation();
       latest.current();
     };
-    window.addEventListener("keydown", onKey, true);
-    return () => window.removeEventListener("keydown", onKey, true);
+    return holdKeys(onKey);
   }, []);
   return (
     <div className="divide-y divide-line rounded-ctl border border-line-strong bg-input" role="menu" aria-label="Saved accounts" data-switch-menu>
@@ -183,7 +188,7 @@ function SwitchMenu(props: { others: SavedAccount[]; onClose: () => void; onErro
           }}
         >
           <span className="min-w-0 truncate text-read font-semibold normal-case tracking-normal text-fg-strong">{account.name}</span>
-          <span className="num shrink-0 text-read font-normal normal-case tracking-normal text-fg-dim">{shortAddr(account.address)}</span>
+          <span className="font-code shrink-0 text-read font-normal normal-case tracking-normal text-fg-dim">{shortAddr(account.address)}</span>
         </ActionButton>
       ))}
     </div>
@@ -244,21 +249,19 @@ function AccountProfile(props: { facts: WizardFacts; main: boolean }) {
               )}
             </div>
             <div className="mt-1.5 flex flex-wrap items-center gap-x-2 gap-y-1 text-read">
-              <span className="num text-fg" title={address} data-account-address>
+              <span className="font-code text-fg" title={address} data-account-address>
                 {shortAddr(address)}
               </span>
               <button
                 type="button"
-                className="rounded-ctl px-1.5 text-read font-semibold text-fg-dim underline decoration-ink-600 underline-offset-2 hover:text-fg"
+                className="link-btn"
                 title={`Copy the whole address: ${address}`}
                 onClick={() =>
-                  navigator.clipboard
-                    .writeText(address)
-                    .then(() => {
-                      setCopied(true);
-                      setTimeout(() => setCopied(false), 2500);
-                    })
-                    .catch((failed) => toast(`The address was not copied: ${explainError(failed)}`, "warn"))
+                  void copyOut(address, "the address").then((ok) => {
+                    if (!ok) return;
+                    setCopied(true);
+                    setTimeout(() => setCopied(false), 2500);
+                  })
                 }
               >
                 {copied ? "Copied" : "Copy"}
@@ -335,7 +338,7 @@ export function WalletStep(props: { facts: WizardFacts; main: boolean }) {
 
 /**
  * The two ways in that are not the wizard, for the card at the top of the tab (folded under the wizard's button where a wallet is at hand, open where there is none to
- * press it for): Connect Browser Wallet (1-Click) and Paste Public Address. The wizard is the main button of the card, so neither is lime here, except the address form where
+ * press it for): Connect browser wallet (1-Click) and Paste public address. The wizard is the main button of the card, so neither is lime here, except the address form where
  * the address is the only way (`main`: no wallet extension in this page and not the desk's own window).
  */
 export function ManualConnect(props: { facts: WizardFacts; place: WalletPlace; main: boolean; flow: OnboardingRun }) {
@@ -384,8 +387,9 @@ export function ManualConnect(props: { facts: WizardFacts; place: WalletPlace; m
                 {flow.failure && flow.failedLabel && place === "extension" ? `Retry: ${flow.failedLabel}` : mainLabel("connect", props.facts, place)}
               </ActionButton>
             ) : sandbox ? (
-              <button type="button" className={cx(SOFT_BUTTON, "w-full")} title="The sandbox has no wallet extension: this opens a note on where to get the real desk" data-demo-wallet onClick={() => blockInSandbox("wallet")}>
-                Connect Browser Wallet (1-Click)
+              // pale: there is no wallet here, the press only says where to get the real desk
+              <button type="button" className={cx(SOFT_BUTTON, "btn-ghost w-full !text-fg-faint")} title="The sandbox has no wallet extension: this opens a note on where to get the real desk" data-demo-wallet onClick={() => blockInSandbox("wallet")}>
+                Connect browser wallet (1-Click)
               </button>
             ) : (
               <ActionButton
@@ -433,16 +437,16 @@ export function ConnectFoot(props: { close: () => void }) {
       </p>
       <button
         type="button"
-        className="target-sm shrink-0 rounded-ctl text-read text-fg-dim underline decoration-ink-600 underline-offset-2 hover:text-fg-strong"
-        title="Closes Setup. The desk already trades in PAPER: simulated fills, nothing is sent to the exchange. Setup stays one click away in the top bar."
+        className="link-btn shrink-0"
+        title="Closes Setup. The desk already trades in Paper: simulated fills, nothing is sent to the exchange. Setup stays one click away in the top bar."
         data-skip-paper
         onClick={() => {
           markWelcomed();
           props.close();
-          toast(sandbox ? "PAPER mode on the sandbox's simulated market: nothing is sent anywhere. Setup is in the top bar when you want it" : "PAPER mode on live market data: fills are simulated, nothing is sent to the exchange. Setup is in the top bar when you want to connect a wallet", "ok");
+          toast(sandbox ? "Paper mode on the sandbox's simulated market: nothing is sent anywhere. Setup is in the top bar when you want it" : "Paper mode on live market data: fills are simulated, nothing is sent to the exchange. Setup is in the top bar when you want to connect a wallet", "ok");
         }}
       >
-        {sandbox ? "Explore in PAPER Mode" : "Explore in PAPER Mode (Live Data)"}
+        {sandbox ? "Explore in Paper mode" : "Explore in Paper mode (Live Data)"}
       </button>
     </div>
   );

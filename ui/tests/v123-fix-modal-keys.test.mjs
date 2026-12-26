@@ -138,7 +138,7 @@ for (const size of SIZES) {
 
   test(`${at}: a click on CANCEL ALL over an open modal dialog reaches the core and the dialog stays; FLATTEN ALL takes its two clicks`, { skip }, async () => {
     await open(size, { labs: true });
-    // Setup, the list of hotkeys (a Modal of the header), the palette (its own veil), the Connect Wallet wizard (its own veil), the rule editor (the Modal of ui.tsx)
+    // Setup, the list of hotkeys (a Modal of the header), the palette (its own veil), the Connect wallet wizard (its own veil), the rule editor (the Modal of ui.tsx)
     const dialogs = [
       { name: "Setup", open: openSetup, up: "[data-setup]" },
       {
@@ -157,11 +157,11 @@ for (const size of SIZES) {
         up: '[role="dialog"][aria-label="Search markets and commands"]',
       },
       {
-        // the Connect Wallet wizard: its card stands below the bar even in a 720 px window, so the two buttons are not under it
+        // the Connect wallet wizard: its card stands below the bar even in a 720 px window, so the two buttons are not under it
         name: "connect wallet wizard",
         open: async () => {
           await desk.page.click(() => document.querySelector("[data-hdr-account]"));
-          await desk.page.waitFor(() => document.querySelector("[data-connect-wizard]") !== null, { what: "the Connect Wallet wizard" });
+          await desk.page.waitFor(() => document.querySelector("[data-connect-wizard]") !== null, { what: "the Connect wallet wizard" });
         },
         up: "[data-connect-wizard]",
       },

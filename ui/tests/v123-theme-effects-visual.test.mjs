@@ -72,7 +72,7 @@ async function openDesk(width, height, workspace = "clean") {
       ctx.fillStyle = color;
       ctx.fillRect(0, (i * canvas.height) / stripes.length, canvas.width, canvas.height / stripes.length);
     });
-    ctx.fillStyle = "#f8fafc";
+    ctx.fillStyle = "#fafbfc";
     for (let x = 0; x < canvas.width; x += 40) ctx.fillRect(x, 0, 6, canvas.height);
     const style = document.createElement("style");
     style.textContent = `:root[data-bg] { background-image: url(${canvas.toDataURL()}) !important; }`;
@@ -111,15 +111,15 @@ for (const size of [
     await openDesk(size[0], size[1]);
     const plain = await looks();
     assert.ok(plain.frames > 0, "the workspace has panels");
-    assert.equal(plain.frame, "rgb(11, 15, 21)", "an opaque panel is the panel colour");
+    assert.equal(plain.frame, "rgb(18, 20, 23)", "an opaque panel is the panel colour");
     assert.equal(plain.blur, "none");
-    assert.equal(plain.root, "rgb(5, 7, 10)", "the desk's root is the canvas");
+    assert.equal(plain.root, "rgb(9, 10, 12)", "the desk's root is the canvas");
     // a picture and a dimming but no opacity: the picture is behind the desk, the panels are as they were
     await push({ panels: undefined, background: { image: "wall.png", dim: 0.35 } }, 20);
     await waitAttr("data-bg", "1", "the picture");
     await desk.run(8);
     const picture = await looks();
-    assert.equal(picture.frame, "rgb(11, 15, 21)");
+    assert.equal(picture.frame, "rgb(18, 20, 23)");
     assert.equal(picture.blur, "none");
     assert.equal(picture.root, "rgba(0, 0, 0, 0)", "with a picture the desk's root lets it through (it was a wall of the canvas colour before)");
     assert.equal(await attr("data-panel-opacity"), null);
@@ -143,8 +143,8 @@ for (const size of [
     assert.equal(await attr("data-panel-blur"), "1");
     await desk.frame();
     const on = await looks();
-    assert.equal(on.frame, "rgba(11, 15, 21, 0.78)", "the panel colour at the file's opacity");
-    assert.equal(on.header, "rgba(15, 21, 31, 0.78)", "the workspace panel's header too");
+    assert.equal(on.frame, "rgba(18, 20, 23, 0.78)", "the panel colour at the file's opacity");
+    assert.equal(on.header, "rgba(34, 37, 42, 0.78)", "the workspace panel's header too");
     assert.equal(on.blur, "blur(12px)", "the blur is on the panel, over the picture");
     if (on.nested) {
       assert.equal(on.nested.bg, "rgba(0, 0, 0, 0)", "a card that is the whole of a panel has no background of its own: the opacity is not laid on twice");
@@ -167,7 +167,7 @@ for (const size of [
     await push({ panels: undefined, background: { image: "wall.png", dim: 0.35 } }, 32);
     await waitAttr("data-panel-opacity", null, "no opacity", 5_000);
     const back = await looks();
-    assert.equal(back.frame, "rgb(11, 15, 21)");
+    assert.equal(back.frame, "rgb(18, 20, 23)");
     assert.equal(back.blur, "none");
     assert.equal(await desk.page.evaluate(() => document.documentElement.style.getPropertyValue("--k-panel-opacity")), "");
     assert.deepEqual(desk.page.errors.filter((e) => !/favicon|\/api\/theme\/background/i.test(e)), []);
@@ -193,7 +193,7 @@ test("1366x768: a page that loses its frame rate once the effects are on gets th
   await waitAttr("data-panel-opacity", null, "the effects taken off", 25_000);
   assert.equal(await attr("data-panel-blur"), null);
   const off = await looks();
-  assert.equal(off.frame, "rgb(11, 15, 21)", "the panels are opaque again");
+  assert.equal(off.frame, "rgb(18, 20, 23)", "the panels are opaque again");
   assert.equal(off.blur, "none");
   const warned = await desk.page.evaluate(() => window.__warned.filter((l) => /switched off/.test(l)));
   assert.equal(warned.length, 1, `one line in the log: ${warned.join(" | ")}`);

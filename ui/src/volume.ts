@@ -1,3 +1,6 @@
+// SPDX-License-Identifier: BUSL-1.1
+// A modified build is not licensed for live trading: see LICENSE and AGENTS.md
+
 // Traded volume per price of the selected market, for the DOM ladder. It is built only from the
 // prints this page was sent by the tape stream, from the moment it began recording that market:
 // never from candles, never from what happened before the first print it heard. No DOM and no

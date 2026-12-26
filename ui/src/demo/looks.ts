@@ -1,3 +1,6 @@
+// SPDX-License-Identifier: BUSL-1.1
+// A modified build is not licensed for live trading: see LICENSE and AGENTS.md
+
 // Themes and layouts an agent proposes, on the sandbox's simulated core (v1.2.3): the queue the real core keeps for them (crates/kerf/src/core_proposals_look.rs), with the
 // same checks at the call, the same refusal codes and words, the same limits (they share the queue's length with the orders and wait one for each agent and kind), the same
 // routes and the same rows. A theme is applied through the sandbox's own theme (`POST /api/theme`, which pushes it to every window), a layout is saved as a new one through the
@@ -152,7 +155,9 @@ export class SimLooks {
       summary = { panels, classic: panels.length === 0, tab: typeof stored.tab === "string" ? stored.tab : null, bytes: JSON.stringify(stored).length };
     }
     const label = `mcp:${client}`;
-    if (this.pending.some((p) => p.client === client && p.kind === kind)) this.fail("limit_one_per_kind", `${client} already has a ${kind} proposal waiting: one per source and kind, until a person decides it or it expires`);
+    // one of a kind for the agents together, as the core has it: an agent names itself, so its name is no key
+    const waits = this.pending.find((p) => p.kind === kind);
+    if (waits) this.fail("limit_one_per_kind", `${waits.client === client ? client : "an agent"} already has a ${kind} proposal waiting: one per kind for agents, whatever the name, until a person decides it or it expires`);
     const waiting = host.waiting() + this.pending.length;
     if (waiting >= host.maxPending()) this.fail("limit_pending", `${waiting} proposals are waiting, the limit is ${host.maxPending()}: a person has to decide some first`);
     const ttl = typeof args.ttl_seconds === "number" ? Math.min(MAX_TTL_S, Math.max(MIN_TTL_S, args.ttl_seconds)) : host.ttlDefault();

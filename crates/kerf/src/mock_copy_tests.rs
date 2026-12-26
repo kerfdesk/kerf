@@ -1,3 +1,6 @@
+// SPDX-License-Identifier: BUSL-1.1
+// A modified build is not licensed for live trading: see LICENSE and AGENTS.md
+
 //! Copy / Lead between LIVE desks, each on a mock exchange of its own over real sockets: the
 //! leader's fills mirrored on the followers at their ratios (an IOC that fills across two levels
 //! copied as one order), the closing part of a fill as reduce-only (never more than a follower
@@ -170,8 +173,8 @@ async fn copy_mirrors_fills_and_one_failing_follower_stops_nobody() {
     stop(a).await;
 }
 
-/// A follower whose equity fell more than its loss limit since copying started is out of the
-/// copy: the leader's next fill reaches it no more, and the status says why.
+/// A follower whose equity fell more than its loss limit since copying started opens nothing more,
+/// and the status says why; what it holds still closes with the leader.
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn a_follower_past_its_loss_limit_leaves_the_copy() {
     let (leader_mock, leader) = desk_on(&[PERP_COIN]).await;
@@ -228,6 +231,61 @@ async fn a_follower_past_its_loss_limit_leaves_the_copy() {
         Decimal::new(5, 1),
         "no copy after the limit"
     );
+    // the leader closes its 2 and turns short by 1: the follower's half is closed, not left alone,
+    // and nothing is opened
+    leader_trades(&leader, false, 3.0, 0.0).await;
+    position_is(&a_mock, "A closed with the leader", Decimal::ZERO).await;
+    tokio::time::sleep(Duration::from_millis(500)).await;
+    assert_eq!(a_mock.position(PERP_COIN), Decimal::ZERO, "nothing opened");
+    drop(runner);
+    stop(leader).await;
+    stop(a).await;
+}
+
+/// Equity %: the follower's share fell between the open and the close. A close is the leader's part
+/// of what the copy opened, not a share of today: all of it goes, no rest is left standing alone.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_close_is_a_part_of_what_was_opened_whatever_the_equity_is_now() {
+    let (_leader_mock, leader) = desk_on(&[PERP_COIN]).await;
+    let (a_mock, a) = desk_on(&[PERP_COIN]).await;
+    let (leader_address, a_address) = (account_of(&leader).await, account_of(&a).await);
+    let shared = Follower {
+        sizing: Sizing::Equity,
+        ..follower(&a_address, 1.0)
+    };
+    let equities: crate::desks::Equities = Arc::default();
+    equities.lock().unwrap().extend([
+        (leader_address.clone(), 1_000.0),
+        (a_address.clone(), 500.0),
+    ]);
+    let config = CopyConfig {
+        stagger_ms: None,
+        leader: leader_address.clone(),
+        followers: vec![shared.clone()],
+        slippage_bps: 100.0,
+        group: Default::default(),
+    };
+    let runner = CopyRunner::start(
+        config,
+        leader.handle.link(&leader_address),
+        vec![(shared, a.handle.link(&a_address))],
+        equities.clone(),
+        Default::default(),
+    )
+    .await
+    .unwrap();
+    leader_trades(&leader, true, 2.0, 0.0).await;
+    position_is(&a_mock, "A's half", Decimal::ONE).await;
+    // its equity falls by a fifth: a share of 0.4 now
+    equities.lock().unwrap().insert(a_address.clone(), 400.0);
+    desk_holds(&a, "1").await;
+    leader_trades(&leader, false, 0.0, 1.0).await;
+    position_is(&a_mock, "A's half of the half", Decimal::new(5, 1)).await;
+    // and with no equity at all the rest still closes
+    equities.lock().unwrap().insert(a_address.clone(), 0.0);
+    desk_holds(&a, "0.5").await;
+    leader_trades(&leader, false, 0.0, 1.0).await;
+    position_is(&a_mock, "A flat with the leader", Decimal::ZERO).await;
     drop(runner);
     stop(leader).await;
     stop(a).await;
@@ -461,11 +519,13 @@ async fn each_follower_copies_by_its_own_sizing_and_cap() {
     )
     .await;
 
-    // the leader buys 2: 0.5x is 1.0; 2x is 4.0 but $60 buys 1.49; a quarter is 0.5
+    // the leader buys 2: 0.5x is 1.0; 2x is 4.0 but $60 buys 1.48; a quarter is 0.5. (It was 1.49, sized at the mid of
+    // 40.02; the copy is an IOC with a limit 1 % beyond the best ask of 40.03, where 1.49 can cost $60.24. The
+    // largest order is what the order can cost: 1.48 at 40.431 is $59.84.)
     leader_trades(&leader.desk, true, 2.0, 0.0).await;
     position_is(&leader.mock, "the leader's 2", dec("2")).await;
     position_is(&half.mock, "the 0.5x follower's 1", dec("1")).await;
-    position_is(&double.mock, "the 2x follower's $60 worth", dec("1.49")).await;
+    position_is(&double.mock, "the 2x follower's $60 worth", dec("1.48")).await;
     position_is(&share.mock, "the equity share's 0.5", dec("0.5")).await;
     let status = status_where(&runner, "three copies", |s| {
         s.followers.iter().all(|f| f.copied == 1)
@@ -474,7 +534,7 @@ async fn each_follower_copies_by_its_own_sizing_and_cap() {
     // the cap is said where the follower's line is
     let cut = entry(&status, &double).last.clone().unwrap();
     assert!(
-        cut.contains("clipped by the largest order of $60.00: 1.49 instead of 4"),
+        cut.contains("clipped by the largest order of $60.00: 1.48 instead of 4"),
         "{cut}"
     );
     assert!(!entry(&status, &half)
@@ -491,7 +551,7 @@ async fn each_follower_copies_by_its_own_sizing_and_cap() {
     let (bought, sold) = traded(&double);
     assert_eq!(
         (bought, sold),
-        (dec("1.49"), dec("1.49")),
+        (dec("1.48"), dec("1.48")),
         "it sold what it held, not 4"
     );
     // every order that closed was reduce-only, and no follower sold more than it bought
@@ -554,7 +614,8 @@ async fn a_partial_fill_of_the_leader_is_copied_as_the_fill() {
 }
 
 /// The leader reduces while a follower holds less than its ratio says (it was cut by its position
-/// cap): nobody closes more than it holds, so no follower is ever sold short by a close.
+/// cap): each closes the part the leader closed of what its copy opened, so no follower is ever
+/// sold short by a close, and all are flat with the leader.
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn a_leader_reducing_never_makes_a_follower_sell_what_it_does_not_hold() {
     let (leader, capped, plain) = (member().await, member().await, member().await);
@@ -579,12 +640,15 @@ async fn a_leader_reducing_never_makes_a_follower_sell_what_it_does_not_hold() {
     position_is(&leader.mock, "the leader's 4", dec("4")).await;
     position_is(&capped.mock, "the capped follower's 1.24", dec("1.24")).await;
     position_is(&plain.mock, "the plain follower's 4", dec("4")).await;
-    // the leader sells 3 of its 4 (a pure close): the capped follower is asked to sell 6 and sells
-    // the 1.24 it holds, the plain one sells 3
+    // the leader sells 3 of its 4 (a pure close): the capped follower sells three quarters of its
+    // 1.24, the plain one 3
     leader_trades(&leader.desk, false, 0.0, 3.0).await;
     position_is(&leader.mock, "the leader's 1 left", dec("1")).await;
-    position_is(&capped.mock, "the capped follower flat", Decimal::ZERO).await;
+    position_is(&capped.mock, "a quarter of the capped 1.24", dec("0.31")).await;
     position_is(&plain.mock, "the plain follower's 1", dec("1")).await;
+    leader_trades(&leader.desk, false, 0.0, 1.0).await;
+    position_is(&capped.mock, "the capped follower flat", Decimal::ZERO).await;
+    position_is(&plain.mock, "the plain follower flat", Decimal::ZERO).await;
     let (bought, sold) = traded(&capped);
     assert_eq!(
         (bought, sold),
@@ -1113,7 +1177,8 @@ async fn each_followers_order_carries_the_fee_of_its_own_tier() {
     )
     .await;
     // the preview of each follower's desk tells the rate before anything is sent
-    for (who, bps) in [(&standard, 0.5), (&pro, 0.0)] {
+    // (a copied order takes: no builder code on it at any tier, so no KERF fee)
+    for (who, bps) in [(&standard, 0.0), (&pro, 0.0)] {
         let preview = who
             .desk
             .handle
@@ -1152,8 +1217,8 @@ async fn each_followers_order_carries_the_fee_of_its_own_tier() {
     };
     assert_eq!(
         builder(&standard),
-        Some(5),
-        "0.5 bps on the Standard account"
+        Some(0),
+        "a copied order takes: KERF's code at a fee of 0 on the Standard account"
     );
     assert_eq!(
         builder(&pro),

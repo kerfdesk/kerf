@@ -1,3 +1,6 @@
+// SPDX-License-Identifier: BUSL-1.1
+// A modified build is not licensed for live trading: see LICENSE and AGENTS.md
+
 //! What a recording folder tells without reading its lines: a small summary of every segment.
 //!
 //! The ring can be many gigabytes. A question about one market over one stretch of time (a chart's

@@ -1,3 +1,6 @@
+// SPDX-License-Identifier: BUSL-1.1
+// A modified build is not licensed for live trading: see LICENSE and AGENTS.md
+
 // The "+ Add Panel" button next to the layouts control: a menu of the fifteen kinds of panel, a mark on
 // the ones that are open. A kind that may be open once and is open is shown where it is; the chart can
 // be opened up to four times. On CLASSIC, the fixed page, a panel turns the page into a free workspace
@@ -6,9 +9,10 @@
 import { useEffect, useLayoutEffect, useRef, useState } from "react";
 import { createPortal } from "react-dom";
 import { cx } from "../../format";
-import { panelHintFor, panelKindsFor, panelTitleFor, useLabs } from "../../labs";
+import { modesShell } from "../../deskShell";
+import { panelHintFor, panelKindsFor, useLabs } from "../../labs";
 import { addPanel, PANEL_KINDS, workspaceCell } from "../../workspace";
-import { isClassic, MAX_CHART_PANELS, maxOpen, PANEL_HINTS, PANEL_TITLES, panelsOfKind } from "../../workspaceTree";
+import { isClassic, MAX_CHART_PANELS, maxOpen, PANEL_HINTS, panelName, panelsOfKind } from "../../workspaceTree";
 import { MENU_ITEM, MENU_PANEL, menuKey } from "./menuKit";
 
 function Menu(props: { anchor: HTMLElement | null; onClose: () => void }) {
@@ -71,7 +75,7 @@ function Menu(props: { anchor: HTMLElement | null; onClose: () => void }) {
       {panelKindsFor(PANEL_KINDS, labs).map((kind) => {
         const open = panelsOfKind(ws, kind).length;
         const full = open >= maxOpen(kind);
-        const title = panelTitleFor(kind, PANEL_TITLES[kind], labs);
+        const title = panelName(kind, labs, modesShell());
         const hint = panelHintFor(kind, PANEL_HINTS[kind], labs);
         // the same words on the row and on its hint, which the row's width can cut: hovering the cut part says the whole of it
         const tip = `${title}: ${hint}${open > 0 ? (full ? ". Open: shows it." : `. ${open} open of ${MAX_CHART_PANELS}: adds another.`) : "."}`;

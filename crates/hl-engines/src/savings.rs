@@ -1,3 +1,6 @@
+// SPDX-License-Identifier: BUSL-1.1
+// A modified build is not licensed for live trading: see LICENSE and AGENTS.md
+
 //! "Saved vs. market taker" accounting for passive executions.
 //!
 //! When a passive execution starts, a benchmark is frozen: what it would have cost to execute the
@@ -13,9 +16,14 @@
 //! `fees_actually_paid` includes the builder fee, so the headline number is already net of what
 //! KERF charges. It can go negative: if the market runs away while we rest, a taker would have
 //! done better.
+//!
+//! The arithmetic is the one calculation of execution cost (`hl_core::cost`): the fills are a
+//! [`Cost`] measured from the mid at the start, the benchmark is the estimate of a taker for the
+//! same size, and the saving is `saved_vs_taker` of the two.
 
 use hl_core::book::L2Book;
 use hl_core::builder::FeeStamp;
+use hl_core::cost::{self, Cost, Fees, FillFacts, Method, Rates};
 use hl_core::px::to_f64;
 use rust_decimal::Decimal;
 use serde::Serialize;
@@ -33,9 +41,8 @@ pub struct SavingsTracker {
     /// KERF's fee on this market (the order's stamp)
     fee: FeeStamp,
     filled: f64,
-    fill_notional: f64,
-    fees_paid: f64,
-    builder_fees_paid: f64,
+    /// the fills so far, measured from the mid at the start
+    paid: Cost,
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Default)]
@@ -96,29 +103,44 @@ impl SavingsTracker {
             maker_fee,
             fee,
             filled: 0.0,
-            fill_notional: 0.0,
-            fees_paid: 0.0,
-            builder_fees_paid: 0.0,
+            paid: Cost::default(),
         })
     }
 
     /// Records a fill. `fee` is the total fee reported by the exchange (builder fee included);
     /// when it is unknown the maker and builder rates are used.
     pub fn on_fill(&mut self, px: f64, sz: f64, fee: Option<f64>, builder_fee: Option<f64>) {
-        let notional = px * sz;
+        self.on_fill_as(px, sz, fee, builder_fee, false)
+    }
+
+    /// [`SavingsTracker::on_fill`] for a fill that may have taken liquidity (`taker`): with no fee
+    /// reported it is counted at the taker rate, and without KERF's fee (the builder code rides
+    /// on post-only orders alone).
+    pub fn on_fill_as(
+        &mut self,
+        px: f64,
+        sz: f64,
+        fee: Option<f64>,
+        builder_fee: Option<f64>,
+        taker: bool,
+    ) {
+        let fees = match fee {
+            Some(fee) => Fees::reported(fee, builder_fee),
+            None if taker => Fees::at_rates(px * sz, self.taker_fee, 0.0),
+            None => Fees::at_rates(px * sz, self.maker_fee, self.fee.rate()),
+        };
         self.filled += sz;
-        self.fill_notional += notional;
-        match fee {
-            Some(fee) => {
-                self.fees_paid += fee;
-                self.builder_fees_paid += builder_fee.unwrap_or(0.0);
-            }
-            None => {
-                let builder = notional * self.fee.rate();
-                self.fees_paid += notional * self.maker_fee + builder;
-                self.builder_fees_paid += builder;
-            }
-        }
+        self.paid.add(&cost::fill_cost(
+            &FillFacts::new(self.is_buy, px, sz)
+                .fees(Some(fees))
+                .sent_at(Some(self.arrival_mid)),
+        ));
+    }
+
+    /// The fills so far as the cost module counts them (fees split, slippage from the mid at the
+    /// start).
+    pub fn cost(&self) -> Cost {
+        self.paid
     }
 
     pub fn benchmark_px(&self) -> f64 {
@@ -127,14 +149,22 @@ impl SavingsTracker {
 
     pub fn snapshot(&self) -> SavingsSnapshot {
         let benchmark_notional = self.benchmark_px * self.filled;
-        let price_saved = if self.is_buy {
-            benchmark_notional - self.fill_notional
-        } else {
-            self.fill_notional - benchmark_notional
-        };
-        let taker_fee_usd = benchmark_notional * self.taker_fee;
-        let fee_saved = taker_fee_usd - self.fees_paid;
-        let saved = price_saved + fee_saved;
+        // what a taker would have paid for the size filled, at the benchmark frozen at the start
+        let taker = cost::estimate(
+            self.is_buy,
+            self.filled,
+            self.arrival_mid,
+            self.benchmark_px,
+            Method::Taker,
+            &Rates {
+                taker: self.taker_fee,
+                maker: self.maker_fee,
+                builder: self.fee.rate(),
+            },
+        );
+        let saving = cost::saved_vs_taker(&self.paid, &taker);
+        let (price_saved, fee_saved, saved) = (saving.price_usd, saving.fee_usd, saving.net_usd);
+        let taker_fee_usd = taker.fees_usd();
         let saved_bps = if benchmark_notional > 0.0 {
             saved / benchmark_notional * 10_000.0
         } else {
@@ -166,15 +196,15 @@ impl SavingsTracker {
             benchmark_complete: self.benchmark_complete,
             arrival_mid: self.arrival_mid,
             fill_vwap: if self.filled > 0.0 {
-                Some(self.fill_notional / self.filled)
+                Some(self.paid.notional_usd / self.filled)
             } else {
                 None
             },
             filled_sz: self.filled,
-            filled_usd: self.fill_notional,
+            filled_usd: self.paid.notional_usd,
             taker_fee_usd,
-            fees_paid_usd: self.fees_paid,
-            builder_fee_usd: self.builder_fees_paid,
+            fees_paid_usd: self.paid.fees_usd(),
+            builder_fee_usd: self.paid.builder_fee_usd,
             taker_fee_bps: self.taker_fee * 10_000.0,
             maker_fee_bps: self.maker_fee * 10_000.0,
             builder_fee_bps: builder_bps,
@@ -278,9 +308,64 @@ pub struct Scorecard {
     pub twap_saved_usd: f64,
     pub twap_saved_bps: Option<f64>,
     pub twap_usd: f64,
+    /// Smart Maker tasks of the session that sent an order, those of them filled whole, and those
+    /// that crossed the spread at their end (urgency, a deadline's take)
+    pub maker_sent: u32,
+    pub maker_filled: u32,
+    pub maker_crossed: u32,
+    /// seconds from the start of a filled Smart Maker task to its last fill: median and p90
+    pub maker_fill_p50_s: Option<f64>,
+    pub maker_fill_p90_s: Option<f64>,
+}
+
+/// The Smart Maker tasks of a session, counted once each as they finish.
+#[derive(Debug, Clone, Default, PartialEq)]
+pub struct MakerTally {
+    pub sent: u32,
+    pub filled: u32,
+    pub crossed: u32,
+    /// the time to fill of each filled task, ms
+    pub fill_ms: Vec<u64>,
+}
+
+impl MakerTally {
+    /// One finished task: whether it sent anything, filled whole, took at its end, and how long
+    /// it took from its start to its end.
+    pub fn note(&mut self, sent: bool, filled: bool, crossed: bool, took_ms: u64) {
+        if !sent {
+            return;
+        }
+        self.sent += 1;
+        self.crossed += u32::from(crossed);
+        if filled {
+            self.filled += 1;
+            self.fill_ms.push(took_ms);
+        }
+    }
+
+    /// The `q` quantile (0..1) of the times to fill, in seconds, the nearest rank.
+    pub fn quantile_s(&self, q: f64) -> Option<f64> {
+        if self.fill_ms.is_empty() {
+            return None;
+        }
+        let mut sorted = self.fill_ms.clone();
+        sorted.sort_unstable();
+        let rank = ((q * sorted.len() as f64).ceil() as usize).clamp(1, sorted.len());
+        Some(sorted[rank - 1] as f64 / 1_000.0)
+    }
 }
 
 impl Scorecard {
+    /// Adds the Smart Maker line.
+    pub fn with_makers(mut self, makers: &MakerTally) -> Self {
+        self.maker_sent = makers.sent;
+        self.maker_filled = makers.filled;
+        self.maker_crossed = makers.crossed;
+        self.maker_fill_p50_s = makers.quantile_s(0.5);
+        self.maker_fill_p90_s = makers.quantile_s(0.9);
+        self
+    }
+
     /// Adds the Passive TWAP line.
     pub fn with_twap(mut self, twap: &SavingsTotals) -> Self {
         self.twap_saved_usd = twap.saved_usd;
@@ -327,6 +412,11 @@ impl Scorecard {
             twap_saved_usd: 0.0,
             twap_saved_bps: None,
             twap_usd: 0.0,
+            maker_sent: 0,
+            maker_filled: 0,
+            maker_crossed: 0,
+            maker_fill_p50_s: None,
+            maker_fill_p90_s: None,
         }
     }
 }
@@ -334,6 +424,29 @@ impl Scorecard {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn the_smart_maker_line_counts_tasks_that_sent_and_their_times_to_fill() {
+        let mut t = MakerTally::default();
+        t.note(false, false, false, 0);
+        for (i, ms) in [
+            18_000u64, 4_000, 52_000, 10_000, 30_000, 7_000, 25_000, 12_000, 40_000, 20_000,
+        ]
+        .into_iter()
+        .enumerate()
+        {
+            t.note(true, true, i == 2, ms);
+        }
+        t.note(true, false, true, 60_000);
+        let card = Scorecard::default().with_makers(&t);
+        assert_eq!(
+            (card.maker_sent, card.maker_filled, card.maker_crossed),
+            (11, 10, 2)
+        );
+        assert_eq!(card.maker_fill_p50_s, Some(18.0));
+        assert_eq!(card.maker_fill_p90_s, Some(40.0));
+        assert_eq!(MakerTally::default().quantile_s(0.5), None);
+    }
 
     #[test]
     fn scorecard_counts_the_fee_once() {

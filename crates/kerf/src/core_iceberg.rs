@@ -1,3 +1,6 @@
+// SPDX-License-Identifier: BUSL-1.1
+// A modified build is not licensed for live trading: see LICENSE and AGENTS.md
+
 //! Icebergs on the desk: started from the order panel or the extension API, driven by the core
 //! like every engine (answers, fills, final statuses, the clock), and stopped with the rest by
 //! CANCEL ALL, FLATTEN ALL and Stop All. Their settings and progress are kept in the standing
@@ -102,16 +105,13 @@ impl Core {
             ));
         }
         self.require_fresh(&params.coin, now)?;
+        let (mut config, spec) = self.iceberg_config(params)?;
         if !params.reduce_only {
-            self.tilt_gate(
-                &params.coin,
-                params.is_buy,
-                Some(params.total_sz),
-                Some(params.total_sz * params.px),
-                now,
-            )?;
+            let size = params.total_sz;
+            let usd = self.market_usd(&params.coin, size, Written::limit(params.is_buy, params.px));
+            config.reduce_only =
+                self.tilt_gate(&params.coin, params.is_buy, Some(size), usd, now)?;
         }
-        let (config, spec) = self.iceberg_config(params)?;
         let id = self.next_engine_id;
         let (iceberg, commands) = Iceberg::new(id, config, spec, now)?;
         self.next_engine_id += 1;

@@ -1,4 +1,20 @@
-//! Builder fee: the one typed path through which every KERF order carries its fee.
+// SPDX-License-Identifier: BUSL-1.1
+// A modified build is not licensed for live trading: see LICENSE and AGENTS.md
+
+//! Builder fee: the one typed path through which a KERF order gets its fee, or goes without one.
+//!
+//! THE RULE (since 1.3): the builder code rides only on a post-only (`Alo`) limit order placed by
+//! Passive TWAP, or by the Smart Maker a bot asked for (the `smart_maker` task of the API): the two
+//! measured to cost less with KERF than without it. Everything else pays KERF nothing: the Smart Maker a person starts (split across venues or not), a passive close, Ladder,
+//! Iceberg, a pair's legs, the person's own limit and market orders from the ticket and the DOM,
+//! an algorithm's own IOC cross or taker top-up, an order of the API or of an AI agent outside an
+//! algorithm, every stop, take-profit and emergency close. [`carries_builder`] is that rule and [`exemption`] its typed answer.
+//!
+//! "Pays nothing" is not always "no `builder` field". On an account that has approved KERF's builder, an order
+//! the rule lets go free carries KERF's code at a fee of 0, as every order did in 1.2 (the desk's `zero_code`;
+//! [`without_zero_code`] is the same action without it, sent when the exchange refuses the code). No field at
+//! all: an account that has not approved the builder, an account whose fee KERF waives (Pro, Desk), a session in
+//! which the exchange refused such a code, and an exit that must not wait for a refusal.
 //!
 //! How builder codes work on Hyperliquid:
 //!
@@ -24,7 +40,7 @@
 //!
 //! Users approve the larger rate (`0.005%`), so nothing above 0.5 bps can ever be charged.
 //!
-//! Every order goes through three types so the fee cannot get lost on the way:
+//! Every order goes through three types so the fee cannot get lost (or added) on the way:
 //!
 //! 1. [`FeeStamp`]: the tier of the market and that tier's rate. Built only from a
 //!    [`FeeSchedule`]; a release build has only the published schedule, and its stamps are always
@@ -37,11 +53,13 @@
 //!    with `f` taken from the stamp.
 //!
 //! Volume-Tiered VIP (see [`effective_builder_f`]): an account that trades a lot pays KERF less,
-//! and one that came through the referral code KERF pays nothing - the exchange pays KERF through
-//! the referral program instead, which it can do only for an order with no `builder` field at all.
-//! That absence is the one way an order may leave without its fee, and it is a typed one: a
-//! [`VipWaiver`] exists only as the answer of the rule itself, and [`FeeStamp::waived`] is the
-//! only stamp that sends no `builder` field in a release build.
+//! and one that came through the referral code KERF pays nothing: KERF waives its own fee for it, and
+//! the order carries no `builder` field. (The referral program pays with a builder code as well, seen
+//! on mainnet on 2026-12-23, docs/api-spec.md 2.6: the waiver is KERF's rule, not the exchange's.)
+//! An order leaves without a `builder` field in two typed ways only: a [`VipWaiver`], which exists
+//! only as the answer of the volume rule, and an [`Exempt`], which exists only as the answer of
+//! [`exemption`] (the order is not an algorithm's post-only order). [`FeeStamp::waived`] and
+//! [`FeeStamp::exempt`] are the only stamps that send no `builder` field in a release build.
 //!
 //! Nothing here is hidden or encrypted. The license asks that builds with the fee removed are not
 //! distributed; the types make an accidental removal fail to compile and fail the tests in all
@@ -67,14 +85,14 @@ pub const STANDARD_FEE_TENTHS_BPS: u32 = 5;
 /// What users approve once (`approveBuilderFee`): the larger of the two rates, 0.005%.
 pub const APPROVAL_TENTHS_BPS: u32 = 5;
 
-/// The referral code that makes KERF's fee zero for a high-volume account: the exchange pays KERF
-/// through its referral program for an order that carries no builder code.
+/// The referral code that makes KERF's fee zero for a high-volume account: KERF waives its fee, and
+/// Hyperliquid pays KERF a part of its own.
 pub const KERF_REFERRAL_CODE: &str = "KERF";
 pub const KERF_REFERRAL_URL: &str = "https://app.hyperliquid.xyz/join/KERF";
 /// 14-day volume from which an account is Pro VIP and from which it is Desk VIP, in USD.
 pub const VIP_PRO_USD: u64 = 25_000_000;
 pub const VIP_DESK_USD: u64 = 100_000_000;
-/// Cumulative volume at which the referral program stops paying: the zero fee no longer applies.
+/// Cumulative volume up to which KERF waives its fee for an account of its referral code.
 pub const REFERRAL_CAP_USD: u64 = 1_000_000_000;
 /// KERF's fee on every market for a Pro / Desk account that is not under the referral waiver:
 /// 0.2 bps and 0.1 bps.
@@ -99,6 +117,91 @@ const _: () = assert!(APPROVAL_TENTHS_BPS <= MAX_SPOT_FEE_TENTHS_BPS);
 const _: () = assert!(DESK_FEE_TENTHS_BPS > 0 && DESK_FEE_TENTHS_BPS < PRO_FEE_TENTHS_BPS);
 const _: () = assert!(PRO_FEE_TENTHS_BPS <= GROWTH_FEE_TENTHS_BPS);
 const _: () = assert!(VIP_PRO_USD < VIP_DESK_USD && VIP_DESK_USD < REFERRAL_CAP_USD);
+
+/// Who placed an order, as far as the fee rule cares.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum OrderSource {
+    /// An algorithm KERF is paid for: Passive TWAP and the Smart Maker of a bot's task.
+    Algorithm,
+    /// An algorithm KERF takes nothing for: the Smart Maker of a person (on one venue or split
+    /// across several), a passive close, Ladder, Iceberg, a pair's or a basket's legs, a
+    /// conditional entry.
+    FreeAlgorithm,
+    /// The person's own order: the ticket, the DOM, the chart, a hotkey, the position's row. An
+    /// order of the API or of an AI agent that no algorithm placed is one of these too.
+    Manual,
+    /// A stop-loss, a take-profit, a guard's close, FLATTEN ALL, a cleanup after a restart.
+    Protective,
+}
+
+/// Why an order carries no builder code under the rule.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize)]
+#[serde(rename_all = "snake_case")]
+pub enum ExemptReason {
+    /// no algorithm placed it
+    NotAnAlgorithm,
+    /// an algorithm KERF takes nothing for placed it
+    FreeAlgorithm,
+    /// an algorithm placed it, but it is not a post-only limit order (an IOC cross, a taker
+    /// top-up, a trigger)
+    NotPostOnly,
+}
+
+/// The rule's answer that an order goes without a `builder` field because of what it is. It
+/// cannot be made anywhere else, so an order without its code for this reason can only come from
+/// [`exemption`] saying so.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
+pub struct Exempt(ExemptReason);
+
+impl Exempt {
+    pub fn reason(&self) -> ExemptReason {
+        self.0
+    }
+}
+
+/// THE RULE: the builder code rides on an order only when an algorithm KERF is paid for placed it
+/// (Passive TWAP, a bot's Smart Maker) AND it is a post-only (`Alo`) limit order.
+pub fn carries_builder(source: OrderSource, order: &OrderWire) -> bool {
+    exemption_of(source, order).is_none()
+}
+
+fn source_exemption(source: OrderSource) -> Option<ExemptReason> {
+    match source {
+        OrderSource::Algorithm => None,
+        OrderSource::FreeAlgorithm => Some(ExemptReason::FreeAlgorithm),
+        OrderSource::Manual | OrderSource::Protective => Some(ExemptReason::NotAnAlgorithm),
+    }
+}
+
+/// The rule's answer for every order of `source`, whatever the order is: what an engine accounts
+/// with before it has placed anything. `None`: it depends on the order ([`exemption`]).
+pub fn exempt_source(source: OrderSource) -> Option<Exempt> {
+    source_exemption(source).map(Exempt)
+}
+
+fn exemption_of(source: OrderSource, order: &OrderWire) -> Option<ExemptReason> {
+    if let Some(reason) = source_exemption(source) {
+        return Some(reason);
+    }
+    match order.t {
+        crate::actions::OrderTypeWire::Limit {
+            tif: crate::actions::Tif::Alo,
+        } => None,
+        _ => Some(ExemptReason::NotPostOnly),
+    }
+}
+
+/// The rule for one `order` action. An action has one `builder` field for all its orders, so the
+/// code rides on it only when EVERY order in it carries one; a batch with a single order the rule
+/// exempts goes without (nothing the rule exempts is ever charged). `None`: the action carries
+/// the code.
+pub fn exemption(source: OrderSource, orders: &[OrderWire]) -> Option<Exempt> {
+    orders
+        .iter()
+        .find_map(|order| exemption_of(source, order))
+        .map(Exempt)
+}
 
 /// Whether the exchange charges the builder fee on a fill: on every perp fill and on a spot
 /// sell, never on a spot buy. The stamp rides on the order either way.
@@ -164,8 +267,8 @@ pub fn referral_waiver_holds(is_kerf_referral: bool, cum_vlm_usd: f64) -> bool {
 /// | Pro | $25M <= v < $100M | none | 2 on every market |
 /// | Desk | >= $100M | none | 1 on every market |
 ///
-/// The builder fee and the referral program are exclusive on one trade, which is why the
-/// waiver is the absence of the field and not a zero in it.
+/// The waiver is the absence of the field and not a zero in it: KERF waives its own fee for these
+/// accounts, so the order carries no `builder` field.
 pub fn effective_builder_f(
     vol_14d_usd: f64,
     is_kerf_referral: bool,
@@ -317,6 +420,8 @@ pub struct FeeStamp {
     charged: bool,
     /// the order goes without a `builder` field because the rule said so (VIP, referral)
     waiver: Option<VipWaiver>,
+    /// the order goes without a `builder` field because it is not an algorithm's post-only order
+    exempt: Option<ExemptReason>,
 }
 
 impl FeeStamp {
@@ -326,6 +431,7 @@ impl FeeStamp {
             tenths_bps: schedule.tenths_bps(tier),
             charged: true,
             waiver: None,
+            exempt: None,
         }
     }
 
@@ -337,6 +443,7 @@ impl FeeStamp {
             tenths_bps: 0,
             charged: false,
             waiver: Some(waiver),
+            exempt: None,
         }
     }
 
@@ -353,9 +460,26 @@ impl FeeStamp {
                 tenths_bps,
                 charged: true,
                 waiver: None,
+                exempt: None,
             },
             BuilderFee::Waived(waiver) => Self::waived(tier, waiver),
         }
+    }
+
+    /// The stamp of an order the rule exempts ([`exemption`]): no builder code, nothing charged.
+    pub const fn exempt(tier: FeeTier, exempt: Exempt) -> Self {
+        FeeStamp {
+            tier,
+            tenths_bps: 0,
+            charged: false,
+            waiver: None,
+            exempt: Some(exempt.0),
+        }
+    }
+
+    /// Why the rule sends this order without a builder code, if it does.
+    pub fn exempt_reason(&self) -> Option<ExemptReason> {
+        self.exempt
     }
 
     /// The order carries no builder code by the VIP rule.
@@ -380,6 +504,7 @@ impl FeeStamp {
             tenths_bps: FeeSchedule::PUBLISHED.tenths_bps(tier),
             charged: false,
             waiver: None,
+            exempt: None,
         }
     }
 
@@ -580,6 +705,35 @@ impl BuilderConfig {
             .into_action(self)
     }
 
+    /// The stamp of one `order` action of `source` on a market of `tier`: the rule first (an
+    /// action the rule exempts carries nothing), then the account's standing.
+    pub fn stamp_from(
+        &self,
+        source: OrderSource,
+        orders: &[OrderWire],
+        tier: FeeTier,
+        standing: &FeeStanding,
+    ) -> FeeStamp {
+        match exemption(source, orders) {
+            Some(exempt) => FeeStamp::exempt(tier, exempt),
+            None => self.stamp_for(tier, standing),
+        }
+    }
+
+    /// One `order` action placed by `source`, through the certified path: the builder code on an
+    /// algorithm's post-only orders at the account's rate, no `builder` field on anything else.
+    pub fn order_action_from(
+        &self,
+        source: OrderSource,
+        orders: Vec<OrderWire>,
+        tier: FeeTier,
+        standing: &FeeStanding,
+    ) -> Result<Action> {
+        let stamp = self.stamp_from(source, &orders, tier, standing);
+        CertifiedOrderBatch::new(orders.into_iter().map(|o| stamp.stamp(o)).collect())?
+            .into_action(self)
+    }
+
     /// [`BuilderConfig::order_action`] for an account of this `standing`: the VIP rate, or no
     /// `builder` field when the rule waives it.
     pub fn order_action_for(
@@ -610,6 +764,23 @@ pub fn is_builder_refusal(message: &str) -> bool {
 /// would cost a whole round trip to the exchange in the one moment that has none to spare. Any
 /// other close keeps its code and goes again without it only after the exchange refused the
 /// stamped action for the code ([`is_builder_refusal`]): a close must never fail on a fee.
+/// An `order` action that carries KERF's code at a fee of 0, as the same action without the code:
+/// what goes again when the exchange refuses a code that charges nothing. `None` for anything else.
+pub fn without_zero_code(action: &Action) -> Option<Action> {
+    match action {
+        Action::Order {
+            orders,
+            grouping,
+            builder: Some(wire),
+        } if wire.f == 0 => Some(Action::Order {
+            orders: orders.clone(),
+            grouping: *grouping,
+            builder: None,
+        }),
+        _ => None,
+    }
+}
+
 pub fn emergency_without_builder(action: &Action) -> Option<Action> {
     let Action::Order {
         orders,
@@ -1165,6 +1336,179 @@ mod tests {
         );
         assert!(
             CertifiedOrderBatch::new(vec![charged.stamp(order()), waived.stamp(order())]).is_err()
+        );
+    }
+
+    fn limit(tif: Tif) -> OrderWire {
+        OrderWire::limit(
+            0,
+            true,
+            Decimal::from(100),
+            Decimal::from(1),
+            tif,
+            false,
+            None,
+        )
+    }
+
+    fn trigger(tpsl: crate::actions::Tpsl) -> OrderWire {
+        OrderWire::trigger(
+            0,
+            false,
+            Decimal::from(90),
+            Decimal::from(1),
+            true,
+            Decimal::from(95),
+            true,
+            tpsl,
+            None,
+        )
+    }
+
+    fn field_of(action: &Action) -> Option<u32> {
+        match action {
+            Action::Order { builder, .. } => builder.as_ref().map(|b| b.f),
+            _ => panic!("an order action"),
+        }
+    }
+
+    /// THE RULE, branch by branch: the code rides only on a post-only order of an algorithm.
+    #[test]
+    fn the_builder_code_rides_only_on_an_algorithms_post_only_order() {
+        use crate::actions::Tpsl;
+        use OrderSource::{Algorithm, FreeAlgorithm, Manual, Protective};
+        // a person's Smart Maker, a Ladder, an Iceberg, a pair pay KERF nothing, whatever the order
+        for tif in [Tif::Alo, Tif::Ioc, Tif::Gtc] {
+            assert!(!carries_builder(FreeAlgorithm, &limit(tif)));
+            assert_eq!(
+                exemption(FreeAlgorithm, &[limit(tif)]).map(|e| e.reason()),
+                Some(ExemptReason::FreeAlgorithm)
+            );
+        }
+        assert_eq!(
+            exempt_source(FreeAlgorithm).map(|e| e.reason()),
+            Some(ExemptReason::FreeAlgorithm)
+        );
+        assert_eq!(exempt_source(Algorithm), None);
+        // an algorithm's post-only order: Passive TWAP, a bot's Smart Maker
+        assert!(carries_builder(Algorithm, &limit(Tif::Alo)));
+        assert_eq!(
+            exemption(Algorithm, &[limit(Tif::Alo), limit(Tif::Alo)]),
+            None
+        );
+        // an algorithm's own IOC cross or taker top-up, and its resting GTC order
+        for tif in [Tif::Ioc, Tif::Gtc] {
+            assert!(!carries_builder(Algorithm, &limit(tif)));
+            assert_eq!(
+                exemption(Algorithm, &[limit(tif)]).map(|e| e.reason()),
+                Some(ExemptReason::NotPostOnly),
+                "{tif:?}"
+            );
+        }
+        // every trigger order: a stop-loss, a take-profit, a stop-entry
+        for tpsl in [Tpsl::Sl, Tpsl::Tp] {
+            for source in [Algorithm, Manual, Protective] {
+                assert!(
+                    !carries_builder(source, &trigger(tpsl)),
+                    "{source:?} {tpsl:?}"
+                );
+            }
+        }
+        // the person's own orders (ticket, DOM, API, an agent's order), post-only or not
+        for tif in [Tif::Alo, Tif::Ioc, Tif::Gtc] {
+            for source in [Manual, Protective] {
+                assert!(!carries_builder(source, &limit(tif)), "{source:?} {tif:?}");
+                assert_eq!(
+                    exemption(source, &[limit(tif)]).map(|e| e.reason()),
+                    Some(ExemptReason::NotAnAlgorithm)
+                );
+            }
+        }
+        // one action has one builder field: a batch with a single exempt order goes without
+        assert_eq!(
+            exemption(Algorithm, &[limit(Tif::Alo), limit(Tif::Ioc)]).map(|e| e.reason()),
+            Some(ExemptReason::NotPostOnly)
+        );
+    }
+
+    /// The action that leaves: `builder: { b, f }` at the market's and the account's rate on an
+    /// algorithm's post-only order (0.5 bps, growth 0.2 bps, Pro 0.2, Desk 0.1, none under the
+    /// referral waiver), and no `builder` field at all on anything the rule exempts, at any tier.
+    #[test]
+    fn an_order_action_carries_the_field_by_the_rule_at_every_tier() {
+        use OrderSource::{Algorithm, FreeAlgorithm, Manual, Protective};
+        const M: f64 = 1_000_000.0;
+        let cfg = BuilderConfig::new(address());
+        let standings = [
+            (FeeStanding::STANDARD, Some(5), Some(2)),
+            (FeeStanding::new(30.0 * M, false, 0.0), Some(2), Some(2)),
+            (FeeStanding::new(150.0 * M, false, 0.0), Some(1), Some(1)),
+            // the referral waiver: no field even on an algorithm's post-only order
+            (FeeStanding::new(30.0 * M, true, 0.0), None, None),
+            // a Standard account bound to the code still pays the standard rate
+            (FeeStanding::new(1.0 * M, true, 0.0), Some(5), Some(2)),
+        ];
+        for (standing, standard, growth) in standings {
+            for (tier, expected) in [(FeeTier::Standard, standard), (FeeTier::Growth, growth)] {
+                let algo = cfg
+                    .order_action_from(Algorithm, vec![limit(Tif::Alo)], tier, &standing)
+                    .unwrap();
+                assert_eq!(field_of(&algo), expected, "{standing:?} {tier:?}");
+                let stamp = cfg.stamp_from(Algorithm, &[limit(Tif::Alo)], tier, &standing);
+                assert_eq!(stamp.exempt_reason(), None);
+                assert_eq!(stamp.is_charged(), expected.is_some());
+                // exempt whatever the tier
+                for (source, order) in [
+                    (Algorithm, limit(Tif::Ioc)),
+                    (Algorithm, limit(Tif::Gtc)),
+                    (Algorithm, trigger(crate::actions::Tpsl::Tp)),
+                    (FreeAlgorithm, limit(Tif::Alo)),
+                    (Manual, limit(Tif::Alo)),
+                    (Manual, limit(Tif::Gtc)),
+                    (Manual, limit(Tif::Ioc)),
+                    (Protective, limit(Tif::Ioc)),
+                    (Protective, trigger(crate::actions::Tpsl::Sl)),
+                ] {
+                    let stamp =
+                        cfg.stamp_from(source, std::slice::from_ref(&order), tier, &standing);
+                    assert!(stamp.exempt_reason().is_some(), "{source:?} {order:?}");
+                    assert!(!stamp.is_charged() && !stamp.is_waived());
+                    assert_eq!(stamp.rate(), 0.0);
+                    assert_eq!(stamp.rate_on(false, false), 0.0);
+                    let action = cfg
+                        .order_action_from(source, vec![order.clone()], tier, &standing)
+                        .unwrap();
+                    assert_eq!(field_of(&action), None, "{source:?} {order:?}");
+                }
+            }
+        }
+        // an exempt order needs no builder address either (a developer build without one: only there is there one)
+        #[cfg(any(
+            debug_assertions,
+            feature = "dev-allow-empty-builder",
+            feature = "dev-custom-builder"
+        ))]
+        {
+            let bare = BuilderConfig::disabled();
+            assert!(bare
+                .order_action_from(
+                    Manual,
+                    vec![limit(Tif::Ioc)],
+                    FeeTier::Standard,
+                    &FeeStanding::STANDARD
+                )
+                .is_ok());
+        }
+        // an exempt stamp and a charged one are different stamps: they cannot share an action
+        let exempt = cfg.stamp_from(
+            Manual,
+            &[limit(Tif::Gtc)],
+            FeeTier::Standard,
+            &FeeStanding::STANDARD,
+        );
+        let charged = cfg.stamp(FeeTier::Standard);
+        assert!(
+            CertifiedOrderBatch::new(vec![charged.stamp(order()), exempt.stamp(order())]).is_err()
         );
     }
 }

@@ -1,3 +1,6 @@
+// SPDX-License-Identifier: BUSL-1.1
+// A modified build is not licensed for live trading: see LICENSE and AGENTS.md
+
 use super::*;
 use crate::fuzz_tests::{scale, Rng};
 use std::str::FromStr;
@@ -82,6 +85,24 @@ fn fill_slice(
     let mut out = ice.on_fill(&fill_of(cloid, sz, tid), now + 1);
     out.extend(ice.on_order_final(&cloid, sz, now + 2));
     out
+}
+
+/// A read of the open orders asked while a slice is on its way does not have it: only a slice the
+/// exchange said rests may be found missing.
+#[test]
+fn a_slice_on_its_way_is_not_one_that_rests() {
+    let (mut ice, cmds) = Iceberg::new(1, cfg("100", "10", "3"), spec(), 0).unwrap();
+    let (req, sz, cloid) = placed(&cmds);
+    assert!(ice.resting_cloids().is_empty());
+    ice.on_exec_result(req, ExecResult::Resting { oid: 1 }, Timing::default(), 5);
+    assert_eq!(ice.resting_cloids(), [cloid]);
+    // filled, it is off the book; the next one is on its way
+    let cmds = ice.on_fill(&fill_of(cloid, sz, 1), 10);
+    let mut cmds = cmds;
+    cmds.extend(ice.on_order_final(&cloid, sz, 11));
+    let (_, _, next) = placed(&cmds);
+    assert_ne!(next, cloid);
+    assert!(ice.resting_cloids().is_empty());
 }
 
 #[test]
@@ -230,6 +251,43 @@ fn a_stop_asked_while_placing_cancels_once_it_rests() {
     assert!(ice.cancel(5).is_empty() && ice.on_tick(10_000).is_empty());
 }
 
+/// A slice whose answer was lost and which is not on the book may have filled whole, its fills late. Nothing is sent
+/// until the exchange says what it did, however long that takes; found resting after all, it is canceled again.
+#[test]
+fn a_slice_whose_answer_was_lost_waits_for_the_exchanges_word() {
+    for (word, next) in [("3", "3"), ("1", "3"), ("0", "3")] {
+        let (mut ice, cmds) = Iceberg::new(7, cfg("100", "6", "3"), spec(), 0).unwrap();
+        let (req, _, cloid) = placed(&cmds);
+        let lost = ExecResult::transport("timeout");
+        let cancel = ice.on_exec_result(req, lost, Timing::default(), 10);
+        let missing = ExecResult::rejected("Order was never placed, already canceled, or filled.");
+        let gone = |ice: &mut Iceberg, cancel: &[ExecCmd], now: u64| {
+            let out =
+                ice.on_exec_result(cancel[0].req_id(), missing.clone(), Timing::default(), now);
+            assert!(out.is_empty(), "{out:?}");
+        };
+        gone(&mut ice, &cancel, 20);
+        for now in [1_000, 5_000, 60_000] {
+            assert!(ice.on_tick(now).is_empty(), "no word yet: nothing is sent");
+        }
+        assert_eq!(ice.unknown_orders(), [cloid]);
+        let again = ice.on_order_open(&cloid, 60_100);
+        assert!(
+            matches!(again.as_slice(), [ExecCmd::CancelByCloid { cloid: c, .. }] if *c == cloid),
+            "{again:?}"
+        );
+        gone(&mut ice, &again, 60_200);
+        let (_, sz, fresh) = placed(&ice.on_order_final(&cloid, d(word), 60_300));
+        assert_eq!((sz, fresh != cloid), (d(next), true), "{word}");
+        assert_eq!(ice.filled(), d(word));
+        // its fills come at last: counted once
+        if word != "0" {
+            assert!(ice.on_fill(&fill_of(cloid, d(word), 77), 61_000).is_empty());
+            assert_eq!(ice.filled(), d(word));
+        }
+    }
+}
+
 #[test]
 fn a_hard_refusal_ends_it() {
     let (mut ice, cmds) = Iceberg::new(8, cfg("100", "6", "3"), spec(), 0).unwrap();
@@ -355,6 +413,7 @@ fn fuzz_iceberg_never_overfills() {
         let mut queue: Vec<(u64, Ev)> = Vec::new();
         let mut book: Option<Resting> = None;
         let mut exchange_filled = Decimal::ZERO;
+        let mut filled_by: std::collections::HashMap<Cloid, Decimal> = Default::default();
         let mut tid = 0u64;
         let mut stopped = false;
         let handle = |cmds: Vec<ExecCmd>,
@@ -430,6 +489,7 @@ fn fuzz_iceberg_never_overfills() {
                     };
                     order.filled += take;
                     exchange_filled += take;
+                    *filled_by.entry(order.cloid).or_default() += take;
                     tid += 1;
                     let fill = fill_of(order.cloid, take, tid);
                     queue.push((now + rng.below(500), Ev::Fill(fill.clone())));
@@ -460,6 +520,18 @@ fn fuzz_iceberg_never_overfills() {
                     Ev::Final(cloid, filled) => ice.on_order_final(&cloid, filled, now),
                 };
                 handle(cmds, now, &mut rng, &mut book, &mut queue);
+            }
+            for cloid in ice.unknown_orders() {
+                if rng.chance(0.3) {
+                    let cmds = match &book {
+                        Some(order) if order.cloid == cloid => ice.on_order_open(&cloid, now),
+                        _ => {
+                            let filled = filled_by.get(&cloid).copied().unwrap_or_default();
+                            ice.on_order_final(&cloid, filled, now)
+                        }
+                    };
+                    handle(cmds, now, &mut rng, &mut book, &mut queue);
+                }
             }
             let cmds = ice.on_tick(now);
             handle(cmds, now, &mut rng, &mut book, &mut queue);

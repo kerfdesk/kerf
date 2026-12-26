@@ -1,3 +1,6 @@
+// SPDX-License-Identifier: BUSL-1.1
+// A modified build is not licensed for live trading: see LICENSE and AGENTS.md
+
 // The BOTS chip's side of the page that talks to the desk: the last `bots` push of the core, and the two requests of the chip
 // (PAUSE BOTS / RESUME BOTS, cancel one task). The words and the rules of what shows are in botsView.ts.
 

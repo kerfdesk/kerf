@@ -1,3 +1,6 @@
+// SPDX-License-Identifier: BUSL-1.1
+// A modified build is not licensed for live trading: see LICENSE and AGENTS.md
+
 //! Price and size rounding under Hyperliquid's rules.
 //!
 //! Hyperliquid has no fixed tick size per market. The rule ("Tick and lot size" in the docs):

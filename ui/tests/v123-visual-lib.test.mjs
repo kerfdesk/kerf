@@ -57,7 +57,7 @@ test("the gate's jobs: four workspaces at four sizes and at 1366x768 at 1.5 and 
   for (const spec of SCREEN_TOURS) assert.ok(keys.some((k) => k.startsWith(`${spec.id}|`)), `${spec.id} is walked`);
   assert.ok(keys.includes("state-error|1280x720|1|"), "the refused order at 1280x720, where it shows");
   // the default look and the six starter palettes; each palette on the four workspaces, the bottom tabs and Setup at 1366x768, each with the function that applies it
-  assert.deepEqual(GATE_THEMES, ["default", "catppuccin-mocha", "tokyo-night", "gruvbox-dark", "nord", "rose-pine", "dracula"]);
+  assert.deepEqual(GATE_THEMES, ["default", "catppuccin-mocha", "tokyo-night", "gruvbox-dark", "nord", "rose-pine", "dracula", "kerf-light", "kerf-night"]);
   for (const name of GATE_THEMES.filter((n) => n !== "default")) {
     assert.equal(typeof THEME_APPLIERS[name], "function", `${name} has its applier`);
     for (const id of THEME_TOURS) assert.ok(keys.includes(`${id}|1366x768|1|${name}`), `${id} under ${name}`);

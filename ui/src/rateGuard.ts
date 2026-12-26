@@ -1,3 +1,6 @@
+// SPDX-License-Identifier: BUSL-1.1
+// A modified build is not licensed for live trading: see LICENSE and AGENTS.md
+
 // What the header says about the exchange's limits and the desk's two safety states, worked out apart from React so it
 // is tested on its own (tests/rate-guard.test.mjs).
 //
@@ -6,6 +9,7 @@
 // which on a shared VPS address can be another tenant's traffic). A part of the wallet's quota is kept back for
 // CANCEL ALL, FLATTEN ALL and Anti-Snipe: when the budget is down to that reserve, re-quotes and new entries stop.
 
+import { plainWords } from "./plainWords.ts";
 import type { FeedWatchdogView, PanicView, RateGuard } from "./types.ts";
 
 export type ChipTone = "plain" | "warn" | "alarm";
@@ -94,11 +98,11 @@ export function staleFeedChip(watchdog: FeedWatchdogView | null | undefined): Ch
   const secs = Math.max(1, Math.round((watchdog.held_ms ?? 0) / 1000));
   const what = waiting.length > 0 ? waiting.join(" and ") : "the account";
   return {
-    label: "STALE FEED",
-    short: "STALE",
+    label: "Stale feed",
+    short: "Stale",
     tone: "alarm",
     warning: true,
-    title: `STALE_FEED: the market data connection stayed open and went silent. Engines are held (${secs} s) and the desk reconnected; they go on once ${what} ${waiting.length > 1 ? "have" : "has"} been read again over REST. Cancels and exits are not held.`,
+    title: `Prices paused for ${secs} s and KERF reconnected. Your bots and tools wait until ${what} ${waiting.length > 1 ? "have" : "has"} been read again. Canceling and closing still work. Code: STALE_FEED.`,
   };
 }
 
@@ -106,7 +110,7 @@ export function staleFeedChip(watchdog: FeedWatchdogView | null | undefined): Ch
 export function killCheckChip(panic: PanicView | null | undefined, now: number): ChipView | null {
   const verify = panic?.verify;
   if (!verify) return null;
-  const what = verify.reason || panic?.last || "CANCEL ALL";
+  const what = plainWords(verify.reason || panic?.last || "Cancel all");
   const again = `${verify.canceled} order${verify.canceled === 1 ? "" : "s"}`;
   if (verify.state === "checking" || verify.state === "retrying") {
     return {
@@ -120,7 +124,7 @@ export function killCheckChip(panic: PanicView | null | undefined, now: number):
   if (verify.state === "leftovers" || verify.state === "unverified") {
     return {
       label: verify.state === "leftovers" ? `${what}: ${verify.left ?? "?"} left` : `${what}: unverified`,
-      short: "CHECK",
+      short: "Check",
       tone: "alarm",
       warning: true,
       title:

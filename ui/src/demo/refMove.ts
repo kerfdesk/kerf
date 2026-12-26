@@ -1,3 +1,6 @@
+// SPDX-License-Identifier: BUSL-1.1
+// A modified build is not licensed for live trading: see LICENSE and AGENTS.md
+
 // The leading markets of the read-only feeds on the sandbox's simulated core, for the `reference_move` trigger of the rules: the
 // same window math as the desk's (crates/hl-engines/src/ref_move.rs): the move over a window is the distance from the lowest (or
 // highest) mid inside it to the latest one, and a leader that went quiet has no reading. The sandbox reads no other venue: its

@@ -2,18 +2,18 @@
 
 Off until you switch it on in *Setup* -> Feeds & MCP -> Local automation API. That panel shows the server status
 (`OFF` / `LISTENING 127.0.0.1:8787`), the Read-Only and Trade tokens (masked, with Copy and
-Rotate), Max Order USD ($5,000 by default), Allowed Markets (empty = all), Test API Connection
+Rotate), Max Order USD (no cap by default, `"none"`), Allowed Markets (empty = all), Test API Connection
 (the gateway, both tokens, the scopes and the browser lock, checked through the real request path
 in-process), copy-paste cURL / Python / Signal JSON snippets, the Webhook switch with its secret,
-replay window and cURL / Python / Node examples, and the API Activity Log of the last 20
+replay window and cURL / Python / Node examples, and the API activity log of the last 20
 requests: time, method, path, source, status and the reason for every refusal.
 
 ```
 GET  /api/ext/v1/capabilities        schema, version, network, paper/live, scope, limits, modules
 GET  /api/ext/v1/radar               all four Edge Radar categories + extension rule hits
-GET  /api/ext/v1/state               positions, orders, Execution Scorecard, WS / rate-guard state
+GET  /api/ext/v1/state               positions, orders, the session's scorecard, WS / rate-guard state
 GET  /api/ext/v1/markets             tick / lot size, leverage, growth mode, ISO · ADL, fees, OI cap
-GET  /api/ext/v1/scorecard           the session's Execution Scorecard, and `agents`: the Agent Scorecard
+GET  /api/ext/v1/scorecard           the session's scorecard (Desk Health's Scorecard), and `agents`: the Agent Scorecard
 GET  /api/ext/v1/candles             candles from the desk's cache (one candleSnapshot at most)
 POST /api/ext/v1/signals             one idempotent entry point: maker_buy|maker_sell|passive_twap|
                                      ladder|pair_open|close_position|cancel_all|flatten_all
@@ -21,7 +21,8 @@ POST /api/ext/v1/tasks/maker|twap|ladder|pair|guard KERF's own engines, validate
 POST /api/ext/v1/intents             what a bot wants: smart_maker|chase_exit|scaled_ladder|twap,
                                      idempotent by client_id
 GET  /api/ext/v1/intents[/{id}]      state, fills, fees and the engine's last words (DELETE cancels)
-POST /api/ext/v1/pause|resume        PAUSE BOTS / RESUME BOTS
+POST /api/ext/v1/pause|resume        Pause bots / Resume bots (after Cancel all or Flatten all: Resume bots on
+                                     the desk's page only, 403 person_only)
 POST /api/ext/v1/emergency/cancel-all|flatten-all
 WS   /api/ext/v1/stream              ?topics=fill,markout,toxic_retreat,guard_trip,radar_signal,
                                      funding_flip,alert,intent,bots
@@ -31,13 +32,13 @@ POST /api/hook/v1/signals            the signed webhook: the body of /signals, H
 - Two scopes. The Read-Only token reads and streams; any `POST` with it answers
   `403 insufficient_scope`, so it is safe to give to dashboards and notifiers. The Trade token
   trades, within the extension cap, Allowed Markets, the request buckets and every desk guard.
-- Intents and PAUSE BOTS (1.1.0). `POST /intents` says what a bot wants, not how, and the desk's
+- Intents and Pause bots (1.1.0). `POST /intents` says what a bot wants, not how, and the desk's
   own engine does it through the path of the button on the page, with the account's VIP tier, the
   rate guard, the stale-data guard, the HIP-3 Guard, the Tilt Guard and the extension cap. A
   parameter that does not apply to the intent is refused, never ignored; a `client_id` makes it
-  idempotent (`409 client_id_conflict` for another body). `POST /pause` is the `PAUSE BOTS` button of
+  idempotent (`409 client_id_conflict` for another body). `POST /pause` is the `Pause bots` button of
   the page: the API's tasks stop quoting and pull their resting orders, new ones answer
-  `409 bots_paused`, and cancels, closes and FLATTEN ALL are never held. `kerf run --headless --api`
+  `409 bots_paused`, and cancels, closes and Flatten all are never held. `kerf run --headless --api`
   runs all of it with no window, and `kerf attach` opens a page on that desk when you want one.
 - Idempotent signals. A `signal_id` seen in the last 10 minutes never starts a second task: the
   repeat (a retried webhook, a double-fired alert) gets the first answer back with
@@ -81,7 +82,7 @@ POST /api/hook/v1/signals            the signed webhook: the body of /signals, H
 [`docs/extensions.md`](extensions.md) is the guide and [`docs/openapi.yaml`](openapi.yaml)
 the OpenAPI 3.1 description (you can generate a client from it). The examples need nothing but the
 Python standard library: [`kerf_client.py`](../examples/extensions/kerf_client.py) (about 60 lines:
-place a `smart_maker` intent in PAPER, poll it, cancel it, pause, resume, flatten; the stream is an
+place a `smart_maker` intent in Paper, poll it, cancel it, pause, resume, flatten; the stream is an
 optional part at the end),
 [`python-signal-bridge.py`](../examples/extensions/python-signal-bridge.py)
 (reads, signals, the stream), [`python-passive-twap.py`](../examples/extensions/python-passive-twap.py)

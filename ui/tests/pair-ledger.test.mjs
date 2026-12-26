@@ -109,7 +109,7 @@ test("money on the card: four decimals under a dollar, cents above, the sign alw
   assert.equal(ledgerMoney(0.001251), "+$0.0013");
   assert.equal(ledgerMoney(-0.02001), "-$0.0200");
   assert.equal(ledgerMoney(12.345), "+$12.35");
-  assert.equal(ledgerMoney(-0), "+$0.0000");
+  assert.equal(ledgerMoney(-0), "$0.0000");
   assert.equal(ledgerMoney(null), "-");
   assert.equal(ledgerMoney(Number.NaN), "-");
   const cells = ledgerCells(pairLedger(carry(), T0 + 10 * HOUR), true);

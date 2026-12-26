@@ -1,8 +1,12 @@
+// SPDX-License-Identifier: BUSL-1.1
+// A modified build is not licensed for live trading: see LICENSE and AGENTS.md
+
 // The banner of an exit a network stall cut short (v1.2.0, `state.stuck_exits`): a Chase Exit, a Chase + IOC or a reduce-only close
 // that did not finish while the position is still open. It stands at the top of the positions tab, in the panel's own flow (it pushes
 // the table down and covers no button), and between the tabs and the body on every other tab of the bottom panel (the person may be
 // reading the execution log when the link drops), for as long as the core lists the exit, with the core's sentence for each and two ways out:
-// Escalate to IOC (the row's own 100% button: a reduce-only IOC for the whole position) and Flatten. An exit the desk finishes by
+// "Close HYPE" (the row's own 100% button: a reduce-only IOC for the whole position of that market) and FLATTEN ALL, the header's own button with
+// its second click and its words about spot: it closes every market, not the one the sentence names. An exit the desk finishes by
 // itself when the feed is back says so. The core raises a critical alert with the same sentence.
 
 import { useState } from "react";
@@ -10,8 +14,10 @@ import { nameOf } from "../carry";
 import { closeBody, closeToast, sharePercent } from "../closing";
 import { cx } from "../format";
 import { getSnapshot, post, useStore } from "../store";
-import { toast } from "../toast";
+import { orderToast } from "../toast";
 import type { StuckExit } from "../types";
+import { FlattenAllButton } from "./RiskControls";
+import { plainWords } from "../plainWords";
 import { ActionButton, ErrorLine } from "./ui";
 import { BANNER_FRAME, BANNER_GLYPH } from "./header/Banner";
 import { WarnIcon } from "./header/icons";
@@ -21,11 +27,13 @@ export const AUTO_NOTE = "the desk will finish it when the feed is back";
 
 /** One exit's line: the core's sentence, and the note when the desk finishes it alone. */
 export function stuckExitText(exit: Pick<StuckExit, "text" | "auto">): string {
-  const said = exit.text.trim();
+  const said = plainWords(exit.text);
   // "the desk will finish it when the feed is back", "the desk finishes it by itself when the feed is back": said once is enough
   if (!exit.auto || /finish(es)?\s+it\b[^.]*\bfeed is back/i.test(said)) return said;
   return `${said.replace(/[.\s]+$/, "")} - ${AUTO_NOTE}`;
 }
+
+const StuckName = (props: { coin: string }) => <>{useStore((s) => nameOf(props.coin, s.marketByCoin))}</>;
 
 export function StuckExitBanner() {
   const exits = useStore((s) => s.state?.stuck_exits);
@@ -46,26 +54,16 @@ export function StuckExitBanner() {
               onError={setError}
               onClick={async () => {
                 const answer = await post<{ size?: string }>("/api/positions/close", closeBody(exit.coin, 1));
-                toast(closeToast(nameOf(exit.coin, getSnapshot().marketByCoin), sharePercent(1), answer?.size ?? ""), "ok");
+                orderToast(closeToast(nameOf(exit.coin, getSnapshot().marketByCoin), sharePercent(1), answer?.size ?? ""));
               }}
             >
-              Escalate to IOC
+              Close <StuckName coin={exit.coin} />
             </ActionButton>
           </div>
         ))}
         {error && <ErrorLine message={error} />}
       </div>
-      <ActionButton
-        className="btn-sm btn-sell shrink-0 px-2.5 text-read"
-        title="FLATTEN ALL: stop the engines and close every position, reduce-only"
-        onError={setError}
-        onClick={async () => {
-          await post("/api/flatten-all", {});
-          toast("Flatten all sent: every position is closing, reduce-only", "ok");
-        }}
-      >
-        Flatten
-      </ActionButton>
+      <FlattenAllButton className="btn-sm min-w-[112px] shrink-0 px-2.5 text-read" />
     </div>
   );
 }

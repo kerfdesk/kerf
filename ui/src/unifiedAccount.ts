@@ -1,3 +1,6 @@
+// SPDX-License-Identifier: BUSL-1.1
+// A modified build is not licensed for live trading: see LICENSE and AGENTS.md
+
 // The unified account, for every place of the page that reads what an account holds. On a Unified (or Portfolio Margin) account
 // Hyperliquid keeps the collateral in the SPOT wallet: the perps `clearinghouseState` then says an account value of 0.0, a
 // withdrawable of 0.0 and no liquidation price for a position. The core already sends the collateral of the account's mode
@@ -166,9 +169,31 @@ export function collateralOf(session: { account_value?: unknown; withdrawable?: 
   return { equity, free, text: equity === null ? "—" : fmtUsd(equity), freeText: free === null ? "—" : fmtUsd(free), why };
 }
 
+/** The desk follows an account whose first read has not come: its value is not known, and no list of its positions is the account's yet. */
+export function accountUnread(hello: { account?: string | null } | null | undefined, state: { session: { account_value: number | null } } | null | undefined): boolean {
+  return !!hello?.account && !!state && state.session.account_value == null;
+}
+
+/** On Live the positions and orders of such an account are not known either: an empty list, a 0 or FLAT would be a word on it. PAPER knows its own. */
+export function holdingsUnread(s: { hello: { account?: string | null; exec_mode?: string } | null; state: { session: { account_value: number | null } } | null }): boolean {
+  return s.hello?.exec_mode === "live" && accountUnread(s.hello, s.state);
+}
+
 /** The equity a share of it may be taken of: above zero, else null. */
 export function usableEquity(value: unknown): number | null {
   return positiveNumber(value);
+}
+
+/**
+ * What Equity is, for its tooltip. In Paper with a wallet connected the core says the wallet's own value on the exchange (so a size by "% acct" is
+ * the one Live would use), and paper fills never change it: their result is in Unrealized and in Today. Without a wallet Paper shows its virtual
+ * balance, which does move with the paper trades.
+ */
+export function equityTitle(mode: string | undefined, account: string | null | undefined): string {
+  if (mode === "live") return "The account's value on the exchange";
+  if (mode !== "paper") return "The account's value on the exchange (paper: the virtual balance)";
+  if (account) return "Paper with a wallet connected: the wallet's real value on the exchange. Paper trades do not change it: their result is in Unrealized and in Today.";
+  return "Paper: the virtual balance, with what the paper trades made and lost";
 }
 
 /**

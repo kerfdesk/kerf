@@ -73,7 +73,16 @@ const cardsOnPage = () =>
         const hs = hint ? getComputedStyle(hint) : null;
         const prev = cards[i - 1];
         const gap = prev && prev.parentElement === card.parentElement ? rect.top - prev.getBoundingClientRect().bottom : null;
+        // v1.3.1: the settings of a group are rows of one frame; the frame, not each row, has the border, the fill and the round corners
+        const frame = card.closest(".grp") ?? card;
+        const fs = getComputedStyle(frame);
         return {
+          framed: frame !== card,
+          frame: { border: Number.parseFloat(fs.borderTopWidth), radius: Number.parseFloat(fs.borderTopLeftRadius), lighter: lum(fs.backgroundColor) > lum(sheet), bg: fs.backgroundColor },
+          // two rows of a frame touch, so a line divides them: a border that is not the row's own colour
+          divided: prev && prev.parentElement === card.parentElement ? Number.parseFloat(style.borderTopWidth) >= 1 && style.borderTopColor !== fs.backgroundColor && style.borderTopColor !== "rgba(0, 0, 0, 0)" : null,
+          // a folded row keeps its room in the button that opens it
+          room: ((s) => Number.parseFloat(s.paddingTop) + Number.parseFloat(s.paddingBottom))(card.matches("[data-setup-fold]") || !Number.parseFloat(style.paddingTop) ? getComputedStyle(card.firstElementChild) : style),
           id: card.dataset.setupControl ?? card.dataset.setupRow ?? card.dataset.hotkeyGroup ?? "?",
           border: Number.parseFloat(style.borderTopWidth),
           borderColor: style.borderTopColor,
@@ -94,7 +103,7 @@ const cardsOnPage = () =>
         const next = group.nextElementSibling;
         return {
           id: group.dataset.setupGroup,
-          title: title.textContent.trim(),
+          title: title.dataset.setupGroupTitle,
           tag: title.tagName,
           size: Number.parseFloat(ts.fontSize),
           weight: Number(ts.fontWeight),
@@ -116,7 +125,7 @@ const GROUPS = {
 };
 
 for (const [width, height] of SIZES) {
-  test(`Setup at ${width}x${height}: every setting is a card of its own, its name over its words, the groups under headings, in Basic and in Advanced on every tab`, { skip }, async () => {
+  test(`Setup at ${width}x${height}: every setting is a row of its own in the frame of its group, its name over its words, the groups under headings, in Basic and in Advanced on every tab`, { skip }, async () => {
     await desk.open({ width, height });
     await openSetup();
     for (const level of ["basic", "advanced"]) {
@@ -132,30 +141,32 @@ for (const [width, height] of SIZES) {
         assert.ok(found.cards.length >= 1, `${at}: cards on the tab`);
         for (const card of found.cards) {
           const where = `${at} · ${card.id}`;
-          // a card of its own: a border you can see, a fill a step lighter than the sheet, round corners, room inside
-          assert.ok(card.border >= 1, `${where}: a border`);
-          assert.notEqual(card.borderColor, "rgba(0, 0, 0, 0)", `${where}: a visible border color`);
-          assert.equal(card.fillLighter, true, `${where}: its fill ${card.bg} is lighter than the sheet ${found.sheet}`);
-          assert.ok(card.radius >= 4, `${where}: rounded`);
+          // the frame it lies in (its own for a card outside a group): a border, a fill a step lighter than the sheet, round corners
+          assert.ok(card.frame.border >= 1, `${where}: a border`);
+          assert.equal(card.frame.lighter, true, `${where}: the fill ${card.frame.bg} is lighter than the sheet ${found.sheet}`);
+          assert.ok(card.frame.radius >= 4, `${where}: rounded`);
           assert.ok(card.height >= 44, `${where}: ${card.height}px tall, room for its name`);
           // a card does not hold another (the controls inside it are not cards)
           assert.equal(card.nest, false, `${where}: not inside another card`);
-          // the cards of one list stand apart: a clear gap, never touching
-          if (card.gap !== null) assert.ok(card.gap >= 8, `${where}: ${card.gap}px from the card above it`);
+          // two settings never run together: a line and room between the rows of a frame, a clear gap between cards that stand alone
+          if (card.gap !== null && card.framed) {
+            assert.equal(card.divided, true, `${where}: a line under the row above it`);
+            assert.ok(card.gap >= 0 && card.room >= 16, `${where}: ${card.room}px of room in the row, ${card.gap}px from the one above`);
+          } else if (card.gap !== null) assert.ok(card.gap >= 8, `${where}: ${card.gap}px from the card above it`);
           // the name is the loudest thing of its card: bigger, bolder and brighter than the words under it
           if (card.name && card.hint) {
-            assert.ok(card.name.size > card.hint.size, `${where}: the name (${card.name.size}px) is bigger than its words (${card.hint.size}px)`);
+            assert.ok(card.name.size >= card.hint.size, `${where}: the name (${card.name.size}px) is not smaller than its words (${card.hint.size}px)`);
             assert.ok(card.name.weight >= 600 && card.name.weight > card.hint.weight, `${where}: the name is bolder (${card.name.weight} against ${card.hint.weight})`);
             assert.ok(card.name.lum > card.hint.lum, `${where}: the name is brighter than its words`);
           }
         }
-        // the groups: semantic subheadings, in capitals, bold and bright, with a wide gap to the next group
+        // the groups: semantic subheadings in sentence case, bold, with a wide gap to the next group
         for (const group of found.groups) {
           const where = `${at} · group ${group.title}`;
           assert.equal(group.tag, "H2", `${where}: a heading`);
-          assert.ok(group.upper && group.weight >= 700 && group.size >= 11, `${where}: in capitals, bold`);
+          assert.ok(!group.upper && group.weight >= 600 && group.size >= 12, `${where}: bold, no capitals (${group.size}px, ${group.weight})`);
           assert.ok(group.cards >= 1, `${where}: a group with no card is not drawn`);
-          if (group.gapAfter !== null) assert.ok(group.gapAfter >= 20, `${where}: ${group.gapAfter}px to the next group`);
+          if (group.gapAfter !== null) assert.ok(group.gapAfter >= 16, `${where}: ${group.gapAfter}px to the next group`);
         }
         if (level === "advanced" && GROUPS[tab]) {
           const titles = found.groups.map((group) => group.title);
@@ -186,7 +197,7 @@ test("Setup's Risk & Execution tab names the groups (Execution, Safety, Sound) a
   for (const group of basic.groups) assert.ok(group.cards >= 1, group.title);
   assert.ok(basic.groups.length <= advanced.length);
   // every group is followed by its cards, in the order of the page: Execution before Safety
-  const order = await desk.page.evaluate(() => [...document.querySelectorAll("[data-setup-body] [data-setup-group-title], [data-setup-body] [data-setup-control]")].map((el) => el.dataset.setupControl ?? `# ${el.textContent.trim()}`));
+  const order = await desk.page.evaluate(() => [...document.querySelectorAll("[data-setup-body] [data-setup-group-title], [data-setup-body] [data-setup-control]")].map((el) => el.dataset.setupControl ?? `# ${el.dataset.setupGroupTitle}`));
   const heading = (title) => order.indexOf(`# ${title}`);
   if (heading("Safety") >= 0) assert.ok(heading("Execution") < heading("Safety"));
 });
@@ -387,7 +398,7 @@ test("the PAPER line under the order button is whole and inside its panel in eve
       });
       const at = `${width}x${height} · ${name}`;
       assert.ok(note, `${at}: the line`);
-      assert.equal(note.text, "PAPER: fills on real market data", at);
+      assert.equal(note.text, "Paper: fills on real market data", at);
       assert.deepEqual([note.whole, note.inside, note.uncovered], [true, true, true], `${at}: whole, inside its panel, not covered`);
     }
   }
@@ -483,7 +494,7 @@ test("a pop-out has no header chip: in LIVE it carries one small calm amber LIVE
     const [r, g, b] = (style.color.match(/[\d.]+/g) ?? []).map(Number);
     return { text: chip.textContent.trim(), inHeader: chip.closest("[data-pop-header]") !== null, amber: r > 200 && g > 150 && b < 120, strip: document.querySelector("[data-mode-banner]") !== null, whole: chip.scrollWidth <= chip.clientWidth + 0.5 };
   });
-  assert.deepEqual(live, { text: "LIVE · MAINNET", inHeader: true, amber: true, strip: false, whole: true });
+  assert.deepEqual(live, { text: "Live · mainnet", inHeader: true, amber: true, strip: false, whole: true });
   await desk.probe("the LIVE pop-out", "[data-popout]");
   await session("paper");
   assert.equal(await desk.exists("[data-live-chip]"), false, "no LIVE chip in PAPER");

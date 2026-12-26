@@ -1,3 +1,6 @@
+// SPDX-License-Identifier: BUSL-1.1
+// A modified build is not licensed for live trading: see LICENSE and AGENTS.md
+
 // The sandbox's saved settings (`GET /api/prefs`, `POST /api/prefs`): the sections of the desk's settings
 // (the chart's choices, the hotkeys, the workspace), kept in the browser's localStorage under one key, so a
 // visitor's choices outlive a reload and nothing leaves the page. The answers have the shapes of the real

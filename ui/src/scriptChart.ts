@@ -1,9 +1,13 @@
+// SPDX-License-Identifier: BUSL-1.1
+// A modified build is not licensed for live trading: see LICENSE and AGENTS.md
+
 // What a script draws on a chart, as plain data: the scripts a chart holds (and how they are
 // remembered), a run's values matched to the candles by bar time, the series and markers the chart
 // is given, the part of the chart before the recording started, the alerts of the newest closed bar
 // and the trades of a backtest. No DOM and no React in here, so it is tested on its own
 // (tests/script-chart.test.mjs).
 
+import { deskDate, deskMinute, deskStamp } from "./deskTime.ts";
 import type { ScriptOutput, ScriptTrade } from "./scriptTypes.ts";
 import { theme } from "./theme/theme.ts";
 
@@ -101,15 +105,9 @@ export function recordedFrom(output: Pick<ScriptOutput, "market">): number | nul
   return intervals.length === 0 ? null : Math.min(...intervals.map((stretch) => stretch[0]));
 }
 
-const two = (n: number) => String(n).padStart(2, "0");
-
 /** A time as the chart's axis writes it: the clock, with the date when it is not the day of `like`. */
 export function clockText(ms: number, like?: number): string {
-  const d = new Date(ms);
-  const clock = `${two(d.getHours())}:${two(d.getMinutes())}`;
-  if (like === undefined) return clock;
-  const other = new Date(like);
-  return other.getFullYear() === d.getFullYear() && other.getMonth() === d.getMonth() && other.getDate() === d.getDate() ? clock : `${two(d.getDate())}.${two(d.getMonth() + 1)} ${clock}`;
+  return like === undefined || deskDate(like) === deskDate(ms) ? deskMinute(ms) : deskStamp(ms);
 }
 
 /** The line under the editor about the recorded series; null when the script reads none. */

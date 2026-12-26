@@ -1,3 +1,6 @@
+// SPDX-License-Identifier: BUSL-1.1
+// A modified build is not licensed for live trading: see LICENSE and AGENTS.md
+
 //! Conditional entries in LIVE mode against the mock exchange over real sockets
 //! ([`crate::mock_exchange`]): the mark walks through the level and one capped IOC goes out with
 //! the builder fee, its fills arm the exchange stop and take-profit for what filled; a gap far
@@ -203,16 +206,13 @@ async fn live_entry_walks_through_the_level() {
         .into_iter()
         .find(|r| !entry_orders(std::slice::from_ref(r), id).is_empty())
         .unwrap();
-    assert_eq!(placed.action["builder"]["f"].as_u64(), Some(5));
+    // the entry takes (an IOC): an order that takes carries KERF's code at a fee of 0
+    assert_eq!(placed.action["builder"]["f"], 0, "{}", placed.action);
     let fills = mock.fills();
     assert!(!fills.is_empty());
     for fill in &fills {
         assert!(fill.is_buy && fill.px <= d("40.14"), "{fill:?}");
-        assert_eq!(
-            fill.builder_fee,
-            Some((fill.px * fill.sz * d("0.00005")).round_dp(6)),
-            "{fill:?}"
-        );
+        assert_eq!(fill.builder_fee, None, "{fill:?}");
     }
     assert_eq!(mock.position(PERP_COIN), d("4.99"));
     let avg = to_f64(fills.iter().map(|f| f.px * f.sz).sum::<Decimal>() / d("4.99"));
@@ -221,12 +221,10 @@ async fn live_entry_walks_through_the_level() {
     // first fill, resized by the others)
     let triggers = triggers_of(&mock, 2, d("4.99")).await;
     for trigger in &triggers {
-        // the stop-loss is an emergency close: no builder code from its first attempt (v1.1.4);
-        // the take-profit is a planned order and keeps it
-        let stop_loss = to_f64(trigger.trigger_px.unwrap()) < avg;
+        // a trigger order carries no builder code (1.3): the stop-loss and the take-profit alike
         assert_eq!(
             (trigger.is_buy, trigger.reduce_only, trigger.builder_tenths),
-            (false, true, if stop_loss { 0 } else { 5 }),
+            (false, true, 0),
             "{trigger:?}"
         );
     }
@@ -257,11 +255,13 @@ async fn live_entry_walks_through_the_level() {
     assert_eq!(mock.position(PERP_COIN), d("4.99"));
     let state = desk
         .state_where("the fills in the session", |s| {
-            number(&s["session"]["builder_fees_usd"]) > 0.0
+            number(&s["session"]["fees_usd"]) > 0.0
         })
         .await;
+    // the entry took: the exchange's fee, and none of KERF's
     assert!(
-        number(&state["session"]["builder_fees_usd"]) > 0.0,
+        number(&state["session"]["fees_usd"]) > 0.0
+            && number(&state["session"]["builder_fees_usd"]) == 0.0,
         "{}",
         state["session"]
     );
@@ -458,4 +458,104 @@ async fn live_lost_answer_at_the_cross_sends_one_order() {
     tokio::time::sleep(Duration::from_millis(2_000)).await;
     assert_eq!(entry_orders(&mock.requests(), id).len(), 1);
     stop(desk).await;
+}
+
+/// The exchange fires a stop entry's trigger while KERF is closed. The next start hears of its fills and places the stop,
+/// also when `more` trades followed than the stream lists on connecting. `first`: the journal holds no fill to read from.
+/// `slow`: Hyperliquid does not answer the read of that time for 35 s.
+async fn fired_while_closed(more: u64, first: bool, slow: bool) {
+    use crate::core::mock_chaos_tests::{long_position, maker, ready};
+    let user = Wallet::random().address();
+    let agent = Wallet::random();
+    let key = agent.expose_private_key_hex();
+    let mock = MockExchange::start(&user.to_hex(), &agent.address().to_hex()).await;
+    let mut desk = LiveDesk::start(&mock, user, agent);
+    ready(&mock, &desk, &["ETH", PERP_COIN]).await;
+    if !first {
+        long_position(&mock, &desk, maker("ETH", true, 0.05), "1999.9").await;
+    }
+    let rests =
+        json!({ "coin": "ETH", "is_buy": true, "px": 1990.0, "size": 0.05, "post_only": true });
+    desk.handle
+        .request(ApiRequest::LimitOrder(
+            serde_json::from_value(rests).unwrap(),
+        ))
+        .await
+        .unwrap();
+    let mut params = breakout(
+        40.06,
+        Some(BracketConfig {
+            stop_pct: Some(2.0),
+            ..BracketConfig::default()
+        }),
+    );
+    params.trigger = hl_engines::breakout::TriggerMode::Exchange;
+    let id = arm(&desk, params).await;
+    desk.state_where("the trigger resting on the exchange", |s| {
+        entry(s, id)["on_exchange"] == true
+    })
+    .await;
+    let dir = desk.dir.clone();
+    desk.handle.shutdown().await;
+    quote(&mock, 40.065, 40.07);
+    wait_for("the exchange fired it", || async {
+        (mock.position(PERP_COIN) == d("4.99")).then_some(())
+    })
+    .await;
+    tokio::time::sleep(Duration::from_millis(50)).await;
+    mock.taker("ETH", false, "1990", "1000");
+    mock.traded_after(more);
+    tokio::time::sleep(Duration::from_millis(300)).await;
+    if slow {
+        mock.fail_info("userFillsByTime", None, 503, 1_000);
+    }
+    let began = std::time::Instant::now();
+    // every start has a tag of its own in its orders' ids
+    let desk = LiveDesk::start_tweaked(&mock, user, Wallet::from_hex(&key).unwrap(), dir, |core| {
+        core.cloid_tag = 7
+    });
+    if slow {
+        tokio::time::sleep(Duration::from_secs(35)).await;
+        mock.heal_info();
+    }
+    let protection = loop {
+        let mut stops = mock.orders();
+        stops.retain(|o| o.trigger_px.is_some() && o.sz == d("4.99"));
+        if stops.len() == 1 {
+            break stops;
+        }
+        assert!(
+            began.elapsed() < Duration::from_secs(80),
+            "no stop: {:?}, {}",
+            mock.orders(),
+            desk.state()["alerts"]
+        );
+        tokio::time::sleep(Duration::from_millis(100)).await;
+    };
+    println!("MEASURE the stop after {:?}", began.elapsed());
+    assert!(
+        !protection[0].is_buy && protection[0].reduce_only,
+        "{protection:?}"
+    );
+    stop(desk).await;
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn an_entry_that_fired_while_kerf_was_closed_gets_its_stop() {
+    fired_while_closed(0, false, false).await;
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn an_entry_that_fired_in_a_long_absence_gets_its_stop() {
+    fired_while_closed(75, false, false).await;
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn an_entry_that_fired_in_a_long_absence_as_the_first_trade_gets_its_stop() {
+    fired_while_closed(75, true, false).await;
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn an_entry_that_fired_in_a_long_absence_waits_for_a_slow_answer() {
+    fired_while_closed(75, false, true).await;
 }

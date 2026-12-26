@@ -52,7 +52,7 @@ test("a variable changed on :root and theme.changed(): the DOM ladder follows by
   }
   assert.ok(before.green > 200, `the chart draws its candles in the default green (${before.green} px)`);
   assert.equal(before.magenta, 0, "no magenta anywhere on the chart yet");
-  assert.equal(before.ladder, "rgb(16, 185, 129)", "the DOM ladder's bid price is the default green");
+  assert.equal(before.ladder, "rgb(33, 195, 146)", "the DOM ladder's bid price is the default green");
 
   // 1. a variable on :root: the DOM follows at once, with no call at all; the chart has not been told
   await page.evaluate((v) => document.documentElement.style.setProperty("--k-bid", v), MAGENTA);
@@ -104,7 +104,7 @@ test("a variable changed on :root and theme.changed(): the DOM ladder follows by
     { what: "the chart back in its green", timeout: 10_000 },
   );
   const back = await read();
-  assert.equal(back.ladder, "rgb(16, 185, 129)");
+  assert.equal(back.ladder, "rgb(33, 195, 146)");
   assert.equal(back.magenta, 0);
   assert.deepEqual(page.errors, [], "no console error or uncaught exception through the whole change");
 });

@@ -1,0 +1,522 @@
+/* The pages of REVIEW and AUTOMATION (v1.3.1, one design for every screen): 6 px of page around the panels and between them, panels with the desk's own
+   head (workspace/PanelHead.tsx), one strip of figures, one density of a table, one look of a state, a warning and an empty place. The controls are the
+   desk's (`.btn`, `.field`, `.seg-group` of index.css); nothing here draws one. The parts that use these classes are page/parts.tsx. */
+
+.pg {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  box-sizing: border-box;
+  width: 100%;
+  min-height: 100%;
+  padding: 6px;
+}
+.pg-bar {
+  padding: 0 12px 0 6px;
+}
+
+/* a page that is as high as the window: what is long scrolls inside its own panel */
+@media (min-width: 1280px) {
+  .pg-fit {
+    height: 100%;
+    min-height: 520px;
+  }
+}
+
+/* the script editor: it has no height of its own, so its page is as high as the window at every width */
+.pg-fill {
+  height: 100%;
+}
+
+/* two columns of panels on a page that may be taller than the window: the last panel of each reaches the foot of the page */
+.pg-cols > * > :last-child {
+  flex: 1 0 auto;
+}
+.pg-cols > * > :last-child:not(.pg-panel) {
+  display: flex;
+  flex-direction: column;
+}
+.pg-cols > * > :last-child:not(.pg-panel) > [data-kit-card] {
+  flex: 1 0 auto;
+}
+
+/* a panel: its head and its body; the body scrolls when the panel is given a height */
+.pg-panel {
+  display: flex;
+  flex-direction: column;
+  min-width: 0;
+  min-height: 0;
+  overflow: hidden;
+  background: rgb(var(--k-panel));
+  border: 1px solid rgb(var(--k-frame));
+  border-radius: var(--k-radius-card, 10px);
+}
+.pg-panel > [data-panel-head] {
+  align-items: center;
+}
+.pg-panel > [data-panel-head] > .panel-title {
+  align-self: stretch;
+  flex-shrink: 0;
+}
+.pg-body {
+  display: flex;
+  flex: 1 1 auto;
+  flex-direction: column;
+  min-width: 0;
+  min-height: 0;
+  padding: 12px;
+}
+.pg-flush {
+  padding: 0;
+}
+
+/* the body of a panel that scrolls: the head of its table stays */
+.pg-scroll {
+  overflow: auto;
+}
+.pg-scroll [data-kit-table] {
+  overflow: visible;
+}
+/* a row of filters under the head of a panel */
+.pg-tools {
+  display: flex;
+  flex: none;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 6px;
+  padding: 6px 12px;
+  border-bottom: 1px solid rgb(var(--k-line));
+}
+
+/* a card another file draws (the limits of an agent): the same head and paddings */
+.pg [data-kit-card]:has(> .pg-cardhead) {
+  padding: 0 12px 12px;
+  overflow: hidden;
+}
+.pg-cardhead {
+  margin: 0 -12px;
+}
+.pg-cardhead > [data-panel-head] {
+  align-items: center;
+}
+
+/* the strip of figures: one panel, its parts divided by a line; no more than four on a page, so they are large */
+.pg-sum {
+  display: grid;
+  grid-auto-columns: minmax(0, 1fr);
+  grid-auto-flow: column;
+  flex-shrink: 0;
+}
+.pg-sum > * {
+  min-width: 0;
+  padding: 11px 16px;
+}
+.pg-fig {
+  margin: 1px 0;
+  font-weight: 600;
+  font-size: calc(var(--k-t-hero) * var(--k-fs, 1));
+  line-height: calc(var(--k-lh-hero) * var(--k-fs, 1));
+}
+.pg-sum > * + * {
+  border-left: 1px solid rgb(var(--k-line));
+}
+.pg-sum-open {
+  cursor: pointer;
+  text-align: left;
+}
+.pg-sum-open:hover {
+  background: rgb(var(--k-ink-750));
+}
+.pg-sum-open:focus-visible {
+  outline-offset: -2px;
+}
+@media (max-width: 1099px) {
+  .pg-sum {
+    grid-auto-flow: row;
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+  }
+  .pg-sum > :nth-child(odd) {
+    border-left: 0;
+  }
+  .pg-sum > :nth-child(n + 3) {
+    border-top: 1px solid rgb(var(--k-line));
+  }
+}
+
+/* a line that folds a panel: its name, the result in one phrase, Show */
+.pg-fold-hd,
+.pg-more-hd {
+  display: flex;
+  width: 100%;
+  min-width: 0;
+  align-items: center;
+  gap: 10px;
+  text-align: left;
+  cursor: pointer;
+  font-size: calc(var(--k-t-value) * var(--k-fs, 1));
+}
+.pg-fold-hd {
+  flex: none;
+  min-height: 40px;
+  padding: 5px 12px;
+}
+.pg-fold-hd:hover,
+.pg-more-hd:hover {
+  background: rgb(var(--k-ink-800));
+}
+:is(.pg-fold-hd, .pg-more-hd):focus-visible {
+  outline-offset: -2px;
+}
+.pg-fold-body {
+  border-top: 1px solid rgb(var(--k-line));
+}
+.pg-fold {
+  flex-shrink: 0;
+}
+/* the same inside a panel: the settings few people change */
+.pg-more {
+  border: 1px solid rgb(var(--k-line));
+  border-radius: var(--k-radius-ctl, 7px);
+  overflow: hidden;
+}
+.pg-more-hd {
+  min-height: 38px;
+  padding: 4px 6px 4px 10px;
+}
+.pg-more-hd [data-fold-summary] {
+  white-space: normal;
+}
+.pg-more-body {
+  border-top: 1px solid rgb(var(--k-line));
+  padding: 10px;
+}
+
+/* a table runs to the edges of its panel: a head of 28 px, rows of 32 */
+.pg :is(.bv-table, .tbl-fixed) th {
+  height: 28px;
+  padding: 0 8px;
+}
+.pg :is(.bv-table, .tbl-fixed) td:not([colspan]) {
+  height: 32px;
+  padding: 3px 8px;
+}
+/* a link with a border in a cell keeps inside its line: its rim overlaps the line only in running text */
+.pg :is(.bv-table, .tbl-fixed) td .link-btn {
+  margin-block: 0;
+}
+.pg :is(.bv-table, .tbl-fixed) :is(th, td:not([colspan])):first-child {
+  padding-left: 12px;
+}
+.pg :is(.bv-table, .tbl-fixed) :is(th, td:not([colspan])):last-child {
+  padding-right: 12px;
+}
+.pg :is(.bv-table, .tbl-fixed) th {
+  vertical-align: middle;
+  font-weight: 500;
+}
+.pg .bv-table thead {
+  position: sticky;
+  top: 0;
+  z-index: 1;
+  background: rgb(var(--k-panel));
+}
+
+/* the side of a leg: the choice is the fill of every other choice, the side is its word */
+.pg-side .seg-on:first-child {
+  color: rgb(var(--k-bid));
+}
+.pg-side .seg-on:last-child {
+  color: rgb(var(--k-ask));
+}
+
+/* a state: a dot and a word */
+.pg-state {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  white-space: nowrap;
+  font-size: calc(var(--k-t-read) * var(--k-fs, 1));
+  color: rgb(var(--k-fg-dim));
+}
+.pg-state::before {
+  content: "";
+  flex: none;
+  width: 6px;
+  height: 6px;
+  border-radius: 6px;
+  background: rgb(var(--k-dot, var(--k-fg-faint)));
+}
+.pg-state[data-tone="live"] {
+  --k-dot: var(--k-lime);
+}
+.pg-state[data-tone="ok"] {
+  --k-dot: var(--k-bid);
+}
+.pg-state[data-tone="wait"] {
+  --k-dot: var(--k-amber);
+}
+.pg-state[data-tone="bad"] {
+  --k-dot: var(--k-ask);
+}
+
+/* a notice: a sign in its colour, ordinary words, a thin frame, hardly a tint */
+.pg-notice {
+  --k-tone: var(--k-amber);
+  display: flex;
+  align-items: flex-start;
+  gap: 8px;
+  padding: 7px 10px;
+  border: 1px solid rgba(var(--k-tone), 0.35);
+  border-radius: var(--k-radius-ctl, 7px);
+  background: rgba(var(--k-tone), 0.06);
+  color: rgb(var(--k-fg));
+  font-size: calc(var(--k-t-read) * var(--k-fs, 1));
+  line-height: calc(var(--k-lh-read) * var(--k-fs, 1));
+}
+.pg-notice > svg {
+  flex: none;
+  margin-top: 1px;
+  color: rgb(var(--k-tone));
+}
+.pg-notice[data-tone="bad"] {
+  --k-tone: var(--k-ask);
+}
+.pg-notice[data-tone="good"] {
+  --k-tone: var(--k-bid);
+}
+
+/* an empty place: what will stand here, the one thing to press, and in the corner the cut of the KERF mark, hardly seen. The mark is drawn only where the
+   words cannot reach it: beside them in a wide place, under them in a high one. */
+.pg-empty {
+  position: relative;
+  display: flex;
+  flex: 1 1 auto;
+  flex-direction: column;
+  align-items: flex-start;
+  gap: 4px;
+  min-height: 96px;
+  padding: 14px 12px;
+}
+.pg-empty > :not(.pg-cut) {
+  position: relative;
+  max-width: 340px;
+}
+.pg-cut {
+  position: absolute;
+  inset: 0;
+  overflow: hidden;
+  container-type: size;
+  pointer-events: none;
+}
+.pg-cut > svg {
+  display: none;
+  position: absolute;
+  right: -4px;
+  bottom: -8px;
+  width: 200px;
+  height: 184px;
+  fill: rgb(var(--k-fg-strong));
+  opacity: 0.035;
+}
+@container (min-width: 580px) and (min-height: 150px) {
+  .pg-cut > svg {
+    display: block;
+  }
+}
+@container (min-height: 340px) {
+  .pg-cut > svg {
+    display: block;
+  }
+}
+
+/* the start of a page that has nothing yet: one phrase, a few cards to begin from, one button. The column is centred, never wider than it reads */
+.pg-start {
+  box-sizing: border-box;
+  max-width: 1160px;
+  margin: 0 auto;
+  padding: clamp(16px, 5vh, 44px) 20px 20px;
+}
+.pg-start-title {
+  font-weight: 600;
+  letter-spacing: -0.01em;
+  color: rgb(var(--k-fg-strong));
+  font-size: calc(var(--k-t-hero) * var(--k-fs, 1));
+  line-height: 1.25;
+}
+.pg-start-cards {
+  display: grid;
+  grid-template-columns: repeat(4, minmax(0, 1fr));
+  gap: 12px;
+  margin-top: 24px;
+}
+.pg-start-cards > li {
+  display: flex;
+  min-height: 272px;
+  flex-direction: column;
+  align-items: flex-start;
+  gap: 2px;
+  padding: 18px;
+  border: 1px solid rgb(var(--k-frame));
+  border-radius: var(--k-radius-card, 10px);
+  background: rgb(var(--k-ink-900));
+}
+.pg-start-icon {
+  display: inline-flex;
+  width: 38px;
+  height: 38px;
+  align-items: center;
+  justify-content: center;
+  border-radius: var(--k-radius-ctl, 7px);
+  background: rgb(var(--k-ink-750));
+  color: rgb(var(--k-fg));
+}
+.pg-start-cards > li > .btn {
+  margin-top: auto;
+}
+@media (max-width: 1159px) {
+  .pg-start-cards {
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+  }
+  .pg-start-cards > li {
+    min-height: 236px;
+  }
+}
+@media (max-width: 559px) {
+  .pg-start-cards {
+    grid-template-columns: minmax(0, 1fr);
+  }
+}
+
+/* AI assistant: a proposal that waits, its two buttons at the right (under it on a narrow window) */
+.pg-waiting {
+  display: flex;
+  align-items: center;
+  gap: 24px;
+  padding: 16px 18px;
+}
+.pg-waiting + .pg-waiting {
+  border-top: 1px solid rgb(var(--k-line));
+}
+.pg-decide {
+  flex: none;
+  max-width: 300px;
+}
+@media (max-width: 639px) {
+  .pg-waiting {
+    flex-direction: column;
+    align-items: stretch;
+    gap: 12px;
+  }
+  .pg-decide {
+    max-width: none;
+  }
+}
+
+/* Strategies: three steps over three columns. On a window under 1100 px the columns stand one under another and the page scrolls */
+.pg-steps {
+  display: grid;
+  flex: none;
+  grid-template-columns: repeat(3, minmax(0, 1fr));
+}
+.pg-steps > li {
+  display: flex;
+  min-width: 0;
+  align-items: center;
+  gap: 10px;
+  padding: 8px 16px;
+}
+.pg-steps > [aria-current] {
+  background: rgb(var(--k-ink-800));
+}
+.pg-step-n {
+  display: inline-grid;
+  flex: none;
+  width: 24px;
+  height: 24px;
+  place-items: center;
+  border-radius: 50%;
+  background: rgb(var(--k-ink-700));
+  color: rgb(var(--k-fg));
+  font-weight: 600;
+  font-size: calc(var(--k-t-read) * var(--k-fs, 1));
+}
+.pg-steps > [aria-current] .pg-step-n {
+  background: rgb(var(--k-lime));
+}
+.pg-steps > [data-done] .pg-step-n {
+  background: rgb(var(--k-bid));
+}
+.pg-strategies {
+  display: flex;
+  min-height: 0;
+  flex: 1 1 auto;
+  flex-direction: column;
+  gap: 6px;
+}
+.pg-strategies-grid {
+  display: grid;
+  min-height: 0;
+  flex: 1 1 auto;
+  grid-template-columns: 230px minmax(0, 1fr) 430px;
+  gap: 6px;
+}
+.pg-code {
+  flex: 1 1 auto;
+}
+.pg-code [data-script-editor] {
+  border: 0;
+  border-radius: 0;
+  background: transparent;
+}
+.pg-pick {
+  display: block;
+  width: 100%;
+  padding: 8px 12px;
+  border-radius: var(--k-radius-ctl, 7px);
+  text-align: left;
+}
+.pg-pick:hover {
+  background: rgb(var(--k-ink-800));
+}
+.pg-pick-on,
+.pg-pick-on:hover {
+  background: rgb(var(--k-seg-on));
+}
+.pg-pick-on .text-fg-faint {
+  color: rgb(var(--k-fg-dim));
+}
+@media (max-width: 1279px) {
+  .pg-strategies-grid {
+    grid-template-columns: 200px minmax(0, 1fr) 380px;
+  }
+}
+@media (max-width: 1099px) {
+  .pg-strategies,
+  .pg-strategies-grid {
+    flex: none;
+  }
+  .pg-strategies-grid {
+    grid-template-columns: minmax(0, 1fr);
+  }
+  .pg-examples {
+    max-height: 250px;
+  }
+  .pg-examples .pg-picks {
+    grid-template-columns: repeat(3, minmax(0, 1fr));
+  }
+  .pg-code {
+    min-height: 340px;
+  }
+}
+@media (min-width: 1100px) {
+  .pg:has(> .pg-strategies) {
+    height: 100%;
+    min-height: 520px;
+  }
+}
+/* what the bar of pages says beside its buttons goes first when the window is narrow: the buttons stay whole */
+@media (max-width: 1023px) {
+  .pg-bar-note {
+    display: none;
+  }
+}

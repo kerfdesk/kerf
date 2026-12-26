@@ -1,5 +1,8 @@
+// SPDX-License-Identifier: BUSL-1.1
+// A modified build is not licensed for live trading: see LICENSE and AGENTS.md
+
 // Setup, Account & Mode, step 3: Go Live. The desk says its mode here, once: PAPER and what LIVE takes, or LIVE. On mainnet
-// with the lock closed the one button opens the last step of the Connect Wallet window (../wizard/LiveCheck: the account, its balance, the limits, two
+// with the lock closed the one button opens the last step of the Connect wallet window (../wizard/LiveCheck: the account, its balance, the limits, two
 // ticks and the word LIVE) and the desk is LIVE with no kerf.toml to edit and no restart; with the lock open it is the usual
 // one-question confirmation, and the lock can be closed again; LIVE has one button, Lock to PAPER, that goes back in one
 // click. Testnet has no lock.
@@ -16,7 +19,8 @@ import { toast } from "../../toast";
 import type { LiveLockAnswer, Network } from "../../types";
 import { openConnectWizard } from "../../wizardStore";
 import { cancelAll } from "../RiskControls";
-import { ActionButton, ConfirmDialog } from "../ui";
+import { GoLiveDialog } from "../GoLiveDialog";
+import { ActionButton } from "../ui";
 import { ProblemBlock } from "./look";
 import { MAIN_BUTTON, SOFT_BUTTON } from "./shared";
 
@@ -47,7 +51,7 @@ export function LiveStep(props: { wizard: Wizard; facts: WizardFacts; main: bool
 
   const lock = async () => {
     const answer = await lockMainnet();
-    toast(answer.exec_mode === "paper" ? "PAPER: the mainnet lock is closed again. Nothing is sent to the exchange" : "The mainnet lock is closed", "ok");
+    toast(answer.exec_mode === "paper" ? "Paper: the mainnet lock is closed again. Nothing is sent to the exchange" : "The mainnet lock is closed", "ok");
   };
 
   return (
@@ -59,15 +63,15 @@ export function LiveStep(props: { wizard: Wizard; facts: WizardFacts; main: bool
         <span className={cx("min-w-0 flex-1 text-read leading-snug", live ? "font-semibold text-amber" : "text-fg-dim")} data-mode-line>
           {live
             ? sandbox
-              ? "Simulated LIVE: the sandbox walks the real steps and sends nothing to an exchange."
+              ? "Simulated Live: the sandbox walks the real steps and sends nothing to an exchange."
               : "Every order is real: signed by your agent wallet and sent to Hyperliquid."
             : kind === "locked"
-              ? "Real market data, simulated fills. Mainnet LIVE is locked on this desk: unlocking takes one confirmation here, with no file to edit and no restart."
+              ? "Real market data, simulated fills. Mainnet Live is locked on this desk: unlocking takes one confirmation here, with no file to edit and no restart."
               : kind === "unlocked"
-                ? "Real market data, simulated fills. The mainnet lock is open: LIVE is one confirmation away."
+                ? "Real market data, simulated fills. The mainnet lock is open: Live is one confirmation away."
                 : kind === "testnet"
                   ? "Testnet market data, simulated fills. Testnet has no lock: its funds are test funds."
-                  : "Real market data, simulated fills. LIVE is not available on this desk yet:"}
+                  : "Real market data, simulated fills. Live is not available on this desk yet:"}
         </span>
       </div>
       {props.blockers.length > 0 && (
@@ -83,31 +87,31 @@ export function LiveStep(props: { wizard: Wizard; facts: WizardFacts; main: bool
       <div className="flex flex-wrap items-center gap-2.5">
         {live ? (
           network === "mainnet" ? (
-            <ActionButton className={button} onError={setError} title="One click: the desk comes back in PAPER and the mainnet lock is closed again. Orders resting on the exchange stay there." onClick={lock}>
+            <ActionButton className={button} onError={setError} title="One click: the desk comes back in Paper and the mainnet lock is closed again. Orders resting on the exchange stay there." onClick={lock}>
               {mainLabel("lock", facts, "none")}
             </ActionButton>
           ) : (
-            <ActionButton className={button} onError={setError} title="Back to PAPER: simulated fills, nothing is sent to the exchange" onClick={() => postSession({ exec_mode: "paper" })}>
+            <ActionButton className={button} onError={setError} title="Back to Paper: simulated fills, nothing is sent to the exchange" onClick={() => postSession({ exec_mode: "paper" })}>
               {mainLabel("back-to-paper", facts, "none")}
             </ActionButton>
           )
         ) : kind === "locked" ? (
-          <button type="button" className={button} title="Opens the last check, in the Connect Wallet window: the wallet, the limits in force, two ticks and the word LIVE" data-unlock-open onClick={() => !blockInSandbox("unlock") && openConnectWizard("live")}>
+          <button type="button" className={button} title="Opens the last check, in the Connect wallet window: the wallet, the limits in force, two ticks and the word LIVE" data-unlock-open onClick={() => !blockInSandbox("unlock") && openConnectWizard("live")}>
             {mainLabel("unlock", facts, "none")}
           </button>
         ) : (
           <>
-            <button type="button" className={button} disabled={kind === "blocked"} title={kind === "blocked" ? "LIVE is not available yet: see above" : "Switches this desk to LIVE after you confirm: real orders, signed by your agent wallet. No restart."} data-go-live onClick={() => !blockInSandbox("live") && setGoLive(network)}>
+            <button type="button" className={button} disabled={kind === "blocked"} title={kind === "blocked" ? "Live is not available yet: see above" : "Switches this desk to Live after you confirm: real orders, signed by your agent wallet. No restart."} data-go-live onClick={() => !blockInSandbox("live") && setGoLive(network)}>
               {mainLabel("go-live", facts, "none")}
             </button>
             {kind === "unlocked" && (
-              <ActionButton className="btn-ghost" onError={setError} title="Closes the mainnet lock again (allow_mainnet_live = false): LIVE then needs the unlock dialog" onClick={lock}>
-                Lock mainnet LIVE
+              <ActionButton className="btn-ghost" onError={setError} title="Closes the mainnet lock again (allow_mainnet_live = false): Live then needs the unlock dialog" onClick={lock}>
+                Lock mainnet Live
               </ActionButton>
             )}
           </>
         )}
-        {live && <span className="text-read text-fg-dim">{network === "mainnet" ? "The top bar's PAPER switch goes to PAPER too, and leaves the lock open." : "Testnet has no lock."}</span>}
+        {live && <span className="text-read text-fg-dim">{network === "mainnet" ? "The top bar's Paper switch goes to Paper too, and leaves the lock open." : "Testnet has no lock."}</span>}
       </div>
       {error && !stop && <ProblemBlock problem={refusalProblem("The mode was not switched", error)} />}
       {stop && (
@@ -122,27 +126,19 @@ export function LiveStep(props: { wizard: Wizard; facts: WizardFacts; main: bool
         </div>
       )}
       {goLive && (
-        <ConfirmDialog
-          title="Go live"
-          confirmLabel="Go LIVE"
+        <GoLiveDialog
           network={goLive}
           onClose={() => setGoLive(null)}
-          onConfirm={async () => {
+          onConfirm={async (body) => {
             try {
-              await postSession({ exec_mode: "live", expect_network: goLive });
+              await postSession(body);
             } catch (failed) {
               // the dialog says it too; the reason stays in the step once it is closed
               setError(explainError(failed));
               throw failed;
             }
           }}
-        >
-          <p>
-            Switch to LIVE execution on <span className={cx("font-semibold", goLive === "mainnet" ? "text-amber" : "text-fg")}>{goLive.toUpperCase()}</span>?
-          </p>
-          <p>From then on every order is real: signed by your agent wallet and sent to Hyperliquid.</p>
-          {sandbox && <p className="text-amber">Sandbox: the LIVE that follows is simulated. Nothing is sent anywhere.</p>}
-        </ConfirmDialog>
+        />
       )}
     </div>
   );

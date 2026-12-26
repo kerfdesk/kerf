@@ -1,20 +1,20 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
-import { REPRICE_OVERFILL_NOTE, STRICT_OVERFILL_NOTE, alertToast, cancelMarketDone, demoNote, demoStarted, dmsLabel, execNote, firstOrderHint, hotkeyNotice, hotkeyTitle, modeBanner, oneClickPlaced, repriceLabel, sessionSwitches, sliceHint } from "../src/notices.ts";
+import { REPRICE_OVERFILL_NOTE, STRICT_OVERFILL_NOTE, alertToast, cancelMarketDone, canceledAt, demoNote, demoStarted, dmsLabel, execNote, firstOrderHint, hotkeyNotice, hotkeyTitle, modeBanner, oneClickPlaced, repriceLabel, sessionSwitches, sliceHint } from "../src/notices.ts";
 
 test("the dead man's switch chip says OFF once the user turned it off, whatever the exchange said before", () => {
   const dms = (extra = {}) => ({ enabled: true, armed: false, error: null, unavailable: null, held_for_stop: false, ...extra });
   const refused = "Cannot set scheduled cancel time until enough volume traded";
   // seen live on testnet: refused for volume, then turned off by the user
-  assert.equal(dmsLabel(dms({ unavailable: refused })), "DMS: >=$1M VOL");
-  assert.equal(dmsLabel(dms({ enabled: false, unavailable: refused })), "DMS OFF");
-  assert.equal(dmsLabel(dms({ enabled: false, error: "x", armed: true })), "DMS OFF");
-  assert.equal(dmsLabel(dms()), "DMS ON");
-  assert.equal(dmsLabel(dms({ armed: true })), "DMS ARMED");
-  assert.equal(dmsLabel(dms({ error: "x" })), "DMS ERROR");
-  assert.equal(dmsLabel(dms({ held_for_stop: true })), "DMS: HELD FOR SL");
+  assert.equal(dmsLabel(dms({ unavailable: refused })), "DMS: >=$1M vol");
+  assert.equal(dmsLabel(dms({ enabled: false, unavailable: refused })), "DMS off");
+  assert.equal(dmsLabel(dms({ enabled: false, error: "x", armed: true })), "DMS off");
+  assert.equal(dmsLabel(dms()), "DMS on");
+  assert.equal(dmsLabel(dms({ armed: true })), "DMS armed");
+  assert.equal(dmsLabel(dms({ error: "x" })), "DMS error");
+  assert.equal(dmsLabel(dms({ held_for_stop: true })), "DMS: held for SL");
   // an older core sends no `enabled`: it was always on
-  assert.equal(dmsLabel({ armed: false, error: null, unavailable: null, held_for_stop: false }), "DMS ON");
+  assert.equal(dmsLabel({ armed: false, error: null, unavailable: null, held_for_stop: false }), "DMS on");
 });
 
 test("the Iceberg slice field says what a slice caps on a live desk, with the bound in its tooltip", () => {
@@ -83,23 +83,23 @@ test("the alert an X-Ray account fires is captioned X-Ray, an extension rule's a
 });
 
 test("a hotkey's caption says whether the order is real", () => {
-  assert.equal(hotkeyTitle("Shift+B", "live"), "Hotkey · Shift+B · LIVE");
+  assert.equal(hotkeyTitle("Shift+B", "live"), "Hotkey · Shift+B · Live");
   assert.equal(hotkeyTitle("Esc", "paper"), "Hotkey · Esc · paper");
   assert.equal(hotkeyTitle("Shift+X", undefined), "Hotkey · Shift+X");
 });
 
 test("the Paper Demo and a 1-click order on a spot pair are named by the pair", () => {
   const demo = demoStarted({ id: 7, coin: "@107", usd: 1000 }, markets);
-  assert.ok(demo.startsWith("Paper Demo started: Smart Maker #7 BUY $1,000 HYPE/USDC, one tick inside the spread"), demo);
-  assert.equal(oneClickPlaced(true, 100, "@107", markets, "25.312"), "1-click: BUY $100 HYPE/USDC post-only @ 25.312 placed");
-  assert.equal(oneClickPlaced(false, 2500, "BTC", markets, "97000"), "1-click: SELL $2,500 BTC post-only @ 97000 placed");
-  assert.equal(oneClickPlaced(true, 11.5, "BTC", markets, "97000"), "1-click: BUY $11.50 BTC post-only @ 97000 placed", "a size under $100 keeps its cents");
+  assert.ok(demo.startsWith("Paper Demo started: Smart Maker #7 Buy $1,000 HYPE/USDC, one tick inside the spread"), demo);
+  assert.equal(oneClickPlaced(true, 100, "@107", markets, "25.312"), "1-click: Buy $100 HYPE/USDC post-only @ 25.312 placed");
+  assert.equal(oneClickPlaced(false, 2500, "BTC", markets, "97000"), "1-click: Sell $2,500 BTC post-only @ 97000 placed");
+  assert.equal(oneClickPlaced(true, 11.5, "BTC", markets, "97000"), "1-click: Buy $11.50 BTC post-only @ 97000 placed", "a size under $100 keeps its cents");
   for (const text of [demo, oneClickPlaced(true, 100, "@107", markets, "1")]) assert.ok(!text.includes("@107"), text);
 });
 
 test("the note under every order button says PAPER, and nothing in the sandbox or in LIVE (the header's chips say those, once)", () => {
-  assert.equal(execNote(true), "PAPER: fills on real market data");
-  assert.equal(execNote(true, false, "mainnet"), "PAPER: fills on real market data");
+  assert.equal(execNote(true), "Paper: fills on real market data");
+  assert.equal(execNote(true, false, "mainnet"), "Paper: fills on real market data");
   // v1.1.2: no red caption under the submit button of a LIVE desk, on any network
   assert.equal(execNote(false), "");
   assert.equal(execNote(false, false, "mainnet"), "");
@@ -109,7 +109,7 @@ test("the note under every order button says PAPER, and nothing in the sandbox o
 test("PAPER never reads like LIVE: no 'live' or 'orders' in a paper text, and a LIVE desk has no strip or caption at all", () => {
   for (const network of ["mainnet", "testnet"]) {
     const paper = modeBanner({ exec_mode: "paper", network });
-    assert.ok(paper.text.startsWith(`PAPER on ${network.toUpperCase()} `), paper.text);
+    assert.ok(paper.text.startsWith(`Paper on ${network} `), paper.text);
     // the strip is drawn in capitals: "live data" in the paper text would read LIVE
     assert.ok(!/live|orders/i.test(paper.text), paper.text);
     assert.ok(!/live/i.test(execNote(true, false, network)));
@@ -117,14 +117,14 @@ test("PAPER never reads like LIVE: no 'live' or 'orders' in a paper text, and a 
     assert.equal(modeBanner({ exec_mode: "live", network }), null, `no strip in LIVE on ${network}`);
     assert.equal(execNote(false, false, network), "", `no caption in LIVE on ${network}`);
   }
-  assert.ok(modeBanner({ exec_mode: "paper", network: "mainnet" }).text.includes("MAINNET"));
+  assert.ok(modeBanner({ exec_mode: "paper", network: "mainnet" }).text.includes("mainnet"));
 });
 
 test("the PAPER strip stays; nothing is claimed before the engine says, and LIVE and the sandbox have none (the sandbox's chip says it once)", () => {
   assert.equal(modeBanner(null), null);
   assert.equal(modeBanner(undefined), null);
   assert.equal(modeBanner({ exec_mode: "live", network: "mainnet" }), null);
-  assert.deepEqual(modeBanner({ exec_mode: "paper", network: "testnet" }), { kind: "paper", text: "PAPER on TESTNET market data - simulated fills, nothing is sent to the exchange" });
+  assert.deepEqual(modeBanner({ exec_mode: "paper", network: "testnet" }), { kind: "paper", text: "Paper on testnet market data - simulated fills, nothing is sent to the exchange" });
   // v1.2.3: the sandbox has no strip, whatever mode its simulated desk is in: its chip in the bar says it once
   assert.equal(modeBanner({ exec_mode: "live", network: "mainnet", sandbox: true }), null);
   assert.equal(modeBanner({ exec_mode: "paper", network: "testnet", sandbox: true }), null);
@@ -145,7 +145,7 @@ test("the sandbox never claims live data under its buttons", () => {
 });
 
 test("the line under the ticket's button says what pressing it does until the session has an order, on a PAPER desk only", () => {
-  const WORDS = "Press the button: a PAPER order, nothing is sent.";
+  const WORDS = "Press the button: a Paper order, nothing is sent.";
   assert.equal(firstOrderHint(true, false, 0), WORDS);
   // an order, a fill, a cancel or a proposal in the log: the desk has been used
   assert.equal(firstOrderHint(true, false, 1), "");
@@ -158,4 +158,11 @@ test("the line under the ticket's button says what pressing it does until the se
   assert.equal(firstOrderHint(true, true, 0), "");
   assert.doesNotMatch(WORDS, /—|robust|seamless/);
   assert.ok(WORDS.length <= 56, "it fits the ticket's foot on one line");
+});
+
+// v1.3.1 (LEDGER 29): an order at the price may be a task's, and then the task ends with it
+test("Cancel yours at a price says how many orders went and which task ended", () => {
+  assert.equal(canceledAt({ canceled: 2 }, "60100"), "canceled 2 at 60,100");
+  assert.equal(canceledAt({ canceled: 1, stopped: ["Smart Maker #3 stopped"] }, "60100"), "canceled 1 at 60,100 · Smart Maker #3 stopped");
+  assert.equal(canceledAt({ canceled: 3, stopped: ["ladder #4: level canceled", "ladder #4: level canceled"] }, "60100"), "canceled 3 at 60,100 · ladder #4: level canceled");
 });

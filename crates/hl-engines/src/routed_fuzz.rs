@@ -1,3 +1,6 @@
+// SPDX-License-Identifier: BUSL-1.1
+// A modified build is not licensed for live trading: see LICENSE and AGENTS.md
+
 //! Randomized invariant harness for the Smart Router and the Passive TWAP, on the desk of
 //! simulated markets: random books that drift apart, partial fills, lost answers, rate limits,
 //! local refusals, hard refusals, orders canceled from outside, markets paused and resumed by
@@ -519,17 +522,18 @@ fn run_twap(net: Net, episodes: u64, seed0: u64) -> (Violations, u64, String) {
         let venues = ep.venues(&defs, &mut rng);
         let duration_ms = rng.pick(&[60_000u64, 90_000, 120_000]);
         let cfg = TwapConfig {
+            leave_rest: false,
             total_sz: ep.total,
             duration_ms,
             slice_interval_ms: rng
                 .chance(0.7)
                 .then(|| rng.pick(&[5_000u64, 10_000, 20_000])),
             randomize: rng.chance(0.7),
-            mode: if rng.chance(0.5) {
-                SliceMode::CatchUp
-            } else {
-                SliceMode::StrictPassive
-            },
+            mode: rng.pick(&[
+                SliceMode::Carry,
+                SliceMode::CatchUp,
+                SliceMode::StrictPassive,
+            ]),
             seed: rng.next(),
             taker_fee: 0.00045,
             maker_fee: 0.00015,
@@ -554,6 +558,7 @@ fn run_twap(net: Net, episodes: u64, seed0: u64) -> (Violations, u64, String) {
         // the size is on the first venue's lot grid
         ep.total = px::round_sz(ep.total, szd);
         let cfg = TwapConfig {
+            leave_rest: false,
             total_sz: ep.total,
             ..cfg
         };

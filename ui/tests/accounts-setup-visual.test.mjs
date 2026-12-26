@@ -183,10 +183,13 @@ const clip = (selector) => page.evaluate((s) => document.querySelector(s)?.inner
 async function openSetup(tab = "account") {
   await press("^Setup$");
   await page.waitFor(() => Boolean(document.querySelector("[data-setup]")), { what: "Setup" });
-  await press("^Advanced$", "[data-setup]");
+  await press("^All settings$", "[data-setup]");
   if (tab !== "account") await goTab(tab);
   // the saved accounts and their overview are a folded section of Advanced: they are opened with it
-  else await page.click(() => document.querySelector('[data-setup-control="saved-accounts"] [data-fold-toggle]'));
+  else {
+    await page.waitFor(() => document.querySelector('[data-setup-control="saved-accounts"] [data-fold-toggle]') !== null, { what: "the saved accounts of All settings" });
+    await page.click(() => document.querySelector('[data-setup-control="saved-accounts"] [data-fold-toggle]'));
+  }
   await frames();
 }
 
@@ -254,6 +257,7 @@ test("Setup on the sandbox: how the desk is shown, the wallet step that cannot r
   // (v1.2.3, design review DR-15: the notifications block above says once that this desk runs in a browser tab; this box no longer says it again)
   assert.equal(shown, "shown in: browser");
   await goTab("account");
+  await openManual();
   // no wallet extension in this page, and the sandbox has none to connect: step 1 says so and the public address is the way in
   assert.match(await clip("[data-wallet-connect]"), /there is no wallet to connect here\. paste any address: nothing is signed or sent\./);
   // its button opens the one modal of the lockdown (tests/demo-lock-visual.test.mjs walks it): no wallet is asked for anything
@@ -266,8 +270,8 @@ test("Setup on the sandbox: how the desk is shown, the wallet step that cannot r
   await page.click(() => document.querySelector('[data-setup-control="saved-accounts"] [data-fold-toggle]'));
   await page.waitFor(() => document.querySelector("[data-account-totals]") !== null, { what: "the overview" });
   const row = await clip("[data-account]");
-  assert.match(row, /^sandbox paper account \| 0x0000\.\.\.0000 \| \$100,000 \$0\.00 \$100,000 0 \+\$0\.00 \$10,000 active$/);
-  assert.equal(await clip("[data-account-totals]"), "total · 1 of 1 read $100,000 $0.00 $100,000 0 +$0.00 $10,000");
+  assert.match(row, /^sandbox paper account \| 0x0000\.\.\.0000 \| \$100,000 \$0\.00 \$100,000 0 \$0\.00 \$10,000 active$/);
+  assert.equal(await clip("[data-account-totals]"), "total · 1 of 1 read $100,000 $0.00 $100,000 0 $0.00 $10,000");
   assert.match(await clip("[data-accounts-scope]"), /^simulated figures of the sandbox's paper account\./);
   // no account saved: the sub-accounts cannot be listed, and the button says why
   await press("^Find sub-accounts$");
@@ -300,7 +304,7 @@ test("the overview: the active account marked, a failed read in its row, totals 
   await header("Value");
   assert.deepEqual(await names(), ["Main", "Scalps", "Carry"], "the saved order again");
   await header("uPnL");
-  assert.deepEqual(await names(), ["Scalps", "Main", "Carry"], "+$0.00 before -$10.50");
+  assert.deepEqual(await names(), ["Scalps", "Main", "Carry"], "$0.00 before -$10.50");
   await header("Account");
   assert.deepEqual(await names(), ["Carry", "Main", "Scalps"], "names from A");
   await header("Account");
@@ -322,6 +326,8 @@ test("the overview: the active account marked, a failed read in its row, totals 
       throw new Error("Stop active engines before switching account: 1 Smart Maker running");
     };
   });
+  // a person's second press: a button that has just sent holds for 0.4 s (one press, one order)
+  await sleep(450);
   await page.click((address) => document.querySelector(`[data-account="${address}"] button`), SUBA);
   await page.waitFor(() => /Stop active engines before switching account: 1 Smart Maker running/.test(document.querySelector("[data-accounts-panel]").innerText), { what: "the refusal" });
   assert.deepEqual(page.errors, []);
@@ -425,8 +431,8 @@ test("the wallet steps in a page with a wallet: step 1 connects and saves the ac
   await openManual();
   const stepBox = (id) => `[data-step="${id}"]`;
   assert.match(await clip("[data-wallet-connect]"), /^browser wallet \| metamask or rabby: one click reads your address and saves it\. nothing is signed in this step\./);
-  // step 1: Connect Wallet reads the address and saves it as the account, and stops there: the approvals are step 2's
-  await press("^Connect Browser Wallet \\(1-Click\\)$", stepBox("wallet"));
+  // step 1: Connect wallet reads the address and saves it as the account, and stops there: the approvals are step 2's
+  await press("^Connect browser wallet \\(1-Click\\)$", stepBox("wallet"));
   await page.waitFor(() => document.querySelector('section[data-step="agent"]')?.dataset.status === "action", { what: "step 2 as the one that needs something" });
   assert.deepEqual((await calls("/api/onboarding")).map((c) => c.path.replace("/api/onboarding/", "")), ["account"]);
   assert.deepEqual((await calls("/api/onboarding/account"))[0].body, { address: MAIN }, "the wallet's address becomes the account");
@@ -452,6 +458,8 @@ test("the wallet steps in a page with a wallet: step 1 connects and saves the ac
   await page.evaluate(() => {
     window.__WALLET__.reject = false;
   });
+  // a person's second press: a button that has just sent holds for 0.4 s (one press, one order)
+  await sleep(450);
   await press("Retry: Approve agent", stepBox("agent"));
   await page.waitFor(() => document.querySelector('[data-rail-step="agent"]')?.dataset.status === "ready", { what: "the end of the flow", timeout: 30_000 });
   const paths = (await calls("/api/onboarding")).map((c) => c.path.replace("/api/onboarding/", ""));
@@ -479,10 +487,10 @@ test("the desk's own window has no wallet extension: the button has the desk ope
   await goTab("account");
   await openManual();
   assert.match(await clip("[data-wallet-connect]"), /your wallet extension lives in your browser, not in this window\. the button opens a one-time wallet page there; this window follows along\./);
-  assert.equal(await present("^Connect Browser Wallet"), false, "a wallet exists in the test page, but this is the native window");
+  assert.equal(await present("^Connect browser wallet"), false, "a wallet exists in the test page, but this is the native window");
   assert.equal(await present("^Open Setup in your browser$"), false);
   assert.equal(await page.evaluate(() => document.querySelector("[data-connect-notice]") !== null), false, "nothing to continue yet");
-  await press("^Connect Wallet in Your Browser$");
+  await press("^Connect wallet in Your Browser$");
   await page.waitFor(() => document.querySelector("[data-connect-notice]") !== null, { what: "the notice" });
   assert.deepEqual(await calls("/api/onboarding/connect-link"), [{ path: "/api/onboarding/connect-link", body: {} }]);
   assert.equal(await clip("[data-connect-notice]"), "continue in your browser: kerf opened the wallet page there (the link works once, for 10 minutes)");
@@ -513,7 +521,7 @@ test("when the desk cannot open the wallet page, the window says it has no walle
   });
   await openSetup();
   await openManual();
-  await press("^Connect Wallet in Your Browser$");
+  await press("^Connect wallet in Your Browser$");
   await page.waitFor(() => document.querySelector('[data-step="wallet"] [data-problem]') !== null, { what: "the refusal" });
   const shown = await page.evaluate(() => document.querySelector('section[data-step="wallet"] [data-problem]').innerText.replace(/\s+/g, " "));
   assert.match(shown, /^The wallet page did not open Press the button again\. If it keeps failing, open Setup in a browser that has MetaMask or Rabby\. KERF is shutting down/);
@@ -551,6 +559,7 @@ test("a desk shown in a browser without a wallet extension still sends the visit
     })()`,
   });
   await openSetup();
+  await openManual();
   assert.match(await clip("[data-wallet-connect]"), /no wallet extension in this browser\. paste the public address, or open setup in the browser that has metamask or rabby\./);
   await press("^Open Setup in your browser$");
   await page.waitFor(() => window.__CALLS__.some((c) => c.path === "/api/window/browser"), { what: "the request" });
@@ -569,17 +578,17 @@ test("everything approved: steps 1 and 2 are done in the rail and offer nothing 
   assert.deepEqual(await page.evaluate(() => [...document.querySelectorAll("[data-rail-step]")].map((s) => [s.dataset.railStep, s.dataset.status])), [["wallet", "ready"], ["agent", "ready"], ["live", "action"]]);
   assert.deepEqual(await page.evaluate(() => [...document.querySelectorAll("section[data-step]")].map((s) => s.dataset.step)), ["live"], "the card of the last step is the one shown");
   assert.match(await clip('[data-rail-step="agent"]'), /verified \| can trade, never withdraw/);
-  assert.deepEqual(await page.evaluate(() => [...document.querySelectorAll("[data-setup-tab=account] .btn-lime")].map((b) => b.textContent.trim())), ["Unlock & Go Live on Mainnet"]);
+  assert.deepEqual(await page.evaluate(() => [...document.querySelectorAll("[data-setup-tab=account] .btn-lime")].map((b) => b.textContent.trim())), ["Unlock & go live on mainnet"]);
   assert.deepEqual(page.errors, []);
 });
 
 test("the header's account menu opens the overview in a window of its own; Escape closes it", { skip }, async () => {
   await openDesk({ setup: `${SAVED}; ${fakeAccounts(OVERVIEW(1_795_800_000_000))}` });
-  // the account selector of the middle island (v1.2.1): the account's name; while none is the active one, Connect Wallet and the caret of the saved accounts beside it
+  // the account selector of the middle island (v1.2.1): the account's name; while none is the active one, Connect wallet and the caret of the saved accounts beside it
   await page.click(() => document.querySelector('[data-saved-accounts], [data-hdr-account][aria-haspopup="menu"]'));
   await press("^Accounts overview");
   await page.waitFor(() => document.querySelectorAll('[role="dialog"][aria-label="Accounts"] [data-account]').length === 3, { what: "the overview window" });
-  assert.match(await clip('[role="dialog"][aria-label="Accounts"]'), /^accounts · mainnet \| close \| /);
+  assert.match(await clip('[role="dialog"][aria-label="Accounts"]'), /^accounts · simulated \| close \| /);
   assert.equal(await page.evaluate(() => document.querySelector('[role="dialog"][aria-label="Accounts"]').closest("[data-overlay]") !== null), true, "a desk overlay: the hotkeys stay quiet");
   assert.equal(await page.evaluate(() => document.querySelector('[role="dialog"]').getBoundingClientRect().right <= window.innerWidth), true);
   await page.cdp("Input.dispatchKeyEvent", { type: "keyDown", key: "Escape", code: "Escape", windowsVirtualKeyCode: 27 });
@@ -785,17 +794,25 @@ test("the wallet page is the one-click flow alone: no desk around it, one lime b
   assert.equal(await page.evaluate(() => document.querySelector('nav[aria-label="Main tabs"]') === null && document.querySelector("header") === null), true, "not the desk");
   // v1.2.1: the KERF mark and the network, one sentence, the two signatures with their reasons, the one button
   const ready = await clip("[data-connect-wallet]");
-  assert.match(ready, /^kerf \| connect wallet \| mainnet \| connect your wallet and approve two things, in this order\. your private key never leaves your wallet\. \|/);
-  assert.match(ready, /approve the trading agent \| 1 of 2 \| lets kerf place and cancel orders for you\. it can never withdraw\./);
-  assert.match(ready, /approve the builder fee \| 2 of 2 \| allows kerf's builder fee, at most 0\.5 bps\. without it hyperliquid rejects orders\./);
-  assert.match(ready, /connect wallet & approve$/);
-  assert.equal(await page.evaluate(() => [...document.querySelectorAll("button")].filter((b) => b.classList.contains("btn-lime")).length), 1, "the one main button of the screen");
+  assert.match(ready, /^connect wallet \| approve a trade-only key \| mainnet \| kerf takes the address from your wallet and shows it here first\. then you approve two things\. your private key never leaves your wallet\. \|/);
+  assert.match(ready, /approve the trading agent \| 1 of 2 \| waiting \| approveagent · lets kerf place and cancel orders for you\. it can never withdraw\./);
+  assert.match(ready, /approve the builder fee \| 2 of 2 \| waiting \| approvebuilderfee · at most 0\.5 bps, and only on passive twap and orders a bot asks kerf to fill\. your own orders: \$0\./);
+  assert.match(ready, /connect wallet$/);
+  const oneMain = () => page.evaluate(() => [...document.querySelectorAll("button")].filter((b) => b.classList.contains("btn-lime")).length);
+  assert.equal(await oneMain(), 1, "the one main button of the screen");
+
+  // the wallet gives its account: it stands on the page before anything is saved or signed
+  await page.click(() => document.querySelector("[data-pick-connect]"));
+  await page.waitFor(() => document.querySelector("[data-pick-approve]")?.disabled === false, { what: "the account of the wallet" });
+  assert.equal(await page.evaluate(() => document.querySelector("[data-pick-account]").dataset.pickAccount.toLowerCase()), MAIN.toLowerCase());
+  assert.deepEqual(await calls("/api/onboarding"), [], "nothing is saved or signed yet");
+  assert.equal(await oneMain(), 1, "still one main button");
 
   // the wallet declines the first signature: the page says which step and why, and offers to go on from there
   await page.evaluate(() => {
     window.__WALLET__.reject = true;
   });
-  await press("Connect wallet & approve");
+  await page.click(() => document.querySelector("[data-pick-approve]"));
   await page.waitFor(() => document.querySelector("[data-connect-wallet] [data-wizard-problem]") !== null, { what: "the failed step" });
   assert.equal(await page.evaluate(() => document.querySelectorAll("[data-connect-wallet] [data-wizard-problem]").length + document.querySelectorAll("[data-connect-wallet] [data-onboarding-steps]").length), 1, "one plain block, no row of marks");
   assert.equal(await clip("[data-connect-wallet] [data-wizard-problem-title]"), "the wallet prompt was closed");
@@ -812,6 +829,8 @@ test("the wallet page is the one-click flow alone: no desk around it, one lime b
   await page.evaluate(() => {
     window.__WALLET__.reject = false;
   });
+  // a person's second press: a button that has just sent holds for 0.4 s (one press, one order)
+  await sleep(450);
   await press("Retry: Approve agent");
   await page.waitFor(() => document.querySelector("[data-connect-done]") !== null, { what: "the end of the flow", timeout: 30_000 });
   assert.equal(await clip("[data-connect-done]"), "connected ✓ | return to kerf. you can close this tab.");

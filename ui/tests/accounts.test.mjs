@@ -37,7 +37,7 @@ test("a figure the exchange did not give is a dash, never $0.00; a real zero sta
   const zero = glance({ account_value: 0, margin_used: 0, withdrawable: 0, positions: 0, unrealized_pnl: 0, spot_usdc: 0 });
   assert.equal(cellText(zero, "account_value"), "$0.00");
   assert.equal(cellText(zero, "positions"), "0");
-  assert.equal(cellText(zero, "unrealized_pnl"), "+$0.00");
+  assert.equal(cellText(zero, "unrealized_pnl"), "$0.00");
   assert.equal(cellText(glance({ unrealized_pnl: -4.25, account_value: 1520.555 }), "unrealized_pnl"), "-$4.25");
   assert.equal(cellText(glance({ account_value: 1520.555 }), "account_value"), "$1,520.56");
   assert.equal(cellText(glance({ account_value: Number.NaN }), "account_value"), "—");

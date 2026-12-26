@@ -211,7 +211,7 @@ test("error boundary: a panel that fails shows its own card, the rest of the des
   assert.match(cards[0], /^Smart Maker & Ladder failed: .+ The rest of the desk works\. Try again, or reload the page\. Try again$/i);
   // the others are all there, and they still work
   const shown = await text();
-  for (const words of ["CONNECT WALLET", "MARKETS", "1-CLICK", "EXECUTION LOG", "CANCEL ALL", "FLATTEN ALL"]) assert.ok(shown.includes(words), `${words} is gone with the failed panel`);
+  for (const words of ["Connect wallet", "Markets", "1-CLICK", "Execution log", "Cancel all", "Flatten all"]) assert.ok(shown.includes(words), `${words} is gone with the failed panel`);
   await press("^Crypto");
   await page.click(() => [...document.querySelectorAll('div[role="button"]')].find((row) => /^(☆|★)?\s*ETH\b/.test(row.innerText)));
   await page.waitFor(() => window.__KERF_SANDBOX__.desk().state().selected.coin === "ETH", { what: "the market list to select ETH" });
@@ -263,8 +263,8 @@ test("error boundary: a failed header becomes the emergency bar; its CANCEL ALL,
   assert.equal(bar.length, 1, bar.join(" | "));
   assert.match(bar[0], /^The header failed \(.+\)\. CANCEL ALL FLATTEN ALL QUIT ENGINE Try again/i);
   const shown = await text();
-  assert.ok(!shown.includes("CONNECT WALLET"), "the header itself is gone");
-  for (const words of ["MARKETS", "1-CLICK", "EDGE RADAR", "EXECUTION LOG"]) assert.ok(shown.includes(words), `${words} went down with the header`);
+  assert.ok(!shown.includes("Connect wallet"), "the header itself is gone");
+  for (const words of ["Markets", "1-CLICK", "Edge radar", "Execution log"]) assert.ok(shown.includes(words), `${words} went down with the header`);
 
   // CANCEL ALL: one click
   await press("^cancel all$", '[role="alert"]');
@@ -276,7 +276,7 @@ test("error boundary: a failed header becomes the emergency bar; its CANCEL ALL,
 
   // FLATTEN ALL: two clicks, the first only arms it
   await press("^flatten all$", '[role="alert"]');
-  await page.waitFor(() => /CONFIRM FLATTEN ALL/.test(document.querySelector('[role="alert"]').innerText), { what: "the confirm step" });
+  await page.waitFor(() => /Confirm flatten all/.test(document.querySelector('[role="alert"]').innerText), { what: "the confirm step" });
   assert.equal((await requests("/api/flatten-all")).length, 0, "one click must not flatten");
   await press("^confirm flatten all$", '[role="alert"]');
   await page.waitFor(() => window.__KERF_SANDBOX__.requests.some((r) => r.path === "/api/flatten-all" && r.ok), { what: "FLATTEN ALL from the emergency bar" });
@@ -292,7 +292,7 @@ test("error boundary: a failed header becomes the emergency bar; its CANCEL ALL,
   });
   await run(4);
   await press("^try again$", '[role="alert"]');
-  await page.waitFor(() => document.querySelectorAll('[role="alert"]').length === 0 && document.body.innerText.includes("CONNECT WALLET"), { what: "the header after Try again" });
+  await page.waitFor(() => document.querySelectorAll('[role="alert"]').length === 0 && document.body.innerText.includes("Connect wallet"), { what: "the header after Try again" });
   assert.ok(await hasButton("^setup$"), "the header's own buttons are back");
 
   // QUIT ENGINE, from a bar that failed again: the engine gets the request and stops
@@ -304,7 +304,7 @@ test("error boundary: a failed header becomes the emergency bar; its CANCEL ALL,
     window.__KERF_SANDBOX__.mangle = null;
   });
   // the quit of the emergency bar is the quit of the dialog: the stopped screen takes the page, and nothing knocks on the engine's port
-  await page.waitFor(() => /KERF Stopped/.test(document.querySelector("[data-stopped-screen]")?.innerText ?? ""), { what: "the stopped screen after QUIT ENGINE", timeout: 10_000 });
+  await page.waitFor(() => /KERF stopped/i.test(document.querySelector("[data-stopped-screen]")?.innerText ?? ""), { what: "the stopped screen after QUIT ENGINE", timeout: 10_000 });
   assert.equal(await page.evaluate(() => window.__KERF_SANDBOX__.desk() === null), true, "the engine has stopped");
   // RECONNECT finds the engine that was started again (the sandbox makes a new one when the page's socket comes back)
   await page.click(() => document.querySelector("[data-stopped-reconnect]"));
@@ -523,8 +523,8 @@ test("order size: the form shows the lot-rounded size the engine sends, and a si
   assert.equal(Number(shown), Math.floor((11.5 / mid) * 1e4) / 1e4, "the hint is the size rounded down to the lot");
   let screen = await text();
   // v1.1.4: the Smart Maker has no READY TO EXECUTE card any more (its summary and button say the size): the summary names it as typed
-  assert.match(screen, /BUY 0\.\d{4} ETH · \$11\.50/, "the summary names the size as typed");
-  assert.ok(!/BUY \$12\b/.test(screen) && !/ETH · \$12\b/.test(screen), "$11.50 must not read $12");
+  assert.match(screen, /Buy 0\.\d{4} ETH · \$11\.50/, "the summary names the size as typed");
+  assert.ok(!/Buy \$12\b/i.test(screen) && !/ETH · \$12\b/.test(screen), "$11.50 must not read $12");
   await press("^(Buy|Sell) .* · Smart Maker$");
   await page.waitFor(() => window.__KERF_SANDBOX__.requests.some((r) => r.path === "/api/chase/start"), { what: "the start request" });
   const sent = (await requests("/api/chase/start")).at(-1);
@@ -533,15 +533,15 @@ test("order size: the form shows the lot-rounded size the engine sends, and a si
   await run(2);
   assert.equal((await state()).chases.at(-1).total_sz, shown, "the engine works the size the form showed");
   screen = await text();
-  assert.match(screen, /started · BUY \$11\.50 ETH/, "the toast names the size as typed");
+  assert.match(screen, /started: buy \$11\.50 of ETH/, "the toast names the size as typed");
   // $11.90 is the other size that used to read $12
   await typeInto(fieldInput, "11.9", "Size");
-  assert.match(await page.evaluate(() => document.querySelector("main").innerText), /BUY 0\.\d{4} ETH · \$11\.90/, "the button names the size as typed, in dollars");
+  assert.match(await page.evaluate(() => document.querySelector("main").innerText), /Buy 0\.\d{4} ETH · \$11\.90/, "the button names the size as typed, in dollars");
   await post("/api/cancel-all");
   await run(2);
   await press("^dismiss$", "main");
   await run(2);
-  assert.match(await text(), /BUY 0\.\d{4} ETH · \$11\.90/);
+  assert.match(await text(), /Buy 0\.\d{4} ETH · \$11\.90/);
   assert.deepEqual(page.errors, []);
 });
 
@@ -569,9 +569,9 @@ test("CANCEL ALL and FLATTEN ALL show the request on its way and take no second 
   await page.evaluate(intercept, "hold", ["/api/cancel-all", "/api/flatten-all"]);
   await press("^cancel all$", "header");
   await page.waitFor(() => window.__asked.length === 1, { what: "CANCEL ALL to be sent" });
-  assert.deepEqual(await label("^cancel"), { text: "Canceling...", disabled: false, ariaDisabled: "true", ariaBusy: "true", focused: true }, "taken, held and still the keyboard's, before the core answers");
+  assert.deepEqual(await label("^cancel"), { text: "Canceling…", disabled: false, ariaDisabled: "true", ariaBusy: "true", focused: true }, "taken, held and still the keyboard's, before the core answers");
   // a real second click, a click from script, a real Enter and a real Space on the button, and the hotkey: none of them sends again
-  await press("^canceling\\.\\.\\.$", "header");
+  await press("^canceling…$", "header");
   await page.evaluate(`(${killButton})("^cancel").click()`);
   await key("Enter", "Enter", 13);
   await key(" ", "Space", 32);
@@ -579,7 +579,7 @@ test("CANCEL ALL and FLATTEN ALL show the request on its way and take no second 
   await sleep(150);
   assert.equal(await asked("/api/cancel-all"), 1, "one CANCEL ALL, however often it was pressed");
   assert.equal((await requests("/api/cancel-all")).length, 0, "and the core has not seen it yet");
-  assert.deepEqual(await label("^cancel"), { text: "Canceling...", disabled: false, ariaDisabled: "true", ariaBusy: "true", focused: true }, "still on its way, still held, the keyboard still on it");
+  assert.deepEqual(await label("^cancel"), { text: "Canceling…", disabled: false, ariaDisabled: "true", ariaBusy: "true", focused: true }, "still on its way, still held, the keyboard still on it");
   await release();
   await page.waitFor(() => window.__KERF_SANDBOX__.requests.filter((r) => r.path === "/api/cancel-all" && r.ok).length === 1, { what: "the one CANCEL ALL to reach the core" });
   await page.waitFor(() => /Cancel all: 1 engine stopped/.test(document.body.innerText), { what: "the toast that says what it did" });
@@ -595,14 +595,14 @@ test("CANCEL ALL and FLATTEN ALL show the request on its way and take no second 
   await press("^flatten all$", "header");
   await press("^confirm flatten\\?$", "header");
   await page.waitFor(() => window.__asked.length === 1, { what: "FLATTEN ALL to be sent" });
-  assert.deepEqual(await label("^flatten"), { text: "Flattening...", disabled: false, ariaDisabled: "true", ariaBusy: "true", focused: true }, "FLATTEN ALL is held the same way");
-  await press("^flattening\\.\\.\\.$", "header");
+  assert.deepEqual(await label("^flatten"), { text: "Flattening…", disabled: false, ariaDisabled: "true", ariaBusy: "true", focused: true }, "FLATTEN ALL is held the same way");
+  await press("^flattening…$", "header");
   await page.evaluate(`(${killButton})("^flatten").click()`);
   await page.evaluate(`(${killButton})("^flatten").click()`);
   await key("Enter", "Enter", 13);
   await key(" ", "Space", 32);
   await sleep(150);
-  assert.equal((await label("^flatten")).text, "Flattening...", "no press asked the question again");
+  assert.equal((await label("^flatten")).text, "Flattening…", "no press asked the question again");
   assert.equal(await asked("/api/flatten-all"), 1, "one FLATTEN ALL");
   assert.equal((await state()).positions.length, 1, "nothing closed before the request went out");
   await release();
@@ -634,6 +634,8 @@ test("an exchange refusal is shown with what to do, and the exchange's own words
   ];
   for (const [raw, hint] of refusals) {
     await page.evaluate(intercept, "refuse", ["/api/chase/start"], raw);
+    // a person's second press: a button that has just sent holds for 0.4 s (one press, one order)
+    await sleep(450);
     await press("^(Buy|Sell) .* · Smart Maker$");
     await page.waitFor(() => window.__asked.length === 1 && Boolean(document.querySelector("main [data-error-line]")), { what: `the refusal "${raw.slice(0, 40)}" on screen` });
     const [first, second, ...rest] = (await errorLine()).split("\n").filter(Boolean);
@@ -647,6 +649,8 @@ test("an exchange refusal is shown with what to do, and the exchange's own words
   }
   // the engine is gone: the form says so and what to check
   await page.evaluate(intercept, "drop", ["/api/chase/start"]);
+  // a person's second press: a button that has just sent holds for 0.4 s (one press, one order)
+  await sleep(450);
   await press("^(Buy|Sell) .* · Smart Maker$");
   await page.waitFor(() => /No answer from the local KERF engine/.test(document.querySelector("main [data-error-line]")?.innerText ?? ""), { what: "the lost engine on screen" });
   assert.match(await errorLine(), /^No answer from the local KERF engine\. Check that kerf is still running on this computer, then try again\.\s+Browser: Failed to fetch$/);
@@ -658,7 +662,7 @@ test("an exchange refusal is shown with what to do, and the exchange's own words
   await press("^Positions");
   await run(1);
   // the 25% of the Positions row (in its More popover since v1.2.3: 25 / 75 % at market, Chase Exit), not the quick size of the form
-  const quarter = 'section.panel tbody [data-more-menu="ETH"] [data-close-share="0.25"]';
+  const quarter = '[data-more-menu="ETH"] [data-close-share="0.25"]';
   const openMore = async () => {
     if (!(await page.evaluate(() => document.querySelector('[data-more-menu="ETH"]') !== null))) {
       await page.click(() => document.querySelector('section.panel tbody [data-more="ETH"]'));
@@ -731,7 +735,7 @@ test("PAPER and LIVE, TESTNET and MAINNET: LIVE is a calm amber chip in the head
       const banner = document.querySelector("[data-mode-banner]");
       const lit = (group) => {
         const on = [...document.querySelectorAll(`header ${group} button`)].filter((b) => b.getAttribute("aria-pressed") === "true");
-        return on.map((b) => ({ text: b.innerText.trim().toLowerCase(), framed: /245, 181, 68/.test(getComputedStyle(b).borderTopColor) }));
+        return on.map((b) => ({ text: b.innerText.trim().toLowerCase(), framed: /239, 195, 88/.test(getComputedStyle(b).borderTopColor) }));
       };
       const rgba = (css) => (css.match(/[\d.]+/g) ?? []).map(Number);
       // red as the desk's ask colour: strong red, little green and blue
@@ -772,29 +776,29 @@ test("PAPER and LIVE, TESTNET and MAINNET: LIVE is a calm amber chip in the head
   assert.equal(live.banner, null, "no strip in LIVE");
   assert.deepEqual(live.strips, [], "nothing spans the window under the header");
   assert.deepEqual(live.redLive, [], "no LIVE word is red");
-  assert.deepEqual(live.mode, [{ text: "live · mainnet", framed: true }], "one mode is lit, LIVE, and it carries a thin frame: the chip says LIVE · MAINNET in full");
+  assert.deepEqual(live.mode, [{ text: "live · mainnet", framed: true }], "one mode is lit, LIVE, and it carries a thin frame: the chip says Live · mainnet in full");
   assert.equal(live.chipDot, true, "with its status dot");
   assert.equal(live.chipRed, false, "and it is not red");
-  assert.equal(live.chipColor, "rgb(245, 181, 68)", "but the desk's amber");
+  assert.equal(live.chipColor, "rgb(239, 195, 88)", "but the desk's amber");
   assert.equal(live.chipWhole, true);
   // the caption under the submit button is gone, and so is every word of it
   assert.equal(live.note, null, "no caption under the button");
-  assert.doesNotMatch(live.underButton, /real orders|signed by your agent wallet|LIVE on MAINNET/i, live.underButton);
+  assert.doesNotMatch(live.underButton, /real orders|signed by your agent wallet|Live on mainnet/i, live.underButton);
 
   // before the session's first order the Smart Maker's line says what pressing the button does (v123-first-run.test.mjs); with one in the log it is the PAPER note
   const paper = await session("paper", "mainnet", { order: true });
-  assert.equal(paper.banner, "PAPER on MAINNET market data - simulated fills, nothing is sent to the exchange");
+  assert.equal(paper.banner, "Paper on mainnet market data - simulated fills, nothing is sent to the exchange");
   assert.equal(paper.bannerKind, "paper");
   assert.deepEqual(paper.mode, [{ text: "paper", framed: false }]);
   assert.equal(paper.chipDot, false, "PAPER has no LIVE dot");
   // PAPER keeps its useful notes: the strip and the line under the button
-  assert.equal(paper.note, "PAPER: fills on real market data");
+  assert.equal(paper.note, "Paper: fills on real market data");
   assert.equal(paper.noteKind, "paper");
   // the strip is drawn in capitals: the paper one must not hold the word LIVE at all
   assert.ok(!/live|▲/i.test(paper.banner) && !/live/i.test(paper.note));
 
   const testnet = await session("paper", "testnet");
-  assert.equal(testnet.banner, "PAPER on TESTNET market data - simulated fills, nothing is sent to the exchange");
+  assert.equal(testnet.banner, "Paper on testnet market data - simulated fills, nothing is sent to the exchange");
   // the network is the mode switch's own: its data-network says it, and only LIVE carries the frame
   assert.equal(testnet.network, "testnet");
   assert.equal(paper.network, "mainnet");
@@ -960,25 +964,25 @@ test("take-profit ladder and trail: the stop fields, the position row and the pr
   await press("^Protect$");
   await run(1);
   assert.match(await popover(), /Trigger % bps .*After TP1.*Offset bps beyond fee BE/i);
-  assert.match(await popover(), /stop to [\d,.]+ \(entry [\d,.]+ \+ fees\) once the exchange mark reaches [\d,.]+ · now [\d,.]+/);
+  assert.match(await popover(), /stop to \$[\d,.]+ \(entry \$[\d,.]+ \+ fees\) once the exchange mark reaches \$[\d,.]+ · now \$[\d,.]+/);
   assert.equal(await page.evaluate(() => document.querySelector("[data-overlay] [data-auto-be-fields] input").value), "0.8");
   await clickText("bps", "the profit in basis points");
   await run(1);
   assert.equal(await page.evaluate(() => document.querySelector("[data-overlay] [data-auto-be-fields] input").value), "80", "0.8% is 80 bps");
   await page.click(() => [...document.querySelectorAll("[data-overlay] [role=switch]")].find((b) => b.textContent.includes("After TP1")));
   await run(1);
-  assert.match(await popover(), /once the exchange mark reaches [\d,.]+ or the first take-profit fills/);
+  assert.match(await popover(), /once the exchange mark reaches \$[\d,.]+ or the first take-profit fills/);
   assert.doesNotMatch(await popover(), /no take-profit is set/, "the position has a ladder");
   await typeField(1, "25");
   await run(1);
   // v1.2.0: breakeven itself is the core's own price (position.be, the one a click on BE sets); the Auto-BE's offset is said on top of it,
   // not folded into a second price worked out by the page
-  assert.match(await popover(), /stop to breakeven [\d,.]+ \+ 25 bps \(entry [\d,.]+ \+ fees \+ 25 bps\)/);
+  assert.match(await popover(), /stop to breakeven \$[\d,.]+ \+ 25 bps \(entry \$[\d,.]+ \+ fees \+ 25 bps\)/);
   await fitPopover("Auto-BE popover");
   // the first take-profit alone: nothing in the trigger field, no level to reach
   await typeField(0, "");
   await run(1);
-  assert.match(await popover(), /^.*stop to breakeven [\d,.]+ \+ 25 bps \(entry [\d,.]+ \+ fees \+ 25 bps\) once the first take-profit fills/);
+  assert.match(await popover(), /^.*stop to breakeven \$[\d,.]+ \+ 25 bps \(entry \$[\d,.]+ \+ fees \+ 25 bps\) once the first take-profit fills/);
   // a trigger the core would refuse is named, nothing is previewed
   await clickText("%", "the profit in %");
   await typeField(0, "150");
@@ -1063,11 +1067,11 @@ test("weekend AUTO: the countdown sits in a tight top bar and the Guard tab, tic
   await post("/api/guard/weekend", { mode: "auto", start: weekTimeAt(opens), end: weekTimeAt(opens + 86_400_000) });
   await run(2);
   const shown = await header();
-  assert.match(shown.chip, /^WEEKEND STRICT in (2h 59m|3h 0m)$/);
-  assert.deepEqual(shown.lines, ["WEEKEND STRICT", shown.chip.slice("WEEKEND STRICT ".length)], "two lines, like the bar's other readouts");
+  assert.match(shown.chip, /^Weekend strict in (2h 59m|3h 0m)$/);
+  assert.deepEqual(shown.lines, ["Weekend strict", shown.chip.slice("Weekend strict ".length)], "two lines, like the bar's other readouts");
   assert.ok(shown.kill.length === 2 && shown.setup <= shown.right + 0.5, "the kill switches and Setup stay in the bar");
   assert.notEqual(shown.color, "rgb(184, 255, 44)", "quiet, not lime");
-  assert.notEqual(shown.color, "rgb(239, 68, 68)", "quiet, not red");
+  assert.notEqual(shown.color, "rgb(236, 97, 107)", "quiet, not red");
   const defects = await layoutDefects(false);
   assert.deepEqual(defects, [], `${defects.length} layout defects with the countdown shown:\n${defects.join("\n")}`);
 
@@ -1081,7 +1085,7 @@ test("weekend AUTO: the countdown sits in a tight top bar and the Guard tab, tic
   assert.equal(guard.profile, "weekend_strict");
   assert.equal(guard.weekend.strict, true);
   const inside = await header();
-  assert.match(inside.chip, /^WEEKEND STRICT - ends in [34]m \d\ds$/);
+  assert.match(inside.chip, /^Weekend strict - ends in [34]m \d\ds$/);
   await run(8);
   const later = await header();
   assert.notEqual(later.chip, inside.chip, "it ticks with the core's clock");
@@ -1089,7 +1093,7 @@ test("weekend AUTO: the countdown sits in a tight top bar and the Guard tab, tic
     reason: document.querySelector("main [data-weekend-in-force]")?.innerText.replace(/\s+/g, " ") ?? "",
     pressed: [...document.querySelectorAll("main button[aria-pressed='true']")].map((b) => b.textContent.trim()),
   }));
-  assert.match(tab.reason, /^WEEKEND STRICT - ends in \dm \d\ds WEEKEND STRICT in force: the weekend window runs until \w{3} \d\d:\d\d UTC\. Then STANDARD comes back/);
+  assert.match(tab.reason, /^Weekend strict - ends in \dm \d\ds Weekend strict in force: the weekend window runs until \w{3} \d\d:\d\d UTC\. Then Standard comes back/);
   assert.ok(tab.pressed.includes("WEEKEND STRICT") && tab.pressed.includes("Auto"), JSON.stringify(tab.pressed));
   const shownText = await text();
   assert.match(shownText, /WEEKEND STRICT in force: the weekend window opened/, "the switch is in the logs");
@@ -1108,7 +1112,7 @@ test("weekend AUTO: the countdown sits in a tight top bar and the Guard tab, tic
   });
   await run(3);
   const compact = await header();
-  assert.match(compact.chip, /^WEEKEND STRICT - ends in /, "the countdown stays while the compact bar holds it");
+  assert.match(compact.chip, /^Weekend strict - ends in /, "the countdown stays while the compact bar holds it");
   assert.ok(compact.kill.length === 2 && compact.setup <= compact.right + 0.5, "and the kill switches and Setup are in the bar");
   assert.deepEqual(await page.evaluate(probeLayout), [], "whole");
   // The widest state chips together (those two, the reference feeds, a recorder that dropped records) and an account in the bar: the other chips
@@ -1139,10 +1143,10 @@ test("weekend AUTO: the countdown sits in a tight top bar and the Guard tab, tic
   });
   assert.deepEqual(crowdedDefects, [], crowdedDefects.join("\n"));
   assert.ok(crowded.kill.length === 2 && crowded.setup <= crowded.right + 0.5);
-  assert.match(crowded.chip, /^WEEKEND STRICT - ends in /, "the other chips leave the bar before the countdown does");
+  assert.match(crowded.chip, /^Weekend strict - ends in /, "the other chips leave the bar before the countdown does");
   await run(2);
   await run(1);
-  assert.match((await header()).chip, /^WEEKEND STRICT - ends in /, "and it is there after the desk is quiet again");
+  assert.match((await header()).chip, /^Weekend strict - ends in /, "and it is there after the desk is quiet again");
   // a click on the countdown opens the Guard tab from anywhere
   await mainTab("Edge Radar", "CROSS-DEPLOYER ARB");
   await page.click(() => document.querySelector("header [data-weekend-countdown]"));

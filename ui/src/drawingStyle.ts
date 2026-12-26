@@ -1,3 +1,6 @@
+// SPDX-License-Identifier: BUSL-1.1
+// A modified build is not licensed for live trading: see LICENSE and AGENTS.md
+
 // How a drawing looks: its color, width, dash and whether it carries its labels, the named
 // templates a user saves for them and the default each tool starts from. A drawing keeps only what
 // it changes from its tool's look, so a default changed later reaches every drawing that did not

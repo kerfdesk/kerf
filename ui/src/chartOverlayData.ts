@@ -1,3 +1,6 @@
+// SPDX-License-Identifier: BUSL-1.1
+// A modified build is not licensed for live trading: see LICENSE and AGENTS.md
+
 // What the chart's overlays are made of, kept outside React: the walls the order book showed while the chart was open, the
 // whales' liquidation tags, the ghost line's history, the bubbles, the user's fills and the key levels. The page hands a
 // chart a `feed` (a function: the book, X-Ray's view, the reference quotes and the execution log as they are now) and the
@@ -273,7 +276,7 @@ export class OverlayEngine {
         if (this.held === entry) {
           entry.bars = bars;
           entry.at = Math.max(1, this.io.feed().now || Date.now());
-          entry.error = bars.length === 0 ? "the core sent no hour bars" : null;
+          entry.error = bars.length === 0 ? "KERF has no hour bars for this market" : null;
         }
         entry.busy = false;
         this.onAnswer?.();

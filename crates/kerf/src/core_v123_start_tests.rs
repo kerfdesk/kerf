@@ -1,3 +1,6 @@
+// SPDX-License-Identifier: BUSL-1.1
+// A modified build is not licensed for live trading: see LICENSE and AGENTS.md
+
 //! v1.2.3 tests of the core alone: what the desk says in its log in the first seconds after the
 //! start. A market that has shown no book yet is loading, not stale: it is said at INFO. A market
 //! that had a book and lost it warns exactly as before.

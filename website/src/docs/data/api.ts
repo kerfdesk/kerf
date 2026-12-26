@@ -1,3 +1,6 @@
+// SPDX-License-Identifier: BUSL-1.1
+// A modified build is not licensed for live trading: see LICENSE and AGENTS.md
+
 // The reference of the local API and of the MCP server, as data: the Docs page renders it (src/docs/sections/Api.tsx) and its filter
 // searches it. Every route, field, token file and tool name here was checked against the code of the release named in src/config.ts.
 
@@ -45,7 +48,7 @@ export interface McpDoc {
 export const SECURITY_MODEL: { title: string; text: string }[] = [
   {
     title: "Off by default",
-    text: "`[extensions] enabled = false` in `kerf.toml`. Switch it on with `Enable Local Automation API` in `Setup -> Feeds & MCP`, or start with `--api` for one run. While it is off every request answers `404 disabled`.",
+    text: "`[extensions] enabled = false` in `kerf.toml`. Switch it on with `Local automation API` in `Setup -> Feeds & MCP`, or start with `--api` for one run. While it is off every request answers `404 disabled`.",
   },
   {
     title: "Loopback only",
@@ -53,7 +56,7 @@ export const SECURITY_MODEL: { title: string; text: string }[] = [
   },
   {
     title: "Two scoped tokens",
-    text: "Read-Only in `kerf-ext-read.token` and Trade in `kerf-ext.token`, next to `kerf.toml`. Each is 256 random bits made on this machine, kept out of `kerf.toml`, compared in constant time and readable by your account only. Read-Only may send `GET` and open the stream. Any other method with it answers `403 insufficient_scope`.",
+    text: "Read-Only in `kerf-ext-read.token` and Trade in `kerf-ext.token`, next to `kerf.toml`. Each is 256 random bits made on this machine, kept out of `kerf.toml`, compared in constant time and readable by your account only. Read-Only may send `GET` and `HEAD` and open the stream. Any other method with it answers `403 insufficient_scope`.",
   },
   {
     title: "Tokens only in the header",
@@ -73,7 +76,7 @@ export const SECURITY_MODEL: { title: string; text: string }[] = [
   },
   {
     title: "Extension cap and allowed markets",
-    text: "A task's notional is checked against `max_order_usd` ($5,000 by default, `Max order` in the same Setup block) before anything reaches the engines. Above it: `403 extension_cap`. `Allowed markets` (`allowed_coins`, empty means all) limits what scripts may trade: others answer `403 coin_not_allowed`. Reading is never limited. Manual trading is not affected.",
+    text: "A task's notional is checked against `max_order_usd` (`\"none\"` by default: no cap; a number sets one and 0 refuses every sized task; `Max order` in the same Setup block) before anything reaches the engines. Above it: `403 extension_cap`. `Allowed markets` (`allowed_coins`, empty means all) limits what scripts may trade: others answer `403 coin_not_allowed`. Reading is never limited. Manual trading is not affected.",
   },
   {
     title: "Everything is logged",
@@ -118,7 +121,7 @@ export const ROUTE_GROUPS: RouteGroup[] = [
         path: "/api/ext/v1/scorecard",
         auth: "read",
         body: "",
-        what: "The session's Execution Scorecard: fee and impact savings, shield retreats, markouts, KERF's fee and the net.",
+        what: "The session's scorecard (the Scorecard of Desk Health): fee and impact savings, shield retreats, markouts, KERF's fee and the net.",
       },
       {
         method: "GET",
@@ -145,7 +148,7 @@ export const ROUTE_GROUPS: RouteGroup[] = [
         method: "GET",
         path: "/api/ext/v1/candles",
         auth: "read",
-        body: "?coin=BTC&interval=1m|5m|15m|30m|1h|4h&limit=200",
+        body: "?coin=BTC&interval=1m|5m|15m|30m|1h|4h|1d&limit=200",
         what: "OHLCV candles as `{t, o, h, l, c, v, n}`, oldest first. `limit` is clamped to 1-360 (default 200), the interval defaults to `1m`. `source` says where they came from.",
       },
     ],
@@ -188,14 +191,14 @@ export const ROUTE_GROUPS: RouteGroup[] = [
         path: "/api/ext/v1/pause",
         auth: "trade",
         body: "",
-        what: "PAUSE BOTS: the tasks the API started pull their resting orders. New intents and signals that open something answer `409 bots_paused`. A hold says why it is on (`pause`: `requested`, `startup_check`, `kill_switch` or `agent_gone`) here, in `GET /intents` and in `bots.pause` of `GET /state`.",
+        what: "Pause bots: the tasks the API started pull their resting orders. New intents and signals that open something answer `409 bots_paused`. A hold says why it is on (`pause`: `requested`, `startup_check`, `kill_switch` or `agent_gone`) here, in `GET /intents` and in `bots.pause` of `GET /state`.",
       },
       {
         method: "POST",
         path: "/api/ext/v1/resume",
         auth: "trade",
         body: "",
-        what: "RESUME BOTS.",
+        what: "RESUME BOTS: new intents are taken again and the tasks the pause held quote again. A ladder does not come back: the pause pulled its entries, so place it again. A task on a market held for another reason stays held. The answer has `paused`, `held` and `pulled_ladders`.",
       },
       {
         method: "POST",
@@ -208,7 +211,7 @@ export const ROUTE_GROUPS: RouteGroup[] = [
         method: "POST",
         path: "/api/ext/v1/tasks/twap",
         auth: "trade",
-        body: '{"coin", "side": "buy|sell", "usd", "duration_min", "slice_interval_s", "randomize", "price_guard", "mode": "strict_passive|catch_up", "max_spread_bps", "split", "offset_ticks", "max_chase_bps", "shield", "exchange_stop", "source"}',
+        body: '{"coin", "side": "buy|sell", "usd", "duration_min", "slice_interval_s", "randomize", "price_guard", "mode": "carry|strict_passive|catch_up", "max_spread_bps", "split", "offset_ticks", "max_chase_bps", "shield", "exchange_stop", "source"}',
         what: "Start a Passive TWAP. `duration_min` is 1 to 1,440. Unknown fields are refused. Answers the id, the venues and the planned slices.",
       },
       {
@@ -237,14 +240,14 @@ export const ROUTE_GROUPS: RouteGroup[] = [
         path: "/api/ext/v1/emergency/cancel-all",
         auth: "trade",
         body: "",
-        what: "CANCEL ALL: every engine stops quoting and every resting order is canceled. Positions and exchange stops stay. Answers the number of engines and orders.",
+        what: "Cancel all: every engine stops quoting and every resting order is canceled. Positions and exchange stops stay. Answers the number of engines and orders.",
       },
       {
         method: "POST",
         path: "/api/ext/v1/emergency/flatten-all",
         auth: "trade",
         body: "",
-        what: "FLATTEN ALL: cancel all, then close every position Hyperliquid shows on the account with reduce-only orders. Never held back by the extension cap or by PAUSE BOTS. The answer says what the run found (`state`: `closing` with the closes sent, `flat` or `positions_open`); `503 account_unread` when Hyperliquid has not answered the account read in 4 s - the run stays open, the positions are unknown. `refused_429` counts the closes Hyperliquid answered with HTTP 429 (the IP address's request limit): they are sent again for up to 60 s.",
+        what: "Flatten all: cancel all, then close every position Hyperliquid shows on the account with reduce-only orders. Never held back by the extension cap or by Pause bots. The answer says what the run found (`state`: `closing` with the closes sent, `flat` or `positions_open`); `503 account_unread` when Hyperliquid has not answered the account read in 4 s - the run stays open, the positions are unknown. `refused_429` counts the closes Hyperliquid answered with HTTP 429 (the IP address's request limit): they are sent again for up to 60 s.",
       },
     ],
   },
@@ -335,14 +338,14 @@ export const ROUTE_GROUPS: RouteGroup[] = [
         path: "/api/flatten-all",
         auth: "session",
         body: '{"sell_spot": true}',
-        what: "FLATTEN ALL. The body is optional: without it the saved choice of `Unwind spot carry legs` applies. The answer carries `state` (`closing`, `flat`, `positions_open` or `unverified`), the closes sent and `message`.",
+        what: "Flatten all. The body is optional: without it the saved choice of `Unwind spot carry legs` applies. The answer carries `state` (`closing`, `flat`, `positions_open` or `unverified`), the closes sent and `message`.",
       },
       {
         method: "POST",
         path: "/api/cancel-all",
         auth: "session",
         body: "",
-        what: "CANCEL ALL. Script strategies are stopped too.",
+        what: "Cancel all. Script strategies are stopped too.",
       },
       {
         method: "GET",
@@ -356,14 +359,14 @@ export const ROUTE_GROUPS: RouteGroup[] = [
         path: "/api/proposals/settings",
         auth: "session",
         body: '{"max_usd_per_proposal": 100, "max_usd_per_hour": 500, "max_pending": 10, "auto_confirm_paper": false}',
-        what: "The limits of agent proposals, and the PAPER auto-confirm. Every key is optional; a value out of its bounds is refused with the limit named.",
+        what: "The limits of agent proposals, and the Paper auto-confirm. Every key is optional; a value out of its bounds is refused with the limit named.",
       },
       {
         method: "GET",
         path: "/api/proposals/scorecard",
         auth: "session",
         body: "",
-        what: "The Agent Scorecard of the Execution Scorecard's Agents mode, for `range` (`session`, `24h`, `7d` or `all`) and `mode` (`paper` or `live`). PAPER and LIVE are never added together.",
+        what: "The Agent Scorecard of the Agents mode of Desk Health's Scorecard, for `range` (`session`, `24h`, `7d` or `all`) and `mode` (`paper` or `live`). Paper and Live are never added together.",
       },
     ],
   },
@@ -438,8 +441,8 @@ export const API_EXAMPLES: ApiExample[] = [
 
 export const MCP: McpDoc = {
   lead: [
-    "MCP (Model Context Protocol) is how an AI client such as Claude Desktop or Cursor calls tools on your machine.",
-    "KERF's MCP server is off by default and read-only until you switch Read-only off. Its tools read the desk: the order book's microstructure, the order flow KERF recorded, X-Ray's large orders and accounts, the journal's analytics and the portfolio's risk.",
+    "MCP (Model Context Protocol) is how an AI client calls tools on your machine.",
+    "KERF's MCP server is off by default and read-only until you switch Read-only off. Its tools read the desk: the order book's microstructure, the order flow KERF recorded, X-Ray's large orders and accounts, the journal's analytics and the portfolio's risk. Two more say what an order would cost and what a fill did cost, from the desk's own cost calculation.",
     "No tool places, changes or cancels an order. With Read-only off an agent can propose one order at a time. A proposal waits on the desk and only a person confirms it, on the desk's own page, which no MCP token reaches. `run_script_backtest` only runs a script over history, and only when you allow it. Every call needs a token, and every call is written to an audit log.",
   ],
   steps: [
@@ -452,7 +455,7 @@ export const MCP: McpDoc = {
       text: "Keep `Read-only` on (the default) to let an assistant read. Switch it off to let it propose orders too. `run_script_backtest` stays off until the desk is started with `--mcp-allow-backtest` and `Read-only` is switched off.",
     },
     {
-      text: "In the same tab, the row `Claude Desktop / stdio` has a `Copy` button. It writes this block with this machine's real paths: the full path of the running `kerf` program and of `kerf.toml`.",
+      text: "In the same tab, the `stdio` row has a `Copy` button. It writes this block with this machine's real paths: the full path of the running `kerf` program and of `kerf.toml`.",
       code: '{\n  "mcpServers": {\n    "kerf": {\n      "command": "<full path to kerf>",\n      "args": ["--mcp", "--config", "<full path to kerf.toml>"]\n    }\n  }\n}',
       lang: "json",
     },
@@ -501,6 +504,14 @@ export const MCP: McpDoc = {
     {
       name: "get_portfolio_risk",
       what: "The account's risk now: equity, margin in use, and every position with its size, entry, mark, unrealized P&L and liquidation price. It also gives each stop and take-profit and a stress test of every mark moved by -20 % to +20 %. No arguments.",
+    },
+    {
+      name: "estimate_cost",
+      what: "What an order of a dollar amount would cost now, over the live book, three ways side by side: as a taker, as your own resting limit, and as a post-only order of a KERF algorithm. Each way has its fees, KERF's part of them (only the algorithm's order pays one), its price against the mid, and the total in dollars, in bps and per $1M traded. A resting order may never fill. Arguments: `coin`, `is_buy`, `usd`, `method` (`taker`, `limit` or `algo`), `px`.",
+    },
+    {
+      name: "explain_fill",
+      what: "One fill of the Execution Journal taken apart. It gives the fees and whose they are, and the price against the mid when the order was sent and when its ticket was opened. It also gives the overrun of a stop past its trigger, the markouts after 1 s, 5 s and 30 s, and what the same fill would have paid as a taker. Numbers and a few lines of plain words; what cannot be known is null. Arguments: `trade_id`, `coin`.",
     },
     {
       name: "run_script_backtest",

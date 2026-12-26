@@ -1,3 +1,6 @@
+// SPDX-License-Identifier: BUSL-1.1
+// A modified build is not licensed for live trading: see LICENSE and AGENTS.md
+
 //! How a desk is shown: in a window of its own (`shell.rs`, in Windows and macOS builds), in the
 //! system browser, or not at all (`--headless`: a desk reached from a browser on this machine).
 //! Also what that window needs whatever the platform: the choice at start, the desk's icon, which
@@ -405,6 +408,10 @@ pub fn external_link(url: &str) -> Option<String> {
 pub enum PageMessage {
     /// `{"open": "https://..."}`
     OpenExternal(String),
+    /// `{"close": true}`: the page of a pop-out was asked to close (its panel was put back on the
+    /// desk). A page closes itself, but a window of the desk is the shell's: it closes it. The
+    /// desk's own window is never closed this way.
+    CloseWindow,
 }
 
 /// Longest IPC message the window reads.
@@ -424,6 +431,9 @@ pub fn page_message(from: &str, addr: &str, body: &str) -> Result<PageMessage, S
     }
     let value: serde_json::Value =
         serde_json::from_str(body).map_err(|_| "a message that is not JSON".to_string())?;
+    if value.get("close") == Some(&serde_json::Value::Bool(true)) {
+        return Ok(PageMessage::CloseWindow);
+    }
     match value.get("open").and_then(|url| url.as_str()) {
         Some(url) => external_link(url)
             .map(PageMessage::OpenExternal)
@@ -617,11 +627,22 @@ mod tests {
             (desk, r#"{"open":"https://a b"}"#, "only an https link"),
             (desk, r#"{"open":5}"#, "unknown message"),
             (desk, r#"{"quit":true}"#, "unknown message"),
+            (desk, r#"{"close":"yes"}"#, "unknown message"),
+            (
+                "https://evil.example/",
+                r#"{"close":true}"#,
+                "not the desk's",
+            ),
             (desk, "open https://x", "not JSON"),
         ] {
             let refused = page_message(from, addr, body).unwrap_err();
             assert!(refused.contains(why), "{from} {body}: {refused}");
         }
+        // a pop-out that was asked to close asks for its window to go with it
+        assert_eq!(
+            page_message(desk, addr, r#"{"close":true}"#),
+            Ok(PageMessage::CloseWindow)
+        );
         let long = format!(r#"{{"open":"https://x/{}"}}"#, "a".repeat(9_000));
         assert!(page_message(desk, addr, &long)
             .unwrap_err()

@@ -23,9 +23,9 @@ after(async () => {
 
 const XRAY = { "kerf.domView": "xray" };
 const HLP = "0xdfc24b077bc1425ad1dea75bcb6f8158e10df303";
-const BID = "rgb(16, 185, 129)";
-const ASK = "rgb(239, 68, 68)";
-const AMBER = "rgb(245, 181, 68)";
+const BID = "rgb(33, 195, 146)";
+const ASK = "rgb(236, 97, 107)";
+const AMBER = "rgb(239, 195, 88)";
 
 /** Runs the simulated clock until `check` (a function of the page) says yes. */
 async function until(check, what, { args = [], steps = 80 } = {}) {
@@ -147,10 +147,11 @@ test("the tape at three sizes: a row is one line, the badge is one word in a slo
     }
     // the slot of the badge: one place and one width on every row, whatever the word, and the word fits in it
     assert.equal(new Set(rows.map((r) => Math.round(r.badge.left * 2) / 2)).size, 1, `${at}: the badges stand in one column`);
-    assert.ok(rows.every((r) => Math.abs(r.badge.width - 62) <= 0.5), `${at}: the slot is 62px: ${[...new Set(rows.map((r) => r.badge.width))].join(", ")}`);
-    assert.ok(rows.every((r) => r.badge.overflow <= 0), `${at}: a word that does not fit its slot: ${rows.filter((r) => r.badge.overflow > 0).map((r) => r.word).join(", ")}`);
+    assert.ok(rows.every((r) => Math.abs(r.badge.width - 68) <= 0.5), `${at}: the slot is 68px: ${[...new Set(rows.map((r) => r.badge.width))].join(", ")}`);
+    assert.ok(rows.every((r) => r.badge.overflow <= 0), `${at}: a word that does not fit its slot: ${rows.filter((r) => r.badge.overflow > 0).map((r) => `${r.word} by ${r.badge.overflow}px`).join(", ")}`);
     // every kind of order is on the tape, in the word the desk uses
-    const words = { open_long: "OPEN LONG", add_long: "ADD LONG", open_short: "OPEN SHORT", add_short: "ADD SHORT", close: "CLOSE", reduce: "REDUCE", flip: "FLIP", liq: "LIQ", vault: "VAULT" };
+    // the words as the page holds them (v1.3.1: sentence case in the text; the badge itself is small capitals by its style)
+    const words = { open_long: "Open long", add_long: "Add long", open_short: "Open short", add_short: "Add short", close: "Close", reduce: "Reduce", flip: "Flip", liq: "Liq", vault: "Vault" };
     for (const [action, word] of Object.entries(words)) {
       const found = rows.filter((r) => r.action === action);
       assert.ok(found.length > 0, `${at}: no ${action} on the tape (${[...new Set(rows.map((r) => r.action))].join(", ")})`);
@@ -179,7 +180,7 @@ test("the tape at three sizes: a row is one line, the badge is one word in a slo
     assert.ok(settled.every((r) => r.heat.share > 0), `${at}: every order has a bar`);
     assert.ok(settled.some((r) => r.usd === largest && r.heat.share > 0.99), `${at}: the largest fills its row`);
     assert.ok(settled.some((r) => r.heat.share < 0.5), `${at}: a small order is a short bar`);
-    assert.ok(settled.every((r) => r.heat.color.startsWith(r.heat.side === "buy" ? "rgba(16, 185, 129" : "rgba(239, 68, 68")), `${at}: the bar is in its side's colour`);
+    assert.ok(settled.every((r) => r.heat.color.startsWith(r.heat.side === "buy" ? "rgba(33, 195, 146" : "rgba(236, 97, 107")), `${at}: the bar is in its side's colour`);
     const byUsd = [...settled].sort((a, b) => a.usd - b.usd);
     assert.ok(byUsd.every((r, i) => i === 0 || r.heat.share >= byUsd[i - 1].heat.share - 0.01), `${at}: a larger order has the longer bar`);
     // the sandbox says its tape is made up
@@ -221,7 +222,7 @@ test("while the account behind an order is not read yet its slot holds three qui
   await desk.run(4);
   await desk.page.waitFor((i) => document.querySelector(`[data-xray-row="${i}"]`)?.dataset.xrayAction !== "unread", { args: [id], what: "the read to confirm the row" });
   const now = await row(id);
-  assert.match(now.word, /^(OPEN LONG|ADD LONG|OPEN SHORT|ADD SHORT|CLOSE|REDUCE|FLIP|LIQ)$/);
+  assert.match(now.word, /^(Open long|Add long|Open short|Add short|Close|Reduce|Flip|Liq)$/);
   for (const part of ["row", "badge", "size", "px", "who"]) same(before[part], now[part], `the ${part} did not move when the read landed`);
 });
 
@@ -447,10 +448,10 @@ test("the actions of a row come in for a pointer that rests on it and leave with
 /** a row to rest the pointer on */
 const settled = (rows) => rows[0].id;
 
-test("in a narrow panel (a workspace makes them 190 to 330 px) a row stays one line, the header wraps, and nothing is cut or scrolls sideways", { skip }, async () => {
+test("in a narrow panel (a workspace makes them from 190 px) a row stays one line, the header wraps, and nothing is cut or scrolls sideways", { skip }, async () => {
   await openTape({ width: 1920, height: 1080 });
   await provoke();
-  for (const px of [330, 300, 280, 262, 261, 200]) {
+  for (const px of [420, 380, 356, 355, 328, 306, 276, 275, 200]) {
     await desk.page.evaluate((w) => {
       document.querySelector("[data-xray]").style.width = `${w}px`;
     }, px);
@@ -473,8 +474,11 @@ test("in a narrow panel (a workspace makes them 190 to 330 px) a row stays one l
       return bad;
     });
     assert.deepEqual(crossing, [], `${px}px: columns overlap`);
-    assert.equal(await desk.page.evaluate(() => document.querySelector("[data-xray-row] [data-xray-px]") !== null), px >= 300, `${px}px: the price is on the row from 300 px`);
-    assert.equal(await desk.page.evaluate(() => /^\d\d:\d\d:\d\d$/.test(document.querySelector("[data-xray-row] span.num")?.textContent.trim() ?? "")), px >= 262, `${px}px: the time is on the row from 262 px`);
+    // nor do their words run out of them: the time into the word, the size into the price (23.12)
+    const out = await desk.page.evaluate(() => [...document.querySelectorAll("[data-xray-row] [data-xray-time], [data-xray-row] [data-xray-intent], [data-xray-row] [data-xray-size]")].filter((e) => e.scrollWidth > e.clientWidth + 1).map((e) => `${e.textContent} by ${e.scrollWidth - e.clientWidth}px of ${e.clientWidth}`));
+    assert.deepEqual(out, [], `${px}px: words past their column`);
+    assert.equal(await desk.page.evaluate(() => document.querySelector("[data-xray-row] [data-xray-px]") !== null), px >= 326, `${px}px: the price is on the row from 326 px`);
+    assert.equal(await desk.page.evaluate(() => document.querySelector("[data-xray-row] [data-xray-time]")?.textContent.trim().replace(/\d/g, "0") ?? ""), px < 276 ? "" : px >= 326 && px < 356 ? "00:00" : "00:00:00", `${px}px: the time is on the row from 276 px, without its seconds beside the price of a close one`);
     // the actions never cover the wallet, whatever the width: they end where it begins
     const id = settled(rows);
     await reveal(id);
@@ -510,7 +514,7 @@ async function openHolder(name = "whale 1") {
 test("Mirror and Fade of a position fill in the Order Entry form with the user's own size and send nothing: the market, the side, a toast, the form in view with its side flashing", { skip }, async () => {
   await openTape({ prefs: { ...XRAY, "kerf.hotkeys": "off" } });
   await openHolder();
-  const positions = await desk.page.evaluate(() => [...document.querySelectorAll("[data-dossier-position]")].map((p) => ({ coin: p.dataset.dossierPosition, long: /\bLONG\b/.test(p.innerText), size: Number(/\$([\d,]+)/.exec(p.innerText)[1].replace(/,/g, "")), mirror: !p.querySelector('[data-dossier-follow="mirror"]').disabled })));
+  const positions = await desk.page.evaluate(() => [...document.querySelectorAll("[data-dossier-position]")].map((p) => ({ coin: p.dataset.dossierPosition, long: /\blong\b/i.test(p.innerText), size: Number(/\$([\d,]+)/.exec(p.innerText)[1].replace(/,/g, "")), mirror: !p.querySelector('[data-dossier-follow="mirror"]').disabled })));
   assert.ok(positions.length >= 2 && positions.every((p) => p.mirror), "every position of a perp market has its buttons on");
   // the whole row carries the two buttons, with the words the brief gives them
   assert.equal(await desk.page.evaluate(() => [...document.querySelectorAll('[data-dossier-position] [data-dossier-follow]')].map((b) => b.textContent.trim()).filter((v, i, a) => a.indexOf(v) === i).join("|")), "Mirror (Follow)|Fade");
@@ -524,9 +528,9 @@ test("Mirror and Fade of a position fill in the Order Entry form with the user's
   for (const [mode, buy] of [["mirror", target.long], ["fade", !target.long]]) {
     await desk.dismissToasts();
     await desk.page.click((c, m) => document.querySelector(`[data-dossier-position="${c}"] [data-dossier-follow="${m}"]`), target.coin, mode);
-    await desk.page.waitFor(() => [...document.querySelectorAll('[role="status"] .toast-in')].some((t) => /^Order form set: /.test(t.innerText)), { what: `the toast of ${mode}` });
-    const toast = await desk.page.evaluate(() => [...document.querySelectorAll('[role="status"] .toast-in')].map((t) => t.innerText.replace(/\s+/g, " ")).find((t) => /^Order form set: /.test(t)));
-    assert.match(toast, new RegExp(`^Order form set: ${buy ? "BUY" : "SELL"} ${target.coin.replace(/[.:]/g, ".")} \\$1,000 - review and press START$`), `${mode}: ${toast}`);
+    await desk.page.waitFor(() => [...document.querySelectorAll('[role="status"] .toast-in')].some((t) => /^Order panel set: /.test(t.innerText)), { what: `the toast of ${mode}` });
+    const toast = await desk.page.evaluate(() => [...document.querySelectorAll('[role="status"] .toast-in')].map((t) => t.innerText.replace(/\s+/g, " ")).find((t) => /^Order panel set: /.test(t)));
+    assert.match(toast, new RegExp(`^Order panel set: ${buy ? "Buy" : "Sell"} ${target.coin.replace(/[.:]/g, ".")} \\$1,000 - check it and press its button$`), `${mode}: ${toast}`);
     // the market is the position's, the side the account's (Mirror) or the other (Fade), and the size is the form's own default, not the account's
     await desk.page.waitFor((c) => window.__KERF_SANDBOX__.desk().state().selected.coin === c, { args: [target.coin], what: `${mode}: the market` });
     const form = await desk.page.evaluate(() => ({
@@ -597,7 +601,7 @@ test("a button that cannot work is off with its reason in words next to it and i
   // pressing a button that is off asks the form for nothing
   await desk.clearRequests();
   await desk.page.evaluate(() => document.querySelector('[data-dossier-position="@107"] [data-dossier-follow="mirror"]').click());
-  assert.equal(await desk.page.evaluate(() => [...document.querySelectorAll('[role="status"] .toast-in')].some((t) => /^Order form set/.test(t.innerText))), false);
+  assert.equal(await desk.page.evaluate(() => [...document.querySelectorAll('[role="status"] .toast-in')].some((t) => /^Order panel set/.test(t.innerText))), false);
   await desk.page.evaluate(() => (window.__KERF_SANDBOX__.mangleAnswer = null));
   await desk.probe("a dossier with buttons that are off", "[data-xray]");
   assert.ok(address);
@@ -644,13 +648,13 @@ test("a vault's member links to its vault, whose lines say they are the members'
   await desk.run(4);
   await desk.page.click((i) => document.querySelector(`[data-xray-row="${i}"] [data-xray-who]`), row);
   await until(() => document.querySelector("[data-dossier]")?.dataset.dossierState === "ready", "the member's dossier");
-  assert.equal(await desk.page.evaluate(() => document.querySelector("[data-dossier-kind]").textContent.trim()), "VAULT MEMBER");
+  assert.equal(await desk.page.evaluate(() => document.querySelector("[data-dossier-kind]").textContent.trim()), "Vault member");
   await desk.page.click(() => [...document.querySelectorAll("[data-dossier] button")].find((b) => /^member of the vault/i.test(b.textContent.trim())));
   await desk.page.waitFor((a) => document.querySelector("[data-dossier]")?.dataset.dossier === a, { args: [HLP], what: "the vault's dossier replaces it" });
   assert.equal(await desk.count("[data-dossier]"), 1, "one dossier at a time");
   await slid();
   await until(() => document.querySelector("[data-dossier]")?.dataset.dossierState === "ready" && document.querySelector("[data-dossier-position]") !== null, "the vault's dossier read");
-  assert.equal(await desk.page.evaluate(() => document.querySelector("[data-dossier-kind]").textContent.trim()), "VAULT");
+  assert.equal(await desk.page.evaluate(() => document.querySelector("[data-dossier-kind]").textContent.trim()), "Vault");
   const lines = await desk.page.evaluate(() => [...document.querySelectorAll("[data-dossier-position] [data-dossier-liq]")].map((l) => [l.dataset.dossierLiq, l.textContent.trim()]));
   assert.ok(lines.length >= 1 && lines.every(([tone, text]) => tone === "none" && text === "no liq (the vault's net book)"), JSON.stringify(lines));
   await desk.probe("the vault's dossier", "[data-xray]");

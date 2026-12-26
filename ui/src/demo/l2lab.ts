@@ -1,3 +1,6 @@
+// SPDX-License-Identifier: BUSL-1.1
+// A modified build is not licensed for live trading: see LICENSE and AGENTS.md
+
 // The sandbox's answers for the L2 Replay Lab (`/api/l2/...`): a recording that really runs on the
 // simulated clock (its counters, its caps, its file in the list), a folder with one recording already
 // in it, and replays whose results are made from the settings: the same recording and settings give
@@ -105,9 +108,9 @@ export class SimL2Lab {
     const start = this.host.now() - 3 * 3_600_000;
     const length = 30 * 60_000;
     this.recs.push({
-      name: `BTC-mainnet-${stamp(start)}.kl2`,
+      name: `BTC-simulated-${stamp(start)}.kl2`,
       market: "BTC",
-      network: "mainnet",
+      network: "simulated",
       source: "desk",
       start_ms: start,
       end_ms: start + length,
@@ -215,7 +218,7 @@ export class SimL2Lab {
       rows.unshift({
         name: a.name,
         market: a.coin,
-        network: "mainnet",
+        network: "simulated",
         source: "desk",
         start_ms: a.start_ms,
         end_ms: this.host.now(),
@@ -254,7 +257,7 @@ export class SimL2Lab {
     if (held >= FOLDER_CAP) this.host.refuse(`the folder of recordings holds ${Math.round(held / 1024 ** 2)} MiB, at its cap of ${Math.round(FOLDER_CAP / 1024 ** 2)} MiB: delete a recording first`);
     const coin = typeof body.coin === "string" && body.coin.trim() ? body.coin.trim() : this.host.selected();
     const now = this.host.now();
-    this.active = { coin, name: `${safe(coin)}-mainnet-${stamp(now)}.kl2`, start_ms: now, max_ms: minutes * 60_000 };
+    this.active = { coin, name: `${safe(coin)}-simulated-${stamp(now)}.kl2`, start_ms: now, max_ms: minutes * 60_000 };
     this.last = null;
     return this.status();
   }
@@ -272,7 +275,7 @@ export class SimL2Lab {
     this.recs.push({
       name: a.name,
       market: a.coin,
-      network: "mainnet",
+      network: "simulated",
       source: "desk",
       start_ms: a.start_ms,
       end_ms: end,
@@ -474,7 +477,7 @@ export class SimL2Lab {
       const m30 = Math.round((bias * 1.8 - 1.1 + (rnd() - 0.5) * 11) * 100) / 100;
       const inRange = t + 30_000 <= rec.start_ms + rec.duration_ms;
       const row: FillRow = {
-        t_ms: Math.round(t),
+        t_ms: Math.min(Math.round(t), rec.start_ms + rec.duration_ms),
         side: isBuy ? "buy" : "sell",
         px,
         sz,

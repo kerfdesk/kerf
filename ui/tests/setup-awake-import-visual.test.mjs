@@ -53,12 +53,13 @@ test("Setup's MCP section in the sandbox: the server cannot run in a browser, an
     assert.equal(await desk.page.evaluate(() => document.querySelector('[data-mcp-switch="enabled"] [role="switch"]').getAttribute("aria-checked")), "false");
     assert.equal(await desk.page.evaluate(() => document.querySelector('[data-mcp-switch="read-only"] [role="switch"]').getAttribute("aria-checked")), "true", `${at}: read-only is on by default`);
     assert.match(await desk.text("[data-mcp-read-only-note]"), /^Read-only is on: the assistant reads market data/);
-    assert.deepEqual(await desk.page.evaluate(() => [...document.querySelectorAll("[data-mcp-tool]")].map((el) => [el.dataset.mcpTool, el.dataset.enabled])), [["get_market_microstructure", "0"], ["get_orderflow_profile", "0"], ["get_whale_activity", "0"], ["analyze_trade_journal", "0"], ["get_portfolio_risk", "0"], ["run_script_backtest", "0"], ["propose_order", "0"], ["get_proposals", "0"], ["get_agent_scorecard", "0"], ["propose_theme", "0"], ["propose_layout", "0"]], `${at}: the eleven tools, all off while the server is`);
+    assert.deepEqual(await desk.page.evaluate(() => [...document.querySelectorAll("[data-mcp-tool]")].map((el) => [el.dataset.mcpTool, el.dataset.enabled])), [["get_market_microstructure", "0"], ["get_orderflow_profile", "0"], ["get_whale_activity", "0"], ["analyze_trade_journal", "0"], ["get_portfolio_risk", "0"], ["estimate_cost", "0"], ["explain_fill", "0"], ["run_script_backtest", "0"], ["propose_order", "0"], ["get_proposals", "0"], ["get_agent_scorecard", "0"], ["propose_theme", "0"], ["propose_layout", "0"]], `${at}: the thirteen tools, all off while the server is`);
     assert.match(await desk.text('[data-mcp-tool="get_whale_activity"]'), /off get_whale_activity MCP is off/i, `${at}: why a tool is off`);
-    assert.match(await desk.text('[data-mcp-copy="stdio"] pre'), /^\{\s*"mcpServers": \{\s*"kerf": \{\s*"command": "kerf",\s*"args": \[\s*"--mcp",/, `${at}: the ready block for Claude Desktop, pretty-printed`);
+    assert.match(await desk.text('[data-mcp-copy="stdio"] pre'), /^\{\s*"mcpServers": \{\s*"kerf": \{\s*"command": "kerf",\s*"args": \[\s*"--mcp",/, `${at}: the ready block for Cursor, pretty-printed`);
     assert.match(await desk.text('[data-mcp-copy="http"] pre'), /^URL: http:\/\/127\.0\.0\.1:8787\/mcp Authorization: Bearer <token>$/, `${at}: the HTTP form, no token on screen`);
-    assert.match(await desk.text("[data-mcp-clients]"), /No assistant has called the server yet\s+Connect one/);
-    assert.match(await desk.text("[data-mcp-audit]"), /Audit log · 0 Every call of an assistant.*No calls yet/i);
+    // the page's own inspector, opened with the details, is a client by its name once the panel has read the list again (every 2 s)
+    assert.match(await desk.text("[data-mcp-clients]"), /No assistant has called the server yet\s+Connect one|1 assistant called the server\. kerf-inspector 1\.0\.0 http/);
+    assert.match(await desk.text("[data-mcp-audit]"), /Audit log · (0 Every call of an assistant.*No calls yet|1 Every call of an assistant.*kerf-inspector http initialize)/i);
     await desk.probe(`${at} · MCP`, SETUP);
     // the switch refuses in the sandbox's words if it is forced; the read-only switch is kept
     await desk.clearRequests();
@@ -73,10 +74,10 @@ test("the MCP panel with a working server (the page is given what the sandbox ca
   await desk.open({ width: 1280, height: 720 });
   const now = Date.now();
   await answerWith(`if (path !== "/api/mcp") return data;
-    const row = (t, tool, ok, error) => ({ t_ms: ${now} - t * 1000, client: "claude-desktop", transport: "stdio", method: tool ? "tools/call" : "initialize", tool, args: tool ? '{"coin":"BTC"}' : "{}", ok, error, ms: 14 + t, bytes: 1800 + t });
+    const row = (t, tool, ok, error) => ({ t_ms: ${now} - t * 1000, client: "cursor", transport: "stdio", method: tool ? "tools/call" : "initialize", tool, args: tool ? '{"coin":"BTC"}' : "{}", ok, error, ms: 14 + t, bytes: 1800 + t });
     return { ...data, enabled: true, read_only: false, backtest_flag: true, token_hint: "ab12\\u2026",
       tools: data.tools.map((t) => ({ ...t, enabled: t.name !== "run_script_backtest" || true, why_off: null })),
-      clients: [{ name: "claude-desktop", version: "0.9.1", transport: "stdio", last_ms: ${now} - 4000 }],
+      clients: [{ name: "cursor", version: "0.9.1", transport: "stdio", last_ms: ${now} - 4000 }],
       audit: [row(1, "get_market_microstructure", true, null), row(2, "run_script_backtest", false, "read-only is on"), row(3, null, true, null), row(4, "get_whale_activity", true, null)] };`);
   await openSetup();
   await setupTab("^Feeds & MCP");
@@ -84,8 +85,8 @@ test("the MCP panel with a working server (the page is given what the sandbox ca
   await desk.openDetails("[data-mcp-panel]");
   assert.equal(await desk.page.evaluate(() => document.querySelector('[data-mcp-switch="enabled"] [role="switch"]').getAttribute("aria-checked")), "true");
   assert.match(await desk.text("[data-mcp-read-only-note]"), /^Read-only is off: the assistant may also propose an order \(propose_order\) and run a KERF Script backtest/, "with the start flag, turning read-only off allows proposals and backtests");
-  assert.match(await desk.text("[data-mcp-tools] .num.text-read"), /^11 of 11 tools on$/);
-  assert.match(await desk.text("[data-mcp-clients]"), /claude-desktop 0\.9\.1 stdio (now|\d+ s ago)/);
+  assert.match(await desk.text("[data-mcp-tools] .num.text-read"), /^13 of 13 tools on$/);
+  assert.match(await desk.text("[data-mcp-clients]"), /cursor 0\.9\.1 stdio (now|\d+ s ago)/);
   assert.equal(await desk.count('[data-mcp-audit-row="ok"]'), 3);
   assert.equal(await desk.count('[data-mcp-audit-row="error"]'), 1, "a failed call is its own colour");
   assert.match(await desk.text('[data-mcp-audit-row="error"]'), /run_script_backtest .* read-only is on/);
@@ -124,7 +125,7 @@ test("Keep Awake in the sandbox is not available and says so in Setup and in the
     // Keep Awake is on the Workspace tab of Setup
     await setupTab("^Workspace");
     assert.equal(await desk.page.evaluate(() => document.querySelector("[data-keep-awake]").dataset.keepAwakeState), "unavailable");
-    assert.match(await desk.text("[data-keep-awake]"), /^Keep this computer awake while KERF runs: OFF Not available in the browser/, `${at}: Setup`);
+    assert.match(await desk.text("[data-keep-awake]"), /^Keep this computer awake while KERF runs: Off Not available in the browser/, `${at}: Setup`);
     assert.equal(await desk.page.evaluate(() => document.querySelector('[data-keep-awake] [role="switch"]').getAttribute("aria-disabled")), "true");
     await desk.probe(`${at} · Setup`, SETUP);
     await desk.key("Escape");
@@ -158,7 +159,7 @@ test("Keep Awake in the sandbox is not available and says so in Setup and in the
   await desk.page.waitFor(() => document.querySelector("header [data-awake]") !== null, { what: "the amber chip" });
   assert.equal(await desk.page.evaluate(() => document.querySelector("[data-awake]").dataset.tone), "warn");
   assert.match(await desk.page.evaluate(() => document.querySelector("[data-awake]").title), /did not take it: Windows refused SetThreadExecutionState\./);
-  assert.match(await desk.text("[data-awake]"), /AWAKE\?/, "a failure always says it");
+  assert.match(await desk.text("[data-awake]"), /Awake\?/, "a failure always says it");
   await desk.probe("AWAKE? chip");
   await unmangle();
 });
@@ -189,7 +190,7 @@ test("the palette: Open Rules and News, pause and resume all rules, and Open the
   assert.equal(await desk.page.evaluate(() => document.querySelector("[data-command]").dataset.command), "setup:mcp");
   await desk.key("Enter");
   await desk.page.waitFor(() => Boolean(document.querySelector("[data-mcp-panel]")), { what: "Setup on its MCP section" });
-  assert.equal(await desk.page.evaluate(() => document.querySelector('[data-overlay] .modal .tab-on')?.textContent.trim()), "Feeds & MCP");
+  assert.equal(await desk.page.evaluate(() => document.querySelector('[data-overlay] .modal [data-setup-tab-button][aria-selected="true"]')?.dataset.setupTabButton), "feeds");
   // opened any other way, Setup comes back on the tab it was left on
   await desk.key("Escape");
   await desk.press("^Setup$", "header");
@@ -242,7 +243,7 @@ test("the Backtester imports a CSV by a drop, lists it, runs over it on the defa
     assert.equal(run.ok, true, run.error);
     assert.equal(typeof run.body.dataset, "string", `${at}: the dataset id is in the request`);
     assert.ok(run.body.coin && run.body.interval, `${at}: with the market and interval, as the request always has them`);
-    assert.match(await desk.text("[data-backtest-fees]"), /taker 4\.5 \+ builder 0 bps \(default rates: an imported file belongs to no market of your account\)/, `${at}: the fees`);
+    assert.match(await desk.text("[data-backtest-fees]"), /taker 4\.5 bps, no KERF fee \(default rates: an imported file belongs to no market of your account\)/, `${at}: the fees`);
     await desk.probe(`${at} · report over a file`);
     // remove
     await desk.press("^Remove$", "[data-dataset]");

@@ -1,3 +1,6 @@
+// SPDX-License-Identifier: BUSL-1.1
+// A modified build is not licensed for live trading: see LICENSE and AGENTS.md
+
 use super::*;
 use crate::parse_cloid;
 use std::str::FromStr;
@@ -965,6 +968,37 @@ fn adopted_stop_moves_new_leg_first() {
     assert_eq!(bracket.resting_cloids(), vec![moved[0].cloid]);
 }
 
+/// (the random walk, seed 111) The session before drew the same tag and its stop had the same number, so the first order
+/// of the stop that takes over had the client id of the leg it replaces. The answer went to the old leg: the new one
+/// was "placing" for ever, and the old stop-loss stayed on the exchange beside it, at the level the person had left.
+#[test]
+fn an_adopted_stop_never_gives_its_order_the_client_id_of_the_leg_it_takes_over() {
+    for seq in [1, 2, 7] {
+        let old = AdoptedLeg {
+            tpsl: Tpsl::Sl,
+            cloid: make_cloid(12, LEG_SL, seq),
+            trigger_px: d("125.44"),
+            sz: d("5"),
+        };
+        let (mut bracket, _) = Bracket::adopt(12, spec(), true, &[old], d("5"), 128.0, 0);
+        let moved = triggers(&bracket.set_config(cfg(None, Some(126.5), None), 1_000));
+        assert_eq!(moved.len(), 1);
+        println!(
+            "PPV_REACHED old leg {:?}, its replacement {:?}",
+            old.cloid, moved[0].cloid
+        );
+        assert_ne!(moved[0].cloid, old.cloid, "seq {seq}");
+        let cancel = cancels(&ack(&mut bracket, moved[0].req_id));
+        assert_eq!(
+            cancel.iter().map(|c| c.1).collect::<Vec<_>>(),
+            vec![old.cloid],
+            "the old stop goes once the new one rests"
+        );
+        bracket.on_exec_result(cancel[0].0, ExecResult::Canceled, Timing::default(), 1_100);
+        assert_eq!(bracket.resting_cloids(), vec![moved[0].cloid]);
+    }
+}
+
 /// An adopted stop shrinks with the position (the smaller legs placed first), grows back at most
 /// to the size it had, and cancels itself when the position is gone.
 #[test]
@@ -1120,6 +1154,32 @@ fn legs_the_exchange_removed_are_not_canceled_again() {
     bracket.on_leg_removed(placed[0].cloid, 9_100);
     bracket.on_leg_removed(crate::make_cloid(99, LEG_SL, 1), 9_100);
     assert!(bracket.on_tick(20_000).is_empty());
+}
+
+/// The account was not read since the exchange took the legs off (a full minute): nothing goes back up for the position
+/// from before the close, as long as the host says so; then the stop goes by the position it knows.
+#[test]
+fn a_removed_stop_waits_for_the_account_to_be_read() {
+    let mut bracket = Bracket::new(7, spec(), true, cfg(Some(1.0), None, Some(1.0)));
+    let placed = triggers(&bracket.on_task_fill(true, d("2"), d("100"), 0));
+    for leg in &placed {
+        ack(&mut bracket, leg.req_id);
+    }
+    bracket.await_account(60_000);
+    assert_eq!(
+        bracket.snapshot().status,
+        "armed",
+        "only a removed leg waits"
+    );
+    for leg in &placed {
+        bracket.on_leg_removed(leg.cloid, 40);
+    }
+    for now in (1_000..30_000).step_by(500) {
+        bracket.await_account(now + 1_000);
+        assert!(bracket.on_tick(now).is_empty(), "at {now}");
+    }
+    assert!(bracket.on_tick(30_499).is_empty());
+    assert_eq!(triggers(&bracket.on_tick(30_500)).len(), 2);
 }
 
 /// ...and a position the account still shows after that is not left without its stop: the leg the

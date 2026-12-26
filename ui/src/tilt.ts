@@ -1,3 +1,6 @@
+// SPDX-License-Identifier: BUSL-1.1
+// A modified build is not licensed for live trading: see LICENSE and AGENTS.md
+
 // Tilt Guard on the page: the settings as a form (which limits are on, what the core would refuse and in
 // which words), the countdown of a lock, the chips of the top bar, the words of an order button that is
 // locked, the head-room indicator of the bar, and the plain version of how the guard works. The guard itself is the desk's
@@ -5,7 +8,7 @@
 // (src/demo/tilt.ts). No DOM and no React in here, so it is tested on its own (tests/tilt.test.mjs).
 
 import { fmtSignedUsd, fmtSizeUsd, fmtUsd } from "./format.ts";
-import type { TiltConfig, TiltLock, TiltMode, TiltView } from "./types";
+import type { FlattenRun, TiltConfig, TiltLock, TiltMode, TiltView } from "./types";
 
 // the ranges the core checks (hl_engines::tilt::TiltConfig::checked)
 
@@ -19,6 +22,8 @@ export const MIN_MULTIPLIER = 1;
 export const MAX_MULTIPLIER = 20;
 export const MIN_MINUTES = 1;
 export const MAX_MINUTES = 1_440;
+export const MIN_TRADES = 1;
+export const MAX_TRADES = 1_000;
 
 /** The settings of a desk that never set the guard: it is off. */
 export const DEFAULT_TILT_CONFIG: TiltConfig = {
@@ -30,10 +35,41 @@ export const DEFAULT_TILT_CONFIG: TiltConfig = {
   revenge_window_min: 30,
   cooldown_min: 30,
   day_start_utc_hour: 0,
+  max_trades_day: null,
+  close_at_utc_min: null,
+  close_positions: true,
 };
 
 /** What a limit starts with when its switch is turned on. */
-export const LIMIT_STARTS = { usd: "50", pct: "2", streak: "3", multiplier: "2" } as const;
+export const LIMIT_STARTS = { usd: "50", pct: "2", streak: "3", multiplier: "2", trades: "10", close: "21:00" } as const;
+
+/** The limits one press turns on: the day's loss, a pause after three losses in a row, and no larger size after a loss. */
+export function withPreset(draft: TiltDraft): TiltDraft {
+  return {
+    ...draft,
+    mode: draft.mode === "off" ? "soft" : draft.mode,
+    pctOn: true,
+    pct: LIMIT_STARTS.pct,
+    streakOn: true,
+    streak: LIMIT_STARTS.streak,
+    cooldownMin: "30",
+    multOn: true,
+    mult: "1",
+    windowMin: "30",
+  };
+}
+
+/** "21:30" as the minute of the day; null when it is not a time. */
+export function minuteOf(text: string): number | null {
+  const m = /^\s*(\d{1,2}):(\d{2})\s*$/.exec(text);
+  if (!m || Number(m[1]) > 23 || Number(m[2]) > 59) return null;
+  return Number(m[1]) * 60 + Number(m[2]);
+}
+
+/** The minute of the day as a clock: 1290 is "21:30". */
+export function minuteText(minute: number): string {
+  return `${String(Math.floor(minute / 60)).padStart(2, "0")}:${String(minute % 60).padStart(2, "0")}`;
+}
 
 export const TILT_MODES: readonly { id: TiltMode; label: string; line: string }[] = [
   { id: "off", label: "Off", line: "No limit is checked." },
@@ -49,6 +85,8 @@ export const TILT_HELP: readonly string[] = [
   "Daily Max Loss ($ and / or % of the account value at the day's start, whichever is smaller): when the day is down that much, new entries are locked until the trading day ends. The day starts at the hour you choose (UTC).",
   "Max Consecutive Losses: that many losing trades in a row lock new entries for the Cooldown. Afterwards the count starts over.",
   "Revenge Size Multiplier Guard: for the window after a losing trade, an entry larger than the multiplier times the size of the trade that lost is refused. It is not a lock: smaller entries pass.",
+  "Max Trades a Day: the last allowed trade locks new entries when it opens, until the trading day ends. It can be closed, not added to.",
+  "Closing Time (UTC): at that minute a Hard guard presses FLATTEN ALL, or CANCEL ALL when positions are to stay (their stops stay too), and locks new entries until the trading day ends. A desk that was not running at that minute closes nothing later, it only keeps new entries out.",
   "Soft only warns and shows what a hard guard would do; Hard refuses. Closing a position (any way), a reduce-only order, an order against the position within its size, a sell of spot tokens, stops, take-profits, CANCEL ALL and FLATTEN ALL are never refused. The guard is off by default.",
 ];
 
@@ -123,7 +161,7 @@ export interface EntryLock {
 export function entryLock(tilt: TiltView | null | undefined, now: number): EntryLock | null {
   const lock = runningLock(tilt, now);
   if (!lock || !lock.enforced) return null;
-  return { label: `LOCKED ${clock(leftMs(lock.until_ms, now))}`, reason: lockedWords(lock, now) };
+  return { label: `Locked ${clock(leftMs(lock.until_ms, now))}`, reason: lockedWords(lock, now) };
 }
 
 /**
@@ -136,6 +174,20 @@ export function reducesPosition(order: { reduceOnly?: boolean; spot?: boolean; i
   if (order.spot) return !order.isBuy;
   if (!Number.isFinite(order.position) || order.position === 0 || order.position > 0 === order.isBuy) return false;
   return order.size == null || !(order.size > 0) || order.size <= Math.abs(order.position) * (1 + 1e-9);
+}
+
+/** The page has lost the local engine (its process is gone, or hangs): its prices are frozen, and an order from here would go nowhere or, late, on them. */
+export const LINK_LOCK: EntryLock = { label: "No connection to the KERF engine", reason: "No connection to the KERF engine: the prices on this page are frozen. Orders open again when it answers." };
+
+/**
+ * While FLATTEN ALL runs (`state.flatten.running`): it looks at the account again for some five seconds after the press and closes what it finds, so the
+ * desk takes no new entry (the core's `flatten_holds_entries`). `now` is the core's clock: the seconds count down between two pushes.
+ */
+export function flattenLock(running: Pick<FlattenRun, "reason" | "started_ms" | "running_ms" | "left_ms"> | null | undefined, now: number): EntryLock | null {
+  if (!running) return null;
+  const left = typeof running.left_ms === "number" ? running.started_ms + running.running_ms + running.left_ms - now : null;
+  const label = `${running.reason} is still sweeping${left === null ? "" : `, ${Math.max(1, Math.ceil(left / 1000))} s`}`;
+  return { label, reason: `${label}: it would close what you open now. Closes and cancels go at once.` };
 }
 
 export interface TiltChip {
@@ -160,8 +212,8 @@ export function tiltChip(tilt: TiltView | null | undefined, now: number): TiltCh
   if (lock.enforced) {
     return {
       kind: "lock",
-      text: `TILT LOCK ${time}`,
-      short: `LOCK ${time}`,
+      text: `Tilt lock ${time}`,
+      short: `Lock ${time}`,
       tone: "ask",
       title: `Tilt Guard: ${lock.reason}.\nNew entries are locked for ${time} more. Closing stays available: closing a position, reduce-only orders, stops, CANCEL ALL and FLATTEN ALL are never refused.\nA hard lock cannot be lifted from the desk.`,
     };
@@ -169,7 +221,7 @@ export function tiltChip(tilt: TiltView | null | undefined, now: number): TiltCh
   return {
     kind: "soft",
     text: `TILT (soft) ${time}`,
-    short: `SOFT ${time}`,
+    short: `Soft ${time}`,
     tone: "amber",
     title: `Tilt Guard (soft): ${lock.reason}.\nA hard guard would lock new entries for ${time} more. Nothing is refused in soft mode, and closing stays available.`,
   };
@@ -193,7 +245,7 @@ const TONE_RANK: Record<RoomTone, number> = { calm: 0, amber: 1, ask: 2 };
 
 /** One thing the indicator measures: the day's loss against its limit, the losing streak against its limit, or the size cap while it holds. */
 export interface RoomPart {
-  kind: "day" | "streak" | "cap";
+  kind: "day" | "streak" | "trades" | "cap";
   /** in full: "DAY -$12 / -$50", "L 2/3", "CAP $400" */
   text: string;
   /** on a crowded bar: "-12/-50", "2/3", "cap" */
@@ -269,7 +321,7 @@ export function tiltRoom(tilt: TiltView | null | undefined, now: number): TiltRo
     const against = limit !== null ? `-${barUsd(limit)}` : `-${config.daily_max_loss_pct}%`;
     parts.push({
       kind: "day",
-      text: `DAY ${barPnl(day.net_usd)} / ${against}`,
+      text: `Day ${barPnl(day.net_usd)} / ${against}`,
       short: `${barPnl(day.net_usd).replace("$", "")}/${against.replace("$", "")}`,
       used,
       tone: roomTone(used),
@@ -282,16 +334,27 @@ export function tiltRoom(tilt: TiltView | null | undefined, now: number): TiltRo
     parts.push({ kind: "streak", text: `L ${streak.losses}/${max}`, short: `${streak.losses}/${max}`, used, tone: roomTone(used) });
     lines.push(streakLine(tilt, max));
   }
+  const most = config.max_trades_day;
+  if (most !== null) {
+    const opened = day.opened ?? 0;
+    const used = clamp01(opened / most);
+    parts.push({ kind: "trades", text: `T ${opened}/${most}`, short: `T${opened}/${most}`, used, tone: roomTone(used) });
+    lines.push(`Trades opened today: ${opened} of ${most}.`);
+  }
+  if (day.closes_ms != null && day.closes_ms > now) lines.push(`Closing time: ${minuteText(config.close_at_utc_min ?? 0)} UTC, in ${dayEnds(day.closes_ms - now)}.`);
   if (revenge.active && revenge.max_entry_usd !== null && leftMs(revenge.until_ms, now) > 0) {
     const time = clock(leftMs(revenge.until_ms, now));
     const cap = fmtSizeUsd(revenge.max_entry_usd);
-    parts.push({ kind: "cap", text: `CAP ${cap}`, short: "cap", used: null, tone: "amber" });
+    parts.push({ kind: "cap", text: `Cap ${cap}`, short: "cap", used: null, tone: "amber" });
     lines.push(`Size limit: after the losing ${revenge.base_usd !== null ? `${fmtSizeUsd(revenge.base_usd)} trade` : "trade"}${revenge.coin ? ` on ${revenge.coin}` : ""} an entry may be at most ${cap} for ${time} more${mode === "soft" ? " (soft: it only warns)" : ""}. Smaller entries pass.`);
   }
 
   const head = `Tilt Guard (${mode}): the head-room before a lock.${mode === "soft" ? " Soft only warns: nothing is refused." : ""}`;
   if (parts.length === 0) {
     // the guard is on and has nothing to count: a size limit that waits for a loss, or no limit at all
+    if (config.close_at_utc_min !== null) {
+      return { mode, parts, tone: "calm", text: `TILT · closes ${minuteText(config.close_at_utc_min)} UTC`, short: "TILT · time", title: [head, ...lines, "Click to open its settings."].join("\n") };
+    }
     const sizeOnly = config.revenge_multiplier !== null;
     const why = sizeOnly
       ? `Only the size limit after a loss is on (${config.revenge_multiplier}x the size of the trade that lost, for ${config.revenge_window_min} min): there is no daily or streak limit to count.`
@@ -304,7 +367,7 @@ export function tiltRoom(tilt: TiltView | null | undefined, now: number): TiltRo
 
 /** "Today -$12.40 of -$50.00 limit · 2 losses in a row of 3 · day ends in 5 h 12 m": the live line under the settings. */
 export function tiltSummary(tilt: TiltView | null | undefined, now: number): string {
-  if (!tilt) return "Waiting for the desk...";
+  if (!tilt) return "Waiting for the desk…";
   const day = tilt.day;
   const parts: string[] = [];
   parts.push(day.limit_usd != null ? `Today ${fmtSignedUsd(day.net_usd)} of -${fmtUsd(day.limit_usd)} limit` : `Today ${fmtSignedUsd(day.net_usd)} (no daily limit)`);
@@ -342,6 +405,11 @@ export interface TiltDraft {
   windowMin: string;
   cooldownMin: string;
   hour: string;
+  tradesOn: boolean;
+  trades: string;
+  closeOn: boolean;
+  close: string;
+  closePositions: boolean;
 }
 
 const text = (value: number | null, start: string): string => (value === null ? start : String(value));
@@ -361,6 +429,11 @@ export function draftOf(config: TiltConfig): TiltDraft {
     windowMin: String(config.revenge_window_min),
     cooldownMin: String(config.cooldown_min),
     hour: String(config.day_start_utc_hour),
+    tradesOn: config.max_trades_day != null,
+    trades: text(config.max_trades_day ?? null, LIMIT_STARTS.trades),
+    closeOn: config.close_at_utc_min != null,
+    close: config.close_at_utc_min != null ? minuteText(config.close_at_utc_min) : LIMIT_STARTS.close,
+    closePositions: config.close_positions !== false,
   };
 }
 
@@ -371,9 +444,11 @@ function numberOf(value: string): number {
 
 const whole = (value: number, min: number, max: number) => Number.isInteger(value) && value >= min && value <= max;
 
+type DraftField = "usd" | "pct" | "streak" | "mult" | "windowMin" | "cooldownMin" | "hour" | "trades" | "close";
+
 /** Why each field of the form would be refused, in the core's words; a field that is fine has no entry. */
-export function draftProblems(draft: TiltDraft): Partial<Record<"usd" | "pct" | "streak" | "mult" | "windowMin" | "cooldownMin" | "hour", string>> {
-  const problems: Partial<Record<"usd" | "pct" | "streak" | "mult" | "windowMin" | "cooldownMin" | "hour", string>> = {};
+export function draftProblems(draft: TiltDraft): Partial<Record<DraftField, string>> {
+  const problems: Partial<Record<DraftField, string>> = {};
   if (draft.usdOn) {
     const usd = numberOf(draft.usd);
     if (!(Number.isFinite(usd) && usd >= MIN_LOSS_USD && usd <= MAX_LOSS_USD)) problems.usd = `the daily loss limit is between $${MIN_LOSS_USD} and $${MAX_LOSS_USD}`;
@@ -390,6 +465,12 @@ export function draftProblems(draft: TiltDraft): Partial<Record<"usd" | "pct" | 
   if (!whole(numberOf(draft.windowMin), MIN_MINUTES, MAX_MINUTES)) problems.windowMin = `the size limit after a loss holds for ${MIN_MINUTES} to ${MAX_MINUTES} minutes`;
   if (!whole(numberOf(draft.cooldownMin), MIN_MINUTES, MAX_MINUTES)) problems.cooldownMin = `the cooldown is between ${MIN_MINUTES} and ${MAX_MINUTES} minutes`;
   if (!whole(numberOf(draft.hour), 0, 23)) problems.hour = "the day starts at an hour between 0 and 23 (UTC)";
+  if (draft.tradesOn && !whole(numberOf(draft.trades), MIN_TRADES, MAX_TRADES)) problems.trades = `the limit of trades a day is between ${MIN_TRADES} and ${MAX_TRADES}`;
+  if (draft.closeOn) {
+    const minute = minuteOf(draft.close);
+    if (minute === null) problems.close = "the closing time is between 00:00 and 23:59 (UTC)";
+    else if (minute === numberOf(draft.hour) * 60) problems.close = "the closing time is the moment the day starts: choose another";
+  }
   return problems;
 }
 
@@ -410,6 +491,9 @@ export function configOf(draft: TiltDraft): TiltConfig | null {
     revenge_window_min: numberOf(draft.windowMin),
     cooldown_min: numberOf(draft.cooldownMin),
     day_start_utc_hour: numberOf(draft.hour),
+    max_trades_day: draft.tradesOn ? numberOf(draft.trades) : null,
+    close_at_utc_min: draft.closeOn ? minuteOf(draft.close) : null,
+    close_positions: draft.closePositions,
   };
 }
 
@@ -422,7 +506,10 @@ export function sameConfig(a: TiltConfig, b: TiltConfig): boolean {
     a.revenge_multiplier === b.revenge_multiplier &&
     a.revenge_window_min === b.revenge_window_min &&
     a.cooldown_min === b.cooldown_min &&
-    a.day_start_utc_hour === b.day_start_utc_hour
+    a.day_start_utc_hour === b.day_start_utc_hour &&
+    (a.max_trades_day ?? null) === (b.max_trades_day ?? null) &&
+    (a.close_at_utc_min ?? null) === (b.close_at_utc_min ?? null) &&
+    (a.close_positions ?? true) === (b.close_positions ?? true)
   );
 }
 
@@ -437,6 +524,8 @@ export function loosened(now: TiltConfig, next: TiltConfig): string | null {
   if (next.revenge_window_min < now.revenge_window_min) return "the window of the size limit";
   if (next.cooldown_min < now.cooldown_min) return "the cooldown";
   if (next.day_start_utc_hour !== now.day_start_utc_hour) return "the hour the day starts";
+  if (raised(now.max_trades_day, next.max_trades_day)) return "the limit of trades a day";
+  if (now.close_at_utc_min !== null && (next.close_at_utc_min !== now.close_at_utc_min || (now.close_positions && !next.close_positions))) return "the closing time";
   return null;
 }
 
@@ -457,7 +546,7 @@ export function needsHardConfirm(saved: TiltConfig, next: TiltConfig): boolean {
 
 /** Whether any limit of the settings is switched on (the size limit after a loss counts). */
 export function hasLimits(config: TiltConfig): boolean {
-  return config.daily_max_loss_usd !== null || config.daily_max_loss_pct !== null || config.max_consecutive_losses !== null || config.revenge_multiplier !== null;
+  return config.daily_max_loss_usd !== null || config.daily_max_loss_pct !== null || config.max_consecutive_losses !== null || config.revenge_multiplier !== null || (config.max_trades_day ?? null) !== null || (config.close_at_utc_min ?? null) !== null;
 }
 
 /** What the palette's "Toggle Tilt Guard" does now, and why it does nothing when it cannot. */

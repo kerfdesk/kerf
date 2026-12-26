@@ -1,3 +1,6 @@
+// SPDX-License-Identifier: BUSL-1.1
+// A modified build is not licensed for live trading: see LICENSE and AGENTS.md
+
 // EDGE RADAR: every loaded market scanned live for four kinds of edge. Each row has a one-click
 // route into the tool that trades it.
 
@@ -32,7 +35,7 @@ function OiBadge(props: { flag: OiFlag | null; compact?: boolean }) {
   if (!props.flag) return null;
   return (
     <span className={cx("ml-1 whitespace-nowrap border px-0.5 text-caption font-bold leading-3", props.flag === "CAP" ? "border-ask/60 text-ask" : "border-amber/50 text-amber")} title={OI_HINT[props.flag]}>
-      {props.compact && props.flag === "OI STRESS" ? "STRESS" : props.flag}
+      {props.compact && props.flag === "OI STRESS" ? "Stress" : props.flag}
     </span>
   );
 }
@@ -139,7 +142,7 @@ function ArbTable(props: { rows: ArbRow[] }) {
           <th className="th text-right" title="premium of the short venue minus premium of the long venue: what funding works to close">
             Edge vs oracle
           </th>
-          <th className="th text-right" title="the edge vs oracle at executable prices - sell the short venue's bid, buy the long venue's ask - minus the taker fee and KERF's builder fee on both legs. Still a convergence trade, not a riskless cross.">
+          <th className="th text-right" title="the edge vs oracle at executable prices - sell the short venue's bid, buy the long venue's ask - minus the taker fee on both legs (a taker order carries no KERF fee). Still a convergence trade, not a riskless cross.">
             Exec edge, net
           </th>
           <th className="th text-right" title="funding the pair collects per year on the leg notional (negative = pays)">
@@ -173,7 +176,7 @@ function ArbTable(props: { rows: ArbRow[] }) {
             <td className="td text-right text-fg-faint">{fmtSignedBps(row.oracle_gap_bps, 1)}</td>
             <td className={cx("td text-right", row.edge_bps >= 25 ? "font-bold text-bid" : row.edge_bps >= 10 ? "font-semibold text-bid" : "text-fg")}>{fmtSignedBps(row.edge_bps, 1)}</td>
             <td className={cx("td text-right", row.net_exec_bps != null && row.net_exec_bps > 0 ? "font-bold text-bid" : "text-fg-faint")}>
-              {row.net_exec_bps != null ? fmtSignedBps(row.net_exec_bps, 1) : "..."}
+              {row.net_exec_bps != null ? fmtSignedBps(row.net_exec_bps, 1) : "…"}
             </td>
             <td className={cx("td text-right", row.funding_apr_pct > 0 ? "text-bid" : row.funding_apr_pct < 0 ? "text-ask" : "text-fg-dim")}>{fmtApr(row.funding_apr_pct)}</td>
             <td className="td text-right text-fg-dim">${fmtCompact(row.volume_usd)}</td>
@@ -593,7 +596,7 @@ export function RadarPanel() {
   return (
     // On a short window (1080p at 150%) the blocks above would leave the table no row: the table
     // keeps a few rows and the panel scrolls as a whole instead.
-    <div className="panel flex h-full min-h-0 flex-col overflow-y-auto" data-public>
+    <div className="split-box panel flex h-full min-h-0 flex-col overflow-y-auto" data-public>
       <div className="panel-hd flex-wrap gap-x-4 gap-y-1 py-1.5">
         <span className="flex shrink-0 items-center gap-2">
           <span className={cx("h-2 w-2 rounded-full", connected ? "pulse bg-fg-strong" : "bg-ask")} />
@@ -631,7 +634,7 @@ export function RadarPanel() {
               </span>
             </>
           ) : (
-            <span>Waiting for the market list...</span>
+            <span>Waiting for the market list…</span>
           )}
         </span>
         {stats && stats.unit_mismatch_groups > 0 && (
@@ -675,7 +678,7 @@ export function RadarPanel() {
       {/* the four headlines two by two, the carry card beside them at their height: the block
           grows by one headline row, and the tables below keep the rest */}
       {carry ? (
-        <div className="grid shrink-0 grid-cols-[minmax(0,4fr)_minmax(0,5fr)] gap-2 px-3 pt-2">
+        <div className="radar-head grid shrink-0 grid-cols-[minmax(0,4fr)_minmax(0,5fr)] gap-2 px-3 pt-2">
           <div className="grid grid-cols-2 gap-2">{headlines}</div>
           <CarryCard rows={carry} />
         </div>

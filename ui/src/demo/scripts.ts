@@ -1,3 +1,6 @@
+// SPDX-License-Identifier: BUSL-1.1
+// A modified build is not licensed for live trading: see LICENSE and AGENTS.md
+
 // KERF Script on the sandbox's simulated core: the desk's script routes (crates/kerf/src/api_script.rs)
 // answered over the simulator's own market. The language is the desk's own engine (./scriptEngine.ts);
 // what this file adds is what the desk's core adds: the bars a script runs over (the simulated
@@ -11,13 +14,14 @@ import type { BacktestConfigIn, SavedScript, ScriptMarket, ScriptOutput, Strateg
 import type { ScriptAsk, ScriptStatus } from "./proposals.ts";
 import type { BarInterval, Candle, Dataset } from "../types";
 import type { Bars } from "./importer.ts";
+import { barUsd } from "./markets.ts";
 import { hash01, mulberry32 } from "./rng.ts";
 import { scriptEngine, scriptEngineFailure } from "./scriptEngine.ts";
 
-const INTERVAL_MS: Record<BarInterval, number> = { "1m": 60_000, "5m": 300_000, "15m": 900_000, "30m": 1_800_000, "1h": 3_600_000, "4h": 14_400_000 };
+const INTERVAL_MS: Record<BarInterval, number> = { "1m": 60_000, "5m": 300_000, "15m": 900_000, "30m": 1_800_000, "1h": 3_600_000, "4h": 14_400_000, "1d": 86_400_000 };
 const HOUR_MS = 3_600_000;
 /** The widths the core serves, in the words of its refusal to any other. */
-export const INTERVAL_WORDS = '"1m", "5m", "15m", "30m", "1h", "4h"';
+export const INTERVAL_WORDS = '"1m", "5m", "15m", "30m", "1h", "4h", "1d"';
 export const DEFAULT_BARS = 500;
 export const MIN_BARS = 50;
 export const MAX_BARS = 5000;
@@ -51,8 +55,8 @@ export interface ScriptMarketInfo {
   idx: number;
   /** the market whose walk this one's history follows: a spot pair moves with its perp (itself for every other market) */
   shape?: number;
-  /** 24 h notional, USD */
-  volume: number;
+  /** what its trades add up to in a millisecond, USD: the volume of its candles */
+  tradedPerMs: number;
   /** the volatility of its group's walk, per second */
   sigma: number;
   takerBps: number;
@@ -111,7 +115,7 @@ export interface ScriptHost {
  * `count` bars older than `anchor`, oldest first: a walk that reverts to the anchor's price, with the
  * wicks and volumes of the candles the chart holds. The same seed gives the same bars.
  */
-export function olderBars(anchor: Candle, count: number, span: number, sigma: number, volume: number, seed: number, snap: (px: number) => number): Candle[] {
+export function olderBars(anchor: Candle, count: number, span: number, sigma: number, perMs: number, seed: number, snap: (px: number) => number): Candle[] {
   const rnd = mulberry32(seed);
   const step = (sigma * Math.sqrt(span / 1000)) / 1.6;
   const px = anchor.o;
@@ -124,7 +128,7 @@ export function olderBars(anchor: Candle, count: number, span: number, sigma: nu
     const wick = step * px * (0.3 + rnd());
     const hi = Math.max(open, close) + wick * rnd();
     const lo = Math.min(open, close) - wick * rnd();
-    const traded = ((volume / 86_400_000) * span * (0.3 + 1.6 * rnd())) / px;
+    const traded = barUsd(perMs, span, rnd()) / px;
     out.push({ t: anchor.t - i * span, o: snap(open), h: snap(hi), l: snap(lo), c: snap(close), v: Number(traded.toFixed(2)), n: Math.round(40 + rnd() * 500) });
   }
   return out.reverse();
@@ -346,7 +350,7 @@ export class SimScripts {
       const m = this.host.market(coin);
       const span = INTERVAL_MS[interval];
       const seed = Math.imul((m.shape ?? m.idx) + 1, 7919) ^ span ^ 0x2545f491;
-      held = { bars: olderBars(cached[0], PAST_BARS, span, m.sigma, m.volume, seed, (px) => this.host.snap(coin, px)), first: { ...cached[0] } };
+      held = { bars: olderBars(cached[0], PAST_BARS, span, m.sigma, m.tradedPerMs, seed, (px) => this.host.snap(coin, px)), first: { ...cached[0] } };
       this.past.set(key, held);
     }
     return [...held.bars, ...cached];
@@ -416,7 +420,8 @@ export class SimScripts {
       funding: rows,
       closed,
       takerBps: m.takerBps,
-      builderBps: m.builderBps,
+      // a backtest and a replay fill as takers or as the person's own limits: no builder code (core_script.rs)
+      builderBps: 0,
       market: {
         coin: m.coin,
         name: m.name,
@@ -425,7 +430,7 @@ export class SimScripts {
         complete: true,
         taker_bps: m.takerBps,
         maker_bps: m.makerBps,
-        builder_bps: m.builderBps,
+        builder_bps: 0,
         fees_source: "base",
         recorded: { intervals: inside, flow_bars: flowBars, context_bars: contextBars, dropped: read.dropped },
         funding_rows: rows.length,

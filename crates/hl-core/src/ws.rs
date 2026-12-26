@@ -1,3 +1,6 @@
+// SPDX-License-Identifier: BUSL-1.1
+// A modified build is not licensed for live trading: see LICENSE and AGENTS.md
+
 //! WebSocket client that reconnects on its own.
 //!
 //! One background task owns the connection. It reconnects with exponential backoff, replays every
@@ -183,6 +186,12 @@ pub struct UserFill {
     /// the signed position on this market just before the fill (`startPosition`)
     #[serde(default)]
     pub start_position: Option<Decimal>,
+    /// `Open Long`, `Close Short`, `Long > Short`, ... (`Buy` / `Sell` on spot)
+    #[serde(default)]
+    pub dir: Option<String>,
+    /// the transaction of the fill
+    #[serde(default)]
+    pub hash: Option<String>,
 }
 
 impl UserFill {

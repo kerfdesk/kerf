@@ -135,7 +135,8 @@ export function probeAll(options) {
   const layerOf = (el) => {
     for (let n = el; n && n !== document.body; n = n.parentElement) {
       const s = style(n);
-      if (s.position === "fixed" || n.getAttribute("role") === "dialog" || n.hasAttribute("data-overlay")) return n;
+      // (v1.3: a panel that slides over the grid, [data-desk-drawer], is a layer of its own: the grid stays as it was under it)
+      if (s.position === "fixed" || n.getAttribute("role") === "dialog" || n.hasAttribute("data-overlay") || n.hasAttribute("data-desk-drawer")) return n;
     }
     return document.body;
   };

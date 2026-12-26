@@ -1,3 +1,6 @@
+// SPDX-License-Identifier: BUSL-1.1
+// A modified build is not licensed for live trading: see LICENSE and AGENTS.md
+
 //! Randomized invariant test: the pairs engine against a simulated exchange that drives both legs.
 //!
 //! The exchange rests post-only orders, re-prices them, picks them off when the book moves
@@ -6,12 +9,14 @@
 //! canceled once they can no longer reduce) and so is the $10 minimum. Answers may be rate limits,
 //! local refusals or lost (executed or not, 1.5-15 s late). Fills arrive before or after the
 //! order's answer. User-stream outages hold books and fills, and the host pauses the pair after
-//! 5 s like its stale-data guard. Random user actions: close (default, taker, maker), pause /
+//! 5 s like its stale-data guard. In a fifth of the spreads the person closes a leg, or a part of one, by hand; the pair
+//! must count it, and not open it again. Random user actions: close (default, taker, maker), pause /
 //! resume, funding and oracle readings. Every episode ends with a close and a drain.
 //!
 //! Environment: FUZZ_STEPS (default 25,000), FUZZ_SEED, FUZZ_LATE_FILLS_ONLY (fills of an order
 //! whose answer is lost arrive only after that answer), FUZZ_STRICT (leg-A overfills by the maker
-//! chase fail the test too), FUZZ_REPLAY=<seed> (one episode with a full trace).
+//! chase fail the test too), FUZZ_HANDS (the person trades by hand in every spread), FUZZ_REPLAY=<seed>
+//! (one episode with a full trace).
 //!
 //! The exchange also knows spot legs (no reduce-only, sells within the balance, a buy's fee kept
 //! in the token) and refused hedges (hard refusals, no liquidity for them, a book without a bid,
@@ -75,6 +80,11 @@ struct FzStats {
     recloses: u64,
     late_fills_after_close: u64,
     chase_overfills: u64,
+    /// trades of the person's own, by the state the pair was in; how many of them took from it; orders of the pair
+    /// that closed something of the person's before the pair could know
+    by_hand: [u64; 6],
+    told: u64,
+    raced: u64,
     /// carry: episodes that ended with FLATTEN ALL keeping the spot
     kept_spot: u64,
     /// carry: spot sells the exchange refused for want of balance
@@ -114,8 +124,19 @@ struct FzOrder {
 
 enum FzMsg {
     Result(u64, ExecResult),
-    /// a fill and the time it happened on the exchange
-    Fill(Fill, u64),
+    Fill(Fill),
+    /// a trade of the person's own, and what the account held after it
+    Hand(Fill, Decimal),
+}
+
+impl FzMsg {
+    /// Something the fill stream brings.
+    fn streamed(&self) -> Option<&Fill> {
+        match self {
+            FzMsg::Fill(fill) | FzMsg::Hand(fill, _) => Some(fill),
+            FzMsg::Result(..) => None,
+        }
+    }
 }
 
 struct FzEx {
@@ -165,6 +186,26 @@ struct FzEx {
     wm: u64,
     p_transport: f64,
     p_noliq: f64,
+    /// The person trades the pair's markets too (spread episodes, see `Fz::trade_by_hand`). `own`: what is the pair's of
+    /// the account, by the exchange's order of the trades; `opens`: whether a leg opens with a buy; the stream then
+    /// keeps that order (`stream_at`), as the exchange's does. `hand_told`: when the pair last heard of such a trade.
+    /// `raced`: the pair closed something of the person's before it could know; `stole`: when it could.
+    hands: bool,
+    own: [Decimal; 2],
+    /// what the pair opened of a leg in all, and what the person's trades took of it, by the exchange's order
+    opened: [Decimal; 2],
+    took: [Decimal; 2],
+    opens: [bool; 2],
+    stream_at: u64,
+    hand_told: [u64; 2],
+    /// fills of a leg that are due and not handed to the pair yet
+    coming: [u32; 2],
+    raced: u64,
+    stole: Option<String>,
+    /// what a leg was worth at its best price when the pair left it as dust
+    dust_usd: [Option<f64>; 2],
+    /// what each order filled in all, for `orderStatus`
+    filled_by: std::collections::HashMap<crate::Cloid, Decimal>,
     transports: u64,
     iocs: u64,
     alos: u64,
@@ -279,6 +320,7 @@ impl FzEx {
         crossed: bool,
     ) {
         self.next_tid += 1;
+        *self.filled_by.entry(cloid).or_default() += sz;
         let notional = to_f64(at_px) * to_f64(sz);
         let (fee, fee_base) = if self.spot[leg] && is_buy {
             let (maker, taker) = self.fee_rates[leg];
@@ -315,9 +357,86 @@ impl FzEx {
             crossed,
             time_ms: self.now,
         };
-        let at = self.now.max(self.outage_until) + self.rng.range(3, 120);
-        let generated = self.now;
-        self.push(at, FzMsg::Fill(fill, generated));
+        self.stream(FzMsg::Fill(fill));
+    }
+
+    fn stream(&mut self, msg: FzMsg) {
+        let mut at = self.now.max(self.outage_until) + self.rng.range(3, 120);
+        if self.hands {
+            at = at.max(self.stream_at);
+            self.stream_at = at;
+        }
+        self.push(at, msg);
+    }
+
+    /// What is the pair's on a leg.
+    fn held(&self, leg: usize) -> Decimal {
+        if self.hands {
+            self.own[leg]
+        } else {
+            self.pos[leg]
+        }
+    }
+
+    /// A trade of the person's own. What it leaves on the account is all the pair can still have there.
+    fn hand(&mut self, leg: usize, is_buy: bool, sz: Decimal) {
+        self.pos[leg] += if is_buy { sz } else { -sz };
+        let after = self.pos[leg];
+        let had = self.own[leg];
+        self.own[leg] = if self.opens[leg] {
+            self.own[leg].min(after.max(Decimal::ZERO))
+        } else {
+            self.own[leg].max(after.min(Decimal::ZERO))
+        };
+        self.took[leg] += (had - self.own[leg]).abs();
+        self.drop_unreducing(leg);
+        self.next_tid += 1;
+        let fill = Fill {
+            coin: self.coin[leg].clone(),
+            oid: 0,
+            cloid: None,
+            tid: self.next_tid,
+            px: px::round_px(px::from_f64(self.mid[leg]), self.grid[leg], Round::Down),
+            sz,
+            is_buy,
+            fee: None,
+            builder_fee: None,
+            fee_base: None,
+            crossed: true,
+            time_ms: self.now,
+        };
+        self.stream(FzMsg::Hand(fill, after));
+    }
+
+    /// Books a trade of the pair on its own part, and says so when it closed more than that: something of the
+    /// person's. An order sent before the pair could know may do that, one sent after may not.
+    fn trade_own(&mut self, leg: usize, is_buy: bool, sz: Decimal, passive: bool) {
+        if !self.hands {
+            return;
+        }
+        let had = self.own[leg].abs();
+        self.own[leg] += if is_buy { sz } else { -sz };
+        if is_buy == self.opens[leg] {
+            self.opened[leg] += sz;
+            return;
+        }
+        if sz <= had {
+            return;
+        }
+        self.own[leg] = Decimal::ZERO;
+        let untold = self.coming[leg] > 0
+            || self
+                .queue
+                .iter()
+                .any(|(_, _, m)| m.streamed().is_some_and(|f| f.coin == self.coin[leg]));
+        // the cancel of a passive order may be lost on its way, and asked for again
+        if untold || (passive && self.now < self.hand_told[leg] + 40_000) {
+            self.raced += 1;
+        } else if self.stole.is_none() {
+            self.stole = Some(format!(
+                "leg {leg}: closed {sz}, of its own there was {had}"
+            ));
+        }
     }
 
     fn reducible(&self, leg: usize, is_buy: bool) -> Decimal {
@@ -346,7 +465,11 @@ impl FzEx {
             self.bought[leg] += sz;
         }
         self.pos[leg] += if is_buy { sz } else { -sz };
-        // The exchange cancels resting reduce-only orders that can no longer reduce.
+        self.drop_unreducing(leg);
+    }
+
+    /// The exchange cancels resting reduce-only orders that can no longer reduce.
+    fn drop_unreducing(&mut self, leg: usize) {
         let pos = self.pos[leg];
         self.resting.retain(|o| {
             !(o.leg == leg
@@ -374,6 +497,7 @@ impl FzEx {
             self.resting[i].rem -= take;
         }
         self.trade(order.leg, order.is_buy, take);
+        self.trade_own(order.leg, order.is_buy, take, true);
         self.stream_fill(
             order.leg,
             order.oid,
@@ -537,6 +661,7 @@ impl FzEx {
         self.next_oid += 1;
         let oid = self.next_oid;
         self.trade(leg, is_buy, take);
+        self.trade_own(leg, is_buy, take, false);
         let first = px::round_sz(take * px::from_f64(self.rng.uni(0.2, 0.8)), self.szd[leg]);
         if self.rng.chance(0.4) && first > Decimal::ZERO && first < take {
             self.stream_fill(leg, oid, cloid, avg, first, is_buy, true);
@@ -690,7 +815,7 @@ impl FzEx {
         let mut due = Vec::new();
         let mut keep = Vec::new();
         for item in self.queue.drain(..) {
-            let held = outage && matches!(item.2, FzMsg::Fill(..));
+            let held = outage && item.2.streamed().is_some();
             if item.0 <= now && !held {
                 due.push(item);
             } else {
@@ -710,13 +835,7 @@ impl FzEx {
         let oldest = self
             .queue
             .iter()
-            .filter_map(|(_, _, m)| {
-                if let FzMsg::Fill(_, gen) = m {
-                    Some(*gen)
-                } else {
-                    None
-                }
-            })
+            .filter_map(|(_, _, m)| m.streamed().map(|fill| fill.time_ms))
             .min();
         let mut wm = self.now.saturating_sub(1_500);
         if let Some(gen) = oldest {
@@ -775,6 +894,15 @@ impl Fz {
     fn handle(&mut self, cmds: Vec<ExecCmd>, user_close: bool, what: &str) {
         self.st.calls += 1;
         let p = &self.p;
+        for (leg, own) in [&p.a, &p.b].into_iter().enumerate() {
+            let best = if own.pos > Decimal::ZERO {
+                own.bid
+            } else {
+                own.ask
+            };
+            let worth = to_f64(own.pos.abs() * best.unwrap_or_default());
+            self.ex.dust_usd[leg] = own.dust.then(|| self.ex.dust_usd[leg].unwrap_or(worth));
+        }
         let lot = [px::lot(p.a.spec.sz_decimals), px::lot(p.b.spec.sz_decimals)];
         let mut problems: Vec<(&'static str, String)> = Vec::new();
         // A finished pair is silent, except when a late fill of its entry reopens it to close it.
@@ -873,6 +1001,9 @@ impl Fz {
                 }
             }
         }
+        if let Some(what) = self.ex.stole.take() {
+            problems.push(("closed what the person had opened", what));
+        }
         let finite = |v: Option<f64>| v.is_none_or(|x| x.is_finite());
         if !finite(p.pnl_usd())
             || !finite(p.pnl_pct())
@@ -887,29 +1018,30 @@ impl Fz {
         {
             problems.push(("NaN / inf in outputs", String::new()));
         }
-        if self.ex.pos[1].abs() > p.b.target_sz + lot[1] {
+        let held = [self.ex.held(0), self.ex.held(1)];
+        if held[1].abs() > p.b.target_sz + lot[1] {
             problems.push((
                 "leg B beyond its target on the exchange (hedged twice)",
                 String::new(),
             ));
         }
-        if (self.ex.pos[0] > Decimal::ZERO && !p.cfg.long_spread)
-            || (self.ex.pos[0] < Decimal::ZERO && p.cfg.long_spread)
+        if (held[0] > Decimal::ZERO && !p.cfg.long_spread)
+            || (held[0] < Decimal::ZERO && p.cfg.long_spread)
         {
             problems.push((
                 "leg A flipped to the wrong side on the exchange",
                 String::new(),
             ));
         }
-        if (self.ex.pos[1] < Decimal::ZERO && !p.cfg.long_spread)
-            || (self.ex.pos[1] > Decimal::ZERO && p.cfg.long_spread)
+        if (held[1] < Decimal::ZERO && !p.cfg.long_spread)
+            || (held[1] > Decimal::ZERO && p.cfg.long_spread)
         {
             problems.push((
                 "leg B flipped to the wrong side on the exchange",
                 String::new(),
             ));
         }
-        let overfilled = self.ex.pos[0].abs() > p.a.target_sz + lot[0];
+        let overfilled = held[0].abs() > p.a.target_sz + lot[0];
         // When Open, leg B matches beta x the filled share of leg A to within a crumb below $10,
         // unless the hedge is held back right now (in flight, unconfirmed, backing off, no book).
         let can_hedge = p.hedge_inflight.is_none()
@@ -918,7 +1050,34 @@ impl Fz {
             && p.hedge_blocked_since.is_none()
             && p.b.bid.is_some()
             && p.b.ask.is_some();
-        if p.state == PairState::Open && can_hedge {
+        if p.state == PairState::Open && can_hedge && p.outside {
+            // The person closed a part of a leg: what they closed is not opened again, what the pair had not hedged yet
+            // is. By the exchange's own count, once the pair has heard all of it.
+            let ex = &self.ex;
+            let heard = ex.raced == 0
+                && ex.coming == [0; 2]
+                && p.requests.is_empty()
+                && p.uncertain.is_empty()
+                && !ex.queue.iter().any(|(_, _, m)| m.streamed().is_some());
+            let entered = ex.opened[0];
+            if heard && !entered.is_zero() {
+                let whole = p.b.target_sz * (entered / p.a.target_sz).min(Decimal::ONE);
+                let left = whole * (entered - ex.took[0]) / entered - ex.took[1];
+                let have = ex.own[1].abs();
+                if to_f64(left - have - lot[1]) * ex.mid[1] >= 1.3 * MIN_ORDER_NOTIONAL {
+                    problems.push((
+                        "Open, a leg closed by hand in part, and the rest of leg A not hedged",
+                        format!("wanted {left} have {have}"),
+                    ));
+                }
+                if to_f64(have - whole - lot[1]) * ex.mid[1] >= 1.3 * MIN_ORDER_NOTIONAL {
+                    problems.push((
+                        "Open, a leg closed by hand in part, and leg B beyond what leg A filled",
+                        format!("whole {whole} have {have}"),
+                    ));
+                }
+            }
+        } else if p.state == PairState::Open && can_hedge {
             let target = p.hedge_target();
             let have = p.b.pos.abs();
             // A synchronized entry sends leg B whole: what leg A did not take is taken back, all
@@ -1021,8 +1180,16 @@ impl Fz {
     }
 
     fn deliver(&mut self) {
-        for msg in self.ex.due() {
+        let due = self.ex.due();
+        for fill in due.iter().filter_map(|m| m.streamed()) {
+            let leg = self.ex.leg(&fill.coin);
+            self.ex.coming[leg] += 1;
+        }
+        for msg in due {
             let now = self.ex.now;
+            if let Some(leg) = msg.streamed().map(|f| self.ex.leg(&f.coin)) {
+                self.ex.coming[leg] -= 1;
+            }
             match msg {
                 FzMsg::Result(req_id, result) => {
                     self.watch.answered(req_id);
@@ -1032,7 +1199,7 @@ impl Fz {
                         .on_exec_result(req_id, result, Timing::default(), now);
                     self.handle(cmds, false, "on_exec_result");
                 }
-                FzMsg::Fill(fill, _) => {
+                FzMsg::Fill(fill) => {
                     self.note(format!(
                         "fill@{now} {} {} {}",
                         fill.coin,
@@ -1050,8 +1217,62 @@ impl Fz {
                     let cmds = self.p.on_fill(&fill, now);
                     self.handle(cmds, false, "on_fill");
                 }
+                FzMsg::Hand(fill, after) => {
+                    self.note(format!(
+                        "hand@{now} {} {} {} leaves {after}",
+                        fill.coin,
+                        if fill.is_buy { "B" } else { "S" },
+                        fill.sz
+                    ));
+                    let leg = self.ex.leg(&fill.coin);
+                    self.ex.hand_told[leg] = now;
+                    if self.p.closed_outside(&fill, after, now).is_some() {
+                        self.st.told += 1;
+                        let cmds = self.p.after_outside(now);
+                        self.handle(cmds, true, "after_outside");
+                    }
+                }
             }
         }
+    }
+
+    /// The person's own trades on a market of the pair, in whatever state it is: a close of the position by hand, whole
+    /// or in part, or a buy of their own on top of it.
+    fn trade_by_hand(&mut self) {
+        let leg = self.ex.rng.range(0, 1) as usize;
+        let held = self.ex.pos[leg];
+        let opens = self.ex.opens[leg];
+        let closes = !held.is_zero() && self.ex.rng.chance(0.6);
+        let size = if !closes {
+            let target = if leg == 0 {
+                self.p.a.target_sz
+            } else {
+                self.p.b.target_sz
+            };
+            px::round_sz(
+                target * px::from_f64(self.ex.rng.uni(0.05, 1.0)),
+                self.ex.szd[leg],
+            )
+        } else if self.ex.rng.chance(0.5) {
+            held.abs()
+        } else {
+            px::round_sz(
+                held.abs() * px::from_f64(self.ex.rng.uni(0.1, 0.9)),
+                self.ex.szd[leg],
+            )
+        };
+        if size.is_zero() {
+            return;
+        }
+        let is_buy = if closes { held < Decimal::ZERO } else { opens };
+        self.st.by_hand[self.p.state as usize] += 1;
+        let line = format!(
+            "BY HAND@{} leg {leg} {} {size} of {held}",
+            self.ex.now,
+            if is_buy { "B" } else { "S" }
+        );
+        self.note(line);
+        self.ex.hand(leg, is_buy, size);
     }
 
     fn apply_pause(&mut self) {
@@ -1155,6 +1376,22 @@ impl Fz {
                 let cmds = self.p.close("fuzz user", mode, now);
                 self.handle(cmds, true, "close (user)");
             }
+        }
+        if self.ex.hands && phase < 2 && self.ex.rng.chance(0.02) {
+            self.trade_by_hand();
+        }
+        // the host asks what became of the orders whose answer was lost, and gets a word now and then
+        for cloid in self.p.unknown_orders() {
+            if !self.ex.rng.chance(0.2) {
+                continue;
+            }
+            let filled = self.ex.filled_by.get(&cloid).copied().unwrap_or_default();
+            let cmds = if self.ex.resting.iter().any(|o| o.cloid == cloid) {
+                self.p.on_order_open(&cloid, now)
+            } else {
+                self.p.on_order_final(&cloid, filled, now)
+            };
+            self.handle(cmds, false, "status answered");
         }
         let cmds = self.p.on_tick(now);
         self.handle(cmds, false, "on_tick");
@@ -1333,6 +1570,18 @@ fn fz_exchange(
             0.0
         },
         p_noliq: rng.uni(0.0, 0.25),
+        hands: false,
+        own: [Decimal::ZERO; 2],
+        opened: [Decimal::ZERO; 2],
+        took: [Decimal::ZERO; 2],
+        opens: [true, false],
+        stream_at: 0,
+        hand_told: [0; 2],
+        coming: [0; 2],
+        raced: 0,
+        stole: None,
+        dust_usd: [None; 2],
+        filled_by: Default::default(),
         transports: 0,
         iocs: 0,
         alos: 0,
@@ -1365,6 +1614,9 @@ fn play(
         outage_started: 0,
         watch: carry::Watch::default(),
     };
+    // from the seed: the random stream of the other episodes stays what it was
+    fz.ex.hands = !carry && (seed % 5 == 2 || std::env::var_os("FUZZ_HANDS").is_some());
+    fz.ex.opens = [fz.p.a.buy_to_open, fz.p.b.buy_to_open];
     let now = fz.ex.now;
     let [book_a, book_b] = books;
     let cmds = fz.p.on_book(&book_b, now);
@@ -1439,7 +1691,13 @@ fn play(
             PairState::Failed => fz.st.failed += 1,
             _ => {}
         }
-        if fz.p.a.pos != fz.ex.pos[0] || fz.p.b.pos != fz.ex.pos[1] {
+        // (an order that raced a trade of the person's may have closed what was not the pair's)
+        // (nor is a rest below $10, left on the account beside the person's own position, followed once the pair is closed)
+        let left = |leg: &Leg| fz.ex.hands && leg.dust;
+        if ((fz.p.a.pos != fz.ex.held(0) && !left(&fz.p.a))
+            || (fz.p.b.pos != fz.ex.held(1) && !left(&fz.p.b)))
+            && fz.ex.raced == 0
+        {
             let detail = fz.detail("after the pair finished");
             fz.st.once(
                 "reported position differs from the exchange after the pair finished",
@@ -1447,6 +1705,12 @@ fn play(
             );
         }
         let ten = Decimal::TEN;
+        // beside a position of the person's a rest below $10 cannot be closed: judged when it was left (the bid may move
+        // a little between the order and its answer), not at the price the episode ends with
+        let left_over = |leg: usize| match fz.ex.dust_usd[leg] {
+            Some(worth) if fz.ex.hands => worth >= 10.2,
+            _ => fz.ex.held(leg).abs() * px::from_f64(fz.ex.mid[leg]) >= ten,
+        };
         // A spot leg sells whole lots worth $10: less is dust (checked when it is marked, see
         // `carry`), and a spot kept by FLATTEN ALL is not a residual.
         let residual_a = if fz.p.a.spec.spot {
@@ -1456,9 +1720,9 @@ fn play(
                     * px::from_f64(fz.ex.mid[0])
                     >= ten
         } else {
-            fz.ex.pos[0].abs() * px::from_f64(fz.ex.mid[0]) >= ten
+            left_over(0)
         };
-        let residual = residual_a || fz.ex.pos[1].abs() * px::from_f64(fz.ex.mid[1]) >= ten;
+        let residual = residual_a || left_over(1);
         if fz.p.state == PairState::Closed && fz.p.keep_spot {
             fz.st.kept_spot += 1;
         }
@@ -1493,6 +1757,11 @@ fn play(
     st.hedges += fz.st.hedges;
     st.recloses += fz.st.recloses;
     st.late_fills_after_close += fz.st.late_fills_after_close;
+    for (all, one) in st.by_hand.iter_mut().zip(fz.st.by_hand) {
+        *all += one;
+    }
+    st.told += fz.st.told;
+    st.raced += fz.ex.raced;
     st.chase_overfills += u64::from(fz.st.chase_overfills > 0);
     st.transports += fz.ex.transports;
     st.iocs += fz.ex.iocs;
@@ -1591,6 +1860,10 @@ fn fuzz_pairs_keep_their_invariants() {
         st.late_fills_after_close,
         st.chase_overfills,
         started.elapsed().as_secs_f64()
+    );
+    println!(
+        "the person's own trades by the pair's state (opening, open, closing, closed, reverted, failed): {:?}, {} took from the pair, {} orders raced one",
+        st.by_hand, st.told, st.raced
     );
     for (kind, (count, detail)) in &st.violations {
         let seeds: Vec<String> = st

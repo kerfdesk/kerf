@@ -1,3 +1,6 @@
+// SPDX-License-Identifier: BUSL-1.1
+// A modified build is not licensed for live trading: see LICENSE and AGENTS.md
+
 // The desk's own layer on a Lightweight Charts candle series: the price grid and its prices on the
 // axis, the live levels (position ENTRY, resting orders, exchange SL / TP, ladder bounds, waiting
 // entries) with their names and grips, price alerts, reference quotes and horizontal lines, the
@@ -10,7 +13,7 @@
 // in ONE pass per frame (src/chartLabelLayout.ts): the lines stay on their true prices, the labels do not touch, and a label that had to step aside has a leader.
 
 import type { IChartApi, IPrimitivePaneRenderer, IPrimitivePaneView, ISeriesApi, ISeriesPrimitive, Logical, SeriesAttachedParameter, Time } from "lightweight-charts";
-import { axisLabelFree, gridPrices, labelX, moveOf, niceStep, sameLine, snapPx, snapValue, timeLabel, timeToLogical, type ChartLevel, type ChartMark, type LabelBox, type LevelTone, type MarkKind } from "./chart";
+import { axisLabelFree, gridPrices, labelX, moveOf, niceStep, sameLine, snapPx, snapValue, timeLabel, timeToLogical, levelWords, type ChartLevel, type ChartMark, type LabelBox, type LevelTone, type MarkKind } from "./chart";
 import { LABEL_H, LAYER_PRIORITY, MERGED_ID, MERGE_FULL_ROOM, layoutLabels, mergeReferences, type LabelInput, type LabelLayer, type LabelPlaced, type Point, type Rect, type ReferenceQuote } from "./chartLabelLayout";
 import { magnetPrice } from "./chartNav";
 import { fitPlate, plateReadings, type ExitFees, type PlateTone } from "./chartTrade";
@@ -34,6 +37,7 @@ export const COLORS = theme.palette({
   last: "bright",
   entry: "fg",
   tagBg: "ink-800",
+  plain: "panel",
   grip: "ink-700",
   wickUp: "wick-up",
   wickDown: "wick-down",
@@ -86,6 +90,8 @@ export const FONT = chartFont(CHART_PX.label);
 /** The small tags of other layers on the axis: their boxes are measured at SMALL_SCALE of FONT. */
 export const TAG_FONT = chartFont(CHART_PX.tag);
 const PLACE_FONT = chartFont(CHART_PX.place);
+/** The room a grip takes at the axis: a name of the new desk stands left of it. */
+const TIDY_GRIP_PX = 26;
 const GRAB_W = 56; // the stretch of a movable line next to the axis that carries its grip
 /** How far above or below a movable line a press takes hold of it, CSS px: at its grip next to the axis, and along the rest of it. */
 export const GRAB_H = 8;
@@ -175,6 +181,9 @@ interface LineOp {
   width: number;
   alpha: number;
   text: string;
+  /** what is written for the name (the new desk: "Long" for ENTRY LONG), and the dollars after it with their colour */
+  words: string;
+  money?: { text: string; color: string };
   /** where the order lives (EX on the exchange, LOC in KERF), drawn small after the name; not a part of the name */
   place?: string;
   textX: number;
@@ -314,7 +323,13 @@ let measuring: CanvasRenderingContext2D | null = null;
 function measure(): CanvasRenderingContext2D | null {
   if (measuring) return measuring;
   if (typeof document === "undefined") return null;
-  measuring = document.createElement("canvas").getContext("2d");
+  // A canvas takes the digits' style from the page it stands in, and the page's are tabular (index.css): one off the page
+  // measured every 1 narrower than it is drawn, and "Stop 47,211 below" ran 7 px over its frame.
+  const canvas = document.createElement("canvas");
+  canvas.style.display = "none";
+  canvas.setAttribute("aria-hidden", "true");
+  document.body.append(canvas);
+  measuring = canvas.getContext("2d");
   if (measuring) measuring.font = FONT;
   return measuring;
 }
@@ -344,14 +359,16 @@ interface LabelMeta {
   pinned?: boolean;
   still?: boolean;
   quote?: ReferenceQuote;
+  /** the new desk: dollars said after the name */
+  usd?: number;
 }
 
 /** The layer and rank of a level's label: the position's entry, stop and take-profits first, then every other order. */
 function levelMeta(level: ChartLevel, prefix: string): LabelMeta {
   const key = `${prefix}:${level.tone}:${level.label}:${level.chasing ? "chase" : (level.move?.oid ?? level.px)}`;
-  if (level.tone === "entry") return { key, layer: "position", rank: 0 };
-  if (level.tone === "sl") return { key, layer: "position", rank: 1 };
-  if (level.tone === "tp") return { key, layer: "position", rank: 2 };
+  if (level.tone === "entry") return { key, layer: "position", rank: 0, usd: level.usd };
+  if (level.tone === "sl") return { key, layer: "position", rank: 1, usd: level.usd };
+  if (level.tone === "tp") return { key, layer: "position", rank: 2, usd: level.usd };
   return { key, layer: "order", rank: 3 };
 }
 
@@ -391,6 +408,11 @@ export class DeskLayer implements ISeriesPrimitive<Time> {
    * Pro metrics and the width make of them), `foot` where the credit at the bottom begins. Null (no page): the room the readout of two rows has.
    */
   bounds: (() => { top: number; foot: number }) | null = null;
+  /**
+   * The new desk (v1.3.1): the names of the levels stand in the free room at the right of the candles, in words and with their dollars ("Long +$12.40",
+   * "Stop -$10.45"), without a frame; `money` writes the dollars (it hides them while the figures are masked).
+   */
+  tidy: { money(usd: number): string | null } | null = null;
   /** switched off by the tests that compare the chart with and without its lines (see `ChartView.probePaint`): the price lines, leaders and grips are left out */
   paintLines = true;
   /** where the labels that stood off their price were last frame (their tops), and whether the reference tags were merged: the layout keeps its choices */
@@ -584,19 +606,25 @@ export class DeskLayer implements ISeriesPrimitive<Time> {
       const raw = yOf(px);
       if (raw == null) return null;
       const y = Math.round(raw) + 0.5;
-      const w = widthOf(name) + (place ? widthOf(` ${place}`) * PLACE_SCALE : 0) + 8;
+      const words = this.tidy ? levelWords(name) : name;
+      const dollars = this.tidy && name !== "" && meta?.usd !== undefined ? this.tidy.money(meta.usd) : null;
+      const money = dollars ? { text: ` ${dollars}`, color: (meta?.usd ?? 0) < 0 ? COLORS.down : COLORS.up } : undefined;
+      // on the new desk an order that rests on the exchange is the ordinary case and is not said; one that KERF holds itself is
+      if (this.tidy && place) place = place === "LOC" ? "in KERF" : undefined;
+      const w = widthOf(words) + (money ? widthOf(money.text) : 0) + (place ? widthOf(` ${place}`) * PLACE_SCALE : 0) + 8;
       const start = mark?.fromT != null ? xAtTime(mark.fromT) : null;
       const x0 = start != null && start > 0 ? start : undefined;
       // a ray's name stands at its start, where the line is; the others at the pane's left edge (the layout moves them along the column, never sideways)
-      const x = Math.max(4, Math.min(x0 ?? 4, width - 4 - w));
-      const op: LineOp = { y, px, color, dash, width: widthPx, alpha, text: name, place, textX: x, textW: w, grip, labelId: "", labelY: y, labelOn: false, leader: null, ...(x0 !== undefined ? { x0 } : {}) };
+      const right = width - (grip === "none" ? 6 : TIDY_GRIP_PX) - w;
+      const x = this.tidy && x0 === undefined ? Math.max(4, right) : Math.max(4, Math.min(x0 ?? 4, width - 4 - w));
+      const op: LineOp = { y, px, color, dash, width: widthPx, alpha, text: name, words, money, place, textX: x, textW: w, grip, labelId: "", labelY: y, labelOn: false, leader: null, ...(x0 !== undefined ? { x0 } : {}) };
       lines.push(op);
       if (name !== "" && meta) {
         op.labelId = claim(`lbl:${meta.key}`);
         nameOf.set(op.labelId, op);
         // another venue's price may also stand at the right of the pane, where the readout's words do not reach
         const columns = meta.layer === "reference" ? [x, Math.max(x, width - 4 - w)] : undefined;
-        wants.push({ id: op.labelId, layer: meta.layer, priority: LAYER_PRIORITY[meta.layer], rank: meta.rank, x, y: y - LABEL_H / 2, w, h: LABEL_H, anchorY: y, side: "left", text: place ? `${name} ${place}` : name, color, fill: COLORS.tagBg, pinned: meta.pinned, still: meta.still, quote: meta.quote, ...(columns ? { columns } : {}) });
+        wants.push({ id: op.labelId, layer: meta.layer, priority: LAYER_PRIORITY[meta.layer], rank: meta.rank, x, y: y - LABEL_H / 2, w, h: LABEL_H, anchorY: y, side: this.tidy && x0 === undefined ? "right" : "left", text: `${words}${money?.text ?? ""}${place ? ` ${place}` : ""}`, color, fill: COLORS.tagBg, pinned: meta.pinned, still: meta.still, quote: meta.quote, ...(columns ? { columns } : {}) });
       }
       if (mark) {
         const box: MarkBox = { id: mark.id, alertId: mark.alertId, x, y, w };
@@ -612,13 +640,14 @@ export class DeskLayer implements ISeriesPrimitive<Time> {
       if (raw == null || !level.chasing) return;
       const y = Math.round(raw) + 0.5;
       const place = placeWord(level.placement);
-      const w = CHASE_DOT + widthOf(level.label) + (place ? widthOf(` ${place}`) * PLACE_SCALE : 0) + 8;
-      const x = 4;
+      const words = this.tidy ? levelWords(level.label) : level.label;
+      const w = CHASE_DOT + widthOf(words) + (place && !this.tidy ? widthOf(` ${place}`) * PLACE_SCALE : 0) + 8;
+      const x = this.tidy ? Math.max(4, width - 6 - w) : 4;
       const meta = levelMeta(level, "lvl");
-      const op: LineOp = { y, px: level.px, color: TONE[level.tone].color, dash: [], width: 1, alpha: 1, text: level.label, place, textX: x, textW: w, grip: "none", chasing: true, labelId: claim(`lbl:${meta.key}`), labelY: y, labelOn: false, leader: null };
+      const op: LineOp = { y, px: level.px, color: TONE[level.tone].color, dash: [], width: 1, alpha: 1, text: level.label, words, place: this.tidy ? undefined : place, textX: x, textW: w, grip: "none", chasing: true, labelId: claim(`lbl:${meta.key}`), labelY: y, labelOn: false, leader: null };
       lines.push(op);
       nameOf.set(op.labelId, op);
-      wants.push({ id: op.labelId, layer: meta.layer, priority: LAYER_PRIORITY[meta.layer], rank: meta.rank, x, y: y - LABEL_H / 2, w, h: LABEL_H, anchorY: y, side: "left", text: place ? `${level.label} ${place}` : level.label, color: TONE[level.tone].color, fill: TONE[level.tone].color });
+      wants.push({ id: op.labelId, layer: meta.layer, priority: LAYER_PRIORITY[meta.layer], rank: meta.rank, x, y: y - LABEL_H / 2, w, h: LABEL_H, anchorY: y, side: this.tidy ? "right" : "left", text: this.tidy ? words : place ? `${level.label} ${place}` : level.label, color: TONE[level.tone].color, fill: TONE[level.tone].color });
       const dot: ChasingTag = { x: x + 2 + CHASE_DOT / 2, y, text: level.label, side: level.chasing, px: level.px };
       chasing.push(dot);
       chasedOf.push({ tag: dot, op });
@@ -631,7 +660,8 @@ export class DeskLayer implements ISeriesPrimitive<Time> {
     const room = this.bounds?.() ?? { top: 0, foot: Infinity };
     const edge = (name: string, px: number, color: string, alpha: number, up: boolean) => {
       // an alert's name ends in the cross that removes it, which only a line on the chart carries: at the edge it would be a dead glyph
-      const text = `${up ? "▲" : "▼"} ${name.replace(/ ×$/, "")} ${fmt(px)}`;
+      // (the new desk says the way in a word as well: at the foot the tag stood on the line of the last price and read as its name)
+      const text = `${up ? "▲" : "▼"} ${(this.tidy ? levelWords(name) : name).replace(/ ×$/, "")} ${fmt(px)}${this.tidy ? (up ? " above" : " below") : ""}`;
       const w = widthOf(text);
       let y = up ? Math.max(24 + view.headInset, room.top + 2 + EDGE_ROW / 2) : Math.min(priceH - 9, room.foot - 3 - EDGE_ROW / 2);
       let x = labelX(edgeBoxes, y, w, 6, EDGE_ROW, 10);
@@ -732,7 +762,7 @@ export class DeskLayer implements ISeriesPrimitive<Time> {
       const candle = view.candles[index];
       const at = candle ? chart.timeScale().logicalToCoordinate(index as Logical) : null;
       if (candle && at != null) {
-        const text = timeLabel(candle.t, "1m", true);
+        const text = timeLabel(candle.t, view.interval >= 86_400_000 ? "1d" : "1m", true);
         const w = Math.ceil(widthOf(text)) + 12;
         timeTag = { x: Math.round(Math.max(2, Math.min(width - w - 2, at - w / 2))), w, text };
       }
@@ -931,10 +961,16 @@ export class DeskLayer implements ISeriesPrimitive<Time> {
     const ly = op.labelY;
     // a chased order's tag is filled with its side's colour, its words dark on it, a dot at its left
     const inset = op.chasing ? CHASE_DOT : 0;
-    ctx.fillStyle = op.chasing ? op.color : COLORS.tagBg;
-    ctx.fillRect(op.textX, ly - 7, op.textW, 14);
-    ctx.strokeStyle = op.color;
-    ctx.strokeRect(op.textX + 0.5, ly - 6.5, op.textW - 1, 13);
+    ctx.fillStyle = op.chasing ? op.color : this.tidy ? COLORS.plain : COLORS.tagBg;
+    if (this.tidy) {
+      ctx.beginPath();
+      ctx.roundRect(op.textX, ly - 8, op.textW, 16, 4);
+      ctx.fill();
+    } else {
+      ctx.fillRect(op.textX, ly - 7, op.textW, 14);
+      ctx.strokeStyle = op.color;
+      ctx.strokeRect(op.textX + 0.5, ly - 6.5, op.textW - 1, 13);
+    }
     ctx.fillStyle = op.chasing ? theme.color("canvas") : op.color;
     if (op.chasing) {
       ctx.beginPath();
@@ -942,13 +978,18 @@ export class DeskLayer implements ISeriesPrimitive<Time> {
       ctx.fill();
     }
     ctx.textAlign = "left";
-    ctx.fillText(op.text, op.textX + 4 + inset, ly + 0.5);
+    ctx.fillText(op.words, op.textX + 4 + inset, ly + 0.5);
+    if (op.money) {
+      ctx.fillStyle = op.money.color;
+      ctx.fillText(op.money.text, op.textX + 4 + inset + widthOf(op.words), ly + 0.5);
+      ctx.fillStyle = op.color;
+    }
     // where the order lives, smaller and fainter, after its name
     if (op.place) {
       ctx.save();
       ctx.font = PLACE_FONT;
       ctx.globalAlpha = 0.7;
-      ctx.fillText(` ${op.place}`, op.textX + 4 + inset + widthOf(op.text), ly + 0.5);
+      ctx.fillText(` ${op.place}`, op.textX + 4 + inset + widthOf(op.words) + (op.money ? widthOf(op.money.text) : 0), ly + 0.5);
       ctx.restore();
     }
   }
@@ -1134,6 +1175,13 @@ export class DeskLayer implements ISeriesPrimitive<Time> {
             ctx.fillStyle = COLORS.tagBg;
             ctx.fillRect(op.x - 2, op.y - 6, w + 4, 12);
             ctx.globalAlpha = op.alpha;
+            if (this.tidy) {
+              // its own frame: a tag, not the name of the line behind it
+              ctx.strokeStyle = op.color;
+              ctx.lineWidth = 1;
+              ctx.setLineDash([]);
+              ctx.strokeRect(Math.round(op.x) - 2.5, Math.round(op.y) - 6.5, Math.round(w) + 5, 13);
+            }
             ctx.fillStyle = op.color;
             ctx.textAlign = "left";
             ctx.fillText(op.text, op.x, op.y);
@@ -1205,9 +1253,23 @@ export class DeskLayer implements ISeriesPrimitive<Time> {
             // a tag the layout left out for lack of room is not drawn
             if (tag.id && !tag.on) continue;
             ctx.fillStyle = tag.filled ? tag.color : COLORS.tagBg;
-            ctx.fillRect(1, tag.y - 7, w - 2, 14);
-            ctx.strokeStyle = tag.color;
-            ctx.strokeRect(1.5, tag.y - 6.5, w - 3, 13);
+            if (this.tidy) {
+              // a price on the axis is a rounded plate: the last price in its colour, the others on the tag's ground with a tint of theirs
+              ctx.beginPath();
+              ctx.roundRect(1, tag.y - 8, w - 3, 16, 4);
+              ctx.fill();
+              if (!tag.filled) {
+                ctx.save();
+                ctx.globalAlpha = 0.16;
+                ctx.fillStyle = tag.color;
+                ctx.fill();
+                ctx.restore();
+              }
+            } else {
+              ctx.fillRect(1, tag.y - 7, w - 2, 14);
+              ctx.strokeStyle = tag.color;
+              ctx.strokeRect(1.5, tag.y - 6.5, w - 3, 13);
+            }
             ctx.fillStyle = tag.filled ? theme.color("canvas") : tag.color;
             ctx.textAlign = "left";
             if (tag.small) ctx.font = TAG_FONT;

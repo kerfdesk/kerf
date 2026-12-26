@@ -1,3 +1,6 @@
+// SPDX-License-Identifier: BUSL-1.1
+// A modified build is not licensed for live trading: see LICENSE and AGENTS.md
+
 //! Conditional breakout entry: an order that goes out when the price crosses a level.
 //!
 //! Nothing rests on the exchange before the cross. The entry watches a trigger price the host
@@ -54,7 +57,7 @@ pub const MAX_READING_GAP_MS: u64 = 5_000;
 const ANSWER_WAIT_MS: u64 = 30_000;
 /// The exchange said how much filled; the fills themselves get this long to arrive.
 const FILLS_WAIT_MS: u64 = 5_000;
-/// An order lost on the network may still have filled: its fills get this long to show up.
+/// An exchange trigger that its cancel did not find may have fired: its fills get this long to show up.
 const DOUBT_WAIT_MS: u64 = 10_000;
 const CANCEL_RETRY_MS: u64 = 1_000;
 /// Cancels of a resting remainder that were refused in a row before the entry says so and stops.
@@ -504,8 +507,11 @@ struct Order {
     answered: bool,
     /// what the exchange's answer said filled, with its average price
     acked: Option<(Decimal, Decimal)>,
-    /// until when the fills (or, after a network error, any sign of the order) are waited for
+    /// until when the fills are waited for
     settle_by_ms: Option<u64>,
+    /// a request of it got no answer: what became of it is the exchange's word only
+    /// (`BreakoutEntry::unknown_orders`), however long that takes
+    lost: bool,
 }
 
 /// Why a fired entry ends short of its size.
@@ -632,6 +638,7 @@ impl BreakoutEntry {
                         answered: true,
                         acked: None,
                         settle_by_ms: None,
+                        lost: false,
                     });
                     entry.state = EntryState::Armed;
                     entry.adopted = true;
@@ -938,7 +945,7 @@ impl BreakoutEntry {
                 ),
                 Why::Lost => (
                     EntryState::Unfilled,
-                    "the order got no answer (network) and no fill of it arrived: check the position"
+                    "the order got no answer (network), and Hyperliquid says it filled nothing: nothing was opened"
                         .to_string(),
                 ),
                 Why::User(text) => (EntryState::Canceled, text),
@@ -1148,6 +1155,7 @@ impl BreakoutEntry {
             answered: false,
             acked: None,
             settle_by_ms: None,
+            lost: false,
         });
         self.state = EntryState::Fired;
         self.fired_ms = Some(now_ms);
@@ -1197,6 +1205,7 @@ impl BreakoutEntry {
             answered: false,
             acked: None,
             settle_by_ms: None,
+            lost: false,
         });
         self.state = EntryState::Armed;
         self.run = None;
@@ -1385,9 +1394,7 @@ impl BreakoutEntry {
                 };
                 if let Some(by) = order.settle_by_ms {
                     if now_ms >= by {
-                        // a fired trigger's fills are all there is to wait for: no answer is lost
-                        let lost = (order.acked.is_none() && !self.triggered).then_some(Why::Lost);
-                        self.finish_fired(lost, now_ms);
+                        self.finish_fired(None, now_ms);
                     }
                 } else if !order.answered && now_ms.saturating_sub(order.sent_ms) >= ANSWER_WAIT_MS
                 {
@@ -1435,25 +1442,49 @@ impl BreakoutEntry {
     }
 
     /// The order's request was lost on the network: it may or may not have reached the book. An
-    /// IOC cannot rest, so only its fills are waited for; a limit is canceled by client id, which
-    /// clears the doubt either way. Nothing is sent again.
+    /// IOC cannot rest: the exchange is asked what it filled (`unknown_orders`); a limit is
+    /// canceled by client id first. Nothing is sent again, and no timer ends the wait: an entry
+    /// that filled while its fills were late too would be left without its stop.
     fn on_lost(&mut self, now_ms: u64) -> Vec<ExecCmd> {
         if let Some(order) = self.order.as_mut() {
             order.answered = true;
+            order.lost = true;
         }
         // an exchange trigger that may rest: canceled by client id, whatever became of it
         if self.state == EntryState::Armed {
             return self.close(Why::Lost, now_ms);
         }
         match self.cfg.style {
-            EntryStyle::Ioc => {
-                if let Some(order) = self.order.as_mut() {
-                    order.settle_by_ms = Some(now_ms + DOUBT_WAIT_MS);
-                }
-                Vec::new()
-            }
+            EntryStyle::Ioc => Vec::new(),
             EntryStyle::Limit => self.close(Why::Lost, now_ms),
         }
+    }
+
+    /// Orders whose fate only the exchange can tell: the host asks for their status by client id
+    /// and answers with [`Self::on_order_final`] (what it filled; zero when it was never placed)
+    /// or [`Self::on_order_open`].
+    pub fn unknown_orders(&self) -> Vec<Cloid> {
+        let open = |o: &Order| o.acked.is_none() && self.filled < o.sz;
+        let Some(order) = self.order.filter(open) else {
+            return Vec::new();
+        };
+        let waits = match self.state {
+            EntryState::Fired => order.lost,
+            // its cancel did not find it: never placed, or over
+            EntryState::Closing => self.cancel.is_none(),
+            _ => false,
+        };
+        waits.then_some(order.cloid).into_iter().collect()
+    }
+
+    /// An order of [`Self::unknown_orders`] rests on the book after all (it arrived after its
+    /// cancel): it is canceled again. An IOC never rests: its word is still to come.
+    pub fn on_order_open(&mut self, cloid: &Cloid, now_ms: u64) -> Vec<ExecCmd> {
+        if self.state != EntryState::Closing || !self.unknown_orders().contains(cloid) {
+            return Vec::new();
+        }
+        let why = self.closing_why.take().unwrap_or(Why::Lost);
+        self.close(why, now_ms)
     }
 
     /// Cancels the resting remainder (by client id, so it works with or without an order id).
@@ -1593,9 +1624,14 @@ impl BreakoutEntry {
             } if self.cfg.trigger == TriggerMode::Exchange && !self.triggered => {
                 self.cancel = None;
                 if let Some(open) = self.order.as_mut() {
-                    open.settle_by_ms = Some(now_ms + DOUBT_WAIT_MS);
+                    open.settle_by_ms.get_or_insert(now_ms + DOUBT_WAIT_MS);
                 }
             }
+            // its placement got no answer: "never placed" and "filled" are the same words here
+            ExecResult::Rejected {
+                kind: RejectKind::MissingOrder,
+                ..
+            } if self.order.is_some_and(|o| o.lost) => self.cancel = None,
             // Gone from the book, by this cancel or before it (filled, or never placed).
             ExecResult::Canceled
             | ExecResult::Rejected {
@@ -1662,6 +1698,16 @@ impl BreakoutEntry {
         Vec::new()
     }
 
+    /// It follows a trigger an earlier run left on the exchange.
+    pub fn is_adopted(&self) -> bool {
+        self.adopted && self.state == EntryState::Armed
+    }
+
+    /// When the person made it, in whatever run.
+    pub fn created_ms(&self) -> u64 {
+        self.created_ms
+    }
+
     /// The order stream's last word on the order: how much of it filled.
     pub fn on_order_final(&mut self, cloid: &Cloid, filled: Decimal, now_ms: u64) -> Vec<ExecCmd> {
         let Some(order) = self.order.filter(|o| o.cloid == *cloid) else {
@@ -1682,6 +1728,9 @@ impl BreakoutEntry {
             self.mark_triggered(now_ms);
         }
         let avg = order.acked.map_or(self.limit_px(), |(_, avg)| avg);
+        if order.lost {
+            self.closing_why.get_or_insert(Why::Lost);
+        }
         if self.filled >= filled {
             self.finish_fired(None, now_ms);
         } else if let Some(open) = self.order.as_mut() {

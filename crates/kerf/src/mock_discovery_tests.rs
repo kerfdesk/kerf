@@ -1,3 +1,6 @@
+// SPDX-License-Identifier: BUSL-1.1
+// A modified build is not licensed for live trading: see LICENSE and AGENTS.md
+
 //! v1.2.3 tests of the start's discovery of the markets against the mock exchange: a PAPER desk
 //! whose page (a recorder of what the core pushes) is shown the main dex and BTC's book while a
 //! HIP-3 dex is still being read, a dex that fails does not hold the others and is asked for

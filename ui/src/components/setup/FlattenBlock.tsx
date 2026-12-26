@@ -1,7 +1,10 @@
+// SPDX-License-Identifier: BUSL-1.1
+// A modified build is not licensed for live trading: see LICENSE and AGENTS.md
+
 // Setup, Risk & Execution, Safety: the Flatten Slippage Cap. FLATTEN ALL is two steps and this card says both, briefly and
 // honestly. Step 1: CANCEL ALL, then reduce-only IOC closes inside a cap measured from the price at the first closing round
 // (the same cap each round, or 2 % -> 5 % -> 10 %, the person's choice). Step 2: a thin book can leave a residual; the desk then
-// says so in red with its size and one click (FORCE FLATTEN (10% CAP), the header's ResidualAlert). The policy is the core's
+// says so in red with its size and one click (Force flatten (10% CAP), the header's ResidualAlert). The policy is the core's
 // (`GET` / `POST /api/flatten/config`, `state.flatten`); this card only shows it and sends a change.
 
 import { useEffect, useState } from "react";
@@ -78,12 +81,12 @@ export function FlattenBlock(props: TabProps) {
             <span className="font-semibold text-fg">Step 1.</span> CANCEL ALL (a new panic epoch; PAUSE BOTS when the automation API is on), then reduce-only IOC closes inside the cap. The cap is measured from the price at the first round: a later round never follows a thin book down.
           </Note>
           <Note>
-            <span className="font-semibold text-fg">Step 2.</span> If a thin book leaves a residual, a red alert, <span className="font-semibold text-fg">Residual position remains</span>, shows its size, with one click: FORCE FLATTEN (10% CAP). Nothing is sold through a cap you did not choose, and nothing is left open silently.
+            <span className="font-semibold text-fg">Step 2.</span> If a thin book leaves a residual, a red alert, <span className="font-semibold text-fg">Residual position remains</span>, shows its size, with one click: Force flatten (10% cap). Nothing is sold through a cap you did not choose, and nothing is left open silently.
           </Note>
         </div>
       }
     >
-      <div className="grid grid-cols-[minmax(0,1fr)_132px] items-start gap-3">
+      <div className="grid grid-cols-1 items-start gap-3 min-[960px]:grid-cols-[minmax(0,1fr)_132px]">
         <Field label="Close with" hint="How the cap is used">
           <Segmented<FlattenMode>
             value={mode}

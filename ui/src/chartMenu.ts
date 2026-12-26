@@ -1,3 +1,6 @@
+// SPDX-License-Identifier: BUSL-1.1
+// A modified build is not licensed for live trading: see LICENSE and AGENTS.md
+
 // The right-click menu of the candle chart: what can be done at a price and why a choice is
 // unavailable. The order rules are the book's own (a click at a bid or lower buys, at an ask or
 // higher sells; 1-click is post-only, blocked on stale data and under the $10 minimum). No DOM and

@@ -1,3 +1,6 @@
+// SPDX-License-Identifier: BUSL-1.1
+// A modified build is not licensed for live trading: see LICENSE and AGENTS.md
+
 // The Anti-Snipe Shield's status, as one honest word. The bare word "Shield" on the desk means this and nothing else: the rules of
 // Setup, Risk & Execution, Anti-Snipe Shield, which need the read-only market feeds of Binance and Coinbase and, on a live desk, the
 // switch "Armed for a live desk". (The per-order toggle that steps a resting order back from toxic flow is in the ticket's Advanced
@@ -56,7 +59,7 @@ export const SHIELD_CLICK_HINT = "Click to open Setup, Risk & Execution, Anti-Sn
 /** The end of the tooltip of a paused Shield: the click resumes the rules. (A pop-out window swaps it for where to resume them.) */
 export const SHIELD_RESUME_HINT = "Click to resume.";
 const WHERE = SHIELD_CLICK_HINT;
-const NOT_TOXIC = "(The per-order switch in the ticket's Advanced execution works without feeds.)";
+const NOT_TOXIC = "(The per-order switch in Order's Advanced execution works without feeds.)";
 
 const TEXT: Record<LegacyShieldState, { word: string; tone: ShieldStatus["tone"]; title: string }> = {
   no_feeds: {

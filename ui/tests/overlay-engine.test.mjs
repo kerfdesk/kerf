@@ -99,7 +99,7 @@ test("the ghost line follows the reference quote, builds its history, starts ove
   state.feed.reference = { allowed: false };
   engine.sync(input(settings, { feedsOn: false }));
   assert.equal(engine.ghostQuote, null);
-  assert.match(engine.ghostWhy, /feeds are off \(click Ghost/);
+  assert.match(engine.ghostWhy, /feeds are off \(click Other venues/);
   // another market is another line
   state.feed.reference = reference("ETH");
   engine.sync(input(settings, { market: "BTC" }));

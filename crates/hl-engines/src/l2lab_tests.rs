@@ -1,3 +1,6 @@
+// SPDX-License-Identifier: BUSL-1.1
+// A modified build is not licensed for live trading: see LICENSE and AGENTS.md
+
 //! The replay on tapes made by hand (every number can be checked on paper) and on a synthetic
 //! market (the real Smart Maker, driven end to end).
 
@@ -154,6 +157,7 @@ impl Strategy for Scripted {
         RoundCounts {
             requotes: 0,
             shield_retreats: self.claimed,
+            edge: Default::default(),
         }
     }
 }
@@ -208,7 +212,9 @@ fn an_order_waits_for_the_queue_ahead_and_is_then_filled() {
     let log = log.borrow();
     assert_eq!(log.fills.len(), 1);
     assert_eq!(log.fills[0].time_ms, 1_300);
-    let fee = 50.0 * (0.00015 + 0.00005);
+    // the exchange's maker fee alone: the run is a person's own Smart Maker (no parent), and KERF takes its fee of
+    // the parents that pay it only - the number here had KERF's 0.5 bps in it while the live Smart Maker pays none
+    let fee = 50.0 * 0.00015;
     assert!((log.fills[0].fee.unwrap() - fee).abs() < 1e-12);
     assert!((report.fees.total_usd - fee).abs() < 1e-12);
     // the answer to the placement was a resting order
@@ -216,6 +222,17 @@ fn an_order_waits_for_the_queue_ahead_and_is_then_filled() {
     assert_eq!(report.orders.posted, 1);
     assert_eq!(report.orders.filled, 1);
     assert_eq!(report.pnl.position, 0.5);
+    // 1.3.0: against taking the same 0.5 at the ask of 100.02 that moment, at the taker rate
+    let taker = market().taker_fee;
+    let expected =
+        ((100.0 - 100.02) * 0.5 + fee - 100.02 * 0.5 * taker) / (100.02 * 0.5) * 10_000.0;
+    let got = report
+        .pnl
+        .cost_vs_taker_bps
+        .expect("a fill has a cost against the taker");
+    assert!((got - expected).abs() < 1e-9, "{got} vs {expected}");
+    assert!(got < 0.0, "resting beat taking");
+    assert_eq!(report.queue.p90_wait_ms, Some(200));
 }
 
 /// A cancel that is decided before a fill and arrives after it loses the race: it is answered
@@ -282,13 +299,35 @@ fn an_order_that_would_cross_is_refused_post_only() {
     );
 }
 
+/// Without a setting an order fills by no more than the size that came through its price: a print of
+/// half the order fills half of it, and the rest waits for the book that moved through.
+#[test]
+fn by_default_a_small_print_through_the_price_does_not_fill_a_larger_order_whole() {
+    let events = vec![
+        book(1_000, 10_000, 1_000, 10_002, 1_000),
+        book(1_500, 10_000, 1_000, 10_002, 1_000),
+        sell_print(2_000, 9_950, 100, 1),
+        book(3_000, 9_940, 500, 9_942, 500),
+        book(9_000, 9_940, 500, 9_942, 500),
+    ];
+    let whole = Params {
+        fills_by_size: false,
+        ..params(50)
+    };
+    let (report, _) = scripted(&market(), &whole, events.clone(), 10_000, 200, None);
+    assert_eq!((report.fills_total, report.fills[0].sz), (1, 2.0));
+    let (report, _) = scripted(&market(), &params(50), events, 10_000, 200, None);
+    let fills: Vec<_> = report.fills.iter().map(|f| (f.sz, f.kind)).collect();
+    assert_eq!(fills, [(1.0, "through"), (1.0, "book_through")]);
+}
+
 #[test]
 fn an_order_the_market_runs_through_is_filled_at_its_price() {
     let events = vec![
         book(1_000, 10_000, 1_000, 10_002, 1_000),
         book(1_500, 10_000, 1_000, 10_002, 1_000),
         // the market falls through it: sellers at 99.50, then a book far below
-        sell_print(2_000, 9_950, 10, 1),
+        sell_print(2_000, 9_950, 200, 1),
         book(2_100, 9_940, 500, 9_942, 500),
         book(9_000, 9_940, 500, 9_942, 500),
     ];
@@ -320,16 +359,53 @@ fn kerfs_fee_follows_the_tier_and_the_referral() {
             book(9_000, 10_000, 1, 10_002, 1_000),
         ]
     };
+    // The fee is KERF's for the work it is paid for: a large order worked over a set time (Passive TWAP), here one
+    // slice of the whole size worked by the Smart Maker.
+    let worked = ParentPlan {
+        way: ParentWay::SmartMaker,
+        duration_ms: 3_600_000,
+        ..ParentPlan::default()
+    };
     let builder = |tier: Tier, referral: bool| {
         let p = Params {
             tier,
             referral,
+            parent: Some(worked),
             ..params(50)
         };
         let (report, _) = scripted(&market(), &p, events(), 10_000, 200, None);
         assert_eq!(report.fills_total, 1);
         (report.fees.builder_usd, report.fees.maker_usd)
     };
+    // (L-13) The Smart Maker a person starts pays KERF nothing on the desk (`hl_core::builder`: a free algorithm),
+    // and the replay of it charged the fee all the same: the same order looked 0.5 bps dearer in Replay than from the
+    // ticket. The same fill, the exchange's maker fee alone.
+    let own = Params {
+        tier: Tier::Standard,
+        ..params(50)
+    };
+    assert!(!own.pays_kerf());
+    let (report, _) = scripted(&market(), &own, events(), 10_000, 200, None);
+    assert_eq!(report.fills_total, 1);
+    assert_eq!(
+        (report.fees.builder_usd, report.fees.builder_bps),
+        (0.0, 0.0)
+    );
+    assert!((report.fees.maker_usd - 200.0 * 0.00015).abs() < 1e-12);
+    assert!((report.fees.total_usd - report.fees.maker_usd).abs() < 1e-12);
+    // who pays and who does not, as the desk's rule has it
+    let run = |strategy: StrategyKind, way: Option<ParentWay>| Params {
+        strategy,
+        parent: way.map(|way| ParentPlan { way, ..worked }),
+        ..params(50)
+    };
+    assert!(!run(StrategyKind::Join, None).pays_kerf());
+    assert!(!run(StrategyKind::ChaseHl, None).pays_kerf());
+    assert!(!run(StrategyKind::ChaseHl, Some(ParentWay::Twap)).pays_kerf());
+    assert!(run(StrategyKind::SmartMaker, Some(ParentWay::Twap)).pays_kerf());
+    assert!(run(StrategyKind::SmartMaker, Some(ParentWay::TwapCarry)).pays_kerf());
+    assert!(!run(StrategyKind::SmartMaker, Some(ParentWay::Iceberg)).pays_kerf());
+    assert!(!run(StrategyKind::SmartMaker, Some(ParentWay::Ladder)).pays_kerf());
     // $200 filled: 0.5 bps, 0.2 bps, 0.1 bps; the referral waives it from Pro up and not below
     let (standard, maker) = builder(Tier::Standard, false);
     assert!((standard - 200.0 * 0.00005).abs() < 1e-12);
@@ -556,6 +632,91 @@ fn the_join_reference_trades_the_same_tape() {
         .map(|f| if f.side == "buy" { f.sz } else { -f.sz })
         .sum();
     assert!((signed - report.pnl.position).abs() < 1e-9);
+}
+
+#[test]
+fn the_exchanges_chase_order_stands_a_tick_inside_moves_by_modify_and_pays_no_builder_fee() {
+    // the spread is two ticks: there is room inside; then the bid rises a tick
+    let events = vec![
+        book(1_000, 10_000, 1_000, 10_002, 1_000),
+        book(1_500, 10_000, 1_000, 10_002, 1_000),
+        book(2_500, 10_001, 1_000, 10_004, 1_000),
+        book(3_500, 10_001, 1_000, 10_004, 1_000),
+    ];
+    let p = Params {
+        strategy: StrategyKind::ChaseHl,
+        ..params(50)
+    };
+    let report = go(&market(), &p, events);
+    assert_eq!(report.orders.modifies, 1, "{report:#?}");
+    assert_eq!(report.orders.cancels, 0);
+    assert_eq!(report.orders.posted, 2);
+    let report = go(
+        &grid_market(),
+        &Params {
+            side: SideKind::Both,
+            size_usd: 300.0,
+            ..p
+        },
+        synthetic(31, 900),
+    );
+    assert!(report.fills_total > 0, "{report:#?}");
+    assert!(report.orders.modifies > 0 && report.orders.rounds_done > 0);
+    assert_eq!(report.orders.rounds_failed, 0);
+    assert_eq!(
+        (report.fees.builder_usd, report.fees.builder_bps),
+        (0.0, 0.0)
+    );
+    assert_eq!(report.fees.taker_usd, 0.0, "it never takes");
+    for row in &report.execution.rounds_table {
+        assert!(row.filled <= 1.0 + 1e-9, "more than the order: {row:?}");
+    }
+}
+
+#[test]
+fn a_chase_waits_before_it_starts_or_rests_deeper_first_and_is_judged_from_the_start() {
+    let events = || {
+        vec![
+            book(1_000, 10_100, 1_000, 10_101, 1_000),
+            // through 100.98: only an order that already rests there (or above) has it
+            sell_print(1_500, 10_097, 100_000, 1),
+            book(2_000, 10_103, 1_000, 10_104, 1_000),
+            book(3_200, 10_103, 1_000, 10_104, 1_000),
+            sell_print(3_600, 10_102, 100_000, 2),
+            book(4_000, 10_103, 1_000, 10_104, 1_000),
+        ]
+    };
+    let chase = Params {
+        strategy: StrategyKind::ChaseHl,
+        ..params(50)
+    };
+    let first = |p: &Params| go(&market(), p, events()).fills[0].px;
+    assert_eq!(first(&chase), 101.0);
+    let deep = Params {
+        deep_ticks: 2,
+        deep_ms: 2_000,
+        ..chase.clone()
+    };
+    assert_eq!(first(&deep), 100.98);
+    // it does not follow the price while it is deep, and chases after that
+    let quiet = |p: &Params| {
+        let mut events = events();
+        events.remove(1);
+        go(&market(), p, events)
+    };
+    let report = quiet(&deep);
+    assert_eq!(report.orders.modifies, 1, "{report:#?}");
+    assert_eq!(report.fills[0].px, 101.03);
+    let late = Params {
+        start_after_ms: 2_000,
+        ..chase
+    };
+    let report = go(&market(), &late, events());
+    assert_eq!(report.fills[0].px, 101.03);
+    let row = &report.execution.rounds_table[0];
+    assert_eq!((row.t_ms, row.fill_ms), (1_000, Some(2_600)));
+    // 3 cents and half the spread over the mid of the start, on 101
+    assert!(row.shortfall_bps.is_some_and(|bps| bps > 2.4), "{row:?}");
 }
 
 #[test]
@@ -832,4 +993,311 @@ fn the_report_says_how_a_fill_is_modelled_and_not_that_it_is_l3() {
     let json = serde_json::to_value(&report).unwrap();
     assert_eq!(json["fill_model_note"], note);
     assert_eq!(json["schema_version"], REPORT_VERSION);
+}
+
+/// Orders start at the moments given, and what the engine sees is as late as the feed is.
+#[test]
+fn a_late_feed_and_given_moments() {
+    // the bid steps up at 40 s; the buys are due at 35 s and at 60 s
+    let events: Vec<Event> = (0..200u64)
+        .map(|i| {
+            let t = 1_000 + i * 500;
+            let up = if t >= 40_000 { 10 } else { 0 };
+            book(t, 10_000 + up, 1_000, 10_100 + up, 1_000)
+        })
+        .collect();
+    let run_with = |feed_ms: u64| {
+        let params = Params {
+            strategy: StrategyKind::Join,
+            feed_ms,
+            answer_ms: Some(0),
+            latency_ms: 0,
+            arrivals: vec![(35_000, true), (60_000, true)],
+            ..params(0)
+        };
+        run(
+            &market(),
+            &params,
+            &mut VecTape::new(events.clone()),
+            &mut |_| true,
+        )
+        .unwrap()
+    };
+    for feed in [0, 2_000] {
+        let report = run_with(feed);
+        assert_eq!(report.orders.rounds_started, 2, "feed {feed}");
+        // one move: when the engine has seen the step
+        assert_eq!(report.orders.cancels, 1, "feed {feed}");
+    }
+    // the delays of each moment, in place of the constant ones
+    let changing = Params {
+        delays: vec![[0, 10, 20, 30], [50_000, 40, 50, 60]],
+        ..params(900)
+    };
+    assert_eq!(changing.delays_at(49_999), (10, 20, 30));
+    assert_eq!(changing.delays_at(50_000), (40, 50, 60));
+    assert_eq!(params(900).delays_at(50_000), (900, 900, 0));
+    assert!(Params {
+        feed_ms: 9_000,
+        ..Params::default()
+    }
+    .checked()
+    .is_err());
+    assert!(Params {
+        unseen_join: -1.0,
+        ..Params::default()
+    }
+    .checked()
+    .is_err());
+}
+
+/// Every way of a large order ends whole and in time, and never trades more than its size.
+#[test]
+fn a_large_order_is_worked_to_its_whole_size() {
+    let tape = synthetic(11, 900);
+    let start = 1_060_000;
+    let work = |way: ParentWay, slice_ms: u64, carry: bool| {
+        let params = Params {
+            side: SideKind::Both,
+            size_usd: 100_000.0,
+            arrivals: vec![(start, true), (start, false)],
+            feed_ms: 50,
+            parent: Some(ParentPlan {
+                way,
+                duration_ms: 600_000,
+                slice_ms,
+                carry,
+                ..ParentPlan::default()
+            }),
+            ..params(50)
+        };
+        let report = go(&market(), &params, tape.clone());
+        assert_eq!(report.execution.rounds_table.len(), 2, "{way:?}");
+        report.execution.rounds_table
+    };
+    for (way, slice_ms, carry) in [
+        (ParentWay::Take, 0, false),
+        (ParentWay::HlTwap, 0, false),
+        (ParentWay::Chase, 0, false),
+        (ParentWay::Chase, 60_000, false),
+        (ParentWay::Chase, 60_000, true),
+        (ParentWay::SmartMaker, 60_000, false),
+        (ParentWay::SmartMaker, 60_000, true),
+        (ParentWay::Twap, 0, false),
+        (ParentWay::TwapCatchUp, 0, false),
+        (ParentWay::TwapCarry, 0, false),
+    ] {
+        for row in work(way, slice_ms, carry) {
+            let name = format!("{way:?} {slice_ms} {carry} {}", row.side);
+            let sum: f64 = row.fills.iter().map(|f| f.2).sum();
+            let usd: f64 = row.fills.iter().map(|f| f.1 * f.2).sum();
+            assert!((row.maker_usd + row.taker_usd - usd).abs() < 0.01, "{name}");
+            assert!(sum > 0.0 && row.filled > 0.999, "{name}: {}", row.filled);
+            assert!((usd - 100_000.0).abs() < 2_000.0, "{name}: {usd}");
+            let last = row.fills.last().unwrap().0 - row.t_ms;
+            assert!(last < 606_000, "{name}: {last}");
+            match way {
+                ParentWay::Take => assert!(last < 6_000 && row.maker_usd == 0.0, "{name}"),
+                ParentWay::HlTwap => {
+                    assert!(row.maker_usd == 0.0, "{name}");
+                    let mut at: Vec<u64> = row.fills.iter().map(|f| f.0).collect();
+                    at.dedup();
+                    assert_eq!(at.len(), 20, "{name}");
+                    assert!((570_000..572_000).contains(&last), "{name}: {last}");
+                }
+                _ => assert!(row.maker_usd > 0.0, "{name}"),
+            }
+        }
+    }
+}
+
+/// What is left of a Chase order under the exchange's minimum is not moved (it would be refused,
+/// and the order would be waited for as if it were gone): it stays and fills where it is.
+#[test]
+fn a_chase_leaves_a_remainder_under_the_minimum_where_it_is() {
+    let events = vec![
+        book(1_000, 10_000, 100, 10_001, 1_000),
+        // through the price: 0.95 of the 1.00
+        sell_print(2_000, 9_999, 95, 1),
+        book(3_000, 10_010, 100, 10_011, 1_000),
+        book(4_000, 10_010, 100, 10_011, 1_000),
+        sell_print(5_000, 9_999, 500, 2),
+        book(6_000, 10_010, 100, 10_011, 1_000),
+        book(7_000, 10_010, 100, 10_011, 1_000),
+    ];
+    let params = Params {
+        strategy: StrategyKind::ChaseHl,
+        round_every_ms: 60_000,
+        ..params(50)
+    };
+    let mut warm: Vec<Event> = (0..100u64)
+        .map(|i| book(i * 500, 10_000, 100, 10_001, 1_000))
+        .collect();
+    let start = 50_000;
+    warm.extend(events.into_iter().map(|e| match e {
+        Event::Book { t_ms, bids, asks } => Event::Book {
+            t_ms: start + t_ms,
+            bids,
+            asks,
+        },
+        Event::Trade {
+            t_ms,
+            px,
+            sz,
+            buy,
+            tid,
+        } => Event::Trade {
+            t_ms: start + t_ms,
+            px,
+            sz,
+            buy,
+            tid,
+        },
+        other => other,
+    }));
+    let report = go(&market(), &params, warm);
+    assert_eq!(report.orders.modifies, 0);
+    assert_eq!(report.orders.other_rejects, 0);
+    assert!((report.orders.fill_rate_size.unwrap() - 1.0).abs() < 0.001);
+}
+
+/// The bid falls at 3 000; a chase that knows it 500 ms before is down there when it happens, and one
+/// that does not is filled above.
+#[test]
+fn a_chase_told_the_prices_to_come_moves_before_they_are_there() {
+    let quote = |t: u64, bid: i64| Event::Reference {
+        t_ms: t,
+        source: 0,
+        bid,
+        ask: bid + 1,
+    };
+    let events = |peek: u64| {
+        vec![
+            quote(1_000 - peek, 10_200),
+            book(1_000, 10_200, 100, 10_201, 1_000),
+            book(1_500, 10_200, 100, 10_201, 1_000),
+            quote(3_000 - peek, 10_190),
+            sell_print(2_990, 10_200, 100_000, 1),
+            book(3_000, 10_190, 100, 10_191, 1_000),
+            book(3_500, 10_190, 100, 10_191, 1_000),
+            sell_print(4_000, 10_190, 100_000, 2),
+            book(4_500, 10_190, 100, 10_191, 1_000),
+        ]
+    };
+    let price = |peek_ms: u64| {
+        let p = Params {
+            strategy: StrategyKind::ChaseHl,
+            peek_ms: Some(peek_ms),
+            ..params(50)
+        };
+        go(&market(), &p, events(peek_ms)).fills[0].px
+    };
+    assert_eq!(price(500), 101.90);
+    assert_eq!(price(0), 102.0);
+}
+
+/// The ways that show a part of the size, or several orders at once, end whole too, and their
+/// orders together never trade more than the size.
+#[test]
+fn a_large_order_shown_in_parts_is_worked_to_its_whole_size() {
+    let tape = synthetic(11, 900);
+    let start = 1_060_000;
+    let strikes: Vec<Strike> = (0..60)
+        .map(|i| Strike {
+            known_ms: start + i * 15_000,
+            due_ms: start + i * 15_000 + 30_000,
+            buy: i % 2 == 0,
+            usd: 3_000.0,
+        })
+        .collect();
+    let plan = |way: ParentWay| ParentPlan {
+        way,
+        duration_ms: 600_000,
+        clip_pct: 1,
+        hit_parts: 1,
+        pace_pct: 1,
+        rungs: 5,
+        ..ParentPlan::default()
+    };
+    let slices = ParentPlan {
+        slice_ms: 120_000,
+        carry: true,
+        ..plan(ParentWay::Chase)
+    };
+    let run_of = |parent: ParentPlan| {
+        let params = Params {
+            side: SideKind::Both,
+            size_usd: 100_000.0,
+            arrivals: vec![(start, true), (start, false)],
+            feed_ms: 50,
+            strikes: std::sync::Arc::new(strikes.clone()),
+            parent: Some(parent),
+            ..params(50)
+        };
+        go(&market(), &params, tape.clone())
+    };
+    let alone = run_of(slices).orders.posted;
+    for way in [
+        ParentWay::Iceberg,
+        ParentWay::Hunter,
+        ParentWay::Pace,
+        ParentWay::Ladder,
+        ParentWay::Meet,
+    ] {
+        let report = run_of(if way == ParentWay::Meet {
+            ParentPlan { way, ..slices }
+        } else {
+            plan(way)
+        });
+        if way == ParentWay::Meet {
+            assert!(report.orders.posted > alone, "no order for a TWAP's part");
+        }
+        assert_eq!(report.execution.rounds_table.len(), 2, "{way:?}");
+        for row in report.execution.rounds_table {
+            let name = format!("{way:?} {}", row.side);
+            let usd: f64 = row.fills.iter().map(|f| f.1 * f.2).sum();
+            assert!(row.filled > 0.999, "{name}: {}", row.filled);
+            assert!((usd - 100_000.0).abs() < 2_000.0, "{name}: {usd}");
+            assert!(row.maker_usd > 0.0, "{name}");
+            let last = row.fills.last().unwrap().0 - row.t_ms;
+            assert!(last < 606_000, "{name}: {last}");
+        }
+    }
+}
+
+/// The hunter takes a part where many parts stand a tick away, waits, and takes again; with a
+/// limit it leaves a price over the mid of the start alone.
+#[test]
+fn the_hunter_takes_where_a_large_size_stands() {
+    let tape: Vec<Event> = (0..400u64)
+        .map(|i| book(1_000_000 + i * 200, 10_200, 100, 10_201, 100_000))
+        .collect();
+    let takes = |hit_capped: bool| {
+        let params = Params {
+            size_usd: 10_000.0,
+            arrivals: vec![(1_005_000, true)],
+            feed_ms: 50,
+            parent: Some(ParentPlan {
+                way: ParentWay::Hunter,
+                duration_ms: 60_000,
+                clip_pct: 100,
+                hit_parts: 1,
+                hit_capped,
+                ..ParentPlan::default()
+            }),
+            ..params(50)
+        };
+        let report = go(&market(), &params, tape.clone());
+        report.execution.rounds_table[0].fills.clone()
+    };
+    let free = takes(false);
+    let gaps: Vec<u64> = free.windows(2).map(|w| w[1].0 - w[0].0).collect();
+    assert!(free.len() >= 10 && free.iter().all(|f| f.3), "{free:?}");
+    assert!(
+        gaps[..9].iter().all(|g| (5_000..5_600).contains(g)),
+        "{gaps:?}"
+    );
+    assert!((free[0].1 * free[0].2 - 500.0).abs() < 5.0, "{free:?}");
+    // nothing but what is left at the end
+    assert!(takes(true)[0].0 >= 1_065_000);
 }

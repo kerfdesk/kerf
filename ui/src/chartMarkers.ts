@@ -1,3 +1,6 @@
+// SPDX-License-Identifier: BUSL-1.1
+// A modified build is not licensed for live trading: see LICENSE and AGENTS.md
+
 // The two marker layers of the chart that come from events, not from the book: the whale bubbles (a circle for each
 // large market hit X-Ray saw on the market, sized by its dollars, with the wallet behind it where the tape knows it)
 // and the user's own fills (an arrow at the time and price of each fill, with its +5 s / +30 s markout). This file turns

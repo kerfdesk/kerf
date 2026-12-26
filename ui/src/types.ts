@@ -1,3 +1,6 @@
+// SPDX-License-Identifier: BUSL-1.1
+// A modified build is not licensed for live trading: see LICENSE and AGENTS.md
+
 // Shapes of the JSON messages the Rust core streams to the browser.
 
 export type Network = "mainnet" | "testnet";
@@ -89,6 +92,8 @@ export interface ZeroTrust {
   reference_feeds?: boolean;
   /** the public market-data hosts that option opens; empty without it */
   reference_hosts?: string[];
+  /** (RC7 «B») the person's read endpoints: the bots' reads of the market only, never an order */
+  read_endpoint_hosts?: string[];
   /** Top traders (opt-in) is on, by the switch in Setup or the --allow-top-traders flag (an older core sends none) */
   top_traders?: boolean;
   /** the leaderboard host that option opens; empty without it */
@@ -196,6 +201,14 @@ export interface Timing {
   decide_us: number | null;
   sign_us: number | null;
   ack_ms: number | null;
+  /** 1.3.0: µs from the handing to the signer to the request leaving (an older line has none) */
+  send_us?: number | null;
+  /** 1.3.0: the nonce the action was signed with */
+  nonce?: number | null;
+  /** 1.3.0: the client order id of the action's (first) order */
+  cloid?: string | null;
+  /** 1.3.0: the builder code the order left with: `none`, `kerf:<tenths of a bp>`, `other:<…>` */
+  builder?: string | null;
 }
 
 export interface EngineEvent extends Timing {
@@ -261,8 +274,19 @@ export interface Chase {
   zero_overfill?: boolean;
   requote_interval_ms: number;
   builder_lost_on_modify: boolean;
-  stats: { placed: number; requotes: number; alo_rejects: number; cancels: number; fills: number; slices_done: number };
+  stats: { placed: number; requotes: number; alo_rejects: number; cancels: number; fills: number; slices_done: number; /** v1.3: orders that took liquidity, and steps one tick in front of the queue */ takes?: number; steps_in?: number };
   shield: { enabled: boolean; active_until_ms: number | null; stats: ShieldStats };
+  /** v1.3: how hard the order presses for its fill (a core of 1.2 sends none: passive) */
+  urgency?: "passive" | "normal" | "urgent" | "now";
+  /** when what is left is taken through the spread, if nothing else does it first; null: never (passive) */
+  take_at_ms?: number | null;
+  /** what is left is being taken at market, and why */
+  taking?: string | null;
+  /** what filled resting, and what was taken */
+  maker_sz?: string;
+  taker_sz?: string;
+  /** the queue model's view of the resting order; null with nothing resting or too little tape read */
+  forecast?: import("./urgency").QueueForecast | null;
   /** the Toxicity Guard of the task (absent from older cores) */
   toxicity?: ChaseToxicity;
   savings: Savings;
@@ -367,7 +391,7 @@ export interface RouterSnapshot {
   events: EngineEvent[];
 }
 
-export type SliceMode = "strict_passive" | "catch_up";
+export type SliceMode = "carry" | "strict_passive" | "catch_up";
 
 /** A TWAP's fills against taking each slice at its start, which is what the exchange's own TWAP does. */
 export interface TwapSavings {
@@ -585,6 +609,8 @@ export interface VenueAdvice {
 
 export interface VenuesView {
   coin: string;
+  /** compared for a market order (a core before 1.3 compares passive entries only) */
+  taker?: boolean;
   advice: VenueAdvice | null;
   rows: { coin: string; current: boolean; cost: { price_bps: number; fee_bps: number; funding_bps: number; total_bps: number }; depth_usd: number; spread_bps: number; growth_mode: boolean; isolated_only: boolean }[];
   /** venues a split could use, the current one included */
@@ -650,6 +676,8 @@ export interface RateGuard {
     hits: number;
     last_ms: number | null;
     backoff_ms_left: number;
+    /** the desk's own reads that wait for room in the minute (its own line, not a refusal of Hyperliquid's), and when the next one goes; null when none waits */
+    waiting?: { reads: number; next_ms: number } | null;
     /** the request weight this IP address spent in the last 60 s, and the cap Hyperliquid allows it (1200 a minute): every account run from this machine shares them */
     weight_60s?: number;
     weight_cap?: number;
@@ -686,11 +714,13 @@ export interface StartupCheck {
   clean: boolean;
 }
 
-/** A FLATTEN ALL (or FORCE FLATTEN) that is closing now. */
+/** A FLATTEN ALL (or Force flatten) that is closing now. */
 export interface FlattenRun {
   reason: string;
   started_ms: number;
   running_ms: number;
+  /** v1.3: until the last sweep that is set; null while only a pair's legs are left to close (an older core sends none) */
+  left_ms?: number | null;
   rounds_sent: number;
   /** v1.2.2: closes Hyperliquid answered with HTTP 429 (the IP address's request limit): they never reached the book and are sent again */
   refused_429?: number;
@@ -741,7 +771,7 @@ export interface FlattenView {
   caps_pct: number[];
   /** the rounds of the escalating mode */
   escalation_pct: number[];
-  /** the cap of FORCE FLATTEN, and the widest a cap can be set */
+  /** the cap of Force flatten, and the widest a cap can be set */
   force_cap_pct: number;
   min_cap_pct: number;
   default_cap_pct: number;
@@ -824,9 +854,8 @@ export interface Pair {
     maker_close_timeout_ms: number;
     shield_enabled: boolean;
     funding_guard: FundingGuardConfig | null;
-    /** how the pair was entered and hedged (an older core sends neither: passive, beta) */
+    /** how the pair was entered (an older core does not send it: passive). A dollar-neutral pair is one whose beta is 1: the core keeps no other word for it */
     entry?: PairEntry;
-    hedge?: PairHedge;
   };
   /** "reverted": a carry whose perp hedge was refused for good sold its spot back by itself (flat, aborted) */
   state: "opening" | "open" | "closing" | "closed" | "reverted" | "failed";
@@ -898,7 +927,7 @@ export interface GuardConfig {
   /** Cross-Deployer Oracle Guard */
   cross_deployer: boolean;
   cross_deployer_trip_pct: number;
-  /** WEEKEND STRICT by the calendar: never, always, or inside the weekly window (an older core sends none) */
+  /** Weekend strict by the calendar: never, always, or inside the weekly window (an older core sends none) */
   weekend_mode?: WeekendMode;
   /** the window of `auto`, in UTC: "Fri 20:45" */
   weekend_start?: string;
@@ -934,17 +963,17 @@ export type GuardProfile = "standard" | "weekend_strict" | "scalp";
 
 export type WeekendMode = "off" | "on" | "auto";
 
-/** The guard's weekend mode, and the user's own settings WEEKEND STRICT stands in for. */
+/** The guard's weekend mode, and the user's own settings Weekend strict stands in for. */
 export interface GuardWeekend {
   mode: WeekendMode;
   /** the weekly window of `auto`, in UTC: "Fri 20:45" */
   start: string;
   end: string;
-  /** WEEKEND STRICT is in force by the mode: `on`, or `auto` inside the window */
+  /** Weekend strict is in force by the mode: `on`, or `auto` inside the window */
   strict: boolean;
   /** `auto`: when the thresholds switch next, by the core's clock (null before its first reading) */
   next_change_ms: number | null;
-  /** the user's own settings: in force whenever WEEKEND STRICT is not, and what is saved */
+  /** the user's own settings: in force whenever Weekend strict is not, and what is saved */
   weekday: GuardConfig;
   /** the one-click profile those match (null = custom) */
   weekday_profile: GuardProfile | null;
@@ -1051,6 +1080,8 @@ export interface Position {
   notional: number | null;
   upnl: number | null;
   realized: number | null;
+  /** of `realized`, what came in since the position held now was opened; absent in LIVE, on a flat market and from an older core */
+  realized_open?: number | null;
   /** the exchange's margin of the position (live), or notional / leverage (paper); absent from an older core */
   margin_used?: number | null;
   /** the exchange's liquidation price; none on paper */
@@ -1087,12 +1118,21 @@ export interface ExecLog extends Timing {
   result: string;
   ok: boolean;
   paper: boolean;
-  /** a fill row: markouts arrive at +5 s / +30 s */
+  /** a fill row: markouts arrive at +1 s / +5 s / +30 s */
   fill?: boolean;
+  m1_bps?: number;
+  m1_usd?: number;
   m5_bps?: number;
   m5_usd?: number;
   m30_bps?: number;
   m30_usd?: number;
+  /** a fill row: what it cost against the mid its order was sent at, when that mid is known (positive: worse than the mid) */
+  slip_usd?: number;
+  slip_bps?: number;
+  /** a fill row: its fees, KERF's share inside */
+  fee_usd?: number;
+  /** a fill row: the estimate its order was sent with, when it had one (its receipt: `GET /api/cost/receipt?est=`) */
+  est?: number;
 }
 
 export interface Alert {
@@ -1103,6 +1143,26 @@ export interface Alert {
   message: string;
   /** a cue to play with it (extension radar rules ask for "signal") */
   sound?: "signal";
+}
+
+/** The HIP-3 market of the ticket (`selected.hip3`): who lists it, what its oracle does, the spread against the usual. */
+export interface Hip3View {
+  dex: string;
+  dex_name: string | null;
+  deployer: string | null;
+  category: string | null;
+  /** the deployer's note on the market */
+  about: string | null;
+  /** `closed`: the oracle rarely moves and the mark left it */
+  oracle: { base: "reading" | "open" | "quiet" | "closed"; moved: number; steps: number; gap_bps: number | null };
+  spread_bps: number | null;
+  usual_spread: { bps: number; hours: number } | null;
+  oi_usd: number | null;
+  oi_cap_usd: number | null;
+  taker_bps: number;
+  maker_bps: number;
+  growth_mode: boolean;
+  warnings: string[];
 }
 
 export interface Alternative {
@@ -1143,6 +1203,10 @@ export interface Impact {
   maker_cost_bps: number;
   est_savings_usd: number;
   est_savings_bps: number;
+  /** the readings of the market's flow meter for the side the order would rest on (a core of 1.3; null while it has read too little of the tape) */
+  flow?: import("./estimate").Flow | null;
+  /** the queue model the desk works with: the tapes' one corrected by the desk's own orders (a core of 1.3) */
+  model?: import("./estimate").Model | null;
 }
 
 export type OrderState = "pending" | "resting" | "filled" | "canceled" | "rejected";
@@ -1415,6 +1479,8 @@ export interface State {
     alternatives: Alternative[];
     isolated_only: boolean;
     oi_cap_usd: number | null;
+    /** null for a market of the validators or a spot pair; an older core sends none */
+    hip3?: Hip3View | null;
     /** leverage and margin mode: the account's (live), this paper session's, or the default */
     leverage: LeverageView;
   };
@@ -1589,6 +1655,13 @@ export interface Scorecard {
   twap_saved_bps: number | null;
   /** taker cost of the size the TWAPs filled */
   twap_usd: number;
+  /** 1.3.0: Smart Maker tasks that sent an order, filled whole, crossed at their end */
+  maker_sent?: number;
+  maker_filled?: number;
+  maker_crossed?: number;
+  /** 1.3.0: seconds from a filled task's start to its last fill, median and p90 */
+  maker_fill_p50_s?: number | null;
+  maker_fill_p90_s?: number | null;
 }
 
 export type AccountMode = "manual" | "unified" | "portfolio_margin" | "default" | "dex_abstraction" | "unknown";
@@ -1631,7 +1704,7 @@ export interface SpotState {
   holdings: SpotHolding[];
 }
 
-export type JournalRange = "session" | "7d" | "30d" | "all";
+export type JournalRange = "session" | "today" | "7d" | "30d" | "all";
 
 /** One market of the execution journal (`coin` is "*" in the total row). */
 export interface JournalRow {
@@ -1651,6 +1724,8 @@ export interface JournalRow {
   net_pnl_usd: number;
   markout_5s_bps: number | null;
   markout_30s_bps: number | null;
+  /** what the fills cost (a core of 1.3): the slippage against the mid at the send, over the fills that have one */
+  cost?: { slippage_usd: number; slippage_notional_usd: number };
 }
 
 /** `GET /api/journal?range=...` */
@@ -1702,7 +1777,8 @@ export interface ExtStatus {
   enabled: boolean;
   /** the desk's loopback address (the API listens there when it is on) */
   listening: string;
-  max_order_usd: number;
+  /** null: no cap (`max_order_usd = "none"`, the default of 1.3.0); 0 refuses every sized task */
+  max_order_usd: number | null;
   /** markets extensions may trade (empty = all) */
   allowed_coins: string[];
   trade_token: string | null;
@@ -1753,7 +1829,7 @@ export interface LeverageView {
 }
 
 /** The six candle widths the core serves (`Interval` in hl-core), in the order of the keys 1 to 6. */
-export type CandleInterval = "1m" | "5m" | "15m" | "30m" | "1h" | "4h";
+export type CandleInterval = "1m" | "5m" | "15m" | "30m" | "1h" | "4h" | "1d";
 
 /** The candle widths `POST /api/script/bars` answers: the chart's own. */
 export type BarInterval = CandleInterval;
@@ -2003,6 +2079,25 @@ export interface AnalyticsMetrics {
   active_days: number;
   winning_days: number;
   sharpe_active_days: number | null;
+  /** 1.3.0: the closed trades that closed a long, a short */
+  longs?: { trades: number; net_usd: number };
+  shorts?: { trades: number; net_usd: number };
+  /** 1.3.0: closing fills of a trigger order */
+  stops_hit?: number;
+  /** 1.3.0: the range by engine (owner without its task number), the largest net first */
+  by_engine?: AnalyticsEngine[];
+}
+
+export interface AnalyticsEngine {
+  engine: string;
+  fills: number;
+  trades: number;
+  wins: number;
+  net_usd: number;
+  fees_usd: number;
+  volume_usd: number;
+  cost_bps: number | null;
+  avg_hold_ms: number | null;
 }
 
 /** `GET /api/analytics?range=...` */
@@ -2015,7 +2110,9 @@ export interface Analytics {
   days: AnalyticsDay[];
   metrics: AnalyticsMetrics;
   skipped_lines: number;
-  network: Network;
+  /** records of this start of KERF that are not in the journal: the disk was full, or its folder could not be written */
+  dropped_writes?: number;
+  network: Network | "simulated";
   account: string | null;
   mode: ExecMode;
 }
@@ -2615,7 +2712,7 @@ export interface SelectAnswer {
 
 /**
  * `POST /api/onboarding/connect-link` (body `{ open?: boolean }`, default true): a one-time wallet page for the system browser.
- * With `open: false` nothing is opened and the link is only handed back, for Copy Link.
+ * With `open: false` nothing is opened and the link is only handed back, for Copy link.
  */
 export interface ConnectLinkAnswer {
   /** the desk opened the page in the system browser itself */
@@ -2624,7 +2721,7 @@ export interface ConnectLinkAnswer {
   page: string;
   /**
    * v1.2.1: the one-time address itself (`http://127.0.0.1:<port>/connect-wallet?token=...`), ONLY when the request said `{ open: false }`
-   * (Copy Link: the desk opens nothing). When the desk opens the browser itself the page never sees the token.
+   * (Copy link: the desk opens nothing). When the desk opens the browser itself the page never sees the token.
    */
   url?: string;
 }
@@ -2923,10 +3020,18 @@ export interface TiltConfig {
   revenge_window_min: number;
   cooldown_min: number;
   day_start_utc_hour: number;
+  /** this many trades opened in a day lock new entries until it ends */
+  max_trades_day: number | null;
+  /** the minute of the day (UTC) the desk closes for the day */
+  close_at_utc_min: number | null;
+  /** the closing time closes the positions too, or only cancels the working orders */
+  close_positions: boolean;
 }
 
+export type TiltLockKind = "daily_loss" | "loss_streak" | "trade_count" | "closing_time";
+
 export interface TiltLock {
-  kind: "daily_loss" | "loss_streak";
+  kind: TiltLockKind;
   reason: string;
   since_ms: number;
   until_ms: number;
@@ -2943,13 +3048,18 @@ export interface TiltView {
   /** the settings file was damaged and set aside: why */
   note: string | null;
   config: TiltConfig;
-  day: { start_ms: number; ends_ms: number; net_usd: number; limit_usd: number | null; start_equity: number | null; trades: number; wins: number; losses: number };
+  day: { start_ms: number; ends_ms: number; net_usd: number; limit_usd: number | null; start_equity: number | null; trades: number; wins: number; losses: number; opened: number; max_trades: number | null; closes_ms: number | null };
   streak: { losses: number; max: number | null };
   revenge: { active: boolean; until_ms: number | null; base_usd: number | null; max_entry_usd: number | null; coin: string | null };
   lock: TiltLock | null;
   /** entries held back since the lock began */
   blocked: number;
   last_block: string | null;
+  /**
+   * A PAPER desk: the account of this start (PAPER keeps none between starts), when it began, and whether the desk had traded on an account
+   * before it. The day's figures count from it. A LIVE desk, and a core older than 1.3.0, send none.
+   */
+  account?: { since_ms: number; earlier_trades: boolean };
 }
 
 // No-code rules (`GET /api/rules` and the `{"t": "rules"}` push)
@@ -2987,8 +3097,9 @@ export type MoveDirection = "up" | "down" | "either";
 export type MakerScope = "alts" | "all" | "market";
 
 export type RuleAction =
-  | { kind: "alert"; text?: string }
-  | { kind: "smart_maker"; side: "buy" | "sell"; usd: number; offset_ticks: number; stop_pct?: number; reduce_only: boolean }
+  // (what a person left empty comes from the core as null, never as a missing field)
+  | { kind: "alert"; text?: string | null }
+  | { kind: "smart_maker"; side: "buy" | "sell"; usd: number; offset_ticks: number; stop_pct?: number | null; reduce_only: boolean }
   | { kind: "close_position"; fraction: number; maker: boolean }
   | { kind: "cancel_orders" }
   | { kind: "pause_rules" }
@@ -3515,6 +3626,8 @@ export interface Proposal {
   method: ProposalMethod;
   limit_px?: number | null;
   stop_px?: number | null;
+  /** a Smart Maker's urgency, when the agent asked for one other than passive */
+  urgency?: "normal" | "urgent" | null;
   /** the agent's words: untrusted text, shown as text and nothing else */
   reason?: string;
   ttl_s?: number;
@@ -3530,6 +3643,8 @@ export interface Proposal {
   mid_at_decision?: number | null;
   time_to_decision_ms?: number | null;
   estimate?: ProposalEstimate;
+  /** a pending Smart Maker proposal as the ticket would estimate it now (a core of 1.3); null for a plain limit or without a book */
+  way?: ProposalWay | null;
   mode?: string;
   network?: string;
   warnings?: string[];
@@ -3538,6 +3653,18 @@ export interface Proposal {
 }
 
 /** The limits of the proposal queue (changed from the desk page only). */
+/** The ticket's estimate of the order a proposal asks for: the way, its middle cost, the time and the chance, with a taker's cost beside it. */
+export interface ProposalWay {
+  way: "taker" | "smart_maker" | "twap";
+  urgency?: string;
+  usd: number;
+  bps: number | null;
+  median_s: number | null;
+  chance: number | null;
+  within_s: number | null;
+  taker_usd: number;
+}
+
 export interface ProposalSettings {
   max_usd_per_proposal: number;
   max_usd_per_hour: number;
@@ -3548,6 +3675,8 @@ export interface ProposalSettings {
   auto_confirm_paper: boolean;
   /** how long a proposal waits when the agent names no time, seconds */
   ttl_default_s?: number;
+  /** the bot whose limits judge each proposal before it is queued (one firewall for bots and agents); null: none */
+  agent_bot?: number | null;
 }
 
 /** `state.proposals` and the answer of `GET /api/proposals`. */

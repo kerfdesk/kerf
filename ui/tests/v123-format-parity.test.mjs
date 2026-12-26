@@ -38,6 +38,8 @@ const run = (fn, args) => {
   }
 };
 const SAME = ["fmtUsd", "fmtSignedUsd", "fmtPnlUsd", "fmtSavings", "fmtSizeUsd", "fmtCompact", "fmtPct", "fmtBps", "fmtSignedBps", "fmtPx", "fmtFixed", "pnlSign", "fmtMicros", "fmtMs"];
+// the formatters of signed dollars: all three write through fmtSignedUsd
+const SIGNED_USD = ["fmtSignedUsd", "fmtPnlUsd", "fmtSavings"];
 const DIGITS = [undefined, 0, 1, 2, 3, 4, 6];
 
 function sweep(label) {
@@ -50,7 +52,10 @@ function sweep(label) {
       const digits = name === "fmtFixed" ? [0, 2, 4] : name === "fmtSavings" || name === "fmtSizeUsd" || name === "pnlSign" ? [undefined] : DIGITS;
       for (const d of digits) {
         const args = d === undefined ? [value] : [value, d];
-        assert.equal(run(now[name], args), run(before[name], args), `${label}: ${name}(${args.map((a) => (Object.is(a, -0) ? "-0" : String(a))).join(", ")})`);
+        // one difference is meant (23.12): a figure that is written as zero has no sign. 1.2.2 gave it a plus, and that plus is the only thing gone
+        const was = run(before[name], args);
+        const want = SIGNED_USD.includes(name) ? was.replace(/^= \+(\$0(?:\.0+)?)$/, "= $1") : was;
+        assert.equal(run(now[name], args), want, `${label}: ${name}(${args.map((a) => (Object.is(a, -0) ? "-0" : String(a))).join(", ")})`);
         compared += 1;
       }
     }

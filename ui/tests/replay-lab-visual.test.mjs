@@ -15,6 +15,8 @@ import { fileURLToPath } from "node:url";
 import { findBrowser, launch, pressBottomTab, serve } from "./browser.mjs";
 import { probeLayout } from "./layout-probe.mjs";
 
+const sleep = (ms) => new Promise((resolve) => setTimeout(resolve, ms));
+
 const UI = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "..");
 const browser = findBrowser();
 const skip = browser ? false : "no Chrome, Chromium or Edge on this machine (set CHROME_PATH to run the browser tests)";
@@ -119,7 +121,7 @@ for (const [width, height] of VIEWPORTS) {
     // the folder of the sandbox: one whole recording, chosen for the replay, and the caps the core states
     assert.equal(await count("[data-l2-recording]"), 1);
     assert.equal(await page.evaluate(() => document.querySelector("[data-l2-recording]").dataset.chosen), "true");
-    assert.match(await clip("[data-l2-recording]"), /^btc \d\d\.\d\d \d\d:\d\d \| 30:00 \| \d+ kb \| delete \| 13,320 books · 5,580 trades · mainnet$/);
+    assert.match(await clip("[data-l2-recording]"), /^btc \d\d\.\d\d \d\d:\d\d \| 30:00 \| \d+ kb \| delete \| 13,320 books · 5,580 trades · simulated$/);
     assert.match(await clip("[data-l2-caps]"), /^every book update and trade, not one a second\. ends by itself at the minutes set \(up to 240\)/);
     await layout("open, nothing recorded");
 
@@ -129,6 +131,8 @@ for (const [width, height] of VIEWPORTS) {
     await page.waitFor(() => /a recording is 1 to 240 minutes/.test(document.body.innerText), { what: "the core's refusal" });
     await clearToasts();
     await typeInto('[data-l2-field="minutes"]', "5");
+    // one press is one order: a button takes the next press 0.4 s after its answer
+    await sleep(450);
     await press("^Record L2$", "[data-l2-record]");
     await page.waitFor(() => document.querySelector("[data-l2-live]") !== null, { what: "the live counters" });
     await run(80);

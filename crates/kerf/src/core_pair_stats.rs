@@ -1,3 +1,6 @@
+// SPDX-License-Identifier: BUSL-1.1
+// A modified build is not licensed for live trading: see LICENSE and AGENTS.md
+
 //! The pair form's numbers and the pair cards' live ones: the prices and funding of two legs,
 //! the statistics of their candle closes (`hl_engines::pair_stats`, computed by the API layer from
 //! two candle requests) kept per pair of legs, and from them each pair's ratio, z-score, combined

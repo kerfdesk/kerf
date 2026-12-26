@@ -1,3 +1,6 @@
+// SPDX-License-Identifier: BUSL-1.1
+// A modified build is not licensed for live trading: see LICENSE and AGENTS.md
+
 //! The group of desks that copy: one risk contour over the leader and every follower, the emergency
 //! button for all of them, and what an account needs before it may be armed.
 //!
@@ -16,6 +19,7 @@ use crate::desks::{short, DeskLink};
 use futures_util::future::join_all;
 use serde::Serialize;
 use serde_json::{json, Value};
+use std::collections::BTreeMap;
 use std::time::Duration;
 
 /// How long one desk has to answer a read of its day's figure.
@@ -37,6 +41,50 @@ pub struct DayFigure {
     pub fills: u64,
     /// the journal's earlier rows of the day are in
     pub complete: bool,
+    /// when that day began: tells a new day's figures from a loss
+    #[serde(skip)]
+    pub day_start_ms: u64,
+    /// the days that ended before it: when each began and what its fills realized
+    #[serde(skip)]
+    pub closed_days: Vec<(u64, f64)>,
+}
+
+/// What an account's trades made since a moment, read off its day figures. Each day counts by its
+/// own result as the desk has it, not by what was last read of it: a loss may be closed after the
+/// last read of a day, and be read only in the next one.
+#[derive(Debug, Clone, Default, PartialEq)]
+pub struct ResultSince {
+    /// the day the count began, and what the account stood at then
+    base: Option<(u64, f64)>,
+    /// what each day since then realized
+    days: BTreeMap<u64, f64>,
+    now: f64,
+}
+
+impl ResultSince {
+    /// The first complete figure is the start; a figure that still misses rows of the day is not read.
+    pub fn read(&mut self, figure: &DayFigure) {
+        if !figure.complete {
+            return;
+        }
+        let first = self.base.map_or(figure.day_start_ms, |(day, _)| day);
+        let today = (figure.day_start_ms, figure.realized_usd);
+        self.days.extend(
+            figure
+                .closed_days
+                .iter()
+                .copied()
+                .chain([today])
+                .filter(|(day, _)| *day >= first),
+        );
+        self.now = self.days.values().sum::<f64>() + figure.unrealized_usd;
+        self.base.get_or_insert((first, self.now));
+    }
+
+    /// USD lost since then (negative: made), `None` before the first figure.
+    pub fn lost(&self) -> Option<f64> {
+        self.base.map(|(_, base)| base - self.now)
+    }
 }
 
 /// One account's day, or why it could not be read.
@@ -58,6 +106,8 @@ pub fn parse_day(value: &Value) -> Option<DayFigure> {
         total_usd: realized + unrealized,
         fills: value["fills"].as_u64().unwrap_or(0),
         complete: value["complete"].as_bool().unwrap_or(false),
+        day_start_ms: value["day_start_ms"].as_u64().unwrap_or(0),
+        closed_days: serde_json::from_value(value["closed_days"].clone()).unwrap_or_default(),
     })
 }
 
@@ -356,7 +406,7 @@ pub struct Lack {
 
 /// What `summary` (a desk's `DeskSummary`) says the account lacks before it is armed. A desk in
 /// PAPER sends no real order, so it needs no agent. A LIVE desk needs its own agent key, and the
-/// exchange's word that the agent is approved for this account.
+/// exchange's word that the agent is approved for this account; and it must know what the copies hold there.
 pub fn lacks(address: &str, name: &str, summary: &Value) -> Vec<Lack> {
     let who = format!("{name} ({})", short(address));
     let lack = |what: &'static str, text: String| Lack {
@@ -396,6 +446,12 @@ pub fn lacks(address: &str, name: &str, summary: &Value) -> Vec<Lack> {
                 format!("{who}: its agent is not verified yet (Hyperliquid has not answered). Wait a moment, or open Setup, Account & Mode, step 2"),
             )),
         }
+    }
+    if summary["copies_unread"] == true {
+        out.push(lack(
+            "copies_unread",
+            format!("{who}: KERF is still reading the trades made while it was closed. Try again in a moment"),
+        ));
     }
     out
 }
@@ -463,9 +519,47 @@ mod tests {
                 total_usd: realized + unrealized,
                 fills: 1,
                 complete: true,
+                day_start_ms: 0,
+                closed_days: Vec::new(),
             }),
             error: None,
         }
+    }
+
+    /// The losses of a copy are counted from its start, not from the day's, and a new UTC day, whose
+    /// figures begin at zero, neither forgets nor doubles them. Figures that miss rows are not read.
+    #[test]
+    fn a_result_is_counted_from_its_start_and_over_midnight() {
+        let at = |day_start_ms, realized, unrealized, complete| DayFigure {
+            realized_usd: realized,
+            unrealized_usd: unrealized,
+            total_usd: realized + unrealized,
+            fills: 1,
+            complete,
+            day_start_ms,
+            closed_days: Vec::new(),
+        };
+        let mut result = ResultSince::default();
+        result.read(&at(1, 0.0, 0.0, false));
+        assert_eq!(result.lost(), None, "not read yet");
+        result.read(&at(1, -40.0, 0.0, true));
+        assert_eq!(
+            result.lost(),
+            Some(0.0),
+            "the day's earlier loss is not the copy's"
+        );
+        result.read(&at(1, -45.0, -3.0, true));
+        assert_eq!(result.lost(), Some(8.0));
+        result.read(&at(2, 0.0, -3.0, true));
+        assert_eq!(result.lost(), Some(8.0), "midnight");
+        result.read(&at(2, -4.0, 0.0, true));
+        assert_eq!(result.lost(), Some(9.0));
+        // what day 2 closed after its last read, and a day nobody read at all
+        result.read(&DayFigure {
+            closed_days: vec![(0, -500.0), (1, -45.0), (2, -14.0), (3, -1.0)],
+            ..at(4, 0.0, 0.0, true)
+        });
+        assert_eq!(result.lost(), Some(20.0), "day 0 was before the count");
     }
 
     #[test]
@@ -559,6 +653,9 @@ mod tests {
         // PAPER sends nothing: no agent is needed, whatever it has
         let paper = json!({ "exec_mode": "paper", "agent": null, "agent_approved": null, "role": { "kind": "master" } });
         assert!(lacks(B, "Scalps", &paper).is_empty());
+        let unread = lacks(B, "Scalps", &live(json!({ "copies_unread": true })));
+        assert_eq!(unread.len(), 1);
+        assert!(unread[0].text.contains("still reading the trades"));
         // an address that cannot trade through an agent is named in PAPER too
         let vault = json!({ "exec_mode": "paper", "role": { "kind": "unsupported", "reason": "a vault cannot be traded with an agent" } });
         let found = lacks(B, "Vault", &vault);

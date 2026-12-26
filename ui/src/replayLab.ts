@@ -1,7 +1,12 @@
+// SPDX-License-Identifier: BUSL-1.1
+// A modified build is not licensed for live trading: see LICENSE and AGENTS.md
+
 // The L2 Replay Lab, the parts that need no desk: the shapes the core answers in (`/api/l2/...`), the
 // settings form and its checks (the same bounds as the core's), the words and numbers the panel
 // writes, and the geometry of its equity curve and markout bars. The panel itself is
 // components/ReplayLab.tsx, what changes while the page is open is replayLabStore.ts.
+
+import { deskStamp } from "./deskTime.ts";
 
 export type ReplayStrategy = "smart_maker" | "join";
 export type ReplaySide = "buy" | "sell" | "both";
@@ -66,6 +71,8 @@ export interface RecordingInfo {
   format_version: number;
   /** being written now */
   active: boolean;
+  /** it comes with KERF (`examples/recordings` beside the program), it is not in the person's folder */
+  sample?: boolean;
 }
 
 /** `GET /api/l2/recordings`. */
@@ -140,10 +147,12 @@ export interface ReplayReport {
     buys: number;
     sells: number;
     volume_usd: number;
+    /** 1.3.0: the fills against taking the same size at the touch, fees included (minus: cheaper) */
+    cost_vs_taker_bps?: number | null;
   };
   markout_5s: Horizon;
   markout_30s: Horizon;
-  queue: { queue_fills: number; through_fills: number; book_through_fills: number; avg_wait_ms: number | null; median_wait_ms: number | null };
+  queue: { queue_fills: number; through_fills: number; book_through_fills: number; avg_wait_ms: number | null; median_wait_ms: number | null; p90_wait_ms?: number | null };
   curve: [number, number][];
   fills: FillRow[];
   fills_total: number;
@@ -291,7 +300,7 @@ export function fmtUsd(value: number, digits = 2): string {
 export function fmtPnl(value: number, digits = 2): string {
   if (!Number.isFinite(value)) return "-";
   const text = fmtUsd(Math.abs(value), digits);
-  return value < 0 && Number(Math.abs(value).toFixed(digits)) !== 0 ? `-${text}` : `+${text}`;
+  return Number(Math.abs(value).toFixed(digits)) === 0 ? text : value < 0 ? `-${text}` : `+${text}`;
 }
 
 export function fmtBps(value: number | null | undefined): string {
@@ -302,12 +311,8 @@ export function fmtPct(value: number | null | undefined): string {
   return value === null || value === undefined || !Number.isFinite(value) ? "-" : `${(value * 100).toFixed(1)}%`;
 }
 
-/** `01.12 15:30` in the browser's time zone, the way the backtest's trades are stamped. */
-export function fmtStamp(ms: number): string {
-  const d = new Date(ms);
-  const two = (n: number) => String(n).padStart(2, "0");
-  return `${two(d.getDate())}.${two(d.getMonth() + 1)} ${two(d.getHours())}:${two(d.getMinutes())}`;
-}
+/** `01.12 15:30` by the desk's clock, the way the backtest's trades are stamped. */
+export const fmtStamp = (ms: number): string => deskStamp(ms);
 
 /** A wait in ms as "0.4 s" / "12 s" / "3:05". */
 export function fmtWait(ms: number | null | undefined): string {
@@ -315,6 +320,23 @@ export function fmtWait(ms: number | null | undefined): string {
   if (ms < 10_000) return `${(ms / 1000).toFixed(1)} s`;
   if (ms < 60_000) return `${Math.round(ms / 1000)} s`;
   return fmtLength(ms);
+}
+
+/**
+ * The cost against the taker as the tile writes it, and what it means. The core leaves the figure out when no fill had a best price of
+ * the book at its moment to be compared with: with fills that is said as it is, not as "0 fills".
+ */
+export function costVsTaker(bps: number | null | undefined, fills = 0): { value: string; note: string; ink: "lime" | "red" | "fg" } {
+  if (bps == null || !Number.isFinite(bps)) {
+    return fills > 0
+      ? { value: "not measured", note: "needs the taker price at each fill", ink: "fg" }
+      : { value: "0 fills", note: "nothing filled to compare", ink: "fg" };
+  }
+  const r = Math.round(bps * 10) / 10;
+  if (r === 0) return { value: "0.0 bps", note: "as taking, fees included", ink: "fg" };
+  return r < 0
+    ? { value: `\u2212${Math.abs(r).toFixed(1)} bps`, note: "cheaper, fees included", ink: "lime" }
+    : { value: `+${r.toFixed(1)} bps`, note: "dearer, fees included", ink: "red" };
 }
 
 /** How a fill came to be, in words. */
@@ -335,6 +357,7 @@ export function recordingLabel(info: Pick<RecordingInfo, "market" | "start_ms" |
 
 /** Why a recording may be less than whole, or "" when it is whole. */
 export function recordingWarning(info: RecordingInfo): string {
+  if (info.active) return "still recording";
   if (info.problem) return info.problem;
   if (!info.complete) return "not finished: it has no end";
   if (info.dropped > 0) return `${fmtCount(info.dropped)} records were dropped while it was made`;
@@ -343,7 +366,7 @@ export function recordingWarning(info: RecordingInfo): string {
 
 /** The word on the Record button and under it: what is being recorded and how far it is. */
 export function recordLine(status: RecordStatus): string {
-  if (!status.on) return status.finishing ? "finishing the file..." : status.last ? status.last : "";
+  if (!status.on) return status.finishing ? "finishing the file…" : status.last ? status.last : "";
   return `${fmtLength(status.elapsed_ms)} of ${fmtLength(status.max_ms)}`;
 }
 
@@ -465,7 +488,7 @@ export const NOTE_FILL_THROUGH = "Fill-through model: adverse selection shown is
 /** What a result says when it ran with PROP. or OPT.: the place in the queue is an estimate. Also the core's. */
 export const NOTE_QUEUE_ESTIMATE = "Queue-position estimate (PROP/OPT): L2 approximation — actual adverse selection may be higher than shown";
 /** How a fill is modelled, under the metrics. Also the core's (`fill_model_note`). */
-export const FILL_FOOTNOTE = "Size filled: partial fills follow the tape at the order's price; a print or book move through the price fills what is left at once - an L2 estimate, not L3 precision";
+export const FILL_FOOTNOTE = "Size filled: partial fills follow the tape at the order's price; a print or book move through the price fills no more than the size that came through, an L2 estimate, not L3 precision";
 
 export const QUEUE_TAG: Record<QueueModel, "PROP" | "PESS" | "OPT"> = { proportional: "PROP", pessimistic: "PESS", optimistic: "OPT" };
 
@@ -492,7 +515,7 @@ export function modelNote(model: QueueModel): ModelNote {
 
 /** The tooltip of the Size filled figure: what it counts and how a fill is modelled. */
 export function sizeFilledTitle(filledUsd: number, targetUsd: number): string {
-  return `${fmtUsd(filledUsd)} of the ${fmtUsd(targetUsd)} of the orders started. Partial fills are modeled against the tape at the order's price: only what reaches the order past the queue ahead of it fills it. A print or a book move through its price fills what is left at once, whatever size traded there (L2 cannot tell). An L2 estimate, not L3 precision.`;
+  return `${fmtUsd(filledUsd)} of the ${fmtUsd(targetUsd)} of the orders started. Partial fills are modeled against the tape at the order's price: only what reaches the order past the queue ahead of it fills it. A print or a book move through its price fills no more than the size that came through. An L2 estimate, not L3 precision.`;
 }
 
 // ---- the settings a result was produced with ----
@@ -596,4 +619,10 @@ export function runWithLine(run: RunSettings): string {
 /** The tooltip of that line: the recording the result was run on, and the market. */
 export function runWithTitle(run: RunSettings): string {
   return `${run.market ? `${run.market}, ` : ""}run on ${run.recording || "a recording"} with the settings above, as they were when Run replay was pressed`;
+}
+
+/** At most `most` of the items, spread evenly from the first to the last: a lane of the tape drawn from the first ones alone would look as if the fills had stopped. */
+export function spreadOver<T>(items: readonly T[], most: number): readonly T[] {
+  if (items.length <= most || most < 2) return items.slice(0, most);
+  return Array.from({ length: most }, (_, i) => items[Math.round((i * (items.length - 1)) / (most - 1))]);
 }

@@ -2,10 +2,11 @@
 // (`window.__KERF_SANDBOX__.propose`, the MCP tool `propose_order` of the real desk) and the page shows it: the notice with everything a person
 // decides on, the keys that confirm and reject the oldest, the double confirm, expiry, what PAUSE BOTS / CANCEL ALL / FLATTEN ALL do to the queue,
 // the PROPOSALS tab, the settings in Setup and the header's AUTO-CONFIRM chip. The logic is in v123-proposals.test.mjs.
-// Screenshots of the notice (single, stacked, double confirm armed) and of the tab go to D:\kerf-work\v123\tmp\b\shots (or KERF_SHOTS).
+// Screenshots of the notice (single, stacked, double confirm armed) and of the tab go to KERF_SHOTS (kerf-shots in the temporary folder without it).
 // Needs Chrome, Chromium or Edge (CHROME_PATH names another one); skipped without one.
 import assert from "node:assert/strict";
 import { mkdirSync } from "node:fs";
+import { tmpdir } from "node:os";
 import path from "node:path";
 import { after, before, test } from "node:test";
 import { skip, startDesk } from "./desk-page.mjs";
@@ -26,7 +27,7 @@ const SIZES = [
   [1366, 768],
   [1920, 1080],
 ];
-const SHOTS = process.env.KERF_SHOTS ? path.resolve(process.env.KERF_SHOTS) : "D:/kerf-work/v123/tmp/b/shots";
+const SHOTS = process.env.KERF_SHOTS ? path.resolve(process.env.KERF_SHOTS) : path.join(tmpdir(), "kerf-shots");
 const shot = async (name) => {
   mkdirSync(SHOTS, { recursive: true });
   await desk.settled();
@@ -45,8 +46,13 @@ async function open(size, prefs = HOTKEYS_ON) {
 }
 
 const KEYS = { confirm: ["o", "KeyO", 79], reject: ["i", "KeyI", 73] };
-/** Ctrl+Alt+<key>, as the browser reports it (Alt 1, Ctrl 2). */
-const press = (name) => desk.chord(KEYS[name][0], KEYS[name][1], 3, KEYS[name][2]);
+/** Ctrl+Alt+<key>, as the browser reports it (Alt 1, Ctrl 2), at once. */
+const pressNow = (name) => desk.chord(KEYS[name][0], KEYS[name][1], 3, KEYS[name][2]);
+/** The same, once the proposal on the screen has been there long enough to be read (`READ_MS`). */
+async function press(name) {
+  await new Promise((done) => setTimeout(done, 800));
+  await pressNow(name);
+}
 const propose = (spec) => desk.page.evaluate((s) => window.__KERF_SANDBOX__.propose(s), spec);
 /** Proposes in order, a tick apart, so each has a time of its own and "the oldest" is the first. */
 async function proposeEach(specs) {
@@ -59,7 +65,8 @@ async function proposeEach(specs) {
 }
 const requestsTo = (pattern) => desk.page.evaluate((source) => window.__KERF_SANDBOX__.requests.filter((r) => new RegExp(source).test(r.path)).map((r) => ({ method: r.method, path: r.path, body: r.body, ok: r.ok, error: r.error })), pattern.source);
 const feed = async () => (await desk.state()).proposals;
-const waitCard = (id) => desk.page.waitFor((want) => document.querySelector(want ? `[data-proposal-card="${want}"]` : "[data-proposal-card]") !== null, { args: [id ?? ""], what: "the notice of the proposal" });
+/** The notice of a proposal (any, or the one with this id), once its buttons take a press (`READ_MS` after it has come to its place). */
+const waitCard = (id) => desk.page.waitFor((want) => document.querySelector(`${want ? `[data-proposal-card="${want}"]` : "[data-proposal-card]"} [data-proposal-reject]:not([data-fresh])`) !== null, { args: [id ?? ""], what: "the notice of the proposal" });
 const noErrors = () => assert.deepEqual(desk.page.errors, [], "no console error");
 
 /** What lies under the stack: the zones the toasts keep off, CANCEL ALL, FLATTEN ALL, the ticket's action button, and any other control. */
@@ -94,11 +101,11 @@ for (const size of SIZES) {
   test(`${at}: a proposal is a notice with the agent, PAPER, side, size, market, method, reason, estimate, countdown and two keyed buttons, lying on nothing that can be pressed`, { skip }, async () => {
     await open(size);
     assert.equal(await desk.count("[data-proposal-stack]"), 0, "nothing waits: no notice");
-    await propose({ coin: "BTC", side: "buy", size_usd: 40, reason: "Funding turned negative and the book is thin on the offer: a passive buy joins the bid.", client: "claude-desktop" });
+    await propose({ coin: "BTC", side: "buy", size_usd: 40, reason: "Funding turned negative and the book is thin on the offer: a passive buy joins the bid.", client: "cursor" });
     await waitCard();
     const card = '[data-proposal-card]';
-    assert.equal(await text(`${card} [data-proposal-source]`), "mcp:claude-desktop");
-    assert.equal(await text(`${card} [data-proposal-mode]`), "PAPER");
+    assert.equal(await text(`${card} [data-proposal-source]`), "mcp:cursor");
+    assert.equal(await text(`${card} [data-proposal-mode]`), "Paper");
     assert.equal(await text(`${card} [data-proposal-usd]`), "$40.00");
     assert.equal(await text(`${card} [data-proposal-market]`), "BTC");
     assert.equal(await text(`${card} [data-proposal-method]`), "Smart Maker");
@@ -113,7 +120,7 @@ for (const size of SIZES) {
       const market = document.querySelector("[data-proposal-market]");
       return { side: side?.textContent, buyClass: side?.className.includes("text-bid"), usd: parseFloat(getComputedStyle(usd).fontSize), market: parseFloat(getComputedStyle(market).fontSize) };
     });
-    assert.deepEqual({ side: look.side, buyClass: look.buyClass }, { side: "BUY", buyClass: true });
+    assert.deepEqual({ side: look.side, buyClass: look.buyClass }, { side: "Buy", buyClass: true });
     assert.ok(look.usd > look.market, `the size is large: ${look.usd}px against ${look.market}px`);
     // both buttons name their key
     assert.equal(await words("[data-proposal-confirm]"), "Confirm Ctrl+Alt+O".toLowerCase());
@@ -138,12 +145,12 @@ for (const size of SIZES) {
 
   test(`${at}: Ctrl+Alt+O confirms the oldest: the order form's own request starts a Smart Maker, the notice says so and links to the task`, { skip }, async () => {
     await open(size);
-    const [first] = await proposeEach([{ coin: "BTC", side: "buy", size_usd: 40, reason: "x", client: "claude" }]);
+    const [first] = await proposeEach([{ coin: "BTC", side: "buy", size_usd: 40, reason: "x", client: "cursor" }]);
     await waitCard(first.id);
     await press("confirm");
     await desk.page.waitFor(() => document.querySelector('[data-proposal-result="executed"]') !== null, { what: "the outcome line" });
     await desk.run(2);
-    assert.match(await text('[data-proposal-result="executed"]'), /^BTC BUY \$40\.00: Smart Maker started · chase#\d+ Show$/i);
+    assert.match(await text('[data-proposal-result="executed"]'), /^BTC Buy \$40\.00: Smart Maker started · chase#\d+ Show$/i);
     const after = await feed();
     assert.deepEqual([after.pending.length, after.finished[0].status, after.finished[0].decided_by], [0, "executed", "desk"]);
     const state = await desk.state();
@@ -163,6 +170,32 @@ for (const size of SIZES) {
     // the Execution Log has the story: waiting, then started
     const log = (await desk.state()).exec_log.filter((row) => row.kind === "proposal");
     assert.ok(log.some((row) => row.detail.endsWith("waiting for a person")) && log.some((row) => row.detail.endsWith("started")));
+    noErrors();
+  });
+
+  test(`${at}: a key pressed as the proposal on the screen leaves does nothing to the one that takes its place; pressed again it acts on it`, { skip }, async () => {
+    await open(size);
+    const [first, second] = await proposeEach([
+      { coin: "BTC", side: "buy", size_usd: 40, reason: "x", client: "cursor", urgency: "urgent" },
+      { coin: "ETH", side: "sell", size_usd: 30, reason: "y", client: "cursor" },
+    ]);
+    await waitCard(first.id);
+    assert.equal(await text(`[data-proposal-card="${first.id}"] [data-proposal-urgency]`), "Urgent: turns into a market order after about 15 s");
+    assert.equal(await text(`[data-proposal-card="${first.id}"] [data-proposal-method]`), "Smart Maker · urgent");
+    assert.match(await text(`[data-proposal-card="${first.id}"] [data-proposal-estimate]`), /^Fee \$0\.0180 \(4\.5 bps\) · slippage/, "a taker's fee");
+    // it is decided elsewhere, and the key goes down as the queue moves up
+    await desk.page.click((id) => [...document.querySelector(`[data-proposal-card="${id}"]`).querySelectorAll("button")].find((b) => /reject/i.test(b.textContent)), first.id);
+    await desk.page.waitFor((id) => document.querySelector(`[data-proposal-card="${id}"]`) !== null, { args: [second.id], what: "the next card" });
+    // neither the mouse, where the first one's Confirm was, nor the key
+    await desk.page.click((id) => document.querySelector(`[data-proposal-card="${id}"] [data-proposal-confirm]`), second.id);
+    await pressNow("confirm");
+    await desk.run(2);
+    assert.deepEqual(await requestsTo(/\/confirm$/), [], "nothing is confirmed unread");
+    assert.deepEqual((await feed()).pending.map((p) => p.id), [second.id]);
+    assert.match(await text("body"), /The proposal on the screen has just changed: nothing was done/);
+    await press("confirm");
+    await desk.page.waitFor(() => document.querySelector('[data-proposal-result="executed"]') !== null, { what: "the outcome line" });
+    assert.deepEqual((await requestsTo(/\/confirm$/)).map((r) => r.path), [`/api/proposals/${second.id}/confirm`]);
     noErrors();
   });
 
@@ -193,8 +226,9 @@ for (const size of SIZES) {
     await desk.page.waitFor((next) => document.querySelector("[data-proposal-card]")?.dataset.proposalCard === next, { args: [ids[1]], what: "the next proposal to take the full card" });
     const rejected = (await feed()).finished[0];
     assert.deepEqual([rejected.id, rejected.status, rejected.decided_by, rejected.status_reason], [ids[0], "rejected", "desk", "rejected at the desk"]);
-    assert.match(await text('[data-proposal-result="rejected"]'), /^BTC BUY \$30\.00: Rejected$/);
+    assert.match(await text('[data-proposal-result="rejected"]'), /^BTC Buy \$30\.00: Rejected$/);
     // the button: the same request
+    await waitCard(ids[1]);
     await desk.press("^Reject", "[data-proposal-card]");
     await desk.page.waitFor((next) => document.querySelector("[data-proposal-card]")?.dataset.proposalCard === next, { args: [ids[2]], what: "the third proposal" });
     const rejects = await requestsTo(/^\/api\/proposals\/pr-[0-9a-f]+\/reject$/);
@@ -207,12 +241,12 @@ for (const size of SIZES) {
 
   test(`${at}: a proposal that is not decided expires: the notice leaves with a line saying why, and nothing is sent`, { skip }, async () => {
     await open(size);
-    const p = await propose({ coin: "BTC", side: "buy", size_usd: 30, ttl_seconds: 5, client: "claude" });
+    const p = await propose({ coin: "BTC", side: "buy", size_usd: 30, ttl_seconds: 5, client: "cursor" });
     await waitCard(p.id);
     assert.match(await text("[data-proposal-left]"), /^5s$/);
     await desk.run(44);
     await desk.page.waitFor(() => document.querySelector("[data-proposal-card]") === null && document.querySelector('[data-proposal-result="expired"]') !== null, { what: "the notice to leave as expired" });
-    assert.match(await text('[data-proposal-result="expired"]'), /^BTC BUY \$30\.00: Expired: not decided within 5 s$/);
+    assert.match(await text('[data-proposal-result="expired"]'), /^BTC Buy \$30\.00: Expired: not decided within 5 s$/);
     assert.equal((await feed()).finished[0].status, "expired");
     assert.deepEqual(await requestsTo(/\/confirm$|^\/api\/(chase|oneclick)/), []);
     // the key finds nothing to confirm, and says so
@@ -223,7 +257,7 @@ for (const size of SIZES) {
 
   test(`${at}: a size above the double-confirm limit needs the key twice within 3 s: the first press arms the button, the second sends with double; the mouse path asks the same`, { skip }, async () => {
     await open(size);
-    const p = await propose({ coin: "BTC", side: "buy", size_usd: 80, reason: "a larger order", client: "claude" });
+    const p = await propose({ coin: "BTC", side: "buy", size_usd: 80, reason: "a larger order", client: "cursor" });
     await waitCard(p.id);
     assert.equal((await feed()).pending[0].needs_double_confirm, true);
     await press("confirm");
@@ -238,7 +272,7 @@ for (const size of SIZES) {
     assert.deepEqual(sent.map((r) => r.body), [{ double: true }], "the second press sends `double` and nothing else");
     assert.equal((await feed()).finished[0].status, "executed");
     // the mouse asks twice too; and the arming lapses after 3 s (the button says Confirm again)
-    const q = await propose({ coin: "ETH", side: "sell", size_usd: 90, client: "claude" });
+    const q = await propose({ coin: "ETH", side: "sell", size_usd: 90, client: "cursor" });
     await waitCard(q.id);
     await desk.press("^Confirm", "[data-proposal-card]");
     await desk.page.waitFor(() => document.querySelector("[data-proposal-confirm]")?.dataset.armed === "1", { what: "the armed button" });
@@ -246,6 +280,11 @@ for (const size of SIZES) {
     await desk.page.waitFor(() => document.querySelector("[data-proposal-confirm]")?.dataset.armed === "0", { what: "the arming to lapse", timeout: 8000 });
     assert.equal(await words("[data-proposal-confirm]"), "Confirm Ctrl+Alt+O".toLowerCase());
     await desk.press("^Confirm", "[data-proposal-card]");
+    // a double click is not two decisions; the second press counts half a second after the first
+    await desk.press("^Press again", "[data-proposal-card]");
+    await new Promise((done) => setTimeout(done, 150));
+    assert.equal((await requestsTo(/\/confirm$/)).length, 1, "a double click sends nothing");
+    await new Promise((done) => setTimeout(done, 450));
     await desk.press("^Press again", "[data-proposal-card]");
     await desk.page.waitFor((id) => (window.__KERF_SANDBOX__.desk().state().proposals.finished[0].id === id), { args: [q.id], what: "the second proposal to be decided" });
     assert.deepEqual((await requestsTo(/\/confirm$/)).map((r) => r.body), [{ double: true }, { double: true }]);
@@ -254,7 +293,7 @@ for (const size of SIZES) {
 
   test(`${at}: typing in a field never confirms; the Execution hotkeys switch holds the Confirm key and says so, and Reject is not held`, { skip }, async () => {
     await open(size);
-    const p = await propose({ coin: "BTC", side: "buy", size_usd: 30, client: "claude" });
+    const p = await propose({ coin: "BTC", side: "buy", size_usd: 30, client: "cursor" });
     await waitCard(p.id);
     await desk.mainTab("Smart Maker", "SMART MAKER");
     // the focus is in a text field of the order form: the chord goes to it and is no hotkey
@@ -317,7 +356,7 @@ for (const size of SIZES) {
 
   test(`${at}: Confirm is disabled, with the reason, while the desk would refuse it: PAUSE BOTS, stale data, a window without control, expired, a limit order while 1-click is locked`, { skip }, async () => {
     await open(size);
-    const p = await propose({ coin: "BTC", side: "buy", size_usd: 30, client: "claude" });
+    const p = await propose({ coin: "BTC", side: "buy", size_usd: 30, client: "cursor" });
     await waitCard(p.id);
     const state = () => desk.page.evaluate(() => ({ disabled: document.querySelector("[data-proposal-confirm]").disabled, block: document.querySelector("[data-proposal-block]")?.textContent.trim() ?? null, title: document.querySelector("[data-proposal-confirm]").title }));
     assert.deepEqual((await state()).disabled, false);
@@ -352,7 +391,7 @@ for (const size of SIZES) {
     await desk.press("^Reject", "[data-proposal-card]");
     await desk.page.waitFor(() => document.querySelector("[data-proposal-card]") === null, { what: "the reject" });
     // a limit order goes through 1-click: locked, the desk would refuse it, so the card says so before the press and offers no confirm
-    const limit = await propose({ coin: "HYPE", side: "buy", size_usd: 30, method: "limit", limit_price: Number(((await desk.state()).selected.ctx.mid * 0.999).toFixed(3)), client: "claude" });
+    const limit = await propose({ coin: "HYPE", side: "buy", size_usd: 30, method: "limit", limit_price: Number(((await desk.state()).selected.ctx.mid * 0.999).toFixed(3)), client: "cursor" });
     await waitCard(limit.id);
     assert.match(await text("[data-proposal-warning]"), /^1-click trading is locked: a confirm would be refused/);
     await desk.page.waitFor(() => /1-click trading is locked: a limit order needs it unlocked/.test(document.querySelector("[data-proposal-block]")?.textContent ?? ""), { what: "Confirm disabled by the 1-click lock" });
@@ -382,17 +421,20 @@ for (const size of SIZES) {
         error,
         code,
       );
-    const p = await propose({ coin: "BTC", side: "buy", size_usd: 30, client: "claude" });
+    const p = await propose({ coin: "BTC", side: "buy", size_usd: 30, client: "cursor" });
     await waitCard(p.id);
     await refuse(410, "expired: this proposal ran out of time (45 s): nothing was sent", "expired");
     await desk.press("^Confirm", "[data-proposal-card]");
     await desk.page.waitFor(() => /It expired before it was confirmed\. Nothing was sent\./.test(document.querySelector("[data-proposal-note]")?.textContent ?? ""), { what: "the words of the refusal" });
     // the queue was read again after the refusal
     assert.ok((await requestsTo(/^\/api\/proposals(\?|$)/)).length >= 1, "GET /api/proposals after the refusal");
+    // one press is one order: a click in the same place counts again half a second later
+    await new Promise((done) => setTimeout(done, 550));
     await refuse(409, "view_only: another window holds the control", "view_only");
     await desk.press("^Confirm", "[data-proposal-card]");
     await desk.page.waitFor(() => /Another window holds the control\. Take control there, then confirm\./.test(document.querySelector("[data-proposal-note]")?.textContent ?? ""), { what: "the take-control words" });
     // a guard of the desk: its own words follow the code
+    await new Promise((done) => setTimeout(done, 550));
     await refuse(409, "refused: Order must have minimum value of $10.", "refused");
     await desk.press("^Confirm", "[data-proposal-card]");
     await desk.page.waitFor(() => /^Not started: Order must have minimum value of \$10\.$/.test(document.querySelector("[data-proposal-note]")?.textContent.trim() ?? ""), { what: "the guard's words" });
@@ -427,7 +469,7 @@ for (const size of SIZES) {
 
   test(`${at}: an ordinary toast keeps off the notice`, { skip }, async () => {
     await open(size);
-    const p = await propose({ coin: "BTC", side: "buy", size_usd: 30, client: "claude" });
+    const p = await propose({ coin: "BTC", side: "buy", size_usd: 30, client: "cursor" });
     await waitCard(p.id);
     // a blocked key raises an ordinary toast
     await desk.chord("b", "KeyB", 3, 66);
@@ -458,9 +500,9 @@ for (const size of SIZES) {
     await desk.page.waitFor(() => document.querySelector("[data-overlay] .modal") === null, { what: "Setup to close" });
     // history: two decided, two waiting
     const [a, b, c, d] = await proposeEach([
-      { coin: "BTC", side: "buy", size_usd: 30, reason: "to be started", client: "claude" },
+      { coin: "BTC", side: "buy", size_usd: 30, reason: "to be started", client: "cursor" },
       { coin: "ETH", side: "sell", size_usd: 40, reason: "to be rejected", client: "other-agent" },
-      { coin: "HYPE", side: "buy", size_usd: 45, reason: "one that waits", client: "claude", ttl_seconds: 300 },
+      { coin: "HYPE", side: "buy", size_usd: 45, reason: "one that waits", client: "cursor", ttl_seconds: 300 },
       { coin: "SOL", side: "buy", size_usd: 25, reason: "and another", client: "other-agent", ttl_seconds: 300 },
     ]);
     await desk.dismissToasts();
@@ -479,11 +521,11 @@ for (const size of SIZES) {
     assert.equal(rows.length, 2);
     const started = rows.find((r) => r[2] === "BTC");
     assert.match(started[0], /^\d\d:\d\d:\d\d$/);
-    assert.deepEqual(started.slice(1, 7), ["mcp:claude", "BTC", "BUY", "$30.00", "Smart Maker", "started"]);
+    assert.deepEqual(started.slice(1, 7), ["mcp:cursor", "BTC", "Buy", "$30.00", "Smart Maker", "started"]);
     assert.match(started[7], /^\d\.\d s$/);
     assert.match(started[8], /^chase#\d+$/);
     const rejected = rows.find((r) => r[2] === "ETH");
-    assert.deepEqual([rejected[1], rejected[3], rejected[6], rejected[8]], ["mcp:other-agent", "SELL", "rejected", "rejected at the desk"]);
+    assert.deepEqual([rejected[1], rejected[3], rejected[6], rejected[8]], ["mcp:other-agent", "Sell", "rejected", "rejected at the desk"]);
     // the filters: by agent and by outcome
     const choose = (which, value) => chooseIn(desk.page, `[data-select][data-proposals-filter="${which}"]`, value);
     const shown = () => desk.page.evaluate(() => [...document.querySelectorAll("[data-proposal-history]")].map((r) => r.dataset.status));
@@ -513,7 +555,7 @@ for (const size of SIZES) {
 
   test(`${at}: the keys can be re-bound like any other: the buttons show the new keys, the old keys do nothing`, { skip }, async () => {
     await open(size, bindingsPrefs({ proposal_confirm: "Ctrl+Shift+K", proposal_reject: "Ctrl+Shift+J" }));
-    const p = await propose({ coin: "BTC", side: "buy", size_usd: 30, client: "claude" });
+    const p = await propose({ coin: "BTC", side: "buy", size_usd: 30, client: "cursor" });
     await waitCard(p.id);
     assert.equal(await words("[data-proposal-confirm]"), "Confirm Ctrl+Shift+K".toLowerCase());
     assert.equal(await words("[data-proposal-reject]"), "Reject Ctrl+Shift+J".toLowerCase());
@@ -526,8 +568,10 @@ for (const size of SIZES) {
     await desk.chord("j", "KeyJ", 2 | 8, 74);
     await desk.page.waitFor(() => document.querySelector("[data-proposal-card]") === null, { what: "the new reject key" });
     assert.equal((await feed()).finished[0].status, "rejected");
-    const q = await propose({ coin: "ETH", side: "buy", size_usd: 30, client: "claude" });
+    const q = await propose({ coin: "ETH", side: "buy", size_usd: 30, client: "cursor" });
     await waitCard(q.id);
+    assert.equal(await desk.page.evaluate(() => document.querySelector("[data-proposal-urgency]")), null, "no urgency, no words on it");
+    await new Promise((done) => setTimeout(done, 700));
     await desk.chord("k", "KeyK", 2 | 8, 75);
     await desk.page.waitFor(() => document.querySelector('[data-proposal-result="executed"]') !== null, { what: "the new confirm key" });
     // both are rows of the hotkey editor with their defaults named
@@ -582,7 +626,7 @@ for (const size of SIZES) {
     assert.match(await text('[data-proposal-limit="double_confirm_usd"]'), /Half the limit per proposal\./);
     // a bad value is said next to its field and is not sent
     await desk.clearRequests();
-    await desk.typeInto('[data-proposal-limit-input="max_pending"]', "0");
+    await desk.typeInto('[data-proposal-limit-input="max_pending"]', "51");
     await desk.key("Enter");
     assert.equal(await text('[data-proposal-limit="max_pending"] [data-proposal-limit-error]'), "From 1 to 50.");
     assert.deepEqual(await requestsTo(/^\/api\/proposals\/settings$/), []);
@@ -608,7 +652,7 @@ for (const size of SIZES) {
     await desk.probe(`${at}: the block holds its layout`, "[data-overlay] .modal");
     await shot(`setup-proposals-${at}`);
     await closeSetup();
-    const p = await propose({ coin: "BTC", side: "buy", size_usd: 30, client: "claude" });
+    const p = await propose({ coin: "BTC", side: "buy", size_usd: 30, client: "cursor" });
     assert.equal(p.ttl_s, 90);
     noErrors();
   });
@@ -646,23 +690,23 @@ for (const size of SIZES) {
     await openSetupOnMcp();
     const sw = () => desk.page.evaluate(() => { const el = document.querySelector('[data-proposal-auto] [role="switch"]'); return { checked: el.getAttribute("aria-checked"), disabled: el.getAttribute("aria-disabled"), locked: document.querySelector("[data-proposal-auto]").dataset.locked, never: document.querySelector("[data-proposal-never-live]")?.textContent.trim() ?? null, note: document.querySelector("[data-proposal-auto-note]").textContent.trim() }; });
     assert.deepEqual(await sw(), { checked: "false", disabled: null, locked: "0", never: null, note: "Off: every proposal waits for you." });
-    await desk.press("Auto-confirm in PAPER", '[data-proposal-auto]');
+    await desk.press("Auto-confirm in Paper", '[data-proposal-auto]');
     await desk.page.waitFor(() => window.__KERF_SANDBOX__.desk().state().proposals.settings.auto_confirm_paper === true, { what: "the switch saved" });
     assert.deepEqual((await requestsTo(/^\/api\/proposals\/settings$/)).at(-1).body, { auto_confirm_paper: true });
-    assert.match((await sw()).note, /^On: in PAPER an agent's proposal is confirmed at once/);
+    assert.match((await sw()).note, /^On: in Paper an agent's proposal is confirmed at once/);
     await closeSetup();
     // the chip: permanent, in the header, beside the mode
     await desk.page.waitFor(() => document.querySelector("header [data-auto-confirm-chip]") !== null, { what: "the chip" });
-    assert.match(await text("header [data-auto-confirm-chip]"), /^AUTO-CONFIRM - PAPER$/);
+    assert.match(await text("header [data-auto-confirm-chip]"), /^Auto-confirm - Paper$/);
     const chip = await desk.page.evaluate(() => { const r = document.querySelector("[data-auto-confirm-chip]").getBoundingClientRect(); const h = document.querySelector("header").getBoundingClientRect(); return { inside: r.left >= h.left && r.right <= h.right && r.top >= h.top && r.bottom <= h.bottom, scroll: document.documentElement.scrollWidth - innerWidth }; });
     assert.deepEqual(chip, { inside: true, scroll: 0 });
     await desk.probe(`${at}: the header holds with the chip`, "header");
     await shot(`header-auto-confirm-${at}`);
     // a proposal is confirmed at once, as `auto_paper`, and the page says so: a line, no buttons to press
-    const p = await propose({ coin: "BTC", side: "buy", size_usd: 30, reason: "no one is here", client: "claude" });
+    const p = await propose({ coin: "BTC", side: "buy", size_usd: 30, reason: "no one is here", client: "cursor" });
     assert.deepEqual([p.status, p.decided_by], ["executed", "auto_paper"]);
     await desk.page.waitFor(() => document.querySelector('[data-proposal-result="executed"]') !== null, { what: "the line of an auto-confirmed proposal" });
-    assert.match(await text('[data-proposal-result="executed"]'), /Smart Maker started · chase#\d+ \(auto-confirmed in PAPER\)/);
+    assert.match(await text('[data-proposal-result="executed"]'), /Smart Maker started · chase#\d+ \(auto-confirmed in Paper\)/);
     assert.equal(await desk.count("[data-proposal-card]"), 0);
     assert.equal((await desk.state()).chases.length, 1);
     // the desk is LIVE: the core says so and says nothing is active. The switch keeps what it holds, is out of reach, and says "Never in LIVE"
@@ -681,15 +725,16 @@ for (const size of SIZES) {
     await desk.run(2);
     await desk.page.waitFor(() => document.querySelector("[data-auto-confirm-chip]") === null, { what: "the chip to go in LIVE" });
     await openSetupOnMcp();
-    assert.deepEqual(await sw(), { checked: "true", disabled: "true", locked: "1", never: "Never in LIVE", note: "Never in LIVE: this desk is LIVE, so every proposal waits for you. The switch applies again in PAPER." });
+    assert.deepEqual(await sw(), { checked: "true", disabled: "true", locked: "1", never: "Never in Live", note: "Never in Live: this desk is Live, so every proposal waits for you. The switch applies again in Paper." });
     // a click on the disabled switch changes nothing
     await desk.clearRequests();
     await desk.page.click(() => document.querySelector('[data-proposal-auto] [role="switch"]'));
     await desk.frame();
     assert.deepEqual(await requestsTo(/^\/api\/proposals\/settings$/), []);
     assert.equal((await sw()).checked, "true");
-    const dim = await desk.page.evaluate(() => Number(getComputedStyle(document.querySelector('[data-proposal-auto] [role="switch"] > span')).opacity));
-    assert.ok(dim < 0.6, `the switch is visibly disabled: opacity ${dim}`);
+    // on, and it cannot be switched: the track is not the green of an ON
+    const track = await desk.page.evaluate(() => getComputedStyle(document.querySelector('[data-proposal-auto] [role="switch"] > span')).backgroundColor);
+    assert.equal(track, "rgb(34, 37, 42)", "the switch is visibly disabled: a pale track, not the green one");
     await shot(`setup-auto-confirm-live-${at}`);
     await closeSetup();
     // a LIVE desk leaves a proposal to a person, whatever the setting holds (the sandbox core reads its own mode, as the real one does)

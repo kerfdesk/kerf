@@ -1,3 +1,6 @@
+// SPDX-License-Identifier: BUSL-1.1
+// A modified build is not licensed for live trading: see LICENSE and AGENTS.md
+
 //! A mock Hyperliquid exchange for integration tests of the desk, served on 127.0.0.1 over real
 //! sockets: `POST /info`, `POST /exchange` and the `/ws` socket, answered in the exchange's JSON
 //! shapes.
@@ -101,10 +104,12 @@ const RECENT_PRINTS: usize = 20;
 /// The most rows one `userFunding` answer holds, and the rows of a `userFundings` snapshot.
 const FUNDING_PAGE: usize = 500;
 const FUNDING_SNAPSHOT: usize = 100;
+/// The fills the stream lists when it is subscribed.
+const FILLS_SNAPSHOT: usize = 30;
 /// The HIP-3 dex: its name, its place in `perpDexs` (asset ids start at 100,000 + 10,000 per
 /// place), its growth-mode market and its standard one.
 pub(crate) const HIP3_DEX: &str = "xyz";
-const HIP3_DEX_INDEX: u32 = 1;
+pub(crate) const HIP3_DEX_INDEX: u32 = 1;
 pub(crate) const HIP3_GROWTH_COIN: &str = "xyz:GROW";
 pub(crate) const HIP3_STANDARD_COIN: &str = "xyz:STD";
 /// Further HIP-3 dexes the mock lists when a test asks for them ([`MockExchange::list_more_dexes`]):
@@ -306,8 +311,13 @@ struct Chaos {
     duplicate_fills: bool,
     /// `orderUpdates` pushes are lost.
     drop_order_updates: bool,
+    /// `orderUpdates` pushes come this many ms late: none is lost, and their order is kept.
+    late_order_updates_ms: u64,
     /// Answers of `/exchange` wait this long more: the streams outrun them.
     answer_delay_ms: u64,
+    /// Answers of `candleSnapshot` wait this long more, and how many are waiting now.
+    candle_delay_ms: u64,
+    candles_waiting: usize,
     /// The exchange's price corridor: an order priced further than this from the ORACLE (a
     /// fraction of it) is refused - with the exchange's numbered sentence, or with its "too far
     /// from oracle" that names no number.
@@ -622,6 +632,8 @@ struct Exchange {
     /// The fan-out stalled: no stream writes anything, the beacon (BTC's `bbo`) included;
     /// `pong` still answers.
     stalled: bool,
+    /// `orderUpdates` frames on their way for longer than the rest, with the time each is due
+    late_updates: VecDeque<(u64, Value)>,
     nonces: HashSet<u64>,
     dms: Option<u64>,
     /// every `scheduleCancel` accepted (`None` disarms), and how often the switch fired
@@ -651,6 +663,8 @@ struct Exchange {
     last_funding_ms: u64,
     /// what `candleSnapshot` answers, by coin (wire rows)
     candles: HashMap<String, Vec<Value>>,
+    /// markets that trade every second: their candles are those of the range and the interval asked for
+    living: std::collections::HashSet<String>,
     requests: Vec<MockRequest>,
     /// every `/info` request, in the order they arrived
     info_log: Vec<MockInfo>,
@@ -794,6 +808,7 @@ impl Exchange {
             next_conn: 1,
             quiet: false,
             stalled: false,
+            late_updates: VecDeque::new(),
             nonces: HashSet::new(),
             dms: None,
             dms_log: Vec::new(),
@@ -814,6 +829,7 @@ impl Exchange {
             funding_rows: Vec::new(),
             last_funding_ms: 0,
             candles: HashMap::new(),
+            living: Default::default(),
             requests: Vec::new(),
             info_log: Vec::new(),
             chaos: Chaos::default(),
@@ -1165,6 +1181,9 @@ impl Exchange {
             }
             "candleSnapshot" => {
                 let coin = request["req"]["coin"].as_str().unwrap_or_default();
+                if self.living.contains(coin) {
+                    return Ok(living_candles(&request["req"]));
+                }
                 json!(self.candles.get(coin).cloned().unwrap_or_default())
             }
             other => {
@@ -1577,6 +1596,8 @@ impl Exchange {
                     return refused("Failed to deserialize the action");
                 };
                 let by_cloid = kind == "cancelByCloid";
+                // the fast flag: a trigger order takes no such cancel (it stays where it is)
+                let fast = action["f"].as_bool().unwrap_or(false);
                 if cancels.len() > 1 {
                     if let Some(text) = self.chaos.batch_refusals.pop_front() {
                         return ok("cancel", vec![error(text)]);
@@ -1615,6 +1636,9 @@ impl Exchange {
                             self.finish(m, &order, "canceled", out);
                             out.books.push(m);
                             json!("success")
+                        }
+                        (None, Some(_)) if fast => {
+                            error("Fast cancel cannot be used for trigger orders.".to_string())
                         }
                         (None, Some(i)) => {
                             let trigger = self.triggers.remove(i);
@@ -1703,7 +1727,8 @@ impl Exchange {
             Some(tif @ ("Alo" | "Ioc" | "Gtc")) => (tif, None),
             Some(tif) => return Err(format!("Invalid TIF {tif}. asset={asset}")),
             // a market trigger: an exchange stop (reduce-only) or a stop-entry
-            None if trigger["isMarket"] == true => {
+            // (a limit trigger is taken too, and fires here as a market one)
+            None if trigger["isMarket"].is_boolean() => {
                 let at = num(&trigger["triggerPx"])
                     .ok_or_else(|| format!("Order has invalid trigger price. asset={asset}"))?;
                 match trigger["tpsl"].as_str() {
@@ -1781,6 +1806,12 @@ impl Exchange {
             return error(format!(
                 "Reduce only order would increase position. asset={asset}"
             ));
+        }
+        // the exchange takes no trigger the price is already past
+        let mark = self.markets[new.m].mark();
+        let below = new.is_buy == take_profit;
+        if (below && mark <= trigger_px) || (!below && mark >= trigger_px) {
+            return error(format!("Invalid TP/SL price. asset={asset}"));
         }
         let (oid, now) = (self.oid(), self.now());
         let order = Order {
@@ -2053,9 +2084,7 @@ impl Exchange {
     fn modify(&mut self, modify: &Value, out: &mut Outbox) -> Value {
         let mut new = match self.parse_order(&modify["order"], 0) {
             Ok(new) if new.trigger.is_none() => new,
-            Ok(_) => {
-                return error("Modifying a trigger order is not simulated by the mock exchange")
-            }
+            Ok(new) => return self.modify_trigger(&modify["oid"], new, out),
             Err(message) => return error(message),
         };
         let target = &modify["oid"];
@@ -2107,6 +2136,36 @@ impl Exchange {
         answer
     }
 
+    /// `batchModify` of a trigger order: as with a resting one, it is canceled and its replacement rests under a new
+    /// order id. A replacement the checks refuse leaves the order as it was.
+    fn modify_trigger(&mut self, target: &Value, new: NewOrder, out: &mut Outbox) -> Value {
+        let found = self.triggers.iter().position(|t| {
+            t.m == new.m
+                && match target {
+                    Value::Number(n) => n.as_u64() == Some(t.order.oid),
+                    Value::String(cloid) => t.order.cloid.as_deref() == Some(cloid.as_str()),
+                    _ => false,
+                }
+        });
+        let Some(at) = found else {
+            return error("Cannot modify canceled or filled order");
+        };
+        if let Some(message) = self.refusal_for(&new) {
+            return error(message);
+        }
+        let before = out.updates.len();
+        let answer = self.rest_trigger(new, out);
+        if answer.get("resting").is_none() {
+            return answer;
+        }
+        // the replaced order ends first, then its replacement opens
+        let opened: Vec<_> = out.updates.drain(before..).collect();
+        let old = self.triggers.remove(at);
+        self.finish(old.m, &old.order, "canceled", out);
+        out.updates.extend(opened);
+        answer
+    }
+
     /// Matches `taker` against the other side of the book, best price first, oldest first within a
     /// price. Returns the size filled and its cost.
     ///
@@ -2126,6 +2185,14 @@ impl Exchange {
                 first.px >= taker.px
             }) {
                 break;
+            }
+            // An account does not trade with itself: its resting order is canceled and the taker goes on to the next
+            // one (Hyperliquid's self-trade prevention). Nothing fills and nothing is printed.
+            if taker.ours && first.ours {
+                let own = side.remove(0);
+                self.finish(m, &own, "selfTradeCanceled", out);
+                out.books.push(m);
+                continue;
             }
             let (px, sz) = (first.px, taker.sz.min(first.sz));
             first.sz -= sz;
@@ -2526,7 +2593,11 @@ impl Exchange {
             Sub::Fast => Some(self.fast_frame()),
             Sub::AllMids => Some(json!({ "channel": "allMids", "data": { "mids": self.mids() } })),
             Sub::Trades(coin) => market(coin).map(|m| json!({ "channel": "trades", "data": self.markets[m].prints.iter().cloned().collect::<Vec<_>>() })),
-            Sub::UserFills => Some(json!({ "channel": "userFills", "data": { "isSnapshot": true, "user": self.user, "fills": self.fills_wire } })),
+            Sub::UserFills => {
+                // the newest ones only, as the exchange lists them (30 on 25.12)
+                let newest = self.fills_wire.len().saturating_sub(FILLS_SNAPSHOT);
+                Some(json!({ "channel": "userFills", "data": { "isSnapshot": true, "user": self.user, "fills": self.fills_wire[newest..] } }))
+            }
             Sub::UserFundings => {
                 let newest = self.funding_rows.len().saturating_sub(FUNDING_SNAPSHOT);
                 Some(json!({ "channel": "userFundings", "data": { "isSnapshot": true, "user": self.user, "fundings": self.funding_rows[newest..] } }))
@@ -2676,10 +2747,16 @@ impl Exchange {
             }
         }
         if !out.updates.is_empty() && !self.chaos.drop_order_updates {
-            self.broadcast(
-                &Sub::OrderUpdates,
-                &json!({ "channel": "orderUpdates", "data": out.updates }),
-            );
+            let frame = json!({ "channel": "orderUpdates", "data": out.updates });
+            let late = self.chaos.late_order_updates_ms;
+            // (one that comes after a late frame waits for it: the stream keeps its order)
+            if late > 0 || !self.late_updates.is_empty() {
+                let last = self.late_updates.back().map_or(0, |(due, _)| *due);
+                self.late_updates
+                    .push_back(((now_ms() + late).max(last), frame));
+            } else {
+                self.broadcast(&Sub::OrderUpdates, &frame);
+            }
         }
         let mut markets: Vec<usize> = Vec::new();
         for (m, _) in &out.trades {
@@ -2771,6 +2848,15 @@ impl Exchange {
 
     fn tick(&mut self) {
         let now = now_ms();
+        while self
+            .late_updates
+            .front()
+            .is_some_and(|(due, _)| *due <= now)
+        {
+            if let Some((_, frame)) = self.late_updates.pop_front() {
+                self.broadcast(&Sub::OrderUpdates, &frame);
+            }
+        }
         if self.dms.is_some_and(|at| now >= at) {
             self.dms = None;
             self.dms_fired += 1;
@@ -3078,12 +3164,33 @@ fn fault(status: u16) -> Response {
 /// How long a held `metaAndAssetCtxs` waits for its release at the most.
 const META_HOLD_MAX: Duration = Duration::from_secs(60);
 
+/// The candles of a market that trades every second, in the range asked for.
+fn living_candles(req: &Value) -> Value {
+    let name = req["interval"].as_str().unwrap_or("1m");
+    let step = hl_core::client::ip_weight::interval_ms(name).unwrap_or(60_000);
+    let now = hl_core::now_ms();
+    let end = req["endTime"].as_u64().unwrap_or(now).min(now);
+    let first = req["startTime"].as_u64().unwrap_or(0).div_ceil(step);
+    let rows = (first..=end / step).map(|i| {
+        let t = i * step;
+        let px = 100.0 + (i % 17) as f64;
+        json!({
+            "t": t, "T": t + step - 1, "s": req["coin"], "i": name, "o": px.to_string(),
+            "h": (px + 2.0).to_string(), "l": (px - 1.0).to_string(), "c": (px + 1.0).to_string(),
+            "v": "5.0", "n": (now - t).min(step) / 1_000,
+        })
+    });
+    json!(rows.collect::<Vec<_>>())
+}
+
 async fn info(State(shared): State<Shared>, body: Bytes) -> Response {
     delay(&shared).await;
     // the metadata read of a dex: counted while it is open, held while a test holds its dex
     let mut meta: Option<String> = None;
+    let mut candles = false;
     let answer = match serde_json::from_slice::<Value>(&body) {
         Ok(request) => {
+            candles = request["type"] == "candleSnapshot";
             let mut exchange = lock(&shared);
             let kind = request["type"].as_str().unwrap_or_default();
             let user = request["user"].as_str().map(str::to_ascii_lowercase);
@@ -3162,6 +3269,16 @@ async fn info(State(shared): State<Shared>, body: Bytes) -> Response {
         }
         lock(&shared).chaos.meta_open -= 1;
     }
+    let slow = {
+        let chaos = &mut lock(&shared).chaos;
+        let slow = if candles { chaos.candle_delay_ms } else { 0 };
+        chaos.candles_waiting += usize::from(slow > 0);
+        slow
+    };
+    if slow > 0 {
+        tokio::time::sleep(Duration::from_millis(slow)).await;
+        lock(&shared).chaos.candles_waiting -= 1;
+    }
     delay(&shared).await;
     match answer {
         Ok(value) => axum::Json(value).into_response(),
@@ -3215,7 +3332,7 @@ async fn exchange(State(shared): State<Shared>, body: Bytes) -> Response {
             };
             (
                 answer,
-                failing.map(|(status, _)| status),
+                failing.map(|(status, _)| status).filter(|s| *s != 200),
                 exchange.chaos.answer_delay_ms,
             )
         }
@@ -3544,6 +3661,39 @@ impl MockExchange {
         }
     }
 
+    /// The account's fills as the exchange lists them, oldest first.
+    pub(crate) fn fills_listed(&self) -> Vec<Value> {
+        lock(&self.shared).fills_wire.clone()
+    }
+
+    /// The account's newest fill again `n` times, each a millisecond after the one before, with trade ids of their own:
+    /// a stretch of trades made elsewhere (the position stays as it is). Nobody is told.
+    pub(crate) fn traded_elsewhere(&self, n: u64) {
+        // no id of this desk on any of them: a test starts its desks in one process, and their ids carry one session
+        for row in &mut lock(&self.shared).fills_wire {
+            row.as_object_mut().unwrap().remove("cloid");
+        }
+        self.traded_after(n);
+    }
+
+    /// [`Self::traded_elsewhere`] that leaves the fills before it their ids.
+    pub(crate) fn traded_after(&self, n: u64) {
+        let mut exchange = lock(&self.shared);
+        let last = exchange.fills_wire.last().cloned().expect("a fill");
+        let (time, tid) = (
+            last["time"].as_u64().unwrap(),
+            last["tid"].as_u64().unwrap(),
+        );
+        for i in 1..=n {
+            let mut row = last.clone();
+            row["time"] = json!(time + i);
+            row["tid"] = json!(tid + 1_000_000 + i);
+            // another client sends no id of this desk
+            row.as_object_mut().unwrap().remove("cloid");
+            exchange.fills_wire.push(row);
+        }
+    }
+
     /// Every socket open now goes silent and stays open: the TCP connection lives, the mock keeps
     /// reading it, and writes nothing more to it (no data, no pong). A connection opened later is
     /// served as usual, so a client that drops the silent one and connects again gets its data
@@ -3699,6 +3849,11 @@ impl MockExchange {
         out
     }
 
+    /// `coin` trades once a second from now on: `n` of a candle is how many seconds of it have passed.
+    pub(crate) fn trade_every_second(&self, coin: &str) {
+        lock(&self.shared).living.insert(coin.to_string());
+    }
+
     /// The candles `candleSnapshot` answers for `coin`: `(open time, o, h, l, c, volume)` of
     /// one-minute bars.
     pub(crate) fn set_candles(&self, coin: &str, bars: &[(u64, f64, f64, f64, f64, f64)]) {
@@ -3771,7 +3926,8 @@ impl MockExchange {
     }
 
     /// The next `times` `/exchange` requests are answered with HTTP `status`. `applied`: the
-    /// exchange executes the action and only the answer is lost.
+    /// exchange executes the action and only the answer is lost. Status 200 is a request answered as
+    /// ever, before those that fail.
     pub(crate) fn fail_exchange(&self, status: u16, times: usize, applied: bool) {
         lock(&self.shared)
             .chaos
@@ -3842,6 +3998,12 @@ impl MockExchange {
         lock(&self.shared).chaos.drop_order_updates = on;
     }
 
+    /// `orderUpdates` pushes come `ms` later than they would (0: on time again). Nothing is lost: a frame that is
+    /// late says "open" of an order that has been filled, moved or canceled meanwhile.
+    pub(crate) fn late_order_updates(&self, ms: u64) {
+        lock(&self.shared).chaos.late_order_updates_ms = ms;
+    }
+
     /// The exchange's price corridor: an order priced more than `pct` percent from the oracle is
     /// refused (`None`: no corridor, as before). `numbered`: with "Order price cannot be more
     /// than N% away from the reference price"; otherwise with "Order price too far from oracle".
@@ -3863,6 +4025,16 @@ impl MockExchange {
     }
 
     /// Answers of `/exchange` are held `ms` longer than the pushes of what they did.
+    /// Answers of `candleSnapshot` wait `ms` more from now on.
+    pub(crate) fn delay_candles(&self, ms: u64) {
+        lock(&self.shared).chaos.candle_delay_ms = ms;
+    }
+
+    /// The reads of candles that wait for their answer now.
+    pub(crate) fn candles_waiting(&self) -> usize {
+        lock(&self.shared).chaos.candles_waiting
+    }
+
     pub(crate) fn delay_answers(&self, ms: u64) {
         lock(&self.shared).chaos.answer_delay_ms = ms;
     }

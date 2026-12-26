@@ -1,3 +1,6 @@
+// SPDX-License-Identifier: BUSL-1.1
+// A modified build is not licensed for live trading: see LICENSE and AGENTS.md
+
 // Desktop (Windows) notifications: one choice of three, kept by the desk in kerf.toml and said in `hello.window`. The notifications are
 // raised by the desk's own window (kerf.exe) under the name KERF with its logo; this page never raises one itself (`new Notification` is
 // called nowhere in the UI), so a desk shown in a browser tab sends none, whatever the choice.

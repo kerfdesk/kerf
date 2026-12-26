@@ -1,5 +1,5 @@
 // v1.2.3, the control scale (design review DR-23 and systemic point 1): what the page is asked and what the answer means. The desk has three heights of control
-// (src/index.css: --ctl-h 32, --ctl-h-sm 24, --ctl-h-row 20 for a named dense table) and every `.btn`, `.seg-group`, `.field`, `.chip-act` and `.ws-btn` takes one of them from
+// (src/index.css: --ctl-h 28, --ctl-h-sm 24, --ctl-h-row 20 for a named dense table) and every `.btn`, `.seg-group`, `.field`, `.chip-act` and `.ws-btn` takes one of them from
 // its size class. The check measures the real page: a control of that family drawn under 24 px high outside the allow-list, and a row of controls side by side that are
 // not one height. `controlsInPage` runs in the page (it is sent as source and needs nothing of this file); `judge` is plain code over what it found, so the rules
 // are tested on their own (tests/v123-control-scale-logic.test.mjs) and the browser test (tests/v123-control-scale.test.mjs) only has to look.

@@ -1,3 +1,6 @@
+// SPDX-License-Identifier: BUSL-1.1
+// A modified build is not licensed for live trading: see LICENSE and AGENTS.md
+
 // The sub-accounts of the connected master wallet, as a short list with one click to put one into the Multi-Account Desk: name, short
 // address, equity, and "Add to Multi-Account Desk" (a follower that is switched off, a fixed 1x, no cap; arming it still needs its own
 // verified agent). It is asked once when the wallet is connected or the panel opens, never in a loop, and it is not there at all when

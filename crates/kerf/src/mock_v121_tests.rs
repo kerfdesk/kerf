@@ -1,3 +1,6 @@
+// SPDX-License-Identifier: BUSL-1.1
+// A modified build is not licensed for live trading: see LICENSE and AGENTS.md
+
 //! v1.2.1 tests: the desk in LIVE mode against the mock exchange.
 //!
 //! * FLATTEN ALL and a HIP-3 dex it cannot read. The account holds a position on a second dex

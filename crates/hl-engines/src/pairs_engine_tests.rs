@@ -1,3 +1,6 @@
+// SPDX-License-Identifier: BUSL-1.1
+// A modified build is not licensed for live trading: see LICENSE and AGENTS.md
+
 use super::*;
 use serde_json::json;
 use std::str::FromStr;
@@ -980,13 +983,14 @@ fn lost_hedge_answer_settled_from_fills() {
             "no second hedge while the first is unconfirmed"
         );
     }
-    // its fill arrives on the stream; the host confirms the stream is current past the send
-    p.on_fill(&fill_b(5, "1999.5", "0.5", false, hedge.cloid), 12_100);
-    assert!(
-        p.set_fills_watermark(1_500, 12_200).is_empty(),
-        "not yet: the stream is not past the send"
-    );
-    assert!(p.set_fills_watermark(3_100, 12_300).is_empty());
+    // the stream says it is current: that is no word on this order, its fill may be late
+    assert!(p.set_fills_watermark(12_000, 12_050).is_empty());
+    assert_eq!(p.unknown_orders(), [hedge.cloid]);
+    // its fill covers it
+    assert!(p
+        .on_fill(&fill_b(5, "1999.5", "0.5", false, hedge.cloid), 12_100)
+        .is_empty());
+    assert!(p.unknown_orders().is_empty() && p.on_tick(12_200).is_empty());
     let snap = p.snapshot();
     assert_eq!(
         snap.leg_b.position, "-0.5",
@@ -1006,11 +1010,63 @@ fn unfilled_lost_hedge_is_resent() {
         Timing::default(),
         2_100,
     );
-    // the stream is live past the send and shows no fill for it, so it never executed
-    let again = one(p.set_fills_watermark(3_200, 3_300));
+    // the stream is live past the send and shows no fill for it: that says nothing of the order
+    assert!(p.set_fills_watermark(30_000, 30_000).is_empty() && p.on_tick(30_100).is_empty());
+    // the exchange says it was never placed: only now is the hedge sent again
+    let again = one(p.on_order_final(&hedge.cloid, d("0"), 30_200));
     assert_eq!((again.coin.as_str(), again.sz), ("ETH", d("0.5")));
     assert_ne!(again.cloid, hedge.cloid);
     assert_eq!(p.snapshot().leg_b.position, "0");
+}
+
+/// The hedge filled, its answer was lost and its fill is late as well. The exchange's word counts it at once, at the
+/// market's price; the fill then gives its own price and is not counted twice. A fill beyond the word is a part of the
+/// leg like any other: the pair shows what the account holds.
+#[test]
+fn a_late_fill_of_a_settled_hedge_is_in_the_leg_once() {
+    let lose = |p: &mut PairsEngine| {
+        let cloid = opened(p);
+        let hedge = one(p.on_fill(&fill_a(p, 1, "141.64", "7.059", cloid), 2_000));
+        let lost = ExecResult::transport("timeout");
+        assert!(p
+            .on_exec_result(hedge.req_id, lost, Timing::default(), 2_100)
+            .is_empty());
+        hedge
+    };
+    let mut p = pair(true);
+    let hedge = lose(&mut p);
+    assert!(p.on_order_final(&hedge.cloid, d("0.5"), 3_000).is_empty());
+    assert_eq!(p.snapshot().leg_b.position, "-0.5");
+    let before = p.b.cash;
+    let late = fill_b(5, "1990", "0.5", false, hedge.cloid);
+    assert!(p.on_fill(&late, 9_000).is_empty());
+    assert_eq!(p.snapshot().leg_b.position, "-0.5", "one hedge");
+    assert!(
+        (p.b.cash - 0.5 * 1990.0).abs() < 1e-6,
+        "{before} -> {}",
+        p.b.cash
+    );
+    assert!((p.b.entry_px().unwrap() - 1990.0).abs() < 1e-6);
+
+    // "never placed" was said too early: it is sent again, and the late fill of the first one is added
+    let mut p = pair(true);
+    let hedge = lose(&mut p);
+    let again = one(p.on_order_final(&hedge.cloid, d("0"), 3_000));
+    let filled = ExecResult::Filled {
+        oid: 9,
+        total_sz: d("0.5"),
+        avg_px: d("1999.5"),
+    };
+    assert!(p
+        .on_exec_result(again.req_id, filled, Timing::default(), 3_100)
+        .is_empty());
+    assert!(p
+        .on_fill(&fill_b(6, "1999.5", "0.5", false, hedge.cloid), 9_000)
+        .is_empty());
+    assert_eq!(p.snapshot().leg_b.position, "-1", "what the account holds");
+    // the order stream's word on it after its fill adds nothing
+    assert!(p.on_order_final(&hedge.cloid, d("0.5"), 9_100).is_empty());
+    assert_eq!(p.snapshot().leg_b.position, "-1");
 }
 
 #[test]
@@ -1732,6 +1788,25 @@ fn dust_answer_after_position_grew() {
     );
     assert_eq!(p.state(), PairState::Closed);
     assert_eq!(p.snapshot().leg_a.position, "0");
+}
+
+/// (LEDGER 329) A rest below $10 beside a position that is not the pair's cannot be closed: the closed pair says what
+/// it left there, as no stop watches it any more.
+#[test]
+fn a_closed_pair_says_what_it_left_below_ten_dollars() {
+    let mut p = fully_open(true);
+    let cmds = p.close("manual", Some(CloseMode::Taker), 3_000);
+    let (close_a, close_b) = (placed(&cmds[0]), placed(&cmds[1]));
+    let done = filled("0.5", "2000.5");
+    p.on_exec_result(close_b.req_id, done, Timing::default(), 3_020);
+    let part = filled("7.009", "141.64");
+    let crumb = one(p.on_exec_result(close_a.req_id, part, Timing::default(), 3_030));
+    let below = ExecResult::rejected("Order must have minimum value of $10.");
+    p.on_exec_result(crumb.req_id, below, Timing::default(), 3_050);
+    let snap = p.snapshot();
+    assert_eq!(snap.state, PairState::Closed);
+    let left = "manual - 0.05 xyz:NVDA is left on the account with no stop: Hyperliquid refuses an order below $10";
+    assert_eq!(snap.reason, left);
 }
 
 /// A rate limit or a local refusal means the order never went out, so it must not use up one of
@@ -3448,4 +3523,719 @@ fn carry_constructor_refusals() {
         ),
         (Some("carry"), Some("spread"))
     );
+}
+
+/// `fully_open`, with the fills of both legs shown by the stream.
+fn open_and_seen(tp_sl: bool) -> PairsEngine {
+    let mut cfg = config(true);
+    if !tp_sl {
+        (cfg.tp_pct, cfg.sl_pct) = (None, None);
+    }
+    let mut p = PairsEngine::new(3, cfg, spec_a(), spec_b(), 141.65, 2_000.0, 0).unwrap();
+    let cloid = opened(&mut p);
+    let hedge = one(p.on_fill(&fill_a(&p, 1, "141.64", "7.059", cloid), 2_000));
+    p.on_exec_result(
+        hedge.req_id,
+        filled("0.5", "1999.5"),
+        Timing::default(),
+        2_030,
+    );
+    assert!(p
+        .on_fill(&fill_b(2, "1999.5", "0.5", false, hedge.cloid), 2_040)
+        .is_empty());
+    assert_eq!(p.state(), PairState::Open);
+    p
+}
+
+/// A trade that is not the pair's.
+fn foreign(coin: &str, px: &str, sz: &str, is_buy: bool) -> Fill {
+    Fill {
+        coin: coin.into(),
+        cloid: None,
+        ..fill_b(99, px, sz, is_buy, crate::make_cloid(3, 9, 9))
+    }
+}
+
+/// Both legs closed outside the pair: it is over at the prices of those trades, and it sends nothing any more.
+#[test]
+fn a_pair_whose_legs_were_closed_outside_is_over_with_their_result() {
+    let mut p = open_and_seen(true);
+    let went = p.closed_outside(
+        &foreign("xyz:NVDA", "142.64", "7.059", false),
+        d("0"),
+        3_000,
+    );
+    assert!(
+        matches!(went, Some(Outside::Reduced { first: true, .. })),
+        "{went:?}"
+    );
+    let went = p.closed_outside(&foreign("ETH", "2001.5", "0.5", true), d("0"), 3_100);
+    assert!(matches!(went, Some(Outside::Over(_))), "{went:?}");
+    let snap = p.snapshot();
+    assert_eq!(snap.state, PairState::Closed);
+    // +1.00 on 7.059 shares, -2.00 on 0.5 ETH, less the entry's own maker fee
+    let want = 7.059 - 1.0 - 7.059 * 141.64 * (0.00003 + BUILDER) - snap.leg_b.fees_usd;
+    assert!(
+        (snap.pnl_usd.unwrap() - want).abs() < 1e-6,
+        "{:?} {want}",
+        snap.pnl_usd
+    );
+    assert!(p.is_terminal() && !p.holds_position());
+    assert!(p.close("the person", None, 3_200).is_empty());
+    assert!(p.on_tick(4_000).is_empty());
+}
+
+/// The user stream stood still: the person closed the whole position by hand, the last part of the entry filled after that
+/// and the pair sold it. All of it is told once the pair is closed, and the person has bought again since: the pair stays
+/// closed and sells nothing.
+#[test]
+fn a_closed_pair_does_not_take_its_late_entry_for_a_position() {
+    let mut p = pair(true);
+    let entry = opened(&mut p);
+    let hedge = one(p.on_fill(&fill_a(&p, 1, "141.64", "3", entry), 2_000));
+    let answer = filled(&px::wire(hedge.sz), "1999.5");
+    p.on_exec_result(hedge.req_id, answer, Timing::default(), 2_020);
+    // the first close of leg A finds the part that came in late, the second one nothing
+    let mut answers = vec![filled("1", "141.5"), nothing_there()].into_iter();
+    let mut sold = None;
+    let mut now = 3_000;
+    let mut cmds = p.close("closed by user", Some(CloseMode::Taker), now);
+    for _ in 0..200 {
+        let mut next = Vec::new();
+        for order in cmds.iter().filter(|c| matches!(c, ExecCmd::Place { .. })) {
+            let order = placed(order);
+            let answer = if order.coin == "ETH" {
+                filled(&px::wire(order.sz), "2000.5")
+            } else {
+                sold.get_or_insert(order.cloid);
+                answers.next().expect("no close too many")
+            };
+            next.extend(p.on_exec_result(order.req_id, answer, Timing::default(), now));
+        }
+        now += 100;
+        next.extend(p.on_tick(now));
+        cmds = next;
+    }
+    assert_eq!(p.snapshot().state, PairState::Closed);
+    assert!(p.awaits_word("xyz:NVDA"));
+    let by_hand = foreign("xyz:NVDA", "141.5", "3", false);
+    assert_eq!(p.closed_outside(&by_hand, d("0"), now), None, "no word");
+    assert!(p
+        .on_fill(&fill_a(&p, 2, "141.6", "1", entry), now)
+        .is_empty());
+    let own = Fill {
+        is_buy: false,
+        cloid: sold,
+        ..fill_a(&p, 3, "141.5", "1", entry)
+    };
+    assert!(p.on_fill(&own, now).is_empty());
+    assert!(p.on_tick(now + 1_000).is_empty());
+    let snap = p.snapshot();
+    assert_eq!(
+        (snap.state, snap.leg_a.position.as_str()),
+        (PairState::Closed, "0")
+    );
+    assert!(!p.awaits_word("xyz:NVDA"));
+}
+
+/// A leg worth a little more than $10 is sold at a limit that is worth $10 too: Hyperliquid judges the minimum by the
+/// limit, and beside a position of the person's the sale is not a close of the whole.
+#[test]
+fn a_small_leg_is_sold_at_a_limit_worth_ten_dollars() {
+    let p = open_and_seen(true);
+    let bid = to_f64(p.a.bid.unwrap());
+    let sold = |usd: f64| {
+        let sz = px::round_sz(px::from_f64(usd / bid), p.a.spec.sz_decimals);
+        (sz, p.a.close_px(false, sz, 200.0).unwrap())
+    };
+    let wide = p.a.aggressive_px(false, 200.0).unwrap();
+    let (sz, limit) = sold(10.15);
+    assert!(sz * wide < d("10"), "the case itself");
+    assert!(sz * limit >= d("10") && limit <= p.a.bid.unwrap());
+    assert_eq!(sold(300.0).1, wide);
+    assert_eq!(sold(5.0).1, wide, "nothing to be done: it goes as before");
+}
+
+/// An order that fills in many trades is told aloud once, and every trade of it is counted.
+#[test]
+fn a_leg_closed_outside_in_parts_is_told_once() {
+    let mut p = open_and_seen(false);
+    let mut firsts = Vec::new();
+    for (oid, sz, after) in [(7, "0.2", "-0.3"), (7, "0.1", "-0.2"), (8, "0.2", "0")] {
+        let part = Fill {
+            oid,
+            ..foreign("ETH", "2000", sz, true)
+        };
+        match p.closed_outside(&part, d(after), 3_000) {
+            Some(Outside::Reduced { first, .. }) => firsts.push(first),
+            other => panic!("{other:?}"),
+        }
+        assert_eq!(p.snapshot().leg_b.position, after);
+    }
+    assert_eq!(firsts, [true, false, true]);
+}
+
+/// What a foreign trade must not do: count while the pair's own fills are still to be seen or its close is under way,
+/// for a trade on the leg's own side, for one that leaves the leg there, for one older than the leg.
+#[test]
+fn a_foreign_trade_that_proves_nothing_leaves_the_legs() {
+    let sold = foreign("ETH", "2000", "0.5", true);
+    // the hedge was answered, its fill has not come
+    let mut p = fully_open(true);
+    assert_eq!(p.closed_outside(&sold, d("0"), 3_000), None);
+    let mut p = open_and_seen(false);
+    assert_eq!(
+        p.closed_outside(&foreign("ETH", "2000", "0.5", false), d("0"), 3_000),
+        None
+    );
+    assert_eq!(p.closed_outside(&sold, d("-0.5"), 3_000), None);
+    assert_eq!(p.closed_outside(&sold, d("-0.9"), 3_000), None);
+    assert_eq!(
+        p.closed_outside(&foreign("BTC", "2000", "0.5", true), d("0"), 3_000),
+        None
+    );
+    p.b.last_fill_ms = 5_000;
+    let old = Fill {
+        time_ms: 4_999,
+        ..foreign("ETH", "2000", "0.5", true)
+    };
+    assert_eq!(p.closed_outside(&old, d("0"), 6_000), None);
+    assert_eq!(p.snapshot().leg_b.position, "-0.5");
+}
+
+/// The person closes a leg while the pair's own close of it is on its way: the leg is off at once, the answer that there
+/// is nothing to reduce takes nothing more, and the pair ends without another order on that market.
+#[test]
+fn a_leg_closed_by_hand_while_its_close_is_on_its_way_is_not_closed_again() {
+    let mut p = open_and_seen(false);
+    let cmds = p.close("closed by user", Some(CloseMode::Taker), 7_000);
+    let (close_a, close_b) = (placed(&cmds[0]), placed(&cmds[1]));
+    let sold = foreign("ETH", "2000", "0.5", true);
+    let told = p.closed_outside(&sold, d("0"), 7_010);
+    assert!(
+        matches!(told, Some(Outside::Reduced { first: true, .. })),
+        "{told:?}"
+    );
+    assert_eq!(p.snapshot().leg_b.position, "0");
+    let none = ExecResult::rejected("Reduce only order would increase position. asset=1");
+    assert!(p
+        .on_exec_result(close_b.req_id, none, Timing::default(), 7_020)
+        .is_empty());
+    assert!(p
+        .on_exec_result(
+            close_a.req_id,
+            filled("7.059", "141.6"),
+            Timing::default(),
+            7_030
+        )
+        .is_empty());
+    let snap = p.snapshot();
+    assert_eq!(
+        (snap.state, snap.reason.as_str()),
+        (PairState::Closed, "closed by user")
+    );
+}
+
+/// The person closes a leg while a passive close of it rests on the book: that order is canceled, and nothing more is
+/// sent on the market, where the person may open a position of their own by then.
+#[test]
+fn a_leg_closed_by_hand_takes_the_passive_close_of_it_off_the_book() {
+    let mut p = open_and_seen(false);
+    let cmds = p.close("closed by user", Some(CloseMode::Maker), 7_000);
+    let rest = placed(&cmds[0]);
+    assert_eq!(rest.coin, "xyz:NVDA");
+    p.on_exec_result(
+        rest.req_id,
+        ExecResult::Resting { oid: 900 },
+        Timing::default(),
+        7_010,
+    );
+    let sold = foreign("xyz:NVDA", "142", "7.059", false);
+    assert!(p.closed_outside(&sold, d("0"), 7_500).is_some());
+    let mut cmds = p.after_outside(7_500);
+    let mut canceled = false;
+    for t in 1..60u64 {
+        for cmd in std::mem::take(&mut cmds) {
+            let now = 7_500 + t * 200;
+            let answer = match &cmd {
+                ExecCmd::Cancel { .. } | ExecCmd::CancelByCloid { .. } => {
+                    canceled = true;
+                    ExecResult::Canceled
+                }
+                ExecCmd::Place { coin, sz, .. } => {
+                    assert_eq!(coin, "ETH", "nothing more on the market closed by hand");
+                    filled(&px::wire(*sz), "2000.5")
+                }
+                other => panic!("{other:?}"),
+            };
+            cmds.extend(p.on_exec_result(cmd.req_id(), answer, Timing::default(), now));
+        }
+        cmds.extend(p.on_tick(7_600 + t * 200));
+    }
+    assert!(canceled);
+    assert_eq!(p.state(), PairState::Closed, "{}", p.snapshot().reason);
+}
+
+/// The person closes what an entry still at work has bought: no more is bought, and what the hedge holds is all the
+/// pair goes on with and closes in the end.
+#[test]
+fn a_leg_closed_by_hand_while_the_pair_opens_stops_the_entry() {
+    let mut p = pair(true);
+    let cloid = opened(&mut p);
+    let hedge = one(p.on_fill(&fill_a(&p, 1, "141.64", "3", cloid), 2_000));
+    let sz = px::wire(hedge.sz);
+    p.on_exec_result(
+        hedge.req_id,
+        filled(&sz, "1999.5"),
+        Timing::default(),
+        2_020,
+    );
+    let sold = foreign("xyz:NVDA", "142", "3", false);
+    let told = p.closed_outside(&sold, d("0"), 2_500);
+    assert!(
+        matches!(&told, Some(Outside::Reduced { text, .. }) if text.contains("the entry is stopped")),
+        "{told:?}"
+    );
+    let cmds = p.after_outside(2_500);
+    assert!(
+        matches!(cmds.as_slice(), [ExecCmd::Cancel { oid: 501, .. }]),
+        "{cmds:?}"
+    );
+    let after = p.on_exec_result(
+        cmds[0].req_id(),
+        ExecResult::Canceled,
+        Timing::default(),
+        2_540,
+    );
+    assert!(after.is_empty(), "{after:?}");
+    for t in 0..40u64 {
+        assert!(p.on_tick(2_600 + t * 250).is_empty());
+    }
+    let snap = p.snapshot();
+    assert_eq!(snap.state, PairState::Open, "{}", snap.reason);
+    assert_eq!(
+        (snap.leg_a.position.as_str(), snap.leg_b.position.as_str()),
+        ("0", format!("-{sz}").as_str())
+    );
+    let close = one(p.close("closed by user", Some(CloseMode::Taker), 20_000));
+    assert_eq!((close.coin.as_str(), px::wire(close.sz)), ("ETH", sz));
+}
+
+/// The hedge has taken a part only when the person closes a little of a leg by hand: what they closed is not opened
+/// again, and what the pair had not hedged yet still is. (It was not: 9.9 of leg A stayed against 6 of leg B.)
+#[test]
+fn a_part_closed_by_hand_leaves_the_rest_of_the_hedge_to_be_bought() {
+    // leg A 7.059 against 0.3 of 0.5 ETH. A tenth of leg A closed: 0.45 is wanted. 0.1 ETH closed: 0.4 is.
+    for (coin, sz, after, due) in [
+        ("xyz:NVDA", "0.7059", "6.3531", "0.15"),
+        ("ETH", "0.1", "-0.2", "0.2"),
+    ] {
+        let mut p = pair(true);
+        let cloid = opened(&mut p);
+        let first = one(p.on_fill(&fill_a(&p, 1, "141.64", "7.059", cloid), 2_000));
+        assert_eq!(first.sz, d("0.5"));
+        let own = fill_b(2, "1999.5", "0.3", false, first.cloid);
+        assert!(p.on_fill(&own, 2_005).is_empty());
+        let px = if coin == "ETH" { "1999.5" } else { "141.65" };
+        let by_hand = foreign(coin, px, sz, coin == "ETH");
+        // heard before the answer of the hedge, whose rest goes at once when it comes
+        assert!(p.closed_outside(&by_hand, d(after), 2_010).is_some());
+        assert!(p.after_outside(2_010).is_empty());
+        let answer = filled("0.3", "1999.5");
+        let mut cmds = p.on_exec_result(first.req_id, answer, Timing::default(), 2_020);
+        for t in 1..20u64 {
+            if cmds.is_empty() {
+                cmds = p.on_tick(2_020 + t * 250);
+            }
+        }
+        let rest = one(cmds);
+        assert_eq!(
+            (rest.coin.as_str(), rest.is_buy, px::wire(rest.sz).as_str()),
+            ("ETH", false, due),
+            "{coin} closed by hand"
+        );
+        let answer = filled(due, "1999.5");
+        p.on_exec_result(rest.req_id, answer, Timing::default(), 9_000);
+        for t in 0..40u64 {
+            assert!(p.on_tick(9_100 + t * 250).is_empty(), "nothing more");
+        }
+        assert_eq!(p.state(), PairState::Open);
+    }
+}
+
+/// The spot of a carry sold by hand: what was sold out of the pair's part leaves the pair, and what it sells in the end
+/// is what is left. Tokens the person had besides are theirs: a sale of those takes nothing.
+#[test]
+fn the_spot_of_a_carry_sold_by_hand_is_not_sold_again() {
+    for (balance_after, sold, left) in [
+        ("20", "3", "16.513392"), // the person's own 23 less 3 still cover the pair's part
+        ("6.51", "10", "6.51"),
+        ("0", "16.51", "0"),
+    ] {
+        let mut p = carry_open();
+        let short = p.b.pos;
+        let sale = foreign("@107", "60.4", sold, false);
+        let told = p.closed_outside(&sale, d(balance_after), 9_000);
+        assert_eq!(told.is_some(), left != "16.513392", "{told:?}");
+        assert!(p.after_outside(9_000).is_empty());
+        assert_eq!((px::wire(p.a.pos).as_str(), p.b.pos), (left, short));
+        for t in 0..20u64 {
+            assert!(p.on_tick(9_100 + t * 250).is_empty(), "nothing is made up");
+        }
+        assert_eq!(p.state(), PairState::Open, "the short is still there");
+        // the person buys the token again before the pair is closed
+        let mut sold_by_pair = Decimal::ZERO;
+        let mut cmds = p.close("closed by user", Some(CloseMode::Taker), 20_000);
+        for t in 1..40u64 {
+            let now = 20_000 + t * 100;
+            let mut next = Vec::new();
+            for order in cmds.iter().map(placed) {
+                let sz = px::wire(order.sz);
+                let answer = filled(&sz, "60.5");
+                next.extend(p.on_exec_result(order.req_id, answer, Timing::default(), now));
+                if order.coin == "@107" {
+                    sold_by_pair += order.sz;
+                    let mut sold = spot_fill(100 + t, "60.5", &sz, false, order.cloid);
+                    sold.crossed = true;
+                    next.extend(p.on_fill(&sold, now + 10));
+                }
+            }
+            next.extend(p.on_tick(now + 50));
+            cmds = next;
+        }
+        assert_eq!(p.state(), PairState::Closed, "{}", p.snapshot().reason);
+        assert!(sold_by_pair <= d(left), "{sold_by_pair} of {left}");
+        assert!(d(left) - sold_by_pair < d("0.01"));
+        assert!(p.b.pos.is_zero());
+    }
+}
+
+/// All an entry still at work has bought is closed by hand before any hedge: the pair is over, and its entry is taken
+/// off the book.
+#[test]
+fn an_entry_whose_first_fill_was_closed_by_hand_is_over() {
+    let mut p = pair(true);
+    let cloid = opened(&mut p);
+    // a crumb: too small to hedge
+    assert!(p
+        .on_fill(&fill_a(&p, 1, "141.64", "0.03", cloid), 2_000)
+        .is_empty());
+    let told = p.closed_outside(&foreign("xyz:NVDA", "142", "0.03", false), d("0"), 2_500);
+    assert!(matches!(told, Some(Outside::Over(_))), "{told:?}");
+    let cmds = p.after_outside(2_500);
+    assert!(
+        matches!(cmds.as_slice(), [ExecCmd::Cancel { oid: 501, .. }]),
+        "{cmds:?}"
+    );
+    p.on_exec_result(
+        cmds[0].req_id(),
+        ExecResult::Canceled,
+        Timing::default(),
+        2_540,
+    );
+    p.on_tick(2_800);
+    let snap = p.snapshot();
+    assert_eq!(snap.state, PairState::Closed, "{}", snap.reason);
+    assert!(snap.reason.contains("nothing is left"), "{}", snap.reason);
+}
+
+/// The stream tells of a close by hand before the answer that brings what it closed: the answer adds nothing.
+#[test]
+fn a_close_by_hand_heard_before_the_answer_of_the_hedge_is_not_lost() {
+    let mut p = pair(true);
+    let cloid = opened(&mut p);
+    let hedge = one(p.on_fill(&fill_a(&p, 1, "141.64", "7.059", cloid), 2_000));
+    let own = Fill {
+        cloid: Some(hedge.cloid),
+        ..foreign("ETH", "1999.5", "0.5", false)
+    };
+    assert!(p.on_fill(&own, 2_010).is_empty());
+    let bought = foreign("ETH", "2000", "0.5", true);
+    assert!(p.closed_outside(&bought, d("0"), 2_015).is_some());
+    p.on_exec_result(
+        hedge.req_id,
+        filled("0.5", "1999.5"),
+        Timing::default(),
+        2_020,
+    );
+    assert_eq!(p.snapshot().leg_b.position, "0");
+    let close = one(p.close("closed by user", Some(CloseMode::Taker), 9_000));
+    assert_eq!(close.coin, "xyz:NVDA");
+}
+
+/// A pair that failed with a leg still held: a close of that leg outside of it is counted, in part and whole, whether it
+/// failed on its hedge or on a close it had been asked for. It stays failed, says what happened, and sends nothing.
+#[test]
+fn a_failed_pair_counts_what_was_closed_outside_of_it() {
+    let on_hedge = || {
+        let mut p = pair(true);
+        let cloid = opened(&mut p);
+        let hedge = one(p.on_fill(&fill_a(&p, 1, "141.64", "7.059", cloid), 2_000));
+        let margin = ExecResult::rejected("Insufficient margin to place order.");
+        p.on_exec_result(hedge.req_id, margin, Timing::default(), 2_020);
+        p
+    };
+    let on_close = || {
+        let mut p = open_and_seen(false);
+        let cmds = p.close("closed by user", Some(CloseMode::Taker), 3_000);
+        let (mut close_a, close_b) = (placed(&cmds[0]), placed(&cmds[1]));
+        p.on_exec_result(
+            close_b.req_id,
+            filled("0.5", "2000.5"),
+            Timing::default(),
+            3_010,
+        );
+        let mut t = 3_020;
+        while p.state() == PairState::Closing {
+            let none = ExecResult::rejected("Order could not immediately match.");
+            let mut cmds = p.on_exec_result(close_a.req_id, none, Timing::default(), t);
+            while cmds.is_empty() && p.state() == PairState::Closing {
+                t += 100;
+                cmds = p.on_tick(t);
+            }
+            if let Some(next) = cmds.first() {
+                close_a = placed(next);
+            }
+        }
+        p
+    };
+    for mut p in [on_hedge(), on_close()] {
+        assert_eq!(p.state(), PairState::Failed, "{}", p.snapshot().reason);
+        assert_eq!(p.snapshot().leg_a.position, "7.059");
+        let sold = |oid: u64, sz: &str| Fill {
+            oid,
+            ..foreign("xyz:NVDA", "142", sz, false)
+        };
+        let part = p.closed_outside(&sold(7, "3"), d("4.059"), 60_000);
+        assert!(
+            matches!(part, Some(Outside::Reduced { first: true, .. })),
+            "{part:?}"
+        );
+        assert_eq!(p.snapshot().leg_a.position, "4.059");
+        let whole = p.closed_outside(&sold(8, "4.059"), d("0"), 61_000);
+        assert!(matches!(whole, Some(Outside::Over(_))), "{whole:?}");
+        let snap = p.snapshot();
+        assert_eq!(
+            (snap.state, snap.leg_a.position.as_str()),
+            (PairState::Failed, "0")
+        );
+        assert!(
+            snap.reason.contains("nothing is left of the pair"),
+            "{}",
+            snap.reason
+        );
+        assert!(p
+            .close("closed by user", Some(CloseMode::Taker), 62_000)
+            .is_empty());
+        assert!(p.on_tick(63_000).is_empty());
+    }
+}
+
+fn nothing_there() -> ExecResult {
+    ExecResult::rejected("Reduce only order would increase position. asset=1")
+}
+
+/// (24.12.2026, found by the walk with a person's hand in it, seed 5001) The person closed the leg while the entry's
+/// order still rested; the pair's close was refused (nothing to reduce), and before that answer came the order filled
+/// once more. The refusal is older than that fill: taken for all of the leg, it left the fill on the account, with
+/// nobody to close it and no stop.
+#[test]
+fn a_refused_close_takes_nothing_off_that_came_in_while_it_was_on_its_way() {
+    let mut p = pair(true);
+    let entry = opened(&mut p);
+    let hedge = one(p.on_fill(&fill_a(&p, 1, "141.64", "3", entry), 2_000));
+    let answer = filled(&px::wire(hedge.sz), "1999.5");
+    p.on_exec_result(hedge.req_id, answer, Timing::default(), 2_020);
+    let of_a = |cmds: &[ExecCmd]| {
+        let orders = cmds.iter().filter(|c| matches!(c, ExecCmd::Place { .. }));
+        orders.map(placed).find(|o| o.coin == "xyz:NVDA")
+    };
+    // the closes of leg A go out one after another; every close of leg B fills
+    let mut now = 3_000;
+    let mut cmds = p.close("closed by user", Some(CloseMode::Taker), now);
+    let mut answers = vec![
+        ("3", nothing_there()),
+        ("4", filled("1", "141.5")),
+        ("3", nothing_there()),
+    ]
+    .into_iter();
+    let mut late = Some(fill_a(&p, 2, "141.6", "1", entry));
+    for _ in 0..200 {
+        let mut next = Vec::new();
+        for order in cmds.iter().filter(|c| matches!(c, ExecCmd::Place { .. })) {
+            let order = placed(order);
+            if order.coin == "ETH" {
+                let sz = px::wire(order.sz);
+                let answer = filled(&sz, "2000.5");
+                next.extend(p.on_exec_result(order.req_id, answer, Timing::default(), now));
+            }
+        }
+        if let Some(close) = of_a(&cmds) {
+            let (size, answer) = answers.next().expect("no close too many");
+            assert_eq!(px::wire(close.sz), size);
+            if let Some(fill) = late.take() {
+                next.extend(p.on_fill(&fill, now + 5));
+            }
+            next.extend(p.on_exec_result(close.req_id, answer, Timing::default(), now + 10));
+        }
+        now += 100;
+        next.extend(p.on_tick(now));
+        cmds = next;
+    }
+    assert!(
+        answers.next().is_none(),
+        "the fill that came in late is closed too"
+    );
+    assert_eq!(p.snapshot().leg_a.position, "0");
+}
+
+/// The account holds nothing on the side of a leg the pair still counts (closed by hand where the desk could not say
+/// whose part it was, or netted by a bot): the first refusal takes it off the pair, the other leg is closed, and nobody
+/// is told that a position is still open. With a rest left on the leg the next close sold what the person had opened
+/// there since.
+#[test]
+fn a_close_with_nothing_left_to_close_ends_the_pair() {
+    for (gone, reason) in [
+        (0, "closed by user"),
+        (1, "closed by user"),
+        (0, "stop loss"),
+    ] {
+        let mut p = fully_open(true);
+        let cmds = p.close(reason, Some(CloseMode::Taker), 3_000);
+        let legs = [placed(&cmds[0]), placed(&cmds[1])];
+        assert!(p
+            .on_exec_result(legs[gone].req_id, nothing_there(), Timing::default(), 3_020)
+            .is_empty());
+        assert_eq!(p.state(), PairState::Closing, "the other leg is on its way");
+        let there = [filled("7.059", "141.64"), filled("0.5", "2000.5")][1 - gone].clone();
+        assert!(p
+            .on_exec_result(legs[1 - gone].req_id, there, Timing::default(), 3_030)
+            .is_empty());
+        let snap = p.snapshot();
+        assert_eq!(snap.state, PairState::Closed, "{}", snap.reason);
+        assert_eq!(
+            (snap.leg_a.position.as_str(), snap.leg_b.position.as_str()),
+            ("0", "0")
+        );
+        assert!(
+            snap.reason.starts_with(reason) && snap.reason.contains("nothing to close there"),
+            "{}",
+            snap.reason
+        );
+        assert!(snap.pnl_usd.is_some_and(|usd| usd.abs() < 5.0));
+        assert!(p.take_notes().iter().all(|n| n.kind != "failed"));
+        // the next press of the card sends nothing: what is there now is the person's
+        assert!(p
+            .close("closed by user", Some(CloseMode::Taker), 9_000)
+            .is_empty());
+        assert!(p.on_tick(10_000).is_empty());
+    }
+}
+
+/// Any other refusal says nothing of the position: the leg stays, and the close is tried again.
+#[test]
+fn a_close_refused_for_another_reason_keeps_the_leg() {
+    for why in [
+        "Insufficient margin to place order.",
+        "Order could not immediately match against any resting orders.",
+        "Price must be divisible by tick size.",
+    ] {
+        let mut p = fully_open(true);
+        let cmds = p.close("closed by user", Some(CloseMode::Taker), 3_000);
+        let refused = placed(&cmds[0]);
+        p.on_exec_result(
+            refused.req_id,
+            ExecResult::rejected(why),
+            Timing::default(),
+            3_020,
+        );
+        assert_eq!(p.snapshot().leg_a.position, "7.059", "{why}");
+        let again = one(p.on_tick(4_000));
+        assert_eq!((again.coin.as_str(), again.sz), ("xyz:NVDA", d("7.059")));
+    }
+}
+
+/// The pair's own close had filled, its answer was lost and the exchange did not know it at first: the second try is
+/// refused, as nothing is left. The fill heard after that is not counted a second time, only its price is.
+#[test]
+fn an_own_close_heard_after_the_refusal_is_counted_once() {
+    let closing = |lost: bool| {
+        let mut p = fully_open(true);
+        let cmds = p.close("closed by user", Some(CloseMode::Taker), 3_000);
+        let (close_a, close_b) = (placed(&cmds[0]), placed(&cmds[1]));
+        p.on_exec_result(
+            close_b.req_id,
+            filled("0.5", "2000.5"),
+            Timing::default(),
+            3_010,
+        );
+        if lost {
+            p.on_exec_result(
+                close_a.req_id,
+                ExecResult::transport("operation timed out"),
+                Timing::default(),
+                3_020,
+            );
+            let again = one(p.on_order_final(&close_a.cloid, Decimal::ZERO, 3_100));
+            p.on_exec_result(again.req_id, nothing_there(), Timing::default(), 3_120);
+            assert_eq!(p.state(), PairState::Closed);
+        } else {
+            p.on_exec_result(
+                close_a.req_id,
+                filled("7.059", "141.2"),
+                Timing::default(),
+                3_020,
+            );
+        }
+        let mut fill = fill_a(&p, 60, "141.2", "7.059", close_a.cloid);
+        fill.is_buy = false;
+        assert!(p.on_fill(&fill, 3_200).is_empty());
+        p.snapshot()
+    };
+    let (heard, late) = (closing(false), closing(true));
+    assert_eq!(late.state, PairState::Closed);
+    assert_eq!(late.leg_a.position, "0");
+    assert!(
+        (late.pnl_usd.unwrap() - heard.pnl_usd.unwrap()).abs() < 1e-6,
+        "{:?} {:?}",
+        late.pnl_usd,
+        heard.pnl_usd
+    );
+}
+
+/// A carry whose short is gone when its close is asked for: the spot it covered is sold, as asked.
+#[test]
+fn a_carry_with_nothing_to_buy_back_sells_its_spot() {
+    let mut p = carry_open();
+    let short = one(p.close("closed by user", Some(CloseMode::Taker), 3_000));
+    assert_eq!((short.coin.as_str(), short.is_buy), ("HYPE", true));
+    let spot = one(p.on_exec_result(short.req_id, nothing_there(), Timing::default(), 3_020));
+    assert_eq!(
+        (spot.coin.as_str(), spot.is_buy, spot.sz),
+        ("@107", false, d("16.51"))
+    );
+    p.on_exec_result(
+        spot.req_id,
+        filled("16.51", "60.5"),
+        Timing::default(),
+        3_040,
+    );
+    assert_eq!(p.state(), PairState::Closed, "{}", p.snapshot().reason);
+}
+
+/// The short of a carry closed outside: the pair is over and never sells the spot by itself.
+#[test]
+fn a_carry_whose_short_was_closed_outside_keeps_the_spot() {
+    let mut p = carry_open();
+    let (spot, short) = (p.a.pos, p.b.pos);
+    assert!(spot > Decimal::ZERO && short < Decimal::ZERO);
+    p.b.streamed = short;
+    let coin = p.cfg.leg_b.clone();
+    let bought = foreign(&coin, "60.6", &px::wire(-short), true);
+    let went = p.closed_outside(&bought, d("0"), 9_000);
+    assert!(matches!(went, Some(Outside::Over(_))), "{went:?}");
+    assert_eq!(p.state(), PairState::Closed);
+    assert_eq!(p.a.pos, spot);
+    assert!(p.holds_position(), "what makes the desk say it aloud");
+    assert!(p.on_tick(20_000).is_empty());
 }

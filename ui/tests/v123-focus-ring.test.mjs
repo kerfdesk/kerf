@@ -32,7 +32,7 @@ function sourceFiles(dir) {
   });
 }
 
-// the Connect Wallet wizard's card buttons keep the ring they had (the wizard is a screen of its own, edited elsewhere in this release)
+// the Connect wallet wizard's card buttons keep the ring they had (the wizard is a screen of its own, edited elsewhere in this release)
 const OWN_RING_ALLOWED = new Set(["components/wizard/steps.tsx"]);
 
 test("no component draws a focus ring of its own: the rule of src/index.css is the only one (an offset to draw it inside is the one thing a class may say)", () => {

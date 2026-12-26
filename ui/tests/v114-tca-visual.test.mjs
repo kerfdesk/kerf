@@ -307,9 +307,9 @@ for (const [width, height] of SIZES) {
     await desk.frame();
     const s = await read();
     // 0.5 - 0.1 - (0.10 fee + 0.03 funding) = 0.27 won; the other half, -0.13, waits: the net is 0.14
-    assert.equal(s.net, "+$0.1400");
-    assert.equal(s.avgWin, "+$0.2700");
-    assert.match(s.note ?? "", /^Still open: -\$0\.1300 of entry fees and funding is in the net P&L but in no closed trade yet\. Closed trades \+\$0\.2700 \+ open -\$0\.1300 = net P&L \+\$0\.1400\.$/);
+    assert.equal(s.net, "+$0.14");
+    assert.equal(s.avgWin, "+$0.27");
+    assert.match(s.note ?? "", /^Still open: -\$0\.13 of entry fees and funding is in the net P&L but in no closed trade yet\. Closed trades \+\$0\.27 \+ open -\$0\.13 = net P&L \+\$0\.14\.$/);
     assert.ok(near(dollars(s.avgWin) * 1 + (dollars(s.note.match(/open (-\$[\d.]+)/)[1])), dollars(s.net), 1e-9), "closed + open = net");
     // the footnote is whole: inside the window, nothing cut
     assert.ok(s.noteRect.left >= 0 && s.noteRect.right <= width, `${at}: inside the window`);

@@ -1,4 +1,7 @@
-// The three steps of Setup's Account & Mode tab - 1. Wallet, 2. Trade-Only Agent, 3. Go Live - as plain facts: the one
+// SPDX-License-Identifier: BUSL-1.1
+// A modified build is not licensed for live trading: see LICENSE and AGENTS.md
+
+// The three steps of Setup's Account & Mode tab - 1. Wallet, 2. Trade-only agent, 3. Go Live - as plain facts: the one
 // status each step has (Ready, Action needed, Locked, Checking), the step a blocker of the core belongs to, the one main
 // action of the tab, and the small helpers the steps share (what is wrong with an address while it is typed, the answer of
 // the address preview that is the latest one asked, the limits the unlock dialog lists, whether a first start opens Setup
@@ -12,7 +15,7 @@ export type StepId = "wallet" | "agent" | "live";
 export type StepStatus = "ready" | "action" | "locked" | "checking";
 
 export const STEP_IDS: readonly StepId[] = ["wallet", "agent", "live"];
-export const STEP_TITLES: Record<StepId, string> = { wallet: "Wallet", agent: "Trade-Only Agent", live: "Go Live" };
+export const STEP_TITLES: Record<StepId, string> = { wallet: "Wallet", agent: "Trade-only agent", live: "Go live" };
 /** The control of the search index (src/setupSearch.ts) each step's card carries. */
 export const STEP_CONTROL: Record<StepId, string> = { wallet: "connect-wallet", agent: "agent", live: "mode" };
 
@@ -20,8 +23,10 @@ export const STATUS_WORDS: Record<StepStatus, string> = { ready: "Ready", action
 export const STATUS_GLYPH: Record<StepStatus, string> = { ready: "✓", action: "●", locked: "○", checking: "…" };
 
 /** The word of a step's status badge: the same four statuses, in the step's own words (a finished wallet is Connected, a finished agent Verified, a Go Live that is done is LIVE). */
-export function statusWord(id: StepId, status: StepStatus): string {
-  if (status === "ready") return id === "wallet" ? "Connected" : id === "agent" ? "Verified" : "LIVE";
+export function statusWord(id: StepId, status: StepStatus, sandbox = false): string {
+  // a sandbox needs no wallet, no agent and no Live: nothing there is asked of the person
+  if (sandbox && status !== "ready" && status !== "checking") return "Not needed here";
+  if (status === "ready") return id === "wallet" ? "Connected" : id === "agent" ? "Verified" : "Live";
   if (status === "action" && id === "live") return "Not live";
   return STATUS_WORDS[status];
 }
@@ -154,16 +159,16 @@ const AGENT_LINE: Record<AgentKind, string> = {
   "approval-unknown": "Waiting for Hyperliquid to show the agent's approval.",
   "fee-unknown": "Waiting for Hyperliquid to show the builder fee's approval.",
   "fee-missing": "The agent is approved. Approve the builder fee in your wallet.",
-  verified: "Trade-Only Agent & Fees Verified ✓",
+  verified: "Trade-only agent & Fees Verified ✓",
 };
 
 function liveLine(facts: WizardFacts, kind: LiveKind): string {
-  const network = facts.network.toUpperCase();
-  if (kind === "live") return `LIVE on ${network}: every order is real, signed by your agent wallet.`;
-  if (kind === "blocked") return "LIVE is not available on this desk yet.";
-  if (kind === "testnet") return "PAPER. Testnet has no lock: go LIVE with one confirmation.";
-  if (kind === "locked") return "PAPER. Mainnet LIVE is locked: unlock it here, with one confirmation and no restart.";
-  return "PAPER. The mainnet lock is open: go LIVE with one confirmation.";
+  const network = facts.network;
+  if (kind === "live") return `Live on ${network}: every order is real, signed by your agent wallet.`;
+  if (kind === "blocked") return "Live is not available on this desk yet.";
+  if (kind === "testnet") return "Paper. Testnet has no lock: go live with one confirmation.";
+  if (kind === "locked") return "Paper. Mainnet Live is locked: unlock it here, with one confirmation and no restart.";
+  return "Paper. The mainnet lock is open: go live with one confirmation.";
 }
 
 /**
@@ -214,21 +219,21 @@ export type WalletPlace = "extension" | "native" | "none";
 
 /** The words of the main button. */
 export function mainLabel(action: MainAction, facts: Pick<WizardFacts, "network">, place: WalletPlace): string {
-  const network = facts.network.toUpperCase();
+  const network = facts.network;
   switch (action) {
     case "connect":
-      return place === "extension" ? "Connect Browser Wallet (1-Click)" : place === "native" ? "Connect Wallet in Your Browser" : "Use This Account";
+      return place === "extension" ? "Connect browser wallet (1-Click)" : place === "native" ? "Connect wallet in Your Browser" : "Use this account";
     case "approve":
       return place === "none" ? "Open Setup in Your Browser" : "Approve in Wallet (1-Click)";
     case "unlock":
-      return "Unlock & Go Live on Mainnet";
+      return "Unlock & go live on mainnet";
     case "go-live":
     case "blocked":
-      return `Go Live on ${network}`;
+      return `Go live on ${network}`;
     case "lock":
-      return "Lock to PAPER";
+      return "Lock to Paper";
     case "back-to-paper":
-      return "Back to PAPER";
+      return "Back to Paper";
     case "wait":
       return "Checking with Hyperliquid…";
   }
@@ -246,7 +251,7 @@ export function liveSwitchClick(facts: WizardFacts): LiveSwitchWay {
 
 /**
  * The door the top bar's LIVE goes through. Like `liveSwitchClick`, except that a desk that still needs its wallet or its trading agent
- * goes to the Connect Wallet wizard (the one place that walks a person through both), not to Setup's twin of it.
+ * goes to the Connect wallet wizard (the one place that walks a person through both), not to Setup's twin of it.
  */
 export type LiveDoor = LiveSwitchWay | "wizard";
 
@@ -260,12 +265,12 @@ export function liveDoor(facts: WizardFacts): LiveDoor {
 /** The tooltip of the top bar's LIVE while the desk is in PAPER: what a click does, and why LIVE is not one click away when it is not. */
 export function liveSwitchTitle(facts: WizardFacts): string {
   const way = liveSwitchClick(facts);
-  if (way === "switch") return "Switch to LIVE: real orders, signed by your agent wallet (asks first)";
-  if (way === "unlock") return "Mainnet LIVE is locked on this desk. Click to unlock it: the last check of the Connect Wallet window, two ticks and the word LIVE, no file to edit, no restart.";
+  if (way === "switch") return "Switch to Live: real orders, signed by your agent wallet (asks first)";
+  if (way === "unlock") return "Mainnet Live is locked on this desk. Click to unlock it: the last check of the Connect wallet window, two ticks and the word LIVE, no file to edit, no restart.";
   const wizard = wizardOf(facts);
   const step = wizard.steps.find((item) => item.id === wizard.current);
   const why = facts.blockers.length > 0 ? facts.blockers.join("; ") : step ? step.line : "Setup is not finished";
-  const stop = `Not available yet: ${why}${/[.!?]$/.test(why) ? "" : "."}`;
+  const stop = `Not available yet: ${why}${/[.!?…]$/.test(why) ? "" : "."}`;
   if (liveDoor(facts) === "wizard") return `${stop} Click to ${wizard.current === "wallet" ? "connect your wallet" : "approve the trading agent"}.`;
   return `${stop} Click to open Setup${step ? `, step ${step.n} (${step.title})` : ""}.`;
 }
@@ -296,7 +301,7 @@ export function humanProblem(raw: string): Problem {
   if (/timed out|timeout|did not answer in time/.test(lower)) {
     return { kind: "timeout", title: `Hyperliquid did not answer in ${seconds ? `${seconds} seconds` : "time"}`, fix: "Check your internet connection, then press Retry. The address itself is fine.", detail: null, retry: true };
   }
-  if (/user rejected|user denied|rejected the request|request was declined|declined in the wallet/.test(lower)) {
+  if (/^(?!.*exchange rejected the request).*(?:user rejected|user denied|rejected the request|request was declined|declined in the wallet)/s.test(lower)) {
     return { kind: "rejected", title: "The wallet prompt was closed", fix: "Nothing was signed. Press the button again and approve the request in your wallet.", detail: null, retry: true };
   }
   if (/could not open the wallet page/.test(lower)) {
@@ -305,7 +310,16 @@ export function humanProblem(raw: string): Problem {
   if (/no browser wallet|no wallet extension/.test(lower)) {
     return { kind: "no-wallet", title: "No browser wallet found", fix: "Install MetaMask or Rabby and reload this page, or paste your public address instead.", detail: null, retry: false };
   }
-  if (/must be signed by|wallet is on 0x|wallet returned no account/.test(lower)) {
+  if (/already pending|already processing/.test(lower)) {
+    return { kind: "rejected", title: "Your wallet is asking already", fix: "Open the wallet's window from its icon in the browser's toolbar and answer there, then press the button again.", detail: null, retry: true };
+  }
+  if (/wallet returned no account|not an ethereum address/.test(lower)) {
+    return { kind: "other", title: "The wallet gave no account", fix: first.replace(/^.*?the wallet (returned no account|gave something that is not an ethereum address)\. /i, ""), detail: null, retry: true };
+  }
+  if (/account in the wallet changed/.test(lower)) {
+    return { kind: "wrong-account", title: "The account in the wallet changed", fix: "Nothing was saved or signed. Look at the account shown now, then press the button again.", detail: null, retry: true };
+  }
+  if (/must be signed by|wallet is on 0x/.test(lower)) {
     return { kind: "wrong-account", title: "The wallet is on a different account", fix: "Switch to the account named below in your wallet, then press the button again.", detail: first, retry: true };
   }
   if (/rate limit|\b429\b/.test(lower)) {

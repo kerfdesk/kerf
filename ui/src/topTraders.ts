@@ -1,3 +1,6 @@
+// SPDX-License-Identifier: BUSL-1.1
+// A modified build is not licensed for live trading: see LICENSE and AGENTS.md
+
 // Top traders (X-Ray, opt-in): the best traders of Hyperliquid's leaderboard by profit, their positions, what they do with them, and where their entries and
 // liquidation prices stand on the chart. The desk makes the view (crates/kerf/src/core_toptraders.rs, docs/api-spec.md 3.31) and pushes it as
 // `{"t": "top_traders"}`; this file is everything the page decides about it that is not drawing: the shape of the view, the words of each state, the
@@ -205,7 +208,7 @@ export const TOP_WINDOWS: readonly { id: TopWindow; label: string; title: string
   { id: "day", label: "24H", title: "Ranked by profit over the last 24 hours" },
   { id: "week", label: "7D", title: "Ranked by profit over the last 7 days (the default)" },
   { id: "month", label: "30D", title: "Ranked by profit over the last 30 days" },
-  { id: "all_time", label: "ALL", title: "Ranked by profit over all time" },
+  { id: "all_time", label: "All", title: "Ranked by profit over all time" },
 ];
 
 export const isTopWindow = (value: unknown): value is TopWindow => TOP_WINDOWS.some((window) => window.id === value);
@@ -316,17 +319,17 @@ export type StateTone = "quiet" | "ok" | "warn" | "bad";
 export function stateChip(state: TopState): { label: string; tone: StateTone; title: string } {
   switch (state) {
     case "off":
-      return { label: "OFF", tone: "quiet", title: "Top traders is off: nothing is read" };
+      return { label: "Off", tone: "quiet", title: "Top traders is off: nothing is read" };
     case "loading":
-      return { label: "LOADING", tone: "warn", title: "The first ranking is being read from the leaderboard file" };
+      return { label: "Loading", tone: "warn", title: "The first ranking is being read from the leaderboard file" };
     case "ok":
       return { label: "OK", tone: "ok", title: "The ranking and the positions are up to date" };
     case "stale":
-      return { label: "STALE", tone: "warn", title: "The leaderboard could not be refreshed: this is the last ranking read" };
+      return { label: "Stale", tone: "warn", title: "The leaderboard could not be refreshed: this is the last ranking read" };
     case "no_data":
-      return { label: "NO DATA", tone: "bad", title: "The leaderboard could not be read, and there is no earlier ranking" };
+      return { label: "No data", tone: "bad", title: "The leaderboard could not be read, and there is no earlier ranking" };
     case "unavailable":
-      return { label: "NOT ON TESTNET", tone: "quiet", title: TESTNET_LINE };
+      return { label: "Not on testnet", tone: "quiet", title: TESTNET_LINE };
   }
 }
 
@@ -548,17 +551,17 @@ export const liveFillsOf = (settings: Pick<TopSettings, "live_fills"> | undefine
 export function liveBadge(state: TopLiveState): { label: string; tone: StateTone | "live"; title: string } {
   switch (state) {
     case "on":
-      return { label: "LIVE", tone: "live", title: "The streams are open: a change of these traders is listed within a second of the fill" };
+      return { label: "Live", tone: "live", title: "The streams are open: a change of these traders is listed within a second of the fill" };
     case "connecting":
-      return { label: "CONNECTING", tone: "warn", title: "The desk asked for the streams and waits for Hyperliquid to answer" };
+      return { label: "Connecting", tone: "warn", title: "The desk asked for the streams and waits for Hyperliquid to answer" };
     case "idle":
-      return { label: "IDLE", tone: "quiet", title: "Nothing to stream yet: none of the followed traders holds a position" };
+      return { label: "Idle", tone: "quiet", title: "Nothing to stream yet: none of the followed traders holds a position" };
     case "fallback":
-      return { label: "FALLBACK", tone: "warn", title: "The streams were given up (a refusal, a limit or a connection that kept dropping): every trader is read by polling, and the desk tries again later" };
+      return { label: "Fallback", tone: "warn", title: "The streams were given up (a refusal, a limit or a connection that kept dropping): every trader is read by polling, and the desk tries again later" };
     case "unavailable":
-      return { label: "UNAVAILABLE", tone: "quiet", title: "There is no room or no connection to spare for the streams: every trader is read by polling" };
+      return { label: "Unavailable", tone: "quiet", title: "There is no room or no connection to spare for the streams: every trader is read by polling" };
     case "off":
-      return { label: "OFF", tone: "quiet", title: "Live fills are off, or the number of streams is 0: every trader is read by polling" };
+      return { label: "Off", tone: "quiet", title: "Live fills are off, or the number of streams is 0: every trader is read by polling" };
   }
 }
 
@@ -568,7 +571,7 @@ export function liveMark(trader: Pick<TopTrader, "live" | "live_ms" | "read_ms">
   const since = trader.live_ms === null || trader.live_ms === undefined ? null : eventAge(trader.live_ms, now);
   const last = since === null ? "no message yet" : `last message ${since} ago`;
   return {
-    text: since === null ? "LIVE" : `LIVE ${since}`,
+    text: since === null ? "Live" : `Live ${since}`,
     title: `Followed live over Hyperliquid's WebSocket: ${last}. The desk still reads the positions to confirm them (${trader.read_ms === null ? "not read yet" : `last read ${readAge(trader.read_ms, now)}`}).`,
   };
 }
@@ -587,11 +590,11 @@ export function fillLine(event: Pick<TopEvent, "source" | "dir" | "fill_time_ms"
 // ---- the changes
 
 export const CHANGE_BADGES: Record<TopChange, { text: string; title: string }> = {
-  opened: { text: "OPENED", title: "A position that was not there at the last read" },
-  increased: { text: "INCREASED", title: "The position grew" },
-  reduced: { text: "REDUCED", title: "The position shrank" },
-  closed: { text: "CLOSED", title: "The position is gone" },
-  flipped: { text: "FLIPPED", title: "The position changed side" },
+  opened: { text: "Opened", title: "A position that was not there at the last read" },
+  increased: { text: "Increased", title: "The position grew" },
+  reduced: { text: "Reduced", title: "The position shrank" },
+  closed: { text: "Closed", title: "The position is gone" },
+  flipped: { text: "Flipped", title: "The position changed side" },
 };
 
 export const NOT_ANNOUNCED = "listed, not announced (a rate limit, or no read for more than 10 minutes before)";

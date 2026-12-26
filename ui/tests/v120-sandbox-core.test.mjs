@@ -511,7 +511,7 @@ test("state.stuck_exits: empty by default; the hook reports one for an open posi
   const alerts = d.sim.state().alerts.length;
   d.sim.setStuckExit({ coin: "HYPE", what: "Chase + IOC" });
   const [entry] = d.sim.state().stuck_exits;
-  assert.equal(entry.text, `HYPE: Chase + IOC was cut short by STALE_FEED with ${sz} still open - escalate to IOC or flatten`);
+  assert.equal(entry.text, `HYPE: Chase + IOC was cut short by STALE_FEED with ${sz} still open - close it at market or FLATTEN ALL`);
   assert.deepEqual([entry.coin, entry.what, entry.why, entry.auto, entry.szi, entry.id], ["HYPE", "Chase + IOC", "STALE_FEED", false, sz, null]);
   assert.equal(typeof entry.since_ms, "number");
   const raised = d.sim.state().alerts.find((a) => a.message === entry.text);
@@ -530,7 +530,7 @@ test("state.stuck_exits: empty by default; the hook reports one for an open posi
   assert.deepEqual(d.sim.state().stuck_exits, []);
   // the other kinds, a short with a signed size, the desk that finishes it by itself, and the clear
   d.sim.setStuckExit({ coin: "HYPE", what: "reduce-only close", why: "no answer from the exchange" });
-  assert.equal(d.sim.state().stuck_exits[0].text, `HYPE: reduce-only close got no answer from the exchange with ${d.position("HYPE").szi} still open - escalate to IOC or flatten`);
+  assert.equal(d.sim.state().stuck_exits[0].text, `HYPE: reduce-only close got no answer from the exchange with ${d.position("HYPE").szi} still open - close it at market or FLATTEN ALL`);
   d.ok("/api/positions/close", { coin: "HYPE", fraction: 1 });
   d.open("SOL", false, 300);
   d.sim.setStuckExit({ coin: "SOL", auto: true });
@@ -591,12 +591,12 @@ test("every row of the execution log has its own number, the desk keeps 1000 row
 
 const feeOf = (sim, owner) => sim.fills.filter((fill) => fill.owner === owner);
 
-test("an exchange stop-loss fills with no builder fee, a take-profit and a plain close keep it", () => {
+test("v1.3: a market order, an exchange stop-loss, a take-profit and a plain close fill with no builder fee; a person's Smart Maker pays none, a Passive TWAP's resting fill is the one that pays it", () => {
   const d = desk();
   d.open("HYPE", true, 2000);
   const mid = d.sim.byCoin.get("HYPE").mid;
   const entry = d.sim.fills.at(-1);
-  assert.ok(entry.builder > 0, "the way in pays the builder's share");
+  assert.equal(entry.builder, 0, "a market order carries no builder code");
   d.ok("/api/positions/stop", { coin: "HYPE", stop_px: Number((mid * 0.97).toFixed(2)), tp_px: Number((mid * 1.1).toFixed(2)) });
   d.jump("HYPE", 0.9);
   d.run(60);
@@ -605,7 +605,7 @@ test("an exchange stop-loss fills with no builder fee, a take-profit and a plain
   assert.ok(stopFill, "a fill of the stop");
   assert.equal(stopFill.builder, 0, "no builder fee on the stop-loss");
   assert.ok(Math.abs(stopFill.fee - stopFill.usd * (d.sim.byCoin.get("HYPE").takerBps / 10_000)) < 1e-9, "only the exchange's own taker fee");
-  // the take-profit is a planned order: it keeps the builder's share
+  // the take-profit is a trigger order too: no builder code
   const e = desk();
   e.open("HYPE", true, 2000);
   const mark = e.sim.byCoin.get("HYPE").mid;
@@ -613,12 +613,23 @@ test("an exchange stop-loss fills with no builder fee, a take-profit and a plain
   e.jump("HYPE", 1.08);
   e.run(60);
   const tpFill = e.sim.fills.find((fill) => /^stop#/.test(fill.owner));
-  assert.ok(tpFill && tpFill.builder > 0, "the take-profit fill pays the builder's share");
-  // a plain close by hand is a planned order too
+  assert.ok(tpFill && tpFill.builder === 0, "no builder fee on the take-profit");
+  // a plain close by hand is an IOC: none either
   const f = desk();
   f.open("HYPE", true, 2000);
   f.ok("/api/positions/close", { coin: "HYPE", fraction: 1 });
-  assert.ok(f.sim.fills.at(-1).builder > 0);
+  assert.equal(f.sim.fills.at(-1).builder, 0);
+  // a Smart Maker of the person's own rests without the code; the parts of a Passive TWAP are where it rides
+  const g = desk();
+  g.ok("/api/chase/start", { coin: "HYPE", is_buy: true, usd: 1500, offset_ticks: 0 });
+  g.run(600);
+  const makerFill = g.sim.fills.find((fill) => /^engine#/.test(fill.owner) && fill.liquidity === "maker");
+  assert.ok(makerFill && makerFill.builder === 0, "the person's own Smart Maker pays KERF nothing");
+  const h = desk();
+  h.ok("/api/twap/start", { coin: "HYPE", is_buy: true, usd: 3000, duration_min: 10 });
+  h.run(900);
+  const parts = h.sim.fills.filter((fill) => /^engine#/.test(fill.owner) && fill.liquidity === "maker");
+  assert.ok(parts.length > 0 && parts.every((fill) => fill.builder > 0), "the resting fills of a Passive TWAP pay the builder's share");
 });
 
 test("every fill of FLATTEN ALL (positions, a carry's legs) and of FORCE FLATTEN pays no builder fee", () => {
@@ -644,10 +655,13 @@ test("every fill of FLATTEN ALL (positions, a carry's legs) and of FORCE FLATTEN
   d.ok("/api/flatten/force");
   const emergency = d.sim.fills.slice(mark);
   assert.ok(emergency.length >= 2 && emergency.every((fill) => fill.builder === 0), JSON.stringify(emergency.map((f) => [f.owner, f.builder])));
-  // the way in after all of it pays it again: the exemption does not leak
+  // an algorithm's post-only fill after all of it pays it again: the exemption does not leak
   d.sim.setThinBook(false);
-  d.open("HYPE", true, 1000);
-  assert.ok(d.sim.fills.at(-1).builder > 0, "a fill that is no emergency close pays the builder's share");
+  const later = d.sim.fills.length;
+  d.ok("/api/twap/start", { coin: "HYPE", is_buy: true, usd: 3000, duration_min: 10 });
+  d.run(900);
+  const paid = d.sim.fills.slice(later).find((fill) => /^engine#/.test(fill.owner) && fill.liquidity === "maker");
+  assert.ok(paid && paid.builder > 0, "a Passive TWAP's fill that is no emergency close pays the builder's share");
 });
 
 // ---- C10 ----

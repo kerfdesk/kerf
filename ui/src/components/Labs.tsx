@@ -1,8 +1,12 @@
+// SPDX-License-Identifier: BUSL-1.1
+// A modified build is not licensed for live trading: see LICENSE and AGENTS.md
+
 // The parts of the page that speak for the Experimental / Labs switch (src/labs.ts): the strip that says a hidden module still has
 // something running (with the one click that shows the modules), the placeholder a Labs panel of a saved layout shows while the switch
 // is off, and the small `Labs` tag. Nothing here hides anything: what is hidden is decided where it is drawn.
 
 import { useEffect, useMemo } from "react";
+import { useDesk } from "../deskShell";
 import { setupRequest } from "../deskActions";
 import { LABS_NAME, LABS_PLACEHOLDER, labsRunning, labsRunningText, setLabs, useLabs } from "../labs";
 import { strategiesCell } from "../scriptStore";
@@ -27,7 +31,10 @@ export function LabsNotice() {
   const labs = useLabs();
   const pairs = useStore((s) => s.state?.pairs);
   const rules = useStore((s) => s.rules?.rules);
-  const strategies = strategiesCell.use().items;
+  // a strategy is not hidden on the new desk: its page (Automation, Strategies) is there whatever the switch says
+  const modes = useDesk().shell === "modes";
+  const all = strategiesCell.use().items;
+  const strategies = useMemo(() => (modes ? [] : all), [modes, all]);
   // the rules are asked for once (the core pushes them, but a page that opened before the first push has none)
   useEffect(() => {
     if (!labs) ensureRules();

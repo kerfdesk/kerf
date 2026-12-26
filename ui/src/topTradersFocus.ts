@@ -1,3 +1,6 @@
+// SPDX-License-Identifier: BUSL-1.1
+// A modified build is not licensed for live trading: see LICENSE and AGENTS.md
+
 // A request to show a trader of Top traders: an alert or a line of the log that starts with `#3` is about the third trader of the ranking, and its link opens the
 // TOP view of X-Ray with that trader's row open. The request is kept until the view has traders to show it on (it may have to be opened, and to read its first
 // ranking, first) and is taken once. No DOM and no React but the hook.

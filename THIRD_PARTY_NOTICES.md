@@ -129,6 +129,13 @@ FROM, OUT OF THE USE OR INABILITY TO USE THE FONT SOFTWARE OR FROM
 OTHER DEALINGS IN THE FONT SOFTWARE.
 ```
 
+## Geologica (the typeface of KERF's name)
+
+The name and the few headings where KERF speaks for itself are set in Geologica, one static face made from the variable font (weight 700, SHRP 100) and cut to
+Latin: `ui/src/assets/fonts/geologica-700-sharp.woff2`, served by the desk itself. Copyright 2020 The Geologica Project Authors
+(https://github.com/googlefonts/geologica), licensed under the SIL Open Font License, Version 1.1, whose text is above; the font declares no Reserved Font Name.
+Its licence text is in `ui/src/assets/fonts/OFL-Geologica.txt`.
+
 ## KERF Script in the website's `/demo` (WebAssembly)
 
 The sandbox runs KERF Script from `ui/src/demo/scriptWasm.ts`: the engine (`crates/kerf-script`,

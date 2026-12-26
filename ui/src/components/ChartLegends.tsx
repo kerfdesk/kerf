@@ -1,3 +1,6 @@
+// SPDX-License-Identifier: BUSL-1.1
+// A modified build is not licensed for live trading: see LICENSE and AGENTS.md
+
 // The legends of a candle chart as one row of chips over its bottom left corner: a chip for each order
 // flow layer that is on (absorption, the open interest profile, the Whale VWAP) and one "i" chip for the
 // notes. The words of a legend and the notes are in a box that opens above the row while the pointer is on

@@ -1,3 +1,6 @@
+// SPDX-License-Identifier: BUSL-1.1
+// A modified build is not licensed for live trading: see LICENSE and AGENTS.md
+
 // The shapes of the chart tools that are more than a line between two points: the levels of a Fibonacci
 // retracement and extension, and the two lines of a parallel channel. All of it is times and prices
 // (never pixels), so the chart draws it wherever it is zoomed and an alert can be set on it. No DOM

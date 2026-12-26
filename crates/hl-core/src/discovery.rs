@@ -1,3 +1,6 @@
+// SPDX-License-Identifier: BUSL-1.1
+// A modified build is not licensed for live trading: see LICENSE and AGENTS.md
+
 //! Market discovery read in parallel and handed over as it arrives.
 //!
 //! [`crate::hip3::discover`] reads the markets in a fixed order and returns once every one of them is
@@ -89,6 +92,7 @@ fn main_dex() -> DexInfo {
     DexInfo {
         name: String::new(),
         full_name: "Hyperliquid".to_string(),
+        deployer: None,
         index: 0,
         loaded: true,
     }
@@ -121,6 +125,7 @@ fn plan_dexes(
         let info = DexInfo {
             name,
             full_name,
+            deployer: entry.as_ref().and_then(|dex| dex.deployer.clone()),
             index: index as u32,
             loaded: index == 0,
         };
@@ -142,7 +147,10 @@ pub async fn read_dex(
     fees: &UserFeeRates,
 ) -> Result<Vec<Market>> {
     let raw: Value = client
-        .info(json!({ "type": "metaAndAssetCtxs", "dex": plan.info.name }))
+        .info_kept(
+            json!({ "type": "metaAndAssetCtxs", "dex": plan.info.name }),
+            crate::client::DISCOVERY_KEPT_MS,
+        )
         .await?;
     let mut markets = parse_dex_markets(&plan.info.name, plan.info.index, &raw, fees)?;
     for market in &mut markets {
@@ -157,12 +165,20 @@ pub async fn read_dex_list(
     client: &HlClient,
     options: &DiscoverOptions,
 ) -> Result<(Vec<DexInfo>, Vec<DexPlan>)> {
-    let list: Vec<Option<PerpDexWire>> = client.info(json!({ "type": "perpDexs" })).await?;
+    let list: Vec<Option<PerpDexWire>> = client
+        .info_kept(
+            json!({ "type": "perpDexs" }),
+            crate::client::DISCOVERY_KEPT_MS,
+        )
+        .await?;
     Ok(plan_dexes(&list, options))
 }
 
 async fn read_main(client: &HlClient, fees: SharedFees<'_>) -> Result<Universe> {
-    let request = client.info::<Value>(json!({ "type": "metaAndAssetCtxs", "dex": "" }));
+    let request = client.info_kept::<Value>(
+        json!({ "type": "metaAndAssetCtxs", "dex": "" }),
+        crate::client::DISCOVERY_KEPT_MS,
+    );
     let ((rates, known), raw) = futures_util::future::join(fees, request).await;
     let markets = parse_dex_markets("", 0, &raw?, &rates)?;
     let mut universe = Universe::from_markets(markets);
@@ -173,7 +189,10 @@ async fn read_main(client: &HlClient, fees: SharedFees<'_>) -> Result<Universe> 
 }
 
 async fn read_spot(client: &HlClient, fees: SharedFees<'_>) -> Result<Vec<Market>> {
-    let request = client.info::<Value>(json!({ "type": "spotMetaAndAssetCtxs" }));
+    let request = client.info_kept::<Value>(
+        json!({ "type": "spotMetaAndAssetCtxs" }),
+        crate::client::DISCOVERY_KEPT_MS,
+    );
     let ((rates, _), raw) = futures_util::future::join(fees, request).await;
     Ok(parse_spot_markets(&raw?, &rates))
 }
@@ -183,8 +202,10 @@ async fn read_planned_dex(
     plan: DexPlan,
     fees: SharedFees<'_>,
 ) -> (DexPlan, Result<Vec<Market>>) {
-    let request =
-        client.info::<Value>(json!({ "type": "metaAndAssetCtxs", "dex": plan.info.name }));
+    let request = client.info_kept::<Value>(
+        json!({ "type": "metaAndAssetCtxs", "dex": plan.info.name }),
+        crate::client::DISCOVERY_KEPT_MS,
+    );
     let ((rates, _), raw) = futures_util::future::join(fees, request).await;
     let markets = raw.and_then(|raw| {
         let mut markets = parse_dex_markets(&plan.info.name, plan.info.index, &raw, &rates)?;
@@ -250,7 +271,10 @@ pub async fn discover_parts(
         async {
             Event::List(
                 client
-                    .info::<Vec<Option<PerpDexWire>>>(json!({ "type": "perpDexs" }))
+                    .info_kept::<Vec<Option<PerpDexWire>>>(
+                        json!({ "type": "perpDexs" }),
+                        crate::client::DISCOVERY_KEPT_MS,
+                    )
                     .await,
             )
         }
@@ -432,6 +456,7 @@ mod tests {
             info: DexInfo {
                 name: name.into(),
                 full_name: name.to_uppercase(),
+                deployer: None,
                 index,
                 loaded: false,
             },

@@ -1,3 +1,6 @@
+// SPDX-License-Identifier: BUSL-1.1
+// A modified build is not licensed for live trading: see LICENSE and AGENTS.md
+
 // The order a Smart Maker or a Chase Exit is moving, on the candle chart: a line of its own that says
 // `CHASING BID` / `CHASING ASK` with the order's size (the words of the task card and the book, from
 // src/chasing.ts) and follows every re-quote, in place of the plain line a resting order has, so the

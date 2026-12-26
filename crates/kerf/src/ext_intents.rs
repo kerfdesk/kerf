@@ -1,3 +1,6 @@
+// SPDX-License-Identifier: BUSL-1.1
+// A modified build is not licensed for live trading: see LICENSE and AGENTS.md
+
 //! `POST /api/ext/v1/intents` and its companions: one coherent way for a local program to say
 //! what it wants done, instead of driving an engine's settings.
 //!
@@ -48,6 +51,7 @@ fn extras(intent: &str) -> &'static [&'static str] {
             "slice_usd",
             "stealth",
             "zero_overfill",
+            "urgency",
         ],
         "chase_exit" => &["max_slippage_bps", "fraction"],
         "scaled_ladder" => &[
@@ -316,6 +320,12 @@ fn parse(raw: &Value) -> Result<Parsed, Response> {
             let (usd, size) = one_size()?;
             let stop = exchange_stop(raw, intent, reduce_only)?;
             let offset = whole(raw, "offset_ticks", -5, 20)?.unwrap_or(0);
+            let urgency = match text(raw, "urgency")? {
+                None => None,
+                Some(word) => Some(hl_engines::urgency::Urgency::parse(word).ok_or_else(|| {
+                    bad_request("urgency is passive, normal, urgent or now", HINT)
+                })?),
+            };
             let label = tagged(format!(
                 "Smart Maker {} {} {coin}",
                 shown_side(is_buy),
@@ -346,6 +356,10 @@ fn parse(raw: &Value) -> Result<Parsed, Response> {
                     split: false,
                     zero_overfill: flag(raw, "zero_overfill")?.unwrap_or(false),
                     toxicity: None,
+                    urgency,
+                    join_best: false,
+                    from_bot: false,
+                    limit_px: None,
                 }),
             })
         }
@@ -533,6 +547,7 @@ fn parse(raw: &Value) -> Result<Parsed, Response> {
                         tp_px: None,
                         tp_ladder: Vec::new(),
                     }),
+                    max_total_usd: None,
                     risk_usd: None,
                     limit: false,
                 }),
@@ -594,6 +609,8 @@ fn parse(raw: &Value) -> Result<Parsed, Response> {
                 exit_size: None,
                 side,
                 request: ApiRequest::TwapStart(TwapParams {
+                    far_px: None,
+                    leave_rest: false,
                     coin,
                     is_buy,
                     usd,
@@ -841,25 +858,29 @@ pub(super) async fn cancel(State(state): State<Shared>, Path(id): Path<String>) 
     )
 }
 
-async fn hold(state: &Shared, paused: bool) -> Response {
+/// `POST /pause`
+pub(super) async fn pause(State(state): State<Shared>) -> Response {
     answer(
         state
             .core
             .read()
             .await
-            .request(ApiRequest::ExtPause { paused })
+            .request(ApiRequest::ExtPause { paused: true })
             .await,
     )
 }
 
-/// `POST /pause`
-pub(super) async fn pause(State(state): State<Shared>) -> Response {
-    hold(&state, true).await
-}
-
-/// `POST /resume`
+/// `POST /resume`: with a token. What the kill switch holds is refused here (`403 person_only`), see
+/// `Core::ext_resume_by_token`; the page's RESUME BOTS is [`ui_resume`].
 pub(super) async fn resume(State(state): State<Shared>) -> Response {
-    hold(&state, false).await
+    answer(
+        state
+            .core
+            .read()
+            .await
+            .request(ApiRequest::ExtResumeByToken)
+            .await,
+    )
 }
 
 // The page's BOTS chip, through the desk's own session (not the tokens)

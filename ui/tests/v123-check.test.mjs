@@ -1,5 +1,5 @@
 // v1.2.3, the tick-box (src/components/Check.tsx) in the real page. The dialogs and bars that hold one (tests/v123-check-scenes.mjs: a position's Reverse, Flatten all with a
-// carry open, the last step of Connect Wallet, the layouts export and the review of an import, the Replay Paper ticket, the spread bar's Z-Score, the Fibonacci alert levels and
+// carry open, the last step of Connect wallet, the layouts export and the review of an import, the Replay Paper ticket, the spread bar's Z-Score, the Fibonacci alert levels and
 // the question that comes with deleting a drawing that set alerts) at 1366x768 and 1280x720:
 //   * every tick-box has a row of 24 px to click (the row is the label, the words are in it), none is its own 13 px box;
 //   * a dialog is whole on the screen, and the layout probe finds nothing cut, overlapped or off screen in it or in the panel or bar that holds the box;
@@ -99,8 +99,8 @@ test("a tick-box is clicked on its words and on the blank end of its row, Space 
   await desk.frame();
   assert.equal(await state(), start, "a click on the words ticks it back");
   // the keyboard: focus lands on the box, the ring is drawn, Space ticks
-  await desk.page.cdp("Input.dispatchKeyEvent", { type: "rawKeyDown", key: "Shift", code: "ShiftLeft", windowsVirtualKeyCode: 16 });
-  await desk.page.cdp("Input.dispatchKeyEvent", { type: "keyUp", key: "Shift", code: "ShiftLeft", windowsVirtualKeyCode: 16 });
+  await desk.page.cdp("Input.dispatchKeyEvent", { type: "rawKeyDown", key: "Tab", code: "Tab", windowsVirtualKeyCode: 9 });
+  await desk.page.cdp("Input.dispatchKeyEvent", { type: "keyUp", key: "Tab", code: "Tab", windowsVirtualKeyCode: 9 });
   await desk.page.evaluate(() => document.querySelector('[role="dialog"] input[type="checkbox"]').focus());
   await desk.frame();
   const ring = await desk.page.evaluate(() => {

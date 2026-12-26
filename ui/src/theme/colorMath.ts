@@ -1,3 +1,6 @@
+// SPDX-License-Identifier: BUSL-1.1
+// A modified build is not licensed for live trading: see LICENSE and AGENTS.md
+
 // Colour arithmetic for themes: hex parsing, the WCAG contrast ratio, laying a translucent colour over another, mixing in a perceptual space, and
 // what a colour looks like to someone with red-green colour blindness. No DOM, no React: the contrast guard (contrast.ts), the palette tests and
 // the tool that derives the starter palettes (scripts/derive-palettes.mjs) all read it. Erasable TypeScript only (node runs it directly).

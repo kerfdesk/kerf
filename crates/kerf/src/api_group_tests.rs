@@ -1,3 +1,6 @@
+// SPDX-License-Identifier: BUSL-1.1
+// A modified build is not licensed for live trading: see LICENSE and AGENTS.md
+
 //! The Multi-Account Desk through its routes, on offline desks of three saved accounts: the group's
 //! limit kept with the settings, the preview of what each follower would do (and why something is
 //! cut or left out), the day's figure beside each desk, and FLATTEN ALL ACCOUNTS. The desks are in
@@ -193,24 +196,28 @@ async fn the_preview_says_what_each_follower_would_do_and_why() {
     assert_eq!(preview["fill"]["coin"], "SOAK2");
     assert_eq!(preview["fill"]["is_buy"], true);
     assert_eq!(preview["fill"]["sz"], 2.0);
-    // 0.5x of 2 is 1 ($24.60), over this follower's cap of $20: cut to 0.81
+    // 0.5x of 2 is 1 ($24.60), over this follower's cap of $20: cut to 0.8. (It was 0.81, sized at the mid: 0.81 at
+    // the order's limit, 50 bps beyond the best ask, can cost $20.03. The largest order is what the order can cost.)
     let scalps = row(preview, ONE);
     assert_eq!(scalps["verdict"], "cut", "{scalps}");
     assert_eq!(scalps["ratio"], 0.5);
     assert_eq!(scalps["ratio_words"], "0.5x of every fill");
-    assert_eq!(scalps["orders"][0]["size"], "0.81");
+    assert_eq!(scalps["orders"][0]["size"], "0.8");
     assert!(
         scalps["skipped"][0]
             .as_str()
             .unwrap()
-            .starts_with("clipped by the largest order of $20.00: 0.81 instead of 1"),
+            .starts_with("clipped by the largest order of $20.00: 0.8 instead of 1"),
         "{scalps}"
     );
     // 2x of 2 is 4 ($98.40), nothing in the way
     let hedge = row(preview, TWO);
     assert_eq!(hedge["verdict"], "sends", "{hedge}");
     assert_eq!(hedge["orders"][0]["size"], "4");
-    assert_eq!(hedge["fee_bps"], 0.5, "the Standard tier's fee: {hedge}");
+    assert_eq!(
+        hedge["fee_bps"], 0.0,
+        "a copied order takes: no KERF fee on it: {hedge}"
+    );
     // nothing was sent by asking
     for address in [ONE, TWO] {
         let (_, listed) = get(&state, "/api/desks").await;
@@ -277,7 +284,7 @@ async fn flatten_all_accounts_stops_the_copy_and_reports_every_account() {
     let (status, started) = post(&state, "/api/copy/start", json!({})).await;
     assert_eq!(status, StatusCode::OK, "{started}");
     assert_eq!(started["data"]["group"]["limit_usd"], 500.0);
-    // the leader buys; the followers copy it (0.81 and 4 SOAK2)
+    // the leader buys; the followers copy it (0.8 and 4 SOAK2)
     leader_buys(&state, "SOAK2", 2.0).await;
     let seen = async {
         loop {
@@ -836,4 +843,30 @@ async fn a_fourth_desk_is_refused_with_the_exchanges_connection_limit() {
             .contains("desks run at once"),
         "{next}"
     );
+}
+
+/// Start of the copy from a window that is behind the desk: the route was called while the desk was in PAPER, and
+/// where the copy takes the desk on screen the desk is LIVE. Nothing is armed. (The two other entries that are looked
+/// at once, `/api/bots/sample` and `/api/desks/start`, make a PAPER bot and a PAPER desk whatever the window shows.)
+#[tokio::test]
+async fn the_copy_is_not_started_on_a_desk_its_window_does_not_show() {
+    use crate::request_key::{showing, Shown};
+    let state = three_desks().await;
+    let network = state.core.read().await.network;
+    let window = |mode: &str| Shown::read(&format!("{mode} {network} {MAIN}"));
+    state.core.write().await.exec_mode = ExecMode::Live;
+    let start = || async {
+        let response = desks_api::copy_start(State(state.clone())).await;
+        let bytes = axum::body::to_bytes(response.into_body(), 1 << 16).await;
+        String::from_utf8_lossy(&bytes.unwrap()).to_string()
+    };
+    let said = showing(window("paper"), state.clone(), start()).await;
+    assert!(
+        said.contains("This window shows PAPER, the desk is LIVE now. Nothing was sent."),
+        "{said}"
+    );
+    assert!(state.copy.lock().await.is_none(), "no copy runs");
+    // the window that shows the desk is answered by the copy itself
+    let said = showing(window("live"), state.clone(), start()).await;
+    assert!(!said.contains("This window shows"), "{said}");
 }

@@ -1,5 +1,10 @@
+// SPDX-License-Identifier: BUSL-1.1
+// A modified build is not licensed for live trading: see LICENSE and AGENTS.md
+
 // The sandbox's market list: a small, fixed universe with realistic parameters. Prices, books and
 // trades are generated from these by ./sim.ts; nothing here is read from an exchange.
+
+import { addNames, refusalText } from "../marketPick.ts";
 
 export interface MarketDef {
   coin: string;
@@ -115,6 +120,19 @@ export const MARKET_DEFS: MarketDef[] = [
   hip3("vntl:OPENAI", 742.1, 3, 3, 130002, 3_018_446, 0.0000912, 14_000, { isolatedOnly: true, growth: false, oiCapUsd: 8_000_000 }),
 ];
 
+/** How many times a second a market of `volume` a day prints: a busier market prints more often. PAIR_SHARE of those times it prints two at once. */
+export const printsPerSecond = (volume: number): number => Math.min(3, 0.5 + 0.45 * Math.log10(Math.max(1, volume / 1_000_000)));
+export const PAIR_SHARE = 0.3;
+/** The dollars of one print, from two draws of 0..1. */
+export const printUsd = (depthUsd: number, a: number, b: number): number => depthUsd * (0.01 + 0.35 * a * b);
+/**
+ * What those prints add up to in a millisecond, on average, USD. The candles from before the page opened take their volume from this and
+ * not from the 24 h figure of the header: a bar of the past and a bar made live are then of one height.
+ */
+export const tradedPerMs = (m: { volume: number; depthUsd: number }): number => (printsPerSecond(m.volume) * (1 + PAIR_SHARE) * printUsd(m.depthUsd, 0.5, 0.5)) / 1000;
+/** The volume of a candle of the past, USD: around the average, from one draw of 0..1. */
+export const barUsd = (perMs: number, span: number, draw: number): number => perMs * span * (0.2 + 1.6 * draw);
+
 export const DEXS: { name: string; full_name: string }[] = [
   { name: "", full_name: "Hyperliquid" },
   { name: "xyz", full_name: "XYZ" },
@@ -123,3 +141,20 @@ export const DEXS: { name: string; full_name: string }[] = [
   { name: "km", full_name: "Markets by Kinetiq" },
   { name: "io", full_name: "EntropyIO" },
 ];
+
+/** A bot's markets as the desk keeps them (`bots::exact_coins`): each in the exchange's spelling, a name that is no market refused in words. */
+export function exactCoins(names: unknown[], refuse: (message: string) => never): string[] {
+  const list = MARKET_DEFS.map((d) => ({
+    coin: d.coin,
+    label: d.kind === "spot" ? d.name : d.coin,
+    venue: d.kind === "spot" ? "spot" : d.hip3 ? d.dex : "",
+    volume: d.volume,
+  }));
+  const added = addNames(
+    list,
+    [],
+    names.map((n) => String(n).trim()).filter(Boolean),
+  );
+  if (added.unknown.length) refuse(refusalText(added.unknown, []));
+  return added.coins;
+}

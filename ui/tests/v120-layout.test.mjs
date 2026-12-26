@@ -165,7 +165,7 @@ test("the PERP PULSE card is one line with its three readings; a click on Show o
   assert.ok(await desk.exists("[data-pulse-aggregate]"), "the aggregate line is back");
   // v1.2.3 (audit, v123-fix-visual): the sandbox says it is one once, in the bar's chip, so the card carries no SIMULATED label of its own here (a desk that is
   // not the sandbox still labels simulated venues: v123-fix-visual)
-  assert.match(await desk.text("[data-perp-pulse] .panel-hd"), /^PERP PULSE · HYPE Read-only, no key/, "the title and the note, as they were; no label of its own in the sandbox");
+  assert.match(await desk.text("[data-perp-pulse] .panel-hd"), /^Perp pulse · HYPE Read-only, no key/, "the title and the note, as they were; no label of its own in the sandbox");
   const open = await read();
   assert.ok(open.height >= 150, `the chart still has ${open.height} px with the card open`);
   // the choice is remembered across a reload of the page
@@ -425,7 +425,7 @@ const readyLine = () =>
 const READY_WORDS = {
   Ladder: /^READY HYPE · Scaled Ladder BUY · 10x cross · maker \+ builder [\d.]+ bps vs taker [\d.]+ bps$/i,
   TWAP: /^READY HYPE · Passive TWAP BUY \$[\d,.]+K? over \d+m · 10x cross · maker \+ builder [\d.]+ bps vs taker [\d.]+ bps → \+\$[\d.]+ on fees alone$/i,
-  Breakout: /^READY HYPE · Breakout entry · 10x cross · an entry takes at the cross: taker [\d.]+ bps \+ builder [\d.]+ bps$/i,
+  Breakout: /^READY HYPE · Breakout entry · 10x cross · an entry takes at the cross: taker [\d.]+ bps, no KERF fee$/i,
   Iceberg: /^READY HYPE · Iceberg BUY · 10x cross · maker \+ builder [\d.]+ bps vs taker [\d.]+ bps$/i,
 };
 /** The least the chart keeps beside the line alone, and beside it and a finished task (1280x720 in px). */

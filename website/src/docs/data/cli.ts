@@ -1,3 +1,6 @@
+// SPDX-License-Identifier: BUSL-1.1
+// A modified build is not licensed for live trading: see LICENSE and AGENTS.md
+
 // The command line of the release named in src/config.ts: which file is which, where the config lives, and one table per group of
 // commands. Every command, flag and default was read from crates/kerf/src/app.rs (Cli, RunArgs, Command), crates/kerf/src/l2cli.rs
 // (record, replay), crates/kerf/src/cli.rs (what each command does) and crates/kerf/src/places.rs (where the config is looked for).
@@ -16,13 +19,13 @@ export const BINARIES: Binary[] = [
     id: "kerf-exe",
     file: "kerf.exe",
     platform: "Windows x64",
-    what: "The desk. A GUI program with no console window: a double click starts it in PAPER, in a window of its own (the system's WebView2). Started from a terminal with arguments, it prints into that terminal.",
+    what: "The desk. A GUI program with no console window: a double click starts it in Paper, in a window of its own (the system's WebView2). Started from a terminal with arguments, it prints into that terminal.",
   },
   {
-    id: "kerf-com",
-    file: "kerf.com",
+    id: "kerf-cli",
+    file: "kerf-cli.exe",
     platform: "Windows x64",
-    what: "The same program built as a console application, for terminals and scripts (`kerf doctor`, `kerf bench`, `kerf run ...`). It sits next to `kerf.exe` in the release zip. Type `kerf` in a terminal: Windows tries `.COM` before `.EXE`, so this one runs.",
+    what: "The same program built as a console application, for terminals and scripts (`kerf-cli doctor`, `kerf-cli bench`, `kerf-cli run ...`). It sits next to `kerf.exe` in the release zip. On Windows type `kerf-cli` where this page says `kerf`.",
   },
   {
     id: "kerf-macos",
@@ -34,7 +37,7 @@ export const BINARIES: Binary[] = [
     id: "kerf-linux",
     file: "kerf",
     platform: "Linux x64",
-    what: "One binary. The desk is shown in the system browser, so it needs no GTK or WebKit and runs on a server. It needs Debian 12 or later, or Ubuntu 24.04 or later (glibc and OpenSSL 3). Made by the release workflow, and by `Dockerfile.headless` (see Quick start, your own server).",
+    what: "One binary. The desk is shown in the system browser, so it needs no GTK or WebKit and runs on a server. It needs glibc 2.31 or newer and no other library; checked on Ubuntu 22.04, Ubuntu 24.04 and Debian 12. Made by the release workflow, and by `Dockerfile.headless` (see Quick start, your own server).",
   },
   {
     id: "kerf-browser",
@@ -117,14 +120,14 @@ export const CLI_GROUPS: CliGroup[] = [
   {
     id: "start",
     title: "Start the desk",
-    lead: "With no command, KERF starts the desk in PAPER on mainnet market data, whatever network the header last chose. Only one desk runs per config folder.",
+    lead: "With no command, KERF starts the desk in Paper on mainnet market data, whatever network the header last chose. Only one desk runs per config folder.",
     commands: [
       {
         id: "cmd-run",
         name: "run",
-        what: "Starts the desk. With neither `--paper` nor `--live` the mode is `exec_mode` of `kerf.toml`, `paper` by default. `--live` falls back to PAPER, and says why in the log, when LIVE is not available yet (no account address, no agent key, mainnet lock closed).",
+        what: "Starts the desk. With neither `--paper` nor `--live` the mode is `exec_mode` of `kerf.toml`, `paper` by default. `--live` falls back to Paper, and says why in the log, when Live is not available yet (no account address, no agent key, mainnet lock closed).",
         flags: [
-          { flag: "--network testnet|mainnet", default: "mainnet for PAPER, the config's `network` for LIVE", what: "The network of this run. A PAPER start without it is on mainnet market data, whatever the header last chose or `network` says. A LIVE start is refused when the header was last switched to the other network." },
+          { flag: "--network testnet|mainnet", default: "mainnet for Paper, the config's `network` for Live", what: "The network of this run. A Paper start without it is on mainnet market data, whatever the header last chose or `network` says. A Live start is refused when the header was last switched to the other network." },
           { flag: "--paper", what: "Simulate execution locally against live market data. Conflicts with `--live`." },
           { flag: "--live", what: "Send real orders signed by the agent wallet." },
           { flag: "--bind <addr>", default: "`bind` in the config, `127.0.0.1:8787`", what: "Where the desk listens. Loopback only: any other address stops the start." },
@@ -147,7 +150,7 @@ export const CLI_GROUPS: CliGroup[] = [
       {
         id: "cmd-mcp",
         name: "--mcp",
-        what: "Serves the running desk's MCP server over stdio, for an AI client that starts a program (Claude Desktop and the like). The tools read the desk and, with `Read-only` off in Setup, propose orders that a person confirms; none places an order. MCP must be switched on in Setup first. Takes no command and prints nothing but the protocol.",
+        what: "Serves the running desk's MCP server over stdio, for an AI client that starts a program. The tools read the desk and, with `Read-only` off in Setup, propose orders that a person confirms; none places an order. MCP must be switched on in Setup first. Takes no command and prints nothing but the protocol.",
         flags: [{ flag: "--config <file>", default: "see Where the config lives", what: "The config of the desk to talk to." }],
         example: "kerf --mcp --config \"<full path to kerf.toml>\"",
       },
@@ -201,6 +204,42 @@ export const CLI_GROUPS: CliGroup[] = [
     ],
   },
   {
+    id: "bots-server",
+    title: "Bots and a server",
+    lead: "`bots` talks to the desk running on this config; `server` installs KERF as a service of a Linux server with systemd and needs sudo. See docs/bots.md and docs/server.md.",
+    commands: [
+      {
+        id: "cmd-bots",
+        name: "bots new | list | checklist",
+        what: "`new` makes a bot token on the running desk and prints its address (Live is reached through the checklist only); `list` shows the desk's bots (id, name, world, markets); `checklist <id>` shows a bot's checklist to Live.",
+        flags: [
+          { flag: "--name <name>", what: "The bot's name, as the desk shows it." },
+          { flag: "--mode paper|replay", default: "paper", what: "The world it starts in." },
+          { flag: "--tape <file>", what: "The recording a Replay bot plays (a file of the recordings folder)." },
+          { flag: "--coins BTC,ETH", default: "BTC", what: "Its markets." },
+          { flag: "--max-order-usd", default: "100", what: "The largest order, USD." },
+          { flag: "--max-position-usd", default: "500", what: "The largest position, USD." },
+          { flag: "--max-day-loss-usd", default: "50", what: "The day's loss at which its orders are cancelled, USD." },
+          { flag: "--chaos", what: "With Chaos on, as the checklist needs before Live." },
+          { flag: "--ack-host-risk", what: "The person knows the bot runs on the same host as the desk." },
+        ],
+        example: "kerf bots new --name mm --coins BTC --chaos",
+      },
+      {
+        id: "cmd-server",
+        name: "server install | status | as | live | uninstall",
+        what: "`install` makes a system user, puts the desk on 127.0.0.1 in Paper under systemd, with agent keys in the encrypted vault, approved for 30 days; `status` says whether it runs and when its agent lapses; `as <command>` runs a kerf command as the desk's user; `live on|off` starts it in Live or back in Paper; `uninstall` removes the service and keeps the data.",
+        flags: [
+          { flag: "--user", default: "kerf", what: "The system user the desk runs as (install)." },
+          { flag: "--port", default: "8787", what: "The desk's port on 127.0.0.1 (install)." },
+          { flag: "--network mainnet|testnet", default: "mainnet", what: "The network of the desk's account (install)." },
+          { flag: "--dry", what: "Print what install would do and change nothing." },
+        ],
+        example: "sudo ./kerf server install --dry",
+      },
+    ],
+  },
+  {
     id: "account",
     title: "Config, account and keys",
     lead: "`init`, `agent-new` and `mainnet-live unlock | lock` write into the config folder, so they are refused while a desk runs there: use Setup in the desk, or quit it first.",
@@ -225,7 +264,7 @@ export const CLI_GROUPS: CliGroup[] = [
       {
         id: "cmd-mainnet-live",
         name: "mainnet-live",
-        what: "Opens or closes the mainnet LIVE lock (`allow_mainnet_live` in `kerf.toml`) without editing the file. `unlock` asks you to type `LIVE`. `status` only reads and works next to a running desk. Setup does the same from its Go Live step.",
+        what: "Opens or closes the mainnet Live lock (`allow_mainnet_live` in `kerf.toml`) without editing the file. `unlock` asks you to type `LIVE`. `status` only reads and works next to a running desk. Setup does the same from its Go live step.",
         flags: [
           { flag: "unlock | lock | status", what: "What to do." },
           { flag: "--yes", what: "Do not ask to type `LIVE` before unlocking (for scripts)." },
@@ -270,6 +309,7 @@ export const CLI_GROUPS: CliGroup[] = [
           { flag: "--minutes <n>", default: "30", what: "How long to record, 1 to 240." },
           { flag: "--out <file>", default: "the `recordings` folder next to the config, as `BTC-mainnet-20261201-153012.kl2`", what: "The file to write." },
           { flag: "--network testnet|mainnet", default: "mainnet", what: "Read-only market data on either." },
+          { flag: "--allow-reference-feeds", what: "Also records the best bid and ask of the market's perp on Binance, so a replay can read the venue that moves first. Public market data of Binance: off unless asked for." },
         ],
         example: "kerf record --coin BTC --minutes 10",
       },
@@ -284,6 +324,8 @@ export const CLI_GROUPS: CliGroup[] = [
           { flag: "--size-usd <n>", default: "100", what: "The size of one order, in USD. When it is filled the next one starts." },
           { flag: "--offset-ticks <n>", default: "0", what: "Smart Maker: ticks behind the best price. 0 joins it." },
           { flag: "--anti-snipe on|off", default: "on", what: "Smart Maker: the Anti-Snipe Shield." },
+          { flag: "--urgency passive|normal|urgent|now", default: "passive", what: "Smart Maker: how hard an order pushes for its fill. `passive` never takes; `now` takes at once." },
+          { flag: "--every-s <n>", default: "0", what: "Start a new order every this many seconds, the one before it filled or not. 0: when the one before it is filled." },
           { flag: "--cancel-model proportional|pessimistic|optimistic", default: "proportional", what: "Where size that leaves a level without a trade is taken from." },
           { flag: "--tier standard|pro|desk", default: "standard", what: "The account's volume tier, which sets KERF's builder fee." },
           { flag: "--referral", what: "The account is bound to KERF's referral code (waives the builder fee from Pro up)." },

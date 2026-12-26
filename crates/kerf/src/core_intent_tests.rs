@@ -1,3 +1,6 @@
+// SPDX-License-Identifier: BUSL-1.1
+// A modified build is not licensed for live trading: see LICENSE and AGENTS.md
+
 //! The tasks of the automation API in the core (`core_intents.rs`): what an intent is noted with,
 //! the same `client_id` being the same task, fills added up with their fees, the events on the
 //! stream, PAUSE BOTS as a hold of its own, cancel by name, and a headless core that builds
@@ -25,11 +28,17 @@ fn maker(coin: &str, usd: f64) -> ChaseParams {
         split: false,
         zero_overfill: false,
         toxicity: None,
+        urgency: None,
+        join_best: false,
+        from_bot: false,
+        limit_px: None,
     }
 }
 
 fn twap(coin: &str, usd: f64) -> TwapParams {
     TwapParams {
+        far_px: None,
+        leave_rest: false,
         coin: coin.to_string(),
         is_buy: true,
         usd: Some(usd),
@@ -63,6 +72,7 @@ fn grid(coin: &str) -> LadderParams {
         skew: 3.0,
         tp_bps: None,
         exchange_stop: None,
+        max_total_usd: None,
         risk_usd: None,
         limit: false,
     }
@@ -866,4 +876,57 @@ fn a_headless_core_is_quiet_until_a_page_attaches() {
     // unchanged: not sent again
     core.ext_bots_push(false);
     assert!(page.try_recv().is_err());
+}
+
+/// KERF's fee on a Smart Maker: none on a person's order, the market's rate on a bot's task. The
+/// task accounts with what its orders carry on the wire.
+#[test]
+fn kerf_charges_the_smart_maker_of_a_bot_and_not_of_a_person() {
+    let (mut core, _rx, _ui, coin) = ready();
+    core.builder = hl_core::builder::BuilderConfig::new(Address([7; 20]));
+    let by_hand = core
+        .on_api(ApiRequest::ChaseStart(maker(&coin, 100.0)))
+        .unwrap()["id"]
+        .as_u64()
+        .unwrap() as u32;
+    let by_bot = intent(
+        &mut core,
+        "fee",
+        1,
+        ApiRequest::ChaseStart(maker(&coin, 100.0)),
+        CAP,
+    )
+    .unwrap()["task_id"]
+        .as_u64()
+        .unwrap() as u32;
+    let sent = |core: &Core, id: u32| {
+        let chase = &core.chases[&id];
+        let cmd = ExecCmd::Place {
+            req_id: 1,
+            coin: coin.clone(),
+            asset: 0,
+            is_buy: true,
+            px: Decimal::from(100),
+            sz: Decimal::ONE,
+            tif: Tif::Alo,
+            reduce_only: false,
+            cloid: make_cloid(id, 0, 9),
+        };
+        let field = match core.build_action(Owner::Chase(id), &cmd).unwrap() {
+            hl_core::actions::Action::Order { builder, .. } => builder.map(|b| b.f),
+            other => panic!("{other:?}"),
+        };
+        (field, chase.config().fee.rate())
+    };
+    assert_eq!(sent(&core, by_hand), (None, 0.0));
+    let (field, rate) = sent(&core, by_bot);
+    let tenths = core.fee_stamp(&coin).tenths_bps();
+    assert_eq!(field, Some(tenths));
+    assert!((rate - f64::from(tenths) / 100_000.0).abs() < 1e-12);
+    // what takes carries none, a bot's too; and a request cannot name itself a bot's
+    let body: ChaseParams = serde_json::from_value(serde_json::json!({
+        "coin": coin, "is_buy": true, "usd": 100.0, "from_bot": true
+    }))
+    .unwrap();
+    assert!(!body.from_bot && !body.join_best);
 }

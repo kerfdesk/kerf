@@ -166,19 +166,19 @@ test("a card has every figure and control of the row", { skip }, async () => {
   assert.ok(card.text.includes(fmtPx(position.mark_px)), "mark");
   assert.ok(card.text.includes(fmtUsd(position.notional)), "notional");
   assert.ok(card.text.includes(fmtSignedUsd(position.upnl)), "unrealized");
-  assert.ok(card.text.includes(`realized ${fmtSignedUsd(position.realized)}`), "realized");
+  assert.ok(card.text.includes(`session ${fmtSignedUsd(position.realized)}`), "realized, of this session");
   assert.deepEqual(card.labels.filter((l) => /entry|mark|notional|unrealized|adl|exchange stop/i.test(l)).map((l) => l.toLowerCase()), ["entry", "mark", "notional", "unrealized", "adl (est.)", "exchange stop"]);
   // the exchange stop, with its take-profit and the way to remove it
-  assert.match(card.stop, /SL \d/);
-  assert.match(card.stop, /TP \d/);
+  assert.match(card.stop, /SL \$\d/);
+  assert.match(card.stop, /TP \$\d/);
   assert.match(card.stop, /ARMED/);
   assert.ok(card.buttons.includes("×"), "the stop can be removed");
   // the controls of the row: Close and 50 % on its bar with the stop, breakeven and protect buttons, and in its More popover the other shares, Chase Exit and Reverse
   assert.equal(card.closeShares, 2);
   for (const word of [/^Close$/, /^50%/, /^Move SL$|^Set SL$/, /^BE$/, /^Protect|^Trail|^Arm/i]) assert.ok(card.buttons.some((b) => word.test(b)), `a button for ${word}: ${card.buttons.join(" | ")}`);
   await desk.page.click(() => document.querySelector("[data-position-card='HYPE'] [data-more]"));
-  await desk.page.waitFor(() => document.querySelector("[data-position-card='HYPE'] [data-more-menu]") !== null, { what: "the popover of the card" });
-  const folded = await desk.page.evaluate(() => [...document.querySelectorAll("[data-position-card='HYPE'] [data-more-menu] button")].map((b) => b.textContent.trim()));
+  await desk.page.waitFor(() => document.querySelector("[data-more-menu='HYPE']") !== null, { what: "the popover of the card" });
+  const folded = await desk.page.evaluate(() => [...document.querySelectorAll("[data-more-menu='HYPE'] button")].map((b) => b.textContent.trim()));
   for (const word of [/^25%/, /^75%/, /^Chase/, /Reverse/i]) assert.ok(folded.some((b) => word.test(b)), `a button for ${word} in the popover: ${folded.join(" | ")}`);
   // the table's header words are in the card as its labels, nothing is lost
   assert.ok(!/NaN|undefined|\[object/.test(card.text));
@@ -293,7 +293,7 @@ test("the position's line is one line where it fits, as it was", { skip }, async
     await openPositions({ layout, width, height, short: true });
     const open = await slotOf();
     assert.equal(open.state, "open");
-    assert.equal(open.mode, "one", `${layout} ${width}x${height}`);
+    assert.equal(open.mode, "one", `${layout} ${width}x${height}: ${open.text} in ${Math.round(open.box.right - open.box.left)} px, its last word ends at ${Math.round(Math.max(...open.parts.filter((p) => p.shown).map((p) => p.right)) - open.box.left)}`);
     assert.equal(open.cut, false, `${layout} ${width}x${height}: ${open.text}`);
     assert.equal(open.lineHeight, 16);
     assert.match(open.text, /^SHORT .* @ .* · SL .* TP /);

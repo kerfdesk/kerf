@@ -1,3 +1,6 @@
+// SPDX-License-Identifier: BUSL-1.1
+// A modified build is not licensed for live trading: see LICENSE and AGENTS.md
+
 //! Funding on the desk: every payment of the account read, booked once and split between the
 //! pairs that held the position.
 //!
@@ -102,6 +105,8 @@ pub(super) struct FundingDesk {
     truncation_noted: bool,
     /// the session's payments, for Export Session CSV
     pub(super) session: VecDeque<JournalFunding>,
+    /// payments that came before the exchange's clock was read: they are offered when it is
+    early: Vec<FundingPayment>,
     /// what each pair is (spread or carry), for the journal line of a payment booked after the
     /// pair left the desk
     pair_kinds: BTreeMap<u32, TaskKind>,
@@ -124,6 +129,7 @@ impl FundingDesk {
             recovered_connection_ms: 0,
             truncation_noted: false,
             session: VecDeque::new(),
+            early: Vec::new(),
             pair_kinds: BTreeMap::new(),
         }
     }
@@ -171,9 +177,19 @@ impl Core {
     /// Reads where the last session left off: the point its reads were complete to (the standing
     /// store, else the newest payment in the journal, else this session's start), and the
     /// payments already journaled from the overlap before it on.
+    ///
+    /// A payment carries the exchange's time. LIVE, "now" and this session's start are therefore moved to the
+    /// exchange's clock: with this machine's clock five minutes ahead, the payment of the session's first minutes was
+    /// earlier than the session's start and was never booked; with the clock behind, the payment before the session
+    /// was this session's. (PAPER's payments are made by this machine, at its own clock.)
     fn funding_start(&mut self) {
         self.funding.started = true;
-        let now = now_ms();
+        let live = self.funding_live();
+        let now = if live {
+            self.exchange_clock(now_ms())
+        } else {
+            now_ms()
+        };
         let earliest = now.saturating_sub(LOOKBACK_MS);
         let journaled = match (&self.journal, self.funding_live()) {
             (Some(journal), true) => crate::journal::funding_keys(
@@ -195,11 +211,19 @@ impl Core {
                 (through, through.saturating_sub(OVERLAP_MS))
             }
             // nothing was ever booked for this account: its history before this desk is not ours
-            None => (self.started_ms, self.started_ms),
+            None => {
+                let start = if live {
+                    self.session_start_there()
+                } else {
+                    self.started_ms
+                };
+                (start, start)
+            }
         };
         self.funding.through_ms = through;
         self.funding.read_through_ms = through;
-        self.funding.ledger = FundingLedger::new(floor);
+        // (the fills of a pair opened while the start waited for the clock are in it already)
+        self.funding.ledger.begin_at(floor);
         for (time, coin) in &journaled {
             self.funding.ledger.remember(*time, coin);
         }
@@ -212,7 +236,15 @@ impl Core {
     /// Once a second.
     pub(super) fn funding_second(&mut self, now: u64) {
         if !self.funding.started {
+            // LIVE the start is told by the exchange's clock: it waits for the reading of it
+            if self.funding_live() && self.clock_awaited(now) {
+                return;
+            }
             self.funding_start();
+            let early = std::mem::take(&mut self.funding.early);
+            if !early.is_empty() {
+                self.funding_ingest(early);
+            }
         }
         if self.funding_live() {
             self.funding_schedule_reads(now);
@@ -250,12 +282,20 @@ impl Core {
     /// Returns how many were new.
     pub(super) fn funding_ingest(&mut self, payments: Vec<FundingPayment>) -> usize {
         if !self.funding.started {
+            if self.funding_live() && self.clock_awaited(now_ms()) {
+                self.funding.early.extend(payments);
+                return 0;
+            }
             self.funding_start();
         }
-        payments
-            .into_iter()
-            .filter(|payment| self.funding.ledger.offer(payment.clone()) == Offer::Accepted)
-            .count()
+        let mut fresh = 0;
+        for payment in payments {
+            if self.funding.ledger.offer(payment.clone()) == Offer::Accepted {
+                self.bot_funding(&payment);
+                fresh += 1;
+            }
+        }
+        fresh
     }
 
     /// A message of the `userFundings` stream.

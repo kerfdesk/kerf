@@ -141,7 +141,7 @@ test("the defaults are put on the form once, when the settings have been read, a
 // the density
 
 test("the density is read from its section, leniently; Comfortable is the default", () => {
-  assert.deepEqual(DENSITIES, ["comfortable", "compact"]);
+  assert.deepEqual(DENSITIES, ["comfortable", "compact", "large"]);
   assert.equal(parseDensity({ v: 1, density: "compact" }), "compact");
   assert.equal(parseDensity({ v: 1, density: "comfortable" }), "comfortable");
   for (const damaged of [undefined, null, 3, "compact", [], {}, { v: 2, density: "compact" }, { v: 1, density: "huge" }, { v: 1 }, { density: "compact" }]) assert.equal(parseDensity(damaged), "comfortable", JSON.stringify(damaged));

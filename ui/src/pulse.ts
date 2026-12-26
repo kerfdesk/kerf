@@ -1,3 +1,6 @@
+// SPDX-License-Identifier: BUSL-1.1
+// A modified build is not licensed for live trading: see LICENSE and AGENTS.md
+
 // The Aggregated Perp Pulse card: Hyperliquid's market against Binance, Bybit, OKX and Coinbase, from
 // the reference feeds (public data, no key, no order). How each venue's row and the aggregate read, and
 // what the card says while the read-only market feeds are off. No DOM and no React in

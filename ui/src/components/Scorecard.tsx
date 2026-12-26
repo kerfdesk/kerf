@@ -1,8 +1,13 @@
+// SPDX-License-Identifier: BUSL-1.1
+// A modified build is not licensed for live trading: see LICENSE and AGENTS.md
+
 import { useEffect, useRef, useState, type ReactNode } from "react";
 import { explainError } from "../errors";
 import { cx, fmtCompact, fmtSignedBps, fmtSignedUsd, fmtUsd, shortAddr } from "../format";
+import { useInsideWindow } from "../placeMenu";
 import { createCell } from "../prefs";
-import { JOURNAL_RANGES, fileLine, journalCells, journalCsvUrl, journalUrl, parseRange, rangeHint, rangeLabel } from "../journal";
+import { currentDesk } from "../deskShell";
+import { JOURNAL_RANGES, fileLine, journalCells, journalCsvUrl, journalSlip, journalUrl, nextJournalSort, parseRange, rangeHint, rangeLabel, sortJournalRows, type JournalSort, type JournalSortKey } from "../journal";
 import { get, useStore } from "../store";
 import { feeSavingsText } from "../tca";
 import type { Journal, JournalRange, JournalRow } from "../types";
@@ -31,13 +36,13 @@ function Row(props: { label: string; hint: string; children: ReactNode }) {
 }
 
 // what execution did for this session, against what KERF charged
-function ScorecardBody() {
+export function ScorecardBody() {
   const card = useStore((s) => s.state?.session.scorecard);
   const feeSavings = useStore((s) => s.state?.session.fee_savings_usd ?? null);
   const taskSavings = useStore((s) => s.state?.session.savings_usd ?? 0);
   const journal = useStore((s) => s.state?.session.fills_journal ?? 0);
   const paper = useStore((s) => s.hello?.exec_mode !== "live");
-  if (!card) return <div className="px-3 py-6 text-center text-read text-fg-faint">Waiting for the engine...</div>;
+  if (!card) return <div className="px-3 py-6 text-center text-read text-fg-faint">Waiting for the engine…</div>;
   const markout = (bps: number | null, usd: number, n: number) =>
     n === 0 ? (
       <span className="text-fg-faint">n/a</span>
@@ -48,7 +53,7 @@ function ScorecardBody() {
     );
   return (
     <>
-      <Row label="Fee savings" hint="What every maker fill of this session saved against the taker rate, whatever order made it (Smart Maker, 1-click limit, Ladder, Iceberg, a resting limit...): the exchange's fee only, KERF's own fee is the same either way. The same number as Fee savings in Desk Health and SAVED BY MAKER FILLS in the audit.">
+      <Row label="Fee savings" hint="What every maker fill of this session saved against the taker rate, whatever order made it (Smart Maker, 1-click limit, Ladder, Iceberg, a resting limit…): all fees it paid are counted, KERF's included. The same number as Fee savings in Desk Health and SAVED BY MAKER FILLS in the audit.">
         <span className={tone(feeSavings)} data-scorecard-fee-savings>
           {feeSavingsText(feeSavings)}
         </span>
@@ -80,7 +85,7 @@ function ScorecardBody() {
       <Row label="Avg markout +30s" hint="The same 30 s after each fill">
         {markout(card.markout_30s_bps, card.markout_30s_usd, card.markouts_30s)}
       </Row>
-      <div className="border-t border-line bg-ink-900/60 px-3 py-2" title="Execution value: the fee saving before KERF's fee + book impact saved + the shield estimate. KERF fee: the builder fee paid on every fill of the session.">
+      <div className="border-t border-line bg-ink-900/60 px-3 py-2" title="Execution value: the fee saving before KERF's fee + book impact saved + the shield estimate. KERF fee: the builder fee paid on the fills of KERF's post-only algorithm orders (a manual or a taker order carries none).">
         <div className="label mb-1">Net value vs KERF fee</div>
         <div className="num flex items-baseline justify-between text-read">
           <span className="text-fg-dim">
@@ -154,7 +159,7 @@ function oneJournalRequest(request: () => Promise<void>) {
  * `GET /api/journal` for a range: at once, again when the range changes and every 10 s while the
  * mode is open. An error is reported and the last answer stays.
  */
-function useJournal(range: JournalRange): { answer: JournalAnswer | null; error: string } {
+export function useJournal(range: JournalRange): { answer: JournalAnswer | null; error: string } {
   const [answer, setAnswer] = useState<JournalAnswer | null>(null);
   const [error, setError] = useState("");
   useEffect(() => {
@@ -163,7 +168,7 @@ function useJournal(range: JournalRange): { answer: JournalAnswer | null; error:
     const request = async () => {
       if (!alive) return;
       try {
-        const journal = await get<Journal>(journalUrl(range));
+        const journal = await get<Journal>(journalUrl(range, currentDesk().dayStartH));
         if (!alive) return;
         setAnswer({ range, journal });
         setError("");
@@ -197,6 +202,10 @@ function JournalLine(props: { row: JournalRow; total?: boolean }) {
       <td className={cx(num, "text-fg")}>{cells.volume}</td>
       <td className={cx(num, "text-fg-dim")}>{cells.maker}</td>
       <td className={cx(num, tone(props.row.saved_vs_taker_usd))}>{cells.saved}</td>
+      {/* slippage is a cost: a plus is red */}
+      <td className={cx(num, tone(-(journalSlip(props.row).bps ?? 0)))} data-journal-slip>
+        {cells.slip}
+      </td>
       <td className={cx(num, tone(props.row.funding_usd ?? 0))}>{cells.funding}</td>
       <td className={cx(num, tone(props.row.net_pnl_usd))}>{cells.net}</td>
     </tr>
@@ -204,7 +213,7 @@ function JournalLine(props: { row: JournalRow; total?: boolean }) {
 }
 
 // fills by market from the journal file (it outlives the session), with its own CSV export
-function JournalBody() {
+export function JournalBody() {
   const [range, setRangeState] = useState<JournalRange>(readRange);
   const setRange = (next: JournalRange) => {
     setRangeState(next);
@@ -216,6 +225,16 @@ function JournalBody() {
   };
   const { answer, error } = useJournal(range);
   const journal = answer?.journal ?? null;
+  // a click on a header puts the markets in order of that column
+  const [sort, setSort] = useState<JournalSort | null>(null);
+  const head = (key: JournalSortKey, label: string, title?: string) => (
+    <th className={cx("th px-1.5", key !== "name" && "text-right")} title={title} aria-sort={sort?.key === key ? (sort.desc ? "descending" : "ascending") : undefined}>
+      <button type="button" className={cx("uppercase hover:text-fg-strong", sort?.key === key && "text-fg-strong")} data-journal-sort={key} onClick={() => setSort(nextJournalSort(sort, key))}>
+        {label}
+        {sort?.key === key ? (sort.desc ? " ↓" : " ↑") : ""}
+      </button>
+    </th>
+  );
   // the previous range's numbers stay, dimmed, until the new range is in
   const outdated = answer != null && answer.range !== range;
   // a range with funding payments and no fill still has rows to export
@@ -244,7 +263,7 @@ function JournalBody() {
       )}
       <div className={cx("min-h-0 overflow-y-auto", outdated && "opacity-50")}>
         {journal == null ? (
-          <div className="px-3 py-6 text-center text-read text-fg-faint">{error ? "No journal answer yet" : "Loading the journal..."}</div>
+          <div className="px-3 py-6 text-center text-read text-fg-faint">{error ? "No journal answer yet" : "Loading the journal…"}</div>
         ) : journal.rows.length === 0 ? (
           <div className="px-3 py-6 text-center text-read text-fg-faint">No fills in this range</div>
         ) : (
@@ -256,30 +275,24 @@ function JournalBody() {
               <col style={{ width: 58 }} />
               <col style={{ width: 52 }} />
               <col style={{ width: 78 }} />
+              <col style={{ width: 58 }} />
               <col style={{ width: 70 }} />
               <col style={{ width: 78 }} />
             </colgroup>
             <thead>
               <tr>
-                <th className="th px-1.5">Market</th>
-                <th className="th px-1.5 text-right">Trades</th>
-                <th className="th px-1.5 text-right">Volume</th>
-                <th className="th px-1.5 text-right" title="share of the volume filled as a maker">
-                  Maker
-                </th>
-                <th className="th px-1.5 text-right" title="what the fills saved against taking the same size as a taker">
-                  Saved vs taker
-                </th>
-                <th className="th px-1.5 text-right" title="funding payments on the market's positions: positive received, negative paid">
-                  Funding
-                </th>
-                <th className="th px-1.5 text-right" title="realized PnL minus fees (the builder fee is part of the fees) plus funding">
-                  Net PnL
-                </th>
+                {head("name", "Market")}
+                {head("trades", "Trades")}
+                {head("volume", "Volume")}
+                {head("maker", "Maker", "share of the volume filled as a maker")}
+                {head("saved", "Saved vs taker", "what the fills saved against taking the same size as a taker")}
+                {head("slip", "Slip", "slippage of a trade, on average: the fill price against the mid when its order was sent, in bps of the volume (a plus is worse than the mid); in dollars a trade in the row's tooltip")}
+                {head("funding", "Funding", "funding payments on the market's positions: positive received, negative paid")}
+                {head("net", "Net PnL", "realized PnL minus fees (the builder fee is part of the fees) plus funding")}
               </tr>
             </thead>
             <tbody>
-              {journal.rows.map((row) => (
+              {sortJournalRows(journal.rows, sort).map((row) => (
                 <JournalLine key={row.coin} row={row} />
               ))}
             </tbody>
@@ -295,7 +308,7 @@ function JournalBody() {
         </span>
         <a
           className={cx("btn btn-sm shrink-0 px-2 text-read", empty && "pointer-events-none opacity-40")}
-          href={journalCsvUrl(range)}
+          href={journalCsvUrl(range, currentDesk().dayStartH)}
           download
           title={`Save the fills of this range (${rangeHint(range)}) as a .csv file on this computer`}
           aria-disabled={empty}
@@ -329,11 +342,14 @@ export function ScorecardPanel(props: { onClose: () => void }) {
     setMode(asked);
     askedMode.set("scorecard");
   }, [asked]);
+  const card = useRef<HTMLDivElement>(null);
+  useInsideWindow(true, card);
   return (
     <div
+      ref={card}
       data-overlay
       // never taller than the window (1080p at 150 %): the journal's and the agents' rows scroll inside
-      className={cx("absolute right-0 top-full z-50 mt-2 flex max-h-[calc(100vh-72px)] max-w-[calc(100vw-24px)] flex-col rounded-card border border-line-strong bg-elevated text-left shadow-[0_16px_40px_rgba(var(--k-shadow),0.55)]", mode === "agents" ? "w-[640px]" : "w-[400px]")}
+      className={cx("absolute right-0 top-full z-50 mt-2 flex max-h-[calc(100vh-72px)] max-w-[calc(100vw-24px)] flex-col rounded-card border border-line-strong bg-elevated text-left shadow-[0_16px_40px_rgba(var(--k-shadow),0.55)]", mode === "agents" ? "w-[640px]" : mode === "journal" ? "w-[560px]" : "w-[400px]")}
       role="dialog"
       aria-label="Execution scorecard"
     >

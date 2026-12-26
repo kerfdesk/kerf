@@ -113,9 +113,10 @@ test("share mode off: the net finds every kind of thing it looks for (so a zero 
   assert.ok(hits.some((h) => h.kind === "path" && /Users/.test(h.text)), "the path of the config");
   assert.ok(hits.some((h) => h.kind === "amount" && h.where.startsWith("text")), "a figure in a table");
   assert.ok(results.every((r) => !r.stats?.chip), "no chip while share mode is off");
-  // the surfaces of 1.2.3 hold what they should (so their zero is a result too): the token's first characters, the folder of the user in the copy blocks, the theme file, an image path, the recording folder, an answer's money
+  // the surfaces of 1.2.3 hold what they should (so their zero is a result too): the token's first characters, the folder of the user, the theme file, an image path, the recording folder, an answer's money
   assert.ok(hits.some((h) => /kt9f/.test(h.text)), "the first characters of the token");
-  assert.ok(hits.some((h) => h.kind === "path" && /AppData\\Local\\Programs\\KERF\\kerf\.exe/.test(h.text)), "the program's path in a copy block");
+  // a copy block shows the files' names only and folds the rest (owner 22.12): the program's path is on no screen, share mode off too; Copy still takes it
+  assert.ok(!hits.some((h) => h.kind === "path" && /AppData\\Local\\Programs\\KERF\\kerf\.exe/.test(h.text)), "the program's path in a copy block");
   assert.ok(hits.some((h) => h.kind === "path" && /kerf-theme\.toml/.test(h.text)), "the theme file's path");
   assert.ok(hits.some((h) => h.kind === "path" && /wall\.png/.test(h.text)), "the path of a background image");
   assert.ok(hits.some((h) => h.kind === "path" && /kerf-recordings/.test(h.text)), "the recording folder");

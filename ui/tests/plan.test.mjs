@@ -163,23 +163,24 @@ const refuse = (message) => {
 const plan = (body, m = market(), a = account) => orderPlan(m, a, { coin: "T", is_buy: true, ...body }, refuse);
 
 test("sandbox plan: the loss per coin is the move plus the entry fee plus the exit fee and the slippage at the stop", () => {
-  // entry 100 (the bid, the entry rests), stop 98: 2 + 100 x 0.0002 + 98 x (0.0005 + 0.0005)
-  const perCoin = 2 + 100 * 0.0002 + 98 * (0.0005 + 0.0005);
+  // entry 100 (the bid, the entry rests: a Smart Maker of the person's own, no KERF fee), stop 98 (a trigger: the taker fee alone, v1.3):
+  // 2 + 100 x 0.00015 + 98 x (0.00045 + 0.0005)
+  const perCoin = 2 + 100 * 0.00015 + 98 * (0.00045 + 0.0005);
   const answered = plan({ mode: "risk_usd", value: 100, stop_px: 98 });
   assert.equal(answered.entry_px, 100);
-  assert.equal(answered.size, "47.21", "100 / 2.118 = 47.2144, rounded down to the lot of 0.01");
-  assert.ok(Math.abs(answered.est_max_loss_usd - perCoin * 47.21) < 1e-9);
+  assert.equal(answered.size, "47.43", "100 / 2.1081 = 47.4361, rounded down to the lot of 0.01");
+  assert.ok(Math.abs(answered.est_max_loss_usd - perCoin * 47.43) < 1e-9);
   assert.ok(answered.est_max_loss_usd <= 100 && answered.est_max_loss_usd + perCoin * 0.01 > 100, "the largest size that stays within the risk");
-  assert.equal(answered.notional_usd, 47.21 * 100);
-  assert.equal(answered.required_margin_usd, (47.21 * 100) / 10);
-  assert.ok(Math.abs(answered.entry_fee_bps - 2) < 1e-9 && Math.abs(answered.exit_fee_bps - 5) < 1e-9);
+  assert.equal(answered.notional_usd, 47.43 * 100);
+  assert.equal(answered.required_margin_usd, (47.43 * 100) / 10);
+  assert.ok(Math.abs(answered.entry_fee_bps - 1.5) < 1e-9 && Math.abs(answered.exit_fee_bps - 4.5) < 1e-9);
   assert.equal(answered.fees_source, "base");
   assert.equal(answered.margin_ok, true);
   assert.deepEqual(answered.warnings, []);
-  // a taker entry pays the ask and the taker fee
+  // a taker entry pays the ask and the taker fee, with no builder fee
   const taking = plan({ mode: "notional_usd", value: 1000, maker: false });
   assert.equal(taking.entry_px, 100.1);
-  assert.ok(Math.abs(taking.entry_fee_bps - 5) < 1e-9);
+  assert.ok(Math.abs(taking.entry_fee_bps - 4.5) < 1e-9);
   // a short rests on the ask
   assert.equal(plan({ mode: "size", value: 2, is_buy: false }).entry_px, 100.1);
 });
@@ -189,8 +190,8 @@ test("sandbox plan: a percent of the equity is a risk, the take-profit gives the
   const percent = plan({ mode: "risk_pct_equity", value: 0.5, stop_px: 98 });
   assert.equal(percent.size, dollars.size, "0.5% of $100,000 is $500");
   const withTarget = plan({ mode: "risk_usd", value: 100, stop_px: 98, tp_px: 106 });
-  const size = 47.21;
-  const reward = (6 - 100 * 0.0002 - 106 * 0.0005) * size;
+  const size = 47.43;
+  const reward = (6 - 100 * 0.00015 - 106 * 0.00045) * size;
   assert.ok(Math.abs(withTarget.reward_usd - reward) < 1e-9);
   assert.ok(Math.abs(withTarget.rr - reward / withTarget.est_max_loss_usd) < 1e-12);
   assert.equal(plan({ mode: "risk_usd", value: 100, stop_px: 98 }).rr, null);

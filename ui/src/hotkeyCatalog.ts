@@ -1,3 +1,6 @@
+// SPDX-License-Identifier: BUSL-1.1
+// A modified build is not licensed for live trading: see LICENSE and AGENTS.md
+
 // The desk's hotkeys as a catalogue: every action with its label, its group, its default key, and
 // what the key needs from the desk before it may fire. A key is a combination (`Ctrl+Shift+B`)
 // that is parsed, printed, read off a keydown, checked against what the browser and the OS keep
@@ -174,7 +177,7 @@ export function canonicalCombo(text: unknown): string | null {
 /**
  * The letter of a key: the PHYSICAL key (`KeyA`..`KeyZ` of `event.code`), so Ctrl+Alt+B is the same key on an EN and a RU layout, before and
  * after the layout was switched in the middle of the chord, with CapsLock on, and on QWERTY, AZERTY or Dvorak alike (on a Cyrillic layout the
- * B key types "и", on a Mac Option+A types "å"). What the key types (`event.key`) is read only when the event has no `code` at all (a
+ * B key types "\u0438", on a Mac Option+A types "å"). What the key types (`event.key`) is read only when the event has no `code` at all (a
  * synthetic event). Empty for a key that is no letter.
  */
 export function hotkeyLetter(event: { key: string; code?: string }): string {
@@ -374,6 +377,8 @@ type Seed = Omit<ActionSpec, "gate" | "needs" | "overlay" | "deskOnly" | "sends"
 const spec = (seed: Seed): ActionSpec => ({ gate: "exec", needs: [], overlay: "block", deskOnly: false, sends: false, repeats: false, inFields: false, ...seed });
 
 const ORDER_NEEDS: readonly Need[] = ["market", "fresh", "form", "size"];
+/** An action that sends the order entry's order: its size, and with it its market. */
+export const ofTheForm = (action: Pick<ActionSpec, "needs">): boolean => action.needs.includes("form");
 
 /** Cancel orders on this market has no default key (it used to be a bare Esc, which also closes menus and dialogs). */
 export const CANCEL_MARKET_DEFAULT = "";
@@ -433,7 +438,7 @@ export const ALT_SHIFT_DEFAULTS: Readonly<Record<string, string>> = {
 // The scheme of the keys that trade (v1.2.0): the PASSIVE ones (Smart Maker, joins, Cancel Last, Move Stop to Breakeven, Chase Exit, the quick
 // closes) are Ctrl+Alt+<letter>; the MARKET orders and the panic keys (Cancel All, Flatten All) are Ctrl+Shift+<letter>. None sits on Alt+Shift
 // (Windows switches the keyboard layout with it) and none on a digit (every digit chord has a navigation neighbour: Alt+1..9 workspaces,
-// Ctrl+Alt+1..9 accounts, 1..6 timeframes). Close 25 / 50 / 75 / 100% have no default key: bind one in Setup.
+// Ctrl+Alt+1..9 accounts, 1..7 timeframes). Close 25 / 50 / 75 / 100% have no default key: bind one in Setup.
 const TRADING: ActionSpec[] = [
   spec({ id: "buy_maker", label: "Buy (Smart Maker)", what: "Smart Maker BUY at the best bid, with the Smart Maker form's size and tuning", group: "Trading", default: "Ctrl+Alt+B", needs: ORDER_NEEDS, sends: true }),
   spec({ id: "sell_maker", label: "Sell (Smart Maker)", what: "Smart Maker SELL at the best ask, the same way", group: "Trading", default: "Ctrl+Alt+S", needs: ORDER_NEEDS, sends: true }),
@@ -442,9 +447,10 @@ const TRADING: ActionSpec[] = [
   spec({ id: "join_bid", label: "Join Best Bid", what: "A post-only buy at the best bid with the form's size; needs 1-click trading unlocked", group: "Trading", default: "Ctrl+Alt+J", needs: [...ORDER_NEEDS, "one_click", "book"], sends: true }),
   spec({ id: "join_ask", label: "Join Best Ask", what: "A post-only sell at the best ask with the form's size; needs 1-click trading unlocked", group: "Trading", default: "Ctrl+Alt+K", needs: [...ORDER_NEEDS, "one_click", "book"], sends: true }),
   spec({ id: "cancel_last", label: "Cancel Last Order", what: "Cancels the newest resting order on this market (exchange stops and take-profits are never the last order)", group: "Trading", default: "Ctrl+Alt+Z", needs: ["market"], sends: true }),
+  spec({ id: "take_now", label: "Take Now", what: "The working Smart Maker order on this market takes what is left at market; its exchange stop and take-profit stay", group: "Trading", default: "Ctrl+Shift+M", needs: ["market", "fresh"], sends: true }),
   // no default key: Esc closes menus and dialogs, cancels a drawing in progress and clears the selection, it never cancels orders. Bind a key of your own in Setup.
   spec({ id: "cancel_market", label: "Cancel orders on this market", what: "Cancels KERF's working orders on the current market (exchange stops stay). No default key: bind one in Setup", group: "Trading", default: CANCEL_MARKET_DEFAULT, needs: ["market"], sends: true }),
-  spec({ id: "cancel_all", label: "Cancel All Orders", what: "Cancels every resting order: engines stop quoting, positions stay. Always on: also behind a dialog, but it does not fire while you type in a field", group: "Trading", default: CANCEL_ALL_DEFAULT, gate: "always", overlay: "always", sends: true }),
+  spec({ id: "cancel_all", label: "Cancel All Orders", what: "Cancels the resting orders and pauses your bots, if any are connected: engines stop quoting, positions and their exchange stops stay. Always on: also behind a dialog, but it does not fire while you type in a field", group: "Trading", default: CANCEL_ALL_DEFAULT, gate: "always", overlay: "always", sends: true }),
   spec({ id: "toggle_one_click", label: "Arm / disarm 1-click", what: "Unlocks or locks 1-click trading in the order book", group: "Trading", default: "", sends: true }),
   spec({ id: "size_half", label: "Halve the size", what: "Halves the size of the Smart Maker form (the key repeats while held)", group: "Trading", default: "", repeats: true }),
   spec({ id: "size_double", label: "Double the size", what: "Doubles the size of the Smart Maker form (the key repeats while held)", group: "Trading", default: "", repeats: true }),
@@ -468,8 +474,8 @@ const POSITIONS: ActionSpec[] = [
   spec({ id: "quick_close_50", label: "Quick Close 50%", what: "Closes 50% of the position the way the quick buttons do: a passive Chase Exit, or at market when the switch next to +IOC in the positions table says so", group: "Positions", default: "Ctrl+Alt+D", needs: ["market", "fresh", "position"], sends: true }),
 ];
 
-/** The timeframes of the chart on the keys 1 to 6: 1m, 5m, 15m, 30m, 1h, 4h, as `INTERVALS` lists them. */
-const TIMEFRAMES: ActionSpec[] = INTERVALS.slice(0, 6).map((interval, i) =>
+/** The timeframes of the chart on the keys 1 to 7: 1m, 5m, 15m, 30m, 1h, 4h, 1d, as `INTERVALS` lists them. */
+const TIMEFRAMES: ActionSpec[] = INTERVALS.map((interval, i) =>
   spec({ id: `tf_${i + 1}`, label: `Timeframe ${interval}`, what: `Shows the main chart at ${interval}`, group: "Chart", default: String(i + 1), gate: "free" }),
 );
 
@@ -495,7 +501,7 @@ const NAVIGATION: ActionSpec[] = [
   spec({ id: "tab_pairs", label: "Pairs / Spread page", what: "The classic page: Pairs / Spread", group: "Navigation", default: "", gate: "free", overlay: "besides-layouts", deskOnly: true }),
   spec({ id: "tab_smart", label: "Smart Maker & Ladder page", what: "The classic page: Smart Maker & Ladder", group: "Navigation", default: "", gate: "free", overlay: "besides-layouts", deskOnly: true }),
   spec({ id: "tab_guard", label: "HIP-3 Guard page", what: "The classic page: HIP-3 Guard", group: "Navigation", default: "", gate: "free", overlay: "besides-layouts", deskOnly: true }),
-  spec({ id: "open_analytics", label: "Analytics", what: "Analytics, in the bottom panel", group: "Navigation", default: "Alt+A", gate: "free", overlay: "besides-layouts", deskOnly: true }),
+  spec({ id: "open_analytics", label: "Results", what: "Results: what your trading came to (Analytics on the classic desk), in the bottom panel", group: "Navigation", default: "Alt+A", gate: "free", overlay: "besides-layouts", deskOnly: true }),
   spec({ id: "layouts_menu", label: "Layouts", what: "Layouts menu: save, apply and remove layouts", group: "Navigation", default: "Alt+L", gate: "free", overlay: "besides-layouts", deskOnly: true }),
   spec({ id: "pop_out_chart", label: "Pop out the chart", what: "Pop out the main chart in a window of its own", group: "Navigation", default: "Alt+P", gate: "free", overlay: "besides-layouts", deskOnly: true }),
   ...Array.from({ length: 9 }, (_, i) =>
@@ -508,6 +514,20 @@ const NAVIGATION: ActionSpec[] = [
   // letter is a passive order, a proposal or a probe of the tests, and Ctrl+Shift is the market orders and the panic keys). It sends nothing, so the Execution hotkeys switch does not matter,
   // and it is heard behind a dialog (Setup shows addresses) and in a pop-out window.
   spec({ id: "toggle_share", label: "Share mode", what: "Hides addresses, account names, balances and sizes on the screen so it can be shown; again: shows them. Orders and the safety keys work as always", group: "Navigation", default: "Alt+V", gate: "free", overlay: "always" }),
+  // v1.3: the three modes of the desk, the focus mode and the panels that slide over the grid. The F keys and the Alt letters no other action has: none of them
+  // sends anything, so the Execution hotkeys switch does not matter. On the classic desk a mode key brings the new desk back.
+  spec({ id: "mode_trading", label: "Trading mode", what: "The chart, the book, the order, and the strip of positions, orders and executions", group: "Navigation", default: "F2", gate: "free", overlay: "besides-layouts", deskOnly: true }),
+  spec({ id: "mode_review", label: "Review mode", what: "Results, Costs, Journal and Replay", group: "Navigation", default: "F3", gate: "free", overlay: "besides-layouts", deskOnly: true }),
+  spec({ id: "mode_automation", label: "Automation mode", what: "Rules, Strategies, AI assistant and Basket", group: "Navigation", default: "F4", gate: "free", overlay: "besides-layouts", deskOnly: true }),
+  // F5 and F6 belong to the browser and F7 turns its caret browsing on: the bots take F8
+  spec({ id: "mode_bots", label: "Bots mode", what: "The bots connected to the desk: their worlds, limits, checklist to Live, costs and journal", group: "Navigation", default: "F8", gate: "free", overlay: "besides-layouts", deskOnly: true }),
+  spec({ id: "focus_mode", label: "Focus mode", what: "The chart, the book and the order take the whole window; again, or Esc: back", group: "Navigation", default: "F9", gate: "free", overlay: "besides-layouts", deskOnly: true }),
+  spec({ id: "drawer_markets", label: "Markets panel", what: "Slides the list of markets over the grid: the price and the change over 24 h of each, your favourites under the star; again: away", group: "Navigation", default: "Alt+M", gate: "free", overlay: "besides-layouts", deskOnly: true }),
+  spec({ id: "drawer_xray", label: "X-Ray panel", what: "Slides X-Ray over the grid: the large taker orders with the account behind each; again: away", group: "Navigation", default: "Alt+X", gate: "free", overlay: "besides-layouts", deskOnly: true }),
+  spec({ id: "drawer_dossier", label: "Whale Dossier panel", what: "Slides the watched wallets over the grid: every position, the liquidation price and its distance; again: away", group: "Navigation", default: "Alt+W", gate: "free", overlay: "besides-layouts", deskOnly: true }),
+  spec({ id: "drawer_top", label: "Top traders panel", what: "Slides the largest positions on this market over the grid; again: away", group: "Navigation", default: "Alt+T", gate: "free", overlay: "besides-layouts", deskOnly: true }),
+  spec({ id: "drawer_pulse", label: "Perp Pulse panel", what: "Slides the same perp on the other venues over the grid: price, basis, funding, open interest; again: away", group: "Navigation", default: "Alt+U", gate: "free", overlay: "besides-layouts", deskOnly: true }),
+  spec({ id: "drawer_news", label: "News panel", what: "Slides the headlines over the grid; again: away", group: "Navigation", default: "Alt+N", gate: "free", overlay: "besides-layouts", deskOnly: true }),
 ];
 
 function ordinal(n: number): string {

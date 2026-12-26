@@ -138,6 +138,9 @@ export function scanPage(opts) {
   const OWN = (opts.ownSelectors || []).join(",");
   // a region of the market's own figures, except the marker of the person's own order in it
   const inPublic = (el) => PUBLIC.length > 0 && el.closest && el.closest(PUBLIC.join(",")) && !(OWN && el.closest(OWN));
+  // a price list (`data-public="prices"`) is not taken at its word: a text with dollars in it is one of the list's own, letter for letter, or it is a hit
+  const prices = new Set(opts.priceTexts || []);
+  const foreign = (text, el) => Boolean(el && el.closest && el.closest('[data-public="prices"]')) && !prices.has(text.trim());
   // a number in front of a market's symbol is a size of the person's ("BUY 15.59 HYPE")
   const symbols = opts.symbols || [];
   const sizeRe = symbols.length > 0 ? new RegExp(`(^|[^A-Za-z0-9_.])[-+−]?\\d[\\d,]*(?:\\.\\d+)?[KMB]?\\s?(?:${symbols.join("|")})(?![A-Za-z0-9])`) : null;
@@ -151,7 +154,7 @@ export function scanPage(opts) {
     for (const t of terms) if (low.includes(t)) hits.push({ kind: "name", where: site, text: clip(text), term: t });
     if (opts.strict) {
       for (const p of compiled) if (p.re.test(text)) { hits.push({ kind: "amount", where: site, text: clip(text), term: p.form }); break; }
-      if (/[-+−]?\$\s?\d/.test(text) && !(el && inPublic(el))) hits.push({ kind: "dollars", where: site, text: clip(text) });
+      if (/[-+−]?\$\s?\d/.test(text) && (!(el && inPublic(el)) || foreign(text, el))) hits.push({ kind: "dollars", where: site, text: clip(text) });
       if (sizeRe && sizeRe.test(text) && !(el && inPublic(el))) hits.push({ kind: "coinsize", where: site, text: clip(text) });
     }
   };

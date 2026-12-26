@@ -79,7 +79,7 @@ test("share mode is off at the start; the switch of Desk Health, the key and the
 
   assert.equal(await healthSwitch(), "false", "the switch of Desk Health reads off");
   await desk.page.waitFor(() => document.querySelector("[data-share-chip]") !== null, { what: "the SHARE MODE chip" });
-  assert.equal(await desk.text("[data-share-chip]"), "SHARE MODE");
+  assert.equal(await desk.text("[data-share-chip]"), "Share mode");
   await desk.settled();
   const on = await headerText();
   assert.ok(!on.includes("7a3f") && !on.includes("9e37") && !on.includes(NAME), `the header has no address and no name: ${on}`);
@@ -373,5 +373,42 @@ test("a script can switch it on the way a person would: `?share=1&corner=1` on t
   await pressV();
   await desk.page.waitFor(() => document.querySelector("[data-share-chip]") !== null && document.querySelector("[data-share-corner]") !== null, { what: "on, with the label of the storage" });
   await desk.page.evaluate(() => localStorage.removeItem("kerf.share.corner"));
+  noErrors();
+});
+
+test("owner 22.12: in share mode the Agent page's line for an MCP client, its block unfolded, and the theme file's row show no path of this computer, in text or in a tooltip", { skip, timeout: 240_000 }, async () => {
+  const HOME = "C:\\Users\\jdoe-private\\AppData\\Roaming\\kerf";
+  const leaks = () =>
+    desk.page.evaluate(() => [document.body.innerText, ...[...document.querySelectorAll("[title]")].map((e) => e.getAttribute("title"))].filter((t) => /jdoe-private|AppData/.test(t)).map((t) => t.slice(0, 160)));
+  const mangle = (home) =>
+    desk.page.evaluate((h) => {
+      const stdio = { command: `${h}\\kerf.exe`, args: ["--mcp", "--config", `${h}\\kerf.toml`] };
+      window.__KERF_SANDBOX__.mangleAnswer = (path, data) => (path === "/api/mcp" && data ? { ...data, enabled: true, stdio, client_config: { mcpServers: { kerf: stdio } } } : undefined);
+      window.__KERF_SANDBOX__.theme({ theme: {}, problems: [], file: `${h}\\kerf-theme.toml`, source: "default", rev: 900 });
+    }, home);
+  // Automation, Agent: the line has the files' names only, and the block Show config unfolds has the paths as dots
+  await desk.open({ width: 1440, height: 900, desk: "modes", labs: false, query: "&share=1" });
+  await mangle(HOME);
+  await desk.page.waitFor(() => document.querySelector("[data-share-chip]") !== null, { what: "share mode on" });
+  await desk.key("F4", { windowsVirtualKeyCode: 115 });
+  await desk.page.waitFor(() => document.querySelector("[data-desk-automation]") !== null, { what: "AUTOMATION" });
+  await desk.page.click(() => document.querySelector('[data-desk-page="agent"]'));
+  await desk.page.waitFor(() => document.querySelector("[data-mcp-show-config]") !== null, { what: "the text for an assistant" });
+  await desk.page.click(() => document.querySelector("[data-mcp-show-config]"));
+  await desk.page.waitFor(() => document.querySelector("[data-mcp-config-line]")?.textContent.trim() === "kerf.exe --mcp --config kerf.toml", { what: "the line for an MCP client, with the files' names" });
+  await desk.page.waitFor(() => /mcpServers/.test(document.querySelector("[data-mcp-config]")?.textContent ?? ""), { what: "the block unfolded" });
+  await desk.settled();
+  assert.deepEqual(await leaks(), [], "the Agent page");
+  assert.match(await desk.text("[data-mcp-config]"), /•••/, "the paths of the block are dots");
+  // Setup, Workspace, Theme: the row is the file's name, its tooltip has the path as dots
+  await desk.open({ width: 1366, height: 768, labs: false, query: "&share=1" });
+  await mangle(HOME);
+  await desk.press("^Setup$", "header");
+  await desk.page.waitFor(() => Boolean(document.querySelector("[data-overlay] .modal")), { what: "Setup" });
+  await desk.press("^Workspace", "[data-overlay] .modal");
+  await desk.page.waitFor(() => document.querySelector("[data-theme-path]")?.textContent.trim() === "kerf-theme.toml", { what: "the theme file's row" });
+  await desk.settled();
+  assert.deepEqual(await leaks(), [], "Setup, Theme");
+  assert.match(await desk.page.evaluate(() => document.querySelector("[data-theme-path]").getAttribute("title")), /^The theme file: •••/, "the tooltip has the path as dots");
   noErrors();
 });

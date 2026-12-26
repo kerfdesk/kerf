@@ -8,3 +8,7 @@ locally, or push a `v1.2.3` tag and let [`release.yml`](../.github/workflows/rel
 test, checksum and attest all three platforms; both check the address and the repository in the
 source and ask the built binary what it carries (`kerf build-info`). How to verify a published
 build: [SECURITY.md](../SECURITY.md#verifying-a-download).
+
+The release also carries this folder as `kerf-docs.pdf` and `kerf-docs.zip`
+([`docs-bundle.mjs`](../scripts/docs-bundle.mjs): `node scripts/docs-bundle.mjs` writes both into `dist/docs`; it needs
+Chrome or Edge). A link of the docs that leads nowhere stops it.

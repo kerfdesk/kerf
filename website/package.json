@@ -1,7 +1,7 @@
 {
   "name": "kerf-website",
-  "version": "1.2.3",
-  "description": "The KERF product page and its /demo sandbox: two static pages with no network requests of their own.",
+  "version": "1.3.0",
+  "description": "The KERF product page and its /demo sandbox: static pages; only /check asks another host for anything (Hyperliquid, from the browser).",
   "private": true,
   "license": "BUSL-1.1",
   "homepage": "https://kerfdesk.app",
@@ -16,6 +16,7 @@
   "type": "module",
   "scripts": {
     "dev": "vite --host 127.0.0.1",
+    "prebuild": "node scripts/ui-packages.mjs",
     "build": "tsc --noEmit && vite build",
     "preview": "vite preview --host 127.0.0.1 --port 4173 --strictPort",
     "test": "node --test --test-concurrency=4 --test-timeout=300000 --test-force-exit \"tests/*.test.mjs\""
@@ -32,7 +33,7 @@
     "postcss": "8.5.33",
     "tailwindcss": "3.4.19",
     "typescript": "5.9.3",
-    "vite": "5.4.21"
+    "vite": "6.4.6"
   },
   "allowScripts": {
     "esbuild": false

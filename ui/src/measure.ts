@@ -1,3 +1,6 @@
+// SPDX-License-Identifier: BUSL-1.1
+// A modified build is not licensed for live trading: see LICENSE and AGENTS.md
+
 // The Measure tool: drag from one point of the chart to another and read the move in price, percent, basis points,
 // candles and time. No DOM and no React in here, so it is tested on its own (tests/measure.test.mjs).
 

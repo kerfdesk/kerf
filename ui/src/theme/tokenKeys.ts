@@ -1,3 +1,6 @@
+// SPDX-License-Identifier: BUSL-1.1
+// A modified build is not licensed for live trading: see LICENSE and AGENTS.md
+
 // Which token a key of a theme file names, and the colours a theme file gives the tokens. The core accepts any key of the form `[a-z][a-z0-9-]*` in
 // `[colors]` and `[chart]` and passes it on (the core does not know the tokens); the names are the page's, so what is not one is reported here
 // and left out. No DOM, no React: the page's applier (apply.ts), the contrast checks (contrast.ts) and the palette tests all read it.

@@ -9,9 +9,9 @@
 //   - no button says less than its label (its text is not cut off);
 //   - one meaning, one colour: what buys is the palette's green, what sells its red.
 
-/** The palette's side colours as the browser computes them (tailwind.config.js: bid #10B981, ask #EF4444). */
-export const BID_RGB = [16, 185, 129];
-export const ASK_RGB = [239, 68, 68];
+/** The palette's side colours as the browser computes them (tailwind.config.js: bid #21c392, ask #ec616b). */
+export const BID_RGB = [33, 195, 146];
+export const ASK_RGB = [236, 97, 107];
 
 /**
  * Rules of the whole screen (or of `scope` alone: a dialog, a panel). Options:

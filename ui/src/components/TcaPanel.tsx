@@ -1,3 +1,6 @@
+// SPDX-License-Identifier: BUSL-1.1
+// A modified build is not licensed for live trading: see LICENSE and AGENTS.md
+
 // The Execution Leak Audit (TCA) section of the ANALYTICS tab: one sentence that names the main leak
 // of the range, and under it four small cards (fees, adverse selection, funding, slippage and stop
 // overrun) with a bar each that compares the costs on one scale. Read from the core's
@@ -6,6 +9,7 @@
 
 import { useEffect, useId, useRef, useState } from "react";
 import { bottomHeightPref } from "../deskPrefs";
+import { currentDesk } from "../deskShell";
 import { explainError } from "../errors";
 import { useFeeTier } from "../feeTier";
 import { cx } from "../format";
@@ -81,7 +85,7 @@ function useTca(range: JournalRange): { view: TcaView | null; error: string } {
       if (busy) return;
       busy = true;
       try {
-        const next = readTca(await get<unknown>(tcaUrl(range)));
+        const next = readTca(await get<unknown>(tcaUrl(range, currentDesk().dayStartH)));
         if (!alive) return;
         if (next) setView(next);
         setError(next ? "" : "the answer is not an audit");
@@ -158,7 +162,7 @@ function Tiles(props: { cards: TcaCard[] }) {
         const row = rows.get(tile.id);
         if (!row) return null;
         return (
-          <div key={tile.id} className="min-w-0 rounded-ctl border border-line bg-ink-900 px-2.5 py-1.5" title={`${tile.label}. ${row.hint}`} data-tca-tile={tile.id} data-missing={row.missing ? "1" : "0"}>
+          <div key={tile.id} className="min-w-0 rounded-ctl inset px-2.5 py-1.5" title={`${tile.label}. ${row.hint}`} data-tca-tile={tile.id} data-missing={row.missing ? "1" : "0"}>
             <div className="truncate text-caption font-medium uppercase tracking-[0.08em] text-fg-faint">{tile.label}</div>
             <div className="flex min-w-0 items-baseline gap-1.5">
               <span className={cx("num truncate text-value font-semibold", row.missing ? "text-fg-faint" : TONE_CLASS[row.tone])} data-tca-tile-value>
@@ -273,9 +277,10 @@ function Notes() {
 
 // the section
 
-export function TcaSection(props: { layout: TcaLayout; range: JournalRange }) {
+export function TcaSection(props: { layout: TcaLayout; range: JournalRange; /** the audit is the page (REVIEW): it is open whatever the fold says */ always?: boolean }) {
   const { layout, range } = props;
-  const open = folds[layout].use() === "open";
+  const folded = folds[layout].use() !== "open";
+  const open = props.always === true || !folded;
   const answer = useTca(range);
   const { error } = answer;
   // an answer for another range is kept (dimmed) while the next one loads; if the next one fails it is not shown as this range's

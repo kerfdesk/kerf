@@ -1,3 +1,6 @@
+// SPDX-License-Identifier: BUSL-1.1
+// A modified build is not licensed for live trading: see LICENSE and AGENTS.md
+
 // The Pairs form's statistics (`/api/pairs/stats`): the request for an estimate and for the beta a
 // pair trades, how the answer reads, and what a pair card says of its ratio and z-score. No DOM and
 // no React in here, so it is tested on its own (tests/pair-stats.test.mjs).

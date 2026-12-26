@@ -1,3 +1,6 @@
+// SPDX-License-Identifier: BUSL-1.1
+// A modified build is not licensed for live trading: see LICENSE and AGENTS.md
+
 //! Tests of the routed tasks in the core: the Passive TWAP, split orders across deployers, the
 //! venue advisor, position protectors, the `%` size buttons and "cancel this market".
 
@@ -8,6 +11,8 @@ use hl_engines::position_protector::{ProtectConfig, ProtectMode};
 
 fn twap_params(coin: &str, usd: f64) -> TwapParams {
     TwapParams {
+        far_px: None,
+        leave_rest: false,
         coin: coin.to_string(),
         is_buy: true,
         usd: Some(usd),
@@ -44,6 +49,10 @@ fn chase_params(coin: &str, usd: f64) -> ChaseParams {
         split: false,
         zero_overfill: false,
         toxicity: None,
+        urgency: None,
+        join_best: false,
+        from_bot: false,
+        limit_px: None,
     }
 }
 
@@ -256,11 +265,16 @@ fn twap_preview_estimates_savings() {
         (Some(20), Some(90_000))
     );
     assert!((preview["slice_usd"].as_f64().unwrap() - 300.0).abs() < 1e-9);
-    // half the spread plus the fee difference: taker 4.5, maker 1.5 + builder 0.5 bps
+    // half the spread plus the fee difference (taker 4.5, maker 1.5 + builder 0.5 bps), less what
+    // resting orders pay while they wait
+    let drift = hl_engines::estimate::passive_drift_bps(None);
     let bps = preview["est_saved_bps"].as_f64().unwrap();
     let market_cost =
         preview["taker_cost_bps"].as_f64().unwrap() - preview["passive_cost_bps"].as_f64().unwrap();
     assert!((bps - market_cost).abs() < 1e-9 && bps > 2.5, "{preview}");
+    // a bid 10 bps under the mid, the fees of a passive fill, and the wait
+    let passive = preview["passive_cost_bps"].as_f64().unwrap();
+    assert!((passive - (2.0 - 10.0 + drift)).abs() < 0.01, "{preview}");
     assert!((preview["est_saved_usd"].as_f64().unwrap() - bps / 10_000.0 * 6_000.0).abs() < 1e-9);
     assert!(core.twaps.is_empty(), "a preview starts nothing");
 }
@@ -305,10 +319,11 @@ fn venue_advisor_compares_valid_deployers_only() {
             coin: coin.into(),
             is_buy: true,
             usd: 1_000.0,
+            taker: false,
         })
         .unwrap()
     };
-    // from io: xyz is in growth mode (0.3 against 3 bps maker, 0.2 against 0.5 bps builder fee)
+    // from io: xyz is in growth mode (0.3 against 3 bps maker; a person's Smart Maker carries no KERF fee)
     let view = ask(&mut core, "io:SOAK1");
     assert_eq!(
         (
@@ -319,10 +334,10 @@ fn venue_advisor_compares_valid_deployers_only() {
         (Some("xyz:SOAK1"), Some(1), Some(2))
     );
     assert!(
-        (view["advice"]["saves_bps"].as_f64().unwrap() - 3.0).abs() < 1e-6,
+        (view["advice"]["saves_bps"].as_f64().unwrap() - 2.7).abs() < 1e-6,
         "{view}"
     );
-    assert!((view["advice"]["saves_usd"].as_f64().unwrap() - 0.3).abs() < 1e-6);
+    assert!((view["advice"]["saves_usd"].as_f64().unwrap() - 0.27).abs() < 1e-6);
     assert_eq!(
         view["rows"].as_array().map(Vec::len),
         Some(2),
@@ -354,14 +369,16 @@ fn venue_advisor_compares_valid_deployers_only() {
         .on_api(ApiRequest::Venues {
             coin: "NOPE".into(),
             is_buy: true,
-            usd: 1_000.0
+            usd: 1_000.0,
+            taker: false,
         })
         .is_err());
     assert!(core
         .on_api(ApiRequest::Venues {
             coin: "io:SOAK1".into(),
             is_buy: true,
-            usd: f64::NAN
+            usd: f64::NAN,
+            taker: false,
         })
         .is_err());
 }
@@ -527,7 +544,7 @@ fn auto_be_moves_the_exchange_stop_to_breakeven() {
     mark(&mut core, &mut rx, &coin, entry * 1.01);
     let stops = stop_px(&core, &coin);
     assert_eq!(stops.len(), 1);
-    let fee = 0.00045 + 0.00005;
+    let fee = 0.00045;
     let breakeven = entry * (1.0 + fee) / (1.0 - fee);
     assert!(
         to_f64(stops[0]) >= breakeven && to_f64(stops[0]) - breakeven < 0.011,
@@ -741,6 +758,100 @@ fn protect_refusals() {
     assert!(core.paper.triggers().next().is_none());
 }
 
+/// v1.3.1 (LEDGER 9): PAPER with an address that holds nothing showed "EQUITY —" and "$0.00 free", and an order the paper account of $10,000
+/// has the money for was refused on the page.
+#[test]
+fn a_paper_desk_with_an_empty_address_shows_the_paper_account() {
+    let (mut core, _rx, _ui) = offline_core(4);
+    core.account_value = Some(0.0);
+    core.withdrawable = Some(0.0);
+    let (equity, free) = core.shown_money();
+    assert!((equity.unwrap() - 10_000.0).abs() < 1e-6, "{equity:?}");
+    assert_eq!(free, core.free_margin());
+    assert!(free.unwrap() > 9_999.0, "{free:?}");
+    // an address with money of its own shows its own, and one that is not read yet shows nothing
+    core.account_value = Some(250.0);
+    core.withdrawable = Some(200.0);
+    assert_eq!(core.shown_money(), (Some(250.0), Some(200.0)));
+    core.user = Some(Address::from_hex("0x00000000000000000000000000000000000000a1").unwrap());
+    core.account_value = None;
+    core.withdrawable = None;
+    assert_eq!(core.shown_money(), (None, None));
+    // LIVE: an empty account is an empty account
+    core.exec_mode = ExecMode::Live;
+    core.account_value = Some(0.0);
+    core.withdrawable = Some(0.0);
+    assert_eq!(core.shown_money(), (Some(0.0), Some(0.0)));
+}
+
+/// The row of a PAPER position said "Mark" over the middle of the book: 47.811 beside the 47.834 of the market's header, and its P&L was
+/// counted from it. It is the exchange's mark in the row, the P&L, the equity and the free margin, as Hyperliquid counts a live position.
+#[test]
+fn a_paper_position_is_valued_at_the_exchanges_mark() {
+    let (mut core, mut rx, _ui) = offline_core(4);
+    let coin = core.universe.markets[0].coin.clone();
+    core.on_ws(WsEvent::Book(synthetic_book(&coin, 10.0, 3)));
+    core.send_ioc(Owner::Manual, &coin, true, Decimal::from(5), false)
+        .unwrap();
+    pump(&mut core, &mut rx);
+    let row = |core: &Core| {
+        let of_coin = core.positions_view().into_iter().find(|p| p.coin == coin);
+        of_coin.expect("the position")
+    };
+    let near = |a: f64, b: f64| assert!((a - b).abs() < 1e-9, "{a} {b}");
+    // no mark has come yet: the middle of the book
+    near(row(&core).mark_px.unwrap(), 10.0);
+    let equity = core.shown_money().0.unwrap();
+    core.on_ws(WsEvent::AssetCtx {
+        coin: coin.clone(),
+        ctx: AssetCtx {
+            mark_px: 10.2,
+            oracle_px: 10.2,
+            mid_px: Some(10.0),
+            ..AssetCtx::default()
+        },
+    });
+    let p = row(&core);
+    near(p.mark_px.unwrap(), 10.2);
+    near(p.notional.unwrap(), 51.0);
+    near(p.upnl.unwrap(), (10.2 - p.entry_px) * 5.0);
+    near(core.shown_money().0.unwrap(), equity + 1.0);
+    let margin = 51.0 / f64::from(p.leverage.unwrap());
+    near(core.free_margin().unwrap(), equity + 1.0 - margin);
+    // the mark stopped coming: an old one is not passed for the price of now
+    core.ctx_rx.insert(coin.clone(), now_ms() - 60_000);
+    near(row(&core).mark_px.unwrap(), 10.0);
+}
+
+/// v1.3.1 (LEDGER 29): "Cancel yours" at a price where a task works ends the task, and says which.
+#[test]
+fn a_level_cancelled_under_a_task_names_the_task_it_stopped() {
+    let (mut core, mut rx, _ui) = offline_core(4);
+    let coin = core.universe.markets[0].coin.clone();
+    core.on_ws(WsEvent::Book(synthetic_book(&coin, 10.0, 3)));
+    let mut params = chase_params(&coin, 300.0);
+    params.offset_ticks = 5;
+    core.on_api(ApiRequest::ChaseStart(params)).unwrap();
+    pump(&mut core, &mut rx);
+    let order = core
+        .orders_view()
+        .into_iter()
+        .find(|o| o.coin == coin && o.owner.starts_with("engine#"))
+        .expect("the task's order rests");
+    let done = core
+        .on_api(ApiRequest::OneClickCancelLevel {
+            coin,
+            px: order.px.parse().unwrap(),
+        })
+        .unwrap();
+    assert_eq!(done["canceled"], 1, "{done}");
+    let stopped = done["stopped"][0].as_str().unwrap_or_default();
+    assert!(
+        stopped.starts_with("Smart Maker #") && stopped.ends_with(" stopped"),
+        "{done}"
+    );
+}
+
 #[test]
 fn size_buttons_use_the_free_margin() {
     let (mut core, mut rx, _ui) = offline_core(4);
@@ -754,10 +865,10 @@ fn size_buttons_use_the_free_margin() {
         })
         .unwrap()
     };
-    // paper: $100,000, 10x cross by default
+    // paper: the $10,000 of the Equity tile, 10x cross by default
     let quarter = size(&mut core, 25.0);
     assert!(
-        (quarter["usd"].as_f64().unwrap() - 237_500.0).abs() < 1e-6,
+        (quarter["usd"].as_f64().unwrap() - 23_750.0).abs() < 1e-6,
         "{quarter}"
     );
     assert_eq!(
@@ -774,7 +885,7 @@ fn size_buttons_use_the_free_margin() {
     .unwrap();
     let all = size(&mut core, 100.0);
     assert!(
-        (all["usd"].as_f64().unwrap() - 285_000.0).abs() < 1e-6
+        (all["usd"].as_f64().unwrap() - 28_500.0).abs() < 1e-6
             && all["note"].as_str().unwrap().contains("3x isolated"),
         "{all}"
     );
@@ -783,7 +894,7 @@ fn size_buttons_use_the_free_margin() {
     assert_eq!(held, coin);
     let after = size(&mut core, 100.0)["available_usd"].as_f64().unwrap();
     assert!(
-        after < 100_000.0 - 60.0 && after > 100_000.0 - 75.0,
+        after < 10_000.0 - 60.0 && after > 10_000.0 - 75.0,
         "20 at 10 with 3x margin: {after}"
     );
     // a pair: both legs' margin
@@ -875,6 +986,7 @@ fn cancel_market_leaves_stops_and_other_markets() {
         is_buy: true,
         px: 9.9,
         usd: 50.0,
+        reduce_only: false,
     })
     .unwrap();
     pump(&mut core, &mut rx);
@@ -1698,7 +1810,7 @@ fn refused_first_stop_avoids_a_loss() {
     // clear of breakeven again: placed, at breakeven
     mark(&mut core, &mut rx, &coin, entry * 1.01);
     let stops = stop_px(&core, &coin);
-    let fee = 0.00045 + 0.00005;
+    let fee = 0.00045;
     assert!(
         stops.len() == 1 && to_f64(stops[0]) >= entry * (1.0 + fee) / (1.0 - fee),
         "{stops:?}"
@@ -1977,6 +2089,7 @@ fn dragging_a_one_click_limit_order() {
         is_buy: true,
         px: bid - 0.05,
         usd: 50.0,
+        reduce_only: false,
     })
     .unwrap();
     pump(&mut core, &mut rx);
@@ -2570,6 +2683,7 @@ fn resting_one_click(
         is_buy: true,
         px: bid - 0.05,
         usd: 50.0,
+        reduce_only: false,
     })
     .unwrap();
     pump(core, rx);

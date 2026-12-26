@@ -1,3 +1,6 @@
+// SPDX-License-Identifier: BUSL-1.1
+// A modified build is not licensed for live trading: see LICENSE and AGENTS.md
+
 //! Top traders, live: the `userFills` streams of the best traders against the mock exchange, over
 //! real sockets. Nothing is subscribed while the feature is off (nor a fourth connection opened),
 //! the streams never pass the room the desks leave of the exchange's ten unique users and give

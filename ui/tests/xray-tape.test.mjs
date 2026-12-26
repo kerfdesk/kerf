@@ -58,19 +58,19 @@ const row = (extra = {}) => ({
 
 test("the badge says what an order did to the position: open, add, close, reduce, flip, liquidation", () => {
   const word = (intent, after, vault = false) => tapeAction({ intent, after_szi: after }, vault)?.text ?? null;
-  assert.equal(word("open_long", 5), "OPEN LONG");
-  assert.equal(word("add_long", 9), "ADD LONG");
-  assert.equal(word("open_short", -5), "OPEN SHORT");
-  assert.equal(word("add_short", -9), "ADD SHORT");
-  assert.equal(word("flip", -3), "FLIP");
-  assert.equal(word("liquidation", 0), "LIQ");
+  assert.equal(word("open_long", 5), "Open long");
+  assert.equal(word("add_long", 9), "Add long");
+  assert.equal(word("open_short", -5), "Open short");
+  assert.equal(word("add_short", -9), "Add short");
+  assert.equal(word("flip", -3), "Flip");
+  assert.equal(word("liquidation", 0), "Liq");
   // a position that is left open after a close is a REDUCE, one that is gone is a CLOSE, one that is not known is a CLOSE as the desk says it
-  assert.equal(word("close_long", 0), "CLOSE");
-  assert.equal(word("close_short", 0), "CLOSE");
-  assert.equal(word("close_long", 4.2), "REDUCE");
-  assert.equal(word("close_short", -0.5), "REDUCE");
-  assert.equal(word("close_long", null), "CLOSE");
-  assert.equal(word("close_long", 1e-12), "CLOSE", "dust is flat");
+  assert.equal(word("close_long", 0), "Close");
+  assert.equal(word("close_short", 0), "Close");
+  assert.equal(word("close_long", 4.2), "Reduce");
+  assert.equal(word("close_short", -0.5), "Reduce");
+  assert.equal(word("close_long", null), "Close");
+  assert.equal(word("close_long", 1e-12), "Close", "dust is flat");
 });
 
 test("long actions are in the bid colour, short ones in the ask colour, a close is neutral, a liquidation is the loud one", () => {
@@ -86,17 +86,17 @@ test("long actions are in the bid colour, short ones in the ask colour, a close 
 });
 
 test("a vault's orders say VAULT, a liquidation says LIQ whoever it hit, and an account not read yet has no word at all", () => {
-  assert.equal(tapeAction({ intent: "open_long", after_szi: 5 }, true).text, "VAULT");
+  assert.equal(tapeAction({ intent: "open_long", after_szi: 5 }, true).text, "Vault");
   assert.equal(tapeAction({ intent: "close_short", after_szi: 0 }, true).tone, "vault");
-  assert.equal(tapeAction({ intent: "liquidation", after_szi: 0 }, true).text, "LIQ", "a liquidated vault member is the news");
+  assert.equal(tapeAction({ intent: "liquidation", after_szi: 0 }, true).text, "Liq", "a liquidated vault member is the news");
   // not read: a quiet placeholder (null), except a vault, which is known without a read
   assert.equal(tapeAction({ intent: null, after_szi: null }, false), null);
-  assert.equal(tapeAction({ intent: null, after_szi: null }, true).text, "VAULT");
+  assert.equal(tapeAction({ intent: null, after_szi: null }, true).text, "Vault");
 });
 
 test("every word the badge can say is known, and the longest comes first: the slot of a row is as wide as the longest", () => {
-  assert.deepEqual([...ACTION_WORDS].sort(), ["ADD LONG", "ADD SHORT", "CLOSE", "FLIP", "LIQ", "OPEN LONG", "OPEN SHORT", "REDUCE", "VAULT"]);
-  assert.equal(ACTION_WORDS[0], "OPEN SHORT");
+  assert.deepEqual([...ACTION_WORDS].sort(), ["Add long", "Add short", "Close", "Flip", "Liq", "Open long", "Open short", "Reduce", "Vault"]);
+  assert.equal(ACTION_WORDS[0], "Open short");
   const lengths = ACTION_WORDS.map((word) => word.length);
   assert.deepEqual(lengths, [...lengths].sort((a, b) => b - a));
 });

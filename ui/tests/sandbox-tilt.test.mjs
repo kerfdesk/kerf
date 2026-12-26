@@ -426,3 +426,56 @@ test("the lock ends with its time: the desk says so, the view loses the lock, an
   assert.ok(s.sim.state().exec_log.some((row) => row.owner === "tilt" && /the cooldown is over - new entries are open again/.test(row.detail)));
   s.ok("/api/order/market", { coin: "ETH", is_buy: true, usd: 100 });
 });
+
+test("the last trade allowed in a day locks new ones when it opens, until the day ends (as tilt_tests.rs has it)", () => {
+  const tilt = new TiltEngine(hard({ max_trades_day: 2 }));
+  tilt.onTick(T0, null);
+  roundTrip(tilt, "ETH", 1, 3000, 5, T0);
+  assert.deepEqual(tilt.checkEntry(100, T0 + 5), { kind: "allow" });
+  const events = tilt.onFill(fill("BTC", true, 0.1, 90_000, 0, 0.01, T0 + 10), T0 + 10);
+  assert.deepEqual([locks(events)[0].lock.kind, locks(events)[0].lock.reason], ["trade_count", "2 trades opened today, the limit is 2"]);
+  tilt.onFill(fill("BTC", true, 0.1, 90_000, 0, 0.01, T0 + 11), T0 + 11);
+  const view = tilt.view(T0 + 12);
+  assert.deepEqual([view.day.opened, view.day.max_trades], [2, 2]);
+  assert.equal(tilt.checkEntry(100, T0 + 12).kind, "refuse");
+  assert.throws(() => tilt.setConfig(hard({ max_trades_day: 3 }), T0 + 13), /the limit of trades a day can be tightened/);
+  assert.ok(tilt.onTick(view.day.ends_ms, null).some((event) => event.kind === "unlocked" && event.lock === "trade_count"));
+});
+
+test("the closing time comes once a day, keeps new entries out until it ends, and counts from the next day when set too late", () => {
+  const day = Math.floor(T0 / 86_400_000) * 86_400_000;
+  const at = day + (21 * 60 + 30) * MIN;
+  const config = hard({ close_at_utc_min: 21 * 60 + 30 });
+  const run = (from) => {
+    const tilt = new TiltEngine();
+    tilt.onTick(from, null);
+    tilt.setConfig(config, from);
+    return tilt;
+  };
+  const tilt = run(day + 60 * MIN);
+  assert.equal(tilt.view(at - 1).day.closes_ms, at);
+  assert.deepEqual(tilt.onTick(at - 1, null), []);
+  assert.deepEqual(tilt.onFill(fill("ETH", true, 1, 3000, 0, 0, at), at), []);
+  const events = tilt.onTick(at, null);
+  assert.deepEqual(events.map((event) => event.kind), ["closing_time", "locked"]);
+  assert.deepEqual([events[0].positions, events[0].late, events[1].lock.until_ms], [true, false, day + 86_400_000]);
+  assert.deepEqual(tilt.onTick(at + 100, null), []);
+  assert.throws(() => tilt.setConfig(hard({ close_at_utc_min: 22 * 60 }), at + 200), /the closing time can be tightened/);
+  assert.deepEqual(tilt.onTick(day + 86_400_000, null).map((event) => event.kind), ["day_rolled", "unlocked"]);
+  assert.deepEqual(run(at + 60 * MIN).onTick(at + 60 * MIN + 1, null), []);
+  assert.equal(run(day + 60 * MIN).onTick(at + 60 * MIN, null)[0].late, true);
+});
+
+test("the simulated desk is flat after a hard closing time, and keeps its position in soft mode", () => {
+  for (const mode of ["hard", "soft"]) {
+    const asked = [];
+    let now = Math.floor(T0 / 86_400_000) * 86_400_000 + 60 * MIN;
+    const said = [];
+    const tilt = new SimTilt({ now: () => now, refuse: (message) => { throw new Error(message); }, equity: () => 1000, position: () => 1, isSpot: () => false, log: (owner, kind, coin, detail, result) => said.push(result), alert: () => {}, close: (positions) => asked.push(positions), storage: null });
+    tilt.configure({ ...DEFAULT_CONFIG, mode, close_at_utc_min: 120, close_positions: false });
+    now += 60 * MIN;
+    tilt.tick();
+    assert.deepEqual(asked, mode === "hard" ? [false] : []);
+    assert.ok(said.includes(mode === "hard" ? "sent" : "warned"));
+  }
+});

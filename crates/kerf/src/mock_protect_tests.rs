@@ -1,3 +1,6 @@
+// SPDX-License-Identifier: BUSL-1.1
+// A modified build is not licensed for live trading: see LICENSE and AGENTS.md
+
 //! The take-profit ladder and the trailing stop in LIVE mode against the mock exchange over real
 //! sockets. What is checked is what rests on the exchange: the size of the stop after each rung,
 //! a rung its market order fills only in part, a reconnect between two rungs, a gap through the
@@ -134,6 +137,10 @@ async fn long_with(mock: &MockExchange, desk: &LiveDesk, sz: f64, cfg: BracketCo
         split: false,
         zero_overfill: false,
         toxicity: None,
+        urgency: None,
+        join_best: false,
+        from_bot: false,
+        limit_px: None,
     };
     desk.handle
         .request(ApiRequest::ChaseStart(params))

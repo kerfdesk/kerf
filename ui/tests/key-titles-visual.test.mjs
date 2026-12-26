@@ -61,9 +61,9 @@ test("a pop-out window names the keys of its search button and of the Smart Make
       return { label: button?.textContent.trim() ?? null, title: button?.title ?? null, form: header.querySelector("[data-pop-form]")?.title ?? null };
     });
   await open({});
-  assert.deepEqual(await facts(), { label: "Ctrl K", title: "Search markets and run commands (Ctrl+K)", form: "Ctrl+Alt+B / Ctrl+Alt+S in this window start Smart Maker with the desk page's form, which it sends here as you type" });
+  assert.deepEqual(await facts(), { label: "Ctrl K", title: "Search markets and run commands (Ctrl+K)", form: "Ctrl+Alt+B / Ctrl+Alt+S in this window start Smart Maker with the desk page's order entry, while it is on this window's market" });
   await open({ palette: "Ctrl+J", buy_maker: "Ctrl+Alt+B", sell_maker: "Ctrl+Alt+S" });
-  assert.deepEqual(await facts(), { label: "Ctrl J", title: "Search markets and run commands (Ctrl+J)", form: "Ctrl+Alt+B / Ctrl+Alt+S in this window start Smart Maker with the desk page's form, which it sends here as you type" });
+  assert.deepEqual(await facts(), { label: "Ctrl J", title: "Search markets and run commands (Ctrl+J)", form: "Ctrl+Alt+B / Ctrl+Alt+S in this window start Smart Maker with the desk page's order entry, while it is on this window's market" });
   await open({ palette: "", buy_maker: "", sell_maker: "" });
   const none = await facts();
   assert.equal(none.label, "Search");

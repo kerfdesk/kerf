@@ -1,3 +1,6 @@
+// SPDX-License-Identifier: BUSL-1.1
+// A modified build is not licensed for live trading: see LICENSE and AGENTS.md
+
 //! The Anti-Snipe Shield's one status, computed in the core and only printed by the page.
 //!
 //! The page used to work the word out by itself from the presets, and it lied: after CANCEL ALL or

@@ -1,3 +1,6 @@
+// SPDX-License-Identifier: BUSL-1.1
+// A modified build is not licensed for live trading: see LICENSE and AGENTS.md
+
 //! The desk against a mock Hyperliquid exchange over real sockets ([`crate::mock_exchange`]): a
 //! Spot-Perp Cash & Carry in LIVE mode from the maker entry to the full unwind, what the browser is
 //! shown on the way, and the Execution Journal and both CSV exports reconciled with the exchange's
@@ -113,6 +116,7 @@ impl LiveDesk {
             false,
             Some(&user.to_hex()),
         ));
+        core.bot_open_memory();
         tweak(&mut core);
         let copy = core.copy_tx.clone();
         let epoch = core.panic.epoch.clone();
@@ -159,9 +163,12 @@ impl LiveDesk {
             if check(&state) {
                 return state;
             }
+            // (the connection and the alerts first: a desk that waits for the fill stream says so there)
             assert!(
                 Instant::now() < deadline,
-                "timed out waiting for {what}; pairs: {}",
+                "timed out waiting for {what}; ws: {}; alerts: {}; pairs: {}",
+                state["ws"],
+                state["alerts"],
                 state["pairs"]
             );
             tokio::time::sleep(Duration::from_millis(50)).await;
@@ -295,7 +302,7 @@ pub(super) fn texts_shown(state: &Value) -> Vec<String> {
 
 /// Whether a pair's card has booked the fee of every fill the exchange reported. An IOC is sized
 /// from its answer, but its fee comes with its fill on the stream, which may arrive later.
-fn fees_booked(p: &Value, fills: &[MockFill]) -> bool {
+pub(super) fn fees_booked(p: &Value, fills: &[MockFill]) -> bool {
     let fees = |coin: &str| {
         fills
             .iter()
@@ -554,7 +561,8 @@ async fn live_carry_round_trip_reconciles_with_the_exchange() {
     );
     for fill in &perp_sells {
         assert!(
-            fill.crossed && fill.fee_token == "USDC" && fill.builder_fee.is_some(),
+            // the hedge takes: no builder code on it, so no builder fee on its fills
+            fill.crossed && fill.fee_token == "USDC" && fill.builder_fee.is_none(),
             "{fill:?}"
         );
     }
@@ -670,26 +678,25 @@ async fn live_carry_round_trip_reconciles_with_the_exchange() {
         .iter()
         .filter(|f| f.coin == PERP_COIN && f.is_buy)
         .collect();
-    // the resting ask was lifted in three pieces: maker fills paying 4 bps and the builder fee in
-    // USDC; every piece was followed by a reduce-only IOC on the perp
+    // the resting ask was lifted in three pieces: maker fills paying 4 bps in USDC, with no
+    // KERF fee (a pair's leg); every piece was followed by a reduce-only IOC on the perp
     assert_eq!(spot_sells.len(), 3, "{fills:#?}");
     for fill in &spot_sells {
         let notional = fill.px * fill.sz;
-        let builder = (notional * Decimal::from_str("0.00005").unwrap()).round_dp(6);
         assert!(
-            !fill.crossed && fill.fee_token == "USDC" && fill.builder_fee == Some(builder),
+            !fill.crossed && fill.fee_token == "USDC" && fill.builder_fee.is_none(),
             "{fill:?}"
         );
         assert_eq!(
             fill.fee,
-            (notional * Decimal::from_str("0.0004").unwrap()).round_dp(6) + builder,
+            (notional * Decimal::from_str("0.0004").unwrap()).round_dp(6),
             "{fill:?}"
         );
     }
     assert!(
         perp_buys
             .iter()
-            .all(|f| f.crossed && f.builder_fee.is_some()),
+            .all(|f| f.crossed && f.builder_fee.is_none()),
         "{fills:#?}"
     );
     assert_eq!(

@@ -1,3 +1,6 @@
+// SPDX-License-Identifier: BUSL-1.1
+// A modified build is not licensed for live trading: see LICENSE and AGENTS.md
+
 //! Crash Mode: what the desk does when the market runs red and market data surges.
 //!
 //! Three parts, none of them on the order path:
@@ -467,7 +470,9 @@ fn is_market_data(event: &WsEvent) -> bool {
 /// acting, and goes first.
 pub(super) fn is_bulk(message: &CoreMsg) -> bool {
     match message {
-        CoreMsg::Ws(m) | CoreMsg::WsCoarse(m) | CoreMsg::WsRadar(m) => is_market_data(&m.event),
+        CoreMsg::Ws(m) | CoreMsg::WsCoarse(m) | CoreMsg::WsRadar(m) | CoreMsg::Tape(m) => {
+            is_market_data(&m.event)
+        }
         // the live fills of the top traders wait with the market data, behind everything the desk does
         CoreMsg::Reference(_) | CoreMsg::Pulse(_) | CoreMsg::TopLive => true,
         _ => false,
@@ -486,6 +491,7 @@ fn book_key(message: &CoreMsg) -> Option<(u8, &str)> {
         CoreMsg::Ws(m) => (0, &m.event),
         CoreMsg::WsCoarse(m) => (1, &m.event),
         CoreMsg::WsRadar(m) => (2, &m.event),
+        CoreMsg::Tape(m) => (3, &m.event),
         _ => return None,
     };
     match event {

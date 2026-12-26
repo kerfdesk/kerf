@@ -1,3 +1,6 @@
+// SPDX-License-Identifier: BUSL-1.1
+// A modified build is not licensed for live trading: see LICENSE and AGENTS.md
+
 // The desk's own layers that stand over everything the person may have open: the notice of an agent's proposal and the toasts. A press on one of them
 // is not "outside" any dialog, popover or menu under it: it answers to the layer and the dialog stays as it was (the notice's Reject rejects, a toast's
 // Dismiss dismisses, and neither closes the Execution scorecard, Setup or a menu).

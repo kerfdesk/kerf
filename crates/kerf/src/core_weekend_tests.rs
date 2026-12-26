@@ -1,3 +1,6 @@
+// SPDX-License-Identifier: BUSL-1.1
+// A modified build is not licensed for live trading: see LICENSE and AGENTS.md
+
 //! The weekend schedule on the desk core: the switch on the tick, the execution-log lines and
 //! alerts, the aggregated-book subscription that follows the depth window, the state the page
 //! counts down from, and a restart in the middle of the window.

@@ -1,3 +1,6 @@
+// SPDX-License-Identifier: BUSL-1.1
+// A modified build is not licensed for live trading: see LICENSE and AGENTS.md
+
 // Named layouts on the sandbox's simulated core: kept in memory for the visit, with the rules and
 // words of the desk's core (crates/kerf/src/layouts.rs). The core stores what the page sends without
 // reading it. There is no limit on how many layouts are saved; a layout is at most 128 KiB and the

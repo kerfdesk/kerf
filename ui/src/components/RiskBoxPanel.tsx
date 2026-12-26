@@ -1,10 +1,13 @@
+// SPDX-License-Identifier: BUSL-1.1
+// A modified build is not licensed for live trading: see LICENSE and AGENTS.md
+
 // The panel of an R:R box on the chart: the risk it is sized by, its entry, stop and targets as
 // numbers (they are also dragged on the chart), what `/api/order/plan` says of it (size, notional,
 // margin, the loss at the stop with fees and slippage, the reward of each target, the plan's
 // warnings) and Execute: a Smart Maker at the touch or a level entry away from it, with the stop and
 // the take-profit ladder resting on the exchange. The order asks first, unless 1-click is unlocked.
 
-import { useEffect, useMemo, useRef, useState } from "react";
+import { useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
 import { snapPx, tickAt } from "../chart";
 import type { RiskCaptions } from "../chartDrawings";
 import { entryArmedText } from "../entry";
@@ -12,13 +15,15 @@ import { cx, fmtSizeUsd, fmtTickPx, fmtUsd } from "../format";
 import { rrRiskPref } from "../deskPrefs";
 import type { DrawingHost } from "../drawingActions";
 import type { Drawing, RiskSetup } from "../drawings";
-import { MAX_TARGETS, addTarget, adaptedRiskText, boxLevels, boxOrder, boxProblem, entryRoute, executeProblem, isRiskKind, planAsk, removeTarget, riskNumbers, routeText, rText, withEffectiveRisk, type EffectiveRisk, type EntryRoute, type RiskKind, type RiskNumbers, type PlanAsk } from "../riskBox";
+import { MAX_TARGETS, addTarget, adaptedRiskText, boxLevels, boxOrder, boxProblem, entryRoute, executeProblem, isRiskKind, planAsk, removeTarget, riskNumbers, routeGone, routeText, rText, withEffectiveRisk, type EffectiveRisk, type EntryRoute, type RiskKind, type RiskNumbers, type PlanAsk, type Touch } from "../riskBox";
 import { sizingWords } from "../rrLive";
+import type { Press } from "../pressGuard";
 import { getSnapshot, post, useStore } from "../store";
 import { lockNow } from "../tiltStore";
-import { toast, toastError } from "../toast";
+import { toast, toastError, startToast } from "../toast";
 import type { EntryPreview, OrderPlan } from "../types";
 import { isPooled, positiveNumber, roundedEquity, setAmbientPooled, toNumber, unifiedLiquidation, usableEquity } from "../unifiedAccount";
+import { WholeInput } from "../wholeNumber";
 import { ConfirmDialog, useAmountField } from "./ui";
 
 /** The plans of an R:R box: what the stop costs and what each target wins, asked again while the box stands and the price moves. */
@@ -29,9 +34,41 @@ export interface BoxPlans {
   numbers: RiskNumbers | null;
 }
 
+/** The room of one more character on every figure of the box's line of numbers: a risk of $60 made $240. */
+const FIGURE_SPARE_PX = 9;
+
+/**
+ * The line of numbers keeps its height while this box stands. Each change of the risk works the plan out again: the line was one row of words for a
+ * moment, then the figures' two or three, and Execute under it moved a row away from the finger that was on its way there and back. The first count
+ * has the room of slightly longer figures, so a larger risk seldom needs one row more.
+ */
+function useNumbersRoom(id: string, figures: boolean) {
+  const line = useRef<HTMLDivElement>(null);
+  const kept = useRef({ of: "", px: 0 });
+  useLayoutEffect(() => {
+    const el = line.current;
+    if (!el || !figures) return;
+    const style = getComputedStyle(el);
+    const [row, gapX, gapY] = [parseFloat(style.lineHeight), parseFloat(style.columnGap) || 0, parseFloat(style.rowGap) || 0];
+    if (!(row > 0) || !(el.clientWidth > 0)) return;
+    const of = `${id} ${el.clientWidth} ${row} ${el.children.length}`;
+    const spare = kept.current.of === of ? 0 : FIGURE_SPARE_PX;
+    let [rows, x] = [1, 0];
+    for (const figure of el.children) {
+      const width = Math.min(el.clientWidth, (figure as HTMLElement).offsetWidth + spare);
+      if (x > 0 && x + gapX + width > el.clientWidth) [rows, x] = [rows + 1, width];
+      else x += (x > 0 ? gapX : 0) + width;
+    }
+    const px = Math.max(rows * row + (rows - 1) * gapY, kept.current.of === of ? kept.current.px : 0);
+    kept.current = { of, px };
+    el.style.minHeight = `${px}px`;
+  });
+  return line;
+}
+
 const NO_PLANS: BoxPlans = { base: null, rungs: [], error: "", numbers: null };
 
-/** What the account has free to margin, to the cent (the core's figure of the account's mode): the words of an order the margin refuses. */
+/** What the account has free to margin, to the cent (KERF's figure for the account's mode): the words of an order the margin refuses. */
 export function useFreeMargin(): number | null {
   return useStore((s) => {
     const value = toNumber(s.state?.session.withdrawable);
@@ -108,7 +145,7 @@ function NumField(props: { label: string; /** what a screen reader calls a field
     <label className="flex items-center gap-1" title={props.title}>
       <span className="label whitespace-nowrap">{props.label}</span>
       <span className="relative inline-block">
-        <input
+        <WholeInput
           className={cx("field field-sm num pl-1.5 text-read", props.suffix ? "pr-5" : "pr-1.5", props.width ?? "w-[78px]", props.invalid && "field-bad")}
           type="number"
           inputMode="decimal"
@@ -155,18 +192,29 @@ export interface Frozen {
  * Places a box: the plan's size, the exchange stop with its targets, the route's own fields (a Smart Maker at the touch or a
  * level entry). The one place both the panel under the chart and the EXECUTE on the box send through.
  */
-export async function placeBox(frozen: Frozen, coin: string, name: string, fmt: (px: number) => string): Promise<void> {
+/**
+ * The answer to a box's question: the box is placed while the market is where the question shows it, and refused (the words are shown in the
+ * question) once the entry has left its route. `touch`: the best prices at the answer.
+ */
+export async function answerBox(frozen: Frozen, touch: Touch, coin: string, name: string, fmt: (px: number) => string): Promise<void> {
+  const levels = boxLevels(frozen.drawing);
+  const gone = levels ? routeGone(frozen.route, frozen.drawing.kind as RiskKind, levels.entry, levels.stop, touch) : null;
+  if (gone) throw new Error(gone);
+  await placeBox(frozen, coin, name, fmt);
+}
+
+export async function placeBox(frozen: Frozen, coin: string, name: string, fmt: (px: number) => string, by?: Press): Promise<void> {
   const drawing = frozen.drawing;
   const levels = boxLevels(drawing);
   if (!levels || !drawing.rr) throw new Error("this is not an R:R box");
   const kind = drawing.kind as RiskKind;
   const order = boxOrder(coin, drawing, frozen.plan, frozen.route, makerSettings());
   if (typeof order === "string") throw new Error(order);
-  const answer = await post<{ id: number }>(order.path, order.body);
-  const side = kind === "long" ? "BUY" : "SELL";
+  const answer = await post<{ id: number }>(order.path, order.body, undefined, by);
+  const side = kind === "long" ? "buy" : "sell";
   const stopText = `exchange stop ${fmt(levels.stop)}${drawing.rr.targets.length > 0 ? ` · ${drawing.rr.targets.length} take-profit${drawing.rr.targets.length === 1 ? "" : "s"}` : ""}`;
   if (order.path === "/api/entry/start") toast(`${entryArmedText(answer as unknown as EntryPreview & { id: number; level: string; limit_px: string; size: string; notional_usd: number; trigger: string; cross: "up" | "down"; is_buy: boolean }, name, "limit")} · ${stopText}`, "ok");
-  else toast(`R:R ${kind}: Smart Maker #${answer.id} started · ${side} ${frozen.plan.size} ${name} (${fmtSizeUsd(frozen.plan.notional_usd)}) · ${stopText}`, "ok");
+  else startToast(`R:R ${kind}, Smart Maker #${answer.id} started: ${side} ${frozen.plan.size} ${name} (${fmtSizeUsd(frozen.plan.notional_usd)}) · ${stopText}`);
 }
 
 /** Whether a hard Tilt Guard lock holds new entries now: the words of the lock, or null. */
@@ -183,7 +231,7 @@ export function RiskBoxPanel(props: { drawing: Drawing; host: DrawingHost; coin:
   const oneClick = useStore((s) => s.state?.one_click ?? false);
   const stale = useStore((s) => s.state?.stale?.[coin]);
   const network = useStore((s) => s.hello?.network);
-  // what the account has free (the core's figure of the account's mode: a unified account's is its spot USDC less the margin held) and what the exchange says of this position's liquidation
+  // what the account has free (KERF's figure for the account's mode: a unified account's is its spot USDC less the margin held) and what the exchange says of this position's liquidation
   const free = useFreeMargin();
   // the risk the box is sized by: its own, or the one that fits a small account while the person has set none (the plan under the chart asks for the same)
   const sized = useSizedBox(drawing);
@@ -194,6 +242,7 @@ export function RiskBoxPanel(props: { drawing: Drawing; host: DrawingHost; coin:
   const [busy, setBusy] = useState(false);
   // taken in the press itself: a second press that arrives before `busy` is drawn places nothing
   const flying = useRef(false);
+  const numbersLine = useNumbersRoom(drawing.id, plans.numbers !== null && plans.base !== null);
   if (!levels || !drawing.rr) return null;
   const rr = drawing.rr;
   const tick = tickAt(levels.entry, szDecimals, pxMax);
@@ -306,7 +355,7 @@ export function RiskBoxPanel(props: { drawing: Drawing; host: DrawingHost; coin:
           {adaptedRiskText(adapted, sized.equity)}
         </div>
       )}
-      <div className="num flex flex-wrap items-baseline gap-x-3 gap-y-0.5 text-read text-fg-dim" data-rr-numbers>
+      <div ref={numbersLine} className="num flex flex-wrap content-start items-baseline gap-x-3 gap-y-0.5 text-read text-fg-dim" data-rr-numbers>
         {numbers && plan && words ? (
           <>
             <span data-rr-size>
@@ -326,7 +375,7 @@ export function RiskBoxPanel(props: { drawing: Drawing; host: DrawingHost; coin:
               )}
             </span>
             {free !== null && (
-              <span data-rr-free title="What the account has free to margin a new position now: the core's figure of the account's mode (a unified account's is its spot USDC less the margin held)">
+              <span data-rr-free title="What the account has free to margin a new position now: KERF's figure for the account's mode (a unified account's is its spot USDC less the margin held)">
                 free <span className={numbers.marginOk === false ? "text-amber" : "text-fg"}>{fmtUsd(free)}</span>
               </span>
             )}
@@ -359,7 +408,7 @@ export function RiskBoxPanel(props: { drawing: Drawing; host: DrawingHost; coin:
             <span>fees {fmtUsd(numbers.feesUsd)}</span>
           </>
         ) : (
-          <span className="text-fg-faint">{props.replay || props.spot ? reason : plans.error || "computing the plan..."}</span>
+          <span className="text-fg-faint">{props.replay || props.spot ? reason : plans.error || "computing the plan…"}</span>
         )}
       </div>
       {warnings.length > 0 && (
@@ -397,7 +446,7 @@ export function RiskBoxPanel(props: { drawing: Drawing; host: DrawingHost; coin:
         </div>
       )}
       {asking && (
-        <ConfirmDialog title={`${kind === "long" ? "Buy" : "Sell"} ${name} · R:R box`} confirmLabel={`Place ${kind} · ${fmtSizeUsd(asking.plan.notional_usd)}`} network={network} onConfirm={() => place(asking)} onClose={() => setAsking(null)}>
+        <ConfirmDialog order title={`${kind === "long" ? "Buy" : "Sell"} ${name} · R:R box`} confirmLabel={`Place ${kind} · ${fmtSizeUsd(asking.plan.notional_usd)}`} network={network} onConfirm={() => answerBox(asking, touchOf(coin, last, tick), coin, name, fmt)} onClose={() => setAsking(null)}>
           <FrozenNumbers frozen={asking} name={name} fmt={fmt} />
         </ConfirmDialog>
       )}

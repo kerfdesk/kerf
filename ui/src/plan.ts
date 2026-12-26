@@ -1,3 +1,6 @@
+// SPDX-License-Identifier: BUSL-1.1
+// A modified build is not licensed for live trading: see LICENSE and AGENTS.md
+
 // The order form's plan: how the size is given (notional, coins, a dollar risk or a share of the
 // equity), the request `/api/order/plan` gets for it and what its answer says. No DOM and no React
 // in here, so it is tested on its own (tests/plan.test.mjs).
@@ -62,16 +65,16 @@ export function levelSideProblem(isBuy: boolean, ref: number | undefined, stop: 
 
 /**
  * The request of `/api/order/plan` for the form, or `null` while it cannot be asked: no market, no
- * value, or a risk mode without a stop-loss. Prices left empty are left out.
+ * value, or a risk mode without a stop-loss. Prices left empty are left out. `maker`: the entry rests; a market order takes, and pays the taker fee.
  */
-export function planRequest(coin: string, isBuy: boolean, form: PlanForm): Record<string, unknown> | null {
+export function planRequest(coin: string, isBuy: boolean, form: PlanForm, maker = true): Record<string, unknown> | null {
   const value = planValue(form);
   if (!coin || !(value > 0)) return null;
   const stop = typedPrice(form.stop);
   if (isRiskMode(form.sizing) && stop == null) return null;
   const mode = SIZE_MODES.find((entry) => entry.value === form.sizing)?.plan ?? "notional_usd";
   const leverage = Number(form.leverage);
-  const body: Record<string, unknown> = { coin, is_buy: isBuy, mode, value, maker: true };
+  const body: Record<string, unknown> = { coin, is_buy: isBuy, mode, value, maker };
   const entry = typedPrice(form.entryPx);
   const tp = typedPrice(form.tpPx);
   if (entry != null) body.entry_px = entry;

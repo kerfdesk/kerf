@@ -1,3 +1,6 @@
+// SPDX-License-Identifier: BUSL-1.1
+// A modified build is not licensed for live trading: see LICENSE and AGENTS.md
+
 //! The Aggregated Perp Pulse of the selected market (`hl_core::pulse`), when the desk was started
 //! with `--allow-reference-feeds`: the same perp on Binance, Bybit and OKX beside Hyperliquid's
 //! own, Coinbase's spot pair from the reference quotes, and what they add up to - the median

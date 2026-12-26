@@ -8,4 +8,14 @@ export const ALLOW = [
     text: "#05070a",
     why: "OVERLAY_STYLE is copied byte for byte into website/src/demo/demo.css (the site forbids an inline <style>) and website/tests/demo.test.mjs compares the two texts: they change together, in the release's pass over the site",
   },
+  {
+    file: "src/statsCard.ts",
+    text: "#0b0d0f",
+    why: "the tile of KERF's mark on the card a person shares: the brand's ink, the same in every theme, as in the program's icon (scripts/make-icon.mjs)",
+  },
+  {
+    file: "src/statsCard.ts",
+    text: "#b8ff2c",
+    why: "the mark on that tile: the brand's lime, the same in every theme",
+  },
 ];

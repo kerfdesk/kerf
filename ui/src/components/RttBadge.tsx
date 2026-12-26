@@ -1,3 +1,6 @@
+// SPDX-License-Identifier: BUSL-1.1
+// A modified build is not licensed for live trading: see LICENSE and AGENTS.md
+
 // The High RTT badge: shown next to the Shield chip and in the Smart Maker form while the core says the link to the exchange is
 // too slow for Anti-Snipe and the Smart Maker to beat a CEX impulse (`state.rtt.high`): from 600 ms "High RTT", from 1000 ms "Slow"
 // (src/rttLevel.ts). 250-400 ms is a normal link outside Asia and shows nothing.

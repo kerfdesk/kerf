@@ -1,3 +1,6 @@
+// SPDX-License-Identifier: BUSL-1.1
+// A modified build is not licensed for live trading: see LICENSE and AGENTS.md
+
 // Auto Key Levels: the levels a trader marks on a fresh chart by hand. The previous UTC day's high and low (PDH / PDL), the
 // high and low of the Asia, London and New York sessions of today and of the day before, and the point of control and
 // the 70% value area (POC / VAH / VAL) of the candles on show. They are worked out from candles only (hour bars for the
@@ -193,7 +196,7 @@ export function keyLevels(input: { hourBars: readonly LevelBar[]; candles: reado
   const profile = visibleProfile(shown);
   const notes: string[] = [];
   if (input.error && input.hourBars.length === 0) notes.push(`levels: the hour bars could not be read (${input.error}); only what the chart holds is used`);
-  else if (input.reading && input.hourBars.length === 0) notes.push("levels: reading the hour bars...");
+  else if (input.reading && input.hourBars.length === 0) notes.push("levels: reading the hour bars…");
   if (!day) notes.push("levels: no bars for the previous UTC day yet");
   else if (!day.complete) notes.push("levels: the previous day's bars are not complete, PDH / PDL may be partial");
   if (!profile) notes.push("levels: not enough candles on show for a POC / VAH / VAL");

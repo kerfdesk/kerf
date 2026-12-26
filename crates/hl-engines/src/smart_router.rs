@@ -1,3 +1,6 @@
+// SPDX-License-Identifier: BUSL-1.1
+// A modified build is not licensed for live trading: see LICENSE and AGENTS.md
+
 //! Smart Router: works one passive order on up to three listings of the same contract (HIP-3
 //! deployers), or on a single market for an owner that feeds it size over time (the Passive TWAP).
 //!
@@ -50,13 +53,16 @@ const IOC_REQ_BASE: u64 = 1 << 60;
 const ALLOC_GRACE_MS: u64 = 2_000;
 /// Shares move between working venues at most this often.
 const REBALANCE_MS: u64 = 5_000;
-/// An IOC whose answer was lost keeps its size reserved this long (its fills arrive over the
-/// fill stream or the host's re-sync well within it).
+/// An IOC with no answer and no word of the exchange for this long is said to the person. Its size
+/// stays reserved for as long as it takes: an order that takes liquidity has most likely filled, and
+/// when the connection was down the fills of that time are late together with the answer.
 const IOC_DOUBT_MS: u64 = 15_000;
 /// Fills an IOC's answer reported are awaited this long, then counted anyway.
 const IOC_FILLS_WAIT_MS: u64 = 5_000;
 const IOC_RETRY_MS: u64 = 1_000;
 const MAX_CATCH_UP_IOCS: u32 = 3;
+/// The last take of a task has no later window to finish in.
+const MAX_LAST_TAKE_IOCS: u32 = 10;
 /// The waits for an IOC's fills advance by at most this per step, however far the clock moved.
 const MAX_CLOCK_STEP_MS: u64 = 1_000;
 /// A share is worth working from here: the $10 minimum plus room for the lot rounding. What is
@@ -125,6 +131,8 @@ pub struct RouterConfig {
     pub max_chase_bps: f64,
     /// Price Guard: a cap for a buy, a floor for a sell. Nothing rests or takes beyond it.
     pub price_limit: Option<Decimal>,
+    /// The other side of the corridor: below it a buy waits, above it a sell does.
+    pub far_limit: Option<Decimal>,
     pub min_requote_ms: u64,
     pub reprice_mode: RepriceMode,
     pub shield: ShieldConfig,
@@ -141,6 +149,8 @@ pub struct RouterConfig {
     pub catch_up_slippage_bps: f64,
     /// Owned by an engine that feeds it size: a filled budget is not the end of the task.
     pub keep_open: bool,
+    /// Every order of the task may only close (one venue: the position is on one market).
+    pub reduce_only: bool,
 }
 
 impl RouterConfig {
@@ -151,6 +161,7 @@ impl RouterConfig {
             offset_ticks: 0,
             max_chase_bps: 50.0,
             price_limit: None,
+            far_limit: None,
             min_requote_ms: 200,
             reprice_mode: RepriceMode::Modify,
             shield: ShieldConfig::default(),
@@ -161,6 +172,7 @@ impl RouterConfig {
             max_spread_bps: None,
             catch_up_slippage_bps: 10.0,
             keep_open: false,
+            reduce_only: false,
         }
     }
 }
@@ -173,6 +185,10 @@ struct Ioc {
     sz: Decimal,
     sent_ms: u64,
     answered_ms: Option<u64>,
+    /// its answer was lost, or none came in [`IOC_DOUBT_MS`]: the host asks the exchange about it
+    lost: bool,
+    /// the person was told that nothing is known of it
+    told: bool,
     /// what the exchange said it filled (`None`: no answer yet, or the answer was lost)
     expected: Option<Decimal>,
     seen: Decimal,
@@ -325,6 +341,8 @@ pub struct SmartRouter {
     outcome: Option<ChaseOutcome>,
     reason: String,
     catch_up: Option<CatchUp>,
+    /// the catch-up is the owner's last act (see `take_rest`)
+    last_take: bool,
     last_rebalance_ms: u64,
     /// the time of the last step (to tell a clock that jumped forward)
     seen_ms: u64,
@@ -376,6 +394,7 @@ impl SmartRouter {
                 chase_cfg.await_order_final = cfg.await_order_final;
                 chase_cfg.own_in_book = cfg.own_in_book;
                 chase_cfg.zero_overfill = cfg.zero_overfill;
+                chase_cfg.reduce_only = cfg.reduce_only;
                 chase_cfg.fee = venue.fee;
                 chase_cfg.seed = cfg.seed ^ (i as u64) << 20;
                 chase_cfg.standing = true;
@@ -410,6 +429,7 @@ impl SmartRouter {
             outcome: None,
             reason: String::new(),
             catch_up: None,
+            last_take: false,
             last_rebalance_ms: now_ms,
             seen_ms: now_ms,
             next_ioc_req: IOC_REQ_BASE,
@@ -545,6 +565,13 @@ impl SmartRouter {
 
     pub fn builder_lost_on_modify(&self) -> bool {
         self.legs.iter().any(|l| l.chase.builder_lost_on_modify())
+    }
+
+    /// See `MakerChase::use_cancel_replace`: every leg.
+    pub fn use_cancel_replace(&mut self) {
+        for leg in &mut self.legs {
+            leg.chase.use_cancel_replace();
+        }
     }
 
     pub fn savings_parts(&self) -> Vec<SavingsSnapshot> {
@@ -731,6 +758,28 @@ impl SmartRouter {
         out
     }
 
+    /// Orders whose answer was lost, for the host to ask the exchange about (see
+    /// `MakerChase::unknown_orders`): the venues' passive orders and a catch-up IOC.
+    pub fn unknown_orders(&self) -> Vec<Cloid> {
+        let mut out = Vec::new();
+        for leg in &self.legs {
+            out.extend(leg.chase.unknown_orders());
+            let ioc = leg.ioc.as_ref().filter(|i| i.lost && i.expected.is_none());
+            out.extend(ioc.map(|i| i.cloid));
+        }
+        out
+    }
+
+    /// An order of [`Self::unknown_orders`] rests on the book.
+    pub fn on_order_open(&mut self, cloid: &Cloid, now_ms: u64) -> Vec<ExecCmd> {
+        let Some(i) = self.leg_of_cloid(cloid) else {
+            return Vec::new();
+        };
+        let mut out = self.legs[i].chase.on_order_open(cloid, now_ms);
+        out.extend(self.step(now_ms));
+        out
+    }
+
     /// The host pauses or resumes one market (stale data, the HIP-3 guard).
     pub fn set_paused(&mut self, coin: &str, paused: bool, now_ms: u64) -> Vec<ExecCmd> {
         let Some(i) = self.leg_of_coin(coin) else {
@@ -785,6 +834,14 @@ impl SmartRouter {
                     });
                     self.stats.catch_ups += 1;
                 }
+                Err(why) if self.last_take => {
+                    self.hold = true;
+                    self.log(
+                        now_ms,
+                        "catchup",
+                        format!("nothing taken at the end: {why}"),
+                    );
+                }
                 Err(why) => self.log(
                     now_ms,
                     "catchup",
@@ -793,6 +850,18 @@ impl SmartRouter {
             }
         }
         self.step(now_ms)
+    }
+
+    /// The owner's time is up: takes everything the budget has left, and quotes nothing after it.
+    /// The owner closes the router once [`SmartRouter::is_catching_up`] is over.
+    /// `total` is the whole size, whatever part of it had been handed over so far.
+    pub fn take_rest(&mut self, total: Decimal, now_ms: u64) -> Vec<ExecCmd> {
+        if self.outcome.is_none() && self.closing.is_none() {
+            self.last_take = true;
+            self.budget = total.max(self.filled_bound());
+        }
+        let left = (self.budget - self.filled_bound()).max(Decimal::ZERO);
+        self.catch_up(left, now_ms)
     }
 
     /// User cancel: every venue pulls its order and stops.
@@ -821,6 +890,14 @@ impl SmartRouter {
 
     /// The market of this venue is at or within the price limit.
     fn within_limit(&self, leg: &Leg) -> bool {
+        let past = match (self.cfg.far_limit, leg.bid, leg.ask) {
+            (Some(far), Some(bid), _) if self.cfg.is_buy => bid < far,
+            (Some(far), _, Some(ask)) if !self.cfg.is_buy => ask > far,
+            _ => false,
+        };
+        if past {
+            return false;
+        }
         match (self.cfg.price_limit, leg.bid, leg.ask) {
             (Some(limit), Some(bid), _) if self.cfg.is_buy => bid <= limit,
             (Some(limit), _, Some(ask)) if !self.cfg.is_buy => ask >= limit,
@@ -1230,11 +1307,18 @@ impl SmartRouter {
         let taken: Decimal = self.legs.iter().map(Leg::taker_bound).sum();
         let base = *state.base.get_or_insert(taken);
         let left = (state.cap - (taken - base)).max(Decimal::ZERO).min(free);
-        let order = (state.iocs < MAX_CATCH_UP_IOCS)
+        let most = if self.last_take {
+            MAX_LAST_TAKE_IOCS
+        } else {
+            MAX_CATCH_UP_IOCS
+        };
+        let order = (state.iocs < most)
             .then(|| self.catch_up_order(left).ok())
             .flatten();
         let Some((i, limit, sz)) = order else {
             self.catch_up = None;
+            // after the last take nothing is quoted again: the owner closes
+            self.hold |= self.last_take;
             if left > Decimal::ZERO && state.iocs == 0 {
                 self.log(
                     now_ms,
@@ -1261,6 +1345,8 @@ impl SmartRouter {
             sz,
             sent_ms: now_ms,
             answered_ms: None,
+            lost: false,
+            told: false,
             expected: None,
             seen: Decimal::ZERO,
         });
@@ -1283,7 +1369,7 @@ impl SmartRouter {
             px: limit,
             sz,
             tif: Tif::Ioc,
-            reduce_only: false,
+            reduce_only: self.cfg.reduce_only && !self.legs[i].venue.spec.spot,
             cloid,
         };
         self.log(now_ms, "catchup", text);
@@ -1413,6 +1499,8 @@ impl SmartRouter {
             }
             if ioc.expected.is_some() {
                 ioc.answered_ms = Some(now_ms);
+            } else {
+                ioc.lost = true;
             }
         }
         // a refusal is not tried again at once; after a fill the next step follows directly
@@ -1428,10 +1516,12 @@ impl SmartRouter {
         }
     }
 
-    /// Settles IOCs whose fills are all in, or whose wait is over.
+    /// Settles IOCs whose fills are all in, or whose wait for the fills the exchange reported is over. An IOC the
+    /// exchange has said nothing of is not settled by time: counted for the fills seen it would be quoted again, and
+    /// bought twice when it had filled. It stays reserved and in [`Self::unknown_orders`] until the exchange's word
+    /// on it comes ([`Self::on_order_final`]) or its fills show that it filled whole.
     fn settle_iocs(&mut self, now_ms: u64) {
         let mut notes = Vec::new();
-        let mut unconfirmed = false;
         for leg in &mut self.legs {
             let Some(ioc) = leg.ioc.as_mut() else {
                 continue;
@@ -1441,30 +1531,28 @@ impl SmartRouter {
             let done = match (ioc.expected, ioc.answered_ms) {
                 (Some(expected), _) if ioc.seen >= expected => true,
                 (Some(_), Some(at)) => now_ms.saturating_sub(at) >= IOC_FILLS_WAIT_MS,
-                _ => now_ms.saturating_sub(ioc.sent_ms) >= IOC_DOUBT_MS,
+                _ => ioc.seen >= ioc.sz,
             };
             if !done {
+                if !ioc.told && now_ms.saturating_sub(ioc.sent_ms) >= IOC_DOUBT_MS {
+                    ioc.told = true;
+                    ioc.lost = true;
+                    notes.push(format!(
+                        "no answer and no final status for a catch-up IOC in {} s: its size of {} stays reserved and nothing is sent in its place until the exchange says what became of it",
+                        IOC_DOUBT_MS / 1_000,
+                        px::wire(ioc.sz)
+                    ));
+                }
                 continue;
             }
-            // an answer counts in full; a lost one counts for the fills that came
+            // an answer counts in full; with none, the fills that came are the whole order
             let counted = ioc.expected.unwrap_or(Decimal::ZERO).max(ioc.seen);
-            if ioc.expected.is_none() {
-                notes.push(format!(
-                    "no answer and no final status for a catch-up IOC in {} s: counted {} filled",
-                    IOC_DOUBT_MS / 1_000,
-                    px::wire(counted)
-                ));
-                unconfirmed = true;
-            }
             leg.taker_filled += counted;
             if leg.settled.len() >= SETTLED_IOCS {
                 leg.settled.pop_front();
             }
             leg.settled.push_back((ioc.cloid, counted, ioc.seen));
             leg.ioc = None;
-        }
-        if let Some(state) = self.catch_up.as_mut().filter(|_| unconfirmed) {
-            state.iocs = MAX_CATCH_UP_IOCS;
         }
         for text in notes {
             self.log(now_ms, "catchup", text);

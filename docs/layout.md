@@ -21,7 +21,7 @@ crates/hl-engines   bracket.rs    exchange-side stops: arm, resize, follow a pos
                     radar.rs      Edge Radar (unit-mismatch guard, ISO · ADL, OI flags)
                     hip3_guard.rs guard, its three profiles, the cross-deployer oracle check
                     markout.rs    post-fill markout at +5 s / +30 s
-                    savings.rs    savings against a market taker; the Execution Scorecard
+                    savings.rs    savings against a market taker; the Scorecard
                     passive_twap.rs  Passive TWAP: the slice schedule, catch-up, savings per slice
                     breakout.rs   breakout entry: the confirmed cross, one capped order, restarts,
                                   the exchange trigger
@@ -49,7 +49,7 @@ crates/kerf         app.rs        start-up: window or browser, one desk per fold
                                   ladders and protectors, weekend schedule, candles
                     core_proposals.rs, api_proposals.rs, agent_scorecard.rs  agent proposals: the
                                   queue, the desk page's routes, the Agent Scorecard;
-                                  mcp.rs, mcp_tools.rs: the MCP server and its eleven tools;
+                                  mcp.rs, mcp_tools.rs: the MCP server and its thirteen tools;
                                   core_proposals_look.rs: a theme or a layout an agent proposes
                     theme.rs, core_theme.rs, api_theme.rs  kerf-theme.toml: validation, the
                                   watcher, the routes
@@ -75,7 +75,7 @@ crates/kerf         app.rs        start-up: window or browser, one desk per fold
                     core_fee_tier.rs  the account's volume tier and the referral code (reads,
                                   cache, setReferrer);  tca.rs: the Execution Leak Audit
                     core_crash.rs, core_snipe.rs  Crash Mode and the Anti-Snipe actions
-                    core_intents.rs, ext_intents.rs  bots: intents, PAUSE BOTS
+                    core_intents.rs, ext_intents.rs  bots: intents, Pause bots
                     desks.rs, desks_group.rs  the desks, Copy / Lead and the group's limits
                     core_fill_history.rs  the account's fill history for the chart
                     api.rs        local HTTP + WebSocket API, browser session, embedded UI, CSP
@@ -88,13 +88,14 @@ crates/kerf         app.rs        start-up: window or browser, one desk per fold
                                   instructions;  layouts.rs: the saved page layouts
                     window.rs     how the desk is shown, notifications;  shell.rs: the window
                                   itself (webview, tray; Windows and macOS builds)
-                    cli.rs        scan / doctor / bench / setup;  verify.rs: verify-builder
+                    cli.rs        scan / doctor / bench / mainnet-live / agent-new and
+                                  the two approvals;  verify.rs: verify-builder
                     mock_exchange.rs  tests only: a local mock of Hyperliquid over HTTP and WebSocket
                     test_timing.rs  tests only: the gate machine, the probe of how slow a machine is,
                                   the scale of the fuses
-                    bin/kerf.rs   GUI-subsystem binary;  bin/kerf-cli.rs: console version (kerf.com)
+                    bin/kerf.rs   GUI-subsystem binary;  bin/kerf-cli.rs: console version
 ui/                 React + TypeScript + Tailwind; charts by lightweight-charts 5.3.0
-ui/src/theme        the tokens, the theme's application and the six palettes
+ui/src/theme        the tokens, the theme's application and the eight palettes
 ui/src/assets/fonts Inter and JetBrains Mono (woff2) with their OFL texts;  fonts.css, fontsReady.ts
                     and typeScale.ts: the fonts, the wait for them and the six text sizes as numbers
 ui/src/demo         the sandbox: a simulated core that speaks the desk's own protocol in the

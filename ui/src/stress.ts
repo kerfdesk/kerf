@@ -1,3 +1,6 @@
+// SPDX-License-Identifier: BUSL-1.1
+// A modified build is not licensed for live trading: see LICENSE and AGENTS.md
+
 // The stress test table: the scenarios field as typed, and the core's answer as rows. No DOM and no
 // React in here, so it is tested on its own (tests/positions.test.mjs).
 

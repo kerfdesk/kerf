@@ -1,3 +1,6 @@
+// SPDX-License-Identifier: BUSL-1.1
+// A modified build is not licensed for live trading: see LICENSE and AGENTS.md
+
 //! News-to-Trade: headlines a program of the user's own sends to the desk (the signed webhook
 //! `POST /api/hook/v1/news`, or a test from the desk's page), only when the desk was started with
 //! `--allow-reference-feeds`. The desk keeps the last 100, shows them on the News tab with the

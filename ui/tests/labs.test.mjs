@@ -70,7 +70,7 @@ test("bottom tabs: News and the Stress test are Labs tabs (the log shows instead
   assert.equal(effectiveBottomTab("scripts", false), "scripts", "the tab stays: it is the Replay Lab");
   assert.equal(scriptsTabLabel(true), "Scripts");
   assert.equal(scriptsTabLabel(false), "Replay Lab");
-  assert.match(scriptsTabHint(false), /L2 Replay Lab/);
+  assert.match(scriptsTabHint(false), /^Replay: record/);
   assert.match(scriptsTabHint(true), /KERF Script/);
 });
 
@@ -83,7 +83,7 @@ test("workspace panels: Radar and Pairs are Labs ones; the Script panel is the R
   assert.equal(panelTitleFor("script", PANEL_TITLES.script, false), "Replay Lab");
   assert.equal(panelTitleFor("script", PANEL_TITLES.script, true), "Script / Backtest");
   assert.equal(panelTitleFor("chart", PANEL_TITLES.chart, false), "Chart");
-  assert.match(panelHintFor("script", "x", false), /L2 Replay Lab/);
+  assert.match(panelHintFor("script", "x", false), /^Replay: record/);
   assert.equal(panelHintFor("script", "x", true), "x");
   assert.equal(pulseViewFor("news", false), "pulse");
   assert.equal(pulseViewFor("news", true), "news");
@@ -135,7 +135,7 @@ test("Setup's index: the switch is a control of Workspace; News-to-Trade and the
   const labs = SETUP_CONTROLS.find((control) => control.id === "labs");
   assert.ok(labs, "the switch is in the index");
   assert.equal(labs.tab, "workspace");
-  assert.equal(labs.level, "basic");
+  assert.equal(labs.level, "advanced", "v1.3.1: in All settings");
   assert.ok(labs.palette, "the palette lists it as a Setup row");
   const on = setupControlsFor(true).map((control) => control.id);
   const off = setupControlsFor(false).map((control) => control.id);
@@ -217,7 +217,7 @@ test("the palette: with Labs off the Labs commands and panels are not listed, th
   for (const id of ["tab:smart", "tab:guard", "bottom:log", "bottom:rules", "bottom:analytics", "basket"]) assert.ok(off.has(id), `${id} stays`);
   assert.equal(on.get("bottom:scripts").label, "Open scripts");
   assert.equal(off.get("bottom:scripts").label, "Open Replay Lab", "the SCRIPTS tab's command is the Replay Lab's");
-  assert.match(off.get("bottom:scripts").hint, /L2 Replay Lab/);
+  assert.match(off.get("bottom:scripts").hint, /^Replay: record/);
   assert.ok(!/script/i.test(off.get("bottom:scripts").keywords.replace(/backtest/g, "")), "its words are the lab's, not KERF Script's");
   assert.equal(on.get("labs:toggle").label, "Turn off Experimental / Labs modules");
   assert.equal(off.get("labs:toggle").label, "Turn on Experimental / Labs modules");

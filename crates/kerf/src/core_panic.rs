@@ -1,3 +1,6 @@
+// SPDX-License-Identifier: BUSL-1.1
+// A modified build is not licensed for live trading: see LICENSE and AGENTS.md
+
 //! The kill switch's barrier and its check against the exchange, and the watchdog of a market data
 //! connection that stays open and says nothing.
 //!
@@ -89,7 +92,7 @@ struct Sweep {
     canceled: u32,
     failed_reads: u32,
     /// cancels sent since the press whose answer has not come yet
-    awaiting: HashSet<u64>,
+    awaiting: HashSet<(Owner, u64)>,
     /// when the exchange answered the last of them
     acked_ms: Option<u64>,
     /// the dexes the next look reads: where the last look found something left. `None`: the
@@ -131,6 +134,12 @@ impl PanicDesk {
         }
     }
 
+    /// Whether a CANCEL ALL / FLATTEN ALL is sweeping now: the account reads it waits on go at
+    /// once ([`hl_core::client::HlClient::info_urgent`]).
+    pub(super) fn sweeping(&self) -> bool {
+        self.sweep.is_some()
+    }
+
     pub(super) fn epoch(&self) -> u64 {
         self.epoch.load(AtomicOrdering::SeqCst)
     }
@@ -164,7 +173,7 @@ pub(super) struct StaleHold {
     /// the open orders (and the fills of the gap) were read after the reconnect
     orders_ok: bool,
     /// the account (`clearinghouseState`) was read after the reconnect
-    account_ok: bool,
+    pub(super) account_ok: bool,
     last_account_ask_ms: u64,
 }
 
@@ -312,6 +321,8 @@ impl Core {
         let epoch = self.panic.epoch.fetch_add(1, AtomicOrdering::SeqCst) + 1;
         self.panic.last_reason = Some(reason);
         self.panic.last_ms = Some(now);
+        // a bot's order whose answer was lost comes off too when it turns out to rest
+        self.bot_doubts_take_off(None, &[], true);
         if hard {
             let pressed_on = self.hot_dexs(now);
             self.panic.floor_id = self.next_engine_id;
@@ -339,6 +350,12 @@ impl Core {
                     "",
                     format!("{reason}: PAUSE BOTS is on, holding {held} - press RESUME BOTS to let them work again"),
                 );
+            }
+            if self.ext_flags.is_paused() {
+                // whoever set the hold, the kill switch has been pressed on it: from here on a person lets the
+                // bots go on, not a token (`Core::ext_resume_by_token`). The reason it was given stays as it is
+                self.ext_flags.kill_pressed();
+                self.ext_flags.keep_asked(now);
             }
             self.panic.sweep = Some(Sweep {
                 reason,
@@ -419,7 +436,7 @@ impl Core {
             ApiRequest::Ext { inner, .. } | ApiRequest::ExtIntent { inner, .. } => inner.as_ref(),
             other => other,
         };
-        if matches!(inner, ApiRequest::CopyOrder(_)) {
+        if matches!(inner, ApiRequest::CopyOrder(_) | ApiRequest::CopyFollow(_)) {
             return Ok((request, true));
         }
         if crate::api::reduces_risk(inner) || harmless_when_stale(inner) {
@@ -452,19 +469,19 @@ impl Core {
     }
 
     /// A cancel goes out while the check has not looked yet: the first look waits for its answer.
-    pub(super) fn panic_note_cancel(&mut self, req_id: u64) {
+    pub(super) fn panic_note_cancel(&mut self, owner: Owner, req_id: u64) {
         if let Some(sweep) = self.panic.sweep.as_mut().filter(|s| s.rounds == 0) {
-            sweep.awaiting.insert(req_id);
+            sweep.awaiting.insert((owner, req_id));
         }
     }
 
     /// The exchange answered a command: when it was the last cancel of the press, the first look
     /// is due a moment later.
-    pub(super) fn panic_cancel_answered(&mut self, req_id: u64, now: u64) {
+    pub(super) fn panic_cancel_answered(&mut self, asked: (Owner, u64), now: u64) {
         let Some(sweep) = self.panic.sweep.as_mut() else {
             return;
         };
-        if sweep.awaiting.remove(&req_id) && sweep.awaiting.is_empty() && sweep.rounds == 0 {
+        if sweep.awaiting.remove(&asked) && sweep.awaiting.is_empty() && sweep.rounds == 0 {
             sweep.acked_ms = Some(now);
             sweep.due_ms = now + SWEEP_FIRST_MS;
         }
@@ -520,7 +537,7 @@ impl Core {
                     for dex in dexs {
                         let client = client.clone();
                         let request = json!({ "type": "frontendOpenOrders", "user": user.to_hex(), "dex": dex });
-                        reads.spawn(async move { client.info::<Value>(request).await });
+                        reads.spawn(async move { client.info_urgent::<Value>(request).await });
                     }
                     let mut orders = Some(Vec::new());
                     while let Some(read) = reads.join_next().await {
@@ -578,15 +595,11 @@ impl Core {
         if snapshot.whole {
             self.poll.orders_read_whole(snapshot.requested_ms);
         }
-        // an order the stream saw closed after the request is gone, whatever the answer says
-        let closed = &self.closed_oids;
+        // an order the stream saw closed is gone, whatever the answer says (`listed_but_closed`)
+        let (closed, went_on) = (&self.closed_oids, &self.went_on);
         let open: Vec<OrderView> = orders
             .into_iter()
-            .filter(|o| {
-                closed
-                    .get(&o.oid)
-                    .is_none_or(|at| *at < snapshot.requested_ms)
-            })
+            .filter(|o| !listed_but_closed(closed, went_on, o.oid, snapshot.requested_ms))
             .collect();
         let leftovers = sweep_leftovers(&open, sweep.started_ms, floor_id);
         let (reason, rounds, canceled) = (sweep.reason, sweep.rounds, sweep.canceled);
@@ -604,7 +617,14 @@ impl Core {
             .map(|reach| format!("; {reach}"))
             .unwrap_or_default();
         if leftovers.is_empty() {
-            let text = if canceled == 0 {
+            // PAPER reads its own simulated book: no exchange was asked, and the line does not say one was
+            let text = if self.exec_mode == ExecMode::Paper {
+                if canceled == 0 {
+                    format!("{reason} checked, simulated: nothing of it is left")
+                } else {
+                    format!("{reason} checked, simulated: {canceled} order(s) were canceled again, nothing of it is left")
+                }
+            } else if canceled == 0 {
                 format!("{reason} verified on the exchange: nothing of it is left (REST, look {rounds}{reach})")
             } else {
                 format!("{reason} verified on the exchange after {canceled} order(s) were canceled again (REST, look {rounds}{reach})")
@@ -617,8 +637,13 @@ impl Core {
                 "leftovers",
                 leftovers.len(),
                 format!(
-                    "{reason}: {} order(s) are still on the exchange after {rounds} looks - cancel them by hand",
-                    leftovers.len()
+                    "{reason}: {} order(s) are still {} after {rounds} looks - cancel them by hand",
+                    leftovers.len(),
+                    if self.exec_mode == ExecMode::Paper {
+                        "in the simulated book"
+                    } else {
+                        "on the exchange"
+                    }
                 ),
                 now,
             );
@@ -793,7 +818,18 @@ impl Core {
             return;
         }
         if now.saturating_sub(hold.last_account_ask_ms) >= WATCHDOG_ACCOUNT_RETRY_MS {
-            hold.last_account_ask_ms = now;
+            // one that waits for room is not joined by another: they would keep each other waiting. And only the whole
+            // account ends the hold: without the room for it the looks at the positions go on by themselves. FLATTEN ALL
+            // reads it whole by itself, past the queue, and that answer counts here: twice is what its room has not
+            if self.account_read_spared(now)
+                || self.account_read_urgent()
+                || !self.whole_account_fits(now)
+            {
+                return;
+            }
+            if let Some(hold) = self.watchdog.hold.as_mut() {
+                hold.last_account_ask_ms = now;
+            }
             self.refresh_account();
         }
     }
@@ -860,15 +896,20 @@ fn harmless_when_stale(request: &ApiRequest) -> bool {
         request,
         ApiRequest::GuardWatch { .. }
             | ApiRequest::PositionStop { .. }
+            | ApiRequest::PositionStopCover { .. }
             | ApiRequest::DeskSummary
+            | ApiRequest::MarketResult { .. }
+            | ApiRequest::StrategyStop { .. }
             | ApiRequest::ExtTasks { .. }
             | ApiRequest::ExtTask { .. }
             | ApiRequest::ExtCancel { .. }
             | ApiRequest::ExtPause { .. }
+            | ApiRequest::ExtResumeByToken
             | ApiRequest::ExtPosition { .. }
             | ApiRequest::ExtState
             | ApiRequest::FlattenProgress
             | ApiRequest::CopyPreview(_)
+            | ApiRequest::CopyFollowPreview(_)
     )
 }
 

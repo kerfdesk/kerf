@@ -127,35 +127,35 @@ test("a lead is a plain tier of its own: above every prefix, under an exact symb
   assert.ok(score({ label: "LIVEX", group: "Markets" }, "live") < LEAD_SCORE, "a market's symbol start is under a lead");
 });
 
-test("Unlock Live Mode while the mainnet lock is closed opens the last step of Connect Wallet the way the top bar's LIVE does; with the lock open it is Go LIVE (MAINNET) as before", () => {
+test("Unlock Live Mode while the mainnet lock is closed opens the last step of Connect wallet the way the top bar's LIVE does; with the lock open it is Go LIVE (MAINNET) as before", () => {
   const { entries, calls } = build();
   const row = byId(entries, "go-live");
   assert.equal(row.label, "Unlock Live Mode");
   assert.equal(row.tone, "ask");
   assert.equal(row.disabled, undefined, "the way in is always open: Setup says what is missing");
-  assert.match(row.hint, /^opens the last check in Connect Wallet · asks first$/);
+  assert.match(row.hint, /^opens the last check in Connect wallet · asks first$/);
   row.run();
-  assert.deepEqual(calls, [["unlockLive"]], "one action: the page decides between the last step of Connect Wallet and the step that needs something, and never unlocks by itself");
+  assert.deepEqual(calls, [["unlockLive"]], "one action: the page decides between the last step of Connect wallet and the step that needs something, and never unlocks by itself");
   assert.equal(byId(entries, "go-live").group, "Desk");
   // an account or an agent is missing: Setup opens on the step that needs it, and the row says so instead of promising the last check
   const missing = byId(build({ goLive: { ready: true, why: null, network: "mainnet", mainnetLocked: true, unlock: "setup" } }).entries, "go-live");
   assert.equal(missing.label, "Unlock Live Mode");
   assert.equal(missing.hint, "opens Setup on the step that is missing");
-  // the wallet or the trading agent is missing: the Connect Wallet wizard, the door the top bar's LIVE goes through
+  // the wallet or the trading agent is missing: the Connect wallet wizard, the door the top bar's LIVE goes through
   const walk = byId(build({ goLive: { ready: true, why: null, network: "mainnet", mainnetLocked: true, unlock: "wizard" } }).entries, "go-live");
-  assert.equal(walk.hint, "opens Connect Wallet on the step that is missing");
+  assert.equal(walk.hint, "opens Connect wallet on the step that is missing");
   // the lock is open: the page's own question, as today; the words of a blocker when something else is missing
   const open = build({ goLive: { ready: true, why: null, network: "mainnet", mainnetLocked: false } });
-  assert.equal(byId(open.entries, "go-live").label, "Go LIVE (MAINNET)");
+  assert.equal(byId(open.entries, "go-live").label, "Go live (mainnet)");
   byId(open.entries, "go-live").run();
   assert.deepEqual(open.calls, [["goLive"]]);
   const blocked = byId(build({ goLive: { ready: false, why: "no agent key is set up", network: "mainnet", mainnetLocked: false } }).entries, "go-live");
-  assert.equal(blocked.label, "Go LIVE (MAINNET)");
+  assert.equal(blocked.label, "Go live (mainnet)");
   assert.equal(blocked.disabled, "no agent key is set up");
   // testnet has no lock: it is Go LIVE (TESTNET)
-  assert.equal(byId(build({ goLive: { ready: true, why: null, network: "testnet" } }).entries, "go-live").label, "Go LIVE (TESTNET)");
+  assert.equal(byId(build({ goLive: { ready: true, why: null, network: "testnet" } }).entries, "go-live").label, "Go live (testnet)");
   // an older caller that does not say whether the lock is closed gets the old row
-  assert.equal(byId(build({ goLive: { ready: true, why: null, network: "mainnet" } }).entries, "go-live").label, "Go LIVE (MAINNET)");
+  assert.equal(byId(build({ goLive: { ready: true, why: null, network: "mainnet" } }).entries, "go-live").label, "Go live (mainnet)");
   // already LIVE: no way to go LIVE
   assert.equal(byId(build({ goLive: null, mode: { live: true, mainnetOpen: true } }).entries, "go-live"), undefined);
   // never in a pop-out window
@@ -167,7 +167,7 @@ test("Unlock Live Mode while the mainnet lock is closed opens the last step of C
 test("Lock to PAPER: from LIVE it posts the lock and leads for 'lock', 'paper' and 'live'; in PAPER with the lock open it only closes the lock; with it closed it is a quiet disabled row", () => {
   const live = build({ goLive: null, mode: { live: true, mainnetOpen: true } });
   const row = byId(live.entries, "lock-paper");
-  assert.equal(row.label, "Lock to PAPER");
+  assert.equal(row.label, "Lock to Paper");
   assert.equal(row.disabled, undefined);
   assert.equal(row.quiet, undefined);
   assert.match(row.hint, /real orders stop/);
@@ -176,19 +176,19 @@ test("Lock to PAPER: from LIVE it posts the lock and leads for 'lock', 'paper' a
   for (const query of ["lock", "paper", "lock to paper", "live"]) assert.equal(first(live.entries, query), "lock-paper", `LIVE: "${query}"`);
   // testnet has no lock: LIVE there goes back by the plain switch, and the row says Back to PAPER
   const testnet = build({ goLive: null, mode: { live: true, mainnetOpen: false, testnet: true } });
-  assert.equal(byId(testnet.entries, "lock-paper").label, "Back to PAPER");
+  assert.equal(byId(testnet.entries, "lock-paper").label, "Back to Paper");
   assert.match(byId(testnet.entries, "lock-paper").hint, /testnet has no lock/);
   assert.equal(byId(testnet.entries, "lock-paper").disabled, undefined);
   for (const query of ["lock", "paper", "back to paper", "live"]) assert.equal(first(testnet.entries, query), "lock-paper", `testnet LIVE: "${query}"`);
   // PAPER with the lock open: the lock is what it closes
   const open = build({ goLive: { ready: true, why: null, network: "mainnet", mainnetLocked: false }, mode: { live: false, mainnetOpen: true } });
   assert.equal(byId(open.entries, "lock-paper").disabled, undefined);
-  assert.match(byId(open.entries, "lock-paper").hint, /stays in PAPER/);
+  assert.match(byId(open.entries, "lock-paper").hint, /stays in Paper/);
   assert.equal(first(open.entries, "lock"), "lock-paper");
   assert.equal(first(open.entries, "live"), "go-live", "in PAPER 'live' is the way to LIVE");
   // PAPER with the lock closed: nothing to lock; the row is there for a search and says why, and is not in the list nothing typed shows
   const closed = byId(build().entries, "lock-paper");
-  assert.equal(closed.disabled, "already in PAPER, with the mainnet lock closed");
+  assert.equal(closed.disabled, "already in Paper, with the mainnet lock closed");
   assert.equal(closed.quiet, true);
   assert.ok(!arrange(build().entries, "", []).some((entry) => entry.id === "lock-paper"));
   assert.ok(arrange(build().entries, "lock to paper", []).some((entry) => entry.id === "lock-paper"));

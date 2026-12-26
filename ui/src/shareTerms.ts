@@ -1,3 +1,6 @@
+// SPDX-License-Identifier: BUSL-1.1
+// A modified build is not licensed for live trading: see LICENSE and AGENTS.md
+
 // The terms share mode hides wherever they are written (src/shareMode.ts `setIdentityTerms`), read from what the page holds: the names of the
 // accounts and the paths of this computer. No DOM and no store in here (the snapshot is handed in), so it is tested on its own.
 
@@ -55,13 +58,15 @@ export function rememberNames(path: string, data: unknown): void {
   if (grew) setIdentityTerms([...answered], "answers");
 }
 
-/** The symbols of the markets the desk lists: the base of a perp (`xyz:NVDA` is NVDA), both coins of a spot pair, the dollars. */
+/** The symbols of the markets the desk lists: the base of a perp (`xyz:NVDA` is NVDA) and the dex before it, both coins of a spot pair, the dollars. */
 export function symbolsOf(markets: readonly { coin: string; name?: string }[] | null | undefined): string[] {
   const out = new Set<string>(["USD", "USDC", "USDT", "USDH"]);
   for (const market of markets ?? []) {
     const coin = typeof market.coin === "string" ? market.coin : "";
     const colon = coin.indexOf(":");
     if (coin !== "" && !coin.startsWith("@")) out.add(colon >= 0 ? coin.slice(colon + 1) : coin);
+    // the dex stands between a size and its symbol: "2 xyz:NVDA"
+    if (colon > 0) out.add(coin.slice(0, colon));
     for (const part of (market.name ?? "").split("/")) if (part.trim() !== "") out.add(part.trim());
   }
   return [...out];

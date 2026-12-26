@@ -1,6 +1,5 @@
 # Builds the web UI and KERF on Windows: kerf.exe (double-click: opens the desk, no console window)
-# and kerf.com, its console twin for the command line (`kerf doctor` runs kerf.com, since Windows
-# tries .COM before .EXE).
+# and kerf-cli.exe, its console twin for the command line (`kerf-cli doctor`).
 #
 #   .\scripts\build.ps1            release build. If DEFAULT_BUILDER_ADDRESS in
 #                                  crates\kerf\src\config.rs is empty (a fork that removed it),
@@ -167,7 +166,6 @@ try {
 Push-Location $root
 try {
     Invoke-Native 'cargo build' { cargo @toolchain build --release --locked -p kerf @features }
-    Copy-Item -Force (Join-Path $root 'target\release\kerf-cli.exe') (Join-Path $root 'target\release\kerf.com')
 } finally { Pop-Location }
 
 if ($Strict) {
@@ -183,5 +181,5 @@ Write-Host ''
 $exe = Get-Item (Join-Path $root 'target\release\kerf.exe')
 $kind = if ($addressOk) { "release, builder $address" } else { 'LOCAL TEST build, no builder address - not for distribution' }
 Write-Host "Built: $($exe.FullName) ($($exe.Length.ToString('N0')) bytes = $([math]::Round($exe.Length / 1MB, 2)) MiB, icon embedded)"
-Write-Host "       $(Join-Path $root 'target\release\kerf.com') (console twin for the command line)"
+Write-Host "       $(Join-Path $root 'target\release\kerf-cli.exe') (console twin for the command line)"
 Write-Host "       kind: $kind"

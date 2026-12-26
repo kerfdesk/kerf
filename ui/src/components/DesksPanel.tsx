@@ -1,3 +1,6 @@
+// SPDX-License-Identifier: BUSL-1.1
+// A modified build is not licensed for live trading: see LICENSE and AGENTS.md
+
 // The DESKS tab of the bottom panel: every desk that runs in this process (one per account), what
 // each trades and holds, how to bring one to the screen, stop one or start another in the
 // background, and the Multi-Account Desk under the list (one leader mirrored on follower accounts,
@@ -26,7 +29,7 @@ import { ActionButton, ConfirmDialog, EmptyState, ErrorLine } from "./ui";
 export function ModeChip(props: { live: boolean }) {
   return (
     <span className={cx("chip py-0", props.live ? "border-amber/40 bg-amber/10 text-amber" : "border-line text-fg-dim")} data-mode={props.live ? "live" : "paper"}>
-      {props.live ? "LIVE" : "PAPER"}
+      {props.live ? "Live" : "Paper"}
     </span>
   );
 }
@@ -52,7 +55,7 @@ function DeskLine(props: { row: DeskRow; onError: (message: string) => void; onS
           </span>
           {row.shown && (
             <span className="chip shrink-0 border-ink-600 bg-ink-700 py-0 text-fg-strong" title="The desk this page talks to: its orders, tasks and positions are on screen">
-              ON SCREEN
+              On screen
             </span>
           )}
         </span>
@@ -81,7 +84,7 @@ function DeskLine(props: { row: DeskRow; onError: (message: string) => void; onS
       <td className="td">
         {role ? (
           <span className="chip border-line py-0 text-fg" title={role === "leader" ? "Its fills are mirrored on the followers' desks" : "It copies the leader's fills"} data-role={role}>
-            {role === "leader" ? "LEADER" : "FOLLOWER"}
+            {role === "leader" ? "Leader" : "Follower"}
           </span>
         ) : (
           <span className="text-fg-faint">—</span>
@@ -128,12 +131,12 @@ function StartDesk(props: { onError: (message: string) => void }) {
       <ActionButton
         className="btn-sm px-2 text-read"
         blocked={blocked}
-        title="Starts a desk of this account next to the one on screen, in PAPER. LIVE is switched on for that account when it is on screen, as always."
+        title="Starts a desk of this account next to the one on screen, in Paper. Live is switched on for that account when it is on screen, as always."
         onError={props.onError}
         onClick={async () => {
           if (!chosen) return;
           await post("/api/desks/start", { address: chosen.address });
-          toast(`Desk of ${chosen.name} started in the background (PAPER)`, "ok");
+          toast(`Desk of ${chosen.name} started in the background (Paper)`, "ok");
           setPick("");
           await refreshDesks();
         }}
@@ -203,7 +206,7 @@ function DesyncAlerts() {
             </span>
             <ActionButton
               className="btn-sm btn-ask whitespace-nowrap px-2.5"
-              busyLabel="Closing..."
+              busyLabel="Closing…"
               title={`Closes the follower's ${market} position now, reduce-only, on the follower's desk. It adds no exposure.`}
               onError={setError}
               onClick={async () => {
@@ -244,7 +247,7 @@ export function DesksPanel() {
         <div className="flex items-baseline gap-2">
           <span className="panel-title">Desks</span>
           <span className="num text-read text-fg-faint" title={desksCapTitle(feed)} data-desks-count>
-            {feed ? `${feed.desks.length} of ${feed.max_desks} running` : "Reading the desks..."}
+            {feed ? `${feed.desks.length} of ${feed.max_desks} running` : "Reading the desks…"}
           </span>
           <span className="min-w-0 truncate text-read text-fg-faint" title="One desk per account. The desk that leaves the screen keeps running in the background while it has engines, stops or protectors, or takes part in the copy; an idle one stops. Showing an account whose desk runs in the background brings that same desk back, as it is.">
             One desk per account. A desk with work keeps running when you switch away.

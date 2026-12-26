@@ -1,3 +1,6 @@
+// SPDX-License-Identifier: BUSL-1.1
+// A modified build is not licensed for live trading: see LICENSE and AGENTS.md
+
 // One contract listed by several HIP-3 deployers: the "Better venue" chip above a form's start
 // button, the Split toggle in its tuning (both read the same answer of the core), and the
 // per-venue rows of a task that works more than one of them.
@@ -11,12 +14,12 @@ import { capFirst } from "./ticket/rules";
 import { Toggle, usePolled } from "./ui";
 
 /** The venue comparison for the order a form is about to send (`null`: none yet, or not a HIP-3 market). */
-export function useVenues(coin: string, isBuy: boolean, usd: number): VenuesView | null {
+export function useVenues(coin: string, isBuy: boolean, usd: number, /** compare for a market order */ taker = false): VenuesView | null {
   // whole dollars: a size computed from the price moves with every tick and would restart the wait
   const size = Math.round(usd);
   // only a "dex:SYMBOL" market has other deployers
-  const body = coin.includes(":") && size > 0 ? { coin, is_buy: isBuy, usd: size } : null;
-  return usePolled<VenuesView>("/api/venues", body, `${coin}|${isBuy}`);
+  const body = coin.includes(":") && size > 0 ? { coin, is_buy: isBuy, usd: size, ...(taker ? { taker } : {}) } : null;
+  return usePolled<VenuesView>("/api/venues", body, `${coin}|${isBuy}|${taker}`);
 }
 
 export function VenueChip(props: { coin: string; view: VenuesView | null }) {
@@ -31,7 +34,7 @@ export function VenueChip(props: { coin: string; view: VenuesView | null }) {
   return (
     <div
       className="flex h-[38px] items-center gap-2 rounded-ctl border border-line bg-ink-900 px-2 text-read leading-[14px] text-fg-dim"
-      title={`Passive entry on ${advice.coin} against this market: price ${fmtSignedBps(advice.price_bps, 1)}, fees ${fmtSignedBps(advice.fee_bps, 1)}, next funding ${fmtSignedBps(advice.funding_bps, 1)}`}
+      title={`${props.view?.taker ? "Market order" : "Passive entry"} on ${advice.coin} against this market: price ${fmtSignedBps(advice.price_bps, 1)}, fees ${fmtSignedBps(advice.fee_bps, 1)}, next funding ${fmtSignedBps(advice.funding_bps, 1)}`}
     >
       <span className="line-clamp-2 min-w-0 flex-1">
         {advice.label.slice(0, cut)}
@@ -42,7 +45,7 @@ export function VenueChip(props: { coin: string; view: VenuesView | null }) {
         )}
         {advice.label.slice(cut)}
       </span>
-      <button type="button" className="shrink-0 font-semibold text-fg underline hover:text-fg-strong" onClick={() => post("/api/select", { coin: advice.coin }).catch((e) => toastError(`Not switched to ${advice.coin}`, e))}>
+      <button type="button" className="link-btn shrink-0" onClick={() => post("/api/select", { coin: advice.coin }).catch((e) => toastError(`Not switched to ${advice.coin}`, e))}>
         Switch
       </button>
     </div>

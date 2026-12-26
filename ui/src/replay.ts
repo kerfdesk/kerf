@@ -1,3 +1,6 @@
+// SPDX-License-Identifier: BUSL-1.1
+// A modified build is not licensed for live trading: see LICENSE and AGENTS.md
+
 // Bar Replay: the history a chart replays and the cursor that walks it. The bars come from
 // `POST /api/script/bars` (the desk's own history of a market, closed bars only); the chart shows
 // the bars up to the cursor and nothing after it, and every bar the cursor passes is told to the

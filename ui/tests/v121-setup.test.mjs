@@ -78,7 +78,7 @@ const measure = () =>
       scrollers,
       cut,
       cards,
-      tabs: [...root.querySelectorAll('[role="tab"]')].map((el) => el.textContent.trim()),
+      tabs: [...root.querySelectorAll('[role="tab"]')].map((el) => el.getAttribute("aria-label")),
     };
   });
 
@@ -151,19 +151,23 @@ test("the words: no Anti-Toxic, no cliche of the copy rules, no long dash; a des
   assert.deepEqual(errors(), []);
 });
 
-test("the rare parameters of a card sit under its own Advanced fold: closed in Basic, open in Advanced, a click toggles it, and the controls stay on the page", { skip }, async () => {
+test("the rare parameters of a card sit under its own Advanced fold: v1.3.1 the two cards are in All settings, their folds open there, a click folds them and the controls stay on the page, a search opens them", { skip }, async () => {
   await openDesk(1920, 1080, true);
   await openSetup();
   await goTab("risk");
-  await goLevel("basic");
   const fold = (id) => desk.page.evaluate((i) => {
     const el = document.querySelector(`[data-setup-control="${i}"] [data-advanced-fold]`);
     return el ? { open: el.dataset.advancedOpen, inputs: el.querySelectorAll("input, button").length, shown: el.querySelector("[data-advanced-body]").offsetParent !== null } : null;
   }, id);
+  await goLevel("basic");
+  for (const id of ["auto-be", "trailing"]) assert.equal(await fold(id), null, `${id}: rarely changed, not in Basic`);
+  await goLevel("advanced");
   for (const id of ["auto-be", "trailing"]) {
+    assert.equal((await fold(id))?.open, "1", `${id}: open in All settings at once`);
+    await desk.page.click((i) => document.querySelector(`[data-setup-control="${i}"] [data-advanced-toggle]`), id);
+    await desk.frame();
     const closedFold = await fold(id);
-    assert.ok(closedFold, `${id}: has an Advanced fold`);
-    assert.deepEqual([closedFold.open, closedFold.shown], ["0", false], `${id}: closed in Basic`);
+    assert.deepEqual([closedFold.open, closedFold.shown], ["0", false], `${id}: a click folds it`);
     assert.ok(closedFold.inputs > 0, `${id}: its controls are on the page, folded`);
   }
   // the card's main control is not behind the fold
@@ -171,10 +175,7 @@ test("the rare parameters of a card sit under its own Advanced fold: closed in B
   await desk.page.click(() => document.querySelector('[data-setup-control="auto-be"] [data-advanced-toggle]'));
   await desk.frame();
   assert.deepEqual(Object.values(await fold("auto-be")).slice(0, 1), ["1"], "a click opens it");
-  await goLevel("advanced");
-  assert.equal((await fold("trailing")).open, "1", "Advanced opens the folds of the cards at once");
-  await goLevel("basic");
-  assert.equal((await fold("trailing")).open, "0", "and Basic closes them again");
+  assert.equal((await fold("trailing")).open, "0", "the other card is as it was left");
   // the search takes the user into a fold: the card's own hit shows it
   await desk.typeInto("[data-setup-search]", "trailing defaults");
   await desk.page.waitFor(() => Boolean(document.querySelector('[data-setup-results] [data-setup-hit="trailing"]')), { what: "the hit" });
@@ -225,7 +226,7 @@ test("Esc closes Setup, a click on the veil closes it, and a child dialog takes 
   assert.deepEqual(errors(), []);
 });
 
-test("the Connect Wallet wizard button is at the top of Account & Mode: it opens the wizard and closes Setup", { skip }, async () => {
+test("the Connect wallet wizard button is at the top of Account & Mode: it opens the wizard and closes Setup", { skip }, async () => {
   for (const [width, height] of SIZES) {
     await openDesk(width, height, true);
     await openSetup();
@@ -235,7 +236,7 @@ test("the Connect Wallet wizard button is at the top of Account & Mode: it opens
       const card = document.querySelector("[data-setup-body] .set-card");
       return { text: button?.textContent.trim(), firstCard: card?.contains(button) ?? false, shown: button?.offsetParent !== null };
     });
-    assert.deepEqual(first, { text: "Open the Connect Wallet wizard", firstCard: true, shown: true }, `${width}x${height}: the first card of the tab`);
+    assert.deepEqual(first, { text: "Open the Connect wallet wizard", firstCard: true, shown: true }, `${width}x${height}: the first card of the tab`);
     await desk.page.click(() => document.querySelector("[data-open-wizard]"));
     await desk.page.waitFor(() => document.querySelector("[data-connect-wizard]") !== null, { what: "the wizard" });
     await desk.page.waitFor(() => document.querySelector("[data-setup]") === null, { what: "Setup closed" });
@@ -282,8 +283,8 @@ test("one look: the buttons of Setup are one height, every switch is the same sw
     const found = await desk.page.evaluate(() => {
       const visible = (el) => el.offsetParent !== null;
       const body = document.querySelector("[data-setup-body]");
-      // the buttons that are not a row action, a tab or a segment: all `.btn` of a card's header
-      const heights = [...body.querySelectorAll(".set-card-hd .btn")].filter(visible).filter((b) => !b.classList.contains("btn-lime")).map((b) => Math.round(b.getBoundingClientRect().height));
+      // the buttons that are not a row action, a tab or a segment: the ones at the right of a row of Setup
+      const heights = [...body.querySelectorAll(".set-row > div:not(.order-5) > .btn, .set-row > .btn")].filter(visible).filter((b) => !b.classList.contains("btn-lime")).map((b) => Math.round(b.getBoundingClientRect().height));
       const switches = [...body.querySelectorAll('[role="switch"]')].filter(visible).map((el) => {
         const track = el.firstElementChild?.getBoundingClientRect();
         return track ? `${Math.round(track.width)}x${Math.round(track.height)}` : "none";
@@ -300,14 +301,16 @@ test("one look: the buttons of Setup are one height, every switch is the same sw
   assert.deepEqual(seen.fieldsBad, [], "every field is a .field");
   // the focus ring of a field
   await goTab("risk");
+  // the white ring is the keyboard's (v1.3.1): a key first, then the field
+  await desk.key("Tab");
   await desk.page.evaluate(() => document.querySelector('[data-setup-control="max-notional"] input').focus());
   await desk.settled();
   const ring = await desk.page.evaluate(() => {
     const style = getComputedStyle(document.querySelector('[data-setup-control="max-notional"] input'));
     return { border: style.borderTopColor, shadow: style.boxShadow };
   });
-  assert.equal(ring.border, "rgb(56, 189, 248)", "the accent border");
-  assert.match(ring.shadow, /rgba\(56, 189, 248/, "and its ring");
+  assert.equal(ring.border, "rgb(182, 187, 193)", "the accent border");
+  assert.match(ring.shadow, /rgba\(182, 187, 193/, "and its ring");
   assert.deepEqual(errors(), []);
 });
 
@@ -315,10 +318,9 @@ test("the shared primitives: Empty and EmptyState draw .empty-state; a switch th
   await openDesk(1920, 1080, true);
   await openSetup();
   await goTab("account");
-  // no account: the one lime button of the tab is the action of the step that is next, the wizard's button is the graphite one
+  // no account: one card and one lime button, the wizard's (v1.3.1); the browser wallet and the pasted address are in the fold under it, graphite
   const lime = await desk.page.evaluate(() => [...document.querySelectorAll("[data-setup-body] .btn-lime")].map((b) => b.textContent.trim()));
-  assert.deepEqual(lime, ["Use This Account"]);
-  assert.equal(await desk.page.evaluate(() => document.querySelector("[data-open-wizard]").classList.contains("btn-lime")), false, "the wizard button is not a second lime button");
+  assert.deepEqual(lime, ["Open the Connect wallet wizard"], "one lime button on the tab");
   await goLevel("advanced");
   await goTab("workspace");
   const on = await desk.page.evaluate(() => [...document.querySelectorAll('[role="switch"][aria-checked="true"] > span')].filter((el) => el.offsetParent !== null).every((el) => el.classList.contains("sw-on")));

@@ -70,11 +70,11 @@ test("tailwind.config.js: every token is a colour class with the opacity modifie
 });
 
 test("theme.ts: with no page the defaults answer, in the forms the old literals had", () => {
-  assert.equal(theme.color("bid"), "#10b981");
-  assert.equal(theme.color("candle-up"), "#10b981", "an alias is the token it follows");
-  assert.equal(theme.channels("ask"), "239,68,68");
-  assert.equal(theme.rgba("bid", 0.55), "rgba(16,185,129,0.55)");
-  assert.equal(theme.rgba("ask", (0.1 + 0.5 * 0.5).toFixed(3)), "rgba(239,68,68,0.350)");
+  assert.equal(theme.color("bid"), "#21c392");
+  assert.equal(theme.color("candle-up"), "#21c392", "an alias is the token it follows");
+  assert.equal(theme.channels("ask"), "236,97,107");
+  assert.equal(theme.rgba("bid", 0.55), "rgba(33,195,146,0.55)");
+  assert.equal(theme.rgba("ask", (0.1 + 0.5 * 0.5).toFixed(3)), "rgba(236,97,107,0.350)");
   assert.equal(theme.css("bid"), "rgb(var(--k-bid))");
   assert.equal(theme.css("bid", 0.2), "rgba(var(--k-bid), 0.2)");
   assert.equal(theme.clear, "rgba(0,0,0,0)");
@@ -91,8 +91,8 @@ test("theme.ts: the page's variables answer, a change is read after theme.change
   try {
     theme.changed();
     assert.equal(theme.color("bid"), "#010203", "read from :root");
-    assert.equal(theme.color("ask"), "#ef4444", "a value that is not a colour is the default");
-    assert.equal(theme.color("fg"), "#f1f5f9", "a variable that is not set is the default");
+    assert.equal(theme.color("ask"), "#ec616b", "a value that is not a colour is the default");
+    assert.equal(theme.color("fg"), "#f3f5f6", "a variable that is not set is the default");
     const shades = theme.memo(() => [theme.color("bid"), theme.rgba("bid", 1)]);
     const look = theme.palette({ up: "bid", down: "ask" });
     assert.deepEqual(shades(), ["#010203", "rgba(1,2,3,1)"]);
@@ -131,40 +131,40 @@ test("theme.ts: the page's variables answer, a change is read after theme.change
     delete globalThis.getComputedStyle;
     theme.changed();
   }
-  assert.equal(theme.color("bid"), "#10b981");
+  assert.equal(theme.color("bid"), "#21c392");
 });
 
 test("the codemod: a literal becomes the token of its value, where it stands decides how, and a second run changes nothing", () => {
   const map = tokenMap(css);
   const run = (file, text) => transformSource(file, text, { map });
   // a whole string, a template with an alpha expression, a class, an arbitrary value, a JSX attribute
-  const ts = run("src/x.ts", 'import { a } from "./a.ts";\nexport const f = (x: number) => [`rgba(16,185,129,${x})`, "#ef4444", "rgba(100,116,139,0.22)", "rgba(0,0,0,0)", "bg-[#2a1f0a] text-[#ffd98a]", "shadow-[inset_3px_0_0_#38bdf8]", "shadow-[0_8px_24px_rgba(0,0,0,0.6)]"];\n');
+  const ts = run("src/x.ts", 'import { a } from "./a.ts";\nexport const f = (x: number) => [`rgba(33,195,146,${x})`, "#ec616b", "rgba(112,118,127,0.22)", "rgba(0,0,0,0)", "bg-[#211e18] text-[#dec8a0]", "shadow-[inset_3px_0_0_#b6bbc1]", "shadow-[0_8px_24px_rgba(0,0,0,0.6)]"];\n');
   assert.ok(ts.changed);
   assert.match(ts.text, /theme\.rgba\("bid", x\)/);
   assert.match(ts.text, /theme\.color\("ask"\)/);
   assert.match(ts.text, /theme\.rgba\("ink-500", 0\.22\)/);
   assert.match(ts.text, /theme\.clear/);
   assert.match(ts.text, /bg-warn-bg text-warn-ink/);
-  assert.match(ts.text, /shadow-\[inset_3px_0_0_rgb\(var\(--k-accent\)\)\]/);
+  assert.match(ts.text, /shadow-\[inset_3px_0_0_rgb\(var\(--k-fg-dim\)\)\]/);
   assert.match(ts.text, /shadow-\[0_8px_24px_rgba\(var\(--k-shadow\),0\.6\)\]/);
   assert.match(ts.text, /import \{ theme \} from "\.\/theme\/theme\.ts";/, "the import is added, with the extension this file's own imports carry");
   assert.equal(run("src/x.ts", ts.text).changed, false, "idempotent");
-  const tsx = run("src/components/Y.tsx", 'import { b } from "../b";\nexport const Y = () => <path fill="#10b981" d="M0" />;\n');
+  const tsx = run("src/components/Y.tsx", 'import { b } from "../b";\nexport const Y = () => <path fill="#21c392" d="M0" />;\n');
   assert.match(tsx.text, /fill=\{theme\.color\("bid"\)\}/);
   assert.match(tsx.text, /import \{ theme \} from "\.\.\/theme\/theme";/, "an extensionless file gets an extensionless import");
   assert.equal(tsx.react, true, "a component that reads in render is named");
   // a stylesheet
-  const sheet = run("src/z.css", ".a { color: #f87171; box-shadow: 0 0 0 2px rgba(56, 189, 248, 0.22); }\n.b { @apply border-[#d8ff6e] bg-[#273449]/50; }\n/* #10b981 in a comment */\n");
+  const sheet = run("src/z.css", ".a { color: #f58d95; box-shadow: 0 0 0 2px rgba(182, 187, 193, 0.22); }\n.b { @apply border-[#d8ff6e] bg-[#393e45]/50; }\n/* #21c392 in a comment */\n");
   assert.match(sheet.text, /color: rgb\(var\(--k-ask-soft\)\)/);
-  assert.match(sheet.text, /rgba\(var\(--k-accent\), 0\.22\)/);
+  assert.match(sheet.text, /rgba\(var\(--k-fg-dim\), 0\.22\)/);
   assert.match(sheet.text, /@apply border-lime-hover bg-ink-650\/50;/);
-  assert.match(sheet.text, /\/\* #10b981 in a comment \*\//, "a comment is left alone");
+  assert.match(sheet.text, /\/\* #21c392 in a comment \*\//, "a comment is left alone");
   // what it cannot place is said, not guessed
-  const odd = run("src/w.ts", 'export const g = () => "#123456";\nexport const h = "x:#10b981;y";\n');
+  const odd = run("src/w.ts", 'export const g = () => "#123456";\nexport const h = "x:#21c392;y";\n');
   assert.equal(odd.manual.length, 2);
   assert.match(odd.manual[0], /#123456 \(no token has this value\)/);
   // a module-level read is named
-  assert.equal(run("src/m.ts", 'export const COLORS = { up: "#10b981" };\n').modulelevel.length, 1);
+  assert.equal(run("src/m.ts", 'export const COLORS = { up: "#21c392" };\n').modulelevel.length, 1);
   // every fold names a token that exists
   for (const [key, fold] of Object.entries(FOLDS)) assert.ok(tokens.has(fold.token), `the fold of ${key} goes to ${fold.token}`);
 });

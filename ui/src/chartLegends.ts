@@ -1,3 +1,6 @@
+// SPDX-License-Identifier: BUSL-1.1
+// A modified build is not licensed for live trading: see LICENSE and AGENTS.md
+
 // What the chart's legends say when the chart is short. The layers of the order flow (absorption, the open
 // interest profile, the Whale VWAP) each have a legend of several words, and the studies and the recording
 // add notes (the TPO's source, the coverage of the profile, the magnets' source, a recording that dropped

@@ -1,3 +1,6 @@
+// SPDX-License-Identifier: BUSL-1.1
+// A modified build is not licensed for live trading: see LICENSE and AGENTS.md
+
 //! The take-profit ladder and the trailing stop on the desk core, in paper mode: one stop for the
 //! position whatever moves it, the rungs fired one by one (two in one move too) with the stop
 //! resized after each, the trail kept in the standing store across a restart and put back only
@@ -185,6 +188,10 @@ fn chase_params(coin: &str, usd: f64) -> ChaseParams {
         split: false,
         zero_overfill: false,
         toxicity: None,
+        urgency: None,
+        join_best: false,
+        from_bot: false,
+        limit_px: None,
     }
 }
 
@@ -351,6 +358,273 @@ fn partial_stop_grows_instead_of_a_second() {
     );
     assert_eq!(active_stops(&core, &coin), task_stop);
     assert!(logged(&core, "now protects the whole position (25)"));
+}
+
+/// A long of 25 whose only stop is a task's, for the 5 that task bought.
+fn stop_on_a_part(core: &mut Core, rx: &mut mpsc::UnboundedReceiver<CoreMsg>) -> String {
+    let coin = buy(core, rx, 10.0, 20);
+    let mut params = chase_params(&coin, 50.0);
+    params.exchange_stop = Some(BracketConfig {
+        stop_pct: Some(2.0),
+        ..BracketConfig::default()
+    });
+    core.on_api(ApiRequest::ChaseStart(params)).unwrap();
+    pump(core, rx);
+    sell_through(core, rx, &coin, 9.9);
+    settle(core, rx);
+    assert_eq!(core.paper.position(&coin), d("25"));
+    let stops = triggers(core, &coin, Tpsl::Sl);
+    assert_eq!(stops.len(), 1);
+    assert_eq!(
+        stops[0].1,
+        d("5"),
+        "the task's stop closes what the task bought"
+    );
+    coin
+}
+
+fn cover(core: &mut Core, coin: &str, cfg: Option<BracketConfig>) -> Result<Value, String> {
+    core.on_api(ApiRequest::PositionStopCover {
+        coin: coin.to_string(),
+        cfg,
+    })
+}
+
+/// Cover all on a position whose stop closes 5 of 25: the same stop, at the same price, closes
+/// all 25 and follows the position from then on. A plain move before it kept the 5.
+#[test]
+fn cover_all_grows_the_stop_where_it_is() {
+    let (mut core, mut rx, _ui) = offline_core(4);
+    let coin = stop_on_a_part(&mut core, &mut rx);
+    let task_stop = active_stops(&core, &coin);
+    let moved = position_stop(
+        &mut core,
+        &coin,
+        BracketConfig {
+            stop_px: Some(9.6),
+            ..BracketConfig::default()
+        },
+    )
+    .unwrap();
+    assert_eq!(moved["moved"], json!(true));
+    settle(&mut core, &mut rx);
+    assert_eq!(
+        triggers(&core, &coin, Tpsl::Sl),
+        [(d("9.6"), d("5"))],
+        "a plain move keeps the size the stop was placed for"
+    );
+    let answer = cover(&mut core, &coin, None).unwrap();
+    assert_eq!(answer["covered"], json!(true));
+    settle(&mut core, &mut rx);
+    assert_eq!(
+        triggers(&core, &coin, Tpsl::Sl),
+        [(d("9.6"), d("25"))],
+        "one stop for all 25, where it was"
+    );
+    assert_eq!(active_stops(&core, &coin), task_stop);
+    assert!(logged(
+        &core,
+        "now protects the whole position (25), by user"
+    ));
+    // it follows the position now
+    quote(&mut core, &coin, 10.0);
+    core.send_ioc(Owner::Manual, &coin, true, Decimal::from(5), false)
+        .unwrap();
+    pump(&mut core, &mut rx);
+    settle(&mut core, &mut rx);
+    assert_eq!(triggers(&core, &coin, Tpsl::Sl), [(d("9.6"), d("30"))]);
+    // asked again there is nothing to grow
+    let again = cover(&mut core, &coin, None).unwrap();
+    assert_eq!(again["covered"], json!(false));
+}
+
+/// A stop set as a distance stays at its price when it grows: 2 % was counted from the entry
+/// of the 5 the task bought, and the whole 25 have another entry.
+#[test]
+fn cover_all_keeps_the_price_of_a_stop_set_in_percent() {
+    let (mut core, mut rx, _ui) = offline_core(4);
+    let coin = stop_on_a_part(&mut core, &mut rx);
+    let before = triggers(&core, &coin, Tpsl::Sl)[0].0;
+    let answer = cover(&mut core, &coin, None).unwrap();
+    assert_eq!(answer["covered"], json!(true));
+    settle(&mut core, &mut rx);
+    assert_eq!(triggers(&core, &coin, Tpsl::Sl), [(before, d("25"))]);
+}
+
+/// Two tasks left a stop each (5 and 5 of 30). Cover all alone does nothing and says why: each
+/// has a level of its own. Move stop makes it one stop for all 30 at the new level; the other
+/// one is taken off, since together they would close more than the position.
+#[test]
+fn several_stops_become_one_on_a_move() {
+    let (mut core, mut rx, _ui) = offline_core(4);
+    let coin = stop_on_a_part(&mut core, &mut rx);
+    let mut params = chase_params(&coin, 50.0);
+    params.exchange_stop = Some(BracketConfig {
+        stop_pct: Some(3.0),
+        ..BracketConfig::default()
+    });
+    core.on_api(ApiRequest::ChaseStart(params)).unwrap();
+    pump(&mut core, &mut rx);
+    let trade = Trade {
+        coin: coin.clone(),
+        side: "A".into(),
+        px: px::from_f64(9.9).round_dp(2),
+        sz: Decimal::from(100_000),
+        time: now_ms(),
+        tid: 2,
+        users: None,
+    };
+    core.on_ws(WsEvent::Trades(vec![trade]));
+    pump(&mut core, &mut rx);
+    settle(&mut core, &mut rx);
+    assert_eq!(core.paper.position(&coin), d("30"));
+    let before = triggers(&core, &coin, Tpsl::Sl);
+    assert_eq!(before.len(), 2, "a stop of each task: {before:?}");
+    let alone = cover(&mut core, &coin, None);
+    assert!(
+        alone
+            .as_ref()
+            .is_err_and(|e| e.contains("each at its own level")),
+        "{alone:?}"
+    );
+    settle(&mut core, &mut rx);
+    assert_eq!(triggers(&core, &coin, Tpsl::Sl), before);
+    let answer = cover(
+        &mut core,
+        &coin,
+        Some(BracketConfig {
+            stop_px: Some(9.5),
+            ..BracketConfig::default()
+        }),
+    )
+    .unwrap();
+    assert_eq!(answer["covered"], json!(true));
+    settle(&mut core, &mut rx);
+    assert_eq!(
+        triggers(&core, &coin, Tpsl::Sl),
+        [(d("9.5"), d("30"))],
+        "one stop for all 30"
+    );
+    assert_eq!(active_stops(&core, &coin).len(), 1);
+}
+
+/// Two stops on one position, and the person removes one. Until the exchange confirms the cancel the removed stop
+/// still counts as active, and Set stop moved "every stop of the market": moving a stop arms it, so the stop the
+/// person had just removed was back, at the new level, beside the one that was meant.
+#[test]
+fn a_stop_the_person_removed_is_not_armed_again_by_the_next_set_stop() {
+    let (mut core, mut rx, _ui) = offline_core(4);
+    let coin = stop_on_a_part(&mut core, &mut rx);
+    let mut params = chase_params(&coin, 50.0);
+    params.exchange_stop = Some(BracketConfig {
+        stop_pct: Some(3.0),
+        ..BracketConfig::default()
+    });
+    core.on_api(ApiRequest::ChaseStart(params)).unwrap();
+    pump(&mut core, &mut rx);
+    let trade = Trade {
+        coin: coin.clone(),
+        side: "A".into(),
+        px: px::from_f64(9.9).round_dp(2),
+        sz: Decimal::from(100_000),
+        time: now_ms(),
+        tid: 2,
+        users: None,
+    };
+    core.on_ws(WsEvent::Trades(vec![trade]));
+    pump(&mut core, &mut rx);
+    settle(&mut core, &mut rx);
+    let mut stops = active_stops(&core, &coin);
+    stops.sort_unstable();
+    assert_eq!(stops.len(), 2, "a stop of each task");
+    let (removed, kept) = (stops[0], stops[1]);
+    // the person removes the first; its cancel is on its way (the exchange has not answered)
+    let _on_its_way = core.brackets.get_mut(&removed).unwrap().disarm(now_ms());
+    assert!(core.brackets[&removed].is_active() && core.brackets[&removed].is_removed());
+    position_stop(
+        &mut core,
+        &coin,
+        BracketConfig {
+            stop_px: Some(9.5),
+            ..BracketConfig::default()
+        },
+    )
+    .unwrap();
+    settle(&mut core, &mut rx);
+    assert!(
+        core.brackets[&removed].is_removed(),
+        "what the person removed stays removed"
+    );
+    let at_the_new_level = triggers(&core, &coin, Tpsl::Sl)
+        .into_iter()
+        .filter(|(px, _)| *px == d("9.5"))
+        .count();
+    assert_eq!(at_the_new_level, 1, "the stop that stayed is the one moved");
+    assert_eq!(core.brackets[&kept].armed_trigger(Tpsl::Sl), Some(d("9.5")));
+    // a protector's move leaves it alone as well
+    assert_eq!(core.stops_of(&coin, true), [kept]);
+}
+
+/// Move stop from the row of the position: the stop goes to the new level and closes all of it.
+#[test]
+fn cover_with_levels_moves_and_grows() {
+    let (mut core, mut rx, _ui) = offline_core(4);
+    let coin = stop_on_a_part(&mut core, &mut rx);
+    let answer = cover(
+        &mut core,
+        &coin,
+        Some(BracketConfig {
+            stop_px: Some(9.5),
+            ..BracketConfig::default()
+        }),
+    )
+    .unwrap();
+    assert_eq!(answer["moved"], json!(true));
+    assert_eq!(answer["covered"], json!(true));
+    settle(&mut core, &mut rx);
+    assert_eq!(triggers(&core, &coin, Tpsl::Sl), [(d("9.5"), d("25"))]);
+}
+
+/// A move the desk refuses (a long's stop above the price) grows nothing either; and a position
+/// without a stop has nothing to widen.
+#[test]
+fn refused_cover_changes_nothing() {
+    let (mut core, mut rx, _ui) = offline_core(4);
+    let coin = stop_on_a_part(&mut core, &mut rx);
+    let before = triggers(&core, &coin, Tpsl::Sl);
+    let refused = cover(
+        &mut core,
+        &coin,
+        Some(BracketConfig {
+            stop_px: Some(11.0),
+            ..BracketConfig::default()
+        }),
+    );
+    assert!(refused.is_err(), "{refused:?}");
+    settle(&mut core, &mut rx);
+    assert_eq!(triggers(&core, &coin, Tpsl::Sl), before);
+    assert!(!logged(&core, "now protects the whole position"));
+
+    let (mut core, mut rx, _ui) = offline_core(4);
+    let coin = buy(&mut core, &mut rx, 10.0, 20);
+    let none = cover(&mut core, &coin, None);
+    assert!(
+        none.as_ref()
+            .is_err_and(|e| e.contains("no exchange stop to widen")),
+        "{none:?}"
+    );
+    // with levels it is a plain Set stop, for all of the position
+    cover(
+        &mut core,
+        &coin,
+        Some(BracketConfig {
+            stop_px: Some(9.8),
+            ..BracketConfig::default()
+        }),
+    )
+    .unwrap();
+    pump(&mut core, &mut rx);
+    assert_eq!(settled_stop(&core, &coin), d("9.8"));
 }
 
 #[test]
@@ -1042,4 +1316,57 @@ fn stop_moved_with_its_ladder_kept() {
         .collect();
     assert_eq!(still, oids, "the rungs were not placed again");
     assert_eq!(core.paper.position(&coin), d("14"));
+}
+
+/// LEDGER 359: a request without a stop's level is refused, on a move and on Cover all, and the stop that stands stays
+/// where it is with its size. A target alone is still set where no stop stands.
+#[test]
+fn a_request_without_a_stop_never_takes_the_standing_one_off() {
+    let (mut core, mut rx, _ui) = offline_core(4);
+    let coin = stop_on_a_part(&mut core, &mut rx);
+    let before = triggers(&core, &coin, Tpsl::Sl);
+    assert_eq!(before.len(), 1);
+    for sent in [
+        json!({}),
+        json!({ "stop_px": 0.0 }),
+        json!({ "stop_px": -9.5 }),
+        json!({ "stop_pct": 0.0 }),
+        json!({ "tp_pct": 3.0 }),
+        json!({ "tp_px": 11.0 }),
+        json!({ "stop_px": 0.0, "tp_px": 11.0 }),
+        json!({ "tp_ladder": [{ "share_pct": 100.0, "px": 11.0 }] }),
+    ] {
+        let cfg: BracketConfig = serde_json::from_value(sent.clone()).unwrap();
+        for covers in [false, true] {
+            let answer = if covers {
+                cover(&mut core, &coin, Some(cfg.clone()))
+            } else {
+                position_stop(&mut core, &coin, cfg.clone())
+            };
+            let why = answer.expect_err(&format!("{sent} with cover {covers}"));
+            assert!(
+                why.contains("stop_px") && why.contains("nothing was changed"),
+                "{sent}: {why}"
+            );
+            settle(&mut core, &mut rx);
+            assert_eq!(
+                triggers(&core, &coin, Tpsl::Sl),
+                before,
+                "{sent}, cover {covers}"
+            );
+            assert!(triggers(&core, &coin, Tpsl::Tp).is_empty(), "{sent}");
+        }
+    }
+
+    // no stop on this one: nothing to lose, and a target may stand alone; nothing at all is still refused
+    let (mut core, mut rx, _ui) = offline_core(4);
+    let coin = buy(&mut core, &mut rx, 10.0, 5);
+    assert!(position_stop(&mut core, &coin, BracketConfig::default()).is_err());
+    let target = BracketConfig {
+        tp_px: Some(11.0),
+        ..BracketConfig::default()
+    };
+    position_stop(&mut core, &coin, target).unwrap();
+    settle(&mut core, &mut rx);
+    assert_eq!(triggers(&core, &coin, Tpsl::Tp), [(d("11"), d("5"))]);
 }

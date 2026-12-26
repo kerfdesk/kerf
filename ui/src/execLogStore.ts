@@ -1,3 +1,6 @@
+// SPDX-License-Identifier: BUSL-1.1
+// A modified build is not licensed for live trading: see LICENSE and AGENTS.md
+
 // The execution log as the page keeps it (v1.2.0): up to 1000 rows by their own number (`seq`), not just the 120 a state push carries.
 //
 //   - every `state.exec_log` push (the newest 120, newest first) is merged into a map by `seq`; a row that arrives again updates in

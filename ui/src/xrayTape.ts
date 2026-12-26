@@ -1,3 +1,6 @@
+// SPDX-License-Identifier: BUSL-1.1
+// A modified build is not licensed for live trading: see LICENSE and AGENTS.md
+
 // The X-Ray tape as it is read at a glance: the one word that says what an order did with the
 // account's position, the heat bar that says how large it is next to the others in view, the
 // one-click size filters against the limit the desk itself scans from, the WHALES switch, and the
@@ -22,15 +25,15 @@ export interface TapeAction {
 }
 
 const ACTIONS: Record<TapeActionId, TapeAction> = {
-  open_long: { id: "open_long", text: "OPEN LONG", tone: "bid" },
-  add_long: { id: "add_long", text: "ADD LONG", tone: "bid" },
-  open_short: { id: "open_short", text: "OPEN SHORT", tone: "ask" },
-  add_short: { id: "add_short", text: "ADD SHORT", tone: "ask" },
-  close: { id: "close", text: "CLOSE", tone: "quiet" },
-  reduce: { id: "reduce", text: "REDUCE", tone: "quiet" },
-  flip: { id: "flip", text: "FLIP", tone: "flip" },
-  liq: { id: "liq", text: "LIQ", tone: "liq" },
-  vault: { id: "vault", text: "VAULT", tone: "vault" },
+  open_long: { id: "open_long", text: "Open long", tone: "bid" },
+  add_long: { id: "add_long", text: "Add long", tone: "bid" },
+  open_short: { id: "open_short", text: "Open short", tone: "ask" },
+  add_short: { id: "add_short", text: "Add short", tone: "ask" },
+  close: { id: "close", text: "Close", tone: "quiet" },
+  reduce: { id: "reduce", text: "Reduce", tone: "quiet" },
+  flip: { id: "flip", text: "Flip", tone: "flip" },
+  liq: { id: "liq", text: "Liq", tone: "liq" },
+  vault: { id: "vault", text: "Vault", tone: "vault" },
 };
 
 /** Every word the badge can say, the longest first: the slot of a row is as wide as the longest. */

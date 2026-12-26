@@ -72,12 +72,12 @@ test("the title says SETUP · SANDBOX on the simulated core and MAINNET / TESTNE
   await desk.press("^Setup$", "header");
   await desk.page.waitFor(() => document.querySelector("[data-setup-title-word]") !== null && document.querySelector("[data-trust-strip]") !== null, { what: "the title and the first line" });
   const title = () => desk.page.evaluate(() => document.querySelector("[data-setup-title-word]").parentElement.innerText.replace(/\s+/g, " ").trim());
-  assert.equal(await title(), "SETUP · SANDBOX", "the simulated core is a sandbox, not mainnet");
+  assert.equal(await title(), "Setup · Sandbox", "the simulated core is a sandbox, not mainnet");
   // the top bar says the same thing with its own words
-  assert.match(await desk.text("[data-sandbox-status]"), /SANDBOX · SIMULATED FEED/);
+  assert.match(await desk.text("[data-sandbox-status]"), /Sandbox · simulated feed/);
   // the first line is exactly this, with no latency figure in it or in its tooltip
   const strip = await desk.text("[data-trust-strip]");
-  assert.equal(strip, "Local Rust Engine · Zero Telemetry · Trade-Only Agent (cannot withdraw; a leaked key can still lose funds through trades)");
+  assert.equal(strip, "Local engine · No telemetry · Trade-only agent (cannot withdraw; a leaked key can still lose funds through trades)");
   assert.doesNotMatch(strip, /µs|us\b/);
   assert.doesNotMatch(await desk.page.evaluate(() => document.querySelector("[data-trust-strip]").title), /µs/);
   assert.doesNotMatch(await desk.page.evaluate(() => document.querySelector("[data-setup]").innerText), /µs/, "no microsecond figure anywhere on the first screen of Setup");
@@ -85,7 +85,7 @@ test("the title says SETUP · SANDBOX on the simulated core and MAINNET / TESTNE
   await closeSetup();
   // a real core says its network
   await desk.asRealDesk();
-  for (const [network, word] of [["mainnet", "MAINNET"], ["testnet", "TESTNET"]]) {
+  for (const [network, word] of [["mainnet", "mainnet"], ["testnet", "testnet"]]) {
     await desk.page.evaluate((n) => {
       const box = window.__KERF_SANDBOX__;
       box.mangle = (message) => (message.t === "hello" ? { ...message, network: n, sandbox: false } : message);
@@ -95,7 +95,7 @@ test("the title says SETUP · SANDBOX on the simulated core and MAINNET / TESTNE
     await desk.run(2);
     await desk.press("^Setup$", "header");
     await desk.page.waitFor(() => document.querySelector("[data-setup-title-word]") !== null, { what: "the title" });
-    assert.equal(await title(), `SETUP · ${word}`, network);
+    assert.equal(await title(), `Setup · ${word}`, network);
     await closeSetup();
   }
   assert.deepEqual(errors(), []);
@@ -204,17 +204,17 @@ test("a switch that is ON is told from one that is OFF: the colour of the track,
     assert.ok(contrast(on.background, off.background) >= 3, `${at}: the tracks differ by ${contrast(on.background, off.background).toFixed(2)}:1, at least 3:1`);
     assert.ok(on.knobX > off.knobX + 10, `${at}: the knob is at the other end (${on.knobX} against ${off.knobX})`);
     assert.notEqual(on.knob, off.knob, `${at}: and not the same colour`);
-    assert.deepEqual([on.word, off.word], ["ON", "OFF"], at);
+    assert.deepEqual([on.word, off.word], ["On", "Off"], at);
     assert.ok(on.whole && off.whole && on.inside && off.inside, `${at}: the word and the knob fit the track`);
     // the group's switch is on by default (that is not changed) and reads the same way
     assert.equal(await flattenOn(), true, `${at}: Flatten every account at the limit is on by default`);
     const group = await read(FLATTEN);
     assert.equal(group.background, on.background, `${at}: the same ON`);
-    assert.equal(group.word, "ON");
+    assert.equal(group.word, "On");
     await desk.page.click((s) => document.querySelector(s), FLATTEN);
     await desk.run(1);
     const groupOff = await read(FLATTEN);
-    assert.equal(groupOff.word, "OFF");
+    assert.equal(groupOff.word, "Off");
     assert.equal(groupOff.background, off.background, `${at}: the same OFF`);
     assert.ok(groupOff.knobX < group.knobX, `${at}: the knob moved`);
     await desk.page.evaluate(() => document.querySelector("[data-group-limit]").scrollIntoView({ block: "center" }));
@@ -232,7 +232,8 @@ test("the switches of Setup, which share the style, differ between ON and OFF by
     await openSetup(tab, advanced);
     const switches = await desk.page.evaluate(() =>
       [...document.querySelectorAll("[data-setup-body] [role=switch]")]
-        .filter((button) => button.offsetParent !== null)
+        // one that cannot be switched now is paler than both
+        .filter((button) => button.offsetParent !== null && button.getAttribute("aria-disabled") !== "true")
         .map((button) => {
           const track = button.querySelector("span");
           const knob = track.querySelector("span");
@@ -293,8 +294,8 @@ test("GROUP DAILY LOSS LIMIT: with a limit set and Flatten switched off an amber
       FLATTEN,
     );
     assert.equal(hint.text, HINT_TEXT, at);
-    assert.match(hint.color, /^rgb\(245, 181, 68\)$/, `${at}: amber text`);
-    assert.match(hint.border, /^rgba?\(245, 181, 68/, `${at}: and an amber frame`);
+    assert.match(hint.color, /^rgb\(239, 195, 88\)$/, `${at}: amber text`);
+    assert.match(hint.border, /^rgba?\(239, 195, 88/, `${at}: and an amber frame`);
     assert.equal(hint.inRow, true, `${at}: inside the group's row`);
     assert.ok(hint.below >= 0 && hint.below < 24, `${at}: right under the switch (${hint.below} px)`);
     assert.equal(hint.whole && hint.shown, true, `${at}: whole and on screen`);
@@ -360,8 +361,8 @@ test("the editor lists the keys that trade as Ctrl+Alt keys, Reverse Position an
     return { checked: button.getAttribute("aria-checked"), background: getComputedStyle(button.querySelector("span")).backgroundColor };
   });
   assert.equal(exec.checked, "true");
-  // v1.2.0: ON is the bright accent track (the KERF lime) for every switch of the app; it was a slate one
-  assert.match(exec.background, /^rgb\(184, 255, 44\)$/, "the ON track");
+  // v1.3.1: ON is the green track for every switch of the app; the lime is for the one main button and the open tab
+  assert.match(exec.background, /^rgb\(33, 195, 146\)$/, "the ON track");
   await shot("hotkeys-defaults");
   assert.deepEqual(errors(), []);
 });

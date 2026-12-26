@@ -1,8 +1,11 @@
+// SPDX-License-Identifier: BUSL-1.1
+// A modified build is not licensed for live trading: see LICENSE and AGENTS.md
+
 // Share mode on the page (the rules are src/shareMode.ts, the net src/shareScrub.ts): the SHARE MODE chip with its settings, the corner label, and the
 // key the desk's root is drawn again with when share mode changes (so that nothing written before the change stays on screen). The switch itself is a row of
 // Desk Health (the bar has no room for one more button), and the key (Alt+V) and the palette's row do the same.
 
-import { useEffect } from "react";
+import { useEffect, useRef } from "react";
 import { cx } from "../format";
 import { useBindings } from "../hotkeyBindings";
 import { keyOf } from "../hotkeyCatalog";
@@ -10,6 +13,7 @@ import { setShare, startShareSync, toggleShare, useShare } from "../shareMode";
 import { startShareScrub } from "../shareScrub";
 import { HealthSwitch } from "./header/DeskHealth";
 import { usePopover } from "./header/usePopover";
+import { useInsideWindow } from "../placeMenu";
 
 /** The mode of the page as a short word: the key of the desk's root, which is drawn again whenever it changes. */
 export function useShareKey(): string {
@@ -34,6 +38,8 @@ export function useShareNet(): void {
 export function ShareChip(props: { align?: "left" | "right"; /** the header gives way to a narrow window by a shorter word; a pop-out's header does not */ fits?: boolean }) {
   const state = useShare();
   const pop = usePopover();
+  const card = useRef<HTMLDivElement>(null);
+  useInsideWindow(pop.open, card);
   const bindings = useBindings();
   if (!state.on) return null;
   const key = keyOf(bindings, "toggle_share");
@@ -51,16 +57,16 @@ export function ShareChip(props: { align?: "left" | "right"; /** the header give
       >
         <span className="h-1.5 w-1.5 rounded-full bg-accent" aria-hidden="true" />
         {props.fits === false ? (
-          "SHARE MODE"
+          "Share mode"
         ) : (
           <>
-            <span className="fit-long-1">SHARE MODE</span>
-            <span className="fit-short-1">SHARE</span>
+            <span className="fit-long-1">Share mode</span>
+            <span className="fit-short-1">Share</span>
           </>
         )}
       </button>
       {pop.open && (
-        <div data-overlay data-share-popover role="dialog" aria-label="Share mode" className={cx("absolute top-full z-50 mt-2 w-[340px] overflow-hidden rounded-card border border-line-strong bg-elevated shadow-[0_16px_40px_rgba(var(--k-shadow),0.55)]", props.align === "right" ? "right-0" : "left-0")}>
+        <div ref={card} data-overlay data-share-popover role="dialog" aria-label="Share mode" className={cx("absolute top-full z-50 mt-2 w-[340px] overflow-hidden rounded-card border border-line-strong bg-elevated shadow-[0_16px_40px_rgba(var(--k-shadow),0.55)]", props.align === "right" ? "right-0" : "left-0")}>
           <div className="border-b border-line px-4 py-2.5">
             <div className="text-read font-semibold text-fg-strong">Share mode</div>
             <div className="mt-0.5 text-read text-fg-faint">Hides what identifies you on this screen and in its pop-out windows: addresses, account names and file paths. Orders, CANCEL ALL and FLATTEN ALL work as always.</div>

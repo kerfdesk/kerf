@@ -1,3 +1,6 @@
+// SPDX-License-Identifier: BUSL-1.1
+// A modified build is not licensed for live trading: see LICENSE and AGENTS.md
+
 // Share mode: the desk made safe to screenshot or stream. While it is on, every address, balance, equity, margin, profit and loss and every
 // size of the person's own is written as dots of ONE fixed width (`•••`: never a blurred copy, never a length that gives the magnitude away),
 // and the account's names and the paths of this computer are hidden. Prices, the book, the tape, the chart and the names of markets stay.
@@ -219,7 +222,10 @@ export function setIdentityTerms(list: readonly (string | null | undefined)[], s
   const agents = longestFirst([...termSources].filter(([name]) => AGENT_SOURCES.has(name)).flatMap(([, words]) => words));
   const unchanged = (a: readonly string[], b: readonly string[]) => a.length === b.length && a.every((term, i) => term === b[i]);
   if (unchanged(all, terms) && unchanged(hard, hardTerms) && unchanged(agents, agentList)) return;
-  const regexOf = (words: readonly string[]) => (words.length === 0 ? null : new RegExp(words.map(escapeRegex).join("|"), "gi"));
+  // whole: an account called "main" is hidden as a word, not inside "mainnet" (19.12: the header said "LIVE · •••net"). The edge is
+  // asked for only on a side of the term that is a letter or a digit: a path that ends in a separator is still found before a file name
+  const whole = (word: string) => `${/^\w/.test(word) ? "\\b" : ""}${escapeRegex(word)}${/\w$/.test(word) ? "\\b" : ""}`;
+  const regexOf = (words: readonly string[]) => (words.length === 0 ? null : new RegExp(words.map(whole).join("|"), "gi"));
   terms = all;
   hardTerms = hard;
   agentList = agents;
@@ -306,6 +312,7 @@ export function hideIdentity(text: string): string {
  */
 const DOLLARS_RE = /[-+−]?\$\s?\d[\d,]*(?:\.\d+)?[KMBkmb]?/g;
 
+// (`data-public="prices"`: a price list. The tests know every text of one, and a sum that is not in the list is somebody's: tests/v123-share-prices.mjs)
 export const PUBLIC_REGION = "[data-public]";
 /** What stands in a public region and is the person's all the same: the marker of their own order in the book and in the ladder. */
 export const OWN_REGION = "[data-own-chip]";
@@ -329,15 +336,26 @@ export function hideCoinSizes(text: string): string {
 /** What a chart draws of the market's own figures, which a canvas cannot say by a region: a wall of the book, a whale's liquidation. Any other dollars drawn on a chart are the person's. */
 export const PUBLIC_CANVAS_TEXT: readonly RegExp[] = [/^wall \$/, /\bLiq \$/];
 
+/**
+ * The dollars of a price list and of an exchange's rule are nobody's own: Hyperliquid's least order, the volumes the fees go by, the measure of KERF's rate.
+ * Told by their words, never by the figure alone: "$25M" somewhere else may be a balance.
+ */
+const PUBLIC_DOLLARS = String.raw`\$0 from KERF\b|\$10 minimum\b|\bmin(?:imum)?(?: order)?(?: is| of)? \$10(?![\d,.]*\d|[KMBkmb])|\b(?:first|under|less from) \$(?:25|100)M\b|\$(?:25|100)M and over\b|\bper \$10,000 filled\b`;
+const PUBLIC_DOLLARS_RE = new RegExp(`(${PUBLIC_DOLLARS})`, "i");
+
 export function hideDollars(text: string): string {
-  return text.includes("$") ? text.replace(DOLLARS_RE, MASK) : text;
+  if (!text.includes("$")) return text;
+  return text
+    .split(PUBLIC_DOLLARS_RE)
+    .map((part, i) => (i % 2 === 1 ? part : part.replace(DOLLARS_RE, MASK)))
+    .join("");
 }
 
 /**
  * What a number stands for is read from its place, not its look. A price after an `@` and an id of an order or a task (`#1005`, `oid 1002`) are no amounts of the
- * person's: they stay. Everything else of a text that reads as an amount (the scan of the bug report, `maskAmounts`) and every dollar amount is dots.
+ * person's: they stay. So do a rate in bps, how long ago something was, and the year and the number of a licence. Everything else of a text that reads as an amount (the scan of the bug report, `maskAmounts`) and every dollar amount is dots.
  */
-const KEEP_RE = /(@\s?[\d,]+(?:\.\d+)?|#\d+|\b(?:oid|cloid|id)\s?[=:]?\s?\d+)/i;
+const KEEP_RE = new RegExp(String.raw`(@\s?[\d,]+(?:\.\d+)?|#\d+|\b(?:oid|cloid|id)\s?[=:]?\s?\d+|[+-]?\d[\d,]*(?:\.\d+)?\s?bps\b|\d+(?:\.\d+)?\s?m?s ago\b|\(c\) \d{4}\b|\bLicense \d\.\d\b|${PUBLIC_DOLLARS})`, "i");
 
 export function maskNumbers(text: string): string {
   return text

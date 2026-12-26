@@ -1,3 +1,6 @@
+// SPDX-License-Identifier: BUSL-1.1
+// A modified build is not licensed for live trading: see LICENSE and AGENTS.md
+
 // The BOTS chip on the sandbox's simulated core: what the page shows of the tasks that programs start through the desk's local
 // automation API, and its three routes (`POST /api/bots/pause`, `/resume`, `/cancel`).
 //
@@ -10,6 +13,7 @@
 // the real one does. The shape of the push is the core's (`crates/kerf/src/core_intents.rs`, `ext_bots_view`).
 
 import type { BotState, BotTask, BotsView } from "../botsView";
+import { exactCoins } from "./markets.ts";
 
 type Json = Record<string, unknown>;
 
@@ -18,6 +22,8 @@ export interface BotsHost {
   refuse(message: string, status?: number): never;
   /** the simulated market's mid, or null for a market the sandbox does not have */
   mid(coin: string): number | null;
+  /** what the sandbox account holds on a market, signed (0: nothing). Without it the account holds nothing */
+  position?(coin: string): number;
 }
 
 /** What a simulated bot asks for. */
@@ -122,10 +128,20 @@ export class SimBots {
   }
 
   handles(method: string, path: string): boolean {
-    return method === "POST" && (path === "/api/bots/pause" || path === "/api/bots/resume" || path === "/api/bots/cancel");
+    return method === "POST" && (path === "/api/bots" || path === "/api/bots/pause" || path === "/api/bots/resume" || path === "/api/bots/cancel");
   }
 
   request(_method: string, path: string, body: Json): unknown {
+    if (path === "/api/bots") {
+      // the sandbox's door: a bot made here has a token that works nowhere (there is no desk behind it)
+      const name = typeof body.name === "string" && body.name.trim() ? body.name.trim() : "bot";
+      const mode = body.mode === "live" ? "live" : "paper";
+      return {
+        bot: { id: 1, name, mode, coins: exactCoins(Array.isArray(body.coins) ? body.coins : [], (m) => this.host.refuse(m)), max_order_usd: Number(body.max_order_usd) || 0 },
+        token: "sandbox-token-0123456789abcdef",
+        base_url: "http://127.0.0.1:8787/hl/sandbox-token-0123456789abcdef",
+      };
+    }
     if (path === "/api/bots/pause") return this.hold(true);
     if (path === "/api/bots/resume") return this.hold(false);
     const id = typeof body.id === "number" ? body.id : -1;
@@ -178,7 +194,7 @@ export class SimBots {
         task.filled_sz = (filled / inside).toFixed(4);
         task.fees.fills = Math.max(1, Math.round(task.progress * 6));
         task.fees.maker_fills = task.fees.fills;
-        task.fees.builder_usd = Number((filled * BUILDER_FEE).toFixed(6));
+        task.fees.builder_usd = Number((task.intent === "chase_exit" ? 0 : filled * BUILDER_FEE).toFixed(6));
         task.fees.exchange_usd = Number((filled * MAKER_FEE).toFixed(6));
         task.fees.total_usd = Number((task.fees.builder_usd + task.fees.exchange_usd).toFixed(6));
       }

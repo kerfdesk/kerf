@@ -2,7 +2,7 @@
 //   1. Refresh markets: one compact control in the MARKETS head, one POST /api/markets/refresh per click, disabled while it reads, one note
 //      under the search field for no change / one new / five new (the first three and "+2 more") / a removed one / a refusal in the core's
 //      words (amber), and the note goes away
-//   2. MARKETS: one row style (name level 1, volume level 3, price in the data font, change in the side colours), the open market lit
+//   2. MARKETS: one row style (name level 1, volume level 3, price in the figures of the desk (Inter, tabular, v1.3.1), change in the side colours), the open market lit
 //      with the accent, the class tabs an even control, no jump when prices tick, "No market matches ..." with Clear search
 //   3. the order book, the DOM and the tape: the one palette for bids and asks, the spread row centred, 1-click in the button style, the
 //      whale filter's empty state; ONE leverage control on the page (the ticket's), the book's head says it as text while a ticket is on screen
@@ -54,14 +54,14 @@ const text = (selector) => desk.text(selector);
 const waitFor = (fn, what, args = [], timeout = 8000) => desk.page.waitFor(fn, { what, args, timeout });
 
 // the palette's colours as the browser computes them (tailwind.config.js)
-const FG_FAINT = [131, 145, 166];
-const FG = [241, 245, 249];
-const FG_STRONG = [255, 255, 255];
-const FG_DIM = [182, 194, 209];
-const ACCENT = [56, 189, 248];
-const AMBER = [245, 181, 68];
-const PANEL = [11, 15, 21];
-const LINE_STRONG = [44, 57, 76];
+const FG_FAINT = [140, 146, 154];
+const FG = [243, 245, 246];
+const FG_STRONG = [243, 245, 246];
+const FG_DIM = [182, 187, 193];
+const ACCENT = [182, 187, 193];
+const AMBER = [239, 195, 88];
+const PANEL = [18, 20, 23];
+const LINE_STRONG = [72, 77, 85];
 
 /** The desk of a clean profile (two main tabs: Smart Maker & Ladder, which holds the ticket, and HIP-3 Guard) or with the Labs modules. */
 async function openDesk([width, height], { labs = false } = {}) {
@@ -162,7 +162,7 @@ for (const size of SIZES) {
     await desk.clearRequests();
     await click("[data-markets-refresh]");
     await waitFor(() => document.querySelector("[data-markets-refresh]").disabled && window.__refresh.release !== null, "the read in flight");
-    assert.equal(await text("[data-markets-reading]"), "Reading...");
+    assert.equal(await text("[data-markets-reading]"), "Reading…");
     assert.equal(await desk.page.evaluate(() => document.querySelector("[data-markets-refresh]").getAttribute("aria-busy")), "true");
     await desk.page.evaluate(() => document.querySelector("[data-markets-refresh]").click());
     await desk.frame();
@@ -177,7 +177,7 @@ for (const size of SIZES) {
     assert.equal(await refreshNote(), `Markets are up to date (${total}).`);
     const note = await desk.page.evaluate(() => {
       const el = document.querySelector("[data-markets-refresh-note]");
-      const field = document.querySelector('input[placeholder="Search market..."]');
+      const field = document.querySelector('input[placeholder="Search market"]');
       return { role: el.getAttribute("role"), tone: el.dataset.marketsRefreshNote, below: el.getBoundingClientRect().top >= field.getBoundingClientRect().bottom - 1, color: getComputedStyle(el).color };
     });
     assert.equal(note.role, "status");
@@ -230,7 +230,7 @@ for (const size of SIZES) {
           active: row.hasAttribute("data-active"),
           name: colour(row.querySelector("[data-market-name]")),
           volume: colour(row.children[1].lastElementChild),
-          price: { numeric: getComputedStyle(price).fontVariantNumeric, mono: getComputedStyle(price).fontFamily.toLowerCase().includes("mono") },
+          price: { numeric: getComputedStyle(price).fontVariantNumeric, figures: /^"?Inter\b/.test(getComputedStyle(price).fontFamily) },
           change: { text: change.textContent.trim(), colour: colour(change), numeric: getComputedStyle(change).fontVariantNumeric },
           border: getComputedStyle(row).borderLeftColor.match(/\d+/g).slice(0, 3).map(Number),
         };
@@ -241,7 +241,7 @@ for (const size of SIZES) {
       assert.ok(same(row.name, FG) || same(row.name, FG_STRONG), `${row.coin}: the name is level 1 (${row.name})`);
       assert.ok(same(row.volume, FG_FAINT), `${row.coin}: the volume and leverage line is level 3 (${row.volume})`);
       assert.match(row.price.numeric, /tabular-nums/, `${row.coin}: the price in tabular figures`);
-      assert.ok(row.price.mono, `${row.coin}: the price in the data font`);
+      assert.ok(row.price.figures, `${row.coin}: the price in the font of the numbers`);
       assert.match(row.change.numeric, /tabular-nums/);
       const up = !row.change.text.startsWith("-") && !row.change.text.startsWith("−");
       assert.ok(isColour(row.change.colour, up ? BID_RGB : ASK_RGB, 2), `${row.coin}: ${row.change.text} in the side's colour (${row.change.colour})`);
@@ -277,7 +277,7 @@ for (const size of SIZES) {
     await shot(`secondary-markets-${at}`);
 
     // no match: what is not here, what to do, one button
-    await desk.typeInto('input[placeholder="Search market..."]', "zzzxx");
+    await desk.typeInto('input[placeholder="Search market"]', "zzzxx");
     const empty = await desk.page.evaluate(() => {
       const state = document.querySelector("[data-market-list] [data-empty-state]");
       return state ? { title: state.querySelector(".empty-title")?.textContent, hint: state.querySelector(".empty-hint")?.textContent, button: state.querySelector("button")?.textContent.trim(), count: document.querySelectorAll("[data-market-list] [data-empty-state]").length, rows: document.querySelectorAll("[data-market-list] [data-market-row]").length } : null;
@@ -291,7 +291,7 @@ for (const size of SIZES) {
     await audit(`${at}: MARKETS, no match`, "[data-market-list-box]");
     await shot(`secondary-markets-nomatch-${at}`);
     await desk.press("^Clear search$", "[data-market-list-box]");
-    assert.equal(await desk.page.evaluate(() => document.querySelector('input[placeholder="Search market..."]').value), "");
+    assert.equal(await desk.page.evaluate(() => document.querySelector('input[placeholder="Search market"]').value), "");
     assert.ok((await desk.count("[data-market-list] [data-market-row]")) >= 6, "the list is back");
     // favorites only, with no favorite: its own words
     await desk.page.click(() => [...document.querySelectorAll("[data-market-list-box] button")].find((b) => /^★/.test(b.textContent.trim())));
@@ -375,7 +375,7 @@ for (const size of SIZES) {
     const ladder = await desk.page.evaluate(() => {
       const colour = (el) => getComputedStyle(el).color.match(/\d+/g).slice(0, 3).map(Number);
       const bid = document.querySelector("[data-ladder-row] .text-bid");
-      const ask = document.querySelector("[data-ladder-row] .text-ask");
+      const ask = document.querySelector("[data-ladder-row] .text-side-sell");
       const chip = document.querySelector("[data-one-click-chip]");
       return { bid: bid && colour(bid), ask: ask && colour(ask), chip: chip.className, chipHeight: chip.getBoundingClientRect().height };
     });
@@ -492,13 +492,13 @@ for (const size of SIZES) {
     const tiles = await desk.page.evaluate(() => {
       const colour = (el) => getComputedStyle(el).color.match(/\d+/g).slice(0, 3).map(Number);
       const tile = [...document.querySelectorAll("[data-pair-ledger] > div")].find((el) => el.firstElementChild.textContent === "Fees");
-      return { count: document.querySelectorAll("[data-pair-ledger] > div").length, hedges: document.querySelectorAll("[data-pair-hedge-tiles] > div").length, label: colour(tile.firstElementChild), value: colour(tile.lastElementChild), numeric: getComputedStyle(tile.lastElementChild).fontVariantNumeric, mono: getComputedStyle(tile.lastElementChild).fontFamily.toLowerCase().includes("mono") };
+      return { count: document.querySelectorAll("[data-pair-ledger] > div").length, hedges: document.querySelectorAll("[data-pair-hedge-tiles] > div").length, label: colour(tile.firstElementChild), value: colour(tile.lastElementChild), numeric: getComputedStyle(tile.lastElementChild).fontVariantNumeric, figures: /^"?Inter\b/.test(getComputedStyle(tile.lastElementChild).fontFamily) };
     });
     assert.deepEqual([tiles.count, tiles.hedges], [6, 4]);
     assert.ok(same(tiles.label, FG_FAINT), `the name of a tile is level 3: ${tiles.label}`);
     assert.ok(same(tiles.value, FG_STRONG), `its value is level 1: ${tiles.value}`);
     assert.match(tiles.numeric, /tabular-nums/);
-    assert.ok(tiles.mono, "the value in the data font");
+    assert.ok(tiles.figures, "the value in the font of the numbers");
     await audit(`${at}: a pair card`, "main", { nested: false });
     await shot(`secondary-pair-card-${at}`);
     assert.deepEqual(errors(), []);
@@ -646,7 +646,7 @@ for (const size of SIZES) {
     });
     assert.ok(same(palette.surface, PANEL), `the panel surface: ${palette.surface}`);
     assert.ok(same(palette.border, LINE_STRONG), `the dialog's border: ${palette.border}`);
-    assert.equal(palette.radius, "6px", "the card's radius");
+    assert.equal(palette.radius, "10px", "the card's radius");
     assert.ok(palette.scrollX[0] <= palette.scrollX[1] + 1, `the list does not scroll sideways: ${palette.scrollX}`);
     assert.deepEqual(palette.outside, [], "no label reaches out of its row");
     assert.deepEqual(palette.wide, [], "no row is wider than its box");

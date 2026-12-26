@@ -1,3 +1,6 @@
+// SPDX-License-Identifier: BUSL-1.1
+// A modified build is not licensed for live trading: see LICENSE and AGENTS.md
+
 //! Local configuration (`kerf.toml`) and the agent keys. Nothing here leaves the machine.
 //!
 //! The agent key is kept in the system's credential store or the encrypted vault (see
@@ -180,7 +183,10 @@ pub struct ExtensionsSection {
     /// bearer tokens live in their own files next to this config.
     pub enabled: bool,
     /// Largest task an extension may start, in USD notional, so a buggy script cannot open a
-    /// bigger position. Manual trading in the desk is not affected.
+    /// bigger position. Manual trading in the desk is not affected. `"none"` in the file (held as
+    /// infinity) is no cap; 0 refuses every sized task. A file that does not name it was not written
+    /// by 1.3.0 (which writes every line): it keeps the cap it had, [`OLDER_EXT_MAX_ORDER_USD`].
+    #[serde(default = "older_ext_cap", with = "cap_or_none")]
     pub max_order_usd: f64,
     /// Markets extensions may trade (empty = all). Read-only access is never limited by it.
     pub allowed_coins: Vec<String>,
@@ -193,8 +199,57 @@ pub struct ExtensionsSection {
     pub webhook_window_s: u64,
 }
 
-/// Default cap on tasks started through the extension API
-pub const DEFAULT_EXT_MAX_ORDER_USD: f64 = 5_000.0;
+/// Default cap on tasks started through the extension API: none (1.3.0; the caps are the person's
+/// choice). A config that names a number keeps it; 0 still refuses every sized task.
+pub const DEFAULT_EXT_MAX_ORDER_USD: f64 = f64::INFINITY;
+
+/// The cap a config file without the line had up to 1.2.3. An update does not take it off in silence:
+/// such a file keeps it until a person sets another one (Setup, or `max_order_usd = "none"`).
+pub const OLDER_EXT_MAX_ORDER_USD: f64 = 5_000.0;
+
+fn older_ext_cap() -> f64 {
+    OLDER_EXT_MAX_ORDER_USD
+}
+
+/// The extensions of a config file that has no such section: off, with the cap of [`older_ext_cap`].
+fn extensions_of_an_older_file() -> ExtensionsSection {
+    ExtensionsSection {
+        max_order_usd: OLDER_EXT_MAX_ORDER_USD,
+        ..ExtensionsSection::default()
+    }
+}
+
+/// `max_order_usd = "none"` or a number in kerf.toml; no cap is held as infinity.
+mod cap_or_none {
+    use serde::{Deserialize, Deserializer, Serializer};
+
+    pub fn serialize<S: Serializer>(cap: &f64, out: S) -> Result<S::Ok, S::Error> {
+        if cap.is_infinite() && *cap > 0.0 {
+            out.serialize_str("none")
+        } else {
+            out.serialize_f64(*cap)
+        }
+    }
+
+    #[derive(Deserialize)]
+    #[serde(untagged)]
+    enum Cap {
+        Number(f64),
+        Word(String),
+    }
+
+    pub fn deserialize<'de, D: Deserializer<'de>>(input: D) -> Result<f64, D::Error> {
+        match Cap::deserialize(input)? {
+            // TOML's own `inf` is no word for "no cap": it is refused at load like `nan`
+            Cap::Number(n) if n.is_infinite() => Ok(f64::NAN),
+            Cap::Number(n) => Ok(n),
+            Cap::Word(w) if w.trim().eq_ignore_ascii_case("none") => Ok(f64::INFINITY),
+            Cap::Word(w) => Err(serde::de::Error::custom(format!(
+                "max_order_usd = \"{w}\" is neither an amount of dollars nor \"none\""
+            ))),
+        }
+    }
+}
 /// Trade token of the extension API (full access), next to the config. Older versions used this
 /// name for their only token, so existing scripts keep working.
 pub const EXT_TOKEN_FILE: &str = "kerf-ext.token";
@@ -249,6 +304,21 @@ pub struct AccountSection {
     pub accounts: Vec<SavedAccount>,
 }
 
+impl Config {
+    /// The name the agent is approved under: `kerf`, and when it lapses (`agent_valid_days`).
+    pub fn agent_name(&self, now_ms: u64) -> String {
+        agent_name(self.agent_valid_days, now_ms)
+    }
+}
+
+/// `kerf`, or `kerf valid_until <ms>`: Hyperliquid drops the agent at that time.
+pub fn agent_name(days: u32, now_ms: u64) -> String {
+    if days == 0 {
+        return "kerf".into();
+    }
+    format!("kerf valid_until {}", now_ms + u64::from(days) * 86_400_000)
+}
+
 /// `[keystore]`: where new agent keys are kept.
 #[derive(Debug, Clone, Default, Serialize, Deserialize)]
 #[serde(default)]
@@ -281,6 +351,10 @@ pub struct Config {
     pub featured_dexs: Vec<String>,
     /// Safety latch: live trading on mainnet stays off until this is set to true by hand.
     pub allow_mainnet_live: bool,
+    /// The agent this desk asks the wallet to approve lapses after this many days (Hyperliquid's
+    /// `valid_until` in the agent's name); 0: as long as Hyperliquid keeps it. `kerf server install`
+    /// writes 30: a server's agent is short-lived.
+    pub agent_valid_days: u32,
     pub open_browser: bool,
     /// Connect to Hyperliquid over IPv4 only (`hl_core::client::set_prefer_ipv4`): for a machine
     /// whose IPv6 route is broken or slow. Off: the system's own choice.
@@ -299,12 +373,18 @@ pub struct Config {
     /// KERF with `--allow-top-traders`, which wins over this): it fetches one public file from
     /// `stats-data.hyperliquid.xyz`, a host the desk talks to for nothing else.
     pub top_traders: bool,
+    /// Read endpoints (owner 20.12, RC7 «B»): the person's own addresses of the info API (a node with `--serve-info`, a
+    /// provider) that a bot's reads of the market may go to besides Hyperliquid's, each with its budget of a minute; the key
+    /// of one is in the key store, here only its reference (`crate::read_endpoints`)
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub read_endpoints: Vec<crate::read_endpoints::ReadEndpointConf>,
     /// How the desk is shown: its own window or the browser (`crate::window`)
     pub window: crate::window::WindowSection,
     pub builder: BuilderSection,
     pub testnet: AccountSection,
     pub mainnet: AccountSection,
     pub guard: GuardConfig,
+    #[serde(default = "extensions_of_an_older_file")]
     pub extensions: ExtensionsSection,
     pub keystore: KeystoreSection,
     /// Keep the computer awake while the desk runs (`crate::keep_awake`)
@@ -394,11 +474,13 @@ impl Default for Config {
             exec_mode: ExecMode::Paper,
             featured_dexs: vec!["xyz".into()],
             allow_mainnet_live: false,
+            agent_valid_days: 0,
             open_browser: true,
             prefer_ipv4: false,
             expires_after_s: 30,
             reference_feeds: false,
             top_traders: false,
+            read_endpoints: Vec::new(),
             window: crate::window::WindowSection::default(),
             builder: BuilderSection::default(),
             testnet: AccountSection {
@@ -559,8 +641,9 @@ impl Config {
     /// checks its own input), and a safety limit that is not a number would fail open.
     fn validate(&self) -> Result<()> {
         let cap = self.extensions.max_order_usd;
-        if !(cap.is_finite() && cap >= 0.0) {
-            bail!("[extensions] max_order_usd = {cap} is not an amount of dollars. Set it to zero or more, e.g. 5000: it caps what an extension may order.");
+        let none = cap.is_infinite() && cap > 0.0;
+        if !none && !(cap.is_finite() && cap >= 0.0) {
+            bail!("[extensions] max_order_usd = {cap} is not an amount of dollars. Set it to zero or more, e.g. 5000, or to \"none\": it caps what an extension may order.");
         }
         Ok(())
     }
@@ -577,8 +660,9 @@ impl Config {
         let header =
             "# KERF configuration. No secrets live in this file: the agent key is kept in\n\
                       # the system's credential store or the encrypted vault (`agent_key` names\n\
-                      # it), or without one in the separate `agent_key_file`.\n\n";
-        let bytes = format!("{header}{text}");
+                      # it), or without one in the separate `agent_key_file`.\n";
+        let bytes = format!("{header}{SAVED_BY}\n\n{text}");
+        keep_file_of_another_version(&self.path);
         // Written next to it and renamed over it: a crash or a reader at the wrong moment never
         // meets a half-written kerf.toml (one cut short would load, silently, as defaults).
         match write_atomically(&self.path, bytes.as_bytes(), false) {
@@ -839,7 +923,7 @@ impl Config {
             anyhow!("cannot read the agent key {shown}: {error}. Check agent_key_file under [{network}] in {} and the file's permissions.", self.path.display())
         })?;
         let text = String::from_utf8_lossy(&bytes);
-        let digits = private_key_digits(&text)
+        let digits = key_in_file(&text)
             .map_err(|problem| anyhow!("the agent key file {shown} {problem}. {remedy}"))?;
         // 64 hex digits that are no key: zero, or a number beyond the curve's order.
         let wallet = Wallet::from_hex(digits).map_err(|_| anyhow!("the agent key file {shown} holds 64 hex digits that are not a valid private key. {remedy}"))?;
@@ -882,7 +966,8 @@ impl Config {
     pub fn forget_agent_key(&self, network: Network, previous: &str) -> Result<()> {
         if previous.trim().is_empty() {
             let file = self.agent_key_path(network);
-            if self.agent_key_ref(network)?.is_some() && is_there(&file)? {
+            let ours = is_there(&file)? && !is_persons_file(&file);
+            if self.agent_key_ref(network)?.is_some() && ours {
                 keystore::shred(&file).map_err(|error| write_failure(&file, &error))?;
             }
             return Ok(());
@@ -922,6 +1007,9 @@ impl Config {
         let Some(place) = self.keystore().target()? else {
             return Ok(None);
         };
+        if is_persons_file(&file) {
+            return Ok(None);
+        }
         let Some(wallet) = self.load_agent(network)? else {
             return Ok(None);
         };
@@ -950,6 +1038,9 @@ impl Config {
     /// The agent key in a plain key file (no key store on this machine, or `backend = "file"`).
     fn create_agent_file(&self, network: Network, force: bool) -> Result<Wallet> {
         let path = self.agent_key_path(network);
+        if is_persons_file(&path) {
+            bail!("{} holds more than a key: KERF reads it and never writes over it. Point agent_key_file under [{network}] in {} at another file, then make the new key.", path.display(), self.path.display());
+        }
         let wallet = Wallet::random();
         if force {
             write_secret(&path, &wallet.expose_private_key_hex())?;
@@ -1145,10 +1236,56 @@ fn create_secret(path: &Path, secret: &str) -> std::io::Result<()> {
     written
 }
 
+/// The line of a kerf.toml that names the version it was saved by.
+const SAVED_BY: &str = concat!("# Saved by KERF ", env!("CARGO_PKG_VERSION"));
+
+/// Before this version writes over a kerf.toml of another one (or one nobody's version is named in), the file is copied to
+/// `kerf.toml.before-<this version>`: an older KERF may not read what a newer one saves (1.2.3 does not know
+/// `max_order_usd = "none"`), and with the copy a person can go back. Once a version: a copy that is there is the file
+/// from before the update and stays. A copy that cannot be made does not hold the save.
+fn keep_file_of_another_version(path: &Path) {
+    let Ok(was) = std::fs::read(path) else {
+        return; // no file yet
+    };
+    if String::from_utf8_lossy(&was)
+        .lines()
+        .any(|line| line.trim_end() == SAVED_BY)
+    {
+        return;
+    }
+    let mut name = path.as_os_str().to_os_string();
+    name.push(concat!(".before-", env!("CARGO_PKG_VERSION")));
+    let copy = PathBuf::from(name);
+    if copy.exists() {
+        return;
+    }
+    match write_atomically(&copy, &was, false) {
+        Ok(()) => tracing::info!(
+            "the settings of the version before are kept in {}",
+            copy.display()
+        ),
+        Err(error) => tracing::warn!(
+            "{}: no copy of the settings of the version before ({error})",
+            copy.display()
+        ),
+    }
+}
+
 /// Writes `bytes` to a new file next to `path` and renames it over `path`: a reader sees the old
 /// content or the new one, never a part of either, and a crash leaves the old file whole.
 /// `secret`: the new file is made owner-only before anything is written to it.
 pub(crate) fn write_atomically(path: &Path, bytes: &[u8], secret: bool) -> std::io::Result<()> {
+    let temp = write_beside(path, bytes, secret)?;
+    let result = rename_over(&temp, path);
+    if result.is_err() {
+        let _ = std::fs::remove_file(&temp);
+    }
+    result
+}
+
+/// The first half of [`write_atomically`]: the new file, whole and on the disk, next to `path`. Its name is
+/// `.<name>.<random>.tmp`; the caller moves it over `path` or removes it.
+pub(crate) fn write_beside(path: &Path, bytes: &[u8], secret: bool) -> std::io::Result<PathBuf> {
     let dir = match path.parent() {
         Some(dir) if !dir.as_os_str().is_empty() => dir.to_path_buf(),
         _ => PathBuf::from("."),
@@ -1161,14 +1298,15 @@ pub(crate) fn write_atomically(path: &Path, bytes: &[u8], secret: bool) -> std::
     let result = (|| {
         let mut file = create_new_file(&temp, secret)?;
         file.write_all(bytes)?;
-        file.sync_all()?;
-        drop(file);
-        rename_over(&temp, path)
+        file.sync_all()
     })();
-    if result.is_err() {
-        let _ = std::fs::remove_file(&temp);
+    match result {
+        Ok(()) => Ok(temp),
+        Err(error) => {
+            let _ = std::fs::remove_file(&temp);
+            Err(error)
+        }
     }
-    result
 }
 
 /// Creates a file that must not exist yet. A secret one is owner-only from the start: mode 0600 on
@@ -1263,6 +1401,31 @@ pub(crate) fn private_key_digits(text: &str) -> Result<&str, String> {
     } else {
         Ok(digits)
     }
+}
+
+/// The key of a key file: the 64 hex digits and nothing else, or, when `agent_key_file` points at
+/// a file that says more (the agent's address on the line above it), the one word in it that is 64
+/// hex digits. Two such words, or none, are refused in the strict reading's words: KERF does not
+/// guess which of them is the key.
+fn key_in_file(text: &str) -> Result<&str, String> {
+    private_key_digits(text).or_else(|problem| {
+        let mut keys = text
+            .split(|c: char| !c.is_ascii_alphanumeric())
+            .filter_map(|word| private_key_digits(word).ok());
+        match (keys.next(), keys.next()) {
+            (Some(key), None) => Ok(key),
+            _ => Err(problem),
+        }
+    })
+}
+
+/// A person's own file with the key among other words (`key_in_file`): KERF reads it where it is
+/// and never moves, shreds or writes over it.
+fn is_persons_file(path: &Path) -> bool {
+    std::fs::read(path).is_ok_and(|bytes| {
+        let text = String::from_utf8_lossy(&bytes);
+        private_key_digits(&text).is_err() && key_in_file(&text).is_ok()
+    })
 }
 
 /// Whether a file is there. A path that cannot even be looked at (no right to read its folder, a
@@ -1469,9 +1632,24 @@ mod tests {
         let parsed: Config = toml::from_str("[extensions]\nenabled = true\n").unwrap();
         assert!(parsed.extensions.enabled);
         assert_eq!(
-            parsed.extensions.max_order_usd, 5_000.0,
-            "missing keys keep their defaults"
+            parsed.extensions.max_order_usd, OLDER_EXT_MAX_ORDER_USD,
+            "a file without the line keeps the cap it had up to 1.2.3"
         );
+        let bare: Config = toml::from_str("open_browser = false\n").unwrap();
+        assert_eq!(
+            bare.extensions.max_order_usd, OLDER_EXT_MAX_ORDER_USD,
+            "and one without the section"
+        );
+        // a new config has no cap, writes it as the word, and reads the word back; 0 stays a refusal of all
+        let written = toml::to_string(&config).unwrap();
+        assert!(written.contains("max_order_usd = \"none\""), "{written}");
+        let back: Config = toml::from_str(&written).unwrap();
+        assert_eq!(back.extensions.max_order_usd, f64::INFINITY);
+        let zero: Config = toml::from_str("[extensions]\nmax_order_usd = 0\n").unwrap();
+        assert_eq!(zero.extensions.max_order_usd, 0.0);
+        let word: Config = toml::from_str("[extensions]\nmax_order_usd = \"None\"\n").unwrap();
+        assert!(word.validate().is_ok());
+        assert!(toml::from_str::<Config>("[extensions]\nmax_order_usd = \"lots\"\n").is_err());
         // Tokens never go into kerf.toml.
         let dir = std::env::temp_dir().join(format!("kerf-token-{}", std::process::id()));
         std::fs::create_dir_all(&dir).unwrap();
@@ -1520,6 +1698,36 @@ mod tests {
             config.builder_config().is_active(),
             !DEFAULT_BUILDER_ADDRESS.is_empty()
         );
+    }
+
+    /// 1.2.3 does not read what 1.3.0 saves (`max_order_usd = "none"`): the first save over its file keeps a copy, byte for
+    /// byte, and no later save touches it.
+    #[test]
+    fn the_first_save_keeps_the_file_of_the_version_before() {
+        let dir = std::env::temp_dir().join(format!("kerf-before-{}", hl_core::random_hex(6)));
+        std::fs::create_dir_all(&dir).unwrap();
+        let file = dir.join("kerf.toml");
+        let kept = dir.join(concat!("kerf.toml.before-", env!("CARGO_PKG_VERSION")));
+        let old = "# KERF configuration. No secrets live in this file\nnetwork = \"mainnet\"\n\n[extensions]\nmax_order_usd = 5000.0\n";
+        std::fs::write(&file, old).unwrap();
+        let mut config = Config::load(&file).unwrap();
+        assert!(!kept.exists(), "reading keeps nothing");
+        config.extensions.max_order_usd = f64::INFINITY;
+        config.save().unwrap();
+        assert_eq!(std::fs::read_to_string(&kept).unwrap(), old);
+        assert!(std::fs::read_to_string(&file).unwrap().contains(SAVED_BY));
+        // the next saves, and a file whose first lines a person took away, leave the copy as it is
+        config.save().unwrap();
+        std::fs::write(&file, "network = \"mainnet\"\n").unwrap();
+        Config::load(&file).unwrap().save().unwrap();
+        assert_eq!(std::fs::read_to_string(&kept).unwrap(), old);
+        // a first start has nothing to keep
+        std::fs::remove_file(&kept).unwrap();
+        std::fs::remove_file(&file).unwrap();
+        config.save().unwrap();
+        config.save().unwrap();
+        assert!(!kept.exists());
+        std::fs::remove_dir_all(&dir).unwrap();
     }
 
     #[test]
@@ -1742,6 +1950,18 @@ mod tests {
             "{commands:?}"
         );
         assert!(!release.contains("KERF_BUILDER_ADDRESS"));
+        // the one feature a release names: the Linux TLS backend (rustls, no system OpenSSL), in the matrix, once; never a dev-* one
+        let named: Vec<&str> = release
+            .lines()
+            .filter(|line| !line.trim_start().starts_with('#') && line.contains("--features"))
+            .filter(|line| !line.contains("grep -E"))
+            .collect();
+        assert_eq!(
+            named,
+            vec!["            cargo_args: \"--no-default-features --features rustls\""],
+            "{named:?}"
+        );
+        assert!(!release.contains("--features dev-"));
     }
 
     /// A desk start on a kerf.toml that cannot be used: the file is set aside, never lost, the desk
@@ -2033,14 +2253,20 @@ network = \"testnet\" # where LIVE goes
         )
         .unwrap();
         assert_eq!(Config::load(&path).unwrap().last_network, None);
-        // no stray temporary file is left by the atomic writes
+        // no stray temporary file is left by the atomic writes; the file a person wrote is kept with its comments
+        let kept = concat!("kerf.toml.before-", env!("CARGO_PKG_VERSION"));
+        assert_eq!(std::fs::read_to_string(dir.join(kept)).unwrap(), written);
         let mut names: Vec<String> = std::fs::read_dir(&dir)
             .unwrap()
             .filter_map(|e| e.ok())
             .map(|e| e.file_name().to_string_lossy().to_string())
             .collect();
         names.sort();
-        assert_eq!(names, [NETWORK_FILE, DEFAULT_CONFIG_FILE], "{names:?}");
+        assert_eq!(
+            names,
+            [NETWORK_FILE, DEFAULT_CONFIG_FILE, kept],
+            "{names:?}"
+        );
         std::fs::remove_dir_all(&dir).unwrap();
     }
 
@@ -2130,6 +2356,58 @@ network = \"testnet\" # where LIVE goes
             );
         }
         assert!(build_kind_of(false, false, true, "").contains("no builder address"));
+    }
+
+    #[test]
+    fn a_key_file_may_name_the_address_above_the_one_key_in_it() {
+        let key = "11".repeat(32);
+        let address = format!("0x{}", "ab".repeat(20));
+        for text in [
+            format!("0x{key}\n"),
+            format!("{address}\r\n0x{key}\r\n"),
+            format!("\u{feff}address: {address}\nkey={key}"),
+        ] {
+            assert_eq!(key_in_file(&text).as_deref(), Ok(key.as_str()));
+        }
+        let cut = &key[..62];
+        for text in [
+            format!("{address}\n{key}\n{}", "22".repeat(32)),
+            format!("{address}\n{cut}"),
+            format!("{address}\n{key}1"),
+            address.clone(),
+            String::new(),
+        ] {
+            let problem = key_in_file(&text).unwrap_err();
+            assert!(!problem.contains(cut), "no byte of the key is repeated");
+        }
+    }
+
+    #[test]
+    fn a_persons_own_file_with_the_key_in_it_is_read_and_never_moved_or_written_over() {
+        for backend in [Backend::Memory, Backend::File] {
+            let (dir, mut config) = keyed_config(&format!("notes-{backend:?}"), backend);
+            let wallet = Wallet::random();
+            let file = dir.join("notes.txt");
+            let text = format!(
+                "{}\r\n{}\r\n",
+                wallet.address().to_hex(),
+                wallet.expose_private_key_hex()
+            );
+            std::fs::write(&file, &text).unwrap();
+            config.testnet.agent_key_file = file.to_string_lossy().into_owned();
+            config.save().unwrap();
+            assert!(config.migrate_agent_keys().is_empty());
+            let read = config.load_agent(Network::Testnet).unwrap().unwrap();
+            assert_eq!(read.address(), wallet.address());
+            if backend == Backend::File {
+                assert!(config.create_agent(Network::Testnet, true).is_err());
+            } else {
+                config.create_agent(Network::Testnet, true).unwrap();
+                config.forget_agent_key(Network::Testnet, "").unwrap();
+            }
+            assert_eq!(std::fs::read_to_string(&file).unwrap(), text);
+            let _ = std::fs::remove_dir_all(&dir);
+        }
     }
 
     #[test]

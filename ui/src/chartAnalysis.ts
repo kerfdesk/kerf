@@ -1,3 +1,6 @@
+// SPDX-License-Identifier: BUSL-1.1
+// A modified build is not licensed for live trading: see LICENSE and AGENTS.md
+
 // The analysis layer on the candle series: the fixed range volume profiles, the anchored VWAPs with
 // their bands, the TPO profile of each session and the range being dragged. Everything is drawn
 // from data the chart's code hands in (frvp.ts, avwap.ts and tpo.ts make it); where there is no data
@@ -9,6 +12,7 @@ import { anchoredVwap, type AnchoredVwap } from "./avwap";
 import { logicalToTime, timeToLogical } from "./chart";
 import { BOTTOM_MARGIN, COLORS, FONT } from "./chartDesk";
 import { drawDeltaLabels, logicalX } from "./chartFlow";
+import { deskMinute } from "./deskTime";
 import { chooseBucket, sizeText } from "./flow";
 import { fmtFixed, pxDecimals } from "./format";
 import { deltaLabels, profileRowPx } from "./profileDelta";
@@ -69,12 +73,6 @@ export interface HitBox {
   w: number;
   h: number;
 }
-
-const clock = (t: number) => {
-  const d = new Date(t);
-  const pad = (n: number) => String(n).padStart(2, "0");
-  return `${pad(d.getHours())}:${pad(d.getMinutes())}`;
-};
 
 const day = (t: number) => {
   const d = new Date(t);
@@ -248,7 +246,7 @@ export class AnalysisLayer implements ISeriesPrimitive<Time> {
         else text += ` · ${sizeText(profile.total)}${note ? ` · ${note}` : ""}`;
         if (result.dropped > 0) text += ` · ${result.dropped} dropped`;
       } else if (draw.error) text += ` · ${draw.error}`;
-      else text += draw.busy ? " · reading the recording..." : "";
+      else text += draw.busy ? " · reading the recording…" : "";
       const w = ctx.measureText(text).width + 6 + 2 * 18 + 6;
       const tx = Math.max(4, x0 + 4);
       let lane = lanes.findIndex((end) => end + 6 < tx);
@@ -346,7 +344,7 @@ export class AnalysisLayer implements ISeriesPrimitive<Time> {
       if (!line) {
         // the candle it was anchored on is older than the candles loaded: its volume is not known
         this.tag(ctx, 6, 22 + stack, width, [
-          { text: `AVWAP ${clock(item.t)} · starts before the candles loaded`, color },
+          { text: `AVWAP ${deskMinute(item.t)} · starts before the candles loaded`, color },
           { text: "×", color: COLORS.axis, hit: { id: item.id, action: "remove" } },
         ]);
         return;
@@ -428,7 +426,7 @@ export class AnalysisLayer implements ISeriesPrimitive<Time> {
       const labelX = startX != null && startX >= 0 ? startX + 6 : 6;
       const labelY = startY != null && startY > TAG_H + 24 && startY < priceH ? startY - 10 - TAG_H - stack : 22 + stack;
       this.tag(ctx, labelX, Math.max(18, Math.min(priceH - TAG_H - 2, labelY)), width, [
-        { text: `AVWAP ${clock(item.t)}${lastV == null ? "" : ` ${this.px(lastV)}`}`, color },
+        { text: `AVWAP ${deskMinute(item.t)}${lastV == null ? "" : ` ${this.px(lastV)}`}`, color },
         { text: "×", color: COLORS.axis, hit: { id: item.id, action: "remove" } },
       ]);
     });
@@ -455,7 +453,7 @@ export class AnalysisLayer implements ISeriesPrimitive<Time> {
     }
     ctx.stroke();
     ctx.setLineDash([]);
-    const text = `FRVP ${clock(Math.min(draft.from, draft.to))} - ${clock(Math.max(draft.from, draft.to))}`;
+    const text = `FRVP ${deskMinute(Math.min(draft.from, draft.to))} - ${deskMinute(Math.max(draft.from, draft.to))}`;
     this.tag(ctx, left + 4, 40, width, [{ text, color: PROFILE_LOOK.frvp }]);
   }
 
@@ -611,7 +609,7 @@ export class AnalysisLayer implements ISeriesPrimitive<Time> {
       ctx.fillStyle = COLORS.axis;
       ctx.textAlign = "left";
       ctx.textBaseline = "middle";
-      ctx.fillText(`TPO ${day(session.start)} UTC${session.late ? ` from ${clock(session.periods[0].t)}` : ""}`, anchor, base + 10);
+      ctx.fillText(`TPO ${day(session.start)} UTC${session.late ? ` from ${deskMinute(session.periods[0].t)}` : ""}`, anchor, base + 10);
     }
     ctx.restore();
   }

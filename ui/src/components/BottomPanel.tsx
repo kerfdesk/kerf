@@ -1,4 +1,10 @@
-import { memo, useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState, type ReactNode, type RefObject } from "react";
+// SPDX-License-Identifier: BUSL-1.1
+// A modified build is not licensed for live trading: see LICENSE and AGENTS.md
+
+import { stopWord } from "../stopWord.ts";
+import { TP_PCT_BELOW, tpProblem } from "../stopDraft.ts";
+import { memo, useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState, type KeyboardEvent as ReactKeyboardEvent, type ReactNode, type RefObject } from "react";
+import { setStripFolded, stripCanFold, useStripFolded } from "../stripFold";
 import { createPortal } from "react-dom";
 import { PROPOSALS_TAB, fitTabs, moreLabel, moreRowText, moreTitle, proposalsTabOffered, type MoreRow } from "../bottomTabs";
 import { placementOfOrder, placementOfTask } from "../placement";
@@ -6,12 +12,14 @@ import { MarketText } from "./MarketText";
 import { ScrollFadeBox } from "./ScrollFade";
 import { PlacementBadge } from "./PlacementBadge";
 import { bottomHeightPref } from "../deskPrefs";
-import { explain } from "../errors";
-import { cx, fmtFixed, fmtMicros, fmtMs, fmtPnlUsd, fmtPx, fmtSignedBps, fmtSignedUsd, fmtTickPx, fmtTime, fmtUsd, pnlTone, rounded, symbolOf } from "../format";
+import { explain, shortAnswer } from "../errors";
+import { cx, fmtFixed, fmtMicros, fmtMs, fmtPnlUsd, fmtPx, fmtSignedBps, fmtSignedUsd, fmtTickPx, fmtClock, fmtTime, fmtUsd, pnlTone, rounded, symbolOf, pxAlone, priceHead, pxText } from "../format";
 import { createPref, setBottomTab, useBottomTab, type BottomTab } from "../prefs";
 import { share } from "../shareMode";
+import { coverBody, coverDone, partStop, partStopText, partStopTitle, type PartStop } from "../stopCover";
 import { adlCell, ADL_LABEL, ADL_NOTE, liquidationCell, marginModeCell, marginUsedCell } from "../positionRisk";
-import { isPooled } from "../unifiedAccount";
+import { paperLiquidation, paperMargins } from "../liqEstimate";
+import { accountUnread, holdingsUnread, isPooled, usableEquity } from "../unifiedAccount";
 import { armedText, breakevenPreview, breakevenStopPx, breakevenView, breakevenWhen, protectConfig, protectDraft, protectorTitle, protectTriggerPx, TRAIL_DEFAULT, trailText, triggerPct, type TrailStart, type TrailUnit } from "../protect";
 import { currentTrading, protectDraftOf } from "../tradingDefaults";
 import { askBreakevenPreview, rememberBeRefusal, useBeRefusal, useBreakevenPreview } from "../breakevenPreview";
@@ -30,6 +38,7 @@ import { AnalyticsTab } from "./AnalyticsView";
 import { NewsTab } from "./NewsTab";
 import { ProposalsTab } from "./ProposalsTab";
 import { usePendingCount } from "../proposalsStore";
+import { ReceiptDialog } from "./ReceiptDialog";
 import { RulesTab } from "./RulesTab";
 import { BasketPanel } from "./BasketPanel";
 import { DesksPanel } from "./DesksPanel";
@@ -44,18 +53,52 @@ import { StressPanel } from "./StressPanel";
 import { EXCHANGE_STOP_TOOLTIP, LadderRows } from "./stops";
 import { AutoBeFields } from "./ProtectFields";
 import { hiddenNote, setLogView, splitLog, useLogView, type LogView } from "../logView";
+import { WholeInput } from "../wholeNumber";
 import { ActionButton, EmptyState, ErrorLine, NumberInput, Segmented, useAmountField, useWidth } from "./ui";
 import { StuckExitBanner } from "./StuckExitBanner";
-import { LOG_ACTION_TIP, LOG_DECIDE_TIP, LOG_DETAIL_TIP, LOG_ENGINE_TIP, LOG_SIGN_TIP } from "../glossary";
+import {
+  LOG_ACTION_TIP,
+  LOG_DECIDE_TIP,
+  LOG_DETAIL_TIP,
+  LOG_ENGINE_TIP,
+  LOG_SIGN_TIP,
+} from "../glossary";
 import { TopTraderLink } from "./TopTraderLink";
+import { HelpDot } from "./HelpDot";
+import { PanelHeadContent } from "./workspace/PanelHead";
+import { deskTimeHead, deskTimeTip, deskZoneName, useDeskZone } from "../deskTime";
+import { fillFeeText, fillFeeTitle } from "../fillFee";
+import { DexTag } from "./DexTag";
+import { happened, resultWords, sourceName, taskOwners } from "../logWords";
+import { LOG_SENT_KINDS, logHint, logLeanDetailWidth } from "../logSaid";
+import { AddToGroup } from "./desk/PanelGallery";
 
 /**
- * Where a breakeven stop goes by this page's own math (the entry moved by the round-trip taker + builder fees): only for a core that
+ * The realized figure under a position's P&L: what came in since this position was opened (a new one showed the loss of trades closed before it).
+ * A core that does not count that sends the market's figure since the desk started, and the tooltip says which it is. A LIVE desk does not read
+ * it (null): a dash then, never a zero.
+ */
+const realizedOf = (p: Position): number | null => p.realized_open ?? p.realized;
+const realizedText = (usd: number | null | undefined) => (usd == null ? "—" : fmtPnlUsd(usd));
+/**
+ * The word before that figure on the new desk (v1.3.1). "session" told a newcomer nothing: under a green P&L stood a red "session −$0.08". The figure is what
+ * is closed of the position came to after fees and funding. It is not "today": the word says what is in the figure and the tooltip says since when.
+ */
+const REALIZED_WORD = "realized";
+const realizedTitle = (p: Position) =>
+  p.realized_open != null
+    ? "Realized on this position since it was opened, after fees and funding: the fee of opening it is in it"
+    : p.realized == null
+    ? "Realized P&L on this market: the desk does not read it in LIVE. Hyperliquid's own history has it."
+    : "Realized on this market since the desk started, after fees and funding: every trade on it, not this position alone";
+
+/**
+ * Where a breakeven stop goes by this page's own math (the entry moved by the round-trip taker fees): only for a core that
  * sends no `position.be` (older than v1.2.0). `null` without data.
  */
 function localBreakevenPx(position: Position, market: Market | undefined): number | null {
   if (!market) return null;
-  return breakevenStopPx(position.entry_px, Number(position.szi) > 0, market.taker_bps + market.builder_bps, 0, market.sz_decimals);
+  return breakevenStopPx(position.entry_px, Number(position.szi) > 0, market.taker_bps, 0, market.sz_decimals);
 }
 
 // BE: moves (or sets) the exchange stop to breakeven; only offered for a position in profit. The level, the "in profit" test and the
@@ -67,13 +110,13 @@ export function BreakevenButton(props: { position: Position; market: Market | un
   const [busy, setBusy] = useState(false);
   const preview = useBreakevenPreview(position);
   const refusal = useBeRefusal(position);
-  const px = (value: number | null) => fmtTickPx(value, props.szd);
+  const px = (value: number | null) => pxAlone(fmtTickPx(value, props.szd));
   const view = breakevenView(position, px, position.be ? null : localBreakevenPx(position, market));
   const ask = () => {
     if (!position.be) askBreakevenPreview(position);
   };
   const lines = [view.tip];
-  if (view.source === "page" && preview) lines.push(previewLine(preview, (value) => fmtTickPx(value, props.szd)));
+  if (view.source === "page" && preview) lines.push(previewLine(preview, px));
   if (refusal) lines.push(`The last click on BE was refused: ${refusal}`);
   return (
     <button
@@ -96,7 +139,7 @@ export function BreakevenButton(props: { position: Position; market: Market | un
         try {
           const done = await post<{ stop_px: number; buffer_bps: number; moved?: boolean }>("/api/positions/breakeven", { coin: position.coin });
           rememberBeRefusal(position, null);
-          toast(`${position.coin}: exchange stop ${done.moved ? "moved" : "set"} to breakeven ${fmtTickPx(done.stop_px, props.szd)} (entry + ${fmtFixed(done.buffer_bps, 1)} bps fees)`, "ok");
+          toast(`${position.coin}: exchange stop ${done.moved ? "moved" : "set"} to breakeven ${px(done.stop_px)} (entry + ${fmtFixed(done.buffer_bps, 1)} bps fees)`, "ok");
         } catch (e) {
           rememberBeRefusal(position, e instanceof Error ? e.message.split("\n")[0].slice(0, 300) : String(e).slice(0, 300));
           toastError(`${position.coin}: stop not moved to breakeven`, e);
@@ -166,7 +209,15 @@ const UNIT_CHOICES: { value: TrailUnit; label: string; title: string }[] = [
 // Protect: Auto-BE or a step trailing stop for one position. Once set, the button is the badge:
 // it reads BE ARMED / TRAILING and opens the same popover (the row has no room for both at 1280 px).
 // The popover is fixed to the window and opens upward: inside the panel its scroll box would clip it.
-function ProtectButton(props: { position: Position; protector: ProtectSnapshot | undefined; market: Market | undefined; szd: number; mark: number | null; hasTakeProfit: boolean }) {
+function ProtectButton(props: {
+  position: Position;
+  protector: ProtectSnapshot | undefined;
+  market: Market | undefined;
+  szd: number;
+  mark: number | null;
+  hasTakeProfit: boolean;
+  /** the Night row: the button an unprotected position offers is the lime outline */ lean?: boolean;
+}) {
   const { position, protector, market } = props;
   const [at, setAt] = useState<{ right: number; bottom: number } | null>(null);
   // the popover opens with what Setup, Risk & Execution says an Auto-BE and a trail start with
@@ -179,7 +230,8 @@ function ProtectButton(props: { position: Position; protector: ProtectSnapshot |
   useOpenFocus(open, popover, () => ref.current?.querySelector<HTMLElement>(":scope > button") ?? null);
   useEffect(() => {
     if (!open) return;
-    const close = (event: MouseEvent) => !ref.current?.contains(event.target as Node) && setAt(null);
+    // the popover is drawn into the page and not into this span: a press inside it is a press on its own controls
+    const close = (event: MouseEvent) => !ref.current?.contains(event.target as Node) && !popover.current?.contains(event.target as Node) && setAt(null);
     const escape = (event: KeyboardEvent) => event.key === "Escape" && setAt(null);
     window.addEventListener("mousedown", close);
     window.addEventListener("keydown", escape);
@@ -203,12 +255,12 @@ function ProtectButton(props: { position: Position; protector: ProtectSnapshot |
   const config = protectConfig(draft);
   const problem = typeof config === "string" ? config : null;
   const set = (patch: Partial<typeof draft>) => setDraft({ ...draft, ...patch });
-  const px = (value: number | null) => fmtTickPx(value, props.szd);
+  const px = (value: number | null) => pxAlone(fmtTickPx(value, props.szd));
   // the mark that fires it; an Auto-BE with the first take-profit alone has none
   const profit = draft.mode === "auto_be" ? triggerPct(draft) : Number(draft.activate);
   const fires = draft.mode === "trail" && draft.start === "px" ? px(Number(draft.activatePx)) : profit == null ? null : px(protectTriggerPx(position.entry_px, long, profit));
   const when = draft.mode === "auto_be" ? breakevenWhen(draft, fires) : "";
-  const preview = draft.mode === "auto_be" ? breakevenPreview(draft, { entry: position.entry_px, isLong: long, feeBps: market ? market.taker_bps + market.builder_bps : null, szDecimals: props.szd, pxMaxDecimals: market?.px_max_decimals, core: position.be }) : "";
+  const preview = draft.mode === "auto_be" ? breakevenPreview(draft, { entry: position.entry_px, isLong: long, feeBps: market ? market.taker_bps : null, szDecimals: props.szd, pxMaxDecimals: market?.px_max_decimals, core: position.be }) : "";
   const working = protector?.badge === "BE DONE" || protector?.badge === "TRAILING";
   // Hyperliquid's mark price: its triggers fire on it, and it can sit a few bps off the book's middle
   const mark = protector?.mark_px ?? props.mark;
@@ -225,16 +277,29 @@ function ProtectButton(props: { position: Position; protector: ProtectSnapshot |
         onClick={toggle}
         aria-expanded={open}
         data-act="protect"
-        className={cx("btn px-1.5 py-0 text-read", open ? "btn-strong" : working ? "border-bid/60 text-bid" : protector && "border-ink-600 text-fg-strong")}
-        title={protector ? protectorTitle(protector, mark, px) : "Auto-BE or a step trailing stop. Moves this position's exchange stop as the price goes your way, never back."}
+        className={cx(
+          "btn px-1.5 py-0 text-read",
+          open
+            ? "btn-strong"
+            : working
+              ? "border-bid/60 text-bid"
+              : protector
+                ? "border-ink-600 text-fg-strong"
+                : undefined,
+        )}
+        title={
+          protector
+            ? protectorTitle(protector, mark, px)
+            : "Auto-BE or a step trailing stop. Moves this position's exchange stop as the price goes your way, never back."
+        }
       >
         {protector ? protector.badge : "Protect"}
       </button>
-      {at && (
-        <div ref={popover} data-overlay data-pos-controls className="pop-in fixed z-50 w-[272px] whitespace-normal rounded-card border border-line-strong bg-elevated p-3 text-left font-sans shadow-[0_16px_40px_rgba(var(--k-shadow),0.6)]" style={at}>
+      {at && createPortal(
+        <div ref={popover} data-overlay data-pos-controls className="pop-in fixed z-50 w-[272px] whitespace-normal text-read rounded-card border border-line-strong bg-elevated p-3 text-left font-sans shadow-[0_16px_40px_rgba(var(--k-shadow),0.6)]" style={at}>
           <div className="flex items-baseline justify-between gap-2">
             <span className="panel-title">
-              Protect · <span className="num">{symbolOf(position.coin)}</span>
+              Protect · <span className="num">{symbolOf(position.coin)}</span> <DexTag coin={position.coin} />
             </span>
             <span className="num whitespace-nowrap text-read text-fg-faint">
               {long ? "long" : "short"} · entry {px(position.entry_px)}
@@ -346,7 +411,8 @@ function ProtectButton(props: { position: Position; protector: ProtectSnapshot |
               Arm
             </ActionButton>
           </div>
-        </div>
+        </div>,
+        document.body,
       )}
     </span>
   );
@@ -357,6 +423,7 @@ const ROW_HOVER = "hover:bg-ink-800/60";
 
 export function Orders() {
   const orders = useStore((s) => s.state?.orders) ?? [];
+  const unread = useStore(holdingsUnread);
   const marketByCoin = useStore((s) => s.marketByCoin);
   // v1.2.1: the ten columns need about 820 px. A panel of a workspace is narrower: there the table keeps what a decision needs (market,
   // side, type, price, size, Cancel) and says the rest in tooltips, so it never scrolls sideways. `wide` = all ten, `mid` = no Original and
@@ -382,6 +449,7 @@ export function Orders() {
     asked.current[level] = Math.max(asked.current[level], element.scrollWidth);
     redraw((n) => n + 1);
   });
+  if (orders.length === 0 && unread) return <EmptyState name="orders" title="Reading your orders…" hint="They come from Hyperliquid with the first read of the account." />;
   if (orders.length === 0) return <EmptyState name="orders" title="No open orders" hint="Limit, ladder, stop and take-profit orders rest here until they fill or you cancel them." />;
   const fit = width >= Math.max(ORDERS_WIDE_FROM_PX, asked.current.wide) ? "wide" : width >= Math.max(ORDERS_MID_FROM_PX, asked.current.mid) ? "mid" : "few";
   return (
@@ -415,8 +483,8 @@ export function Orders() {
             <td className={cx("td font-semibold", order.is_buy ? "text-bid" : "text-ask")} data-order-side={order.is_buy ? "buy" : "sell"}>
               {order.is_buy ? "Buy" : "Sell"}
               {order.reduce_only && (
-                <span className="ml-1.5 text-caption font-normal text-fg-faint" title="Reduce-only: it can only shrink a position.">
-                  RO
+                <span className="ml-1.5 text-caption font-normal text-fg-faint" title="Reduce-only: it can only shrink a position." data-order-reduce>
+                  {fit === "few" ? "RO" : "reduce only"}
                 </span>
               )}
             </td>
@@ -424,14 +492,17 @@ export function Orders() {
               {order.tpsl ? (
                 <span className={order.tpsl === "sl" ? "text-ask" : "text-bid"}>
                   {order.tpsl === "sl" ? "Stop" : "Take profit"}
-                  {order.rung && ` ${order.rung.index + 1}/${order.rung.of} (${rounded(order.rung.share_pct, 2)}%)`} @ {order.trigger_px}
+                  {order.rung && ` ${order.rung.index + 1}/${order.rung.of} (${rounded(order.rung.share_pct, 2)}%)`} @ {pxText(order.trigger_px)}
                 </span>
               ) : (
                 <span className="text-fg-dim">Limit</span>
               )}
-              <PlacementBadge info={placementOfOrder(order)} compact className="ml-1.5" />
+              <PlacementBadge info={placementOfOrder(order)} compact={fit === "few"} className="ml-1.5" />
             </td>
-            <td className="td text-right text-fg-strong">{order.px}</td>
+            {/* a stop is at its trigger; the limit it is sent with then is how far the market may fill it, and read as the stop's price (42,094 under a stop at 46,772) */}
+            <td className="td text-right text-fg-strong" data-order-px title={order.trigger_px ? stopPriceNote(order.is_buy, pxText(order.trigger_px), pxText(order.px)) : undefined}>
+              {pxText(order.trigger_px || order.px)}
+            </td>
             <td className="td text-right text-fg-strong">{share.amount(order.sz)}</td>
             {fit === "wide" && <td className="td text-right text-fg-dim">{share.amount(order.orig_sz)}</td>}
             {fit !== "few" && <td className="td !pl-5 text-fg-dim">{order.owner}</td>}
@@ -454,6 +525,9 @@ export function Orders() {
   );
 }
 
+/** What the price of a stop or a take-profit is, and the limit that goes with it. */
+export const stopPriceNote = (isBuy: boolean, trigger: string, limit: string): string => `At ${trigger} it ${isBuy ? "buys" : "sells"} at market, at ${limit} at the worst.`;
+
 /** The widths of the Open orders table, px: all ten columns from the first, no Original and no Order id from the second, the six a decision needs under it. */
 const ORDERS_WIDE_FROM_PX = 860;
 const ORDERS_MID_FROM_PX = 640;
@@ -464,7 +538,11 @@ function restingRows(stop: ExchangeStop | undefined, entry: number, long: boolea
   return rows.length > 0 ? rows : null;
 }
 
-function SetStopRow(props: { position: Position; szd: number; stop?: ExchangeStop; /** a block under a card, not a row of the table */ block?: boolean; /** the columns the row of the table spans */ cols?: number; onDone: (message: string) => void; onCancel: () => void }) {
+/** What the desk says once a stop is set or moved. A sandbox and a PAPER desk send nothing to an exchange, and say so. */
+export const stopDone = (coin: string, moved: boolean, paper: boolean): string =>
+  paper ? `${coin}: simulated stop ${moved ? "moved" : "set"}` : `${coin}: exchange stop ${moved ? "moved" : "sent to Hyperliquid"}`;
+
+function SetStopRow(props: { position: Position; szd: number; stop?: ExchangeStop; /** a block under a card, not a row of the table */ block?: boolean; /** the columns the row of the table spans */ cols?: number; onDone: (message: string) => void; onCancel: () => void; /** v1.3.1, the new desk: one line a person reads ("Stop 2 % below entry = 1,637.8"), the take-profit under "Add take profit", and the button says what the row's button said */ lean?: boolean; /** the position has a stop now: the button moves it */ moving?: boolean; /** that stop closes only a part of the position: the move makes it close all of it, and the form says so */ part?: PartStop | null }) {
   const { position } = props;
   const long = Number(position.szi) > 0;
   const [mode, setMode] = useState<"pct" | "px">("pct");
@@ -479,6 +557,15 @@ function SetStopRow(props: { position: Position; szd: number; stop?: ExchangeSto
   // the resting ladder's rows left as offered: it goes back unchanged (fired rungs and sizes kept)
   const unchanged = resting !== null && JSON.stringify(rows) === JSON.stringify(resting);
   const [error, setError] = useState("");
+  // the new desk: the take-profit is one press away, open from the start only when a ladder rests (it must not be dropped unseen)
+  const [tpOpen, setTpOpen] = useState(resting !== null);
+  // a sandbox and a PAPER desk send nothing to the exchange: the toast says what was done, not where it went
+  const paper = useStore((s) => s.hello?.exec_mode !== "live");
+  // the form opens under its row and grows downwards (the take-profit, its rungs) in a strip that may show one line of it: it is brought into view whole
+  const leanBox = useRef<HTMLDivElement>(null);
+  useEffect(() => {
+    leanBox.current?.scrollIntoView({ block: "nearest" });
+  }, [tpOpen, tpMode, rows.length]);
   const rungs = tpMode === "ladder" ? ladderRungs(rows, long) : [];
   const ladderText = typeof rungs === "string" ? rungs : tpMode === "ladder" && rungs.length > 0 ? ladderProblem(rungs, long, position.entry_px, Number(position.szi), props.szd) : null;
   const value = Number(stop);
@@ -494,15 +581,29 @@ function SetStopRow(props: { position: Position; szd: number; stop?: ExchangeSto
     : mode === "pct" && value >= 50
       ? "A stop must be less than 50% away."
       : mark > 0 && isFinite(preview) && (long ? preview >= mark : preview <= mark)
-        ? `The stop must be ${long ? "below" : "above"} the mark ${fmtTickPx(mark, props.szd)}, or it fires at once.`
+        ? `The stop must be ${long ? "below" : "above"} the mark ${pxAlone(fmtTickPx(mark, props.szd))}, or it fires at once.`
         : tpMode === "pct" && tp !== "" && !(tpNumber > 0)
-          ? "TP: enter a positive % or leave it empty."
+          ? `${stopWord().tp}: enter a positive % or leave it empty.`
+          : tpMode === "pct" && tpProblem(tp, long)
+            ? `${stopWord().tp}: ${tpNumber >= TP_PCT_BELOW ? `less than ${TP_PCT_BELOW}%` : "less than 100% for a short"}.`
           : ladderText
-            ? `TP ladder: ${ladderText}`
+            ? `${stopWord().tp} ladder: ${ladderText}`
             : null;
+  // Enter in a field is the button of the form: it did nothing and said nothing, and the person took the stop for set
+  const onEnter = (event: ReactKeyboardEvent<HTMLDivElement>) => {
+    if (event.key !== "Enter" || event.repeat || event.nativeEvent.isComposing || (event.target as HTMLElement).tagName !== "INPUT") return;
+    event.preventDefault();
+    event.currentTarget.querySelector<HTMLButtonElement>("[data-stop-send]")?.click();
+  };
+  // the question names it: the stop that closes a part will close the whole position
+  const covers = props.part ? (
+    <span className="num text-read text-amber" data-stop-covers title={partStopTitle(props.part, props.szd, position.coin)}>
+      and covers the whole position: {partStopText(props.part, props.szd, share.amount)} now
+    </span>
+  ) : null;
   const form = (
     <>
-        <div className="flex flex-wrap items-center gap-2 py-0.5" title={EXCHANGE_STOP_TOOLTIP} data-pos-controls>
+        <div className="flex flex-wrap items-center gap-2 py-0.5" title={EXCHANGE_STOP_TOOLTIP} data-pos-controls onKeyDown={onEnter}>
           <span className="label text-fg">Exchange stop for the {long ? "long" : "short"}</span>
           <span className="seg-group seg-group-sm grid-flow-col">
             {(["pct", "px"] as const).map((m) => (
@@ -511,8 +612,8 @@ function SetStopRow(props: { position: Position; szd: number; stop?: ExchangeSto
               </button>
             ))}
           </span>
-          <input
-            className={cx("field field-sm w-24 text-read", problem && !problem.startsWith("TP") && "field-bad")}
+          <WholeInput
+            className={cx("field field-sm w-24 text-read", problem && !problem.startsWith(stopWord().tp) && "field-bad")}
             type="number"
             step="any"
             value={stop}
@@ -521,7 +622,7 @@ function SetStopRow(props: { position: Position; szd: number; stop?: ExchangeSto
             autoFocus
             {...stopField}
           />
-          <span className="text-caption text-fg-faint">TP</span>
+          <span className="text-caption text-fg-faint">{stopWord().tp}</span>
           <span className="seg-group seg-group-sm grid-flow-col">
             {(["pct", "ladder"] as const).map((m) => (
               <button
@@ -536,17 +637,18 @@ function SetStopRow(props: { position: Position; szd: number; stop?: ExchangeSto
               </button>
             ))}
           </span>
-          {tpMode === "pct" && <input className={cx("field field-sm w-20 text-read", problem?.startsWith("TP") && "field-bad")} type="number" step="any" value={tp} placeholder="off %" title="Take-profit distance from the entry in %, for the whole position. Empty: none." onChange={(e) => setTp(e.target.value)} />}
+          {tpMode === "pct" && <WholeInput className={cx("field field-sm w-20 text-read", problem?.startsWith(stopWord().tp) && "field-bad")} type="number" step="any" value={tp} placeholder="off %" title="Take-profit distance from the entry in %, for the whole position. Empty: none." onChange={(e) => setTp(e.target.value)} />}
           {problem ? (
             <span className="num text-read text-ask">{problem}</span>
           ) : (
             isFinite(preview) &&
             preview > 0 && (
               <span className="num text-read text-fg-dim">
-                Triggers at <span className="text-ask">{fmtTickPx(preview, props.szd)}</span> · reduce-only stop-market
+                Triggers at <span className="text-ask">{pxAlone(fmtTickPx(preview, props.szd))}</span> · reduce-only stop-market
               </span>
             )
           )}
+          {covers}
           <span className="flex-1" />
           {error && (
             <span className="max-w-[420px] truncate text-read text-ask" title={error}>
@@ -555,20 +657,22 @@ function SetStopRow(props: { position: Position; szd: number; stop?: ExchangeSto
           )}
           <ActionButton
             className="btn-sm btn-strong px-2"
+            data={{ "stop-send": "" }}
             blocked={problem}
             onError={setError}
             onClick={async () => {
               const result = await post<{ moved?: boolean }>("/api/positions/stop", {
                 coin: position.coin,
+                cover: true,
                 stop_pct: mode === "pct" ? value : undefined,
                 stop_px: mode === "px" ? value : undefined,
                 tp_pct: tpMode === "pct" && Number(tp) > 0 ? Number(tp) : undefined,
                 tp_ladder: tpMode !== "ladder" || typeof rungs === "string" || rungs.length === 0 ? undefined : unchanged ? restingLadder(props.stop?.tp_ladder) : rungs,
               });
-              props.onDone(`${position.coin}: exchange stop ${result.moved ? "moved" : "sent to Hyperliquid"}`);
+              props.onDone(stopDone(position.coin, result.moved === true, paper));
             }}
           >
-            Arm stop
+            {stopWord().sl === "SL" ? "Arm stop" : "Set stop"}
           </ActionButton>
           <button type="button" className="btn btn-sm btn-ghost px-2" onClick={props.onCancel}>
             Cancel
@@ -581,6 +685,170 @@ function SetStopRow(props: { position: Position; szd: number; stop?: ExchangeSto
         )}
     </>
   );
+  // the distance the other way round: a stop given as a price says how far from the entry it is
+  const away = mode === "px" && value > 0 && position.entry_px > 0 ? (Math.abs(value - position.entry_px) / position.entry_px) * 100 : NaN;
+  const tpPreview = tpMode === "pct" && tpNumber > 0 && position.entry_px > 0 ? position.entry_px * (long ? 1 + tpNumber / 100 : 1 - tpNumber / 100) : NaN;
+  const word = props.moving ? "Move stop" : "Set stop";
+  const send = async () => {
+    // the stop of the row is the position's: one that closed a part (a task's) closes all of it once it is moved from here
+    const result = await post<{ moved?: boolean }>("/api/positions/stop", {
+      coin: position.coin,
+      cover: true,
+      stop_pct: mode === "pct" ? value : undefined,
+      stop_px: mode === "px" ? value : undefined,
+      tp_pct: tpOpen && tpMode === "pct" && Number(tp) > 0 ? Number(tp) : undefined,
+      tp_ladder: !tpOpen || tpMode !== "ladder" || typeof rungs === "string" || rungs.length === 0 ? undefined : unchanged ? restingLadder(props.stop?.tp_ladder) : rungs,
+    });
+    props.onDone(stopDone(position.coin, result.moved === true, paper));
+  };
+  const leanForm = (
+    <div ref={leanBox} className="flex flex-col gap-1 py-1" data-stop-lean onKeyDown={onEnter}>
+      <div className="flex flex-wrap items-center gap-2" title={EXCHANGE_STOP_TOOLTIP} data-pos-controls data-stop-line>
+        <span className="text-read font-semibold text-fg-strong">Stop</span>
+        <WholeInput
+          className={cx("field field-sm w-24 text-read", problem && !problem.startsWith(stopWord().tp) && "field-bad")}
+          type="number"
+          step="any"
+          value={stop}
+          aria-label={mode === "pct" ? "Stop distance from the entry, %" : "Stop price"}
+          placeholder={mode === "pct" ? "2" : "price"}
+          onChange={(e) => setStop(e.target.value)}
+          autoFocus
+          {...stopField}
+        />
+        <span className="seg-group seg-group-sm grid-flow-col" role="group" aria-label="The stop as a distance or as a price">
+          {(["pct", "px"] as const).map((m) => (
+            <button key={m} type="button" aria-pressed={mode === m} title={m === "pct" ? "The stop as a distance from the entry, in %" : "The stop as a price"} onClick={() => (setMode(m), setStop(m === "pct" ? "2" : ""))} className={cx("seg px-2", mode === m && "seg-on")}>
+              {m === "pct" ? "%" : "price"}
+            </button>
+          ))}
+        </span>
+        {/* what the number means, in words: the side of the entry it is on and the price it comes to */}
+        <span className="num text-read text-fg-dim" data-stop-says>
+          {mode === "pct" ? (
+            <>
+              {long ? "below" : "above"} entry
+              {isFinite(preview) && preview > 0 && (
+                <>
+                  {" = "}
+                  <span className="text-ask">{pxAlone(fmtTickPx(preview, props.szd))}</span>
+                </>
+              )}
+            </>
+          ) : isFinite(away) ? (
+            `= ${fmtFixed(away, away < 10 ? 2 : 1)}% ${value < position.entry_px ? "below" : "above"} entry`
+          ) : (
+            "the price the stop fires at"
+          )}
+        </span>
+        {problem && !problem.startsWith(stopWord().tp) && (
+          <span className="num text-read text-ask" data-stop-problem>
+            {problem}
+          </span>
+        )}
+        {covers}
+        {/* in the stop's own line, not under it: the strip of a low window (1280x720) shows one line of the form, and a button below it was out of sight */}
+        {!tpOpen && (
+          <button type="button" className="btn btn-sm px-2" data-stop-add-tp title="A take-profit for the position: one that closes it all, or up to 4 that each close a share" onClick={() => setTpOpen(true)}>
+            + Add take profit
+          </button>
+        )}
+        <span className="flex-1" />
+        {error && (
+          <span className="max-w-[420px] truncate text-read text-ask" title={error}>
+            {error}
+          </span>
+        )}
+        <ActionButton className="btn-sm btn-strong px-2" data={{ "stop-send": "" }} blocked={problem} onError={setError} onClick={send}>
+          {word}
+        </ActionButton>
+        <button type="button" className="btn btn-sm px-2" onClick={props.onCancel}>
+          Cancel
+        </button>
+      </div>
+      {tpOpen ? (
+        <div className="flex flex-wrap items-center gap-2" data-pos-controls data-stop-tp>
+          <span className="text-read font-semibold text-fg-strong">Take profit</span>
+          <span className="seg-group seg-group-sm grid-flow-col" role="group" aria-label="One take-profit or several">
+            {(["pct", "ladder"] as const).map((m) => (
+              <button
+                key={m}
+                type="button"
+                aria-pressed={tpMode === m}
+                onClick={() => setTpMode(m)}
+                title={m === "pct" ? "One take-profit that closes the whole position." : "Up to 4 take-profits, each closing a share of the position at its own distance from the entry."}
+                className={cx("seg px-2", tpMode === m && "seg-on")}
+              >
+                {m === "pct" ? "One" : "Several"}
+              </button>
+            ))}
+          </span>
+          {tpMode === "pct" && (
+            <>
+              <WholeInput
+                className={cx("field field-sm w-24 text-read", problem?.startsWith(stopWord().tp) && "field-bad")}
+                type="number"
+                step="any"
+                value={tp}
+                aria-label="Take-profit distance from the entry, %"
+                placeholder="off"
+                title="Take-profit distance from the entry in %, for the whole position. Empty: no take-profit."
+                onChange={(e) => setTp(e.target.value)}
+              />
+              <span className="num text-read text-fg-dim" data-tp-says>
+                % {long ? "above" : "below"} entry
+                {isFinite(tpPreview) && tpPreview > 0 && (
+                  <>
+                    {" = "}
+                    <span className="text-bid">{pxAlone(fmtTickPx(tpPreview, props.szd))}</span>
+                  </>
+                )}
+              </span>
+            </>
+          )}
+          {problem?.startsWith(stopWord().tp) && (
+            <span className="num text-read text-ask" data-stop-problem>
+              {problem}
+            </span>
+          )}
+          {/* a ladder that rests is not dropped by folding the line: only a take-profit that was typed here is */}
+          {resting === null && (
+            <button
+              type="button"
+              className="btn btn-sm px-2"
+              data-stop-no-tp
+              title="No take-profit: the stop alone"
+              onClick={() => {
+                setTpOpen(false);
+                setTp("");
+                setTpMode("pct");
+              }}
+            >
+              No take profit
+            </button>
+          )}
+        </div>
+      ) : null}
+      {tpOpen && tpMode === "ladder" && (
+        <div className="w-[320px] max-w-full pb-1" title="Take-profit rungs: each is its own reduce-only trigger on Hyperliquid, and the stop shrinks to what is left after each one fills.">
+          <LadderRows rows={rows} onChange={setRows} isLong={long} size={Math.abs(Number(position.szi))} price={position.entry_px} szd={props.szd} compact />
+        </div>
+      )}
+    </div>
+  );
+  if (props.lean) {
+    return props.block ? (
+      <div className="mt-1 rounded-ctl bg-ink-800/60 px-2" data-stop-form>
+        {leanForm}
+      </div>
+    ) : (
+      <tr className="bg-ink-800/60" data-stop-form>
+        <td className="!px-3 !text-left" colSpan={props.cols ?? 9}>
+          {leanForm}
+        </td>
+      </tr>
+    );
+  }
   if (props.block) {
     return (
       <div className="mt-1 rounded-ctl bg-ink-800/60 px-2" data-stop-form>
@@ -648,11 +916,11 @@ function CardStat(props: { label: string; title?: string; children: ReactNode })
  * The positions tab: the banner of an exit a network stall cut short (when the core lists one), then the table of the open positions
  * (or a card each in a narrow panel). On the other tabs of the bottom panel the same banner stands between the tabs and the tab's body.
  */
-export function Positions() {
+export function Positions(props: { lean?: boolean }) {
   return (
     <>
       <StuckExitBanner />
-      <PositionsList />
+      <PositionsList lean={props.lean === true} />
     </>
   );
 }
@@ -662,14 +930,23 @@ const COMPACT_FROM = 3;
 /** A setting of the browser: "off" keeps every position whole whatever their number (the tests of the table's columns use it). */
 const compactPref = createPref<"auto" | "off">("kerf.positionsCompact", "auto", (value): value is "auto" | "off" => value === "auto" || value === "off");
 
-function PositionsList() {
+function PositionsList(props: {
+  /** the strip of the new desk (the Night layout): the table as the mockup draws it, the 50% close and Breakeven in More */ lean?: boolean;
+}) {
+  const lean = props.lean === true;
   const positions = useStore((s) => s.state?.positions) ?? [];
   const stops = useStore((s) => s.state?.stops) ?? [];
   const orders = useStore((s) => s.state?.orders) ?? [];
   const protectors = useStore((s) => s.state?.protectors) ?? [];
   const marketByCoin = useStore((s) => s.marketByCoin);
+  // a sandbox and a PAPER desk send nothing to the exchange: Cover all says what was done, not where it went
+  const paper = useStore((s) => s.hello?.exec_mode !== "live");
   // a unified account has no liquidation price to show: its cell says why (src/unifiedAccount.ts)
   const pooled = useStore((s) => isPooled(s.state?.account));
+  const equity = useStore((s) => usableEquity(s.state?.session.account_value));
+  const unread = useStore((s) => accountUnread(s.hello, s.state));
+  const fixedEquity = useStore((s) => s.hello?.exec_mode === "paper" && !!s.hello.account);
+  const book = paper ? paperMargins(positions, equity, fixedEquity) : null;
   const [editing, setEditing] = useState<string | null>(null);
   // the positions whose details are open in the one-line form (kept while the tab is on screen)
   const [unfolded, setUnfolded] = useState<ReadonlySet<string>>(new Set());
@@ -680,8 +957,10 @@ function PositionsList() {
   const stacked = level === 2;
   const dense = level === 1 || level === 2;
   // the stacked row has no column of actions
-  const columns = stacked ? 8 : 9;
+  const columns = lean ? (stacked ? 7 : 8) : stacked ? 8 : 9;
   const open = positions.filter((p) => Number(p.szi) !== 0);
+  // on Live an empty list is no word on the account before its first read
+  if (open.length === 0 && !paper && unread) return <EmptyState name="positions" title="Reading your positions…" hint="They come from Hyperliquid with the first read of the account." />;
   if (open.length === 0) return <EmptyState name="positions" title="No open positions" hint="Net exposure is flat." />;
   const compact = compactOn && open.length >= COMPACT_FROM;
   // a card each: where the table has not the room, and always in the one-line form
@@ -700,25 +979,58 @@ function PositionsList() {
     const stop = stops.find((b) => b.coin === p.coin && (b.status === "armed" || b.status === "resizing" || b.status === "arming"));
     const slOrder = orders.find((o) => o.coin === p.coin && o.tpsl === "sl");
     const tpOrder = orders.find((o) => o.coin === p.coin && o.tpsl === "tp");
+    // the stop closes less than the position (a task's stop, and the position grew): said beside its price, with the one action that makes it the position's
+    const part = slOrder ? partStop(p, orders, stops) : null;
+    const marketName = market?.name || p.coin;
+    const partNote = part ? (
+      <span className="whitespace-nowrap text-amber" data-stop-part={p.coin} title={partStopTitle(part, szd, marketName)}>
+        {" · "}
+        {partStopText(part, szd, share.amount)}
+      </span>
+    ) : null;
+    const coverAll = part ? (
+      <ActionButton
+        className="px-1.5 py-0 text-read"
+        data={{ act: "stop-cover" }}
+        title="The stop closes the whole position from now on, at the same price, and follows its size"
+        onError={(message) => message && toast(`${marketName}: the stop still closes a part: ${message}`, "error")}
+        onClick={async () => {
+          const answer = await post<{ covered?: boolean }>("/api/positions/stop", coverBody(p.coin));
+          toast(coverDone(marketName, answer.covered === true, paper), "ok");
+        }}
+      >
+        Cover all
+      </ActionButton>
+    ) : null;
     // a take-profit ladder: one order per rung, shown as the ladder's state
     const laddered = stops.find((b) => b.coin === p.coin && (b.tp_ladder?.length ?? 0) > 0 && b.status !== "flat" && b.status !== "disarmed");
     const protector = protectors.find((x) => x.coin === p.coin);
     const mode = marginModeCell(p);
     const margin = marginUsedCell(p);
-    const liquidation = liquidationCell(p, szd, market?.px_max_decimals, pooled);
+    const liquidation = liquidationCell(p, szd, market?.px_max_decimals, pooled) ?? (book ? paperLiquidation(p.coin, book, (coin) => marketByCoin.get(coin)?.max_leverage ?? null, szd, market?.px_max_decimals) : null);
     const adl = adlCell(p);
+    // a price of the card stands alone and says its currency; in the table the head of the column does
+    const inCard = (text: string) => (cards ? pxAlone(text) : text);
+    // the stop's word: "Stop" on the new desk, as its buttons say (Set stop, Move stop); the classic desk keeps the "SL" of v1.2.3. In a card of
+    // the new desk the price stands under the words "Exchange stop" and needs no word of its own
+    const { sl } = stopWord();
     // the stop and the actions are the same in the table's row and in the card
     const stopCell = (
       <>
         {slOrder ? (
           <span className={cx("inline-flex items-center gap-1.5", cards && "flex-wrap")}>
-            <span className="text-ask">SL {fmtTickPx(Number(slOrder.trigger_px), szd)}</span>
+            <span className={part ? "text-amber" : "text-ask"}>
+              {lean ? "" : "SL "}
+              {inCard(fmtTickPx(Number(slOrder.trigger_px), szd))}
+              {partNote}
+            </span>
+            {coverAll}
             {laddered ? (
               <span className="text-bid" title={`take-profit ladder\n${ladderDetail(laddered.tp_ladder)}`} data-ladder-state>
                 {ladderState(laddered.tp_ladder)}
               </span>
             ) : (
-              tpOrder && <span className="text-bid">TP {fmtTickPx(Number(tpOrder.trigger_px), szd)}</span>
+              tpOrder && <span className="text-bid">{stopWord().tp} {inCard(fmtTickPx(Number(tpOrder.trigger_px), szd))}</span>
             )}
             <span className="font-sans text-caption font-semibold text-fg-strong">ARMED</span>
             <PlacementBadge info={placementOfTask("stop")} compact />
@@ -735,7 +1047,7 @@ function PositionsList() {
             </button>
           </span>
         ) : stop ? (
-          <span className="text-fg-dim">Arming...</span>
+          <span className="text-fg-dim">Arming…</span>
         ) : (
           <span className="text-fg-faint">—</span>
         )}
@@ -746,6 +1058,42 @@ function PositionsList() {
           </div>
         )}
       </>
+    );
+    // the stop in the row of the new desk: its price (it rests on the exchange), the take-profit under it, or the amber "no stop"
+    const target = laddered ? (
+      <span title={`take-profit ladder\n${ladderDetail(laddered.tp_ladder)}`} data-ladder-state>
+        {ladderState(laddered.tp_ladder)}
+      </span>
+    ) : tpOrder ? (
+      <>{stopWord().tp} {fmtTickPx(Number(tpOrder.trigger_px), szd)}</>
+    ) : null;
+    const leanStop = slOrder ? (
+      <>
+        <span className="inline-flex h-[1.2em] items-center">
+          <button
+            type="button"
+            data-act="stop-remove"
+            className="mr-0.5 inline-flex h-6 w-6 items-center justify-center rounded-ctl text-fg-faint hover:bg-ink-700 hover:text-ask"
+            title="Remove the exchange stop"
+            aria-label={`Remove the exchange stop of ${p.coin}`}
+            onClick={() => post("/api/orders/cancel", { coin: slOrder.coin, oid: slOrder.oid }).catch((e) => toastError(`${p.coin}: exchange stop not removed`, e))}
+          >
+            ×
+          </button>
+          <span className={part ? "text-amber" : "text-fg"} data-stop-armed>
+            {fmtTickPx(Number(slOrder.trigger_px), szd)}
+          </span>
+          {partNote}
+        </span>
+        {coverAll && <div className="mt-0.5">{coverAll}</div>}
+        {target && <div className="mt-0.5 text-read text-fg-faint">{target}</div>}
+      </>
+    ) : stop ? (
+      <span className="text-fg-dim">Arming…</span>
+    ) : (
+      <span className="text-amber" data-no-stop>
+        no stop
+      </span>
     );
     // what protects the position (the stop, breakeven, the trail) is built here, where the stop and the protector of the row are known; the bar of the row
     // (src/components/PositionBar.tsx) places it beside the closes. The close of the position is on the row itself, never in a menu.
@@ -758,13 +1106,30 @@ function PositionsList() {
           data-act="move-sl"
           title="Set a stop-loss for this position on the exchange (a reduce-only trigger on Hyperliquid). Click again to move it."
         >
-          {slOrder ? "Move SL" : "Set SL"}
+          {lean ? (slOrder ? "Move stop" : "Set stop") : slOrder ? "Move SL" : "Set SL"}
         </button>
       ),
       be: <BreakevenButton position={p} market={market} szd={szd} />,
-      protect: <ProtectButton position={p} protector={protector} market={market} szd={szd} mark={market?.mark ?? null} hasTakeProfit={Boolean(laddered || tpOrder)} />,
+      protect: (
+        <ProtectButton
+          position={p}
+          protector={protector}
+          market={market}
+          szd={szd}
+          mark={market?.mark ?? null}
+          hasTakeProfit={Boolean(laddered || tpOrder)}
+          lean={lean}
+        />
+      ),
     };
-    const bar = <PositionBar position={p} stops={barStops} nowrap={!cards && !stacked} />;
+    const bar = (
+      <PositionBar
+        position={p}
+        stops={barStops}
+        nowrap={!cards && !stacked}
+        lean={lean}
+      />
+    );
     const stopEditor =
       editing === p.coin ? (
         <SetStopRow
@@ -774,6 +1139,9 @@ function PositionsList() {
           stop={laddered}
           block={cards}
           cols={columns}
+          lean={lean}
+          moving={Boolean(slOrder)}
+          part={part}
           onCancel={() => setEditing(null)}
           onDone={(message) => {
             setEditing(null);
@@ -833,13 +1201,14 @@ function PositionsList() {
                   <span className="num whitespace-nowrap text-read" data-stop-chip title={slOrder || stop ? EXCHANGE_STOP_TOOLTIP : "No exchange stop on this position"}>
                     {slOrder ? (
                       <>
-                        <span className="text-ask">SL {fmtTickPx(Number(slOrder.trigger_px), szd)}</span>
-                        {!laddered && tpOrder && <span className="text-bid"> TP {fmtTickPx(Number(tpOrder.trigger_px), szd)}</span>}
+                        <span className={part ? "text-amber" : "text-ask"}>{sl} {pxAlone(fmtTickPx(Number(slOrder.trigger_px), szd))}</span>
+                        {partNote}
+                        {!laddered && tpOrder && <span className="text-bid"> {stopWord().tp} {pxAlone(fmtTickPx(Number(tpOrder.trigger_px), szd))}</span>}
                       </>
                     ) : stop ? (
-                      <span className="text-fg-dim">SL arming...</span>
+                      <span className="text-fg-dim">{sl} arming…</span>
                     ) : (
-                      <span className="text-fg-faint">no SL</span>
+                      <span className="text-fg-faint">{lean ? "no stop" : "no SL"}</span>
                     )}
                   </span>
                 </>
@@ -850,21 +1219,21 @@ function PositionsList() {
           {!folded && (
           <>
           <div className="mt-0.5 grid gap-x-3 gap-y-0.5" style={{ gridTemplateColumns: "repeat(auto-fill, minmax(10em, 1fr))" }}>
-            <CardStat label="Entry">{fmtPx(p.entry_px)}</CardStat>
+            <CardStat label="Entry">{pxAlone(fmtPx(p.entry_px))}</CardStat>
             <CardStat label="Mark" title={liquidation?.title}>
-              <div>{fmtPx(p.mark_px)}</div>
+              <div>{pxAlone(fmtPx(p.mark_px))}</div>
               {liquidation && <div className="text-read text-fg-faint">{liquidation.text}</div>}
             </CardStat>
             <CardStat label="Notional" title={margin?.title}>
               <div>{fmtUsd(p.notional)}</div>
               {margin && <div className="text-read text-fg-faint">{margin.text}</div>}
             </CardStat>
-            <CardStat label="Unrealized" title="Unrealized P&L. Under it the net realized P&L of the position, fees and funding included.">
+            <CardStat label="Unrealized" title="Unrealized P&L. Under it the realized P&L, fees and funding included.">
               <div className={pnlTone(p.upnl)} data-upnl={compact ? undefined : ""}>
                 {fmtPnlUsd(p.upnl)}
               </div>
-              <div className={cx("text-read", pnlTone(p.realized, true))} title="net realized P&L of this position: fees and funding included" data-realized>
-                realized {p.realized != null ? fmtPnlUsd(p.realized) : "—"}
+              <div className={cx("text-read", pnlTone(realizedOf(p), true))} title={realizedTitle(p)} data-realized>
+                {lean || p.realized_open != null ? REALIZED_WORD : "session"} {realizedText(realizedOf(p))}
               </div>
             </CardStat>
             <CardStat label={ADL_LABEL} title={adl.title}>
@@ -881,57 +1250,151 @@ function PositionsList() {
       );
     }
     return [
-      <tr key={p.coin} className={ROW_HOVER} data-position-row={p.coin}>
-        <td className="td text-fg-strong">
-          <div className="font-semibold">{p.coin}</div>
-          {mode && (
-            <div className="text-read text-fg-faint" title={mode.title}>
-              {mode.text}
+      lean ? (
+        <tr key={p.coin} className={ROW_HOVER} data-position-row={p.coin}>
+          <td className="l !pl-3">
+            <div className="text-value">
+              <span className="font-medium text-fg-strong">{p.coin}</span>{" "}
+              <span className={size > 0 ? "text-bid" : "text-side-sell"} data-position-side={size > 0 ? "long" : "short"}>
+                {size > 0 ? "long" : "short"}
+              </span>
             </div>
-          )}
-        </td>
-        {/* the side in words under the size (the column is as wide as its head, so the table keeps the width it had) */}
-        <td className={cx("td text-right font-semibold", size > 0 ? "text-bid" : "text-ask")} data-position-side={size > 0 ? "long" : "short"}>
-          <div>{share.amount(p.szi)}</div>
-          <div className="font-sans text-read">{size > 0 ? "Long" : "Short"}</div>
-        </td>
-        <td className="td text-right">{fmtPx(p.entry_px)}</td>
-        <td className="td text-right">
-          <div>{fmtPx(p.mark_px)}</div>
-          {liquidation && (
-            <div className="text-read text-fg-faint" title={liquidation.title}>
-              {liquidation.text}
+            <div className="mt-0.5 text-read text-fg-faint">
+              {mode && <span title={mode.title}>{mode.text}</span>}
+              {/* the rank in the queue of auto-deleveraging: said when the exchange has given one, the rest is in its hint */}
+              <span title={adl.title} className={cx(p.adl_rank === 1 && "text-amber")} data-adl={adl.text}>
+                {p.adl_rank != null && `${mode ? ", " : ""}ADL ${adl.text}`}
+              </span>
             </div>
-          )}
-        </td>
-        <td className="td text-right">
-          <div>{fmtUsd(p.notional)}</div>
-          {margin && (
-            <div className="text-read text-fg-faint" title={margin.title}>
-              {margin.text}
+          </td>
+          <td>
+            <div className="text-fg">{share.amount(p.szi.replace(/^-/, ""))}</div>
+            <div className="mt-0.5 text-read text-fg-faint" title="The notional: the size at the mark">
+              {fmtUsd(p.notional)}
             </div>
-          )}
-        </td>
-        <td className="td text-right">
-          <div className={pnlTone(p.upnl)} data-upnl>
-            {fmtPnlUsd(p.upnl)}
-          </div>
-          <div className={cx("text-read", pnlTone(p.realized, true))} title="net realized P&L of this position: fees and funding included" data-realized>
-            {p.realized != null ? fmtPnlUsd(p.realized) : "—"}
-          </div>
-        </td>
-        <td className={cx("td text-right", p.adl_rank === 1 ? "font-semibold text-amber" : p.adl_rank != null ? "text-fg" : "text-fg-faint")} title={adl.title} data-adl>
-          {adl.text}
-        </td>
-        <td className="td" title={slOrder || stop ? EXCHANGE_STOP_TOOLTIP : undefined}>
-          {stopCell}
-        </td>
-        {!stacked && <td className="td">{bar}</td>}
-      </tr>,
+          </td>
+          <td>{fmtPx(p.entry_px)}</td>
+          <td>{fmtPx(p.mark_px)}</td>
+          <td>
+            <div className={pnlTone(p.upnl)} data-upnl>
+              {fmtPnlUsd(p.upnl)}
+            </div>
+            <div className={cx("mt-0.5 text-read", pnlTone(realizedOf(p), true))} title={realizedTitle(p)} data-realized>
+              {REALIZED_WORD} {realizedText(realizedOf(p))}
+            </div>
+          </td>
+          <td title={slOrder || stop ? EXCHANGE_STOP_TOOLTIP : undefined}>
+            {leanStop}
+            {protector && (
+              <div className="mt-0.5 text-read text-fg-faint" data-protector-line>
+                <span title={protectorTitle(protector, protector.mark_px ?? null, (value) => fmtTickPx(value, szd))}>{protector.badge}</span>
+              </div>
+            )}
+          </td>
+          <td>
+            {/* PAPER has no such price of its own: "none" there told a person with all the margin in one position that it was safe. It says the ticket's estimate */}
+            <div title={liquidation?.title ?? (paper ? undefined : "Hyperliquid names no liquidation price for this position")} className={liquidation ? undefined : "text-fg-faint"} data-liquidation>
+              {liquidation ? liquidation.text.replace(/^liq \$?/, "") : paper ? "not known" : "none"}
+            </div>
+            {margin && (
+              <div className="mt-0.5 text-read text-fg-faint" title={margin.title}>
+                {margin.text}
+              </div>
+            )}
+          </td>
+          {!stacked && <td className="!pr-3 [&>[data-pos-bar]]:ml-auto">{bar}</td>}
+        </tr>
+      ) : (
+        <tr key={p.coin} className={ROW_HOVER} data-position-row={p.coin}>
+          <td className="td text-fg-strong">
+            <div className="font-semibold">{p.coin}</div>
+            {mode && (
+              <div className="text-read text-fg-faint" title={mode.title}>
+                {mode.text}
+              </div>
+            )}
+          </td>
+          {/* the side in words under the size (the column is as wide as its head, so the table keeps the width it had) */}
+          <td
+            className={cx(
+              "td text-right font-semibold",
+              size > 0 ? "text-bid" : "text-ask",
+            )}
+            data-position-side={size > 0 ? "long" : "short"}
+          >
+            <div>{share.amount(p.szi)}</div>
+            <div className="font-sans text-read">
+              {size > 0 ? "Long" : "Short"}
+            </div>
+          </td>
+          <td className="td text-right">{fmtPx(p.entry_px)}</td>
+          <td className="td text-right">
+            <div>{fmtPx(p.mark_px)}</div>
+            {liquidation && (
+              <div
+                className="text-read text-fg-faint"
+                title={liquidation.title}
+              >
+                {liquidation.text}
+              </div>
+            )}
+          </td>
+          <td className="td text-right">
+            <div>{fmtUsd(p.notional)}</div>
+            {margin && (
+              <div className="text-read text-fg-faint" title={margin.title}>
+                {margin.text}
+              </div>
+            )}
+          </td>
+          <td className="td text-right">
+            <div className={pnlTone(p.upnl)} data-upnl>
+              {fmtPnlUsd(p.upnl)}
+            </div>
+            <div
+              className={cx("text-read", pnlTone(realizedOf(p), true))}
+              title={realizedTitle(p)}
+              data-realized
+            >
+              {realizedText(realizedOf(p))}
+            </div>
+          </td>
+          <td
+            className={cx(
+              "td text-right",
+              p.adl_rank === 1
+                ? "font-semibold text-amber"
+                : p.adl_rank != null
+                  ? "text-fg"
+                  : "text-fg-faint",
+            )}
+            title={adl.title}
+            data-adl
+          >
+            {adl.text}
+          </td>
+          <td
+            className="td"
+            title={slOrder || stop ? EXCHANGE_STOP_TOOLTIP : undefined}
+          >
+            {stopCell}
+          </td>
+          {!stacked && <td className="td">{bar}</td>}
+        </tr>
+      ),
       stacked ? (
         // the actions of the row on a line of their own, under its numbers (the numbers' row keeps its border, this one has none)
-        <tr key={`${p.coin}-bar`} className={ROW_HOVER} data-position-bar={p.coin}>
-          <td className="px-2 pb-1.5 pt-0" colSpan={columns}>
+        <tr
+          key={`${p.coin}-bar`}
+          className={ROW_HOVER}
+          data-position-bar={p.coin}
+        >
+          <td
+            className={cx(
+              lean ? "l !border-t-0 !pb-1.5 !pl-3 !pt-0" : "px-2 pb-1.5 pt-0",
+            )}
+            colSpan={columns}
+          >
             {bar}
           </td>
         </tr>
@@ -940,7 +1403,55 @@ function PositionsList() {
     ];
   });
 
-  if (cards) return <div ref={roomRef} data-positions-cards data-positions-compact={compact ? "" : undefined}>{rows}</div>;
+  if (cards)
+    return (
+      <div
+        ref={roomRef}
+        className={cx(lean && "shrink-0")}
+        data-positions-cards
+        data-positions-compact={compact ? "" : undefined}
+      >
+        {rows}
+      </div>
+    );
+  if (lean) {
+    // the Night table: the columns of the mockup, a head of 28 px and rows of 44 (two lines of text), on the shared table (index.css, .bv-table); the ADL rank is under the market's name, the 50% close and Breakeven in More
+    return (
+      <table
+        ref={roomRef}
+        className={cx(
+          "bv-table shrink-0 !min-w-0 [&_td]:!py-[3px]",
+          dense && "[&_td]:!px-1 [&_th]:!px-1",
+        )}
+        data-positions-table
+        data-dense={dense ? "" : undefined}
+        data-stacked={stacked ? "" : undefined}
+      >
+        <thead>
+          <tr>
+            <th className="l !py-[5px] !pl-3">Market</th>
+            <th className="!py-[5px]">Size</th>
+            <th className="!py-[5px]">{priceHead("Entry")}</th>
+            <th className="!py-[5px]">{priceHead("Mark")}</th>
+            <th className="!py-[5px]" title="Unrealized P&L. Under it the realized P&L, fees and funding included.">
+              P&amp;L
+            </th>
+            <th className="!py-[5px]">{priceHead("Stop")}</th>
+            <th className="!py-[5px]">{priceHead("Liquidation")}</th>
+            {!stacked && (
+              <th
+                className="!py-[5px] !pr-3"
+                title="Close the position, set or move its stop, protect it. More: the other shares, Breakeven, Chase Exit, Reverse."
+              >
+                <span className="sr-only">Actions</span>
+              </th>
+            )}
+          </tr>
+        </thead>
+        <tbody>{rows}</tbody>
+      </table>
+    );
+  }
   return (
     <table ref={roomRef} className="w-full" data-positions-table data-dense={dense ? "" : undefined} data-stacked={stacked ? "" : undefined}>
       <thead>
@@ -950,7 +1461,7 @@ function PositionsList() {
               {h}
             </th>
           ))}
-          <th className="th text-right" title="Unrealized P&L. Under it the net realized P&L of the position, fees and funding included.">
+          <th className="th text-right" title="Unrealized P&L. Under it the realized P&L, fees and funding included.">
             P&amp;L
           </th>
           <th className="th text-right" title={ADL_NOTE} data-adl-header>
@@ -1025,8 +1536,8 @@ function MarkoutCell(props: { fill?: boolean; bps?: number; usd?: number; horizo
   if (!props.fill) return <td className="td text-right" />;
   if (props.bps == null) {
     return (
-      <td className="td text-right text-fg-faint" title={`measuring the ${props.horizon} markout...`}>
-        ...
+      <td className="td text-right text-fg-faint" title={`measuring the ${props.horizon} markout…`}>
+        …
       </td>
     );
   }
@@ -1043,11 +1554,28 @@ function MarkoutCell(props: { fill?: boolean; bps?: number; usd?: number; horizo
   );
 }
 
+const SLIP_HINT =
+  "Slippage of the fill: its price against the mid when its order was sent, in bps. Red: worse than that mid (a taker pays about half the spread). Green: better (a resting order earns it). Empty when the desk did not see the order sent.";
+
+/** What a fill cost against the mid at the send: red when it paid, green when it was paid. */
+function SlipCell(props: { fill?: boolean; bps?: number; usd?: number }) {
+  if (!props.fill || props.bps == null) return <td className="td text-right" data-log-slip />;
+  const cell = rounded(props.bps, 1);
+  const usd = props.usd != null ? ` · ${fmtSignedUsd(props.usd, Math.abs(props.usd) < 1 ? 4 : 2).replace("-", "−")}` : "";
+  return (
+    <td className={cx("td text-right", props.bps > 0.05 ? "text-ask" : props.bps < -0.05 ? "text-bid" : "text-fg-dim")} title={`slippage ${fmtSignedBps(props.bps)}${usd} against the mid at the send`} data-log-slip={props.bps}>
+      {cell === 0 ? "0.0" : `${cell > 0 ? "+" : "−"}${Math.abs(cell).toFixed(1)}`}
+    </td>
+  );
+}
+
 // memoized on content: a core older than v1.2.0 sends the log as fresh objects four times a second, but a line that is already on screen
 // never changes. `open`: the line was clicked and shows its DETAIL and RESULT whole.
 const LogRow = memo(
-  function LogRow(props: { entry: ExecLog; rowKey: string; open: boolean; twoLines: boolean; compact: boolean; onToggle: (key: string) => void }) {
+  function LogRow(props: { entry: ExecLog; rowKey: string; open: boolean; twoLines: boolean; compact: boolean; slip: boolean; /** the tight table: the time to the second, no Ack */ tight?: boolean; /** the new desk: the line in words (v1.3.1); `owner` is then whose line it is, a worked order's fill by its task */ lean?: boolean; owner?: string; onToggle: (key: string) => void; onReceipt: (est: number) => void }) {
     const { entry, open } = props;
+    // a memoized line: its time follows the clock chosen in Setup
+    useDeskZone();
     // a spot pair by its name (HYPE/USDC), its coin (@107) in the tooltip
     const name = useStore((s) => (entry.coin ? s.marketByCoin.get(entry.coin)?.name : undefined));
     // the text of DETAIL and RESULT is cut to the room with its whole text in the tooltip; a click on the line wraps it instead. In a wide table a text
@@ -1057,6 +1585,10 @@ const LogRow = memo(
     // a stop or a take-profit of the desk says its limit price and "reduce-only" at the END of the line: in a narrow table that is what a single line cuts,
     // so its ORDER / EVENT wraps whole there, as many lines as it needs (every other row stays one line)
     const detailWrap = !open && !props.twoLines && entry.kind === "trigger" ? "whitespace-normal break-words" : wrap;
+    // the new desk (v1.3.1): the line is a sentence, as in the Journal ("Bought 0.01662 at 60,157 · $999.81 · By hand"); what the exchange was sent
+    // (ioc, Gtc, the oid), whose line it is in the log's own words and the ack are the tooltip's, and under the line once it is opened
+    const said = props.lean ? happened({ kind: entry.kind, detail: share.text(entry.detail), paper: entry.paper }) : null;
+    const raw = props.lean ? logHint({ ...entry, detail: share.text(entry.detail), result: share.text(entry.result) }) : "";
     return (
       <tr
         data-log-row={entry.seq ?? ""}
@@ -1069,26 +1601,75 @@ const LogRow = memo(
           props.onToggle(props.rowKey);
         }}
       >
-        <td className="td text-fg-faint">{fmtTime(entry.t_ms)}</td>
-        <td className={cx("td", entry.owner.startsWith("ext") ? "text-accent" : "text-fg-dim")} title={entry.owner.startsWith("ext:") ? `started by a local extension, source "${entry.owner.slice(4)}"` : entry.owner}>
-          {entry.owner}
+        <td className="td text-fg-faint" title={props.tight ? fmtTime(entry.t_ms) : undefined}>
+          {props.tight ? fmtClock(entry.t_ms) : fmtTime(entry.t_ms)}
         </td>
-        <td className={cx("td font-semibold uppercase", kindTone(entry))} title={entry.kind}>
-          {entry.kind}
-        </td>
+        {!said && (
+          <>
+            <td className={cx("td", entry.owner.startsWith("ext") ? "text-accent" : "text-fg-dim")} title={entry.owner.startsWith("ext:") ? `started by a local extension, source "${entry.owner.slice(4)}"` : entry.owner}>
+              {entry.owner}
+            </td>
+            <td className={cx("td font-semibold uppercase", kindTone(entry))} title={entry.kind}>
+              {entry.kind}
+            </td>
+          </>
+        )}
         <td className="td font-semibold text-fg-strong" title={entry.coin || undefined}>
           {name || entry.coin}
         </td>
-        <td className="td" title={share.text(entry.detail)} data-log-detail>
+        <td className="td" title={said ? raw : share.text(entry.detail)} data-log-detail>
           {/* the tooltip is on the cut box as well as on its cell: a hover on the text reads the box's own */}
-          <div className={detailWrap} title={share.text(entry.detail)} data-log-text>
-            {entry.kind === "fill" ? sideWord(share.text(entry.detail)) : share.text(entry.detail)}
-          </div>
+          {said ? (
+            // a sentence is never cut: it is whole on one line or takes the lines it needs (M.2: a price of 1,234,567 in a panel of 545 px)
+            <div className="whitespace-normal break-words" title={raw} data-log-text data-log-said={entry.kind}>
+              {said.did && <span className={kindTone(entry)}>{said.did} </span>}
+              {said.side && (
+                <span className={said.side === "buy" ? "text-bid" : "text-ask"} data-log-side={said.side}>
+                  {said.sideWord}{" "}
+                </span>
+              )}
+              {said.rest}
+              <span className={entry.owner.startsWith("ext") ? "text-accent" : "text-fg-faint"} data-log-source>
+                {" · "}
+                {sourceName(props.owner ?? entry.owner)}
+              </span>
+            </div>
+          ) : (
+            <div className={detailWrap} title={share.text(entry.detail)} data-log-text>
+              {entry.kind === "fill" ? sideWord(share.text(entry.detail)) : share.text(entry.detail)}
+            </div>
+          )}
+          {open && said && (
+            <div className="mt-0.5 whitespace-normal break-words text-fg-faint" data-log-raw>
+              {raw.replace(/\n/g, " · ")}
+            </div>
+          )}
           {open && entry.kind === "xray" && <TopTraderLink text={entry.detail} />}
+          {open && entry.est != null && (
+            <button
+              type="button"
+              className="btn btn-sm mt-1 px-2 text-read"
+              data-log-receipt={entry.est}
+              title="The estimate this order was sent with next to what its fills cost"
+              onClick={(event) => {
+                event.stopPropagation();
+                props.onReceipt(entry.est!);
+              }}
+            >
+              Receipt
+            </button>
+          )}
         </td>
-        <td className={cx("td", resultTone(entry))} title={share.text(entry.ok ? entry.result : explain(entry.result))} data-log-result>
-          <div className={wrap} title={share.text(entry.ok ? entry.result : explain(entry.result))} data-log-text>
-            {share.text(entry.result)}
+        {/* the cell's own box says its whole text, the fee with it: a narrow table cuts "taker · fee $0.18", and the tooltip said "taker" alone */}
+        <td className={cx("td", resultTone(entry))} title={`${share.text(entry.ok ? entry.result : explain(entry.result))}${entry.fill && entry.fee_usd != null ? ` · fee ${fillFeeText(entry.fee_usd)}` : ""}`} data-log-result>
+          <div className={wrap} title={`${share.text(entry.ok ? entry.result : explain(entry.result))}${entry.fill && entry.fee_usd != null ? ` · fee ${fillFeeText(entry.fee_usd)}` : ""}`} data-log-text>
+            {open ? share.text(entry.result) : said && entry.ok ? resultWords(shortAnswer(share.text(entry.result))) : shortAnswer(share.text(entry.result))}
+            {/* what the fill paid and to whom (a newcomer, 23.12: "how much did I pay, and to whom" had no answer on the screen) */}
+            {entry.fill && entry.fee_usd != null && (
+              <span className="text-fg-dim" title={fillFeeTitle(entry)} data-log-fee>
+                {" · "}fee {fillFeeText(entry.fee_usd)}
+              </span>
+            )}
           </div>
         </td>
         {!props.compact && (
@@ -1099,9 +1680,12 @@ const LogRow = memo(
             <td className="td text-right">{fmtMicros(entry.sign_us)}</td>
           </>
         )}
-        <td className="td text-right" title={entry.ack_ms != null ? fmtMs(entry.ack_ms) : undefined}>
-          {entry.ack_ms != null ? fmtMs(entry.ack_ms) : entry.paper && ["place", "ioc", "modify", "cancel", "batch", "cancels", "trigger"].includes(entry.kind) ? <span className="text-fg-faint">paper</span> : "—"}
+        {props.slip && <SlipCell fill={entry.fill} bps={entry.slip_bps} usd={entry.slip_usd} />}
+{!props.tight && !said && (
+          <td className="td text-right" title={entry.ack_ms != null ? fmtMs(entry.ack_ms) : undefined}>
+          {entry.ack_ms != null ? fmtMs(entry.ack_ms) : entry.paper && LOG_SENT_KINDS.includes(entry.kind) ? <span className="text-fg-faint">paper</span> : null}
         </td>
+        )}
       </tr>
     );
   },
@@ -1111,6 +1695,11 @@ const LogRow = memo(
     a.twoLines === b.twoLines &&
     a.compact === b.compact &&
     a.onToggle === b.onToggle &&
+    a.onReceipt === b.onReceipt &&
+    a.slip === b.slip &&
+    a.tight === b.tight &&
+    a.lean === b.lean &&
+    a.owner === b.owner &&
     (a.entry === b.entry ||
       (a.entry.seq === b.entry.seq &&
         a.entry.t_ms === b.entry.t_ms &&
@@ -1124,7 +1713,10 @@ const LogRow = memo(
         a.entry.m5_bps === b.entry.m5_bps &&
         a.entry.m5_usd === b.entry.m5_usd &&
         a.entry.m30_bps === b.entry.m30_bps &&
-        a.entry.m30_usd === b.entry.m30_usd)),
+        a.entry.m30_usd === b.entry.m30_usd &&
+        a.entry.slip_bps === b.entry.slip_bps &&
+        a.entry.fee_usd === b.entry.fee_usd &&
+        a.entry.est === b.entry.est)),
 );
 
 /** Keys that stay with a line as new lines arrive (an index would shift every line by one). A row with a number of its own is keyed by it. */
@@ -1139,6 +1731,12 @@ function logKeys(log: ExecLog[]): string[] {
   });
 }
 
+/** The fills that have a slippage figure, in order of it: the costliest first (`worst`) or the cheapest first. The rest of the log is left out. */
+export function sortBySlip(log: ExecLog[], order: "worst" | "best"): ExecLog[] {
+  const sign = order === "worst" ? -1 : 1;
+  return log.filter((entry) => entry.fill && entry.slip_bps != null).sort((a, b) => sign * (a.slip_bps! - b.slip_bps!) || b.t_ms - a.t_ms);
+}
+
 /** Rows drawn at first, and added each time the end of the list is scrolled into view: a thousand lines are not drawn at once. */
 const LOG_CHUNK = 120;
 
@@ -1151,24 +1749,62 @@ export const LOG_TWO_LINES_FROM_PX = 1240;
 
 /**
  * The widths of the log's columns in px: Time, Engine, Action, Market, (DETAIL, RESULT: what is left), +5s, +30s, ws_recv, sign, ack. The EXCHANGE
- * header, the longest word of the row, does not break; 100 px fit an extension's source tag, ext:tv-strategy. ACTION holds a kind in capitals in the mono
- * face (6.6 px a letter at 11 px, 16 px of padding): 78 px read the longest kinds whole ("emergency", "simulated", nine letters); 66 cut "proposal" to "PROPOS...".
+ * header, the longest word of the row, does not break; 100 px fit an extension's source tag, ext:tv-strategy. ACTION reads its longest kind whole
+ * ("emergency" is 65 px at 12 px, with 16 px of padding).
  */
-const LOG_FIXED = [102, 100, 78, 84, 56, 56, 70, 60, 78];
-/** The Time column is as wide as "12:34:56.789" is in the numbers font (12 characters and the cell's padding), not a number of pixels: 94 px held it in Cascadia Mono and cut its milliseconds in JetBrains Mono. LOG_FIXED[0] is the room the arithmetic below keeps for it. */
-const LOG_TIME_WIDTH = "calc(12ch + 17px)";
+const LOG_FIXED = [97, 100, 82, 84, 56, 56, 70, 60, 54, 78];
+/** The Time column is as wide as "12:34:56.789" is in the desk's numbers (nine digits of 1ch and three narrow marks: 80 px at 12 px, and the cell's padding), in ch so it grows with the text size. LOG_FIXED[0] is that width at 12 px. */
+const LOG_TIME_WIDTH = "calc(10.6ch + 16px)";
 const LOG_FIXED_TOTAL = LOG_FIXED.reduce((sum, w) => sum + w, 0);
 /**
  * A table narrower than LOG_TWO_LINES_FROM_PX has no room for the four timing columns (the +5 s and +30 s markouts, Decide and Sign) and still
  * leaves ORDER / EVENT and RESULT a width a person can read (in a panel of the Clean workspace, 669 px, they were 60 and 90 px and the table
  * scrolled sideways). It keeps Time, Engine, Action, Market, the two texts and Ack; the wide table, a maximised panel and the pop-out have them all.
- * Its Engine and Ack columns are narrower than the wide table's, because ACTION is 78 px (so "PROPOSAL" and "EMERGENCY" read whole) and RESULT must keep 90 px beside
- * DETAIL's 110 in a Clean panel of 626 px (1280x720): ENGINE 92 px reads every engine's own name ("ladder#12", "iceberg#123", "earlier#123", 89 px at 11 characters; a
- * rule's or an extension's longer tag is cut, as it was at 100, with the whole tag in its tooltip), and ACK 70 px reads "12345 ms" (69 px; the ack is measured in ms and
- * a long one has its tooltip too).
+ * In a Clean panel of 626 px (1280x720) DETAIL has its 110 px and RESULT its 90: ENGINE 94 px reads every engine's own name ("engine#1234" is 77 px and the
+ * padding; a rule's or an extension's longer tag is cut, with the whole tag in its tooltip), ACTION 82 px reads "emergency", ACK 76 px reads "12345 ms", and
+ * Market gives the room: 77 px read "xyz:TSLA", a longer name has its tooltip.
  */
-const LOG_FIXED_COMPACT = [102, 92, 78, 84, 70];
+const LOG_FIXED_COMPACT = [97, 94, 82, 77, 54, 76];
 const LOG_FIXED_COMPACT_TOTAL = LOG_FIXED_COMPACT.reduce((sum, w) => sum + w, 0);
+/** Slip's place in LOG_FIXED_COMPACT. A table with under 200 px left for the two texts beside it (a Clean panel of 626 or 669 px) leaves Slip out: DETAIL keeps its 110 px and RESULT its 90. */
+const LOG_SLIP_AT = 4;
+const LOG_SLIP_FROM_PX = LOG_FIXED_COMPACT_TOTAL + 200;
+const LOG_FIXED_NARROW = LOG_FIXED_COMPACT.filter((_, i) => i !== LOG_SLIP_AT);
+/**
+ * v1.3.1, the new desk. A fill's RESULT says its fee ("taker · fee $0.22", 95 px of text and the cell's padding): it reads whole from this width on.
+ * The new desk therefore shows Slip from a wider table than the classic one does (RESULT keeps this beside DETAIL's 110 px), and a table too narrow
+ * even without Slip is the tight one below.
+ */
+const LOG_FEE_RESULT_PX = 122;
+const LOG_LEAN_SLIP_FROM_PX = LOG_FIXED_COMPACT_TOTAL + 110 + LOG_FEE_RESULT_PX;
+/**
+ * The tight table of the new desk: the panel of a window about 850 px wide is 545 px, and the narrow table left RESULT 10 px of it (the answer and
+ * the fee were not on the screen at all). It keeps Time to the second (its milliseconds in the tooltip), Engine at 64 px ("manual", "bot#12"; a
+ * longer name is cut with its whole text in the tooltip), Action, Market and the two texts; Ack is left out, as Slip and the markouts already are.
+ */
+const LOG_FIXED_TIGHT = [74, 64, 78, 84];
+const LOG_TIME_WIDTH_TIGHT = "calc(8ch + 17px)";
+const LOG_FIXED_TIGHT_TOTAL = LOG_FIXED_TIGHT.reduce((sum, w) => sum + w, 0);
+export const LOG_TIGHT_BELOW_PX = LOG_FIXED_COMPACT_TOTAL - LOG_FIXED_COMPACT[LOG_SLIP_AT] + 110 + LOG_FEE_RESULT_PX;
+/**
+ * v1.3.1 (K.9), the new desk: a line is a sentence, so its table has no Engine, Action and Ack columns. Time, Market, (WHAT HAPPENED, RESULT: what is
+ * left), then +5s, +30s, Decide, Sign in a wide table and Slip where it is shown. The tiers are the ones above (tight, compact, wide): the room of
+ * the three columns goes to the two texts, which take a second line before they are cut.
+ */
+export function leanLogColumns(tight: boolean, compact: boolean, slip: boolean): number[] {
+  if (tight) return [LOG_FIXED_TIGHT[0], LOG_FIXED_TIGHT[3]];
+  const lead = [LOG_FIXED[0], LOG_FIXED[3]];
+  if (compact) return slip ? [...lead, LOG_FIXED_COMPACT[LOG_SLIP_AT]] : lead;
+  return [...lead, ...LOG_FIXED.slice(4, 9)];
+}
+const LOG_SAID_TIP =
+  "What was done, in words: the side, the size, the price and who did it. A line's hint has it as the log wrote it: the kind of request (ioc, Gtc), the order's number at the exchange (oid) and the time the exchange took to acknowledge it (ack). A click on a line shows the same under it.";
+
+/** DETAIL's width in the tight table: half of what is left, RESULT never under what a fill's fee needs, DETAIL never under 96 px. */
+export function logTightDetailWidth(tableWidth: number): number {
+  const free = Math.max(0, tableWidth - LOG_FIXED_TIGHT_TOTAL);
+  return Math.round(Math.max(96, Math.min(free * 0.5, free - LOG_FEE_RESULT_PX)));
+}
 
 /**
  * DETAIL's width: a little over a third of what the other columns leave, so RESULT, the words the desk answers with, gets the larger part.
@@ -1176,8 +1812,9 @@ const LOG_FIXED_COMPACT_TOTAL = LOG_FIXED_COMPACT.reduce((sum, w) => sum + w, 0)
  * sentence of the desk takes its second line: LOG_TWO_LINES_FROM_PX); at 1280 px (about 930) RESULT is 170 px and a long text is cut, with its
  * whole text in the tooltip and a click on the line. RESULT never gets less than 90 px of what is left.
  */
-export function logDetailWidth(tableWidth: number, longestResult = Infinity, compact = false): number {
-  const free = Math.max(0, tableWidth - (compact ? LOG_FIXED_COMPACT_TOTAL : LOG_FIXED_TOTAL));
+export function logDetailWidth(tableWidth: number, longestResult = Infinity, compact = false, slip = tableWidth >= LOG_SLIP_FROM_PX): number {
+  const fixed = !compact ? LOG_FIXED_TOTAL : !slip ? LOG_FIXED_COMPACT_TOTAL - LOG_FIXED_COMPACT[LOG_SLIP_AT] : LOG_FIXED_COMPACT_TOTAL;
+  const free = Math.max(0, tableWidth - fixed);
   // the compact table has no room to spare: the two texts share it about evenly (ORDER / EVENT carries a stop's limit price and reduce-only)
   if (compact) return Math.round(Math.max(110, Math.min(free * 0.5, free - 90)));
   // v1.2.1: while every answer on show is a short word ("filled", "taker", "resting") DETAIL takes the larger part instead, so the order's
@@ -1222,14 +1859,20 @@ function LogViewBar(props: { view: LogView; hidden: number }) {
   );
 }
 
-export function ExecutionLog() {
+export function ExecutionLog(props: { /** the strip of the new desk: a fill's fee reads whole at every width (the tight table) */ lean?: boolean } = {}) {
+  useDeskZone();
   // up to 1000 rows by their numbers (src/execLogStore.ts); the last push of a core that numbers none
   const everything = useExecLog();
   // the view: orders and fills (a fresh folder's), or everything (src/logView.ts); a failed or refused line and an emergency line are never left out
   const view = useLogView();
   const { shown: log, hidden } = useMemo(() => splitLog(everything, view), [everything, view]);
+  // whose line it is: a fill of an order KERF works is its task's ("engine#1" is "chase#1"), as in the Journal
+  const ownerOf = useMemo(() => taskOwners(everything), [everything]);
   const [shown, setShown] = useState(LOG_CHUNK);
   const [open, setOpen] = useState<ReadonlySet<string>>(() => new Set());
+  // the fills by their slippage (the worst first, then the best first), or the log in its own order
+  const [bySlip, setBySlip] = useState<"worst" | "best" | null>(null);
+  const [receipt, setReceipt] = useState<number | null>(null);
   const more = useRef<HTMLDivElement>(null);
   const [tableRef, tableWidth] = useWidth<HTMLTableElement>(900);
   // the tab is on screen: the page reads the whole log once
@@ -1247,6 +1890,7 @@ export function ExecutionLog() {
   useEffect(() => {
     const end = more.current;
     if (!end || shown >= log.length) return;
+    // (a log in order of slippage is shorter than `log`: the end of it is then never drawn, and nothing is observed)
     const observer = new IntersectionObserver((entries) => entries.some((entry) => entry.isIntersecting) && setShown((n) => n + LOG_CHUNK), { rootMargin: "240px" });
     observer.observe(end);
     return () => observer.disconnect();
@@ -1262,38 +1906,53 @@ export function ExecutionLog() {
       </>
     );
   }
-  const drawn = log.length > shown ? log.slice(0, shown) : log;
+  // an order by a column that is not drawn could not be seen or undone
+  const lean = props.lean === true;
+  const tight = lean && tableWidth < LOG_TIGHT_BELOW_PX;
+  const slip = tableWidth >= (lean ? LOG_LEAN_SLIP_FROM_PX : LOG_SLIP_FROM_PX);
+  const ordered = bySlip && slip ? sortBySlip(log, bySlip) : log;
+  const drawn = ordered.length > shown ? ordered.slice(0, shown) : ordered;
   const compact = tableWidth < LOG_TWO_LINES_FROM_PX;
+  // the new desk's table has no Engine, Action and Ack columns: they are in the sentence and in its tooltip
+  const fixed = lean ? leanLogColumns(tight, compact, slip) : tight ? LOG_FIXED_TIGHT : !compact ? LOG_FIXED : slip ? LOG_FIXED_COMPACT : LOG_FIXED_NARROW;
+  const lead = lean ? 2 : 4;
   const keys = logKeys(drawn);
   // of the whole log, not of the lines drawn: the columns do not move as older lines are scrolled in
   const longestResult = everything.reduce((most, entry) => Math.max(most, entry.result.length), 0);
   return (
     <>
       <LogViewBar view={view} hidden={hidden} />
-      <table ref={tableRef} className="tbl-fixed" data-exec-log={log.length}>
+      <table ref={tableRef} className="tbl-fixed" data-exec-log={log.length} data-log-tight={tight || undefined}>
         {/* DETAIL and RESULT share what is left: RESULT, the words the desk answers with, gets the larger part (see logDetailWidth), so the
             longest answers read whole in one line at 1920 px, where a text that needs it takes a second line; a narrow window cuts a long text at
             one line, with the whole text in the tooltip */}
         <colgroup>
-          {(compact ? LOG_FIXED_COMPACT : LOG_FIXED).slice(0, 4).map((w, i) => (i === 0 ? <col key={i} className="font-mono text-read" style={{ width: LOG_TIME_WIDTH }} /> : <col key={i} style={{ width: w }} />))}
-          <col style={{ width: logDetailWidth(tableWidth, longestResult, compact) }} />
+          {fixed.slice(0, lead).map((w, i) => (i === 0 ? <col key={i} className="font-mono text-read" style={{ width: tight ? LOG_TIME_WIDTH_TIGHT : LOG_TIME_WIDTH }} /> : <col key={i} style={{ width: w }} />))}
+          <col style={{ width: lean ? logLeanDetailWidth(tableWidth, fixed) : tight ? logTightDetailWidth(tableWidth) : logDetailWidth(tableWidth, longestResult, compact, slip) }} />
           <col />
-          {(compact ? LOG_FIXED_COMPACT.slice(4) : LOG_FIXED.slice(4)).map((w, i) => (
+          {fixed.slice(lead).map((w, i) => (
             <col key={i} style={{ width: w }} />
           ))}
         </colgroup>
         <thead>
           <tr>
-            <th className="th">Time</th>
-            <th className="th" title={LOG_ENGINE_TIP}>
-              Engine
+            <th className="th" title={deskTimeTip()} data-log-time-head>
+              {/* the tight table's column holds a time to the second: its head is the zone alone */}
+              {tight ? deskZoneName() : deskTimeHead()}
             </th>
-            <th className="th" title={LOG_ACTION_TIP}>
-              Action
-            </th>
+            {!lean && (
+              <>
+                <th className="th" title={LOG_ENGINE_TIP}>
+                  Engine
+                </th>
+                <th className="th" title={LOG_ACTION_TIP}>
+                  Action
+                </th>
+              </>
+            )}
             <th className="th">Market</th>
-            <th className="th" title={LOG_DETAIL_TIP}>
-              Order / event
+            <th className="th" title={lean ? LOG_SAID_TIP : LOG_DETAIL_TIP} data-log-detail-head>
+              {lean ? "What happened" : "Order / event"}
             </th>
             <th className="th" title="What the exchange or the desk answered. A click on a line shows the whole text.">
               Result
@@ -1314,18 +1973,26 @@ export function ExecutionLog() {
                 </th>
               </>
             )}
-            <th className="th text-right" title={compact ? "Request sent to the exchange acknowledged. This narrow table leaves out the +5 s and +30 s markouts and the Decide and Sign times: a wider panel shows them." : "Request sent to the exchange acknowledged."}>
+            {slip && <th className="th text-right" title={`${SLIP_HINT} A click puts the fills in order of it: the worst first, then the best first, then the log as it was.`} aria-sort={bySlip === "worst" ? "descending" : bySlip === "best" ? "ascending" : undefined}>
+              <button type="button" className={cx("-my-1.5 inline-flex min-h-[24px] items-center uppercase hover:text-fg-strong", bySlip && "text-fg-strong")} data-log-sort-slip={bySlip ?? ""} onClick={() => setBySlip(bySlip === null ? "worst" : bySlip === "worst" ? "best" : null)}>
+                Slip{bySlip === "worst" ? " ↓" : bySlip === "best" ? " ↑" : ""}
+              </button>
+            </th>}
+{!tight && !lean && (
+              <th className="th text-right" title={compact ? `Request sent to the exchange acknowledged. This narrow table leaves out the +5 s and +30 s markouts${slip ? "" : ", the slippage"} and the Decide and Sign times: a wider panel shows them.` : "Request sent to the exchange acknowledged."}>
               Ack
             </th>
+            )}
           </tr>
         </thead>
         <tbody>
           {drawn.map((entry, index) => (
-            <LogRow key={keys[index]} rowKey={keys[index]} entry={entry} open={open.has(keys[index])} twoLines={tableWidth >= LOG_TWO_LINES_FROM_PX} compact={compact} onToggle={toggle} />
+            <LogRow key={keys[index]} rowKey={keys[index]} entry={entry} open={open.has(keys[index])} twoLines={lean || tableWidth >= LOG_TWO_LINES_FROM_PX} compact={compact} slip={slip} tight={tight} lean={lean} owner={lean ? ownerOf(entry) : undefined} onToggle={toggle} onReceipt={setReceipt} />
           ))}
         </tbody>
       </table>
-      {log.length > drawn.length && (
+      {receipt != null && <ReceiptDialog est={receipt} onClose={() => setReceipt(null)} />}
+      {ordered.length > drawn.length && (
         <div ref={more} data-log-more className="px-2 py-1.5 text-center text-read text-fg-faint">
           {drawn.length} of {log.length} lines. Scroll for older ones.
         </div>
@@ -1339,7 +2006,8 @@ export function ExecutionLog() {
  * every tab beside them; where it does not they are a line of their own. Measured against the tabs as they are, not against a window width: a
  * twelfth tab (PROPOSALS) moved the width from which they fit, and a strip that changes with the tab is what this rule exists to prevent.
  */
-const BULK_BAR_PX = 340;
+// v1.3.1: 413 px with "Close 25% of all" and "Close 50% of all" (it was 337 with "Trim 25%" and "Trim 50%"), the same on both desks
+const BULK_BAR_PX = 416;
 
 /** The panels of the bottom panel that open alone in a window of their own. */
 const POPPABLE: Partial<Record<BottomTab, PopRequest["panel"]>> = { log: "log", orders: "orders", positions: "positions", alerts: "alerts" };
@@ -1432,7 +2100,10 @@ function MoreTabs(props: { hidden: MoreRow[]; onPick: (id: BottomTab) => void; b
  * it offers just those tabs (a tab the page chose that is not among them shows the first one) and with
  * `fill` it takes the room it is given instead of its own height.
  */
-export function BottomPanel(props: { only?: readonly BottomTab[]; fill?: boolean }) {
+/** The names of the strip's tabs on the new desk. */
+const LEAN_LABELS: Partial<Record<BottomTab, string>> = { positions: "Positions", orders: "Orders", log: "Execution" };
+
+export function BottomPanel(props: { only?: readonly BottomTab[]; fill?: boolean; /** v1.3, the strip of the new desk: the tabs in the order of `only` under short names, the bulk buttons only while there is a position, no pop-out */ lean?: boolean }) {
   const labs = useLabs();
   // News is a Labs tab and SCRIPTS is the L2 Replay Lab alone while the switch is off (src/labs.ts): a tab the page chose that is hidden shows the log
   const chosen0 = effectiveBottomTab(useBottomTab(), labs);
@@ -1448,8 +2119,14 @@ export function BottomPanel(props: { only?: readonly BottomTab[]; fill?: boolean
   const tall = tallPref || tab === "scripts" || tab === "rules";
   // a panel of the workspace has its own pop-out and its own height
   const poppable = props.fill ? undefined : POPPABLE[tab];
+  const lean = props.lean === true;
+  // v1.3: the strip of the new desk is open from the first frame; only the person folds it to its row of tabs (src/stripFold.ts)
+  const folded = useStripFolded() && lean;
+  const canFold = stripCanFold.use() && lean && props.fill === true;
   const orders = useStore((s) => s.state?.orders.length) ?? 0;
   const positions = useStore((s) => s.state?.positions.filter((p) => Number(p.szi) !== 0).length) ?? 0;
+  // no 0 on the tabs of an account that is not read yet
+  const unread = useStore(holdingsUnread);
   // the rows the table shows, not the orders sent this session
   const logRows = useExecLogCount();
   const waitingAlerts = useStore((s) => countWaiting(s.state?.price_alerts));
@@ -1463,8 +2140,8 @@ export function BottomPanel(props: { only?: readonly BottomTab[]; fill?: boolean
   // the tabs in their order, each with the count it carries (null: none)
   const allTabs: { id: BottomTab; label: string; count: number | null; hint: string }[] = [
     { id: "log", label: "Execution log", count: logRows, hint: "Every order action and fill of this session, with its timing." },
-    { id: "orders", label: "Open orders", count: orders, hint: "The orders resting now, and where each one lives: on the exchange or in KERF." },
-    { id: "positions", label: "Positions", count: positions, hint: "Open positions with their stops, protection and risk, and the bulk close buttons." },
+    { id: "orders", label: "Open orders", count: unread && orders === 0 ? null : orders, hint: "The orders resting now, and where each one lives: on the exchange or in KERF." },
+    { id: "positions", label: "Positions", count: unread && positions === 0 ? null : positions, hint: "Open positions with their stops, protection and risk, and the bulk close buttons." },
     { id: "proposals", label: PROPOSALS_TAB.label, count: proposalsWaiting, hint: PROPOSALS_TAB.hint },
     { id: "basket", label: "Basket", count: null, hint: "Several markets in one order, sized together." },
     { id: "stress", label: "Stress test", count: null, hint: "What the open positions lose if every mark moves at once." },
@@ -1476,21 +2153,24 @@ export function BottomPanel(props: { only?: readonly BottomTab[]; fill?: boolean
     { id: "news", label: "News", count: news > 0 ? news : null, hint: "Headlines posted to the desk's webhook, with a Buy and a Sell button on each." },
   ];
   const offered = (multi ? allTabs : allTabs.filter((t) => t.id !== "desks")).filter((t) => labs || !isLabsBottomTab(t.id)).filter((t) => t.id !== "proposals" || proposalsOffered);
-  const tabs = only ? offered.filter((t) => only.includes(t.id)) : offered;
+  const tabs = props.lean && only ? only.flatMap((id) => offered.filter((t) => t.id === id)).map((t) => ({ ...t, label: LEAN_LABELS[t.id] ?? t.label })) : only ? offered.filter((t) => only.includes(t.id)) : offered;
   const countsKey = tabs.map((t) => t.count ?? "-").join(",");
   // the strip shows the tabs that fit and the chosen one; the rest are in the More menu (src/bottomTabs.ts)
-  const row = useRef<HTMLDivElement>(null);
+  // the row is a state, not a ref: in a frame of the workspace it is drawn into the frame's head (PanelHeadContent), which is there only on a later
+  // draw. A ref would be empty when the measuring below first runs, and nothing would run it again: the strip stood unmeasured, with the bulk
+  // buttons in the row and the tabs squeezed out of sight (855 px, after Review and back: no count had changed to start it)
+  const [bar, setBar] = useState<HTMLDivElement | null>(null);
   const strip = useRef<HTMLDivElement>(null);
   const more = useRef<HTMLButtonElement>(null);
   const [hiddenIds, setHiddenIds] = useState<string[]>([]);
   // v1.2.1: the Positions bulk buttons stand in the tab row only where the row holds them and every tab. In a narrower
   // row they used to push half the tabs into the More menu the moment Positions was chosen: there they are a line of their own under the
   // strip, so the strip is the same on every tab.
-  const [bulkInRow, setBulkInRow] = useState(true);
+  // Not in the row until the row is measured: the tabs come first, and a row that was never measured cannot squeeze them.
+  const [bulkInRow, setBulkInRow] = useState(false);
   // the widest the controls at the right end have been at this width of the row (Pop out and Taller come and go with the tab)
   const controlsRoom = useRef({ inner: 0, px: 0 });
   useLayoutEffect(() => {
-    const bar = row.current;
     const list = strip.current;
     const button = more.current;
     if (!bar || !list || !button) return;
@@ -1540,17 +2220,53 @@ export function BottomPanel(props: { only?: readonly BottomTab[]; fill?: boolean
       observer.disconnect();
       themed.disconnect();
     };
-  }, [tab, countsKey, poppable, tall, bulkInRow]);
+  }, [bar, tab, countsKey, poppable, tall, bulkInRow]);
   const hidden: MoreRow[] = tabs.filter((t) => hiddenIds.includes(t.id)).map((t) => ({ id: t.id, label: t.label, count: t.count, hint: t.hint }));
   const tabButton = (t: (typeof tabs)[number]) => (
     // twelve tabs and the Positions bulk buttons share the row: below 1400 px the tabs sit closer together, and the ones that still do not fit are in the More menu
-    <button key={t.id} type="button" role="tab" data-tab={t.id} title={t.hint} aria-selected={tab === t.id} className={cx("tab shrink-0 whitespace-nowrap py-1.5 max-[1400px]:px-1.5 max-[1400px]:tracking-[0.04em] max-[1300px]:px-1", tab === t.id && "tab-on")} onClick={() => setBottomTab(t.id)}>
+    <button
+      key={t.id}
+      type="button"
+      role="tab"
+      data-tab={t.id}
+      title={canFold && tab === t.id ? `${t.hint}${folded ? " Click to open the strip." : " Click again to fold the strip to its tabs (it stays folded until you open it)."}` : t.hint}
+      aria-selected={tab === t.id}
+      data-strip-fold={canFold && tab === t.id ? (folded ? "folded" : "open") : undefined}
+      className={cx(
+        "tab shrink-0 whitespace-nowrap",
+        lean
+          ? "px-2.5 py-0 text-read normal-case tracking-normal"
+          : "py-1.5 max-[1400px]:px-1.5 max-[1400px]:tracking-[0.04em] max-[1300px]:px-1",
+        tab === t.id && !folded && "tab-on",
+      )}
+      onClick={() => {
+        // only the person opens or folds the strip: a click on a tab of the folded strip opens it, a click on its open tab folds it
+        if (canFold) setStripFolded(!folded && tab === t.id);
+        setBottomTab(t.id);
+      }}
+    >
       {t.label}
       {t.count !== null && (
         <>
           {" "}
           {/* a quiet badge of a width of its own, so a count that grows never moves the tabs next to it (the log's holds four digits) */}
-          <span className={cx("num inline-block rounded-[3px] bg-ink-900 px-px text-center text-read font-normal normal-case leading-[14px] tracking-normal", t.id === "log" ? "min-w-[28px]" : "min-w-[16px]", tab === t.id ? "text-fg" : t.count > 0 ? "text-fg-dim" : "text-fg-faint")} data-tab-count>
+          <span
+            className={cx(
+              "num inline-block text-center font-normal normal-case tracking-normal",
+              lean
+                ? "text-read leading-[14px]"
+                : "rounded-[3px] bg-ink-900 px-px text-read leading-[14px]",
+              // in ch, so it grows with the text size. A figure of the desk's numbers is a hair wider than 1ch (two of them are 2ch and 0.4 px
+              // at 12 px), hence 2.1 and 4.2; the classic badge has a pixel of padding on each side, and its width is counted with them
+              lean ? (t.id === "log" ? "min-w-[4.2ch]" : "min-w-[2.1ch]") : t.id === "log" ? "min-w-[calc(4.2ch+2px)]" : "min-w-[calc(2.1ch+2px)]",
+              tab === t.id
+                ? "text-fg"
+                : t.count > 0
+                  ? "text-fg-dim"
+                  : "text-fg-faint",
+            )}
+            data-tab-count
+          >
             {t.count}
           </span>
         </>
@@ -1559,15 +2275,44 @@ export function BottomPanel(props: { only?: readonly BottomTab[]; fill?: boolean
   );
   return (
     // shorter on a short window, so the workspace above keeps room for its rows
-    <section className={cx("panel flex flex-col", props.fill ? "h-full min-h-0" : tall ? "shrink-0 h-[clamp(260px,46vh,440px)]" : "min-h-[150px] shrink grow-0 basis-[clamp(150px,30vh,208px)]")} data-bottom-panel={props.fill ? "panel" : tall ? "tall" : "standard"} data-toast-keepout>
-      <div ref={row} className="flex shrink-0 items-stretch rounded-t-[5px] border-b border-line bg-ink-800 px-1" role="tablist">
-        <div ref={strip} className="flex min-w-0 items-stretch overflow-hidden" data-bottom-tabs>
+    <section
+      className={cx(
+        "panel flex flex-col",
+        props.fill
+          ? "h-full min-h-0"
+          : tall
+            ? "shrink-0 h-[clamp(260px,46vh,440px)]"
+            : "min-h-[150px] shrink grow-0 basis-[clamp(150px,30vh,208px)]",
+      )}
+      data-bottom-panel={props.fill ? "panel" : tall ? "tall" : "standard"}
+      data-strip-folded={folded ? "" : undefined}
+      data-toast-keepout
+    >
+      <PanelHeadContent row="contents">
+      <div
+        ref={setBar}
+        className={cx(
+          "flex shrink-0 items-stretch border-b border-line",
+          lean
+            ? "h-9 bg-elevated px-1"
+            : "rounded-t-[5px] bg-ink-800 px-1",
+        )}
+        role="tablist"
+      >
+        <div
+          ref={strip}
+          className="flex min-w-0 items-stretch overflow-hidden"
+          data-bottom-tabs
+        >
           {tabs.map(tabButton)}
           <MoreTabs hidden={hidden} onPick={setBottomTab} buttonRef={more} />
         </div>
-        {tab === "positions" && bulkInRow && <BulkBar positions={positions} />}
+        {/* owner 21.12: "+" after the tabs of a group of panels opens the gallery Add a panel for it */}
+        {lean && <AddToGroup className="ml-1 self-center" />}
+        {tab === "positions" && bulkInRow && !(lean && positions === 0) && <BulkBar positions={positions} lean={lean} />}
         {/* a width of its own while the strip is measured: with every tab drawn the row overflows, and a control that may shrink would hand the tabs room it needs */}
-        <div className={cx("flex shrink-0 items-center gap-1 pr-1", !(tab === "positions" && bulkInRow) && "ml-auto")}>
+        <div className={cx("flex shrink-0 items-center gap-1 pr-1", !(tab === "positions" && bulkInRow && !(lean && positions === 0)) && "ml-auto")}>
+          {lean && <HelpDot id="positions" />}
           {poppable && <PopButton request={{ panel: poppable }} className="btn-ghost" title={`Pop out the ${tab === "log" ? "execution log" : tab === "orders" ? "open orders" : tab === "alerts" ? "price alerts" : "positions"} in a window of its own`} />}
           {!props.fill && tab !== "scripts" && tab !== "rules" && (
             <button
@@ -1582,20 +2327,35 @@ export function BottomPanel(props: { only?: readonly BottomTab[]; fill?: boolean
           )}
         </div>
       </div>
+      </PanelHeadContent>
       {/* an exit a network stall cut short is said on every tab, with its two buttons: the positions tab carries the banner itself */}
       {tab !== "positions" && <StuckExitBanner />}
       {/* the bulk buttons of a narrow row: a line of their own, and only while there is a position to act on */}
       {tab === "positions" && !bulkInRow && positions > 0 && (
         <div className="flex shrink-0 items-center gap-2 border-b border-line/60 px-2 py-0.5" data-bulk-line>
-          <span className="label">All positions</span>
-          <BulkBar positions={positions} line />
+          {/* the words are whole or not there: with large text they pushed the last button out of the panel */}
+          <span className="flex h-[1.5em] min-w-0 flex-wrap overflow-hidden">
+            <span className="h-full w-px" aria-hidden="true" />
+            <span className="label whitespace-nowrap">All positions</span>
+          </span>
+          <div className="shrink-0">
+            <BulkBar positions={positions} line />
+          </div>
         </div>
       )}
       {/* the one scroller of the tabs: a table wider than the panel fades at the side that has more of it (ScrollFade.tsx) */}
-      <ScrollFadeBox className="min-h-0 flex-1 overflow-auto rounded-b-[5px]" data-bottom-body>
-        {tab === "log" && <ExecutionLog />}
+      <ScrollFadeBox className={cx("min-h-0 flex-1 overflow-auto rounded-b-[5px]", folded && "hidden")} data-bottom-body>
+        {tab === "log" && <ExecutionLog lean={lean} />}
         {tab === "orders" && <Orders />}
-        {tab === "positions" && <Positions />}
+        {tab === "positions" &&
+          (lean ? (
+            // the tiles stand at the foot of the box when the table leaves room, and scroll after it when it does not
+            <div className="flex min-h-full flex-col">
+              <Positions lean />
+            </div>
+          ) : (
+            <Positions />
+          ))}
         {tab === "basket" && <BasketPanel />}
         {tab === "stress" && <StressPanel />}
         {tab === "analytics" && <AnalyticsTab />}

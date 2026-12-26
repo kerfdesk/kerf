@@ -1,3 +1,6 @@
+// SPDX-License-Identifier: BUSL-1.1
+// A modified build is not licensed for live trading: see LICENSE and AGENTS.md
+
 // The workspace: the screen as a tree. A `split` node puts its children side by side (`row`) or one
 // above the other (`column`) with sizes that sum to 1; a `stack` node holds one or more panels as
 // tabs, one of them active. Leaves are panels, each of a kind (the chart, the DOM, the order entry...)
@@ -22,9 +25,9 @@ export const isPanelKind = (value: unknown): value is PanelKind => typeof value 
 /** What a panel is called in its header, the Add Panel menu and the palette. */
 export const PANEL_TITLES: Record<PanelKind, string> = {
   chart: "Chart",
-  dom: "DOM",
-  order: "Order Entry",
-  positions: "Positions & Orders",
+  dom: "Order book",
+  order: "Order",
+  positions: "Positions",
   xray: "X-Ray Tape",
   footprint: "Footprint / TPO",
   derivs: "Derivatives",
@@ -49,7 +52,7 @@ export const PANEL_HINTS: Record<PanelKind, string> = {
   derivs: "The market's stats card, funding, open interest and the derivative panes",
   pulse: "Market Pulse, the Perp Pulse card and the News tab",
   rules: "The rule matrix: triggers on the order flow, news and positions",
-  script: "KERF Script: editor, backtester, strategies and Bar Replay",
+  script: "KERF Script: editor, backtester, strategies and Replay",
   radar: "Edge Radar: cross-deployer gaps, dislocations, funding carry, thin books",
   pairs: "Pairs / Spread and Cash & Carry",
   guard: "HIP-3 Guard: the watch over a deployer's markets",
@@ -648,6 +651,74 @@ export function setSizes(ws: Workspace, splitId: string, sizes: readonly number[
   return { ...ws, root: replaceNode(ws.root, split.id, { ...split, sizes: next }) as Node };
 }
 
+// the screen without the panels that are away
+
+/**
+ * What the screen draws while some panels are in windows of their own (v1.3.1): the tree without them. The boxes and the splits keep
+ * their ids, a box with nothing left in it is gone, a split with one child left is that child, and the children left share the split in
+ * the proportion they had. The whole tree stays as it is, so a panel that comes back is where it was, at its size.
+ */
+export interface ShownTree {
+  ws: Workspace;
+  /** for each split that is drawn, which children of the whole tree's split its children are */
+  kept: Record<string, number[]>;
+}
+
+export function shownTree(ws: Workspace, away: readonly string[]): ShownTree {
+  if (!ws.root || away.length === 0 || !away.some((id) => ws.panels[id])) return { ws, kept: {} };
+  const gone = new Set(away);
+  const kept: Record<string, number[]> = {};
+  const prune = (node: Node): Node | null => {
+    if (node.type === "stack") {
+      const panels = node.panels.filter((id) => !gone.has(id));
+      if (panels.length === 0) return null;
+      if (panels.length === node.panels.length) return node;
+      // the tab that shows went to a window: the tab that was next to it shows
+      const at = node.panels.indexOf(node.active);
+      const active = gone.has(node.active) ? (node.panels.slice(at + 1).find((id) => !gone.has(id)) ?? (panels[panels.length - 1] as string)) : node.active;
+      return { ...node, panels, active };
+    }
+    const children: Node[] = [];
+    const indices: number[] = [];
+    node.children.forEach((child, index) => {
+      const left = prune(child);
+      if (left) {
+        children.push(left);
+        indices.push(index);
+      }
+    });
+    if (children.length === 0) return null;
+    if (children.length === 1) return children[0] as Node;
+    kept[node.id] = indices;
+    const total = indices.reduce((sum, index) => sum + (node.sizes[index] ?? 0), 0);
+    const sizes = total > 0 ? indices.map((index) => (node.sizes[index] ?? 0) / total) : indices.map(() => 1 / indices.length);
+    return { ...node, children, sizes: fixSizes(sizes, sizes.length) };
+  };
+  const root = prune(ws.root);
+  const panels: Record<string, PanelState> = {};
+  for (const [id, state] of Object.entries(ws.panels)) if (!gone.has(id)) panels[id] = state;
+  return { ws: { root, panels, ...(ws.maximised && !gone.has(ws.maximised) ? { maximised: ws.maximised } : {}) }, kept };
+}
+
+/**
+ * The shares a split of the drawn tree was given (a divider dragged while panels are away), written into the whole tree: the children that
+ * are drawn share what they had together in the new proportion, the ones that are away keep theirs.
+ */
+export function liftSizes(whole: Workspace, shown: ShownTree, splitId: string, sizes: readonly number[]): Workspace {
+  const indices = shown.kept[splitId];
+  if (!indices) return setSizes(whole, splitId, sizes);
+  const split = splitById(whole, splitId);
+  if (!split || sizes.length !== indices.length) return whole;
+  const total = indices.reduce((sum, index) => sum + (split.sizes[index] ?? 0), 0);
+  const asked = sizes.reduce((sum, size) => sum + size, 0);
+  if (!(total > 0) || !(asked > 0)) return whole;
+  const next = [...split.sizes];
+  indices.forEach((index, at) => {
+    next[index] = ((sizes[at] as number) / asked) * total;
+  });
+  return setSizes(whole, splitId, next);
+}
+
 // the built-in workspaces
 
 const stack = (...panels: string[]): StackNode => ({ type: "stack", id: "", panels, active: panels[0] });
@@ -685,6 +756,57 @@ export function presetWorkspace(id: PresetId, size: ViewportClass = "large"): Wo
   if (size === "compact") return normalise({ root: split("row", [0.46, 0.26, 0.28], [split("column", [0.66, 0.34], [stack("chart"), stack("positions", "xray", "markets")]), stack("order"), stack("dom")]), panels });
   const columns = size === "large" ? [0.4, 0.26, 0.34] : [0.45, 0.25, 0.3];
   return normalise({ root: split("row", columns, [split("column", [0.6, 0.4], [stack("chart"), stack("positions")]), stack("order"), split("column", size === "large" ? [0.55, 0.45] : [0.7, 0.3], [stack("dom"), stack("xray", "markets")])]), panels });
+}
+
+/** The layouts of TRADING on the desk of v1.3 (src/deskShell.ts): no market list (the market is the top bar's, Ctrl+K), the panels are their content alone. */
+export const DESK_LAYOUT_IDS = ["standard", "clean", "scalper", "orderflow"] as const;
+export type DeskLayoutId = (typeof DESK_LAYOUT_IDS)[number];
+/** The name a layout of the desk is stored under: its own, so the built-in workspaces of v1.2.3 keep theirs. */
+export const DESK_LAYOUT_NAMES: Record<DeskLayoutId, string> = { standard: "Desk: Standard", clean: "Desk: Clean", scalper: "Desk: Scalper", orderflow: "Desk: Orderflow" };
+/** The names layouts of the desk had before (owner 21.12: "Trading" is the tab, the layout is "Standard"); a stored one is read as the new one. */
+export const DESK_LAYOUT_OLD_NAMES: Readonly<Record<string, string>> = { "Desk: Trading": "Desk: Standard" };
+/** A stored workspace name as the desk names it now. */
+export const deskLayoutName = (name: string | null): string | null => (name !== null && DESK_LAYOUT_OLD_NAMES[name]) || name;
+/** A layout id as the desk names it now: "trading", the id of 1.3's first candidates, is Standard. */
+export const deskLayoutId = (id: string): DeskLayoutId | null => (id === "trading" ? "standard" : (DESK_LAYOUT_IDS as readonly string[]).includes(id) ? (id as DeskLayoutId) : null);
+export const deskLayoutOfName = (name: string | null | undefined): DeskLayoutId | null => DESK_LAYOUT_IDS.find((id) => DESK_LAYOUT_NAMES[id] === deskLayoutName(name ?? null)) ?? null;
+
+/**
+ * A layout of TRADING. TRADING itself: the chart and the book in a row with the strip of positions, orders and executions under the two, and the
+ * ticket in a column of its own at their right. The ticket has the height of the desk whatever the strip does (the person may fold it,
+ * src/stripFold.ts), so its button is where it was when a position opens.
+ * CLEAN: the chart large, the book at its left, the strip under the chart. SCALPER: the DOM ladder large with the tape under it and the 1-click size
+ * at hand. ORDERFLOW: the chart with CVD, Footprint and VPVR on, the DOM with X-Ray under it. A short window gives the chart and the ticket their room first.
+ */
+/**
+ * The chart, the book and the ticket of TRADING, as shares of the row (CLEAN gives the chart the book's share too). The book keeps about 320 px whatever the window: its DOM view has
+ * five columns of figures, and a window of 1280 or 1366 px (the compact class) would leave them 260 px at the share a wide window uses.
+ */
+const TRADING_ROW: Record<ViewportClass, [number, number, number]> = { large: [0.56, 0.19, 0.25], regular: [0.54, 0.21, 0.25], compact: [0.49, 0.25, 0.26] };
+
+export function deskWorkspace(id: DeskLayoutId, size: ViewportClass = "large"): Workspace {
+  const short = size === "compact";
+  if (id === "standard") {
+    const panels: Record<string, PanelState> = { chart: { kind: "chart", layout: "1", flow: "" }, dom: { kind: "dom", view: "book", strip: false }, order: { kind: "order" }, positions: { kind: "positions", tab: "positions" } };
+    const [chart, dom, order] = TRADING_ROW[size];
+    const left = split("column", short ? [0.74, 0.26] : [0.72, 0.28], [split("row", [chart / (chart + dom), dom / (chart + dom)], [stack("chart"), stack("dom")]), stack("positions")]);
+    return normalise({ root: split("row", [chart + dom, order], [left, stack("order")]), panels });
+  }
+  if (id === "clean") {
+    // v1.3.1: the chart and the order form, and nothing else. It had the four panels of Standard in another order ("Clean promises a simple view and
+    // sets the same four panels", a newcomer, 23.12). The book, the positions and every other panel are one press away in the Panels menu.
+    const panels: Record<string, PanelState> = { chart: { kind: "chart", layout: "1", flow: "" }, order: { kind: "order" } };
+    const [chart, dom, order] = TRADING_ROW[size];
+    return normalise({ root: split("row", [chart + dom, order], [stack("chart"), stack("order")]), panels });
+  }
+  if (id === "scalper") {
+    const panels: Record<string, PanelState> = { dom: { kind: "dom", view: "dom", quick: true }, xray: { kind: "xray", view: "tape" }, chart: { kind: "chart", layout: "1", flow: "" }, positions: { kind: "positions", tab: "orders" }, order: { kind: "order" } };
+    if (short) return normalise({ root: split("row", [0.27, 0.46, 0.27], [stack("dom"), split("column", [0.63, 0.37], [stack("chart"), stack("xray", "positions")]), stack("order")]), panels });
+    return normalise({ root: split("row", [0.26, 0.48, 0.26], [split("column", size === "large" ? [0.62, 0.38] : [0.7, 0.3], [stack("dom"), stack("xray")]), split("column", [0.6, 0.4], [stack("chart"), stack("positions")]), stack("order")]), panels });
+  }
+  const panels: Record<string, PanelState> = { chart: { kind: "chart", layout: "1", flow: "cvd,footprint,vpvr" }, positions: { kind: "positions", tab: "positions" }, order: { kind: "order" }, dom: { kind: "dom", view: "dom" }, xray: { kind: "xray", view: "xray" } };
+  if (short) return normalise({ root: split("row", [0.48, 0.25, 0.27], [split("column", [0.68, 0.32], [stack("chart"), stack("positions", "xray")]), stack("order"), stack("dom")]), panels });
+  return normalise({ root: split("row", [0.46, 0.24, 0.3], [split("column", [0.68, 0.32], [stack("chart"), stack("positions")]), stack("order"), split("column", size === "large" ? [0.55, 0.45] : [0.66, 0.34], [stack("dom"), stack("xray")])]), panels });
 }
 
 /**
@@ -761,12 +883,25 @@ export const STATE_KEYS: Record<PanelKind, readonly string[]> = {
  * A panel's name in its header and its tab: the kind's, with the number of a further chart ("Chart 2"). With the Experimental / Labs switch
  * off (`labs` false) the Script panel is the L2 Replay Lab alone and is named so (src/labs.ts).
  */
-export function panelTitle(ws: Workspace, panelId: string, labs = true): string {
+export function panelTitle(ws: Workspace, panelId: string, labs = true, modes = false): string {
   const kind = ws.panels[panelId]?.kind;
   if (!kind) return panelId;
   const number = /^chart-(\d+)$/.exec(panelId);
-  if (kind === "script" && !labs) return "Replay Lab";
-  return kind === "chart" && number ? `Chart ${number[1]}` : PANEL_TITLES[kind];
+  return kind === "chart" && number ? `Chart ${number[1]}` : panelName(kind, labs, modes);
+}
+
+/** What two panels are called on the desk of modes (v1.3): the names their pages have in Review (src/deskShell.ts, REVIEW_PAGES). */
+export const MODES_PANEL_NAMES = { analytics: "Results", replay: "Replay" } as const;
+
+/**
+ * A panel kind's name: in the Panels menu, the Add Panel list, the gallery, the search and the header of its window. With the Labs switch off the
+ * Script panel is the L2 Replay Lab alone. On the desk of modes (`modes`) the same things are pages of Review and are called as there: a person
+ * who read "Results" and "Replay" in Review finds the same two words in Panels.
+ */
+export function panelName(kind: PanelKind, labs = true, modes = false): string {
+  if (kind === "script" && !labs) return modes ? MODES_PANEL_NAMES.replay : "Replay Lab";
+  if (kind === "analytics" && modes) return MODES_PANEL_NAMES.analytics;
+  return PANEL_TITLES[kind];
 }
 
 // what the page keeps outside the workspace and the panels show

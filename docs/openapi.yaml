@@ -1,7 +1,7 @@
 openapi: 3.1.0
 info:
   title: KERF Local Extensions & Automation API
-  version: 1.2.3
+  version: 1.3.0
   summary: Local REST and WebSocket API for programs on the same computer as KERF (schema kerf.ext.v1).
   description: |
     Lets a program on this computer (a signal bot, a TradingView bridge, a screener, a
@@ -116,7 +116,7 @@ paths:
                 ok: true
                 data:
                   schema: kerf.ext.v1
-                  version: 1.2.3
+                  version: 1.3.0
                   network: testnet
                   exec_mode: paper
                   scope: read
@@ -252,7 +252,7 @@ paths:
       summary: Positions, orders, running tasks, connection and account
       description: |
         The desk's state: positions and resting orders (paper or live, whichever is in
-        force), the session's Execution Scorecard, the running tasks, the HIP-3 Guard's profile
+        force), the session's scorecard (the Scorecard of Desk Health), the running tasks, the HIP-3 Guard's profile
         and weekend mode, the market-data connection, the markets whose data is stale, the rate
         guard and the account.
       x-kerf-bucket: read
@@ -459,7 +459,7 @@ paths:
     get:
       tags: [read]
       operationId: getScorecard
-      summary: The session's Execution Scorecard
+      summary: The session's scorecard (the Scorecard of Desk Health)
       description: |
         What KERF's execution did this session, in dollars and bps, next to what KERF charged
         for it (`kerf_fee_usd`, `net_usd`), plus the notional-weighted +5 s / +30 s markouts.
@@ -982,8 +982,9 @@ paths:
         Maker and like the exchange's own TWAP: when the price moves, the dollars traded
         differ from `usd`.
 
-        Slicing: `slice_interval_s` is the length of a window; left out, it is the duration
-        divided by 20, kept between 15 s and 5 min. There are at most 240 slices, and they
+        Slicing: `slice_interval_s` is the length of a window; left out, it is
+        two minutes in the default mode, and in the others the duration divided by 20, kept
+        between 15 s and 5 min. There are at most 720 slices, and they
         average at least $12.50 each so that none falls below the exchange's $10 minimum: a
         small size gets fewer, longer windows. The answer says what was planned (`slices`,
         `slice_interval_ms`). With `randomize` (on by default) the release times move by up
@@ -1282,6 +1283,7 @@ paths:
         | `anti_snipe` (the Smart Maker's shield) | yes | no (always at its default) | no | yes |
         | `max_slippage_bps` (how far an order may follow the touch) | yes | yes | no (the range bounds it) | yes |
         | `reduce_only` | yes | always (`false` is refused) | no | no (use `chase_exit`) |
+        | `urgency` (`passive`, `normal`, `urgent`, `now`; left out: `passive`) | yes | no | no | no |
         | `sl_pct`, `tp_pct` (exchange stop and take-profit; `tp_pct` needs `sl_pct`) | yes | no | yes (`tp_pct`: each fill's take-profit) | yes |
         | `levels`, `range`, `distribution`, `skew` | no | no | yes | no |
         | `duration_min`, `slices`, `randomize`, `price_guard`, `max_spread_bps` | no | no | no | yes |
@@ -1430,7 +1432,7 @@ paths:
                 error:
                   code: bots_paused
                   message: PAUSE BOTS holds the automation API, no new intent starts until RESUME BOTS
-                  hint: POST /api/ext/v1/resume (or RESUME BOTS on the desk's page) lets new intents in again; cancels, closes and FLATTEN ALL are never held
+                  hint: POST /api/ext/v1/resume (or RESUME BOTS on the desk's page) lets new intents in again, after CANCEL ALL or FLATTEN ALL only RESUME BOTS on the page does; cancels, closes and FLATTEN ALL are never held
         '429':
           $ref: '#/components/responses/RateLimited'
     get:
@@ -1554,7 +1556,8 @@ paths:
         `requested` (this endpoint or the page's button), `startup_check` (the desk went LIVE
         onto an account that already held a position, a resting order or a stop: compare, then
         resume), `kill_switch` (CANCEL ALL / FLATTEN ALL) or `agent_gone` (Hyperliquid no
-        longer accepts the agent wallet). The desk itself never resumes: `/resume` does.
+        longer accepts the agent wallet). The desk itself never resumes: `/resume` does, and for
+        `kill_switch` only RESUME BOTS on the desk's page.
       x-kerf-bucket: trade
       security:
         - tradeToken: []
@@ -1590,6 +1593,12 @@ paths:
       description: |
         The held tasks quote again (unless their market's data is stale: then when it is
         live) and the API takes new intents. No body.
+
+        What CANCEL ALL or FLATTEN ALL holds (`pause.reason` is `kill_switch`) is not lifted with
+        a token (1.3.0): the answer is `403` with the code `person_only`, the hold and its reason
+        stay, and a person presses RESUME BOTS on the desk's page. A hold that was on already when
+        the kill switch was pressed keeps its reason and is lifted the same way from there on, by
+        a person; `POST /emergency/cancel-all` is that press too.
       x-kerf-bucket: trade
       security:
         - tradeToken: []
@@ -2336,7 +2345,7 @@ components:
           type: string
           description: KERF's version.
           examples:
-            - 1.2.3
+            - 1.3.0
         network:
           $ref: '#/components/schemas/Network'
         exec_mode:
@@ -2381,7 +2390,7 @@ components:
       properties:
         max_order_usd:
           type: number
-          description: The extension order cap, the largest task notional an extension may start ($5,000 by default; Setup -> Extensions & API -> Max Order USD).
+          description: The extension order cap, the largest task notional an extension may start (no cap by default, "none"; Setup -> Extensions & API -> Max Order USD).
         allowed_coins:
           type: array
           description: Markets extensions may trade; empty means every market. Reading is never limited by it.
@@ -2735,7 +2744,7 @@ components:
           description: Trigger orders only.
     Scorecard:
       type: object
-      description: The Execution Scorecard of the session.
+      description: The session's scorecard, as the Scorecard of Desk Health shows it.
       required: [fee_saved_usd, fee_saved_bps, impact_saved_usd, passive_usd, retreats, verdicts, confirmed, confirmed_pct, shield_saved_usd, markout_5s_bps, markout_30s_bps, markout_5s_usd, markout_30s_usd, markouts_5s, markouts_30s, kerf_fee_usd, value_usd, net_usd, fills, volume_usd, twap_saved_usd, twap_saved_bps, twap_usd]
       properties:
         fee_saved_usd:
@@ -3530,6 +3539,11 @@ components:
               exclusiveMinimum: 0
               maximum: 10000
               description: How far from where it started the order may follow the touch. Default 50.
+            urgency:
+              type: string
+              enum: [passive, normal, urgent, now]
+              default: passive
+              description: 'How hard the order presses for its fill. passive rests until it is filled or canceled and never takes; normal rests one tick inside the spread where there is room and follows the best price for up to 60 s, urgent for up to 15 s (or until the price has moved 2 bps away), then what is left is taken with IOC orders at most 5 bps past the best opposite price; now takes at once. The stop and the take-profit of the intent cover the taker fills too.'
             sl_pct:
               type: number
               exclusiveMinimum: 0
@@ -4139,9 +4153,9 @@ components:
           description: Name shown in the execution log (ext:<source>) and the Activity Log; 1-32 letters, digits or ._:- (surrounding spaces are trimmed), anything else answers 400.
     SliceMode:
       type: string
-      enum: [strict_passive, catch_up]
-      default: strict_passive
-      description: '`strict_passive`: post-only orders only; what a slice leaves unfilled is worked with the next slices. `catch_up`: passive for 80% of each slice window, then IOC orders for what the schedule is behind by (up to three, each at most 10 bps through the touch, never beyond the Price Guard).'
+      enum: [carry, strict_passive, catch_up]
+      default: carry
+      description: '`carry`: slices of two minutes, each a post-only order one tick inside the spread when there is room, moved with the best price; what a slice leaves unfilled goes into the next one, and what is left when the time is up is taken with IOC orders (up to ten, each at most 10 bps through the touch, never beyond the Price Guard). `strict_passive`: post-only orders only, nothing is ever taken. `catch_up`, the strict schedule: passive for 80% of each slice window, then IOC orders for what the schedule is behind by (up to three, each at most 10 bps through the touch, never beyond the Price Guard).'
     TwapTask:
       type: object
       description: 'Strict: an unknown field or an invalid source answers 400.'
@@ -4219,7 +4233,7 @@ components:
         slices:
           type: integer
           minimum: 1
-          maximum: 240
+          maximum: 720
           description: How many slices the size is cut into.
         slice_interval_ms:
           type: integer
@@ -4282,6 +4296,10 @@ components:
         risk_usd:
           type: number
           description: 'Max Risk: size the grid so the loss at the exchange stop, every level filled and fees included, stays within this many dollars. Needs exchange_stop.'
+        max_total_usd:
+          type: number
+          exclusiveMinimum: 0
+          description: 'With risk_usd: the grid is never larger than this many dollars, also when the risk would allow more at the prices of the moment.'
     PairTask:
       type: object
       required: [leg_a, leg_b, long_spread, usd_per_leg]

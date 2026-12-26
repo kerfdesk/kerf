@@ -11,7 +11,7 @@ test("on the default keys the words are the ones the page always had", () => {
   assert.equal(layoutsButtonTitle(defaults), "Layouts: save the page as it is, apply a saved or built-in layout, manage them (Alt+L)");
   assert.equal(paletteButtonTitle(defaults), "Search markets and run commands (Ctrl+K)");
   assert.equal(paletteButtonLabel(defaults), "Ctrl K");
-  assert.equal(popFormTitle(defaults), "Ctrl+Alt+B / Ctrl+Alt+S in this window start Smart Maker with the desk page's form, which it sends here as you type");
+  assert.equal(popFormTitle(defaults), "Ctrl+Alt+B / Ctrl+Alt+S in this window start Smart Maker with the desk page's order entry, while it is on this window's market");
 });
 
 test("a key moved in Setup is the key the tooltip names", () => {
@@ -38,12 +38,12 @@ test("an action with no key says so instead of naming the old one", () => {
   assert.match(popFormTitle(one), /^Ctrl\+Alt\+B in this window starts Smart Maker/);
 });
 
-test("the timeframe switch: six buttons, each with its name, and the key that shows it on the main chart when the bindings are given", () => {
+test("the timeframe switch: seven buttons, each with its name, and the key that shows it on the main chart when the bindings are given", () => {
   const plain = intervalOptions();
-  assert.deepEqual(plain.map((option) => option.value), ["1m", "5m", "15m", "30m", "1h", "4h"]);
-  assert.deepEqual(plain.map((option) => option.label), ["1m", "5m", "15m", "30m", "1h", "4h"]);
-  assert.deepEqual(plain.map((option) => option.title), ["1-minute candles", "5-minute candles", "15-minute candles", "30-minute candles", "1-hour candles", "4-hour candles"]);
-  assert.deepEqual(intervalOptions(defaults).map((option) => option.title), ["1-minute candles (1)", "5-minute candles (2)", "15-minute candles (3)", "30-minute candles (4)", "1-hour candles (5)", "4-hour candles (6)"]);
+  assert.deepEqual(plain.map((option) => option.value), ["1m", "5m", "15m", "30m", "1h", "4h", "1d"]);
+  assert.deepEqual(plain.map((option) => option.label), ["1m", "5m", "15m", "30m", "1h", "4h", "1d"]);
+  assert.deepEqual(plain.map((option) => option.title), ["1-minute candles", "5-minute candles", "15-minute candles", "30-minute candles", "1-hour candles", "4-hour candles", "1-day candles"]);
+  assert.deepEqual(intervalOptions(defaults).map((option) => option.title), ["1-minute candles (1)", "5-minute candles (2)", "15-minute candles (3)", "30-minute candles (4)", "1-hour candles (5)", "4-hour candles (6)", "1-day candles (7)"]);
   const moved = withBinding(withBinding(defaults, "tf_6", "F6"), "tf_2", "");
   const titles = intervalOptions(moved).map((option) => option.title);
   assert.equal(titles[5], "4-hour candles (F6)");

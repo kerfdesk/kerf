@@ -86,7 +86,8 @@ test("a position is opened, added to and closed the way the exchange lists it: t
   for (const fill of fills) {
     const notional = fill.px * fill.sz;
     const bps = (fill.fee_usd / notional) * 10_000;
-    const expected = (fill.maker ? market.makerBps : market.takerBps) + market.builderBps;
+    // v1.3: the builder code rides only on the post-only orders KERF's algorithms place, so a taker fill pays the exchange alone
+    const expected = fill.maker ? market.makerBps + market.builderBps : market.takerBps;
     assert.ok(Math.abs(bps - expected) < 0.05 + 1e-6 * 10_000, `${bps} bps against ${expected} (${fill.maker ? "maker" : "taker"})`);
   }
   assert.ok(fills.some((f) => f.maker) && fills.some((f) => !f.maker), "both kinds of fill");
@@ -167,10 +168,11 @@ test("the BE preview places nothing and is the stop the button places once the p
   const none = d.read("/api/positions/breakeven?coin=HYPE");
   assert.deepEqual([none.ok, none.problem, none.entry_px, none.stop_px, none.buffer_bps, none.entry_fee_known], [false, "no position on this market", 0, 0, 0, false]);
   const market = d.sim.byCoin.get("HYPE");
-  const taker = market.takerBps + market.builderBps;
+  // v1.3: a stop and a market order carry no builder code: the taker rate is the exchange's own
+  const taker = market.takerBps;
   assert.ok(Math.abs(none.round_trip_bps - 2 * taker) < 1e-9, "with no position, a taker both ways");
   assert.equal(none.fee_tier, "standard");
-  assert.equal(none.builder_bps, market.builderBps);
+  assert.equal(none.builder_bps, 0);
 
   d.open("HYPE", true, 4000);
   const stops = d.sim.state().stops.length;
@@ -214,7 +216,7 @@ test("a short's stop is below its entry, and a position from before the session 
   d.sim.fills.length = 0;
   const before = d.read("/api/positions/breakeven?coin=HYPE");
   assert.equal(before.entry_fee_known, false);
-  const taker = market.takerBps + market.builderBps;
+  const taker = market.takerBps;
   assert.ok(Math.abs(before.entry_fee_bps - taker) < 1e-9, "the dearest case: a taker fill at the standard tier");
 });
 

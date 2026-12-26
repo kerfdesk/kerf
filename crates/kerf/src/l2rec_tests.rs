@@ -1,3 +1,6 @@
+// SPDX-License-Identifier: BUSL-1.1
+// A modified build is not licensed for live trading: see LICENSE and AGENTS.md
+
 use super::*;
 use hl_core::book::Level;
 use hl_engines::l2lab::Tape;
@@ -411,4 +414,60 @@ fn a_feed_behind_the_clock_keeps_its_frames_and_loses_nothing() {
     assert_eq!(count(|e| matches!(e, Event::Trade { .. })), 200);
     assert_eq!(count(|e| matches!(e, Event::Book { .. })), 2);
     let _ = std::fs::remove_dir_all(&dir);
+}
+
+/// The recordings that come with KERF stand beside the person's own: found by name, listed when the
+/// folder has none of that name, and never the ones a delete reaches.
+#[test]
+fn a_sample_that_comes_with_kerf_is_found_beside_the_folder() {
+    let own = scratch("own");
+    let shipped = scratch("shipped");
+    let name = format!("BTC-sample.{EXTENSION}");
+    std::fs::write(shipped.join(&name), b"not a recording").unwrap();
+
+    assert_eq!(
+        find(&own, Some(&shipped), &name).unwrap(),
+        shipped.join(&name)
+    );
+    assert!(find(&own, None, &name).is_err());
+    assert!(find(&own, Some(&shipped), "../BTC-sample.kl2").is_err());
+    let listed = samples(Some(&shipped), &own);
+    assert_eq!(listed.len(), 1);
+    assert_eq!(listed[0].name, name);
+    assert!(list(&own).is_empty() && folder_bytes(&own) == 0);
+    assert!(delete(&own, &name).is_err());
+    assert!(
+        shipped.join(&name).is_file(),
+        "a delete never reaches a sample"
+    );
+
+    // a recording of the person's own with that name is the one that plays, and it is listed once
+    std::fs::write(own.join(&name), b"mine").unwrap();
+    assert_eq!(find(&own, Some(&shipped), &name).unwrap(), own.join(&name));
+    assert!(samples(Some(&shipped), &own).is_empty());
+    for dir in [own, shipped] {
+        let _ = std::fs::remove_dir_all(dir);
+    }
+}
+
+/// The sample of the release: real BTC, whole, under 1 MB, and a replay runs on it.
+#[test]
+fn the_sample_of_the_release_is_whole_and_small() {
+    let path = Path::new(env!("CARGO_MANIFEST_DIR"))
+        .join("../../examples")
+        .join(SUBDIR)
+        .join("BTC-sample.kl2");
+    let info = l2fmt::inspect(&path).unwrap();
+    assert!(info.bytes <= 1_000_000, "{} bytes", info.bytes);
+    assert_eq!(
+        (info.market.as_str(), info.network.as_str()),
+        ("BTC", "mainnet")
+    );
+    assert!(info.complete && info.problem.is_none() && info.dropped == 0 && info.gaps == 0);
+    assert!(
+        info.duration_ms >= 5 * 60_000 && info.books > 1_000 && info.trades > 100,
+        "{info:?}"
+    );
+    let replay = crate::l2run::run_file(&path, &Default::default(), &mut |_: f64| true);
+    assert!(replay.is_ok(), "{:?}", replay.err());
 }

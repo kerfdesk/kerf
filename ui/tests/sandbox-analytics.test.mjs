@@ -170,9 +170,9 @@ test("a range keeps the records inside it; a win must beat its own fee", () => {
 
 test("the range is read like the core reads it, and refused in its words", () => {
   for (const ok of [null, undefined, "session", "7d", "30d", "all", " ALL ", "7D"]) assert.equal(analyticsRangeProblem(ok), null, String(ok));
-  assert.equal(analyticsRangeProblem("week"), "unknown range 'week' (session, 7d, 30d or all)");
-  assert.equal(analyticsRangeProblem(""), "unknown range '' (session, 7d, 30d or all)");
-  assert.equal(analyticsRangeProblem("a-very-long-range-name"), "unknown range 'a-very-long-rang' (session, 7d, 30d or all)");
+  assert.equal(analyticsRangeProblem("week"), "unknown range 'week' (session, today, 7d, 30d or all)");
+  assert.equal(analyticsRangeProblem(""), "unknown range '' (session, today, 7d, 30d or all)");
+  assert.equal(analyticsRangeProblem("a-very-long-range-name"), "unknown range 'a-very-long-rang' (session, today, 7d, 30d or all)");
 });
 
 test("the calendar as the desk's CSV: a header and a row per day", () => {
@@ -234,7 +234,7 @@ test("the sandbox's answer: the pieces add up", () => {
   const m = a.metrics;
   assert.equal(a.range, "session");
   assert.equal(a.mode, "paper");
-  assert.equal(a.network, "mainnet");
+  assert.equal(a.network, "simulated");
   assert.equal(a.account, null);
   assert.equal(a.skipped_lines, 0);
   assert.ok(a.to_ms >= a.from_ms);
@@ -263,7 +263,7 @@ test("the sandbox's answer: the pieces add up", () => {
   assert.ok(m.max_drawdown_usd >= 0);
   if (m.max_drawdown_usd > 0) assert.ok(m.max_drawdown_from_ms <= m.max_drawdown_to_ms);
   // every range holds the same fills in the sandbox, and echoes its own name
-  for (const range of ["7d", "30d", "all"]) {
+  for (const range of ["today", "7d", "30d", "all"]) {
     const other = d.get(`/api/analytics?range=${range}`).body.data;
     assert.equal(other.range, range);
     assert.equal(other.metrics.fills, m.fills);
@@ -296,7 +296,7 @@ test("an unknown range is refused in the core's words, and asked for again it st
   const refused = d.get("/api/analytics?range=week");
   assert.equal(refused.status, 400);
   assert.equal(refused.body.ok, false);
-  assert.equal(refused.body.error, "unknown range 'week' (session, 7d, 30d or all)");
+  assert.equal(refused.body.error, "unknown range 'week' (session, today, 7d, 30d or all)");
   assert.equal(d.get("/api/analytics").body.data.range, "session");
   assert.equal(d.get("/api/analytics?range=%20ALL%20").body.data.range, "all");
   // no fills yet: the answer is empty, not broken

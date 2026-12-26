@@ -1,3 +1,6 @@
+// SPDX-License-Identifier: BUSL-1.1
+// A modified build is not licensed for live trading: see LICENSE and AGENTS.md
+
 //! Where the desk's market contexts come from.
 //!
 //! **The one source of truth** for mark, oracle, mid, funding, open interest, volume and
@@ -155,6 +158,7 @@ impl Core {
                 if let Some(market) = self.universe.get_mut(coin) {
                     market.ctx = Some(ctx);
                 }
+                note_mark(&mut self.mark_ms, coin, now);
                 self.radar.on_ctx(coin, &ctx, false, now);
             }
         }

@@ -48,9 +48,14 @@ const closeSetup = async () => {
 };
 /** Binds the simulated account through the wizard's own form. */
 const useAccount = async () => {
+  // the address form is in the fold "Without the wizard" (v1.3.1): opened as a person opens it
+  if (await desk.page.evaluate(() => document.querySelector("[data-manual-way]")?.dataset.manualOpen === "0")) {
+    await desk.page.click(() => document.querySelector("[data-manual-toggle]"));
+    await desk.page.waitFor(() => (document.querySelector("[data-address-field]")?.offsetParent ?? null) !== null, { what: "the address form" });
+  }
   await desk.typeInto("[data-address-field]", ADDRESS);
   await desk.page.waitFor(() => document.querySelector("[data-address-line]")?.dataset.addressLine === "preview", { what: "the preview of the address" });
-  await desk.press("^Use This Account$", "[data-setup-tab=account]");
+  await desk.press("^Use this account$", "[data-setup-tab=account]");
   await desk.page.waitFor(() => document.querySelector("[data-setup-tab=account]")?.dataset.wizardCurrent === "live", { what: "step 3 after the account is bound" });
 };
 /** Puts the simulated account in a tier / referral state and shows Setup again, so the card reads it (it reads when it opens). */
@@ -84,6 +89,22 @@ const card = () =>
       anchors: root.querySelectorAll("a[href]").length,
     };
   });
+
+test("the card comes when the tier has been read: no row of Advanced stands under it, so none is carried away from under a click", { skip }, async () => {
+  await openDesk({ width: 1440, height: 900 });
+  await openSetup();
+  await useAccount();
+  await desk.page.click(() => document.querySelector('[data-setup] [data-level="advanced"]'));
+  await desk.page.waitFor(() => document.querySelector("[data-fee-tier-card]") !== null && document.querySelector('[data-setup-control="mainnet-lock"]') !== null, { what: "the card and the rows of Advanced" });
+  await desk.frame();
+  const under = await desk.page.evaluate(() => {
+    const card = document.querySelector("[data-fee-tier-card]");
+    const rows = [...document.querySelectorAll("[data-setup-tab=account] [data-setup-control]")].filter((row) => row.offsetParent !== null && !card.contains(row) && !row.contains(card));
+    return { rows: rows.length, under: rows.filter((row) => row.getBoundingClientRect().bottom > card.getBoundingClientRect().top + 1).map((row) => row.dataset.setupControl) };
+  });
+  assert.ok(under.rows >= 5, `the rows of Advanced: ${under.rows}`);
+  assert.deepEqual(under.under, []);
+});
 
 test("no account: the card is not shown, its place is kept for the search; once an account is connected the card shows the Standard tier with the numbers the core read", { skip }, async () => {
   await openDesk({ width: 1440, height: 900 });
@@ -180,7 +201,7 @@ test("Apply Code KERF: in the sandbox it opens the lockdown modal and sends noth
   });
   await desk.page.click(() => document.querySelector("[data-fee-tier-card] [data-external-link]"));
   assert.deepEqual(await desk.page.evaluate(() => window.__OPENED__), [["https://app.hyperliquid.xyz/join/KERF", "_blank", "noopener,noreferrer"]], "opened outside the desk, in a new tab, not navigated to");
-  assert.match(await desk.text("[data-referral-link]"), /The code also takes 4% off Hyperliquid's own fees when you trade on Hyperliquid directly or from a phone\.$/);
+  assert.match(await desk.text("[data-referral-link]"), /The code also takes 4% off Hyperliquid's own fee on your first \$25M\.$/);
   // a code other than KERF is refused by the core too (the page only ever sends KERF)
   await assert.rejects(desk.post("/api/referral/apply", { code: "OTHER" }), /only the code KERF can be bound from here/);
 
@@ -214,7 +235,8 @@ test("how the fee works: the rules in human words behind a disclosure, the link 
   await desk.page.waitFor(() => document.querySelector("[data-fee-rules]").offsetParent !== null, { what: "the rules" });
   const rules = await desk.page.evaluate(() => [...document.querySelectorAll("[data-fee-rules] li")].map((li) => li.innerText.trim()));
   assert.deepEqual(rules, [
-    "Under $25M of volume in 14 days, everyone pays KERF 0.5 bps (0.2 bps on HIP-3 growth-mode markets).",
+    "KERF's fee is taken only on a Passive TWAP and on an order your bot asks KERF to fill, and only when it fills as a maker. Your other orders pay KERF $0.",
+    "Under $25M of volume in 14 days, such an order pays KERF 0.5 bps (0.2 bps on HIP-3 growth-mode markets).",
     "From $25M, a wallet bound to the code KERF pays KERF nothing until it has traded $1B in total; any other wallet pays 0.2 bps.",
     "From $100M, other wallets pay 0.1 bps; a wallet bound to KERF still pays nothing.",
     "KERF's fee is separate from Hyperliquid's own fees, which the exchange charges as usual.",

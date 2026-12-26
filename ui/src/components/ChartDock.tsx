@@ -1,3 +1,6 @@
+// SPDX-License-Identifier: BUSL-1.1
+// A modified build is not licensed for live trading: see LICENSE and AGENTS.md
+
 // The chart pane of Market Pulse (and of the Pairs tab's leg A): the controls of the charts, one to
 // four charts each with its own market and timeframe, and what a right-click on a price does. The
 // first chart follows the selected market and takes its candles from the desk's own stream; every
@@ -5,6 +8,7 @@
 // a connection one candle watch.
 
 import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState, type ReactNode } from "react";
+import { useMenuPlace } from "../placeMenu";
 import { createPortal } from "react-dom";
 import { alertMarks, chartLevels, formatIndicators, formatStudies, INDICATORS, parseCells, parseIndicators, parseStudies, referenceMarks, STUDIES, topMarkets, watchProblem, type CellConfig, type ChartLevel, type ChartMark, type IndicatorChoice, type IndicatorId, type StudyChoice, type StudyId, type WatchError } from "../chart";
 import { menuItems, popoutItems, type MenuInput, type MenuItem } from "../chartMenu";
@@ -12,24 +16,28 @@ import { chartPrefs, showChartTips } from "../chartNav";
 import { chartSyncPref, syncTitle, toggleSync, useChartsOnScreen } from "../chartSync";
 import type { ChartSignals, ChartView, FootSnapshot, MenuRequest } from "../chartView";
 import { useSideCandles } from "../chartFeed";
-import { chartNote, networkName, sentence, useChartLoad, type ChartNote, type FeedWait } from "../chartLoad";
+import { chartNote, networkName, sentence, shown, useAutoRetry, useChartLoad, type ChartNote, type FeedWait } from "../chartLoad";
 import { DRAWING_KINDS, drawingName, type Drawing, type DrawingKind } from "../drawings";
 import { DEFAULT_ENTRY_FORM, entryArmedText, entryBlocked, entryLevels, entryRequest } from "../entry";
+import { onlyReduces, sendOneClick } from "../oneClick";
+import { oneClickUsd } from "../oneClickArm";
 import { exitFeesOf, moveAsk, moveCanceled, popoutForm, shiftPlan, type ShiftContext } from "../chartTrade";
 import { chasingLevels, ordersLessChased } from "../chartChasing";
 import { chasingMarks } from "../chasing";
 import { isSpot as marketIsSpot } from "../carry";
-import { sizeUsdOf } from "../plan";
+import { isRiskMode, sizeText, sizeUsdOf, typedPrice } from "../plan";
+import { onThisPress, riskNotionalAt } from "../hotkeyActions";
+import type { Press } from "../pressGuard";
 import { tradingViewUrl } from "../external";
 import { FLOW_VIEWS, NO_FLOW, formatFlow, parseFlow, type FlowChoice, type FlowViewId } from "../flow";
 import { ANALYSIS_TOOLS } from "../analysis";
 import { recordClientIssue, withoutRecording } from "../diagnostics.ts";
-import { cx, fmtSizeUsd, fmtTickPx } from "../format";
+import { cx, fmtSizeUsd, fmtTickPx, pxAlone, pxPlain } from "../format";
 import { frameOver, newFitSettle, settleHeight, unsettledNote } from "../fitSettle.ts";
 import { ladderLevels } from "../ladder";
 import { oneClickPlaced } from "../notices";
 import { chartCellsPref, chartFlowPref, chartLayoutPref, drawStylesPref, rrRiskPref, whaleMinUsdPref } from "../deskPrefs";
-import { createCell, createPref, readPref } from "../prefs";
+import { createCell, createPref } from "../prefs";
 import { belowPaneCount } from "../scriptChart";
 import { activeChartCell, registerChart, tradeMarksFor, tradesOnChartCell, useChartScripts } from "../scriptStore";
 import type { PopRequest } from "../popout";
@@ -37,13 +45,13 @@ import { paperMenu } from "../replayPaper";
 import { moveReplayLine, onPicked, reloadReplay, runPaperMenu, type ReplaySession } from "../replaySession";
 import { ensureXray, getSnapshot, openMaker, post, retryCandles, sendPrice, setMakerForm, useStore, watchCandles } from "../store";
 import { lockNow } from "../tiltStore";
-import { toast, toastError } from "../toast";
+import { orderToast, toast, toastError } from "../toast";
 import type { Candle, CandleInterval, MicroAbsorption } from "../types";
 import { whaleThreshold } from "../whale";
 import { CandleChart, type LevelMove } from "./CandleChart";
 import { LinkChip } from "./LinkChip";
 import { ConfirmDialog, ExecNote } from "./ui";
-import { chooseLinked, useLinkedCoin } from "../linkStore";
+import { chooseLinked, useLinkedCoin, whenTicketOn } from "../linkStore";
 import type { LinkPanel } from "../links";
 import { cockpitPref } from "../deskPrefs";
 import { chartBasePx } from "../cockpit";
@@ -61,6 +69,9 @@ import { DrawingPanel } from "./DrawingPanel";
 import { captionsFor, useBoxPlans } from "./RiskBoxPanel";
 import { SpreadControls, SpreadToggle, useSpreadConfig } from "./SpreadBar";
 import { useLabs } from "../labs";
+import { useDesk } from "../deskShell";
+import { ToolsCard } from "./trading/ToolsCard";
+import { MENU_BOX } from "./trading/menuRows";
 import { NO_ANALYSIS, type AnalysisChoice } from "../analysis";
 import { analysisToolCell, useAnalysisChoice } from "../analysisState";
 import { derivOrder, spotPairOf } from "../derivatives";
@@ -84,6 +95,7 @@ import { ReplayPaper } from "./ReplayPaper";
 import { useProMetrics } from "../pro";
 import { useMicro } from "./FlowSignals";
 import { useHeight } from "./ui";
+import { useFold } from "./fold";
 import { Select } from "./Select";
 import { useBindings, useKeyTip } from "../hotkeyBindings";
 import { intervalOptions } from "../keyTitles";
@@ -97,7 +109,7 @@ const FOOT_TABLE_PX = 250;
 const PANE_PX = 65;
 const FOOTPRINT_EXTRA_PX = 96;
 
-// the timeframe switch of a chart: the six widths, each with its name and the key of the main chart that shows it
+// the timeframe switch of a chart: every width, each with its name and the key of the main chart that shows it
 export function TimeframeSeg(props: { value: CandleInterval; onChange: (value: CandleInterval) => void }) {
   const bindings = useBindings();
   return <MiniSeg value={props.value} onChange={props.onChange} options={intervalOptions(bindings)} />;
@@ -114,10 +126,6 @@ export function MiniSeg<T extends string>(props: { value: T; options: { value: T
       ))}
     </span>
   );
-}
-
-function readText(key: string): string {
-  return readPref(key, "");
 }
 
 // One choice of indicator lines, studies and order-flow views for every candle chart (Market Pulse
@@ -218,7 +226,7 @@ export function useChartLevels(coin: string): ChartLevel[] {
     const levels = [...chartLevels(coin, ordersLessChased(coin, orders, marks), positions, protectors), ...chasingLevels(coin, marks), ...waiting, ...ladderLevels(coin, ladders)];
     // what a move carries is part of the key: a partial close keeps the entry but changes the PnL
     // the drag plate shows for a stop
-    const key = levels.map((l) => `${l.tone}:${l.px}:${l.label}:${l.placement ?? ""}:${l.chasing ?? ""}${l.move ? `:${l.move.oid}:${l.move.entry}:${l.move.szi}:${l.move.stopPx ?? ""}:${l.move.targetPx ?? ""}` : ""}`).join("|");
+    const key = levels.map((l) => `${l.tone}:${l.px}:${l.label}:${l.usd?.toFixed(2) ?? ""}:${l.placement ?? ""}:${l.chasing ?? ""}${l.move ? `:${l.move.oid}:${l.move.entry}:${l.move.szi}:${l.move.stopPx ?? ""}:${l.move.targetPx ?? ""}` : ""}`).join("|");
     if (key === previous.current.key) return previous.current.levels;
     previous.current = { key, levels };
     return levels;
@@ -288,6 +296,15 @@ export const drawPanelRoom = createCell<number>(0);
  */
 export const riskBoxOnChart = createCell<boolean>(false);
 
+/**
+ * The least the candles take in a panel of the new desk while the form of a box or the footprint table stands under them. The chart is as tall as its
+ * room and is never scrolled (owner 23.12: a scrollbar beside the candles): what stands under it scrolls inside itself.
+ */
+const LEAN_MIN_PX = 140;
+
+/** The token a market's prices are in, for a price written in words. */
+const quoteOf = (coin: string) => getSnapshot().marketByCoin.get(coin)?.quote;
+
 /** The height of what stands under a chart, rounded up: what is left of the room for the chart is never a fraction of a pixel too much. */
 function useWholeHeight<T extends HTMLElement>(): [(element: T | null) => void, number] {
   const [height, setHeight] = useState(0);
@@ -305,17 +322,6 @@ function useWholeHeight<T extends HTMLElement>(): [(element: T | null) => void, 
   return [ref, height];
 }
 
-/** Waits until the core has made `coin` the selected market (an order form follows the selection). */
-async function whenSelected(coin: string): Promise<boolean> {
-  for (let i = 0; i < 40; i += 1) {
-    if (getSnapshot().state?.selected.coin === coin) return true;
-    await new Promise((resolve) => setTimeout(resolve, 50));
-  }
-  return false;
-}
-
-const ONE_CLICK_USD_KEY = "kerf.oneClickUsd";
-
 /** A choice of the chart's menu: the desk's own (a `MenuItem`) or the Replay Paper's. */
 type MenuRow = Omit<MenuItem, "action"> & { action: string };
 
@@ -324,24 +330,27 @@ interface MenuState {
   items: MenuRow[];
   px: number;
   pxText: string;
+  /** The market of the chart when the menu was opened: what is picked is for it, whatever the chart shows by then. */
   coin: string;
+  /** What Buy and Sell said when it was opened: 1-click for `usd` dollars, or the order form (`false`). */
+  oneClick: boolean;
+  usd: number;
+  /** the last price then: which way a breakout goes */
+  last: number;
   /** the menu of a replaying chart: every choice goes to the Replay Paper account */
   replay?: boolean;
 }
 
 function ChartMenu(props: { menu: MenuState; onPick: (item: MenuRow) => void; onClose: () => void }) {
+  const lean = useDesk().shell === "modes";
   const ref = useRef<HTMLDivElement | null>(null);
-  const [at, setAt] = useState({ left: props.menu.request.clientX, top: props.menu.request.clientY });
+  const { clientX, clientY } = props.menu.request;
+  // inside the window, whatever the corner it was opened in
+  const at = useMenuPlace(true, useMemo(() => ({ x: clientX, y: clientY }), [clientX, clientY]), ref, { gap: 0 });
   // the keyboard is in the menu when it opens (the arrows move, Enter picks)
   useEffect(() => {
     menuItemsOf(ref.current)[0]?.focus({ preventScroll: true });
   }, []);
-  // inside the window, whatever the corner it was opened in
-  useLayoutEffect(() => {
-    const box = ref.current?.getBoundingClientRect();
-    if (!box) return;
-    setAt({ left: Math.max(4, Math.min(props.menu.request.clientX, window.innerWidth - box.width - 4)), top: Math.max(4, Math.min(props.menu.request.clientY, window.innerHeight - box.height - 4)) });
-  }, [props.menu]);
   useEffect(() => {
     const close = () => props.onClose();
     const outside = (event: MouseEvent) => {
@@ -369,11 +378,12 @@ function ChartMenu(props: { menu: MenuState; onPick: (item: MenuRow) => void; on
     };
   }, [props]);
   return createPortal(
-    <div ref={ref} data-overlay data-chart-menu role="menu" aria-label="Chart menu" className={cx("fixed z-[60] w-[260px] py-1", MENU_PANEL)} style={{ left: at.left, top: at.top }} onKeyDown={(event) => menuKey(ref.current, event)}>
-      <div className="num border-b border-line px-3 pb-1 text-read text-fg-faint">
+    <div ref={ref} data-overlay data-chart-menu role="menu" aria-label="Chart menu" className={lean ? cx("fixed z-[60] w-[280px]", MENU_BOX, "!p-2") : cx("fixed z-[60] w-[260px] py-1", MENU_PANEL)} style={at} onKeyDown={(event) => menuKey(ref.current, event)}>
+      <div className={lean ? "num px-1 pb-1.5 text-read text-fg-dim" : "num border-b border-line px-3 pb-1 text-read text-fg-faint"}>
         at {props.menu.pxText}
         {props.menu.replay ? " · Replay Paper, never the exchange" : ""}
       </div>
+      <div className={lean ? "divide-y divide-line overflow-hidden rounded-ctl border border-frame bg-elevated" : "contents"}>
       {props.menu.items.map((item) => (
         <button
           key={item.action}
@@ -389,10 +399,11 @@ function ChartMenu(props: { menu: MenuState; onPick: (item: MenuRow) => void; on
           }}
         >
           <span>{item.label}</span>
-          {item.detail && item.enabled && <span className="text-read text-fg-faint">{item.detail}</span>}
+          {item.detail && item.enabled && <span className="text-read text-fg-dim">{item.detail}</span>}
           {item.why && !item.enabled && <span className="whitespace-normal text-read text-amber">{item.why}</span>}
         </button>
       ))}
+      </div>
     </div>,
     document.body,
   );
@@ -460,8 +471,10 @@ function ChartBody(props: { coin: string; interval: CandleInterval; items: Candl
   const readingCoin = useStore((s) => s.state?.selected.coin ?? "");
   const whaleUsd = whaleThreshold(whaleMinUsdPref.use());
   const micro = useMicro(coin);
-  // the OBI and VPIN readout of the legend is a Pro metric: with the switch off it is not drawn
+  // the OBI and VPIN readout of the legend is a Pro metric: with the switch off it is not drawn; on the new desk it comes with the book's Signals
   const pro = useProMetrics();
+  const desk = useDesk();
+  const flowShown = desk.shell === "modes" ? desk.signals : pro;
   const ownAbsorptions = absorptionLog.coin === coin;
   const absorptionNote = !analysis.absorption || ownAbsorptions ? undefined : readingCoin !== coin ? `absorption: the desk reads the selected market only (${readingCoin || "none"})` : "absorption: waiting for the desk's first reading of this market";
   const signals = useMemo<ChartSignals | undefined>(
@@ -470,6 +483,9 @@ function ChartBody(props: { coin: string; interval: CandleInterval; items: Candl
   );
   // the info line (funding and its countdown, volume, spread) is in the header of the chart the pointer worked on last
   const activeChart = activeChartCell.use();
+  // the strip over the new desk says all of it about the desk's market; a chart of another market, or in a window of its own, has no other place for it
+  const deskCoin = useStore((s) => s.state?.selected.coin ?? "");
+  const inMarketStrip = desk.shell === "modes" && !props.popout && coin === deskCoin;
   const [footprint, setFootprint] = useState<FootSnapshot | null>(null);
   const recording = useStore((s) => (s.state?.recording ? s.state.recording.on : null));
   const view = useRef<ChartView | null>(null);
@@ -539,6 +555,9 @@ function ChartBody(props: { coin: string; interval: CandleInterval; items: Candl
   const mode = cockpitPref.use();
   const dockBase = chartBasePx(mode, typeof window === "undefined" ? 800 : window.innerHeight);
   const fitted = props.fit === true && props.height !== undefined;
+  const lean = useDesk().shell === "modes";
+  // what stands under a chart of the new desk scrolls inside itself, the chart does not
+  const under = fitted && lean ? "min-h-0 overflow-y-auto" : "contents";
   // the footprint table under the chart has its share of the room
   const tableReserve = fitted && !replay && analysisChoice.footTable ? FOOT_TABLE_PX : 0;
   // so has the panel of the selected drawing, which stands under the chart. Inside a box as tall as the chart alone it was under the box's fold: out of
@@ -565,10 +584,10 @@ function ChartBody(props: { coin: string; interval: CandleInterval; items: Candl
   const base = props.popout ? Math.max(120, (props.height ?? CANDLE_HEIGHT) - scriptPanes) : Math.max(props.height ?? dockBase, hasRiskBox && !fitted ? RR_BOX_MIN_PX : 0);
   // a chart of the workspace is exactly as tall as its room: the panes under the candles come out of it (never under
   // what the candles and those panes need to be read, where the box scrolls instead)
-  const height = fitted ? Math.max((props.floor ?? FIT_MIN_PX) + underPanes(studies, spread ? NO_FLOW : flow, analysis) + scriptPanes, (props.height as number) - tableReserve - panelReserve) : chartHeight(base, studies, spread ? NO_FLOW : flow, analysis) + scriptPanes;
+  const height = fitted && lean ? Math.max(LEAN_MIN_PX, (props.height as number) - tableReserve - panelReserve) : fitted ? Math.max((props.floor ?? FIT_MIN_PX) + underPanes(studies, spread ? NO_FLOW : flow, analysis) + scriptPanes, (props.height as number) - tableReserve - panelReserve) : chartHeight(base, studies, spread ? NO_FLOW : flow, analysis) + scriptPanes;
 
   // EXECUTE on an R:R box: the same route and guards as the panel under the chart
-  const boxBlocked = replay ? "Bar Replay has its own R:R tool: this box is a drawing here" : isSpot ? "a spot pair has no stop on the exchange and no risk sizing: the box is a drawing here" : null;
+  const boxBlocked = replay ? "Replay has its own R:R tool: this box is a drawing here" : isSpot ? "a spot pair has no stop on the exchange and no risk sizing: the box is a drawing here" : null;
   const boxRun = useBoxExecute({ coin, name, szDecimals: szd, pxMax: pxMaxDecimals ?? 6, spot: isSpot, replay: Boolean(replay), view, last: () => props.items[props.items.length - 1]?.c ?? 0 });
 
   const onMenu = (request: MenuRequest) => {
@@ -576,17 +595,17 @@ function ChartBody(props: { coin: string; interval: CandleInterval; items: Candl
     if (spread) return;
     if (replay?.run && replay.data) {
       // a replaying chart's menu is the Replay Paper's: nothing in it reaches the desk's order forms or the exchange
-      const pxText = fmtTickPx(request.px, szd, pxMaxDecimals ?? 6);
+      const pxText = pxAlone(fmtTickPx(request.px, szd, pxMaxDecimals ?? 6), quoteOf(coin));
       const rows: MenuRow[] = paperMenu(replay.run.account, request.px, pxText, replay.data.bars[replay.run.cursor].c);
       if (request.drawing) rows.unshift({ action: "drawing-remove", label: "Delete this drawing", detail: null, enabled: true, why: null });
-      setMenu({ request, items: rows, px: request.px, pxText, coin, replay: true });
+      setMenu({ request, items: rows, px: request.px, pxText, coin, oneClick: false, usd: 0, last: 0, replay: true });
       return;
     }
     const snapshot = getSnapshot();
     const last = props.items[props.items.length - 1]?.c ?? 0;
     const { bid, ask } = bestOf(coin);
     const px = request.px;
-    const pxText = fmtTickPx(px, szd, pxMaxDecimals ?? 6);
+    const pxText = pxAlone(fmtTickPx(px, szd, pxMaxDecimals ?? 6), quoteOf(coin));
     const input: MenuInput = {
       px,
       pxText,
@@ -594,14 +613,14 @@ function ChartBody(props: { coin: string; interval: CandleInterval; items: Candl
       bestBid: bid,
       bestAsk: ask,
       oneClick: snapshot.state?.one_click ?? false,
-      quickUsd: Number(readText(ONE_CLICK_USD_KEY) || "100"),
+      quickUsd: oneClickUsd(),
       stale: snapshot.link !== "open" ? "no connection to the local KERF engine" : snapshot.state?.stale?.[coin],
       drawing: request.drawing
         ? {
             id: request.drawing.id,
             kind: request.drawing.kind,
             px: request.drawing.a.px,
-            pxText: fmtTickPx(request.drawing.a.px, szd, pxMaxDecimals ?? 6),
+            pxText: pxAlone(fmtTickPx(request.drawing.a.px, szd, pxMaxDecimals ?? 6), quoteOf(coin)),
             extend: request.drawing.extend,
             linked: alertsOnDesk(request.drawing).length,
           }
@@ -610,7 +629,7 @@ function ChartBody(props: { coin: string; interval: CandleInterval; items: Candl
       nav: { crosshair: chartPrefs().crosshair, magnet: chartPrefs().magnet },
     };
     const items = menuItems(input);
-    setMenu({ request, items: props.popout ? popoutItems(items, input.oneClick) : items, px, pxText, coin });
+    setMenu({ request, items: props.popout ? popoutItems(items, input.oneClick) : items, px, pxText, coin, oneClick: input.oneClick, usd: input.quickUsd, last });
   };
 
   // Shift+Click: the order at the clicked price, with the Smart Maker form's size; the menu's refusals and its 1-click rule
@@ -619,18 +638,21 @@ function ChartBody(props: { coin: string; interval: CandleInterval; items: Candl
     const { bid, ask } = bestOf(coin);
     return {
       px,
-      pxText: fmtTickPx(px, szd, pxMaxDecimals ?? 6),
+      pxText: pxAlone(fmtTickPx(px, szd, pxMaxDecimals ?? 6), quoteOf(coin)),
       last: props.items[props.items.length - 1]?.c ?? 0,
       bestBid: bid,
       bestAsk: ask,
       stop,
       oneClick: snapshot.state?.one_click ?? false,
       sizeUsd: sizeUsdOf(snapshot.makerForm, snapshot.mids[coin]),
+      risk: isRiskMode(snapshot.makerForm.sizing) ? sizeText(snapshot.makerForm, name) : null,
+      stopPx: typedPrice(snapshot.makerForm.stop),
       stale: snapshot.link !== "open" ? "no connection to the local KERF engine" : snapshot.state?.stale?.[coin],
       replay: Boolean(replay),
       spread: Boolean(spread),
       popout: Boolean(props.popout),
       formReady: popoutForm.get() !== false,
+      reduceOnly: onlyReduces(coin),
     };
   };
   const ghostFor = (px: number, stop: boolean) => {
@@ -638,7 +660,7 @@ function ChartBody(props: { coin: string; interval: CandleInterval; items: Candl
     if (replay || spread) return null;
     const plan = shiftPlan(shiftContext(px, stop));
     // a hard Tilt Guard lock holds the entries that would be sent: the line says so instead of promising an order
-    const lock = plan.ok && plan.send ? lockNow({ coin, isBuy: plan.side === "buy", spot: marketIsSpot(getSnapshot().marketByCoin.get(coin)), size: px > 0 ? plan.usd / px : null }) : null;
+    const lock = plan.ok && plan.send ? lockNow({ coin, isBuy: plan.side === "buy", spot: marketIsSpot(getSnapshot().marketByCoin.get(coin)), size: px > 0 && plan.usd !== null ? plan.usd / px : null }) : null;
     if (lock) return { text: lock.label, ok: false, side: plan.ok ? plan.side : ("buy" as const), stop };
     return plan.ok ? { text: plan.text, ok: true, side: plan.side, stop: plan.type === "stop" } : { text: plan.reason, ok: false, side: "buy" as const, stop };
   };
@@ -651,44 +673,55 @@ function ChartBody(props: { coin: string; interval: CandleInterval; items: Candl
     }
     const buy = plan.side === "buy";
     const markets = getSnapshot().marketByCoin;
-    const pxPlain = context.pxText.replace(/,/g, "");
+    const plain = pxPlain(context.pxText);
     // a hard Tilt Guard lock refuses new entries: nothing is sent while it runs (a form that only opens is no order)
-    const lock = plan.send ? lockNow({ coin, isBuy: buy, spot: marketIsSpot(markets.get(coin)), size: px > 0 ? plan.usd / px : null }) : null;
+    const lock = plan.send ? lockNow({ coin, isBuy: buy, spot: marketIsSpot(markets.get(coin)), size: px > 0 && plan.usd !== null ? plan.usd / px : null }) : null;
     if (lock) {
       toast(`Shift+Click not sent: ${lock.reason}`, "warn");
       return;
     }
     try {
+      // a size by risk: the core says what it is worth at this price before the order leaves, and the order belongs to this press (U-24, U-27)
+      const sized = (send: (usd: number, by?: Press) => Promise<unknown>) =>
+        plan.usd !== null ? send(plan.usd) : onThisPress(async (by) => send(await riskNotionalAt(coin, buy, px, plan.type === "limit"), by));
       if (plan.type === "limit" && plan.send) {
-        await post("/api/oneclick/order", { coin, is_buy: buy, px, usd: plan.usd }).then(
-          () => toast(oneClickPlaced(buy, plan.usd, coin, markets, context.pxText), "ok"),
-          (error: Error) => toastError(`Shift+Click ${buy ? "BUY" : "SELL"} ${fmtSizeUsd(plan.usd)} @ ${context.pxText} not placed`, error),
-        );
+        let usd = plan.usd;
+        await sized(async (dollars, by) => {
+          usd = dollars;
+          const note = await sendOneClick(coin, buy, px, dollars, by);
+          orderToast(oneClickPlaced(buy, dollars, coin, markets, context.pxText) + note);
+        }).catch((error: Error) => toastError(`Shift+Click ${buy ? "BUY" : "SELL"} ${usd === null ? context.risk : fmtSizeUsd(usd)} @ ${context.pxText} not placed`, error));
       } else if (plan.type === "limit") {
         // the menu's own way without 1-click: a field that waits for a price takes it, else the Smart Maker form opens with it
-        const label = sendPrice(pxPlain);
+        const label = sendPrice(plain, coin);
         if (label) {
           toast(`${context.pxText} -> ${label}`, "info");
           return;
         }
         openMaker(coin, buy, "maker");
-        if (await whenSelected(coin)) setMakerForm({ entryPx: pxPlain });
+        if (!(await whenTicketOn(coin))) {
+          toast(`The order form did not come to ${name}: ${context.pxText} is not set`, "warn");
+          return;
+        }
+        setMakerForm({ entryPx: plain });
         toast(`${buy ? "BUY" : "SELL"} limit at ${context.pxText}: the Smart Maker form has it as its entry price (1-click is locked)`, "info");
       } else if (plan.send) {
         // a stop entry with the Breakout form's own defaults, sized by the Smart Maker form
         const market = markets.get(coin);
-        const form = { ...DEFAULT_ENTRY_FORM, isBuy: buy, level: pxPlain, levelFor: coin, usd: String(plan.usd) };
-        const entry = { coin, spot: marketIsSpot(market), price: context.last, stop: null };
-        const body = entryRequest(form, entry);
-        if (!body) {
-          toast(`Shift+Alt+Click not sent: ${entryBlocked(form, entry) ?? "the entry cannot be sent"}`, "warn");
-          return;
-        }
-        const started = await post<Parameters<typeof entryArmedText>[0]>("/api/entry/start", body);
-        toast(entryArmedText(started, name, form.style), "ok");
+        await sized(async (dollars, by) => {
+          const form = { ...DEFAULT_ENTRY_FORM, isBuy: buy, level: plain, levelFor: coin, usd: plan.usd === null ? dollars.toFixed(2) : String(dollars) };
+          const entry = { coin, spot: marketIsSpot(market), price: context.last, stop: null };
+          const body = entryRequest(form, entry);
+          if (!body) {
+            toast(`Shift+Alt+Click not sent: ${entryBlocked(form, entry) ?? "the entry cannot be sent"}`, "warn");
+            return;
+          }
+          const started = await post<Parameters<typeof entryArmedText>[0]>("/api/entry/start", body, undefined, by);
+          toast(entryArmedText(started, name, form.style), "ok");
+        });
       } else {
         openMaker(coin, buy, "entry");
-        setEntryLevel(coin, pxPlain, buy);
+        setEntryLevel(coin, plain, buy);
         toast(`Breakout entry form: ${buy ? "buy above" : "sell below"} ${context.pxText} (1-click is locked)`, "info");
       }
     } catch (error) {
@@ -698,7 +731,8 @@ function ChartBody(props: { coin: string; interval: CandleInterval; items: Candl
 
   const run = async (menuState: MenuState, item: MenuRow) => {
     setMenu(null);
-    const { request, px, pxText } = menuState;
+    // the market, the price and what a press does are the menu's, from when it was opened
+    const { request, px, pxText, coin } = menuState;
     if (menuState.replay) {
       if (item.action === "drawing-remove" && request.drawing) view.current?.removeDrawingById(request.drawing.id);
       else if (replay) runPaperMenu(replay.slot, item.action, px);
@@ -709,33 +743,40 @@ function ChartBody(props: { coin: string; interval: CandleInterval; items: Candl
     const side = item.action === "buy";
     try {
       if (item.action === "buy" || item.action === "sell") {
-        if (snapshot.state?.one_click) {
-          const usd = Number(readText(ONE_CLICK_USD_KEY) || "100");
+        if (menuState.oneClick) {
+          const usd = menuState.usd;
+          if (!snapshot.state?.one_click) {
+            toast("1-click not sent: it has been locked since the menu was opened", "warn");
+            return;
+          }
           const lock = lockNow({ coin, isBuy: side, spot: marketIsSpot(markets.get(coin)), size: px > 0 ? usd / px : null });
           if (lock) {
             toast(`1-click not sent: ${lock.reason}`, "warn");
             return;
           }
-          await post("/api/oneclick/order", { coin, is_buy: side, px, usd }).then(
-            () => toast(oneClickPlaced(side, usd, coin, markets, pxText), "ok"),
+          await sendOneClick(coin, side, px, usd).then(
+            (note) => orderToast(oneClickPlaced(side, usd, coin, markets, pxText) + note),
             (error: Error) => toastError(`1-click ${side ? "BUY" : "SELL"} ${fmtSizeUsd(usd)} @ ${pxText} not placed`, error),
           );
           return;
         }
         // the book's rule for a clicked price: a field that waits for one takes it
-        const label = sendPrice(pxText.replace(/,/g, ""));
+        const label = sendPrice(pxPlain(pxText), coin);
         if (label) {
           toast(`${pxText} -> ${label}`, "info");
           return;
         }
         openMaker(coin, side, "maker");
-        if (await whenSelected(coin)) setMakerForm({ entryPx: pxText.replace(/,/g, "") });
+        if (!(await whenTicketOn(coin))) {
+          toast(`The order form did not come to ${markets.get(coin)?.name || coin}: ${pxText} is not set`, "warn");
+          return;
+        }
+        setMakerForm({ entryPx: pxPlain(pxText) });
         toast(`${side ? "BUY" : "SELL"} limit at ${pxText}: the Smart Maker form has it as its entry price`, "info");
       } else if (item.action === "breakout") {
-        const last = props.items[props.items.length - 1]?.c ?? 0;
-        const buy = px > last;
+        const buy = px > menuState.last;
         openMaker(coin, buy, "entry");
-        setEntryLevel(coin, pxText.replace(/,/g, ""), buy);
+        setEntryLevel(coin, pxPlain(pxText), buy);
         toast(`Breakout entry form: ${buy ? "buy above" : "sell below"} ${pxText}`, "info");
       } else if (item.action === "line-alert" && request.drawing && view.current) {
         await setDrawingAlerts(view.current, request.drawing.id, coin, drawingName(request.drawing.kind), {});
@@ -746,11 +787,9 @@ function ChartBody(props: { coin: string; interval: CandleInterval; items: Candl
       } else if (item.action === "drawing-alerts-clear" && request.drawing && view.current) {
         await clearDrawingAlerts(view.current, request.drawing.id);
       } else if (item.action === "alert") {
-        const at = px;
-        const text = fmtTickPx(at, szd, pxMaxDecimals ?? 6);
-        await post("/api/alerts", { coin, px: at }).then(
-          () => toast(`Alert set: ${name} at ${text}`, "ok"),
-          (error: Error) => toastError(`Alert at ${text} not set`, error),
+        await post("/api/alerts", { coin, px }).then(
+          () => toast(`Alert set: ${markets.get(coin)?.name || coin} at ${pxText}`, "ok"),
+          (error: Error) => toastError(`Alert at ${pxText} not set`, error),
         );
       } else if (item.action === "crosshair" || item.action === "magnet") {
         view.current?.command(item.action);
@@ -825,7 +864,7 @@ function ChartBody(props: { coin: string; interval: CandleInterval; items: Candl
         magnets={magnets}
         magnetsNote={magnetsOn ? (magnetNote(magnetStateNow) ?? undefined) : undefined}
         signals={signals}
-        micro={replay || spread || !pro ? undefined : micro}
+        micro={replay || spread || !flowShown ? undefined : micro}
         analysisTool={spread ? null : analysisTool}
         onAnalysisToolDone={() => analysisToolCell.set(null)}
         spot={spread ? false : isSpot}
@@ -839,7 +878,7 @@ function ChartBody(props: { coin: string; interval: CandleInterval; items: Candl
         onActive={() => activeChartCell.set(chartIndex)}
         overlay={!replay && scripts.length > 0 && <ScriptLegend chart={chartIndex} scripts={scripts} layers={layers} />}
         entryBar={hasPosition && !replay && !spread && !isSpot ? <PositionQuick coin={coin} /> : undefined}
-        info={!replay && !spread && activeChart === chartIndex ? (room) => <ChartInfo coin={coin} room={room} /> : undefined}
+        info={!replay && !spread && activeChart === chartIndex && !inMarketStrip ? (room) => <ChartInfo coin={coin} room={room} /> : undefined}
         draws={draws}
         onDrawings={(list, selected) => setDrawState({ list, selected })}
         onDeleteDrawing={requestRemove}
@@ -848,11 +887,17 @@ function ChartBody(props: { coin: string; interval: CandleInterval; items: Candl
       </ReplayFrame>
       {/* measured: the chart above gives it its room (a box for each drawing, so that the measure is taken before the first paint of its panel) */}
       {!floating && panel && (
-        <div key={drawState.selected ?? ""} ref={panelBox} className="flow-root" data-draw-panel-room>
-          {panel}
+        <div className={under}>
+          <div key={drawState.selected ?? ""} ref={panelBox} className="flow-root" data-draw-panel-room>
+            {panel}
+          </div>
         </div>
       )}
-      {!replay && analysisChoice.footTable && <FootprintTable snapshot={footprint} footprint={flow.footprint} recording={recording} />}
+      {!replay && analysisChoice.footTable && (
+        <div className={under}>
+          <FootprintTable snapshot={footprint} footprint={flow.footprint} recording={recording} />
+        </div>
+      )}
       {fibFor && view.current && (
         <FibAlertDialog
           drawing={fibFor}
@@ -891,9 +936,10 @@ function MoveDialog(props: { coin: string; name: string; ask: { move: LevelMove;
   const market = useStore((s) => s.marketByCoin.get(props.coin));
   const hello = useStore((s) => s.hello);
   const fees = exitFeesOf(market, hello);
-  const asked = moveAsk(ask.move, props.name, ask.from, ask.px, props.last, { px: (value) => fmtTickPx(value, props.szDecimals, props.pxMax), sz: (value) => value.toFixed(props.szDecimals), fees });
+  const asked = moveAsk(ask.move, props.name, ask.from, ask.px, props.last, { px: (value) => pxAlone(fmtTickPx(value, props.szDecimals, props.pxMax)), sz: (value) => value.toFixed(props.szDecimals), fees });
   return (
     <ConfirmDialog
+      order
       title={asked.title}
       confirmLabel="Move"
       onClose={() => {
@@ -927,6 +973,8 @@ function useChartNote(input: { coin: string; interval: CandleInterval; count: nu
   const name = useStore((s) => s.marketByCoin.get(coin)?.name) || coin;
   const network = networkName(useStore((s) => s.hello?.network));
   const own = useChartLoad({ key: `${coin}|${interval}`, count: input.count, name, ...input.feed });
+  // the history is asked for again by the chart itself, also under the candles of the core before
+  const again = useAutoRetry({ key: `${coin}|${interval}`, ...input.feed }, input.retry);
   // a spread's bars come from the desk's own answer: the answer, a refusal, or nothing yet
   const bars = useChartLoad({ key: `${coin}|${interval}|spread`, count: spreadBars.items.length, history: spreadBars.error ? "failed" : spreadBars.answered ? "ready" : "loading", why: spreadBars.error, asked: spreadBars.asked, name: "this spread" });
   if (replay) {
@@ -934,8 +982,8 @@ function useChartNote(input: { coin: string; interval: CandleInterval; count: nu
     if (replay.status === "error") return { kind: "error", text: sentence(replay.error), retry: () => reloadReplay(replay.slot) };
     return replay.shown.length === 0 && replay.status === "loading" ? { kind: "loading", text: sentence(replayChartNote(replay) ?? "") } : null;
   }
-  if (spread) return chartNote(bars, { name: "this spread", loading: "Loading the bars of the spread...", empty: "No bars of this spread in this window.", retry: spreadBars.retry });
-  return chartNote(own, { name, network, retry: input.retry });
+  if (spread) return chartNote(bars, { name: "this spread", loading: "Loading the bars of the spread…", empty: "No bars of this spread in this window.", retry: spreadBars.retry });
+  return chartNote(own, { name, network, retry: input.retry, goes: input.feed.goes, again });
 }
 
 /** The chart that follows the selected market (or the pair's leg A), on the desk's own candle stream. */
@@ -959,14 +1007,14 @@ function PrimaryChart(props: { coin: string; interval: CandleInterval; height?: 
   const spreadBars = useSpreadCandles(props.coin, props.interval, spread);
   // what the feed holds is the chart's own only when it is this market and interval: the one before is never shown (nor what it said of its history)
   const own = feed.coin === props.coin && feed.interval === props.interval;
-  const items = own ? feed.items : [];
+  const items = own ? shown(feed) : [];
   const replay = useReplaySlot(spread ? undefined : props.slot, props.coin, props.interval);
   const retry = () => {
     const { coin, interval } = props;
     setError(null);
     retryCandles(coin, interval).catch((e: Error) => setError({ coin, interval, message: e.message }));
   };
-  const note = useChartNote({ coin: props.coin, interval: props.interval, count: items.length, feed: { refusal: watchProblem(error, props.coin, props.interval), history: own ? feed.history : undefined, why: own ? feed.why : undefined, asked: own ? feed.asked : undefined }, retry, spread, spreadBars, replay });
+  const note = useChartNote({ coin: props.coin, interval: props.interval, count: items.length, feed: { refusal: watchProblem(error, props.coin, props.interval), history: own ? feed.history : undefined, why: own ? feed.why : undefined, asked: own ? feed.asked : undefined, goes: own ? feed.goes : undefined }, retry, spread, spreadBars, replay });
   return (
     <>
       {replay && <ReplayBar session={replay} />}
@@ -980,10 +1028,10 @@ function PrimaryChart(props: { coin: string; interval: CandleInterval; height?: 
 function SideChart(props: { coin: string; interval: CandleInterval; height?: number; fit?: boolean; floor?: number; chart: number }) {
   const spread = useSpreadConfig(props.chart);
   // a chart of a spread asks the desk for the bars of the two markets, not for the candles of one
-  const { items, error, history, why, asked, retry } = useSideCandles(spread ? "" : props.coin, props.interval);
+  const { items, error, history, why, asked, goes, retry } = useSideCandles(spread ? "" : props.coin, props.interval);
   const spreadBars = useSpreadCandles(props.coin, props.interval, spread);
   const replay = useReplaySlot(spread ? undefined : props.chart, props.coin, props.interval);
-  const note = useChartNote({ coin: props.coin, interval: props.interval, count: items.length, feed: { refusal: error, history, why, asked }, retry, spread, spreadBars, replay });
+  const note = useChartNote({ coin: props.coin, interval: props.interval, count: items.length, feed: { refusal: error, history, why, asked, goes }, retry, spread, spreadBars, replay });
   return (
     <>
       {replay && <ReplayBar session={replay} />}
@@ -1074,6 +1122,16 @@ function MoreTools(props: { tool: DrawingKind | null }) {
   );
 }
 
+/** How many charts stand side by side. */
+const CHART_COUNTS: { value: "1" | "2" | "4"; label: string; title: string }[] = [
+  { value: "1", label: "1", title: "one chart" },
+  { value: "2", label: "2", title: "two charts: the first follows the selected market, the second has a market and timeframe of its own" },
+  { value: "4", label: "4", title: "four charts: the first follows the selected market, the others have a market and timeframe of their own" },
+];
+
+/** What the desk's recording has written, in a tooltip. */
+const recordingTitle = (recording: { on: boolean; dir: string; written: number; dropped: number }): string => recording.on ? `recording to ${recording.dir}: ${recording.written.toLocaleString("en-US")} records written, ${recording.dropped.toLocaleString("en-US")} dropped` : "the desk is not recording market data";
+
 /** The controls under the header: the six tools, the overlays and panes, the order-flow views, the Studies menu and the number of charts. */
 export function ChartTools(props: { layout?: boolean; pop?: PopRequest | null; /** one chart: its Bar Replay switch is here (with several, each chart's header has its own) */ replay?: { coin: string; interval: CandleInterval }; /** one chart: its link chip is here too */ link?: { panel: LinkPanel; coin: string }; /** `false`: the drawing tools are not here (the panel's row has them in its Draw menu) */ draw?: boolean; /** laid out as labelled rows, the way the Tools panel over a workspace chart shows them */ stack?: boolean }) {
   const popKey = useKeyTip("pop_out_chart");
@@ -1082,8 +1140,37 @@ export function ChartTools(props: { layout?: boolean; pop?: PopRequest | null; /
   const analysisTool = analysisToolCell.use();
   const layout = chartLayoutPref.use();
   const recording = useStore((s) => (s.state?.recording ? s.state.recording : null));
+  const labs = useLabs();
+  const spread = useSpreadConfig(0);
+  const labsOrSpread = labs || spread !== null;
   const armedHint = analysisTool ? ANALYSIS_TOOLS.find((item) => item.tool === analysisTool)?.hint : tool ? TOOL_HINT[tool] : null;
   const stack = props.stack === true;
+  if (useDesk().shell === "modes" && stack)
+    return (
+      <ToolsCard
+        recording={recording ? <span title={recordingTitle(recording)}>{recording.on ? "Recording on" : "Recording off"}</span> : undefined}
+        studies={<StudiesButton footprint={flow.footprint} />}
+        compare={props.replay && labsOrSpread ? <SpreadToggle index={0} coin={props.replay.coin} /> : null}
+        replay={props.replay ? <ReplayToggle slot={0} coin={props.replay.coin} interval={props.replay.interval} /> : null}
+        charts={
+          props.layout !== false ? (
+            <MiniSeg
+              value={layout}
+              onChange={(next) => chartLayoutPref.set(next)}
+              options={CHART_COUNTS}
+            />
+          ) : null
+        }
+        window={
+          <>
+            {props.link && <LinkChip panel={props.link.panel} coin={props.link.coin} labeled />}
+            <SyncToggle />
+            <OpenInTv />
+            {props.pop !== undefined && <PopButton request={props.pop} why="no market selected" title={`Pop out the main chart in a window of its own${popKey}`} />}
+          </>
+        }
+      />
+    );
   return (
     <div
       className={cx(stack ? "flex flex-col items-start gap-2 px-3 text-caption [&>*]:!ml-0 [&>*]:flex-wrap [&>*>.label:first-child]:w-[76px] [&>*>.label:first-child]:shrink-0" : "flex flex-wrap items-center gap-x-3 gap-y-1 px-2 pb-1 text-read")}
@@ -1136,7 +1223,7 @@ export function ChartTools(props: { layout?: boolean; pop?: PopRequest | null; /
           ))}
         </span>
         {recording && (
-          <span className="num whitespace-nowrap text-fg-faint" title={recording.on ? `recording to ${recording.dir}: ${recording.written.toLocaleString("en-US")} records written, ${recording.dropped.toLocaleString("en-US")} dropped` : "the desk is not recording market data"}>
+          <span className="num whitespace-nowrap text-fg-faint" title={recordingTitle(recording)}>
             {recording.on ? "Recording on" : "Recording off"}
           </span>
         )}
@@ -1158,11 +1245,7 @@ export function ChartTools(props: { layout?: boolean; pop?: PopRequest | null; /
           <MiniSeg
             value={layout}
             onChange={(next) => chartLayoutPref.set(next)}
-            options={[
-              { value: "1", label: "1", title: "one chart" },
-              { value: "2", label: "2", title: "two charts: the first follows the selected market, the second has a market and timeframe of its own" },
-              { value: "4", label: "4", title: "four charts: the first follows the selected market, the others have a market and timeframe of their own" },
-            ]}
+            options={CHART_COUNTS}
           />
         </span>
       )}
@@ -1212,10 +1295,15 @@ function OpenInTv() {
 
 const CELL_PANEL: readonly LinkPanel[] = ["chart0", "chart1", "chart2", "chart3"];
 
+/** The header of one chart of several: its timeframes stand as buttons while the row is one line, then they are one menu. */
+const CELL_FOLDS = ["wide", "menu"] as const;
+
 const wrapTools = (wrap: ((tools: ReactNode) => ReactNode) | undefined, tools: ReactNode): ReactNode => (wrap ? wrap(tools) : tools);
 
 function CellHeader(props: { index: number; coin: string; selected: string; interval: CandleInterval; onCoin: (coin: string) => void; onInterval: (interval: CandleInterval) => void }) {
   const markets = useStore((s) => s.markets);
+  const bindings = useBindings();
+  const fold = useFold(CELL_FOLDS);
   const name = useStore((s) => s.marketByCoin.get(props.coin)?.name) || props.coin;
   const options = useMemo(() => {
     const list = [...markets].sort((a, b) => b.volume - a.volume).slice(0, 120);
@@ -1227,16 +1315,21 @@ function CellHeader(props: { index: number; coin: string; selected: string; inte
   }, [markets, props.coin]);
   return (
     <>
-    <div className="flex flex-wrap items-center gap-x-2 gap-y-0.5 px-1 pb-0.5 text-read" data-chart-cell-header={props.index}>
+    <div ref={fold} className="group/cell flex flex-wrap items-center gap-x-2 gap-y-0.5 px-1 pb-0.5 text-read data-[gives=wide]:flex-nowrap data-[gives=menu]:gap-x-1 [&>*]:shrink-0" data-chart-cell-header={props.index}>
       {props.index === 0 ? (
         <span className="num text-fg" title="This chart follows the selected market.">
           {name || "—"}
         </span>
       ) : (
-        <Select size="sm" className="max-w-[170px]" value={props.coin} label={`Market of chart ${props.index + 1}`} options={options.map((market) => ({ value: market.coin, label: market.name || market.coin }))} onChange={props.onCoin} />
+        <Select size="sm" className="w-auto max-w-[170px]" value={props.coin} label={`Market of chart ${props.index + 1}`} options={options.map((market) => ({ value: market.coin, label: market.name || market.coin }))} onChange={props.onCoin} />
       )}
       <LinkChip panel={CELL_PANEL[props.index]} coin={props.coin} />
-      <TimeframeSeg value={props.interval} onChange={props.onInterval} />
+      <span className="inline-flex group-data-[gives=menu]/cell:hidden">
+        <TimeframeSeg value={props.interval} onChange={props.onInterval} />
+      </span>
+      <span className="hidden group-data-[gives=menu]/cell:inline-flex" data-cell-timeframe>
+        <Select size="sm" value={props.interval} label={`Timeframe of chart ${props.index + 1}`} options={intervalOptions(bindings).map((option) => ({ value: option.value, label: option.label }))} onChange={props.onInterval} />
+      </span>
       <SpreadToggle index={props.index} coin={props.coin} />
       <span className="ml-auto">
         <ReplayToggle slot={props.index} coin={props.coin} interval={props.interval} />
@@ -1251,6 +1344,7 @@ function CellHeader(props: { index: number; coin: string; selected: string; inte
 function Fit(props: { className?: string; children: (height: number) => ReactNode }) {
   const [box, setBox] = useState<HTMLDivElement | null>(null);
   const [height, setHeight] = useState(0);
+  const lean = useDesk().shell === "modes";
   // the heights taken straight after a render in this frame (../fitSettle.ts)
   const settle = useRef({ state: newFitSettle(), frame: 0, said: false });
   useLayoutEffect(() => {
@@ -1284,9 +1378,11 @@ function Fit(props: { className?: string; children: (height: number) => ReactNod
     if (next !== null) setHeight(next);
   });
   useEffect(() => () => cancelAnimationFrame(settle.current.frame), []);
-  // the box's own padding (pb-1 and pt-0.5, 6 px) is not room for the chart
+  // the box's own padding (pb-1 and pt-0.5, 6 px) is not room for the chart. It never scrolls sideways: what is a few px wider than the chart for a
+  // moment (a hint, the old canvas while the window gets narrower) brought a scrollbar, the scrollbar took 8 px of the height, and the chart went back
+  // and forth between the two (owner 23.12, a window of 855 px: 487, 479, 487, 479). On the new desk it does not scroll at all
   return (
-    <div ref={setBox} className={cx("min-h-0 overflow-auto", props.className)} data-chart-fit>
+    <div ref={setBox} className={cx("min-h-0", lean ? "flex flex-col overflow-hidden" : "overflow-y-auto overflow-x-hidden", props.className)} data-chart-fit>
       {height > 0 ? props.children(Math.max(0, height - 6)) : null}
     </div>
   );

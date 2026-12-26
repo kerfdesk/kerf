@@ -86,8 +86,8 @@
   },
   {
     "name": "text that is not ASCII is kept as it is",
-    "input": "ошибка — 0xABCDEF0123 · ok",
-    "output": "ошибка — 0x... · ok"
+    "input": "\u043e\u0448\u0438\u0431\u043a\u0430 — 0xABCDEF0123 · ok",
+    "output": "\u043e\u0448\u0438\u0431\u043a\u0430 — 0x... · ok"
   },
   {
     "name": "several in one line",

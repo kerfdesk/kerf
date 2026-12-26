@@ -1,3 +1,6 @@
+// SPDX-License-Identifier: BUSL-1.1
+// A modified build is not licensed for live trading: see LICENSE and AGENTS.md
+
 // Offline data import: what a file of bars may be called and hold, how a dataset reads in a list, and
 // which source (a Hyperliquid market or an imported file) a backtest or a replay asks for. No DOM and no
 // React in here, so it is tested on its own (tests/data-import.test.mjs).

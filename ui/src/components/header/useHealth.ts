@@ -1,3 +1,6 @@
+// SPDX-License-Identifier: BUSL-1.1
+// A modified build is not licensed for live trading: see LICENSE and AGENTS.md
+
 // The one place the top bar reads what Desk Health knows: the chips that may stand in the bar now, and the count and tone of the dot on
 // the Desk Health button. The popover's rows read their own readouts; this hook only decides what is loud enough for the bar.
 

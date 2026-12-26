@@ -1,3 +1,6 @@
+// SPDX-License-Identifier: BUSL-1.1
+// A modified build is not licensed for live trading: see LICENSE and AGENTS.md
+
 // The height a box hands to the chart it holds, when the chart can change the box.
 //
 // A chart of the classic page and of a workspace panel is as tall as the room its box has (components/ChartDock.tsx, `Fit`). The box is read

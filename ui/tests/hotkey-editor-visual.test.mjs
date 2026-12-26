@@ -196,8 +196,8 @@ test("a combination the browser or the system keeps is refused with the reason, 
   assert.equal(await desk.exists(SETUP), true, "Esc went to the recorder, not to Setup");
   // a bare key is fine for an action that trades nothing: a timeframe is a digit
   await record("tf_3");
-  await press(desk, "7");
-  await desk.page.waitFor(() => document.querySelector('[data-hotkey-row="tf_3"]')?.dataset.hotkeyKey === "7", { what: "a bare digit for a timeframe" });
+  await press(desk, "8");
+  await desk.page.waitFor(() => document.querySelector('[data-hotkey-row="tf_3"]')?.dataset.hotkeyKey === "8", { what: "a bare digit for a timeframe" });
   // Backspace removes the key of the action
   await record("tf_3");
   await press(desk, "Backspace");

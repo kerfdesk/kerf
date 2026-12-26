@@ -170,18 +170,18 @@ test("the hotkey list and the tooltips name the new keys, and Reverse Position i
   assert.ok(!rows.reverse);
   assert.equal(unbound, ACTIONS.filter((action) => action.default === "").length);
   assert.ok(ACTIONS.find((action) => action.id === "reverse").default === "" && unbound >= 8);
-  assert.equal(popFormTitle(defaultBindings()), "Ctrl+Alt+B / Ctrl+Alt+S in this window start Smart Maker with the desk page's form, which it sends here as you type");
+  assert.equal(popFormTitle(defaultBindings()), "Ctrl+Alt+B / Ctrl+Alt+S in this window start Smart Maker with the desk page's order entry, while it is on this window's market");
   // a person who gives Reverse a key sees it in the list
   const given = helpSections(withBinding(defaultBindings(), "reverse", "Ctrl+Alt+R"));
   assert.equal(given.sections.flatMap((section) => section.rows).find((row) => row.ids[0] === "reverse").keys, "Ctrl+Alt+R");
 });
 
 test("the title of Setup says SANDBOX on the simulated core and the network on a real one", () => {
-  assert.equal(setupTitleWord({ sandbox: true, network: "mainnet" }), "SANDBOX");
-  assert.equal(setupTitleWord({ sandbox: true, network: "testnet" }), "SANDBOX");
-  assert.equal(setupTitleWord({ sandbox: false, network: "mainnet" }), "MAINNET");
-  assert.equal(setupTitleWord({ network: "mainnet" }), "MAINNET");
-  assert.equal(setupTitleWord({ network: "testnet" }), "TESTNET");
+  assert.equal(setupTitleWord({ sandbox: true, network: "mainnet" }), "Sandbox");
+  assert.equal(setupTitleWord({ sandbox: true, network: "testnet" }), "Sandbox");
+  assert.equal(setupTitleWord({ sandbox: false, network: "mainnet" }), "mainnet");
+  assert.equal(setupTitleWord({ network: "mainnet" }), "mainnet");
+  assert.equal(setupTitleWord({ network: "testnet" }), "testnet");
   assert.equal(setupTitleWord(null), "");
 });
 

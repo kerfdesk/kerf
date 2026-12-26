@@ -81,7 +81,7 @@ test("the desk's own window opens the pop-out itself and gives the page nothing 
 test("the title: the market and price, the timeframe, or the panel", () => {
   assert.equal(popTitle({ panel: "chart", coin: "BTC" }, "BTC", "65,000", "5m"), "BTC 65,000 · 5m | KERF");
   assert.equal(popTitle({ panel: "chart", coin: "BTC", interval: "1h" }, "BTC", "", undefined), "BTC · 1h | KERF");
-  assert.equal(popTitle({ panel: "dom", coin: "HYPE/USDC" }, "HYPE/USDC", "30.5", undefined), "HYPE/USDC 30.5 · DOM | KERF");
+  assert.equal(popTitle({ panel: "dom", coin: "HYPE/USDC" }, "HYPE/USDC", "30.5", undefined), "HYPE/USDC 30.5 · Order book | KERF");
   assert.equal(popTitle({ panel: "analytics" }, "", "", undefined), "Analytics | KERF");
   for (const panel of POP_PANELS) assert.ok(POP_TITLES[panel].length > 3);
   assert.match(SANDBOX_POP_TITLE, /^Pop-out windows need the desk \(kerf\.exe\)$/);
@@ -163,4 +163,28 @@ test("following is a walk through the desk's selections: the window shows the la
     seen = null;
   }
   assert.equal(shown, "ETH");
+});
+
+test("the panels of BOTS have windows of their own: the list, the card of a bot, Activity, each under its own name; the list and the card carry CANCEL ALL and FLATTEN ALL", async () => {
+  const { BOTS_POP_KINDS, BOTS_POP_TITLES, POP_KINDS, isBotsPopKind, popName, popTrades } = await import("../src/popout.ts");
+  assert.deepEqual([...BOTS_POP_KINDS], ["bots-list", "bots-card", "bots-log"]);
+  for (const kind of BOTS_POP_KINDS) {
+    assert.ok(POP_KINDS.includes(kind), `${kind}: the windows part knows it (src/botsWindows.ts of the Bots part asks POP_KINDS)`);
+    const request = { panel: "panel", kind };
+    assert.equal(popUrl(request), `/?pop=panel&kind=${kind}`);
+    assert.deepEqual(parsePop(popUrl(request).slice(1)), request, `${kind}: the address reads back`);
+    // one window a panel, and the name its place is remembered under
+    assert.equal(popWindowName(request), `kerf-pop-panel-${kind}`);
+    assert.equal(popName(request), BOTS_POP_TITLES[kind]);
+    assert.equal(popTitle(request, "", ""), `${BOTS_POP_TITLES[kind]} | KERF`);
+    // Stop, Stop all and Move to Live cancel orders and close positions: the list and the card carry the pair; Activity only reads
+    assert.equal(popTrades(request), kind !== "bots-log", `${kind}: ${kind === "bots-log" ? "no CANCEL ALL / FLATTEN ALL header, it sends no order" : "CANCEL ALL and FLATTEN ALL in the header"}`);
+    assert.equal(popFeatures(request), "popup=yes,width=900,height=640");
+  }
+  assert.deepEqual(Object.values(BOTS_POP_TITLES), ["Bots", "Bot card", "Activity"]);
+  assert.equal(isBotsPopKind("bots-list"), true);
+  assert.equal(isBotsPopKind("order"), false);
+  // a name that is no panel is no window
+  assert.equal(parsePop("?pop=panel&kind=bots-keys"), null);
+  assert.equal(parsePop("?pop=panel&kind=bots"), null);
 });

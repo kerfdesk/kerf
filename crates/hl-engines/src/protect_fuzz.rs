@@ -1,3 +1,6 @@
+// SPDX-License-Identifier: BUSL-1.1
+// A modified build is not licensed for live trading: see LICENSE and AGENTS.md
+
 //! Randomized test of an exchange stop with a take-profit ladder and a trailing stop on top of it.
 //!
 //! One position, one [`Bracket`], one [`PositionProtector`], a host that applies the protector's
@@ -874,7 +877,17 @@ impl World {
         let fits = legs
             .iter()
             .all(|l| l.sz <= self.position && (l.tpsl == Tpsl::Tp || l.sz >= rungs));
-        if fits && !cmds.is_empty() {
+        // (a take-profit left at the size it had, its resized replacement refused, is a rung of the larger stop now: one
+        // under the exchange's minimum cannot rest as that, and is taken off)
+        let size = legs.iter().map(|l| l.sz).max().unwrap_or_default();
+        let rest = legs.iter().filter(|l| l.tpsl == Tpsl::Tp).all(|l| {
+            let limit = match self.is_long {
+                true => l.trigger_px * Decimal::new(9, 1),
+                false => l.trigger_px,
+            };
+            tp_ladder::can_rest(l.trigger_px, limit, l.sz, size)
+        });
+        if fits && rest && !cmds.is_empty() {
             self.fail(format!("adoption of settled legs sent {cmds:?}"));
         }
         self.run(cmds);
@@ -1209,7 +1222,8 @@ fn episode(seed: u64, trace: bool) -> World {
             94..=96 => world.paused = !world.paused,
             _ => {
                 if step % 3 == 0 {
-                    world.settle(60_000, true);
+                    // (longer than the trail waits after refused moves, `MAX_BACKOFF_MS`, and the quiet that is asked for)
+                    world.settle(90_000, true);
                 }
             }
         }

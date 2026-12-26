@@ -90,6 +90,13 @@ export class Desk {
 
   post = (route, body = {}) => this.page.evaluate((p, b) => window.__KERF_SANDBOX__.post(p, b), route, body);
 
+  /** Setup, Account with no account: the wizard is in sight and the rest is two folded rows (owner 23.12). Opens both; nothing where an account is connected. */
+  unfoldAccount = async () => {
+    for (const selector of ['[data-manual-way][data-manual-open="0"] [data-manual-toggle]', '[data-path-fold][data-fold-open="0"] [data-fold-toggle]'])
+      await this.page.evaluate((s) => document.querySelector(s)?.click(), selector);
+    await this.frame();
+  };
+
   /**
    * A new core for the page, the way a person gets one: QUIT ENGINE (every window of the desk shows KERF Stopped and asks nothing, since
    * v1.2.1), then Reconnect. What the test put in `__KERF_SANDBOX__.mangle` stays: the page is not loaded again.
@@ -116,18 +123,23 @@ export class Desk {
    * `scale`: the device pixel ratio the window is emulated at (the UI audit walks 1, 1.5 and 2); set before the desk loads.
    * `query`: more of the address (`&pop=chart`, a pop-out); `ready`: a function the page must answer yes to in place of the main tabs / the workspace
    * (a pop-out, a desk that is held in its loading state has none of them); the simulated clock is then still run for 8 ticks.
+   * `desk`: "modes" opens the new desk of v1.3 (one bar, the three modes); without it the page is the classic desk of v1.2.3, which the
+   * tests written for its screens walk (see `withDesk` in browser.mjs).
+   * `logView`: the execution log's saved view where the settings have none. The demo page opens the log on ORDERS AND FILLS (v1.3.1), and the tests
+   * written before that read every kind of line: their desk has "all" saved, as a desk whose person chose it. `logView: null` saves nothing (the
+   * tests of the log's own default).
    */
-  async open({ width = 1920, height = 1080, prefs = {}, coin = "HYPE", frozen = true, workspace = false, firstRun = false, labs = true, scale = 1, query = "", ready = null } = {}) {
+  async open({ width = 1920, height = 1080, prefs = {}, coin = "HYPE", frozen = true, workspace = false, firstRun = false, labs = true, scale = 1, query = "", ready = null, desk = null, level = "advanced", logView = "all" } = {}) {
     const { page } = this;
     page.errors.length = 0;
     page.requests.length = 0;
     await page.viewport(width, height, { scale });
-    const url = `${this.server.url}/?seed=42${frozen ? "&frozen=1" : ""}${firstRun ? "&firstrun=1" : ""}${query}`;
+    const url = `${this.server.url}/?seed=42${frozen ? "&frozen=1" : ""}${firstRun ? "&firstrun=1" : ""}${desk ? `&desk=${desk}` : ""}${query}`;
     // the settings are cleared and set on a page of the server that runs no desk: a desk that is still alive (the one of
     // the test before, a workspace saving itself) would write its own back after them
     await page.goto(`${this.server.url}/no-desk.html`);
     await page.evaluate(
-      (values, welcomed) => {
+      (values, welcomed, level, logView) => {
         localStorage.clear();
         for (const [key, value] of Object.entries(values)) localStorage.setItem(key, value);
         // The first start of a desk with no account puts it on the CLEAN workspace (a test that turns the simulated desk into a real one,
@@ -143,18 +155,23 @@ export class Desk {
         }
         if (saved === null || typeof saved !== "object") saved = { schema_version: 1, sections: {} };
         if (typeof saved.sections !== "object" || saved.sections === null) saved.sections = {};
+        if (logView && saved.sections.logview === undefined) saved.sections.logview = { v: 1, view: logView };
         const setup = saved.sections.setup;
-        if (setup && typeof setup === "object" && "welcomed" in setup) return;
-        saved.sections.setup = { v: 1, tab: "account", level: "basic", ...(setup && typeof setup === "object" ? setup : {}), welcomed: true };
+        if (!(setup && typeof setup === "object" && "welcomed" in setup)) saved.sections.setup = { v: 1, tab: "account", level, ...(setup && typeof setup === "object" ? setup : {}), welcomed: true };
         localStorage.setItem(KEY, JSON.stringify(saved));
       },
       prefs,
       !firstRun,
+      // a test that opens Setup goes for one setting: All settings has every one. The Basic view has tests of its own (`level: "basic"`)
+      level,
+      logView,
     );
     await page.goto(url, { labs });
     await page.waitFor(
       ready
         ? ready
+        : desk === "modes"
+        ? () => Boolean(window.__KERF_SANDBOX__?.desk()) && document.querySelector("[data-desk-bar]") !== null && document.querySelector("[data-workspace], [data-desk-review], [data-desk-automation]") !== null
         : workspace || firstRun
         ? () => Boolean(window.__KERF_SANDBOX__?.desk()) && document.querySelector("[data-workspace]") !== null
         : (tabs) => Boolean(window.__KERF_SANDBOX__?.desk()) && document.querySelectorAll('nav[aria-label="Main tabs"] [role="tab"]').length === tabs,
@@ -171,7 +188,7 @@ export class Desk {
 
   /** a tab of the bottom panel by its words: in the strip, or, when the window is too narrow for all of them, in its More menu */
   async bottomTab(pattern) {
-    const strip = '[data-bottom-panel] [role="tablist"]';
+    const strip = '[role="tablist"]:has(> [data-bottom-tabs])';
     if (await this.has(pattern, strip)) await this.press(pattern, strip);
     else {
       await this.press("^More", strip);

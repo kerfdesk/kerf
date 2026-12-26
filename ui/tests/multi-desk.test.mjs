@@ -4,32 +4,7 @@
 // same words. Run: npm test.
 import assert from "node:assert/strict";
 import { test } from "node:test";
-import {
-  armedAddresses,
-  armingRefusal,
-  choose,
-  dayText,
-  flattenTargets,
-  flattenWarning,
-  groupLacks,
-  groupReadout,
-  lacksOf,
-  multiAccountVisible,
-  orderText,
-  outcomeLine,
-  parsePreview,
-  previewTitle,
-  readyState,
-  reportHeadline,
-  rowReasons,
-  rowSummary,
-  setupStepOf,
-  sizingChoice,
-  sizingWord,
-  targetLine,
-  todayOf,
-  VERDICT_WORDS,
-} from "../src/multiDesk.ts";
+import { armedAddresses, armingRefusal, choose, dayText, FLATTEN_LIST_FRESH_MS, flattenListAsOf, flattenListAt, flattenTargets, flattenWarning, groupLacks, groupReadout, lacksOf, multiAccountVisible, orderText, outcomeLine, parsePreview, previewTitle, readyState, reportHeadline, rowReasons, rowSummary, setupStepOf, sizingChoice, sizingWord, targetLine, todayOf, VERDICT_WORDS, COPY_CHANGED, sameCopyConfig } from "../src/multiDesk.ts";
 
 const MAIN = "0x8c967e73e7b15087c42a10d344cff4c96d877f1d";
 const SCALPS = "0x035605fc2f24d65300227189025e90a0d947f16c";
@@ -80,7 +55,7 @@ test("a PAPER desk needs no agent; a LIVE desk needs its own key, the exchange's
   assert.deepEqual(lacksOf(desk(SCALPS), "Scalps"), [], "PAPER sends no real order");
   const live = (over) => desk(SCALPS, { exec_mode: "live", agent: "0xa9a9a9a9a9a9a9a9a9a9a9a9a9a9a9a9a9a9a9a9", agent_approved: true, ...over });
   assert.deepEqual(lacksOf(live({}), "Scalps"), []);
-  assert.deepEqual(lacksOf(live({ agent: null }), "Scalps").map((l) => [l.what, l.text]), [["agent_key", "Scalps (0x0356..f16c): no agent key of its own on this machine. Open Setup, Account & Mode, step 2 (Trade-Only Agent) for this account"]]);
+  assert.deepEqual(lacksOf(live({ agent: null }), "Scalps").map((l) => [l.what, l.text]), [["agent_key", "Scalps (0x0356..f16c): no agent key of its own on this machine. Open Setup, Account & Mode, step 2 (Trade-only agent) for this account"]]);
   assert.deepEqual(lacksOf(live({ agent_approved: false }), "Scalps").map((l) => [l.what, l.text]), [["agent_not_approved", "Scalps (0x0356..f16c): its agent is not approved for this account. Approve it in Setup, Account & Mode, step 2"]]);
   assert.deepEqual(lacksOf(live({ agent_approved: null }), "Scalps").map((l) => l.what), ["agent_unverified"]);
   assert.deepEqual(lacksOf(live({ agent_approved: undefined }), "Scalps").map((l) => l.what), ["agent_unverified"], "an older core says nothing: not verified");
@@ -112,16 +87,16 @@ test("the group is the leader and every follower that is on; what each lacks is 
 });
 
 test("the ready state of a follower's row: off, no desk, what it lacks, PAPER or LIVE verified", () => {
-  assert.deepEqual(readyState(false, desk(SCALPS), "Scalps"), { kind: "off", label: "OFF", title: "Left out of the copy by its switch" });
-  assert.equal(readyState(true, undefined, "Scalps").label, "NO DESK");
+  assert.deepEqual(readyState(false, desk(SCALPS), "Scalps"), { kind: "off", label: "Off", title: "Left out of the copy by its switch" });
+  assert.equal(readyState(true, undefined, "Scalps").label, "No desk");
   assert.equal(readyState(true, desk(SCALPS), "Scalps").kind, "paper");
   const live = desk(SCALPS, { exec_mode: "live", agent: "0xa", agent_approved: true });
-  assert.deepEqual([readyState(true, live, "Scalps").kind, readyState(true, live, "Scalps").label], ["ready", "LIVE · VERIFIED"]);
-  assert.equal(readyState(true, { ...live, agent: null }, "Scalps").label, "NO AGENT");
-  assert.equal(readyState(true, { ...live, agent_approved: false }, "Scalps").label, "AGENT NOT APPROVED");
-  assert.equal(readyState(true, { ...live, agent_approved: null }, "Scalps").label, "AGENT NOT VERIFIED");
-  assert.equal(readyState(true, { ...desk(SCALPS), role: { kind: "unsupported", reason: "x" } }, "Scalps").label, "CANNOT TRADE");
-  assert.equal(readyState(true, { address: SCALPS, name: "", shown: false, error: "x" }, "Scalps").label, "NO ANSWER");
+  assert.deepEqual([readyState(true, live, "Scalps").kind, readyState(true, live, "Scalps").label], ["ready", "Live · verified"]);
+  assert.equal(readyState(true, { ...live, agent: null }, "Scalps").label, "No agent");
+  assert.equal(readyState(true, { ...live, agent_approved: false }, "Scalps").label, "Agent not approved");
+  assert.equal(readyState(true, { ...live, agent_approved: null }, "Scalps").label, "Agent not verified");
+  assert.equal(readyState(true, { ...desk(SCALPS), role: { kind: "unsupported", reason: "x" } }, "Scalps").label, "Cannot trade");
+  assert.equal(readyState(true, { address: SCALPS, name: "", shown: false, error: "x" }, "Scalps").label, "No answer");
 });
 
 // ---- the group's day ----
@@ -138,7 +113,7 @@ test("an account's day is the copy's figure while it runs, else its row's; none 
   assert.equal(dayText(undefined), "—");
   assert.equal(dayText(4), "+$4.00");
   assert.equal(dayText(-12.3), "-$12.30");
-  assert.equal(dayText(0), "+$0.00", "a real zero is a zero");
+  assert.equal(dayText(0), "$0.00", "a real zero is a zero");
 });
 
 test("the group's day against its limit: a tone for how much of the limit is used", () => {
@@ -186,8 +161,8 @@ test("the preview is read leniently: an answer that is not one is null, a row th
 
 test("the preview says what each follower would do and why: orders, the cut, the hold-back and the fee its own tier puts on", () => {
   const preview = parsePreview(previewAnswer());
-  assert.equal(previewTitle(preview, "SOAK2"), "BUY 2 SOAK2 (example): 0.5 closes, 1.5 opens");
-  assert.equal(previewTitle({ ...preview, source: "last fill", fill: { ...preview.fill, is_buy: false, reduce: 0, open: 2 } }, "SOAK2"), "SELL 2 SOAK2 (the leader's last fill): 2 opens");
+  assert.equal(previewTitle(preview, "SOAK2"), "Buy 2 SOAK2 (example): 0.5 closes, 1.5 opens");
+  assert.equal(previewTitle({ ...preview, source: "last fill", fill: { ...preview.fill, is_buy: false, reduce: 0, open: 2 } }, "SOAK2"), "Sell 2 SOAK2 (the leader's last fill): 2 opens");
   assert.equal(orderText({ size: "0.81", reduce_only: false, notional_usd: 19.93 }, true), "Buys 0.81 open ($19.93)");
   assert.equal(orderText({ size: "1", reduce_only: true, notional_usd: 24.6 }, false), "Sells 1 reduce-only ($24.60)");
   assert.equal(rowSummary(preview.rows[0], true), "Buys 0.5 reduce-only ($6.15) + Buys 0.81 open ($9.96)");
@@ -198,7 +173,7 @@ test("the preview says what each follower would do and why: orders, the cut, the
   assert.deepEqual(rowReasons({ ...preview.rows[0], held_back: "the market data is stale", fee_bps: 0, fee_tier: undefined, skipped: [] }), ["Sizing: 0.5x of every fill", "Held back: the market data is stale", "Fee: no builder fee"]);
   assert.deepEqual(rowReasons(preview.rows[1]), [], "a follower that sends nothing has no fee to speak of");
   assert.deepEqual(Object.keys(VERDICT_WORDS).sort(), ["cut", "error", "held", "no_desk", "nothing", "off", "sends"]);
-  assert.equal(VERDICT_WORDS.cut, "SENDS, CUT");
+  assert.equal(VERDICT_WORDS.cut, "Sends, cut");
 });
 
 // ---- FLATTEN ALL ACCOUNTS ----
@@ -225,13 +200,33 @@ test("the confirmation says what is about to happen, account by account, and say
   const live = [...paper, { address: SCALPS, name: "Scalps", positions: 2, live: true, off: true }];
   assert.equal(flattenWarning(paper).length, 2);
   assert.match(flattenWarning(paper)[0], /^Copying stops\. Then every account below cancels its resting orders and closes its positions with reduce-only orders/);
-  assert.match(flattenWarning(paper)[1], /^Exchange stops stay, as with CANCEL ALL\./);
+  assert.match(flattenWarning(paper)[1], /^The stops and targets of a closed position go with it\./);
   const lines = flattenWarning(live);
   assert.equal(lines.length, 3);
-  assert.equal(lines[1], "A desk in LIVE sends real orders to Hyperliquid.");
-  assert.equal(targetLine(paper[0]), "Main · no open position · PAPER");
-  assert.equal(targetLine(live[1]), "Scalps · 2 open positions · LIVE · switched off in the copy");
-  assert.equal(targetLine({ ...live[1], positions: 1, live: false, off: false }), "Scalps · 1 open position · PAPER");
+  assert.equal(lines[1], "A desk in Live sends real orders to Hyperliquid.");
+  assert.equal(targetLine(paper[0]), "Main · no open position · Paper");
+  assert.equal(targetLine(live[1]), "Scalps · 2 open positions · Live · switched off in the copy");
+  assert.equal(targetLine({ ...live[1], positions: 1, live: false, off: false }), "Scalps · 1 open position · Paper");
+});
+
+// TASK part R, point 13: the list in the question is what the page last got; it says as of when, and an old one says how old
+test("the question says as of when its list of accounts is: fresh by the clock, old with its age, and none when the page has none", () => {
+  const clock = (ms) => `t${ms}`;
+  const does = "KERF flattens the group as it has it when you press: the report names each account.";
+  assert.deepEqual(flattenListAsOf(1_000, 1_900, clock, true), { text: `The list as read from KERF at t1000. ${does}`, old: false, short: "" });
+  assert.equal(flattenListAsOf(1_000, 1_000 + FLATTEN_LIST_FRESH_MS, clock, true).old, false, "the list is read again as the pointer comes to the button: a few seconds is that read");
+  // the read did not come: the list says how old it is
+  assert.deepEqual(flattenListAsOf(1_000, 43_000, clock, true), { text: `The list is 42 s old (read from KERF at t1000): accounts and positions may have changed since. ${does}`, old: true, short: "list 42 s old" });
+  // the page has lost KERF: so does a list of a second ago
+  assert.deepEqual(flattenListAsOf(1_000, 3_000, clock, false), { text: `The list is 2 s old (read from KERF at t1000), and this page does not hear KERF now: accounts and positions may have changed since. ${does}`, old: true, short: "list 2 s old" });
+  assert.equal(flattenListAsOf(0, 600_000, clock, false).short, "list 10 min old");
+  assert.deepEqual(flattenListAsOf(null, 5, clock, true), { text: `This page has not read the group from KERF yet: the list may be incomplete. ${does}`, old: true, short: "group not read yet" });
+  assert.equal(flattenListAsOf(2_000, 1_000, clock, false).short, "list 0 s old", "a clock that stepped back gives no negative age");
+  // the list is as old as the older of its two parts: who is in the group, and what each account holds
+  assert.equal(flattenListAt(5_000, 9_000), 5_000);
+  assert.equal(flattenListAt(9_000, 5_000), 5_000);
+  assert.equal(flattenListAt(null, 5_000), null);
+  assert.equal(flattenListAt(5_000, null), null);
 });
 
 test("the report: how many accounts took the order and how many were seen flat, and one line each in the tone of what happened", () => {
@@ -243,4 +238,28 @@ test("the report: how many accounts took the order and how many were seen flat, 
   assert.deepEqual(outcomeLine(flattened.accounts[0]), { text: "Main: flat", tone: "ok" });
   assert.deepEqual(outcomeLine(flattened.accounts[1]), { text: "Scalps: 1 position left", tone: "warn" }, "took the order, not flat yet");
   assert.deepEqual(outcomeLine(flattened.accounts[2]), { text: "0x1111..1111: its desk did not answer", tone: "bad" }, "named by its short address when it has no name");
+});
+
+// v1.3.1 (look-131, L): the question of Start copying lists the settings the page read; the core starts with the ones it holds. The two are
+// compared at the answer, and a difference is shown before anything starts.
+test("the copy settings of the question against the core's: the same, or changed elsewhere", () => {
+  const config = { leader: "0xAAAA", followers: [{ address: "0xB1", enabled: true, sizing: { mode: "ratio", value: 1 } }, { address: "0xB2", enabled: false, sizing: { mode: "ratio", value: 1 } }], slippage_bps: 30, group: { daily_loss_usd: 500, flatten_on_breach: true } };
+  const copy = () => JSON.parse(JSON.stringify(config));
+  assert.equal(sameCopyConfig(config, copy()), true);
+  assert.equal(sameCopyConfig({ ...copy(), leader: "0xaaaa" }, config), true, "an address is the same in either case");
+  assert.equal(sameCopyConfig({ ...copy(), stagger_ms: null }, config), true, "no stagger and auto are the same");
+  const on = copy();
+  on.followers[1].enabled = true;
+  assert.equal(sameCopyConfig(on, config), false, "a follower switched on");
+  const added = copy();
+  added.followers.push({ address: "0xB3", enabled: true, sizing: { mode: "ratio", value: 1 } });
+  assert.equal(sameCopyConfig(added, config), false, "a follower added");
+  const sized = copy();
+  sized.followers[0].sizing.value = 3;
+  assert.equal(sameCopyConfig(sized, config), false, "a follower's size");
+  assert.equal(sameCopyConfig({ ...copy(), leader: "0xCCCC" }, config), false, "the leader");
+  assert.equal(sameCopyConfig({ ...copy(), group: { daily_loss_usd: null, flatten_on_breach: true } }, config), false, "the group's limit");
+  assert.equal(sameCopyConfig(null, config), false);
+  assert.equal(sameCopyConfig(null, null), true);
+  assert.match(COPY_CHANGED, /^The copy settings were changed elsewhere since this question opened\. Nothing was started\./);
 });

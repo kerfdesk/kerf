@@ -1,3 +1,6 @@
+// SPDX-License-Identifier: BUSL-1.1
+// A modified build is not licensed for live trading: see LICENSE and AGENTS.md
+
 // The Anti-Snipe Shield on the sandbox's simulated core (v1.2.0, CONTRACTS.md C1 to C3): ONE pure function, `shieldView`, of what the
 // simulated core knows (the feeds switch, the rule book, the pause, the leader feeds), and the simulated leader feeds themselves
 // (`SimLeaders`: the host each one is connected to, the time its quotes are judged by, the fallback stream, a feed that is down).

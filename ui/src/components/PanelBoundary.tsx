@@ -1,3 +1,6 @@
+// SPDX-License-Identifier: BUSL-1.1
+// A modified build is not licensed for live trading: see LICENSE and AGENTS.md
+
 // Keeps one failing panel from taking the whole desk down: a render error in a panel shows what
 // failed there, and everything else - above all CANCEL ALL, FLATTEN ALL and QUIT - keeps working.
 
@@ -57,7 +60,7 @@ export class PanelBoundary extends Component<Props, { error: Error | null; resta
     if (restarting) {
       return (
         <div className="panel flex h-full min-h-[64px] items-center justify-center p-3 text-read text-fg-dim" role="status" data-panel-restarting>
-          {this.props.name}: restarting after a display error...
+          {this.props.name}: restarting after a display error…
         </div>
       );
     }
@@ -89,7 +92,7 @@ export function EmergencyBar(props: { error: Error; retry: () => void }) {
   const send = (path: string, what: string) => {
     if (sending) return;
     setSending(path);
-    setNote(`${what}: sending...`);
+    setNote(`${what}: sending…`);
     post(path)
       .then(() => setNote(`${what}: sent`))
       .catch((e: Error) => setNote(`${what} failed: ${e.message.replace("\n", " - ")}`))
@@ -99,7 +102,7 @@ export function EmergencyBar(props: { error: Error; retry: () => void }) {
   const quit = () => {
     if (sending) return;
     setSending("/api/quit");
-    setNote("Quit engine: sending...");
+    setNote("Quit engine: sending…");
     quitEngine()
       .then(() => setNote("Quit engine: sent"))
       .catch((e: Error) => setNote(`Quit engine failed: ${e.message.replace("\n", " - ")}`))
@@ -109,7 +112,7 @@ export function EmergencyBar(props: { error: Error; retry: () => void }) {
     <div className="flex shrink-0 flex-wrap items-center gap-2 border-b border-ask/40 bg-ask/15 px-3 py-1.5 text-read" role="alert">
       <span className="font-semibold text-ask">The header failed ({props.error.message || String(props.error)}).</span>
       <button type="button" className="btn btn-sm px-2" disabled={sending !== ""} onClick={() => send("/api/cancel-all", "Cancel all")}>
-        CANCEL ALL
+        Cancel all
       </button>
       <button
         type="button"
@@ -121,10 +124,10 @@ export function EmergencyBar(props: { error: Error; retry: () => void }) {
           send("/api/flatten-all", "Flatten all");
         }}
       >
-        {armed ? "CONFIRM FLATTEN ALL" : "FLATTEN ALL"}
+        {armed ? "Confirm flatten all" : "Flatten all"}
       </button>
       <button type="button" className="btn btn-sm px-2" disabled={sending !== ""} onClick={quit}>
-        QUIT ENGINE
+        Quit engine
       </button>
       <button type="button" className="btn btn-sm px-2" onClick={props.retry}>
         Try again

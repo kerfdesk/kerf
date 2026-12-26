@@ -1,3 +1,6 @@
+// SPDX-License-Identifier: BUSL-1.1
+// A modified build is not licensed for live trading: see LICENSE and AGENTS.md
+
 // A row of equal segments keeps every label whole, in any font.
 //
 // The ticket's capsules (order type, side, size mode) give each segment the same width, so a label has the room of one fifth of a 290 px form

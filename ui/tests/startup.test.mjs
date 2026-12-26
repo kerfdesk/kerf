@@ -27,7 +27,7 @@ test("state.startup is read as it comes: counts are whole numbers, a value that 
 
 test("a residual is dust only when every row says so: a normal row keeps the red alert", () => {
   assert.equal(DUST_USD, 10);
-  assert.equal(DUST_TITLE, "DUST (< $10)");
+  assert.equal(DUST_TITLE, "Dust (< $10)");
   assert.equal(DUST_WHY, "under Hyperliquid's $10 minimum order - nothing more is sent for it; close it from the position row or leave it");
   assert.equal(allDust([{ dust: true }]), true);
   assert.equal(allDust([{ dust: true }, { dust: true }]), true);

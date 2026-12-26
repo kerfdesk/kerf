@@ -1,3 +1,6 @@
+// SPDX-License-Identifier: BUSL-1.1
+// A modified build is not licensed for live trading: see LICENSE and AGENTS.md
+
 // Strategies the desk runs from a script: the form that starts one (and the limits it must have),
 // the words the start dialog and the list use, and what the header chip says. No DOM and no React in
 // here, so it is tested on its own (tests/script-strategy.test.mjs).
@@ -19,7 +22,7 @@ export const ENTRY_MODES: { value: StrategyEntry; label: string; title: string }
 
 export const EXIT_MODES: { value: StrategyExit; label: string; title: string }[] = [
   { value: "chase_close", label: "Chase Close", title: "leaves with a reduce-only order that chases the touch" },
-  { value: "flatten", label: "FLATTEN", title: "leaves at once with a reduce-only immediate order" },
+  { value: "flatten", label: "Flatten", title: "leaves at once with a reduce-only immediate order" },
 ];
 
 export const MODES: { value: StrategyMode; label: string; title: string }[] = [
@@ -30,6 +33,19 @@ export const MODES: { value: StrategyMode; label: string; title: string }[] = [
 /** What a proposal can be: the desk's queue has a Smart Maker and a Chase Exit for a strategy, no market order and no scaled entry. */
 export const PROPOSE_ENTRY: StrategyEntry = "smart_maker";
 export const PROPOSE_EXIT: StrategyExit = "chase_close";
+
+/**
+ * Why a script cannot run in Propose mode, or null (L-9). KERF refuses the start for these two reasons (script_runner.rs); the page says
+ * them before the dialog, so no button of the page ends in a refusal it could have known. A proposal carries an exchange stop and no
+ * take-profit: a script that sets one cannot propose. `settings`: what the script's last run set, when it ran as it stands; without it the
+ * text itself is read (a line that calls take_profit_pct and is not a comment).
+ */
+export function proposeBlock(source: string, settings?: { take_profit_pct?: number | null; stop_loss_pct?: number | null } | null): string | null {
+  const target = settings ? settings.take_profit_pct != null : /^[ \t]*take_profit_pct\s*\(/m.test(source);
+  if (target) return "This script sets take_profit_pct: a proposal carries an exchange stop but no take-profit. Take that line out and let exit_long / exit_short close the trade, or run the script in Trade mode.";
+  if (settings && typeof settings.stop_loss_pct === "number" && settings.stop_loss_pct >= 50) return "This script's stop_loss_pct is 50% or more: a proposal's stop is below 50%. Lower it, or run the script in Trade mode.";
+  return null;
+}
 
 /** One line under the mode control: what the chosen mode means. */
 export function modeMeaning(mode: StrategyMode): string {
@@ -90,10 +106,10 @@ export function formProblems(form: StrategyForm, running: readonly Pick<Strategy
     name: form.name.trim() === "" ? "a strategy needs a name" : null,
     coin: form.coin === "" ? "pick a market" : active.some((s) => s.coin === form.coin) ? "a strategy already trades this market" : active.length >= MAX_STRATEGIES ? `at most ${MAX_STRATEGIES} strategies run at once` : null,
     mode: form.mode === "propose" && (form.entry !== PROPOSE_ENTRY || form.exit !== PROPOSE_EXIT) ? "Propose mode needs a Smart Maker entry and a Chase Close exit: a proposal cannot be a Scaled Entry, an IOC order or FLATTEN" : null,
-    orderUsd: form.orderUsd.trim() === "" ? null : Number.isFinite(order) && order >= MIN_NOTIONAL_USD && (!(notional > 0) || order <= notional) ? null : "order_usd is $10 to the strategy's max_notional_usd",
-    maxNotional: form.maxNotional.trim() !== "" && Number.isFinite(notional) && notional >= MIN_NOTIONAL_USD && notional <= MAX_NOTIONAL_USD ? null : `max_notional_usd is $${MIN_NOTIONAL_USD} to $${MAX_NOTIONAL_USD}`,
-    maxTrades: form.maxTrades.trim() !== "" && Number.isInteger(trades) && trades >= 1 && trades <= MAX_TRADES_PER_HOUR ? null : `max_trades_per_hour is 1 to ${MAX_TRADES_PER_HOUR}`,
-    kill: form.kill.trim() !== "" && Number.isFinite(kill) && kill > 0 ? null : "kill_on_drawdown_usd is a loss above $0",
+    orderUsd: form.orderUsd.trim() === "" ? null : Number.isFinite(order) && order >= MIN_NOTIONAL_USD && (!(notional > 0) || order <= notional) ? null : "Order size: $10 to the Max notional",
+    maxNotional: form.maxNotional.trim() !== "" && Number.isFinite(notional) && notional >= MIN_NOTIONAL_USD && notional <= MAX_NOTIONAL_USD ? null : `Max notional: $${MIN_NOTIONAL_USD} to $${MAX_NOTIONAL_USD.toLocaleString("en-US")}`,
+    maxTrades: form.maxTrades.trim() !== "" && Number.isInteger(trades) && trades >= 1 && trades <= MAX_TRADES_PER_HOUR ? null : `Trades / hour: 1 to ${MAX_TRADES_PER_HOUR}`,
+    kill: form.kill.trim() !== "" && Number.isFinite(kill) && kill > 0 ? null : "Kill at loss: above $0",
   };
 }
 
@@ -136,9 +152,9 @@ export function strategiesChip(strategies: readonly Pick<StrategyView, "status" 
   const placing = running.filter((s) => s.mode !== "propose");
   const proposing = running.filter((s) => s.mode === "propose");
   // only the strategies that place orders make a LIVE desk's chip a warning: one that proposes waits for you
-  const warning = !live ? "" : proposing.length === 0 ? "The desk is LIVE: these place real orders. " : placing.length === 0 ? "They only propose: nothing is placed until you confirm. " : `The desk is LIVE: ${named(placing)} place real orders; ${named(proposing)} only propose. `;
+  const warning = !live ? "" : proposing.length === 0 ? "The desk is Live: these place real orders. " : placing.length === 0 ? "They only propose: nothing is placed until you confirm. " : `The desk is Live: ${named(placing)} place real orders; ${named(proposing)} only propose. `;
   return {
-    label: running.length === 1 ? "1 STRATEGY" : `${running.length} STRATEGIES`,
+    label: running.length === 1 ? "1 strategy" : `${running.length} strategies`,
     title: `${named(running)}. ${warning}Click to open the SCRIPTS tab.`,
     tone: live && placing.length > 0 ? "live" : "paper",
   };
@@ -149,7 +165,20 @@ export function sortStrategies<T extends Pick<StrategyView, "id" | "status">>(st
   return [...strategies].sort((a, b) => Number(b.status === "running") - Number(a.status === "running") || b.id - a.id);
 }
 
-export const STATUS_LABEL: Record<StrategyStatus, string> = { running: "RUNNING", stopped: "STOPPED", killed: "KILLED", failed: "FAILED" };
+export const STATUS_LABEL: Record<StrategyStatus, string> = { running: "Running", stopped: "Stopped", killed: "Killed", failed: "Failed" };
+
+/**
+ * The word on a strategy's card. After Stop & flatten, and when its loss limit is hit, a strategy tries its close for up to five
+ * polls before it is gone: for those seconds the card said "Running" of a strategy that trades no more (LEDGER 166).
+ */
+export function statusWord(s: Pick<StrategyView, "status" | "closing">): string {
+  return s.status === "running" && s.closing === true ? "Closing" : STATUS_LABEL[s.status];
+}
+
+/** A strategy that is closing has been asked to stop already: its Stop buttons are not there to press again. */
+export function stopOffered(s: Pick<StrategyView, "status" | "closing">): boolean {
+  return s.status === "running" && s.closing !== true;
+}
 
 /** The chip of a strategy's status: running graphite, killed and failed in the loss color. */
 export function statusTone(status: StrategyStatus): "run" | "end" | "bad" {
@@ -158,7 +187,7 @@ export function statusTone(status: StrategyStatus): "run" | "end" | "bad" {
 
 /** What a strategy of this mode places: the words of its card. */
 export function modeBadge(mode: StrategyMode | undefined): { label: string; title: string } {
-  return mode === "propose" ? { label: "PROPOSES", title: "It places nothing: each order it would place is a proposal that waits in PROPOSALS for you to confirm." } : { label: "TRADES", title: "It places its own orders, within its three limits." };
+  return mode === "propose" ? { label: "Proposes", title: "It places nothing: each order it would place is a proposal that waits in PROPOSALS for you to confirm." } : { label: "Trades", title: "It places its own orders, within its three limits." };
 }
 
 /** "long 0.5", "short 2", "flat". */
@@ -179,10 +208,10 @@ export const PROPOSE_SEMANTICS: string[] = [
 
 /** The text of the confirmation, which says in plain words that a LIVE desk places real orders. */
 export function startWarning(live: boolean): string {
-  return live ? "The desk is LIVE: this strategy places real orders on the exchange." : "The desk is in PAPER mode: this strategy trades on paper. In LIVE it would place real orders.";
+  return live ? "The desk is Live: this strategy places real orders on the exchange." : "The desk is in Paper mode: this strategy trades on paper. In Live it would place real orders.";
 }
 
 /** The line under the start dialog of a strategy that proposes. */
 export function proposeWarning(live: boolean): string {
-  return live ? "The desk is LIVE: nothing is placed until you confirm each proposal. A proposal you do not decide expires." : "The desk is in PAPER mode: proposals wait for you, or are confirmed at once when Auto-confirm in PAPER is on (Setup, Feeds & MCP).";
+  return live ? "The desk is Live: nothing is placed until you confirm each proposal. A proposal you do not decide expires." : "The desk is in Paper mode: proposals wait for you, or are confirmed at once when Auto-confirm in Paper is on (Setup, Feeds & MCP).";
 }

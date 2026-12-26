@@ -1,3 +1,6 @@
+// SPDX-License-Identifier: BUSL-1.1
+// A modified build is not licensed for live trading: see LICENSE and AGENTS.md
+
 // The No-Code rule matrix: what a rule is made of (its triggers and actions as a table of fields),
 // the draft the editor types into, the check of a draft against the core's limits, and how a rule
 // and its live state read as chips. No DOM and no React in here, so it is tested on its own
@@ -69,13 +72,13 @@ const SIDE_BID_ASK: FieldSpec["choices"] = [
 export const TRIGGER_SPECS: Record<TriggerKind, KindSpec> = {
   price_above: { label: "Price above", hint: "true while the mid is above the price", fields: [{ key: "px", label: "Price", type: "number", above: true, min: 0 }], defaults: { px: "" } },
   price_below: { label: "Price below", hint: "true while the mid is below the price", fields: [{ key: "px", label: "Price", type: "number", above: true, min: 0 }], defaults: { px: "" } },
-  obi_above: { label: "OBI above", hint: "weighted book imbalance of the top levels, -1 to +1", fields: [{ key: "value", label: "OBI", type: "number", min: -1, max: 1 }], defaults: { value: "0.3" } },
-  obi_below: { label: "OBI below", hint: "weighted book imbalance of the top levels, -1 to +1", fields: [{ key: "value", label: "OBI", type: "number", min: -1, max: 1 }], defaults: { value: "-0.3" } },
-  vpin_above: { label: "VPIN at least", hint: "probability of informed trading, 0 to 1; false while it has no value", fields: [{ key: "value", label: "VPIN", type: "number", min: 0, max: 1 }], defaults: { value: "0.6" } },
+  obi_above: { label: "Book balance above", hint: "+1 is all buyers, -1 all sellers (OBI: the weighted imbalance of the top levels)", fields: [{ key: "value", label: "Balance", type: "number", min: -1, max: 1, title: "OBI, -1 to +1" }], defaults: { value: "0.3" } },
+  obi_below: { label: "Book balance below", hint: "+1 is all buyers, -1 all sellers (OBI: the weighted imbalance of the top levels)", fields: [{ key: "value", label: "Balance", type: "number", min: -1, max: 1, title: "OBI, -1 to +1" }], defaults: { value: "-0.3" } },
+  vpin_above: { label: "One-sided flow", hint: "0 is even, 1 all one way (VPIN, the probability of informed trading); false while it has no value", fields: [{ key: "value", label: "At least", type: "number", min: 0, max: 1, title: "VPIN, 0 to 1" }], defaults: { value: "0.6" } },
   absorption: { label: "Absorption", hint: "a level took the aggressive flow and held, in the last 5 s", fields: [{ key: "side", label: "Side", type: "choice", choices: SIDE_BID_ASK }], defaults: { side: "any" } },
   whale_print: {
-    label: "Whale print",
-    hint: "an X-Ray row of this market at least that large in the last 10 s",
+    label: "Whale trade",
+    hint: "a trade of this market at least that large in the last 10 s (a row of X-Ray)",
     fields: [
       { key: "min_usd", label: "At least", type: "number", suffix: "USD", min: MIN_WHALE_USD },
       {
@@ -144,7 +147,7 @@ export const TRIGGER_SPECS: Record<TriggerKind, KindSpec> = {
   },
   news: {
     label: "News",
-    hint: "a headline naming the market or a keyword in the window (needs the read-only market feeds: Setup, Feeds & MCP)",
+    hint: "a headline with one of the keywords in the window; one sent with its markets counts for those only (needs the read-only market feeds: Setup, Feeds & MCP)",
     fields: [
       { key: "keywords", label: "Keywords", type: "text", placeholder: "etf, sec", title: "1 to 8 words, separated by commas" },
       { key: "window_s", label: "Window", type: "number", suffix: "s", min: MIN_NEWS_WINDOW_S, max: MAX_NEWS_WINDOW_S, integer: true },
@@ -235,9 +238,9 @@ export const ACTION_SPECS: Record<ActionKind, KindSpec> = {
     defaults: { fraction: "1", maker: "yes" },
   },
   cancel_orders: { label: "Cancel orders", hint: "cancels the market's resting orders and engines", fields: [], defaults: {} },
-  pause_rules: { label: "Pause all rules", hint: "the same as PAUSE ALL RULES", fields: [], defaults: {} },
+  pause_rules: { label: "Pause all rules", hint: "the same as Pause all rules", fields: [], defaults: {} },
   cancel_makers: {
-    label: "Cancel makers",
+    label: "Pull limit orders",
     hint: "pulls the resting maker orders of the desk's engines and its plain limit orders; stops, take-profits and positions are not touched",
     fields: [
       {
@@ -245,11 +248,11 @@ export const ACTION_SPECS: Record<ActionKind, KindSpec> = {
         label: "On",
         type: "choice",
         choices: [
-          { value: "alts", label: "the alts" },
+          { value: "alts", label: "other coins" },
           { value: "all", label: "every market" },
           { value: "market", label: "this market" },
         ],
-        title: "the alts: every market but the leading one the rule reads; this market: the rule's own",
+        title: "other coins: every market but the leading one the rule reads; this market: the rule's own",
       },
     ],
     defaults: { scope: "alts" },
@@ -264,10 +267,13 @@ export const ACTION_SPECS: Record<ActionKind, KindSpec> = {
 
 export const ACTION_KINDS = Object.keys(ACTION_SPECS) as ActionKind[];
 
-/** The kinds of action that send an order: a rule that has one needs a notional cap. */
+/** The kinds of action that send an order: a rule that has one asks for Live. */
 export const ORDER_ACTIONS: readonly ActionKind[] = ["smart_maker", "close_position"];
 
 export const placesOrders = (actions: readonly { kind: ActionKind }[]): boolean => actions.some((action) => ORDER_ACTIONS.includes(action.kind));
+
+/** Whether the hourly cap limits anything here: the core counts what a Smart Maker sends against it, and a close only reduces, so it is not counted. */
+export const countsNotional = (actions: readonly { kind: ActionKind }[]): boolean => actions.some((action) => action.kind === "smart_maker");
 
 // drafts
 
@@ -443,6 +449,35 @@ export interface RuleContext {
   newsAllowed: boolean;
   /** the market names the desk lists; empty while they are not loaded */
   coins: readonly string[];
+  /** what X-Ray sees of the draft's market; absent while the page has not heard it: the core decides */
+  prints?: PrintsSeen;
+}
+
+/** What X-Ray, which the whale and the liquidation triggers read, sees of a market. */
+export interface PrintsSeen {
+  on: boolean;
+  /** the smallest trade it keeps, USD */
+  from: number;
+  /** wallets are watched: their trades are kept under `from` too */
+  watched: boolean;
+  /** a perpetual: X-Ray reads no spot pair */
+  perp: boolean;
+}
+
+/** Why a trigger waits for what X-Ray never shows, or null. */
+export function unseenBy(trigger: RuleTrigger, prints: PrintsSeen): string | null {
+  if (trigger.kind !== "whale_print" && trigger.kind !== "magnet_near") return null;
+  if (!prints.perp) return "X-Ray reads perpetuals only, and this market is a spot pair";
+  if (trigger.kind === "whale_print" && trigger.min_usd < prints.from && !prints.watched) return `X-Ray keeps trades from ${usdShort(prints.from)}, a smaller one is never seen: ask for ${usdShort(prints.from)} or more`;
+  return null;
+}
+
+/** What the whale trigger can see of its market, in a line under its fields. */
+export function printsNote(prints: PrintsSeen): string {
+  if (!prints.perp) return "X-Ray reads perpetuals only: choose a perpetual market.";
+  const from = `KERF sees trades from ${usdShort(prints.from)} here: the smallest order X-Ray looks into, set in its panel.`;
+  if (!prints.on) return `X-Ray is off: this rule never fires until it is on. ${from}`;
+  return prints.watched ? `${from} Smaller ones only of the wallets you watch.` : from;
 }
 
 /** The rule a draft holds, or every reason it cannot be sent (the core's answer is final). */
@@ -461,7 +496,9 @@ export function buildRule(draft: RuleDraft, context: RuleContext): { ok: true; r
   const triggers: RuleTrigger[] = [];
   draft.triggers.forEach((trigger, index) => {
     const built = buildTrigger(trigger, context.newsAllowed);
-    if (built.ok) triggers.push(built.value);
+    const unseen = built.ok && context.prints ? unseenBy(built.value, context.prints) : null;
+    if (unseen) problems.push(`Trigger ${index + 1} (${TRIGGER_SPECS[trigger.kind].label}): ${unseen}`);
+    else if (built.ok) triggers.push(built.value);
     else problems.push(`Trigger ${index + 1} (${TRIGGER_SPECS[trigger.kind].label}): ${built.error}`);
   });
   const actions: RuleAction[] = [];
@@ -477,7 +514,7 @@ export function buildRule(draft: RuleDraft, context: RuleContext): { ok: true; r
   if (!Number.isInteger(fires) || fires < 1 || fires > MAX_FIRES_PER_HOUR) problems.push(`Fires an hour: whole number, 1 to ${MAX_FIRES_PER_HOUR}`);
 
   let notional: number | null = null;
-  if (placesOrders(draft.actions)) {
+  if (countsNotional(draft.actions)) {
     notional = Number(draft.maxNotional.trim() === "" ? NaN : draft.maxNotional);
     if (!Number.isFinite(notional) || notional < MIN_NOTIONAL_USD || notional > MAX_NOTIONAL_USD) {
       problems.push(`Most it may send in an hour: $${MIN_NOTIONAL_USD} to $${MAX_NOTIONAL_USD.toLocaleString("en-US")} (an order action needs a cap)`);
@@ -600,10 +637,71 @@ const SCOPE_NAME: Record<MakerScope, string> = { alts: "alts", all: "all markets
 export function actionTitle(action: RuleAction): string {
   const spec = ACTION_SPECS[action.kind];
   if (action.kind === "smart_maker") {
-    const stop = action.stop_pct !== undefined ? `, exchange stop ${trim(action.stop_pct, 2)}% from the average entry` : "";
+    const stop = action.stop_pct != null ? `, exchange stop ${trim(action.stop_pct, 2)}% from the average entry` : "";
     return `${spec.label}: ${action.side} ${usdShort(action.usd)}, offset ${action.offset_ticks} ticks${stop}${action.reduce_only ? ", reduce-only" : ""}. ${spec.hint}`;
   }
   return `${spec.label}${action.kind === "alert" && action.text ? `: ${action.text}` : ""}. ${spec.hint}`;
+}
+
+/** The trigger as a person would say it, for the Rules page; the chip and the exact term are its tooltip (`triggerTitle`). */
+export function triggerWords(trigger: RuleTrigger): string {
+  const figure = (value: number, digits = 8) => value.toLocaleString("en-US", { maximumFractionDigits: digits });
+  switch (trigger.kind) {
+    case "price_above":
+      return `Price above ${figure(trigger.px)}`;
+    case "price_below":
+      return `Price below ${figure(trigger.px)}`;
+    case "obi_above":
+      return `Book balance above ${trim(trigger.value, 2)}`;
+    case "obi_below":
+      return `Book balance below ${trim(trigger.value, 2)}`;
+    case "vpin_above":
+      return `One-sided flow, ${trim(trigger.value, 2)} or more`;
+    case "absorption":
+      return trigger.side === "bid" ? "Buyers absorb the selling" : trigger.side === "ask" ? "Sellers absorb the buying" : "A level absorbs the flow";
+    case "whale_print":
+      return `A whale ${trigger.side === "buy" ? "buys" : trigger.side === "sell" ? "sells" : "trades"} ${usdShort(trigger.min_usd)} or more`;
+    case "magnet_near":
+      return `Liquidations ${trigger.side === "any" ? "" : `of ${trigger.side} `}within ${trim(trigger.within_bps / 100, 2)}%${trigger.min_usd > 0 ? `, ${usdShort(trigger.min_usd)} or more` : ""}`;
+    case "funding_above":
+      return `Funding above ${trim(trigger.bps_per_hour, 3)} bps an hour`;
+    case "funding_below":
+      return `Funding below ${trim(trigger.bps_per_hour, 3)} bps an hour`;
+    case "spread_below":
+      return `Spread under ${trim(trigger.bps, 3)} bps`;
+    case "pnl_above":
+      return trigger.usd > 0 ? `My position makes ${usdShort(trigger.usd)}` : `Its P&L is above ${usdShort(trigger.usd)}`;
+    case "pnl_below":
+      return trigger.usd < 0 ? `My position loses ${usdShort(-trigger.usd)}` : `Its P&L is below ${usdShort(trigger.usd)}`;
+    case "position":
+      return trigger.state === "flat" ? "I have no position" : `I am ${trigger.state}`;
+    case "time_between":
+      return `${trigger.from} to ${trigger.to} UTC`;
+    case "news":
+      return `News says ${trigger.keywords.join(" or ")}`;
+    case "reference_move":
+      return `${trigger.coin} ${trigger.direction === "up" ? "rises" : trigger.direction === "down" ? "falls" : "jumps"} ${trim(trigger.bps / 100, 3)}% on ${VENUE_NAME[trigger.venue]} in ${trim(trigger.window_ms / 1000, 2)} s`;
+  }
+}
+
+/** The action as a person would say it, for the Rules page. */
+export function actionWords(action: RuleAction): string {
+  switch (action.kind) {
+    case "alert":
+      return action.text ? `Tell me: ${action.text}` : "Tell me, with a sound";
+    case "smart_maker":
+      return `${action.side === "buy" ? "Buy" : "Sell"} ${usdShort(action.usd)} with the Smart Maker${action.reduce_only ? ", only to reduce" : ""}`;
+    case "close_position":
+      return `Close ${action.fraction >= 1 ? "the position" : `${trim(action.fraction * 100, 1)}% of the position`} ${action.maker ? "as maker" : "at market"}`;
+    case "cancel_orders":
+      return "Cancel this market's orders";
+    case "pause_rules":
+      return "Pause all rules";
+    case "cancel_makers":
+      return `Pull my limit orders on ${action.scope === "alts" ? "other coins" : action.scope === "all" ? "every market" : "this market"}`;
+    case "pause_smart_maker":
+      return `Hold the Smart Maker ${action.seconds} s`;
+  }
 }
 
 export type Truth = "true" | "false" | "nodata";
@@ -613,7 +711,7 @@ export function truthOf(value: boolean | null | undefined): Truth {
   return value === true ? "true" : value === false ? "false" : "nodata";
 }
 
-export const STATUS_LABEL: Record<RuleStatus, string> = { armed: "ARMED", dry: "DRY", cooling: "COOLING", capped: "CAPPED", off: "OFF", paused: "PAUSED", no_data: "NO DATA", needs_feeds: "NEEDS FEEDS" };
+export const STATUS_LABEL: Record<RuleStatus, string> = { armed: "Armed", dry: "Dry", cooling: "Cooling", capped: "Capped", off: "Off", paused: "Paused", no_data: "No data", needs_feeds: "Needs feeds" };
 
 /** The tone the status is painted in: only a rule that waits for its condition is lit. */
 export function statusTone(status: RuleStatus): "lit" | "wait" | "dim" {
@@ -626,7 +724,9 @@ export function firesText(rule: Pick<RuleView, "state" | "max_fires_per_hour">):
 }
 
 /** "$450 / $1,000" for the matrix; a rule without an order action has no cap. */
-export function notionalText(rule: Pick<RuleView, "state" | "max_notional_usd">): string {
+export function notionalText(rule: Pick<RuleView, "state" | "max_notional_usd" | "actions">): string {
+  // a cap saved with a rule that only closes (before v1.3.1 the form asked for one) limits nothing
+  if (!countsNotional(rule.actions)) return placesOrders(rule.actions) ? "only closes" : "no orders";
   if (rule.max_notional_usd === null || rule.max_notional_usd === undefined) return "no orders";
   return `${usdShort(rule.state.notional_hour)} / ${usdShort(rule.max_notional_usd)}`;
 }
@@ -661,7 +761,7 @@ export const LIVE_WARNING = "Live lets this rule trade real money on a live desk
 export const RULES_HELP = [
   "A rule watches one market. When its combined condition turns true (an edge, not every tick) it fires its actions.",
   "It fires only if it is enabled, rules are not paused, the cooldown has passed and the hourly count allows.",
-  "Order actions also need the hourly notional cap, and on a live desk the rule's LIVE switch; otherwise they are skipped and an alert says what would have been sent.",
+  "Order actions also need the hourly notional cap, and on a live desk the rule's Live switch; otherwise they are skipped and an alert says what would have been sent.",
   "CANCEL ALL, FLATTEN ALL and the dead man's switch pause every rule.",
   "A rule that reads a leading market (BTC on Binance) is judged on every quote of that venue, so it reacts within milliseconds of the quote reaching the desk; it needs the read-only market feeds and never fires without them.",
 ].join(" ");

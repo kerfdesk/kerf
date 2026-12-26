@@ -1,10 +1,10 @@
-// The six timeframes of the chart (1m, 5m, 15m, 30m, 1h, 4h), without a browser: the list and the tables built from it, what the sandbox
+// The seven timeframes of the chart (1m, 5m, 15m, 30m, 1h, 4h, 1d), without a browser: the list and the tables built from it, what the sandbox
 // answers for each width (candles on the grid of their width, the core's words for a width it does not serve), the MCP tool that
 // names them, and the places that read a width from the address or from a saved layout. The page itself is in timeframes-visual.test.mjs.
 import assert from "node:assert/strict";
 import { readFileSync } from "node:fs";
 import { test } from "node:test";
-import { INTERVALS, DEFAULT_CELLS, parseCells, timeLabel } from "../src/chart.ts";
+import { INTERVALS, DEFAULT_CELLS, parseCells, timeLabel, vwap } from "../src/chart.ts";
 import { loadScriptEngineSync } from "../src/demo/scriptEngine.ts";
 import { DemoDesk } from "../src/demo/sim.ts";
 import { INTERVAL_MS as FLOW_MS } from "../src/flow.ts";
@@ -12,8 +12,8 @@ import { isInterval } from "../src/layouts.ts";
 import { parsePop } from "../src/popout.ts";
 
 const NOW = 1_795_800_000_000;
-const SIX = ["1m", "5m", "15m", "30m", "1h", "4h"];
-const SPAN = { "1m": 60_000, "5m": 300_000, "15m": 900_000, "30m": 1_800_000, "1h": 3_600_000, "4h": 14_400_000 };
+const WIDTHS = ["1m", "5m", "15m", "30m", "1h", "4h", "1d"];
+const SPAN = { "1m": 60_000, "5m": 300_000, "15m": 900_000, "30m": 1_800_000, "1h": 3_600_000, "4h": 14_400_000, "1d": 86_400_000 };
 
 function rig() {
   const sim = new DemoDesk({ seed: 42, now: NOW, warmupTicks: 200 });
@@ -24,10 +24,10 @@ function rig() {
   return { sim, messages, watch, lastInit };
 }
 
-test("the chart has the core's six timeframes in the order of the keys 1 to 6, and every table of widths has all six", () => {
-  assert.deepEqual(INTERVALS, SIX);
-  assert.deepEqual(Object.keys(FLOW_MS), SIX);
-  for (const interval of SIX) {
+test("the chart has the core's seven timeframes in the order of the keys 1 to 7, and every table of widths has all seven", () => {
+  assert.deepEqual(INTERVALS, WIDTHS);
+  assert.deepEqual(Object.keys(FLOW_MS), WIDTHS);
+  for (const interval of WIDTHS) {
     assert.equal(FLOW_MS[interval], SPAN[interval], `flow ${interval}`);
     assert.equal(isInterval(interval), true, `a layout may name ${interval}`);
   }
@@ -36,14 +36,14 @@ test("the chart has the core's six timeframes in the order of the keys 1 to 6, a
     const text = readFileSync(new URL(file, import.meta.url), "utf8");
     const line = text.split("\n").find((row) => /Record<CandleInterval, number>/.test(row));
     assert.ok(line, `${file} has a table of widths`);
-    for (const interval of SIX) assert.ok(line.includes(`"${interval}": ${String(SPAN[interval]).replace(/(\d)(?=(\d{3})+$)/g, "$1_")}`), `${file}: ${interval} in ${line.trim()}`);
+    for (const interval of WIDTHS) assert.ok(line.includes(`"${interval}": ${String(SPAN[interval]).replace(/(\d)(?=(\d{3})+$)/g, "$1_")}`), `${file}: ${interval} in ${line.trim()}`);
   }
-  for (const other of ["2m", "3h", "1d", "", "4H", 4, null, undefined]) assert.equal(isInterval(other), false, String(other));
+  for (const other of ["2m", "3h", "1D", "1w", "", "4H", 4, null, undefined]) assert.equal(isInterval(other), false, String(other));
 });
 
 test("the sandbox serves candles of each width on the grid of that width, up to the open one", () => {
   const { sim, watch, lastInit } = rig();
-  for (const interval of SIX) {
+  for (const interval of WIDTHS) {
     const answer = watch({ coin: "BTC", interval });
     assert.equal(answer.status, 200, interval);
     const init = lastInit();
@@ -54,6 +54,22 @@ test("the sandbox serves candles of each width on the grid of that width, up to 
     const last = init.candles.at(-1);
     assert.equal(last.t, Math.floor(sim.now / SPAN[interval]) * SPAN[interval], `${interval}: the last candle is the one open now`);
     for (const candle of init.candles) assert.ok(candle.h >= Math.max(candle.o, candle.c) && candle.l <= Math.min(candle.o, candle.c) && candle.v >= 0, `${interval}: a sound candle at ${candle.t}`);
+  }
+});
+
+test("a minute made live has the volume of a minute of the history: no market's old bars shrink to a strip after five minutes of the demo", () => {
+  const mean = (candles) => candles.reduce((sum, candle) => sum + candle.v, 0) / candles.length;
+  for (const coin of ["BTC", "ETH", "HYPE", "PURR"]) {
+    const { sim, watch, lastInit } = rig();
+    watch({ coin, interval: "1m" });
+    const past = lastInit().candles.slice(0, -1);
+    const from = lastInit().candles.at(-1).t;
+    while (sim.now < from + 6 * 60_000) sim.tick();
+    watch({ coin, interval: "1m" });
+    const live = lastInit().candles.filter((candle) => candle.t > from && candle.t <= from + 5 * 60_000);
+    assert.equal(live.length, 5, coin);
+    const ratio = mean(live) / mean(past);
+    assert.ok(ratio > 0.5 && ratio < 2, `${coin}: a live minute has ${ratio.toFixed(2)} of the volume of an old one`);
   }
 });
 
@@ -73,11 +89,11 @@ test("a 4h chart moves with the market: the open candle's close is the mid, and 
 
 test("a width the core does not serve is refused in the core's words, a missing one is the core's default (1m), and a word that only looks like a width is not one", () => {
   const { watch, lastInit } = rig();
-  for (const bad of ["x", "2m", "4H", "1d", "constructor", "toString", "__proto__", ""]) {
+  for (const bad of ["x", "2m", "4H", "1D", "1w", "constructor", "toString", "__proto__", ""]) {
     const answer = watch({ coin: "BTC", interval: bad });
     assert.equal(answer.status, 400, JSON.stringify(bad));
     assert.equal(answer.body.ok, false);
-    assert.equal(answer.body.error, `unknown variant ${JSON.stringify(bad)}, expected one of "1m", "5m", "15m", "30m", "1h", "4h"`);
+    assert.equal(answer.body.error, `unknown variant ${JSON.stringify(bad)}, expected one of "1m", "5m", "15m", "30m", "1h", "4h", "1d"`);
   }
   assert.equal(watch({ coin: "BTC", interval: 4 }).status, 400);
   assert.match(watch({ coin: "BTC", interval: 4 }).body.error, /invalid type: .*expected a string/);
@@ -90,11 +106,11 @@ test("a width the core does not serve is refused in the core's words, a missing 
   assert.equal(watch({ coin: "", interval: "7m" }).status, 400);
 });
 
-test("the script bars and the backtest take the same six widths, and refuse the rest in the same words", () => {
+test("the script bars and the backtest take the same seven widths, and refuse the rest in the same words", () => {
   loadScriptEngineSync();
   const { sim } = rig();
   const ask = (route, body) => sim.request("POST", route, body);
-  for (const interval of SIX) {
+  for (const interval of WIDTHS) {
     const bars = ask("/api/script/bars", { coin: "HYPE", interval, bars: 60 });
     assert.equal(bars.status, 200, `${interval}: ${bars.body.error}`);
     assert.equal(bars.body.data.market.interval, interval);
@@ -102,13 +118,13 @@ test("the script bars and the backtest take the same six widths, and refuse the 
   }
   const bad = ask("/api/script/bars", { coin: "HYPE", interval: "45m" });
   assert.equal(bad.status, 400);
-  assert.equal(bad.body.error, 'unknown variant "45m", expected one of "1m", "5m", "15m", "30m", "1h", "4h"');
+  assert.equal(bad.body.error, 'unknown variant "45m", expected one of "1m", "5m", "15m", "30m", "1h", "4h", "1d"');
   const backtest = ask("/api/script/backtest", { source: "enter_long(close > sma(close, 5))\nexit_long(close < sma(close, 5))", coin: "HYPE", interval: "4h", bars: 200 });
   assert.equal(backtest.status, 200, backtest.body.error);
   assert.equal(backtest.body.data.output.market.interval, "4h");
 });
 
-test("the MCP backtest tool names all six widths in its schema and in its refusal", () => {
+test("the MCP backtest tool names all seven widths in its schema and in its refusal", () => {
   loadScriptEngineSync();
   const { sim } = rig();
   // the tool is offered with the panel's read-only switch off
@@ -118,10 +134,10 @@ test("the MCP backtest tool names all six widths in its schema and in its refusa
   const tools = rpc("tools/list").body.result.tools;
   const backtest = tools.find((tool) => tool.name === "run_script_backtest");
   assert.ok(backtest, "run_script_backtest is listed with read-only off");
-  assert.deepEqual(backtest.inputSchema.properties.interval.enum, SIX);
+  assert.deepEqual(backtest.inputSchema.properties.interval.enum, WIDTHS);
   const refused = rpc("tools/call", { name: "run_script_backtest", arguments: { source: "enter_long(close > 0)", coin: "BTC", interval: "2m" } }).body.result;
   assert.equal(refused.isError, true);
-  assert.equal(refused.content[0].text, "interval is 1m, 5m, 15m, 30m, 1h or 4h, not 2m");
+  assert.equal(refused.content[0].text, "interval is 1m, 5m, 15m, 30m, 1h, 4h or 1d, not 2m");
   const done = rpc("tools/call", { name: "run_script_backtest", arguments: { source: "enter_long(close > sma(close, 5))\nexit_long(close < sma(close, 5))", coin: "BTC", interval: "4h", bars: 200 } }).body.result;
   assert.equal(done.isError, false, done.content?.[0]?.text);
 });
@@ -130,7 +146,26 @@ test("the axis writes the date on a 1h and a 4h chart and the time of day on the
   const t = new Date(2026, 10, 29, 3, 7).getTime();
   for (const interval of ["1h", "4h"]) assert.equal(timeLabel(t, interval, false), "29.11 03:07", interval);
   for (const interval of ["1m", "5m", "15m", "30m"]) assert.equal(timeLabel(t, interval, false), "03:07", interval);
-  for (const interval of SIX) assert.equal(timeLabel(t, interval, true), "29.11 03:07", `${interval} with the day asked for`);
+  for (const interval of WIDTHS.filter((w) => w !== "1d")) assert.equal(timeLabel(t, interval, true), "29.11 03:07", `${interval} with the day asked for`);
+});
+
+test("a daily candle has the date of its own day of UTC wherever the desk runs", () => {
+  const zone = process.env.TZ;
+  try {
+    for (const tz of ["America/New_York", "UTC", "Asia/Tokyo"]) {
+      process.env.TZ = tz;
+      for (const withDay of [false, true]) assert.equal(timeLabel(Date.UTC(2026, 11, 23), "1d", withDay), "23.12.2026", tz);
+    }
+  } finally {
+    if (zone === undefined) delete process.env.TZ;
+    else process.env.TZ = zone;
+  }
+});
+
+test("the VWAP of the day is not drawn on daily candles, where the day is one of them", () => {
+  const candles = (span) => Array.from({ length: 5 }, (_, i) => ({ t: Date.UTC(2026, 11, 20) + i * span, o: 100, h: 110, l: 90, c: 105, v: 3, n: 1 }));
+  assert.deepEqual(vwap(candles(SPAN["1d"])), [null, null, null, null, null]);
+  assert.ok(vwap(candles(SPAN["4h"])).every((v) => v !== null), "the day's 4h candles have it");
 });
 
 test("a saved layout, a stored set of charts and a pop-out address read the two new widths, and still drop one that is not a width", () => {

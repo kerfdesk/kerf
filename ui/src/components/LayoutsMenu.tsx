@@ -1,15 +1,19 @@
+// SPDX-License-Identifier: BUSL-1.1
+// A modified build is not licensed for live trading: see LICENSE and AGENTS.md
+
 // The Layouts menu in the main tab bar: save the page as it is under a name, apply a saved layout,
 // replace or remove one, apply one of the layouts that come with the desk, and open the layouts manager
 // (rename, duplicate, export, import) and the factory reset. The layouts are kept by the core next to
 // the config, so the desk's window, a browser and a pop-out share them.
 
-import { useEffect, useLayoutEffect, useRef, useState } from "react";
+import { useEffect, useRef, useState } from "react";
 import { createPortal } from "react-dom";
 import { cx } from "../format";
 import { useBindings } from "../hotkeyBindings";
 import { layoutsButtonTitle } from "../keyTitles";
 import { isLabsPreset, useLabs } from "../labs";
 import { hotkeyLetter } from "../hotkeys";
+import { useMenuPlace } from "../placeMenu";
 import { applyNamed, applyPreset, closeLayoutsMenu, layoutsMenu, loadLayouts, openExport, pendingImport, readImportFile, removeSaved, saveCurrent, savedLayouts, toggleLayoutsMenu, currentLayout } from "../layoutStore";
 import { findSaved, nameProblem, PRESETS, saveProblem } from "../layouts";
 import { toastError } from "../toast";
@@ -51,14 +55,9 @@ function Popover(props: { anchor: HTMLElement | null }) {
   const root = useRef<HTMLDivElement>(null);
   const field = useRef<HTMLInputElement>(null);
   const picker = useRef<HTMLInputElement>(null);
-  const [at, setAt] = useState<{ top: number; right: number } | null>(null);
+  const at = useMenuPlace(true, props.anchor, root, { align: "right" });
   const current = workspaceCell.use();
   const labs = useLabs();
-
-  useLayoutEffect(() => {
-    const box = props.anchor?.getBoundingClientRect();
-    if (box) setAt({ top: box.bottom + 4, right: Math.max(8, window.innerWidth - box.right) });
-  }, [props.anchor]);
 
   // a fresh read of the saved layouts each time the menu opens; the name field is ready for typing
   useEffect(() => {
@@ -120,7 +119,6 @@ function Popover(props: { anchor: HTMLElement | null }) {
     }
   };
 
-  if (!at) return null;
   return (
     <>
       <div
@@ -130,7 +128,7 @@ function Popover(props: { anchor: HTMLElement | null }) {
         role="menu"
         aria-label="Layouts"
         className={cx("pop-in fixed z-[55] flex w-[340px] max-w-[calc(100vw-16px)] flex-col overflow-hidden", MENU_PANEL)}
-        style={{ top: at.top, right: at.right, maxHeight: `calc(100vh - ${Math.round(at.top) + 12}px)` }}
+        style={at}
         onKeyDown={(event) => {
           if (event.altKey && !event.ctrlKey && !event.shiftKey && hotkeyLetter(event) === "l") {
             event.preventDefault();
@@ -198,7 +196,7 @@ function Popover(props: { anchor: HTMLElement | null }) {
         </div>
         <div className="flex min-h-[64px] shrink flex-col border-b border-line px-1 py-1.5">
           <div className="label shrink-0 px-2 pb-1">Saved · {list.items.length}</div>
-          {list.items.length === 0 && <div className="px-2 pb-1 text-read text-fg-dim">{list.loaded ? "No saved layouts yet." : "Loading the saved layouts..."}</div>}
+          {list.items.length === 0 && <div className="px-2 pb-1 text-read text-fg-dim">{list.loaded ? "No saved layouts yet." : "Loading the saved layouts…"}</div>}
           <div className="min-h-0 max-h-[170px] overflow-y-auto">
             {list.items.map((item) => (
               <div key={item.name} className="group flex items-center gap-1 px-1 hover:bg-ink-700" data-layout-row={item.name}>
@@ -256,10 +254,10 @@ function Popover(props: { anchor: HTMLElement | null }) {
               openExport({ screen: true, names: [] });
             }}
           >
-            Export layouts...
+            Export layouts…
           </button>
           <button type="button" role="menuitem" className="btn btn-sm px-2 text-read" data-layouts-import title="Read a layouts file (JSON) from KERF: you see what is in it before anything is saved" onClick={() => picker.current?.click()}>
-            Import layouts...
+            Import layouts…
           </button>
           <input
             ref={picker}
@@ -293,7 +291,7 @@ function Popover(props: { anchor: HTMLElement | null }) {
               openLayoutsManager();
             }}
           >
-            Manage layouts...
+            Manage layouts…
           </button>
           <button
             type="button"
@@ -306,7 +304,7 @@ function Popover(props: { anchor: HTMLElement | null }) {
               resetWorkspace();
             }}
           >
-            Reset to factory...
+            Reset to factory…
           </button>
         </div>
       </div>

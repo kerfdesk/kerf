@@ -1,3 +1,6 @@
+// SPDX-License-Identifier: BUSL-1.1
+// A modified build is not licensed for live trading: see LICENSE and AGENTS.md
+
 //! A desk of several simulated markets for the router and TWAP tests: one exchange of the fuzz
 //! harness per market, and the delivery of answers, fills and final statuses to the engine under
 //! test - at once, or late and out of step like on a real network (`racy`).
@@ -351,8 +354,26 @@ impl Desk {
             }
             self.queue.sort_by_key(|(due, seq, _)| (*due, *seq));
         }
+        self.answer_unknown(task);
         let commands = task.on_tick(self.now);
         self.handle(task, commands);
+    }
+
+    /// The host asks what became of the orders whose answer was lost, and gets a word now and then.
+    fn answer_unknown<T: RoutedTask>(&mut self, task: &mut T) {
+        for cloid in task.unknown_orders() {
+            if !self.rng.chance(0.2) {
+                continue;
+            }
+            // one market has it, the others never heard of it
+            let told: Option<Vec<Decimal>> =
+                self.markets.iter().map(|m| m.status_of(&cloid)).collect();
+            let commands = match told {
+                Some(filled) => task.on_order_final(&cloid, filled.iter().sum(), self.now),
+                None => task.on_order_open(&cloid, self.now),
+            };
+            self.handle(task, commands);
+        }
     }
 
     /// Lets `ms` pass in 50 ms ticks, books first on each.

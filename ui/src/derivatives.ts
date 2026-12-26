@@ -1,3 +1,6 @@
+// SPDX-License-Identifier: BUSL-1.1
+// A modified build is not licensed for live trading: see LICENSE and AGENTS.md
+
 // The derivative panes under the price: open interest and its change, the funding rate, the basis of
 // a perp against its spot pair and the gap between the mark and the oracle. Every value comes from
 // `POST /api/script/bars` (open interest, mark and oracle from the desk's own recording, sampled
@@ -135,24 +138,24 @@ export function derivNote(id: DerivId, input: NoteInput): DerivNote {
   if (id === "basis") {
     if (spot) return { text: "a spot pair has no basis: pick its perp", warn: false };
     if (!input.pair) return { text: "no spot pair on Hyperliquid", warn: false };
-    if (input.loading && from === null) return { text: "reading the candles...", warn: false };
+    if (input.loading && from === null) return { text: "reading the candles…", warn: false };
     return { text: from === null ? `no bars in common with ${input.pairName ?? input.pair}` : `perp vs ${input.pairName ?? input.pair}, from the candles of both`, warn: from === null };
   }
   if (id === "oifund") {
     if (spot) return { text: "a spot pair has no open interest or funding", warn: false };
-    if (input.loading && from === null) return { text: "reading the recording and the funding...", warn: false };
+    if (input.loading && from === null) return { text: "reading the recording and the funding…", warn: false };
     if (from === null) return { text: "OI not recorded: start the recording in SETUP; funding is Hyperliquid's settled rates", warn: true };
     return { text: `OI recorded from ${clockText(from, last)}; funding settled hourly, the last bar is the predicted rate${recording === false ? " (the recording is off)" : ""}`, warn: recording === false };
   }
   if (id === "funding") {
     if (spot) return { text: "a spot pair has no funding", warn: false };
-    if (input.loading && from === null) return { text: "reading the funding...", warn: false };
+    if (input.loading && from === null) return { text: "reading the funding…", warn: false };
     return { text: from === null ? "Hyperliquid has no funding history for these bars" : "settled hourly rates; the last value is the rate predicted for this hour", warn: from === null };
   }
   const name = id === "oi" ? "OI" : "mark - oracle";
   if (id === "markOracle" && spot) return { text: "a spot pair has no oracle", warn: false };
   if (id === "oi" && spot) return { text: "a spot pair has no open interest", warn: false };
-  if (input.loading && from === null) return { text: "reading the recording...", warn: false };
+  if (input.loading && from === null) return { text: "reading the recording…", warn: false };
   if (from === null) return { text: `${name} not recorded: start the recording in SETUP`, warn: true };
   return { text: `${name} recorded from ${clockText(from, last)}${recording === false ? " (the recording is off)" : ""}`, warn: recording === false };
 }

@@ -1,3 +1,6 @@
+// SPDX-License-Identifier: BUSL-1.1
+// A modified build is not licensed for live trading: see LICENSE and AGENTS.md
+
 // The one choice-from-a-list control of the desk (v1.2.3, DR-18): a button that shows the choice and opens a themed listbox, instead of the browser's own
 // <select> (a chevron the theme cannot change, a popup that is not drawn by the page and is drawn by no test, a height of its own beside the buttons next to it).
 // A test (tests/v123-no-native-select.test.mjs) fails on a new <select>.
@@ -82,7 +85,7 @@ export function Select<T extends string = string>(props: SelectProps<T>) {
   const list = useRef<HTMLDivElement>(null);
   const typed = useRef({ text: "", at: 0 });
   const selected = options.findIndex((option) => option.value === value);
-  const shown = selected >= 0 ? options[selected].label : (props.placeholder ?? "choose...");
+  const shown = selected >= 0 ? options[selected].label : (props.placeholder ?? "choose…");
   const small = props.size === "sm";
 
   const close = useCallback(() => setOpen(false), []);

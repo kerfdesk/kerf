@@ -1,3 +1,6 @@
+// SPDX-License-Identifier: BUSL-1.1
+// A modified build is not licensed for live trading: see LICENSE and AGENTS.md
+
 //! v1.2.0 tests of the core on its own (paper, no exchange): the Anti-Snipe Shield's one status,
 //! the figures the page prints instead of working out its own (`positions[].be`, `rtt`), the
 //! execution log of 1000 rows, and a close that a stall of the market data cut short. The desk in
@@ -665,7 +668,7 @@ fn a_chase_close_in_the_dark_is_said_at_once_and_goes_on_when_the_feed_is_back()
     assert_eq!(alerts.len(), 1, "said once: {alerts:?}");
     assert!(
         alerts[0].contains("Chase + IOC was cut short")
-            && alerts[0].contains("with 20 still open - escalate to IOC or flatten"),
+            && alerts[0].contains("with 20 still open - close it at market or FLATTEN ALL"),
         "{}",
         alerts[0]
     );
@@ -907,7 +910,7 @@ fn a_chase_exit_that_leaves_a_tail_under_the_minimum_says_so_at_once() {
     assert!(
         alerts[0].contains("Chase Exit ended without closing (finished: the remaining 0.4")
             && alerts[0].contains("below the exchange's $10 minimum")
-            && alerts[0].contains("with 0.4 still open - escalate to IOC or flatten"),
+            && alerts[0].contains("with 0.4 still open - close it at market or FLATTEN ALL"),
         "{}",
         alerts[0]
     );
@@ -1224,6 +1227,52 @@ fn tracked_carry(core: &mut Core, rx: &mut mpsc::UnboundedReceiver<CoreMsg>) -> 
     turn(core, rx, 5);
     assert_eq!(core.pairs[&id].state(), PairState::Open);
     id
+}
+
+/// The spot of a carry sold by hand, a part and then all, and the token bought again: the pair's own close buys its short
+/// back and leaves the person's tokens. Tokens held beside the pair are sold first.
+#[test]
+fn the_spot_of_a_carry_sold_by_hand_is_not_sold_again_out_of_the_persons() {
+    let (mut core, mut rx) = carry_core();
+    ioc(&mut core, "@1", true, "10.2", "7");
+    run(&mut core, &mut rx);
+    let own = core.paper.spot_token("@1").total;
+    let id = tracked_carry(&mut core, &mut rx);
+    let leg = core.pairs[&id].position_on("@1");
+    let mut sell = |core: &mut Core, sz: Decimal| {
+        ioc(core, "@1", false, "9.8", &px::wire(sz));
+        run(core, &mut rx);
+        core.pairs[&id].position_on("@1")
+    };
+    // the wallet had tokens before the pair: selling some of them takes nothing from it
+    assert_eq!(sell(&mut core, dec("5")), leg);
+    let there = core.paper.spot_token("@1").total;
+    assert_eq!(there, own + leg - dec("5"));
+    let sold = px::round_sz(there, 2) - dec("4");
+    let left = sell(&mut core, sold);
+    assert!(
+        (left - (there - sold)).abs() < dec("0.02"),
+        "{left} of {there}"
+    );
+    sell(&mut core, dec("4"));
+    ioc(&mut core, "@1", true, "10.2", "6");
+    run(&mut core, &mut rx);
+    let theirs = core.paper.spot_token("@1").total;
+    let _ = core.on_api(ApiRequest::PairClose {
+        id,
+        mode: Some(CloseMode::Taker),
+    });
+    for _ in 0..12 {
+        run(&mut core, &mut rx);
+        for coin in ["@1", "SOAK0"] {
+            core.book_rx.insert(coin.to_string(), now_ms());
+        }
+        core.on_tick();
+    }
+    let pair = core.pairs[&id].snapshot();
+    assert_eq!(pair.state, PairState::Closed, "{}", pair.reason);
+    assert_eq!(core.paper.spot_token("@1").total, theirs, "the person's");
+    assert_eq!(core.paper.position("SOAK0"), Decimal::ZERO);
 }
 
 /// The one spot FLATTEN ALL sells: the leg of a Cash & Carry pair opened in KERF, by that pair's
@@ -1829,6 +1878,7 @@ fn eleven_dexes(core: &mut Core) -> Vec<String> {
         .map(|(index, name)| hip3::DexInfo {
             name: name.clone(),
             full_name: name.clone(),
+            deployer: None,
             index: index as u32,
             loaded: true,
         })
@@ -1846,6 +1896,7 @@ fn position_on(coin: &str) -> PositionView {
         notional: None,
         upnl: None,
         realized: None,
+        realized_open: None,
         margin_used: None,
         liquidation_px: None,
         leverage: None,
@@ -1876,7 +1927,7 @@ fn order_on(coin: &str, oid: u64, t_ms: u64) -> OrderView {
 /// account, what it weighs - 2 a dex, 2 for the spot wallet, 20 when the address budget is asked
 /// too). `failed`: dexes whose read got no answer.
 fn snapshot(core: &mut Core, full: bool, at: u64, failed: &[&str]) -> (Vec<String>, bool, u32) {
-    let (asked, cold, whole) = core.account_scope(full, at);
+    let (asked, cold, whole, _) = core.account_scope(full, at);
     let rate = core.rate_read_due(at);
     assert_eq!(
         asked.len() + cold.len(),
@@ -1964,7 +2015,8 @@ fn the_account_is_read_whole_in_turns_and_where_it_is_active_in_between() {
     assert_eq!(snapshot(&mut core, false, at, &[]).0, [""]);
     // an order there, resting or on its way
     core.live_orders.insert(7, order_on("dex6:COIN", 7, at));
-    core.placing.insert(8, order_on("dex8:COIN", 8, at));
+    core.placing
+        .insert((Owner::Manual, 8), order_on("dex8:COIN", 8, at));
     assert_eq!(snapshot(&mut core, false, at, &[]).0, ["", "dex6", "dex8"]);
     core.live_orders.clear();
     core.placing.clear();
@@ -2069,6 +2121,29 @@ fn the_address_budget_is_asked_once_a_minute_while_it_has_room() {
     assert!(core.rate_read_due(t0 + 80_000));
 }
 
+/// A LIVE desk in a crowded minute leaves the room to its positions and asks for the budget later, and after five minutes
+/// all the same: another program on the address spends of it too.
+#[test]
+fn the_address_budget_waits_in_a_crowded_minute_and_no_longer_than_five() {
+    let (mut core, _rx, _ui, _leader, _alt) = desk();
+    core.client = Arc::new(
+        HlClient::with_test_endpoint(Network::Testnet, "http://127.0.0.1:9/budget").unwrap(),
+    );
+    core.exec_mode = ExecMode::Live;
+    let t0 = now_ms();
+    assert!(core.rate_read_due(t0));
+    (core.rate_used, core.rate_cap) = (Some(100), Some(10_000));
+    let host = core.client.host_key();
+    let crowded = |at: u64| hl_core::client::ip_weight::note(&host, 800, at);
+    crowded(t0 + 70_000);
+    assert!(!core.rate_read_due(t0 + 70_000), "it waits");
+    crowded(t0 + 290_000);
+    assert!(!core.rate_read_due(t0 + 290_000), "it waits still");
+    assert!(core.rate_read_due(t0 + 300_000), "five minutes are enough");
+    assert!(!core.rate_read_due(t0 + 310_000));
+    assert!(core.rate_read_due(t0 + 400_000), "a calm minute: as ever");
+}
+
 /// The periodic re-sync and the doubts about an order of ours read the open orders of the dexes
 /// the desk works on (20 of weight a dex): every dex at the start, on a reconnect, while a gap of
 /// the stream is open and once in ten minutes. The answer of such a re-sync is read for its
@@ -2121,6 +2196,15 @@ fn a_periodic_re_sync_reads_the_dexes_the_desk_works_on() {
         String::new(),
         "xyz".to_string(),
     ]))));
+    let mut asked = core.orders_asked_about().1;
+    asked.sort_unstable();
+    assert_eq!(
+        asked,
+        [1, 3],
+        "asked about where it was read, not where it was not"
+    );
+    let canceled = json!({ "status": "order", "order": { "status": "canceled", "order": { "origSz": "1", "sz": "1" } } });
+    core.exchange_says_of_the_missing(0, canceled);
     let mut left: Vec<u64> = core.live_orders.keys().copied().collect();
     left.sort_unstable();
     assert_eq!(left, [2], "gone where it was read, kept where it was not");
@@ -2136,7 +2220,11 @@ fn a_periodic_re_sync_reads_the_dexes_the_desk_works_on() {
     assert!(core.live_orders.contains_key(&2));
     core.on_resync(answer(None));
     assert!(core.gap_started_ms.is_none());
-    assert!(core.live_orders.is_empty(), "read whole: gone everywhere");
+    assert_eq!(
+        core.orders_asked_about().1,
+        [2],
+        "read whole: asked about everywhere"
+    );
 }
 
 /// The REST check of CANCEL ALL / FLATTEN ALL reads the open orders of every dex (220 of weight
@@ -2301,13 +2389,15 @@ fn a_paper_stop_loss_fires_without_a_builder_fee() {
             (stop_rate - (full - builder)).abs() < 1e-9,
             "the taker fee alone on a stop-loss: {stop_rate} of {full}"
         );
+        // since 1.3 no trigger order carries the code: a take-profit pays the taker fee alone too
         assert!(
-            (take_rate - full).abs() < 1e-9,
-            "a take-profit keeps the builder code: {take_rate} of {full}"
+            (take_rate - (full - builder)).abs() < 1e-9,
+            "the taker fee alone on a take-profit: {take_rate} of {full}"
         );
     } else {
         // a build without a builder address charges none anywhere
         assert!((stop_rate - full).abs() < 1e-9 && (take_rate - full).abs() < 1e-9);
+        let _ = builder;
     }
     println!("builder rate {builder}, stop-loss {stop_rate}, take-profit {take_rate}");
 }

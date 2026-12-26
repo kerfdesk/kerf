@@ -1,3 +1,6 @@
+// SPDX-License-Identifier: BUSL-1.1
+// A modified build is not licensed for live trading: see LICENSE and AGENTS.md
+
 // Tilt Guard on the sandbox's simulated core: a port of the desk's guard (crates/hl-engines/src/tilt.rs and
 // crates/kerf/src/core_tilt.rs) with the same rules and the same words. It follows the simulated account's
 // fills (a trade is one market's position from flat back to flat; its result is the realized P&L minus the
@@ -6,8 +9,8 @@
 // CANCEL ALL or FLATTEN ALL. The settings are kept in this browser (`{"schema_version": 1, "config": ...}`);
 // the day's figures and a lock start over with every visit. No DOM, erasable TypeScript only.
 
-import { MAX_LOSS_USD, MAX_MINUTES, MAX_MULTIPLIER, MAX_STREAK, clock } from "../tilt.ts";
-import type { TiltConfig, TiltMode, TiltView } from "../types";
+import { MAX_LOSS_USD, MAX_MINUTES, MAX_MULTIPLIER, MAX_STREAK, MAX_TRADES, clock } from "../tilt.ts";
+import type { TiltConfig, TiltLockKind, TiltMode, TiltView } from "../types";
 
 export const TILT_SCHEMA = 1;
 export const TILT_STORAGE_KEY = "kerf.sandbox.tilt";
@@ -19,6 +22,8 @@ const MINUTE_MS = 60_000;
 const FLAT_EPS = 1e-9;
 /** In soft mode the same warning is not repeated more often than this. */
 const WARN_EVERY_MS = 30_000;
+/** The desk acts on the closing time only this long after it. */
+const CLOSING_WINDOW_MS = 5 * MINUTE_MS;
 
 export const DEFAULT_CONFIG: TiltConfig = {
   mode: "off",
@@ -29,10 +34,13 @@ export const DEFAULT_CONFIG: TiltConfig = {
   revenge_window_min: 30,
   cooldown_min: 30,
   day_start_utc_hour: 0,
+  max_trades_day: null,
+  close_at_utc_min: null,
+  close_positions: true,
 };
 
 interface Lock {
-  kind: "daily_loss" | "loss_streak";
+  kind: TiltLockKind;
   reason: string;
   since_ms: number;
   until_ms: number;
@@ -62,6 +70,11 @@ export interface TiltState {
   day_trades: number;
   day_wins: number;
   day_losses: number;
+  /** trades opened in the day, the ones still open among them */
+  day_opened: number;
+  /** the trading day whose closing time has been dealt with */
+  closed_day: number | null;
+  closing_holds: boolean;
   streak: number;
   last_loss: LastLoss | null;
   lock: Lock | null;
@@ -71,7 +84,7 @@ export interface TiltState {
 }
 
 export function freshState(): TiltState {
-  return { day: 0, day_net_usd: 0, day_start_equity: null, day_trades: 0, day_wins: 0, day_losses: 0, streak: 0, last_loss: null, lock: null, open: new Map(), blocked: 0, last_block: null };
+  return { day: 0, day_net_usd: 0, day_start_equity: null, day_trades: 0, day_wins: 0, day_losses: 0, day_opened: 0, closed_day: null, closing_holds: false, streak: 0, last_loss: null, lock: null, open: new Map(), blocked: 0, last_block: null };
 }
 
 /** One fill of the account. */
@@ -86,7 +99,7 @@ export interface TiltFill {
   t_ms: number;
 }
 
-export type TiltEvent = { kind: "locked"; lock: Lock } | { kind: "unlocked"; lock: "daily_loss" | "loss_streak" } | { kind: "day_rolled" };
+export type TiltEvent = { kind: "locked"; lock: Lock } | { kind: "unlocked"; lock: TiltLockKind } | { kind: "day_rolled" } | { kind: "closing_time"; positions: boolean; late: boolean };
 
 export type Verdict = { kind: "allow" } | { kind: "warn"; message: string } | { kind: "refuse"; message: string };
 
@@ -100,6 +113,11 @@ export function checkedConfig(config: TiltConfig): string | null {
   if (!(Number.isInteger(config.revenge_window_min) && config.revenge_window_min >= 1 && config.revenge_window_min <= MAX_MINUTES)) return `the size limit after a loss holds for 1 to ${MAX_MINUTES} minutes`;
   if (!(Number.isInteger(config.cooldown_min) && config.cooldown_min >= 1 && config.cooldown_min <= MAX_MINUTES)) return `the cooldown is between 1 and ${MAX_MINUTES} minutes`;
   if (!(Number.isInteger(config.day_start_utc_hour) && config.day_start_utc_hour >= 0 && config.day_start_utc_hour <= 23)) return "the day starts at an hour between 0 and 23 (UTC)";
+  if (config.max_trades_day !== null && !(Number.isInteger(config.max_trades_day) && config.max_trades_day >= 1 && config.max_trades_day <= MAX_TRADES)) return `the limit of trades a day is between 1 and ${MAX_TRADES}`;
+  if (config.close_at_utc_min !== null) {
+    if (!(Number.isInteger(config.close_at_utc_min) && config.close_at_utc_min >= 0 && config.close_at_utc_min < 1_440)) return "the closing time is between 00:00 and 23:59 (UTC)";
+    if (config.close_at_utc_min === config.day_start_utc_hour * 60) return "the closing time is the moment the day starts: choose another";
+  }
   return null;
 }
 
@@ -114,6 +132,8 @@ export function loosenedBy(now: TiltConfig, next: TiltConfig): string | null {
   if (next.revenge_window_min < now.revenge_window_min) return "the window of the size limit";
   if (next.cooldown_min < now.cooldown_min) return "the cooldown";
   if (next.day_start_utc_hour !== now.day_start_utc_hour) return "the hour the day starts";
+  if (raised(now.max_trades_day, next.max_trades_day)) return "the limit of trades a day";
+  if (now.close_at_utc_min !== null && (next.close_at_utc_min !== now.close_at_utc_min || (now.close_positions && !next.close_positions))) return "the closing time";
   return null;
 }
 
@@ -136,6 +156,27 @@ export class TiltEngine {
 
   private dayStart(day: number): number {
     return day * DAY_MS + this.config.day_start_utc_hour * HOUR_MS;
+  }
+
+  /** The closing time of a trading day. */
+  private closesAt(day: number): number | null {
+    const minute = this.config.close_at_utc_min;
+    return minute === null ? null : this.dayStart(day) + ((minute + 1_440 - this.config.day_start_utc_hour * 60) % 1_440) * MINUTE_MS;
+  }
+
+  /** A new day's figures. */
+  private beginDay(day: number) {
+    Object.assign(this.state, { day, day_net_usd: 0, day_start_equity: null, day_trades: 0, day_wins: 0, day_losses: 0, day_opened: 0, closing_holds: false });
+  }
+
+  /** Whether the closing time of this day has just been reached. */
+  private closing(now: number): TiltEvent | null {
+    const closes = this.closesAt(this.state.day);
+    if (closes === null || now < closes || this.state.closed_day === this.state.day) return null;
+    this.state.closed_day = this.state.day;
+    this.state.closing_holds = true;
+    this.dirty = true;
+    return { kind: "closing_time", positions: this.config.close_positions, late: now >= closes + CLOSING_WINDOW_MS };
   }
 
   /** The daily limit in force, USD (positive): the smaller of the dollar limit and the percent of the day's first account value. */
@@ -170,14 +211,16 @@ export class TiltEngine {
     const before = held ? null : this.state.lock;
     if (!held) this.state.lock = null;
     const hourChanged = next.day_start_utc_hour !== this.config.day_start_utc_hour;
+    const closingChanged = next.close_at_utc_min !== this.config.close_at_utc_min;
+    const wasOff = this.config.mode === "off";
     this.config = { ...next };
-    if (hourChanged) {
-      this.state.day = this.dayOf(now);
-      this.state.day_net_usd = 0;
-      this.state.day_start_equity = null;
-      this.state.day_trades = 0;
-      this.state.day_wins = 0;
-      this.state.day_losses = 0;
+    if (hourChanged) this.beginDay(this.dayOf(now));
+    if (hourChanged || closingChanged || wasOff) {
+      // a closing time that had passed when it was set counts from the next day
+      const day = this.dayOf(now);
+      const closes = this.closesAt(day);
+      this.state.closed_day = closes !== null && now >= closes ? day : null;
+      this.state.closing_holds = false;
     }
     this.dirty = true;
     const ended = before && now < before.until_ms ? before : null;
@@ -203,16 +246,19 @@ export class TiltEngine {
 
   /** Once a tick: the day rolls, a lock ends, the day's first account value is kept. */
   onTick(now: number, equity: number | null): TiltEvent[] {
+    const events = this.roll(now, equity);
+    const closing = this.config.mode === "off" ? null : this.closing(now);
+    if (closing) events.push(closing, ...this.evaluate(now));
+    return events;
+  }
+
+  /** The tick without the closing time: a fill never has the desk close its positions. */
+  private roll(now: number, equity: number | null): TiltEvent[] {
     const events: TiltEvent[] = [];
     const day = this.dayOf(now);
     if (day !== this.state.day) {
       const first = this.state.day === 0 && this.state.day_trades === 0;
-      this.state.day = day;
-      this.state.day_net_usd = 0;
-      this.state.day_start_equity = null;
-      this.state.day_trades = 0;
-      this.state.day_wins = 0;
-      this.state.day_losses = 0;
+      this.beginDay(day);
       this.dirty = true;
       if (!first) events.push({ kind: "day_rolled" });
     }
@@ -245,6 +291,13 @@ export class TiltEngine {
     if (wanted === null && this.config.max_consecutive_losses !== null && this.state.streak >= this.config.max_consecutive_losses) {
       wanted = { kind: "loss_streak", reason: this.state.streak === 1 ? "1 losing trade in a row" : `${this.state.streak} losing trades in a row`, since_ms: now, until_ms: now + this.config.cooldown_min * MINUTE_MS };
     }
+    // these two hold until the day ends, a streak's cooldown within it does not stand for them
+    if (wanted?.kind !== "daily_loss") {
+      const until_ms = this.dayStart(this.state.day + 1);
+      const max = this.config.max_trades_day;
+      if (this.state.closing_holds) wanted = { kind: "closing_time", reason: "the closing time of the day has passed", since_ms: now, until_ms };
+      else if (max !== null && this.state.day_opened >= max) wanted = { kind: "trade_count", reason: `${this.state.day_opened} ${max === 1 ? "trade" : "trades"} opened today, the limit is ${max}`, since_ms: now, until_ms };
+    }
     if (wanted === null) return [];
     const current = this.state.lock;
     // a lock of the same kind runs: it is not started again
@@ -260,7 +313,7 @@ export class TiltEngine {
 
   onFill(fill: TiltFill, now: number): TiltEvent[] {
     if (!(Number.isFinite(fill.sz) && fill.sz > 0 && Number.isFinite(fill.px) && fill.px > 0)) return [];
-    const events = this.onTick(now, null);
+    const events = this.roll(now, null);
     const fees = Number.isFinite(fill.fees) ? fill.fees : 0;
     const realized = fill.realized !== null && Number.isFinite(fill.realized) ? fill.realized : 0;
     const net = realized - fees;
@@ -281,8 +334,10 @@ export class TiltEngine {
         // the rest of the fill opened the other side: a new trade
         this.state.open.set(fill.coin, { size: after, net_usd: 0, peak_usd: Math.abs(after) * fill.px, peak_size: Math.abs(after) });
       } else this.state.open.delete(fill.coin);
+      if (opensOtherSide) this.state.day_opened += 1;
       this.closeTrade(fill.coin, done, Math.max(fill.t_ms, 1));
     } else {
+      if (before === 0) this.state.day_opened += 1;
       trade.size = after;
       trade.peak_size = Math.max(trade.peak_size, Math.abs(after));
       trade.peak_usd = Math.max(trade.peak_usd, Math.abs(after) * fill.px);
@@ -350,6 +405,9 @@ export class TiltEngine {
         trades: current ? this.state.day_trades : 0,
         wins: current ? this.state.day_wins : 0,
         losses: current ? this.state.day_losses : 0,
+        opened: current ? this.state.day_opened : 0,
+        max_trades: this.config.max_trades_day,
+        closes_ms: this.closesAt(day),
       },
       streak: { losses: this.state.streak, max: this.config.max_consecutive_losses },
       revenge: { active: revenge !== null, until_ms: revenge ? revenge.until : null, base_usd: revenge ? revenge.loss.notional_usd : null, max_entry_usd: revenge ? revenge.cap : null, coin: revenge ? revenge.loss.coin : null },
@@ -405,6 +463,9 @@ export function readConfig(raw: unknown): TiltConfig {
     revenge_window_min: count("revenge_window_min", DEFAULT_CONFIG.revenge_window_min),
     cooldown_min: count("cooldown_min", DEFAULT_CONFIG.cooldown_min),
     day_start_utc_hour: count("day_start_utc_hour", DEFAULT_CONFIG.day_start_utc_hour),
+    max_trades_day: limit("max_trades_day"),
+    close_at_utc_min: limit("close_at_utc_min"),
+    close_positions: body.close_positions !== false,
   };
 }
 
@@ -433,6 +494,8 @@ export interface TiltHost {
   isSpot(coin: string): boolean;
   log(owner: string, kind: string, coin: string, detail: string, result: string, ok: boolean): void;
   alert(level: "info" | "critical", coin: string, message: string): void;
+  /** the closing time of a hard guard: FLATTEN ALL, or CANCEL ALL */
+  close?(positions: boolean): void;
   /** where the settings are kept; none keeps them for this visit */
   storage?: Store | null;
 }
@@ -473,10 +536,17 @@ export class SimTilt {
         this.host.log("tilt", "tilt", "", text, hard ? "locked" : "warned", true);
         this.host.alert("critical", "", text);
       } else if (event.kind === "unlocked") {
-        const what = event.lock === "daily_loss" ? "the trading day is over" : "the cooldown is over";
+        const what = event.lock === "loss_streak" ? "the cooldown is over" : "the trading day is over";
         const text = `Tilt Guard: ${what} - new entries are open again`;
         this.host.log("tilt", "tilt", "", text, "unlocked", true);
         this.host.alert("info", "", text);
+      } else if (event.kind === "closing_time" && !event.late) {
+        const what = event.positions ? "FLATTEN ALL" : "CANCEL ALL";
+        const hard = this.engine.config.mode === "hard";
+        if (hard) this.host.close?.(event.positions);
+        const text = hard ? `Tilt Guard: the closing time - ${what}` : `Tilt Guard (soft): the closing time - a hard guard would press ${what} now. Nothing is sent in soft mode`;
+        this.host.log("tilt", "tilt", "", text, hard ? "sent" : "warned", true);
+        this.host.alert("critical", "", text);
       }
     }
   }

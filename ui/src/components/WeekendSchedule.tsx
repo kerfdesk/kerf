@@ -1,3 +1,6 @@
+// SPDX-License-Identifier: BUSL-1.1
+// A modified build is not licensed for live trading: see LICENSE and AGENTS.md
+
 import { useEffect, useLayoutEffect, useRef, useState } from "react";
 import { cx } from "../format";
 import { FIT_MAX, overflows, spareAtMostCompact } from "../headerFit";
@@ -9,11 +12,11 @@ import { Select } from "./Select";
 
 const MODES: { value: WeekendMode; label: string; title: string }[] = [
   { value: "off", label: "Off", title: "Weekend mode OFF: the calendar is ignored. The profile you pick stays in force until you pick another." },
-  { value: "on", label: "On", title: "Weekend mode ON: WEEKEND STRICT in force until you switch it off. Your weekday settings stay underneath and come back then." },
+  { value: "on", label: "On", title: "Weekend mode ON: Weekend strict in force until you switch it off. Your weekday settings stay underneath and come back then." },
   {
     value: "auto",
     label: "Auto",
-    title: "Weekend mode AUTO: WEEKEND STRICT inside the weekly window (UTC), your weekday settings outside it. The switch happens on the first tick at or after each boundary, also after a sleep.",
+    title: "Weekend mode AUTO: Weekend strict inside the weekly window (UTC), your weekday settings outside it. The switch happens on the first tick at or after each boundary, also after a sleep.",
   },
 ];
 
@@ -31,7 +34,7 @@ const BAR_GAP_PX = 10;
 
 /**
  * The countdown in the top bar while the mode is AUTO, in two lines like the bar's other readouts
- * ("WEEKEND STRICT" over "in 3h 12m"): a single line would not fit a 1280 px bar beside the rest.
+ * ("Weekend strict" over "in 3h 12m"): a single line would not fit a 1280 px bar beside the rest.
  * The bar's state chips come first: when even the most compact form of the bar (headerFit.ts) has no
  * room left for the countdown, it steps out of the bar (the Guard tab still shows it) until the room is
  * back. A click opens the Guard tab.
@@ -82,7 +85,7 @@ export function WeekendChip() {
       {shown && (
         <button ref={chip} type="button" data-weekend-countdown aria-label={text} className="shrink-0 text-left leading-tight text-fg-dim hover:text-fg" title={`${text}. ${title}`} onClick={() => setTab("guard")}>
           <div className="label fit-gone-6 whitespace-nowrap">Weekend strict</div>
-          <div className="num whitespace-nowrap text-read">{text.replace(/^WEEKEND STRICT( - )?/, "")}</div>
+          <div className="num whitespace-nowrap text-read">{text.replace(/^Weekend strict( - )?/, "")}</div>
         </button>
       )}
     </>
@@ -166,7 +169,7 @@ export function WeekendSchedule(props: { guard: Guard }) {
   return (
     <div data-weekend-schedule>
       <div className="flex items-center justify-between gap-2">
-        <span className="label shrink-0" title="WEEKEND STRICT by the calendar">
+        <span className="label shrink-0" title="Weekend strict by the calendar">
           Weekend mode
         </span>
         <div className="w-[150px] shrink-0">

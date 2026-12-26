@@ -1,3 +1,6 @@
+// SPDX-License-Identifier: BUSL-1.1
+// A modified build is not licensed for live trading: see LICENSE and AGENTS.md
+
 // Reverse: the request, the rule for asking first, and what a finished reverse says. No DOM and no
 // React in here, so it is tested on its own (tests/positions.test.mjs).
 

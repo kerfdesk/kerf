@@ -370,9 +370,9 @@ for (const size of SIZES) {
     assert.equal(bar.expanded, "menu");
     assert.equal(bar.addGhost, true, `${at}: Add panel is a quiet button`);
     assert.match(bar.addText, /Add panel/i);
-    assert.equal(bar.name, "rgb(255, 255, 255)", `${at}: the workspace's name is level 1`);
+    assert.equal(bar.name, "rgb(243, 245, 246)", `${at}: the workspace's name is level 1`);
     assert.ok(Number(bar.nameWeight) >= 600);
-    assert.equal(bar.count, "rgb(131, 145, 166)", `${at}: the panel count is level 3`);
+    assert.equal(bar.count, "rgb(140, 146, 154)", `${at}: the panel count is level 3`);
     await shot(`bar-${at}`);
     assert.deepEqual(errors(), [], `${at}: no console error`);
   });
@@ -592,7 +592,7 @@ test("the Layouts menu and the Add panel menu take the arrow keys: the arrows mo
     const cs = getComputedStyle(document.querySelector("[data-add-panel-menu]"));
     return { bg: cs.backgroundColor, border: cs.borderTopColor, radius: cs.borderTopLeftRadius };
   });
-  assert.deepEqual(surface, { bg: "rgb(19, 26, 38)", border: "rgb(44, 57, 76)", radius: "4px" }, "elevated, border-line-strong, the control radius");
+  assert.deepEqual(surface, { bg: "rgb(25, 28, 32)", border: "rgb(72, 77, 85)", radius: "7px" }, "elevated, border-line-strong, the control radius");
   await key("Escape");
   assert.deepEqual(errors(), []);
 });

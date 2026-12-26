@@ -186,8 +186,12 @@ test("the footprint as a table: candles as columns, prices as rows from the high
   const totals = tableTotals(table.columns);
   near(totals.volume, a.buy + a.sell + b.buy + b.sell, "total volume");
   near(totals.delta, a.delta + b.delta, "total delta");
-  assert.deepEqual(footprintTable([], new Map(), 1).levels, []);
-  assert.deepEqual(footprintTable([a], new Map(), 0).levels, []);
+  assert.equal(footprintTable([], new Map(), 1), null);
+  // candles the recording has empty: in range, and with no price row (the panel of the Footprint stopped on the first column of such a table)
+  const empty = footprint(flowBar(0, []), 1);
+  assert.equal(footprintTable([empty, footprint(flowBar(MIN, []), 1)], new Map(), 1), null);
+  assert.equal(footprintTable([empty, a], new Map(), 1).columns.length, 2);
+  assert.equal(footprintTable([a], new Map(), 0), null);
 });
 
 test("a table of more rows than it holds keeps those nearest the newest candle's point of control", () => {

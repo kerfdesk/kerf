@@ -1,14 +1,24 @@
+// SPDX-License-Identifier: BUSL-1.1
+// A modified build is not licensed for live trading: see LICENSE and AGENTS.md
+
 // The chart's analysis controls: the two tools that place a fixed range volume profile (drag a time
 // range) and an anchored VWAP (click a candle), and the Studies menu that switches on the TPO
 // profile, the footprint table and the derivative panes under the price. The toolbar puts the VWAP in its row of six tools
 // and the profile under its More menu (ChartDock), so each is a button of its own here; `AnalysisTools` is both together.
 
-import { useEffect, useLayoutEffect, useRef, useState } from "react";
+import { useEffect, useRef, useState } from "react";
 import { createPortal } from "react-dom";
 import { ANALYSIS_TOOLS, STUDY_MENU, type AnalysisTool, type StudyMenuId } from "../analysis";
 import { analysisToolCell, toggleStudy, useAnalysisChoice } from "../analysisState";
 import { cx } from "../format";
+import { useMenuPlace } from "../placeMenu";
+import { useDesk } from "../deskShell";
+import { MENU_BOX, MenuFrame, MenuGroup, SwitchLine } from "./trading/menuRows";
+import type { SignId } from "./trading/signs";
 import { MENU_ITEM, MENU_PANEL, menuItemsOf, menuKey } from "./workspace/menuKit";
+
+/** The sign of a study in the menu of the new desk; the derivative panes share one. */
+const STUDY_SIGN: Partial<Record<string, SignId>> = { tpo: "frvp", oiProfile: "vpvr", footTable: "footprint", magnets: "liq", absorption: "walls", whaleVwap: "vwap" };
 
 const GROUPS: { id: "profile" | "footprint" | "overlay" | "derivative"; label: string }[] = [
   { id: "profile", label: "Profile" },
@@ -18,10 +28,11 @@ const GROUPS: { id: "profile" | "footprint" | "overlay" | "derivative"; label: s
 ];
 
 function StudiesMenu(props: { anchor: HTMLElement | null; footprint: boolean; onClose: () => void }) {
+  const lean = useDesk().shell === "modes";
   const choice = useAnalysisChoice();
   const ref = useRef<HTMLDivElement | null>(null);
-  const [at, setAt] = useState<{ left: number; top: number } | null>(null);
   const { anchor, onClose } = props;
+  const at = useMenuPlace(true, anchor, ref);
 
   // the keyboard is in the menu when it opens, and back on its button when it closes
   useEffect(() => {
@@ -31,16 +42,6 @@ function StudiesMenu(props: { anchor: HTMLElement | null; footprint: boolean; on
       if (anchor?.isConnected && (!active || active === document.body || ref.current?.contains(active))) anchor.focus({ preventScroll: true });
     };
   }, [anchor]);
-
-  // under its button, inside the window
-  useLayoutEffect(() => {
-    const box = anchor?.getBoundingClientRect();
-    const own = ref.current?.getBoundingClientRect();
-    if (!box) return;
-    const width = own?.width ?? 280;
-    const height = own?.height ?? 0;
-    setAt({ left: Math.max(4, Math.min(box.left, window.innerWidth - width - 4)), top: Math.max(4, Math.min(box.bottom + 4, window.innerHeight - height - 4)) });
-  }, [anchor, choice]);
 
   useEffect(() => {
     const outside = (event: MouseEvent) => {
@@ -66,8 +67,31 @@ function StudiesMenu(props: { anchor: HTMLElement | null; footprint: boolean; on
   }, [anchor, onClose]);
 
   return createPortal(
-    <div ref={ref} data-overlay data-studies-menu role="menu" aria-label="Studies" className={cx("pop-in fixed z-[60] w-[280px] py-1", MENU_PANEL)} style={{ left: at?.left ?? -9999, top: at?.top ?? -9999 }} onKeyDown={(event) => menuKey(ref.current, event)}>
-      {GROUPS.map((group) => (
+    <div ref={ref} data-overlay data-studies-menu role="menu" aria-label="Studies" className={lean ? cx("pop-in fixed z-[60] w-[320px]", MENU_BOX) : cx("pop-in fixed z-[60] w-[280px] py-1", MENU_PANEL)} style={at} onKeyDown={(event) => menuKey(ref.current, event)}>
+      {lean &&
+        GROUPS.map((group, index) => (
+          <MenuGroup key={group.id} name={group.label} first={index === 0}>
+            <MenuFrame>
+              {STUDY_MENU.filter((study) => study.group === group.id).map((study) => {
+                const needsFootprint = study.id === "footTable" && !props.footprint;
+                return (
+                  <SwitchLine
+                    key={study.id}
+                    sign={STUDY_SIGN[study.id] ?? "oifund"}
+                    name={study.label}
+                    note={needsFootprint ? "Switch Footprint on first" : undefined}
+                    off={needsFootprint}
+                    title={needsFootprint ? "switch Footprint on in Order flow first: the table is its candles" : study.title}
+                    on={choice[study.id]}
+                    data={{ "data-study": study.id }}
+                    onPress={() => !needsFootprint && toggleStudy(study.id as StudyMenuId)}
+                  />
+                );
+              })}
+            </MenuFrame>
+          </MenuGroup>
+        ))}
+      {!lean && GROUPS.map((group) => (
         <div key={group.id}>
           <div className="label px-3 pb-0.5 pt-1.5">{group.label}</div>
           {STUDY_MENU.filter((study) => study.group === group.id).map((study) => {

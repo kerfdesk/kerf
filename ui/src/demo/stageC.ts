@@ -1,3 +1,6 @@
+// SPDX-License-Identifier: BUSL-1.1
+// A modified build is not licensed for live trading: see LICENSE and AGENTS.md
+
 // The sandbox's answers to the Stage C routes of the core, in the core's shapes:
 //
 //   GET  /api/fills/history?coin=      the market's fills of the last days (crates/kerf/src/core_fill_history.rs)
@@ -244,7 +247,8 @@ export class SimStageC {
       held = round(held + signed, m.szDecimals);
       if (Math.abs(held) < m.lot / 2) held = 0;
       const maker = closing > 0 ? makerDraw < 0.45 : makerDraw < 0.7;
-      const bpsFee = (maker ? m.makerBps : m.takerBps) + (m.spot && isBuy ? 0 : m.builderBps);
+      // KERF's fee on the resting fills alone (the post-only orders of its algorithms), never on a spot buy
+      const bpsFee = (maker ? m.makerBps : m.takerBps) + (!maker || (m.spot && isBuy) ? 0 : m.builderBps);
       const dir = m.spot ? (isBuy ? "Buy" : "Sell") : closing > 0 ? (signed > 0 ? "Close Short" : "Close Long") : signed > 0 ? "Open Long" : "Open Short";
       out.push({
         id: String(7_000_000_000 + base * 1_000 + out.length * 7),
@@ -265,10 +269,10 @@ export class SimStageC {
 
   // ---- BE, before it is pressed ----
 
-  /** What the stop of `BE` would be and cost: the account's own taker rate and the builder's share at its tier on the way out, what the opening fills paid on the way in. */
+  /** What the stop of `BE` would be and cost: the account's own taker rate on the way out (a stop carries no builder code), what the opening fills paid on the way in. */
   breakeven(coin: string): BreakevenPreviewAnswer {
     const m = this.marketOf(coin);
-    const taker = (m.takerBps + m.builderBps) / 10_000;
+    const taker = m.takerBps / 10_000;
     const view: BreakevenPreviewAnswer = {
       coin,
       entry_px: 0,
@@ -281,7 +285,7 @@ export class SimStageC {
       problem: null,
       entry_fee_bps: taker * 10_000,
       exit_fee_bps: taker * 10_000,
-      builder_bps: m.builderBps,
+      builder_bps: 0,
       entry_fee_known: false,
     };
     const pos = this.deps.position(coin);

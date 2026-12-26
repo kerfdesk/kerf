@@ -45,8 +45,8 @@ const row = (over = {}) => ({
   id: "th-1a2b3c4d",
   kind: "theme",
   source: "mcp",
-  client: "claude",
-  label: "mcp:claude",
+  client: "cursor",
+  label: "mcp:cursor",
   title: "Nord",
   reason: "a calmer look for the evening",
   ttl_s: 45,
@@ -68,7 +68,7 @@ const row = (over = {}) => ({
 
 test("a row of the push is read field by field: what is not one is dropped, what is text is cleaned and bounded", () => {
   const p = readLook(row());
-  assert.deepEqual([p.id, p.kind, p.status, p.title, p.client], ["th-1a2b3c4d", "theme", "pending", "Nord", "claude"]);
+  assert.deepEqual([p.id, p.kind, p.status, p.title, p.client], ["th-1a2b3c4d", "theme", "pending", "Nord", "cursor"]);
   assert.equal(readLook({ ...row(), kind: "order" }), null, "a row of another kind is not a look");
   assert.equal(readLook({ ...row(), status: "executed" }), null);
   assert.equal(readLook({ ...row(), id: "" }), null);
@@ -103,8 +103,8 @@ test("the feed: waiting ones oldest first, the decided as they came, nothing fro
 test("who proposed it, what it is, how long is left, and when Apply may be pressed", () => {
   const p = readLook(row());
   assert.equal(kindName(p), "Theme");
-  assert.equal(sourceOf(p), "mcp:claude");
-  assert.equal(sourceOf({ source: "mcp", client: "claude", label: undefined }), "mcp:claude");
+  assert.equal(sourceOf(p), "mcp:cursor");
+  assert.equal(sourceOf({ source: "mcp", client: "cursor", label: undefined }), "mcp:cursor");
   assert.equal(describe(p), "6 colours, 1 chart colour, fonts");
   const layout = readLook(row({ kind: "layout", id: "ly-1", summary: { panels: ["chart", "order"] } }));
   assert.equal(describe(layout), "2 panels on a free workspace");
@@ -124,7 +124,7 @@ test("what became of it, in plain words", () => {
   assert.deepEqual(resultOf(p({ status: "applied", applied: { changed: true, backed_up: true } })), { text: 'Theme "Nord" applied', tone: "ok" });
   assert.equal(resultOf(p({ status: "applied", applied: { changed: false } })).text, 'Theme "Nord" is your theme already: nothing changed');
   assert.equal(resultOf(p({ status: "applied", applied: { changed: true, undone_ms: NOW } })).text, 'Theme "Nord" was applied and taken back');
-  assert.equal(resultOf(p({ kind: "layout", title: "Beside", status: "applied", applied: { saved_as: "claude: Beside" } })).text, 'Layout "Beside" saved as the layout "claude: Beside"');
+  assert.equal(resultOf(p({ kind: "layout", title: "Beside", status: "applied", applied: { saved_as: "cursor: Beside" } })).text, 'Layout "Beside" saved as the layout "cursor: Beside"');
   assert.equal(resultOf(p({ status: "rejected" })).text, 'Theme "Nord" rejected');
   assert.deepEqual(resultOf(p({ status: "expired", status_reason: "not decided within 45 s" })), { text: 'Theme "Nord" expired: not decided within 45 s', tone: "warn" });
   assert.equal(resultOf(p({ status: "cancelled", status_reason: "cancelled by PAUSE BOTS" })).text, 'Theme "Nord" cancelled: by PAUSE BOTS');
@@ -170,7 +170,7 @@ test("a preview shows what the page's own reading of a theme file takes, never a
   assert.deepEqual(previewTheme("nothing"), {});
   assert.equal(previewEnd(1_000, 1_000 + 20_000), 21_000, "never past the proposal's time");
   assert.equal(previewEnd(0, 10 ** 9), PREVIEW_MS);
-  assert.equal(previewWords({ agent: "mcp:claude" }), "Previewing mcp:claude's theme");
+  assert.equal(previewWords({ agent: "mcp:cursor" }), "Previewing mcp:cursor's theme");
   // what the page will not use is said before Apply
   assert.deepEqual(themeNotes({ colors: { bid: "#a5bf8e" } }), []);
   assert.match(themeNotes({ colors: { hotpink: "#ff69b4" } })[0], /has no colour of that name/);
@@ -254,13 +254,13 @@ test("the desk's mirror of the import and the import itself agree on every case 
 
 test("a layout is saved under the agent's name and its title, in at most 40 characters, and never over a layout that is there", () => {
   const none = () => false;
-  assert.equal(savedName("mcp:claude", "Beside", none), "claude: Beside");
+  assert.equal(savedName("mcp:cursor", "Beside", none), "cursor: Beside");
   assert.equal(savedName("mcp:a-very-long-agent-name-indeed", "Beside the chart for scalping on the open", none).length <= 40, true);
   assert.equal(Array.from(savedName("mcp:a-very-long-agent-name-indeed", "x".repeat(80), none)).length <= 40, true);
-  const taken = takenIn([{ name: "Claude: Beside" }, { name: "claude: Beside 2" }]);
-  assert.equal(savedName("mcp:claude", "Beside", taken), "claude: Beside 3", "letter case aside, a number ends the name");
+  const taken = takenIn([{ name: "Cursor: Beside" }, { name: "cursor: Beside 2" }]);
+  assert.equal(savedName("mcp:cursor", "Beside", taken), "cursor: Beside 3", "letter case aside, a number ends the name");
   const full = takenIn([{ name: "mcp".repeat(0) + "x".repeat(0) }]);
-  assert.equal(savedName("mcp:claude", "T", full), "claude: T");
+  assert.equal(savedName("mcp:cursor", "T", full), "cursor: T");
   // a name made of control characters and white space has a reason to exist anyway
   assert.equal(savedName("mcp:", "  \u0007 ", none), "agent:");
 });
@@ -321,7 +321,7 @@ function rig() {
     if (method === "initialize" && answer.session) session = answer.session;
     return answer;
   };
-  rpc("initialize", { protocolVersion: "2025-06-18", clientInfo: { name: "claude-desktop", version: "1" } });
+  rpc("initialize", { protocolVersion: "2025-06-18", clientInfo: { name: "cursor", version: "1" } });
   const call = (name, args = {}) => rpc("tools/call", { name, arguments: args });
   const data = (name, args = {}) => {
     const { body } = call(name, args);
@@ -410,11 +410,11 @@ test("a layout proposed in the sandbox is saved as a new layout, never over one,
   const taken = sim.request("POST", `/api/look-proposals/${made.proposal_id}/apply`, { name: "mine", layout: { v: 1 } });
   assert.equal(taken.body.ok, false);
   assert.match(taken.body.error, /^name_taken: /);
-  const done = sim.request("POST", `/api/look-proposals/${made.proposal_id}/apply`, { name: "claude-desktop: Beside", layout: { v: 1, tab: "smart" } }).body.data;
-  assert.equal(done.saved_as, "claude-desktop: Beside");
+  const done = sim.request("POST", `/api/look-proposals/${made.proposal_id}/apply`, { name: "cursor: Beside", layout: { v: 1, tab: "smart" } }).body.data;
+  assert.equal(done.saved_as, "cursor: Beside");
   const names = sim.request("GET", "/api/layouts").body.data.layouts.map((l) => l.name);
-  assert.deepEqual(names, ["Mine", "claude-desktop: Beside"]);
-  assert.equal(data("get_proposals", { id: made.proposal_id }).proposals[0].saved_as, "claude-desktop: Beside");
+  assert.deepEqual(names, ["Mine", "cursor: Beside"]);
+  assert.equal(data("get_proposals", { id: made.proposal_id }).proposals[0].saved_as, "cursor: Beside");
   // a second one, cleared by a kill switch like the orders are
   const again = data("propose_layout", { layout: { v: 1 } });
   assert.equal(sim.request("GET", "/api/proposals").body.data.looks.pending.length, 1);

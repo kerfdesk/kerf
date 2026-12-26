@@ -3,7 +3,7 @@
 // the request goes out from the dialog's own button, which carries the same words ("Quit engine") as the Setup button and the header's, took no
 // focus and no Enter, so a driver that clicks "Quit engine" by name once never reaches it. And a core that exits before it answers made the page
 // say "The engine did not confirm the quit". The dialog now: opens at once from Setup, on top of everything, the confirm button focused and
-// marked `data-quit-confirm`; one click (or Enter) sends exactly ONE `POST /api/quit`; the button reads "Quitting..." and takes no second press; the
+// marked `data-quit-confirm`; one click (or Enter) sends exactly ONE `POST /api/quit`; the button reads "Quitting…" and takes no second press; the
 // page shows the stopped screen when the engine answered or when its connection dropped; an error answer keeps the dialog with the reason; Esc cancels.
 //
 // In headless Chrome on the sandbox at 1280x720 and 1920x1080, every test fails on any pageerror / console.error.
@@ -107,6 +107,66 @@ const dialogState = () =>
   );
 const stoppedScreen = () => desk.page.evaluate(() => document.querySelector("[data-stopped-screen]")?.innerText.replace(/\s+/g, " ").trim() ?? null);
 
+// (audit of 1.3.0, finding 13) the bots that trade LIVE: their orders that can open are taken off, their stops and positions stay
+test("on a LIVE desk the dialog says how many orders of the bots go and what of them stays; on a PAPER desk it says nothing of them", { skip }, async () => {
+  const read = () => desk.page.evaluate(() => ["[data-quit-bots]", "[data-quit-bots-left]"].map((s) => document.querySelector(s)?.innerText.replace(/\s+/g, " ").trim() ?? null));
+  const show = async () => {
+    await openSetupFeeds();
+    await desk.page.click(() => document.querySelector('[data-setup-control="quit"] [data-quit-open]'));
+    await desk.page.waitFor((d) => document.querySelector(d) !== null, { args: [DIALOG], what: "the confirmation" });
+    await desk.settled();
+  };
+  await openDesk([1280, 720]);
+  const bots = () =>
+    desk.page.evaluate(() => {
+      const transport = window.__KERF_SANDBOX__.transport;
+      const real = transport.fetch.bind(transport);
+      const held = (orders, opening, positions) => ({ held: { left: "x", way_out: "", orders, opening, positions } });
+      const rows = [
+        { mode: "live", state: held(3, 2, ["ETH"]) },
+        { mode: "live", state: held(1, 1, []) },
+        { mode: "paper", state: held(4, 4, ["BTC"]) },
+      ];
+      transport.fetch = (path, init) => (path === "/api/bots/state" ? Promise.resolve({ status: 200, json: () => Promise.resolve({ ok: true, bots: rows, now_ms: 0, door: {} }) }) : real(path, init));
+    });
+  await bots();
+  await show();
+  assert.deepEqual(await read(), [null, null], "PAPER");
+  await desk.key("Escape");
+  await desk.page.evaluate(() => {
+    window.__KERF_SANDBOX__.mangle = (m) => (m.t === "hello" ? { ...m, exec_mode: "live", mode: "live", network: "mainnet", sandbox: false } : m);
+  });
+  await desk.restartCore();
+  await desk.page.waitFor(() => document.querySelector("[data-mode-chip]")?.dataset.modeChip === "live", { what: "a LIVE desk", timeout: 10_000 });
+  await show();
+  await desk.page.waitFor(() => document.querySelector("[data-quit-bots]") !== null, { what: "the bots' lines" });
+  const [gone, stays] = await read();
+  assert.match(gone, /3 orders of bots that can open a position; KERF waits for the exchange to confirm/);
+  assert.match(stays, /1 position of bots and 1 of their stops and closing orders: with KERF closed no bot trades/);
+  const state = await dialogState();
+  assert.equal(state.whole, true, "the dialog fits a 1280x720 window");
+  assert.deepEqual(errors(), [], "no console error");
+});
+
+test("a LIVE desk that quits with orders resting says it is stopping, what it waits for and how long; then that it has stopped", { skip }, async () => {
+  await openDesk([1280, 720]);
+  await desk.page.evaluate(() => {
+    window.__KERF_SANDBOX__.mangle = (m) => (m.t === "hello" ? { ...m, exec_mode: "live", mode: "live", network: "mainnet", sandbox: false } : m);
+  });
+  await desk.restartCore();
+  await desk.page.waitFor(() => document.querySelector("[data-mode-chip]")?.dataset.modeChip === "live", { what: "a LIVE desk", timeout: 10_000 });
+  await desk.post("/api/chase/start", { coin: "BTC", is_buy: true, usd: 500, offset_ticks: 2, max_chase_bps: 500, zero_overfill: true });
+  await desk.run(4);
+  await openSetupFeeds();
+  await desk.page.click(() => document.querySelector('[data-setup-control="quit"] [data-quit-open]'));
+  await desk.page.waitFor((d) => document.querySelector(d) !== null, { args: [DIALOG], what: "the confirmation" });
+  await desk.settled();
+  await desk.page.click(() => [...document.querySelectorAll("[data-quit-dialog] button")].find((b) => /quit/i.test(b.textContent)));
+  await desk.page.waitFor(() => /KERF is stopping/i.test(document.querySelector("[data-stopped-title]")?.innerText ?? ""), { what: "the screen that says it is stopping" });
+  assert.match(await desk.text("[data-stopped-screen]"), /takes (its resting order|its \d+ resting orders) off and waits for the exchange to confirm: up to 12 s/i);
+  await desk.page.waitFor(() => /KERF stopped/i.test(document.querySelector("[data-stopped-title]").innerText), { what: "the stopped screen after the wait", timeout: 14_000 });
+});
+
 for (const size of SIZES) {
   const [width, height] = size;
   const at = `${width}x${height}`;
@@ -145,7 +205,7 @@ for (const size of SIZES) {
     assert.deepEqual(errors(), [], "no console error");
   });
 
-  test(`${at}: one click on the dialog's button sends exactly ONE POST /api/quit, it reads Quitting... and takes no second press, then the stopped screen`, { skip }, async () => {
+  test(`${at}: one click on the dialog's button sends exactly ONE POST /api/quit, it reads Quitting… and takes no second press, then the stopped screen`, { skip }, async () => {
     await openDesk(size);
     await answer("real", 2500);
     await openSetupFeeds();
@@ -154,15 +214,15 @@ for (const size of SIZES) {
     await desk.frame();
     await desk.clearRequests();
     await desk.page.click(() => document.querySelector("[data-quit-confirm]"));
-    await desk.page.waitFor((c) => /^quitting\.\.\.$/i.test(document.querySelector(c)?.textContent.trim() ?? ""), { args: [CONFIRM], what: "Quitting..." });
+    await desk.page.waitFor((c) => /^quitting…$/i.test(document.querySelector(c)?.textContent.trim() ?? ""), { args: [CONFIRM], what: "Quitting…" });
     const busy = await dialogState();
-    assert.deepEqual([busy.label, busy.disabled], ["Quitting...", true]);
+    assert.deepEqual([busy.label, busy.disabled], ["Quitting…", true]);
     await shot(`e-${at}-9-quitting`);
     // a second press while the request is out: a click, Enter, a click on Cancel's place: nothing more is sent
     await desk.page.click(() => document.querySelector("[data-quit-confirm]"));
     await desk.key("Enter");
     await desk.key("Escape");
-    assert.equal((await dialogState())?.label, "Quitting...", "Esc does not cancel a request that is out");
+    assert.equal((await dialogState())?.label, "Quitting…", "Esc does not cancel a request that is out");
     assert.equal(await calls(), 1, "one request while it is out");
     await desk.page.waitFor(() => document.querySelector("[data-stopped-screen]") !== null, { what: "the stopped screen", timeout: 8000 });
     assert.match(await stoppedScreen(), /KERF Stopped/i);

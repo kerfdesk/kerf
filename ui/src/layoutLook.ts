@@ -1,3 +1,6 @@
+// SPDX-License-Identifier: BUSL-1.1
+// A modified build is not licensed for live trading: see LICENSE and AGENTS.md
+
 // The look of the desk that a layout carries beside its panels: what makes a screen read the same on another desk and is nobody's
 // secret. Density, the studies of the chart's Studies menu, the panel links (which panels follow one market) and the tape's own
 // settings. Stored as the `look` block of a layout (additive: a layout of 1.2.2 has none and applies as it did). No DOM and no
@@ -6,7 +9,7 @@
 import { formatAnalysisChoice, parseAnalysisChoice } from "./analysis.ts";
 import { formatLinks, parseLinks, type LinkState } from "./links.ts";
 
-export const LOOK_DENSITIES = ["comfortable", "compact"] as const;
+export const LOOK_DENSITIES = ["comfortable", "compact", "large"] as const;
 export type LookDensity = (typeof LOOK_DENSITIES)[number];
 export const TAPE_GROUPINGS = ["trade", "aggressor"] as const;
 export type LookTapeGrouping = (typeof TAPE_GROUPINGS)[number];

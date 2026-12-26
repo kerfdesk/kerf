@@ -49,12 +49,20 @@ grouping, the recording's size and Connect your AI (held by the UI tests). The r
 build of that run by one thing, the line the desk's log gets for each end of a proposal; it was
 checked by the test suites and a PAPER run of the proposal path (139 checks).
 
+v1.3.0 had its gateway for bots verified with real orders on mainnet on 2026-12-18, on a build made
+before the release candidate. Two bots with their code unchanged (the address and the settings of
+`kerf.json`), a CCXT quoter on ETH and Freqtrade on BTC, first passed their checklists in the sandbox
+(an hour of PAPER and an hour of REPLAY with Chaos: 429s, lost and slow answers), then traded through
+the desk at about $12 an order under their tokens' limits: 71 orders (two of them the desk's closing
+orders at the stop), 11 fills, and the account was left flat. Orders that pay KERF
+nothing went out with its code at a fee of 0, and the exchange refused none of them.
+
 Not verified with real orders, because a small account with one agent key, and a calm market, do
 not reach it: the VIP fee tiers and referral waiver (from $25M of 14-day volume), whether
 `scheduleCancel` spares resting trigger orders (offered from $1M of volume; take it that it does
 not: when it fires the exchange removes ALL open orders, protective stop-losses and take-profits
 included), whether a master's builder approval covers its sub-accounts, the Multi-Account Desk
-with real followers, the Connect Wallet wizard with a real wallet, Crash Mode on a real crash,
+with real followers, the Connect wallet window with a real wallet, Crash Mode on a real crash,
 and a natural funding flip. A split across HIP-3 deployers was left out of the 2026-12-08 run,
 which kept to ETH, BTC and SOL. The full list, with the known limitations, is below.
 
@@ -466,14 +474,15 @@ exchange that misbehaves:
 
 - Needs volume:
   - the VIP tier transitions (`$25M` Pro / `$100M` Desk) and the referral waiver's effect on real
-    fills (an order with no `builder` field from a Pro or Desk account bound to `KERF`, and
-    whether the exchange then credits the referral): they start at $25M of 14-day volume, and the
-    test account is Standard tier, so the higher-tier boundaries are tested on the mock exchange;
+    fills (an order with no `builder` field from a Pro or Desk account bound to `KERF`): they
+    start at $25M of 14-day volume, and the test account is Standard tier, so the higher-tier
+    boundaries are tested on the mock exchange. That the exchange credits a referral on orders
+    with a builder code was read on mainnet on 2026-12-23 ([api-spec.md](api-spec.md), 2.6);
   - whether `scheduleCancel` spares resting trigger orders: the exchange offers it only from $1M
     of cumulative volume, so it could not be tried on a test account. Take it that it does not:
     when it fires the exchange removes ALL open orders of the account, protective exchange
     stop-losses and take-profits included, and a leveraged position is left unprotected. So the
-    dead man's switch is held off while an exchange stop is managed (`DMS: HELD FOR SL`);
+    dead man's switch is held off while an exchange stop is managed (`DMS: held for SL`);
   - the fill history beyond one answer of the API (2,000 fills): the test account had 201 fills
     in its 30-day window.
 - Needs the master wallet, or more than one funded account:
@@ -481,7 +490,7 @@ exchange that misbehaves:
     `kerf doctor` checks its signing against the exchange with a throw-away key, and the rest (an
     account already referred, or one that cannot be bound) is built from the documentation and
     the mock exchange;
-  - the Connect Wallet wizard and one-click setup with a real wallet extension: both need the
+  - the Connect wallet window and one-click setup with a real wallet extension: both need the
     master wallet's signature in a browser, and the live runs hold a trade-only agent key. Their
     tests use a fake wallet and a fake core;
   - whether a master's builder approval covers its sub-accounts;
@@ -507,7 +516,7 @@ exchange that misbehaves:
 - The macOS and Linux key stores (the login keychain, the Secret Service through `secret-tool`)
   and the macOS window were written against the platforms' documentation and were not compiled on
   the machine they were written on; the `native-window` CI job builds and tests the macOS side on
-  macos-14. Of the key stores only the Windows Credential Manager was run, a real round trip that
+  macos-latest. Of the key stores only the Windows Credential Manager was run, a real round trip that
   left no key behind (`KERF_TEST_OS_KEYSTORE=1`); the encrypted vault has tests on every platform.
 
 Known limitations:

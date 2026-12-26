@@ -1,9 +1,16 @@
+// SPDX-License-Identifier: BUSL-1.1
+// A modified build is not licensed for live trading: see LICENSE and AGENTS.md
+
 //! Tilt Guard: the desk's own discipline limits. It follows the account's fills, counts what the
 //! day has made or lost after fees and how many trades in a row ended in a loss, and locks new
 //! entries when a limit is reached: until the trading day ends after the daily loss limit, for a
 //! cooldown after a losing streak. For a while after a losing trade it also holds back an entry
 //! much larger than the one that lost (a revenge trade). It only ever stands in the way of new
 //! exposure: closing, reduce-only orders, stops and FLATTEN ALL never ask it.
+//!
+//! Two more limits end the day early: the number of trades opened in it, and a closing time. At the
+//! closing time a hard guard has the desk close everything (or only cancel the working orders) and
+//! locks new entries until the day ends; a soft one says so.
 //!
 //! Three modes: off (the default), soft (it warns and shows the lock, nothing is refused) and
 //! hard (entries are refused while a lock runs). A hard lock cannot be lifted from the desk:
@@ -27,6 +34,10 @@ pub const MAX_LOSS_USD: f64 = 10_000_000.0;
 pub const MAX_STREAK: u32 = 50;
 pub const MAX_MINUTES: u32 = 1_440;
 pub const MAX_MULTIPLIER: f64 = 20.0;
+pub const MAX_TRADES: u32 = 1_000;
+/// The desk acts on the closing time only this long after it: one that was not running then does
+/// not close anything when it starts hours later, it only keeps new entries out.
+const CLOSING_WINDOW_MS: u64 = 5 * MINUTE_MS;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
 #[serde(rename_all = "lowercase")]
@@ -57,6 +68,12 @@ pub struct TiltConfig {
     pub cooldown_min: u32,
     /// the hour (UTC) the trading day starts
     pub day_start_utc_hour: u8,
+    /// this many trades opened in a day lock new entries until it ends
+    pub max_trades_day: Option<u32>,
+    /// the minute of the day (UTC) the desk closes for the day
+    pub close_at_utc_min: Option<u32>,
+    /// what the closing time does: close the positions too, or only cancel the working orders
+    pub close_positions: bool,
 }
 
 impl Default for TiltConfig {
@@ -70,6 +87,9 @@ impl Default for TiltConfig {
             revenge_window_min: 30,
             cooldown_min: 30,
             day_start_utc_hour: 0,
+            max_trades_day: None,
+            close_at_utc_min: None,
+            close_positions: true,
         }
     }
 }
@@ -116,6 +136,21 @@ impl TiltConfig {
         if self.day_start_utc_hour > 23 {
             return Err("the day starts at an hour between 0 and 23 (UTC)".into());
         }
+        if let Some(trades) = self.max_trades_day {
+            if !(1..=MAX_TRADES).contains(&trades) {
+                return Err(format!(
+                    "the limit of trades a day is between 1 and {MAX_TRADES}"
+                ));
+            }
+        }
+        if let Some(minute) = self.close_at_utc_min {
+            if minute >= 1_440 {
+                return Err("the closing time is between 00:00 and 23:59 (UTC)".into());
+            }
+            if minute == u32::from(self.day_start_utc_hour) * 60 {
+                return Err("the closing time is the moment the day starts: choose another".into());
+            }
+        }
         Ok(self)
     }
 
@@ -156,6 +191,18 @@ impl TiltConfig {
         if next.day_start_utc_hour != self.day_start_utc_hour {
             return Some("the hour the day starts");
         }
+        if raised(
+            self.max_trades_day.map(f64::from),
+            next.max_trades_day.map(f64::from),
+        ) {
+            return Some("the limit of trades a day");
+        }
+        if self.close_at_utc_min.is_some()
+            && (next.close_at_utc_min != self.close_at_utc_min
+                || (self.close_positions && !next.close_positions))
+        {
+            return Some("the closing time");
+        }
         None
     }
 }
@@ -165,6 +212,8 @@ impl TiltConfig {
 pub enum LockKind {
     DailyLoss,
     LossStreak,
+    TradeCount,
+    ClosingTime,
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
@@ -206,6 +255,12 @@ pub struct TiltState {
     day_trades: u32,
     day_wins: u32,
     day_losses: u32,
+    /// trades opened in the day, the ones still open among them
+    day_opened: u32,
+    /// the trading day whose closing time has been dealt with
+    closed_day: Option<u64>,
+    /// it was reached under these settings: new entries are out until the day ends
+    closing_holds: bool,
     /// losing trades in a row
     streak: u32,
     last_loss: Option<LastLoss>,
@@ -214,6 +269,8 @@ pub struct TiltState {
     /// entries held back since the lock began (or since the last loss, for the size limit)
     blocked: u32,
     last_block: Option<String>,
+    /// the desk has had a fill since the guard began to remember it (see [`Tilt::new_account`])
+    traded: bool,
 }
 
 /// One fill of the account.
@@ -235,6 +292,12 @@ pub enum TiltEvent {
     Locked(Lock),
     Unlocked(LockKind),
     DayRolled,
+    /// The closing time has come: a hard guard has the desk act, a soft one says so.
+    ClosingTime {
+        positions: bool,
+        /// the desk was not running then: nothing is closed, new entries stay out
+        late: bool,
+    },
 }
 
 #[derive(Debug, Clone, PartialEq)]
@@ -257,6 +320,11 @@ pub struct DayView {
     pub trades: u32,
     pub wins: u32,
     pub losses: u32,
+    /// opened in the day, and the most of them
+    pub opened: u32,
+    pub max_trades: Option<u32>,
+    /// when the desk closes for the day
+    pub closes_ms: Option<u64>,
 }
 
 #[derive(Debug, Clone, Serialize)]
@@ -339,12 +407,73 @@ impl Tilt {
         std::mem::take(&mut self.dirty)
     }
 
+    /// The account the figures were counted on is gone and a new one takes its place: a PAPER
+    /// desk begins every start on a fresh account, with no position and no order of the one
+    /// before. What was the account's goes with it: the day's result, the day's trades, the ones
+    /// still open, the equity the day began at. What is the person's stays: a running lock (a
+    /// restart does not lift it), the losses in a row, the size limit after a loss. Says whether
+    /// the desk had traded before.
+    pub fn new_account(&mut self) -> bool {
+        let state = &mut self.state;
+        let had = state.traded
+            || state.day_trades > 0
+            || state.day_opened > 0
+            || state.day_net_usd != 0.0
+            || !state.open.is_empty();
+        state.day_net_usd = 0.0;
+        state.day_start_equity = None;
+        state.day_trades = 0;
+        state.day_wins = 0;
+        state.day_losses = 0;
+        state.day_opened = 0;
+        state.open.clear();
+        // from here on every start of this desk says that earlier trades are in Review
+        state.traded = had;
+        self.dirty = true;
+        had
+    }
+
     fn day_of(&self, now: u64) -> u64 {
         now.saturating_sub(self.config.day_start_utc_hour as u64 * HOUR_MS) / DAY_MS
     }
 
     fn day_start(&self, day: u64) -> u64 {
         day * DAY_MS + self.config.day_start_utc_hour as u64 * HOUR_MS
+    }
+
+    /// The closing time of a trading day.
+    fn closes_at(&self, day: u64) -> Option<u64> {
+        let minute = u64::from(self.config.close_at_utc_min?);
+        let start = u64::from(self.config.day_start_utc_hour) * 60;
+        let after = (minute + 1_440 - start) % 1_440;
+        Some(self.day_start(day) + after * MINUTE_MS)
+    }
+
+    /// A new day's figures.
+    fn begin_day(&mut self, day: u64) {
+        self.state.day = day;
+        self.state.day_net_usd = 0.0;
+        self.state.day_start_equity = None;
+        self.state.day_trades = 0;
+        self.state.day_wins = 0;
+        self.state.day_losses = 0;
+        self.state.day_opened = 0;
+        self.state.closing_holds = false;
+    }
+
+    /// Whether the closing time of this day has just been reached.
+    fn closing(&mut self, now: u64) -> Option<TiltEvent> {
+        let closes = self.closes_at(self.state.day)?;
+        if now < closes || self.state.closed_day == Some(self.state.day) {
+            return None;
+        }
+        self.state.closed_day = Some(self.state.day);
+        self.state.closing_holds = true;
+        self.dirty = true;
+        Some(TiltEvent::ClosingTime {
+            positions: self.config.close_positions,
+            late: now >= closes + CLOSING_WINDOW_MS,
+        })
     }
 
     /// The daily limit in force, USD (positive).
@@ -384,15 +513,19 @@ impl Tilt {
         // enforces a soft guard's lock it would not have made itself.
         let before = if held { None } else { self.state.lock.take() };
         let hour_changed = next.day_start_utc_hour != self.config.day_start_utc_hour;
+        let closing_changed = next.close_at_utc_min != self.config.close_at_utc_min;
+        let was_off = self.config.mode == TiltMode::Off;
         self.config = next;
         if hour_changed {
             // the day's figures belong to the day as it was counted: start over
-            self.state.day = self.day_of(now);
-            self.state.day_net_usd = 0.0;
-            self.state.day_start_equity = None;
-            self.state.day_trades = 0;
-            self.state.day_wins = 0;
-            self.state.day_losses = 0;
+            self.begin_day(self.day_of(now));
+        }
+        if hour_changed || closing_changed || was_off {
+            // a closing time that had passed when it was set counts from the next day
+            let day = self.day_of(now);
+            let passed = self.closes_at(day).is_some_and(|at| now >= at);
+            self.state.closed_day = passed.then_some(day);
+            self.state.closing_holds = false;
         }
         self.dirty = true;
         if self.config.mode == TiltMode::Off {
@@ -432,16 +565,23 @@ impl Tilt {
 
     /// Once a tick: the day rolls, a lock ends, the day's first account value is kept.
     pub fn on_tick(&mut self, now: u64, equity: Option<f64>) -> Vec<TiltEvent> {
+        let mut events = self.roll(now, equity);
+        if self.config.mode != TiltMode::Off {
+            if let Some(event) = self.closing(now) {
+                events.push(event);
+                events.extend(self.evaluate(now));
+            }
+        }
+        events
+    }
+
+    /// The tick without the closing time: a fill never has the desk close its positions.
+    fn roll(&mut self, now: u64, equity: Option<f64>) -> Vec<TiltEvent> {
         let mut events = Vec::new();
         let day = self.day_of(now);
         if day != self.state.day {
             let first = self.state.day == 0 && self.state.day_trades == 0;
-            self.state.day = day;
-            self.state.day_net_usd = 0.0;
-            self.state.day_start_equity = None;
-            self.state.day_trades = 0;
-            self.state.day_wins = 0;
-            self.state.day_losses = 0;
+            self.begin_day(day);
             self.dirty = true;
             if !first {
                 events.push(TiltEvent::DayRolled);
@@ -508,6 +648,35 @@ impl Tilt {
                 }
             }
         }
+        // these two hold until the day ends, a streak's cooldown within it does not stand for them
+        let for_the_day = |kind, reason| Lock {
+            kind,
+            reason,
+            since_ms: now,
+            until_ms: self.day_start(self.state.day + 1),
+        };
+        if wanted
+            .as_ref()
+            .is_none_or(|w| w.kind != LockKind::DailyLoss)
+        {
+            if self.state.closing_holds {
+                wanted = Some(for_the_day(
+                    LockKind::ClosingTime,
+                    "the closing time of the day has passed".into(),
+                ));
+            } else if let Some(max) = self.config.max_trades_day {
+                if self.state.day_opened >= max {
+                    let trades = if max == 1 { "trade" } else { "trades" };
+                    wanted = Some(for_the_day(
+                        LockKind::TradeCount,
+                        format!(
+                            "{} {trades} opened today, the limit is {max}",
+                            self.state.day_opened
+                        ),
+                    ));
+                }
+            }
+        }
         let Some(lock) = wanted else {
             return Vec::new();
         };
@@ -532,7 +701,7 @@ impl Tilt {
         if !(fill.sz.is_finite() && fill.sz > 0.0 && fill.px.is_finite() && fill.px > 0.0) {
             return Vec::new();
         }
-        let mut events = self.on_tick(now, None);
+        let mut events = self.roll(now, None);
         let fees = if fill.fees.is_finite() {
             fill.fees
         } else {
@@ -541,6 +710,7 @@ impl Tilt {
         let realized = fill.realized.filter(|r| r.is_finite()).unwrap_or(0.0);
         let net = realized - fees;
         self.state.day_net_usd += net;
+        self.state.traded = true;
         self.dirty = true;
 
         let signed = if fill.is_buy { fill.sz } else { -fill.sz };
@@ -565,8 +735,10 @@ impl Tilt {
             } else {
                 self.state.open.remove(fill.coin);
             }
+            self.state.day_opened += u32::from(opens_other_side);
             self.close_trade(fill.coin, &done, fill.t_ms.max(1));
         } else {
+            self.state.day_opened += u32::from(before == 0.0);
             trade.size = after;
             trade.peak_size = trade.peak_size.max(after.abs());
             trade.peak_usd = trade.peak_usd.max(after.abs() * fill.px);
@@ -606,32 +778,37 @@ impl Tilt {
 
     /// A new entry of `notional_usd` (when the caller knows it) asks to go out.
     pub fn check_entry(&mut self, notional_usd: Option<f64>, now: u64) -> Verdict {
-        if self.config.mode == TiltMode::Off {
-            return Verdict::Allow;
-        }
-        let message = if let Some(lock) = self.lock_active(now) {
-            Some(format!(
-                "Tilt Guard: new entries are locked for {} more ({}). Closing positions, reduce-only orders and FLATTEN ALL stay available",
-                clock(lock.until_ms - now),
-                lock.reason
-            ))
-        } else if let (Some((cap, until, loss)), Some(notional)) = (
-            self.revenge_cap(now),
-            notional_usd.filter(|n| n.is_finite()),
-        ) {
-            (notional > cap + 1e-9).then(|| {
-                format!(
-                    "Tilt Guard: this entry is ${notional:.2}, above ${cap:.2} - {}x the ${:.2} trade on {} that just lost. Larger sizes are held back for {} more",
-                    self.config.revenge_multiplier.unwrap_or(1.0),
-                    loss.notional_usd,
-                    loss.coin,
-                    clock(until - now)
-                )
-            })
-        } else {
-            None
-        };
-        let Some(message) = message else {
+        self.check_entry_beside(notional_usd, false, &[], now)
+    }
+
+    /// The same, with the entries that wait already. `opens`: this entry is on a market where nothing is held, so it
+    /// would open a trade of its own. `waiting`: the other markets where an order that opens rests and nothing is held;
+    /// each of them is a trade of the day once it fills. The day's trades are counted when they open, so without this
+    /// two entries placed while one trade was left both went out, and both filled.
+    pub fn check_entry_beside(
+        &mut self,
+        notional_usd: Option<f64>,
+        opens: bool,
+        waiting: &[String],
+        now: u64,
+    ) -> Verdict {
+        self.check_entries_beside(notional_usd, usize::from(opens), waiting, now)
+    }
+
+    /// The same for one press that opens on several markets at once (a basket, a pair). `opens`: how many of its
+    /// markets hold nothing; each of them is a trade of the day when it fills. Asked as one entry, a basket of five
+    /// markets went out whole with one trade left, and the day had five trades more.
+    pub fn check_entries_beside(
+        &mut self,
+        notional_usd: Option<f64>,
+        opens: usize,
+        waiting: &[String],
+        now: u64,
+    ) -> Verdict {
+        let held_back = self
+            .held_back(notional_usd, now)
+            .or_else(|| self.spoken_for(opens, waiting));
+        let Some(message) = held_back else {
             return Verdict::Allow;
         };
         if self.config.mode == TiltMode::Soft {
@@ -641,6 +818,78 @@ impl Tilt {
         self.state.last_block = Some(message.clone());
         self.dirty = true;
         Verdict::Refuse(message)
+    }
+
+    /// Whether a hard guard would refuse an entry of this worth now. Nothing is counted: it is asked for an order
+    /// that takes exposure off, and answers whether that order has to go out reduce-only.
+    pub fn would_refuse(&self, notional_usd: Option<f64>, now: u64) -> bool {
+        self.config.mode == TiltMode::Hard && self.held_back(notional_usd, now).is_some()
+    }
+
+    /// The trades that are left today are spoken for by the entries that wait, or are fewer than this press opens.
+    fn spoken_for(&self, opens: usize, waiting: &[String]) -> Option<String> {
+        if opens == 0 || self.config.mode == TiltMode::Off {
+            return None;
+        }
+        let max = self.config.max_trades_day?;
+        let left = max.saturating_sub(self.state.day_opened);
+        if left == 0 || waiting.len() + opens <= left as usize {
+            return None;
+        }
+        let trades = if left == 1 {
+            "1 more trade".to_string()
+        } else {
+            format!("{left} more trades")
+        };
+        if opens == 1 {
+            return Some(format!(
+                "Tilt Guard: {trades} may be opened today (the limit is {max}), and an order that opens waits on {} already: it is a trade of the day when it fills. Cancel it, or wait for it, before another entry",
+                waiting.join(", ")
+            ));
+        }
+        let beside = if waiting.is_empty() {
+            String::new()
+        } else {
+            format!(
+                ", and an order that opens waits on {} already",
+                waiting.join(", ")
+            )
+        };
+        Some(format!(
+            "Tilt Guard: {trades} may be opened today (the limit is {max}), and this order opens {opens}: one on each market where nothing is held{beside}. Take markets out of it, or send them one at a time"
+        ))
+    }
+
+    /// Why an entry is held back now, whatever the mode does about it.
+    fn held_back(&self, notional_usd: Option<f64>, now: u64) -> Option<String> {
+        if self.config.mode == TiltMode::Off {
+            return None;
+        }
+        if let Some(lock) = self.lock_active(now) {
+            return Some(format!(
+                "Tilt Guard: new entries are locked for {} more ({}). Closing positions, reduce-only orders and FLATTEN ALL stay available",
+                clock(lock.until_ms - now),
+                lock.reason
+            ));
+        }
+        if let Some((cap, until, loss)) = self.revenge_cap(now) {
+            // an entry nobody can tell the worth of is not within a size limit
+            let entry = match notional_usd.filter(|n| n.is_finite()) {
+                Some(notional) if notional <= cap + 1e-9 => None,
+                Some(notional) => Some(format!("this entry is ${notional:.2}, above")),
+                None => Some("what this entry is worth cannot be told yet (no price of the market), and nothing goes out above".to_string()),
+            };
+            return entry.map(|entry| {
+                format!(
+                    "Tilt Guard: {entry} ${cap:.2} - {}x the ${:.2} trade on {} that just lost. Larger sizes are held back for {} more",
+                    self.config.revenge_multiplier.unwrap_or(1.0),
+                    loss.notional_usd,
+                    loss.coin,
+                    clock(until - now)
+                )
+            });
+        }
+        None
     }
 
     pub fn view(&self, now: u64) -> TiltView {
@@ -661,6 +910,9 @@ impl Tilt {
                 trades: if current { self.state.day_trades } else { 0 },
                 wins: if current { self.state.day_wins } else { 0 },
                 losses: if current { self.state.day_losses } else { 0 },
+                opened: if current { self.state.day_opened } else { 0 },
+                max_trades: self.config.max_trades_day,
+                closes_ms: self.closes_at(day),
             },
             streak: StreakView {
                 losses: self.state.streak,

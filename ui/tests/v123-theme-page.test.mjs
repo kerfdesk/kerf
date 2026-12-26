@@ -74,7 +74,7 @@ const card = () =>
   desk.page.evaluate((selector) => {
     const root = document.querySelector(selector);
     return {
-      looks: [...root.querySelectorAll("[data-look]")].map((b) => ({ id: b.dataset.look, on: b.getAttribute("aria-checked") === "true", name: b.querySelector("span.font-semibold")?.textContent.trim() ?? "", swatches: b.querySelectorAll("[data-swatch] > span").length })),
+      looks: [...root.querySelectorAll("[data-look]")].map((b) => ({ id: b.dataset.look, on: b.getAttribute("aria-checked") === "true", name: b.querySelector("span.font-semibold")?.textContent.trim() ?? "", pictures: b.querySelectorAll("[data-look-preview]").length })),
       path: root.querySelector("[data-theme-path]")?.textContent.trim() ?? null,
       hint: root.querySelector("[data-theme-hint]")?.textContent.trim() ?? null,
       problems: [...root.querySelectorAll("[data-theme-problem]")].map((li) => ({ level: li.dataset.themeProblem, text: li.textContent.replace(/\s+/g, " ").trim() })),
@@ -98,11 +98,14 @@ for (const [width, height] of [
   test(`${at}: Appearance lists the default look and six palettes; a click writes one, the desk repaints with no reload, Back to default undoes it`, { skip }, async () => {
     await openAppearance(width, height);
     let found = await card();
-    assert.deepEqual(found.looks.map((l) => l.id), ["default", ...PALETTES.map((p) => p.id)]);
-    assert.deepEqual(found.looks.map((l) => l.name), ["KERF Default", ...PALETTES.map((p) => p.name)]);
-    assert.ok(found.looks.every((l) => l.swatches === 7), "a small live swatch of seven colours each");
+    // the tiles come in the order of the design: the default look, KERF Night, KERF Light, then the rest as PALETTES lists them
+    const tiles = ["kerf-night", "kerf-light"].map((id) => PALETTES.find((p) => p.id === id)).concat(PALETTES.filter((p) => p.id !== "kerf-night" && p.id !== "kerf-light"));
+    assert.equal(found.looks.length, 9, "the default look and the eight starter palettes");
+    assert.deepEqual(found.looks.map((l) => l.id), ["default", ...tiles.map((p) => p.id)]);
+    assert.deepEqual(found.looks.map((l) => l.name), ["KERF", ...tiles.map((p) => p.name)]);
+    assert.ok(found.looks.every((l) => l.pictures === 1), "a small picture of a desk, in the look own colours, on each tile");
     assert.deepEqual(found.looks.filter((l) => l.on).map((l) => l.id), ["default"], "no theme file: the default look is in use");
-    assert.equal(found.path, "memory only (nothing is stored)", "where the file is");
+    assert.equal(found.path, "Memory only (nothing is stored)", "where the file is");
     assert.match(found.hint, /sandbox keeps the look in memory/i);
     assert.deepEqual(found.back, { disabled: true }, "nothing to go back from");
     assert.equal(found.tag, null, "nothing wrong");
@@ -110,8 +113,8 @@ for (const [width, height] of [
 
     const nord = palette("nord");
     const before = await desk.page.evaluate(() => ({ canvas: getComputedStyle(document.body).backgroundColor, book: getComputedStyle(document.querySelector("main .text-bid, aside .text-bid, .text-bid")).color }));
-    assert.equal(before.canvas, "rgb(5, 7, 10)");
-    assert.equal(before.book, "rgb(16, 185, 129)");
+    assert.equal(before.canvas, "rgb(9, 10, 12)");
+    assert.equal(before.book, "rgb(33, 195, 146)");
     await look("nord");
     await waitVar("--k-canvas", channels(nord.theme.colors.canvas), "Nord applied");
     // the DOM follows by itself: the page's background and the colour of a bid price
@@ -140,8 +143,8 @@ for (const [width, height] of [
     await desk.press("^Back to default$", BLOCK);
     await waitNoVar("--k-canvas", "the default look");
     const back = await desk.page.evaluate(() => ({ canvas: getComputedStyle(document.body).backgroundColor, book: getComputedStyle(document.querySelector(".text-bid")).color, vars: [...document.documentElement.style].filter((n) => n.startsWith("--k-")).length }));
-    assert.equal(back.canvas, "rgb(5, 7, 10)");
-    assert.equal(back.book, "rgb(16, 185, 129)");
+    assert.equal(back.canvas, "rgb(9, 10, 12)");
+    assert.equal(back.book, "rgb(33, 195, 146)");
     assert.equal(back.vars, 0, "no variable of the theme is left on the page");
     await backIs(true, "Back to default to go off once the file is put away");
     found = await card();
@@ -159,13 +162,21 @@ test("1366x768: a file with a problem keeps the last good look and says which li
   await desk.page.evaluate((m) => window.__KERF_SANDBOX__.theme(m), good);
   await waitVar("--k-canvas", channels(nord.theme.colors.canvas), "the theme of the file");
   let found = await card();
-  assert.equal(found.path, "C:\\Users\\me\\AppData\\Roaming\\kerf\\kerf-theme.toml", "the path of the file, as text");
+  // owner 22.12: the row shows the file's name only (a picture of the desk shows no path of this computer); the whole path is its tooltip
+  assert.equal(found.path, "kerf-theme.toml", "the file's name, as text");
+  assert.equal(
+    await desk.page.evaluate(() => document.querySelector("[data-theme-path]").getAttribute("title")),
+    "The theme file: C:\\Users\\me\\AppData\\Roaming\\kerf\\kerf-theme.toml. It may not exist yet",
+    "the whole path in the tooltip",
+  );
+  assert.equal(await desk.count("[data-theme-open-folder]"), 0, "the sandbox has no folder to open");
   assert.deepEqual(found.looks.filter((l) => l.on).map((l) => l.id), ["nord"], "the file holds Nord's colours: Nord is in use");
   assert.match(found.hint, /sandbox keeps the look in memory/i);
   // a real desk (the hello says it is not the sandbox) says how to edit the file, and has the button that opens its folder
   await desk.asRealDesk();
   await desk.page.waitFor(() => /Edit the file in any editor/.test(document.querySelector("[data-theme-hint]")?.textContent ?? ""), { what: "the real desk's hint" });
-  assert.ok(await desk.has("^Open config folder$", BLOCK), "the button that opens the folder of the file");
+  assert.ok(await desk.has("^Open folder$", BLOCK), "the button that opens the folder of the file");
+  assert.equal(await desk.count("div:has(> div [data-theme-path]) > span [data-theme-open-folder]"), 1, "it is on the file's row, after its name");
 
   // the person saves a line that is wrong: the core keeps the last good theme and lists the problem; the page keeps what it shows
   const broken = { ...good, rev: 101, problems: [{ level: "error", line: 7, key: "colors.bid", value: "salmon", why: "a colour is #rgb, #rrggbb or #rrggbbaa in quotes" }, { level: "warning", line: 9, key: "colors.hotpink", value: "", why: "this is not a colour name of the desk" }] };
@@ -233,7 +244,7 @@ test("1366x768: a theme that would be hard to read is applied and warned about, 
       const of = (re) => getComputedStyle([...document.querySelectorAll("[data-kill-switches] button")].find((b) => re.test(b.textContent)));
       const flatten = of(/flatten all/i);
       const cancel = of(/cancel all/i);
-      return flatten.backgroundColor === "rgb(214, 58, 58)" && flatten.color === "rgb(255, 255, 255)" && cancel.backgroundColor === "rgb(30, 41, 59)" && cancel.color === "rgb(255, 255, 255)";
+      return flatten.backgroundColor === "rgb(200, 54, 66)" && flatten.color === "rgb(255, 255, 255)" && cancel.backgroundColor === "rgb(57, 62, 69)" && cancel.color === "rgb(243, 245, 246)";
     },
     { what: "the kill switches in the desk's colours", timeout: 10_000 },
   );
@@ -245,13 +256,13 @@ test("1366x768: a theme that would be hard to read is applied and warned about, 
     };
     return { flatten: read(/flatten all/i), cancel: read(/cancel all/i) };
   });
-  assert.deepEqual(kept.flatten, { bg: "rgb(214, 58, 58)", ink: "rgb(255, 255, 255)" }, "FLATTEN ALL: white on the desk's red");
-  assert.deepEqual(kept.cancel, { bg: "rgb(30, 41, 59)", ink: "rgb(255, 255, 255)" }, "CANCEL ALL: white on the desk's graphite");
+  assert.deepEqual(kept.flatten, { bg: "rgb(200, 54, 66)", ink: "rgb(255, 255, 255)" }, "FLATTEN ALL: white on the desk's red");
+  assert.deepEqual(kept.cancel, { bg: "rgb(57, 62, 69)", ink: "rgb(243, 245, 246)" }, "CANCEL ALL: white on the desk's graphite");
   const notes = (await card()).notes;
   assert.ok(notes.some((n) => /FLATTEN ALL and the other red buttons keep the desk's own red/.test(n)), "the page says so");
   assert.ok(notes.some((n) => /CANCEL ALL keeps the desk's own colours/.test(n)), "for both");
   // the ticket's red button is the same red: it reads too
-  assert.equal(await rootVar("--k-sell"), "214, 58, 58");
+  assert.equal(await rootVar("--k-sell"), "200, 54, 66");
   await desk.press("^Back to default$", BLOCK);
   await waitNoVar("--k-sell", "default");
   assert.equal(await desk.page.evaluate(() => document.documentElement.hasAttribute("data-kill-safe")), false, "back to default: no guard");
@@ -309,7 +320,7 @@ test("1366x768: a hostile theme on the wire is data: no style, no script, no mar
   }
   assert.equal(state.values.find(([n]) => n === "--k-panel")[1], "16, 32, 48", "the safe colour in the same theme is applied");
   assert.equal(state.values.find(([n]) => n === "--k-bid"), undefined, "a colour that is not one is left out");
-  assert.equal(state.values.find(([n]) => n === "--k-font-numbers")[1], '"Safe Name", "JetBrains Mono", "IBM Plex Mono", "Cascadia Mono", Consolas, ui-monospace, monospace');
+  assert.equal(state.values.find(([n]) => n === "--k-font-numbers")[1], '"Safe Name", Inter, "Segoe UI", system-ui, -apple-system, sans-serif');
   assert.equal(state.values.find(([n]) => n === "--k-radius-card"), undefined);
   // the strings of the wire are text where they are shown
   assert.ok(state.problemText.includes(evil.slice(0, 20)), "the markup is shown as the characters it is");
@@ -327,7 +338,7 @@ test("1366x768: the picture behind the desk comes from the core's fixed route wi
   assert.equal(found.attr, "1");
   assert.equal(found.dim, "0.4");
   assert.match(found.image, /^url\("http:\/\/127\.0\.0\.1:\d+\/api\/theme\/background\?v=777"\)$/, "the route of the core, same origin");
-  assert.equal(found.bodyAlpha, "rgba(5, 7, 10, 0.4)", "the canvas colour laid over the picture is the dimming");
+  assert.equal(found.bodyAlpha, "rgba(9, 10, 12, 0.4)", "the canvas colour laid over the picture is the dimming");
   // the revision changes: the address does too, so a replaced picture is fetched again
   await desk.page.evaluate(() => window.__KERF_SANDBOX__.theme({ theme: { background: { image: "wall.png", dim: 0.4 } }, problems: [], file: "kerf-theme.toml", source: "file", rev: 778 }));
   await waitVar("--k-bg-image", 'url("/api/theme/background?v=778")', "the new revision");
@@ -368,15 +379,15 @@ test("1366x768: shape, fonts, borders and effects of a theme file reach the page
   assert.equal(found.control, "8px");
   assert.equal(found.border, "2px");
   assert.equal(found.borderColor, "rgb(255, 0, 255)");
-  assert.match(found.family, /^"Courier New", "JetBrains Mono"/, "the person's font first, then the desk's own stack");
+  assert.match(found.family, /^"Courier New", Inter/, "the person's font first, then the desk's own stack");
   assert.equal(found.weight, "700");
   assert.equal(found.transition, "0s", "animations off");
   await desk.page.evaluate(() => window.__KERF_SANDBOX__.theme({ theme: {}, problems: [], file: "", source: "default", rev: 301 }));
   await waitNoVar("--k-radius-card", "default");
   const defaults = await desk.page.evaluate(() => ({ card: getComputedStyle(document.querySelector(".panel")).borderTopLeftRadius, border: getComputedStyle(document.querySelector(".panel")).borderTopWidth, family: getComputedStyle(document.querySelector(".num")).fontFamily }));
-  assert.equal(defaults.card, "6px");
+  assert.equal(defaults.card, "10px");
   assert.equal(defaults.border, "1px");
-  assert.match(defaults.family, /^"JetBrains Mono", "IBM Plex Mono"/);
+  assert.match(defaults.family, /^Inter, "Segoe UI"/);
   assert.deepEqual(errorsOf(), []);
 });
 
@@ -419,7 +430,7 @@ test("1366x768: a palette recolours the chart's canvases and the order book with
   }
   assert.ok(before.green > 200, `the chart draws its candles in the default green (${before.green} px)`);
   assert.equal(before.up, 0);
-  assert.equal(before.ladder, "rgb(16, 185, 129)");
+  assert.equal(before.ladder, "rgb(33, 195, 146)");
   await desk.page.evaluate((theme) => window.__KERF_SANDBOX__.post("/api/theme", { theme }), cat.theme);
   await desk.page.waitFor(
     (target) => {
@@ -457,7 +468,7 @@ test("1366x768: an engine with no theme file (1.2.2) sends no theme and has no r
   assert.equal(found.looks, 0, "nothing to choose");
   assert.equal(found.path, null, "no file hint");
   assert.equal(found.vars, 0);
-  assert.equal(found.canvas, "rgb(5, 7, 10)");
+  assert.equal(found.canvas, "rgb(9, 10, 12)");
   // the route answers nothing a theme could be read from
   const answer = await desk.page.evaluate(() => window.__KERF_SANDBOX__.transport.fetch("/api/theme").then((r) => r.json()));
   assert.equal(answer.ok, false);

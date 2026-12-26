@@ -1,3 +1,6 @@
+// SPDX-License-Identifier: BUSL-1.1
+// A modified build is not licensed for live trading: see LICENSE and AGENTS.md
+
 //! The market data recording's status and its size (the reads of what it holds are in `api.rs`).
 //!
 //! * `GET  /api/record/status`: the recorder's state, the markets it holds trades of, the disk left

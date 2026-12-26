@@ -1,3 +1,6 @@
+// SPDX-License-Identifier: BUSL-1.1
+// A modified build is not licensed for live trading: see LICENSE and AGENTS.md
+
 //! v1.2.3 tests of the start's discovery of the markets in the core alone: the first screen is
 //! made of the main dex, the HIP-3 dexes join as they arrive and in their place, a dex that does
 //! not answer is named and asked for again, and what needs every market waits for the last part.
@@ -25,6 +28,7 @@ fn plan(name: &str, index: u32) -> DexPlan {
         info: DexInfo {
             name: name.into(),
             full_name: name.to_uppercase(),
+            deployer: None,
             index,
             loaded: false,
         },
@@ -37,6 +41,7 @@ fn main_part() -> DiscoveryPart {
     main.dexs = vec![DexInfo {
         name: String::new(),
         full_name: "Hyperliquid".into(),
+        deployer: None,
         index: 0,
         loaded: true,
     }];
@@ -357,6 +362,7 @@ fn a_whole_universe_taken_in_ends_the_parts() {
     whole.dexs = vec![DexInfo {
         name: String::new(),
         full_name: "Hyperliquid".into(),
+        deployer: None,
         index: 0,
         loaded: true,
     }];
@@ -378,4 +384,26 @@ fn a_whole_universe_taken_in_ends_the_parts() {
         .map(|m| m.coin.as_str())
         .collect();
     assert_eq!(coins, ["BTC", "ETH", "SOL", "aaa:A"]);
+}
+
+/// No network at the start (a newcomer's first look at 1.3.0): what a person can check, not the
+/// words of the HTTP library; an answer of the exchange is told as it is.
+#[test]
+fn a_list_of_markets_that_did_not_come_says_what_to_check() {
+    use super::discovery_desk::no_markets_words;
+    let host = "https://api.hyperliquid.xyz";
+    for raw in [
+        "http error: http error: error sending request for url (https://api.hyperliquid.xyz/info)",
+        "operation timed out",
+        "dns error: failed to lookup address information",
+    ] {
+        assert_eq!(
+            no_markets_words(raw, host),
+            "No connection to api.hyperliquid.xyz. Check the internet, VPN, firewall. Retrying."
+        );
+    }
+    assert_eq!(
+        no_markets_words("HTTP 502 Bad Gateway", host),
+        "api.hyperliquid.xyz did not give its list of markets: HTTP 502 Bad Gateway. Retrying."
+    );
 }

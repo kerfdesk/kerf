@@ -14,7 +14,7 @@ import assert from "node:assert/strict";
 import { mkdirSync } from "node:fs";
 import path from "node:path";
 import { after, before, test } from "node:test";
-import { openChart } from "./chart-drive.mjs";
+import { openChart, pickTimeframe } from "./chart-drive.mjs";
 import { skip, startDesk } from "./desk-page.mjs";
 
 let desk;
@@ -117,7 +117,7 @@ for (const size of SIZES) {
     // the page has the new core's hello and no markets: it asks for nothing
     assert.deepEqual(await asksSince(before), [], "no candle watch for a market the core has not listed");
     // a further chart is asked to show another interval in the meantime: it waits too
-    await desk.page.click(() => [...document.querySelectorAll('[data-chart-cell-header="1"] button')].find((b) => b.textContent.trim() === "4h"));
+    await pickTimeframe(desk.page, 1, "4h");
     await desk.run(4);
     assert.deepEqual(await asksSince(before), [], "nor does the further chart ask before the markets are there");
     assert.equal((await log()).statuses.filter((s) => s === 400).length, 0, "no answer with status 400");

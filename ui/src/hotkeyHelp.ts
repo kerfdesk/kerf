@@ -1,3 +1,6 @@
+// SPDX-License-Identifier: BUSL-1.1
+// A modified build is not licensed for live trading: see LICENSE and AGENTS.md
+
 // The hotkey list (`?`): the actions that have a key now, by group, with the numbered families (workspaces, accounts,
 // timeframes) folded into one row while they are on their default keys. What it shows is what the bindings say, so a key
 // the user moved is the one the list names. No DOM and no React in here (tests/hotkey-help.test.mjs).

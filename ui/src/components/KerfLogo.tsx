@@ -1,5 +1,8 @@
+// SPDX-License-Identifier: BUSL-1.1
+// A modified build is not licensed for live trading: see LICENSE and AGENTS.md
+
 // The KERF mark: two planes split by a thin diagonal cut (the kerf a blade leaves).
-// Same geometry as the favicon and the icon embedded in kerf.exe (scripts/make-icon.mjs).
+// On the dark desk the mark stands without a tile and fills its box; the favicon and the icon of kerf.exe carry it on the ink tile (scripts/make-icon.mjs).
 
 export function KerfMark(props: { size?: number; className?: string }) {
   const size = props.size ?? 22;

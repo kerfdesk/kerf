@@ -1,3 +1,6 @@
+// SPDX-License-Identifier: BUSL-1.1
+// A modified build is not licensed for live trading: see LICENSE and AGENTS.md
+
 // The desk's density: Comfortable (today's) or Compact. It is a `data-density` attribute on <html>; src/index.css turns it into
 // the CSS variables that size the rows of the tables, the tape and the DOM ladder and the padding of the panel headers. What
 // the page's own arithmetic needs of a row (how many fit, which one is under the pointer) is the same numbers here, and the
@@ -7,14 +10,15 @@
 import { useSyncExternalStore } from "react";
 import { prefsStore, type Section } from "./prefsStore.ts";
 
-export type Density = "comfortable" | "compact";
-export const DENSITIES: readonly Density[] = ["comfortable", "compact"];
+export type Density = "comfortable" | "compact" | "large";
+export const DENSITIES: readonly Density[] = ["comfortable", "compact", "large"];
 export const DENSITY_SECTION = "density";
 
 /** The height of a row of the DOM ladder and of the tape, per density, in CSS px: the values of `--row-ladder` and `--row-tape` in index.css. */
 export const ROW_PX: Record<Density, { ladder: number; tape: number }> = {
   comfortable: { ladder: 19, tape: 16 },
   compact: { ladder: 15, tape: 13 },
+  large: { ladder: 23, tape: 19 },
 };
 
 /**
@@ -23,8 +27,9 @@ export const ROW_PX: Record<Density, { ladder: number; tape: number }> = {
  * test (tests/v123-control-classes.test.mjs) holds them equal to the stylesheet so a figure that is ever drawn from them cannot drift.
  */
 export const CONTROL_PX: Record<Density, { normal: number; small: number; row: number }> = {
-  comfortable: { normal: 32, small: 24, row: 20 },
-  compact: { normal: 30, small: 24, row: 20 },
+  comfortable: { normal: 28, small: 24, row: 20 },
+  compact: { normal: 26, small: 24, row: 20 },
+  large: { normal: 32, small: 26, row: 22 },
 };
 
 export const isDensity = (value: unknown): value is Density => DENSITIES.includes(value as Density);

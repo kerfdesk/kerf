@@ -1,3 +1,6 @@
+// SPDX-License-Identifier: BUSL-1.1
+// A modified build is not licensed for live trading: see LICENSE and AGENTS.md
+
 import { defineConfig } from "vite";
 import react from "@vitejs/plugin-react";
 
@@ -31,7 +34,17 @@ export default defineConfig({
     // Scorecard, Connect your AI, strategies that propose, the theme (tokens, six palettes, Appearance, the contrast rules), share
     // mode with its net over the page and the canvases, layout files with their review, the TAPE by aggressor and the recording
     // block, and the same again for the simulated core, which is in the same file. The limit has about 10% of room over the size now.
-    chunkSizeWarningLimit: 2400,
+    // 2349 kB with v1.3 before its later stages: the one cost calculation with its estimate and receipt types, the new desk (the top
+    // bar, the three modes and their pages, the drawers, the focus view, the lean ticket, the first questions), and the same for the
+    // simulated core. The limit has about 13% of room over that size: the queue model and the estimate line of v1.3 are still to come.
+    // 2666 kB with v1.3 at RC6: the Bots screen and its windows, KERF Night, the shared layout parts (kit) and every window on them
+    // (Review in four pages, Automation, Setup themes, Connect Wallet, the stopped desk, the status line, the ladder card), and the
+    // same for the simulated core. About 10% of room over that size.
+    // 2905 kB with v1.3.1: the new look (Inter and its icons, the menus and Setup as rows), the bot page with its panels and samples, How KERF earns.
+    // About 10% of room over that size.
+    // 3104 kB at RC13: pairs with more than two legs and the pair chart, a bot's samples, limits and Resume, Copy's day loss limit, the pictures of the
+    // strategies, the order form kept whole over a reload, the plain words of the core's alarms, and the same for the simulated core. About 9% of room.
+    chunkSizeWarningLimit: 3400,
     // the libraries apart from the desk's own code: each file stays under the limit, and a new
     // build of the desk leaves the libraries' files (and their cache) as they were
     rollupOptions: {

@@ -55,7 +55,7 @@ const intervalPref = () => desk.page.evaluate(() => localStorage.getItem("kerf.c
 
 test("every key of the catalogue has a case here: no action is left without a test of the page", () => {
   const covered = new Set([
-    "buy_maker", "sell_maker", "buy_market", "sell_market", "join_bid", "join_ask", "cancel_last", "cancel_market", "cancel_all", "flatten_all", "stop_to_be", "reverse", "close_25", "close_50", "close_75", "close_100", "chase_exit", "quick_close_25", "quick_close_50", "toggle_sync", "toggle_one_click", "size_half", "size_double",
+    "buy_maker", "sell_maker", "buy_market", "sell_market", "join_bid", "join_ask", "cancel_last", "take_now", "cancel_market", "cancel_all", "flatten_all", "stop_to_be", "reverse", "close_25", "close_50", "close_75", "close_100", "chase_exit", "quick_close_25", "quick_close_50", "toggle_sync", "toggle_one_click", "size_half", "size_double",
     ...ACTIONS.filter((action) => /^(tf|workspace|account)_\d$/.test(action.id)).map((action) => action.id),
     "chart_reset", "chart_auto", "chart_fit", "chart_lock", "toggle_crosshair", "toggle_magnet", "key_levels", "tool_rr", "tool_hline",
     "tab_radar", "tab_pairs", "tab_smart", "tab_guard", "open_analytics", "layouts_menu", "pop_out_chart", "palette", "hotkey_help", "open_setup",
@@ -63,6 +63,8 @@ test("every key of the catalogue has a case here: no action is left without a te
     "proposal_confirm", "proposal_reject",
     // v1.2.3: share mode's key hides the page's addresses and amounts, it trades nothing: tested in v123-share-ui.test.mjs
     "toggle_share",
+    // v1.3: the keys of the new desk (its modes, the focus mode, the drawers) move nothing on the classic desk these cases walk: tested in v130-desk-visual.test.mjs
+    "mode_trading", "mode_review", "mode_automation", "mode_bots", "focus_mode", "drawer_markets", "drawer_xray", "drawer_dossier", "drawer_top", "drawer_pulse", "drawer_news",
   ]);
   assert.deepEqual(ACTIONS.map((action) => action.id).filter((id) => !covered.has(id)), []);
 });
@@ -161,6 +163,14 @@ test("the trading keys send what the brief says: Smart Maker, market orders, joi
   await desk.post("/api/cancel-all", {});
   body = await fire("sell_maker", "/api/chase/start");
   assert.deepEqual([body.coin, body.is_buy, body.usd], ["HYPE", false, 1000], "Ctrl+Alt+S");
+  // Take Now: what is left of the working Smart Maker goes to market, as the same task (v1.3)
+  const working = (await desk.state()).chases.find((chase) => !chase.outcome);
+  body = await fire("take_now", "/api/chase/take");
+  assert.deepEqual(body, { id: working.id }, "Ctrl+Shift+M");
+  await desk.page.waitFor(() => /taking what is left of Smart Maker/i.test(document.body.innerText), { what: "its toast" });
+  await desk.run(1);
+  assert.equal((await desk.state()).chases.find((chase) => chase.id === working.id).outcome, "done");
+  await desk.post("/api/close", { coin: "HYPE" }).catch(() => {});
   await desk.post("/api/cancel-all", {});
   // market orders: an IOC through the touch with the form's size
   body = await fire("buy_market", "/api/order/market");
@@ -179,7 +189,12 @@ test("the trading keys send what the brief says: Smart Maker, market orders, joi
   assert.equal((await sentTo("/api/oneclick/order")).length, 0);
   await desk.dismissToasts();
   await press(desk, keyOf("toggle_one_click"));
+  // the first time it asks (v1.3.1): the key alone unlocks nothing
+  await desk.page.waitFor(() => document.querySelector("[data-one-click-question]") !== null, { what: "the question" });
+  assert.equal((await sentTo("/api/oneclick/arm")).length, 0);
+  await desk.page.click(() => [...document.querySelectorAll('[role="dialog"] button')].find((b) => b.innerText.trim() === "Turn on"));
   await desk.page.waitFor(() => window.__KERF_SANDBOX__.desk().state().one_click === true, { what: "1-click unlocked by its key" });
+  await desk.page.waitFor(() => document.querySelector('[role="dialog"]') === null, { what: "the question gone" });
   assert.deepEqual((await sentTo("/api/oneclick/arm")).at(-1).body, { on: true });
   body = await fire("join_bid", "/api/oneclick/order");
   const touch = await hype();
@@ -254,7 +269,10 @@ test("the trading keys send what the brief says: Smart Maker, market orders, joi
 
 test("the size keys halve and double the form's size (a held key repeats), and the cap of Setup stops a hotkey order above it", { skip }, async () => {
   await desk.open({ width: 1536, height: 864, prefs: prefs(true) });
+  // the same key within 0.4 s of its answer sends nothing (src/pressGuard.ts)
+  const again = () => new Promise((done) => setTimeout(done, 450));
   const size = async () => {
+    await again();
     await desk.clearRequests();
     await press(desk, keyOf("buy_market"));
     await waitRequest("/api/order/market", "a market buy");
@@ -271,6 +289,7 @@ test("the size keys halve and double the form's size (a held key repeats), and t
   await pressRepeated(desk, keyOf("size_half"), 3);
   assert.equal(await size(), 250);
   // a key held on any other action does not repeat: one request, not three
+  await again();
   await desk.clearRequests();
   await pressRepeated(desk, keyOf("buy_market"), 3);
   await desk.run(1);

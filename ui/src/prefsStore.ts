@@ -1,3 +1,6 @@
+// SPDX-License-Identifier: BUSL-1.1
+// A modified build is not licensed for live trading: see LICENSE and AGENTS.md
+
 // Settings that survive a restart and follow the user to every window of the desk: `GET /api/prefs`
 // holds named sections (`chart`, `hotkeys`, `setup`, `workspace`), each a small JSON object that carries
 // its own version `v`. This module reads them once at the start, hears the core's push when another
@@ -90,6 +93,8 @@ export function createPrefsStore(): PrefsStore {
   let version = 0;
   let inFlight: Promise<unknown>[] = [];
   const pending = new Map<string, Pending>();
+  // what was sent and is not answered yet: the core's push about another section may have left before this one reached it
+  const sent = new Map<string, Section>();
   const listeners = new Set<() => void>();
 
   const changed = () => {
@@ -99,11 +104,12 @@ export function createPrefsStore(): PrefsStore {
   const setTimer = (run: () => void, ms: number) => (io?.setTimer ?? ((fn, wait) => setTimeout(fn, wait)))(run, ms);
   const clearTimer = (handle: unknown) => (io?.clearTimer ?? ((h) => clearTimeout(h as ReturnType<typeof setTimeout>)))(handle);
 
-  /** the core's whole answer, except for the sections this page changed and has not sent yet */
+  /** the core's whole answer, except for the sections this page changed and the core has not said it keeps */
   const apply = (reply: unknown) => {
     const incoming = parsePrefs(reply);
     const next: Sections = {};
     for (const [name, value] of Object.entries(incoming)) next[name] = value;
+    for (const [name, value] of sent) next[name] = value;
     for (const [name, wait] of pending) next[name] = wait.value;
     sections = next;
     changed();
@@ -111,13 +117,18 @@ export function createPrefsStore(): PrefsStore {
 
   const send = (name: string, value: Section) => {
     if (!io) return Promise.resolve();
+    sent.set(name, value);
+    // the answer to the newest request of the section is the one that settles it
+    const settled = () => sent.get(name) === value && sent.delete(name);
     const request = Promise.resolve(io.post("/api/prefs", { section: name, value })).then(
       (reply) => {
+        settled();
         const wait = pending.get(name);
         // a newer change of the same section is on its way: its answer is the one that counts
         if (!wait) apply(reply);
       },
       () => {
+        settled();
         // the core could not keep it: the page keeps it for this window, and the next change tries again
       },
     );
@@ -140,15 +151,19 @@ export function createPrefsStore(): PrefsStore {
     start(next) {
       if (io) return;
       io = next;
+      // a push says all of the sections, and later than the first read was asked: that answer may be older, and come after it
+      let pushed = false;
       next.onPush("prefs", (message) => {
         const { t: _tag, ...reply } = message;
+        pushed = true;
         apply(reply);
       });
       Promise.resolve(next.get("/api/prefs")).then(
         (reply) => {
           loaded = true;
           first = { names: Object.keys(parsePrefs(reply)), answered: true };
-          apply(reply);
+          if (pushed) changed();
+          else apply(reply);
         },
         () => {
           // no answer (an older core has no such route): the defaults stand, the page still works

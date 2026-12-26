@@ -1,3 +1,6 @@
+// SPDX-License-Identifier: BUSL-1.1
+// A modified build is not licensed for live trading: see LICENSE and AGENTS.md
+
 //! Offline bars for the Backtester and Bar Replay: a CSV or Parquet file of OHLCV bars imported
 //! into the config folder (`imports/<id>.json`) and run like a market's own history.
 //!

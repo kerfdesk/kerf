@@ -380,7 +380,7 @@ test("the empty tabs speak plain words: no internal name, one next step; the aud
   const tiles = await desk.page.evaluate(() => [...document.querySelectorAll("[data-tca-tile]")].map((el) => ({ id: el.dataset.tcaTile, label: el.firstElementChild.textContent.trim(), value: el.querySelector("[data-tca-tile-value]").textContent.trim(), valueSize: getComputedStyle(el.querySelector("[data-tca-tile-value]")).fontSize, labelSize: getComputedStyle(el.firstElementChild).fontSize, valueFont: getComputedStyle(el.querySelector("[data-tca-tile-value]")).fontFamily })));
   assert.deepEqual(tiles.map((t) => t.id), ["fees_paid", "slippage", "adverse_30s", "maker_share", "funding_net", "stop_overrun"]);
   assert.ok(tiles.every((t) => parseFloat(t.valueSize) > parseFloat(t.labelSize)), "a value is bigger than its label");
-  assert.ok(tiles.every((t) => /mono/i.test(t.valueFont) || /JetBrains|Plex|Cascadia|Consolas/.test(t.valueFont)), "the values are set in the data font");
+  assert.ok(tiles.every((t) => /^"?Inter\b/.test(t.valueFont)), "the values are set in the font of the numbers (Inter since v1.3.1)");
   assert.ok(await desk.exists("[data-tca-cards] [data-tca-card]"), "the cards keep the detail");
   assert.deepEqual(errors(), []);
 });

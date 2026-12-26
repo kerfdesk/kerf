@@ -1,9 +1,13 @@
+// SPDX-License-Identifier: BUSL-1.1
+// A modified build is not licensed for live trading: see LICENSE and AGENTS.md
+
 // Take-profit ladder: the rows of the form (a distance from the entry and a share of the position
 // per rung), the rungs it sends, the sizes the core will cut them to on the lot grid, and the
 // compact text the stop badges and the positions table show. No DOM and no React in here, so it
 // is tested on its own (tests/tp-ladder.test.mjs).
 
-import { fmtUsd, rounded } from "./format.ts";
+import { stopWord } from "./stopWord.ts";
+import { fmtUsd, pxText, rounded } from "./format.ts";
 import type { OrderRung, RungView, TpRung } from "./types";
 
 /** Rungs per position, at most (the core's limit). */
@@ -125,8 +129,8 @@ const share = (pct: number) => `${rounded(pct, 2)}`;
 /** The rungs as one short line: "TP 1% 30 · 2% 30 · 3% 40" (distance and share), "@105 30" for a price. */
 export function ladderSummary(rungs: readonly TpRung[]): string {
   if (rungs.length === 0) return "";
-  const parts = rungs.map((rung) => `${rung.px != null && rung.px > 0 ? `@${rung.px}` : `${rounded(rung.pct ?? 0, 4)}%`} ${share(rung.share_pct)}`);
-  return `TP ${parts.join(" · ")}`;
+  const parts = rungs.map((rung) => `${rung.px != null && rung.px > 0 ? `@${pxText(rung.px)}` : `${rounded(rung.pct ?? 0, 4)}%`} ${share(rung.share_pct)}`);
+  return `${stopWord().tp} ${parts.join(" · ")}`;
 }
 
 /** The rows that make up a ladder, for editing it (a rung at a fixed price has no distance: it is left out). */
@@ -170,7 +174,7 @@ export function restingLadder(views: readonly RungView[] | undefined): TpRung[] 
 export function ladderState(views: readonly RungView[] | undefined): string {
   if (!views || views.length === 0) return "";
   const done = views.filter((view) => view.state === "done").length;
-  return done > 0 ? `TP ${done}/${views.length} done` : `TP x${views.length}`;
+  return done > 0 ? `${stopWord().tp} ${done}/${views.length} done` : `${stopWord().tp} x${views.length}`;
 }
 
 /** One line per rung, for a title: "1: 105.00 · 30% · 0.3 · armed". */
@@ -182,5 +186,5 @@ export function ladderDetail(views: readonly RungView[] | undefined): string {
 
 /** The label of a rung's line on the chart: "TP 2/3 30%". */
 export function rungLabel(rung: OrderRung): string {
-  return `TP ${rung.index + 1}/${rung.of} ${share(rung.share_pct)}%`;
+  return `${stopWord().tp} ${rung.index + 1}/${rung.of} ${share(rung.share_pct)}%`;
 }

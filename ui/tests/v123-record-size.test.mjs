@@ -67,10 +67,10 @@ test("a smaller ring says what it drops, from when to when, and what stays", () 
 
 test("the REC chip keeps its MiB below a gibibyte and says GiB from there", () => {
   const rec = (bytes, ring) => ({ on: true, dir: "d", written: 9, dropped: 0, bytes, ring_bytes: ring, segments: 3, first_ms: 1_700_000_000_000, error: null });
-  assert.equal(recordingChip(rec(12.3 * MIB, 64 * MIB)).label, "REC 12.3/64 MiB", "as it always was");
-  assert.equal(recordingChip(rec(900 * MIB, 512 * MIB)).label, "REC 900.0/512 MiB");
+  assert.equal(recordingChip(rec(12.3 * MIB, 64 * MIB)).label, "Rec 12.3/64 MiB", "as it always was");
+  assert.equal(recordingChip(rec(900 * MIB, 512 * MIB)).label, "Rec 900.0/512 MiB");
   const big = recordingChip(rec(1.4 * GIB, 2 * GIB));
-  assert.equal(big.label, "REC 1.4/2 GiB");
+  assert.equal(big.label, "Rec 1.4/2 GiB");
   assert.match(big.title, /1\.4 GiB of 2 GiB used: the oldest segment goes when the ring is full/);
   assert.match(recordingChip(rec(12.3 * MIB, 64 * MIB)).title, /12\.3 of 64 MiB used/);
 });

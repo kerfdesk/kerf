@@ -1,9 +1,13 @@
+// SPDX-License-Identifier: BUSL-1.1
+// A modified build is not licensed for live trading: see LICENSE and AGENTS.md
+
 // What the toast and the PROPOSALS tab share: the Confirm and Reject buttons with their keys and their reasons, the PAPER / LIVE chip, the
 // side word, the reason of an agent as text. The rules (when Confirm is blocked, the double confirm, the words) are src/proposals.ts.
 
 import { cx } from "../format";
 import { useBindings } from "../hotkeyBindings";
-import { confirmKeyState, confirmLabel, isArmed, keysOffNote, reasonView, sideWord, type Tone } from "../proposals";
+import { heldKey, secondOfDouble } from "../pressGuard";
+import { READ_FIRST, confirmKeyState, confirmLabel, isArmed, keysOffNote, reasonView, sideWord, type Tone } from "../proposals";
 import { confirmProposal, openSetupAt, rejectProposal, toggleReason, type ProposalView } from "../proposalsStore";
 import { useStore } from "../store";
 import type { Proposal } from "../types";
@@ -12,8 +16,8 @@ import type { Proposal } from "../types";
 export function ModeChip(props: { mode: string | undefined }) {
   const live = props.mode === "live";
   return (
-    <span className={cx("chip shrink-0 whitespace-nowrap", live ? "border-amber/35 bg-amber/10 text-amber" : "border-line-strong text-fg-dim")} data-proposal-mode={live ? "live" : "paper"} title={live ? "A LIVE desk: a confirmed proposal is a real order" : "A PAPER desk: simulated fills, nothing is sent to the exchange"}>
-      {live ? "LIVE" : "PAPER"}
+    <span className={cx("chip shrink-0 whitespace-nowrap", live ? "border-amber/35 bg-amber/10 text-amber" : "border-line-strong text-fg-dim")} data-proposal-mode={live ? "live" : "paper"} title={live ? "A Live desk: a confirmed proposal is a real order" : "A Paper desk: simulated fills, nothing is sent to the exchange"}>
+      {live ? "Live" : "Paper"}
     </span>
   );
 }
@@ -54,7 +58,7 @@ export function Reason(props: { id: string; text: string | undefined; open: bool
     <p className="break-words text-read leading-snug text-fg-dim" data-proposal-reason data-open={props.open ? "1" : "0"} dir="auto" title={!props.open ? view.full : undefined}>
       <span className={cx("whitespace-pre-line", !props.open && "line-clamp-3")}>{props.open ? view.full : view.short}</span>
       {view.more && (
-        <button type="button" className="mt-0.5 block rounded-ctl text-read font-semibold text-fg underline decoration-line-strong underline-offset-2 hover:text-fg-strong" aria-expanded={props.open} data-proposal-more onClick={() => toggleReason(props.id)}>
+        <button type="button" className="link-btn !mb-0 !mt-1.5 !flex" aria-expanded={props.open} data-proposal-more onClick={() => toggleReason(props.id)}>
           {props.open ? "Less" : "More"}
         </button>
       )}
@@ -71,6 +75,8 @@ export function ProposalActions(props: { p: Proposal; view: ProposalView; block:
   const execOn = useStore((s) => s.execHotkeys);
   const { p, view } = props;
   const busy = view.busy.includes(p.id);
+  // for a moment after it has come to its place neither button takes a press: the one aimed at the proposal that stood there is not for this one
+  const fresh = props.block === READ_FIRST;
   const armed = isArmed(view.armed, p.id, Date.now());
   const confirmKey = confirmKeyState(bindings.proposal_confirm ?? "", execOn);
   const rejectKey = bindings.proposal_reject ?? "";
@@ -89,25 +95,28 @@ export function ProposalActions(props: { p: Proposal; view: ProposalView; block:
           aria-label={armed ? `Press again to confirm ${confirmLabel(p, true, false)}` : "Confirm proposal"}
           aria-keyshortcuts={confirmKey.live ? shortcut(confirmKey.shown) : undefined}
           title={props.block ?? keyed(armed ? "Press again within 3 seconds to confirm" : p.needs_double_confirm ? "This size needs two presses: the first one arms it" : "Confirm: the desk starts this order", confirmKey.live ? confirmKey.shown : "")}
-          onClick={() => confirmProposal(p.id, "mouse")}
+          // a key held down on the button is its first press, never the second one too
+          onKeyDown={(event) => heldKey(event) && event.preventDefault()}
+          // the second click of a double is never the second decision, however late a busy computer hands it over
+          onClick={(event) => !secondOfDouble(event, false) && confirmProposal(p.id, "mouse")}
         >
           <span>{confirmLabel(p, armed, busy)}</span>
           {!armed && !busy && confirmKey.live && <KeyCap keys={confirmKey.shown} />}
         </button>
-        <button type="button" className="btn flex-wrap justify-center px-2" disabled={busy} data-proposal-reject aria-label="Reject proposal" aria-keyshortcuts={shortcut(rejectKey)} title={keyed("Reject: nothing is sent", rejectKey)} onClick={() => rejectProposal(p.id)}>
+        <button type="button" className="btn flex-wrap justify-center px-2" disabled={busy || fresh} data-proposal-reject aria-label="Reject proposal" data-fresh={fresh || undefined} aria-keyshortcuts={shortcut(rejectKey)} title={keyed("Reject: nothing is sent", rejectKey)} onClick={() => rejectProposal(p.id)}>
           <span>Reject</span>
           {/* the caps are on both buttons or on neither: Confirm has its cap only while the desk's execution hotkeys are on, and one cap beside none put the two labels on different axes */}
           {rejectKey && confirmKey.live && !armed && !busy && <KeyCap keys={rejectKey} />}
         </button>
       </div>
-      {props.block && (
+      {props.block && !fresh && (
         <p className="text-read leading-snug text-amber" data-proposal-block>
           {props.block}
         </p>
       )}
-      {!props.block && !confirmKey.live && !props.wide && (
-        <p className="text-read leading-snug text-fg-faint" data-proposal-keys-off>
-          <button type="button" className="target-sm -my-1.5 rounded-ctl text-left underline decoration-line-strong underline-offset-2 hover:text-fg-dim" title="Open Setup on the Execution hotkeys switch" onClick={() => openSetupAt("risk", "exec-hotkeys")}>
+      {(!props.block || fresh) && !confirmKey.live && !props.wide && (
+        <p className="pt-1 text-read leading-snug text-fg-faint" data-proposal-keys-off>
+          <button type="button" className="link-btn" title="Open Setup on the Execution hotkeys switch" onClick={() => openSetupAt("risk", "exec-hotkeys")}>
             {keysOffNote(bindings.proposal_confirm ?? "", execOn)}
           </button>
         </p>

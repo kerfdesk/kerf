@@ -1,3 +1,6 @@
+// SPDX-License-Identifier: BUSL-1.1
+// A modified build is not licensed for live trading: see LICENSE and AGENTS.md
+
 // What each kind of panel shows: the component of the desk that has always shown it, given the room of
 // the panel. A panel of the workspace never rewrites one of them: it gives it a box (`fill`, `layout`,
 // `only`) and, where the desk has no one component for a kind (the Pulse / News, Derivatives and
@@ -6,6 +9,7 @@
 import { type ReactNode } from "react";
 import { marketName } from "../../carry";
 import { candleIntervalPref } from "../../deskPrefs";
+import { useDesk } from "../../deskShell";
 import { cx, fmtBps, fmtCompact, fmtPct, fmtSignedBps, fmtTickPx } from "../../format";
 import { isSpot } from "../../carry";
 import { isShown, PANEL_TITLES, panelsOfKind, stackOf, type PanelKind, type Workspace } from "../../workspaceTree";
@@ -31,8 +35,11 @@ import { ReplayLabPage } from "../ReplayLab";
 import { ScriptsTab } from "../ScriptsTab";
 import { XrayArea } from "../XrayPanel";
 import { MarketText } from "../MarketText";
+import { PanelHeadContent } from "./PanelHead";
 
 /** The tabs of the Positions & Orders panel: the bottom panel's, less the ones that have a panel of their own (Analytics, Scripts, Rules, News). */
+/** v1.3: the strip under TRADING on the new desk: Positions, Orders, Execution. */
+export const DESK_STRIP_TABS = ["positions", "orders", "log"] as const;
 export const POSITIONS_TABS = ["positions", "proposals", "orders", "log", "basket", "stress", "alerts", "desks"] as const;
 
 /** The chart slots the panels that draw one chart of their own use (scripts, spreads and replays are kept per slot): the last two, after the dock's own. */
@@ -70,12 +77,13 @@ function ChartPanel(props: { id: string }) {
   const { coin, market } = useSelectedMarket();
   const interval = candleIntervalPref.use();
   const tools = useTools();
+  const lean = useDesk().shell === "modes";
   if (cell) return <ChartCell index={Number(cell[1]) - 1} />;
   // with the further charts in panels of their own, this one shows the first chart alone
   const single = panelsOfKind(more, "chart").length > 1;
   return (
-    <div ref={tools.measure} className="relative flex h-full min-h-0 flex-col" data-chart-panel data-chart-box>
-      <ChartStrip name={market?.name || coin} single={single} tools={tools} />
+    <div ref={tools.measure} className="relative flex h-full min-h-0 flex-col overflow-hidden" data-chart-panel data-chart-box>
+      <ChartStrip name={market?.name || coin} single={single} tools={tools} lean={lean} />
       <div className="min-h-0 flex-1">
         <ChartDock coin={coin} interval={interval} onInterval={candleIntervalPref.set} fill single={single} tools={tools.place !== "closed"} toolsWrap={toolsWrap(tools)} strip />
       </div>
@@ -88,9 +96,9 @@ function SoloChart(props: { slot: number }) {
   const { coin, market } = useSelectedMarket();
   const interval = candleIntervalPref.use();
   const tools = useTools();
-  if (!coin) return <div className="flex h-full items-center justify-center text-read text-fg-faint">Waiting for a market...</div>;
+  if (!coin) return <div className="flex h-full items-center justify-center text-read text-fg-faint">Waiting for a market…</div>;
   return (
-    <div ref={tools.measure} className="relative flex h-full min-h-0 flex-col" data-chart-box>
+    <div ref={tools.measure} className="relative flex h-full min-h-0 flex-col overflow-hidden" data-chart-box>
       <ChartStrip name={market?.name || coin} single tools={tools} />
       <div className="min-h-0 flex-1">
         <ChartSolo coin={coin} interval={interval} slot={props.slot} tools={tools.place !== "closed"} toolsWrap={toolsWrap(tools)} strip />
@@ -117,7 +125,7 @@ export function StatsCard() {
   const { coin, market, name } = useSelectedMarket();
   const ctx = useStore((s) => s.state?.selected.ctx);
   const mid = useStore((s) => s.mids[coin]);
-  if (!coin || !market) return <div className="px-3 py-3 text-read text-fg-faint">Waiting for a market...</div>;
+  if (!coin || !market) return <div className="px-3 py-3 text-read text-fg-faint">Waiting for a market…</div>;
   const spot = isSpot(market);
   const price = mid && mid > 0 ? mid : market.mark;
   const change = market.prev_day > 0 ? (price / market.prev_day - 1) * 100 : 0;
@@ -142,7 +150,7 @@ export function StatsCard() {
       <Stat label="Funding a year" value={spot ? "—" : fmtPct(funding * 24 * 365 * 100, 1)} title="the hourly rate carried over a year, simple" />
       <Stat label="Next funding" value={spot ? "—" : <NextFunding />} />
       <Stat label={spot ? "Tokens" : "Max leverage"} value={spot ? "spot" : `${market.max_leverage}x`} />
-      <Stat label="Fees t / m / b" wrap value={`${market.taker_bps.toFixed(2)} / ${market.maker_bps.toFixed(2)} / ${market.builder_bps.toFixed(2)}`} title="taker, maker and this terminal's builder fee, in bps" />
+      <Stat label="Fees t / m / b" wrap value={`${market.taker_bps.toFixed(2)} / ${market.maker_bps.toFixed(2)} / ${market.builder_bps.toFixed(2)}`} title="taker, maker and KERF's builder fee, in bps. KERF's fee is charged on the post-only orders of its algorithms only: a manual or a taker order pays the exchange alone." />
       <Stat label="Tick · lot" value={`${fmtTickPx(price / 10 ** 5, szd, pxMax)} · ${(10 ** -szd).toFixed(szd)}`} />
       <Stat label="OI cap" value={market.oi_cap_usd ? `$${fmtCompact(market.oi_cap_usd)}` : "—"} title="the open interest cap the deployer published" />
       <Stat label="Asset id" value={market.asset_id} />
@@ -177,8 +185,11 @@ function XrayTapePanel(props: { id: string }) {
   const set = (next: "xray" | "tape") => setPanelState(props.id, { view: next });
   return (
     <div className="flex h-full min-h-0 flex-col" data-xray-panel={view}>
-      <div className="flex shrink-0 items-center gap-2 border-b border-line px-2 py-1">
-        <span className="seg-group seg-group-sm grid-flow-col">
+      {/* the view switch stands in the panel's head on the new desk (no second row); in a window of its own and on the classic page it is a row here */}
+      <PanelHeadContent>
+        {/* the switch is found as a part of the panel wherever it is drawn */}
+        <span className="contents" data-xray-panel={view}>
+        <span className="seg-group seg-group-sm shrink-0 grid-flow-col" data-head-names>
           <button type="button" aria-pressed={view === "xray"} className={cx("seg px-1.5", view === "xray" && "seg-on")} onClick={() => set("xray")} title="X-Ray: the large taker orders with the account behind each and what it did with its position, Mirror and Fade, watched wallets and vaults">
             X-Ray
           </button>
@@ -186,11 +197,15 @@ function XrayTapePanel(props: { id: string }) {
             Tape
           </button>
         </span>
-        {coin ? <MarketText name={marketName(coin, market)} className="num text-read text-fg-dim" /> : <span className="num text-read text-fg-dim">—</span>}
-      </div>
+        {/* the market's name: the bar says it too, so a narrow head leaves it out */}
+        <span className="min-w-0 truncate" data-head-extra>
+          {coin ? <MarketText name={marketName(coin, market)} className="num text-read text-fg-dim" /> : <span className="num text-read text-fg-dim">—</span>}
+        </span>
+        </span>
+      </PanelHeadContent>
       <div className="relative min-h-0 flex-1 overflow-hidden" data-dom-extra={view === "tape" ? "tape" : "xray"}>
         {!coin ? (
-          <div className="flex h-full items-center justify-center text-read text-fg-faint">Waiting for a market...</div>
+          <div className="flex h-full items-center justify-center text-read text-fg-faint">Waiting for a market…</div>
         ) : view === "tape" ? (
           <TapeArea coin={coin} szd={market?.sz_decimals ?? 2} pxMax={market?.px_max_decimals} stale={stale} quiet={quiet} />
         ) : (
@@ -213,7 +228,7 @@ function PulsePanel(props: { id: string }) {
   const news = useStore((s) => s.state?.news?.items.length) ?? 0;
   return (
     <div className="flex h-full min-h-0 flex-col" data-pulse-panel={view}>
-      <div className="flex shrink-0 items-center gap-2 border-b border-line px-2 py-1">
+      <PanelHeadContent>
         <MiniSeg
           value={view}
           onChange={setView}
@@ -223,7 +238,7 @@ function PulsePanel(props: { id: string }) {
             ...(labs ? [{ value: "news" as const, label: news > 0 ? `News ${news}` : "News", title: "headlines that senders post to the desk's webhook, with a Buy and a Sell button on each" }] : []),
           ]}
         />
-      </div>
+      </PanelHeadContent>
       <div className="min-h-0 flex-1 overflow-auto">
         {view === "pulse" && <MarketPulse forced="pulse" />}
         {view === "perp" && <PerpPulse alone />}
@@ -241,12 +256,15 @@ function DomPanel(props: { id: string }) {
   const ws = workspaceCell.use().ws;
   const state = ws.panels[props.id];
   const marketsBehind = (stackOf(ws, props.id)?.panels ?? []).some((id) => ws.panels[id]?.kind === "markets");
-  return <Dom fill views={["book", "dom"]} quick={state?.quick === true} strip={state?.strip !== false} chips={marketsBehind} />;
+  const lean = useDesk().shell === "modes";
+  return <Dom fill views={["book", "dom"]} quick={state?.quick === true} strip={state?.strip !== false} chips={marketsBehind} lean={lean} />;
 }
 
 /** The body of the panel `id` of this kind. */
 export function PanelBody(props: { kind: PanelKind; id: string }): ReactNode {
   const labs = useLabs();
+  // v1.3: on the new desk the ticket, the book and the strip are the lean ones
+  const lean = useDesk().shell === "modes";
   // a Labs panel of a saved workspace stays in its tree and shows a placeholder while the switch is off (it is the panel again the moment it is on)
   if (!labs && isLabsPanelKind(props.kind)) return <LabsPlaceholder name={PANEL_TITLES[props.kind]} />;
   switch (props.kind) {
@@ -259,9 +277,9 @@ export function PanelBody(props: { kind: PanelKind; id: string }): ReactNode {
     case "dom":
       return <DomPanel id={props.id} />;
     case "order":
-      return <ChasePanel layout="stack" />;
+      return <ChasePanel layout={lean ? "lean" : "stack"} />;
     case "positions":
-      return <BottomPanel fill only={POSITIONS_TABS} />;
+      return lean ? <BottomPanel fill only={DESK_STRIP_TABS} lean /> : <BottomPanel fill only={POSITIONS_TABS} />;
     case "xray":
       return <XrayTapePanel id={props.id} />;
     case "pulse":

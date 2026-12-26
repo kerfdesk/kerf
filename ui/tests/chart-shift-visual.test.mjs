@@ -62,7 +62,7 @@ async function aim(x, y) {
 
 /** What a ghost says: the side, the price. */
 function readGhost(text) {
-  const match = /^(BUY|SELL)( STOP)? \$[\d,]+ @ ([\d.,]+)$/.exec(text);
+  const match = /^(BUY|SELL)( STOP)? \$[\d,]+ @ \$([\d.,]+)$/.exec(text);
   assert.ok(match, `a ghost line: ${text}`);
   return { side: match[1], stop: Boolean(match[2]), px: Number(match[3].replace(/,/g, "")) };
 }
@@ -138,6 +138,8 @@ test("with the magnet on the ghost and the click snap to the open, high, low or 
     await desk.page.waitFor((selector) => (document.querySelector(selector).dataset.chartGhost ?? "") !== "", { args: [CHART], what: "the ghost" });
     const said = readGhost(await ghost());
     const before = (await orders()).length;
+    // a hand's time between two entries: a second click on the same row of the screen within half a second is one entry (U-25)
+    await new Promise((done) => setTimeout(done, 550));
     await modClick(desk, x, y, 8);
     const sent = await orders();
     assert.equal(sent.length, before + 1);

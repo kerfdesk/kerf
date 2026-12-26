@@ -1,3 +1,6 @@
+// SPDX-License-Identifier: BUSL-1.1
+// A modified build is not licensed for live trading: see LICENSE and AGENTS.md
+
 // Puts the simulated core where ../store.ts looks for its transport. This module must be imported
 // before anything that imports the store: the store connects as it loads.
 //
@@ -13,13 +16,16 @@
 
 import { createSandbox } from "./transport.ts";
 import type { Sandbox } from "./transport.ts";
+import { setDefaultShell, shellSeed } from "../deskShell.ts";
+import { setDefaultBookRefresh } from "../bookPace.ts";
 import { labsSeed, seedLabs } from "./prefs.ts";
 import { applyWowSettings, presetAccountWanted, wowWanted } from "./wow.ts";
+import { PALETTES } from "../theme/palettes.ts";
 
 const params = new URLSearchParams(location.search);
 const seed = Number(params.get("seed"));
 // the wow mode's overlays and feeds are the chart's saved choices: they are written before the page reads them (this module runs first)
-const wow = wowWanted(location.search, location.pathname);
+const wow = wowWanted(location.search);
 if (wow) {
   try {
     applyWowSettings(localStorage);
@@ -38,6 +44,18 @@ if (labsAsked !== null) {
   }
 }
 
+// v1.3: the desk the address names (the classic desk of v1.2.3 for the tests of its screens), where the browser has no choice of its own yet.
+// A default, not a saved setting: a first start stays a first start.
+const deskAsked = shellSeed(location.search);
+if (deskAsked !== null) setDefaultShell(deskAsked);
+// how often the book is drawn where the settings have no choice: the tests ask for Live (`book=live`, tests/browser.mjs `withBook`), so what they read
+// right after the clock moved is the book of that moment and no screenshot lands in a slide of the rows; a test of the Calm book asks for it
+const bookAsked = params.get("book");
+if (bookAsked === "live" || bookAsked === "calm") setDefaultBookRefresh(bookAsked);
+
+// ?px=BTC:1234567 starts a market at another price: how the desk holds a long number (tests/v131-long-price-visual.test.mjs)
+const priceAsked = /^(.+):([\d.]+)$/.exec(params.get("px") ?? "");
+
 export const sandbox: Sandbox = createSandbox({
   seed: params.has("seed") && Number.isFinite(seed) ? seed : undefined,
   frozen: params.get("frozen") === "1",
@@ -46,6 +64,7 @@ export const sandbox: Sandbox = createSandbox({
   account: presetAccountWanted(location.search, location.pathname),
   // ?theme=0: a core of 1.2.2, which has no theme file (the tests of the Appearance card use it)
   theme: params.get("theme") !== "0",
+  prices: priceAsked ? { [priceAsked[1]]: Number(priceAsked[2]) } : undefined,
   // in a pop-out window `coin` is the WINDOW's market (popout.ts), not the desk's: the desk behind it stays where the rules above put it
   coin: (params.has("pop") ? null : params.get("coin")) ?? (params.has("seed") ? undefined : "BTC"),
 });
@@ -53,6 +72,20 @@ export const sandbox: Sandbox = createSandbox({
 const scope = globalThis as { __KERF_TRANSPORT__?: unknown; __KERF_SANDBOX__?: Sandbox };
 scope.__KERF_TRANSPORT__ = sandbox.transport;
 scope.__KERF_SANDBOX__ = sandbox;
+
+// ?palette=<id>: a starter palette written as the theme file at the start (screenshots of a window in KERF Night, Catppuccin Mocha ...)
+const paletteAsked = PALETTES.find((p) => p.id === params.get("palette"));
+if (paletteAsked) {
+  // the simulated engine takes it once it has started: asked again until then (for at most 10 s)
+  const write = (left: number) => {
+    try {
+      sandbox.post("/api/theme", { theme: paletteAsked.theme });
+    } catch {
+      if (left > 0) setTimeout(() => write(left - 1), 200);
+    }
+  };
+  setTimeout(() => write(50), 0);
+}
 
 // The desk's CSV exports are plain links to the engine. Here they are built in the page.
 document.addEventListener(
@@ -66,7 +99,7 @@ document.addEventListener(
     const url = URL.createObjectURL(new Blob([sandbox.csv(href)], { type: "text/csv" }));
     const download = document.createElement("a");
     download.href = url;
-    download.download = href.startsWith("/api/analytics.csv") ? "kerf-sandbox-days.csv" : "kerf-sandbox-fills.csv";
+    download.download = href.startsWith("/api/analytics/leaks.csv") ? "kerf-sandbox-leaks.csv" : href.startsWith("/api/analytics.csv") ? "kerf-sandbox-days.csv" : "kerf-sandbox-fills.csv";
     download.click();
     setTimeout(() => URL.revokeObjectURL(url), 1000);
   },

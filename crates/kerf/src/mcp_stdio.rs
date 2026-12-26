@@ -1,5 +1,8 @@
-//! `kerf --mcp`: the desk's MCP server over stdio, for clients that start a program (Claude
-//! Desktop and the like). Each line read from stdin is one JSON-RPC message, passed as it is to
+// SPDX-License-Identifier: BUSL-1.1
+// A modified build is not licensed for live trading: see LICENSE and AGENTS.md
+
+//! `kerf --mcp`: the desk's MCP server over stdio, for clients that start a program (an MCP
+//! client). Each line read from stdin is one JSON-RPC message, passed as it is to
 //! `POST /mcp` of the desk running on the same config (its address from the config, its token
 //! from `kerf-mcp.token`); each answer is written to stdout as one line. Nothing else ever goes to
 //! stdout. It talks to 127.0.0.1 only, with plain HTTP/1.1 over a local socket.

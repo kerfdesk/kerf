@@ -1,3 +1,6 @@
+// SPDX-License-Identifier: BUSL-1.1
+// A modified build is not licensed for live trading: see LICENSE and AGENTS.md
+
 // The footprint as a table: the newest candles on show as columns, their price rows as rows (sell x
 // buy at each), and the totals under them: volume, delta and the highest and lowest point the
 // running delta reached. It reads what the chart read from the desk's own recording; a candle the
@@ -5,6 +8,7 @@
 
 import { useMemo } from "react";
 import type { FootSnapshot } from "../chartView";
+import { deskMinute, useDeskZone } from "../deskTime";
 import { sizeText } from "../flow";
 import { footprintTable, tableTotals } from "../footprintStats";
 import { cx, fmtFixed, pxDecimals } from "../format";
@@ -12,17 +16,12 @@ import { cx, fmtFixed, pxDecimals } from "../format";
 /** The newest candles the table holds as columns. */
 export const TABLE_COLUMNS = 30;
 
-const two = (n: number) => String(n).padStart(2, "0");
-const clock = (t: number) => {
-  const d = new Date(t);
-  return `${two(d.getHours())}:${two(d.getMinutes())}`;
-};
-
 const signed = (value: number) => (value === 0 ? "0" : `${value > 0 ? "+" : "-"}${sizeText(value)}`);
 
 export function FootprintTable(props: { snapshot: FootSnapshot | null; footprint: boolean; recording: boolean | null }) {
   const { snapshot } = props;
-  const table = useMemo(() => (snapshot && snapshot.bars.length > 0 ? footprintTable(snapshot.bars.slice(-TABLE_COLUMNS), snapshot.swings, snapshot.bucket) : null), [snapshot]);
+  useDeskZone();
+  const table = useMemo(() => (snapshot ? footprintTable(snapshot.bars.slice(-TABLE_COLUMNS), snapshot.swings, snapshot.bucket) : null), [snapshot]);
   if (!props.footprint) {
     return (
       <div className="mx-2 mb-1 rounded-[2px] border border-line px-2 py-1 text-read text-fg-faint" data-footprint-table="off">
@@ -51,7 +50,7 @@ export function FootprintTable(props: { snapshot: FootSnapshot | null; footprint
         <span className="num">
           volume {sizeText(totals.volume)} · delta <span className={totals.delta >= 0 ? "text-bid" : "text-ask"}>{signed(totals.delta)}</span>
         </span>
-        {partial && snapshot.start !== null && <span className="text-amber">recorded from {clock(snapshot.start)}: earlier candles are not in the table</span>}
+        {partial && snapshot.start !== null && <span className="text-amber">recorded from {deskMinute(snapshot.start)}: earlier candles are not in the table</span>}
         {table.cut && <span className="text-amber">only the rows nearest the newest candle's point of control are shown</span>}
       </div>
       <div className="max-h-[210px] overflow-auto" data-scroll-x>
@@ -61,7 +60,7 @@ export function FootprintTable(props: { snapshot: FootSnapshot | null; footprint
               <th className="sticky left-0 z-[2] bg-ink-850 px-2 py-0.5 text-right font-normal text-fg-faint">Price</th>
               {table.columns.map((column) => (
                 <th key={column.t} className="whitespace-nowrap px-2 py-0.5 text-center font-normal text-fg-dim">
-                  {clock(column.t)}
+                  {deskMinute(column.t)}
                 </th>
               ))}
             </tr>

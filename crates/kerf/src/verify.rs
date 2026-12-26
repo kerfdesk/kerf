@@ -1,3 +1,6 @@
+// SPDX-License-Identifier: BUSL-1.1
+// A modified build is not licensed for live trading: see LICENSE and AGENTS.md
+
 //! `verify-builder`: live check on testnet that an order re-priced with `batchModify` still carries
 //! its builder code. The docs do not say, and Maker Chase depends on it.
 //!
@@ -422,6 +425,7 @@ impl TestOrder {
                     a: self.asset,
                     o: self.oid,
                 }],
+                fast: false,
             });
         }
         if !self.cloids.is_empty() {
@@ -433,7 +437,10 @@ impl TestOrder {
                     cloid: cloid.to_hex(),
                 })
                 .collect();
-            actions.push(Action::CancelByCloid { cancels });
+            actions.push(Action::CancelByCloid {
+                cancels,
+                fast: false,
+            });
         }
         actions
     }
@@ -565,7 +572,7 @@ mod tests {
         let mut order = TestOrder::new(7);
         let first = order.next_cloid();
         assert!(
-            matches!(order.cancel_actions().as_slice(), [Action::CancelByCloid { cancels }] if cancels.len() == 1),
+            matches!(order.cancel_actions().as_slice(), [Action::CancelByCloid { cancels, .. }] if cancels.len() == 1),
             "no answer to step 1 yet"
         );
         order.moved(10);
@@ -573,10 +580,10 @@ mod tests {
         assert_ne!(first, lost, "every request gets a fresh client order id");
         let actions = order.cancel_actions();
         assert!(
-            matches!(&actions[0], Action::Cancel { cancels } if cancels == &[CancelWire { a: 7, o: 10 }])
+            matches!(&actions[0], Action::Cancel { cancels, .. } if cancels == &[CancelWire { a: 7, o: 10 }])
         );
         match &actions[1] {
-            Action::CancelByCloid { cancels } => {
+            Action::CancelByCloid { cancels, .. } => {
                 let sent: Vec<&str> = cancels.iter().map(|c| c.cloid.as_str()).collect();
                 assert_eq!(sent, [first.to_hex(), lost.to_hex()]);
                 assert!(cancels.iter().all(|c| c.asset == 7));

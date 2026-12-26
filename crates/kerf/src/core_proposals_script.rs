@@ -1,3 +1,6 @@
+// SPDX-License-Identifier: BUSL-1.1
+// A modified build is not licensed for live trading: see LICENSE and AGENTS.md
+
 //! KERF Script strategies as a source of proposals (`source: "script"`, agent `script:<name>`).
 //!
 //! A strategy started in Propose mode never places an order: each signal that would have placed one
@@ -45,6 +48,8 @@ pub struct ScriptAsk {
     /// the script's `stop_loss_pct`, as a share of the mid now: it becomes the exchange stop the
     /// Smart Maker carries (the bus's stop is a price; the percentage is turned into one here)
     pub stop_pct: Option<f64>,
+    /// a Smart Maker entry's urgency (none: passive; never `now`)
+    pub urgency: Option<hl_engines::urgency::Urgency>,
     /// the signal and its numbers, in the strategy's words (cleaned like any source's text)
     pub reason: String,
     /// how long it waits for a person; none: the desk's default
@@ -149,7 +154,7 @@ impl Core {
         let size_usd = match ask.size {
             ScriptSize::Usd(usd) => usd,
             ScriptSize::WholePosition => {
-                let position = self.position_of(&coin);
+                let position = self.held_now(&coin);
                 if position.is_zero() {
                     return Err(refuse(
                         NO_POSITION,
@@ -200,6 +205,9 @@ impl Core {
                 stop_px,
                 reason: ask.reason,
                 ttl_s: ask.ttl_s,
+                urgency: ask
+                    .urgency
+                    .filter(|_| ask.method == ProposalMethod::SmartMaker),
             },
             now,
         )

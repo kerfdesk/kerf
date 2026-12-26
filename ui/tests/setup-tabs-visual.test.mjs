@@ -60,7 +60,7 @@ test("the five tabs at three sizes, in Basic and in Advanced: they fit, they scr
   for (const [width, height] of VIEWPORTS) {
     await desk.open({ width, height });
     await openSetup();
-    assert.deepEqual(await desk.page.evaluate(() => [...document.querySelectorAll('[data-setup] [role="tab"]')].map((el) => el.textContent.trim())), SETUP_TABS.map((tab) => tab.label), `${width}x${height}: the five tabs, in order`);
+    assert.deepEqual(await desk.page.evaluate(() => [...document.querySelectorAll('[data-setup] [role="tab"]')].map((el) => el.getAttribute("aria-label"))), SETUP_TABS.map((tab) => tab.label), `${width}x${height}: the five tabs, in order`);
     for (const level of ["basic", "advanced"]) {
       await goLevel(level);
       for (const tab of SETUP_TABS) {
@@ -114,7 +114,7 @@ test("the search: a hit in a control Basic hides turns Advanced on, switches to 
   await desk.page.waitFor(() => Boolean(document.querySelector('[data-setup-results] [data-setup-hit="toxicity"]')), { what: "the hit" });
   const rows = await desk.page.evaluate(() => [...document.querySelectorAll("[data-setup-results] [data-setup-hit]")].map((el) => ({ id: el.dataset.setupHit, text: el.textContent.replace(/\s+/g, " ").trim() })));
   assert.equal(rows[0].id, "toxicity", "the best hit first");
-  assert.match(rows[0].text, /^Toxicity Guard.*Advanced$/, "the row says it is an Advanced control");
+  assert.match(rows[0].text, /^Toxicity Guard.*All settings$/, "the row says it is a control of All settings");
   assert.match(await desk.text("[data-setup-results]"), /risk & execution/i, "results are grouped by tab");
   await desk.key("Enter");
   await desk.page.waitFor(() => document.querySelector('[data-setup-control="toxicity"]')?.classList.contains("setup-hit"), { what: "the control lit" });
@@ -153,7 +153,7 @@ test("the search: a hit in a control Basic hides turns Advanced on, switches to 
   await desk.page.waitFor(() => !document.querySelector("[data-setup]"), { what: "Setup closed" });
 });
 
-test("Tilt Guard: the search finds its block by the words of its controls and takes you to Setup -> Risk & Execution, where the block shows all six controls", { skip }, async () => {
+test("Tilt Guard: the search finds its block by the words of its controls and takes you to Setup -> Risk & Execution, where the block shows all its controls", { skip }, async () => {
   await desk.open({ width: 1280, height: 720 });
   await openSetup();
   await goLevel("basic");
@@ -168,11 +168,11 @@ test("Tilt Guard: the search finds its block by the words of its controls and ta
   await desk.page.waitFor(() => Boolean(document.querySelector('[data-setup-results] [data-setup-hit="tilt-guard"]')), { what: "the hit" });
   const row = await desk.text('[data-setup-results] [data-setup-hit="tilt-guard"]');
   assert.match(row, /^Tilt Guard/, "the row is named by the block");
-  assert.doesNotMatch(row, /Advanced$/, "a Basic control: nothing turns Advanced on");
+  assert.doesNotMatch(row, /All settings$/, "a Basic control: nothing turns Advanced on");
   await desk.key("Enter");
   await desk.page.waitFor(() => document.querySelector('[data-setup-control="tilt-guard"]')?.classList.contains("setup-hit"), { what: "the block lit" });
   assert.deepEqual(await tabState(), { tab: "risk", level: "basic" });
-  // the six controls of the block: the mode, the two daily limits, the streak, the size multiplier and the cooldown
+  // the controls of the block: the mode, the two daily limits, the streak, the size multiplier, the trades a day, the closing time and the cooldown
   const block = await desk.page.evaluate(() => {
     const el = document.querySelector('[data-setup-control="tilt-guard"]');
     const text = el.textContent.replace(/\s+/g, " ");
@@ -184,14 +184,14 @@ test("Tilt Guard: the search finds its block by the words of its controls and ta
     };
   });
   assert.deepEqual(block.modes, ["off", "soft", "hard"]);
-  assert.deepEqual(block.limits, ["usd", "pct", "streak", "mult"]);
+  assert.deepEqual(block.limits, ["usd", "pct", "streak", "mult", "trades", "close"]);
   for (const label of ["Daily Max Loss $", "Daily Max Loss %", "Max Consecutive Losses", "Cooldown", "Revenge Size Multiplier Guard"]) assert.ok(block.text.includes(label), `the block says "${label}"`);
   assert.ok(block.inputs >= 7, `a field for each limit, the cooldown, the window and the day's hour (${block.inputs})`);
   await desk.probe("Tilt Guard found by search", SETUP);
 });
 
 test("the palette's Setup rows open Setup on the tab, or on the control and in Advanced when Basic hides it; the old MCP row still lands on the MCP panel", { skip }, async () => {
-  await desk.open({ width: 1536, height: 864 });
+  await desk.open({ width: 1536, height: 864, level: "basic" });
   await desk.palette("setup: risk");
   await desk.page.waitFor(() => Boolean(document.querySelector('[data-command="setup:tab:risk"]')), { what: "the Risk row" });
   await desk.key("Enter");
@@ -199,10 +199,10 @@ test("the palette's Setup rows open Setup on the tab, or on the control and in A
   assert.deepEqual(await tabState(), { tab: "risk", level: "basic" });
   await desk.key("Escape");
   await desk.page.waitFor(() => !document.querySelector("[data-setup]"), { what: "Setup closed" });
-  await desk.palette("setup: dead man");
-  await desk.page.waitFor(() => Boolean(document.querySelector('[data-command="setup:control:dms"]')), { what: "the DMS row" });
-  await desk.page.click(() => document.querySelector('[data-command="setup:control:dms"]'));
-  await desk.page.waitFor(() => document.querySelector('[data-setup-control="dms"]')?.classList.contains("setup-hit"), { what: "the control lit" });
+  await desk.palette("setup: toxicity");
+  await desk.page.waitFor(() => Boolean(document.querySelector('[data-command="setup:control:toxicity"]')), { what: "the Toxicity Guard row" });
+  await desk.page.click(() => document.querySelector('[data-command="setup:control:toxicity"]'));
+  await desk.page.waitFor(() => document.querySelector('[data-setup-control="toxicity"]')?.classList.contains("setup-hit"), { what: "the control lit" });
   assert.deepEqual(await tabState(), { tab: "risk", level: "advanced" });
   await desk.key("Escape");
   await desk.page.waitFor(() => !document.querySelector("[data-setup]"), { what: "Setup closed" });
@@ -215,7 +215,7 @@ test("the palette's Setup rows open Setup on the tab, or on the control and in A
 });
 
 test("the last tab and the level are remembered, and come back after a reload of the sandbox", { skip }, async () => {
-  await desk.open({ width: 1536, height: 864 });
+  await desk.open({ width: 1536, height: 864, level: "basic" });
   await openSetup();
   assert.deepEqual(await tabState(), { tab: "account", level: "basic" }, "a first start opens on Account & Mode, in Basic");
   await goLevel("advanced");
@@ -262,7 +262,8 @@ test("Account & Mode: the network, the account, the agent, the approvals and LIV
   await goLevel("advanced");
   for (const id of ["fee-tier", "key-storage", "rotate-agent", "saved-accounts", "leverage"]) assert.equal(await desk.exists(`[data-setup-control="${id}"]`), true, id);
   // Advanced sections are folded, each with its one line; with no account the rotation button is off and says why
-  assert.equal(await desk.count("[data-account-advanced] [data-fold-toggle]"), 8, "eight folded sections, and the mainnet lock as a switch of its own");
+  // (owner 20.12) the leverage of a market is a setting of the ticket and the book header: Setup has one line for it, no section
+  assert.equal(await desk.count("[data-account-advanced] [data-fold-toggle]"), 7, "seven folded sections, and the mainnet lock as a switch of its own");
   assert.equal(await desk.page.evaluate(() => [...document.querySelectorAll("[data-account-advanced] [data-fold-open]")].every((el) => el.dataset.foldOpen === "0")), true, "all of them start folded");
   const fold = (id) => desk.page.click((i) => document.querySelector(`[data-setup-control="${i}"] [data-fold-toggle]`), id);
   await fold("rotate-agent");
@@ -329,7 +330,12 @@ test("Risk & Execution: the defaults are the Smart Maker form's, kept with their
   // 1-click: the switch is the order book's
   // the switch's name is the stable "1-click trading"; its state is aria-checked (v1.2.0)
   await desk.press("^1-click trading$", '[data-setup-control="one-click"]');
+  // the first time it asks, with the size a click sends (src/oneClickArm.ts)
+  await desk.page.waitFor(() => document.querySelector("[data-one-click-question]") !== null, { what: "the question before 1-click" });
+  await desk.page.click(() => [...document.querySelectorAll('[role="dialog"] button')].find((b) => b.innerText.trim() === "Turn on"));
   await desk.page.waitFor(() => window.__KERF_SANDBOX__.desk().state().one_click === true, { what: "1-click unlocked" });
+  // the switch of the page hears of it a moment after the desk: pressed before that, it would ask to turn on again
+  await desk.page.waitFor(() => document.querySelector('[data-setup-control="one-click"] [role="switch"]')?.getAttribute("aria-checked") === "true", { what: "the switch on" });
   await desk.press("^1-click trading$", '[data-setup-control="one-click"]');
   await desk.page.waitFor(() => window.__KERF_SANDBOX__.desk().state().one_click === false, { what: "1-click locked" });
   // the execution switch

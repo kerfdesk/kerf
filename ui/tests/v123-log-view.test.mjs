@@ -70,7 +70,9 @@ describe("the log view's rules", () => {
     assert.equal(defaultLogView({ names: [], answered: true }), "orders");
     assert.equal(defaultLogView({ names: ["workspace"], answered: true }), "all");
     assert.equal(defaultLogView({ names: [], answered: false }), "all", "a core that did not answer tells nothing: nothing is taken away");
-    assert.equal(folderWasUsed({ names: [], answered: true }, true), true, "the website's demo shows everything");
+    assert.equal(folderWasUsed({ names: [], answered: true }, true), true, "the website's demo counts as a used folder for the other settings");
+    // v1.3.1: the demo page opens the log on orders and fills whatever its settings hold (its market pays funding every minute)
+    for (const first of [{ names: [], answered: true }, { names: ["workspace", "setup"], answered: true }, { names: [], answered: false }]) assert.equal(defaultLogView(first, true), "orders", JSON.stringify(first));
   });
 
   test("written down at the first read, once, and the first start's own sections do not change a fresh folder's view", async () => {
@@ -232,8 +234,17 @@ test("a critical line is never filtered out: an emergency kind and a line that f
 });
 
 test("a folder that was used before keeps showing everything until its person chooses, and a saved choice is kept in either kind of folder", { skip, timeout: 180_000 }, async () => {
-  // an ordinary desk of the tests has been welcomed: its file holds a section
-  await desk.open({ width: 1600, height: 900, labs: false });
+  // a desk that was welcomed before: its file holds a section. Not the demo page (`firstRun` says so in the address): that one opens on orders and fills
+  await desk.open({
+    width: 1600,
+    height: 900,
+    labs: false,
+    firstRun: true,
+    logView: null,
+    prefs: seed({ setup: { v: 1, tab: "account", level: "advanced", welcomed: true } }),
+    // (a welcomed desk is on its classic page, not on the workspace of a first start)
+    ready: () => Boolean(window.__KERF_SANDBOX__?.desk()) && document.querySelector("[data-bottom-panel]") !== null,
+  });
   await desk.run(8);
   assert.equal((await sections()).logview, undefined, "a used folder shows everything and nothing is written");
   await injectLines();

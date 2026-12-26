@@ -155,12 +155,12 @@ test("no token is read when a module loads (a theme would not reach it): read in
 
 test("the linter itself: what it must catch, it catches", () => {
   const check = (name, source) => rawColorHits(name, source).map((h) => h.text).sort();
-  assert.deepEqual(check("a.ts", 'const a = "#10b981"; const b = "rgba(1,2,3,0.5)"; const c = `rgba(${x},0.5)`;'), ["#10b981", "rgba(1", "rgba(${"].sort());
-  assert.deepEqual(check("a.ts", 'const k = "bg-slate-800 text-white shadow-[inset_0_0_0_1px_#38bdf8]";'), ["#38bdf8", "bg-slate-800", "text-white"]);
+  assert.deepEqual(check("a.ts", 'const a = "#21c392"; const b = "rgba(1,2,3,0.5)"; const c = `rgba(${x},0.5)`;'), ["#21c392", "rgba(1", "rgba(${"].sort());
+  assert.deepEqual(check("a.ts", 'const k = "bg-slate-800 text-white shadow-[inset_0_0_0_1px_#b6bbc1]";'), ["#b6bbc1", "bg-slate-800", "text-white"]);
   assert.deepEqual(check("a.ts", 'ctx.fillStyle = "white"; const o = { color: "red" };'), ["red", "white"]);
   assert.deepEqual(check("a.css", ".a { color: red; background: rgb(var(--k-bid) / 0.2); border: 1px solid #fff; }"), ["#fff", "red"]);
   // what it must leave alone: a token, prose with a number sign, a comment, a colour name that is a word
-  assert.deepEqual(check("a.ts", 'const a = "rgb(var(--k-bid) / 0.2)"; // #10b981 in a comment\nconst b = "error #185"; const c = { color: "blue" === x };'), []);
-  assert.deepEqual(check("a.css", "/* #10b981 */ .a { color: rgb(var(--k-fg)); }"), []);
+  assert.deepEqual(check("a.ts", 'const a = "rgb(var(--k-bid) / 0.2)"; // #21c392 in a comment\nconst b = "error #185"; const c = { color: "blue" === x };'), []);
+  assert.deepEqual(check("a.css", "/* #21c392 */ .a { color: rgb(var(--k-fg)); }"), []);
   assert.equal(moduleLevelReads("a.ts", 'import { theme } from "./theme";\nconst A = theme.color("bid");\nconst B = () => theme.color("ask");\nconst C = { get d() { return theme.rgba("bid", 1); } };\nclass K { x = theme.color("bid"); static y = theme.color("ask"); }').map((h) => h.line).join(","), "2,5");
 });

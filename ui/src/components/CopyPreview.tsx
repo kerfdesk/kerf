@@ -1,3 +1,6 @@
+// SPDX-License-Identifier: BUSL-1.1
+// A modified build is not licensed for live trading: see LICENSE and AGENTS.md
+
 // The preview of the Multi-Account Desk: for the leader's last fill (or an example you give), exactly what each follower would do and why
 // something is cut or left out - its multiplier or share of equity, the cap per trade, the largest position, the $10 minimum, what holds
 // an order back, and the fee its own VIP tier puts on it. Each follower's own desk works the order out the way it does for a real one

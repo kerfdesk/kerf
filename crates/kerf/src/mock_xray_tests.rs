@@ -1,3 +1,6 @@
+// SPDX-License-Identifier: BUSL-1.1
+// A modified build is not licensed for live trading: see LICENSE and AGENTS.md
+
 //! X-Ray against the mock exchange over real sockets: the prints name their accounts, the desk
 //! reads the taker of a large order through `clearinghouseState`, labels what it did, maps where
 //! its position would be liquidated, and stops reading when Hyperliquid answers 429.

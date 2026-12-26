@@ -17,6 +17,8 @@ import { findBrowser, launch, serve } from "./browser.mjs";
 import { probeLayout } from "./layout-probe.mjs";
 import { chooseIn, optionsIn } from "./select-drive.mjs";
 
+const sleep = (ms) => new Promise((resolve) => setTimeout(resolve, ms));
+
 const UI = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "..");
 const browser = findBrowser();
 const skip = browser ? false : "no Chrome, Chromium or Edge on this machine (set CHROME_PATH to run the browser tests)";
@@ -195,10 +197,10 @@ test("the DESKS tab: one row per desk with its mode, engines, equity, P&L, posit
   assert.match(await clip("[data-desks-list]"), /^desks \| 3 of 3 running \|/);
   assert.equal(await clip(`[data-desk="${MAIN}"]`), "main desk | 0x8c96...7f1d | on screen | paper 1 $1,500.25 +$12.40 1 — on screen");
   assert.equal(await clip(`[data-desk="${SCALPS}"]`), "scalps | 0x0356...f16c | live 2 $29.75 -$3.10 2 — | show | stop");
-  assert.equal(await clip(`[data-desk="${CARRY}"]`), "carry | 0x1111...1111 | paper 0 $5,000.00 +$0.00 0 — | show | stop");
+  assert.equal(await clip(`[data-desk="${CARRY}"]`), "carry | 0x1111...1111 | paper 0 $5,000.00 $0.00 0 — | show | stop");
   assert.equal(await page.evaluate((a) => document.querySelectorAll(`[data-desk="${a}"] button`).length, MAIN), 0, "nothing to press on the desk on screen");
   // the number of positions carries the list in its tooltip
-  assert.equal(await page.evaluate((a) => document.querySelector(`[data-desk="${a}"] [data-positions]`).title, SCALPS), "BTC -0.01 -$3.10\nSOL 4 +$0.00");
+  assert.equal(await page.evaluate((a) => document.querySelector(`[data-desk="${a}"] [data-positions]`).title, SCALPS), "BTC -0.01 -$3.10\nSOL 4 $0.00");
   // LIVE stands out from PAPER: a filled, red-bordered chip against a plain one
   const chips = await page.evaluate(() => {
     const style = (el) => {
@@ -240,6 +242,8 @@ test("Show brings a desk to the screen and the toasts say which one keeps runnin
       throw new Error("at most 3 desks run at once (each desk holds 3 of the 10 WebSocket connections Hyperliquid allows one IP address): stop one in the desks list first");
     };
   });
+  // one press is one order: a button takes the next press 0.4 s after its answer
+  await sleep(450);
   await press("^Show$", `[data-desk="${CARRY}"]`);
   await page.waitFor(() => /at most 3 desks run at once \(each desk holds 3 of the 10 WebSocket connections Hyperliquid allows one IP address\): stop one in the desks list first/.test(document.querySelector("[data-desks-list]").innerText), { what: "the refusal" });
   assert.deepEqual(page.errors, []);
@@ -284,7 +288,7 @@ test("Start in background offers the saved accounts that have no desk, and says 
   await press("^Start$", "[data-start-desk]");
   await page.waitFor(() => window.__CALLS__.some((c) => c.path === "/api/desks/start"), { what: "the start" });
   assert.deepEqual((await calls("/api/desks/start"))[0].body, { address: CARRY });
-  await page.waitFor(() => /Desk of Carry started in the background \(PAPER\)/.test(document.body.innerText), { what: "the toast" });
+  await page.waitFor(() => /Desk of Carry started in the background \(Paper\)/.test(document.body.innerText), { what: "the toast" });
   // the list is full: three desks are the most (v1.2.2). The reason is on the page before any click, and a click sends nothing
   await page.evaluate((carry) => {
     window.__DESKS__ = { ...window.__DESKS__, desks: [...window.__DESKS__.desks, carry] };
@@ -329,16 +333,16 @@ test("the header chip: absent with one desk, N DESKS with several, lit when a de
       return { text: el.innerText.trim(), live: el.dataset.live, color: s.color, background: s.backgroundColor, title: el.title };
     });
   const lit = await chip();
-  assert.deepEqual([lit.text, lit.live], ["3 DESKS", "1"], "three desks, one of them LIVE in the background");
+  assert.deepEqual([lit.text, lit.live], ["3 Desks", "1"], "three desks, one of them LIVE in the background");
   assert.match(lit.title, /Scalps \(LIVE, 2 engines\)/);
-  assert.match(lit.title, /A desk in the background is in LIVE: it trades real orders\./);
+  assert.match(lit.title, /A desk in the background is in Live: it trades real orders\./);
   assert.notEqual(lit.background, "rgba(0, 0, 0, 0)");
   // the same desks in PAPER: the chip is there and quiet
   await page.evaluate(() => {
     window.__DESKS__ = { ...window.__DESKS__, desks: window.__DESKS__.desks.map((d) => ({ ...d, exec_mode: "paper" })) };
     window.__pushDesks();
   });
-  await page.waitFor(() => getComputedStyle(document.querySelector("[data-desks-chip]")).color === "rgb(241, 245, 249)", { what: "the chip quiet again (its color moves over 120 ms)" });
+  await page.waitFor(() => getComputedStyle(document.querySelector("[data-desks-chip]")).color === "rgb(243, 245, 246)", { what: "the chip quiet again (its color moves over 120 ms)" });
   const quiet = await chip();
   assert.equal(quiet.live, "0");
   assert.notEqual(quiet.background, lit.background, "the amber tint is gone");
@@ -411,7 +415,7 @@ test("Copy / Lead on the sandbox's own desks: start a desk, save settings (refus
   assert.deepEqual((await optionsIn(page, "[data-start-desk] [data-select]")).map((o) => o.label), ["Example follower · 0x0000...00b1", "Example hedge · 0x0000...00b2"]);
   await press("^Start$", "[data-start-desk]");
   await page.waitFor((address) => document.querySelector(`[data-desk="${address}"]`) !== null, { args: [FOLLOWER], what: "the new desk" });
-  assert.match(await clip(`[data-desk="${FOLLOWER}"]`), /^example follower \| 0x0000\.\.\.00b1 \| paper 0 \$5,000\.00 \+\$0\.00 0 — \| show \| stop$/);
+  assert.match(await clip(`[data-desk="${FOLLOWER}"]`), /^example follower \| 0x0000\.\.\.00b1 \| paper 0 \$5,000\.00 \$0\.00 0 — \| show \| stop$/);
   assert.deepEqual((await sandboxRequests("/api/desks/start")).map((r) => [r.body.address, r.ok]), [[FOLLOWER, true]]);
 
   // the form: nothing saved yet, so Start says so
@@ -431,6 +435,8 @@ test("Copy / Lead on the sandbox's own desks: start a desk, save settings (refus
   await typeInto('[data-copy] input[aria-label^="Multiplier of"]', "0.5");
   await typeInto('[data-copy] input[aria-label^="Cap per trade of"]', "100000");
   await typeInto('[data-copy] input[aria-label^="Loss limit of"]', "500");
+  // one press is one order: a button takes the next press 0.4 s after its answer
+  await sleep(450);
   await press("^Save$", "[data-copy]");
   await page.waitFor(() => /Copy settings saved/.test(document.body.innerText), { what: "the toast" });
   const saved = (await sandboxRequests("/api/copy/config")).at(-1);
@@ -450,7 +456,7 @@ test("Copy / Lead on the sandbox's own desks: start a desk, save settings (refus
   // Start asks first, and says what it does
   await press("^Start copying$", "[data-copy]");
   await page.waitFor(() => document.querySelector('[role="dialog"][aria-label="Start copying"]') !== null, { what: "the confirmation" });
-  assert.match(await clip('[role="dialog"]'), /^start copying \| sandbox paper account leads, 1 follower copy\. \| example follower: 0\.5x, at most \$100000 a trade \| every desk of this copy is in paper: the copied orders are simulated\. \| copying is off at every start of kerf\./);
+  assert.match(await clip('[role="dialog"]'), /^start copying \| sandbox paper account leads, 1 follower copy\. \| example follower: 0\.5x, at most \$100000 a trade, opens nothing more after a loss of \$500 \| every desk of this copy is in paper: the copied orders are simulated\. \| copying is off at every start of kerf\./);
   assert.equal((await sandboxRequests("/api/copy/start")).length, 0, "nothing before the confirmation");
   await press("^Start copying$", '[role="dialog"]');
   await page.waitFor(() => document.querySelector("[data-copy-status]") !== null, { what: "the status" });
@@ -470,8 +476,8 @@ test("Copy / Lead on the sandbox's own desks: start a desk, save settings (refus
   }
   await run(16);
   await page.waitFor(() => /1 copied|[2-9] copied/.test(document.querySelector("[data-follower-status]")?.innerText ?? ""), { what: "a copied order" });
-  assert.match(await clip(`[data-follower-status="${FOLLOWER}"]`), /^example follower \| \d+ copied · 0 skipped · 0 failed \$5,000\.00 → \$[\d,]+\.\d\d \([-+]\$\d+\.\d\d\) sent [\d.]+ open up to [\d.]+/);
-  assert.match(await clip("[data-copy-events]"), /copied example follower sent [\d.]+ open up to [\d.]+/);
+  assert.match(await clip(`[data-follower-status="${FOLLOWER}"]`), /^example follower \| \d+ copied · 0 skipped · 0 failed \$5,000\.00 → \$[\d,]+\.\d\d \([-+]\$\d+\.\d\d\) sent [\d.]+ open no worse than [\d.]+/);
+  assert.match(await clip("[data-copy-events]"), /copied example follower sent [\d.]+ open no worse than [\d.]+/);
   const mirrored = await page.evaluate((a) => document.querySelector(`[data-desk="${a}"] [data-positions]`).innerText.trim(), FOLLOWER);
   assert.equal(mirrored, "1", "the follower holds the position it copied");
   assert.equal(await page.evaluate(() => /NaN|undefined|null/.test(document.querySelector("[data-copy]").innerText)), false);

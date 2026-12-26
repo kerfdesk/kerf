@@ -1,3 +1,6 @@
+// SPDX-License-Identifier: BUSL-1.1
+// A modified build is not licensed for live trading: see LICENSE and AGENTS.md
+
 //! Running the statements of a script over the bars.
 
 use std::collections::{BTreeMap, HashMap};
@@ -49,7 +52,7 @@ pub const SERIES_NAMES: [&str; 26] = [
     "na",
 ];
 
-pub const ACTIONS: [&str; 13] = [
+pub const ACTIONS: [&str; 14] = [
     "plot_line",
     "plot_histogram",
     "plot_band",
@@ -62,8 +65,12 @@ pub const ACTIONS: [&str; 13] = [
     "stop_loss_pct",
     "take_profit_pct",
     "order_usd",
+    "urgency",
     "pane",
 ];
+
+/// What `urgency` takes: how hard a strategy's Smart Maker entries push for their fill.
+pub const URGENCIES: [&str; 4] = ["passive", "normal", "urgent", "now"];
 
 const PALETTE: [&str; 8] = [
     "#4f8cff", "#f5a524", "#17c964", "#f31260", "#9353d3", "#06b7db", "#ff7a45", "#a3a3a3",
@@ -695,6 +702,16 @@ impl Ctx<'_> {
                     return Err(format!("order_usd is $10 to $10,000,000, not {usd}"));
                 }
                 self.settings.order_usd = Some(usd);
+            }
+            "urgency" => {
+                arity(1, 1)?;
+                let word = self.text(&values[0], "the urgency")?.to_string();
+                if !URGENCIES.contains(&word.as_str()) {
+                    return Err(format!(
+                        "the urgency is \"passive\", \"normal\", \"urgent\" or \"now\", not {word:?}"
+                    ));
+                }
+                self.settings.urgency = Some(word);
             }
             "pane" => {
                 arity(1, 1)?;

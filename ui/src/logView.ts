@@ -1,3 +1,6 @@
+// SPDX-License-Identifier: BUSL-1.1
+// A modified build is not licensed for live trading: see LICENSE and AGENTS.md
+
 // The execution log's view: which of its lines show. A fresh folder opens the log on ORDERS AND FILLS: what was sent to the exchange, what became of it and what
 // went wrong, which is what a person looks the log up for. Engine chatter (market list reads, the dead-man's switch, funding payments), the guards' notes, the
 // automation API's housekeeping and the proposals' waiting lines are in the log all the same, one choice away: "Everything", and the log says how many lines
@@ -9,11 +12,11 @@
 //
 // The log has no level of its own (a line is ok or it is not): "critical" here means the lines above, and the Alerts tab and the toasts, where the desk's
 // CRITICAL alerts are, are not touched by this at all. The choice is the settings section `logview` ({"v": 1, "view": "orders" | "all"}), heard by every window of
-// the desk. A fresh folder starts on "orders"; a folder that was used before starts on "all", what its person has always seen, until they choose
-// (src/freshFolder.ts). Pure rules, tested on their own (tests/v123-log-view.test.mjs). Erasable TypeScript only.
+// the desk. A fresh folder starts on "orders", and so does the demo page; a folder that was used before starts on "all", what its person has always seen,
+// until they choose (src/freshFolder.ts). Pure rules, tested on their own (tests/v123-log-view.test.mjs). Erasable TypeScript only.
 
 import { useSyncExternalStore } from "react";
-import { folderWasUsed, writeDefaultOnce, type FirstRead } from "./freshFolder.ts";
+import { folderWasUsed, isDemoPage, writeDefaultOnce, type FirstRead } from "./freshFolder.ts";
 import { prefsStore, type PrefsStore, type Section } from "./prefsStore.ts";
 import type { ExecLog } from "./types";
 
@@ -78,8 +81,11 @@ export function parseLogView(section: unknown): LogView | null {
   return own.v === LOG_VIEW_VERSION && (own.view === "orders" || own.view === "all") ? own.view : null;
 }
 
-/** What the view is for a folder that has made no choice: ORDERS in a fresh one, ALL in one that was used before. */
-export const defaultLogView = (first: FirstRead): LogView => (folderWasUsed(first) ? "all" : "orders");
+/**
+ * What the view is for a folder that has made no choice: ORDERS in a fresh one, ALL in one that was used before. The demo page opens on ORDERS too
+ * (v1.3.1): its market pays funding every minute, and in ten minutes the fills of a newcomer were pushed out of sight by lines of "funding −$0.0002".
+ */
+export const defaultLogView = (first: FirstRead, demo: boolean = isDemoPage()): LogView => (demo ? "orders" : folderWasUsed(first, false) ? "all" : "orders");
 
 /** The view as it is now. ORDERS until the settings have been read (a chosen value, or the default of that first read, is what counts after). */
 export function logViewNow(store: PrefsStore = prefsStore): LogView {

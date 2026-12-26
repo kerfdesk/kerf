@@ -16,7 +16,7 @@ import { mkdirSync, writeFileSync } from "node:fs";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
 import { luminance, mix, over, parseHex, ratio, toHex } from "../src/theme/colorMath.ts";
-import { auditLook } from "../src/theme/contrast.ts";
+import { auditLook, ctlOf, framesOf } from "../src/theme/contrast.ts";
 import { chartToken, CHART_TOKENS } from "../src/theme/tokenKeys.ts";
 
 const UI = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "..");
@@ -265,6 +265,91 @@ export const PALETTES = [
       pink: "#ff79c6",
     },
   },
+  {
+    // KERF's own light palette: the same meanings as its dark look (lime the primary, green buy, red sell, amber the warning), on paper. A
+    // light palette turns every rule around: a hover or a tint goes toward black, and a colour that is short of its contrast is darkened.
+    id: "kerf-light",
+    name: "KERF Light",
+    author: "KERF",
+    blurb: "KERF on a light page: dark text, the same lime, green, red and amber.",
+    source: "https://github.com/kerfdesk/kerf",
+    palette: "KERF's own colours (no upstream palette)",
+    licence: "BSL 1.1",
+    light: true,
+    roles: {
+      canvas: "#e8ebef",
+      panel: "#f9fafb",
+      seg: "#dfe3e8",
+      edge: "#b6bdc7",
+      mute: "#7a8391",
+      pale: "#2e3540",
+      fg: "#141920",
+      fgStrong: "#05070a",
+      fgDim: "#363e49",
+      fgFaint: "#545d6a",
+      bid: "#0a8a59",
+      ask: "#d03535",
+      amber: "#b05c00",
+      accent: "#0b78b8",
+      lime: "#6fb000",
+      linkLime: "#6fb000",
+      sky: "#52708f",
+      linkBlue: "#2563eb",
+      linkViolet: "#7c3aed",
+      orange: "#c2560c",
+      yellow: "#9a7400",
+      green: "#15803d",
+      teal: "#0f766e",
+      cyan: "#0e7490",
+      blue: "#1d4ed8",
+      purple: "#7e22ce",
+      pink: "#be185d",
+    },
+  },
+  {
+    id: "kerf-night",
+    name: "KERF Night",
+    author: "KERF",
+    blurb: "Near black, lime for a buy, red for a sale.",
+    source: "https://github.com/kerfdesk/kerf",
+    palette: "KERF's own colours, the look of the Bots screen (no upstream palette)",
+    licence: "BSL 1.1",
+    // the owner's values (19.12): no role is moved; its primary is its buy colour on purpose
+    fixed: true,
+    alike: ["lime~bid"],
+    exact: { canvas: "#06070a", panel: "#0a0c0f", "ink-900": "#08090c", elevated: "#0e1116", input: "#08090c", line: "#1a1d23", "line-strong": "#2a2f37" },
+    // line: the owner's #171a20 is 1.10:1 on the panel, under the 1.15:1 a card's border is held to; #1a1d23 is the nearest that passes
+    roles: {
+      canvas: "#06070a",
+      panel: "#0a0c0f",
+      seg: "#1b1f26",
+      edge: "#343a44",
+      mute: "#5d6570",
+      pale: "#c7ccd3",
+      fg: "#e8eaed",
+      fgStrong: "#ffffff",
+      fgDim: "#c7ccd3",
+      fgFaint: "#8a919c",
+      bid: "#d4f54b",
+      ask: "#ff5c5c",
+      // a sale is red, as in every other palette (owner 21.12): no `side` of its own; sky stays an accent only where it is not a side of a trade
+      amber: "#f2c14e",
+      accent: "#9db4ff",
+      lime: "#d4f54b",
+      linkLime: "#d4f54b",
+      sky: "#7cc4ff",
+      linkBlue: "#6ea8fe",
+      linkViolet: "#b39dff",
+      orange: "#ff9f5a",
+      yellow: "#e6c35c",
+      green: "#8fd16a",
+      teal: "#5fd3bc",
+      cyan: "#5bc8e6",
+      blue: "#7ca6ff",
+      purple: "#c08cff",
+      pink: "#ff7fb6",
+    },
+  },
 ];
 
 // ---- the derivation ----
@@ -277,11 +362,14 @@ const role = (colours, name) => {
 
 /** The colour of every role of a palette: `shift` moves a role toward white (positive) or toward black (negative) by a fraction (what the fit decides). */
 export function rolesOf(spec, shift = {}) {
+  // a light palette: "up", where contrast is, is black
+  const [up, down] = spec.light ? [BLACK, WHITE] : [WHITE, BLACK];
   const out = {};
+  Object.defineProperty(out, "up", { value: up, enumerable: false });
   for (const [name, value] of Object.entries(spec.roles)) {
     const base = typeof value === "string" ? rgb(value) : mix(rgb(value[0]), rgb(value[1]), value[2]);
     const by = shift[name] ?? 0;
-    out[name] = by > 0 ? mix(base, WHITE, by) : by < 0 ? mix(base, BLACK, -by) : base;
+    out[name] = by > 0 ? mix(base, up, by) : by < 0 ? mix(base, down, -by) : base;
   }
   return out;
 }
@@ -291,6 +379,8 @@ export function derive(r) {
   const m = (a, b, t) => mix(a, b, t);
   const t = {};
   const { canvas, panel, seg, edge, mute, pale, fg, fgStrong, fgDim, fgFaint, bid, ask, amber, accent, lime, sky } = r;
+  // toward the text: white on a dark palette, black on a light one
+  const WHITE = r.up ?? [255, 255, 255];
   // surfaces: the page, a card and what is on it, in even steps
   t.canvas = canvas;
   t.input = m(canvas, panel, 0.33);
@@ -298,6 +388,7 @@ export function derive(r) {
   t.panel = panel;
   t["ink-800"] = m(panel, seg, 0.22);
   t.elevated = m(panel, seg, 0.4);
+  t.bar = m(panel, seg, 0.2);
   t["ink-750"] = m(panel, seg, 0.5);
   t["ink-700"] = seg;
   // the border of a card: the step toward the strong border that makes it visible against the card
@@ -329,13 +420,23 @@ export function derive(r) {
   t["buy-hover"] = m(bid, WHITE, 0.22);
   t["buy-press"] = m(bid, canvas, 0.1);
   t["buy-ink"] = canvas;
+  // the side of a sale: the ask unless the palette gives it a colour of its own (`side`), apart from a loss
+  const side = r.side ?? ask;
   t.sell = ask;
   t["sell-hover"] = m(ask, WHITE, 0.12);
   t["sell-press"] = m(ask, canvas, 0.1);
   t["sell-ink"] = canvas;
+  if (r.side) {
+    t["side-sell"] = side;
+    t["side-sell-fill"] = side;
+    t["side-sell-soft"] = m(side, fgStrong, 0.2);
+    t["side-sell-hover"] = m(side, WHITE, 0.12);
+    t["side-sell-press"] = m(side, canvas, 0.1);
+    t["side-sell-ink"] = canvas;
+  }
   t.lime = lime;
   // the fills of the order book imbalance bar carry light figures at 60% and 80%: the colour of each side is darkened until they read
-  for (const [token, base] of [["obi-bid", bid], ["obi-ask", ask]]) {
+  for (const [token, base] of [["obi-bid", bid], ["obi-ask", side]]) {
     for (let k = 0; k <= 0.85; k += 0.05) {
       t[token] = m(base, canvas, k);
       if (ratio(fg, over(t[token], 0.6, seg)) >= 4.6 && ratio(fgStrong, over(t[token], 0.8, seg)) >= 4.6) break;
@@ -361,9 +462,9 @@ export function derive(r) {
   t.hazard = m(amber, r.orange, 0.5);
   // chart
   t["candle-up"] = bid;
-  t["candle-down"] = ask;
+  t["candle-down"] = side;
   t["wick-up"] = bid;
-  t["wick-down"] = ask;
+  t["wick-down"] = side;
   t["chart-grid"] = m(panel, seg, 0.5);
   t["chart-sep"] = m(panel, seg, 0.85);
   t["chart-credit"] = m(edge, t["ink-550"], 0.5);
@@ -376,9 +477,9 @@ export function derive(r) {
   t["gain-soft"] = m(bid, WHITE, 0.35);
   t["loss-soft"] = m(ask, WHITE, 0.35);
   t["flow-buy-ink"] = m(bid, WHITE, 0.72);
-  t["flow-sell-ink"] = m(ask, WHITE, 0.62);
+  t["flow-sell-ink"] = m(side, WHITE, 0.62);
   t["imb-buy-ink"] = m(bid, WHITE, 0.6);
-  t["imb-sell-ink"] = m(ask, WHITE, 0.68);
+  t["imb-sell-ink"] = m(side, WHITE, 0.68);
   t["delta-pos"] = m(bid, WHITE, 0.38);
   t["delta-neg"] = m(ask, WHITE, 0.42);
   t["series-blue"] = r.blue;
@@ -412,7 +513,18 @@ const MEANING = ["bid", "ask", "amber"];
 const MAX_SHIFT = 0.6;
 const SHORT_WEIGHT = Number(process.env.SHORT_WEIGHT ?? 0.4);
 
-const audit = (spec, shift) => auditLook(derive(rolesOf(spec, shift)), "palette");
+/** The tokens of a palette: derived from its roles, then the values it gives exactly (`exact`: KERF Night's surfaces, as the owner set them). */
+const tokensOf = (spec, shift) => {
+  const tokens = derive(rolesOf(spec, shift));
+  for (const [token, value] of Object.entries(spec.exact ?? {})) tokens[token] = rgb(value);
+  // the frame of a panel: seen against the page in every look
+  tokens.ctl = ctlOf(tokens);
+  const frames = framesOf(tokens);
+  tokens.frame = frames.frame;
+  tokens["frame-focus"] = frames.focus;
+  return tokens;
+};
+const audit = (spec, shift) => auditLook(tokensOf(spec, shift), "palette", spec.alike);
 
 /** Moves the greys and the quiet colours (not bid, ask, amber) toward white, a step at a time, until their pairs pass. */
 function fitQuiet(spec, shift) {
@@ -478,13 +590,16 @@ function fitMeaning(spec, shift) {
  */
 export function build(spec) {
   const shift = {};
-  for (let round = 0; round < 2; round += 1) {
+  // a palette with `fixed` keeps its roles as given (KERF Night: the owner's values); the audit still has to pass
+  if (!spec.fixed) {
+    for (let round = 0; round < 2; round += 1) {
+      fitQuiet(spec, shift);
+      fitMeaning(spec, shift);
+    }
     fitQuiet(spec, shift);
-    fitMeaning(spec, shift);
   }
-  fitQuiet(spec, shift);
-  const tokens = derive(rolesOf(spec, shift));
-  return { tokens, shift, left: auditLook(tokens, "palette") };
+  const tokens = tokensOf(spec, shift);
+  return { tokens, shift, left: auditLook(tokens, "palette", spec.alike) };
 }
 
 // ---- the files ----
@@ -513,7 +628,7 @@ export function tomlOf(spec, theme) {
     "# Every key is optional: a key that is missing keeps the default look.",
     '# Colours are "#rgb", "#rrggbb" or "#rrggbbaa".',
     `# Palette: ${spec.name} by ${spec.author}, ${spec.licence} licence. Colours from ${spec.palette}.`,
-    `# See THIRD_PARTY_NOTICES.md for the licence text.`,
+    spec.licence === "MIT" ? `# See THIRD_PARTY_NOTICES.md for the licence text.` : `# See LICENSE for the licence text.`,
     "",
     `name = ${q(theme.name)}`,
     `author = ${q(theme.author)}`,
@@ -531,8 +646,8 @@ export function tomlOf(spec, theme) {
 
 function tsOf(results) {
   const out = [];
-  out.push("// The six starter palettes: data, written by scripts/derive-palettes.mjs from each palette's own published colours (the roles and the upstream");
-  out.push("// source of each are in that script). Setup > Appearance writes one of them to kerf-theme.toml; examples/themes/*.toml hold the same six and a");
+  out.push("// The starter palettes (seven dark, one light): data, written by scripts/derive-palettes.mjs from each palette's own published colours (the roles and the upstream");
+  out.push("// source of each are in that script). Setup > Appearance writes one of them to kerf-theme.toml; examples/themes/*.toml hold the same seven and a");
   out.push("// test keeps the two equal. A palette is a complete theme: every token of tokens.css that has a value of its own is set, the chart's too.");
   out.push("// The only place besides tokens.css and defaults.ts where the linter lets a colour literal stand (src/theme/).");
   out.push("");
@@ -548,6 +663,8 @@ function tsOf(results) {
   out.push("  /** where the colours come from, and the licence they are under (THIRD_PARTY_NOTICES.md has the notice) */");
   out.push("  source: string;");
   out.push("  licence: string;");
+  out.push("  /** pairs of meaning the palette makes one colour on purpose (\"lime~bid\"): the audit does not hold them apart */");
+  out.push("  alike?: readonly string[];");
   out.push("  theme: ThemeFile;");
   out.push("}");
   out.push("");
@@ -561,6 +678,7 @@ function tsOf(results) {
     out.push(`    blurb: ${JSON.stringify(spec.blurb)},`);
     out.push(`    source: ${JSON.stringify(spec.source)},`);
     out.push(`    licence: ${JSON.stringify(spec.licence)},`);
+    if (spec.alike) out.push(`    alike: ${JSON.stringify(spec.alike)},`);
     if (moved.length) out.push(`    // moved to meet its contrast (+ toward white, - toward black): ${moved.map(([k, v]) => `${k} ${v > 0 ? "+" : ""}${Math.round(v * 100)}%`).join(", ")}`);
     out.push("    theme: {");
     out.push(`      name: ${JSON.stringify(theme.name)},`);

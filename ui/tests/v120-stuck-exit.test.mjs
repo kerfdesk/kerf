@@ -2,8 +2,8 @@
 //
 // An exit a network stall cut short (a Chase Exit, a Chase + IOC, a reduce-only close) while the position is still open: a critical
 // banner stands at the top of the positions tab, in the panel's own flow (it pushes the table down and covers no button), with the
-// core's sentence for each exit and two ways out: "Escalate to IOC" (POST /api/positions/close with the very body the row's own 100%
-// button sends) and "Flatten" (POST /api/flatten-all {}). An exit the desk finishes by itself says so. The buttons disable while their
+// core's sentence for each exit and two ways out: "Close HYPE" (POST /api/positions/close with the very body the row's own 100%
+// button sends) and the header's own "Flatten all" with its second click (POST /api/flatten-all {}). An exit the desk finishes by itself says so. The buttons disable while their
 // request is in flight, and a refusal shows in the banner. Pure first, then headless Chrome on the sandbox (its simulated core has the
 // test hook `setStuckExit`), at 1280x720 and 1920x1080.
 //
@@ -14,6 +14,7 @@ import path from "node:path";
 import { after, before, test } from "node:test";
 import { closeBody } from "../src/closing.ts";
 import { skip, sleep, startDesk } from "./desk-page.mjs";
+import { plainWords } from "../src/plainWords.ts";
 
 // ---- pure ----
 
@@ -119,11 +120,11 @@ for (const size of SIZES) {
     assert.equal(shown.role, "alert");
     assert.equal(shown.inPanel, true, "inside the bottom panel");
     assert.ok(shown.lines.length === 1 && shown.lines[0].coin === "HYPE");
-    // the core's own sentence, once: a desk that finishes the exit by itself says so (the simulated core's sentence says it in its own words)
-    assert.ok(shown.lines[0].text.startsWith(core[0].text.replace(/[.\s]+$/, "")), `the core's text: "${shown.lines[0].text}"`);
+    // the core's own sentence in a person's words (src/plainWords.ts), once: a desk that finishes the exit by itself says so (the simulated core's sentence says it in its own words)
+    assert.ok(shown.lines[0].text.startsWith(plainWords(core[0].text).replace(/[.\s]+$/, "")), `the core's text: "${shown.lines[0].text}"`);
     assert.equal((shown.lines[0].text.match(/feed is back/g) ?? []).length, 1, "the note is not said twice");
     assert.match(shown.lines[0].text, /finish(es)? it\b.*feed is back/i);
-    assert.deepEqual(shown.buttons.map((b) => b.text), ["Escalate to IOC", "Flatten"]);
+    assert.deepEqual(shown.buttons.map((b) => b.text), ["Close HYPE", "Flatten all"]);
     assert.ok(shown.buttons.every((b) => !b.disabled));
     // in the flow: not fixed or absolute, and the table starts below it
     assert.ok(!["fixed", "absolute", "sticky"].includes(shown.position), `the banner is in the flow: ${shown.position}`);
@@ -169,7 +170,7 @@ for (const size of SIZES) {
       assert.ok(shown, `the banner on the tab ${tab}`);
       assert.equal(await desk.count("[data-stuck-exit-banner]"), 1, `one banner on the tab ${tab}`);
       assert.equal(shown.inPanel, true);
-      assert.deepEqual(shown.buttons.map((b) => b.text), ["Escalate to IOC", "Flatten"]);
+      assert.deepEqual(shown.buttons.map((b) => b.text), ["Close HYPE", "Flatten all"]);
       assert.ok(!["fixed", "absolute", "sticky"].includes(shown.position), `in the flow on the tab ${tab}: ${shown.position}`);
       assert.equal(shown.overflowX, false);
       // it is on screen, inside the panel's box, and the tab's body starts under it
@@ -184,7 +185,7 @@ for (const size of SIZES) {
     await shot(`stuck-${at}-over-the-log`);
     // Escalate from the execution log: the row's own 100% body
     const sent = (await requestsTo("/api/positions/close")).length;
-    await desk.page.click(() => [...document.querySelectorAll("[data-stuck-exit-banner] button")].find((b) => /Escalate to IOC/.test(b.textContent)));
+    await desk.page.click(() => [...document.querySelectorAll("[data-stuck-exit-banner] button")].find((b) => /^Close HYPE$/.test(b.textContent)));
     await desk.page.waitFor((n) => window.__KERF_SANDBOX__.requests.filter((r) => r.path === "/api/positions/close").length > n, { what: "the escalation sent from the log tab", args: [sent] });
     assert.deepEqual((await requestsTo("/api/positions/close")).at(-1).body, closeBody("HYPE", 1));
     await desk.run(20);
@@ -216,14 +217,14 @@ for (const size of SIZES) {
     await desk.page.waitFor(() => document.querySelectorAll("[data-stuck-exit]").length === 2, { what: "two lines" });
     let shown = await banner();
     assert.equal(shown.count, "2");
-    assert.deepEqual(shown.buttons.map((b) => b.text), ["Escalate to IOC", "Escalate to IOC", "Flatten"]);
+    assert.deepEqual(shown.buttons.map((b) => b.text), ["Close HYPE", "Close ETH", "Flatten all"]);
     await desk.dismissToasts();
     assert.deepEqual(await covered(), [], "no control is covered");
     await shot(`stuck-${at}-two`);
 
     // Escalate on the ETH line: the row's own 100% body, for ETH
     await desk.clearRequests();
-    await desk.page.click(() => [...document.querySelectorAll('[data-stuck-exit="ETH"] button')].find((b) => /Escalate to IOC/.test(b.textContent)));
+    await desk.page.click(() => [...document.querySelectorAll('[data-stuck-exit="ETH"] button')].find((b) => /^Close ETH$/.test(b.textContent)));
     await desk.page.waitFor(() => window.__KERF_SANDBOX__.requests.some((r) => r.path === "/api/positions/close" && r.ok), { what: "the escalation sent" });
     assert.deepEqual((await requestsTo("/api/positions/close")).at(-1).body, closeBody("ETH", 1), "the same body as the row's own 100% button");
     await desk.run(20);
@@ -231,12 +232,16 @@ for (const size of SIZES) {
     await desk.page.waitFor(() => document.querySelectorAll("[data-stuck-exit]").length === 1, { what: "ETH's line gone" });
     shown = await banner();
     assert.equal(shown.lines[0].coin, "HYPE");
-    assert.deepEqual(shown.buttons.map((b) => b.text), ["Escalate to IOC", "Flatten"]);
+    assert.deepEqual(shown.buttons.map((b) => b.text), ["Close HYPE", "Flatten all"]);
 
     // Flatten: FLATTEN ALL, the empty body
     await desk.dismissToasts();
     await desk.clearRequests();
-    await desk.page.click(() => [...document.querySelectorAll("[data-stuck-exit-banner] button")].find((b) => /^Flatten$/.test(b.textContent.trim())));
+    // (the screen audit of 1.3.0, U-10) it closes every market, not the one the sentence names: it says ALL and asks, as the header's button does
+    await desk.page.click(() => [...document.querySelectorAll("[data-stuck-exit-banner] button")].find((b) => /^Flatten all$/.test(b.textContent.trim())));
+    await desk.run(2);
+    assert.deepEqual(await requestsTo("/api/flatten-all"), [], "the first click sends nothing");
+    await desk.page.click(() => [...document.querySelectorAll("[data-stuck-exit-banner] button")].find((b) => /^Confirm flatten\?$/.test(b.textContent.trim())));
     await desk.page.waitFor(() => window.__KERF_SANDBOX__.requests.some((r) => r.path === "/api/flatten-all" && r.ok), { what: "flatten sent" });
     assert.deepEqual((await requestsTo("/api/flatten-all")).at(-1).body, {});
     await desk.run(30);
@@ -265,12 +270,12 @@ for (const size of SIZES) {
         return was(route, init);
       };
     });
-    await desk.page.click(() => [...document.querySelectorAll("[data-stuck-exit-banner] button")].find((b) => /Escalate to IOC/.test(b.textContent)));
+    await desk.page.click(() => [...document.querySelectorAll("[data-stuck-exit-banner] button")].find((b) => /^Close HYPE$/.test(b.textContent)));
     const during = await banner();
-    const escalate = during.buttons.find((b) => /Escalate/.test(b.text));
+    const escalate = during.buttons.find((b) => /^Close HYPE/.test(b.text));
     assert.deepEqual({ held: escalate.held, disabled: escalate.disabled, focused: escalate.focused }, { held: true, disabled: false, focused: true }, "held while the request is on its way, and the keyboard stays on it");
     // a real second click, a real Enter and a real Space on it send nothing: the page started one request
-    await desk.page.click(() => [...document.querySelectorAll("[data-stuck-exit-banner] button")].find((b) => /Escalate to IOC/.test(b.textContent)));
+    await desk.page.click(() => [...document.querySelectorAll("[data-stuck-exit-banner] button")].find((b) => /^Close HYPE$/.test(b.textContent)));
     await desk.key("Enter");
     await desk.page.cdp("Input.dispatchKeyEvent", { type: "keyDown", key: " ", code: "Space", windowsVirtualKeyCode: 32, text: " " });
     await desk.page.cdp("Input.dispatchKeyEvent", { type: "keyUp", key: " ", code: "Space", windowsVirtualKeyCode: 32 });
@@ -278,7 +283,7 @@ for (const size of SIZES) {
     await desk.page.waitFor(() => document.querySelector("[data-stuck-exit-banner] [data-error-line]") !== null, { what: "the refusal in the banner", timeout: 10_000 });
     const refused = await banner();
     assert.match(refused.error, /no position on this market/i);
-    assert.equal(refused.buttons.find((b) => /Escalate/.test(b.text)).idle, true, "itself again after the answer");
+    assert.equal(refused.buttons.find((b) => /^Close HYPE/.test(b.text)).idle, true, "itself again after the answer");
     assert.equal(await sim(() => window.__slow.calls), 1, "and nothing was sent while it waited");
     assert.equal(refused.inPanel, true);
     await shot(`stuck-${at}-refused`);
@@ -299,9 +304,11 @@ for (const size of SIZES) {
         return new Promise((resolve) => setTimeout(() => resolve(was(route, init)), 700));
       };
     });
-    const flatten = () => [...document.querySelectorAll("[data-stuck-exit-banner] button")].find((b) => /^Flatten$/.test(b.textContent.trim()));
+    const flatten = () => [...document.querySelectorAll("[data-stuck-exit-banner] button")].find((b) => /^(Flatten all|Confirm flatten\?|Flattening…)$/.test(b.textContent.trim()));
     await desk.page.click(flatten);
-    const flattening = (await banner()).buttons.find((b) => /^Flatten$/.test(b.text));
+    await desk.page.click(flatten);
+    await desk.page.waitFor(() => /Flattening…/.test(document.querySelector("[data-stuck-exit-banner]")?.textContent ?? ""), { what: "the button on its way" });
+    const flattening = (await banner()).buttons.find((b) => /^Flattening…$/.test(b.text));
     assert.deepEqual({ held: flattening.held, disabled: flattening.disabled, focused: flattening.focused }, { held: true, disabled: false, focused: true }, "Flatten is held while its request is on its way, and keeps the keyboard");
     await desk.page.click(flatten);
     await desk.key("Enter");

@@ -1,3 +1,6 @@
+// SPDX-License-Identifier: BUSL-1.1
+// A modified build is not licensed for live trading: see LICENSE and AGENTS.md
+
 // The consent dialog of "Enable Read-Only Market Feeds": one short honest statement, Enable and Cancel. Opened from
 // FEEDS & MCP and from the Ghost button of the chart. It is self-contained: Enable asks the core itself
 // (`setReferenceFeeds(true, true)`, the consent is this click), says how it went - on at once, or saved for the next

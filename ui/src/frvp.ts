@@ -1,3 +1,6 @@
+// SPDX-License-Identifier: BUSL-1.1
+// A modified build is not licensed for live trading: see LICENSE and AGENTS.md
+
 // The fixed range volume profile (FRVP): the recorded volume at price over a time range the user
 // dragged on the chart. The numbers are the desk's own recording of trades (`/api/record/flow`, the
 // `profile` of the answer: the whole range by price level) and nothing else; where the recording

@@ -161,13 +161,13 @@ test("the header chip: only while more than one desk runs, and it stands out whe
   assert.equal(desksChip(null), null);
   assert.equal(desksChip(parseDesks(message({ desks: [summary(LEADER, { shown: true })] }))), null);
   const two = desksChip(parseDesks(message()));
-  assert.equal(two.label, "2 DESKS");
+  assert.equal(two.label, "2 desks");
   assert.equal(two.live, false);
   assert.match(two.title, /^2 desks run in this process: Main Desk \(on screen, PAPER\); Scalps \(PAPER\)\. Click to open the list\.$/);
   const live = parseDesks(message({ desks: [summary(LEADER, { shown: true }), summary(ONE, { name: "Scalps", exec_mode: "live", active: 2 })] }));
   assert.equal(backgroundLive(live), true);
   assert.equal(desksChip(live).live, true);
-  assert.match(desksChip(live).title, /Scalps \(LIVE, 2 engines\).*A desk in the background is in LIVE: it trades real orders\./);
+  assert.match(desksChip(live).title, /Scalps \(LIVE, 2 engines\).*A desk in the background is in Live: it trades real orders\./);
   // LIVE on the screen is the header's own switch: it does not light the chip
   const onScreen = parseDesks(message({ desks: [summary(LEADER, { shown: true, exec_mode: "live" }), summary(ONE)] }));
   assert.equal(backgroundLive(onScreen), false);
@@ -324,14 +324,14 @@ test("a follower's line: the counts, the equity from the start to now, the way i
   assert.equal(equityMove(null, 50), "— → $50.00");
   assert.equal(equityMove(50, null), "$50.00 → —");
   assert.equal(equityMove(null, null), "—");
-  assert.equal(outText({ stopped: "equity fell $12.00 since copying started (limit $10.00)" }), "OUT: equity fell $12.00 since copying started (limit $10.00)");
+  assert.equal(outText({ stopped: "equity fell $12.00 since copying started (limit $10.00)" }), "Out: equity fell $12.00 since copying started (limit $10.00)");
   assert.equal(outText({ stopped: null }), null);
 });
 
 test("the events: an order the core sent as a list reads as a sentence, anything else as it is", () => {
   const sent = (text) => copyEventText({ kind: "copied", text });
-  assert.equal(sent('sent [{"limit_px":"1601.2","reduce_only":true,"size":"0.5"}]'), "sent 0.5 reduce-only up to 1601.2");
-  assert.equal(sent('sent [{"limit_px":"1601.2","reduce_only":true,"size":"0.5"},{"limit_px":"1601.2","reduce_only":false,"size":"1"}]'), "sent 0.5 reduce-only up to 1601.2 + 1 open up to 1601.2");
+  assert.equal(sent('sent [{"limit_px":"1601.2","reduce_only":true,"size":"0.5"}]'), "sent 0.5 reduce-only no worse than 1601.2");
+  assert.equal(sent('sent [{"limit_px":"1601.2","reduce_only":true,"size":"0.5"},{"limit_px":"1601.2","reduce_only":false,"size":"1"}]'), "sent 0.5 reduce-only no worse than 1601.2 + 1 open no worse than 1601.2");
   assert.equal(sent('nothing sent: ["an open of 0.001 ($1.20) is under the $10 minimum"]'), "nothing sent: an open of 0.001 ($1.20) is under the $10 minimum");
   assert.equal(sent('nothing sent: ["clipped by the largest order of $50.00: 0.03 instead of 0.1","an open of 0.001 ($1.20) is under the $10 minimum"]'), "nothing sent: clipped by the largest order of $50.00: 0.03 instead of 0.1; an open of 0.001 ($1.20) is under the $10 minimum");
   assert.equal(sent("sent []"), "sent []", "nothing to say about an empty list");
@@ -345,12 +345,12 @@ test("starting a copy says which desks trade real orders", () => {
   const config = { leader: LEADER, followers: [{ address: ONE, sizing: { mode: "equity" }, enabled: true }, { address: TWO, sizing: { mode: "equity" }, enabled: false }] };
   assert.deepEqual(copyModes(config, feed), { live: ["Main Desk"], paper: ["Scalps"] }, "a follower that is switched off trades nothing");
   const lines = copyStartWarning(copyModes(config, feed));
-  assert.match(lines[0], /^These desks are in LIVE and trade real orders on Hyperliquid: Main Desk\.$/);
+  assert.match(lines[0], /^These desks are in Live and trade real orders on Hyperliquid: Main Desk\.$/);
   assert.match(lines[1], /real money, until you press Stop\.$/);
-  assert.ok(lines.includes("In PAPER, simulated: Scalps."));
+  assert.ok(lines.includes("In Paper, simulated: Scalps."));
   assert.equal(lines.at(-1), "Copying is off at every start of KERF.");
   const paper = copyStartWarning({ live: [], paper: ["A", "B"] });
-  assert.deepEqual(paper, ["Every desk of this copy is in PAPER: the copied orders are simulated.", "Copying is off at every start of KERF."]);
+  assert.deepEqual(paper, ["Every desk of this copy is in Paper: the copied orders are simulated.", "Copying is off at every start of KERF."]);
   assert.deepEqual(copyModes(config, null), { live: [], paper: [] });
 });
 
@@ -371,9 +371,9 @@ test("a group direction desync is read as the core sends it, and said with who i
     { follower: FOLLOWER, coin: "@107", leader_szi: "3", follower_szi: "-0.25", since_ms: 5 },
   ]);
   for (const odd of [undefined, null, 0, "x", {}, []]) assert.deepEqual(parseDesync(odd), [], JSON.stringify(odd));
-  assert.equal(desyncText(rows[0], "HYPE"), "GROUP DIRECTION DESYNC: 0x0000...00b1 is LONG 1.5 HYPE while the leader is SHORT 2.5");
-  assert.equal(desyncText(rows[1], "HYPE/USDC"), "GROUP DIRECTION DESYNC: 0x0000...00b1 is SHORT 0.25 HYPE/USDC while the leader is LONG 3");
-  assert.equal(desyncText({ ...rows[0], leader_szi: "0.0" }, "HYPE"), "GROUP DIRECTION DESYNC: 0x0000...00b1 is still LONG 1.5 HYPE while the leader is flat");
+  assert.equal(desyncText(rows[0], "HYPE"), "Group direction desync: 0x0000...00b1 is long 1.5 HYPE while the leader is short 2.5");
+  assert.equal(desyncText(rows[1], "HYPE/USDC"), "Group direction desync: 0x0000...00b1 is short 0.25 HYPE/USDC while the leader is long 3");
+  assert.equal(desyncText({ ...rows[0], leader_szi: "0.0" }, "HYPE"), "Group direction desync: 0x0000...00b1 is still long 1.5 HYPE while the leader is flat");
   assert.equal(desyncButton("HYPE"), "Align (close follower's HYPE)");
   // the copy's status carries them; an older core sends none: an empty list
   const status = parseCopyStatus({ running: true, leader: "0xaa", followers: [], events: [], desync: [{ follower: FOLLOWER, coin: "HYPE", leader_szi: "-2.5", follower_szi: "1.5", since_ms: 9 }] });

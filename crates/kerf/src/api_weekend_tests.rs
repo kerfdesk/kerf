@@ -1,3 +1,6 @@
+// SPDX-License-Identifier: BUSL-1.1
+// A modified build is not licensed for live trading: see LICENSE and AGENTS.md
+
 //! The HIP-3 Guard's weekend schedule through the desk's own HTTP API, on an offline core that
 //! ticks on the real clock: what each request answers and refuses, what kerf.toml holds before,
 //! during and after the window, and a restart in the middle of it. Every window is laid around

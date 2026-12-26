@@ -1,15 +1,22 @@
+// SPDX-License-Identifier: BUSL-1.1
+// A modified build is not licensed for live trading: see LICENSE and AGENTS.md
+
 // Setup, Feeds & MCP: the network lock (what the desk reports about itself, and how to check it yourself), the switch of the read-only market feeds (Enable Read-Only Market
 // Feeds: a consent, then on or off in place; the command line flag stays the pro way and wins), the Aggregated Perp Pulse and
 // News-to-Trade that depend on them, the Extensions & API panel with its webhook, the local MCP server, the diagnostics, About
 // and Quit. Every feature is one row: its name, one line of plain words, its state or switch on the right, and the technical
 // text folded under Details.
 
+import { stopWord } from "../../stopWord.ts";
+import { copyOut } from "../../copyOut";
+import { openEarns } from "../HowKerfEarns";
 import { useEffect, useState } from "react";
 import { copyDiagnostics } from "../../deskActions";
 import { explainError } from "../../errors";
 import { cx } from "../../format";
 import { useLabs } from "../../labs";
 import { newsMode, NEWS_OFF_TEXT } from "../../news";
+import { openConnectBot } from "../../connectBot";
 import { KERF_CLIENT_PY } from "../../quickStart";
 import { PULSE_OFF_TEXT, pulseMode } from "../../pulse";
 import { setReferenceFeeds, useReferenceFeedsRead } from "../../referenceFeeds";
@@ -25,6 +32,7 @@ import { ExternalButton } from "../ExternalButton";
 import { McpPanel } from "../McpPanel";
 import { ReportBugButton } from "../ReportBugButton";
 import { ErrorLine } from "../ui";
+import { ReadEndpointsBlock } from "./ReadEndpointsBlock";
 import { ReferenceConsent } from "./ReferenceConsent";
 import { TopTradersBlock } from "./TopTradersBlock";
 import { Block, CopyLine, GROUPS_GAP, Group, Note, StateWord, Switch, Tag, shows, type TabProps } from "./shared";
@@ -40,6 +48,7 @@ function ZeroTrustBlock() {
   const contacted = useStore((s) => s.state?.contacted_hosts);
   const refContacted = useStore((s) => s.state?.reference_contacted);
   const feeds = useReferenceFeedsRead().view;
+  const topFacts = useTopSwitch().view;
   if (!hello) return null;
   const zt = hello.zero_trust;
   const foreign = (contacted ?? []).filter((host) => !zt.allowed_hosts.includes(host));
@@ -50,7 +59,6 @@ function ZeroTrustBlock() {
   const repo = zt.repo_url.replace(/\/+$/, "");
   const refOn = zt.reference_feeds === true || (feeds !== null && feeds.enabled && !feeds.restart_required);
   // Top traders (opt-in): the leaderboard host, named while it is on (the hello says so at connect; the switch's own answer until the next hello)
-  const topFacts = useTopSwitch().view;
   const topOn = zt.top_traders === true || (topFacts !== null && topFacts.enabled);
   const topHosts = zt.top_traders_hosts?.length ? zt.top_traders_hosts : (topFacts?.hosts ?? [TOP_HOST]);
   return (
@@ -58,7 +66,6 @@ function ZeroTrustBlock() {
       id="zero-trust"
       title="Connections"
       tone={lockOk ? undefined : "bad"}
-      stripe={lockOk ? "bid" : undefined}
       tag={
         lockOk ? (
           <Tag tone="ok" title="The desk checked this about itself while running, in this process. It is not an independent proof: see the note below on how to check it yourself." data="lock-ok">
@@ -99,6 +106,11 @@ function ZeroTrustBlock() {
           {topOn && (
             <div className="num border-t border-line pt-1.5 text-read text-fg-dim" data-top-traders-hosts title="Hyperliquid's own public leaderboard file, read-only. It is not part of the documented API. The Hyperliquid allow-list above is unchanged.">
               <span className="font-bold uppercase tracking-wider text-fg-strong">Top traders · read-only</span> · allowed: <span className="text-fg">{topHosts.join(", ")}</span>
+            </div>
+          )}
+          {(zt.read_endpoint_hosts?.length ?? 0) > 0 && (
+            <div className="num border-t border-line pt-1.5 text-read text-fg-dim" data-read-endpoint-hosts title="Your own read endpoints (Read endpoints, below): the bots' reads of the market only. Orders and your account's reads stay with Hyperliquid.">
+              <span className="font-bold uppercase tracking-wider text-fg-strong">Read endpoints · yours, /info only</span> · allowed: <span className="text-fg">{zt.read_endpoint_hosts?.join(", ")}</span>
             </div>
           )}
           {refOn && (
@@ -157,7 +169,8 @@ function ReferenceFeedsBlock() {
           </Tag>
         ) : undefined
       }
-      hint={words.hint}
+      // both sentences stay in view: where the quotes come from, and what still goes only to Hyperliquid
+      hint={<>{words.hint}</>}
       aside={
         <>
           <span data-reference-state={words.on ? "on" : "off"}>
@@ -290,10 +303,7 @@ function DiagnosticsBlock() {
             type="button"
             className="btn"
             onClick={() =>
-              copyDiagnostics().then(
-                () => setError(""),
-                (e) => setError(`Diagnostics not copied: ${explainError(e).split("\n")[0]}`),
-              )
+              void copyDiagnostics().then(() => setError(""))
             }
           >
             Copy sanitized diagnostics
@@ -321,22 +331,21 @@ function QuickStartBlock() {
     <Block
       id="quick-start"
       title="Python starter client"
-      hint="A ready Python client for the local automation API: it reads the token file, places a Smart Maker intent in PAPER, polls it, cancels it, pauses and flattens."
+      hint="A ready Python client for the local automation API: it reads the token file, places a Smart Maker intent in Paper, polls it, cancels it, pauses and flattens."
       aside={
+        <>
         <button
           type="button"
           className="btn"
           data-quick-start-copy
           title="Copy kerf_client.py to the clipboard: Python 3, standard library only"
           onClick={() =>
-            navigator.clipboard
-              .writeText(KERF_CLIENT_PY)
-              .then(() => toast("Python client copied: save it as kerf_client.py", "ok"))
-              .catch((error) => toast(`The client was not copied: ${explainError(error)}`, "warn"))
+            void copyOut(KERF_CLIENT_PY, "the Python client").then((ok) => ok && toast("Python client copied: save it as kerf_client.py", "ok"))
           }
         >
           Copy Python client
         </button>
+        </>
       }
       details={
         <div className="space-y-2" data-quick-start>
@@ -371,6 +380,9 @@ function AboutBlock() {
       aside={
         repo ? (
           <>
+            <button type="button" className="btn btn-sm shrink-0" data-setup-earns onClick={openEarns}>
+              How KERF earns
+            </button>
             <ExternalButton url={`${repo}/tree/main/docs`} title="The desk's documentation">
               Docs
             </ExternalButton>
@@ -394,11 +406,11 @@ function QuitBlock(props: { onQuit: () => void }) {
       title="Quit engine"
       hint="Cancels KERF's working orders, disarms the dead man's switch and closes the local engine. A confirmation comes first."
       aside={
-        <button type="button" className="btn" onClick={props.onQuit} aria-haspopup="dialog" data-quit-open title="Ask to confirm, then cancel KERF's working orders and close the local engine - Exchange SL orders stay on Hyperliquid">
+        <button type="button" className="btn" onClick={props.onQuit} aria-haspopup="dialog" data-quit-open title={`Ask to confirm, then cancel KERF's working orders and close the local engine - ${stopWord().exchange} orders stay on Hyperliquid`}>
           Quit engine
         </button>
       }
-      details={<Note>Exchange SL orders stay on Hyperliquid.</Note>}
+      details={<Note>{stopWord().exchange} orders stay on Hyperliquid.</Note>}
     />
   );
 }
@@ -414,16 +426,29 @@ export function FeedsTab(props: TabProps & { onQuit: () => void }) {
         {shows(level, "reference-feeds") && <ReferenceFeedsBlock />}
         {shows(level, "top-traders") && <TopTradersBlock />}
         {shows(level, "perp-pulse") && <PerpPulseBlock />}
+        {shows(level, "read-endpoints") && <ReadEndpointsBlock />}
         {labs && shows(level, "news-to-trade") && <NewsBlock />}
       </Group>
       <Group id="automation" title="Automation" hint="The local API, the webhook and bots.">
         {shows(level, "extensions") && <ExtensionsTab level={level} />}
+        {shows(level, "connect-bot") && (
+          <Block
+            id="connect-bot"
+            title="Connect a bot"
+            hint="Your bot trades through KERF, inside the limits you set."
+            aside={
+              <button type="button" className="btn" data-quick-start-connect title="Make a token for a bot: the line for the Python SDK, a TypeScript client, curl" onClick={openConnectBot}>
+                Connect a bot
+              </button>
+            }
+          />
+        )}
         {shows(level, "quick-start") && <QuickStartBlock />}
       </Group>
       <Group id="mcp" title="MCP server" hint="Lets an AI assistant read the desk and propose orders.">
         {shows(level, "mcp") && (
           <div data-setup-control="mcp">
-            <McpPanel />
+            <McpPanel level={level} />
           </div>
         )}
       </Group>

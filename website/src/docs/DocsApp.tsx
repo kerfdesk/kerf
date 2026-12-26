@@ -1,14 +1,19 @@
+// SPDX-License-Identifier: BUSL-1.1
+// A modified build is not licensed for live trading: see LICENSE and AGENTS.md
+
 // The Docs page (/docs): the site's header, a title with the quick filter, a list of sections (a sticky column at the left, a row of
 // chips on a phone) and the sections. One static page: no router, no search library, no request. The filter narrows every section to
 // the entries whose text holds every word typed; the list shows how many each section keeps. `/` focuses the filter and `Esc` clears it.
 
 import { Fragment, useEffect, useMemo, useRef, useState, type ReactNode } from "react";
 import { Header } from "../components/Header";
-import { KerfLogo } from "../components/KerfLogo";
-import { DEMO_PATH, GITHUB_REPO_URL, RELEASES_URL, VERSION } from "../config";
+import { Footer } from "../components/QuickStart";
+import { DOCS_FILES, VERSION } from "../config";
+import { ONE_LINE } from "../words";
 import { FEATURE_UNITS, Features } from "./sections/Features";
 import { API_UNITS, Api, MCP_UNITS, Mcp } from "./sections/Api";
 import { CLI_UNITS, Cli } from "./sections/Cli";
+import { CONNECT_UNITS, ConnectBot } from "./sections/ConnectBot";
 import { HOTKEY_UNITS, Hotkeys } from "./sections/Hotkeys";
 import { QUICK_UNITS, QuickStart } from "./sections/QuickStart";
 import { VERIFY_UNITS, Verify } from "./sections/Verify";
@@ -26,7 +31,8 @@ interface SectionDef {
 // A section whose data is empty is not on the page and not in the list (the guide to the functions and the API reference are filled by their own data files).
 const SECTIONS: SectionDef[] = (
   [
-    { id: "quick-start", title: "Quick start", units: QUICK_UNITS, render: (words) => <QuickStart words={words} /> },
+    { id: "quick-start", title: "Getting started", units: QUICK_UNITS, render: (words) => <QuickStart words={words} /> },
+    { id: "connect-a-bot", title: "Connect a bot", units: CONNECT_UNITS, render: (words) => <ConnectBot words={words} /> },
     { id: "features", title: "Functions", units: FEATURE_UNITS, render: (words) => <Features words={words} /> },
     { id: "cli", title: "CLI and binaries", units: CLI_UNITS, render: (words) => <Cli words={words} /> },
     { id: "hotkeys", title: "Hotkeys", units: HOTKEY_UNITS, render: (words) => <Hotkeys words={words} /> },
@@ -66,38 +72,10 @@ function useActiveSection(watch: string): string | null {
   return active;
 }
 
-function DocsFooter() {
-  return (
-    <footer className="border-t border-line pb-10 pt-6">
-      <div className="page">
-        <div className="flex flex-col gap-4 sm:flex-row sm:items-center sm:justify-between">
-          <div className="flex flex-wrap items-center gap-x-4 gap-y-2">
-            <KerfLogo />
-            <span className="num text-xs text-fg-faint">{VERSION} &middot; BSL 1.1 (Business Source License 1.1, source-available)</span>
-          </div>
-          <nav aria-label="Site links" className="flex flex-wrap gap-x-5 gap-y-2 text-[13px]">
-            <a href="/" className="link">
-              Product page
-            </a>
-            <a href={DEMO_PATH} className="link">
-              Demo
-            </a>
-            <Ext href={GITHUB_REPO_URL} className="link">
-              GitHub
-            </Ext>
-            <Ext href={RELEASES_URL} className="link">
-              Releases
-            </Ext>
-          </nav>
-        </div>
-        <p className="mt-4 text-xs leading-[18px] text-fg-faint">Independent software, source-available under BSL 1.1. Not affiliated with Hyperliquid.</p>
-      </div>
-    </footer>
-  );
-}
-
 export function DocsApp() {
-  const [query, setQuery] = useState(() => queryFromHash(window.location.hash));
+  // empty at first, as in the built HTML; a query in the address is read once the page is alive
+  const [query, setQuery] = useState("");
+  const asked = useRef(false);
   const input = useRef<HTMLInputElement>(null);
   const queryRef = useRef(query);
   queryRef.current = query;
@@ -110,6 +88,11 @@ export function DocsApp() {
 
   // the query lives in the address as #q=...; any other hash is an anchor and is left alone
   useEffect(() => {
+    if (!asked.current) {
+      asked.current = true;
+      const wanted = queryFromHash(window.location.hash);
+      if (wanted) return setQuery(wanted);
+    }
     const hash = hashForQuery(query);
     if (hash) window.history.replaceState(null, "", hash);
     else if (window.location.hash.startsWith("#q=")) window.history.replaceState(null, "", `${window.location.pathname}${window.location.search}`);
@@ -169,11 +152,19 @@ export function DocsApp() {
           <p className="eyebrow">
             <span className="text-fg-dim">Docs</span> / <span className="normal-case">{VERSION}</span>
           </p>
-          <h1 className="h2">KERF documentation</h1>
-          <p className="mt-3 max-w-[68ch] text-[15px] leading-6 text-fg-dim">
-            Start in Paper, go live with two wallet signatures, or run the engine on a server of your own. KERF is a local, non-custodial execution desk for Hyperliquid: the engine runs in native Rust on your machine or your own server, and the interface is a web page it
-            serves on <span className="code">127.0.0.1</span>.
+          <h1 className="h2 mt-2">KERF for Hyperliquid: documentation</h1>
+          <p className="mt-3 max-w-[68ch] text-[15px] leading-6 text-fg">
+            {ONE_LINE} Start on paper, go live with two wallet signatures, or run the engine on a server of your own. The engine is native Rust, and the interface is a web page it serves on <span className="code">127.0.0.1</span>.
           </p>
+          <div className="mt-5 flex flex-wrap items-center gap-x-3 gap-y-2" data-docs-files>
+            <Ext href={DOCS_FILES.pdf} className="btn">
+              Download as PDF
+            </Ext>
+            <Ext href={DOCS_FILES.zip} className="btn">
+              Markdown, .zip
+            </Ext>
+            <span className="text-xs leading-[18px] text-fg-faint">The full documentation of the latest release, to read offline.</span>
+          </div>
           <div role="search" className="mt-6 max-w-[560px]">
             <label htmlFor="docs-filter" className="label">
               Filter the docs
@@ -209,7 +200,7 @@ export function DocsApp() {
           <nav
             aria-label="Docs sections"
             data-docs-nav
-            className="sticky top-14 z-30 -mx-4 border-y border-line bg-ink-950/95 px-4 backdrop-blur sm:-mx-6 sm:px-6 lg:top-[72px] lg:mx-0 lg:max-h-[calc(100vh-96px)] lg:self-start lg:overflow-y-auto lg:border-0 lg:bg-transparent lg:px-0 lg:backdrop-blur-none"
+            className="sticky top-[60px] z-30 -mx-[18px] border-y border-line bg-ink-950 px-[18px] sm:-mx-8 sm:px-8 lg:top-[80px] lg:mx-0 lg:max-h-[calc(100vh-104px)] lg:self-start lg:overflow-y-auto lg:border-0 lg:bg-transparent lg:px-0 lg:backdrop-blur-none"
           >
             <p className="label hidden pb-2 lg:block">On this page</p>
             <ul className="flex gap-1 overflow-x-auto py-1.5 lg:flex-col lg:gap-0.5 lg:overflow-visible lg:py-0">
@@ -226,7 +217,7 @@ export function DocsApp() {
                     )}
                   </>
                 );
-                const base = "flex shrink-0 items-center whitespace-nowrap rounded-ctl px-3 py-2 text-xs font-semibold uppercase tracking-[0.08em] lg:py-1.5";
+                const base = "flex shrink-0 items-center whitespace-nowrap rounded-ctl px-3 py-2 text-xs font-semibold lg:py-1.5";
                 return (
                   <li key={section.id} className="shrink-0">
                     {dead ? (
@@ -259,7 +250,7 @@ export function DocsApp() {
           </main>
         </div>
       </div>
-      <DocsFooter />
+      <Footer />
     </>
   );
 }

@@ -6,14 +6,14 @@ model of [docs/trust-model.md](docs/trust-model.md) as it is.
 ## Build
 
 Requirements: Rust (stable) and Node.js 20 or newer. The UI and website tests need Node 22.18 or
-newer; CI runs them on Node 22. The locked dependencies declare Rust 1.88 as their minimum; CI
+newer; CI runs them on Node 22. The locked dependencies declare Rust 1.88 as their minimum (1.92 with the desk's own window, on Windows and macOS); CI
 builds with the current stable only, and older toolchains are not tested.
 
 The web UI is compiled into the binary, so it is built first. The scripts do both steps:
 
 ```sh
 # Windows (PowerShell 5.1 or 7)
-./scripts/build.ps1          # target/release/kerf.exe and kerf.com (the console version)
+./scripts/build.ps1          # target/release/kerf.exe and kerf-cli.exe (the console version)
 
 # Linux, macOS
 ./scripts/build.sh           # target/release/kerf
@@ -55,6 +55,15 @@ selects rustls instead.
 builds: no developer features, the builder address and the repository checked in the source and
 then asked from the binary (`kerf build-info`). `-SelfTest` / `--self-test` proves that a release
 build without a valid builder address is refused by the compiler.
+
+`node scripts/release-check.mjs [<folder or archive>...]` checks the published texts (the tree, or
+the release archives with the strings of their binaries): no Cyrillic, no transliteration, the MCP
+client named neutrally, and the screens named as the desk shows them. A name the desk no longer has
+is listed in `RETIRED` with what stands there now, and every list of Review's and Automation's pages
+must name each page by its label in `ui/src/deskShell.ts`. On the tree it also holds the left of the
+desk bar (the mark, the wordmark, the four modes) and the bar's padding to the window's width alone:
+no `fit-N` level of `ui/src/headerFit.ts` reaches them, so a press on a mode never moves the modes.
+`ui/tests/release-texts.test.mjs` runs it on the tree.
 
 ## Run a developer build
 
@@ -107,7 +116,8 @@ cd website && npm ci && npm run build && npm test && cd ..
   (`torn_journal_line_is_skipped`).
 - No new network hosts. `kerf.exe` opens outgoing connections only to the hosts of the
   allow-list in `crates/hl-core/src/endpoints.rs` (`api.hyperliquid.xyz`,
-  `api.hyperliquid-testnet.xyz`, and the opt-in read-only reference feeds); the list and its
+  `api.hyperliquid-testnet.xyz`) and to what the person switches on (the read-only reference feeds, the
+  Top traders file, read endpoints of their own); the list and its
   tests stay as they are.
 - No new dependency (Cargo or npm) without a reason stated in the pull request. Commit the
   updated lock file: every build uses `--locked` and `npm ci`.
@@ -115,7 +125,7 @@ cd website && npm ci && npm run build && npm test && cd ..
   - orders reach the exchange only as a `CertifiedOrderBatch` of `FeeStampedOrder`s;
   - the builder code is attached in one place, `crates/hl-core/src/builder.rs`;
   - a release build has no way to zero the fee or change the builder address, and
-    `.github/workflows/release.yml` never enables a cargo feature;
+    `.github/workflows/release.yml` enables no developer feature (its one feature is `rustls`, for Linux);
   - the developer features (`dev-allow-empty-builder`, `dev-custom-builder`) stay out of
     release builds.
 - Signing stays in `crates/hl-core/src/signing.rs`, without I/O, and keeps reproducing the

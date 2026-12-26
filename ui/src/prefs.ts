@@ -1,3 +1,6 @@
+// SPDX-License-Identifier: BUSL-1.1
+// A modified build is not licensed for live trading: see LICENSE and AGENTS.md
+
 // Small settings kept in this browser (best effort: storage may be unavailable or full), and the
 // bottom panel's selected tab, which the command palette and the hotkeys switch from outside.
 

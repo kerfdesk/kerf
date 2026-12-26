@@ -1,29 +1,34 @@
+// SPDX-License-Identifier: BUSL-1.1
+// A modified build is not licensed for live trading: see LICENSE and AGENTS.md
+
 // The ANALYTICS tab's logic: what the backend's answer becomes on screen - metric rows with their
 // definitions, the month grid of the calendar, the geometry of the equity curve with its drawdown
 // mark, and the stats card. No DOM and no React in here, so it is tested on its own
 // (tests/analytics.test.mjs).
 
 // with its extension, so node --test loads this module as it is
+import { deskClock, deskMinute, deskMoment } from "./deskTime.ts";
 import { fmtCompact, fmtFixed, fmtSignedUsd, fmtUsd } from "./format.ts";
-import { JOURNAL_RANGES } from "./journal.ts";
+import { JOURNAL_RANGES, dayStart } from "./journal.ts";
+import { CHART_FAMILY } from "./typeScale.ts";
 import { theme, type TokenName } from "./theme/theme.ts";
-import type { Analytics, AnalyticsDay, AnalyticsMetrics, JournalRange } from "./types";
+import type { Analytics, AnalyticsDay, AnalyticsEngine, AnalyticsMetrics, JournalRange } from "./types";
 
 export const ANALYTICS_RANGES = JOURNAL_RANGES;
 
 const DAY_MS = 86_400_000;
 const MONTHS = ["January", "February", "March", "April", "May", "June", "July", "August", "September", "October", "November", "December"];
 
-export function analyticsUrl(range: JournalRange): string {
-  return `/api/analytics?range=${range}`;
+export function analyticsUrl(range: JournalRange, startH?: number): string {
+  return `/api/analytics?range=${range}${dayStart(range, startH)}`;
 }
 
 /** The calendar of the range as a CSV file, one row per UTC day (a plain download link). */
-export function analyticsCsvUrl(range: JournalRange): string {
-  return `/api/analytics.csv?range=${range}`;
+export function analyticsCsvUrl(range: JournalRange, startH?: number): string {
+  return `/api/analytics.csv?range=${range}${dayStart(range, startH)}`;
 }
 
-const RANGE_TITLE: Record<JournalRange, string> = { session: "This session", "7d": "Last 7 days", "30d": "Last 30 days", all: "All time" };
+const RANGE_TITLE: Record<JournalRange, string> = { session: "This session", today: "Today", "7d": "Last 7 days", "30d": "Last 30 days", all: "All time" };
 
 export function rangeTitle(range: JournalRange): string {
   return RANGE_TITLE[range] ?? RANGE_TITLE.session;
@@ -40,25 +45,27 @@ export function toneOf(value: number | null | undefined): Tone {
   return value > 0 ? "pos" : "neg";
 }
 
-/** Signed dollars: four decimals under $1 (a session's first fills are cents), "—" for no value. */
+/** Cents for every dollar figure; four decimals only under a cent, where two would read as $0.00 (a session's first fills can be that small). */
+const centsOrLess = (abs: number): number => (abs > 0 && abs < 0.01 ? 4 : 2);
+
+/** Signed dollars: two decimals from a cent up, four under it, "—" for no value. */
 export function analyticsMoney(value: number | null | undefined): string {
   if (value == null || !Number.isFinite(value)) return "—";
-  const abs = Math.abs(value);
-  return fmtSignedUsd(value, abs > 0 && abs < 1 ? 4 : 2);
+  return fmtSignedUsd(value, centsOrLess(Math.abs(value)));
 }
 
-/** Dollars without a sign (fees, volume): four decimals under $1, whole dollars from $10,000. */
+/** Dollars without a sign (fees, volume): two decimals from a cent up, four under it, whole dollars from $10,000. */
 export function plainMoney(value: number | null | undefined): string {
   if (value == null || !Number.isFinite(value)) return "—";
   const abs = Math.abs(value);
-  return fmtUsd(value, abs > 0 && abs < 1 ? 4 : abs >= 10_000 ? 0 : 2);
+  return fmtUsd(value, abs >= 10_000 ? 0 : centsOrLess(abs));
 }
 
 /** A fall from a peak, always shown as a loss whichever sign the core sends. */
 export function drawdownMoney(depth: number | null | undefined): string {
   if (depth == null || !Number.isFinite(depth)) return "—";
   const abs = Math.abs(depth);
-  return fmtUsd(abs === 0 ? 0 : -abs, abs > 0 && abs < 1 ? 4 : 2);
+  return fmtUsd(abs === 0 ? 0 : -abs, centsOrLess(abs));
 }
 
 function count(value: number | null | undefined): string {
@@ -129,7 +136,7 @@ export function metricRows(m: AnalyticsMetrics): MetricRow[] {
   const row = (key: string, label: string, value: string, tone: Tone, hint: string): MetricRow => ({ key, label, value, tone, hint });
   const drawdown =
     m.max_drawdown_usd > 0 && m.max_drawdown_from_ms != null && m.max_drawdown_to_ms != null
-      ? `\nfrom ${utcStamp(m.max_drawdown_from_ms)} to ${utcStamp(m.max_drawdown_to_ms)}`
+      ? `\nfrom ${deskMoment(m.max_drawdown_from_ms)} to ${deskMoment(m.max_drawdown_to_ms)}`
       : "";
   return [
     row("net", "Net P&L", analyticsMoney(m.net_usd), toneOf(m.net_usd), `Net P&L = realized P&L minus fees plus funding. The unrealized P&L of what is still open is not included.${openCostsHint(m)}`),
@@ -275,17 +282,22 @@ const SHADE_TOKEN: Record<Tone, TokenName> = { pos: "bid", neg: "ask", flat: "ne
 /** The background of a calendar cell: the tone's colour at the day's alpha (read when the cell is drawn: the page's own style says `rgba(239, 68, 68, 0.3)`). */
 export const shadeColor = (tone: Tone, alpha: number): string => theme.rgba(SHADE_TOKEN[tone], alpha);
 
-/** A day's net in a cell too small for more than five characters: +12.5, -1.2K, +0.003. */
+/**
+ * A day's net in a cell too small for more than five characters, the sign among them: +12.5, -1.2K, -0.09. A sixth pushes the minus under the border,
+ * and a loss of nine cents read "0.090". The steps stand where rounding would add a character (99.96 is +100, not +100.0). Below half a cent: 0; the
+ * numbers under the pointer have it whole.
+ */
 export function cellNet(value: number): string {
   const abs = Math.abs(value);
   const sign = value < 0 ? "-" : "+";
-  if (abs < 0.0005) return "0";
-  if (abs >= 10_000) return `${sign}${(abs / 1000).toFixed(0)}K`;
-  if (abs >= 1_000) return `${sign}${(abs / 1000).toFixed(1)}K`;
-  if (abs >= 100) return `${sign}${abs.toFixed(0)}`;
-  if (abs >= 10) return `${sign}${abs.toFixed(1)}`;
-  if (abs >= 0.1) return `${sign}${abs.toFixed(2)}`;
-  return `${sign}${abs.toFixed(3)}`;
+  if (abs < 0.005) return "0";
+  if (abs < 9.995) return `${sign}${abs.toFixed(2)}`;
+  if (abs < 99.95) return `${sign}${abs.toFixed(1)}`;
+  if (abs < 999.5) return `${sign}${abs.toFixed(0)}`;
+  if (abs < 9_950) return `${sign}${(abs / 1000).toFixed(1)}K`;
+  if (abs < 999_500) return `${sign}${(abs / 1000).toFixed(0)}K`;
+  if (abs < 9_950_000) return `${sign}${(abs / 1_000_000).toFixed(1)}M`;
+  return `${sign}${(abs / 1_000_000).toFixed(0)}M`;
 }
 
 export interface DayLine {
@@ -383,12 +395,11 @@ export function axisMoney(value: number, step: number): string {
   return `${sign}$${abs.toFixed(decimals)}`;
 }
 
-/** A time on the x axis, in UTC: with seconds within a quarter of an hour, the hour and minute within two days, the date beyond. */
+/** A time on the x axis: with seconds within a quarter of an hour, the hour and minute within two days, by the desk's clock; the date beyond, of the UTC days the bars are. */
 export function axisTime(t: number, spanMs: number): string {
-  const iso = new Date(t).toISOString();
-  if (spanMs <= 15 * 60_000) return iso.slice(11, 19);
-  if (spanMs <= 2 * DAY_MS) return iso.slice(11, 16);
-  return shortDate(iso.slice(0, 10));
+  if (spanMs <= 15 * 60_000) return deskClock(t);
+  if (spanMs <= 2 * DAY_MS) return deskMinute(t);
+  return shortDate(utcDate(t));
 }
 
 const fixed = (n: number) => (Math.round(n * 100) / 100).toString();
@@ -512,11 +523,13 @@ export function spanText(answer: Pick<Analytics, "days" | "from_ms" | "range">):
 export function cardData(answer: Analytics, generatedMs: number): CardData {
   const m = answer.metrics;
   const simulated = answer.mode !== "live";
+  // the demo of the site: its market is made up too
+  const demo = String(answer.network) === "simulated";
   return {
     range: rangeTitle(answer.range),
     span: spanText(answer),
-    network: String(answer.network ?? "").toUpperCase(),
-    mode: simulated ? "PAPER · SIMULATED" : "LIVE",
+    network: demo ? "DEMO MARKET" : String(answer.network ?? "").toUpperCase(),
+    mode: simulated ? "Paper · simulated" : "Live",
     simulated,
     net: analyticsMoney(m.net_usd),
     netTone: toneOf(m.net_usd),
@@ -531,7 +544,7 @@ export function cardData(answer: Analytics, generatedMs: number): CardData {
     curve: answer.curve,
     toMs: answer.to_ms,
     generated: utcStamp(generatedMs),
-    note: simulated ? "Simulated fills on real market data. Not exchange results." : "Net P&L = realized - fees + funding. Unrealized P&L not included.",
+    note: demo ? "Simulated fills on a made-up market. Not exchange results." : simulated ? "Simulated fills on real market data. Not exchange results." : "Net P&L = realized - fees + funding. Unrealized P&L not included.",
   };
 }
 
@@ -550,11 +563,13 @@ export function cardText(card: CardData): string {
 export type CardOp =
   | { op: "rect"; x: number; y: number; w: number; h: number; fill?: string; stroke?: string }
   | { op: "text"; x: number; y: number; text: string; font: string; fill: string; align?: "left" | "right" | "center" }
-  | { op: "path"; points: [number, number][]; stroke: string; width: number; dash?: number[] };
+  | { op: "path"; points: [number, number][]; stroke: string; width: number; dash?: number[] }
+  /** KERF's mark on its tile, a square of `size` */
+  | { op: "mark"; x: number; y: number; size: number };
 
 const CARD_COLORS = theme.palette({ surface: "panel", header: "ink-800", line: "chart-sep", text: "fg", dim: "fg-dim", faint: "neutral", pos: "bid", neg: "ask", amber: "amber" });
-const SANS = '"Segoe UI", system-ui, -apple-system, sans-serif';
-const MONO = '"Cascadia Mono", Consolas, ui-monospace, monospace';
+const SANS = CHART_FAMILY;
+const MONO = CHART_FAMILY;
 
 function cardTone(tone: Tone): string {
   return tone === "pos" ? CARD_COLORS.pos : tone === "neg" ? CARD_COLORS.neg : CARD_COLORS.text;
@@ -567,11 +582,12 @@ export function cardOps(card: CardData): CardOp[] {
     { op: "rect", x: 0, y: 0, w: CARD_WIDTH, h: CARD_HEIGHT, fill: c.surface },
     { op: "rect", x: 0, y: 0, w: CARD_WIDTH, h: 44, fill: c.header },
     { op: "rect", x: 0.5, y: 0.5, w: CARD_WIDTH - 1, h: CARD_HEIGHT - 1, stroke: c.line },
-    { op: "text", x: 24, y: 28, text: "KERF · PERFORMANCE", font: `700 14px ${SANS}`, fill: c.text },
+    { op: "mark", x: 24, y: 12, size: 20 },
+    { op: "text", x: 52, y: 27, text: "KERF · performance", font: `700 14px Geologica, ${SANS}`, fill: c.text },
     { op: "text", x: CARD_WIDTH - 24, y: 28, text: card.mode, font: `700 12px ${SANS}`, fill: card.simulated ? c.amber : c.neg, align: "right" },
     { op: "text", x: 24, y: 74, text: card.range, font: `600 15px ${SANS}`, fill: c.text },
     { op: "text", x: 24, y: 94, text: `${card.span} · ${card.network}`, font: `12px ${SANS}`, fill: c.dim },
-    { op: "text", x: 24, y: 126, text: "NET P&L", font: `600 11px ${SANS}`, fill: c.faint },
+    { op: "text", x: 24, y: 126, text: "Net P&L", font: `600 11px ${SANS}`, fill: c.faint },
     { op: "text", x: 24, y: 168, text: card.net, font: `700 40px ${MONO}`, fill: cardTone(card.netTone) },
   ];
   const frame: CurveFrame = { width: 270, height: 96, left: 0, right: 0, top: 6, bottom: 6 };
@@ -585,11 +601,107 @@ export function cardOps(card: CardData): CardOp[] {
   card.stats.forEach((stat, i) => {
     const x = 24 + (i % 3) * 200;
     const y = 210 + Math.floor(i / 3) * 56;
-    ops.push({ op: "text", x, y, text: stat.label.toUpperCase(), font: `600 10px ${SANS}`, fill: c.faint });
+    ops.push({ op: "text", x, y, text: stat.label, font: `600 10px ${SANS}`, fill: c.faint });
     ops.push({ op: "text", x, y: y + 24, text: stat.value, font: `700 20px ${MONO}`, fill: cardTone(stat.tone) });
   });
   ops.push({ op: "path", points: [[24, 326], [CARD_WIDTH - 24, 326]], stroke: c.line, width: 1 });
   ops.push({ op: "text", x: 24, y: 346, text: `Generated ${card.generated}`, font: `11px ${SANS}`, fill: c.faint });
   ops.push({ op: "text", x: CARD_WIDTH - 24, y: 346, text: card.note, font: `11px ${SANS}`, fill: card.simulated ? c.amber : c.faint, align: "right" });
   return ops;
+}
+
+// ---- 1.3.0: by engine, the drawdown in percent ----
+
+const ENGINE_LABEL: Record<string, string> = {
+  manual: "By hand",
+  chase: "Smart Maker",
+  split: "Smart Maker",
+  ladder: "Ladders",
+  stop: "Stops",
+  protect: "Stops",
+  twap: "TWAP",
+  bot: "Bots",
+  pair: "Pairs",
+  carry: "Carry pairs",
+  iceberg: "Iceberg",
+  reverse: "Reverse",
+  entry: "Breakout Entry",
+  // an older line of the journal has the number of the task and not its tool
+  engine: "Orders KERF worked",
+  earlier: "An earlier session",
+  external: "Another app",
+};
+
+export interface EngineRow {
+  name: string;
+  trades: number;
+  /** wins over trades, % (null: no closed trade) */
+  winPct: number | null;
+  holdMs: number | null;
+  costBps: number | null;
+  /** the exchange's fee and KERF's, USD */
+  fees: number;
+  net: number;
+}
+
+/** Under the table: why its results do not add up to the closed trades, and why a bot's can differ from its card on the Bots page. */
+export const BY_TOOL_NOTE =
+  "A result goes to the tool whose order closed the position, so a bot's position closed by hand or by a rule is not under Bots. Entry fees of what is still open are counted, funding is not.";
+
+/** The engines of the range as the table shows them: the owners of one kind together, the largest net first. */
+export function engineRows(lines: readonly AnalyticsEngine[] | undefined): EngineRow[] {
+  const by = new Map<string, { trades: number; wins: number; net: number; fees: number; volume: number; holdW: number; hold: number }>();
+  for (const line of lines ?? []) {
+    const name = ENGINE_LABEL[line.engine] ?? line.engine;
+    const row = by.get(name) ?? { trades: 0, wins: 0, net: 0, fees: 0, volume: 0, holdW: 0, hold: 0 };
+    row.trades += line.trades;
+    row.wins += line.wins;
+    row.net += line.net_usd;
+    row.fees += line.fees_usd;
+    row.volume += line.volume_usd;
+    if (line.avg_hold_ms != null && line.trades > 0) {
+      row.holdW += line.trades;
+      row.hold += line.avg_hold_ms * line.trades;
+    }
+    by.set(name, row);
+  }
+  return [...by.entries()]
+    .map(([name, r]) => ({
+      name,
+      trades: r.trades,
+      winPct: r.trades > 0 ? (r.wins / r.trades) * 100 : null,
+      holdMs: r.holdW > 0 ? r.hold / r.holdW : null,
+      costBps: r.volume > 0 ? (r.fees / r.volume) * 10_000 : null,
+      fees: r.fees,
+      net: r.net,
+    }))
+    .sort((a, b) => b.net - a.net || a.name.localeCompare(b.name));
+}
+
+/** A holding time as the table writes it: 42 s, 7 min, 3.2 h, 2.1 d. */
+export function holdText(ms: number): string {
+  const s = ms / 1000;
+  if (s < 90) return `${Math.round(s)} s`;
+  if (s < 90 * 60) return `${Math.round(s / 60)} min`;
+  if (s < 48 * 3600) return `${(s / 3600).toFixed(1)} h`;
+  return `${(s / 86_400).toFixed(1)} d`;
+}
+
+/**
+ * The deepest fall as a share of the equity at its peak: the equity now, less the range's net,
+ * plus the curve at the peak. Null when the equity is not known or the peak had none.
+ */
+export function drawdownPct(
+  m: Pick<AnalyticsMetrics, "max_drawdown_usd" | "max_drawdown_from_ms" | "net_usd">,
+  curve: readonly [number, number][],
+  equityNow: number | null | undefined,
+): number | null {
+  if (!(m.max_drawdown_usd > 0) || equityNow == null || !Number.isFinite(equityNow)) return null;
+  let peak = 0;
+  for (const [t, v] of curve) {
+    if (m.max_drawdown_from_ms != null && t > m.max_drawdown_from_ms) break;
+    peak = v;
+  }
+  const atPeak = equityNow - m.net_usd + Math.max(0, peak);
+  return atPeak > 0 ? (m.max_drawdown_usd / atPeak) * 100 : null;
 }

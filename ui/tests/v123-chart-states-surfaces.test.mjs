@@ -113,7 +113,7 @@ for (const size of SIZES) {
     await retry();
     await waitNote("loading", "loading while the replay reads its bars");
     const loading = await note();
-    assert.match(loading.text, /^Loading \d+ bars of .+ from Hyperliquid\.\.\.$/);
+    assert.match(loading.text, /^Loading \d+ bars of .+ from Hyperliquid…$/);
     await release();
     await waitBars(1, "the replay's bars");
     assert.equal((await note()).kind, null);
@@ -156,7 +156,7 @@ for (const size of SIZES) {
     await bars("spread", "hold");
     await interval("5m");
     await waitNote("loading", "loading while the desk makes the bars of the spread");
-    assert.equal((await note()).text, "Loading the bars of the spread...");
+    assert.equal((await note()).text, "Loading the bars of the spread…");
     await shot(`${at}-spread-loading`);
     await release();
     await waitBars(5, "the bars of the spread");

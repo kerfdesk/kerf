@@ -1,3 +1,6 @@
+// SPDX-License-Identifier: BUSL-1.1
+// A modified build is not licensed for live trading: see LICENSE and AGENTS.md
+
 //! Recording the L2 book and the tape of one market into a file of its own (`l2fmt.rs`): every
 //! update of the book the desk receives, not one a second, and every public trade, and with the
 //! reference feeds on the quotes of Binance for the same asset. What `recorder.rs` keeps for the
@@ -650,6 +653,36 @@ pub fn folder_bytes(dir: &Path) -> u64 {
         .filter_map(|p| std::fs::metadata(p).ok())
         .map(|m| m.len())
         .sum()
+}
+
+/// The recordings that come with KERF, for a person who has none yet: `examples/recordings` beside the
+/// program, where the archive of a release puts them. `None` when the program stands alone.
+pub fn samples_dir() -> Option<PathBuf> {
+    let dir = std::env::current_exe()
+        .ok()?
+        .parent()?
+        .join("examples")
+        .join(SUBDIR);
+    dir.is_dir().then_some(dir)
+}
+
+/// The samples a folder does not hold a recording of the same name for.
+pub fn samples(samples: Option<&Path>, dir: &Path) -> Vec<Info> {
+    samples
+        .map(list)
+        .unwrap_or_default()
+        .into_iter()
+        .filter(|info| !dir.join(&info.name).exists())
+        .collect()
+}
+
+/// A recording by its name: one of the folder, or else a sample that comes with KERF.
+pub fn find(dir: &Path, samples: Option<&Path>, name: &str) -> Result<PathBuf, String> {
+    resolve(dir, name).or_else(|error| {
+        samples
+            .and_then(|samples| resolve(samples, name).ok())
+            .ok_or(error)
+    })
 }
 
 /// The recordings of the folder, the newest first. A file that is no recording (or is damaged

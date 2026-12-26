@@ -46,7 +46,7 @@ test("a connected desk that only goes PAPER -> LIVE lands on the last step direc
     "I have checked the account and the limits above",
     "Type LIVE to confirm",
   ]);
-  assert.equal((await desk.text("[data-unlock-dialog] [data-wizard-heading] h2")), "Unlock & go LIVE");
+  assert.equal((await desk.text("[data-unlock-dialog] [data-wizard-heading] h2")), "Unlock & go live");
   // off until all three
   assert.equal(await confirmOff(), true);
   await desk.page.click(() => document.querySelector('[data-unlock-tick="0"]'));
@@ -64,7 +64,7 @@ test("a connected desk that only goes PAPER -> LIVE lands on the last step direc
   await desk.key("Escape");
   await desk.page.waitFor(() => document.querySelector("[data-connect-wizard]") === null, { what: "the wizard closed" });
   assert.equal((await desk.requests("/api/live/unlock")).length + (await desk.requests("/api/session")).length, 0, "nothing was sent");
-  assert.equal(await desk.page.evaluate(() => window.__KERF_SANDBOX__.desk().hello().exec_mode), "paper", "still PAPER");
+  assert.equal(await desk.page.evaluate(() => window.__KERF_SANDBOX__.desk().hello().exec_mode), "paper", "still Paper");
   assert.deepEqual(errors(), []);
 });
 
@@ -100,13 +100,13 @@ test("Setup's step 3 opens the same step over Setup: Esc closes the wizard and l
   await connectedDesk();
   await desk.press("^Setup$", "header");
   await desk.page.waitFor(() => document.querySelector("[data-setup]") !== null && document.querySelector("[data-unlock-open]") !== null, { what: "Setup with step 3" });
-  await desk.press("^Unlock & Go Live on Mainnet$", "[data-setup-tab=account]");
+  await desk.press("^Unlock & go live on mainnet$", "[data-setup-tab=account]");
   await waitStep("live");
   assert.equal(await desk.exists("[data-setup]"), true, "Setup is under the wizard");
   await desk.key("Escape");
   await desk.page.waitFor(() => document.querySelector("[data-connect-wizard]") === null, { what: "the wizard closed" });
   assert.equal(await desk.exists("[data-setup]"), true, "Esc closed the wizard only, Setup stays");
-  await desk.press("^Unlock & Go Live on Mainnet$", "[data-setup-tab=account]");
+  await desk.press("^Unlock & go live on mainnet$", "[data-setup-tab=account]");
   await waitStep("live");
   await desk.page.click(() => document.querySelector('[data-unlock-tick="0"]'));
   await desk.page.click(() => document.querySelector('[data-unlock-tick="1"]'));

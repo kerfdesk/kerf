@@ -191,7 +191,7 @@ test("order form: a risk mode is sized from the stop-loss, the plan is shown and
   await pressUntil("^(Buy|Sell) .* · Smart Maker$", "main", () => window.__KERF_SANDBOX__.requests.filter((r) => r.path === "/api/chase/start" && r.ok).length === 2);
   sent = (await requests("/api/chase/start")).at(-1);
   assert.deepEqual(sent.body.exchange_stop, { stop_px: stop, tp_px: Number((mark * 1.04).toFixed(2)) });
-  await page.waitFor(() => /Exchange SL SL @ [\d.]+ · TP @ [\d.]+/.test(document.body.innerText), { what: "the toast that names the exchange stop" });
+  await page.waitFor(() => /Exchange SL @ [\d.,]+ · TP @ [\d.,]+/.test(document.body.innerText), { what: "the toast that names the exchange stop" });
   const defects = await layoutDefects("the risk mode");
   assert.deepEqual(defects, [], `${defects.length} layout defects:\n${defects.join("\n")}`);
   // a size in coins is sent as coins
@@ -238,7 +238,7 @@ test("iceberg: started from the form, one slice shows at a time on its card, can
   const card = await page.evaluate((id) => document.querySelector(`[data-iceberg-card="${id}"]`).innerText.replace(/\s+/g, " "), iceberg.id);
   assert.match(card, /^ICEBERG buy ETH 0 \/ 0\.1 working/i);
   assert.match(card, /visible now [\d.]+/);
-  assert.match(await page.evaluate(() => document.body.innerText), /Iceberg #\d+ started · BUY 0\.1 ETH at [\d.]+ · 0\.03 shown at a time · post-only/);
+  assert.match(await page.evaluate(() => document.body.innerText), /Iceberg #\d+ started: buy 0\.1 ETH at [\d.,]+ · 0\.03 shown at a time · post-only/);
   const defects = await layoutDefects("a working iceberg");
   assert.deepEqual(defects, [], `${defects.length} layout defects:\n${defects.join("\n")}`);
   await page.click((id) => document.querySelector(`[data-iceberg-card="${id}"]`)?.querySelector("button.btn-ask"), iceberg.id);
@@ -303,7 +303,7 @@ test("scaled ladder: 20 orders, the linear profile and plain limits from the for
   await pressUntil("^Linear$", "main", on("^Linear$"));
   await pressUntil("^Plain limit orders", "main", on("^Plain limit orders"));
   await typeInto(fieldInput, "6000", "Total size");
-  await page.waitFor(() => /GRID\s+20 orders · \$[\d,]+/.test(document.querySelector("main").innerText), { what: "the preview of 20 levels" });
+  await page.waitFor(() => /Grid\s+20 orders · \$[\d,]+/.test(document.querySelector("main").innerText), { what: "the preview of 20 levels" });
   await press("^Place ladder", "main");
   await page.waitFor(() => window.__KERF_SANDBOX__.requests.some((r) => r.path === "/api/ladder/start" && r.ok), { what: "the ladder" });
   const body = (await requests("/api/ladder/start")).at(-1).body;

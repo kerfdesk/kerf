@@ -1,3 +1,6 @@
+// SPDX-License-Identifier: BUSL-1.1
+// A modified build is not licensed for live trading: see LICENSE and AGENTS.md
+
 // A page of the action test (tests/v123-action-once.test.mjs), not part of the product: the buttons that send a request (ActionButton, ConfirmButton) and the dialog that
 // confirms one (ConfirmModal), each on its own, with a request that is answered only when the test lets it go, and a count of the requests that were started.
 import { useState } from "react";
@@ -22,10 +25,10 @@ function Lab() {
   const [dialog, setDialog] = useState(false);
   return (
     <div style={{ padding: 40, display: "flex", gap: 16, alignItems: "center" }} className="text-fg">
-      <ActionButton className="btn-strong px-3" busyLabel="Sending..." onError={(message) => lab.errors.push(message)} onClick={() => request("action")} id="lab-action">
+      <ActionButton className="btn-strong px-3" busyLabel="Sending…" onError={(message) => lab.errors.push(message)} onClick={() => request("action")} id="lab-action">
         Send
       </ActionButton>
-      <ConfirmButton className="btn-sell px-3" confirmLabel="Confirm?" busyLabel="Working..." onError={(message) => lab.errors.push(message)} onConfirm={() => request("confirm")}>
+      <ConfirmButton className="btn-sell px-3" confirmLabel="Confirm?" busyLabel="Working…" onError={(message) => lab.errors.push(message)} onConfirm={() => request("confirm")}>
         Close it
       </ConfirmButton>
       <button type="button" className="btn px-3" data-lab-open onClick={() => setDialog(true)}>

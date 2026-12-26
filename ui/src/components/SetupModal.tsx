@@ -1,3 +1,6 @@
+// SPDX-License-Identifier: BUSL-1.1
+// A modified build is not licensed for live trading: see LICENSE and AGENTS.md
+
 // Setup in five tabs - Account & Mode, Risk & Execution, Hotkeys, Workspace, Feeds & MCP - under a search over every
 // setting and a Basic / Advanced switch. The tab and the level are remembered (src/setupTab.ts). A search hit in a control that
 // Basic hides turns Advanced on, scrolls to the control and lights it for a moment. The tabs are in ./setup/.
@@ -12,9 +15,12 @@ import { useLabs } from "../labs";
 import { recordingKey } from "../hotkeyBindings";
 import { openSetupOn, saveSetupPrefs, setupFocus, setupTitleWord, useSetupPrefs } from "../setupTab";
 import { SetupLevelProvider, focusShown } from "./setup/shared";
+import { useMcp } from "../mcpStore";
 import { useStore } from "../store";
+import { readExtensionsAhead } from "./ExtensionsTab";
 import { ErrorLine } from "./ui";
 import { CloseIcon } from "./header/icons";
+import { IconTile, Row, Rows, type IconName } from "./Rows";
 import { trapTab, useKillPass } from "./header/killPass";
 import { restoreFocus } from "./popFocus";
 import { HotkeyEditor } from "./HotkeyEditor";
@@ -29,8 +35,24 @@ const FIND_FRAMES = 30;
 /** How many frames a control that is only a place-holder (a step that is locked draws nothing of what it holds) may stay hidden before its card is shown instead. */
 const HIDDEN_FRAMES = 4;
 
+/** A section in the column at the left: its icon and the few words of what is in it. */
+const NAV: Record<SetupTabId, { icon: IconName; hint: string }> = {
+  account: { icon: "account", hint: "wallet, key, Paper or Live" },
+  risk: { icon: "shield", hint: "sizes, stops, limits" },
+  hotkeys: { icon: "keyboard", hint: "every key of the desk" },
+  workspace: { icon: "layout", hint: "theme, text size, sounds" },
+  feeds: { icon: "feed", hint: "data, bots, AI assistant" },
+};
+
 /** The control `id` of the body, by its attribute. */
 const controlIn = (root: HTMLElement, id: string): HTMLElement | null => root.querySelector<HTMLElement>(`[data-setup-control="${CSS.escape(id)}"]`);
+
+/** The two answers of Feeds & Automation, asked for as Setup opens: the section comes with its rows, and nothing under a pointer moves down when they arrive. */
+function ReadAhead() {
+  useMcp();
+  useEffect(() => readExtensionsAhead(), []);
+  return null;
+}
 
 export function SetupModal(props: { onClose: () => void; onQuit: () => void }) {
   const hello = useStore((s) => s.hello);
@@ -66,7 +88,7 @@ export function SetupModal(props: { onClose: () => void; onQuit: () => void }) {
   queryRef.current = query;
   useEffect(() => {
     const onKey = (event: KeyboardEvent) => {
-      // the Connect Wallet window over Setup (its last check opens from Setup's step 3) has the keys: its Esc closes it and Setup stays
+      // the Connect wallet window over Setup (its last check opens from Setup's step 3) has the keys: its Esc closes it and Setup stays
       if (document.querySelector("[data-connect-wizard]") !== null) return;
       if (event.key === "Escape" && !event.defaultPrevented) props.onClose();
       else if (event.key === "Tab" && !event.defaultPrevented && !recordingKey.get()) trapTab(event, panel.current, true);
@@ -127,13 +149,16 @@ export function SetupModal(props: { onClose: () => void; onQuit: () => void }) {
   const setLevel = (next: SetupLevel) => saveSetupPrefs({ level: next });
   const setTab = (next: SetupTabId) => saveSetupPrefs({ tab: next });
   const shared = { level, onError: setError, onBrowser: setBrowserNotice };
+  // what Basic leaves out of the open tab
+  const more = setupControlsFor(labs).filter((item) => item.tab === tab && item.level === "advanced").length;
   // the hits in the order they are listed (by tab), the one the arrow keys are on
   const listed = groups.flatMap((group) => group.hits);
 
   return (
-    <div ref={veil} data-overlay data-setup className="modal-veil z-50 !items-start pb-4 pt-14" onMouseDown={props.onClose}>
+    <div ref={veil} data-overlay data-setup className="modal-veil z-50 !items-start pb-4 pt-14" onMouseDown={(event) => event.detail < 2 && props.onClose()}>
+      <ReadAhead />
       {/* below the bar (56 px): the dialog does not lie over CANCEL ALL and FLATTEN ALL, which stay open above the veil */}
-      <div ref={panel} data-setup-panel className="modal flex h-[min(860px,calc(100vh-72px))] w-[960px] outline-none" role="dialog" aria-modal="true" aria-label="Setup" tabIndex={-1} onMouseDown={(e) => e.stopPropagation()}>
+      <div ref={panel} data-setup-panel className="modal flex h-[min(860px,calc(100vh-72px))] w-[min(1080px,calc(100vw-48px))] outline-none" role="dialog" aria-modal="true" aria-label="Setup" tabIndex={-1} onMouseDown={(e) => e.stopPropagation()}>
         <div className="modal-hd relative">
           <h2 className="modal-title shrink-0">
             Setup · <span className={network === "mainnet" && !hello.sandbox ? "text-amber" : "text-fg-dim"} data-setup-title-word>{titleWord}</span>
@@ -142,7 +167,7 @@ export function SetupModal(props: { onClose: () => void; onQuit: () => void }) {
             <input
               ref={search}
               className="field font-sans"
-              placeholder="Search every setting: leverage, agent key, density..."
+              placeholder="Find a setting: leverage, agent key, text size"
               aria-label="Search Setup"
               data-setup-search
               value={query}
@@ -190,7 +215,7 @@ export function SetupModal(props: { onClose: () => void; onQuit: () => void }) {
                             <span className="block truncate text-read font-medium text-fg-strong">{hit.control.label}</span>
                             <span className="block truncate text-read text-fg-dim">{hit.control.help}</span>
                           </span>
-                          {hidden && <span className="shrink-0 text-caption font-bold uppercase tracking-wider text-amber">Advanced</span>}
+                          {hidden && <span className="shrink-0 text-caption font-bold text-fg-dim">All settings</span>}
                         </button>
                       );
                     })}
@@ -199,18 +224,18 @@ export function SetupModal(props: { onClose: () => void; onQuit: () => void }) {
               </div>
             )}
           </div>
-          <div className="seg-group seg-even shrink-0" role="group" aria-label="Basic or Advanced" data-setup-level={level}>
+          <div className="seg-group seg-even shrink-0" role="group" aria-label="Basic or All settings" data-setup-level={level}>
             {(["basic", "advanced"] as const).map((value) => (
               <button
                 key={value}
                 type="button"
                 aria-pressed={level === value}
                 data-level={value}
-                title={value === "basic" ? "Basic: the settings most people need" : "Advanced: every setting. The search finds Advanced settings in Basic too, and switches to Advanced for them"}
+                title={value === "basic" ? "Basic: the settings most people need" : "All settings: every setting there is. The search finds all of them from Basic too"}
                 className={cx("seg seg-accent px-3 text-read", level === value && "seg-on")}
                 onClick={() => setLevel(value)}
               >
-                {value === "basic" ? "Basic" : "Advanced"}
+                {value === "basic" ? "Basic" : "All settings"}
               </button>
             ))}
           </div>
@@ -219,14 +244,25 @@ export function SetupModal(props: { onClose: () => void; onQuit: () => void }) {
             <span className="sr-only">Close</span>
           </button>
         </div>
-        <div className="flex shrink-0 overflow-x-auto border-b border-line px-4" role="tablist" aria-label="Setup">
-          {SETUP_TABS.map((entry) => (
-            <button key={entry.id} type="button" role="tab" aria-selected={tab === entry.id} data-setup-tab-button={entry.id} className={cx("tab whitespace-nowrap", tab === entry.id && "tab-on")} title={entry.hint} onClick={() => setTab(entry.id)}>
-              {entry.label}
-            </button>
-          ))}
+        {/* 1.3.0: the sections in a column on the left, as the layout draws Setup */}
+        <div className="flex min-h-0 flex-1">
+        <div className="flex w-[236px] shrink-0 flex-col gap-1 overflow-y-auto border-r border-frame px-3 py-3.5" role="tablist" aria-orientation="vertical" aria-label="Setup">
+          {SETUP_TABS.map((entry) => {
+            const on = tab === entry.id;
+            return (
+              <button key={entry.id} type="button" role="tab" aria-selected={on} aria-label={entry.label} data-setup-tab-button={entry.id} className={cx("nav-row", on && "nav-row-on")} title={entry.hint} onClick={() => setTab(entry.id)}>
+                <IconTile icon={NAV[entry.id].icon} />
+                <span className="min-w-0 flex-1">
+                  <span className={cx("grp-name", on && "font-semibold")}>{entry.label}</span>
+                  <span className="grp-hint" aria-hidden>
+                    {NAV[entry.id].hint}
+                  </span>
+                </span>
+              </button>
+            );
+          })}
         </div>
-        <div ref={body} className="min-h-0 flex-1 overflow-y-auto overflow-x-hidden bg-panel px-6 py-5" data-setup-body>
+        <div ref={body} className="relative min-h-0 min-w-0 flex-1 overflow-y-auto overflow-x-hidden bg-panel px-6 py-5" data-setup-body>
           <SetupLevelProvider value={level}>
             {tab === "account" && <AccountTab {...shared} close={props.onClose} />}
             {tab === "risk" && <RiskTab {...shared} />}
@@ -234,6 +270,12 @@ export function SetupModal(props: { onClose: () => void; onQuit: () => void }) {
             {tab === "workspace" && <WorkspaceTab {...shared} close={props.onClose} />}
             {tab === "feeds" && <FeedsTab {...shared} onQuit={props.onQuit} />}
           </SetupLevelProvider>
+          {level === "basic" && more > 0 && (
+            <Rows className="mt-[22px]">
+              <Row icon="gear" name={`${more} more in All settings`} hint="Rarely changed. The search above finds them too." onClick={() => setLevel("advanced")} end={<span className="btn btn-sm">Show all</span>} data={{ "data-setup-more": "" }} />
+            </Rows>
+          )}
+        </div>
         </div>
         {(browserNotice || error) && (
           <div className="modal-ft !block shrink-0 space-y-2 !justify-start" data-setup-foot>

@@ -1,3 +1,6 @@
+// SPDX-License-Identifier: BUSL-1.1
+// A modified build is not licensed for live trading: see LICENSE and AGENTS.md
+
 // The sandbox's Execution Leak Audit answer (`GET /api/analytics/tca`), computed from the simulator's
 // own fills, funding payments and markouts, so the numbers move with what the visitor does and agree
 // with the sandbox's ANALYTICS answer for the same range (same fills, same volume, same fees).
@@ -66,13 +69,15 @@ export type FillSaving = { kind: "taker" } | { kind: "saved"; usd: number } | { 
 
 /**
  * THE definition (the twin of `tca::maker_fee_saving`): what a maker fill would have cost at the exchange's taker rate on
- * its market, minus what it cost the exchange. KERF's builder fee is the same either way and is left out. A taker fill saved
+ * its market (and no builder fee: a taker order carries no builder code), minus everything it paid, KERF's fee included. A taker fill saved
  * nothing; a maker fill with no market or no fee cannot be priced (never counted as zero).
  */
 export function makerFeeSaving(maker: boolean, notionalUsd: number, takerRate: number | null, fee: number | null, builder: number | null): FillSaving {
   if (!maker) return { kind: "taker" };
   if (takerRate === null || fee === null) return { kind: "unpriced" };
-  const usd = notionalUsd * takerRate - (fee - (builder ?? 0));
+  // `fee` is everything the fill paid, the builder's share inside (`builder` is that share, kept for the callers that show it)
+  void builder;
+  const usd = notionalUsd * takerRate - fee;
   return Number.isFinite(usd) ? { kind: "saved", usd } : { kind: "unpriced" };
 }
 
@@ -109,6 +114,8 @@ export function bookFeeSavings(into: FeeSavings, fill: Pick<TcaFillRec, "liquidi
 interface Note {
   /** the book mid when the fill was booked */
   mid: number;
+  /** half the spread of the book then, in bps of the mid: the spread's part of a fill's price against the mid (the core's `spread_bps`) */
+  halfSpreadBps?: number;
   /** a stop-loss that fired: its trigger price */
   stopTrigger?: number;
 }
@@ -116,8 +123,13 @@ interface Note {
 const notes = new WeakMap<object, Note>();
 
 /** Remembers the book mid at the moment a fill was booked. */
-export function tcaNote(fill: object, mid: number) {
-  notes.set(fill, { mid });
+export function tcaNote(fill: object, mid: number, halfSpreadBps?: number) {
+  notes.set(fill, { mid, halfSpreadBps });
+}
+
+/** What was remembered of a fill: the mid of its booking, and its stop's trigger when it is the fill of a stop-loss. */
+export function tcaNoteOf(fill: object): { mid: number; halfSpreadBps?: number; stopTrigger?: number } | undefined {
+  return notes.get(fill);
 }
 
 /** Remembers that a fill is the fill of an exchange stop: what it is measured against is its trigger. A take-profit is not a stop. */
@@ -172,8 +184,9 @@ export function tcaOf(source: TcaSource, rangeText: string | null | undefined) {
     if (market) {
       // a spot buy pays its fee in the token it buys, and no builder fee
       const standardBuilder = market.spot && fill.isBuy ? 0 : (fill.usd * market.builderBps) / BPS;
-      takerOnly += (fill.usd * market.takerBps) / BPS + standardBuilder;
-      vipSaved += Math.max(0, standardBuilder - fill.builder);
+      // a taker pays the exchange alone; the discount of a tier is on the fills whose order carried the code
+      takerOnly += (fill.usd * market.takerBps) / BPS;
+      if (fill.builder > 0) vipSaved += Math.max(0, standardBuilder - fill.builder);
     }
     if (fill.liquidity === "maker") {
       makerVolume += fill.usd;

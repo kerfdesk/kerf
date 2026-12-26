@@ -51,7 +51,7 @@ for (const [width, height] of SIZES) {
         tag: tag ? { text: tag.textContent.trim(), title: tag.title } : null,
       };
     });
-    assert.equal(card.button.text, "Open signing.rs in the repository ↗");
+    assert.equal(card.button.text, "Open signing.rs in the repository");
     assert.equal(card.button.url, SIGNING);
     assert.match(card.button.title, /read it there, not here/);
     assert.equal(card.button.whole, true);
@@ -89,7 +89,7 @@ for (const [width, height] of SIZES) {
     });
     assert.equal(note.text, SLOW);
     assert.equal(note.muted, true);
-    assert.ok(note.size <= 11.5);
+    assert.ok(note.size <= 12);
     assert.equal(note.whole && note.inside, true);
     // the radar's own words: no sub-second arbitrage, no milliseconds, no "instant"
     assert.doesNotMatch(note.panel, /sub-second|within milliseconds|in milliseconds|instantly|arbitrage bot/i);

@@ -175,7 +175,7 @@ test("names: 1 to 40 characters, trimmed, no control characters", () => {
   assert.equal(nameProblem("x".repeat(MAX_NAME_CHARS)), null);
   assert.match(nameProblem("x".repeat(MAX_NAME_CHARS + 1)), /at most 40 characters/);
   // characters, not bytes
-  assert.equal(nameProblem("й".repeat(MAX_NAME_CHARS)), null);
+  assert.equal(nameProblem("\u0439".repeat(MAX_NAME_CHARS)), null);
   assert.equal(nameProblem("😀".repeat(MAX_NAME_CHARS)), null);
   assert.match(nameProblem("a\nb"), /control characters/);
   assert.match(nameProblem("a\u0007b"), /control characters/);
@@ -198,7 +198,7 @@ test("saving: the name, the size and the count are checked before the core is as
   assert.equal(saveProblem("", layout, []), "give the layout a name");
   assert.match(saveProblem("big", { blob: "x".repeat(MAX_LAYOUT_BYTES) }, []), /bytes; a layout holds at most 131072/);
   // the size is the JSON in bytes: a multi-byte text counts for what it takes
-  assert.equal(layoutBytes({ a: "й" }), new TextEncoder().encode('{"a":"й"}').length);
+  assert.equal(layoutBytes({ a: "\u0439" }), new TextEncoder().encode('{"a":"\u0439"}').length);
   // no limit on how many: two hundred are saved and one more goes through
   const many = Array.from({ length: 200 }, (_, i) => ({ name: `l${i}`, layout: { v: 2, n: i } }));
   assert.equal(saveProblem("one more", layout, many), null, "there is no count to reach");
@@ -336,7 +336,7 @@ test("there is no limit on how many layouts are saved: a layout holds at most 12
   assert.equal(savedBytes([{ name: "ab", layout: { a: 1 } }]), 2 + layoutBytes({ a: 1 }));
   assert.equal(fileProblem(5), "the saved layouts would take 5 bytes; together they hold at most 16777216: remove one before saving another");
   // a name counts in bytes, as the core counts them
-  assert.equal(savedBytes([{ name: "й", layout: {} }]), 2 + 2);
+  assert.equal(savedBytes([{ name: "\u0439", layout: {} }]), 2 + 2);
 });
 
 test("renaming: the core's refusals, said before the core is asked", () => {

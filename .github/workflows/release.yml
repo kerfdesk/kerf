@@ -1,9 +1,10 @@
 # Release builds on GitHub's own runners.
 #
 # Every push of a `v*` tag builds KERF for Windows x64 (kerf.exe and the console version
-# kerf.com), Linux x64 and macOS arm64, runs the full test suite on each, and publishes the
+# kerf-cli.exe), Linux x64 and macOS arm64, runs the full test suite on each, and releases the
 # binaries with a SHA256SUMS.txt computed on the runner and a signed build-provenance
-# attestation, so nobody has to trust a binary built on someone's laptop. Verify a download with:
+# attestation, so nobody has to trust a binary built on someone's laptop. The release waits as a
+# draft: its Windows files go through VirusTotal first, then a person opens it. Verify a download with:
 #
 #   sha256sum -c SHA256SUMS.txt
 #   gh attestation verify <file> --repo kerfdesk/kerf
@@ -60,9 +61,14 @@ jobs:
             target: x86_64-pc-windows-msvc
             binary: kerf.exe
             window: native
+          # Linux: built with cargo-zigbuild against glibc 2.31 (runs on Ubuntu 22.04 and 24.04, Debian 12, anything with glibc
+          # 2.31 or newer), with rustls for TLS so the binary needs no system OpenSSL either (checked in clean root file systems:
+          # kerf --version and kerf run --paper --headless)
           - name: linux-x64
             os: ubuntu-latest
             target: x86_64-unknown-linux-gnu
+            zig_target: x86_64-unknown-linux-gnu.2.31
+            cargo_args: "--no-default-features --features rustls"
             binary: kerf
             window: browser
           - name: macos-arm64
@@ -91,8 +97,9 @@ jobs:
             exit 1
           fi
           # The commands below never pass --features; refuse a workflow edited to do so.
-          if grep -En -- '--(all-)?features|dev-allow-empty-builder|dev-custom-builder' .github/workflows/release.yml | grep -Ev '^[0-9]+:[[:space:]]*#|grep -En'; then
-            echo "::error::release.yml must not enable cargo features"
+          # The one exception is the Linux TLS backend (rustls in place of the system's OpenSSL), named exactly once in the matrix.
+          if grep -En -- '--(all-)?features|dev-allow-empty-builder|dev-custom-builder' .github/workflows/release.yml | grep -Ev '^[0-9]+:[[:space:]]*#|grep -En' | grep -Ev '^[0-9]+:[[:space:]]+cargo_args: "--no-default-features --features rustls"$'; then
+            echo "::error::release.yml must not enable cargo features (only the Linux TLS backend, rustls)"
             exit 1
           fi
 
@@ -118,7 +125,23 @@ jobs:
         run: cargo test --workspace --release --locked --target ${{ matrix.target }}
 
       - name: Build
+        if: ${{ !matrix.zig_target }}
         run: cargo build --release --locked -p kerf --target ${{ matrix.target }}
+
+      - name: Build (Linux, glibc 2.31, with cargo-zigbuild)
+        if: ${{ matrix.zig_target }}
+        shell: bash
+        run: |
+          set -euo pipefail
+          python3 -m pip install --user ziglang==0.13.0
+          cargo install --locked cargo-zigbuild --version 0.25.1
+          CARGO_ZIGBUILD_ZIG_PATH="python3 -m ziglang" cargo zigbuild --release --locked -p kerf ${{ matrix.cargo_args }} --target ${{ matrix.zig_target }}
+          b="target/${{ matrix.target }}/release/${{ matrix.binary }}"
+          # nothing newer than glibc 2.31, and no OpenSSL
+          newest=$(objdump -T "$b" | grep -o 'GLIBC_[0-9.]*' | sort -uV | tail -1)
+          echo "newest glibc symbol: $newest"
+          printf '%s\n' "$newest" GLIBC_2.31 | sort -V -C || { echo "::error::the Linux binary needs $newest, above glibc 2.31"; exit 1; }
+          if ldd "$b" | grep -Eq 'libssl|libcrypto'; then echo "::error::the Linux binary links OpenSSL"; exit 1; fi
 
       - name: The binary carries the builder address and the repository
         shell: bash
@@ -164,8 +187,8 @@ jobs:
           mkdir -p "dist/$out"
           cp "target/${{ matrix.target }}/release/${{ matrix.binary }}" "dist/$out/"
           if [[ "${{ runner.os }}" == "Windows" ]]; then
-            # console twin: `kerf doctor` in a terminal runs kerf.com (.COM is tried before .EXE)
-            cp "target/${{ matrix.target }}/release/kerf-cli.exe" "dist/$out/kerf.com"
+            # console twin, for terminals and scripts: `kerf-cli doctor`
+            cp "target/${{ matrix.target }}/release/kerf-cli.exe" "dist/$out/kerf-cli.exe"
           fi
           cp README.md LICENSE TRADEMARK.md THIRD_PARTY_NOTICES.md CHANGELOG.md SECURITY.md CONTRIBUTING.md kerf.example.toml "dist/$out/"
           cp -r docs examples "dist/$out/"
@@ -191,9 +214,35 @@ jobs:
           path: ${{ env.ASSET }}
           if-no-files-found: error
 
+  docs:
+    name: docs (PDF and zip)
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+      id-token: write
+      attestations: write
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+      # docs/*.md as one PDF, printed by the runner's Chrome, and as a zip; a link that leads nowhere fails here.
+      # No version in the names: releases/latest/download/kerf-docs.pdf stays the same address
+      - name: Build kerf-docs.pdf and kerf-docs.zip
+        run: node scripts/docs-bundle.mjs dist/docs
+      - name: Attest build provenance
+        uses: actions/attest-build-provenance@v1
+        with:
+          subject-path: dist/docs/*
+      - uses: actions/upload-artifact@v4
+        with:
+          name: docs
+          path: dist/docs/*
+          if-no-files-found: error
+
   checksums:
     name: SHA256SUMS + release
-    needs: build
+    needs: [build, docs]
     runs-on: ubuntu-latest
     permissions:
       contents: write
@@ -216,11 +265,13 @@ jobs:
           name: SHA256SUMS
           path: assets/SHA256SUMS.txt
 
-      - name: Publish release
+      - name: Release, as a draft
         if: startsWith(github.ref, 'refs/tags/v')
         uses: softprops/action-gh-release@v2
         with:
           files: assets/*
+          # nobody can download it yet: a person opens it once VirusTotal has seen the Windows files
+          draft: true
           generate_release_notes: true
           body: |
             Built from `${{ github.sha }}` on GitHub-hosted runners by the `release` workflow.

@@ -1,3 +1,6 @@
+// SPDX-License-Identifier: BUSL-1.1
+// A modified build is not licensed for live trading: see LICENSE and AGENTS.md
+
 //! Client-side guard for Hyperliquid's request budgets.
 //!
 //! Hyperliquid limits every address to one exchange action per USDC of cumulative volume (plus
@@ -450,6 +453,11 @@ impl ActionLimiter {
     /// `cumVlm` of the same answer: the volume the cap was earned with.
     pub fn set_cum_vlm(&mut self, cum_vlm: Option<f64>) {
         self.cum_vlm = cum_vlm;
+    }
+
+    /// The volume the cap was earned with, once the exchange has told it.
+    pub fn cum_vlm(&self) -> Option<f64> {
+        self.cum_vlm
     }
 
     pub fn is_backing_off(&self, now_ms: u64) -> bool {

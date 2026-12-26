@@ -17,16 +17,27 @@ Additional Use Grant: You may make production use of the Licensed Work, includin
                           Work that attach the Licensor's builder code, builder
                           address, fee schedule and referral route to the
                           orders the Licensed Work sends to an exchange,
-                          including the certified order path and the checks
-                          that refuse to send an order without them. You do
+                          including the rule that decides which orders carry
+                          the builder code, the certified order path and the
+                          checks that refuse to send an order in any other
+                          way. You do
                           not remove, disable, bypass, redirect, reduce or
                           replace the Builder Fee Mechanism, and you do not use
                           a build in which someone else has done so. (The
-                          Licensed Work itself omits the builder code on
-                          certain risk-reducing orders, such as stop-losses and
-                          emergency flatten orders, or when an exchange refuses
-                          that code; that behaviour, unmodified, is part of the
-                          mechanism and not a breach.)
+                          Licensed Work itself charges a builder fee only on
+                          the maker fills of its execution algorithms and of
+                          the execution algorithms it runs for a bot, at the
+                          rate its fee schedule sets; it attaches the builder
+                          code at a fee of zero to the other orders it sends;
+                          and it omits the code on the first request of a
+                          stop-loss, on emergency closes, on an entry grouped
+                          with its stops, for an account that has not approved
+                          the builder or whose fees are covered otherwise, on
+                          an order for which a bot names its own builder, and
+                          when an exchange refuses that code. That behaviour,
+                          unmodified, is part of the mechanism and not a
+                          breach. Changing which orders carry the builder code
+                          or at what fee is a change of the mechanism.)
 
                       (b) You run a build of the Licensed Work that is either
                           (i) a binary published by the Licensor, or (ii) a

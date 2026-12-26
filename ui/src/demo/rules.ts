@@ -1,10 +1,13 @@
+// SPDX-License-Identifier: BUSL-1.1
+// A modified build is not licensed for live trading: see LICENSE and AGENTS.md
+
 // The rule matrix on the sandbox's simulated core: the same routes and shapes as the desk's
 // (`GET /api/rules`, save, remove, pause, enable, and the `{"t": "rules"}` push), the rules judged on
 // the simulated market's own order flow, X-Ray rows and book. The checks and the words of a refusal
 // follow the core's (crates/hl-engines/src/rules.rs). A rule's order actions go to the sandbox's paper
 // desk, like every order of the sandbox.
 
-import { DEFAULT_LIMITS, MAX_COOLDOWN_S, MAX_FIRES_PER_HOUR, MAX_KEYWORDS, MAX_MOVE_BPS, MAX_MOVE_WINDOW_MS, MAX_NOTIONAL_USD, MAX_PAUSE_S, MIN_MOVE_BPS, MIN_MOVE_WINDOW_MS, MIN_NOTIONAL_USD, MIN_PAUSE_S, MIN_WHALE_USD, TRIGGER_SPECS, ACTION_SPECS, WHALE_INTENTS, placesOrders } from "../rules.ts";
+import { DEFAULT_LIMITS, MAX_COOLDOWN_S, MAX_FIRES_PER_HOUR, MAX_KEYWORDS, MAX_MOVE_BPS, MAX_MOVE_WINDOW_MS, MAX_NOTIONAL_USD, MAX_PAUSE_S, MIN_MOVE_BPS, MIN_MOVE_WINDOW_MS, MIN_NOTIONAL_USD, MIN_PAUSE_S, MIN_WHALE_USD, TRIGGER_SPECS, ACTION_SPECS, WHALE_INTENTS, countsNotional } from "../rules.ts";
 import type { AntiSnipeView, Fire, FireAction, MakerScope, NewsItem, Rule, RuleAction, RuleStatus, RuleTrigger, RulesView, RuleView, ShieldView } from "../types";
 import { FEEDS, RefBoard, moved, signed as signedMove } from "./refMove.ts";
 import { SimLeaders, shieldView, touchesExchange } from "./shield.ts";
@@ -18,6 +21,8 @@ export interface RuleReadings {
   vpin: number | null;
   /** whether X-Ray reads the market (its prints and its liquidation zones are known) */
   xray: boolean;
+  /** the smallest print X-Ray keeps, USD */
+  prints_from: number;
   /** when each side last absorbed flow, ms; null: not lately */
   absorbed: { bid: number | null; ask: number | null };
   /** X-Ray rows of the market */
@@ -28,6 +33,12 @@ export interface RuleReadings {
   /** signed size of the position; 0 when flat */
   position: number;
   upnl: number | null;
+}
+
+/** What became of an action, in the words of the log. */
+interface Done {
+  ok: boolean;
+  detail: string;
 }
 
 export interface RulesHost {
@@ -41,7 +52,7 @@ export interface RulesHost {
   alert(level: "info" | "critical", coin: string, text: string): void;
   /** the paper desk's own routes; a refusal comes back as the reason */
   smartMaker(coin: string, action: Extract<RuleAction, { kind: "smart_maker" }>): { ok: boolean; detail: string };
-  closePosition(coin: string, action: Extract<RuleAction, { kind: "close_position" }>): { ok: boolean; detail: string };
+  closePosition(coin: string, action: Extract<RuleAction, { kind: "close_position" }>): Done & { over?: () => Done | null };
   cancelOrders(coin: string): { ok: boolean; detail: string };
   /** the news of the desk: items newest first */
   news(): readonly NewsItem[];
@@ -170,7 +181,7 @@ export function judge(trigger: RuleTrigger, f: RuleReadings | null, now: number,
         .filter((p) => now - p.at_ms <= PRINT_WINDOW_MS && p.usd >= trigger.min_usd)
         .filter((p) => trigger.side === "any" || (trigger.side === "buy") === p.buy)
         .filter((p) => trigger.intents.length === 0 || (p.intent !== null && trigger.intents.includes(p.intent)));
-      if (rows.length === 0) return { truth: false, reading: "no print" };
+      if (rows.length === 0) return { truth: false, reading: trigger.min_usd < f.prints_from ? `no print; X-Ray keeps prints from ${money(f.prints_from)}` : "no print" };
       const best = rows.reduce((a, b) => (a.usd >= b.usd ? a : b));
       return { truth: true, reading: `${best.buy ? "buy" : "sell"} ${money(best.usd)}${best.intent ? ` ${INTENT_LABEL[best.intent] ?? best.intent}` : ""}` };
     }
@@ -228,6 +239,8 @@ export class SimRules {
   /** the quotes the leading markets delivered, for `rules.leaders.quotes` */
   private quotes = 0;
   private log: Fire[] = [];
+  /** the closes by a Smart Maker whose end the log does not have yet */
+  private closes: { action: FireAction; over: () => Done | null }[] = [];
   private lastPush = -Infinity;
   private lastKey = "";
   private host: RulesHost;
@@ -283,7 +296,7 @@ export class SimRules {
       max_notional_usd: r.max_notional_usd === null || r.max_notional_usd === undefined ? null : Number(r.max_notional_usd),
       live: r.live === true,
     };
-    if (placesOrders(rule.actions)) {
+    if (countsNotional(rule.actions)) {
       if (rule.max_notional_usd === null) refuse("a rule that places orders needs Max notional: the most it may send in an hour");
       if (!finiteIn(rule.max_notional_usd, MIN_NOTIONAL_USD, MAX_NOTIONAL_USD)) refuse("Max notional is $10 to $1,000,000 an hour");
       const perFire = rule.actions.reduce((sum, action) => sum + (action.kind === "smart_maker" ? action.usd : 0), 0);
@@ -375,14 +388,14 @@ export class SimRules {
       case "alert": {
         const text = typeof a.text === "string" ? a.text.trim() : "";
         if (Array.from(text).length > 120) refuse("an alert's text is at most 120 characters");
-        return text ? { kind, text } : { kind: "alert" };
+        return { kind, text: text || null }; // (left empty: null, as the core answers)
       }
       case "smart_maker": {
         if (!finiteIn(a.usd, MIN_NOTIONAL_USD, MAX_NOTIONAL_USD)) refuse("a Smart Maker order is $10 or more");
         const offset = a.offset_ticks === undefined ? 0 : Number(a.offset_ticks);
         if (!Number.isInteger(offset) || offset < -5 || offset > 20) refuse("the price offset is -5 to 20 ticks");
         const side = a.side === "buy" || a.side === "sell" ? a.side : refuse(`unknown variant ${JSON.stringify(a.side)}, expected \`buy\` or \`sell\``);
-        const out: Extract<RuleAction, { kind: "smart_maker" }> = { kind, side, usd: a.usd as number, offset_ticks: offset, reduce_only: a.reduce_only === true };
+        const out: Extract<RuleAction, { kind: "smart_maker" }> = { kind, side, usd: a.usd as number, offset_ticks: offset, stop_pct: null, reduce_only: a.reduce_only === true };
         if (a.stop_pct !== undefined && a.stop_pct !== null) {
           if (!finiteIn(a.stop_pct, 0.1, 50)) refuse("the exchange stop is 0.1% to 50% from the entry");
           out.stop_pct = a.stop_pct as number;
@@ -513,6 +526,12 @@ export class SimRules {
   /** One step of the simulated clock: every rule judged, the ones whose condition turned true fired. */
   step() {
     const now = this.host.now();
+    // a Smart Maker that closes is over: its fire says what it closed
+    this.closes = this.closes.filter(({ action, over }) => {
+      const done = over();
+      if (done) Object.assign(action, done);
+      return !done;
+    });
     const news = this.host.news();
     // the leading markets: a quote of each, every tick, while the feeds are on (the desk judges on every quote it receives)
     this.refs.setAllowed(this.host.feedsOn());
@@ -577,12 +596,13 @@ export class SimRules {
         sent += usd;
         stored.sent.push({ t: now, usd });
       }
-      let done: { ok: boolean; detail: string };
+      let done: Done;
+      let over: (() => Done | null) | undefined;
       if (action.kind === "alert") {
         this.host.alert("critical", rule.coin, `rule ${rule.name}: ${why}${action.text ? ` - ${action.text}` : ""}`);
         done = { ok: true, detail: "alerted" };
       } else if (action.kind === "smart_maker") done = this.host.smartMaker(rule.coin, action);
-      else if (action.kind === "close_position") done = this.host.closePosition(rule.coin, action);
+      else if (action.kind === "close_position") ({ over, ...done } = this.host.closePosition(rule.coin, action));
       else if (action.kind === "cancel_orders") done = this.host.cancelOrders(rule.coin);
       else if (action.kind === "cancel_makers") done = this.host.cancelMakers(action.scope, rule.coin, rule.triggers.flatMap((trigger) => (trigger.kind === "reference_move" ? [trigger.coin] : [])), rule.name);
       else if (action.kind === "pause_smart_maker") done = this.host.pauseMaker(action.seconds, rule.name);
@@ -593,7 +613,9 @@ export class SimRules {
         done = { ok: true, detail: "all rules paused" };
       }
       if (!done.ok) this.host.alert("info", rule.coin, `rule ${rule.name}: ${label} refused - ${done.detail}`);
-      actions.push({ kind: action.kind, ...done });
+      const entry: FireAction = { kind: action.kind, ...done };
+      actions.push(entry);
+      if (over) this.closes.push({ action: entry, over });
     }
     stored.lastFired = now;
     stored.fires.push(now);

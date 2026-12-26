@@ -1,3 +1,6 @@
+// SPDX-License-Identifier: BUSL-1.1
+// A modified build is not licensed for live trading: see LICENSE and AGENTS.md
+
 // Passive TWAP: which form values the core would refuse, the request the form sends, and how a
 // standing schedule reads. No DOM and no React in here, so it is tested on its own
 // (tests/twap.test.mjs).

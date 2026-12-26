@@ -1,3 +1,6 @@
+// SPDX-License-Identifier: BUSL-1.1
+// A modified build is not licensed for live trading: see LICENSE and AGENTS.md
+
 // The requests of Top traders: the view (`GET /api/top-traders`, kept in src/topTradersCell.ts with the pushes), the switch (`/api/top-traders/switch`)
 // and the settings (`POST /api/top-traders/config`). The view has a cell of its own, not a field of the page's store, so the order book card that does not show
 // Top traders never redraws for it. Nothing here asks the desk for the view until a place that shows it is on screen (`useTopTraders`), and nothing at all is

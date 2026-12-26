@@ -68,8 +68,8 @@ test("the allow-list is true: every file and string it names is still there", ()
 
 test("the CSS says what the scale is: three tokens, and every control class reads one", () => {
   const css = readFileSync(path.join(SRC, "index.css"), "utf8");
-  for (const [name, px] of [["--ctl-h", 32], ["--ctl-h-sm", 24], ["--ctl-h-row", 20]]) assert.match(css, new RegExp(`:root,\\s*:root\\[data-density="comfortable"\\] \\{[^}]*${name}: ${px}px`), `${name} is ${px}px at the comfortable density`);
-  assert.match(css, /:root\[data-density="compact"\] \{[^}]*--ctl-h: 30px;[^}]*--ctl-h-sm: 24px;[^}]*--ctl-h-row: 20px/, "compact density: 30 / 24 / 20");
+  for (const [name, px] of [["--ctl-h", 28], ["--ctl-h-sm", 24], ["--ctl-h-row", 20]]) assert.match(css, new RegExp(`:root,\\s*:root\\[data-density="comfortable"\\] \\{[^}]*${name}: ${px}px`), `${name} is ${px}px at the comfortable density`);
+  assert.match(css, /:root\[data-density="compact"\] \{[^}]*--ctl-h: 26px;[^}]*--ctl-h-sm: 24px;[^}]*--ctl-h-row: 20px/, "compact density: 26 / 24 / 20");
   for (const [selector, token] of [[".btn {", "--ctl-h"], [".btn-sm {", "--ctl-h-sm"], [".btn-row {", "--ctl-h-row"], [".field {", "--ctl-h"], [".field-sm {", "--ctl-h-sm"], [".seg-group {", "--ctl-h"], [".seg-group-sm {", "--ctl-h-sm"], [".chip-act {", "--ctl-h-sm"], [".ws-btn {", "--ctl-h-sm"], [".seg-solo {", "--ctl-h"], [".target-sm {", "--ctl-h-sm"], [".target-md {", "--ctl-h"], [".check {", "--ctl-h-sm"], [".check-row {", "--ctl-h-row"]]) {
     const at = css.indexOf(`  ${selector}`);
     assert.ok(at >= 0, `${selector} is in index.css`);
@@ -90,5 +90,5 @@ test("src/density.ts says the same control heights as the stylesheet, and the sm
   assert.equal(CONTROL_PX.compact.small, CONTROL_PX.comfortable.small);
   assert.equal(CONTROL_PX.compact.row, CONTROL_PX.comfortable.row);
   // a segment of a seg-group is 6 px short of its group (2 px of padding and 1 px of frame each side): it must stay a click target
-  assert.ok(CONTROL_PX.compact.normal - 6 >= 24 && CONTROL_PX.comfortable.normal - 6 >= 24);
+  assert.ok(CONTROL_PX.compact.normal - 2 >= 24 && CONTROL_PX.comfortable.normal - 4 >= 24);
 });

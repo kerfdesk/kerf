@@ -1,27 +1,21 @@
+// SPDX-License-Identifier: BUSL-1.1
+// A modified build is not licensed for live trading: see LICENSE and AGENTS.md
+
 // A small popover under a button of the chart's toolbar: the thresholds of an overlay, the More menu of the drawing tools,
 // the consent of the Ghost line. It stands over the page (a portal), is marked `data-overlay` so the page's keys step aside
 // while it is open, and goes on a press outside it, on Esc and when the window changes.
 
-import { useEffect, useLayoutEffect, useRef, useState, type ReactNode } from "react";
+import { useEffect, useRef, useState, type ReactNode } from "react";
 import { createPortal } from "react-dom";
 import { parseAmount, amountText } from "../chartOverlays";
 import { cx } from "../format";
+import { useMenuPlace } from "../placeMenu";
 import { MENU_PANEL } from "./workspace/menuKit";
 
 export function ChartPopover(props: { anchor: HTMLElement | null; name: string; onClose: () => void; width?: number; children: ReactNode }) {
   const ref = useRef<HTMLDivElement | null>(null);
-  const [at, setAt] = useState<{ left: number; top: number } | null>(null);
   const { anchor, onClose } = props;
-
-  // under its button, inside the window
-  useLayoutEffect(() => {
-    const box = anchor?.getBoundingClientRect();
-    const own = ref.current?.getBoundingClientRect();
-    if (!box) return;
-    const width = own?.width ?? props.width ?? 240;
-    const height = own?.height ?? 0;
-    setAt({ left: Math.max(4, Math.min(box.left, window.innerWidth - width - 4)), top: Math.max(4, Math.min(box.bottom + 4, window.innerHeight - height - 4)) });
-  }, [anchor, props.width, props.children]);
+  const at = useMenuPlace(true, anchor, ref);
 
   useEffect(() => {
     // a dialog this popover opened (the consent of the feeds) is another overlay: a press in it, or its own Esc, is its own
@@ -52,7 +46,7 @@ export function ChartPopover(props: { anchor: HTMLElement | null; name: string; 
   }, [anchor, onClose]);
 
   return createPortal(
-    <div ref={ref} data-overlay data-chart-popover={props.name} role="dialog" aria-label={props.name} className={cx("fixed z-[60] px-3 py-2 text-read", MENU_PANEL)} style={{ left: at?.left ?? -9999, top: at?.top ?? -9999, width: props.width ?? 252 }}>
+    <div ref={ref} data-overlay data-chart-popover={props.name} role="dialog" aria-label={props.name} className={cx("fixed z-[60] px-3 py-2 text-read", MENU_PANEL)} style={{ ...at, width: props.width ?? 252 }}>
       {props.children}
     </div>,
     document.body,

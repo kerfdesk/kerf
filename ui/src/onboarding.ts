@@ -1,3 +1,6 @@
+// SPDX-License-Identifier: BUSL-1.1
+// A modified build is not licensed for live trading: see LICENSE and AGENTS.md
+
 // Setup's one-click onboarding: connect the browser wallet, save the account, generate the agent
 // key, sign the two approvals and wait until Hyperliquid shows them. The flow talks to the wallet
 // and to the core only through what it is given (`ethereum`, `post`, `hello`), so it is tested
@@ -13,6 +16,9 @@ import type { ConnectLinkAnswer, Hello, Network, OnboardingCheckAnswer } from ".
 
 export interface Ethereum {
   request(args: { method: string; params?: unknown[] }): Promise<unknown>;
+  /** EIP-1193 events, where the wallet has them: `accountsChanged` */
+  on?(event: string, listener: (value: unknown) => void): unknown;
+  removeListener?(event: string, listener: (value: unknown) => void): unknown;
 }
 
 export type Post = <T = unknown>(path: string, body?: unknown) => Promise<T>;
@@ -143,6 +149,8 @@ export interface OnboardingDeps {
   hello: () => OnboardingHello | null;
   /** the network the desk showed when the button was pressed */
   network: Network;
+  /** the wallet's account the person saw before the press (../walletPick.ts): on any other one nothing is saved and nothing signed */
+  chosen?: string;
   /** called with the whole stepper whenever a step changes */
   progress: (steps: StepState[]) => void;
   /** true once nobody looks at the result any more: no further step starts */
@@ -151,7 +159,7 @@ export interface OnboardingDeps {
   stopAfter?: StepId;
   sleep?: (ms: number) => Promise<void>;
   clock?: () => number;
-  /** how long to wait for Hyperliquid to show the approvals (default 20 s) */
+  /** how long to wait for Hyperliquid to show the approvals (default 30 s: the core looks for a new approval every five seconds that long) */
   waitMs?: number;
   /** how long to wait for a status the desk is still checking (default 4 s) */
   settleMs?: number;
@@ -213,7 +221,7 @@ export async function runOnboarding(deps: OnboardingDeps, memory: OnboardingMemo
   const sleep = deps.sleep ?? sleepFor;
   const pollMs = deps.pollMs ?? 500;
   const settleMs = deps.settleMs ?? 4_000;
-  const waitMs = deps.waitMs ?? 20_000;
+  const waitMs = deps.waitMs ?? 30_000;
   const network = deps.network;
 
   if (memory.network !== network) Object.assign(memory, newMemory(), { network });
@@ -265,6 +273,9 @@ export async function runOnboarding(deps: OnboardingDeps, memory: OnboardingMemo
     const accounts = await deps.ethereum.request({ method: "eth_requestAccounts" });
     const first = Array.isArray(accounts) ? (accounts[0] as unknown) : undefined;
     if (typeof first !== "string" || !first) throw new Error("The wallet returned no account. Unlock it, connect an account to this page and press the button again.");
+    if (deps.chosen && !sameAddress(first, deps.chosen)) {
+      throw new Error(`The account in the wallet changed: this page showed ${shortAddr(deps.chosen)}, the wallet is now on ${shortAddr(first)}. Nothing was saved or signed.`);
+    }
     const chain = parseInt(String(await deps.ethereum.request({ method: "eth_chainId" })), 16);
     if (!Number.isFinite(chain)) throw new Error("The wallet did not say which chain it is on. Unlock it and press the button again.");
     from = first;

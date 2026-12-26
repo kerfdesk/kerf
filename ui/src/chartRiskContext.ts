@@ -1,3 +1,6 @@
+// SPDX-License-Identifier: BUSL-1.1
+// A modified build is not licensed for live trading: see LICENSE and AGENTS.md
+
 // What the live numbers of an R:R box need to know of the account, read from the page's state: the fee rates of the box's
 // market (the exchange's maker and taker rates the page already holds, with KERF's builder fee at the account's tier), the
 // equity a risk in percent is taken of, the position open on the market and the margin it runs on. The page hands the tier's

@@ -1,3 +1,6 @@
+// SPDX-License-Identifier: BUSL-1.1
+// A modified build is not licensed for live trading: see LICENSE and AGENTS.md
+
 // The one door to the desk's colours for code that cannot use a class: a canvas, the chart library's options, an SVG attribute, an inline style.
 // The values live in tokens.css as CSS variables on :root in channel form ("R G B"); this module reads them from the page's computed style,
 // caches them, and drops the cache when a theme is applied (`theme.changed()`), after which every user that registered with `onChange`
@@ -93,6 +96,11 @@ export const theme = {
   /** "rgba(r,g,b,a)": the alpha is written as given (a number, or the text of one). */
   rgba(name: TokenName, alpha: number | string): string {
     return `rgba(${joinedOf(name)},${alpha})`;
+  },
+  /** "rgba(r,g,b,a)" of a token as an element sees it: a part of the page that sets its own tokens (the Bots screen's Night) draws a canvas with them. */
+  rgbaAt(el: Element, name: TokenName, alpha: number | string = 1): string {
+    const own = typeof getComputedStyle === "function" ? parseChannels(getComputedStyle(el).getPropertyValue(`--k-${name}`)) : null;
+    return own ? `rgba(${own.join(",")},${alpha})` : theme.rgba(name, alpha);
   },
   /** The same colour as a CSS string that follows the variable on its own: for a style attribute or a gradient, where no repaint is wanted. */
   css(name: TokenName, alpha?: number | string): string {

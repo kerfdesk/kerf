@@ -1,3 +1,6 @@
+// SPDX-License-Identifier: BUSL-1.1
+// A modified build is not licensed for live trading: see LICENSE and AGENTS.md
+
 //! Where the agent keys are kept. A key goes into the operating system's credential store: the
 //! Windows Credential Manager (DPAPI, this user on this machine), the macOS login keychain, or
 //! the Secret Service on Linux (GNOME Keyring, KWallet) through libsecret's `secret-tool`. A

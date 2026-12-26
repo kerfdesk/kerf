@@ -1,3 +1,6 @@
+// SPDX-License-Identifier: BUSL-1.1
+// A modified build is not licensed for live trading: see LICENSE and AGENTS.md
+
 //! Reference prices from other venues: the best bid and ask of the same asset on Binance and
 //! Coinbase, read from their public market data streams. Opt-in (`--allow-reference-feeds`),
 //! read-only: no key, no account, no order; every connection passes

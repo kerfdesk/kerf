@@ -1,3 +1,6 @@
+// SPDX-License-Identifier: BUSL-1.1
+// A modified build is not licensed for live trading: see LICENSE and AGENTS.md
+
 // A box that scrolls sideways and says so: the side that has more of it fades out (`.fade-x` + `data-fade`, src/index.css), so a table that is
 // wider than its panel never ends in half a column with nothing to show that the rest is there. It is marked `data-scroll-x`: the one kind of
 // sideways scroller the desk allows (the audit flags any other).

@@ -1,3 +1,6 @@
+// SPDX-License-Identifier: BUSL-1.1
+// A modified build is not licensed for live trading: see LICENSE and AGENTS.md
+
 //! v1.1.3 failure-mode tests of the core alone (no exchange): the clock check, a lot size that
 //! changes in the session, the words of an agent the exchange no longer knows.
 

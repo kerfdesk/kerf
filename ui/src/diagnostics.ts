@@ -1,3 +1,6 @@
+// SPDX-License-Identifier: BUSL-1.1
+// A modified build is not licensed for live trading: see LICENSE and AGENTS.md
+
 // The page's side of a bug report: nothing is sent anywhere, the desk copies a text and opens a link when it is pressed.
 //
 // - `sanitizeDiagnostics`: the page-side twin of `sanitize` in crates/kerf/src/core.rs. The two follow the same five passes and are

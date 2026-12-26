@@ -1,3 +1,6 @@
+// SPDX-License-Identifier: BUSL-1.1
+// A modified build is not licensed for live trading: see LICENSE and AGENTS.md
+
 // The one-line note in the blank half of an order book or a DOM ladder whose market has no bids, no asks or no book at all. Without it the
 // missing half is just empty and the spread reads "-": nothing says whether the page is waiting or the market has no one on that side.
 

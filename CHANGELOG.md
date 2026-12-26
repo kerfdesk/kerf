@@ -1,5 +1,165 @@
 # Changelog
 
+## 1.3.0 - 2026-12-26
+
+**Gateway check with real orders: passed.** On 2026-12-18 two bots, with their code unchanged (the address and the settings
+of kerf.json), traded through a build of 1.3.0 made before the release candidate on one mainnet account at about $12 an
+order: a CCXT quoter on ETH and Freqtrade on BTC. Each first passed its
+checklist in the sandbox (an hour of PAPER and an hour of REPLAY with Chaos: 429s, lost and slow answers). In LIVE 71 orders
+went out under their tokens' limits (69 from the bots, two the desk's closing orders at the stop) with 11 fills; the run
+left the account flat. Orders that pay KERF nothing go out with its code at a fee of 0, and the
+exchange refused none of them.
+
+### The desk
+
+- A new look on every screen: one font, clear panels, ordinary words. What can be pressed looks like a button, and a switch shows what is on.
+- A line over the chart shows the market with its price, 24h change, funding, volume and spread. Press the name for the list of markets: search, classes, and your favorites on top.
+- Every panel can stand in a window of its own, fill the screen or be hidden. `Panels` brings it back and lists what else can be added. Hiding a panel closes no position and cancels no order.
+- The order ticket has Smart Maker, Market, Limit, TWAP and More in one row. The size is in dollars or in percent of buying power, with the amount in the coin beside it. The ticket shows what the order costs with Smart Maker and at market before you send it, and the Hyperliquid fee and the KERF fee on two lines.
+- Limit is an order at a price of your own. The price follows the best one until you type yours or click it in the book.
+- One click in the price or the size of an order takes the whole number, and what you type replaces it. A second click puts the cursor between the digits. A click on the name of the field or on the empty place beside it does the same. The layout `classic` keeps the old way.
+- The ticket has one size for all its tabs: dollars, coins and risk carry over from Smart Maker to Limit, TWAP, Ladder, Breakout and Iceberg, and the button says the sum. Coins go to Limit as you typed them: 0.005 BTC stays 0.005 BTC at any price.
+- A reload of the tab keeps the order form: the kind and the side of the order, the size, the stop, a ladder. The price of a limit order is the best one again. On another account or in another mode the form starts anew.
+- In Paper the Liquidation of a position is an estimate, marked `~`: the price the ticket showed before the order. Paper itself liquidates nothing.
+- An order's button sends what it said when you pressed it. If the market, the side, the size or the account has changed before you let it go, nothing is sent and the ticket says so. While Max or a percent of the account is being counted, the button waits.
+- The chart has a daily timeframe, `1d`, on the desk, in a layout and in a window of its own; the key is 7. Indicators, Draw, Layers (walls, whales, the price of other venues) and Tools are menus over the chart.
+- New keys: `F2`, `F3`, `F4` and `F8` are the modes, `F9` is the focus mode, `Alt+M` the markets, and `Alt+X`, `Alt+W`, `Alt+T`, `Alt+U`, `Alt+N` slide X-Ray, Whale Dossier, Top traders, Perp Pulse and News over the grid. The keys of 1.2.3 keep their places.
+- The order book and the price ladder are drawn four times a second, so a row can be read and clicked. `Book refresh` in Setup -> Workspace has Live, every update. Orders use the live book either way.
+- `Text size` in Setup -> Workspace is 12 to 15 px, for every window. `Reduce motion` beside it stills the flowing orders and the pulses.
+- The order book and the price ladder keep their columns at any length of price.
+- Two HIP-3 exchanges can list a market of the same name; the desk shows the exchange beside the symbol.
+- A window opened from a view-only page is view-only too.
+- One top bar with four modes (Trading, Review, Automation and, once the automation API is on, Bots), a shorter order ticket, drawers for the rest and a focus mode. The desk of 1.2.3 stays as the layout `classic`.
+- One header on every screen and a status line under Trading. Review has four pages: Results (what you made, the calendar, which tool made it), Costs (where the money went and how the orders were filled), Journal (with the life of an order beside it) and Replay. Automation has four pages too: Rules, Strategies (a KERF Script, its test on history and its run, in three steps), AI assistant (connected once; what it may do, what waits for you, how its ideas did; the tools, the log and the token under For developers) and Basket. With Auto-confirm on, the page says what goes out by itself and up to how much. A working ladder is a card.
+- One time on the desk: `Time` in Setup -> Workspace is Local (the clock of the computer, to start with) or UTC, for every table, page and tooltip. The head of a column names the clock (`Time, UTC+3`). Files, the days of Results and the hours of Costs stay in UTC.
+- FLATTEN ALL asks for half a second of holding, or two clicks.
+- A press that sends an order is one order: a double click, a second click on the same spot within half a second and a key held down send no second one. `Allow repeat clicks` in Setup -> Risk & Execution gives every click and press its order; a held key stays one press.
+- With Reduce only on in the order entry, a 1-click order in the book, Join Best Bid and Ask and a limit order from the chart are reduce-only too. In a pop-out window the keys that enter work while the order entry is on the market the window shows; those that close, cancel or reverse act on the window's own market.
+- Trading has a `Layout` button: the layouts with a picture each (the default is now called Standard), the density and the focus mode. Beside it `Panels` opens the gallery, with a line on what each panel is for, found by what you need. A `+` after the tabs of a group of panels adds one there, and every panel and page has a `?` that says what it shows and how to read it.
+- The status line under every screen says five things: the link to Hyperliquid, stops armed, Tilt Guard, the Dead Man's Switch and the KERF fee. Refusals, reconnects and a request weight over 60% of the cap come there only when they happen; Desk Health has them always.
+- Going Live names the account: its name, its short address and the network are in the question, and the desk refuses the switch if it trades another account by then. The account is compared while the desk holds the switch, so a desk that was moved to another account in the meantime stays in Paper, and a request to go Live that names no account is refused.
+- The archive carries half an hour of the real BTC book, so Replay and a bot on Replay can be tried at once.
+- A notice never covers the market's price; on a narrow window it stands in the chart.
+- A list opened from the top bar stays in the window when a word comes up beside its button.
+- The search opens the pages of Review by name: `journal`, `cost` or `fees` go straight to that page.
+- Pairs in a narrow panel keeps its buttons: `Maker close` and `Taker close` of an open pair wrap onto a line of their own instead of standing past the edge.
+- Setup, Account shows the Connect wallet wizard; the other ways in, the steps and the network are folded under it.
+- Connect wallet takes the address from your wallet: `Connect in my browser` opens a page there, and there is nothing to paste. The page shows the account and what is on it before the first signature. Pasting an address still works.
+- Connect wallet says what it waits for after a second, and after five seconds why. `Retry` stands there when asking Hyperliquid once more can help. The markets the desk has already read are not read again for the account you connect.
+- A first start offers a one-minute tour once (how to buy, set a stop and close, then where the rest is); later it is in the `...` menu with What's new and the docs. The chips of the top bar say what they are and what a click does.
+- At text size 15 the ticket's cost estimate, a ladder's working card, the Cost page, the cost of a fill in the Journal and the cards of the AI assistant page keep their words whole; in a narrow window the ticket's cost line stays whole and the margin goes under it; a TWAP's savings say `estimating` until the desk answers.
+- The AI assistant page shows the text for an MCP client with the files' names only (`kerf.exe --mcp --config kerf.toml`), and Copy the text copies it with the full paths. Setup -> Theme names the theme file with `Open folder` beside it and its path in the tooltip; share mode shows no path of the computer there. Orders in flight takes the height of the window.
+
+### What an order costs
+
+- The ticket prices the order before it is sent: in dollars, with the time, the chance to fill and the range half of such orders land in. A press shows a market order, a Smart Maker and a Passive TWAP side by side.
+- A filled order has a receipt: the estimate against what happened, and how much of the difference was the market's move.
+- The Cost page of Review: fees, spread, slippage, funding and stop overruns by market and by hour. The price's move after a limit order filled stands apart, as a hint, in no sum. The top bar counts today's fees and what resting saved.
+- `kerf cost reconcile --address 0x...` checks the fees of any account against Hyperliquid's schedule, fill by fill. MCP has `estimate_cost` and `explain_fill`.
+
+### Execution and fees
+
+- Smart Maker has an urgency: Passive, Normal, Urgent. "Take now" fills the rest of a working order at the market and keeps its stop.
+- Smart Maker at urgency Normal rests one tick inside the spread where there is room and follows the best price; waiting at the best price is the option "Join the best price".
+- Your own Smart Maker, split orders, passive closes, Scaled Ladder, Iceberg and pairs carry no KERF fee. The fee stays at up to 0.5 bps on the maker fills of Passive TWAP and of a Smart Maker started by a bot.
+- In Live a leverage change waits while an algorithm has working orders: on Hyperliquid it lowers the priority of the account's orders until it is done. `Send anyway` lets it through.
+- The wallet setup names an optional link for opening a Hyperliquid account with the code `KERF`.
+- Passive TWAP works in two-minute slices that follow the best price, carries what is unfilled into the next slice and takes only what is left when the time is up; the old catch-up is the option "Strict schedule", and `"mode": "strict_passive"` still never takes.
+
+### Bots
+
+- A bot written for Hyperliquid's API can trade through KERF by changing the address it talks to. It gets a token with its own markets and order size, which a person moves from PAPER to REPLAY and to LIVE, and holds no key. Orders, cancels, modifies and entries with a stop and a target are supported; transfers are refused, and leverage changes only within what the token allows.
+- A bot is told when something is not done: a request the desk does not pass on is refused with the reason, a canceled order is reported as canceled, and another builder's code on its orders is shown with its fee.
+- The gateway is checked with the Python SDK, the TypeScript SDK, CCXT and Freqtrade, unchanged but for the address.
+- The gateway repeats a refused cancel while the order rests, reports gaps in the market data and fills in the missed trades, keeps the bots' reads within a share of the request limit, and gives each fill a receipt.
+- A bot's orders stay its own over a restart of KERF, a signed request sent twice is carried out once, and an exit is confirmed only after the exchange was asked what is left.
+- `agent_key_file` may point at a file with the agent key kept elsewhere: KERF reads it where it is.
+- Each bot has a firewall on its token: the most one order may be worth, the largest position on a market and on all of them, the daily loss, the price it may trade at, its hours, orders a minute, and what happens when it goes silent. A refusal names its rule. Each limit is your choice: `Set limits` stands under the steps of Connect a bot and on the bot's card, an empty field is no limit, and a token has no lifetime. What always stays: the key trades only, `Pause all` and `Stop all`, and the broker of the address's request weight.
+- Three worlds, one address: PAPER (the live market, simulated fills with the exchange's latency, in a sandbox with no key when the desk trades LIVE or Chaos is on), REPLAY (a recorded hour of one market, at its pace) and LIVE. A person moves a bot; it leaves a world with nothing behind.
+- Chaos: in the sandbox a bot meets a 429, a lost answer, a slow answer and a dropped socket. A checklist counts how it met them; moving to LIVE it is advice. The run-in (the first 20 fills with orders of at most $50) is a switch, on by default. Moving with the checklist open, or with the run-in off, is written in the bot's journal.
+- The Bots mode (F8): every bot on one screen with its world, status, checklist and next step, its limits against what is used, protection, position, costs in bps and the journal of refusals. Stop in three ways, Start over, a new token, its markets. Orders in flight shows the bots' orders on the book as they go out, fill or are refused: each order a comet on a curve to its price, a ring and the filled size where it lands, the bots' fills on a tape that stands from the left while they fit (a new one slides in) and runs as a ring with no break once they do not (a pointer over it stops it). A lane carries at most six orders at a time and says how many more came, never skipping a refusal (whose tag at the gate is not overprinted by the lane's newer words); the counters count them all. Reduce motion (Setup, Workspace) or the system's setting stills all of it.
+- Bots is three panels: the list, the card of one bot, and what the bots do. Connect a bot asks how your bot was made and gives the one thing it needs: a text for your AI, a file, or an address. With no bot yet, a sample bot trades in Paper.
+- `Resume` of a bot its daily loss limit stopped asks first: what the bot lost today and how much more it can lose, for the loss is counted from zero again. After any other stop it goes on at the press.
+- Orders in flight shows what a closing trade made: the result after fees, such as `+$10`, rises beside the book, and the head adds up what was made while you watch. With a bot in Live on the market it counts Live results only; otherwise it says simulated.
+- `post` over the socket, as Hyperliquid has it.
+- The bots' reads of `l2Book`, `allMids` and the recent part of `candleSnapshot` are answered from the desk's one socket in the format of the REST answer, and `fundingHistory` from the desk's copy until the next hour is paid; when the socket cannot answer, the read goes to REST. The bot's card and the IP WEIGHT tile show the reads from the socket and from REST.
+- Read endpoints (Setup -> Feeds & MCP): addresses of the info API of your own (a node with `--serve-info`, a provider), each with a header, a key kept in the key store and a budget a minute; Test compares five of its answers with Hyperliquid's. A bot's market read the socket cannot answer goes there first; one that fails is left for 10 minutes. A bot's account reads and `/exchange` never go there; Test sends the endpoint the desk's public address once.
+- A bot's orders and fills are its own in the journal, the order strip and the open orders: their `owner` is `bot#<id>`, not `manual`.
+- The exchange's refusal of a bot's order (margin, the $10 minimum) goes to the bot, in its answer and its journal, and is not raised as a critical alert on the desk; a bot's exit that fails still is. The BOTS page's own reads are not counted in a bot's checklist.
+- A person's stop of a bot outlives a restart of the desk, and the desk does not leave LIVE while a bot has an order or a position there. When the exchange limits the address, a person's orders and cancels go before the bots'. A bot whose loss of the day cannot be counted opens nothing, and a person is told. Removing a bot or renewing its token closes its sockets; a removed bot's position keeps its stops.
+- An AI agent's proposals can meet the limits of a bot before they are queued (Setup -> Feeds & MCP, Limits of a bot); each of those limits is optional.
+- One proposal waits on a market at a time, for all AI agents together.
+- After Cancel all or Flatten all only a person lets bots and agents in again, with `Resume bots` on the desk; the automation API's `/resume` ends an ordinary pause.
+- `sudo ./kerf server install` sets KERF up as a service on Linux with systemd, with an agent key of at most 30 days; `kerf bots new | list | checklist` from the console.
+- Connect a bot, the quick start: docs/bots-quickstart.md and the site's page /bots.
+- A bot's markets are picked from Hyperliquid's own list: search, the most traded as one-click chips, HIP-3 markets with their dex and spot pairs by name, a pasted list read name by name. A name that is no market is refused before the bot is made, and a market another bot of the same world trades is shown as taken.
+
+### Risk
+
+- Tilt Guard has two more limits: a number of trades a day and a closing time (UTC) that closes the desk, or only cancels the working orders. A guard that is on without a limit says so and offers the usual ones.
+- On a HIP-3 market the ticket says whether the base market looks closed and how the spread compares with its usual, and shows the cost of the order on every deployer of the contract. The comparison works for market orders too.
+- The ticket shows the estimated liquidation price after the order, and warns of a stop nearer than two spreads.
+- A stop or a take-profit more than five times above the market price, or under a fifth of it, is refused with both prices in words, whoever sends it: you, a rule, a proposal or a bot.
+- Copy: when the leader closes a part of its position, the follower closes the same part of what the copy opened, and a full close takes all of it. A position you opened yourself on that market stays. A copy that fills while KERF is closed, or as the desk changes its account, is still the copy's and closes with the leader. A position copied by an earlier version counts as your own: close it yourself.
+- Copy: an account past its loss limit opens nothing more and still closes with the leader. The limit counts its trades too, so it holds in Paper.
+- Dollar limits now read what an order is worth on the market, on every path; a kill switch and a pause hold over a restart and for everything on its way; PAPER refuses an order your balance cannot carry.
+
+### Other
+
+- The README is one page: what KERF is, how to start and what it costs. Who it is for, the first steps and going Live safely are in `docs/`.
+- The docs can be read offline: every release has them as one PDF and as a zip.
+- KERF Light, a light palette of KERF's own, and KERF Night, a dark one: eight starter palettes now, and KERF stays the default. A sale's side is a colour of its own that any theme can set (KERF Night does).
+- The Linux binary needs glibc 2.31 or newer and no OpenSSL.
+- L2 Replay: a large order no longer fills whole from a single trade through its price. The replay engine can keep an order's exact place in the queue from order-by-order data (the example `l4_history`).
+- Windows: the console version is `kerf-cli.exe` now (it was `kerf.com`). In a terminal and in scripts type `kerf-cli` where you typed `kerf`.
+- The largest order of the automation API (`max_order_usd`): a new installation has no cap, a `kerf.toml` that does not name one keeps the $5,000 of 1.2.3. Setup, Feeds & MCP shows the cap in force.
+- A `kerf.toml` saved by 1.3.0 is not read by 1.2.3. The first time 1.3.0 saves its settings it keeps the file as it was, `kerf.toml.before-1.3.0` in the same folder: to go back, close KERF and give that file the name `kerf.toml`.
+
+### Fixed
+
+- A price picked on a chart or in the book goes only to a form of the same market. Before, with two charts of different markets open, it could land in the other market's form, and a size typed in coins is cleared when the market changes.
+- A question asked on Paper closes when the desk goes Live or changes the account; it no longer sends the order there.
+- A Scaled Ladder sized from its risk is never placed larger than the total on its button. The automation API has the same limit as `max_total_usd`.
+- A leg of a pair closed by hand counts as closed for the pair too: it goes on with what is left, or ends, and leaves the next position on that market alone.
+- A close, a Chase Close or a Reverse pressed right after a fill works with the position as that fill left it, without waiting for the next read of the account.
+- When Hyperliquid's answer to a Reverse is lost, KERF asks what became of its orders before it goes on. If that stays unknown, it says so and asks you to look at the position on Hyperliquid.
+- After a Reverse the new stop stays with the position, also when the exchange still answers with the account from before it.
+- After Flatten all and Force flatten the account is read at once and does not wait behind the other reads. If it cannot be read after a close, the desk says `FLATTEN ALL unverified` until it can.
+- Fills Hyperliquid made while KERF was closed, such as a stop that fired overnight, are in the journal, Results and the costs after the next Live start.
+- A stop-entry on Hyperliquid that fired while KERF was closed gets its stop at the next Live start, also when many other trades followed.
+- Smart Maker posts its next slice only after an order it moved has said what it filled. In Strict Zero-Overfill mode the total stays within the size you set.
+- A market entry that was filled in part says how much of how much was filled, and that the rest was cancelled.
+- When Hyperliquid refuses a request, the desk says so; it no longer says that the request was declined in the wallet.
+- The Rules page opens with a Smart Maker rule that has no stop, and with an alert that has no text.
+- Right after a Live start the desk says that it is reading your positions and orders, until Hyperliquid has answered. Before, it said `No open positions` and `FLAT` in those seconds, also when a position was open.
+- After a lost connection an open chart reads the candles it missed. Before, they stayed missing until the chart was opened again.
+- Share mode hides whole sizes on HIP-3 markets too, such as `2 xyz:NVDA`.
+- Tilt Guard in Paper counts a daily limit in percent from the paper account.
+- A program of your own that sends the desk a stop without its level, or with a misspelt field, is refused and told what to send; the stop that stands stays. Before, the answer was `ok` and the stop was taken off. The same check is on orders, closes, limits, rules and bots: a field the desk does not know is refused by name, and an order of a bot has to say whether it only reduces (`r`). The size of an order is given in one way: `size` and `usd` together are refused, with 0 in one of them too.
+
+### Known limits
+
+- A stop placed before KERF was restarted keeps the size it had. If you add to that position after the restart, the
+  added part has no stop until you press `Cover all` in Positions. The button appears once KERF has read the new size,
+  which can take up to a minute when requests are many. `BE` moves the stop but keeps its old size.
+- Hyperliquid limits the requests of an IP address in a minute. When your bots, or a second KERF on the same address, have
+  used most of them, on Live:
+  - the stop can take up to a minute to cover a size you have just added. The stop for the size you had before stays on
+    Hyperliquid all that time, and a stop sent with the order itself is placed at once;
+  - right after a start, `Close` and `Set stop` can answer `no position on this market` for up to a minute, until KERF
+    has read the position. `Flatten all` works at once;
+  - after a lost connection, new orders can be refused for up to a minute.
+- KERF remembers every order your bots send for as long as it runs: about 20 MB of memory for every 100,000 orders, and
+  up to 0.3 MB for each start of a bot with a new token. Restarting KERF frees it; on Live, the orders of the last
+  24 hours and those still open are read back. If a bot sends more than 100,000 orders a day, restart KERF once a day,
+  best while no position is open.
+- If the disk is full, KERF keeps working and says so once. Fills wait in memory (up to 20,000 journal records) and are
+  written when there is room. If KERF is closed, crashes or is switched between Paper and Live or to another account before
+  that, they are lost. Market data of that time is not recorded; the recording goes on by itself.
+- On an account that trades on many HIP-3 dexes, Flatten all after a lost connection can use nearly all the requests
+  Hyperliquid allows an IP address in a minute. If bots send many orders in the same minute, Hyperliquid can refuse some
+  requests (HTTP 429). KERF repeats a refused close for up to 60 s after the press.
+
 ## 1.2.3 - 2026-12-11
 
 **Acceptance run: passed.** On 2026-12-11 a release candidate was run with real orders on one mainnet account, at the

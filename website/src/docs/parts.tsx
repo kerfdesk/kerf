@@ -1,3 +1,6 @@
+// SPDX-License-Identifier: BUSL-1.1
+// A modified build is not licensed for live trading: see LICENSE and AGENTS.md
+
 // The pieces every section of the Docs page is built from: a section and a sub-section with an anchor, a code block with a Copy
 // button, a table that turns into cards on a phone, numbered steps, a warning, the keys of a hotkey, and the mini markup of the
 // texts (`code` between backticks). No router, no markdown library, nothing that asks the network for anything.
@@ -71,7 +74,7 @@ export async function copyText(text: string): Promise<boolean> {
   return copied;
 }
 
-const COPY_BUTTON = "shrink-0 rounded-[3px] border border-line bg-ink-850 px-2 py-0.5 font-sans text-2xs font-semibold uppercase tracking-[0.08em] text-fg-dim hover:border-ink-600 hover:text-fg-strong";
+const COPY_BUTTON = "shrink-0 rounded-[3px] border border-line bg-ink-850 px-2 py-0.5 font-sans text-2xs font-semibold text-fg-dim hover:border-ink-600 hover:text-fg-strong";
 
 /** A small Copy button. It says Copied for a moment, or Copy failed when the browser would not let the page copy. */
 export function CopyButton(props: { text: string; what?: string; className?: string }) {
@@ -100,13 +103,13 @@ export function CopyButton(props: { text: string; what?: string; className?: str
 /** A command or a config block, character for character: a language tag and Copy above it, sideways scroll inside it, never in the page. */
 export function Code(props: { code: string; lang?: string; className?: string }) {
   return (
-    <div className={cx("min-w-0 overflow-hidden rounded-ctl border border-line bg-ink-900", props.className)} data-doc-code>
-      <div className="flex items-center justify-between gap-2 border-b border-line bg-ink-800 px-2.5 py-1">
-        <span className="font-mono text-2xs uppercase tracking-[0.1em] text-fg-faint">{props.lang ?? "text"}</span>
+    <div className={cx("min-w-0 overflow-hidden rounded-ctl border border-line bg-code", props.className)} data-doc-code>
+      <div className="flex items-center justify-between gap-2 border-b border-line px-2.5 py-1">
+        <span className="text-xs text-fg-dim">{props.lang ?? "text"}</span>
         <CopyButton text={props.code} />
       </div>
       {/* focusable, so that the keyboard can scroll a long line */}
-      <pre tabIndex={0} className="overflow-x-auto p-3 font-mono text-[13px] leading-5 text-fg-dim">
+      <pre tabIndex={0} className="overflow-x-auto p-3 font-mono text-[14px] leading-[21px] text-fg">
         <code>{props.code}</code>
       </pre>
     </div>
@@ -170,11 +173,11 @@ export function AnchorGlyph(props: { target: string; label: string }) {
 export function DocSection(props: { id: string; title: string; lead?: ReactNode; children: ReactNode }) {
   return (
     <section id={props.id} aria-labelledby={`${props.id}-title`} data-doc-section={props.id} className="scroll-mt-4 border-t border-line py-10 first:border-t-0 first:pt-2 sm:py-12">
-      <h2 id={`${props.id}-title`} className="flex items-baseline gap-1 text-[26px] font-semibold leading-tight tracking-[-0.01em] text-fg-strong sm:text-[30px]">
+      <h2 id={`${props.id}-title`} className="h3 flex items-baseline gap-1">
         {props.title}
         <AnchorGlyph target={props.id} label={props.title} />
       </h2>
-      {props.lead && <div className="mt-3 max-w-[68ch] text-[15px] leading-6 text-fg-dim">{props.lead}</div>}
+      {props.lead && <div className="mt-3 max-w-[68ch] text-[15px] leading-6 text-fg">{props.lead}</div>}
       <div className="mt-7 space-y-9">{props.children}</div>
     </section>
   );
@@ -188,7 +191,7 @@ export function Sub(props: { id: string; title: string; lead?: ReactNode; childr
         {props.title}
         <AnchorGlyph target={props.id} label={props.title} />
       </h3>
-      {props.lead && <div className="mt-1.5 max-w-[68ch] text-[14px] leading-6 text-fg-dim">{props.lead}</div>}
+      {props.lead && <div className="mt-1.5 max-w-[68ch] text-[15px] leading-6 text-fg">{props.lead}</div>}
       {props.children && <div className="mt-4 space-y-4">{props.children}</div>}
     </div>
   );
@@ -212,7 +215,7 @@ export function Steps(props: { items: StepItem[]; unit?: boolean }) {
           <span className="num mt-0.5 flex h-6 w-6 shrink-0 items-center justify-center rounded-full border border-ink-600 bg-ink-800 text-xs font-semibold text-fg" aria-hidden="true">
             {item.n}
           </span>
-          <div className="min-w-0 flex-1 space-y-2.5 text-[15px] leading-6 text-fg-dim">{item.children}</div>
+          <div className="min-w-0 flex-1 space-y-2.5 text-[15px] leading-6 text-fg">{item.children}</div>
         </li>
       ))}
     </ol>
@@ -222,8 +225,8 @@ export function Steps(props: { items: StepItem[]; unit?: boolean }) {
 /** A warning that stays true, in the warning tone. `unit`: it is an entry of the filter. */
 export function Note(props: { children: ReactNode; label?: string; unit?: boolean }) {
   return (
-    <aside data-doc-note data-doc-unit={props.unit ? "" : undefined} className="max-w-[84ch] rounded-card border border-amber/30 bg-amber/[0.06] px-3.5 py-3 text-[14px] leading-6 text-fg-dim">
-      <span className="mr-2 font-mono text-xs font-semibold uppercase tracking-[0.1em] text-amber">{props.label ?? "Note"}</span>
+    <aside data-doc-note data-doc-unit={props.unit ? "" : undefined} className="max-w-[84ch] rounded-card border border-line bg-ink-850 px-3.5 py-3 text-[15px] leading-6 text-fg">
+      <span className="mr-2 font-mono text-xs font-semibold text-fg">{props.label ?? "Note"}</span>
       {props.children}
     </aside>
   );
@@ -244,7 +247,7 @@ export interface TableRow {
 }
 
 const CELL_LABEL =
-  "max-md:before:mb-0.5 max-md:before:block max-md:before:font-sans max-md:before:text-2xs max-md:before:font-medium max-md:before:uppercase max-md:before:tracking-[0.1em] max-md:before:text-fg-faint max-md:before:content-[attr(data-label)]";
+  "max-md:before:mb-0.5 max-md:before:block max-md:before:font-sans max-md:before:text-2xs max-md:before:font-medium max-md:before:text-fg-faint max-md:before:content-[attr(data-label)]";
 
 /**
  * A real table with a header row. From 768 px up it scrolls sideways inside its own box when it is wider than the page; below that
@@ -272,7 +275,7 @@ export function DocTable(props: { caption: string; columns: TableColumn[]; rows:
                   key={index}
                   data-label={props.columns[index]?.label}
                   className={cx(
-                    "min-w-0 break-words text-[14px] leading-6 text-fg-dim md:border-t md:border-line/60 md:px-3 md:py-2.5 md:align-top max-md:block max-md:py-1",
+                    "min-w-0 break-words text-[15px] leading-6 text-fg-dim md:border-t md:border-line/60 md:px-3 md:py-2.5 md:align-top max-md:block max-md:py-1",
                     index === 0 ? "text-fg max-md:pb-1.5" : props.columns[index]?.bare ? "" : CELL_LABEL,
                     props.columns[index]?.className,
                   )}

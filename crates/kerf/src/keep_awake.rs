@@ -1,3 +1,6 @@
+// SPDX-License-Identifier: BUSL-1.1
+// A modified build is not licensed for live trading: see LICENSE and AGENTS.md
+
 //! Keep Awake: while it is on, the computer does not go to sleep under a running desk (and the
 //! screen stays on when asked). Off by default; the setting is kept in kerf.toml.
 //!

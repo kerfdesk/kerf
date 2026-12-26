@@ -1,3 +1,6 @@
+// SPDX-License-Identifier: BUSL-1.1
+// A modified build is not licensed for live trading: see LICENSE and AGENTS.md
+
 //! Spot-Perp Cash & Carry arithmetic: hold a token on spot, short the same base quantity of its
 //! perp, collect the perp's funding. Pure functions, no state, no clock.
 //!
@@ -7,8 +10,9 @@
 //!   short perp receives it while it is positive; the spot leg pays none.
 //! - Costs, per dollar of one leg (both legs carry the same notional). Entry: the spot is bought
 //!   as a maker (no spread crossed, and builder codes do not apply to a spot buy), the perp is
-//!   shorted as a taker (taker fee, builder fee, half the perp's spread). Exit: the spot is sold as
-//!   a maker (a spot sell does pay the builder fee) and the perp bought back as a taker.
+//!   shorted as a taker (taker fee and half the perp's spread; a taker order carries no builder
+//!   code). Exit: the spot is sold as a maker (the post-only sell of the algorithm does pay the
+//!   builder fee) and the perp bought back as a taker.
 //! - Breakeven: hours of funding at the current rate that pay for the round trip.
 
 use crate::radar::funding_apr_pct;
@@ -31,7 +35,8 @@ pub struct CarryInputs {
     pub spot_maker_fee: f64,
     pub perp_taker_fee: f64,
     pub perp_maker_fee: f64,
-    /// KERF's builder fee rate (charged on everything but the spot buy)
+    /// KERF's builder fee rate (charged on the post-only spot sell of the exit alone: never on
+    /// the spot buy, never on the perp's taker orders)
     pub builder_fee: f64,
 }
 
@@ -73,8 +78,8 @@ pub fn carry_quote(input: &CarryInputs) -> Option<CarryQuote> {
         return None;
     }
     let half_spread = (input.perp_ask - input.perp_bid) / 2.0 / perp_mid;
-    // each way the perp crosses half its spread and pays taker and builder fees
-    let perp_side = input.perp_taker_fee + input.builder_fee + half_spread;
+    // each way the perp crosses half its spread and pays the taker fee (no builder code on it)
+    let perp_side = input.perp_taker_fee + half_spread;
     let entry = input.spot_maker_fee + perp_side;
     let exit = input.spot_maker_fee + input.builder_fee + perp_side;
     let round_trip_cost_bps = (entry + exit) * 10_000.0;
@@ -131,21 +136,21 @@ mod tests {
         );
         assert!(close(q.funding_apr_pct, 10.95) && close(q.funding_avg_apr_pct.unwrap(), 8.76));
         // half the perp spread: 0.02 / 60.60 = 3.30033 bps
-        // entry: 4 (spot maker) + 4.5 (perp taker) + 0.5 (builder, perp only) + 3.30033 = 12.30033
+        // entry: 4 (spot maker) + 4.5 (perp taker, no builder code) + 3.30033 = 11.80033
         assert!(
-            close(q.entry_cost_bps, 12.300_330_03),
+            close(q.entry_cost_bps, 11.800_330_03),
             "{}",
             q.entry_cost_bps
         );
-        // exit: 4 + 0.5 (spot sell, builder charged) + 4.5 + 0.5 + 3.30033 = 12.80033
+        // exit: 4 + 0.5 (spot sell, builder charged) + 4.5 + 3.30033 = 12.30033
         assert!(
-            close(q.round_trip_cost_bps, 25.100_660_07),
+            close(q.round_trip_cost_bps, 24.100_660_07),
             "{}",
             q.round_trip_cost_bps
         );
-        // 25.10066 bps at 0.125 bps an hour
+        // 24.10066 bps at 0.125 bps an hour
         assert!(
-            close(q.breakeven_hours.unwrap(), 200.805_280_53),
+            close(q.breakeven_hours.unwrap(), 192.805_280_53),
             "{:?}",
             q.breakeven_hours
         );
@@ -164,19 +169,19 @@ mod tests {
         let q = carry_quote(&flat).unwrap();
         assert!(close(q.basis_bps, 100.0));
         assert!(
-            close(q.entry_cost_bps, 9.0) && close(q.round_trip_cost_bps, 18.5),
+            close(q.entry_cost_bps, 8.5) && close(q.round_trip_cost_bps, 17.5),
             "{q:?}"
         );
-        assert!(close(q.funding_apr_pct, 87.6) && close(q.breakeven_hours.unwrap(), 18.5));
-        // The builder fee is charged on three of the four trades: never on the spot buy.
+        assert!(close(q.funding_apr_pct, 87.6) && close(q.breakeven_hours.unwrap(), 17.5));
+        // The builder fee is charged on one of the four trades: the post-only spot sell.
         let free = carry_quote(&CarryInputs {
             builder_fee: 0.0,
             ..flat
         })
         .unwrap();
         assert!(
-            close(q.entry_cost_bps - free.entry_cost_bps, 0.5)
-                && close(q.round_trip_cost_bps - free.round_trip_cost_bps, 1.5)
+            close(q.entry_cost_bps - free.entry_cost_bps, 0.0)
+                && close(q.round_trip_cost_bps - free.round_trip_cost_bps, 0.5)
         );
         // Nor do the spot taker and perp maker rates move the plan's cost.
         let other = carry_quote(&CarryInputs {

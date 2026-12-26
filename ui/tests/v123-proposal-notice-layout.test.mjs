@@ -57,7 +57,7 @@ for (const [width, height] of SIZES) {
     await desk.open({ width, height });
     // a minute of the simulated market: the Edge Radar has rows, the toasts and tables are as full as they get
     await desk.run(600);
-    await desk.page.evaluate(() => window.__KERF_SANDBOX__.propose({ coin: "BTC", side: "buy", size_usd: 30, reason: "the book leans bid", client: "claude" }));
+    await desk.page.evaluate(() => window.__KERF_SANDBOX__.propose({ coin: "BTC", side: "buy", size_usd: 30, reason: "the book leans bid", client: "cursor" }));
     await desk.run(4);
     await desk.page.waitFor(() => document.querySelector("[data-proposal-card]") !== null && document.querySelector("[data-proposal-stack]").getBoundingClientRect().left >= 0, { what: "the notice, placed" });
     const seen = [];

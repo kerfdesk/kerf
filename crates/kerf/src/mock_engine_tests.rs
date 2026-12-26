@@ -1,3 +1,6 @@
+// SPDX-License-Identifier: BUSL-1.1
+// A modified build is not licensed for live trading: see LICENSE and AGENTS.md
+
 //! The order types of the execution terminal in LIVE mode against the mock exchange over real
 //! sockets: Scaled Entry (the grid on the exchange's tick and lot grids, the $10 minimum, its
 //! bounds dragged), Chase Close (a partial passive fill, then the rest by a reduce-only IOC when
@@ -77,6 +80,7 @@ async fn scaled_entry_rests_on_the_grids_and_moves_with_its_bounds() {
         skew: 2.0,
         tp_bps: None,
         exchange_stop: None,
+        max_total_usd: None,
         risk_usd: None,
         limit: false,
     };
@@ -186,6 +190,7 @@ fn buy_grid(total: f64, orders: u32, start_px: f64, end_px: f64) -> LadderParams
         skew: 2.0,
         tp_bps: None,
         exchange_stop: None,
+        max_total_usd: None,
         risk_usd: None,
         limit: false,
     }
@@ -676,6 +681,7 @@ async fn dom_one_click_order_is_dragged_to_another_price() {
         is_buy: true,
         px: 39.8,
         usd: 15.0,
+        reduce_only: false,
     };
     let locked = desk.handle.request(order()).await.unwrap_err();
     assert!(locked.to_lowercase().contains("1-click"), "{locked}");
@@ -695,6 +701,15 @@ async fn dom_one_click_order_is_dragged_to_another_price() {
     })
     .await;
     assert!(placed.px * placed.sz >= d("10"));
+    // a person drags what the desk shows: it rests at the exchange a moment before the desk has read the answer
+    wait_for("the order in the desk's own list", || {
+        let state = desk.state();
+        async move {
+            let orders = state["orders"].as_array()?;
+            orders.iter().find(|o| o["oid"] == placed.oid).map(|_| ())
+        }
+    })
+    .await;
     // dragged on the ladder to 39.7: the old order goes, then the same size rests there
     desk.handle
         .request(ApiRequest::MoveOrder {
@@ -722,6 +737,86 @@ async fn dom_one_click_order_is_dragged_to_another_price() {
     stop(desk).await;
 }
 
+/// The ticket's Limit on the exchange: post-only is an `Alo`; a plain one is a `Gtc` that takes
+/// what the book has up to its price and leaves the rest of itself there. Neither has KERF's fee.
+/// An answer that was lost is asked about by the order's id, and no second order is sent.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_limit_order_goes_out_once_with_its_own_price() {
+    let (mock, desk) = desk_on(&[PERP_COIN]).await;
+    let order = |px: f64, usd: f64, post_only: bool| {
+        ApiRequest::LimitOrder(LimitOrderParams {
+            coin: PERP_COIN.into(),
+            is_buy: true,
+            px,
+            usd: Some(usd),
+            size: None,
+            reduce_only: false,
+            post_only,
+            far_ok: false,
+        })
+    };
+    let sent = |mock: &MockExchange| {
+        mock.requests()
+            .into_iter()
+            .filter(|r| r.kind() == "order")
+            .collect::<Vec<_>>()
+    };
+    let before = sent(&mock).len();
+    // the lock of the 1-click clicks is on, and does not concern it
+    desk.handle.request(order(39.8, 15.0, true)).await.unwrap();
+    wait_for("the bid at 39.8", || {
+        let orders = resting(&mock, PERP_COIN);
+        async move { matches!(orders.as_slice(), [o] if o.is_buy && o.px == d("39.8")).then_some(()) }
+    })
+    .await;
+    let first = sent(&mock);
+    assert_eq!(first.len(), before + 1);
+    let action = &first[before].action;
+    assert_eq!(action["orders"][0]["t"]["limit"]["tif"], "Alo", "{action}");
+    assert_eq!(
+        action["builder"]["f"].as_u64().unwrap_or(0),
+        0,
+        "no KERF fee: {action}"
+    );
+    desk.handle.request(ApiRequest::CancelAll).await.unwrap();
+    resting_count(&mock, PERP_COIN, "canceled", 0).await;
+    // through the touch: the first level is taken whole, the rest waits at the price
+    mock.set_book(
+        PERP_COIN,
+        &[("39.9", "50")],
+        &[("40.1", "1"), ("40.9", "50")],
+    );
+    tokio::time::sleep(Duration::from_millis(300)).await;
+    mock.fail_exchange(502, 1, true); // the exchange has it, its answer is lost
+    let done = desk
+        .handle
+        .request(order(40.1, 120.3, false))
+        .await
+        .unwrap();
+    assert_eq!(done["crosses"], true, "{done}");
+    wait_for("one HYPE bought and the rest at 40.1", || {
+        let (orders, held) = (resting(&mock, PERP_COIN), mock.position(PERP_COIN));
+        async move {
+            matches!(orders.as_slice(), [o] if o.px == d("40.1") && held == d("1")).then_some(())
+        }
+    })
+    .await;
+    tokio::time::sleep(Duration::from_millis(1500)).await;
+    let all = sent(&mock);
+    assert_eq!(all.len(), before + 2, "no second order for a lost answer");
+    let action = &all[before + 1].action;
+    assert_eq!(action["orders"][0]["t"]["limit"]["tif"], "Gtc", "{action}");
+    assert_eq!(
+        action["builder"]["f"].as_u64().unwrap_or(0),
+        0,
+        "no KERF fee: {action}"
+    );
+    // the desk lists what rests of it, so a person can take it back
+    desk.handle.request(ApiRequest::CancelAll).await.unwrap();
+    resting_count(&mock, PERP_COIN, "canceled", 0).await;
+    stop(desk).await;
+}
+
 /// CANCEL ALL pressed while a 1-click order is on its way: the exchange has put it on the book,
 /// its answer has not come back yet, so the desk does not list it. It is canceled the moment the
 /// answer says it rests.
@@ -741,6 +836,7 @@ async fn cancel_all_catches_an_order_on_its_way() {
             is_buy: true,
             px: 39.8,
             usd: 15.0,
+            reduce_only: false,
         })
         .await
         .unwrap();

@@ -220,7 +220,7 @@ test("a panel dragged by its tab splits the screen where it is dropped: the zone
     await desk.page.waitFor(() => document.querySelector('[data-ws-drop="left"]') !== null, { what: "the left zone" });
     const zone = await desk.page.evaluate(() => { const r = document.querySelector('[data-ws-drop="left"]').getBoundingClientRect(); return { x: Math.round(r.left), w: Math.round(r.width) }; });
     assert.ok(Math.abs(zone.x - chart.x) <= 1 && Math.abs(zone.w - chart.w / 2) <= 2, `the zone is the left half of the chart: ${JSON.stringify(zone)}`);
-    assert.match(await desk.text("[data-ws-ghost]"), /Order Entry/i, "the panel travels with the pointer");
+    assert.match(await desk.text("[data-ws-ghost]"), /^Order$/i, "the panel travels with the pointer");
     await desk.key("Escape");
     await desk.page.waitFor(() => document.querySelector("[data-ws-drag-layer]") === null, { what: "the drag to end" });
   });
@@ -452,10 +452,11 @@ test("a panel popped out leaves a placeholder and comes back when its window is 
   await desk.page.waitFor(() => document.querySelector('[data-ws-popped="order"]') !== null, { what: "the placeholder" });
   const opened = await desk.page.evaluate(() => window.__opened.map((o) => ({ url: o.url, name: o.name, features: o.features })));
   assert.equal(opened.length, 1);
-  assert.match(opened[0].url, /\?pop=panel&kind=order$/);
+  // (the address also says which window opened it, "&from=<the page's id>")
+  assert.match(opened[0].url, /\?pop=panel&kind=order(&from=[0-9a-z]+)?$/);
   assert.equal(opened[0].name, "kerf-pop-panel-order");
   assert.match(opened[0].features, /^popup=yes,width=\d+,height=\d+$/);
-  assert.match(await desk.text('[data-ws-popped="order"]'), /Order Entry is in a window of its own/);
+  assert.match(await desk.text('[data-ws-popped="order"]'), /Order is in a window of its own/);
   assert.ok(await desk.exists('[data-ws-tab="order"] [aria-hidden]'), "the tab carries the mark");
   assert.ok(!(await desk.exists("[data-order-entry]")), "the order entry is not drawn here");
   await assertScreenHolds("a panel in a window");
@@ -465,7 +466,7 @@ test("a panel popped out leaves a placeholder and comes back when its window is 
   // the chart goes out with its market and timeframe, and is brought back by hand: the window is closed
   await desk.page.click((s) => document.querySelector(s), '[data-ws-frame][data-panel-id="chart"] [data-ws-btn="pop"]');
   await desk.page.waitFor(() => document.querySelector('[data-ws-popped="chart"]') !== null);
-  assert.match(await desk.page.evaluate(() => window.__opened[1].url), /\?pop=chart&coin=HYPE&interval=1m$/);
+  assert.match(await desk.page.evaluate(() => window.__opened[1].url), /\?pop=chart&coin=HYPE&interval=1m(&from=[0-9a-z]+)?$/);
   await press("^Popped out - bring back$", '[data-ws-popped="chart"]');
   await desk.page.waitFor(() => document.querySelector('[data-ws-popped="chart"]') === null);
   assert.equal(await desk.page.evaluate(() => window.__opened[1].handle.closed), true, "bringing it back closes the window");

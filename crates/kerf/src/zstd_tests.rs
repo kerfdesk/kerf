@@ -1,3 +1,6 @@
+// SPDX-License-Identifier: BUSL-1.1
+// A modified build is not licensed for live trading: see LICENSE and AGENTS.md
+
 use super::*;
 
 /// FNV-1a 64 of the decompressed bytes: the frames in `testdata/zstd` were made by Python's own

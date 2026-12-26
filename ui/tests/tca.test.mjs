@@ -275,7 +275,7 @@ test("the contract's example comes out in dollars and bps", () => {
   // v1.2.0: the row is named by what it is. KERF's fee at the Standard tier less the fee charged is the tier's discount and also the emergency
   // closes that carry no KERF fee: an account on the Standard tier read "Saved by VIP tier" after a FLATTEN ALL
   assert.equal(row(fees, "vip_saved").label, "KERF fee saved");
-  assert.match(row(fees, "vip_saved").hint, /the discount of your VIP tier, and the closes that carry no KERF fee \(FLATTEN ALL/);
+  assert.match(row(fees, "vip_saved").hint, /the discount of your VIP tier, on the fills whose order carries KERF's code/);
   assert.ok(!/VIP tier saved|Saved by VIP/i.test(JSON.stringify(tcaCards(view()))), "no text says a VIP tier saved it");
   assert.deepEqual([row(adverse, "adverse_30s").value, row(adverse, "adverse_30s").bps], ["-$9.40", "-1.04 bps"]);
   assert.equal(row(adverse, "adverse_5s").value, "-$6.10 · -0.68 bps");

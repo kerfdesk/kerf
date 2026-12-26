@@ -1,3 +1,6 @@
+// SPDX-License-Identifier: BUSL-1.1
+// A modified build is not licensed for live trading: see LICENSE and AGENTS.md
+
 // X-Ray on the sandbox's simulated core: a few whale accounts and a vault (HLP) with member
 // accounts that hold positions on the simulated markets, trade in its tape and are liquidated when
 // the simulated price reaches their liquidation prices, and the scanner that reads them under the

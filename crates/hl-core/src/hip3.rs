@@ -1,3 +1,6 @@
+// SPDX-License-Identifier: BUSL-1.1
+// A modified build is not licensed for live trading: see LICENSE and AGENTS.md
+
 //! Market discovery: validator-operated perps and HIP-3 builder-deployed perps.
 //!
 //! What this module relies on (checked against the live API):
@@ -20,6 +23,7 @@ use crate::{Error, Result};
 use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};
 use std::collections::HashMap;
+use std::sync::{Mutex, OnceLock, PoisonError};
 
 pub const HIP3_ASSET_BASE: u32 = 100_000;
 pub const HIP3_DEX_STRIDE: u32 = 10_000;
@@ -360,6 +364,8 @@ pub struct ListingChanges {
 pub struct DexInfo {
     pub name: String,
     pub full_name: String,
+    /// the account that listed the dex's markets (`None` for the validators' dex)
+    pub deployer: Option<String>,
     pub index: u32,
     /// Whether this dex's markets were loaded into the universe.
     pub loaded: bool,
@@ -611,7 +617,30 @@ pub async fn fetch_user_fees(client: &HlClient, user: &Address) -> Result<UserFe
     let raw: Value = client
         .info(json!({ "type": "userFees", "user": user.to_hex() }))
         .await?;
-    Ok(user_fees_from_wire(&raw))
+    let rates = user_fees_from_wire(&raw);
+    let mut last = last_fees().lock().unwrap_or_else(PoisonError::into_inner);
+    *last = Some((fees_key(client, user), crate::now_ms(), raw));
+    Ok(rates)
+}
+
+type LastFees = Mutex<Option<(String, u64, Value)>>;
+
+fn last_fees() -> &'static LastFees {
+    static LAST: OnceLock<LastFees> = OnceLock::new();
+    LAST.get_or_init(Default::default)
+}
+
+fn fees_key(client: &HlClient, user: &Address) -> String {
+    format!("{} {}", client.host_key(), user.to_hex())
+}
+
+/// The last `userFees` answer of this address when it is at most `max_ms` old: a start reads it for the rates, and the
+/// fee tier wants the volumes of the same answer a tenth of a second later.
+pub fn recent_user_fees(client: &HlClient, user: &Address, max_ms: u64) -> Option<Value> {
+    let last = last_fees().lock().unwrap_or_else(PoisonError::into_inner);
+    let (key, at, raw) = last.as_ref()?;
+    let fresh = crate::now_ms().saturating_sub(*at) <= max_ms && *key == fees_key(client, user);
+    fresh.then(|| raw.clone())
 }
 
 /// Reads a `userFees` answer; a rate that is missing (or not a sane rate) keeps the base tier's.
@@ -662,7 +691,12 @@ pub async fn discover(client: &HlClient, options: &DiscoverOptions) -> Result<Un
         },
         None => (UserFeeRates::default(), false),
     };
-    let dex_list: Vec<Option<PerpDexWire>> = client.info(json!({ "type": "perpDexs" })).await?;
+    let dex_list: Vec<Option<PerpDexWire>> = client
+        .info_kept(
+            json!({ "type": "perpDexs" }),
+            crate::client::DISCOVERY_KEPT_MS,
+        )
+        .await?;
     let load_all = dex_list.len() <= options.load_all_up_to;
 
     let mut universe = Universe {
@@ -684,6 +718,7 @@ pub async fn discover(client: &HlClient, options: &DiscoverOptions) -> Result<Un
         universe.dexs.push(DexInfo {
             name,
             full_name,
+            deployer: entry.as_ref().and_then(|dex| dex.deployer.clone()),
             index: index as u32,
             loaded,
         });
@@ -702,9 +737,12 @@ pub async fn discover(client: &HlClient, options: &DiscoverOptions) -> Result<Un
         .filter(|d| d.loaded)
         .map(|d| (d.name.clone(), d.index))
         .collect();
-    let requests = targets
-        .iter()
-        .map(|(name, _)| client.info::<Value>(json!({ "type": "metaAndAssetCtxs", "dex": name })));
+    let requests = targets.iter().map(|(name, _)| {
+        client.info_kept::<Value>(
+            json!({ "type": "metaAndAssetCtxs", "dex": name }),
+            crate::client::DISCOVERY_KEPT_MS,
+        )
+    });
     let responses = futures_util::future::join_all(requests).await;
     for ((name, index), response) in targets.iter().zip(responses) {
         // one third-party dex with odd metadata must not break discovery for the rest
@@ -794,6 +832,7 @@ mod tests {
         let dex = |name: &str, index: u32, loaded: bool| DexInfo {
             name: name.into(),
             full_name: name.to_uppercase(),
+            deployer: None,
             index,
             loaded,
         };
@@ -1096,18 +1135,21 @@ mod tests {
             DexInfo {
                 name: String::new(),
                 full_name: "Hyperliquid".into(),
+                deployer: None,
                 index: 0,
                 loaded: true,
             },
             DexInfo {
                 name: "xyz".into(),
                 full_name: "XYZ".into(),
+                deployer: None,
                 index: 1,
                 loaded: true,
             },
             DexInfo {
                 name: "cash".into(),
                 full_name: "Cash".into(),
+                deployer: None,
                 index: 7,
                 loaded: true,
             },

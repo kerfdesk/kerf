@@ -1,3 +1,6 @@
+// SPDX-License-Identifier: BUSL-1.1
+// A modified build is not licensed for live trading: see LICENSE and AGENTS.md
+
 //! Tests of the panic epoch, the sweep and the feed watchdog (see `core_panic.rs`).
 
 use super::*;
@@ -20,6 +23,10 @@ fn chase_params(coin: &str, usd: f64) -> ChaseParams {
         split: false,
         zero_overfill: false,
         toxicity: None,
+        urgency: None,
+        join_best: false,
+        from_bot: false,
+        limit_px: None,
     }
 }
 
@@ -382,6 +389,7 @@ fn the_sweep_cancels_a_survivor_and_verifies() {
         is_buy: true,
         px: 9.5,
         usd: 50.0,
+        reduce_only: false,
     })
     .unwrap();
     pump(&mut core, &mut rx);
@@ -402,10 +410,15 @@ fn the_sweep_cancels_a_survivor_and_verifies() {
     assert_eq!(view["verify"]["state"], "clean", "{view}");
     assert_eq!(view["verify"]["rounds"], 2);
     assert_eq!(view["verify"]["left"], 0);
-    assert!(core
-        .exec_log
-        .iter()
-        .any(|e| e.detail.contains("verified on the exchange")));
+    assert!(core.exec_log.iter().any(|e| e.detail
+        == "CANCEL ALL checked, simulated: 1 order(s) were canceled again, nothing of it is left"));
+    assert!(
+        !core
+            .exec_log
+            .iter()
+            .any(|e| e.detail.contains("on the exchange") || e.detail.contains("REST")),
+        "PAPER asked no exchange"
+    );
 }
 
 /// A book that is already clean is verified on the first look, with nothing canceled.

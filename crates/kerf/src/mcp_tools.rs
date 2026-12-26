@@ -1,7 +1,11 @@
+// SPDX-License-Identifier: BUSL-1.1
+// A modified build is not licensed for live trading: see LICENSE and AGENTS.md
+
 //! The tools of the MCP server (`crate::mcp`). Each one reads what the desk already has: the
 //! core's view of a market, the recording, X-Ray, the Execution Journal, the positions. None of
 //! them can place, change or cancel an order; `run_script_backtest` only runs a script over
-//! history. `propose_order` is the one that asks for something: it puts a proposal in the desk's
+//! history. `estimate_cost` and `explain_fill` read the one calculation of execution cost
+//! (`hl_core::cost`): what an order would cost now, and what a fill of the journal did cost. `propose_order` is the one that asks for something: it puts a proposal in the desk's
 //! queue, where it waits for a person to confirm it on the desk's own page (no tool, token or
 //! route of MCP can do that), `get_proposals` reads what became of an agent's own and
 //! `get_agent_scorecard` reads that agent's own row of the Agent Scorecard (never another's).
@@ -20,7 +24,7 @@ use crate::mcp::{Caller, ToolSpec};
 use hl_core::candles::Interval;
 use hl_core::now_ms;
 
-pub static TOOLS: [ToolSpec; 11] = [
+pub static TOOLS: [ToolSpec; 13] = [
     ToolSpec {
         name: "get_market_microstructure",
         title: "Market microstructure",
@@ -84,6 +88,26 @@ moved by -20% to +20%.",
         look: false,
     },
     ToolSpec {
+        name: "estimate_cost",
+        title: "Estimate an order's cost",
+        description: "What an order of a dollar amount on a market would cost right now, from the desk's own cost calculation over the live book, three ways side by side: taker (crosses now: the taker fee and the walk through the book, no KERF fee), limit (the person's own resting limit or Smart Maker: the maker fee, no KERF fee) and algo (a post-only order of a KERF algorithm such as Passive TWAP: the maker fee and KERF's fee at the account's tier). Each way has its fees, KERF's part of them, its price against the mid, and the total in dollars, in basis points and per $1M traded. A resting order may never fill: its estimate is the cost of the fill when it comes. The answer's outlook says what is expected of the same size sent as a taker order, as a Smart Maker of the urgency given and as a Passive TWAP: the middle cost (half of such orders cost less), its quartiles, the time within which half are done and the chance of a complete fill the way it was meant - estimates from the queue model, not promises. Funding is not included. It reads; it does not trade.",
+        schema: schema_estimate,
+        backtest: false,
+        proposals: false,
+        creates: false,
+        look: false,
+    },
+    ToolSpec {
+        name: "explain_fill",
+        title: "Explain a fill",
+        description: "One fill of this desk's Execution Journal taken apart by the desk's own cost calculation: its fees and whose they are (the exchange's, KERF's), its price against the mid when its order was sent and when its ticket was opened, the overrun of a stop past its trigger, the markouts 1 s, 5 s and 30 s after it, and what the same fill would have paid in fees as a taker. The answer has the numbers and a few lines of plain words. A number that cannot be known is null. It reads; it does not trade.",
+        schema: schema_explain,
+        backtest: false,
+        proposals: false,
+        creates: false,
+        look: false,
+    },
+    ToolSpec {
         name: "run_script_backtest",
         title: "Backtest a KERF Script",
         description: "Runs a KERF Script strategy over a market's Hyperliquid candles (and the recorded flow where the desk has it) and \
@@ -103,7 +127,7 @@ person confirms or rejects it with one key on the desk's own page, and only a co
 guards as an order typed by hand. It expires after ttl_seconds (5 to 300; the desk's own default, 45 s unless the person changed it) if nobody decides, and is cancelled by PAUSE \
 BOTS, CANCEL ALL and FLATTEN ALL. The desk's limits apply (by default $100 a proposal, $500 an hour, 10 waiting, one waiting per \
 market for you): a refusal names the limit. Methods: smart_maker (a passive order that follows the touch; stop_price attaches an \
-exchange stop), limit (a post-only order at limit_price) and chase_exit (a reduce-only passive close of part or all of a position: \
+exchange stop; urgency normal or urgent lets it take what is left through the spread after 60 s or 15 s, passive never takes), limit (a post-only order at limit_price) and chase_exit (a reduce-only passive close of part or all of a position: \
 side is the closing side, size_usd the part). The answer has the proposal id, its status (pending), when it expires and an estimate \
 of its fee and slippage. reason is shown to the person: plain words, at most 280 characters. Read get_proposals for what became of it.",
         schema: schema_propose,
@@ -226,7 +250,7 @@ fn schema_journal() -> Value {
     json!({
         "type": "object",
         "properties": {
-            "range": { "type": "string", "enum": ["session", "7d", "30d", "all"], "default": "30d" },
+            "range": { "type": "string", "enum": ["session", "today", "7d", "30d", "all"], "default": "30d" },
             "coin": { "type": "string", "description": "also answer this market's row of the per-market table" }
         },
         "additionalProperties": false
@@ -243,6 +267,7 @@ fn schema_propose() -> Value {
             "method": { "type": "string", "enum": ["smart_maker", "limit", "chase_exit"], "default": "smart_maker" },
             "limit_price": { "type": "number", "exclusiveMinimum": 0, "description": "only for method limit: the price of the post-only order (it must not cross the book)" },
             "stop_price": { "type": "number", "exclusiveMinimum": 0, "description": "only for method smart_maker on a perp: an exchange stop for what it fills" },
+            "urgency": { "type": "string", "enum": ["passive", "normal", "urgent"], "default": "passive", "description": "only for method smart_maker: passive rests until it is filled or cancelled and never takes; normal works up to 60 s, urgent up to 15 s, then what is left is taken through the spread at the taker fee" },
             "reason": { "type": "string", "maxLength": 280, "description": "why, in plain words: the person reads it before confirming" },
             "ttl_seconds": { "type": "integer", "minimum": 5, "maximum": 300, "description": "how long the proposal waits for a person; left out: the desk's default" }
         },
@@ -380,6 +405,35 @@ fn schema_scorecard() -> Value {
     })
 }
 
+fn schema_estimate() -> Value {
+    json!({
+        "type": "object",
+        "properties": {
+            "coin": { "type": "string", "description": "the market, as the desk names it (BTC, xyz:NVDA, HYPE/USDC)" },
+            "is_buy": { "type": "boolean" },
+            "usd": { "type": "number", "exclusiveMinimum": 0, "description": "the order's dollar amount" },
+            "method": { "type": "string", "enum": ["taker", "limit", "algo"], "default": "taker", "description": "the way the answer leads with" },
+            "px": { "type": "number", "exclusiveMinimum": 0, "description": "the price of the limit (default: the best price of its side)" },
+            "urgency": { "type": "string", "enum": ["passive", "normal", "urgent", "now"], "default": "passive", "description": "the urgency of the Smart Maker in the outlook" },
+            "twap_s": { "type": "number", "exclusiveMinimum": 0, "maximum": 86400, "default": 300, "description": "the duration of the Passive TWAP in the outlook, in seconds" }
+        },
+        "required": ["coin", "is_buy", "usd"],
+        "additionalProperties": false
+    })
+}
+
+fn schema_explain() -> Value {
+    json!({
+        "type": "object",
+        "properties": {
+            "trade_id": { "type": "integer", "minimum": 0, "description": "the fill's trade id, as the journal and its CSV name it" },
+            "coin": { "type": "string", "description": "its market, when the id alone is not enough (PAPER numbers its trades from 1 at every start)" }
+        },
+        "required": ["trade_id"],
+        "additionalProperties": false
+    })
+}
+
 fn schema_risk() -> Value {
     json!({ "type": "object", "properties": {}, "additionalProperties": false })
 }
@@ -390,7 +444,7 @@ fn schema_backtest() -> Value {
         "properties": {
             "source": { "type": "string", "description": "the KERF Script (docs/kerf-script.md)" },
             "coin": { "type": "string" },
-            "interval": { "type": "string", "enum": ["1m", "5m", "15m", "30m", "1h", "4h"], "default": "15m" },
+            "interval": { "type": "string", "enum": ["1m", "5m", "15m", "30m", "1h", "4h", "1d"], "default": "15m" },
             "bars": { "type": "integer", "minimum": 50, "maximum": 5000, "default": 500 },
             "inputs": { "type": "object", "additionalProperties": { "type": "number" } },
             "config": {
@@ -465,6 +519,7 @@ fn propose_params(args: &Value, caller: &Caller) -> Result<ProposeParams, String
             "method",
             "limit_price",
             "stop_price",
+            "urgency",
             "reason",
             "ttl_seconds",
         ],
@@ -503,6 +558,17 @@ fn propose_params(args: &Value, caller: &Caller) -> Result<ProposeParams, String
         ttl_s: match &args["ttl_seconds"] {
             Value::Null => None,
             _ => Some(int_arg(args, "ttl_seconds", 5, 300, 45)?),
+        },
+        urgency: match &args["urgency"] {
+            Value::Null => None,
+            Value::String(word) => match hl_engines::urgency::Urgency::parse(word) {
+                Some(hl_engines::urgency::Urgency::Now) | None => {
+                    return Err("urgency is passive, normal or urgent".into())
+                }
+                Some(hl_engines::urgency::Urgency::Passive) => None,
+                some => some,
+            },
+            _ => return Err("urgency is passive, normal or urgent".into()),
         },
     })
 }
@@ -594,7 +660,7 @@ pub async fn call(
             let range = match &args["range"] {
                 Value::Null => "30d".to_string(),
                 Value::String(s) => s.clone(),
-                _ => return Err("range is session, 7d, 30d or all".into()),
+                _ => return Err("range is session, today, 7d, 30d or all".into()),
             };
             let coin = coin_arg(args, false)?;
             journal(state, &range, coin).await
@@ -602,6 +668,57 @@ pub async fn call(
         "get_portfolio_risk" => {
             only(args, &[])?;
             core(state, ApiRequest::McpRisk).await
+        }
+        "estimate_cost" => {
+            only(
+                args,
+                &["coin", "is_buy", "usd", "method", "px", "urgency", "twap_s"],
+            )?;
+            let coin = coin_arg(args, true)?.unwrap_or_default();
+            let is_buy = args["is_buy"].as_bool().ok_or("is_buy is true or false")?;
+            let usd = num_arg(args, "usd", f64::MIN_POSITIVE)?
+                .ok_or("usd is the order's dollar amount")?;
+            let method = match &args["method"] {
+                Value::Null => None,
+                Value::String(word) => Some(match word.as_str() {
+                    "taker" => hl_core::cost::Method::Taker,
+                    "limit" => hl_core::cost::Method::Limit,
+                    "algo" => hl_core::cost::Method::Algo,
+                    _ => return Err("method is taker, limit or algo".into()),
+                }),
+                _ => return Err("method is taker, limit or algo".into()),
+            };
+            let limit_px = num_arg(args, "px", f64::MIN_POSITIVE)?;
+            let urgency = match &args["urgency"] {
+                Value::Null => None,
+                Value::String(word) => Some(
+                    hl_engines::urgency::Urgency::parse(word)
+                        .ok_or("urgency is passive, normal, urgent or now")?,
+                ),
+                _ => return Err("urgency is passive, normal, urgent or now".into()),
+            };
+            let twap_s = num_arg(args, "twap_s", f64::MIN_POSITIVE)?;
+            core(
+                state,
+                ApiRequest::EstimateCost {
+                    coin,
+                    is_buy,
+                    usd,
+                    method,
+                    limit_px,
+                    urgency,
+                    twap_s,
+                },
+            )
+            .await
+        }
+        "explain_fill" => {
+            only(args, &["trade_id", "coin"])?;
+            let tid = args["trade_id"]
+                .as_u64()
+                .ok_or("trade_id is the fill's trade id (a whole number)")?;
+            let coin = coin_arg(args, false)?;
+            crate::api::cost_api::explain_fill(state, tid, coin.as_deref()).await
         }
         "run_script_backtest" => {
             only(
@@ -909,9 +1026,10 @@ async fn backtest(state: &Shared, args: &Value) -> Result<Value, String> {
         "30m" => Interval::M30,
         "1h" => Interval::H1,
         "4h" => Interval::H4,
+        "1d" => Interval::D1,
         other => {
             return Err(format!(
-                "interval is 1m, 5m, 15m, 30m, 1h or 4h, not {other}"
+                "interval is 1m, 5m, 15m, 30m, 1h, 4h or 1d, not {other}"
             ))
         }
     };
@@ -1121,6 +1239,8 @@ mod tests {
                 "get_whale_activity",
                 "analyze_trade_journal",
                 "get_portfolio_risk",
+                "estimate_cost",
+                "explain_fill",
                 "run_script_backtest",
                 "propose_order",
                 "get_proposals",
@@ -1156,6 +1276,9 @@ mod tests {
             assert!(
                 tool.name.starts_with("get_")
                     || tool.name.starts_with("analyze_")
+                    // the two reads of the cost calculation
+                    || tool.name == "estimate_cost"
+                    || tool.name == "explain_fill"
                     || tool.name.starts_with("propose_")
                     || tool.backtest,
                 "{}",
@@ -1219,12 +1342,49 @@ mod tests {
         requests.dedup();
         // reads, and the one request that adds a proposal to the queue or reads an agent's own:
         // the requests that confirm, reject or change the queue are not named here
+        // (EstimateCost prices an order over the book and sends nothing)
         assert_eq!(
             requests,
-            ["McpMarket", "McpProposal", "McpRisk", "McpWhales"]
+            [
+                "EstimateCost",
+                "McpMarket",
+                "McpProposal",
+                "McpRisk",
+                "McpWhales"
+            ]
         );
         assert!(!body.contains("ProposalOp::Confirm") && !body.contains("ProposalOp::Reject"));
         assert!(!body.contains("ApiRequest::Proposal("));
+    }
+
+    #[test]
+    fn a_proposal_may_ask_for_an_urgency_but_never_for_a_market_order() {
+        use hl_engines::urgency::Urgency;
+        let caller = Caller {
+            client: "test".into(),
+            transport: "stdio".into(),
+        };
+        let args = |urgency: Value| {
+            json!({ "coin": "BTC", "side": "buy", "size_usd": 50, "method": "smart_maker",
+                "reason": "test", "urgency": urgency })
+        };
+        let of = |urgency: Value| propose_params(&args(urgency), &caller).map(|p| p.urgency);
+        assert_eq!(of(json!("normal")), Ok(Some(Urgency::Normal)));
+        assert_eq!(of(json!("urgent")), Ok(Some(Urgency::Urgent)));
+        assert_eq!(of(json!("passive")), Ok(None));
+        assert_eq!(of(Value::Null), Ok(None));
+        for bad in [json!("now"), json!("fast"), json!(3)] {
+            let refused = of(bad.clone()).unwrap_err();
+            assert!(
+                refused.contains("passive, normal or urgent"),
+                "{bad}: {refused}"
+            );
+        }
+        let schema = schema_propose();
+        assert_eq!(
+            schema["properties"]["urgency"]["enum"],
+            json!(["passive", "normal", "urgent"])
+        );
     }
 
     #[test]

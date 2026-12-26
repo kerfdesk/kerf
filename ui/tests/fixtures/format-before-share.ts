@@ -1,3 +1,6 @@
+// SPDX-License-Identifier: BUSL-1.1
+// A modified build is not licensed for live trading: see LICENSE and AGENTS.md
+
 /** Power of ten of a positive number: 141.6 -> 2, 0.05 -> -2 (exact, no floating-point log). */
 function magnitude(value: number): number {
   return Number(value.toExponential().split("e")[1]);

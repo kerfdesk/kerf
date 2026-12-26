@@ -1,3 +1,6 @@
+// SPDX-License-Identifier: BUSL-1.1
+// A modified build is not licensed for live trading: see LICENSE and AGENTS.md
+
 // Execution hotkeys: which key does what, and when a key must do nothing. A keydown becomes an
 // action of the catalogue (src/hotkeyCatalog.ts) through the bindings in force, and `resolveKey`
 // decides whether that action may fire now: silent while typing, behind a dialog, on auto-repeat,
@@ -6,7 +9,7 @@
 // No DOM and no React in here, so the rules are tested on their own (tests/hotkeys.test.mjs,
 // tests/hotkey-rules.test.mjs).
 
-import { actionOfEvent, defaultBindings, hotkeyDigit, hotkeyLetter, type ActionSpec, type Bindings, type Need } from "./hotkeyCatalog.ts";
+import { actionOfEvent, defaultBindings, hotkeyDigit, hotkeyLetter, ofTheForm, type ActionSpec, type Bindings, type Need } from "./hotkeyCatalog.ts";
 import type { MainTab } from "./layouts.ts";
 
 // the letter and digit readers lived here: the catalogue owns them now, the other modules still import them from this file
@@ -70,6 +73,8 @@ export interface KeyContext {
    * Absent: the form is this page's own.
    */
   formReady?: boolean;
+  /** a pop-out that shows another market than the desk page's order entry is on: both by name. The order would open what the person is not looking at */
+  elsewhere?: { window: string; ticket: string };
 }
 
 /**
@@ -83,6 +88,9 @@ export type KeyResult = { id: string; confirm?: boolean } | { id: string; blocke
 function typingIn(ev: Pick<KeyEvent, "targetTag" | "targetEditable">): boolean {
   return ev.targetEditable || TYPING_TAGS.includes(ev.targetTag.toUpperCase());
 }
+
+/** Why a pop-out does not send the desk page's order: the order would open what the person is not looking at. */
+export const otherMarket = (window: string, ticket: string): string => `this window shows ${window}, Order is on ${ticket}`;
 
 /** Why the desk cannot give the action what it needs, or null. */
 function needProblem(need: Need, ctx: KeyContext): string | null {
@@ -123,6 +131,7 @@ export function gateKey(action: ActionSpec, ev: KeyEvent, ctx: KeyContext): KeyR
   } else if (action.overlay === "besides-layouts") {
     if (ctx.navOverlayOpen ?? ctx.overlayOpen) return null;
   } else if (action.overlay !== "always" && ctx.overlayOpen) return null;
+  if (ctx.elsewhere && ofTheForm(action)) return { id: action.id, blocked: `${otherMarket(ctx.elsewhere.window, ctx.elsewhere.ticket)}. Nothing was sent` };
   for (const need of action.needs) {
     const problem = needProblem(need, ctx);
     if (problem) return { id: action.id, blocked: problem };

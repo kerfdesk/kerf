@@ -1,3 +1,6 @@
+// SPDX-License-Identifier: BUSL-1.1
+// A modified build is not licensed for live trading: see LICENSE and AGENTS.md
+
 //! The HIP-3 Guard's weekend schedule on the desk: the wall clock that drives it, its lines in the
 //! execution log and its alerts. The schedule itself is `hl_engines::hip3_guard::weekend`.
 //!

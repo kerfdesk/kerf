@@ -1,3 +1,6 @@
+// SPDX-License-Identifier: BUSL-1.1
+// A modified build is not licensed for live trading: see LICENSE and AGENTS.md
+
 //! What the page keeps across restarts and shares between its windows: the hotkeys, the chart's
 //! own switches, how Setup is shown, the workspace. Each lives in a named section of
 //! `kerf-prefs.json` next to the config. The desk stores a section as the page sends it, without
@@ -116,7 +119,7 @@ mod tests {
             "",
             "Hotkeys",
             "hot keys",
-            "ключи",
+            "\u{43a}\u{43b}\u{44e}\u{447}\u{438}",
             &"x".repeat(MAX_NAME_CHARS + 1),
         ] {
             assert!(

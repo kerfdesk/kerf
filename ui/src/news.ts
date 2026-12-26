@@ -1,3 +1,6 @@
+// SPDX-License-Identifier: BUSL-1.1
+// A modified build is not licensed for live trading: see LICENSE and AGENTS.md
+
 // News-to-Trade: what the NEWS tab says in each of its three states (the desk without the reference
 // feeds, with them but without the webhook, and with both), which market a headline's Buy and Sell
 // buttons open the Smart Maker on, how a sender signs a headline, and the test headline's limit. No DOM

@@ -1,3 +1,6 @@
+// SPDX-License-Identifier: BUSL-1.1
+// A modified build is not licensed for live trading: see LICENSE and AGENTS.md
+
 // The VIP Fee Tier card of Setup, Account & Mode: KERF's own fee by the account's 14-day volume, calm and short. The tier and
 // what KERF's fee is now, the progress scale to $25M and $100M, the state of the referral code KERF with one click to bind it
 // (offered while the account has no code), the link to bind it on Hyperliquid itself, and the rules in human words behind a
@@ -100,10 +103,10 @@ export function FeeTierCard() {
       </div>
       {problem && <ProblemBlock problem={problem} />}
       <p className="text-read leading-snug text-fg-dim" data-referral-link>
-        Or bind it on Hyperliquid itself: <ExternalLink url={KERF_REFERRAL_URL}>{KERF_REFERRAL_URL}</ExternalLink>. {REFERRAL_PERK}
+        Or bind it on Hyperliquid itself: <ExternalLink url={KERF_REFERRAL_URL}>{KERF_REFERRAL_URL}</ExternalLink>. <span data-public="prices">{REFERRAL_PERK}</span>
       </p>
       <Details plain id="fee-rules" label="How the fee works" className="border-t border-line pt-2" bodyClassName="space-y-1.5">
-        <ul className="list-disc space-y-1 pl-4 leading-snug" data-fee-rules>
+        <ul className="list-disc space-y-1 pl-4 leading-snug" data-fee-rules data-public="prices">
           {RULE_LINES.map((line) => (
             <li key={line}>{line}</li>
           ))}

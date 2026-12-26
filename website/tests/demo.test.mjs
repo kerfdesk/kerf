@@ -27,13 +27,14 @@ const skip = built ? false : "no dist/ yet: run `npm run build` first";
 // Strings of the libraries, never fetched: the SVG namespace, React's error pages, and of
 // lightweight-charts its license URL and the logo link the desk switches off (attributionLogo:
 // false; ui/tests/chart-views.test.mjs checks that no chart carries a link).
-const KNOWN_HOSTS = ["github.com", "app.hyperliquid.xyz", "app.hyperliquid-testnet.xyz", "www.w3.org", "reactjs.org", "react.dev", "www.apache.org", "www.tradingview.com"];
+// api.hyperliquid.xyz is a text of the Connect a bot dialog (the line a bot's config has before it points at KERF): never a request, the site audit sees every request
+const KNOWN_HOSTS = ["github.com", "app.hyperliquid.xyz", "app.hyperliquid-testnet.xyz", "api.hyperliquid.xyz", "www.w3.org", "reactjs.org", "react.dev", "www.apache.org", "www.tradingview.com"];
 
 test("the demo lives at /demo and the product page links to it next to the download", () => {
   assert.equal(DEMO_PATH, "/demo");
   const hero = read("src/components/Hero.tsx");
-  assert.match(hero, /href=\{RELEASES_URL\}[\s\S]{0,200}Download Latest Release[\s\S]{0,200}href=\{DEMO_PATH\}[\s\S]{0,120}Try Interactive Demo/, "the demo button follows the download button in the hero");
-  assert.match(read("src/components/Header.tsx"), /href=\{DEMO_PATH\}/);
+  assert.match(hero, /href=\{RELEASES_URL\}[\s\S]{0,80}Download[\s\S]{0,400}Try it right here[\s\S]{0,400}href=\{DEMO_PATH\}[\s\S]{0,300}Try the demo/, "the demo follows the download in the hero: in the page on a wide screen, a link on a narrow one");
+  assert.match(read("src/components/QuickStart.tsx"), /href: DEMO_PATH, label: "Demo"/, "and every page has it in the footer");
   assert.equal(RELEASES_URL, `${GITHUB_REPO_URL}/releases/latest`);
 });
 
@@ -46,6 +47,9 @@ test("the sandbox strip says what the page is, and offers the way home and the d
   assert.ok(!/nothing[^.]*is sent anywhere/i.test(strip), "and it does not say that the page sends nothing: the analytics script reports about the page it runs in");
   assert.match(strip, /href="\/"/);
   assert.match(strip, /href=\{RELEASES_URL\}/);
+  // the desk's own line under its bar says the same: on this page it is said once
+  assert.match(read("src/demo/demo.css"), /\[data-sandbox-banner\] \{\s*display: none;/);
+  assert.match(readFileSync(new URL("../../ui/src/components/desk/DeskBar.tsx", import.meta.url), "utf8"), /data-sandbox-banner/, "the desk still names that line so");
 });
 
 test("the Content-Security-Policy stays strict for every page: nothing inline, no eval; WebAssembly may be compiled; the only hosts it names beside this site are the two of Cloudflare Web Analytics", () => {
@@ -105,11 +109,25 @@ test("the chart's own styles, which the chart would inject as an inline <style>,
   assert.ok(entry.indexOf(`marker.id = "${id}"`) < entry.indexOf("mountSandbox(root"), "and before the desk is mounted");
 });
 
+/** The files of dist/assets a built page loads: what its HTML names, and what those scripts name in turn (the desk is a chunk loaded on demand). */
+function assetsOf(html) {
+  const names = new Set(readdirSync(path.join(SITE, "dist/assets")));
+  const found = new Set();
+  const queue = [...html.matchAll(/(?:src|href)="\/assets\/([\w.-]+)"/g)].map((match) => match[1]);
+  while (queue.length > 0) {
+    const name = queue.pop();
+    if (found.has(name) || !names.has(name)) continue;
+    found.add(name);
+    if (name.endsWith(".js")) for (const match of read(`dist/assets/${name}`).matchAll(/["'`](?:\.\/|\/?assets\/)([\w.-]+\.(?:js|css))["'`]/g)) queue.push(match[1]);
+  }
+  return [...found];
+}
+
 test("dist: the demo's own stylesheet carries the chart's rules (the ring of a chased order, the cursors of a held line), so the chart injects no style", { skip }, () => {
   const html = read("dist/demo/index.html");
-  const sheets = [...html.matchAll(/href="(\/assets\/[\w.-]+\.css)"/g)].map((match) => match[1]);
-  assert.ok(sheets.length >= 1, "the page links a stylesheet");
-  const css = sheets.map((sheet) => read(`dist${sheet}`)).join("\n");
+  const sheets = assetsOf(html).filter((name) => name.endsWith(".css"));
+  assert.ok(sheets.length >= 2, "the page's stylesheet and the desk's");
+  const css = sheets.map((sheet) => read(`dist/assets/${sheet}`)).join("\n");
   for (const rule of [/@keyframes kerf-chasing/, /\[data-chart-chasing\]/, /\[data-chart-cursor=["']?row-resize["']?\]/, /\[data-chart-cursor=["']?ns-resize["']?\]/, /\[data-chart-cursor=["']?crosshair["']?\]/, /\[data-chart-cursor=["']?ew-resize["']?\]/, /\[data-chart-tools-over\]/]) assert.match(css, rule, `the built stylesheet has ${rule}`);
   assert.ok(!/<style[\s>]/.test(html), "and the page has no <style> of its own");
 });
@@ -117,27 +135,29 @@ test("dist: the demo's own stylesheet carries the chart's rules (the ring of a c
 test("dist: /demo and /demo/ are both files (200 on Cloudflare Pages with no redirect) and the same page", { skip }, () => {
   const nested = read("dist/demo/index.html");
   assert.equal(read("dist/demo.html"), nested);
-  assert.match(nested, /<title>KERF - Interactive Sandbox<\/title>/);
+  assert.match(nested, /<title>KERF for Hyperliquid - interactive demo<\/title>/);
   assert.ok(existsSync(path.join(SITE, "dist/_headers")), "the headers file is deployed with the pages");
 });
 
 test("dist: both pages load only this site's own files, by absolute path, with nothing inline", { skip }, () => {
   for (const file of ["dist/index.html", "dist/demo/index.html"]) {
     const html = read(file);
-    const sources = [...html.matchAll(/(?:src|href)="([^"]+)"/g)].map((match) => match[1]);
+    // what the browser loads: every src, and the href of a <link> (the canonical link is an address, not a file). The links of the text are not loaded
+    const sources = [...html.matchAll(/\ssrc="([^"]+)"/g), ...html.matchAll(/<link(?! rel="canonical")[^>]*\shref="([^"]+)"/g)].map((match) => match[1]);
     assert.ok(sources.length >= 3, `${file}: a script, a stylesheet and an icon`);
-    for (const source of sources) assert.match(source, /^\/(assets\/[\w.-]+\.(js|css)|favicon\.svg)$/, `${file} loads ${source}`);
-    assert.ok(!/<script(?![^>]*\bsrc=)[^>]*>/.test(html), `${file}: an inline script`);
+    for (const source of sources) assert.match(source, /^\/(assets\/[\w.-]+\.(js|css|woff2)|media\/[\w.-]+\.webp|favicon\.svg)$/, `${file} loads ${source}`);
+    // data for search engines (application/ld+json) is no script: nothing runs it, and the policy has no say in it
+    assert.ok(!/<script(?![^>]*\bsrc=)(?! type="application\/ld\+json">)[^>]*>/.test(html), `${file}: an inline script`);
     assert.ok(!/<style[\s>]|\sstyle="/.test(html), `${file}: inline style`);
   }
 });
 
 test("dist: the demo's scripts name no host but the repository and the exchange's pages", { skip }, () => {
   const html = read("dist/demo/index.html");
-  const scripts = [...html.matchAll(/(?:src|href)="(\/assets\/[\w.-]+\.js)"/g)].map((match) => match[1]);
-  assert.ok(scripts.length >= 2, "the demo and the shared React file");
+  const scripts = assetsOf(html).filter((name) => name.endsWith(".js"));
+  for (const part of ["demo-", "main-", "react-", "charts-"]) assert.ok(scripts.some((name) => name.startsWith(part)), `the demo loads ${part}*.js`);
   const hosts = new Set();
-  for (const script of scripts) for (const match of read(`dist${script}`).matchAll(/(?:https?|wss?):\/\/([a-z0-9.-]+\.[a-z]{2,})/gi)) hosts.add(match[1].toLowerCase());
+  for (const script of scripts) for (const match of read(`dist/assets/${script}`).matchAll(/(?:https?|wss?):\/\/([a-z0-9.-]+\.[a-z]{2,})/gi)) hosts.add(match[1].toLowerCase());
   const unknown = [...hosts].filter((host) => !KNOWN_HOSTS.includes(host));
   assert.deepEqual(unknown, [], `the demo bundle names ${unknown.join(", ")}`);
   // the styles carry no web font and no remote image
@@ -145,10 +165,11 @@ test("dist: the demo's scripts name no host but the repository and the exchange'
   for (const style of styles) assert.ok(!/url\(\s*["']?(https?:|\/\/|data:font)/i.test(read(`dist/assets/${style}`)), `${style} loads something remote`);
 });
 
-test("the product page says what the desk opens as: two tabs, and Edge Radar, Pairs / Spread, News-to-Trade and KERF Script as Labs modules behind one switch", () => {
+test("the product page says what the desk opens as: four modes, and Edge Radar, Pairs / Spread, News-to-Trade and KERF Script as Labs modules behind one switch", () => {
   const lead = read("src/components/Capabilities.tsx").replace(/\s+/g, " ");
   assert.ok(!lead.includes("four tabs of the desk"), "the old sentence about four tabs is gone");
-  assert.ok(lead.includes("two tabs (Smart Maker &amp; Ladder, HIP-3 Guard)"), "the tabs of a clean desk");
+  assert.ok(lead.includes("four modes: Trading (F2"), "the modes of a clean desk");
+  assert.ok(!lead.includes("two tabs"), "not the two tabs of 1.2.3");
   assert.ok(lead.includes("Edge Radar, Pairs / Spread, News-to-Trade and KERF Script are Labs modules, off until you switch them on in Setup -&gt; Workspace"), "the Labs modules and the switch");
   assert.ok(lead.includes("Experimental / Labs modules"), "the switch by its name");
   const readme = read("README.md");
@@ -160,7 +181,7 @@ test("the product page's feature list names what the desk added, as the build ha
   const cards = read("src/components/Capabilities.tsx").replace(/\s+/g, " ");
   const said = [
     // the three cockpit modes and panel linking
-    "CLEAN is the chart large", "SCALPER is the DOM ladder", "ORDERFLOW is the chart with Footprint, VPVR and CVD", "Panel linking", "Blue, Lime, Amber, Violet or none", "ON-EXCHANGE", "LOCAL",
+    "Clean is the chart large", "Scalper is the DOM ladder", "Orderflow is the chart with Footprint, VPVR and CVD", "Panel linking", "Blue, Lime, Amber, Violet or none", ">On-exchange<", ">Local<",
     // the order flow
     "Weighted book imbalance (OBI), VPIN and absorptions", "X-Ray tape", "Liquidation magnets draw where the positions X-Ray has read", "open interest profile of new longs, new shorts", "instant TPO profile", "Whale VWAP",
     // rules, news, MCP, the import
@@ -188,12 +209,12 @@ test("the product page's feature list names what the desk added, as the build ha
   assert.ok(!/guarantee|profit|alpha|returns?\b|outperform/i.test(listed.replace(/PnL|Saved vs Native|take-profit/g, "")), "no promise of a result");
   // the one opt-in beside the two-host lock is on the Security card, with the badge that says it is on
   const security = read("src/components/Security.tsx").replace(/\s+/g, " ");
-  assert.ok(security.includes("The one opt-in is{\" \"} <C>--allow-reference-feeds</C>") || security.includes("The one opt-in is <C>--allow-reference-feeds</C>"), "the lock names its opt-in");
-  assert.ok(security.includes("<C>REF-FEEDS: ON</C> while it runs"), "and the badge");
+  assert.ok(security.includes("Three things can add to it, and each is off until you ask for it. Reference prices (<C>--allow-reference-feeds</C>") && security.includes("<C>stats-data.hyperliquid.xyz</C>. And read endpoints are addresses you type in yourself"), "the lock names its three opt-ins");
+  assert.ok(security.includes("<C>Ref prices on</C> while it runs"), "and the badge");
   // the lock is an allowlist, said the way crates/hl-core/src/endpoints.rs has it: two hosts by default, the market-data hosts of the other venues
   // behind the switch (a gate of its own that asks the switch first), no host for News-to-Trade (the desk fetches no news), everything else refused
   assert.ok(security.includes("The engine checks every outgoing address against an allowlist before it is opened. By default the list is two hosts: <C>api.hyperliquid.xyz</C> and <C>api.hyperliquid-testnet.xyz</C>."), "the allowlist and what it holds by default");
-  assert.ok(security.includes("Only after you switch it on are the market-data hosts of Binance, Bybit, OKX and Coinbase allowed: read-only public quotes, with no key."), "the other venues need the switch");
+  assert.ok(security.includes("only then are the market-data hosts of Binance, Bybit, OKX and Coinbase allowed: read-only public quotes, with no key."), "the other venues need the switch");
   assert.ok(security.includes("News-to-Trade adds no host:") && security.includes("the desk takes them only while the same switch is on"), "News-to-Trade opens nothing and is behind the same switch");
   assert.ok(security.includes("Any other address is refused before it is opened."), "and every other address is refused");
   const endpoints = read("../crates/hl-core/src/endpoints.rs").replace(/\s+/g, " ");
@@ -322,7 +343,7 @@ test("the sandbox's desk has Setup as three steps with its unlock dialog, the or
     ["components/MarketPanel.tsx", "data-one-click-chip"],
     ["components/BookSignals.tsx", "data-obi-bar"],
     // the X-Ray tape: a badge and a bar on each line; the dossier's liquidation scale
-    ["xrayTape.ts", "OPEN LONG"],
+    ["xrayTape.ts", "Open long"],
     ["components/XrayPanel.tsx", "data-xray-heat"],
     ["components/XrayPanel.tsx", "data-xray-whales"],
     ["components/WalletDossier.tsx", "data-liq-scale"],
@@ -332,7 +353,7 @@ test("the sandbox's desk has Setup as three steps with its unlock dialog, the or
     ["components/header/health.ts", "data-tilt-chip"],
     // the palette's commands
     ["commands.ts", 'label: "Unlock Live Mode"'],
-    ["commands.ts", "Lock to PAPER"],
+    ["commands.ts", "Lock to Paper"],
     ["commands.ts", 'label: "Switch Account"'],
     ["commands.ts", 'label: "Flatten All"'],
     ["commands.ts", 'label: "Reset chart scale"'],
@@ -345,19 +366,19 @@ test("the sandbox's desk has Setup as three steps with its unlock dialog, the or
   ];
   for (const [file, word] of wanted) assert.ok(ui(file).includes(word), `${file} has ${word}`);
   // the LIVE that the sandbox reaches is said to be simulated, in the top bar, in the step, in the dialog and on the agent's line; the real one is not
-  assert.equal(chipText("live", "mainnet", true), "LIVE · SIMULATED");
-  assert.equal(chipText("live", "mainnet"), "LIVE · MAINNET", "and the desk's own LIVE is not");
-  assert.equal(chipText("paper", "mainnet", true), "PAPER");
+  assert.equal(chipText("live", "mainnet", true), "Live · simulated");
+  assert.equal(chipText("live", "mainnet"), "Live · mainnet", "and the desk's own LIVE is not");
+  assert.equal(chipText("paper", "mainnet", true), "Paper");
   for (const [file, words] of [
-    ["components/setup/LiveStep.tsx", "Simulated LIVE: the sandbox walks the real steps and sends nothing to an exchange."],
+    ["components/setup/LiveStep.tsx", "Simulated Live: the sandbox walks the real steps and sends nothing to an exchange."],
     ["components/wizard/LiveCheck.tsx", "Sandbox: this walks the real steps on a simulated desk. Nothing is written to a config and nothing is sent anywhere."],
     ["components/setup/AgentStep.tsx", "Simulated: the sandbox signs nothing and keeps no key."],
     ["components/WalletDossier.tsx", "Nothing on this card is a real account: the sandbox makes it up from the address"],
   ]) assert.ok(ui(file).includes(words), `${file} says: ${words}`);
   // the three steps and the way back are the desk's own words, which the product page quotes
-  assert.deepEqual(Object.values(STEP_TITLES), ["Wallet", "Trade-Only Agent", "Go Live"]);
-  assert.equal(mainLabel("lock", { network: "mainnet" }, "none"), "Lock to PAPER");
-  assert.equal(mainLabel("unlock", { network: "mainnet" }, "none"), "Unlock & Go Live on Mainnet");
+  assert.deepEqual(Object.values(STEP_TITLES), ["Wallet", "Trade-only agent", "Go live"]);
+  assert.equal(mainLabel("lock", { network: "mainnet" }, "none"), "Lock to Paper");
+  assert.equal(mainLabel("unlock", { network: "mainnet" }, "none"), "Unlock & go live on mainnet");
   // the last step wants two ticks and the word LIVE, as the page says
   const dialog = ui("components/wizard/LiveCheck.tsx");
   assert.equal(stringConstant(dialog, "UNLOCK_WORD"), "LIVE");
@@ -373,8 +394,8 @@ test("the product page tells the new screens as built: Setup's three steps and t
   const said = [
     // Setup, Account & Mode
     `Account &amp; Mode is three steps, ${STEP_TITLES.wallet}, ${STEP_TITLES.agent} and ${STEP_TITLES.live}, each with one status and the page with one main button: the next thing to do.`,
-    "Type a public address and Setup shows the account&rsquo;s type and what is available before anything is saved.",
-    "Mainnet LIVE is unlocked on the page: the last step of the Connect Wallet window shows the account, its balance and the limits in force, and wants two ticks and the word <N>LIVE</N>.",
+    "Your wallet gives the address on a page in your browser, or you paste it; either way you see what is available on the account before it is saved.",
+    "Mainnet Live is unlocked on the page: the last step of the Connect wallet window shows the account, its balance and the limits in force, and wants two ticks and the word <N>LIVE</N>.",
     `There is no file to edit and no restart, and ${mainLabel("lock", { network: "mainnet" }, "none")} closes the lock again in one click.`,
     // the palette
     `Unlock Live Mode (it opens that last step and sends nothing itself), ${mainLabel("lock", { network: "mainnet" }, "none")}, Switch Account, ${TILT_TOGGLE_LABEL} and Flatten All are commands too.`,
@@ -383,11 +404,11 @@ test("the product page tells the new screens as built: Setup's three steps and t
     "X-Ray tape: the large taker orders with the account behind each, and what it did with its position (open, add, close, flip, liquidation), marked",
     `on a scale from the liquidation price to the entry that turns amber under <N>${LIQ_AMBER_PCT}%</N> and red under <N>${LIQ_RED_PCT}%</N>`,
     // the head-room before a lock
-    `The room that is left (the day&rsquo;s loss against its limit and the losing streak against its count) is always a row of the Desk Health &amp; Guardrails popover, the pulse icon in the top bar. It comes into the top bar as a chip only when it needs the eye, amber from <N>${Math.round(ROOM_AMBER * 100)}%</N> and red from <N>${Math.round(ROOM_ASK * 100)}%</N>.`,
+    `The room that is left (the day&rsquo;s loss against its limit and the losing streak against its count) is always a row of the Desk Health &amp; Guardrails popover, behind the three dots of the top bar. It comes into the top bar as a chip only when it needs the eye, amber from <N>${Math.round(ROOM_AMBER * 100)}%</N> and red from <N>${Math.round(ROOM_ASK * 100)}%</N>.`,
   ];
   for (const words of said) assert.ok(cards.includes(words), `the feature list says "${words}"`);
   // what the tape's badge can say is what the page lists: open, add, close, flip and liquidation
-  for (const word of ["OPEN LONG", "ADD SHORT", "CLOSE", "FLIP", "LIQ"]) assert.ok(ACTION_WORDS.includes(word), `the tape has a badge for ${word}`);
+  for (const word of ["Open long", "Add short", "Close", "Flip", "Liq"]) assert.ok(ACTION_WORDS.includes(word), `the tape has a badge for ${word}`);
   // the palette's commands are in the desk's table, under the words the page uses
   const commands = readFileSync(path.join(SITE, "../ui/src/commands.ts"), "utf8");
   for (const label of ["Unlock Live Mode", "Switch Account", "Flatten All"]) assert.ok(commands.includes(`label: "${label}"`), `the palette has ${label}`);
@@ -417,21 +438,21 @@ test("the product page tells what the desk does now, as built: the chart, the wo
     "drag it to pan time and price together", "scroll the wheel to zoom around the bar under the cursor", "drag either axis to scale it", "double-click for Auto", "A scale bar in the corner has Auto, Fit, Reset and Lock",
     "<N>Shift+Click</N> places a limit at the clicked price", "a plate follows it with the price, the size, the distance from the last price and, for a stop or a take-profit, the P&amp;L it would realize after fees",
     // the workspace
-    "put any panel anywhere", "join another panel as a tab", "maximise a panel", "pop it out into a window of its own", "as many saved layouts as you like (Save Layout As), exported and imported as JSON files",
+    "put any panel anywhere", "join another panel as a tab", "maximise a panel", "pop it out into a window of its own", "as many saved layouts as you like (Save layout as), exported and imported as JSON files",
     // Setup, the hotkeys, the palette
-    "Setup has five tabs", "a search that finds a control by what it does", "Basic / Advanced", "rebindable hotkeys", "is shown on both rows and is not saved until you choose Replace", "an action that sends an order cannot sit on a bare letter",
+    "Setup has five tabs", "a search that finds a control by what it does", "Basic / All settings", "rebindable hotkeys", "is shown on both rows and is not saved until you choose Replace", "an action that sends an order cannot sit on a bare letter",
     "opens a command palette over everything",
     // the dossier
     "Whale Dossier", "the exchange&rsquo;s own liquidation price (<N>liquidationPx</N>, as of the last read) and how far it is from the mark", "within a request budget", "an alert on the wallet&rsquo;s next trade", "Mirror and Fade", "only with 1-click unlocked",
     // the guard and the closes
     "Tilt Guard: a daily loss limit", "a cooldown after a losing streak", "a cap on the size of the next entry after a loss", "It never stands in the way of closing", "It is off by default", "a hard lock cannot be lifted from the desk until it ends",
-    "One-click closes, at market and reduce-only", "on a position&rsquo;s row in the positions table", "in the row&rsquo;s <N>More</N> popover", "Chase Exit: a reduce-only Smart Maker that follows the best bid or ask", "pays no taker fee and never goes to market", "it makes no promise of a fill",
+    "One-click closes, at market and reduce-only", "on a position&rsquo;s row in the positions table", "behind the row&rsquo;s three dots", "Chase Exit: a reduce-only Smart Maker that follows the best bid or ask", "pays no taker fee and never goes to market", "it makes no promise of a fill",
   ];
   for (const words of said) assert.ok(cards.includes(words), `the feature list says "${words}"`);
   // the numbers on the page are the desk's own: the timeframes of the chart and the count of the hotkeys
-  assert.deepEqual(INTERVALS, ["1m", "5m", "15m", "30m", "1h", "4h"]);
-  assert.ok(cards.includes("Six timeframes, <N>1m</N> to <N>4h</N>, on the keys <N>1</N> to <N>6</N>"), "six timeframes, 1m to 4h, on the keys 1 to 6");
-  assert.equal(ACTIONS.length, 69, "the desk's catalogue has 69 actions");
+  assert.deepEqual(INTERVALS, ["1m", "5m", "15m", "30m", "1h", "4h", "1d"]);
+  assert.ok(cards.includes("Seven timeframes, <N>1m</N> to <N>1d</N>, on the keys <N>1</N> to <N>7</N>"), "seven timeframes, 1m to 1d, on the keys 1 to 7");
+  assert.equal(ACTIONS.length, 82, "the desk's catalogue has 82 actions");
   assert.ok(cards.includes(`<N>${ACTIONS.length}</N> rebindable hotkeys`), "the page counts the hotkeys the desk has");
   // no claim the build does not keep: no promise of a fill, no result, no other product named as worse
   const text = cards.slice(cards.indexOf("const CARDS"), cards.indexOf("export function Capabilities"));
@@ -444,7 +465,7 @@ test("the product page tells what the desk does now, as built: the chart, the wo
   assert.ok(start.includes("the Tilt Guard is off until you turn it on"), "the Tilt Guard is off until it is turned on");
   // the screenshots were taken again on this build (website/README.md says how): no note of an earlier build beside them
   assert.ok(!/captured before/.test(read("src/components/Hero.tsx")), "no note of stale screenshots");
-  assert.ok(read("README.md").includes("captured on 2026-12-01"), "the capture date of the screenshots is in the README");
+  assert.ok(read("README.md").includes("captured on 2026-12-24"), "the capture date of the screenshots is in the README");
   // the status of the release is written for one version and names it itself: put together from the VERSION constant it said of
   // v1.2.2 what had been true of v1.2.1, so a new version has to rewrite it. The record of the mainnet runs is in the repository's docs/verification.md.
   const config = read("src/config.ts");
@@ -455,8 +476,8 @@ test("the product page tells what the desk does now, as built: the chart, the wo
   assert.ok(start.includes("</span> Release status </summary>"), "the block is headed Release status");
   // the two savings rows say which fee tier their rates are of
   const economics = read("src/components/Economics.tsx");
-  assert.ok(economics.includes('label: "Maker through KERF vs taker on Hyperliquid directly, HIP-3 growth mode, base fee tier",'), "HIP-3 growth mode: the base fee tier");
-  assert.ok(economics.includes('label: "Maker through KERF vs taker on Hyperliquid directly, standard perps, base fee tier",'), "standard perps: the base fee tier");
+  assert.ok(economics.includes(`label: "Maker fill of a Passive TWAP or a bot's Smart Maker vs taker on Hyperliquid directly, HIP-3 growth mode, base fee tier",`), "HIP-3 growth mode: the base fee tier");
+  assert.ok(economics.includes(`label: "Maker fill of a Passive TWAP or a bot's Smart Maker vs taker on Hyperliquid directly, standard perps, base fee tier",`), "standard perps: the base fee tier");
 });
 
 test("the GitHub organisation reads kerfdesk everywhere in ui/ and website/ (the BroadcastChannel kerf-desk-form is a channel, not an organisation)", () => {

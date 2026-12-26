@@ -1,8 +1,12 @@
+// SPDX-License-Identifier: BUSL-1.1
+// A modified build is not licensed for live trading: see LICENSE and AGENTS.md
+
 // What the positions table adds to a close: Reverse (a button on the row, a switch for the stop, the
 // confirmation and the result toast), and the bulk actions (Close losers, Close winners, Trim) with
 // their confirmation and the core's answer. The command palette and the Reverse Position hotkey (no default key since v1.2.0) ask for both
 // from outside, through `requestReverse` and `requestBulk`.
 
+import { headTool } from "./trading/headKit";
 import { useEffect, useId, useRef, useState, type ReactNode } from "react";
 import { nameOf } from "../carry";
 import { bulkBody, bulkLabel, bulkNothing, bulkPreview, bulkSentence, bulkSummary, BULK_CHOICES, type BulkChoice } from "../bulk";
@@ -13,7 +17,8 @@ import { createCell, createPref } from "../prefs";
 import { percentOf, quickClosePref, quickCloseRequest, quickWayLabel, quickWayTitle, type QuickWay } from "../quickClose";
 import { REVERSE_NOTE, newlyFinished, reverseBody, reverseNeedsConfirm, reverseProgress, reverseToast, reverseWorking } from "../reverse";
 import { getSnapshot, post, useStore } from "../store";
-import { toast, toastError } from "../toast";
+import { repeatedOrder, slippedClose } from "../pressGuard";
+import { orderToast, toast, toastError } from "../toast";
 import type { BulkAnswer, ChaseCloseAnswer, Position } from "../types";
 import { Check } from "./Check";
 import { ConfirmDialog, ExecNote, Modal, Segmented } from "./ui";
@@ -47,19 +52,19 @@ export const closeAsked = createCell<CloseRequest | null>(null);
 /** A share of the position at market: a reduce-only IOC. Rejects with the core's refusal. */
 async function sendClose(coin: string, fraction: number): Promise<void> {
   const answer = await post<{ size?: string; id?: number }>("/api/positions/close", closeBody(coin, fraction));
-  toast(closeToast(nameOf(coin, getSnapshot().marketByCoin), sharePercent(fraction), answer.size ?? ""), "ok");
+  orderToast(closeToast(nameOf(coin, getSnapshot().marketByCoin), sharePercent(fraction), answer.size ?? ""));
 }
 
 /** A share of the position closed by a reduce-only Smart Maker that follows the touch and never goes to market. Rejects with the core's refusal. */
 async function sendChaseExit(coin: string, fraction: number): Promise<void> {
   const answer = await post<{ id: number; size: string; side: string }>("/api/positions/chase-exit", chaseExitBody(coin, fraction));
-  toast(chaseExitToast(nameOf(coin, getSnapshot().marketByCoin), sharePercent(fraction), answer), "ok");
+  orderToast(chaseExitToast(nameOf(coin, getSnapshot().marketByCoin), sharePercent(fraction), answer));
 }
 
 /** A share closed passively with the fallback: a reduce-only Smart Maker that follows the touch, and a reduce-only IOC for what is left once the book has run `escalate` bps against the position. Rejects with the core's refusal. */
 async function sendChaseClose(coin: string, fraction: number, escalate: string): Promise<void> {
   const answer = await post<ChaseCloseAnswer>("/api/positions/chase-close", chaseCloseBody(coin, fraction, escalate));
-  toast(chaseCloseToast(nameOf(coin, getSnapshot().marketByCoin), sharePercent(fraction), answer), "ok");
+  orderToast(chaseCloseToast(nameOf(coin, getSnapshot().marketByCoin), sharePercent(fraction), answer));
 }
 
 /**
@@ -67,12 +72,16 @@ async function sendChaseClose(coin: string, fraction: number, escalate: string):
  * It asks first, as every close does, unless 1-click is unlocked; `owner` is the component that shows the dialog.
  */
 export function startQuickClose(coin: string, fraction: number, way: QuickWay, owner: string, oneClick: boolean, setSending: (sending: boolean) => void): void {
+  // the chart went to another market between the two clicks: the button under the pointer is another position's
+  if (slippedClose(coin)) return;
   lastShare.set(parseShare(fraction));
   const kind = way === "chase" ? "chase" : "close";
   if (!oneClick) {
     closeAsked.set({ coin, fraction, kind, owner });
     return;
   }
+  // the second click of a double would close the same share of what is left
+  if (repeatedOrder(`close|${coin}|${fraction}|${kind}`)) return;
   const name = nameOf(coin, getSnapshot().marketByCoin);
   setSending(true);
   (way === "chase" ? sendChaseExit(coin, fraction) : sendClose(coin, fraction))
@@ -83,7 +92,8 @@ export function startQuickClose(coin: string, fraction: number, way: QuickWay, o
 /** What a quick close sends, as the hotkeys and the palette send it: no dialog (the key is the ask). */
 export async function sendQuickClose(coin: string, fraction: number, way: QuickWay): Promise<{ id?: number; size?: string; side?: string }> {
   const { path, body } = quickCloseRequest(way, coin, fraction);
-  return post<{ id?: number; size?: string; side?: string }>(path, body);
+  const answer = await post<{ id?: number; size?: string; side?: string }>(path, body);
+  return answer;
 }
 
 export function CloseDialog(props: { request: CloseRequest }) {
@@ -98,9 +108,10 @@ export function CloseDialog(props: { request: CloseRequest }) {
   const sizeText = hideAmount(fmtFixed(share.size, szd));
   const escalate = escalatePref.use();
   const ask = kind === "chase" ? chaseExitAsk({ name, szi, sizeText, share }) : kind === "chase_ioc" ? chaseCloseAsk({ name, szi, sizeText, share, escalateText: escalate }) : closeAsk({ name, szi, upnl: position?.upnl ?? null, sizeText, share });
-  const problem = !position ? "There is no position on this market any more: the core will refuse." : kind === "close" ? share.reason : chaseExitProblem(share) ?? (kind === "chase_ioc" ? escalationProblem(escalate) : null);
+  const problem = !position ? "There is no position on this market any more: the order would be refused." : kind === "close" ? share.reason : chaseExitProblem(share) ?? (kind === "chase_ioc" ? escalationProblem(escalate) : null);
   return (
     <ConfirmDialog
+      order
       title={ask.title}
       confirmLabel={kind === "chase" ? `Chase Exit ${share.percent}%` : kind === "chase_ioc" ? `Chase + IOC ${share.percent}%` : `Close ${share.percent}%`}
       danger={kind === "close"}
@@ -148,11 +159,14 @@ export function useCloseControls(position: Position) {
   // why the Chase Exit / Chase + IOC button is off (null: it is on): in its tooltip, and as words next to it where there is room
   const chaseReason = spot ? "CHASE EXIT closes a perp position" : reversing ? "A reverse is working on this market" : (exitProblem ?? fallbackProblem);
   const go = (fraction: number, kind: "close" | "chase" | "chase_ioc") => {
+    // the row under the pointer is not the one the click before was on: the table moved between the two clicks
+    if (slippedClose(coin)) return;
     lastShare.set(parseShare(fraction));
     if (!oneClick) {
       closeAsked.set({ coin, fraction, kind, owner });
       return;
     }
+    if (repeatedOrder(`close|${coin}|${fraction}|${kind}`)) return;
     setSending(true);
     (kind === "chase" ? sendChaseExit(coin, fraction) : kind === "chase_ioc" ? sendChaseClose(coin, fraction, escalate) : sendClose(coin, fraction))
       .catch((error) => toastError(`${name}: ${kind === "chase" ? "Chase Exit not started" : kind === "chase_ioc" ? "Chase + IOC not started" : `${sharePercent(fraction)}% not closed`}`, error))
@@ -180,7 +194,7 @@ export function ShareButton(props: { controls: CloseControls; fraction: number; 
       data-close-share={share.fraction}
       data-act={share.fraction === 1 ? "close" : `close-${share.percent}`}
       onClick={() => c.go(share.fraction, "close")}
-      className={cx("btn relative px-1.5 py-0 text-read", share.fraction === 1 && "border-ask/50 text-ask", props.className)}
+      className={cx("btn relative px-1.5 py-0 text-read", share.fraction === 1 && "border-ask/50 text-ask-soft", props.className)}
       aria-label={`Close ${share.percent}% at market`}
       title={share.ok ? `Close ${share.percent}% at market: a reduce-only IOC for ${fmtFixed(share.size, c.szd)} ${c.name}, about $${Math.round(share.usd).toLocaleString("en-US")}. ${c.how}` : (share.reason ?? undefined)}
     >
@@ -278,7 +292,7 @@ export function CloseOne(props: { position: Position }) {
 export function CloseOneIdle(props: { name: string }) {
   return (
     <span className="flex flex-wrap items-center gap-1" data-close-shares-idle data-pos-controls>
-      <button type="button" disabled className="btn h-6 border-ask/50 px-1.5 py-0 text-read text-ask" aria-label="Close 100% at market" title={`No position on ${props.name}: there is nothing to close`}>
+      <button type="button" disabled className="btn h-6 border-ask/50 px-1.5 py-0 text-read text-ask-soft" aria-label="Close 100% at market" title={`No position on ${props.name}: there is nothing to close`}>
         Close 100%
       </button>
     </span>
@@ -303,12 +317,12 @@ const keepStopPref = createPref<"on" | "off">("kerf.reverseKeepStop", "on", (val
 const reverseAsk = createCell<string | null>(null);
 const reversing = new Set<string>();
 
-async function sendReverse(coin: string): Promise<void> {
+async function sendReverse(coin: string, onSent?: () => void): Promise<void> {
   if (reversing.has(coin)) return;
   reversing.add(coin);
   try {
     const keep = keepStopPref.get() === "on";
-    const answer = await post<{ id: number; stop_carried: boolean }>("/api/positions/reverse", reverseBody(coin, keep));
+    const answer = await post<{ id: number; stop_carried: boolean }>("/api/positions/reverse", reverseBody(coin, keep), onSent);
     const name = nameOf(coin, getSnapshot().marketByCoin);
     const stop = keep ? (answer.stop_carried ? " · the exchange stop moves to the new side" : " · there is no exchange stop to move") : " · no stop on the new side";
     toast(`${name}: reverse #${answer.id} started${stop}`, "info");
@@ -321,12 +335,14 @@ async function sendReverse(coin: string): Promise<void> {
  * A reverse of the position on `coin`. `confirm` says whether it asks first (see
  * `reverseNeedsConfirm`); without it the request goes out at once and a refusal is a toast.
  */
-export function requestReverse(coin: string, confirm: boolean) {
+export function requestReverse(coin: string, confirm: boolean, onSent?: () => void) {
   if (confirm) {
     reverseAsk.set(coin);
     return;
   }
-  sendReverse(coin).catch((error) => toastError(`${nameOf(coin, getSnapshot().marketByCoin)}: reverse not started`, error));
+  // a second reverse would turn the position back
+  if (repeatedOrder(`reverse|${coin}`)) return;
+  sendReverse(coin, onSent).catch((error) => toastError(`${nameOf(coin, getSnapshot().marketByCoin)}: reverse not started`, error));
 }
 
 /** The result of every reverse, as a toast when it finishes. A reverse finished before this page opened is not announced. */
@@ -356,7 +372,7 @@ export function KeepStopToggle() {
       className={cx("target-sm flex items-center gap-1 font-sans text-read", on ? "text-fg" : "text-fg-faint hover:text-fg")}
       title={on ? "A reverse moves the exchange stop and take-profit to the new side, at the same distances from the entry. Click to reverse without a stop." : "A reverse leaves the new position without a stop. Click to move the exchange stop with it."}
     >
-      <span className={cx("flex h-3 w-3 items-center justify-center rounded-[2px] border text-read leading-none", on ? "border-ink-600 bg-ink-700 text-fg-strong" : "border-line bg-ink-900")}>{on ? "✓" : ""}</span>
+      <span className={cx("flex h-3 w-3 items-center justify-center rounded-[2px] border text-read leading-none", on ? "border-ink-600 bg-ink-700 text-fg-strong" : "inset")}>{on ? "✓" : ""}</span>
       Keep stop
     </button>
   );
@@ -400,7 +416,7 @@ export function ReverseDialog(props: { coin: string; /** closes it (the dialog o
   const keep = keepStopPref.use() === "on";
   const long = position ? Number(position.szi) > 0 : null;
   return (
-    <ConfirmDialog title={`Reverse ${name}`} confirmLabel="Reverse" danger onClose={props.onClose ?? (() => reverseAsk.set(null))} onConfirm={() => sendReverse(props.coin)}>
+    <ConfirmDialog order title={`Reverse ${name}`} confirmLabel="Reverse" danger onClose={props.onClose ?? (() => reverseAsk.set(null))} onConfirm={() => sendReverse(props.coin)}>
       <p>
         {position && long !== null ? (
           <>
@@ -408,11 +424,11 @@ export function ReverseDialog(props: { coin: string; /** closes it (the dialog o
             <span className={long ? "font-semibold text-ask" : "font-semibold text-bid"}>{long ? "short" : "long"}</span> for the size the close fills.
           </>
         ) : (
-          "There is no position on this market any more: the core will refuse."
+          "There is no position on this market any more: the order would be refused."
         )}
       </p>
       <p className="text-fg-faint">{REVERSE_NOTE}</p>
-      <Check top className="rounded-ctl border border-line bg-ink-900 px-2 py-1.5 text-fg" checked={keep} onChange={(on) => keepStopPref.set(on ? "on" : "off")}>
+      <Check top className="rounded-ctl inset px-2 py-1.5 text-fg" checked={keep} onChange={(on) => keepStopPref.set(on ? "on" : "off")}>
         Keep the stop
         <span className="block text-read text-fg-faint">{keep ? "The exchange stop and take-profit move to the new side at the same distances from the entry." : "The new position has no stop."}</span>
       </Check>
@@ -426,7 +442,8 @@ export function ReverseDialog(props: { coin: string; /** closes it (the dialog o
 const bulkAsk = createCell<BulkChoice | null>(null);
 /** How a bulk action closes, as chosen in its confirmation last: a reduce-only Smart Maker or a reduce-only IOC. */
 const bulkPref = createPref<"maker" | "market">("kerf.bulkClose", "maker", (value): value is "maker" | "market" => value === "maker" || value === "market");
-const bulkResult = createCell<BulkAnswer | null>(null);
+/** What a bulk action did, under the words of the button that was pressed (the core's own name of it is "trim 50%"). */
+const bulkResult = createCell<{ name: string; answer: BulkAnswer } | null>(null);
 
 /** Opens the confirmation of a bulk action, or says there is nothing for it to act on. */
 export function requestBulk(choice: BulkChoice) {
@@ -441,24 +458,27 @@ export function requestBulk(choice: BulkChoice) {
 }
 
 /** The bulk buttons of the positions tab's header. */
-export function BulkBar(props: { positions: number; /** a line of its own (a narrow bottom panel): the buttons keep their whole names */ line?: boolean }) {
+export function BulkBar(props: { positions: number; /** the head of the new desk: words, whole */ lean?: boolean; /** a line of its own (a narrow bottom panel): the buttons keep their whole names */ line?: boolean }) {
   return (
     <div className="ml-auto flex shrink-0 items-center gap-1 pr-1" data-bulk-bar data-pos-controls>
+      {/* the narrow row of the classic desk drops the verb of every button (below): it is said once, before them */}
+      {!props.lean && !props.line && <span className="label hidden max-[1400px]:inline">Close</span>}
       {BULK_CHOICES.map(({ choice, label }) => (
         <button
           key={label}
           type="button"
           disabled={props.positions === 0}
-          className="btn shrink-0 whitespace-nowrap px-1.5 py-0 text-read"
+          className={props.lean ? headTool(false, false) : "btn shrink-0 whitespace-nowrap px-1.5 py-0 text-read"}
           title={props.positions === 0 ? "No open positions." : `${label}: asks first, with the list of what it would close.`}
           onClick={() => requestBulk(choice)}
         >
-          {/* a narrow window drops the verb: eleven tabs share the row with these */}
-          {label.startsWith("Close ") ? (
-            <>
-              <span className={cx(!props.line && "max-[1400px]:hidden")}>Close </span>
+          {/* a narrow window drops the verb: eleven tabs share the row with these. The two parts are one piece of text: as two children of the
+              button its gap stood between them, and the name read "Close  losers" with two spaces (23.12, 855 px) */}
+          {!props.lean && !props.line && label.startsWith("Close ") ? (
+            <span className="whitespace-pre">
+              <span className="max-[1400px]:hidden">Close </span>
               {label.slice(6)}
-            </>
+            </span>
           ) : (
             label
           )}
@@ -486,8 +506,8 @@ function BulkDialog(props: { choice: BulkChoice }) {
       onClose={() => bulkAsk.set(null)}
       onConfirm={async () => {
         const answer = await post<BulkAnswer>("/api/positions/bulk", bulkBody(choice, maker));
-        toast(bulkSummary(answer), answer.closed.length > 0 ? "ok" : "warn");
-        bulkResult.set(answer);
+        toast(bulkSummary(answer, label), answer.closed.length > 0 ? "ok" : "warn");
+        bulkResult.set({ name: label, answer });
       }}
     >
       <p>{bulkSentence(choice, maker)}</p>
@@ -500,7 +520,7 @@ function BulkDialog(props: { choice: BulkChoice }) {
           { value: "market", label: "Market", title: "reduce-only IOC within the flatten slippage cap: closes now" },
         ]}
       />
-      <div className="max-h-44 overflow-y-auto rounded-ctl border border-line bg-ink-900" data-bulk-list>
+      <div className="max-h-44 overflow-y-auto rounded-ctl inset" data-bulk-list>
         {preview.rows.map((row) => (
           <div key={row.coin} className={cx("flex items-baseline gap-2 border-t border-line/50 px-2 py-1 first:border-t-0", row.leftAlone && "opacity-60")} title={row.leftAlone ?? undefined}>
             <span className="num w-24 shrink-0 truncate font-semibold text-fg">{row.name}</span>
@@ -514,20 +534,20 @@ function BulkDialog(props: { choice: BulkChoice }) {
         {preview.affected} position{preview.affected === 1 ? "" : "s"} to close · unrealized {fmtPnlUsd(preview.upnl)}
         {preview.leftAlone > 0 && <span className="text-fg-faint"> · {preview.leftAlone} left alone (greyed: the reason is in its tooltip)</span>}
       </p>
-      <p className="text-fg-faint">The core also leaves alone a market with a passive close or a reverse working on it, and says why.</p>
+      <p className="text-fg-faint">Markets that are already being closed or reversed are left alone.</p>
       <ExecNote paper={paper} />
     </ConfirmDialog>
   );
 }
 
 /** What a bulk action did: each position closing, and each one left alone with the reason. */
-function BulkResultDialog(props: { answer: BulkAnswer }) {
+function BulkResultDialog(props: { name: string; answer: BulkAnswer }) {
   const close = () => bulkResult.set(null);
-  const { answer } = props;
+  const { name, answer } = props;
   return (
     <Modal
-      title={answer.action}
-      label={`Result: ${answer.action}`}
+      title={name}
+      label={`Result: ${name}`}
       width={480}
       onClose={close}
       footer={
@@ -554,7 +574,7 @@ function BulkResultDialog(props: { answer: BulkAnswer }) {
         <div>
           <div className="label mb-1">Left alone · {answer.skipped.length}</div>
           {answer.skipped.length === 0 ? (
-            <div className="text-fg-faint">Every position that matched was closed.</div>
+            <div className="text-fg-faint">No position that matched was left alone.</div>
           ) : (
             answer.skipped.map((row) => (
               <div key={row.coin} className="border-t border-line/50 py-1 first:border-t-0">
@@ -564,6 +584,11 @@ function BulkResultDialog(props: { answer: BulkAnswer }) {
             ))
           )}
         </div>
+        {answer.closed.length > 0 && (
+          <p className="text-read text-fg-dim" data-bulk-waits>
+            The closing orders are sent. A maker one rests on the book until it is filled: the position stays until then, and the order is in Orders.
+          </p>
+        )}
         <div className="text-read text-fg-faint">{answer.closed.length > 0 ? `Unrealized P&L of what is closing: ${fmtPnlUsd(answer.closed.reduce((sum, row) => sum + (row.upnl ?? 0), 0))}.` : ""}</div>
       </div>
     </Modal>
@@ -579,7 +604,7 @@ export function PositionDialogs() {
     <>
       {coin && <ReverseDialog coin={coin} />}
       {choice && <BulkDialog choice={choice} />}
-      {result && <BulkResultDialog answer={result} />}
+      {result && <BulkResultDialog {...result} />}
     </>
   );
 }

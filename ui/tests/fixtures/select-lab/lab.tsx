@@ -1,3 +1,6 @@
+// SPDX-License-Identifier: BUSL-1.1
+// A modified build is not licensed for live trading: see LICENSE and AGENTS.md
+
 // A page of the Select test (tests/v123-select.test.mjs), not part of the product: the primitive on its own, in the places the test needs it: the four corners of the window,
 // a list of 120 rows, a list with a disabled row, a "dialog" that closes on Esc the way the desk's own dialogs do (in the capture phase), and a box that scrolls.
 import { useState, type CSSProperties } from "react";
@@ -40,7 +43,7 @@ function Lab() {
           <Select label="Long" size="sm" value={long} options={LONG} onChange={(v) => (setLong(v), say("long")(v))} data={{ lab: "long" }} />
         </div>
         <div style={{ width: 200 }}>
-          <Select label="Empty" value="" options={FEW} placeholder="choose..." onChange={say("empty")} data={{ lab: "empty" }} />
+          <Select label="Empty" value="" options={FEW} placeholder="choose…" onChange={say("empty")} data={{ lab: "empty" }} />
         </div>
         <div style={{ width: 200 }}>
           <Select label="Off" value="a" disabled options={FEW} onChange={say("off")} data={{ lab: "off" }} />

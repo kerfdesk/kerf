@@ -1,3 +1,6 @@
+// SPDX-License-Identifier: BUSL-1.1
+// A modified build is not licensed for live trading: see LICENSE and AGENTS.md
+
 // The dialogs of the workspace: Save As, the layouts manager (apply, rename, duplicate, export, delete,
 // import) and the factory reset. They open from the Layouts menu and from the functions the rest of the
 // page calls (`saveWorkspaceAs`, `openLayoutsManager`, `resetWorkspace`, see workspace.ts). Every
@@ -228,7 +231,7 @@ function ExportDialog(props: { onClose: () => void }) {
                 <span title={item.name}>{item.name}</span>
               </Check>
             ))}
-            {list.items.length === 0 && <div className="text-read text-fg-faint">{list.loaded ? "No saved layouts." : "Loading the saved layouts..."}</div>}
+            {list.items.length === 0 && <div className="text-read text-fg-faint">{list.loaded ? "No saved layouts." : "Loading the saved layouts…"}</div>}
           </div>
         </div>
         <div className="space-y-1.5">
@@ -535,7 +538,7 @@ function Manager(props: { onClose: () => void }) {
             Export all
           </button>
           <button type="button" className="btn btn-strong" data-manager-import onClick={() => picker.current?.click()} title="Pick a layouts file (JSON) exported by KERF; you are asked before a layout of the same name is replaced">
-            Import...
+            Import…
           </button>
           <input
             ref={picker}
@@ -561,10 +564,10 @@ function Manager(props: { onClose: () => void }) {
         <span className="num text-read text-fg-faint">{panelCount(ws) > 0 ? `${panelCount(ws)} panels` : "the fixed page"}</span>
         <span className="flex-1" />
         <button type="button" className="btn btn-sm px-2 text-read" data-manager-save-as onClick={saveWorkspaceAs} title="Save the screen as it is under a name of your own">
-          Save As...
+          Save As…
         </button>
         <button type="button" className="btn btn-sm px-2 text-read" data-manager-reset onClick={resetWorkspace} title="Back to CLASSIC, the fixed page (asks first); saved layouts stay">
-          Reset to factory...
+          Reset to factory…
         </button>
       </div>
       {review && (
@@ -617,7 +620,7 @@ function Manager(props: { onClose: () => void }) {
           <EmptyState
             name="layouts"
             title={list.loaded ? "No saved layouts yet" : "Loading the saved layouts"}
-            hint={list.loaded ? "Save As... keeps the screen under a name. Drop a layouts file here, or use Import..., to add layouts." : undefined}
+            hint={list.loaded ? "Save As… keeps the screen under a name. Drop a layouts file here, or use Import…, to add layouts." : undefined}
           />
         )}
         {list.items.map((item) => (

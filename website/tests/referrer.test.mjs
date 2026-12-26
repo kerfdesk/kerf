@@ -30,8 +30,8 @@ test("every page is served with Referrer-Policy: strict-origin-when-cross-origin
   assert.match(headers, /the path and the query of the\r?\n# page are never sent/, "and what is not sent");
 });
 
-test("the three pages carry the same policy in <meta name=\"referrer\">: a stricter one there would take the header's place", () => {
-  for (const page of ["index.html", "docs/index.html", "demo/index.html"]) {
+test("the pages carry the same policy in <meta name=\"referrer\">: a stricter one there would take the header's place", () => {
+  for (const page of ["index.html", "features/index.html", "docs/index.html", "demo/index.html", "check/index.html", "bots/index.html", "404.html"]) {
     const metas = [...read(page).matchAll(/<meta\s+name="referrer"\s+content="([^"]*)"\s*\/?>/g)].map((match) => match[1]);
     assert.deepEqual(metas, [POLICY], page);
   }

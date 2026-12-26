@@ -1,3 +1,6 @@
+// SPDX-License-Identifier: BUSL-1.1
+// A modified build is not licensed for live trading: see LICENSE and AGENTS.md
+
 //! The local recording of the market data the desk receives: every public trade of the markets
 //! it follows and their order books once a second, kept on disk in a ring of segment files of at
 //! most [`RING_BYTES`] per network. The chart's delta, footprint, volume profile and heatmap are
@@ -40,7 +43,7 @@ use std::collections::{BTreeMap, BTreeSet, HashMap, VecDeque};
 use std::fs::{self, File};
 use std::io::{BufWriter, Write};
 use std::path::{Path, PathBuf};
-use std::sync::atomic::{AtomicU64, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::mpsc::{sync_channel, Receiver, SyncSender, TryRecvError, TrySendError};
 use std::sync::{Arc, Mutex};
 use std::thread::JoinHandle;
@@ -133,6 +136,8 @@ pub struct Stats {
     pub ring_target: AtomicU64,
     pub segment_target: AtomicU64,
     pub error: Mutex<Option<String>>,
+    /// nothing is recorded now because the disk has no room
+    pub disk_full: AtomicBool,
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize)]
@@ -447,6 +452,11 @@ impl Recorder {
         self.send(Record::Connection { t_ms: now_ms, up });
     }
 
+    /// Is the recording stopped now for want of room on the disk?
+    pub fn disk_full(&self) -> bool {
+        self.stats.disk_full.load(Ordering::Relaxed)
+    }
+
     pub fn status(&self) -> RecordStatus {
         let first = self.stats.first_ms.load(Ordering::Relaxed);
         RecordStatus {
@@ -483,6 +493,23 @@ fn lock<T>(mutex: &Mutex<T>) -> std::sync::MutexGuard<'_, T> {
     mutex.lock().unwrap_or_else(|e| e.into_inner())
 }
 
+/// The file of the segment being written.
+struct Segment {
+    file: File,
+    path: PathBuf,
+}
+
+impl Write for Segment {
+    fn write(&mut self, bytes: &[u8]) -> std::io::Result<usize> {
+        crate::disk::put(&mut self.file, &self.path, bytes)?;
+        Ok(bytes.len())
+    }
+
+    fn flush(&mut self) -> std::io::Result<()> {
+        self.file.flush()
+    }
+}
+
 /// The segment files on disk, oldest first, and the one being written.
 struct Ring {
     dir: PathBuf,
@@ -490,7 +517,7 @@ struct Ring {
     segments: VecDeque<(PathBuf, u64)>,
     /// the bytes of `segments` (kept, so that nothing adds up the folder at every write)
     closed_bytes: u64,
-    current: Option<(BufWriter<File>, PathBuf)>,
+    current: Option<(BufWriter<Segment>, PathBuf)>,
     current_bytes: u64,
     /// what the segment being written holds: it becomes the segment's summary file when it closes
     live: index::SegSummary,
@@ -597,8 +624,9 @@ impl Ring {
 
     /// A new segment, its header and its first line (`S` for a session, `R` going on).
     fn start_segment(&mut self, now_ms: u64, kind: char) -> std::io::Result<()> {
-        if let Some((mut current, path)) = self.current.take() {
-            current.flush()?;
+        // written out before it is let go: a segment whose end cannot be written is still the current one
+        self.flush()?;
+        if let Some((_, path)) = self.current.take() {
             // its summary goes beside it before the next segment exists: a reader that sees the next one finds it
             index::write_sidecar(&path, &self.seal());
             self.closed_bytes += self.current_bytes;
@@ -607,7 +635,11 @@ impl Ring {
         let path = self.dir.join(segment_name(now_ms, self.seq));
         self.seq += 1;
         let file = File::create(&path)?;
-        self.current = Some((BufWriter::with_capacity(64 * 1024, file), path));
+        let segment = Segment {
+            file,
+            path: path.clone(),
+        };
+        self.current = Some((BufWriter::with_capacity(64 * 1024, segment), path));
         self.current_bytes = 0;
         self.live = index::SegSummary::new();
         self.append(HEADER)?;
@@ -639,6 +671,59 @@ impl Ring {
             Some((current, _)) => current.flush(),
             None => Ok(()),
         }
+    }
+
+    /// A write failed: the segment ends where the disk stopped taking it. What was not written of it is let go, and
+    /// its summary with it (a read counts the file itself).
+    fn give_up(&mut self) {
+        let Some((current, path)) = self.current.take() else {
+            return;
+        };
+        // taken apart, or dropping it would try to write once more
+        let _ = current.into_parts();
+        self.current_bytes = 0;
+        self.live = index::SegSummary::new();
+        let size = fs::metadata(&path).map(|m| m.len()).unwrap_or(0);
+        if size == 0 {
+            let _ = fs::remove_file(&path);
+            return;
+        }
+        self.closed_bytes += size;
+        self.segments.push_back((path, size));
+    }
+
+    /// Tries to record again after [`Ring::give_up`]: a new session, for nobody knows what was missed. It says
+    /// whether the desk is connected and which markets it follows, as a start does.
+    fn resume(
+        &mut self,
+        now_ms: u64,
+        up: bool,
+        followed: &BTreeSet<String>,
+    ) -> std::io::Result<()> {
+        let begun = self.begin_again(now_ms, up, followed);
+        if begun.is_err() {
+            // a start of nothing: a full disk must not collect one of these at every try
+            if let Some((current, path)) = self.current.take() {
+                let _ = current.into_parts();
+                let _ = fs::remove_file(&path);
+                self.current_bytes = 0;
+            }
+        }
+        begun
+    }
+
+    fn begin_again(
+        &mut self,
+        now_ms: u64,
+        up: bool,
+        followed: &BTreeSet<String>,
+    ) -> std::io::Result<()> {
+        self.start_segment(now_ms, 'S')?;
+        self.append(&format!("C {now_ms} {}", u8::from(up)))?;
+        for coin in followed {
+            self.append(&format!("F {coin} {now_ms} 1"))?;
+        }
+        self.flush()
     }
 
     /// The desk stops recording: what is written is flushed and its summary is kept, so the next
@@ -700,34 +785,29 @@ fn line_of(record: &Record, names: &[String]) -> Option<String> {
     })
 }
 
-fn fail(stats: &Stats, error: std::io::Error) {
-    let text = format!("the market data recording stopped: {error}");
-    tracing::warn!("{text}");
-    *lock(&stats.error) = Some(text);
-}
+/// After a failed write the writer tries again this often.
+const RESUME_MS: u64 = if cfg!(test) { 200 } else { 5_000 };
 
 /// The writer looks at the queue this often. It never waits on the queue itself: a thread that
 /// waits there must be woken by the sender, and that wake-up would cost the core a system call.
 const POLL_MS: u64 = 10;
 
-fn write_loop(rx: Receiver<Record>, mut ring: Ring, stats: Arc<Stats>) {
-    let (mut last_flush, mut last_beat) = (hl_core::now_ms(), hl_core::now_ms());
-    let mut dropped_written = 0u64;
-    let mut names: Vec<String> = Vec::new();
+fn write_loop(rx: Receiver<Record>, ring: Ring, stats: Arc<Stats>) {
+    let now = hl_core::now_ms();
+    let mut writer = Writer {
+        ring,
+        stats,
+        names: Vec::new(),
+        up: false,
+        followed: BTreeSet::new(),
+        dropped_written: 0,
+        unflushed: 0,
+        last_flush: now,
+        last_beat: now,
+        stopped_at: None,
+    };
     loop {
         std::thread::sleep(Duration::from_millis(POLL_MS));
-        let now = hl_core::now_ms();
-        // the desk changed the ring's size: growing is the new cap, shrinking deletes the oldest segments now
-        let (ring_cap, segment_cap) = (
-            stats.ring_target.load(Ordering::Relaxed),
-            stats.segment_target.load(Ordering::Relaxed),
-        );
-        if ring_cap > 0
-            && (ring_cap != ring.limits.ring_bytes || segment_cap != ring.limits.segment_bytes)
-        {
-            ring.set_limits(ring_cap, segment_cap);
-            ring.publish(&stats);
-        }
         let mut batch: Vec<Record> = Vec::new();
         let done = loop {
             match rx.try_recv() {
@@ -736,52 +816,153 @@ fn write_loop(rx: Receiver<Record>, mut ring: Ring, stats: Arc<Stats>) {
                 Err(TryRecvError::Disconnected) => break true,
             }
         };
-        for record in batch {
-            if let Record::Name { id, coin } = record {
-                let id = id as usize;
-                if names.len() <= id {
-                    names.resize(id + 1, String::new());
-                }
-                names[id] = coin;
-                continue;
-            }
-            let Some(line) = line_of(&record, &names) else {
-                continue;
-            };
-            if let Err(error) = ring.write(&line, now) {
-                fail(&stats, error);
-                return;
-            }
-            stats.written.fetch_add(1, Ordering::Relaxed);
-        }
-        let dropped = stats.dropped.load(Ordering::Relaxed);
-        if dropped > dropped_written {
-            if let Err(error) = ring.write(&format!("D {now} {}", dropped - dropped_written), now) {
-                fail(&stats, error);
-                return;
-            }
-            dropped_written = dropped;
-        }
-        if done || now.saturating_sub(last_beat) >= HEARTBEAT_MS {
-            last_beat = now;
-            if let Err(error) = ring.write(&format!("H {now}"), now) {
-                fail(&stats, error);
-                return;
-            }
-        }
-        if done || now.saturating_sub(last_flush) >= FLUSH_MS {
-            last_flush = now;
-            if let Err(error) = ring.flush() {
-                fail(&stats, error);
-                return;
-            }
-            ring.publish(&stats);
+        let now = hl_core::now_ms();
+        let written = writer.turn(batch, now, done);
+        if let Err(error) = written {
+            writer.stop(error, now);
         }
         if done {
-            if let Err(error) = ring.close() {
-                fail(&stats, error);
-            }
             return;
+        }
+    }
+}
+
+/// The recorder's thread: what it writes to, and what it must know to begin again after a failed write.
+struct Writer {
+    ring: Ring,
+    stats: Arc<Stats>,
+    names: Vec<String>,
+    up: bool,
+    followed: BTreeSet<String>,
+    dropped_written: u64,
+    /// records handed to the segment since it was last flushed: a failed write loses them
+    unflushed: u64,
+    last_flush: u64,
+    last_beat: u64,
+    /// the last write failed at this time: nothing is recorded until one works again
+    stopped_at: Option<u64>,
+}
+
+impl Writer {
+    /// One look at the queue: what came is written. An error is the first write that failed.
+    fn turn(&mut self, batch: Vec<Record>, now: u64, done: bool) -> std::io::Result<()> {
+        // the desk changed the ring's size: growing is the new cap, shrinking deletes the oldest segments now
+        // (which may be the very room a full disk is short of, so it is taken up while nothing is recorded too)
+        let (ring_cap, segment_cap) = (
+            self.stats.ring_target.load(Ordering::Relaxed),
+            self.stats.segment_target.load(Ordering::Relaxed),
+        );
+        if ring_cap > 0
+            && (ring_cap != self.ring.limits.ring_bytes
+                || segment_cap != self.ring.limits.segment_bytes)
+        {
+            self.ring.set_limits(ring_cap, segment_cap);
+            self.ring.publish(&self.stats);
+        }
+        if let Some(at) = self.stopped_at {
+            if done || now.saturating_sub(at) >= RESUME_MS || now < at {
+                self.resume(now);
+            }
+        }
+        let mut failed = None;
+        for record in batch {
+            self.learn(&record);
+            let Some(line) = line_of(&record, &self.names) else {
+                continue;
+            };
+            if self.stopped_at.is_some() || failed.is_some() {
+                self.stats.dropped.fetch_add(1, Ordering::Relaxed);
+            } else if let Err(error) = self.ring.write(&line, now) {
+                self.stats.dropped.fetch_add(1, Ordering::Relaxed);
+                failed = Some(error);
+            } else {
+                self.stats.written.fetch_add(1, Ordering::Relaxed);
+                self.unflushed += 1;
+            }
+        }
+        if let Some(error) = failed {
+            return Err(error);
+        }
+        if self.stopped_at.is_some() {
+            return Ok(());
+        }
+        let dropped = self.stats.dropped.load(Ordering::Relaxed);
+        if dropped > self.dropped_written {
+            let missed = dropped - self.dropped_written;
+            self.ring.write(&format!("D {now} {missed}"), now)?;
+            self.dropped_written = dropped;
+        }
+        if done || now.saturating_sub(self.last_beat) >= HEARTBEAT_MS {
+            self.last_beat = now;
+            self.ring.write(&format!("H {now}"), now)?;
+        }
+        if done || now.saturating_sub(self.last_flush) >= FLUSH_MS {
+            self.last_flush = now;
+            self.ring.flush()?;
+            self.unflushed = 0;
+            self.ring.publish(&self.stats);
+        }
+        if done {
+            self.ring.close()?;
+        }
+        Ok(())
+    }
+
+    /// What a new session begins with is kept up to date whether or not anything can be written.
+    fn learn(&mut self, record: &Record) {
+        match record {
+            Record::Name { id, coin } => {
+                let id = *id as usize;
+                if self.names.len() <= id {
+                    self.names.resize(id + 1, String::new());
+                }
+                self.names[id] = coin.clone();
+            }
+            Record::Connection { up, .. } => self.up = *up,
+            Record::Follow { coin, on: true, .. } => {
+                self.followed.insert(coin.clone());
+            }
+            Record::Follow {
+                coin, on: false, ..
+            } => {
+                self.followed.remove(coin);
+            }
+            _ => {}
+        }
+    }
+
+    /// A write failed: the recording stands until one works again. Said once, not at every try.
+    fn stop(&mut self, error: std::io::Error, now: u64) {
+        self.ring.give_up();
+        self.ring.publish(&self.stats);
+        self.stopped_at = Some(now);
+        let lost = std::mem::take(&mut self.unflushed);
+        self.stats.written.fetch_sub(lost, Ordering::Relaxed);
+        self.stats.dropped.fetch_add(lost, Ordering::Relaxed);
+        self.stats
+            .disk_full
+            .store(crate::disk::is_full(&error), Ordering::Relaxed);
+        let text = format!(
+            "the market data recording stopped: {error}. It is tried again every few seconds"
+        );
+        let mut said = lock(&self.stats.error);
+        if said.is_none() {
+            tracing::warn!("{text}");
+        }
+        *said = Some(text);
+    }
+
+    fn resume(&mut self, now: u64) {
+        match self.ring.resume(now, self.up, &self.followed) {
+            Ok(()) => {
+                self.stopped_at = None;
+                self.last_beat = now;
+                *lock(&self.stats.error) = None;
+                self.stats.disk_full.store(false, Ordering::Relaxed);
+                self.ring.publish(&self.stats);
+                tracing::info!("the market data recording goes on: it can be written again");
+            }
+            Err(error) => self.stop(error, now),
         }
     }
 }

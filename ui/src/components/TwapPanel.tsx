@@ -1,48 +1,63 @@
+// SPDX-License-Identifier: BUSL-1.1
+// A modified build is not licensed for live trading: see LICENSE and AGENTS.md
+
 // Passive TWAP: a size released in post-only slices over a set time, measured against taking
 // every slice at market, which is what the exchange's own TWAP does.
 
 import { placementOfTask } from "../placement";
 import { PlacementBadge } from "./PlacementBadge";
 import { useState } from "react";
+import { ticketCoin } from "../linkStore";
 import { ADAPTIVE_HELP, ADAPTIVE_HINT, DEFAULT_ADAPTIVE, PACE_CAP_MAX, PACE_CAP_MIN, adaptiveConfig, adaptiveProblems, adaptiveSummary, evenPace, lastSliceLines, previewAdaptive, previewLine, type AdaptiveForm } from "../adaptive";
 import { explain } from "../errors";
-import { cx, fmtDuration, fmtFixed, fmtPx, fmtSignedBps, fmtSignedUsd, fmtSizeUsd, fmtSpan, fmtUsd } from "../format";
+import { cx, fmtDuration, fmtFixed, fmtPx, fmtSizeUsd, fmtSpan, fmtUsd } from "../format";
 import { SHIELD_NOTE } from "../notices";
 import { sizeForUsd } from "../order";
 import { post, setTwapForm, useStore } from "../store";
 import { useSubmitLock } from "../tiltStore";
-import { toast } from "../toast";
+import { startToast } from "../toast";
 import { fmtMoneySigned } from "../ticket";
 import { DURATION_PRESETS, holdText, twapBlocked, twapProblems, twapRequest } from "../twap";
 import type { Market, SliceMode, TwapPreview, TwapSavings, TwapSnapshot } from "../types";
 import { ShieldChip } from "./ShieldChip";
+import { useDesk } from "../deskShell";
 import { SizePct } from "./sizing";
-import { ExchangeStopFields, StopBadge, stopConfig, stopSummary } from "./stops";
+import { stopProblem } from "../stopDraft";
+import { draftServed } from "../stopServed";
+import { ExchangeStopFields, StopBadge, exchangeStopText, stopConfig, stopSummary } from "./stops";
 import { SavingsSplit, TicketGroup } from "./TicketSummary";
 import { ActionButton, ErrorLine, EventFeed, Field, FoldedNotes, NumberInput, OFFSET_LABEL, OffsetField, PriceInput, Segmented, Toggle, usePolled } from "./ui";
 import { TicketAction } from "./ticket/TicketAction";
 import { AdvancedRow, SideSwitch } from "./ticket/TicketControls";
+import { sizeServed, useTicketUsd } from "./ticket/ticketSize";
 import { foldedNotes, useCardOpen } from "../taskCards";
 import { ROUTE_TONE, SplitToggle, useVenues, VenueChip, VenueRows } from "./venues";
 
 const MODES: { value: SliceMode; label: string; short: string; hint: string; title: string }[] = [
   {
+    value: "carry",
+    label: "Carry, take the rest at the end",
+    short: "Carry",
+    hint: "2 min slices that follow the best price; unfilled size rolls on, only what is left at the end is taken",
+    title: "Carry: slices of two minutes, each a post-only order one tick inside the spread when there is room, moved with the best price. What a slice leaves unfilled goes into the next one. When the time is up, what is left is taken with IOC orders (taker fee, spread), never beyond the Price Guard.",
+  },
+  {
     value: "strict_passive",
-    label: "Strict Passive",
-    short: "Strict",
-    hint: "Post-only; unfilled size rolls into the next slices",
-    title: "Strict Passive: every slice is post-only and never takes. What a slice leaves unfilled is worked together with the next ones, so a market that runs away leaves the task behind its schedule.",
+    label: "Never take",
+    short: "Never take",
+    hint: "Post-only to the end; what is unfilled when the time is up stays unfilled",
+    title: "Never take: every slice is post-only and never takes. What a slice leaves unfilled is worked together with the next ones, so a market that runs away leaves the task behind its schedule.",
   },
   {
     value: "catch_up",
-    label: "Passive + Deadline Catch-up",
-    short: "Catch-up",
+    label: "Strict schedule",
+    short: "Strict schedule",
     hint: "Passive for 80% of each window, then IOC for what is behind, never beyond the Price Guard",
-    title: "Passive + Deadline Catch-up: a slice rests post-only for 80% of its window, then what the schedule is behind by is taken with IOC orders (taker fee, spread), never beyond the Price Guard.",
+    title: "Strict schedule: a slice rests post-only for 80% of its window, then what the schedule is behind by is taken with IOC orders (taker fee, spread), never beyond the Price Guard.",
   },
 ];
 
-const ESTIMATE_HINT = "the exchange's TWAP takes each slice at market; estimate = one slice's book impact + fee difference, assuming passive fills at the touch";
+const ESTIMATE_HINT = "the exchange's TWAP takes each slice at market; estimate = one slice's book impact + fee difference, less what resting orders pay on average while they wait";
 
 /** What Adaptive Slice would do on the book now, in one line that follows the book without changing with every frame. */
 function AdaptiveNote(props: { coin: string; isBuy: boolean; adaptive: AdaptiveForm; preview: TwapPreview | null; usd: number; durationMin: number }) {
@@ -65,9 +80,12 @@ function Estimate(props: { preview: TwapPreview | null }) {
   const usd = p?.est_saved_usd ?? null;
   return (
     <div className="num rounded-ctl border border-line bg-ink-900 px-2 py-1.5 text-read" title={ESTIMATE_HINT}>
-      <div className="label whitespace-nowrap">Est. Savings vs Native HL TWAP</div>
+      {/* a saving with a minus is no saving: the word says which way it goes, the figure has no sign (a newcomer, 24.12: "Saves about ... -$0.08") */}
+      <div className="label whitespace-nowrap" data-twap-estimate={usd == null ? undefined : usd < 0 ? "costs" : "saves"}>{usd != null && usd < 0 ? "Costs more than Hyperliquid's TWAP, about" : "Saves about, vs Hyperliquid's TWAP"}</div>
       <div className={cx("mt-0.5 whitespace-nowrap text-value font-bold", usd == null ? "text-fg-faint" : usd >= 0 ? "text-bid" : "text-amber")}>
-        {fmtSignedUsd(usd)} {usd != null && <span className="text-read font-normal">({fmtSignedBps(p?.est_saved_bps, 1)})</span>}
+        {/* until the desk's first answer: a word, not a dash (1.3.0: no dash where a figure will be) */}
+        {usd == null ? <span className="text-read font-normal">estimating</span> : fmtUsd(Math.abs(usd))}{" "}
+        {usd != null && <span className="text-read font-normal">({fmtFixed(Math.abs(p?.est_saved_bps ?? 0), 1)} bps)</span>}
       </div>
       {p && (
         <div className="mt-0.5 text-fg-dim">
@@ -114,8 +132,10 @@ function AdaptiveFields(props: { adaptive: AdaptiveForm; onChange: (patch: Parti
 
 export function TwapForm(props: { coin: string; market: Market | undefined; price: number | undefined; paper: boolean }) {
   const { coin, market } = props;
-  const form = useStore((s) => s.twapForm);
-  const { isBuy, usd, duration, interval, randomize, priceGuard, mode, maxSpread, offset, shield, split, stopDraft } = form;
+  const own = useStore((s) => s.twapForm);
+  const [usd, setUsd] = useTicketUsd(own.usd, (value) => setTwapForm({ usd: value }));
+  const form = { ...own, usd };
+  const { isBuy, duration, interval, randomize, priceGuard, mode, maxSpread, offset, shield, split, stopDraft } = form;
   const adaptive = form.adaptive ?? DEFAULT_ADAPTIVE;
   const problems = twapProblems(form);
   const stop = stopConfig(stopDraft, undefined, isBuy);
@@ -129,6 +149,9 @@ export function TwapForm(props: { coin: string; market: Market | undefined; pric
   const size = props.price ? sizeForUsd(Number(usd), props.price, szd) : 0;
   const tuningProblem = problems.interval ? `Slice interval: ${problems.interval}` : problems.spread ? `Max spread guard: ${problems.spread}` : null;
 
+  const lean = useDesk().shell === "modes";
+  const rest = `What a slice leaves unfilled is worked with the next ones; what is left at the end is ${mode === "strict_passive" ? "not taken" : "taken"}.`;
+
   // a cap typed for a buy is not a floor for a sell
   const setSide = (buy: boolean) => {
     if (buy !== isBuy) setTwapForm({ isBuy: buy, priceGuard: "" });
@@ -136,20 +159,69 @@ export function TwapForm(props: { coin: string; market: Market | undefined; pric
 
   async function start() {
     const started = await post<{ id: number; venues: string[]; slices: number; slice_interval_ms: number }>("/api/twap/start", twapRequest(coin, form, split, stop));
-    toast(
-      `Passive TWAP #${started.id} started · ${isBuy ? "BUY" : "SELL"} ${fmtSizeUsd(Number(usd))} ${started.venues.join(" + ")} · ${started.slices} slice${started.slices === 1 ? "" : "s"}, every ${fmtSpan(started.slice_interval_ms)}${stop ? ` · Exchange SL ${stopSummary(stopDraft)}` : ""}`,
-      "ok",
+    setTwapForm({ stopDraft: draftServed(stopDraft) });
+    sizeServed();
+    startToast(
+      `Passive TWAP #${started.id} started: ${isBuy ? "buy" : "sell"} ${fmtSizeUsd(Number(usd))} of ${started.venues.join(" + ")} · ${started.slices} slice${started.slices === 1 ? "" : "s"}, every ${fmtSpan(started.slice_interval_ms)}${stop ? ` · ${exchangeStopText(stopSummary(stopDraft))}` : ""}`,
     );
   }
 
+  // the new desk has no "Execution" rule over one row: its Shield state is in the row, by its switch
+  const advanced = (
+    <AdvancedRow
+      id="twap-advanced"
+      summary={`${MODES.find((m) => m.value === mode)?.short} · ${interval.trim() ? `${interval} s` : "Auto"}${randomize ? " · Random" : ""} · Anti-Snipe ${shield ? "on" : "off"}${priceGuard.trim() ? ` · Guard ${priceGuard}` : ""}${split ? " · Split" : ""}${offset !== 0 ? ` · ${OFFSET_LABEL[offset] ?? offset}` : ""}${adaptiveSummary(adaptive)}`}
+    >
+      <div className="grid grid-cols-2 gap-2">
+        <Field label="Slice interval">
+          <NumberInput value={interval} onChange={(value) => setTwapForm({ interval: value })} suffix="s" placeholder="auto" invalid={!!problems.interval} />
+        </Field>
+        <Field label="Max spread guard">
+          <NumberInput value={maxSpread} onChange={(value) => setTwapForm({ maxSpread: value })} suffix="bps" placeholder="off" invalid={!!problems.spread} />
+        </Field>
+      </div>
+      {tuningProblem && <div className="text-read text-ask">{tuningProblem}</div>}
+      <Toggle checked={randomize} onChange={(value) => setTwapForm({ randomize: value })} label="Randomize" hint="+-20% timing, +-15% size" />
+      <Field label={isBuy ? "Max buy price (cap)" : "Min sell price (floor)"} hint="Price Guard" error={problems.guard}>
+        <PriceInput id="twap-guard" coin={coin} label="Price Guard" value={priceGuard} onChange={(value) => ticketCoin() === coin && setTwapForm({ priceGuard: value })} placeholder="off" />
+      </Field>
+      <div>
+        <div className="label mb-1">Slice completion mode</div>
+        <div className="seg-group w-full grid-cols-1">
+          {MODES.map((option) => (
+            <button key={option.value} type="button" aria-pressed={mode === option.value} title={option.title} onClick={() => setTwapForm({ mode: option.value })} className={cx("seg", mode === option.value && "seg-on")}>
+              {option.label}
+            </button>
+          ))}
+        </div>
+        <div className="mt-1 text-read text-fg-faint">{MODES.find((m) => m.value === mode)?.hint}</div>
+      </div>
+      <AdaptiveFields adaptive={adaptive} onChange={(patch) => setTwapForm({ adaptive: { ...adaptive, ...patch } })} />
+      <OffsetField value={offset} onChange={(value) => setTwapForm({ offset: value })} />
+      <SplitToggle view={venues} checked={split} onChange={(value) => setTwapForm({ split: value })} />
+      <Toggle checked={shield} onChange={(value) => setTwapForm({ shield: value })} label="Anti-Snipe Shield" hint="Steps back from toxic flow" title={SHIELD_NOTE} />
+      {lean && (
+        <div className="flex justify-end">
+          <ShieldChip />
+        </div>
+      )}
+    </AdvancedRow>
+  );
+
   return (
     <div className="space-y-2">
-      <div className="text-read text-fg-dim" data-form-what>Post-only slices spread over a set time. What a slice leaves unfilled is worked with the next ones.</div>
+      {lean ? (
+        <div className="truncate text-read text-fg-dim" data-form-what title={rest}>
+          Post-only slices over a set time.
+        </div>
+      ) : (
+        <div className="text-read text-fg-dim" data-form-what>Post-only slices spread over a set time. {rest}</div>
+      )}
       <SideSwitch isBuy={isBuy} onChange={setSide} />
       <Field label="Size" hint={size > 0 ? `~ ${fmtFixed(size, szd)} ${coin}` : undefined} error={problems.size}>
-        <NumberInput value={usd} onChange={(value) => setTwapForm({ usd: value })} suffix="USD" invalid={!!problems.size} />
+        <NumberInput value={usd} onChange={setUsd} suffix="USD" invalid={!!problems.size} />
       </Field>
-      <SizePct coin={coin} onUsd={(value) => setTwapForm({ usd: String(value) })} />
+      <SizePct coin={coin} onUsd={(value) => setUsd(String(value))} />
       <div>
         <div className="mb-1 flex items-baseline justify-between gap-2">
           <span className="label">Duration</span>
@@ -167,51 +239,19 @@ export function TwapForm(props: { coin: string; market: Market | undefined; pric
       <TicketAction
         side={isBuy ? "buy" : "sell"}
         paper={props.paper}
+        fees={{ coin, usd: Number(usd) > 0 ? Number(usd) : null, method: "algo" }}
+        form={[form, split, stop]}
         inlineError
         keepNote
         locked={submitLock !== null}
         lockReason={submitLock?.reason}
-        reason={twapBlocked(coin, form)}
+        reason={twapBlocked(coin, form) ?? stopProblem(stopDraft, isBuy, props.price)}
         before={stop ? `Exchange stop: ${stopSummary(stopDraft)} · ` : ""}
         onClick={start}
       >
-        {submitLock ? submitLock.label : `Start Passive TWAP · ${isBuy ? "Buy" : "Sell"} ${coin}`}
+        {submitLock ? submitLock.label : lean ? `Start TWAP · ${isBuy ? "Buy" : "Sell"}${Number(usd) > 0 ? ` ${fmtSizeUsd(Number(usd))}` : ""} ${coin}` : `Start Passive TWAP · ${isBuy ? "Buy" : "Sell"} ${coin}`}
       </TicketAction>
-      <TicketGroup name="twap-execution" label="Execution" aside={<ShieldChip />}>
-      <AdvancedRow
-        id="twap-advanced"
-        summary={`${MODES.find((m) => m.value === mode)?.short} · ${interval.trim() ? `${interval} s` : "Auto"}${randomize ? " · Random" : ""} · Anti-Snipe ${shield ? "on" : "off"}${priceGuard.trim() ? ` · Guard ${priceGuard}` : ""}${split ? " · Split" : ""}${offset !== 0 ? ` · ${OFFSET_LABEL[offset] ?? offset}` : ""}${adaptiveSummary(adaptive)}`}
-      >
-        <div className="grid grid-cols-2 gap-2">
-          <Field label="Slice interval">
-            <NumberInput value={interval} onChange={(value) => setTwapForm({ interval: value })} suffix="s" placeholder="auto" invalid={!!problems.interval} />
-          </Field>
-          <Field label="Max spread guard">
-            <NumberInput value={maxSpread} onChange={(value) => setTwapForm({ maxSpread: value })} suffix="bps" placeholder="off" invalid={!!problems.spread} />
-          </Field>
-        </div>
-        {tuningProblem && <div className="text-read text-ask">{tuningProblem}</div>}
-        <Toggle checked={randomize} onChange={(value) => setTwapForm({ randomize: value })} label="Randomize" hint="+-20% timing, +-15% size" />
-        <Field label={isBuy ? "Max buy price (cap)" : "Min sell price (floor)"} hint="Price Guard" error={problems.guard}>
-          <PriceInput id="twap-guard" label="Price Guard" value={priceGuard} onChange={(value) => setTwapForm({ priceGuard: value })} placeholder="off" />
-        </Field>
-        <div>
-          <div className="label mb-1">Slice completion mode</div>
-          <div className="seg-group w-full grid-cols-1">
-            {MODES.map((option) => (
-              <button key={option.value} type="button" aria-pressed={mode === option.value} title={option.title} onClick={() => setTwapForm({ mode: option.value })} className={cx("seg", mode === option.value && "seg-on")}>
-                {option.label}
-              </button>
-            ))}
-          </div>
-          <div className="mt-1 text-read text-fg-faint">{MODES.find((m) => m.value === mode)?.hint}</div>
-        </div>
-        <AdaptiveFields adaptive={adaptive} onChange={(patch) => setTwapForm({ adaptive: { ...adaptive, ...patch } })} />
-        <OffsetField value={offset} onChange={(value) => setTwapForm({ offset: value })} />
-        <SplitToggle view={venues} checked={split} onChange={(value) => setTwapForm({ split: value })} />
-        <Toggle checked={shield} onChange={(value) => setTwapForm({ shield: value })} label="Anti-Snipe Shield" hint="Steps back from toxic flow" title={SHIELD_NOTE} />
-      </AdvancedRow>
-      </TicketGroup>
+      {lean ? advanced : <TicketGroup name="twap-execution" label="Execution" aside={<ShieldChip />}>{advanced}</TicketGroup>}
     </div>
   );
 }
@@ -360,7 +400,7 @@ export function TwapCard(props: { twap: TwapSnapshot; paper: boolean }) {
                 <span>{active ? "all slices released" : "schedule ended"}</span>
               )}
               <span>
-                mode <span className="text-fg">{twap.mode === "catch_up" ? "passive + catch-up" : "strict passive"}</span>
+                mode <span className="text-fg">{MODES.find((m) => m.value === twap.mode)?.short.toLowerCase()}</span>
                 {twap.randomize && " · randomized"}
               </span>
               <span>

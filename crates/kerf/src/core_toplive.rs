@@ -1,3 +1,6 @@
+// SPDX-License-Identifier: BUSL-1.1
+// A modified build is not licensed for live trading: see LICENSE and AGENTS.md
+
 //! Top traders, live: the `userFills` stream of a few of the followed traders, on a connection of
 //! its own (see `hl_core::watch` for the frames and `hl_engines::toptraders::live` for what the
 //! engine does with them). Polling stays the baseline: it reads every trader, confirms what the

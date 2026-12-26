@@ -1,10 +1,14 @@
-// The last step of the Connect Wallet wizard: the safety check before mainnet LIVE. It shows what is about to trade for real - the wallet, what it has
+// SPDX-License-Identifier: BUSL-1.1
+// A modified build is not licensed for live trading: see LICENSE and AGENTS.md
+
+// The last step of the Connect wallet wizard: the safety check before mainnet LIVE. It shows what is about to trade for real - the wallet, what it has
 // available, the limits in force (each with a link to its setting) - and asks for two ticks and the word LIVE; the button stays off until all three are there.
 // Cancel and Esc close the wizard with nothing changed, Back goes to the summary before it. On confirm `POST /api/live/unlock` goes out with what the step
 // showed (the word, the network, the account): the core checks them again, opens the lock and, with `go_live`, switches to LIVE at once; a refusal is said here in
 // the core's words. It was a dialog of its own (opened over Setup's step 3 after the wizard); it is a step of the wizard now, so a person who connects a wallet and
 // a person who is connected already and only goes PAPER -> LIVE are asked the same last question in the same place, word for word.
 
+import { openLeverageOn, setupCloseRequest } from "../../leverageRequest";
 import { useEffect, useState, type KeyboardEvent } from "react";
 import { explainError } from "../../errors";
 import { cx, fmtUsd, shortAddr } from "../../format";
@@ -30,7 +34,7 @@ function Limit(props: { name: string; value: string; onOpen: () => void; openTit
     <li className="flex items-baseline gap-3 py-1.5" data-unlock-limit={props.id}>
       <span className="w-[160px] shrink-0 text-fg-dim">{props.name}</span>
       <span className="num min-w-0 flex-1 break-words text-fg-strong">{props.value}</span>
-      <button type="button" className="target-sm shrink-0 rounded-ctl text-read font-semibold text-fg-dim underline decoration-ink-600 underline-offset-2 hover:text-fg-strong" title={props.openTitle} onClick={props.onOpen}>
+      <button type="button" className="link-btn shrink-0" title={props.openTitle} onClick={props.onOpen}>
         Open
       </button>
     </li>
@@ -80,9 +84,9 @@ export function LiveCheckStep(props: { hello: Hello; goLive: boolean; onBack: ()
       const answer = await post<LiveLockAnswer>("/api/live/unlock", { confirm: word, expect_network: "mainnet", expect_account: account, go_live: props.goLive });
       noteModeAnswer(answer, getSnapshot().hello);
       const simulated = sandbox ? " (simulated: the sandbox sends nothing to an exchange)" : "";
-      if (answer.exec_mode === "live") toast(`LIVE on MAINNET: every order is real from now on${simulated}`, "ok", "Mainnet LIVE unlocked");
-      else if (props.goLive) toast(`Mainnet LIVE is unlocked, and the desk stays in PAPER: ${answer.mode_reason ?? answer.live_blockers.join("; ")}`, "warn", "Unlocked, still PAPER");
-      else toast(`Mainnet LIVE is unlocked: the desk stays in PAPER until you go LIVE${simulated}`, "ok");
+      if (answer.exec_mode === "live") toast(`Live on mainnet: every order is real from now on${simulated}`, "ok", "Mainnet Live unlocked");
+      else if (props.goLive) toast(`Mainnet Live is unlocked, and the desk stays in Paper: ${answer.mode_reason ?? answer.live_blockers.join("; ")}`, "warn", "Unlocked, still Paper");
+      else toast(`Mainnet Live is unlocked: the desk stays in Paper until you go live${simulated}`, "ok");
       props.onClose();
     } catch (failed) {
       setError(explainError(failed));
@@ -97,13 +101,10 @@ export function LiveCheckStep(props: { hello: Hello; goLive: boolean; onBack: ()
 
   return (
     <div className="flex min-h-0 flex-1 flex-col" data-unlock-dialog data-wizard-live={props.goLive ? "go-live" : "lock-only"} onKeyDownCapture={guardEnter}>
-      <div className="modal-body space-y-4 overflow-y-auto !px-6 !py-5" data-wizard-body>
-        <div className="flex items-start gap-3">
-          <div className="min-w-0 flex-1">
-            <StepHeading title={props.goLive ? "Unlock & go LIVE" : "Unlock mainnet LIVE"}>This is the last check. Nothing is sent to the exchange until you confirm it here.</StepHeading>
-          </div>
-          <NetworkBadge network="mainnet" />
-        </div>
+      <StepHeading title={props.goLive ? "Unlock & go live" : "Unlock mainnet Live"} cap="Connect wallet · last check">
+        This is the last check. Nothing is sent to the exchange until you confirm it here.
+      </StepHeading>
+      <div className="modal-body space-y-4 overflow-y-auto !px-6 !pb-5 !pt-4" data-wizard-body>
         {sandbox && (
           <p className="rounded-ctl border border-amber/40 bg-amber/10 px-3 py-2 font-semibold text-amber" data-unlock-simulated>
             Sandbox: this walks the real steps on a simulated desk. Nothing is written to a config and nothing is sent anywhere.
@@ -111,9 +112,12 @@ export function LiveCheckStep(props: { hello: Hello; goLive: boolean; onBack: ()
         )}
         <div className="flex items-start gap-4 rounded-card bg-elevated px-4 py-3" data-unlock-wallet>
           <div className="min-w-0 flex-1">
-            <div className="truncate text-value font-semibold text-fg-strong">{saved?.name ?? "Account"}</div>
+            <div className="flex items-center gap-2">
+              <span className="min-w-0 truncate text-value font-semibold text-fg-strong">{saved?.name ?? "Account"}</span>
+              <NetworkBadge network="mainnet" />
+            </div>
             <div className="mt-0.5 flex flex-wrap items-baseline gap-x-2">
-              <span className="num text-fg" title={account}>
+              <span className="font-code text-fg" title={account}>
                 {shortAddr(account)}
               </span>
               <span>{roleText(hello.account_role)}</span>
@@ -133,15 +137,33 @@ export function LiveCheckStep(props: { hello: Hello; goLive: boolean; onBack: ()
             <Limit id="tilt" name="Tilt Guard" value={tiltLimitsLine(tilt?.config)} openTitle="Open Tilt Guard in Setup, Risk & Execution" onOpen={() => props.onSetup("risk", "tilt-guard")} />
             <Limit id="cap" name="Hotkey order cap" value={capLine(trading.max_notional_usd)} openTitle="Open Max Notional of a hotkey order in Setup, Risk & Execution" onOpen={() => props.onSetup("risk", "max-notional")} />
             {api?.enabled && <Limit id="api" name="Automation API max order" value={`${capLine(api.max_order_usd)} per task`} openTitle="Open the automation API's limits in Setup, Feeds & MCP" onOpen={() => props.onSetup("feeds", "extensions")} />}
-            <Limit
-              id="leverage"
-              name={selected ? `${market?.name || selected.coin} leverage` : "Leverage"}
-              value={!selected ? "No market is selected" : spot ? "Spot market: no leverage" : leverage ? `${leverage.value}x ${leverage.cross ? "Cross" : "Isolated"}` : "Not read yet"}
-              openTitle="Open Leverage and margin mode in Setup, Account & Mode (Advanced)"
-              onOpen={() => props.onSetup("account", "leverage")}
-            />
           </ul>
         </div>
+        {selected && !spot && (
+          <div>
+            <div className="mb-1 text-read font-semibold text-fg-strong">Your settings</div>
+            <ul className="divide-y divide-line border-y border-line text-read leading-relaxed text-fg-dim" data-unlock-settings>
+              <li className="flex items-baseline gap-3 py-1.5" data-unlock-setting="leverage">
+                <span className="num min-w-0 flex-1 break-words text-fg-strong">
+                  Leverage on {market?.name || selected.coin}: {leverage ? `${leverage.value}× ${leverage.cross ? "cross" : "isolated"}` : "not read yet"}
+                  <span className="font-normal text-fg-dim"> · set per market in Order</span>
+                </span>
+                <button
+                  type="button"
+                  className="link-btn shrink-0"
+                  title={`Opens the leverage of ${market?.name || selected.coin} in the order book's header on Trading`}
+                  onClick={() => {
+                    props.onClose();
+                    setupCloseRequest.set(setupCloseRequest.get() + 1);
+                    openLeverageOn(selected.coin);
+                  }}
+                >
+                  Open
+                </button>
+              </li>
+            </ul>
+          </div>
+        )}
         <div className="space-y-2.5 text-read leading-relaxed text-fg">
           {UNLOCK_TICKS.map((text, index) => (
             <Check key={text} tone="warn" className="gap-2.5 text-fg" checked={ticks[index]} data={{ "unlock-tick": index }} onChange={(on) => setTicks(index === 0 ? [on, ticks[1]] : [ticks[0], on])}>
@@ -166,12 +188,12 @@ export function LiveCheckStep(props: { hello: Hello; goLive: boolean; onBack: ()
         </label>
         <ErrorLine message={error} />
       </div>
-      <div className="modal-ft">
+      <div className="modal-ft !bg-ink-900">
         <span className="mr-auto min-w-0 flex-1 text-read text-fg-dim">No file to edit, no restart. Lock it again any time with one click.</span>
-        <button type="button" className="btn px-4" data-wizard-back disabled={busy} onClick={props.onBack}>
+        <button type="button" className="btn" data-wizard-back disabled={busy} onClick={props.onBack}>
           Back
         </button>
-        <button type="button" className="btn px-4" data-wizard-focus="" disabled={busy} onClick={props.onClose}>
+        <button type="button" className="btn" data-wizard-focus="" disabled={busy} onClick={props.onClose}>
           Cancel
         </button>
         <button
@@ -179,10 +201,10 @@ export function LiveCheckStep(props: { hello: Hello; goLive: boolean; onBack: ()
           className="btn btn-amber px-4"
           data-unlock-confirm
           disabled={!ready || busy}
-          title={ready ? "Opens the mainnet lock in kerf.toml" + (props.goLive ? " and switches this desk to LIVE, without a restart" : "; the desk stays in PAPER") : "Tick both boxes and type LIVE to unlock"}
+          title={ready ? "Opens the mainnet lock in kerf.toml" + (props.goLive ? " and switches this desk to Live, without a restart" : "; the desk stays in Paper") : "Tick both boxes and type LIVE to unlock"}
           onClick={confirm}
         >
-          {busy ? "Unlocking…" : props.goLive ? "Unlock & Go LIVE" : "Unlock"}
+          {busy ? "Unlocking…" : props.goLive ? "Unlock & go live" : "Unlock"}
         </button>
       </div>
     </div>

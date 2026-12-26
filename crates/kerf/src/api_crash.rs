@@ -1,3 +1,6 @@
+// SPDX-License-Identifier: BUSL-1.1
+// A modified build is not licensed for live trading: see LICENSE and AGENTS.md
+
 //! Crash Mode's switch (`GET` / `POST /api/crash-mode`): what the mode is doing now (the rate of
 //! market data against its baseline, whether the secondary pushes are slowed) and the person's
 //! choice, Auto (the default: the desk decides from the rate) or Off (never slow anything). The

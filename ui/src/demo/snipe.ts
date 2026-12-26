@@ -1,3 +1,6 @@
+// SPDX-License-Identifier: BUSL-1.1
+// A modified build is not licensed for live trading: see LICENSE and AGENTS.md
+
 // The hold of the Anti-Snipe actions on the sandbox's simulated desk (the desk's own: crates/kerf/src/core_snipe.rs): `pause_smart_maker`
 // holds every Smart Maker for N seconds, `cancel_makers` holds the markets of its scope for a moment (the resting quote is pulled,
 // nothing new is posted), and a new Smart Maker asked for meanwhile is refused with the time that is left. The hold ends by itself.

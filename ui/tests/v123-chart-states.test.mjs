@@ -1,5 +1,5 @@
 // v1.2.3, the chart's three states in a real browser (src/chartLoad.ts, CandleChart, ChartDock). Reported on v1.2.2: PAPER on TESTNET
-// data, market xyz:NVDA, the chart said "loading candles from Hyperliquid..." for ever, because the testnet's `candleSnapshot` for it
+// data, market xyz:NVDA, the chart said "loading candles from Hyperliquid…" for ever, because the testnet's `candleSnapshot` for it
 // answers `[]` (HTTP 200) and the chart took an empty answer for no answer.
 //
 // The simulated core always has its candles at once, so the test gives the chart what the real core sends for such a market: the
@@ -20,7 +20,7 @@ import assert from "node:assert/strict";
 import { mkdirSync } from "node:fs";
 import path from "node:path";
 import { after, before, test } from "node:test";
-import { openChart } from "./chart-drive.mjs";
+import { openChart, pickTimeframe } from "./chart-drive.mjs";
 import { skip, startDesk } from "./desk-page.mjs";
 import { valueIn } from "./select-drive.mjs";
 
@@ -130,15 +130,10 @@ const goodAnswer = (coin, interval) =>
   );
 const limit = (ms) => desk.page.evaluate((v) => (window.__KERF_SANDBOX__.candleAnswerMs = v), ms);
 // the timeframe of a chart: in its own header when the dock shows more than one chart, else the one switch of the page
-const interval = (label, cell = 0) =>
-  desk.page.click(
-    (l, c) => {
-      const scope = document.querySelector(`[data-chart-cell-header="${c}"]`) ?? document.querySelector("main");
-      return [...scope.querySelectorAll("button[aria-pressed]")].find((b) => b.offsetParent !== null && b.textContent.trim() === l && /candles/.test(b.title));
-    },
-    label,
-    cell,
-  );
+const interval = async (label, cell = 0) => {
+  if (await desk.page.evaluate((c) => document.querySelector(`[data-chart-cell-header="${c}"]`) !== null, cell)) return pickTimeframe(desk.page, cell, label);
+  return desk.page.click((l) => [...document.querySelector("main").querySelectorAll("button[aria-pressed]")].find((b) => b.offsetParent !== null && b.textContent.trim() === l && /candles/.test(b.title)), label);
+};
 const asks = async () => (await desk.requests("/api/candles/watch")).map((r) => ({ coin: r.body.coin, interval: r.body.interval, connection: r.body.connection ?? null }));
 
 
@@ -189,7 +184,7 @@ for (const size of SIZES) {
     await interval("1h");
     await waitNote(0, "loading", "loading after the interval changed");
     const loading = await note();
-    assert.equal(loading.text, "Loading candles from Hyperliquid...");
+    assert.equal(loading.text, "Loading history…");
     assert.equal(loading.bars, 0);
     assert.ok(!/No trades/.test(loading.text));
     await desk.run(10);

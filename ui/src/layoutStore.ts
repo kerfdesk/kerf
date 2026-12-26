@@ -1,3 +1,6 @@
+// SPDX-License-Identifier: BUSL-1.1
+// A modified build is not licensed for live trading: see LICENSE and AGENTS.md
+
 // The layouts of the running page: the saved ones (kept by the core next to the config), the menu's
 // open state, the two directions of a layout - read from the page when it is saved, set on the page
 // when it is applied - and the workspace the page is in: the built-in workspaces (CLASSIC and the three
@@ -32,7 +35,7 @@ import { themeState } from "./theme/themeStore";
 import { toast, toastError } from "./toast";
 import type { LayoutsAnswer, ThemeFile } from "./types";
 import { addPanel, builtInName, layoutsMenu, savedLayouts, setPanelState, setWorkspace, setWorkspaceHost, shownName, workspaceCell, workspaceDialog, type SavedLayouts } from "./workspace";
-import { CLASSIC, captureWorkspace, isClassic, kindForBottomTab, kindForMainTab, panelIds, parseWorkspace, presetOfName, presetWorkspace, PRESET_NAMES, refitPreset, statesToApply, viewportClass, withLiveState, type PanelKind, type Workspace } from "./workspaceTree";
+import { CLASSIC, DESK_LAYOUT_NAMES, captureWorkspace, deskLayoutName, deskWorkspace, isClassic, kindForBottomTab, kindForMainTab, panelIds, parseWorkspace, presetOfName, presetWorkspace, PRESET_NAMES, refitPreset, statesToApply, viewportClass, withLiveState, type DeskLayoutId, type PanelKind, type Workspace } from "./workspaceTree";
 
 export { layoutsMenu, savedLayouts };
 export type { SavedLayouts };
@@ -216,6 +219,20 @@ export function enterMode(mode: CockpitMode): void {
     putWorkspace(presetWorkspace(mode, windowClass()), PRESET_NAMES[mode]);
     cockpitPref.set(mode);
   });
+}
+
+/** A layout of TRADING on the desk of v1.3 (src/deskShell.ts): its panels, with what each of them shows. No cockpit mode is lit: the desk has none. */
+export function enterDeskLayout(id: DeskLayoutId): void {
+  applying(() => {
+    putWorkspace(deskWorkspace(id, windowClass()), DESK_LAYOUT_NAMES[id]);
+    cockpitPref.set("none");
+    cockpitOwnPref.set("");
+  });
+}
+
+/** The fixed page of v1.2.3, for the classic desk (src/deskShell.ts). */
+export function enterClassicPage(): void {
+  enterClassic();
 }
 
 /** CLASSIC, the fixed page, as the user's own layout from now on. */
@@ -537,7 +554,8 @@ export function startWorkspace(): () => void {
     const section = prefsStore.get("workspace");
     if (section && section.v === 1 && typeof section.current === "object" && section.current !== null) {
       const ws = parseWorkspace(section.current);
-      const name = typeof section.name === "string" ? section.name : null;
+      // a layout stored under a name the desk had before is read under the one it has now ("Desk: Trading" is Standard)
+      const name = deskLayoutName(typeof section.name === "string" ? section.name : null);
       applying(() => {
         workspaceCell.set({ ws, name, dirty: false });
         if (!isClassic(ws)) {

@@ -1,3 +1,6 @@
+// SPDX-License-Identifier: BUSL-1.1
+// A modified build is not licensed for live trading: see LICENSE and AGENTS.md
+
 // What the sandbox knows of an Auto-BE config before it arms one: the profit that fires it and what
 // the core refuses in it, in the core's words (hl_engines::position_protector).
 

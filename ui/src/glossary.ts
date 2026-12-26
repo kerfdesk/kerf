@@ -1,3 +1,6 @@
+// SPDX-License-Identifier: BUSL-1.1
+// A modified build is not licensed for live trading: see LICENSE and AGENTS.md
+
 // The hover words of the terms a newcomer meets on the first screen of the desk, in one place. Each says what the term is in one or two plain
 // sentences, and each was written against the code that computes the number it names (the place is named in the comment). The tests of the first
 // screen (tests/v123-first-screen-words.test.mjs) look for a title on every one of these terms, in the Classic page and in CLEAN.

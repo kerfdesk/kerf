@@ -1,3 +1,6 @@
+// SPDX-License-Identifier: BUSL-1.1
+// A modified build is not licensed for live trading: see LICENSE and AGENTS.md
+
 //! Candles (OHLCV) from Hyperliquid only: the `candleSnapshot` info request for history and the
 //! `candle` stream for the candle being built.
 //!
@@ -8,7 +11,8 @@ use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};
 use std::collections::VecDeque;
 
-/// Candles kept per chart: about five hours of 1-minute candles, two weeks of 1-hour ones.
+/// Candles kept per chart: about five hours of 1-minute candles, two weeks of 1-hour ones, a year of
+/// daily ones.
 pub const DEFAULT_CANDLE_CAP: usize = 360;
 
 /// Chart intervals we offer (Hyperliquid serves more).
@@ -27,19 +31,24 @@ pub enum Interval {
     H1,
     #[serde(rename = "4h")]
     H4,
+    /// A day of UTC, as Hyperliquid cuts it.
+    #[serde(rename = "1d")]
+    D1,
 }
 
 impl Interval {
-    pub const ALL: [Interval; 6] = [
+    pub const ALL: [Interval; 7] = [
         Interval::M1,
         Interval::M5,
         Interval::M15,
         Interval::M30,
         Interval::H1,
         Interval::H4,
+        Interval::D1,
     ];
 
-    /// The interval as Hyperliquid writes it (`"1m"`, `"5m"`, `"15m"`, `"30m"`, `"1h"`, `"4h"`).
+    /// The interval as Hyperliquid writes it (`"1m"`, `"5m"`, `"15m"`, `"30m"`, `"1h"`, `"4h"`,
+    /// `"1d"`).
     pub fn as_str(self) -> &'static str {
         match self {
             Interval::M1 => "1m",
@@ -48,6 +57,7 @@ impl Interval {
             Interval::M30 => "30m",
             Interval::H1 => "1h",
             Interval::H4 => "4h",
+            Interval::D1 => "1d",
         }
     }
 
@@ -59,6 +69,7 @@ impl Interval {
             Interval::M30 => 1_800_000,
             Interval::H1 => 3_600_000,
             Interval::H4 => 14_400_000,
+            Interval::D1 => 86_400_000,
         }
     }
 
@@ -128,6 +139,11 @@ impl Candle {
 /// The `candleSnapshot` request for the `count` candles that end at `end_ms`.
 pub fn snapshot_request(coin: &str, interval: Interval, end_ms: u64, count: usize) -> Value {
     let start = end_ms.saturating_sub(interval.ms() * count as u64);
+    range_request(coin, interval, start, end_ms)
+}
+
+/// `candleSnapshot` of the candles from `start` to `end_ms`.
+pub fn range_request(coin: &str, interval: Interval, start: u64, end_ms: u64) -> Value {
     json!({ "type": "candleSnapshot", "req": { "coin": coin, "interval": interval.as_str(), "startTime": start, "endTime": end_ms } })
 }
 
@@ -197,6 +213,28 @@ impl CandleSeries {
         for candle in history.into_iter().chain(streamed) {
             self.apply(candle);
         }
+    }
+
+    /// Puts in candles read again, which may lie between the ones held. Of two of the same time the one with more trades
+    /// in it is the later look at that candle and stays.
+    pub fn merge(&mut self, read: Vec<Candle>) {
+        let mut all: std::collections::BTreeMap<u64, Candle> =
+            self.candles.drain(..).map(|c| (c.t, c)).collect();
+        for candle in read {
+            let later = all
+                .get(&candle.t)
+                .is_none_or(|held| (candle.n, candle.v) >= (held.n, held.v));
+            if later {
+                all.insert(candle.t, candle);
+            }
+        }
+        let over = all.len().saturating_sub(self.cap);
+        self.candles.extend(all.into_values().skip(over));
+    }
+
+    /// Lets go of the candles before `t`.
+    pub fn forget_before(&mut self, t: u64) {
+        self.candles.retain(|c| c.t >= t);
     }
 
     /// One candle from the stream (or history). The candle being built is replaced in place; a
@@ -282,8 +320,48 @@ mod tests {
         assert_eq!(Interval::parse("4h"), Some(Interval::H4));
         assert_eq!(Interval::H4.ms(), 4 * Interval::H1.ms());
         assert_eq!(Interval::H4.to_string(), "4h");
+        // the daily one: a year of history in one request, and its candle on the stream is known
+        assert_eq!(Interval::parse("1d"), Some(Interval::D1));
+        assert_eq!(
+            serde_json::from_value::<Interval>(json!("1d")).unwrap(),
+            Interval::D1
+        );
+        let day = Interval::D1.ms();
+        let ask = snapshot_request("BTC", Interval::D1, 400 * day, DEFAULT_CANDLE_CAP);
+        assert_eq!(
+            (&ask["req"]["interval"], &ask["req"]["startTime"]),
+            (&json!("1d"), &json!(40 * day))
+        );
+        let (_, interval, open) = Candle::from_wire(&json!({ "t": 400 * day, "T": 401 * day - 1, "s": "BTC", "i": "1d", "o": "100", "c": "104", "h": "110", "l": "95", "v": "9", "n": 7 })).unwrap();
+        assert_eq!((interval, open.t % day), (Some(Interval::D1), 0));
         assert_eq!(Interval::parse("2h"), None);
         assert_eq!(serde_json::to_string(&Interval::M15).unwrap(), "\"15m\"");
+    }
+
+    #[test]
+    fn candles_read_again_go_between_the_ones_held() {
+        let candle = |i: u64, n: u64| Candle {
+            t: i * 60_000,
+            o: 1.0,
+            h: 1.0,
+            l: 1.0,
+            c: 1.0,
+            v: n as f64,
+            n,
+        };
+        let mut series = CandleSeries::new("BTC", Interval::M1, 5);
+        // 3 was left half built, 4 and 5 were never seen, 6 is being built and is newer than the read
+        for held in [candle(1, 60), candle(2, 60), candle(3, 20), candle(6, 9)] {
+            series.apply(held);
+        }
+        series.merge(vec![
+            candle(3, 60),
+            candle(4, 60),
+            candle(5, 60),
+            candle(6, 5),
+        ]);
+        let held: Vec<(u64, u64)> = series.iter().map(|c| (c.t / 60_000, c.n)).collect();
+        assert_eq!(held, vec![(2, 60), (3, 60), (4, 60), (5, 60), (6, 9)]);
     }
 
     #[test]

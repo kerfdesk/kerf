@@ -1,3 +1,6 @@
+// SPDX-License-Identifier: BUSL-1.1
+// A modified build is not licensed for live trading: see LICENSE and AGENTS.md
+
 import type { ReactNode } from "react";
 import { METRICS } from "../config";
 import { SectionHead } from "./ui";
@@ -33,20 +36,20 @@ const CARDS: Card[] = [
     intro: "The passive alternative to Hyperliquid's native TWAP, which fills as a taker. KERF rests post-only orders and re-quotes them at the best price.",
     points: [
       <>Post-only slices with randomized release times and sizes.</>,
-      <>Price Guard and Max Spread Guard. An optional deadline catch-up takes what the schedule is behind by with IOC orders.</>,
+      <>Price Guard and Max Spread Guard. What is left when the time is up is taken with IOC orders, unless you choose <N>Never take</N>; <N>Strict schedule</N> also takes, late in each slice, what the schedule is behind by.</>,
       <>The Anti-Snipe Shield switch pulls the quote back from toxic flow.</>,
       <>
         The order ticket ends in a summary that is always on screen: size, margin at the market&rsquo;s leverage, the risk at the stop, and the fee line from your own tier, maker plus builder against taker, with what the passive order
-        saves. When the maker side is not cheaper it says so. A working order is tagged <span className="text-fg">CHASING BID</span> or <span className="text-fg">CHASING ASK</span> on the book, the DOM and the chart, and its card counts
+        saves. When the maker side is not cheaper it says so. A working order is tagged <span className="text-fg">Chasing bid</span> or <span className="text-fg">Chasing ask</span> on the book, the DOM and the chart, and its card counts
         the re-quotes and what it has saved so far.
       </>,
       <>
-        Measured per trade in the Execution Scorecard: &ldquo;Saved vs Native HL TWAP&rdquo; and a post-fill markout at <N>+5s</N> and <N>+30s</N>.
+        Measured per trade in the Scorecard of Desk Health: &ldquo;Saved vs Native HL TWAP&rdquo; and a post-fill markout at <N>+5s</N> and <N>+30s</N>.
       </>,
     ],
     foot: (
       <>
-        <span className="text-fg">Technical benchmarks</span> (<N>kerf bench</N>, median of three runs): the engine&rsquo;s own overhead, not network latency. Order signing p50 <N>{METRICS.signP50Us} &micro;s</N> &middot; book &rarr; signed batchModify p50{" "}
+        <span className="text-fg">Technical benchmarks</span> (<N>kerf bench</N>, version 1.1.0, median of three runs): the engine&rsquo;s own overhead, not network latency. Order signing p50 <N>{METRICS.signP50Us} &micro;s</N> &middot; book &rarr; signed batchModify p50{" "}
         <N>{METRICS.bookToBatchModifyP50Us} &micro;s</N> &middot; Smart Maker decision p50 <N>{METRICS.makerDecisionP50Us} &micro;s</N> &middot; shield <N>~{METRICS.shieldOverheadUs} &micro;s</N> per book update, retreat decision p50{" "}
         <N>{METRICS.shieldRetreatP50Us} &micro;s</N>. At the median that is less than <N>0.04 ms</N> on top of the network round trip.
       </>
@@ -76,7 +79,7 @@ const CARDS: Card[] = [
     points: [
       <>Four scans: cross-deployer gaps, oracle dislocation, funding carry, thin books.</>,
       <>
-        Pairs: leg A is entered passively, and every fill is hedged on leg B by an IOC order sent at once: one round trip to the exchange later, about a second on an ordinary line. These are two orders, not one: the legs are{" "}
+        Pairs: leg A is entered passively, and every fill is hedged on leg B by an IOC order sent at once: one round trip to the exchange later (the RTT chip shows yours). These are two orders, not one: the legs are{" "}
         <span className="text-fg">not atomic at protocol level</span>, and on a fast move the hedge fills at a worse price than the spread you set up, or not inside its cap at all (<span className="text-fg">Legging Risk</span>, shown as a badge beside the entry).
       </>,
       <>Live spread with its z-score, the funding break-even in hours, and a funding-flip auto-exit.</>,
@@ -103,7 +106,7 @@ const CARDS: Card[] = [
         The Local Extensions API is isolated: it binds <N>127.0.0.1</N> only, with separate read-only and trade tokens, an OpenAPI 3.1 spec and ready Python bridges for TradingView and Telegram.
       </>,
     ],
-    foot: <>A script takes the same path as a click in the desk: the same guards, the same fee stamp.</>,
+    foot: <>A script goes through the same engines and guards as a click in the desk, and Pause bots holds it too. KERF&rsquo;s fee is on the Smart Maker a script starts, not on your own.</>,
   },
   {
     title: "Chart & Trade Tape",
@@ -114,7 +117,7 @@ const CARDS: Card[] = [
     points: [
       <>
         Move it like TradingView&rsquo;s chart: drag it to pan time and price together, scroll the wheel to zoom around the bar under the cursor, drag either axis to scale it, double-click for Auto. A scale bar in the corner has Auto,
-        Fit, Reset and Lock. Six timeframes, <N>1m</N> to <N>4h</N>, on the keys <N>1</N> to <N>6</N>.
+        Fit, Reset and Lock. Seven timeframes, <N>1m</N> to <N>1d</N>, on the keys <N>1</N> to <N>7</N>.
       </>,
       <>
         Trade on it: <N>Shift+Click</N> places a limit at the clicked price with the Smart Maker form&rsquo;s size (<N>Shift+Alt</N>, a breakout entry). Drag a working order, a stop, a take-profit or a scaled grid: the line snaps to the
@@ -137,7 +140,7 @@ const CARDS: Card[] = [
     tag: "Local JSONL",
     intro: "Several accounts on one desk, and a record of the fills that stays on your disk.",
     points: [
-      <>Switch between accounts and sub-accounts from the header. The switch is refused while any engine is running.</>,
+      <>Switch between accounts and sub-accounts from the header. A desk with engines running goes on in the background, up to three desks in all; the switch is refused while a KERF Script strategy runs.</>,
       <>
         Execution Journal: fills are written to a JSONL file next to the config, bounded in size, kept per network and account. The desk shows a per-ticker summary of it and exports the fills as CSV.
       </>,
@@ -177,22 +180,22 @@ const CARDS: Card[] = [
     ),
   },
   {
-    title: "Cockpit Modes & Panel Linking",
-    gist: "CLEAN, SCALPER, ORDERFLOW and a free workspace you build. Panels of one colour follow one market.",
+    title: "Layouts & Panel Linking",
+    gist: "Clean, Scalper, Orderflow and a free workspace you build. Panels of one colour follow one market.",
     group: "workspace",
-    tag: "CLEAN / SCALPER / ORDERFLOW",
-    intro: "Three workspaces of the same desk, switched next to Layouts or from the command palette, and a free workspace you build yourself. Leaving a mode brings your last layout back.",
+    tag: "Clean / Scalper / Orderflow",
+    intro: "Three workspaces of the same desk, switched in the Layout menu or from the command palette, and a free workspace you build yourself. Leaving a mode brings your last layout back.",
     points: [
       <>
-        CLEAN is the chart large with the order entry and your positions. SCALPER is the DOM ladder with the tape and a 1-click size. ORDERFLOW is the chart with Footprint, VPVR and CVD, and the DOM with X-Ray and the flow signals. In a window under <N>880 px</N> tall each takes a compact arrangement in which the DOM keeps a column of its own with at least twelve rows of the ladder.
+        Clean is the chart large with the order panel alone. Scalper is the DOM ladder with the tape under it and a 1-click size. Orderflow is the chart with Footprint, VPVR and CVD, and the DOM with X-Ray and the flow signals. In a window under <N>880 px</N> tall each takes a compact arrangement in which the DOM keeps a column of its own with at least twelve rows of the ladder.
       </>,
       <>
         Build your own: put any panel anywhere. Drag a panel by its header to split the screen or to join another panel as a tab, drag the dividers to resize, maximise a panel, pop it out into a window of its own. Fifteen kinds of
-        panel, and as many saved layouts as you like (Save Layout As), exported and imported as JSON files. CLASSIC, the fixed page, is what the desk opens on until you choose otherwise.
+        panel, and as many saved layouts as you like (Save layout as), exported and imported as JSON files. Classic, the desk of 1.2.3, is one choice away in the same menu.
       </>,
-      <>Panel linking: each chart, the order book card, the order entry and a pop-out window carry a colour chip (Blue, Lime, Amber, Violet or none). Panels of one colour follow one market.</>,
+      <>Panel linking: each chart, the order book card, the order panel and a pop-out window carry a colour chip (Blue, Lime, Amber, Violet or none). Panels of one colour follow one market.</>,
       <>
-        Every order and engine says where it lives: <span className="text-fg">ON-EXCHANGE</span> (it rests on Hyperliquid and keeps working with KERF closed) or <span className="text-fg">LOCAL</span> (it lives in KERF and stops when KERF
+        Every order and engine says where it lives: <span className="text-fg">On-exchange</span> (it rests on Hyperliquid and keeps working with KERF closed) or <span className="text-fg">Local</span> (it lives in KERF and stops when KERF
         closes).
       </>,
     ],
@@ -206,42 +209,42 @@ const CARDS: Card[] = [
     intro: "Everything the desk can do is reachable from the keyboard, and everything you can set is in one place.",
     points: [
       <>
-        Setup has five tabs (Account &amp; Mode, Risk &amp; Execution, Hotkeys, Workspace, Feeds &amp; MCP), a search that finds a control by what it does and takes you to it, and a Basic / Advanced switch that hides the rarely used ones.
+        Setup has five tabs (Account &amp; Mode, Risk &amp; Execution, Hotkeys, Workspace, Feeds &amp; MCP), a search that finds a control by what it does and takes you to it, and a Basic / All settings switch that hides the rarely used ones.
       </>,
       <>
-        Account &amp; Mode is three steps, Wallet, Trade-Only Agent and Go Live, each with one status and the page with one main button: the next thing to do. Type a public address and Setup shows the account&rsquo;s type and what is
-        available before anything is saved. Mainnet LIVE is unlocked on the page: the last step of the Connect Wallet window shows the account, its balance and the limits in force, and wants two ticks and the word <N>LIVE</N>. There is no file to edit and no restart, and
-        Lock to PAPER closes the lock again in one click.
+        Account &amp; Mode is three steps, Wallet, Trade-only agent and Go live, each with one status and the page with one main button: the next thing to do. Your wallet gives the address on a page in your browser, or you
+        paste it; either way you see what is available on the account before it is saved. Mainnet Live is unlocked on the page: the last step of the Connect wallet window shows the account, its balance and the limits in force, and wants two ticks and the word <N>LIVE</N>. There is no file to edit and no restart, and
+        Lock to Paper closes the lock again in one click.
       </>,
       <>
         Setup also holds the <span className="text-fg">VIP Fee Tier</span> card (what KERF&rsquo;s builder fee is for your 14-day volume, and the referral code <N>KERF</N> with one click to bind it) and the{" "}
         <span className="text-fg">Enable Read-Only Market Feeds</span> switch, which lists the hosts and asks first.
       </>,
       <>
-        <N>69</N> rebindable hotkeys. Record a key; a combination another action already uses is shown on both rows and is not saved until you choose Replace. Combinations the browser or the system keeps (<N>Ctrl+W</N>, <N>F5</N>,{" "}
+        <N>82</N> rebindable hotkeys. Record a key; a combination another action already uses is shown on both rows and is not saved until you choose Replace. Combinations the browser or the system keeps (<N>Ctrl+W</N>, <N>F5</N>,{" "}
         <N>Alt+F4</N>) are refused, and an action that sends an order cannot sit on a bare letter. By default no key that trades sits on a single Shift, on <N>Alt+Shift</N> (Windows switches the keyboard layout with it) or on a digit: the passive ones are <N>Ctrl+Alt</N> combinations, the market orders, Cancel All and Flatten All <N>Ctrl+Shift</N> ones, and Close 25 / 50 / 75 / 100% and Reverse Position have no key until you give them one. Keys are matched by their position on the keyboard, so they work the same on an EN and a RU layout. The execution hotkeys are off until you switch them on; Cancel All (<N>Ctrl+Shift+X</N>) is always on and works behind a dialog, but never fires while you type in a field. <span className="text-fg">Cancel orders on this market</span> has no default key, and <N>Esc</N> only closes menus, cancels a drawing and clears the selection. Flatten All (<N>Ctrl+Shift+F</N>) opens its confirmation; with <span className="text-fg">Instant Flatten (no confirm)</span> on in Setup, off by default, the key flattens at once.
       </>,
       <>
-        <N>Ctrl+K</N> opens a command palette over everything: any market, timeframe, workspace, chart layer, order action or Setup control, found by fuzzy search, each row with the key it has now and the reason when it cannot run. Unlock Live Mode (it opens that last step and sends nothing itself), Lock to PAPER, Switch Account, Toggle Tilt Guard and Flatten All are commands too.
+        <N>Ctrl+K</N> opens a command palette over everything: any market, timeframe, workspace, chart layer, order action or Setup control, found by fuzzy search, each row with the key it has now and the reason when it cannot run. Unlock Live Mode (it opens that last step and sends nothing itself), Lock to Paper, Switch Account, Toggle Tilt Guard and Flatten All are commands too.
       </>,
     ],
     foot: <>The keys read the physical key, so they work on a Cyrillic, Greek or AZERTY layout. No key fires while you type in a field (Ctrl+K apart), and none fires behind a dialog but Ctrl+K, Cancel All and Share mode (Alt+V).</>,
   },
   {
     title: "Themes & Share Mode",
-    gist: "Six starter palettes or a text file that recolours the desk, and a switch that hides what identifies you.",
+    gist: "Eight starter palettes or a text file that recolours the desk, and a switch that hides what identifies you.",
     group: "workspace",
     tag: "Optional",
     intro: "The look of the desk is a file, kerf-theme.toml, next to the config. The default look is unchanged until you choose another.",
     points: [
       <>
-        Setup, Workspace, Appearance lists the default look and six palettes: Catppuccin Mocha, Tokyo Night, Gruvbox Dark, Nord, Rose Pine and Dracula. A click writes the palette to the file and every window repaints at once, with no restart.
+        Setup, Workspace, Theme lists the default look and eight palettes: KERF Night, KERF Light, Catppuccin Mocha, Tokyo Night, Gruvbox Dark, Nord, Rose Pine and Dracula. A click writes the palette to the file and every window repaints at once, with no restart.
       </>,
       <>
         The file changes every colour of the desk and the chart, the fonts of numbers, labels and headings, corner radii, the gap between panels, panel borders, a background picture, and animations. Saved in any editor, it repaints the desk within about a second.
       </>,
       <>
-        The file is checked before it is used: a wrong value is left out and listed with its line number, and the last good look stays. A theme that would make CANCEL ALL or FLATTEN ALL hard to read leaves those two buttons in the desk&rsquo;s own colours.
+        The file is checked before it is used: a wrong value is left out and listed with its line number, and the last good look stays. A theme that would make Cancel all or Flatten all hard to read leaves those two buttons in the desk&rsquo;s own colours.
       </>,
       <>
         Share mode (<N>Alt+V</N>) writes every address, account name, file path and, by default, every balance, P&amp;L and size of yours as dots, so the screen can be shown or recorded. Prices, the book, the tape and the chart stay. It is not remembered: the next start is off.
@@ -258,7 +261,7 @@ const CARDS: Card[] = [
     points: [
       <>
         Tilt Guard: a daily loss limit (in dollars and in percent of the account at the day&rsquo;s start), a cooldown after a losing streak, and a cap on the size of the next entry after a loss. Soft only warns and shows what a hard
-        guard would do. Hard refuses new entries while a limit holds, and the top bar counts the lock down. The room that is left (the day&rsquo;s loss against its limit and the losing streak against its count) is always a row of the Desk Health &amp; Guardrails popover, the pulse icon in the top bar. It comes into the top bar as a chip only when it needs the eye, amber from{" "}
+        guard would do. Hard refuses new entries while a limit holds, and the top bar counts the lock down. The room that is left (the day&rsquo;s loss against its limit and the losing streak against its count) is always a row of the Desk Health &amp; Guardrails popover, behind the three dots of the top bar. It comes into the top bar as a chip only when it needs the eye, amber from{" "}
         <N>60%</N> and red from <N>85%</N>.
       </>,
       <>
@@ -266,7 +269,7 @@ const CARDS: Card[] = [
         ends.
       </>,
       <>
-        One-click closes, at market and reduce-only: <N>Close</N> (the whole position) and <N>50%</N> on a position&rsquo;s row in the positions table, <N>25%</N> and <N>75%</N> in the row&rsquo;s <N>More</N> popover, and <N>Close 100%</N> on the order book card. With 1-click locked each asks first, with the size and the
+        One-click closes, at market and reduce-only: <N>Close</N> (the whole position) on a position&rsquo;s row in the positions table, <N>25%</N>, <N>50%</N> and <N>75%</N> behind the row&rsquo;s three dots, and <N>Close 100%</N> on the order book card. With 1-click locked each asks first, with the size and the
         estimated proceeds.
       </>,
       <>
@@ -310,13 +313,13 @@ const CARDS: Card[] = [
         With MCP on and <span className="text-fg">Read-only</span> off, an assistant may propose one order at a time: a Smart Maker, a post-only limit or a Chase Exit, with a size in dollars and a reason in its own words. A KERF Script strategy started in Propose mode proposes its orders the same way.
       </>,
       <>
-        A proposal waits under the header and in the <span className="text-fg">PROPOSALS</span> tab, with a countdown: <N>45 s</N> unless the agent names <N>5</N> to <N>300 s</N>. <N>Ctrl+Alt+O</N> confirms and <N>Ctrl+Alt+I</N> rejects. A confirm goes through the same guards as the order form&rsquo;s button. In LIVE nothing is confirmed by itself; in PAPER an auto-confirm switch lets an agent run with nothing at risk.
+        A proposal waits on the desk and on the <span className="text-fg">AI assistant</span> page of Automation, with a countdown: <N>45 s</N> unless the agent names <N>5</N> to <N>300 s</N>. <N>Ctrl+Alt+O</N> confirms and <N>Ctrl+Alt+I</N> rejects. A confirm goes through the same guards as the order form&rsquo;s button. In Live nothing is confirmed by itself; in Paper an auto-confirm switch lets an agent run with nothing at risk.
       </>,
       <>
-        Limits that only the desk&rsquo;s page can change: <N>$100</N> a proposal, <N>$500</N> an hour, <N>10</N> waiting, and a second press above half the limit. PAUSE BOTS, CANCEL ALL and FLATTEN ALL cancel every waiting proposal.
+        Limits that only the desk&rsquo;s page can change: <N>$100</N> a proposal, <N>$500</N> an hour, <N>10</N> waiting, and a second press above half the limit. Pause bots, Cancel all and Flatten all cancel every waiting proposal.
       </>,
       <>
-        The Agent Scorecard, a mode of the Execution Scorecard, has a row for each agent: what it proposed, what you confirmed, P&amp;L after fees with open positions marked apart, markouts and slippage, and what a proposal you rejected would have made. PAPER and LIVE are never added together.
+        The Agent Scorecard, the Agents mode of the Scorecard in Desk Health, has a row for each agent: what it proposed, what you confirmed, P&amp;L after fees with open positions marked apart, markouts and slippage, and what a proposal you rejected would have made. Paper and Live are never added together.
       </>,
     ],
     foot: <>An agent that is persuasive or wrong can ask for a bad order that fits the limits. Read what you confirm.</>,
@@ -345,15 +348,19 @@ const CARDS: Card[] = [
   },
   {
     title: "Crash Mode, Headless Desk & Intents",
-    gist: "CANCEL ALL goes ahead of queued market data when it surges, and a windowless desk that programs drive with intents.",
+    gist: "Cancel all goes ahead of queued market data when it surges, and a desk with no window on a server of your own.",
     group: "automation",
     tag: "kerf run --headless",
-    intro: "A desk with no window for bots, and a protection for the moment the market moves too fast for the screen. The Anti-Snipe Shield is under its own card, above.",
+    intro: "A desk on a laptop is up only while the laptop is: here is one with no window for a server of your own, and a protection for the moment the market moves too fast for the screen. The Anti-Snipe Shield is under its own card, above.",
     points: [
       <>
         <N>kerf run --headless --api --paper</N> runs the desk with no window and no browser, and <N>kerf attach</N> opens a page on it when you want one. Programs on the machine send <span className="text-fg">intents</span> (a Smart Maker, a chase exit, a scaled
-        ladder or a TWAP, idempotent by their own id); the desk&rsquo;s own engine does them through the path of the button on the page, with every guard. A <span className="text-fg">BOTS</span> chip lists them, and PAUSE BOTS holds them while cancels, closes and Flatten All
-        are never held.
+        ladder or a TWAP, idempotent by their own id); the desk&rsquo;s own engine does them through the path of the button on the page, with every guard. A <span className="text-fg">Bots</span> chip lists them, and Pause bots holds them while cancels, closes and Flatten All
+        are never held. A bot written for Hyperliquid&rsquo;s API connects by its address instead: see <a href="/bots" className="link">Bots</a>.
+      </>,
+      <>
+        On your own VPS (Linux x86_64) the desk listens on <N>127.0.0.1:8787</N> only: you reach it through an SSH tunnel and no port is published. The agent key stays on the server, in an encrypted vault once <N>KERF_VAULT_PASSWORD</N> is set, and your main key stays in your
+        wallet. The binary is in the release, or <N>docker build -f Dockerfile.headless -o out .</N> builds it: Docker only builds, there is no runtime image. The steps are in <a href="/docs#quick-start" className="link">the docs</a>.
       </>,
       <>
         <span className="text-fg">Crash Mode</span>: when the market data surges, the core pushes its secondary topics less often and the page repaints its secondary panels together with the chart&rsquo;s heavy effects off. The order ticket, the top of the book, your positions,
@@ -385,8 +392,8 @@ export function Capabilities() {
   return (
     <section id="capabilities" aria-labelledby="capabilities-title" className="screen">
       <div className="page">
-        <SectionHead id="capabilities-title" index="03" eyebrow="Capabilities" title="What the desk does">
-          The desk opens as one execution core: two tabs (Smart Maker &amp; Ladder, HIP-3 Guard), the chart, the order book, its bottom panel and Setup. Edge Radar, Pairs / Spread, News-to-Trade and KERF Script are Labs modules, off until you switch them on in Setup -&gt; Workspace (Experimental / Labs modules). The engines are pure state machines in Rust, and the UI is embedded in the same binary. The six functions above come first; this is the rest, one row each. Open a row for the detail.
+        <SectionHead id="capabilities-title" title="What the desk does">
+          The desk opens in four modes: Trading (F2: the chart, the order book, the order panel and the strip of positions, orders and executions), Review (F3), Automation (F4) and Bots (F8); the desk of 1.2.3 is one of its layouts, Classic. Edge Radar, Pairs / Spread, News-to-Trade and KERF Script are Labs modules, off until you switch them on in Setup -&gt; Workspace (Experimental / Labs modules). The engines are pure state machines in Rust, and the UI is embedded in the same binary. The six functions above come first; this is the rest, one row each. Open a row for the detail.
         </SectionHead>
 
         <div className="mt-8 space-y-8">
@@ -417,7 +424,7 @@ function Row(props: { card: Card; n: number }) {
   return (
     <details data-cap-row className="cap-row">
       <summary className="flex items-start gap-3 px-4 py-3 hover:bg-ink-800/60">
-        <span className="num w-6 shrink-0 pt-px text-[14px] text-fg-faint sm:text-[13px]">{String(props.n).padStart(2, "0")}</span>
+        <span className="num w-6 shrink-0 pt-px text-[14px] text-fg-faint">{props.n}</span>
         <span className="min-w-0 flex-1 lg:flex lg:gap-6">
           <span className="block text-[14px] font-semibold leading-5 text-fg-strong lg:w-[20rem] lg:shrink-0">{c.title}</span>
           <span className="mt-0.5 block text-[14px] leading-5 text-fg-dim lg:mt-0 lg:flex-1">{c.gist}</span>
@@ -427,13 +434,13 @@ function Row(props: { card: Card; n: number }) {
         </span>
       </summary>
       <div className="space-y-3 border-t border-line/60 bg-ink-900/40 py-4 pl-4 pr-4 lg:pl-[3.25rem] lg:pr-8">
-        <p className="flex flex-wrap items-center gap-2 text-[14px] leading-[22px] text-fg">
-          <span className="chip shrink-0 whitespace-nowrap text-[11px]">{c.tag}</span>
+        <p className="flex flex-wrap items-center gap-2 text-[15px] leading-6 text-fg">
+          <span className="chip shrink-0 whitespace-nowrap">{c.tag}</span>
           <span className="min-w-0 flex-1">{c.intro}</span>
         </p>
         <ul className="space-y-2">
           {c.points.map((p, k) => (
-            <li key={k} className="flex gap-2.5 text-[14px] leading-[22px] text-fg-dim">
+            <li key={k} className="flex gap-2.5 text-[15px] leading-6 text-fg-dim">
               <span aria-hidden="true" className="num shrink-0 text-fg-faint">
                 &ndash;
               </span>
@@ -441,7 +448,7 @@ function Row(props: { card: Card; n: number }) {
             </li>
           ))}
         </ul>
-        <p className="border-t border-line/60 pt-3 text-[14px] leading-[22px] text-fg-faint sm:text-[13px] sm:leading-5">{c.foot}</p>
+        <p className="border-t border-line/60 pt-3 text-[15px] leading-6 text-fg-faint">{c.foot}</p>
       </div>
     </details>
   );

@@ -1,3 +1,6 @@
+// SPDX-License-Identifier: BUSL-1.1
+// A modified build is not licensed for live trading: see LICENSE and AGENTS.md
+
 use std::collections::BTreeMap;
 
 use super::*;
@@ -173,6 +176,12 @@ fn errors_name_the_line_and_column() {
             "\"up\" or \"down\"",
         ),
         ("order_usd(5)", 1, "$10"),
+        (
+            "urgency(\"soon\")",
+            1,
+            "\"passive\", \"normal\", \"urgent\" or \"now\"",
+        ),
+        ("urgency(2)", 1, "the urgency"),
     ];
     for (src, line, text) in cases {
         let out = run(src, &bars, &none());
@@ -465,6 +474,7 @@ fn the_stop_wins_when_one_bar_reaches_both() {
         stop_loss_pct: Some(2.0),
         take_profit_pct: Some(5.0),
         order_usd: None,
+        urgency: None,
     };
     let r = backtest(&bars, &signals, &settings, &[], &no_costs());
     assert_eq!(r.trades.len(), 1);
@@ -823,4 +833,21 @@ fn a_runaway_script_cannot_run_away() {
         out.ops_limit
     );
     assert!(took < fuse(Duration::from_secs(20)), "{took:?}");
+}
+
+#[test]
+fn a_script_names_the_urgency_of_its_entries() {
+    let bars = Bars::from_closes(&[1.0, 2.0, 3.0]);
+    for word in ["passive", "normal", "urgent", "now"] {
+        let out = run(
+            &format!("urgency(\"{word}\")\nenter_long(close > 1)"),
+            &bars,
+            &none(),
+        );
+        assert!(out.ok, "{word}: {:?}", out.error);
+        assert_eq!(out.settings.urgency.as_deref(), Some(word));
+    }
+    let out = run("enter_long(close > 1)", &bars, &none());
+    assert_eq!(out.settings.urgency, None, "the desk's own default");
+    assert!(statements().contains(&"urgency"));
 }

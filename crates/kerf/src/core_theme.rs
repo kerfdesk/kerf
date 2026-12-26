@@ -1,3 +1,6 @@
+// SPDX-License-Identifier: BUSL-1.1
+// A modified build is not licensed for live trading: see LICENSE and AGENTS.md
+
 //! The core's side of `kerf-theme.toml` (`theme.rs` holds the file's rules): it looks at the file
 //! about once a second, pushes `{"t":"theme", ...}` to the pages when what the file says changed,
 //! and answers the desk-page routes of the theme (`api_theme.rs`).

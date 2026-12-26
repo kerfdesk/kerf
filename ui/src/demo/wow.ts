@@ -1,9 +1,11 @@
-// The "wow" start of the public demo (kerfdesk.app/demo): the chart opens already showing what the desk can do - the simulated
+// SPDX-License-Identifier: BUSL-1.1
+// A modified build is not licensed for live trading: see LICENSE and AGENTS.md
+
+// The "wow" start of the sandbox, asked for by `?wow=1` in the address: the chart opens already showing what the desk can do - the simulated
 // Binance and Coinbase quotes are on, so the Lead-Lag Ghost Line moves against Hyperliquid's price with a basis that changes;
 // Walls and Whale Bubbles are on (the sandbox's X-Ray prints a large print now and then, and its book grows walls); and a Live
-// R:R box sits on the chart with its numbers (the chart is on its candles, and the Perp Pulse card under it is folded: more room for the chart). It is the DEMO's default only: the real desk's overlays stay off, and the sandbox
-// the tests open has its plain defaults. The page knows it is the public demo by its address: the website serves it at /demo, the
-// tests serve it at the root; `?wow=1` asks for the wow start anywhere (the tests do) and `?wow=0` refuses it on /demo. Nothing is
+// R:R box sits on the chart with its numbers (the chart is on its candles, and the Perp Pulse card under it is folded: more room for the chart). It is nobody's default: since v1.3.1
+// the public demo (kerfdesk.app/demo) opens clean, as the desk does, and a visitor turns the overlays on from Layers. Nothing is
 // overwritten: a visitor's own choices, kept in the browser from an earlier visit, win over the preset. No DOM and no React in
 // here, so it is tested on its own (tests/demo-wow.test.mjs).
 
@@ -16,12 +18,9 @@ export function isPublicDemo(pathname: string): boolean {
   return pathname === "/demo" || pathname === "/demo/" || pathname === "/demo.html";
 }
 
-/** Whether this visit starts in the wow mode: `?wow=1` asks for it, `?wow=0` refuses it, otherwise it is the public demo's default. */
-export function wowWanted(search: string, pathname: string): boolean {
-  const asked = new URLSearchParams(search).get("wow");
-  if (asked === "1") return true;
-  if (asked === "0") return false;
-  return isPublicDemo(pathname);
+/** Whether this visit starts in the wow mode: only where the address asks for it, `?wow=1`. The public demo opens clean, as the desk does. */
+export function wowWanted(search: string): boolean {
+  return new URLSearchParams(search).get("wow") === "1";
 }
 
 /**

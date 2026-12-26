@@ -1,3 +1,6 @@
+// SPDX-License-Identifier: BUSL-1.1
+// A modified build is not licensed for live trading: see LICENSE and AGENTS.md
+
 // What every page of the desk wears, the desk's own and a pop-out window: the PAPER / SANDBOX strip, the banners under the header (a lost link,
 // the Anti-Snipe Shield paused, the two states of a second window, the start-up check, an invalid agent) in one visual language (header/Banner.tsx),
 // the toasts and the list of hotkeys (a dialog of the same family as every other: header/Modal.tsx).
@@ -22,7 +25,8 @@ import { LockIcon, WarnIcon } from "./header/icons";
 import { Modal } from "./header/Modal";
 import { CopyDiagnosticsButton, ReportBugButton } from "./ReportBugButton";
 import { deskLayer } from "../deskLayer";
-import { dismissToast, DISMISS_SIZE, LANE_WIDTH, placeDismiss, planToasts, toastError, useToasts, type Box, type Toast, type ToastPlan, type ToastTone } from "../toast";
+import { liveEdges } from "./ProposalsToasts";
+import { dismissToast, DISMISS_SIZE, LANE_WIDTH, placeDismiss, planLaneAtEnd, planToasts, toastError, useToasts, type Box, type Toast, type ToastPlan, type ToastTone } from "../toast";
 
 /**
  * The strip says PAPER and names the network; before the engine's hello it says nothing, and in LIVE
@@ -36,7 +40,7 @@ export function ModeBanner() {
   return (
     <>
       {banner && (
-        <div data-mode-banner={banner.kind} data-network={hello?.network} title={banner.text} className="shrink-0 truncate border-b border-line bg-ink-900 px-3 py-1 text-center text-read font-medium text-fg-dim">
+        <div data-mode-banner={banner.kind} data-network={hello?.network} title={banner.text} className="shrink-0 truncate border-b border-line bg-bar px-3 py-1 text-center text-read font-medium text-fg-dim">
           {banner.text}
         </div>
       )}
@@ -96,7 +100,7 @@ export function ShieldPausedBanner() {
         <span className="font-normal opacity-90">Resume them in the desk's main window.</span>
       ) : (
         <button type="button" className="btn btn-sm btn-amber px-2.5 text-read" disabled={busy} data-shield-banner-resume title="Resume the rule book: Anti-Snipe and every other rule fire again" onClick={resume}>
-          {busy ? "Resuming..." : "Resume"}
+          {busy ? "Resuming…" : "Resume"}
         </button>
       )}
       {error && (
@@ -127,7 +131,7 @@ export function PopLiveChip() {
   if (!hello || hello.exec_mode !== "live") return null;
   const text = chipText("live", hello.network);
   return (
-    <span data-live-chip="pop" className="chip shrink-0 whitespace-nowrap border-amber/35 bg-amber/10 text-amber" title="LIVE: every order is real, signed by your agent wallet and sent to the exchange">
+    <span data-live-chip="pop" className="chip shrink-0 whitespace-nowrap border-amber/35 bg-amber/10 text-amber" title="Live: every order is real, signed by your agent wallet and sent to the exchange">
       <span aria-hidden="true" className="h-1.5 w-1.5 shrink-0 rounded-full bg-amber" />
       {text}
     </span>
@@ -367,7 +371,7 @@ const sameSpots = (a: Spots, b: Spots) => {
 const oneLine = (t: Toast) => `${t.title ? `${t.title} · ` : ""}${t.text.replace(/\s+/g, " ")}`;
 
 /**
- * The toasts. A lane at the top centre, directly under the header: the cards take no pointer events (a click goes through to whatever is under
+ * The toasts. A lane at the bottom right over the status line (in the classic desk and in a pop-out: at the top centre, directly under the header): the cards take no pointer events (a click goes through to whatever is under
  * them) and only the small Dismiss button of each card is clickable; they expire by themselves. The lane is an overlay, so nothing in the layout
  * moves when a toast comes or goes. On every change and every resize the host measures the zones marked `data-toast-keepout` (see src/toast.ts) and
  * puts the lane where its whole stack touches none of them; where no free lane of 320 px exists the lane is taken off the screen and the newest message
@@ -388,13 +392,38 @@ export function ToastHost() {
     const cards = Array.from(el.children) as HTMLElement[];
     // the lane where the plan puts it, if each card's Dismiss button has a place on it that is no other control's (a card that lies wholly over a row of tabs
     // has none): else the lane stands lower, and where it can stand nowhere without that, the ticker takes the toasts
+    // the desk of 1.3.0 keeps the lane at the bottom right, over its status line; the classic desk and a pop-out under the header, as they had it
+    const atEnd = document.querySelector('[data-desk-shell="modes"]') !== null;
+    // a page whose main buttons are its last row (Strategies: "Put on the chart") marks that row: the lane stands over it, not on it
+    const line = document.querySelector("[data-status-line]")?.getBoundingClientRect().top ?? window.innerHeight;
+    const last = document.querySelector("[data-toast-floor]")?.getBoundingClientRect();
+    const foot = last && last.height > 0 && last.top < line && last.bottom > line - 40 ? last.top : line;
+    const soft = atEnd ? [...page.controls, ...liveEdges()] : [];
+    // the market's strip (price, change, funding) is never under a message; where every place is some control's, the lane stands in the chart, over its foot
+    const strip = document.querySelector("[data-market-strip]")?.getBoundingClientRect();
+    const ceiling = Math.max(page.bannersBottom, strip && strip.height > 0 ? strip.bottom : 0) + 6;
+    const inChart = (): ToastPlan | null => {
+      const chart = document.querySelector('[data-panel-kind="chart"] [data-chart-market]')?.getBoundingClientRect();
+      const width = chart ? Math.min(LANE_WIDTH, Math.floor(chart.width) - 12) : 0;
+      if (!chart || width < 220) return null;
+      const was = el.style.width;
+      el.style.width = `${width}px`;
+      const height = el.offsetHeight;
+      el.style.width = was;
+      // over the time axis and over the buttons of the scale, which come up under the pointer: the cards' own Dismiss keeps its corner
+      const scale = document.querySelector('[data-panel-kind="chart"] [data-chart-scalebar-box]')?.getBoundingClientRect();
+      const top = Math.round(Math.min(chart.bottom - 28, scale && scale.height > 0 ? scale.top : Infinity) - 6 - height);
+      return top < chart.top ? null : { mode: "lane", left: Math.round(chart.right - 6 - width), top, width };
+    };
     const attempt = (extra: number): { plan: ToastPlan; spots: Spots; ok: boolean } => {
-      const plan = planToasts({ ...base, bannersBottom: page.bannersBottom + extra });
+      const plan =
+        (atEnd ? planLaneAtEnd({ width: window.innerWidth, top: ceiling, floor: Math.round(foot) - 6 - extra, stackHeight: el.offsetHeight, keepouts: page.keepouts, soft, spare: inChart }) : null) ??
+        planToasts({ ...base, bannersBottom: page.bannersBottom + extra });
       if (plan.mode !== "lane") return { plan, spots: {}, ok: false };
       const spots: Spots = {};
       for (const card of cards) {
         const id = Number(card.dataset.toastId);
-        const spot = id ? placeDismiss({ width: card.offsetWidth, height: card.offsetHeight }, { left: plan.left, top: plan.top + card.offsetTop }, page.controls) : null;
+        const spot = id ? placeDismiss({ width: Math.min(card.offsetWidth, plan.width), height: card.offsetHeight }, { left: plan.left, top: plan.top + card.offsetTop }, page.controls) : null;
         if (!spot) return { plan, spots, ok: false };
         spots[id] = spot;
       }
@@ -444,7 +473,7 @@ export function ToastHost() {
       <div
         ref={stack}
         className="pointer-events-none fixed z-[46] flex flex-col gap-2"
-        style={{ width: LANE_WIDTH, left: plan && plan.mode === "lane" ? plan.left : -10000, top: plan && plan.mode === "lane" ? plan.top : 0 }}
+        style={{ width: plan && plan.mode === "lane" ? plan.width : LANE_WIDTH, left: plan && plan.mode === "lane" ? plan.left : -10000, top: plan && plan.mode === "lane" ? plan.top : 0 }}
         role="status"
         aria-live="polite"
         data-toast-lane={plan?.mode ?? "measuring"}

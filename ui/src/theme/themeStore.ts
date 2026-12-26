@@ -1,3 +1,6 @@
+// SPDX-License-Identifier: BUSL-1.1
+// A modified build is not licensed for live trading: see LICENSE and AGENTS.md
+
 // What the page knows of its theme: the last message of the core (the validated theme, what is wrong in the file, where the file is) and the
 // lines the page adds. A message replaces the previous theme as a whole and is applied at once (apply.ts); the same content again (the core
 // sends it after every page's hello) changes nothing. The wire is not trusted: `normalize` keeps only what has the shape of a theme message.

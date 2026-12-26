@@ -116,7 +116,7 @@ test("QUIT ENGINE in one window: the other tab and the pop-out show KERF Stopped
     await engineExits(pop);
     for (const [page, what] of windows) {
       await waitStopped(page, what);
-      assert.match(await stoppedScreen(page), /^KERF Stopped /, `${what}: the clean stopped screen`);
+      assert.match(await stoppedScreen(page), /^KERF stopped /i, `${what}: the clean stopped screen`);
     }
     // nothing listens on the engine's port now: no window knocks, however long the screen stands
     await sleep(2300);
@@ -166,7 +166,7 @@ test("a window whose connection simply ends reads the quit from the shared flag:
     await engineExits(plain, { silent: true });
     for (const [page, what] of windows) {
       await waitStopped(page, what);
-      assert.match(await stoppedScreen(page), /^KERF Stopped /, `${what}: the clean stopped screen`);
+      assert.match(await stoppedScreen(page), /^KERF stopped /i, `${what}: the clean stopped screen`);
     }
     await sleep(2300);
     for (const [page, what] of windows) {
@@ -178,7 +178,7 @@ test("a window whose connection simply ends reads the quit from the shared flag:
     await desk.page.click(() => document.querySelector("[data-stopped-reconnect]"));
     await waitBack(desk.page, "the window that quit");
     await waitBack(tab, "the other tab");
-    assert.match(await stoppedScreen(plain), /^KERF Stopped /, "no channel: this tab waits for someone to come back to it");
+    assert.match(await stoppedScreen(plain), /^KERF stopped /i, "no channel: this tab waits for someone to come back to it");
     await plain.evaluate(() => {
       window.dispatchEvent(new Event("focus"));
     });

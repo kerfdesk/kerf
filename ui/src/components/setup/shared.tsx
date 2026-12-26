@@ -1,19 +1,23 @@
+// SPDX-License-Identifier: BUSL-1.1
+// A modified build is not licensed for live trading: see LICENSE and AGENTS.md
+
 // What the tabs of Setup share: the card every topic sits in (its id is what the search scrolls to) with its name, one
 // line of plain words, its switch or state on the right and a folded Details for the technical text; the switch, the
 // on / off word, the line to copy, the one main button of a tab; the group heading that sets a handful of cards apart
 // (Execution, Safety, Market Feeds...); and the rule that says whether Basic shows a control.
 //
-// The look (v1.2.1, DESIGN.md): a card is `.set-card` - an elevated block (a step lighter than the sheet of Setup, which is the
-// panel) with a header (`.set-card-hd`: the name in level 1, one line of words in level 2), the controls under it, and the rare
-// expert parameters under an `Advanced` fold inside the card. A card never holds another card. Fields are `.field`, switches
-// `.sw-on` / `.sw-off`, buttons `.btn`: the same height, radius and focus ring everywhere.
+// The look (v1.3.1, clear-setup): a group has a heading with a rule and one frame (`.grp`); a setting is a row in it, parted from the next by a line: its
+// name and one short sentence at the left, at the right its switch or control and the buttons that open what is folded (Advanced, Details). What a
+// setting is set with goes under its row, across the group. A card that stands outside a group (`.set-card`) has the frame itself. What can be
+// pressed is a button (`.btn`), a field is `.field`, a switch `.sw-on` / `.sw-off`: ../Rows.tsx and src/index.css.
 
+import { copyOut } from "../../copyOut";
 import { Children, createContext, useContext, useEffect, useState, type ReactNode } from "react";
-import { explainError } from "../../errors";
 import { cx } from "../../format";
 import { controlById, type SetupLevel } from "../../setupSearch";
 import { setupFocus } from "../../setupTab";
 import { toast } from "../../toast";
+import { Arrow, DetailsButton, GroupHead } from "../Rows";
 
 /** Whether a control shows: Basic hides the Advanced ones (the search still finds them, and turns Advanced on). */
 export function shows(level: SetupLevel, id: string): boolean {
@@ -61,32 +65,20 @@ export function useFocusOpen(ids: readonly string[], open: () => void): void {
   }, [focus, key]);
 }
 
-/** The chevron of a disclosure: it turns a quarter when the fold is open. */
-function Chevron(props: { open: boolean }) {
-  return (
-    <span className={cx("inline-block w-3 shrink-0 text-center text-read leading-none text-fg-dim transition-transform", props.open && "rotate-90")} aria-hidden>
-      ▸
-    </span>
-  );
-}
-
 /**
  * The technical text of a card, folded until it is asked for: nothing is lost, it just stops shouting. `holds` names the
  * controls of the search index inside it: a hit on one of them unfolds it. What it holds stays on the page while it is
- * folded (a panel inside keeps reading the desk); `lazy` draws it only once it is open.
+ * folded (a panel inside keeps reading the desk); `lazy` draws it only once it is open. `inline`: the button stands in the row of a
+ * setting and what it opens lies under the row, across it (Block).
  */
-export function Details(props: { id?: string; label?: string; holds?: readonly string[]; lazy?: boolean; /** kept for the callers of the first screen: every disclosure is in sentence case now */ plain?: boolean; children: ReactNode; className?: string; bodyClassName?: string }) {
+export function Details(props: { id?: string; label?: string; holds?: readonly string[]; lazy?: boolean; inline?: boolean; /** kept for the callers of the first screen: every disclosure is in sentence case now */ plain?: boolean; children: ReactNode; className?: string; bodyClassName?: string }) {
   const [open, setOpen] = useState(false);
   useFocusOpen(props.holds ?? [], () => setOpen(true));
-  const label = props.label ?? "Details";
   return (
-    <div className={props.className} data-details={props.id ?? ""} data-details-open={open ? "1" : "0"}>
-      <button type="button" className="target-sm flex items-center gap-1.5 rounded-ctl text-read font-medium text-fg-dim hover:text-fg-strong" aria-expanded={open} title={`${open ? "Hide" : "Show"}: ${label}`} data-details-toggle onClick={() => setOpen(!open)}>
-        <Chevron open={open} />
-        {label}
-      </button>
+    <div className={cx(props.inline && "contents", props.className)} data-details={props.id ?? ""} data-details-open={open ? "1" : "0"}>
+      <DetailsButton open={open} icon={props.inline} label={props.label} onClick={() => setOpen(!open)} className={props.inline ? "order-4" : undefined} data={{ "data-details-toggle": "" }} />
       {(open || !props.lazy) && (
-        <div hidden={!open} className={cx("mt-2 space-y-2 text-read leading-relaxed text-fg-dim", props.bodyClassName)} data-details-body>
+        <div hidden={!open} className={cx("space-y-2 text-read leading-relaxed text-fg-dim", props.inline ? "order-7 mt-3 w-full" : "mt-2.5", props.bodyClassName)} data-details-body>
           {props.children}
         </div>
       )}
@@ -95,34 +87,31 @@ export function Details(props: { id?: string; label?: string; holds?: readonly s
 }
 
 /**
- * The rare, expert parameters of a card, under an `Advanced` fold inside it: closed at the Basic level, open at once at the Advanced
- * level, and a click on its name folds or unfolds it either way. What it holds stays on the page while it is folded (the search and the
- * palette still land on every control), and it unfolds itself when one of `holds` is asked for.
+ * The rare, expert parameters of a card, under an `Advanced` fold inside it: closed in Basic, open at once in All settings, and a click on its button folds
+ * or unfolds it either way. What it holds stays on the page while it is folded (the search and the palette still land on every control), and it
+ * unfolds itself when one of `holds` is asked for.
  */
-export function AdvancedFold(props: { id?: string; label?: string; holds?: readonly string[]; children: ReactNode; className?: string }) {
+export function AdvancedFold(props: { id?: string; label?: string; holds?: readonly string[]; inline?: boolean; children: ReactNode; className?: string }) {
   const level = useSetupLevel();
   // what the person clicked wins over the level, until the level changes again
   const [picked, setPicked] = useState<{ level: SetupLevel; open: boolean } | null>(null);
   const open = picked && picked.level === level ? picked.open : level === "advanced";
   useFocusOpen(props.holds ?? [], () => setPicked({ level, open: true }));
-  const label = props.label ?? "Advanced";
   return (
-    <div className={props.className} data-advanced-fold={props.id ?? ""} data-advanced-open={open ? "1" : "0"}>
-      <button type="button" className="target-sm flex items-center gap-1.5 rounded-ctl text-read font-medium text-fg-dim hover:text-fg-strong" aria-expanded={open} title={`${open ? "Hide" : "Show"}: ${label}`} data-advanced-toggle onClick={() => setPicked({ level, open: !open })}>
-        <Chevron open={open} />
-        {label}
-      </button>
-      <div hidden={!open} className="mt-3 space-y-3" data-advanced-body>
+    <div className={cx(props.inline && "contents", props.className)} data-advanced-fold={props.id ?? ""} data-advanced-open={open ? "1" : "0"}>
+      <DetailsButton open={open} tall={props.inline} label={props.label ?? "Advanced"} onClick={() => setPicked({ level, open: !open })} className={props.inline ? "order-3" : undefined} data={{ "data-advanced-toggle": "" }} />
+      <div hidden={!open} className={cx("space-y-3", props.inline ? "order-6 mt-3 w-full" : "mt-3")} data-advanced-body>
         {props.children}
       </div>
     </div>
   );
 }
 
-/** ON or OFF (or the word a card has for its state), where the eye looks for it: bright when on, quiet when off. */
+/** The word a card has for its state ("Unlocked"). The plain On and Off are said by the switch beside them; the word stays for a reader that does not see it. */
 export function StateWord(props: { on: boolean; children?: ReactNode; warn?: boolean; className?: string }) {
   return (
-    <span className={cx("whitespace-nowrap text-caption font-bold uppercase tracking-[0.12em]", props.warn ? "text-amber" : props.on ? "text-fg-strong" : "text-fg-faint", props.className)} data-state={props.on ? "on" : "off"}>
+    <span className={cx(props.children == null ? "sr-only" : "inline-flex items-center gap-1.5 whitespace-nowrap text-read font-medium", props.warn ? "text-amber" : props.on ? "text-fg-strong" : "text-fg-faint", props.className)} data-state={props.on ? "on" : "off"}>
+      {props.children != null && <span aria-hidden="true" className={cx("h-1.5 w-1.5 shrink-0 rounded-full border border-current", (props.on || props.warn) && "bg-current")} />}
       {props.children ?? (props.on ? "On" : "Off")}
     </span>
   );
@@ -141,8 +130,8 @@ export function Switch(props: { checked: boolean; onChange: (checked: boolean) =
       onClick={() => !props.disabled && props.onChange(!props.checked)}
       className={cx("group target-sm flex shrink-0 items-center rounded-full", props.disabled && "cursor-not-allowed")}
     >
-      <span className={cx("flex h-[18px] w-8 items-center rounded-full border px-0.5 transition-colors", props.checked ? "sw-on justify-end" : "sw-off justify-start", props.disabled ? "opacity-40" : !props.checked && "group-hover:border-fg-faint")}>
-        <span className={cx("h-3 w-3 rounded-full", props.checked ? "sw-knob-on" : "sw-knob-off")} />
+      <span className={cx("flex h-[18px] w-8 items-center rounded-full border px-0.5 transition-colors", props.checked ? "sw-on justify-end" : "sw-off justify-start", props.disabled ? "!border-line !bg-ink-750" : !props.checked && "group-hover:border-fg-faint")}>
+        <span className={cx("h-3 w-3 rounded-full", props.disabled ? "bg-ink-600" : props.checked ? "sw-knob-on" : "sw-knob-off")} />
       </span>
     </button>
   );
@@ -157,37 +146,35 @@ export const HINT = "set-card-hint";
 /** The gap between the cards of a group (and between the parts of a tab that has no groups). */
 export const CARD_GAP = "space-y-3";
 
-/** The stripe at the left edge of a card that says what kind it is: information, caution, danger, all is well. */
-export type Stripe = "accent" | "amber" | "ask" | "bid";
-/** The class of each stripe, written out so the stylesheet builder finds all four (a class made of pieces is never found). */
-const STRIPE: Record<Stripe, string> = { accent: "stripe-accent", amber: "stripe-amber", ask: "stripe-ask", bid: "stripe-bid" };
-
 /**
- * A group of settings under a subheading (Execution, Safety, Market Feeds...): the name in capitals with a rule after it, the cards
- * below it a clear gap apart, and a bigger gap to the next group. A group none of whose settings shows (Basic hides the Advanced
+ * A group of settings under a heading (Execution, Safety, Market Feeds...): its name, a few grey words and a rule, then one frame with a row for each setting. A group none of whose settings shows (Basic hides the Advanced
  * ones) is not drawn.
  */
 export function Group(props: { id: string; title: string; hint?: ReactNode; children: ReactNode; className?: string }) {
   if (Children.toArray(props.children).length === 0) return null;
   return (
     <section data-setup-group={props.id} aria-label={props.title} className={props.className}>
-      <div className="mb-3 flex items-center gap-3">
-        <h2 className="shrink-0 text-read font-bold uppercase leading-4 tracking-[0.16em] text-fg-dim" data-setup-group-title>
-          {props.title}
-        </h2>
-        <span className="h-px min-w-4 flex-1 bg-line" aria-hidden />
-        {props.hint && <span className="min-w-0 truncate text-read text-fg-faint">{props.hint}</span>}
-      </div>
-      <div className={CARD_GAP}>{props.children}</div>
+      <GroupHead as="h2" large note={props.hint} data={{ "data-setup-group-title": props.title }}>
+        {props.title}
+      </GroupHead>
+      <div className="grp">{props.children}</div>
     </section>
   );
 }
 
 /** The groups of a tab: a wide gap between one group and the next. */
-export const GROUPS_GAP = "space-y-7";
+export const GROUPS_GAP = "space-y-[22px]";
+
+/** The first sentence of a hint, and what follows it: under a name stands one short sentence, the rest is in the Details. */
+export function splitHint(hint: ReactNode): { lead: ReactNode; rest: string | null } {
+  if (typeof hint !== "string") return { lead: hint, rest: null };
+  const stop = hint.search(/[a-z0-9)][.!?]\s+[A-Z]/);
+  const at = stop < 0 ? -1 : stop + 2;
+  return at < 0 ? { lead: hint, rest: null } : { lead: hint.slice(0, at), rest: hint.slice(at).trim() };
+}
 
 /**
- * One feature of Setup as a card: its name, one line of plain words, and on the right its state and its switch or control (`aside`).
+ * One feature of Setup as a row: its name, one line of plain words, and on the right its state and its switch or control (`aside`).
  * `id` is the control's id in the index (src/setupSearch.ts): the search scrolls to the card that carries it. What the feature is set
  * with goes below the header (`children`); its rare expert parameters go in `advanced`, under an Advanced fold inside the card; the
  * technical text goes in `details`, folded.
@@ -216,17 +203,17 @@ export function Block(props: {
   data?: Record<string, string>;
   /** a card that says something is wrong */
   tone?: "bad";
-  /** the kind of card: a stripe at its left edge */
-  stripe?: Stripe;
   /** a small glyph before the name */
   glyph?: ReactNode;
   className?: string;
 }) {
   const data = Object.fromEntries(Object.entries(props.data ?? {}).map(([name, value]) => [`data-${name}`, value]));
+  const { lead, rest } = splitHint(props.hint);
+  const holds = props.id ? [props.id] : [];
   return (
-    <section data-setup-control={props.id} data-setup-row={props.row} data-setting-card {...data} className={cx(CARD, props.stripe && STRIPE[props.stripe], props.tone === "bad" && "!border-ask/60 stripe-ask", props.className)}>
-      <div className="set-card-hd !items-center !border-b-0 min-h-[52px]">
-        {props.glyph && <span className="shrink-0 text-fg-dim">{props.glyph}</span>}
+    <section data-setup-control={props.id} data-setup-row={props.row} data-setting-card {...data} className={cx(CARD, "set-row", props.tone === "bad" && "!bg-ask/10", props.className)}>
+      <div className="flex min-w-[240px] flex-1 items-center gap-3">
+        {props.glyph && <span className="ico">{props.glyph}</span>}
         <div className="min-w-0 flex-1">
           <div className="flex flex-wrap items-center gap-x-2 gap-y-0.5">
             <h3 className={NAME} data-setting-name>
@@ -234,25 +221,26 @@ export function Block(props: {
             </h3>
             {props.tag}
           </div>
-          {props.hint && (
+          {lead && (
             <p className={HINT} data-setting-hint>
-              {props.hint}
+              {lead}
             </p>
           )}
         </div>
-        {props.aside && <div className="flex shrink-0 flex-wrap items-center justify-end gap-2.5">{props.aside}</div>}
       </div>
-      {props.children && <div className="space-y-3 border-t border-line px-4 py-3.5 text-read text-fg-dim empty:hidden">{props.children}</div>}
+      {props.aside && <div className="flex shrink-0 flex-wrap items-center justify-end gap-2.5">{props.aside}</div>}
       {props.advanced && (
-        <AdvancedFold id={props.id ?? props.row} holds={[...(props.id ? [props.id] : []), ...(props.advancedHolds ?? [])]} className="border-t border-line px-4 py-2">
+        <AdvancedFold inline id={props.id ?? props.row} holds={[...holds, ...(props.advancedHolds ?? [])]}>
           {props.advanced}
         </AdvancedFold>
       )}
-      {props.details && (
-        <Details id={props.id ?? props.row} label={props.detailsLabel} holds={[...(props.id ? [props.id] : []), ...(props.holds ?? [])]} className="border-t border-line px-4 py-2" bodyClassName="pb-1.5">
+      {(props.details || rest) && (
+        <Details inline id={props.id ?? props.row} label={props.detailsLabel} holds={[...holds, ...(props.holds ?? [])]}>
+          {rest && <Note>{rest}</Note>}
           {props.details}
         </Details>
       )}
+      {props.children && <div className="order-5 mt-3 w-full space-y-3 text-read text-fg-dim empty:hidden">{props.children}</div>}
     </section>
   );
 }
@@ -261,13 +249,12 @@ export function Block(props: {
  * A card that starts folded: its name and one line of what it holds; a click (or a search hit on its control) unfolds it. What it
  * holds is drawn only while it is open.
  */
-export function Fold(props: { id: string; title: string; hint: ReactNode; aside?: ReactNode; holds?: readonly string[]; children: ReactNode; stripe?: Stripe }) {
+export function Fold(props: { id: string; title: string; hint: ReactNode; aside?: ReactNode; holds?: readonly string[]; children: ReactNode }) {
   const [open, setOpen] = useState(false);
   useFocusOpen([props.id, ...(props.holds ?? [])], () => setOpen(true));
   return (
-    <section data-setup-control={props.id} data-fold-open={open ? "1" : "0"} data-setting-card className={cx(CARD, props.stripe && STRIPE[props.stripe])}>
-      <button type="button" className="flex min-h-[52px] w-full items-center gap-3 rounded-card px-4 py-3 text-left hover:bg-ink-750 focus-visible:-outline-offset-2" aria-expanded={open} title={`${open ? "Fold" : "Unfold"}: ${props.title}`} data-fold-toggle onClick={() => setOpen(!open)}>
-        <Chevron open={open} />
+    <section data-setup-control={props.id} data-fold-open={open ? "1" : "0"} data-setting-card className={CARD}>
+      <button type="button" data-fold-toggle className="flex min-h-[52px] w-full items-center gap-3 px-3.5 py-3 text-left hover:bg-ink-750 focus-visible:-outline-offset-2" data-plain-press="the row is the button, the arrow at its right is drawn" aria-expanded={open} title={`${open ? "Fold" : "Unfold"}: ${props.title}`} onClick={() => setOpen(!open)}>
         <span className="min-w-0 flex-1">
           <span className={cx("block", NAME)} data-setting-name>
             {props.title}
@@ -277,8 +264,11 @@ export function Fold(props: { id: string; title: string; hint: ReactNode; aside?
           </span>
         </span>
         {props.aside && <span className="flex shrink-0 items-center gap-2.5">{props.aside}</span>}
+        <span className="btn btn-icon shrink-0" aria-hidden>
+          <Arrow open={open} size={12} />
+        </span>
       </button>
-      {open && <div className="space-y-3 border-t border-line px-4 py-3.5 text-read text-fg-dim">{props.children}</div>}
+      {open && <div className="space-y-3 border-t border-line px-3.5 py-3.5 text-read text-fg-dim">{props.children}</div>}
     </section>
   );
 }
@@ -300,16 +290,19 @@ export function Tag(props: { children: ReactNode; title?: string; tone?: keyof t
   );
 }
 
+/** The mark of a warning, in the colour of its words. The mark is a picture: a reader hears the words alone. */
+export function WarnSign(props: { className?: string }) {
+  return <span aria-hidden="true" data-sign="!" className={cx("inline-flex h-4 w-4 shrink-0 items-center justify-center rounded-full border border-current text-read font-bold leading-none before:content-[attr(data-sign)]", props.className)} />;
+}
+
 /**
  * A warning that must be seen, not folded away: an amber box with a mark, in the body of a card right by the switch it is about
  * (the dead man's switch, Instant Flatten, the plain-file key store). `data` names it for tests and styles.
  */
 export function Callout(props: { children: ReactNode; data?: string; className?: string }) {
   return (
-    <div role="note" className={cx("flex items-start gap-2.5 rounded-ctl border border-amber/50 bg-amber/10 px-3 py-2.5 text-read leading-snug text-fg", props.className)} data-callout={props.data ?? "amber"}>
-      <span className="mt-px inline-flex h-4 w-4 shrink-0 items-center justify-center rounded-full border border-amber/70 text-read font-bold leading-none text-amber" aria-hidden>
-        !
-      </span>
+    <div role="note" className={cx("flex items-start gap-2.5 rounded-ctl border border-amber/50 bg-panel px-3 py-2.5 text-read leading-snug text-fg", props.className)} data-callout={props.data ?? "amber"}>
+      <WarnSign className="mt-px text-amber" />
       <div className="min-w-0 flex-1">{props.children}</div>
     </div>
   );
@@ -333,14 +326,12 @@ export function CopyLine(props: { text: string; what: string; className?: string
         className="btn shrink-0"
         title={`Copy the ${props.what} to the clipboard`}
         onClick={() =>
-          navigator.clipboard
-            .writeText(props.text)
-            .then(() => {
-              setCopied(true);
-              toast(`${props.what[0].toUpperCase()}${props.what.slice(1)} copied`, "ok");
-              setTimeout(() => setCopied(false), 2500);
-            })
-            .catch((error) => toast(`The ${props.what} was not copied: ${explainError(error)}`, "warn"))
+          void copyOut(props.text, `the ${props.what}`).then((ok) => {
+            if (!ok) return;
+            setCopied(true);
+            toast(`${props.what[0].toUpperCase()}${props.what.slice(1)} copied`, "ok");
+            setTimeout(() => setCopied(false), 2500);
+          })
         }
       >
         {copied ? "Copied" : "Copy"}

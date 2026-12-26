@@ -1,7 +1,11 @@
+// SPDX-License-Identifier: BUSL-1.1
+// A modified build is not licensed for live trading: see LICENSE and AGENTS.md
+
 // One way to connect an assistant, as a card with a Copy button: the same card in Setup -> Feeds & MCP and in the Connect your AI panel. The
 // text it copies is folded under Details; the HTTP form shows only the first characters of the token (the whole one is fetched when Copy is
 // pressed and goes to the clipboard, never to the page).
 
+import { copyOut } from "../copyOut";
 import { useState } from "react";
 import { toastError } from "../toast";
 import { Block } from "./setup/shared";
@@ -35,8 +39,9 @@ export function CopyBlock(props: {
           title={props.disabled ?? `Copy ${props.title.toLowerCase()} to the clipboard`}
           onClick={async () => {
             try {
-              await navigator.clipboard.writeText(await props.onCopy());
-              setState("copied");
+              const made = await props.onCopy();
+              // what is copied may hold the token the page does not show: then the dialog of a closed clipboard draws it as dots
+              setState((await copyOut(made, props.title[0].toLowerCase() + props.title.slice(1), { secret: made !== props.text })) ? "copied" : "failed");
             } catch (error) {
               setState("failed");
               toastError("Not copied", error);

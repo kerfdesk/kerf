@@ -43,8 +43,8 @@ const errors = () => desk.page.errors.filter((e) => !/favicon/i.test(e));
 const GOT_IT = () => desk.page.evaluate(() => document.querySelectorAll("button").forEach((b) => /^got it$/i.test(b.textContent.trim()) && b.click()));
 const seedWorkspace = (id) => ({ "kerf.sandbox.prefs": JSON.stringify({ schema_version: 1, sections: { workspace: { v: 1, current: captureWorkspace(presetWorkspace(id)), name: null } } }) });
 
-const BUY = "rgb(16, 185, 129)";
-const SELL = "rgb(214, 58, 58)";
+const BUY = "rgb(33, 195, 146)";
+const SELL = "rgb(200, 54, 66)";
 const WHITE = "rgb(255, 255, 255)";
 const FOOT_BUTTON = "[data-ticket-foot] [data-ticket-action] button";
 const SIZE_FIELD = '[data-ticket-group="size"] input';
@@ -109,6 +109,25 @@ const SCROLLERS = `(root) => {
 }`;
 const scrollers = () => desk.page.evaluate(`(() => { const root = document.querySelector("[data-order-entry]") ?? document.querySelector("section[data-ticket]"); return (${SCROLLERS})(root); })()`);
 
+/** what an order type still asks for, so that its button can be pressed: the pale button of an order that is not ready has no side's colour */
+const fillMode = async (word, side) => {
+  if (word === "Breakout") {
+    await desk.page.click((s) => [...document.querySelectorAll("[data-ticket] button")].find((b) => b.innerText.trim() === (s === "sell" ? "-1%" : "+1%")), side);
+  } else if (word === "Iceberg") {
+    const mark = (await desk.state()).selected.ctx.mark;
+    const type = async (n, value) => {
+      await desk.page.evaluate((i) => document.querySelectorAll("[data-ticket-form] input").forEach((el, at) => (at === i ? el.setAttribute("data-fill-here", "") : el.removeAttribute("data-fill-here"))), n);
+      await desk.typeInto("[data-fill-here]", String(value));
+    };
+    await type(0, (mark * (side === "sell" ? 1.03 : 0.97)).toFixed(3));
+    await type(1, 20);
+    await desk.page.click(() => [...document.querySelectorAll("[data-ticket] button")].find((b) => b.innerText.trim() === "10%"));
+  }
+  await desk.run(2);
+  await desk.page.waitFor(() => document.querySelector("[data-ticket-foot] [data-ticket-action] button")?.disabled === false, { what: `${word} ${side}: an order that can be sent` });
+  await desk.settled();
+};
+
 // ---- 1. the colour of the action
 
 for (const size of SIZES) {
@@ -119,10 +138,12 @@ for (const size of SIZES) {
       for (const [word, label] of [["Smart Maker", /Smart Maker$/i], ["Ladder", /^Place ladder/], ["TWAP", /^Start Passive TWAP/], ["Breakout", /^Arm breakout/], ["Iceberg", /^Start iceberg/]]) {
         await pickMode(word);
         await pickSide("buy");
+        await fillMode(word, "buy");
         let found = await action();
         assert.match(found.label, label, `${at} ${word}: its own action`);
         assert.equal(found.bg, BUY, `${at} ${word} buy: emerald`);
         await pickSide("sell");
+        await fillMode(word, "sell");
         found = await action();
         assert.equal(found.bg, SELL, `${at} ${word} sell: red`);
         assert.equal(found.color, WHITE, `${at} ${word} sell: white text`);
@@ -137,6 +158,8 @@ for (const size of SIZES) {
 
 test("a spot pair: Buy is emerald, Sell is red", { skip }, async () => {
   await openLayout("classic", [1920, 1080]);
+  // a sale on spot needs something to sell: the button is the colour of its side only when it can be pressed
+  await desk.post("/api/order/market", { coin: "@107", is_buy: true, usd: 2000 });
   await desk.post("/api/select", { coin: "@107" });
   await desk.run(6);
   await desk.page.waitFor(() => /spot/i.test(document.querySelector('[data-ticket-group="size"]')?.firstElementChild.innerText ?? ""), { what: "the spot ticket" });

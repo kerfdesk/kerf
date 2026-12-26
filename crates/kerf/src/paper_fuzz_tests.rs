@@ -1,3 +1,6 @@
+// SPDX-License-Identifier: BUSL-1.1
+// A modified build is not licensed for live trading: see LICENSE and AGENTS.md
+
 //! Randomized run of the paper exchange on its own: random books, prints, orders of every kind
 //! (sometimes with sizes the exchange refuses), modifies, stops and cancels on two markets, with
 //! the bookkeeping checked after every step, final statuses included (every order that leaves
@@ -362,6 +365,7 @@ fn run(seed: u64, steps: u64, v: &mut Violations) {
                     px,
                     sz,
                     reduce_only,
+                    tif: hl_core::actions::Tif::Alo,
                     cloid: make_cloid(1, 0, seq),
                 };
                 let (result, fills) = paper.execute(&cmd, Some(&books[coin]), FEES, step);

@@ -1,3 +1,6 @@
+// SPDX-License-Identifier: BUSL-1.1
+// A modified build is not licensed for live trading: see LICENSE and AGENTS.md
+
 //! Strategies the desk runs from a script, each started on purpose with three limits it cannot
 //! pass: the largest position it may hold (USD), the trades it may make in an hour and the loss
 //! from its best point at which it stops and closes its position. A strategy is evaluated once per
@@ -36,6 +39,8 @@ const POLL_MS: u64 = 2_000;
 const AFTER_CLOSE_MS: u64 = 2_000;
 /// Evaluations in a row that could not read the history before the strategy stops.
 const MAX_FAILURES: u32 = 30;
+/// A strategy that ends with a close asks again this many times, a poll apart, while its position is still there.
+const CLOSE_RETRIES: u32 = 4;
 const ACTIONS_KEPT: usize = 50;
 /// The largest limits a strategy may be given.
 const MAX_NOTIONAL_USD: f64 = 1_000_000.0;
@@ -121,6 +126,10 @@ pub struct StartBody {
     /// the size of an entry; the script's `order_usd` when not given
     #[serde(default)]
     pub order_usd: Option<f64>,
+    /// how hard a Smart Maker entry pushes for its fill; the script's `urgency` when not given,
+    /// passive when neither says
+    #[serde(default)]
+    pub urgency: Option<hl_engines::urgency::Urgency>,
 }
 
 #[derive(Debug, Clone, Serialize)]
@@ -144,6 +153,8 @@ pub struct StrategyView {
     pub exit: ExitMode,
     pub limits: Limits,
     pub order_usd: Option<f64>,
+    /// passive, normal, urgent or now: the urgency of the Smart Maker entries
+    pub urgency: &'static str,
     /// trade or propose
     pub mode: Mode,
     /// running, stopped, killed or failed
@@ -157,6 +168,10 @@ pub struct StrategyView {
     pub peak_pnl: f64,
     pub position: f64,
     pub actions: VecDeque<Action>,
+    /// It is ending and its closing order is still being tried (Stop & flatten, the loss limit): for up to five polls
+    /// the strategy is neither trading nor gone, and the page says "closing" where it said "running".
+    #[serde(skip_serializing_if = "std::ops::Not::not")]
+    pub closing: bool,
 }
 
 pub struct StrategyRun {
@@ -236,6 +251,11 @@ pub async fn start_with_clock_as(
             return Err(problem);
         }
     }
+    if body.urgency.is_some() && body.entry != EntryMode::SmartMaker {
+        return Err(
+            "urgency is a setting of Smart Maker entries: pick Smart Maker, or leave it out".into(),
+        );
+    }
     let limits = body
         .limits
         .ok_or("a strategy runs only with all three limits: max_notional_usd, max_trades_per_hour and kill_on_drawdown_usd")?
@@ -302,6 +322,21 @@ pub async fn start_with_clock_as(
     let id = list.iter().map(|s| lock(&s.view).id).max().unwrap_or(0) + 1;
     let now = clock();
     let iv = body.interval.ms();
+    // the form's urgency, else the script's own statement; a Smart Maker setting only
+    let urgency = body
+        .urgency
+        .or_else(|| {
+            out.settings
+                .urgency
+                .as_deref()
+                .and_then(hl_engines::urgency::Urgency::parse)
+        })
+        .filter(|_| body.entry == EntryMode::SmartMaker);
+    if mode == Mode::Propose && urgency == Some(hl_engines::urgency::Urgency::Now) {
+        return Err("Propose mode cannot ask for urgency now: it is a market order, which a proposal cannot be. Pick passive, normal or urgent, or run the strategy in Trade mode".into());
+    }
+    let mut body = body;
+    body.urgency = urgency;
     let view = Arc::new(std::sync::Mutex::new(StrategyView {
         id,
         name,
@@ -311,6 +346,7 @@ pub async fn start_with_clock_as(
         exit: body.exit,
         limits,
         order_usd: body.order_usd.or(out.settings.order_usd),
+        urgency: urgency.unwrap_or_default().name(),
         mode,
         status: "running".into(),
         reason: None,
@@ -320,6 +356,7 @@ pub async fn start_with_clock_as(
         evaluations: 0,
         pnl: 0.0,
         peak_pnl: 0.0,
+        closing: false,
         position: 0.0,
         actions: VecDeque::new(),
     }));
@@ -358,6 +395,21 @@ pub async fn stop(strategies: &Strategies, id: u32, flatten: bool) -> Result<Val
     }
     let view = lock(&run.view).clone();
     serde_json::to_value(view).map_err(|e| e.to_string())
+}
+
+/// The strategies that run, as a refusal names them.
+pub async fn running(strategies: &Strategies) -> Vec<String> {
+    let list = strategies.lock().await;
+    let views = list.iter().map(|s| lock(&s.view));
+    views
+        .filter(|v| v.status == "running")
+        .map(|v| {
+            format!(
+                "strategy {} \u{ab}{}\u{bb} on {} (Stop on the Script page)",
+                v.id, v.name, v.coin
+            )
+        })
+        .collect()
 }
 
 /// Stops every strategy (the desk is quitting); positions stay.
@@ -406,28 +458,62 @@ async fn position_of(link: &DeskLink, coin: &str) -> Result<(f64, f64), String> 
     })
 }
 
-/// Tracks the strategy's P&L from its market's position: the unrealized P&L, plus the share of it
-/// that was taken whenever the position shrank.
+/// What the fills of the strategy's market have settled on the desk (`ApiRequest::MarketResult`): what they closed,
+/// the fees they paid, and the funding booked since the strategy started.
+#[derive(Debug, Default, Clone, Copy, PartialEq)]
+struct Settled {
+    closed: f64,
+    fees: f64,
+    funding: f64,
+    fills: u64,
+}
+
+async fn settled_of(link: &DeskLink, coin: &str, since_ms: u64) -> Result<Settled, String> {
+    let answer = link
+        .request(ApiRequest::MarketResult {
+            coin: coin.to_string(),
+            since_ms,
+        })
+        .await?;
+    let usd = |key: &str| {
+        answer[key]
+            .as_f64()
+            .filter(|v| v.is_finite())
+            .unwrap_or(0.0)
+    };
+    Ok(Settled {
+        closed: usd("closed_usd"),
+        fees: usd("fees_usd"),
+        funding: usd("funding_usd"),
+        fills: answer["fills"].as_u64().unwrap_or(0),
+    })
+}
+
+/// The strategy's P&L: what the fills of its market closed since it started, less the fees they paid, with the
+/// funding of the position, plus what the open position is worth now.
+///
+/// It was read from the position alone, every two seconds: the unrealized P&L of the last look, taken in the share
+/// the position shrank by. A position closed between two looks - a stop, a fast market - left the result of the
+/// look before it (often $0), and no fee was ever in it: a strategy that lost its limit several times over in
+/// stopped trades and fees ran on.
 #[derive(Debug, Default)]
 struct PnlTrack {
-    realized: f64,
-    last: (f64, f64),
+    /// what the market had settled when the strategy looked first, before any order of its own (a strategy talks to
+    /// one core: when the desk changes its mode, network or account that core ends and the strategy with it, so
+    /// one count serves all of its run)
+    base: Option<Settled>,
 }
 
 impl PnlTrack {
-    fn update(&mut self, size: f64, upnl: f64) -> f64 {
-        let (prev_size, prev_upnl) = self.last;
-        if prev_size != 0.0 {
-            let flipped = size != 0.0 && size.signum() != prev_size.signum();
-            let closed = if flipped {
-                1.0
-            } else {
-                ((prev_size.abs() - size.abs()) / prev_size.abs()).clamp(0.0, 1.0)
-            };
-            self.realized += prev_upnl * closed;
-        }
-        self.last = (size, upnl);
-        self.realized + upnl
+    fn update(&mut self, settled: Settled, upnl: f64) -> f64 {
+        // the funding is asked for since the start already: its base is nothing
+        let base = *self.base.get_or_insert(Settled {
+            funding: 0.0,
+            ..settled
+        });
+        (settled.closed - base.closed) - (settled.fees - base.fees)
+            + (settled.funding - base.funding)
+            + upnl
     }
 }
 
@@ -447,6 +533,48 @@ async fn exit_position(link: &DeskLink, coin: &str, mode: ExitMode) -> Result<Va
     }
 }
 
+/// After the closing order of a strategy that is ending: is the position gone? The close is one IOC. It may be
+/// refused, and in the move that hit a loss limit it may not fill, so the position is looked at a poll later and the
+/// close is asked again while something is left. None: closed. Some: what is left after the last try, in words for
+/// the person, who is the only one left to close it.
+async fn left_open(link: &DeskLink, coin: &str, first: &Result<Value, String>) -> Option<String> {
+    let mut why = first.as_ref().err().cloned().unwrap_or_default();
+    for attempt in 0..=CLOSE_RETRIES {
+        // a close that went out is given a poll to fill and to be seen; one that was refused at once (no position
+        // on the market) is looked at now
+        if attempt > 0 || first.is_ok() {
+            tokio::time::sleep(Duration::from_millis(POLL_MS)).await;
+        }
+        let size = match position_of(link, coin).await {
+            Ok((size, _)) => size,
+            Err(e) => {
+                return Some(format!(
+                "the desk stopped answering ({e}): look whether the position on {coin} is closed"
+            ))
+            }
+        };
+        if size == 0.0 {
+            return None;
+        }
+        if attempt == CLOSE_RETRIES {
+            let last = if why.is_empty() {
+                String::new()
+            } else {
+                format!(" (the last answer: {why})")
+            };
+            return Some(format!(
+                "the position is still open: {size} {coin} after {} tries to close it{last}. Close it by hand",
+                CLOSE_RETRIES + 1
+            ));
+        }
+        match exit_position(link, coin, ExitMode::Flatten).await {
+            Ok(_) => why.clear(),
+            Err(e) => why = e,
+        }
+    }
+    None
+}
+
 /// An entry a strategy sends.
 struct EntryOrder<'a> {
     coin: &'a str,
@@ -457,6 +585,8 @@ struct EntryOrder<'a> {
     mode: EntryMode,
     /// the strategy's largest position
     max_position_usd: f64,
+    /// a Smart Maker entry's urgency (none: passive)
+    urgency: Option<hl_engines::urgency::Urgency>,
 }
 
 async fn enter_position(
@@ -464,10 +594,10 @@ async fn enter_position(
     order: &EntryOrder<'_>,
     settings: &kerf_script::Settings,
     source: &str,
+    // the desk's panic epoch as the strategy began to look at the bar: a CANCEL ALL pressed before the order reaches the
+    // desk drops it (see `core_panic.rs`)
+    decided_in: u64,
 ) -> Result<Value, String> {
-    // the desk's panic epoch as the strategy decides: a CANCEL ALL pressed before the order
-    // reaches the desk drops it (see `core_panic.rs`)
-    let decided_in = link.epoch();
     let EntryOrder {
         coin,
         is_buy,
@@ -475,6 +605,7 @@ async fn enter_position(
         px,
         mode,
         max_position_usd,
+        urgency,
     } = *order;
     let bracket = (settings.stop_loss_pct.is_some() || settings.take_profit_pct.is_some())
         .then(|| json!({ "stop_pct": settings.stop_loss_pct, "tp_pct": settings.take_profit_pct }));
@@ -482,6 +613,7 @@ async fn enter_position(
         EntryMode::SmartMaker => {
             let params = serde_json::from_value(json!({
                 "coin": coin, "is_buy": is_buy, "usd": usd, "exchange_stop": bracket,
+                "urgency": urgency,
             }))
             .map_err(|e| e.to_string())?;
             link.request_at(decided_in, ApiRequest::ChaseStart(params))
@@ -498,37 +630,25 @@ async fn enter_position(
                 .await
         }
         EntryMode::Ioc => {
-            let answer = link
-                .request_at(
-                    decided_in,
-                    ApiRequest::CopyOrder(crate::core::CopyOrderParams {
-                        coin: coin.to_string(),
-                        is_buy,
-                        reduce_sz: 0.0,
-                        open_sz: usd / px,
-                        slippage_bps: IOC_SLIPPAGE_BPS,
-                        max_order_usd: Some(usd * 1.05),
-                        max_position_usd: Some(max_position_usd * 1.05),
-                        source: source.to_string(),
-                    }),
-                )
-                .await?;
-            if let Some(cfg) = bracket {
-                // the fill needs its stop on the exchange: placed on the position it made
-                tokio::time::sleep(Duration::from_millis(1_500)).await;
-                if let Ok(cfg) = serde_json::from_value(cfg) {
-                    let placed = link
-                        .request(ApiRequest::PositionStop {
-                            coin: coin.to_string(),
-                            cfg,
-                        })
-                        .await;
-                    if let Err(e) = placed {
-                        return Err(format!("entered, but the stop was refused: {e}"));
-                    }
-                }
-            }
-            Ok(answer)
+            let order = crate::core::CopyOrderParams {
+                coin: coin.to_string(),
+                is_buy,
+                reduce_sz: 0.0,
+                open_sz: usd / px,
+                slippage_bps: IOC_SLIPPAGE_BPS,
+                max_order_usd: Some(usd * 1.05),
+                max_position_usd: Some(max_position_usd * 1.05),
+                source: source.to_string(),
+            };
+            let request = match bracket {
+                // the stop goes to the exchange with the fill itself (see `core_strategy_stop.rs`)
+                Some(cfg) => ApiRequest::StrategyEntry {
+                    order,
+                    stop: serde_json::from_value(cfg).map_err(|e| e.to_string())?,
+                },
+                None => ApiRequest::CopyOrder(order),
+            };
+            link.request_at(decided_in, request).await
         }
     }
 }
@@ -537,6 +657,51 @@ async fn enter_position(
 enum Want {
     Long,
     Short,
+}
+
+/// The stop of the strategy's last entry, looked at on every poll: what the desk did when it was refused is written in
+/// the strategy's own actions, and a position the desk's one closing order did not close is closed again.
+#[derive(Debug, Clone, Copy)]
+struct StopWatch {
+    id: u32,
+    bar_ms: u64,
+    told: bool,
+}
+
+async fn look_at_stop(
+    link: &DeskLink,
+    view: &std::sync::Mutex<StrategyView>,
+    coin: &str,
+    size: f64,
+    watched: &mut Option<StopWatch>,
+) {
+    let Some(watch) = watched.as_mut() else {
+        return;
+    };
+    let Ok(answer) = link
+        .request(ApiRequest::StrategyStop { id: watch.id })
+        .await
+    else {
+        return;
+    };
+    if answer["known"] != true {
+        *watched = None;
+        return;
+    }
+    if let Some(words) = answer["closing"].as_str() {
+        if !watch.told {
+            watch.told = true;
+            note(view, watch.bar_ms, "stop", words.to_string(), false);
+        } else if size != 0.0 {
+            let _ = exit_position(link, coin, ExitMode::Flatten).await;
+        } else {
+            *watched = None;
+        }
+    } else if let (Some(why), false) = (answer["refused"].as_str(), watch.told) {
+        watch.told = true;
+        let text = format!("the exchange refused the stop ({why}): the position has none");
+        note(view, watch.bar_ms, "stop", text, false);
+    }
 }
 
 async fn run(
@@ -555,12 +720,15 @@ async fn run(
     };
     let label = format!("strategy {id} {}", spec.name.trim());
     let mut pnl = PnlTrack::default();
+    // this machine's clock, not the strategy's (a test moves that one): the desk reads its funding since then
+    let started_ms = now_ms();
     let mut failures = 0u32;
-    let mut pending: Option<(Want, u64)> = None;
+    let mut pending: Option<(Want, u64, u64)> = None;
     let mut trades: VecDeque<u64> = VecDeque::new();
     let mut last_px = f64::NAN;
     // a Smart Maker or Scaled Entry of the strategy still working: never two at once
     let mut working: Option<Working> = None;
+    let mut stop_watch: Option<StopWatch> = None;
     // Propose mode only: this strategy never places an order, so the only things it can have in
     // flight are proposals, and they are looked at again on every poll
     let proposing = mode == Mode::Propose;
@@ -571,6 +739,7 @@ async fn run(
         let mut v = lock(&view);
         v.status = status.to_string();
         v.reason = Some(reason);
+        v.closing = false;
     };
     loop {
         tokio::select! {
@@ -579,11 +748,22 @@ async fn run(
                 let flatten = changed.ok().and(*stopped.borrow()).unwrap_or(false) && !proposing;
                 cancel_working(&link, &mut working).await;
                 leave_no_ask(&link, proposing, &mut working, &mut closing).await;
+                let mut left = None;
                 if flatten {
                     let done = exit_position(&link, &spec.coin, ExitMode::Flatten).await;
                     note(&view, 0, "flatten", done.as_ref().map_or_else(|e| e.clone(), |_| "closing the position".into()), done.is_ok());
+                    // "flattened" is said of a position that is gone, not of an order that was sent
+                    lock(&view).closing = true;
+                    left = left_open(&link, &spec.coin, &done).await;
+                    if let Some(left) = &left {
+                        note(&view, 0, "flatten", left.clone(), false);
+                    }
                 }
-                finish("stopped", if flatten { "stopped and flattened".into() } else { "stopped".into() });
+                finish("stopped", match (flatten, left) {
+                    (true, None) => "stopped and flattened".into(),
+                    (true, Some(left)) => format!("stopped; {left}"),
+                    (false, _) => "stopped".into(),
+                });
                 return;
             }
             _ = tokio::time::sleep(Duration::from_millis(POLL_MS)) => {}
@@ -593,12 +773,20 @@ async fn run(
         let (size, upnl) = match position_of(&link, &spec.coin).await {
             Ok(p) => p,
             Err(e) => {
-                leave_no_ask(&link, proposing, &mut working, &mut closing).await;
+                leave_nothing(&link, proposing, &mut working, &mut closing).await;
                 finish("failed", format!("the desk stopped answering: {e}"));
                 return;
             }
         };
-        let current = pnl.update(size, upnl);
+        let settled = match settled_of(&link, &spec.coin, started_ms).await {
+            Ok(settled) => settled,
+            Err(e) => {
+                leave_nothing(&link, proposing, &mut working, &mut closing).await;
+                finish("failed", format!("the desk stopped answering: {e}"));
+                return;
+            }
+        };
+        let current = pnl.update(settled, upnl);
         let (peak, drawdown) = {
             let mut v = lock(&view);
             v.pnl = current;
@@ -664,11 +852,20 @@ async fn run(
                 done.is_ok(),
             );
             tracing::warn!("{label} hit its loss limit and was stopped");
+            // the loss limit is there to end the loss: the strategy does not leave before its position is gone, or
+            // before it has said that it is not
+            lock(&view).closing = true;
+            let left = left_open(&link, &spec.coin, &done).await;
+            if let Some(left) = &left {
+                note(&view, 0, "kill", left.clone(), false);
+                tracing::warn!("{label}: {left}");
+            }
             finish(
                 "killed",
                 format!(
-                    "lost ${drawdown:.2} from its best, the limit is ${:.2}",
-                    limits.kill_on_drawdown_usd
+                    "lost ${drawdown:.2} from its best, the limit is ${:.2}{}",
+                    limits.kill_on_drawdown_usd,
+                    left.map(|left| format!("; {left}")).unwrap_or_default()
                 ),
             );
             return;
@@ -676,8 +873,9 @@ async fn run(
         if proposing {
             reconcile(&link, &view, &mut working, &mut closing).await;
         }
+        look_at_stop(&link, &view, &spec.coin, size, &mut stop_watch).await;
         // a reverse: the entry waits until the exit has closed the position
-        if let Some((want, bar_ms)) = pending {
+        if let Some((want, bar_ms, decided_in)) = pending {
             if size == 0.0 {
                 pending = None;
                 cancel_working(&link, &mut working).await;
@@ -689,12 +887,14 @@ async fn run(
                     &label,
                     want,
                     bar_ms,
+                    decided_in,
                     size,
                     &mut trades,
                     limits,
                     last_px,
                     now,
                     proposing.then_some(evidence.as_str()),
+                    &mut stop_watch,
                 )
                 .await;
             } else if now > bar_ms + 2 * iv {
@@ -714,12 +914,15 @@ async fn run(
         if !due {
             continue;
         }
+        // whatever is decided on this bar is decided from here on: the read of the bars may be slow, and a CANCEL ALL, a
+        // FLATTEN ALL or a Stop pressed during it comes before the decision
+        let decided_in = link.epoch();
         let loaded = match load_bars(&link, &spec.coin, spec.interval, EVAL_BARS, now).await {
             Ok(l) => l.closed_only(),
             Err(e) => {
                 failures += 1;
                 if failures >= MAX_FAILURES {
-                    leave_no_ask(&link, proposing, &mut working, &mut closing).await;
+                    leave_nothing(&link, proposing, &mut working, &mut closing).await;
                     finish("failed", format!("the history could not be read: {e}"));
                     return;
                 }
@@ -740,7 +943,7 @@ async fn run(
             {
                 Ok(out) => out,
                 Err(_) => {
-                    leave_no_ask(&link, proposing, &mut working, &mut closing).await;
+                    leave_nothing(&link, proposing, &mut working, &mut closing).await;
                     finish("failed", "the script stopped unexpectedly".into());
                     return;
                 }
@@ -750,8 +953,12 @@ async fn run(
             v.last_bar_ms = last_closed;
             v.evaluations += 1;
         }
+        // stopped meanwhile: the head of the loop hears it, and nothing is placed on this bar
+        if stopped.has_changed().unwrap_or(true) {
+            continue;
+        }
         if let Some(e) = out.error {
-            leave_no_ask(&link, proposing, &mut working, &mut closing).await;
+            leave_nothing(&link, proposing, &mut working, &mut closing).await;
             finish("failed", format!("the script failed on a new bar: {e}"));
             return;
         }
@@ -789,16 +996,8 @@ async fn run(
                 );
                 continue;
             }
-            if !within_rate(&mut trades, limits, now) {
-                note(
-                    &view,
-                    last_closed,
-                    "skipped",
-                    "the trades-per-hour limit is reached".into(),
-                    false,
-                );
-                continue;
-            }
+            // the trades-an-hour limit holds back what opens (`act_entry`), never what closes: an exit that was
+            // skipped here was not asked again, and the position stayed. The exit still counts as a trade of the hour
             let action = if long { "exit_long" } else { "exit_short" };
             // what is still working of the entry would fill after the exit
             cancel_working(&link, &mut working).await;
@@ -832,7 +1031,7 @@ async fn run(
                     let blocked =
                         (w == Want::Long && exit_long) || (w == Want::Short && exit_short);
                     if reverses && !blocked {
-                        pending = Some((w, last_closed));
+                        pending = Some((w, last_closed, decided_in));
                     }
                 }
             }
@@ -860,12 +1059,14 @@ async fn run(
                     &label,
                     w,
                     last_closed,
+                    decided_in,
                     size,
                     &mut trades,
                     limits,
                     px,
                     now,
                     proposing.then_some(evidence.as_str()),
+                    &mut stop_watch,
                 )
                 .await;
             }
@@ -922,6 +1123,8 @@ async fn act_entry(
     label: &str,
     want: Want,
     bar_ms: u64,
+    // the desk's panic epoch the entry was decided in
+    decided_in: u64,
     size: f64,
     trades: &mut VecDeque<u64>,
     limits: Limits,
@@ -929,6 +1132,7 @@ async fn act_entry(
     now: u64,
     // Propose mode: the evidence the proposal carries (None: place the order)
     asking: Option<&str>,
+    stop_watch: &mut Option<StopWatch>,
 ) -> Option<Working> {
     let action = if want == Want::Long {
         "enter_long"
@@ -975,12 +1179,21 @@ async fn act_entry(
         px,
         mode: spec.entry,
         max_position_usd: limits.max_notional_usd,
+        urgency: spec.urgency,
     };
     let done = match asking {
-        None => enter_position(link, &order, settings, label).await,
+        None => enter_position(link, &order, settings, label, decided_in).await,
         Some(evidence) => {
             let reason = ask_reason(action, spec, evidence);
-            ask_entry(link, &label_name(view), &order, settings, reason).await
+            ask_entry(
+                link,
+                &label_name(view),
+                &order,
+                settings,
+                reason,
+                decided_in,
+            )
+            .await
         }
     };
     note(
@@ -1009,7 +1222,21 @@ async fn act_entry(
             proposal: Some(ask),
         });
     }
-    let id = done.ok().and_then(|v| v["id"].as_u64())?;
+    let answer = done.ok()?;
+    // the stop of an engine's entry has the engine's own number
+    let stop = answer["stop"].as_u64().or_else(|| answer["id"].as_u64());
+    *stop_watch = stop.map(|id| StopWatch {
+        id: id as u32,
+        bar_ms,
+        told: false,
+    });
+    // the desk learns at once that nobody but the strategy looks after this stop
+    if let Some(id) = stop {
+        let _ = link
+            .request(ApiRequest::StrategyStop { id: id as u32 })
+            .await;
+    }
+    let id = answer["id"].as_u64()?;
     (spec.entry != EntryMode::Ioc).then_some(Working {
         mode: spec.entry,
         id: id as u32,
@@ -1120,10 +1347,9 @@ async fn ask_entry(
     order: &EntryOrder<'_>,
     settings: &kerf_script::Settings,
     reason: String,
+    // as for an order: a CANCEL ALL pressed since drops the proposal
+    decided_in: u64,
 ) -> Result<Value, String> {
-    // the desk's panic epoch as the strategy decides: a CANCEL ALL pressed before the proposal
-    // reaches the desk drops it, as it drops an order
-    let decided_in = link.epoch();
     let ask = ScriptAsk {
         name: name.to_string(),
         coin: order.coin.to_string(),
@@ -1131,6 +1357,7 @@ async fn ask_entry(
         size: ScriptSize::Usd(order.usd),
         method: ProposalMethod::SmartMaker,
         stop_pct: settings.stop_loss_pct,
+        urgency: order.urgency,
         reason,
         ttl_s: None,
     };
@@ -1161,6 +1388,7 @@ async fn ask_exit(
         stop_pct: None,
         reason,
         ttl_s,
+        urgency: None,
     };
     link.request_at(
         decided_in,
@@ -1326,6 +1554,55 @@ async fn leave_no_ask(
     }
 }
 
+/// A strategy that ends by itself (`failed`) leaves no entry working, as one that is stopped or killed does: nobody
+/// watches that order any more, and the next bar would not take it off. Its position and the position's stop stay: a
+/// failure is no reason to close.
+async fn leave_nothing(
+    link: &DeskLink,
+    proposing: bool,
+    working: &mut Option<Working>,
+    closing: &mut Option<AskRef>,
+) {
+    cancel_working(link, working).await;
+    leave_no_ask(link, proposing, working, closing).await;
+}
+
+/// A strategy that is listed as running and does nothing.
+#[cfg(test)]
+pub(crate) async fn list_running(strategies: &Strategies, name: &str, coin: &str) {
+    let limits = Limits {
+        max_notional_usd: 100.0,
+        max_trades_per_hour: 1,
+        kill_on_drawdown_usd: 10.0,
+    };
+    let view = StrategyView {
+        id: 1,
+        name: name.into(),
+        coin: coin.into(),
+        interval: Interval::M1,
+        entry: EntryMode::Ioc,
+        exit: ExitMode::Flatten,
+        limits,
+        order_usd: None,
+        urgency: "passive",
+        mode: Mode::Trade,
+        status: "running".into(),
+        reason: None,
+        started_ms: 0,
+        last_bar_ms: 0,
+        evaluations: 0,
+        pnl: 0.0,
+        peak_pnl: 0.0,
+        closing: false,
+        position: 0.0,
+        actions: VecDeque::new(),
+    };
+    strategies.lock().await.push(StrategyRun {
+        view: Arc::new(std::sync::Mutex::new(view)),
+        stop: watch::channel(None).0,
+    });
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -1383,19 +1660,37 @@ mod tests {
         assert_eq!(trades.len(), 1);
     }
 
+    /// (the audit of 23.12) The loss limit counts what the market's fills closed and paid, not the unrealized P&L of
+    /// the look before. A long of 1 is opened for a $9 fee and stopped out $40 lower between two looks: the position
+    /// the strategy saw last was worth $0.
     #[test]
-    fn pnl_follows_the_position_as_it_closes() {
+    fn pnl_is_what_the_fills_closed_less_their_fees_plus_what_is_open() {
+        let at = |closed: f64, fees: f64, fills: u64| Settled {
+            closed,
+            fees,
+            funding: 0.0,
+            fills,
+        };
         let mut p = PnlTrack::default();
-        assert_eq!(p.update(1.0, 0.0), 0.0);
-        assert_eq!(p.update(1.0, 4.0), 4.0);
-        // half closed: half of the 4 is taken, the rest still open
-        assert_eq!(p.update(0.5, 2.0), 4.0);
-        assert_eq!(p.update(0.5, -1.0), 1.0);
-        // closed at -1 on the half
-        assert_eq!(p.update(0.0, 0.0), 1.0);
-        // a flip takes all of it
-        p.update(-2.0, 0.0);
-        p.update(-2.0, 3.0);
-        assert_eq!(p.update(1.0, 0.0), 4.0);
+        // the market had a history before the strategy: it is not the strategy's
+        assert_eq!(p.update(at(120.0, 30.0, 7), 0.0), 0.0);
+        // its entry: a fee and nothing closed
+        assert_eq!(p.update(at(120.0, 39.0, 8), 0.0), -9.0);
+        assert_eq!(p.update(at(120.0, 39.0, 8), 4.0), -5.0);
+        // stopped out between two looks: the fill closed -$40 and paid $9, nothing is open
+        let after = p.update(at(80.0, 48.0, 9), 0.0);
+        println!("PPV_REACHED after a stop between two looks: {after}");
+        assert_eq!(after, -58.0);
+        // a flip: the fill closes the long and opens the short
+        let mut p = PnlTrack::default();
+        p.update(at(0.0, 0.0, 0), 0.0);
+        p.update(at(0.0, 1.0, 1), 3.0);
+        assert_eq!(p.update(at(3.0, 2.0, 2), -0.5), 0.5);
+        // funding of the position since the start
+        let paid = Settled {
+            funding: -0.25,
+            ..at(3.0, 2.0, 2)
+        };
+        assert_eq!(p.update(paid, -0.5), 0.25);
     }
 }

@@ -159,10 +159,11 @@ test("the sentences: what KERF's fee is now, what the volume says, the rules in 
   assert.equal(volumeLine(makeFeeTierView({ vol14d: 150 * M, cum: 0, referredBy: null })), "$150M traded in the last 14 days: the top tier.");
   assert.equal(volumeLine({ ...makeFeeTierView({ vol14d: 1, cum: 0, referredBy: null }), vol_14d_usd: null }), "The 14-day volume is not read yet: the Standard rates apply.");
   assert.deepEqual(TIER_NAMES, { standard: "Standard", pro: "Pro VIP", desk: "Desk VIP" });
-  assert.equal(RULE_LINES.length, 4);
-  assert.match(RULE_LINES[0], /Under \$25M .* 0\.5 bps \(0\.2 bps on HIP-3 growth-mode markets\)/);
-  assert.match(RULE_LINES[1], /From \$25M, a wallet bound to the code KERF pays KERF nothing until it has traded \$1B in total; any other wallet pays 0\.2 bps/);
-  assert.match(RULE_LINES[2], /From \$100M, other wallets pay 0\.1 bps/);
-  assert.match(RULE_LINES[3], /separate from Hyperliquid's own fees/);
-  assert.match(REFERRAL_PERK, /4% off Hyperliquid's own fees when you trade on Hyperliquid directly or from a phone/);
+  assert.equal(RULE_LINES.length, 5);
+  assert.match(RULE_LINES[0], /only on a Passive TWAP and on an order your bot asks KERF to fill.* Your other orders pay KERF \$0\./);
+  assert.match(RULE_LINES[1], /Under \$25M .* 0\.5 bps \(0\.2 bps on HIP-3 growth-mode markets\)/);
+  assert.match(RULE_LINES[2], /From \$25M, a wallet bound to the code KERF pays KERF nothing until it has traded \$1B in total; any other wallet pays 0\.2 bps/);
+  assert.match(RULE_LINES[3], /From \$100M, other wallets pay 0\.1 bps/);
+  assert.match(RULE_LINES[4], /separate from Hyperliquid's own fees/);
+  assert.match(REFERRAL_PERK, /4% off Hyperliquid's own fee on your first \$25M/);
 });

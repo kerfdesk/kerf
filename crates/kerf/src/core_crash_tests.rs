@@ -1,3 +1,6 @@
+// SPDX-License-Identifier: BUSL-1.1
+// A modified build is not licensed for live trading: see LICENSE and AGENTS.md
+
 //! Crash Mode: the surge detector (enter, hold, leave, no flapping), the override, the slowed
 //! pushes, and the proof that a request is handled before a backlog of market data.
 

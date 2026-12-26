@@ -1,4 +1,4 @@
-// v1.2.1, the Connect Wallet wizard's rules (src/connectWizard.ts): what is wrong with an address while it is typed, what Hyperliquid said
+// v1.2.1, the Connect wallet wizard's rules (src/connectWizard.ts): what is wrong with an address while it is typed, what Hyperliquid said
 // of it, the step the wizard opens on for every state of the desk, the words of the approval progress with and without a builder fee,
 // the two signatures with their one line of why, and what Already approved? Check status found. Pure: no DOM, no browser.
 import assert from "node:assert/strict";
@@ -156,25 +156,25 @@ test("what the first start does: it welcomes the desk, and puts it on CLEAN only
 
 test("the fee's card says the rate the desk says, and says so when the desk has not said one", () => {
   // the number is the desk's (max_fee_bps of its hello), never one kept in the page
-  assert.equal(feeReason({ max_fee_bps: 0.5 }), "Allows KERF's builder fee, at most 0.5 bps. Without it Hyperliquid rejects orders.");
-  assert.equal(feeReason({ max_fee_bps: 1 }), "Allows KERF's builder fee, at most 1.0 bps. Without it Hyperliquid rejects orders.");
-  assert.equal(feeReason({ max_fee_bps: 0.25 }), "Allows KERF's builder fee, at most 0.25 bps. Without it Hyperliquid rejects orders.");
-  // one line wide: step 3 of the wizard has no room for a second one in a 720 px window
-  assert.ok(feeReason({ max_fee_bps: 0.5 }).length <= 84, "it stays as short as the other card's line");
+  assert.equal(feeReason({ max_fee_bps: 0.5 }), "At most 0.5 bps, and only on Passive TWAP and orders a bot asks KERF to fill. Your own orders: $0.");
+  assert.equal(feeReason({ max_fee_bps: 1 }), "At most 1.0 bps, and only on Passive TWAP and orders a bot asks KERF to fill. Your own orders: $0.");
+  assert.equal(feeReason({ max_fee_bps: 0.25 }), "At most 0.25 bps, and only on Passive TWAP and orders a bot asks KERF to fill. Your own orders: $0.");
+  // two lines of the card at most: that step 3 fits a 720 px window with them is seen in the browser (v121-connect-wizard, v131-wallet-first-visual)
+  assert.ok(feeReason({ max_fee_bps: 0.25 }).length <= 110, "no third line");
   // no number yet (an older core, a hello that has not said): the card says so and shows none
   for (const none of [undefined, null, 0, -1, Number.NaN, Number.POSITIVE_INFINITY, "0.5"]) {
     const words = feeReason({ max_fee_bps: none });
-    assert.equal(words, "Allows KERF's builder fee. The rate is not known yet. Without it Hyperliquid rejects orders.", String(none));
-    assert.doesNotMatch(words, /\d/, "no number at all");
+    assert.equal(words, "The rate is not known yet. It is only on Passive TWAP and orders a bot asks KERF to fill. Your own orders: $0.", String(none));
+    assert.doesNotMatch(words.replace("Your own orders: $0.", ""), /\d/, "no rate at all");
   }
   assert.equal(SIGNATURE_REASONS.approveBuilderFee, feeReason({ max_fee_bps: undefined }));
   // the rows carry the desk's number
   const rows = signatureRows({ active: true, approved_tenths: 0, max_fee_bps: 0.5 });
-  assert.match(rows[1].reason, /at most 0\.5 bps\./);
+  assert.match(rows[1].reason, /^At most 0\.5 bps, /);
 });
 
 test("Go LIVE: what the button is called and what the line beside it promises", () => {
-  assert.equal(GO_LIVE_LABEL, "Go LIVE");
+  assert.equal(GO_LIVE_LABEL, "Go live");
   assert.match(GO_LIVE_HINT, /opens a last check/);
   assert.match(GO_LIVE_HINT, /two ticks and the word LIVE/);
   assert.match(GO_LIVE_HINT, /Nothing is sent before you confirm there/);
@@ -186,7 +186,7 @@ test("the progress words: nothing, one of two, two of two, with a builder fee; o
   // with a builder fee: the agent first, then the fee
   const none = approvalProgress(facts({ account: ADDRESS, agent: AGENT, agentApproved: false }));
   assert.deepEqual(none, { phase: "waiting", done: 0, total: 2, count: "", label: "", words: WAITING_WORDS });
-  assert.equal(WAITING_WORDS, "Waiting for your wallet...");
+  assert.equal(WAITING_WORDS, "Waiting for your wallet…");
   assert.equal(approvalProgress(facts()).words, WAITING_WORDS, "an agent that is not read yet is nothing yet");
   const one = approvalProgress(facts({ account: ADDRESS, agent: AGENT, agentApproved: true }));
   assert.deepEqual(one, { phase: "partial", done: 1, total: 2, count: "1 of 2", label: "Agent approved", words: "1 of 2  Agent approved" });
@@ -210,6 +210,7 @@ test("the progress words: nothing, one of two, two of two, with a builder fee; o
   // before the page was opened nothing is waited for
   assert.equal(idleWords(2), "Two signatures to approve");
   assert.equal(idleWords(1), "One signature to approve");
+  assert.equal(idleWords(0), "Signed, not confirmed yet");
 });
 
 test("the two signatures, each with the one line that says why, and where each stands", () => {
@@ -219,7 +220,7 @@ test("the two signatures, each with the one line that says why, and where each s
     ["approveBuilderFee", 2, 2, "Approve the builder fee"],
   ]);
   assert.equal(rows[0].reason, "Lets KERF place and cancel orders for you. It can never withdraw.");
-  assert.equal(rows[1].reason, "Allows KERF's builder fee, at most 0.5 bps. Without it Hyperliquid rejects orders.");
+  assert.equal(rows[1].reason, "At most 0.5 bps, and only on Passive TWAP and orders a bot asks KERF to fill. Your own orders: $0.");
   assert.equal(SIGNATURE_REASONS.approveAgent, rows[0].reason);
   // no builder fee: one signature, "1 of 1"
   assert.deepEqual(signatureRows(NO_FEE).map((r) => [r.kind, r.n, r.of]), [["approveAgent", 1, 1]]);
@@ -252,13 +253,13 @@ test("what Already approved? Check status found, in words", () => {
   assert.deepEqual(checkWords(answer({ agent_approved: false, fee_approved: false }), true), { text: "Hyperliquid does not show the agent as approved yet.", tone: "pending" });
   assert.deepEqual(checkWords(answer({ agent_approved: null, fee_approved: null }), true), { text: "Hyperliquid did not answer in time. Try again in a moment.", tone: "pending" });
   assert.deepEqual(checkWords(answer({ agent: null, agent_approved: null }), true), { text: "No trading agent exists yet. Approve it with the button above.", tone: "bad" });
-  assert.deepEqual(checkWords(answer({ account: null, agent: null }), true), { text: "No account is set yet. Go back and paste your public address.", tone: "bad" });
+  assert.deepEqual(checkWords(answer({ account: null, agent: null }), true), { text: "No account is set yet. Connect your wallet on the page in your browser, or go back and paste the address.", tone: "bad" });
 });
 
 test("the link's words and the hint on switching Paper and Live", () => {
   assert.equal(linkNotice(600), "Continue in your browser. The link works once, for 10 minutes.");
   assert.equal(linkNotice(60), "Continue in your browser. The link works once, for 1 minute.");
   assert.equal(linkNotice(5), "Continue in your browser. The link works once, for 1 minute.", "never zero minutes");
-  assert.match(MODE_HINT, /switch between PAPER and LIVE with the switch in the top bar/);
-  assert.match(MODE_HINT, /LIVE always asks you to confirm first/);
+  assert.match(MODE_HINT, /switch between Paper and Live with the switch in the top bar/);
+  assert.match(MODE_HINT, /Live always asks you to confirm first/);
 });

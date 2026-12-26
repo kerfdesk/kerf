@@ -1,3 +1,6 @@
+// SPDX-License-Identifier: BUSL-1.1
+// A modified build is not licensed for live trading: see LICENSE and AGENTS.md
+
 //! The core's side of the conditional entries: orders that go out when the price crosses a level
 //! (`hl_engines::breakout`).
 //!
@@ -171,10 +174,10 @@ impl Core {
             })
     }
 
-    /// Taker fee plus builder fee: what the way in can cost, and what the stop's way out does.
+    /// The taker fee: what the way in can cost, and what the stop's way out does (an order that
+    /// takes carries no builder code).
     fn entry_fee(&self, coin: &str) -> f64 {
-        let taker = self.universe.get(coin).map_or(0.0, |m| m.fees.taker);
-        taker + self.fee_stamp(coin).rate()
+        self.universe.get(coin).map_or(0.0, |m| m.fees.taker)
     }
 
     /// The entry `params` describe, checked against the market as it is now, with the trigger
@@ -319,7 +322,13 @@ impl Core {
         self.restore_entries(now);
         self.entries_watch_clock(now);
         let (cfg, spec, price) = self.entry_plan(params, now)?;
-        self.tilt_gate(&params.coin, params.is_buy, None, params.usd, now)?;
+        // it trades at its level, whether it was sized in dollars, in coins or from a risk
+        let usd = crate::worth::order_usd(
+            to_f64(cfg.total_sz),
+            Some(to_f64(cfg.level)),
+            Written::market(params.is_buy, None),
+        );
+        self.tilt_entry(&params.coin, usd, now)?;
         if self.entries_open() >= MAX_ENTRIES {
             return Err(format!(
                 "at most {MAX_ENTRIES} entries can wait at once - cancel one first"
@@ -754,6 +763,14 @@ impl Core {
             return;
         };
         let commands = entry.on_order_final(cloid, filled, now);
+        self.entry_after(id, commands, now);
+    }
+
+    pub(super) fn entry_order_open(&mut self, id: u32, cloid: &Cloid, now: u64) {
+        let Some(entry) = self.entries.map.get_mut(&id) else {
+            return;
+        };
+        let commands = entry.on_order_open(cloid, now);
         self.entry_after(id, commands, now);
     }
 

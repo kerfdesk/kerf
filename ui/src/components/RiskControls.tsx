@@ -1,7 +1,10 @@
+// SPDX-License-Identifier: BUSL-1.1
+// A modified build is not licensed for live trading: see LICENSE and AGENTS.md
+
 // Account-wide risk: the position status of the top bar (flat, or the net exposure of every open position), and the two emergency actions.
 
 import { useState, useSyncExternalStore } from "react";
-import { carryWarning, flattenAsked, flattenClosesText, flattenFoundNote, flattenSpotAsk, flattenSpotNote, flattenTitle, unhedgedLine, type FlattenFoundAnswer, type FlattenSpotAnswer } from "../carry";
+import { carryWarning, flattenAsked, flattenClosesText, flattenFoundNote, flattenSpotAsk, flattenSpotNote, flattenTitle, flattenTookOff, restingStops, unhedgedLine, type FlattenFoundAnswer, type FlattenSpotAnswer } from "../carry";
 import { cx, fmtCompact, fmtUsd } from "../format";
 import { singleFlight } from "../order";
 import { createCell } from "../prefs";
@@ -81,12 +84,13 @@ export function cancelAll(): Promise<void> {
  */
 function flattenAll(body: { sell_spot?: boolean }): Promise<void> {
   const first = !sendFlattenAll.busy();
+  const stops = restingStops(getSnapshot().state);
   const sent = sendFlattenAll(body);
   if (first) play("alarm");
   return sent.then((result) => {
     // what was cancelled, then what the run found on the account (v1.2.2): never "ok" while the account is unread
     const found = flattenFoundNote(result);
-    toast(`Flatten all: ${plural(result.engines, "engine")} stopped, ${plural(result.orders, "order")} canceled, ${found.text}${flattenSpotNote(body.sell_spot, result)}`, found.tone);
+    toast(`Flatten all: ${flattenTookOff(result, stops)}, ${found.text}${flattenSpotNote(body.sell_spot, result)}`, found.tone);
   });
 }
 
@@ -167,39 +171,34 @@ export function FlattenHost() {
   return flattenAsk.use() ? <FlattenAsked /> : null;
 }
 
+/** How long FLATTEN ALL is held before it confirms by itself (the v1.3 bar). */
+export const FLATTEN_HOLD_MS = 500;
+
 /**
- * CANCEL ALL (one click, Ctrl+Shift+X) and FLATTEN ALL (two clicks). The two never shorten, hide or move: they keep a width of their own
- * (the question of the second click, "Confirm flatten?", is the longest word either of them says) so nothing around them shifts. Each button
- * shows its request on its way before the core answers and takes no second press until it has. FLATTEN ALL is the red one. While the core has
- * spot to say something about (a carry leg of a KERF pair, or spot outside a pair under an open perp short) FLATTEN ALL is never the plain
- * two-click button: it opens an in-page dialog that says so (and asks whether the carry's spot legs are sold too).
+ * FLATTEN ALL as a button, the same wherever it stands (the header, a pop-out, the banner of a stuck exit): two clicks, or its dialog while the core has
+ * spot to say something about.
  */
-export function KillSwitches(props: { compact?: boolean } = {}) {
-  // `compact`: the pair in the header of a pop-out window where orders are sent (same words, colours and confirms, a smaller button)
-  const compact = props.compact === true;
-  const cancelKey = useKeyTip("cancel_all");
+export function FlattenAllButton(props: { className?: string; hold?: boolean }) {
   const positions = useStore((s) => s.state?.exposure.positions) ?? 0;
   const asked = useStore((s) => flattenAsked(s.state?.flatten?.spot_plan, s.state?.pairs, s.state?.spot));
-  const canceling = useSyncExternalStore(subscribeBusy, sendCancelAll.busy);
   const flattening = useSyncExternalStore(subscribeBusy, sendFlattenAll.busy);
   const [asking, setAsking] = useState(false);
-  const title = flattenTitle(positions, " (click twice)");
+  const title = flattenTitle(positions, asked ? " (it asks first: there is spot to decide about)" : props.hold ? " (hold for half a second, or click twice)" : " (click twice)");
   return (
-    <div className={cx("flex shrink-0 items-center", compact ? "gap-1.5" : "gap-2")} data-kill-switches>
-      <ActionButton className={cx("btn-strong whitespace-nowrap", compact ? "btn-sm min-w-[88px] px-2 text-read" : "min-w-[104px] px-3")} title={`Cancel every resting order: engines stop quoting, positions stay${cancelKey}`} busy={canceling} busyLabel="Canceling..." onClick={cancelAll}>
-        Cancel all
-      </ActionButton>
+    <>
       {asked ? (
-        <button type="button" className={cx("btn btn-sell whitespace-nowrap", compact ? "btn-sm min-w-[112px] px-2 text-read" : "min-w-[144px] px-3")} title={title} disabled={flattening} onClick={() => setAsking(true)}>
-          {flattening ? "Flattening..." : "Flatten all"}
+        <button type="button" data-asks-first className={cx("btn btn-sell whitespace-nowrap", props.className)} title={title} disabled={flattening} onClick={() => setAsking(true)}>
+          {flattening ? "Flattening…" : "Flatten all"}
         </button>
       ) : (
         <ConfirmButton
-          className={cx("btn-sell", compact ? "btn-sm min-w-[112px] px-2 text-read" : "min-w-[144px] px-3")}
+          twice
+          className={cx("btn-sell", props.className)}
           confirmLabel="Confirm flatten?"
           title={title}
           busy={flattening}
-          busyLabel="Flattening..."
+          busyLabel="Flattening…"
+          holdMs={props.hold ? FLATTEN_HOLD_MS : undefined}
           onError={(message) => message && toast(`Flatten all failed: ${message}`, "error")}
           onConfirm={() => flattenAll({})}
         >
@@ -207,6 +206,28 @@ export function KillSwitches(props: { compact?: boolean } = {}) {
         </ConfirmButton>
       )}
       {asking && <FlattenAllDialog positions={positions} onClose={() => setAsking(false)} />}
+    </>
+  );
+}
+
+/**
+ * CANCEL ALL (one click, Ctrl+Shift+X) and FLATTEN ALL (two clicks). The two never shorten, hide or move: they keep a width of their own
+ * (the question of the second click, "Confirm flatten?", is the longest word either of them says) so nothing around them shifts. Each button
+ * shows its request on its way before the core answers and takes no second press until it has. FLATTEN ALL is the red one. While the core has
+ * spot to say something about (a carry leg of a KERF pair, or spot outside a pair under an open perp short) FLATTEN ALL is never the plain
+ * two-click button: it opens an in-page dialog that says so (and asks whether the carry's spot legs are sold too).
+ */
+export function KillSwitches(props: { compact?: boolean; /** v1.3: FLATTEN ALL held for half a second confirms by itself; two presses still do */ hold?: boolean; /** the Night header: the pair at the width the bar has for it */ lean?: boolean } = {}) {
+  // `compact`: the pair in the header of a pop-out window where orders are sent (same words, colours and confirms, a smaller button)
+  const compact = props.compact === true;
+  const cancelKey = useKeyTip("cancel_all");
+  const canceling = useSyncExternalStore(subscribeBusy, sendCancelAll.busy);
+  return (
+    <div className={cx("flex shrink-0 items-center", compact ? "gap-1.5" : "gap-2")} data-kill-switches>
+      <ActionButton className={cx("whitespace-nowrap", props.lean ? "btn-kill-quiet min-w-[88px] px-3" : "btn-strong", compact ? "btn-sm min-w-[88px] px-2 text-read" : !props.lean && "min-w-[104px] px-3")} title={`Cancel the resting orders and pause your bots, if any are connected: engines stop quoting, positions and their exchange stops stay${cancelKey}`} busy={canceling} busyLabel="Canceling…" onClick={cancelAll}>
+        Cancel all
+      </ActionButton>
+      <FlattenAllButton hold={props.hold} className={compact ? "btn-sm min-w-[112px] px-2 text-read" : props.lean ? "btn-kill-tint min-w-[108px] px-3" : "min-w-[144px] px-3"} />
     </div>
   );
 }

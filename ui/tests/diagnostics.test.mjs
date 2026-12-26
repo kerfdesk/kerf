@@ -135,7 +135,7 @@ test("sanitizeDiagnostics: the contents after *.secret are gone, quoted or not",
 });
 
 test("sanitizeDiagnostics keeps what is not a secret as it is, and every line break", () => {
-  const text = "KERF 1.2.2 (website sandbox)\r\nnetwork: none · mode: demo\n\tseed: 7 · ok — ошибка";
+  const text = "KERF 1.2.2 (website sandbox)\r\nnetwork: none · mode: demo\n\tseed: 7 · ok — \u043e\u0448\u0438\u0431\u043a\u0430";
   assert.equal(sanitizeDiagnostics(text), text);
 });
 

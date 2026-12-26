@@ -1,3 +1,6 @@
+// SPDX-License-Identifier: BUSL-1.1
+// A modified build is not licensed for live trading: see LICENSE and AGENTS.md
+
 // Funding in the sandbox. The simulated clock settles one funding hour every FUNDING_PERIOD_MS (a
 // minute of simulated time), so a visit of a few minutes shows payments on the card and in the
 // journal; each one is the market's hourly rate on the oracle price, a long paying a positive

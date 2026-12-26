@@ -9,6 +9,7 @@ import path from "node:path";
 import { after, before, test } from "node:test";
 import { fileURLToPath, pathToFileURL } from "node:url";
 import { findBrowser, launch } from "../../ui/tests/browser.mjs";
+import { headersFor, parseHeaders, resolveLikeTheHost } from "./dist-host.mjs";
 
 const SITE = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "..");
 const DIST = process.env.KERF_SITE_DIST ? path.resolve(process.env.KERF_SITE_DIST) : path.join(SITE, "dist");
@@ -19,44 +20,6 @@ const built = existsSync(path.join(DIST, "demo", "index.html"));
 const skip = !built ? "no dist/ yet: run `npm run build` first" : browser ? false : "no Chrome, Chromium or Edge on this machine (set CHROME_PATH to run the browser tests)";
 
 const TYPES = { ".html": "text/html; charset=utf-8", ".js": "text/javascript; charset=utf-8", ".css": "text/css; charset=utf-8", ".svg": "image/svg+xml", ".webp": "image/webp", ".png": "image/png", ".txt": "text/plain; charset=utf-8" };
-
-/** `_headers`: a path pattern on a line of its own, the headers of that pattern indented below it. */
-function parseHeaders(text) {
-  const rules = [];
-  let rule = null;
-  for (const raw of text.split(/\r?\n/)) {
-    if (raw.trim() === "" || raw.trim().startsWith("#")) continue;
-    if (/^\S/.test(raw)) {
-      rule = { pattern: raw.trim(), headers: [] };
-      rules.push(rule);
-    } else if (rule) {
-      const colon = raw.indexOf(":");
-      rule.headers.push([raw.slice(0, colon).trim(), raw.slice(colon + 1).trim()]);
-    }
-  }
-  return rules;
-}
-const matchesPattern = (pattern, pathname) => new RegExp(`^${pattern.split("*").map((part) => part.replace(/[.+?^${}()|[\]\\]/g, "\\$&")).join(".*")}$`).test(pathname);
-function headersFor(rules, pathname) {
-  const out = new Map();
-  for (const rule of rules) {
-    if (!matchesPattern(rule.pattern, pathname)) continue;
-    for (const [name, value] of rule.headers) out.set(name.toLowerCase(), out.has(name.toLowerCase()) ? `${out.get(name.toLowerCase())}, ${value}` : value);
-  }
-  return out;
-}
-/** The file the host serves at a path: the file itself, `<path>.html`, `<path>/index.html` at a path that ends in a slash. */
-function resolveLikeTheHost(root, pathname) {
-  const inside = (relative) => {
-    const file = path.resolve(root, `.${relative}`);
-    return file.startsWith(root) && existsSync(file) && !file.endsWith(path.sep) ? file : null;
-  };
-  if (pathname.endsWith("/")) return inside(`${pathname}index.html`);
-  if (pathname.endsWith(".html")) return null;
-  const exact = inside(pathname);
-  if (exact && path.extname(exact) !== "") return exact;
-  return inside(`${pathname}.html`);
-}
 
 let host;
 let page;
@@ -100,6 +63,8 @@ async function openDemo(width, height, mobile = false) {
   page.requests.length = 0;
   page.errors.length = 0;
   await page.goto(`${host.origin}/demo?seed=42&frozen=1`);
+  // under 900 px the desk opens by a button (tests/demo-narrow.test.mjs)
+  if (width < 900) await page.click(() => document.querySelector("[data-demo-open]"));
   await page.waitFor(() => Boolean(window.__KERF_SANDBOX__?.desk()) && document.querySelectorAll('nav[aria-label="Main tabs"] [role="tab"]').length === 4, { what: "the desk on its simulated core" });
   await sleep(300);
 }

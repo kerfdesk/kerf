@@ -1,3 +1,6 @@
+// SPDX-License-Identifier: BUSL-1.1
+// A modified build is not licensed for live trading: see LICENSE and AGENTS.md
+
 // The one-click wallet flow as Setup's steps and the wallet page show it (the flow itself is ../onboarding.ts): the hook that
 // runs it against this page's wallet and keeps where it is and where it stopped, the row of marks with one line that says
 // what is waited for, and the page's wallet. Step 1 of Setup (Wallet) runs it up to the saved account, step 2 (Trade-Only
@@ -6,7 +9,7 @@
 // happens there from the desk's own pushes.
 
 import { useEffect, useRef, useState } from "react";
-import { feeApproved, newMemory, runOnboarding, STEP_LABELS, STEP_ORDER, type Ethereum, type OnboardingMemory, type OnboardingResult, type StepId, type StepState } from "../onboarding";
+import { checkApprovals, feeApproved, newMemory, runOnboarding, STEP_LABELS, STEP_ORDER, type Ethereum, type OnboardingMemory, type OnboardingResult, type StepId, type StepState } from "../onboarding";
 import { blockInSandbox, inSandbox } from "../demoLock";
 import { cx } from "../format";
 import { getSnapshot, post, useStore } from "../store";
@@ -89,7 +92,7 @@ export const pageWallet = (): Ethereum | undefined => {
  * Runs the onboarding flow against this page's wallet and keeps what a screen shows of it: the
  * steps, the step that failed and whether everything went through. A retry resumes from the step
  * that failed (the flow's memory is kept from one press to the next). `run(stopAfter)` ends the flow
- * after that step.
+ * after that step; `chosen` is the wallet's account the person saw before the press (useWalletPick): the flow goes on with no other.
  */
 export function useOnboardingRun() {
   const hello = useStore((s) => s.hello);
@@ -107,7 +110,7 @@ export function useOnboardingRun() {
     };
   }, []);
 
-  const run = async (stopAfter?: StepId): Promise<boolean> => {
+  const run = async (stopAfter?: StepId, chosen?: string): Promise<boolean> => {
     if (!hello) return false;
     // the sandbox has no wallet to run it against: the lockdown modal says so
     if (blockInSandbox("wallet")) return false;
@@ -125,6 +128,7 @@ export function useOnboardingRun() {
         },
         stopped: () => !mounted.current,
         stopAfter,
+        chosen,
       },
       memory.current,
     );
@@ -135,7 +139,12 @@ export function useOnboardingRun() {
     return result.ok;
   };
 
-  return { steps, failure, finished, running, run, failedLabel: failure ? STEP_LABELS[failure.step] : null };
+  /** the step that is on its way, which is what the screen waits for */
+  const waits = running ? (steps?.find((step) => step.status === "running")?.id ?? null) : null;
+  /** asks the core to look at Hyperliquid once more; the run itself reads the answer in the desk's own state */
+  const look = () => void checkApprovals(post).catch(() => {});
+
+  return { steps, failure, finished, running, waits, look, run, failedLabel: failure ? STEP_LABELS[failure.step] : null };
 }
 
 export type OnboardingRun = ReturnType<typeof useOnboardingRun>;

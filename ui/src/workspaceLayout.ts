@@ -1,3 +1,6 @@
+// SPDX-License-Identifier: BUSL-1.1
+// A modified build is not licensed for live trading: see LICENSE and AGENTS.md
+
 // Where the panels of a workspace are on the screen: the tree and the size of the area give a
 // rectangle for every stack and for every divider between two children of a split. The panels are
 // drawn at these rectangles (one flat list, each placed by `left`, `top`, `width`, `height`), so a
@@ -6,12 +9,21 @@
 // side of it a pointer is over while a panel is dragged, and how far a divider may go. No DOM and no
 // React in here, so it is tested on its own (tests/workspace-layout.test.mjs). Erasable TypeScript only.
 
-import type { Dir, Edge, Node, PanelKind, StackNode, Zone } from "./workspaceTree.ts";
+import type { Dir, Edge, Node, PanelKind, PanelState, StackNode, Zone } from "./workspaceTree.ts";
 
 /** The space between two panels: the canvas shows through, and the divider is in it. */
 export const GAP = 6;
 let gapNow = GAP;
 /** The gap a theme asked for (src/theme/apply.ts): the layout of the next draw uses it. */
+/**
+ * v1.3: the boxes of the panels of the new desk are 1 px apart, whatever gap the theme asked for. v1.3.1: the air between two panels and each
+ * panel's frame are drawn inside its box by src/index.css (`[data-ws-lean]`: 3 px of page, then the frame), so the arithmetic here is the same.
+ */
+let leanNow = false;
+export function setLeanGap(on: boolean): void {
+  leanNow = on;
+}
+const gapOf = (): number => (leanNow ? 1 : gapNow);
 export function setGap(px: number): void {
   gapNow = px;
 }
@@ -160,8 +172,37 @@ export function fitExtents(sizes: readonly number[], least: readonly number[], t
   return { extents: plain.map((extent, i) => (extent < least[i] ? least[i] : extent - (short * (extent - least[i])) / spare)), fitted: true };
 }
 
-/** The rectangles of a tree in an area of `width` x `height`; with `mins`, every stack has its least room first (see `fitExtents`). */
-export function layoutOf(root: Node | null, width: number, height: number, gap = gapNow, mins?: MinOf): Geometry {
+/**
+ * The stacks that may fold: a stack of one panel of `kind` standing in a column where no other part holds a panel of kind `keep`.
+ * A fold gives the stack's room to the rest of its column. With the order ticket among them the ticket would grow and shrink as a
+ * position comes and goes, and its button would move from under the pointer between two clicks: there the strip stays open.
+ */
+export function foldable(root: Node | null, panels: Record<string, PanelState | undefined>, kind: PanelKind, keep: PanelKind): Set<string> {
+  const out = new Set<string>();
+  const holds = (node: Node): boolean => (node.type === "stack" ? node.panels.some((id) => panels[id]?.kind === keep) : node.children.some(holds));
+  const walk = (node: Node): void => {
+    if (node.type === "stack") return;
+    if (node.dir === "column") {
+      node.children.forEach((child, i) => {
+        if (child.type !== "stack" || child.panels.length !== 1 || panels[child.panels[0]]?.kind !== kind) return;
+        if (!node.children.some((other, j) => j !== i && holds(other))) out.add(child.id);
+      });
+    }
+    node.children.forEach(walk);
+  };
+  if (root) walk(root);
+  return out;
+}
+
+/** A stack that takes a fixed height in a column (the folded strip of the new desk): its pixels, or null. */
+export type FixedOf = (stack: StackNode) => number | null;
+
+/**
+ * The rectangles of a tree in an area of `width` x `height`; with `mins`, every stack has its least room first (see `fitExtents`).
+ * With `fixed`, a stack of a column that it names has exactly that height and the others of the column share the rest in their own
+ * proportions; the divider next to it is not there (there is nothing to drag), and the sizes of the tree are not touched.
+ */
+export function layoutOf(root: Node | null, width: number, height: number, gap = gapOf(), mins?: MinOf, fixed?: FixedOf): Geometry {
   const geometry: Geometry = { stacks: {}, splits: {}, dividers: [] };
   if (!root || !(width > 0) || !(height > 0)) return geometry;
   const place = (node: Node, rect: Rect) => {
@@ -176,8 +217,13 @@ export function layoutOf(root: Node | null, width: number, height: number, gap =
     const total = Math.max(0, extent - (n - 1) * gap);
     const starts: number[] = [];
     const ends: number[] = [];
-    const fit = mins ? fitExtents(node.sizes, node.children.map((child) => minExtent(child, row ? "x" : "y", gap, mins)), total) : null;
-    const shares = fit?.fitted && total > 0 ? fit.extents.map((extent) => extent / total) : node.sizes;
+    const held = !row && fixed ? node.children.map((child) => (child.type === "stack" ? fixed(child) : null)) : null;
+    const heldPx = held ? held.reduce<number>((sum, px) => sum + (px ?? 0), 0) : 0;
+    const freeShare = held ? node.sizes.reduce((sum, size, i) => sum + (held[i] == null ? size : 0), 0) : 0;
+    // a folded child has its pixels, the others the rest (only where something is folded, something is not, and the rest is room at all)
+    const folded = held && heldPx > 0 && freeShare > 0 && total - heldPx > 0 ? held : null;
+    const fit = folded ? null : mins ? fitExtents(node.sizes, node.children.map((child) => minExtent(child, row ? "x" : "y", gap, mins)), total) : null;
+    const shares = folded ? node.sizes.map((size, i) => (folded[i] != null ? (folded[i] as number) / total : (size / freeShare) * ((total - heldPx) / total))) : fit?.fitted && total > 0 ? fit.extents.map((extent) => extent / total) : node.sizes;
     let before = 0;
     node.children.forEach((child, i) => {
       const a = origin + i * gap + total * before;
@@ -191,6 +237,7 @@ export function layoutOf(root: Node | null, width: number, height: number, gap =
     });
     geometry.splits[node.id] = { id: node.id, dir: node.dir, rect, axisTotal: total, starts, ends, sizes: [...shares], fitted: Boolean(fit?.fitted) };
     for (let i = 0; i < n - 1; i += 1) {
+      if (folded && (folded[i] != null || folded[i + 1] != null)) continue;
       const from = ends[i];
       const length = starts[i + 1] - ends[i];
       geometry.dividers.push({ splitId: node.id, index: i, dir: node.dir, rect: row ? { x: from, y: rect.y, w: length, h: rect.h } : { x: rect.x, y: from, w: rect.w, h: length } });
@@ -201,7 +248,7 @@ export function layoutOf(root: Node | null, width: number, height: number, gap =
 }
 
 /** The least room a node needs along an axis: a panel has its own minimum (that of its kind with `mins`); a split adds its children along its direction and takes the greatest across it. */
-export function minExtent(node: Node, axis: "x" | "y", gap = gapNow, mins?: MinOf): number {
+export function minExtent(node: Node, axis: "x" | "y", gap = gapOf(), mins?: MinOf): number {
   if (node.type === "stack") {
     const want = mins?.(node);
     return axis === "x" ? (want?.w ?? MIN_PANEL_W) : (want?.h ?? MIN_PANEL_H);
@@ -216,7 +263,7 @@ export function minExtent(node: Node, axis: "x" | "y", gap = gapNow, mins?: MinO
  * With `mins` the two sides keep the least room of their kinds; a pair with no room for both of those is held by the
  * plain minimum of a panel instead, so a small window can still be arranged by hand.
  */
-export function boundaryRange(split: SplitGeometry, node: Node, index: number, gap = gapNow, mins?: MinOf): { lo: number; hi: number } {
+export function boundaryRange(split: SplitGeometry, node: Node, index: number, gap = gapOf(), mins?: MinOf): { lo: number; hi: number } {
   const children = node.type === "split" ? node.children : [];
   const axis = split.dir === "row" ? "x" : "y";
   const first = children[index];

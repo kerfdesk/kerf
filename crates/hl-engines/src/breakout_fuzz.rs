@@ -1,3 +1,6 @@
+// SPDX-License-Identifier: BUSL-1.1
+// A modified build is not licensed for live trading: see LICENSE and AGENTS.md
+
 //! Randomized invariant test of the breakout entry against a simulated host and exchange.
 //!
 //! An episode arms one entry (any side, direction, order style, cap, expiry, stop, Max Risk) and
@@ -538,7 +541,30 @@ impl Sim {
         self.later(delay, Late::Answer(req_id, result));
     }
 
+    /// The host asks the exchange about an order nobody answered for, and has its word sooner or
+    /// later.
+    fn answer_doubts(&mut self) {
+        for cloid in self.entry.unknown_orders() {
+            if !self.rng.chance(0.2) {
+                continue;
+            }
+            let (rests, filled) = self
+                .book
+                .get(&cloid)
+                .map_or((false, Decimal::ZERO), |o| (o.resting, o.filled));
+            self.say(|| format!("the exchange's word: rests {rests}, filled {filled}"));
+            let was = self.entry.state();
+            let commands = if rests {
+                self.entry.on_order_open(&cloid, self.now)
+            } else {
+                self.entry.on_order_final(&cloid, filled, self.now)
+            };
+            self.after(commands, false, was);
+        }
+    }
+
     fn deliver_late(&mut self) {
+        self.answer_doubts();
         let now = self.now;
         let mut due = Vec::new();
         let mut index = 0;

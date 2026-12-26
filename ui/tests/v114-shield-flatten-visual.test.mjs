@@ -115,7 +115,8 @@ for (const size of SIZES) {
     const twap = found.find((c) => c.where === "twap-execution");
     assert.equal(twap?.text, "Shield BOOK ONLY");
     assert.ok(found.every((c) => c.whole && c.inRow && c.onScreen), JSON.stringify(found));
-    assert.match(await desk.text('[data-ticket-group="twap-execution"] [aria-expanded]'), /Anti-Snipe on/);
+    // the default way of the TWAP was measured without the shield, so its form starts with it off
+    assert.match(await desk.text('[data-ticket-group="twap-execution"] [aria-expanded]'), /Anti-Snipe off/);
     await desk.press("^Smart Maker$", "[data-ticket-modes]");
     await desk.page.waitFor(() => document.querySelector('[data-ticket-group="execution"]') !== null && document.querySelector("[data-ticket-header] [data-shield-chip]") !== null, { what: "the Maker form again" });
 
@@ -342,8 +343,8 @@ for (const size of SIZES) {
     assert.equal(box.warning.include, false, "text only: no checkbox, label or button in the alert");
     assert.equal(box.checkboxes, 1, "exactly one checkbox, with the warning too");
     // red text on a red tint is the palette's lighter red (v1.2.1: it reads at AA there); the frame is the full red
-    assert.match(box.warning.color, /^rgb\((239, 68, 68|248, 113, 113)\)$/, "red text");
-    assert.match(box.warning.border, /^rgb\(239, 68, 68\)$/, "red border");
+    assert.match(box.warning.color, /^rgb\((236, 97, 107|245, 141, 149)\)$/, "red text");
+    assert.match(box.warning.border, /^rgb\(236, 97, 107\)$/, "red border");
     assert.ok(box.warning.borderWidth >= 2, "a heavy frame");
     assert.ok(box.warning.font >= box.warning.bodyFont + 3 && box.warning.bold, `clearly bigger than the body text: ${box.warning.font}px against ${box.warning.bodyFont}px`);
     assert.equal(box.inside && box.buttonsInside && box.whole && box.warning.whole, true, `nothing cut off: ${JSON.stringify(box)}`);

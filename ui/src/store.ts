@@ -1,21 +1,38 @@
+// SPDX-License-Identifier: BUSL-1.1
+// A modified build is not licensed for live trading: see LICENSE and AGENTS.md
+
 // Connection to the local Rust core: one WebSocket in, plain JSON POSTs out.
 
 import { useSyncExternalStore } from "react";
+import { plainWords } from "./plainWords.ts";
+import { looksOnTry, lookForEngine, NEW_SIGN_IN } from "./signIn";
+import { withTaskOwners } from "./placement";
+import { priceTargetFor, subscribePriceTarget } from "./priceTarget";
 import { ownsCandles } from "./chart";
-import { parseHistory, type FeedWait } from "./chartLoad";
+import { askedAgain, takeInit, type CandlesHeld } from "./chartLoad";
+import { INTERVAL_MS } from "./flow";
 import type { StopDraft } from "./components/stops";
+import { stopByDistance, withoutStopPrice } from "./stopDraft.ts";
 import { SLOW_KEYS, applyCoreCrash, createLane, isCrashMode, isSlowKey, onCrashChange, startFrameWatch } from "./crashMode";
 import { parseDesks } from "./desks";
-import { errorText, explain } from "./errors";
+import { RepeatedPress, STILL_ON_ITS_WAY, errorText, explain } from "./errors";
 import { DEFAULT_ADAPTIVE, type AdaptiveForm } from "./adaptive";
 import { EMPTY_LOG, mergeAbsorptions, type AbsorptionLog } from "./microflow";
 import { emptyTape, tapeAppend, tapeInit, type Tape } from "./tape";
 import { DEFAULT_TOXICITY, type ToxicityForm } from "./toxicity";
 import { emptyVolume, volumeAppend, volumeInit, type VolumeProfile } from "./volume";
-import { TAKEOVER_ROUTE, isViewOnlyAnswer, parseUiSessions, sessionRole, viewOnlyText, withConnection, type SessionRole, type UiSessions } from "./sessions";
+import { PAGE_TOKEN_KEY, pageAwaited, pageChannelName, pageOf, pageSide, passHeard, type PageMessage, type PagePass } from "./pagePass";
+import { NUMBER_OWED, TAKEOVER_ROUTE, isViewOnlyAnswer, numberOwed, parseUiSessions, sessionRole, viewOnlyText, withConnection, type SessionRole, type UiSessions } from "./sessions";
 import { receiveTheme } from "./theme/themeStore";
 import { rememberNames } from "./shareTerms";
+import { deskMoved } from "./askedOn.ts";
+import { tabStorage } from "./formKept.ts";
+import { allAnew } from "./kept.ts";
+import { currentTrading, makerFormPatch, resetSizeFit } from "./tradingDefaults.ts";
+import { admitEntry, currentPress, isEntryRoute, type Press } from "./pressGuard.ts";
+import { answeredByCore, keyFor, REQUEST_KEY_HEADER, WINDOW_SHOWS_HEADER, windowShows } from "./requestKey.ts";
 import { toast } from "./toast";
+import { LOOK_MS, silenceWatch, silentWords } from "./silence.ts";
 import { mergeXray } from "./xray";
 import { receiveTopTraders } from "./topTradersCell";
 import type { Book, Candle, CandleInterval, CrashModeView, Cvd, DesksFeed, Extensions, Hello, Market, PairKind, PairPoint, PulsePoint, Radar, RuleHit, RulesView, SliceMode, State, TapePrint, Xray } from "./types";
@@ -37,6 +54,8 @@ export interface TransportAnswer {
 export interface DeskTransport {
   socket(url: string): DeskSocket;
   fetch(path: string, init?: RequestInit): Promise<TransportAnswer>;
+  /** a simulated core has a clock of its own and may stand still: its silence is no fault */
+  quiet?: boolean;
 }
 
 const transport: DeskTransport = (globalThis as { __KERF_TRANSPORT__?: DeskTransport }).__KERF_TRANSPORT__ ?? {
@@ -54,10 +73,9 @@ const PULSE_KEEP = 1200; // 5 minutes at 4 samples per second
 // same bound as the engine
 const CANDLES_KEEP = 360;
 
-export interface CandleFeed extends FeedWait {
+export interface CandleFeed extends CandlesHeld {
   coin: string;
   interval: CandleInterval;
-  items: Candle[];
 }
 
 export type Tab = "radar" | "pairs" | "smart" | "guard";
@@ -116,6 +134,8 @@ export interface MakerForm {
   strict: boolean;
   /** the shortest time between two re-quotes, in ms (50 to 10000); empty: the engine's own pace. Set in Setup, Risk & Execution */
   requoteMs?: string;
+  /** urgency Normal joins the best price instead of resting a tick inside the spread; off when absent */
+  joinBest?: boolean;
   /** the Toxicity Guard: off by default (src/toxicity.ts) */
   toxicity: ToxicityForm;
   stopDraft: StopDraft;
@@ -158,6 +178,8 @@ export interface Snapshot {
    * stopped screen and asks for nothing until a socket of the desk opens again (`noteEngineQuit`).
    */
   engineStopped: boolean;
+  /** a KERF runs on the desk's address again and refuses this tab: it has a new sign-in (src/signIn.ts). The stopped screen says so */
+  engineSignIn: boolean;
   hello: Hello | null;
   /**
    * Counts the core sessions this page has seen. A new core (network/mode/account switch, new
@@ -188,6 +210,8 @@ export interface Snapshot {
   extensions: Extensions | null;
   /** the desks that run in this process and the copy between them, as the core last listed them */
   desks: DesksFeed | null;
+  /** when this page last got the list of desks (its own clock): the question of FLATTEN ALL ACCOUNTS says as of when its list is */
+  desksAt: number | null;
   /** the absorptions at the touch this page has seen of the selected market, oldest first (the chart's markers; the core sends the newest sixteen) */
   absorptions: AbsorptionLog;
   /** X-Ray of the selected market: the large orders and who is behind them, the liquidation zones, the accounts. Each part keeps its identity while it does not change. */
@@ -209,6 +233,8 @@ export interface Snapshot {
   connection: number | null;
   /** the pages connected to the desk and the one that may trade (`{"t": "ui_sessions"}`); null: an older core, or none said yet (src/sessions.ts) */
   uiSessions: UiSessions | null;
+  /** a pop-out window: what the desk page it was opened from last said of itself (src/pagePass.ts); null: not a pop-out, or its page is not found */
+  pagePass: PagePass | null;
 }
 
 const EXEC_HOTKEYS_KEY = "kerf.hotkeys";
@@ -221,9 +247,13 @@ function readExecHotkeys(): boolean {
   }
 }
 
+/** The dollars the TWAP form of the classic desk starts with. */
+const TWAP_USD = "10000";
+
 let snapshot: Snapshot = {
   link: "connecting",
   engineStopped: false,
+  engineSignIn: false,
   hello: null,
   sessionSeq: 0,
   markets: [],
@@ -240,6 +270,7 @@ let snapshot: Snapshot = {
   ruleHits: [],
   extensions: null,
   desks: null,
+  desksAt: null,
   absorptions: EMPTY_LOG,
   xray: null,
   pairPulse: { legA: "", legB: "", sameAsset: false, longSpread: true, beta: 1, points: [] },
@@ -273,15 +304,16 @@ let snapshot: Snapshot = {
   },
   twapForm: {
     isBuy: true,
-    usd: "10000",
+    usd: TWAP_USD,
     duration: "30",
     interval: "",
     randomize: true,
     priceGuard: "",
-    mode: "strict_passive",
+    mode: "carry",
     maxSpread: "",
     offset: 0,
-    shield: true,
+    // the default way was measured without the shield (docs/features.md, Passive TWAP)
+    shield: false,
     split: false,
     adaptive: { ...DEFAULT_ADAPTIVE },
     stopDraft: { on: false, mode: "pct", stop: "2", tp: "" },
@@ -289,7 +321,10 @@ let snapshot: Snapshot = {
   execHotkeys: readExecHotkeys(),
   connection: null,
   uiSessions: null,
+  pagePass: null,
 };
+/** The forms as a new page has them, before the person's defaults come. */
+const { makerForm: FIRST_MAKER, twapForm: FIRST_TWAP } = snapshot;
 
 const listeners = new Set<() => void>();
 let scheduled = false;
@@ -433,8 +468,11 @@ function sessionKey(hello: Hello): string {
 // those are optional wherever they are read)
 function withDefaults(state: State): State {
   const card = state.session.scorecard;
-  return {
+  // an order's owner by its task ("engine#5" is the ladder #5: "ladder#5"), as every list of the page reads it (placement.ts)
+  return withTaskOwners({
     ...state,
+    // why a market cannot be traded now stands in a dozen places: the core's code is put in words here, once
+    stale: state.stale && Object.fromEntries(Object.entries(state.stale).map(([coin, why]) => [coin, plainWords(why)])),
     routers: state.routers ?? [],
     twaps: state.twaps ?? [],
     entries: state.entries ?? [],
@@ -442,7 +480,7 @@ function withDefaults(state: State): State {
     protectors: state.protectors ?? [],
     reverses: state.reverses ?? [],
     session: { ...state.session, scorecard: { ...card, twap_saved_usd: card.twap_saved_usd ?? 0, twap_saved_bps: card.twap_saved_bps ?? null, twap_usd: card.twap_usd ?? 0 } },
-  };
+  });
 }
 
 /** Pushes of the core that a module outside this file listens for (the saved settings): by their tag. */
@@ -453,6 +491,7 @@ export function onPush(tag: string, handler: (message: Record<string, unknown>) 
 }
 
 function connect() {
+  linkPage();
   const scheme = location.protocol === "https:" ? "wss" : "ws";
   // the desk page itself says so (`?page=1`): the core counts pages, not a page's side sockets or pop-out windows
   const page = new URLSearchParams(location.search).has("pop") ? "" : "?page=1";
@@ -460,18 +499,38 @@ function connect() {
   // the first `hello` on a connection always starts a new session: KERF may have restarted, or
   // this page was dropped for falling behind
   let session: string | null = null;
+  // a core that hangs closes nothing: a socket that is open and silent is dropped here (src/silence.ts)
+  const watch = silenceWatch(Date.now());
+  let looking: ReturnType<typeof setInterval> | undefined;
+  let over = false;
+  // a socket that ends without ever opening was refused, or nothing listens: `lookForEngine` tells which
+  let opened = false;
   socket.onopen = () => {
+    if (over) return;
+    opened = true;
+    failedTries = 0;
+    watch.heard(Date.now());
+    looking = setInterval(() => {
+      if (!watch.look(Date.now()) || transport.quiet || engineQuit || quitExpected()) return;
+      for (const give of [...unanswered]) give();
+      lost();
+      socket.close?.();
+    }, LOOK_MS);
     // a new engine (or the same one back): what QUIT ENGINE silenced is asked again
     engineQuit = false;
     forgetQuit();
-    set({ link: "open", engineStopped: false });
+    set({ link: "open", engineStopped: false, engineSignIn: false });
     // a tab left on the stopped screen of the engine before this one comes back with it
     sayEngineUp();
   };
-  socket.onclose = () => {
+  const lost = () => {
+    if (over) return;
+    over = true;
+    clearInterval(looking);
     // the window count belongs to the connection that is gone: the next socket says it again
     set({ link: "closed", uiSessions: null, connection: null });
     connectionId = null;
+    sayPage();
     // After a confirmed QUIT ENGINE nothing listens on the port until KERF is started again, and a browser logs every attempt at a closed
     // port as an error: the page does not knock once a second, it looks again when someone comes back to it (`awaitEngine`).
     // A window that did not ask for the quit itself reads it here: another window of the desk said a quit is on its way (`quitExpected`),
@@ -482,15 +541,33 @@ function connect() {
       else connect();
     };
     if (quitExpected()) noteEngineQuit();
+    // the socket never opened: a KERF that was started again refuses this tab (its sign-in is new), and the page says that, not "stopped"
+    if (!opened) {
+      failedTries += 1;
+      if (looksOnTry(failedTries, engineQuit)) {
+        lookForEngine((path) => transport.fetch(path)).then(
+          (look) => {
+            if (look === "signin") noteNewSignIn();
+            else if (snapshot.engineSignIn && look !== "up") set({ engineSignIn: false });
+          },
+          () => {},
+        );
+      }
+    }
     setTimeout(next, engineQuit ? 0 : 1000);
   };
+  socket.onclose = lost;
   socket.onmessage = (event) => {
+    // what a dropped connection still delivers is older than what the next one says
+    if (over) return;
+    watch.heard(Date.now());
     const message = JSON.parse(event.data as string);
     switch (message.t) {
       case "connection":
         // this tab's number on the desk: its chart requests carry it, so each tab keeps its own
         connectionId = typeof message.id === "number" ? message.id : null;
         set({ connection: connectionId });
+        sayPage();
         break;
       case "engine_quit":
         // the engine says it is stopping on purpose (QUIT ENGINE in any window of the desk, Ctrl+C in its console): this window goes quiet now
@@ -499,15 +576,27 @@ function connect() {
       case "ui_sessions":
         // how many windows of the desk are open and which one may trade (an older core never sends it)
         set({ uiSessions: parseUiSessions(message as Record<string, unknown>) });
+        sayPage();
         break;
       case "hello": {
         const hello = message as Hello;
         const key = sessionKey(hello);
         const fresh = key !== session;
         session = key;
+        const first = snapshot.hello === null;
+        const before = windowShows(snapshot.hello) ?? deskOfTab();
+        const now = windowShows(hello);
+        // the candles of the other network are other prices: they never stay over a restart
+        const moved = snapshot.hello !== null && snapshot.hello.network !== hello.network;
         set(fresh ? { hello, sessionSeq: snapshot.sessionSeq + 1 } : { hello });
+        keepDeskOfTab(now);
+        if (deskMoved(before, now) !== null) {
+          // a page that comes back on another desk brings nothing of its form there; one that saw the desk go keeps the side and the kind of the order
+          if (first) formsAnew();
+          sizesAnew();
+        }
         // follow the candle chart on screen again, or it stays frozen
-        if (fresh && snapshot.candles.coin) postCandleWatch(snapshot.candles.coin, snapshot.candles.interval).catch(() => {});
+        if (fresh && snapshot.candles.coin) followAgain(moved);
         break;
       }
       case "theme":
@@ -544,12 +633,11 @@ function connect() {
         applyCoreCrash(state.crash_mode);
         // the chart's absorption markers: what the page has seen of this market
         const absorptions = mergeAbsorptions(snapshot.absorptions, state.micro);
-        // a split and a Price Guard were set for one market: the next one starts without them
         if (snapshot.state && snapshot.state.selected.coin !== state.selected.coin) {
           set({
             state,
-            makerForm: { ...snapshot.makerForm, split: false, entryPx: "", stop: "", tpPx: "" },
-            twapForm: { ...snapshot.twapForm, split: false, priceGuard: "" },
+            // the order entry goes along with the desk's market, unless its chip keeps it where it is
+            ...(ticketStays() ? {} : forNextMarket(snapshot)),
             // the old market's prints go; the new market's tape_init may have come first
             tape: snapshot.tape.coin === state.selected.coin ? snapshot.tape : emptyTape(),
             volume: snapshot.volume.coin === state.selected.coin ? snapshot.volume : emptyVolume(),
@@ -608,7 +696,7 @@ function connect() {
         set({ extensions: { presets: message.presets, modules: message.modules, rules: message.rules } as Extensions });
         break;
       case "desks":
-        set({ desks: parseDesks(message) });
+        set({ desks: parseDesks(message), desksAt: Date.now() });
         break;
       case "xray":
         set({ xray: mergeXray(snapshot.xray, message as unknown as Xray) });
@@ -647,7 +735,7 @@ function connect() {
         // another tab's chart: every tab hears every chart's history
         if (!ownsCandles(snapshot.candles, message)) break;
         // what the core says of the history (loading, answered, failed) is what tells an empty chart from a waiting one
-        set({ candles: { coin: message.coin as string, interval: (message.interval as CandleInterval) ?? "1m", items: ((message.candles as Candle[]) ?? []).slice(-CANDLES_KEEP), ...parseHistory(message), asked: snapshot.candles.asked } });
+        set({ candles: { coin: snapshot.candles.coin, interval: snapshot.candles.interval, ...takeInit(snapshot.candles, message, Date.now(), INTERVAL_MS[snapshot.candles.interval]) } });
         break;
       case "candle": {
         // the candle being built, and the one before it so a close between two pushes is kept
@@ -760,6 +848,13 @@ export function onCoreLists(coin: string, ready: () => void, session?: unknown):
 let candleWatches: Promise<unknown> = Promise.resolve();
 /** this tab's connection number on the desk (`{"t": "connection"}`), once the socket said it */
 let connectionId: number | null = null;
+// the desk page's side of its windows' link, and whether this load of the page has made the link (`linkPage`, below). Declared here, above the
+// module's own first `connect()`: that call reaches them
+let pageSaid: ReturnType<typeof pageSide> | null = null;
+let pageLinked = false;
+// a pop-out window: when it asked for its page, and when the page last said anything of itself (`pageAwaited`, src/pagePass.ts)
+let pageAskedAt: number | null = null;
+let pageHeardAt: number | null = null;
 /** cancels the watch that waits for the core's markets (only the newest ask matters) */
 let waitingWatch: (() => void) | null = null;
 
@@ -797,9 +892,24 @@ export function watchCandles(coin: string | null, interval: CandleInterval) {
   return postCandleWatch(coin, interval);
 }
 
-/** The chart's history is asked for again (Retry): the chart is back to loading, and the time it has to answer starts over. */
+/**
+ * A core that started knows no watch: the chart on screen asks it again, and its candles stay until the new history is there (`moved`: the other
+ * network's candles do not). A refused ask is said on the feed, so that the chart asks again by itself.
+ */
+function followAgain(moved: boolean): void {
+  const { coin, interval } = snapshot.candles;
+  const asked = Date.now();
+  set({ candles: { ...snapshot.candles, ...(moved ? { items: [], whole: false } : {}), ...askedAgain(asked) } });
+  postCandleWatch(coin, interval).catch((error: Error) => {
+    const now = snapshot.candles;
+    if (now.coin === coin && now.interval === interval && now.asked === asked) set({ candles: { ...now, history: "failed", why: error.message } });
+  });
+}
+
+/** The chart's history is asked for again (Retry, or the chart by itself): the time it has to answer starts over, candles on show stay. */
 export function retryCandles(coin: string, interval: CandleInterval) {
-  set({ candles: { coin, interval, items: [], history: "loading", asked: Date.now() } });
+  const held = snapshot.candles.coin === coin && snapshot.candles.interval === interval ? snapshot.candles : { items: [] };
+  set({ candles: { ...held, coin, interval, ...askedAgain(Date.now()) } });
   return postCandleWatch(coin, interval);
 }
 
@@ -815,11 +925,104 @@ export function setMakerForm(patch: Partial<MakerForm>) {
   listeners.forEach((listener) => listener());
 }
 
+/**
+ * The forms as the next market gets them. A size in coins was the last market's: 10 HYPE for $641 became 10 BTC for $602,455 with the button ready.
+ * It is emptied, dollars and risk stay. So are a split, a Price Guard and every price: they were set for the market before, the price of the exchange stop
+ * too (its switch stays on and its field is empty, so nothing goes out until a price is typed). A distance in percent holds for any market.
+ */
+export function forNextMarket(s: Pick<Snapshot, "makerForm" | "twapForm">): Pick<Snapshot, "makerForm" | "twapForm"> {
+  return {
+    makerForm: { ...s.makerForm, split: false, coins: "", entryPx: "", stop: "", tpPx: "", stopDraft: withoutStopPrice(s.makerForm.stopDraft) },
+    twapForm: { ...s.twapForm, split: false, priceGuard: "", stopDraft: withoutStopPrice(s.twapForm.stopDraft) },
+  };
+}
+
+/**
+ * The prices of the ticket's stop have served: the order they were typed for has gone, or its position is closed. They were those of one entry, and
+ * stayed switched on for the next one ($46,750 stood on Market after Flatten all). The stop goes back to percent and its switch stays. `sent`: the
+ * form that has gone; prices typed since, or an order of another form (an X-ray's), change nothing here.
+ */
+export function stopPricesSpent(sent?: Pick<MakerForm, "entryPx" | "stop" | "tpPx" | "stopDraft" | "reduceOnly">) {
+  const now = snapshot.makerForm;
+  // an order that only reduces carries no stop: the prices still wait for the entry they were typed for
+  if (sent?.reduceOnly) return;
+  if (sent && (sent.entryPx !== now.entryPx || sent.stop !== now.stop || sent.tpPx !== now.tpPx || sent.stopDraft.stop !== now.stopDraft.stop || sent.stopDraft.mode !== now.stopDraft.mode)) return;
+  if (now.entryPx !== "" || now.stop !== "" || now.tpPx !== "" || now.stopDraft.mode === "px") setMakerForm({ entryPx: "", stop: "", tpPx: "", stopDraft: stopByDistance(now.stopDraft) });
+  if (!sent && snapshot.twapForm.stopDraft.mode === "px") setTwapForm({ stopDraft: stopByDistance(snapshot.twapForm.stopDraft) });
+}
+
+const DESK_OF_TAB_KEY = "kerf.formDesk";
+/** The desk the tab's kept size (src/formKept.ts) was typed on: the desk may have gone to another one while the page loaded again. */
+function deskOfTab(): string | null {
+  try {
+    return tabStorage()?.getItem(DESK_OF_TAB_KEY) ?? null;
+  } catch {
+    return null;
+  }
+}
+function keepDeskOfTab(desk: string | null) {
+  try {
+    if (desk !== null) tabStorage()?.setItem(DESK_OF_TAB_KEY, desk);
+  } catch {
+    // a browser that keeps nothing keeps no size either
+  }
+}
+
+const sizeListeners = new Set<() => void>();
+let anew = false;
+/** Whether this page has started its sizes anew: what a reload had kept is of another desk then. */
+export const sizesWereAnew = (): boolean => anew;
+/** A form that keeps a size of its own hears here that it starts anew. */
+export function onSizesAnew(listener: () => void): () => void {
+  sizeListeners.add(listener);
+  return () => void sizeListeners.delete(listener);
+}
+/**
+ * The desk has gone to another mode, network or account: every size starts as a new page starts it, with the person's defaults. $50,000 typed on a Paper
+ * account is not a size of the real one, where one press would send it. The side and the kind of the order stay.
+ */
+function sizesAnew() {
+  anew = true;
+  const { sizing, usd, risk, riskPct } = makerFormPatch(currentTrading());
+  resetSizeFit();
+  setMakerForm({ sizing, usd, risk, riskPct, coins: "", slice: "" });
+  setTwapForm({ usd: TWAP_USD });
+  sizeListeners.forEach((listener) => listener());
+}
+
+function formsAnew() {
+  allAnew();
+  setMakerForm({ ...FIRST_MAKER, ...makerFormPatch(currentTrading()) });
+  setTwapForm(FIRST_TWAP);
+}
+
+/** The order entry has moved to another market by its chip (src/linkStore.ts). */
+export function ticketMoved() {
+  const { makerForm, twapForm } = forNextMarket(snapshot);
+  setMakerForm(makerForm);
+  setTwapForm(twapForm);
+}
+
+/** Whether the order entry stays on its market while the desk selects another: said by src/linkStore.ts, which holds the chips. */
+let ticketStays = () => false;
+export function whenTicketStays(answer: () => boolean) {
+  ticketStays = answer;
+}
+
 /** The whole Smart Maker form, as another page of the desk has it (a pop-out takes the desk page's). */
 export function replaceMakerForm(form: MakerForm) {
   snapshot = { ...snapshot, makerForm: form };
   commit();
   listeners.forEach((listener) => listener());
+}
+
+/**
+ * The desk page's form for a window whose ticket stands on another market: its settings and its size in dollars or risk; the coins, the prices,
+ * the stop and the leverage were given for that page's market, and stay the window's own.
+ */
+export function formElsewhere(desk: MakerForm, own: MakerForm): MakerForm {
+  const { entryPx, stop, tpPx, coins, leverage, stopDraft } = own;
+  return { ...desk, entryPx, stop, tpPx, coins, leverage, stopDraft, split: false, sizing: desk.sizing === "size" ? own.sizing : desk.sizing };
 }
 
 export function setTwapForm(patch: Partial<TwapForm>) {
@@ -861,38 +1064,11 @@ export function openGuard(coin: string) {
   set({ tab: "guard" });
 }
 
-// click-to-fill: a price clicked in the book goes to the price field that asked for it
+// click-to-fill (src/priceTarget.ts): a price picked in the book or on a chart goes to the field that waits for a price of that market
 
-export interface PriceTarget {
-  id: string;
-  label: string;
-  set: (px: string) => void;
-  element?: HTMLElement | null;
-}
-
-let priceTarget: PriceTarget | null = null;
-const targetListeners = new Set<() => void>();
-
-export function setPriceTarget(target: PriceTarget) {
-  priceTarget = target;
-  targetListeners.forEach((listener) => listener());
-}
-
-export function clearPriceTarget(id: string) {
-  if (priceTarget?.id === id) {
-    priceTarget = null;
-    targetListeners.forEach((listener) => listener());
-  }
-}
-
-export function usePriceTargetLabel(): string | null {
-  return useSyncExternalStore(
-    (listener) => {
-      targetListeners.add(listener);
-      return () => targetListeners.delete(listener);
-    },
-    () => priceTarget?.label ?? null,
-  );
+/** The label of the field a click on a price of `coin` goes to, or null. */
+export function usePriceTargetLabel(coin: string): string | null {
+  return useSyncExternalStore(subscribePriceTarget, () => priceTargetFor(coin)?.label ?? null);
 }
 
 // highlights an element; the forced reflow restarts the animation if it is already running
@@ -903,10 +1079,10 @@ export function flash(element: HTMLElement | null | undefined) {
   element.classList.add("flash");
 }
 
-/** returns the label of the field that took the price, or null if none is waiting */
-export function sendPrice(px: string): string | null {
-  if (!priceTarget) return null;
-  const target = priceTarget;
+/** Gives a price of `coin` to the field that waits for one of that market; its label, or null: none waits, or it is on another market. */
+export function sendPrice(px: string, coin: string): string | null {
+  const target = priceTargetFor(coin);
+  if (!target) return null;
   target.set(px);
   flash(target.element);
   return target.label;
@@ -929,6 +1105,18 @@ export function getSnapshot(): Snapshot {
   return snapshot;
 }
 
+/** The desk this window is on, in the words an entry says it with (`windowShows`): a question that holds an order is of one desk (src/askedOn.ts). */
+export const deskShown = (): string | null => windowShows(shown.hello);
+/** The desk as the core has said it last: it is ahead of what is on screen until the next frame. */
+export const deskNow = (): string | null => windowShows(snapshot.hello);
+/** The press an order belongs to (`currentPress`) and the desk it is made up for, taken before anything is awaited: `post` sends it to no other desk. */
+export function pressOnDesk(): Press {
+  const by = currentPress();
+  by.desk = deskShown();
+  return by;
+}
+export const useDeskShown = (): string | null => useStore((s) => windowShows(s.hello));
+
 /** Hears every change of the store, for what lives outside React (a layout kept in step with another window). */
 export function subscribeStore(listener: () => void): () => void {
   return subscribe(listener);
@@ -943,9 +1131,79 @@ function isPopWindow(): boolean {
   }
 }
 
+// A pop-out window and its desk page (src/pagePass.ts, v1.3.1). A desk page says its connection number and whether it is view-only to the
+// windows opened from it; a window takes the word of its own page, carries that page's number on its requests and is view-only with it.
+
+/** Once per page load: a desk page starts to answer its windows, a pop-out window asks for its page. Nothing where the browser has no channel. */
+function linkPage(): void {
+  if (pageLinked) return;
+  pageLinked = true;
+  let channel: BroadcastChannel;
+  try {
+    if (typeof BroadcastChannel === "undefined") return;
+    channel = new BroadcastChannel(pageChannelName(location.port));
+  } catch {
+    return;
+  }
+  if (isPopWindow()) {
+    const mine = pageOf(location.search);
+    if (mine === null) return;
+    channel.onmessage = (event) => {
+      const pass = passHeard(mine, event.data);
+      if (!pass) return;
+      pageHeardAt = Date.now();
+      set({ pagePass: pass });
+    };
+    pageAskedAt = Date.now();
+    channel.postMessage({ t: "who" } satisfies PageMessage);
+    return;
+  }
+  let kept: string | null = null;
+  try {
+    kept = sessionStorage.getItem(PAGE_TOKEN_KEY);
+  } catch {
+    kept = null;
+  }
+  pageSaid = pageSide(kept, {
+    post: (message) => channel.postMessage(message),
+    now: () => ({ connection: connectionId, viewOnly: sessionRole(snapshot.uiSessions, connectionId) === "view-only" }),
+    save: (token) => {
+      try {
+        sessionStorage.setItem(PAGE_TOKEN_KEY, token);
+      } catch {
+        // a browser that keeps nothing: the token lives for this load of the page
+      }
+    },
+    later: (run, ms) => void setTimeout(run, ms),
+  });
+  channel.onmessage = (event) => pageSaid?.heard(event.data);
+  // a tab that loads again or closes: its windows hold their entries until the page that comes back names its number
+  window.addEventListener("pagehide", () => pageSaid?.leave());
+}
+
+/** A desk page tells its windows its connection number and its role: on every change of either. */
+function sayPage(): void {
+  pageSaid?.say();
+}
+
+/**
+ * The token a window opened from here carries in its address: this page's own, or, in a pop-out window that opens another one, the token of
+ * the page it belongs to itself. Null before the page is linked, and where there is no channel.
+ */
+export function pageTokenNow(): string | null {
+  if (isPopWindow()) {
+    try {
+      return pageOf(location.search);
+    } catch {
+      return null;
+    }
+  }
+  return pageSaid?.token() ?? null;
+}
+
 /** What this window is among the windows of the desk, now (src/sessions.ts). */
 export function sessionRoleNow(): SessionRole {
-  return sessionRole(snapshot.uiSessions, snapshot.connection, isPopWindow());
+  return sessionRole(snapshot.uiSessions, snapshot.connection, isPopWindow(), snapshot.pagePass);
 }
 
 /**
@@ -961,16 +1219,21 @@ export function isViewOnly(): boolean {
 export function useSessionRole(): SessionRole {
   const sessions = useStore((s) => s.uiSessions);
   const connection = useStore((s) => s.connection);
-  return sessionRole(sessions, connection, isPopWindow());
+  const page = useStore((s) => s.pagePass);
+  return sessionRole(sessions, connection, isPopWindow(), page);
 }
 
 /** The last time a view-only refusal was told in a toast: one per burst, not one per request. */
 let viewOnlyToldAt = 0;
 
-/** Makes this window the controller: the core pushes the new `ui_sessions` to every window. Rejects like `post`. */
+/**
+ * Makes this window the controller: the core pushes the new `ui_sessions` to every window. From a pop-out window it is the window's page that
+ * takes the control (the window is a part of it). Rejects like `post`.
+ */
 export function takeControl(): Promise<void> {
-  if (connectionId === null) return Promise.reject(new Error("This window has no connection to the desk yet"));
-  return post(TAKEOVER_ROUTE, { connection: connectionId }).then(() => undefined);
+  const mine = isPopWindow() ? (snapshot.pagePass?.connection ?? null) : connectionId;
+  if (mine === null) return Promise.reject(new Error("This window has no connection to the desk yet"));
+  return post(TAKEOVER_ROUTE, { connection: mine }).then(() => undefined);
 }
 
 /**
@@ -980,7 +1243,19 @@ export function takeControl(): Promise<void> {
  * browser's log at the moment of a clean quit. A request made in that time rejects here, with no call made.
  */
 let engineQuit = false;
-const ENGINE_QUIT = "The engine has quit: start kerf.exe again to come back";
+const ENGINE_QUIT = "The engine has quit: start KERF again to come back";
+/** The tries of the socket that ended without opening, in a row (see `looksOnTry`). */
+let failedTries = 0;
+
+/**
+ * A KERF runs on the desk's address and refuses this tab: it was started again, and its sign-in is new. The page stops knocking (every try is
+ * a refusal in the browser's log) and its stopped screen says where the new sign-in comes from; it looks again when the tab comes back into
+ * view, as after a quit. A browser that gets the new sign-in (the app opens the desk, `kerf attach`) lets this tab in at that look.
+ */
+function noteNewSignIn(): void {
+  engineQuit = true;
+  if (!snapshot.engineStopped || !snapshot.engineSignIn) set({ engineStopped: true, engineSignIn: true });
+}
 
 /**
  * The engine has stopped on purpose (see `engineQuit`): from here the page asks it for nothing, and the stopped screen takes the place of
@@ -1172,6 +1447,21 @@ export function reconnectNow(): void {
   connect();
 }
 
+/** The requests on their way: each is given up with words when the core hangs. */
+const unanswered = new Set<() => void>();
+
+/** A request that a core that hangs does not hold for ever: the button that sent it would say "Sending…" for as long. */
+function answered<T>(work: Promise<T>, sends: boolean): Promise<T> {
+  return new Promise((resolve, reject) => {
+    const give = () => {
+      unanswered.delete(give);
+      reject(Object.assign(new Error(silentWords(sends)), { silent: true }));
+    };
+    unanswered.add(give);
+    work.finally(() => unanswered.delete(give)).then(resolve, reject);
+  });
+}
+
 /**
  * One request to the core. Every desk endpoint answers `{ ok, data }` or `{ ok: false, error }`.
  * A refusal, an answer that is not JSON and a request that never got through (the engine is not
@@ -1179,25 +1469,32 @@ export function reconnectNow(): void {
  * about it, and for an exchange refusal the exchange's own words on a second line (errors.ts).
  */
 async function request<T>(path: string, init?: RequestInit): Promise<T> {
-  if (engineQuit) throw new Error(ENGINE_QUIT);
+  if (engineQuit) throw new Error(snapshot.engineSignIn ? NEW_SIGN_IN : ENGINE_QUIT);
+  // what starts trading waits for the number the core knows this window by: without one the core cannot refuse a window that only watches
+  if (numberOwed(path, init, connectionId, isPopWindow(), pageAwaited(snapshot.pagePass, pageAskedAt, pageHeardAt, Date.now()))) throw new Error(NUMBER_OWED);
   let payload: { ok: boolean; data?: T; error?: unknown; code?: unknown };
   let status = 0;
   try {
-    const response = await transport.fetch(path, withConnection(path, init, connectionId, isPopWindow()));
-    status = response.status;
-    payload = (await response.json()) as { ok: boolean; data?: T; error?: unknown };
+    const asked = transport.fetch(path, withConnection(path, init, connectionId, isPopWindow(), snapshot.pagePass?.connection ?? null)).then(async (response) => {
+      status = response.status;
+      return (await response.json()) as { ok: boolean; data?: T; error?: unknown };
+    });
+    payload = await answered(asked, (init?.method ?? "GET") !== "GET");
   } catch (error) {
+    if ((error as { silent?: boolean }).silent) throw error;
     throw new Error(explain(status ? `HTTP ${status}` : errorText(error)));
   }
   if (!payload.ok) {
     const text = errorText(payload.error);
     // another window holds the control: its words go to a toast, once for a burst of requests (the request still fails for whoever sent it)
-    if (isViewOnlyAnswer(status, text) && Date.now() - viewOnlyToldAt > 3000) {
+    const watching = isViewOnlyAnswer(status, text);
+    if (watching && Date.now() - viewOnlyToldAt > 3000) {
       viewOnlyToldAt = Date.now();
       toast(viewOnlyText(text), "warn", "View-only window");
     }
     // the refusal's own code, status and words ride on the error: the proposals' confirm tells `expired` from `refused` by the code and says the core's words, whatever hint `explain` put in front of them
-    throw Object.assign(new Error(explain(text || `HTTP ${status}`)), { code: typeof payload.code === "string" ? payload.code : undefined, status, raw: text });
+    // (a form that shows the reason itself says it without the prefix too: Setup read "1-click not unlocked: view_only: another KERF window ...")
+    throw Object.assign(new Error(watching ? viewOnlyText(text) : explain(text || `HTTP ${status}`)), { code: typeof payload.code === "string" ? payload.code : watching ? "view_only" : undefined, status, raw: text });
   }
   // the names of the person's accounts in an answer join what share mode hides (src/shareTerms.ts)
   rememberNames(path, payload.data);
@@ -1213,10 +1510,31 @@ export function onModeAnswer(handler: (answer: unknown) => void): void {
   modeAnswerHandler = handler;
 }
 
-/** POST a command to the core; rejects with the reason as it is shown */
-export function post<T = unknown>(path: string, body: unknown = {}): Promise<T> {
-  const sent = request<T>(path, { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify(body) });
-  if (MODE_ROUTES.has(path)) void sent.then((answer) => modeAnswerHandler?.(answer), () => {});
+/** POST a command to the core; rejects with the reason as it is shown. An entry goes out once a press (`admitEntry`): a second one rejects with `RepeatedPress`. `by`: the press it belongs to, when something was awaited since. An entry carries a key (`keyFor`): sent again after no answer came, it is the same request to the core, which does it once. It also says what this window shows (`windowShows`): the core refuses it when the desk trades something else by then. */
+export function post<T = unknown>(path: string, body: unknown = {}, onSent?: () => void, by?: Press): Promise<T> {
+  // the desk went from Paper to Live, or to another account, while the core was asked for the size
+  const moved = isEntryRoute(path) ? deskMoved(by?.desk ?? null, deskNow()) : null;
+  if (moved !== null) return Promise.reject(new Error(moved));
+  const answer = isEntryRoute(path) ? admitEntry(path, body, undefined, undefined, by) : undefined;
+  if (answer === null) return Promise.reject(new RepeatedPress());
+  if (answer === "waiting") return Promise.reject(new Error(STILL_ON_ITS_WAY));
+  onSent?.();
+  const key = isEntryRoute(path) ? keyFor(path, body) : undefined;
+  const headers: Record<string, string> = { "Content-Type": "application/json" };
+  if (key) headers[REQUEST_KEY_HEADER] = key.key;
+  // what this window shows as the entry leaves it: the core sends nothing for a window that is behind the desk
+  const shows = isEntryRoute(path) ? windowShows(shown.hello) : null;
+  if (shows) headers[WINDOW_SHOWS_HEADER] = shows;
+  const sent = request<T>(path, { method: "POST", headers, body: JSON.stringify(body) });
+  if (key) void sent.then(
+    () => key.answered(),
+    (error) => (answeredByCore(error) ? key.answered() : key.lost()),
+  );
+  if (answer) void sent.then(
+    () => answer(),
+    () => answer(),
+  );
+  if (MODE_ROUTES.has(path)) void sent.then((said) => modeAnswerHandler?.(said), () => {});
   return sent;
 }
 
@@ -1286,7 +1604,7 @@ export function ensureRules(): void {
 /** Reads the list of desks now, instead of waiting for the next push (after a start, a stop or a switch). */
 export async function refreshDesks(): Promise<void> {
   const feed = parseDesks(await get("/api/desks"));
-  if (feed) set({ desks: feed });
+  if (feed) set({ desks: feed, desksAt: Date.now() });
 }
 
 // live mid if we have one, else the last mark

@@ -1,12 +1,60 @@
+// SPDX-License-Identifier: BUSL-1.1
+// A modified build is not licensed for live trading: see LICENSE and AGENTS.md
+
 //! The candle charts the browsers show. Each desk connection (a browser tab) has one watch: the
 //! market and interval of its chart, or none. The core keeps one bounded series per market and
 //! interval that at least one tab watches, so two tabs never take the chart from each other; the
 //! exchange's candle stream of a market and interval is followed while a tab watches it, and a
 //! tab that switches its chart or closes lets go of what it watched.
 
-use super::CandleKey;
+//!
+//! A chart outlives the core that opened it: connecting a wallet and opening the LIVE lock start three or four cores in a
+//! minute, and with the history asked for anew by each of them the owner looked at one candle for as long (26.12). What a
+//! core holds of a chart is kept for the next one ([`handover::keep_candles`]), which shows it at once and reads only its
+//! end, from the last candle known whole. The same end is read after the stream was away for longer than a candle.
+
+use super::{candles, handover, now_ms, CandleKey, Core, CoreMsg, CANDLE_HISTORY, SECOND_MS};
 use hl_core::candles::{Candle, CandleSeries, Interval, DEFAULT_CANDLE_CAP};
+use serde_json::Value;
 use std::collections::{HashMap, HashSet};
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::Arc;
+use std::time::Duration;
+
+/// The stream of a connection this young may not have begun yet.
+const STREAM_BEGINS_MS: u64 = SECOND_MS;
+/// The end of a chart that could not be read is asked for again after this long.
+const END_AGAIN_MS: u64 = 10 * SECOND_MS;
+/// The charts are put by for the next core this often (and when one closes, and when the core stops).
+const KEEP_EVERY_MS: u64 = 10 * SECOND_MS;
+/// A read that waits for room looks again at least this often: whether it is still wanted, and whether there is room.
+const LOOK_AGAIN_MS: u64 = 250;
+
+/// A read of a chart: whether it has been sent. It is given up while it waits once nobody holds this any more (the chart
+/// was closed, the core stopped).
+type Asked = Arc<AtomicBool>;
+
+/// A chart whose candles from `from` on may lack something: the stream was away since.
+#[derive(Debug)]
+struct Behind {
+    from: u64,
+    /// not asked for again before this
+    next_ms: u64,
+    asked: Option<Asked>,
+}
+
+/// What a read of a chart brought.
+#[derive(Debug)]
+pub struct ChartRead {
+    key: CandleKey,
+    /// only its end was asked for
+    end: bool,
+    /// the range asked for begins here
+    start: u64,
+    /// when it was sent; 0: the candles are those of the core before this one
+    asked_ms: u64,
+    result: Result<Vec<Candle>, String>,
+}
 
 /// What a watch change asks of the exchange's candle stream.
 #[derive(Debug, Default, PartialEq)]
@@ -27,6 +75,11 @@ pub(super) struct CandleWatches {
     dirty: HashSet<CandleKey>,
     /// why the history download of a chart failed: the chart says so and offers a retry. Goes with the series.
     failed: HashMap<CandleKey, String>,
+    /// the histories on their way
+    asked: HashMap<CandleKey, Asked>,
+    /// the charts whose end is to be read
+    behind: HashMap<CandleKey, Behind>,
+    kept_ms: u64,
 }
 
 impl CandleWatches {
@@ -47,6 +100,7 @@ impl CandleWatches {
                 self.series.remove(&old);
                 self.dirty.remove(&old);
                 self.failed.remove(&old);
+                self.behind.remove(&old);
                 change.unsubscribe = Some(old);
             }
         }
@@ -106,8 +160,47 @@ impl CandleWatches {
                 self.dirty.insert(key.clone());
                 changed = true;
             }
+            // the stream sends the whole of the candle being built: nothing of it is missing any more
+            if key.0 == coin
+                && interval.is_none_or(|i| i == key.1)
+                && self.behind.get(key).is_some_and(|b| b.from == candle.t)
+            {
+                self.behind.remove(key);
+            }
         }
         changed
+    }
+
+    /// The candles of the chart from `from` on may lack something.
+    fn set_behind(&mut self, key: &CandleKey, from: u64) {
+        let behind = Behind {
+            from,
+            next_ms: 0,
+            asked: None,
+        };
+        let known = self.behind.entry(key.clone()).or_insert(behind);
+        known.from = known.from.min(from);
+    }
+
+    /// The charts whose end is to be read now. While the candle that may lack something is still the one being built the
+    /// stream brings the whole of it, and nothing is asked for.
+    fn ends_due(&self, now: u64) -> Vec<(CandleKey, u64)> {
+        let due = self.behind.iter().filter(|(key, behind)| {
+            let open = now - now % key.1.ms();
+            let newer = self.series.get(*key).and_then(CandleSeries::last);
+            behind.asked.is_none()
+                && now >= behind.next_ms
+                && (open > behind.from || newer.is_some_and(|c| c.t > behind.from))
+        });
+        due.map(|(key, behind)| (key.clone(), behind.from))
+            .collect()
+    }
+
+    /// The candles of the chart up to the last one before anything may be missing.
+    fn whole(&self, key: &CandleKey) -> Vec<Candle> {
+        let until = self.behind.get(key).map_or(u64::MAX, |b| b.from);
+        let candles = self.series.get(key).into_iter().flat_map(|s| s.iter());
+        candles.filter(|c| c.t <= until).copied().collect()
     }
 
     /// The series changed since the last call.
@@ -123,12 +216,264 @@ impl CandleWatches {
     }
 }
 
+impl Core {
+    /// A chart no tab showed yet: with the candles this process holds of it, or with a read of its history.
+    pub(super) fn open_chart(&mut self, key: &CandleKey, now: u64) {
+        match handover::candles(&self.client.host(), key, now) {
+            Some(kept) => self.take_kept(key, &kept),
+            None => self.fetch_chart(key),
+        }
+    }
+
+    fn take_kept(&mut self, key: &CandleKey, kept: &[Candle]) {
+        let (Some(series), Some(last)) = (self.candles.series_mut(key), kept.last()) else {
+            return;
+        };
+        series.merge(kept.to_vec());
+        self.candles.set_behind(key, last.t);
+    }
+
+    /// The history of a shown chart (one read in flight per market and interval).
+    pub(super) fn fetch_chart(&mut self, key: &CandleKey) {
+        if self.offline || self.candle_waiters.contains_key(key) {
+            return;
+        }
+        self.candle_waiters.insert(key.clone(), Vec::new());
+        let asked = Asked::default();
+        self.read_chart(key, None, &asked);
+        self.candles.asked.insert(key.clone(), asked);
+    }
+
+    /// The chart is closed: its history, if it still waits for room, is not read, and the next chart is not behind it.
+    pub(super) fn drop_unsent_chart(&mut self, key: &CandleKey) {
+        let unsent = self.candles.asked.get(key);
+        let unsent = unsent.is_some_and(|asked| !asked.load(Ordering::Acquire));
+        // (a script may wait for the same candles)
+        if unsent && self.candle_waiters.get(key).is_some_and(Vec::is_empty) {
+            self.candles.asked.remove(key);
+            self.candle_waiters.remove(key);
+        }
+    }
+
+    /// Reads a chart, whole or `from` a candle on. It is the first of the reads that are not about money, and the 8 s its
+    /// answer may take begin when it is sent.
+    fn read_chart(&self, key: &CandleKey, from: Option<u64>, asked: &Asked) {
+        let (client, tx, key) = (self.client.clone(), self.tx.clone(), key.clone());
+        let asked = Arc::downgrade(asked);
+        tokio::spawn(async move {
+            let host = client.host();
+            let mut first = None;
+            let read = loop {
+                let Some(asked) = asked.upgrade() else {
+                    return;
+                };
+                let now = now_ms();
+                // the core before this one had asked too, and its answer came meanwhile
+                let kept = first.as_ref().filter(|_| from.is_none());
+                if let Some(kept) = kept.and_then(|_| handover::candles(&host, &key, now)) {
+                    break ChartRead {
+                        key,
+                        end: false,
+                        start: 0,
+                        asked_ms: 0,
+                        result: Ok(kept.as_ref().clone()),
+                    };
+                }
+                let oldest = now.saturating_sub(key.1.ms() * CANDLE_HISTORY as u64);
+                let start = from.unwrap_or(0).max(oldest);
+                let request = candles::range_request(&key.0, key.1, start, now.max(start));
+                if let Some(wait) = client.chart_wait(&request) {
+                    if first.is_none() {
+                        first = Some(client.chart_first(&request));
+                        tracing::info!(
+                            "the candles of {} {} wait for room in this minute's requests: they go first, in {} s",
+                            key.0,
+                            key.1,
+                            wait.div_ceil(1_000)
+                        );
+                    }
+                    drop(asked);
+                    tokio::time::sleep(Duration::from_millis(wait.clamp(50, LOOK_AGAIN_MS))).await;
+                    continue;
+                }
+                asked.store(true, Ordering::Release);
+                let result = match client.info_chart::<Value>(request).await {
+                    Ok(value) => Ok(candles::parse_snapshot(&value)),
+                    Err(hl_core::Error::Http(why)) => Err(why),
+                    Err(error) => Err(error.to_string()),
+                };
+                if let (None, Ok(candles)) = (from, &result) {
+                    // kept from here: the core that asked may be gone
+                    handover::keep_candles(&host, &key, candles.clone(), now_ms());
+                }
+                break ChartRead {
+                    key,
+                    end: from.is_some(),
+                    start,
+                    asked_ms: now,
+                    result,
+                };
+            };
+            let _ = tx.send(CoreMsg::ChartRead(read));
+        });
+    }
+
+    pub(super) fn on_chart_read(&mut self, read: ChartRead) {
+        let ChartRead {
+            key,
+            end,
+            start,
+            asked_ms,
+            result,
+        } = read;
+        // whether the stream has carried the chart since the read was sent
+        let followed =
+            self.ws_connected && asked_ms.saturating_sub(self.connected_ms) >= STREAM_BEGINS_MS;
+        if end {
+            self.on_chart_end(&key, start, followed, result);
+            return;
+        }
+        self.candles.asked.remove(&key);
+        let last = result.as_ref().ok().and_then(|c| c.last()).map(|c| c.t);
+        let streamed = self.candles.series(&key);
+        let streamed = streamed.is_some_and(|s| s.iter().any(|c| Some(c.t) == last));
+        self.on_candles_fetched(key.0.clone(), key.1, result);
+        if let Some(last) = last.filter(|_| !followed && !streamed) {
+            if self.candles.series(&key).is_some() {
+                self.candles.set_behind(&key, last);
+            }
+        }
+    }
+
+    /// The end of a chart was read (or not): it goes in where candles are missing.
+    fn on_chart_end(
+        &mut self,
+        key: &CandleKey,
+        start: u64,
+        followed: bool,
+        result: Result<Vec<Candle>, String>,
+    ) {
+        let now = now_ms();
+        let Some(behind) = self.candles.behind.get_mut(key) else {
+            return; // closed meanwhile, or the stream brought what was missing
+        };
+        behind.asked = None;
+        let read = match result {
+            Ok(read) => read,
+            Err(why) => {
+                behind.next_ms = now + END_AGAIN_MS;
+                tracing::info!(
+                    "the end of the chart {} {} was not read: {why}",
+                    key.0,
+                    key.1
+                );
+                return;
+            }
+        };
+        let from = behind.from;
+        if followed {
+            self.candles.behind.remove(key);
+        } else if let Some(last) = read.last() {
+            behind.from = last.t.max(from);
+        }
+        if let Some(series) = self.candles.series_mut(key) {
+            if start > from {
+                // away for longer than the chart is long: what it held does not reach what was read
+                series.forget_before(start);
+            }
+            series.merge(read);
+        }
+        self.push_candles_init(key);
+    }
+
+    /// A script's read of candles; a chart opened meanwhile waits for it too, and asks for itself when it fails.
+    pub(super) fn on_script_candles(
+        &mut self,
+        coin: String,
+        interval: Interval,
+        result: Result<Vec<Candle>, String>,
+    ) {
+        let key = (coin.clone(), interval);
+        let shown = self.candles.series(&key).is_some();
+        let (failed, last) = match &result {
+            Ok(candles) => (false, candles.last().map(|c| c.t)),
+            Err(_) => (true, None),
+        };
+        self.on_candles_fetched(coin, interval, result);
+        if shown && failed {
+            self.candles.take_failed(&key);
+            self.fetch_chart(&key);
+            self.push_candles_init(&key);
+        } else if let Some(last) = last.filter(|_| shown) {
+            self.candles.set_behind(&key, last);
+        }
+    }
+
+    /// The stream is back: what it did not carry meanwhile is missing from every chart.
+    pub(super) fn charts_reconnected(&mut self) {
+        let shown: Vec<(CandleKey, u64)> = self
+            .candles
+            .series
+            .iter()
+            .filter(|(key, _)| !self.candle_waiters.contains_key(*key))
+            .filter_map(|(key, series)| Some((key.clone(), series.last()?.t)))
+            .collect();
+        for (key, last) in shown {
+            self.candles.set_behind(&key, last);
+        }
+    }
+
+    /// Once a second: the ends that are missing are read, and the charts put by for the next core.
+    pub(super) fn charts_second(&mut self, now: u64) {
+        if self.offline {
+            return;
+        }
+        if now.saturating_sub(self.candles.kept_ms) >= KEEP_EVERY_MS {
+            self.keep_charts(now);
+        }
+        if !self.ws_connected || now.saturating_sub(self.connected_ms) < STREAM_BEGINS_MS {
+            return;
+        }
+        for (key, from) in self.candles.ends_due(now) {
+            let asked = Asked::default();
+            self.read_chart(&key, Some(from), &asked);
+            if let Some(behind) = self.candles.behind.get_mut(&key) {
+                behind.asked = Some(asked);
+            }
+        }
+    }
+
+    /// The charts shown, as far as they are whole, for the core after this one and for a chart opened again.
+    pub(super) fn keep_charts(&mut self, now: u64) {
+        if self.offline {
+            return;
+        }
+        self.candles.kept_ms = now;
+        let host = self.client.host();
+        for key in self.candles.series.keys() {
+            // (a history on its way or failed: the few candles of the stream are no chart)
+            if self.candle_waiters.contains_key(key) || self.candles.failed(key).is_some() {
+                continue;
+            }
+            handover::keep_candles(&host, key, self.candles.whole(key), now);
+        }
+    }
+
+    /// In how many ms the history a chart waits for is asked for, when this minute has no room for it now.
+    pub(super) fn chart_wait_ms(&self, key: &CandleKey) -> Option<u64> {
+        let asked = self.candles.asked.get(key)?;
+        if asked.load(Ordering::Acquire) {
+            return None;
+        }
+        let request = candles::snapshot_request(&key.0, key.1, now_ms(), CANDLE_HISTORY);
+        self.client.chart_wait(&request)
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
     use crate::core::{offline_core, ApiRequest, WsEvent};
-    use serde_json::Value;
-    use std::sync::Arc;
     use tokio::sync::broadcast;
 
     fn key(coin: &str, interval: Interval) -> CandleKey {
@@ -145,6 +490,43 @@ mod tests {
             v: 1.0,
             n: 1,
         }
+    }
+
+    /// The stream was away: while the candle it left is still being built the stream brings the whole of it, and nothing
+    /// is read; once that candle has closed its end is read, once. What is kept for the next core stops before the gap.
+    #[test]
+    fn the_end_of_a_chart_is_read_only_when_a_candle_closed_unseen() {
+        let minute = 60_000;
+        let btc = key("BTC", Interval::M1);
+        let mut watches = CandleWatches::default();
+        watches.watch(1, Some(btc.clone()));
+        for i in 1..=5 {
+            watches.apply("BTC", None, candle(i * minute, i as f64));
+        }
+        watches.set_behind(&btc, 5 * minute);
+        assert!(
+            watches.ends_due(5 * minute + 30_000).is_empty(),
+            "being built"
+        );
+        assert!(watches.apply("BTC", None, candle(5 * minute, 5.5)));
+        assert!(watches.ends_due(6 * minute + 1).is_empty(), "seen whole");
+        // this time nothing comes before it closes
+        watches.set_behind(&btc, 5 * minute);
+        watches.apply("BTC", None, candle(8 * minute, 8.0));
+        assert_eq!(
+            watches.ends_due(8 * minute + 1),
+            vec![(btc.clone(), 5 * minute)]
+        );
+        assert_eq!(watches.whole(&btc).last().unwrap().t, 5 * minute);
+        // a second gap before the first is read: from the first on
+        watches.set_behind(&btc, 8 * minute);
+        assert_eq!(watches.ends_due(8 * minute + 1)[0].1, 5 * minute);
+        watches.behind.get_mut(&btc).unwrap().asked = Some(Asked::default());
+        assert!(watches.ends_due(9 * minute).is_empty(), "on its way");
+        // the chart goes, and its read with it
+        let asked = Arc::downgrade(watches.behind[&btc].asked.as_ref().unwrap());
+        watches.end(1);
+        assert!(asked.upgrade().is_none());
     }
 
     #[test]

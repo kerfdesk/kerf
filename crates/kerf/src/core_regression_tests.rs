@@ -1,3 +1,6 @@
+// SPDX-License-Identifier: BUSL-1.1
+// A modified build is not licensed for live trading: see LICENSE and AGENTS.md
+
 //! Tests for the trading core: rate guard, dead man's switch, account snapshots, pairs under the
 //! stale-data and HIP-3 guards, markouts, CANCEL ALL and the exchange stops.
 
@@ -13,6 +16,7 @@ pub(super) fn position_view(coin: &str, szi: &str) -> PositionView {
         notional: None,
         upnl: None,
         realized: None,
+        realized_open: None,
         margin_used: None,
         liquidation_px: None,
         leverage: None,
@@ -108,6 +112,10 @@ fn chase_params(coin: &str) -> ChaseParams {
         split: false,
         zero_overfill: false,
         toxicity: None,
+        urgency: None,
+        join_best: false,
+        from_bot: false,
+        limit_px: None,
     }
 }
 
@@ -589,6 +597,7 @@ fn new_engines_respect_guard_pause() {
         skew: 3.0,
         tp_bps: None,
         exchange_stop: None,
+        max_total_usd: None,
         risk_usd: None,
         limit: false,
     };
@@ -849,7 +858,7 @@ fn growth_mode_change_updates_fee_stamp() {
         reduce_only: false,
         cloid: make_cloid(1, 0, 1),
     };
-    let fee_on_wire = |core: &Core| match core.build_action(&place).unwrap() {
+    let fee_on_wire = |core: &Core| match core.build_action(Owner::Twap(1), &place).unwrap() {
         Action::Order {
             builder: Some(b), ..
         } => b.f,
@@ -880,8 +889,8 @@ fn growth_mode_change_updates_fee_stamp() {
     assert!(core.universe.markets[3].growth_mode);
 }
 
-/// The extension order cap fails closed: a limit that is not a number (a hand-edited kerf.toml)
-/// allows nothing.
+/// The extension order cap fails closed: a limit that is not a number (a hand-edited kerf.toml),
+/// or one of zero, allows nothing; "none" (infinity) is no cap.
 #[test]
 fn the_extension_cap_fails_closed() {
     let (mut core, _rx, _ui) = offline_core(8);
@@ -893,11 +902,13 @@ fn the_extension_cap_fails_closed() {
         inner: Box::new(ApiRequest::ChaseStart(chase_params(&coin))),
         source: None,
     };
-    for cap in [f64::NAN, f64::INFINITY, f64::NEG_INFINITY, 100.0] {
+    for cap in [f64::NAN, f64::NEG_INFINITY, -1.0, 0.0, 100.0] {
         let refused = core.on_api(ext(cap)).unwrap_err();
         assert!(refused.starts_with(EXT_CAP), "cap {cap}: {refused}");
     }
     assert!(core.on_api(ext(5_000.0)).is_ok());
+    // `max_order_usd = "none"` is held as infinity: no cap
+    assert!(core.on_api(ext(f64::INFINITY)).is_ok());
 }
 
 // The live-mode tests below run without an agent key, so nothing leaves the process.
@@ -1008,6 +1019,7 @@ fn mainnet_core() -> (
         .map(|(i, n)| hip3::DexInfo {
             name: n.to_string(),
             full_name: n.to_string(),
+            deployer: None,
             index: i as u32,
             loaded: true,
         })
@@ -1218,6 +1230,7 @@ fn guard_trip_cancels_one_click_orders() {
         is_buy: true,
         px: 17.25,
         usd: 100.0,
+        reduce_only: false,
     })
     .unwrap();
     pump(&mut core, &mut rx);
@@ -1354,6 +1367,95 @@ fn resync_does_not_resurrect_canceled_order() {
     );
 }
 
+/// (24.12.2026, `reverse_keeping_the_stop_through_fragmented_fills` was red twice, once in some hundreds of runs) A Reverse
+/// knows its new side from the answer to its order, before the stream tells of it. A read of the account asked for in
+/// between, after the old side closed, shows nothing or the old side: the new position's stop took that for the end of
+/// its position, canceled itself and was forgotten, and the position went on with no stop. A read asked for later than
+/// the stop was set is believed as ever.
+#[test]
+fn a_read_from_before_a_stop_was_set_does_not_take_it_off() {
+    for before in ["0", "20"] {
+        let (mut core, mut rx, _ui) = offline_core(8);
+        core.exec_mode = ExecMode::Live;
+        let coin = core.universe.markets[0].coin.clone();
+        let seen = |szi: &str| match szi {
+            "0" => Vec::new(),
+            _ => vec![position_view(&coin, szi)],
+        };
+        let spec = core.market_spec(&coin).unwrap();
+        let set = now_ms();
+        let cfg = BracketConfig {
+            stop_pct: Some(2.0),
+            ..BracketConfig::default()
+        };
+        let (stop, _) = Bracket::for_position(42, spec, false, cfg, Decimal::from(20), 10.0, set);
+        core.brackets.insert(42, stop);
+        // the last the stream has told of: the end of the old side
+        core.last_fill_by_coin.insert(coin.clone(), set - 100);
+        core.on_account(account_update(set - 50, seen(before), &[""], true));
+        pump(&mut core, &mut rx);
+        let left = core.brackets.get(&42).map(Bracket::position);
+        assert_eq!(left, Some(Decimal::from(20)), "the account showed {before}");
+        core.on_account(account_update(set + 50, seen("-20"), &[""], true));
+        assert_eq!(core.brackets[&42].position(), Decimal::from(20));
+        // closed after that: the stop goes
+        core.on_account(account_update(set + 60_000, seen("0"), &[""], true));
+        pump(&mut core, &mut rx);
+        let left = core
+            .brackets
+            .get(&42)
+            .map_or(Decimal::ZERO, Bracket::position);
+        assert_eq!(left, Decimal::ZERO);
+    }
+}
+
+/// The same gap from its other side: the read is asked for after the stop was set, and Hyperliquid answers with a state
+/// from before the order, while the stream is silent still. The next read, of a later state, takes the stop off. A state
+/// with a part of the new position does not shrink the stop either.
+#[test]
+fn a_state_from_before_a_stop_was_set_does_not_take_it_off() {
+    for before in ["0", "20", "-8"] {
+        for skew in [0, 3_000, -3_000] {
+            let (mut core, mut rx, _ui) = offline_core(8);
+            core.exec_mode = ExecMode::Live;
+            core.clock_skew_ms = Some(skew);
+            let coin = core.universe.markets[0].coin.clone();
+            let spec = core.market_spec(&coin).unwrap();
+            let set = now_ms();
+            let cfg = BracketConfig {
+                stop_pct: Some(2.0),
+                ..BracketConfig::default()
+            };
+            let whole = Decimal::from(20);
+            let (stop, _) = Bracket::for_position(42, spec, false, cfg, whole, 10.0, set);
+            core.brackets.insert(42, stop);
+            core.last_fill_by_coin.insert(coin.clone(), set - 100);
+            // `state`: by the clock of the exchange
+            let read = |asked: u64, state: u64, szi: &str| {
+                let seen = match szi {
+                    "0" => Vec::new(),
+                    _ => vec![position_view(&coin, szi)],
+                };
+                let mut update = account_update(asked, seen, &[""], true);
+                let state = state.saturating_add_signed(-skew);
+                update.state_ms.insert(String::new(), state);
+                CoreMsg::Account(update)
+            };
+            let left = |core: &Core| {
+                core.brackets
+                    .get(&42)
+                    .map_or(Decimal::ZERO, Bracket::position)
+            };
+            core.handle(read(set + 50, set - 50, before));
+            pump(&mut core, &mut rx);
+            assert_eq!(left(&core), whole, "the state showed {before}, skew {skew}");
+            core.handle(read(set + 60_000, set + 60_000, "0"));
+            pump(&mut core, &mut rx);
+            assert_eq!(left(&core), Decimal::ZERO, "{before}, skew {skew}");
+        }
+    }
+}
+
 /// The extension cap holds for what is placed: lot rounding cannot push a ladder above it.
 #[test]
 fn extension_ladder_stays_under_cap() {
@@ -1373,6 +1475,7 @@ fn extension_ladder_stays_under_cap() {
         skew: 3.0,
         tp_bps: None,
         exchange_stop: None,
+        max_total_usd: None,
         risk_usd: None,
         limit: false,
     };
@@ -1839,6 +1942,7 @@ fn ladder_params(coin: &str, is_buy: bool) -> LadderParams {
         skew: 3.0,
         tp_bps: None,
         exchange_stop: None,
+        max_total_usd: None,
         risk_usd: None,
         limit: false,
     }
@@ -1896,6 +2000,100 @@ fn ladder_stop_inside_grid_is_refused() {
         .unwrap_err()
         .contains("deepest level"));
     assert!(core.on_api(ApiRequest::LadderStart(with_stop(9.5))).is_ok());
+}
+
+/// A ladder sized from its risk with the stop at a price, started after the market moved (LEDGER, 23.12): the grid follows the best bid
+/// and the stop does not, so the same risk is another size. With the total the button showed it is placed no larger than shown, and
+/// no larger than the risk allows.
+#[test]
+fn a_ladder_by_risk_is_never_larger_than_the_one_shown() {
+    let placed = |moved_to: f64, capped: bool| {
+        let (mut core, mut rx, _ui) = offline_core(8);
+        let coin = core.universe.markets[0].coin.clone();
+        core.on_ws(WsEvent::Book(synthetic_book(&coin, 10.0, 3)));
+        let mut params = LadderParams {
+            total_usd: 0.0,
+            end_bps: 100.0,
+            risk_usd: Some(20.0),
+            exchange_stop: Some(BracketConfig {
+                stop_px: Some(9.8),
+                ..BracketConfig::default()
+            }),
+            ..ladder_params(&coin, true)
+        };
+        let shown = core
+            .on_api(ApiRequest::LadderPreview(params.clone()))
+            .unwrap();
+        let button = shown["risk"]["total_usd"].as_f64().unwrap();
+        if capped {
+            params.max_total_usd = Some(button);
+        }
+        core.on_ws(WsEvent::Book(synthetic_book(&coin, moved_to, 3)));
+        let now = core
+            .on_api(ApiRequest::LadderPreview(params.clone()))
+            .unwrap();
+        core.on_api(ApiRequest::LadderStart(params)).unwrap();
+        pump(&mut core, &mut rx);
+        let total: f64 = core
+            .paper
+            .orders()
+            .filter(|o| o.coin == coin)
+            .map(|o| to_f64(o.px) * to_f64(o.sz))
+            .sum();
+        // what the preview says of the moment is what is placed, and its loss is within the risk
+        assert!((total - now["risk"]["total_usd"].as_f64().unwrap()).abs() < 0.01);
+        assert!(now["risk"]["loss_usd"].as_f64().unwrap() <= 20.0 + 1e-9);
+        (button, total)
+    };
+    // the market did not move: exactly the button's
+    let (button, total) = placed(10.0, true);
+    assert!((total - button).abs() < 1e-6, "{button} {total}");
+    // 0.3% towards the stop: the risk alone would place over a fifth more than the button said
+    let (button, total) = placed(9.97, false);
+    assert!(total > button * 1.2, "{button} {total}");
+    let (button, total) = placed(9.97, true);
+    assert!(total <= button + 1e-6, "{button} {total}");
+    assert!(total > button * 0.98, "{button} {total}");
+    // away from the stop: the risk holds it, below the button
+    let (button, total) = placed(10.03, true);
+    assert!(total < button * 0.9, "{button} {total}");
+
+    let (mut core, _rx, _ui) = offline_core(8);
+    let coin = core.universe.markets[0].coin.clone();
+    core.on_ws(WsEvent::Book(synthetic_book(&coin, 10.0, 3)));
+    let mut preview = |risk: f64, most: Option<f64>, mid: f64| {
+        core.on_ws(WsEvent::Book(synthetic_book(&coin, mid, 3)));
+        core.on_api(ApiRequest::LadderPreview(LadderParams {
+            end_bps: 100.0,
+            risk_usd: Some(risk),
+            max_total_usd: most,
+            exchange_stop: Some(BracketConfig {
+                stop_px: Some(9.8),
+                ..BracketConfig::default()
+            }),
+            ..ladder_params(&coin, true)
+        }))
+    };
+    let refused = preview(20.0, Some(0.0), 10.0).unwrap_err();
+    assert!(refused.contains("max_total_usd"), "{refused}");
+    // orders of about $10, where one is lifted to the minimum: within the button's total, or refused in words
+    let mut fitted = 0;
+    for step in 0..60 {
+        let risk = 0.40 + f64::from(step) * 0.01;
+        let Ok(shown) = preview(risk, None, 10.0) else {
+            continue;
+        };
+        let button = shown["risk"]["total_usd"].as_f64().unwrap();
+        match preview(risk, Some(button), 9.97) {
+            Ok(now) => {
+                fitted += 1;
+                let total = now["risk"]["total_usd"].as_f64().unwrap();
+                assert!(total <= button + 1e-6, "{risk}: {button} {total}");
+            }
+            Err(why) => assert!(why.contains("$10"), "{risk}: {why}"),
+        }
+    }
+    assert!(fitted > 20, "{fitted}");
 }
 
 /// A ladder's take-profit distance is a positive number of bps, below 10,000 for a sell ladder; 0
@@ -2265,15 +2463,70 @@ fn slow_resync_does_not_resurrect_canceled_order() {
     });
     pump(&mut core, &mut rx);
     assert!(!core.live_orders.contains_key(&501), "ghost order");
-    // An answer requested after both closes: nothing left to remember.
+    // An answer requested after both closes, by more than a node may lag (D.6: a close is remembered that much
+    // longer; it was "requested after the close"): nothing left to remember.
     core.on_resync(ResyncSnapshot {
         dexs: None,
         reason: "periodic check",
-        requested_ms: now_ms() + 1,
+        requested_ms: now_ms() + READ_LAGS_MS + 1,
         expected: Vec::new(),
         orders: Some(Vec::new()),
         fills: Some(Vec::new()),
     });
+    assert!(core.closed_oids.is_empty(), "{:?}", core.closed_oids);
+}
+
+/// (D.6) The node that answers a read of the open orders is behind the order stream: asked a moment AFTER an order
+/// closed, it still lists it. The order came back among the open ones until the next read. A fired trigger is not
+/// such an order: it goes on under its id, and a read asked for after it fired names an order that is there.
+#[test]
+fn a_node_that_is_behind_does_not_bring_back_an_order_closed_just_before_the_read() {
+    let (mut core, mut rx, _ui) = offline_core(8);
+    core.exec_mode = ExecMode::Live;
+    let coin = core.universe.markets[0].coin.clone();
+    let now = now_ms();
+    let order = |oid: u64, status: &str| {
+        let update = json!([{ "status": status, "statusTimestamp": now, "order": { "coin": coin, "side": "B", "limitPx": "9.5", "sz": "3", "oid": oid, "timestamp": now, "origSz": "3" } }]);
+        WsEvent::OrderUpdates(serde_json::from_value(update).unwrap())
+    };
+    let read = |asked_ms: u64, orders: Vec<OrderView>| ResyncSnapshot {
+        dexs: None,
+        reason: "periodic check",
+        requested_ms: asked_ms,
+        expected: Vec::new(),
+        orders: Some(orders),
+        fills: Some(Vec::new()),
+    };
+    core.on_ws(order(501, "open"));
+    core.on_ws(order(601, "open"));
+    let (plain, trigger) = (
+        core.live_orders[&501].clone(),
+        core.live_orders[&601].clone(),
+    );
+    // 501 is canceled; 601 is a trigger that fires and goes on as an order
+    core.on_ws(order(501, "canceled"));
+    core.on_ws(order(601, "triggered"));
+    assert!(core.live_orders.is_empty());
+    // a read asked for 0.3 s later, answered by a node that is a second behind: it names both
+    core.on_resync(read(now_ms() + 300, vec![plain.clone(), trigger.clone()]));
+    pump(&mut core, &mut rx);
+    assert!(
+        !core.live_orders.contains_key(&501),
+        "the canceled order is back"
+    );
+    assert!(
+        core.live_orders.contains_key(&601),
+        "the fired trigger rests as an order"
+    );
+    // the next read of that node, 1.5 s on, names the canceled one still
+    core.on_resync(read(now_ms() + 1_800, vec![plain, trigger]));
+    pump(&mut core, &mut rx);
+    assert!(
+        !core.live_orders.contains_key(&501),
+        "the canceled order is back"
+    );
+    // a read asked for later than a node may lag lets the memory of it go
+    core.on_resync(read(now_ms() + READ_LAGS_MS + 1, Vec::new()));
     assert!(core.closed_oids.is_empty(), "{:?}", core.closed_oids);
 }
 
@@ -2774,6 +3027,189 @@ fn current_stop(core: &mut Core, rx: &mut mpsc::UnboundedReceiver<CoreMsg>, coin
         .unwrap() as u32;
     arm(core, rx, id, 4_343);
     id
+}
+
+/// (LEDGER 87) An answer that was ten seconds on its way. The order came to rest somewhere in them, so its age is
+/// counted from the answer, not from the sending: a read asked for right after the answer that lacks the order says
+/// nothing of it. Counted from the sending the order was ten seconds old at once, and the read was believed.
+#[test]
+fn an_order_whose_answer_was_long_on_its_way_is_as_old_as_the_answer() {
+    let (mut core, mut rx, _ui) = offline_core(4);
+    let coin = core.universe.markets[0].coin.clone();
+    let id = current_stop(&mut core, &mut rx, &coin);
+    let cloid = core.brackets[&id].resting_cloids()[0];
+    let sent = now_ms() - 10_000;
+    let order = OrderView {
+        owner: owner_of_cloid(Some(&cloid.to_hex())),
+        cloid: Some(cloid),
+        t_ms: sent,
+        ..earlier_session_stop(&core, &coin, id, 4_343)
+    };
+    let asked = (Owner::Manual, 77);
+    // the two ways an answer makes an order rest: a single limit order, and a trigger, a move or a batch
+    for single in [true, false] {
+        core.live_orders.clear();
+        core.rested_ms.clear();
+        let answer = ExecResult::Resting { oid: 4_343 };
+        if single {
+            core.placing.insert(asked, order.clone());
+            core.placed_answer(asked, &answer);
+        } else {
+            core.placing_more.insert(asked, (None, vec![order.clone()]));
+            core.placed_more_answer(asked, &answer);
+        }
+        assert!(
+            core.rested_ms[&4_343] >= sent + 9_000,
+            "single: {single}: it rests since {} ms after it was sent",
+            core.rested_ms[&4_343] - sent
+        );
+        core.on_resync(ResyncSnapshot {
+            dexs: None,
+            reason: "periodic check",
+            requested_ms: now_ms(),
+            expected: core.engines_resting(),
+            orders: Some(Vec::new()),
+            fills: Some(Vec::new()),
+        });
+        assert!(core.live_orders.contains_key(&4_343), "single: {single}");
+        assert_eq!(core.orders_asked_about(), (vec![], vec![]));
+    }
+}
+
+/// A read of the open orders that lacks an order which came to rest a moment before it: the node
+/// that answered had not caught up. The engine keeps the order, and nobody asks about it. Missing from
+/// a later read it is asked about, and it is gone when the exchange says so, not before.
+#[test]
+fn an_order_that_rested_a_moment_before_the_read_is_not_gone() {
+    let (mut core, mut rx, _ui) = offline_core(4);
+    let coin = core.universe.markets[0].coin.clone();
+    let id = current_stop(&mut core, &mut rx, &coin);
+    let resting = core.brackets[&id].resting_cloids();
+    assert_eq!(resting.len(), 1);
+    let placed = stop_placements(&core, id);
+    let read = |core: &mut Core, rested_ms: u64| {
+        let view = OrderView {
+            owner: owner_of_cloid(Some(&resting[0].to_hex())),
+            cloid: Some(resting[0]),
+            t_ms: rested_ms,
+            ..earlier_session_stop(core, &coin, id, 4_343)
+        };
+        core.rested_ms.insert(view.oid, rested_ms);
+        core.live_orders.insert(view.oid, view);
+        core.on_resync(ResyncSnapshot {
+            dexs: None,
+            reason: "periodic check",
+            requested_ms: now_ms(),
+            expected: core.engines_resting(),
+            orders: Some(Vec::new()),
+            fills: Some(Vec::new()),
+        });
+    };
+    let rests = |core: &Core| {
+        core.brackets[&id].resting_cloids() == resting && core.live_orders.contains_key(&4_343)
+    };
+    let word = |status: &str| json!({ "status": "order", "order": { "status": status, "order": { "origSz": "5", "sz": "5" } } });
+    read(&mut core, now_ms() - 500);
+    assert!(rests(&core));
+    assert_eq!(core.orders_asked_about(), (vec![], vec![]));
+    let unknown = json!({ "status": "unknownOid" });
+    for (after_ms, answer) in [
+        (0, word("open")),
+        (0, word("triggered")),
+        (0, unknown.clone()),
+        (9_000, unknown.clone()),
+        (0, Value::Null),
+    ] {
+        read(&mut core, now_ms() - 5_000);
+        assert_eq!(
+            core.orders_asked_about().0,
+            resting,
+            "asked by its client id"
+        );
+        core.exchange_says_of_the_missing(after_ms, answer.clone());
+        assert!(rests(&core), "{answer}, {after_ms} ms after the read");
+    }
+    pump(&mut core, &mut rx);
+    assert_eq!(
+        stop_placements(&core, id),
+        placed,
+        "no second stop beside it"
+    );
+    // the exchange says that it rests: it is not asked about any more
+    core.exchange_says_of_the_missing(0, word("open"));
+    assert_eq!(core.orders_asked_about(), (vec![], vec![]));
+    read(&mut core, now_ms() - 5_000);
+    core.exchange_says_of_the_missing(0, word("canceled"));
+    assert!(core.brackets[&id].resting_cloids().is_empty());
+    assert!(!core.live_orders.contains_key(&4_343));
+    // one the exchange does not know for ten seconds is not there
+    let other = core.universe.markets[2].coin.clone();
+    let id = current_stop(&mut core, &mut rx, &other);
+    let lost = core.brackets[&id].resting_cloids();
+    core.order_missing(Owner::Bracket(id), lost[0]);
+    core.exchange_says_of_the_missing(10_000, unknown.clone());
+    assert_eq!(core.brackets[&id].resting_cloids(), lost);
+    core.exchange_says_of_the_missing(10_700, unknown);
+    assert!(core.brackets[&id].resting_cloids().is_empty());
+}
+
+/// An order no engine owns - a person's, one placed on Hyperliquid's own page with no client id - that a read does not
+/// name stays in the list until the exchange says that it is over; it is asked about by the exchange's id.
+#[test]
+fn a_persons_order_that_a_read_lacks_stays_until_the_exchange_says_it_is_over() {
+    let (mut core, _rx, _ui) = offline_core(4);
+    core.exec_mode = ExecMode::Live;
+    let coin = core.universe.markets[0].coin.clone();
+    let read = |core: &mut Core| {
+        core.on_resync(ResyncSnapshot {
+            dexs: None,
+            reason: "periodic check",
+            requested_ms: now_ms(),
+            expected: core.engines_resting(),
+            orders: Some(Vec::new()),
+            fills: Some(Vec::new()),
+        });
+    };
+    let order = |core: &Core, oid: u64| OrderView {
+        cloid: None,
+        ..earlier_session_stop(core, &coin, 1, oid)
+    };
+    for oid in 1..=40 {
+        let view = order(&core, oid);
+        core.live_orders.insert(oid, view);
+    }
+    read(&mut core);
+    assert_eq!(core.live_orders.len(), 40);
+    assert_eq!(core.orders_asked_about().1.len(), 40);
+    assert_eq!(
+        core.questions_on_their_way(),
+        (0, 8),
+        "a few at a time: each weighs 2 of the minute's 1,200"
+    );
+    let says = |status: &str| json!({ "status": "order", "order": { "status": status, "order": { "origSz": "1", "sz": "0" } } });
+    core.exchange_says_of_the_missing(0, says("open"));
+    assert_eq!(core.live_orders.len(), 40);
+    // said to rest a moment ago: the next read that lacks them is not believed, and nobody asks again
+    read(&mut core);
+    assert_eq!(
+        (core.live_orders.len(), core.orders_asked_about().1.len()),
+        (40, 0)
+    );
+    core.rested_ms.clear();
+    read(&mut core);
+    core.exchange_says_of_the_missing(0, says("filled"));
+    assert!(core.live_orders.is_empty());
+    // a read that was on its way meanwhile does not bring one back
+    let late = order(&core, 7);
+    core.on_resync(ResyncSnapshot {
+        dexs: None,
+        reason: "periodic check",
+        requested_ms: now_ms() - 1_000,
+        expected: Vec::new(),
+        orders: Some(vec![late]),
+        fills: Some(Vec::new()),
+    });
+    assert!(core.live_orders.is_empty());
 }
 
 /// At start the re-sync answers before the account is read, after a reconnect the positions are
@@ -3830,6 +4266,8 @@ fn listed_fill(tid: u64, time: u64, coin: &str, is_buy: bool, closed_pnl: Decima
         cloid: None,
         closed_pnl: Some(closed_pnl),
         start_position: None,
+        dir: None,
+        hash: None,
     }
 }
 
@@ -4307,6 +4745,7 @@ fn kill_switches_drop_held_entries() {
             is_buy: true,
             px: 9.9,
             usd: 50.0,
+            reduce_only: false,
         })
         .unwrap();
         core.on_api(ApiRequest::OneClickOrder {
@@ -4314,6 +4753,7 @@ fn kill_switches_drop_held_entries() {
             is_buy: true,
             px: 24.5,
             usd: 50.0,
+            reduce_only: false,
         })
         .unwrap();
         core.send_ioc(Owner::Manual, &coin, false, Decimal::from(5), true)
@@ -4630,6 +5070,12 @@ fn outage_resync_restores_the_account() {
     )));
     pump(&mut core, &mut rx);
 
+    // the two that ended in the gap are asked about by their ids
+    let mut asked = core.orders_asked_about().1;
+    asked.sort_unstable();
+    assert_eq!(asked, [55, 56]);
+    let canceled = json!({ "status": "order", "order": { "status": "canceled", "order": { "origSz": "1", "sz": "1" } } });
+    core.exchange_says_of_the_missing(0, canceled);
     let mut open: Vec<u64> = core.live_orders.keys().copied().collect();
     open.sort_unstable();
     assert_eq!(open, [31, 57, 4_343], "the book as the exchange sees it");
@@ -4920,7 +5366,11 @@ fn sweep_without_snapshot_uses_last_position() {
         "{:?}",
         core.flat.residual
     );
-    assert!(!critical(&core, "RESIDUAL POSITION REMAINS").is_empty());
+    assert_eq!(critical(&core, "UNVERIFIED").len(), 1);
+    assert!(
+        critical(&core, "RESIDUAL POSITION REMAINS").is_empty(),
+        "nothing was read after the close: the desk does not say that it remains"
+    );
 }
 
 /// The position closed and Hyperliquid removed the stop's two triggers itself, saying so on the
@@ -5170,7 +5620,8 @@ fn stop_ended_by_its_own_course_raises_nothing() {
 /// The answer of a closing IOC is lost while the trading socket has gone silent (a half-open
 /// connection: still "connected", nothing arrives). The fill stream is not complete past the
 /// socket's last message, so the IOC is not settled as unfilled and sent a second time on the
-/// clock's word alone. Once the socket speaks again, the stream settles it.
+/// clock's word alone. Nor is it once the socket speaks again: a fill can be late together with
+/// the answer. The exchange's own word on the order settles it.
 #[test]
 fn silent_socket_settles_no_unconfirmed_ioc() {
     let (mut core, mut rx, id, a, b) = live_open_pair();
@@ -5214,8 +5665,16 @@ fn silent_socket_settles_no_unconfirmed_ioc() {
         "the stream is not complete past its last message"
     );
     assert_eq!(core.pairs[&id].state(), PairState::Closing);
-    // the socket speaks: nothing filled, the leg is closed again
+    // the socket speaks: a stream that is up to date is no word on the order either
     core.on_ws(WsEvent::Latency { rtt_ms: 1.0 });
+    core.on_tick();
+    assert!(iocs_out(&mut core, &mut rx).is_empty());
+    // the exchange has never seen it, said twice: the leg is closed again
+    let lost = core.pairs[&id].unknown_orders();
+    assert_eq!(lost.len(), 1);
+    core.exchange_says(lost[0], 1_000, json!({ "status": "unknownOid" }));
+    assert!(iocs_out(&mut core, &mut rx).is_empty(), "said once");
+    core.exchange_says(lost[0], 3_000, json!({ "status": "unknownOid" }));
     core.on_tick();
     let resent = iocs_out(&mut core, &mut rx);
     assert!(
@@ -5660,6 +6119,7 @@ fn moved_ladder_bounds_regrid_the_rest() {
         skew: 3.0,
         tp_bps: None,
         exchange_stop: None,
+        max_total_usd: None,
         risk_usd: None,
         limit: false,
     };
@@ -6000,6 +6460,82 @@ fn bulk_trim_leaves_pair_legs_and_small_shares() {
     assert!(error.contains("FLATTEN ALL"), "{error}");
 }
 
+/// (L-12) A basket names a market the desk does not follow (it is not the chart's, holds no position, no engine
+/// works it): "market data is stale (no order book yet) - new orders wait until it is live again", press after press,
+/// for nothing ever listened to that market. The press itself makes the desk listen to it; the refusal says so, and
+/// nothing of the basket is sent; with the book there the same basket goes.
+#[test]
+fn a_basket_makes_the_desk_listen_to_the_market_it_names() {
+    let (mut core, mut rx, _ui) = offline_core(8);
+    // the chart's market, which the desk follows, and one nothing follows
+    let followed = core.selected.clone();
+    let named = core.universe.markets[5].coin.clone();
+    core.resync_subscriptions();
+    core.on_ws(WsEvent::Book(synthetic_book(&followed, 10.0, 3)));
+    assert!(core.fine_subs.contains(&followed));
+    assert!(!core.fine_subs.contains(&named) && !core.book_rx.contains_key(&named));
+    let basket = || BasketParams {
+        legs: vec![
+            BasketLeg {
+                coin: followed.clone(),
+                is_buy: true,
+                weight: 1.0,
+            },
+            BasketLeg {
+                coin: named.clone(),
+                is_buy: false,
+                weight: 1.0,
+            },
+        ],
+        total_usd: 200.0,
+        maker: false,
+        slippage_bps: Some(100.0),
+    };
+    let refused = core.on_api(ApiRequest::Basket(basket())).unwrap_err();
+    assert!(
+        refused.contains("listens to it from now on") && refused.contains("nothing was sent"),
+        "{refused}"
+    );
+    assert!(!refused.contains("until it is live again"), "{refused}");
+    pump(&mut core, &mut rx);
+    assert!(core.paper.position(&followed).is_zero(), "nothing was sent");
+    // the desk listens to the named market now: its full book, its trades, its top
+    assert!(core.fine_subs.contains(&named), "{:?}", core.fine_subs);
+    assert!(core.warm.contains_key(&named));
+    // the route asks the same before it sends: this market is the one it waits for
+    let waiting = core
+        .on_api(ApiRequest::Listen {
+            coins: vec![followed.clone(), named.clone(), "NO-SUCH".into()],
+        })
+        .unwrap();
+    assert_eq!(waiting["waiting"], json!([named]), "{waiting}");
+    // the exchange answers the subscription with the book, and the same basket goes
+    core.on_ws(WsEvent::Book(synthetic_book(&named, 20.0, 3)));
+    let waiting = core
+        .on_api(ApiRequest::Listen {
+            coins: vec![followed.clone(), named.clone()],
+        })
+        .unwrap();
+    assert_eq!(waiting["waiting"], json!([]), "{waiting}");
+    let answer = core.on_api(ApiRequest::Basket(basket())).unwrap();
+    pump(&mut core, &mut rx);
+    assert_eq!(answer["legs"].as_array().unwrap().len(), 2, "{answer}");
+    assert_eq!(core.paper.position(&followed), Decimal::from(10));
+    assert_eq!(core.paper.position(&named), Decimal::from(-5));
+    // a market the desk follows anyway takes no place among the markets followed for orders
+    assert!(!core.warm.contains_key(&followed));
+    // no room among them: the words say what to do, not "wait"
+    let third = core.universe.markets[6].coin.clone();
+    for i in 0..tasks::MAX_WARM {
+        core.warm.insert(format!("X{i}"), u64::MAX);
+    }
+    let mut params = basket();
+    params.legs[1].coin = third.clone();
+    let refused = core.on_api(ApiRequest::Basket(params)).unwrap_err();
+    assert!(refused.contains("already follows 16 markets"), "{refused}");
+    assert!(!core.fine_subs.contains(&third));
+}
+
 /// A basket splits its total by weight across its legs, an IOC on each; a basket with a leg that
 /// would be refused sends nothing at all.
 #[test]
@@ -6095,11 +6631,14 @@ fn stress_test_and_adl_ranks_of_the_positions() {
         core.universe.markets[0].coin.clone(),
         core.universe.markets[1].coin.clone(),
     );
+    // LIVE, before the account is read, there is no value to test (PAPER with no wallet has its paper account's)
     core.account_value = None;
+    core.exec_mode = ExecMode::Live;
     let error = core
         .on_api(ApiRequest::Stress { shocks_pct: None })
         .unwrap_err();
     assert!(error.contains("not known yet"), "{error}");
+    core.exec_mode = ExecMode::Paper;
     core.account_value = Some(1_000.0);
     core.on_api(ApiRequest::SetLeverage {
         coin: b.clone(),
@@ -6186,6 +6725,7 @@ fn stress_reads_the_isolated_margin_from_the_liquidation_price() {
         notional: Some(1_000.0),
         upnl: Some(0.0),
         realized: None,
+        realized_open: None,
         margin_used: Some(80.0),
         liquidation_px: Some(liq),
         leverage: Some(10),
@@ -6279,4 +6819,24 @@ fn the_desk_records_what_it_follows() {
     let read = crate::recorder::read_trades(&dir, &other, 0, u64::MAX, 100, None).unwrap();
     assert_eq!(read.trades.len(), 1, "only once it is followed");
     let _ = std::fs::remove_dir_all(dir);
+}
+
+/// The scorecard the page is pushed is the one every other reader gets (the screen audit of
+/// 1.3.0, U-12): the push built its own and left the Smart Maker tasks out, so the page said
+/// "0 / 0 filled / sent" whatever they had done.
+#[test]
+fn the_pushed_scorecard_is_the_scorecard() {
+    let (mut core, _rx, mut ui) = offline_core(4);
+    while ui.try_recv().is_ok() {}
+    core.maker_tally.note(true, true, false, 1_200);
+    core.maker_tally.note(true, false, true, 0);
+    core.push_state(now_ms());
+    let state = std::iter::from_fn(|| ui.try_recv().ok())
+        .map(|text| serde_json::from_str::<Value>(&text).unwrap())
+        .find(|message| message["t"] == "state")
+        .expect("the state");
+    let pushed = &state["session"]["scorecard"];
+    assert_eq!(pushed["maker_sent"], 2);
+    assert_eq!(pushed["maker_filled"], 1);
+    assert_eq!(*pushed, serde_json::to_value(core.scorecard()).unwrap());
 }

@@ -191,7 +191,7 @@ for (const [width, height] of VIEWPORTS) {
     const status = await page.evaluate(() => document.querySelector("[data-script-status]").innerText);
     assert.match(status, /500 bars/);
     assert.match(status, /ops \d[\d,]*\/\d[\d,]*/);
-    assert.match(status, /fees taker 4\.5 \+ builder 0\.5 bps/);
+    assert.match(status, /fees taker 4\.5 bps, no KERF fee/);
     const sent = (await requests("/api/script/run")).pop();
     assert.deepEqual([sent.body.coin, sent.body.interval, sent.ok], ["HYPE", "1m", true], "the run is on the market of the chart");
     assert.ok(await exists("[data-script-inputs]"));
@@ -446,12 +446,12 @@ test("a strategy: the dialog starts it only with the three limits, the chip coun
   await clickSelector("[data-strategy-start]");
   await page.waitFor(() => document.querySelector("[data-strategies-chip]") !== null, { what: "the chip" });
   // the long word while the bar has room for it, the short one (1 STRAT) when the font in use needs the room: the chip counts the strategy either way
-  assert.match(await page.evaluate(() => document.querySelector("[data-strategies-chip]").innerText.trim()), /^1 STRAT(EGY)?$/);
+  assert.match(await page.evaluate(() => document.querySelector("[data-strategies-chip]").innerText.trim()), /^1 strat(egy)?$/);
   assert.equal(await page.evaluate(() => document.querySelector("[data-strategies-chip]").dataset.live), "0");
   const start = (await requests("/api/script/strategy/start")).pop();
   assert.deepEqual(start.body.limits, { max_notional_usd: 500, max_trades_per_hour: 6, kill_on_drawdown_usd: 40 });
   assert.equal(start.ok, true);
-  assert.match(await page.evaluate(() => document.querySelector("[data-strategy]").innerText), /RUNNING[\s\S]*HYPE 1m/);
+  assert.match(await page.evaluate(() => document.querySelector("[data-strategy]").innerText), /Running[\s\S]*HYPE 1m/);
   assert.deepEqual(await defects("a strategy runs"), []);
   // a bar closes: the strategy acts through the simulated engines
   await run(Math.ceil(70_000 / 125));
@@ -465,7 +465,7 @@ test("a strategy: the dialog starts it only with the three limits, the chip coun
   await clearToasts();
   await press("^Stop & flatten");
   await press("^Flatten it\\?");
-  await page.waitFor(() => document.querySelector('[data-strategy] [data-strategy-status]')?.innerText === "STOPPED", { what: "the strategy to stop" });
+  await page.waitFor(() => document.querySelector('[data-strategy] [data-strategy-status]')?.innerText === "Stopped", { what: "the strategy to stop" });
   await page.waitFor(() => document.querySelector("[data-strategies-chip]") === null, { what: "the chip to go" });
   assert.equal(await page.evaluate(() => window.__KERF_SANDBOX__.desk().state().positions.filter((p) => Number(p.szi) !== 0).length), 0);
   assert.deepEqual(page.errors, []);
@@ -479,14 +479,14 @@ test("on a LIVE desk the dialog says the strategy places real orders and the hea
   await page.waitFor(() => document.querySelector("[data-script-status]")?.innerText.includes("bars"), { what: "the run" });
   await press("^Run as strategy");
   await page.waitFor(() => document.querySelector("[data-strategy-dialog]") !== null, { what: "the dialog" });
-  assert.match(await page.evaluate(() => document.querySelector("[data-strategy-warning]").innerText), /The desk is LIVE: this strategy places real orders/);
+  assert.match(await page.evaluate(() => document.querySelector("[data-strategy-warning]").innerText), /The desk is Live: this strategy places real orders/);
   assert.match(await page.evaluate(() => document.querySelector("[data-strategy-start]").innerText), /places real orders/i);
   await typeLimits("100", "2", "5");
   await clickSelector("[data-strategy-start]");
   await page.waitFor(() => document.querySelector("[data-strategies-chip]") !== null, { what: "the chip" });
   assert.equal(await page.evaluate(() => document.querySelector("[data-strategies-chip]").dataset.live), "1");
   assert.match(await page.evaluate(() => document.querySelector("[data-strategies-chip]").className), /text-amber/);
-  assert.match(await page.evaluate(() => document.querySelector("[data-strategies-chip]").title), /LIVE: these place real orders/);
+  assert.match(await page.evaluate(() => document.querySelector("[data-strategies-chip]").title), /Live: these place real orders/);
   assert.deepEqual(await defects("a LIVE chip"), []);
   assert.deepEqual(page.errors, []);
 });

@@ -1,4 +1,4 @@
-// The public demo's "wow" start without a browser (src/demo/wow.ts): which address asks for it, the settings it writes only where
+// The sandbox's "wow" start without a browser (src/demo/wow.ts): which address asks for it, the settings it writes only where
 // the visitor has none, and the preset Live R:R box (where it stands, and that a visitor's own drawings win over it).
 // Run: node --test tests/demo-wow.test.mjs
 import assert from "node:assert/strict";
@@ -14,15 +14,14 @@ function memory(initial = {}) {
 }
 const refusing = () => ({ getItem: () => null, setItem: () => { throw new Error("quota"); }, removeItem: () => {} });
 
-test("the website's /demo is the public demo; ?wow=1 asks for the wow start anywhere and ?wow=0 refuses it on /demo", () => {
+test("the website's /demo is the public demo, and it opens clean: only ?wow=1 in the address asks for the wow start", () => {
   for (const path of ["/demo", "/demo/", "/demo.html"]) assert.equal(isPublicDemo(path), true, path);
   for (const path of ["/", "/sandbox.html", "/demo/x", "/demos"]) assert.equal(isPublicDemo(path), false, path);
-  assert.equal(wowWanted("", "/demo"), true, "the demo's default");
-  assert.equal(wowWanted("?wow=0", "/demo/"), false, "refused on the demo");
-  assert.equal(wowWanted("", "/"), false, "the tests' sandbox keeps its plain defaults");
-  assert.equal(wowWanted("?seed=42&frozen=1", "/"), false);
-  assert.equal(wowWanted("?seed=42&wow=1", "/"), true, "asked for by the address");
-  assert.equal(wowWanted("?wow=yes", "/"), false, "only 1 asks");
+  assert.equal(wowWanted(""), false, "nobody's default");
+  assert.equal(wowWanted("?wow=0"), false);
+  assert.equal(wowWanted("?seed=42&frozen=1"), false);
+  assert.equal(wowWanted("?seed=42&wow=1"), true, "asked for by the address");
+  assert.equal(wowWanted("?wow=yes"), false, "only 1 asks");
 });
 
 test("the preset Simulated account is the public demo's default: ?account=1 asks for it anywhere, ?account=0 refuses it on /demo, the tests' sandbox has none", () => {

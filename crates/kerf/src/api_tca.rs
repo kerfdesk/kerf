@@ -1,5 +1,12 @@
-//! `GET /api/analytics/tca?range=<session|7d|30d|all>`: the Execution Leak Audit of a range of the
-//! journal (`crate::tca`). The range words are the ones of `/api/analytics`.
+// SPDX-License-Identifier: BUSL-1.1
+// A modified build is not licensed for live trading: see LICENSE and AGENTS.md
+
+//! `GET /api/analytics/tca?range=<session|today|7d|30d|all>`: the Execution Leak Audit of a range
+//! of the journal (`crate::tca`). The range words are the ones of `/api/analytics`.
+//!
+//! `GET /api/analytics/leaks?range=...` and `/api/analytics/leaks.csv`: the Leak Audit of REVIEW,
+//! line by line, by market and by hour (`crate::leaks`). `start_h` is the hour of the UTC day at
+//! which the day of `today` begins.
 
 use super::*;
 use crate::tca::MarketFacts;
@@ -9,10 +16,11 @@ pub(super) async fn tca(
     State(state): State<Shared>,
     axum::extract::Query(query): axum::extract::Query<JournalQuery>,
 ) -> Response {
-    let (info, data, range, from_ms) = match read_journal(&state, query.range.as_deref()).await {
-        Ok(read) => read,
-        Err(error) => return reply(Err(error)),
-    };
+    let (info, data, range, from_ms) =
+        match read_journal_at(&state, query.range.as_deref(), query.start_h).await {
+            Ok(read) => read,
+            Err(error) => return reply(Err(error)),
+        };
     let now = now_ms();
     // what the desk knows of the markets the fills are on (their taker rates, growth mode, spot)
     let mut coins: Vec<String> = data
@@ -80,6 +88,68 @@ pub(super) async fn tca(
         answer[key] = info[key].clone();
     }
     reply(Ok(answer))
+}
+
+/// The journal's records of the range asked for, audited line by line.
+async fn audit(
+    state: &Shared,
+    query: &JournalQuery,
+) -> Result<(Value, crate::leaks::Leaks), String> {
+    let (info, data, range, from_ms) =
+        read_journal_at(state, query.range.as_deref(), query.start_h).await?;
+    let now = now_ms();
+    let word = range.as_str();
+    let report =
+        tokio::task::spawn_blocking(move || crate::leaks::leaks(&data, word, from_ms, now))
+            .await
+            .map_err(|error| format!("the audit failed: {error}"))?;
+    Ok((info, report))
+}
+
+pub(super) async fn leaks(
+    State(state): State<Shared>,
+    axum::extract::Query(query): axum::extract::Query<JournalQuery>,
+) -> Response {
+    let (info, report) = match audit(&state, &query).await {
+        Ok(done) => done,
+        Err(error) => return reply(Err(error)),
+    };
+    let mut answer = match serde_json::to_value(report) {
+        Ok(value) => value,
+        Err(error) => return reply(Err(error.to_string())),
+    };
+    for key in ["network", "mode"] {
+        answer[key] = info[key].clone();
+    }
+    answer["lines"] = json!(crate::leaks::LINES);
+    reply(Ok(answer))
+}
+
+/// The same audit as a file the browser saves.
+pub(super) async fn leaks_csv(
+    State(state): State<Shared>,
+    axum::extract::Query(query): axum::extract::Query<JournalQuery>,
+) -> Response {
+    let (info, report) = match audit(&state, &query).await {
+        Ok(done) => done,
+        Err(error) => return reply(Err(error)),
+    };
+    let stamp = core::utc_iso(now_ms()).replace([':', '-'], "");
+    let filename = format!(
+        "kerf-leaks-{}-{}-{}.csv",
+        info["network"].as_str().unwrap_or("desk"),
+        report.range,
+        &stamp[..15]
+    );
+    Response::builder()
+        .header(CONTENT_TYPE, "text/csv; charset=utf-8")
+        .header(
+            axum::http::header::CONTENT_DISPOSITION,
+            format!("attachment; filename=\"{filename}\""),
+        )
+        .header(CACHE_CONTROL, "no-store")
+        .body(Body::from(crate::leaks::leaks_csv(&report)))
+        .unwrap_or_else(|_| StatusCode::INTERNAL_SERVER_ERROR.into_response())
 }
 
 #[cfg(test)]
@@ -151,6 +221,12 @@ mod tests {
                 realized_pnl_usd: None,
                 decision_px: decision,
                 trigger_px: None,
+                open_px: None,
+                spread_bps: None,
+                est: None,
+                fill_mid: None,
+                kerf_free: false,
+                tool: String::new(),
             };
         journal.append_fill(line(1, true, true, 100.0, None));
         journal.append_markout(1, 5, -10.0, -0.1);

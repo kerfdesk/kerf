@@ -1,3 +1,6 @@
+// SPDX-License-Identifier: BUSL-1.1
+// A modified build is not licensed for live trading: see LICENSE and AGENTS.md
+
 // Which tab of Setup shows, whether it shows Basic or Advanced, and the control the page is asked to scroll to. The tab and the
 // level are kept in the settings section `setup` ({"v":1,"tab":...,"level":...}), so Setup opens where it was left. The palette
 // opens Setup on a tab or on one control (`openSetupOn`); the three sections Setup had before (setup, extensions, mcp) are still
@@ -70,7 +73,7 @@ export function markWelcomed(): void {
 
 /**
  * A click on the top bar's LIVE (or the palette's Unlock Live Mode) that is not the plain switch and not the wizard's own: Setup opens on the Account & Mode tab where a step
- * needs something. The mainnet lock being the one thing left is not Setup's: that last check is the last step of the Connect Wallet wizard (`openConnectWizard("live")`). Called before Setup opens.
+ * needs something. The mainnet lock being the one thing left is not Setup's: that last check is the last step of the Connect wallet wizard (`openConnectWizard("live")`). Called before Setup opens.
  */
 export function openLiveWay(way: LiveSwitchWay): void {
   if (way === "setup") openSetupOn("account");
@@ -79,7 +82,7 @@ export function openLiveWay(way: LiveSwitchWay): void {
 /** The word after SETUP in the title: SANDBOX on the simulated core (the flag the top bar's SANDBOX · SIMULATED FEED reads), else the network of the core. */
 export function setupTitleWord(hello: { sandbox?: boolean; network: string } | null | undefined): string {
   if (!hello) return "";
-  return hello.sandbox === true ? "SANDBOX" : hello.network.toUpperCase();
+  return hello.sandbox === true ? "Sandbox" : hello.network;
 }
 
 /** The tab Setup shows now, as the saved choice has it. */

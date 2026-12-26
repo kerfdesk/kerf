@@ -1,3 +1,6 @@
+// SPDX-License-Identifier: BUSL-1.1
+// A modified build is not licensed for live trading: see LICENSE and AGENTS.md
+
 //! Funding on a LIVE desk against the mock exchange over real HTTP and WebSocket: a carry held
 //! across several funding hours next to a position of another client on the same perp, a
 //! reconnect in the middle, an hour settled during the unwind, a restart on the same journal,

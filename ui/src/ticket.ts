@@ -1,12 +1,18 @@
+// SPDX-License-Identifier: BUSL-1.1
+// A modified build is not licensed for live trading: see LICENSE and AGENTS.md
+
 // The order ticket's summary, the block right above its action button: the size in coins and in
 // dollars, the margin the order takes at the market's leverage, what is at risk if the stop fills,
 // and the fee edge of a maker fill over a taker fill at the rates this account pays. And the words
 // on the action button itself. One fee model for the ticket, the READY TO EXECUTE card and the
-// tests: maker plus this terminal's builder fee against the plain taker fee, as the core's book
-// impact and a task's savings count it. No DOM and no React in here, so it is tested on its own
-// (tests/ticket.test.mjs).
+// tests, and it is the page's cost module (src/cost.ts, the port of the core's): an algorithm's
+// post-only order pays the maker rate and KERF's builder fee, a manual order (a limit or a market
+// order of the person's own) pays the exchange alone, and each is set against the plain taker
+// fee. No DOM and no React in here, so it is tested on its own (tests/ticket.test.mjs).
 
 // with its extension, so node --test loads these modules as they are
+import { stopWord } from "./stopWord.ts";
+import { MANUAL_NO_FEE, carriesKerfFee, exchangeBps, feeBps, kerfBps, type Method } from "./cost.ts";
 import { fmtFixed, fmtSizeUsd, fmtUsd, rounded } from "./format.ts";
 import type { Hello, Market } from "./types";
 
@@ -55,11 +61,14 @@ export function ticketRates(
   return { makerBps, takerBps, builderBps: spotBuy || !finite(charged) ? 0 : charged, spot, spotBuy, source };
 }
 
-/** A maker fill against a taker fill of the same size. */
+/** A fill of the ticket's order against a taker fill of the same size. */
 export interface FeeEdge {
+  /** how the order fills: an algorithm's post-only order (the only one KERF's fee is charged on), the person's Smart Maker, a manual limit, a manual market order */
+  method: Method;
   makerBps: number;
+  /** KERF's fee on a fill of this order: the market's builder rate on an algorithm's post-only order, nothing on a manual one */
   builderBps: number;
-  /** maker + builder: what a fill of this ticket pays */
+  /** what a fill of this ticket pays: maker + builder for an algorithm, the maker rate for a manual limit, the taker rate for a market order */
   allInBps: number;
   takerBps: number;
   /** taker minus maker and builder, as shown (two decimals): above zero the maker fill is cheaper */
@@ -70,14 +79,20 @@ export interface FeeEdge {
   spotBuy: boolean;
 }
 
-/** The fee edge of an order of `usd` at these rates. Rounded first: an edge of -0.001 bps is no edge, not "-0.00". */
-export function feeEdge(rates: Pick<TicketRates, "makerBps" | "takerBps" | "builderBps"> & { spotBuy?: boolean }, usd: number): FeeEdge {
-  const allInBps = rates.makerBps + rates.builderBps;
+/**
+ * The fee edge of an order of `usd` at these rates, by the builder rule of the cost module: `method` is how the order
+ * fills (the Smart Maker is `maker`, the TWAP, the ladder and the iceberg are `algo`; only `algo` orders carry KERF's fee).
+ * Rounded first: an edge of -0.001 bps is no edge, not "-0.00".
+ */
+export function feeEdge(rates: Pick<TicketRates, "makerBps" | "takerBps" | "builderBps"> & { spotBuy?: boolean }, usd: number, method: Method = "algo"): FeeEdge {
+  const builderBps = kerfBps(method, rates);
+  const allInBps = feeBps(method, rates);
   const edgeBps = rounded(rates.takerBps - allInBps, 2);
   const sized = Number.isFinite(usd) && usd > 0;
   return {
+    method,
     makerBps: rates.makerBps,
-    builderBps: rates.builderBps,
+    builderBps,
     allInBps,
     takerBps: rates.takerBps,
     edgeBps,
@@ -111,7 +126,18 @@ export interface FeeLine {
 }
 
 export function feeLine(edge: FeeEdge): FeeLine {
-  const cost = edge.spotBuy
+  // a manual order: the exchange's fee alone, and the line says so in place of a saving
+  if (edge.method === "taker") {
+    const rates = `${fmtFixed(edge.takerBps, 2)} bps`;
+    return { cost: `Taker ${rates}`, versus: "", result: MANUAL_NO_FEE, short: MANUAL_NO_FEE, compact: `${MANUAL_NO_FEE} · taker ${rates}`, rates, tone: "flat" };
+  }
+  if (edge.method === "limit") {
+    const rates = `${fmtFixed(edge.allInBps, 2)} vs ${fmtFixed(edge.takerBps, 2)} bps`;
+    return { cost: `Maker ${fmtFixed(edge.makerBps, 2)} bps`, versus: `vs Taker ${fmtFixed(edge.takerBps, 2)} bps`, result: MANUAL_NO_FEE, short: MANUAL_NO_FEE, compact: `${MANUAL_NO_FEE} · ${rates}`, rates, tone: "flat" };
+  }
+  const cost = edge.method === "maker"
+    ? `Maker ${fmtFixed(edge.makerBps, 2)} bps, no KERF fee`
+    : edge.spotBuy
     ? `Maker ${fmtFixed(edge.makerBps, 2)} bps, no builder fee`
     : `Maker ${fmtFixed(edge.makerBps, 2)} + builder ${fmtFixed(edge.builderBps, 2)} = ${fmtFixed(edge.allInBps, 2)} bps`;
   const versus = `vs Taker ${fmtFixed(edge.takerBps, 2)} bps`;
@@ -129,7 +155,51 @@ export function feeLine(edge: FeeEdge): FeeLine {
 /** The whole line as one sentence: "Maker 1.50 + builder 0.50 = 2.00 bps vs Taker 4.50 bps → save $0.25 (2.5 bps)". */
 export function feeLineText(edge: FeeEdge): string {
   const line = feeLine(edge);
-  return `${line.cost} ${line.versus} → ${line.result}`;
+  return `${[line.cost, line.versus].filter(Boolean).join(" ")} → ${line.result}`;
+}
+
+/** The two fees of the ticket's order, each on a line of its own under the button (v1.3.1): whose it is, and how much. */
+export interface OrderFees {
+  exchange: string;
+  exchangeTitle: string;
+  kerf: string;
+  kerfTitle: string;
+  /** KERF takes nothing on this order: the line is green */
+  free: boolean;
+}
+
+/** Dollars of a fee that is not nothing: a fraction of a tenth of a cent never reads as zero. `most`: rounded up, for words like "up to". */
+function feeWords(usd: number, most: boolean): string {
+  if (usd < 0.001) return most ? "$0.001" : "under $0.001";
+  // "$0.05", not "$0.050": the same figure as in How KERF earns
+  return fmtFeeUsd(most ? Math.ceil(usd * 1000 - 1e-6) / 1000 : usd).replace(/(\.\d\d)0$/, "$1");
+}
+
+/**
+ * What Hyperliquid and what KERF take on an order of `usd` that fills as `method`, by the rule of the cost module at the account's own rates. Without a
+ * size the lines say the rates. KERF's fee is charged on the post-only fills alone, so what an algorithm may pay is "up to" the whole size.
+ */
+export function orderFees(rates: Pick<TicketRates, "makerBps" | "takerBps" | "builderBps"> | null, usd: number | null, method: Method): OrderFees {
+  const kerfRate = rates ? kerfBps(method, rates) : carriesKerfFee(method) ? null : 0;
+  const rate = rates ? exchangeBps(method, rates) : null;
+  const sized = usd !== null && Number.isFinite(usd) && usd > 0 ? usd : null;
+  const bps = (value: number) => `${fmtFixed(value, 2).replace(/\.?0+$/, "")} bps`;
+  const of = (value: number) => ((sized ?? 0) * value) / 10_000;
+  const free = kerfRate === 0;
+  return {
+    exchange: rate === null ? "reading the rates" : rate === 0 ? "$0" : sized === null ? (rate < 0 ? `pays you ${bps(-rate)}` : bps(rate)) : rate < 0 ? `pays you ${feeWords(of(-rate), false)}` : feeWords(of(rate), false),
+    exchangeTitle:
+      rate === null
+        ? "Hyperliquid's own fee. The account's rates are not read yet."
+        : `Hyperliquid's own fee at your account's rate: ${bps(rate)} for ${method === "taker" ? "an order that takes from the book" : "an order that rests in the book"}.${method === "algo" ? " What is left at the end and is taken from the book pays the taker rate." : ""}`,
+    kerf: free ? "$0" : kerfRate === null ? "reading the rates" : sized === null ? `up to ${bps(kerfRate)}` : `up to ${feeWords(of(kerfRate), true)}`,
+    kerfTitle: free
+      ? carriesKerfFee(method)
+        ? "KERF takes nothing on this order: your tier, your referral code or this market has a KERF rate of 0."
+        : "KERF takes nothing on an order you place yourself."
+      : `KERF's fee${kerfRate === null ? "" : `, ${bps(kerfRate)}`}, on the post-only fills of a Passive TWAP alone: what is taken from the book, or is not filled, pays KERF nothing.`,
+    free,
+  };
 }
 
 // the margin
@@ -170,7 +240,7 @@ export function ticketMargin(input: {
       usd: input.plan.required_margin_usd,
       text: `${fmtUsd(input.plan.required_margin_usd)} at ${input.plan.leverage}x${mode}${short ? " · not free" : ""}`,
       tone: short ? "warn" : "plain",
-      title: short ? "The account does not have this much margin free: the exchange would refuse the order" : "The margin this order takes, as the core's plan counts it at the plan's leverage",
+      title: short ? "The account does not have this much margin free: the exchange would refuse the order" : "The margin this order takes, as KERF's plan counts it at the plan's leverage",
     };
   }
   const leverage = finite(input.leverage) && input.leverage > 0 ? input.leverage : null;
@@ -208,6 +278,17 @@ export interface TicketRisk {
 export const NO_STOP_RISK = "No stop-loss: the whole position is at risk.";
 /** ... and in a short panel, where the line is one row of 216 px */
 export const NO_STOP_RISK_SHORT = "No stop-loss: whole size at risk.";
+
+/** Where the stop would rest and what it would cost, for the line beside its field: `SL ≈ 44,590 · −$20.00`. Null while there is no stop,
+ *  no price, or the stop is on the wrong side of it (the core refuses that one). */
+export function stopAhead(input: { isBuy: boolean; stop: TicketStop; entryPx: number | null; usd: number; formatPx: (px: number) => string }): { px: number; lossUsd: number | null; text: string } | null {
+  const { stop, entryPx, isBuy } = input;
+  if (!finite(entryPx) || entryPx <= 0 || (stop.kind !== "pct" && stop.kind !== "px")) return null;
+  const px = stop.kind === "px" ? stop.px : entryPx * (1 - ((isBuy ? 1 : -1) * stop.pct) / 100);
+  if (!Number.isFinite(px) || px <= 0 || (isBuy ? px >= entryPx : px <= entryPx)) return null;
+  const lossUsd = finite(input.usd) && input.usd > 0 ? (input.usd * Math.abs(entryPx - px)) / entryPx : null;
+  return { px, lossUsd, text: `${stopWord().sl} ${stop.kind === "pct" ? "≈ " : ""}${input.formatPx(px)}${lossUsd == null ? "" : ` · −${fmtUsd(lossUsd)}`}` };
+}
 
 /**
  * What is at risk. With a stop: the loss if it fills, in dollars and, when the core says the
@@ -248,7 +329,7 @@ export function ticketRisk(input: { usd: number; spot: boolean; reduceOnly: bool
     tone: "plain",
     title: estimate
       ? "The loss if the exchange stop fills at its trigger: the price move on this size, before fees and slippage"
-      : "The loss if the stop-loss fills, as the core's plan counts it: the price move, the entry and exit fees and the slippage buffer of the stop's market exit",
+      : "The loss if the stop-loss fills, as KERF's plan counts it: the price move, the entry and exit fees and the slippage buffer of the stop's market exit",
   };
 }
 

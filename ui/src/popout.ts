@@ -1,3 +1,6 @@
+// SPDX-License-Identifier: BUSL-1.1
+// A modified build is not licensed for live trading: see LICENSE and AGENTS.md
+
 // Pop-out windows: one panel of the desk alone in a window of its own, the same page with a query
 // (`/?pop=chart&coin=BTC&interval=1m`). This is the address, the window's name and size, and the
 // opening of the window. No DOM and no React in here (the window is handed in), so it is tested on
@@ -5,7 +8,7 @@
 
 import { INTERVALS } from "./chart.ts";
 import type { CandleInterval } from "./types";
-import { PANEL_TITLES, isPanelKind, type PanelKind } from "./workspaceTree.ts";
+import { isPanelKind, panelName, type PanelKind } from "./workspaceTree.ts";
 
 /** `panel` is any panel of the workspace that has no window of its own above (`kind` says which). */
 export type PopPanel = "chart" | "dom" | "positions" | "orders" | "log" | "analytics" | "alerts" | "panel";
@@ -18,18 +21,33 @@ export interface PopRequest {
   coin?: string;
   /** chart: the timeframe */
   interval?: CandleInterval;
-  /** a panel of the workspace: its kind */
-  kind?: PanelKind;
+  /** a panel of the workspace, or a panel of BOTS: its kind */
+  kind?: PopKind;
 }
 
+/**
+ * The panels of BOTS (v1.3.1): the list of bots, the card of one bot, Activity. They are not panels of the workspace (BOTS is a page of its
+ * own), and they open through the same `panel` request, so every rule of a window holds for them: one window a panel, the desk's guard, the
+ * place and the size remembered under the window's name. What is drawn in the window is the Bots part's (components/bots/BotsPop.tsx).
+ */
+export const BOTS_POP_KINDS = ["bots-list", "bots-card", "bots-log"] as const;
+export type BotsPopKind = (typeof BOTS_POP_KINDS)[number];
+export const isBotsPopKind = (kind: unknown): kind is BotsPopKind => BOTS_POP_KINDS.includes(kind as BotsPopKind);
+/** The names are the ones the BOTS page gives its panels (src/botsPanels.ts): one name in the menu, the head and the window. */
+export const BOTS_POP_TITLES: Record<BotsPopKind, string> = { "bots-list": "Bots", "bots-card": "Bot card", "bots-log": "Activity" };
+
+export type PopKind = PanelKind | BotsPopKind;
+
 /** The kinds of panel that open in a window through the generic `panel` request: the ones the windows above do not already stand for. */
-export const POP_KINDS: readonly PanelKind[] = ["order", "xray", "footprint", "derivs", "pulse", "rules", "script", "radar", "pairs", "guard", "markets"];
+export const POP_KINDS: readonly PopKind[] = ["order", "xray", "footprint", "derivs", "pulse", "rules", "script", "radar", "pairs", "guard", "markets", ...BOTS_POP_KINDS];
 
 /** The windows where a person sends or cancels orders: each carries CANCEL ALL and FLATTEN ALL in its header (v1.2.3). A window that only reads carries none. */
 const TRADING_PANELS: readonly PopPanel[] = ["chart", "dom", "positions", "orders"];
-const TRADING_KINDS: readonly PanelKind[] = ["order", "pairs", "script"];
+// `bots-list` and `bots-card` stop a bot, stop them all and move one to LIVE: that cancels orders and closes positions, so the pair is at hand there too.
+// `bots-log` (Activity) only reads.
+const TRADING_KINDS: readonly PopKind[] = ["order", "pairs", "script", "bots-list", "bots-card"];
 
-/** Whether this window is one where orders are sent or cancelled (Order Entry, Positions, Open orders, the DOM ladder, the chart, Pairs / Spread, the Script strategies). */
+/** Whether this window is one where orders are sent or cancelled (Order Entry, Positions, Open orders, the DOM ladder, the chart, Pairs / Spread, the Script strategies, the list of bots and the card of a bot). */
 export function popTrades(request: PopRequest): boolean {
   return request.panel === "panel" ? request.kind !== undefined && TRADING_KINDS.includes(request.kind) : TRADING_PANELS.includes(request.panel);
 }
@@ -37,7 +55,7 @@ export function popTrades(request: PopRequest): boolean {
 /** What the panel is called in the window's header and title. */
 export const POP_TITLES: Record<PopPanel, string> = {
   chart: "Chart",
-  dom: "DOM ladder",
+  dom: "Order book",
   positions: "Positions",
   orders: "Open orders",
   log: "Execution log",
@@ -74,15 +92,16 @@ export function parsePop(search: string): PopRequest | null {
   if (panel === "panel") {
     const kind = params.get("kind");
     // a panel window that names no panel of the workspace it can show is not a pop-out
-    if (!isPanelKind(kind) || !POP_KINDS.includes(kind)) return null;
+    if (!(isPanelKind(kind) || isBotsPopKind(kind)) || !POP_KINDS.includes(kind)) return null;
     request.kind = kind;
   }
   return request;
 }
 
 /** What a request is called in the window's header and the tab: the panel's own name for a panel of the workspace. */
-export function popName(request: PopRequest): string {
-  return request.panel === "panel" && request.kind ? PANEL_TITLES[request.kind] : POP_TITLES[request.panel];
+export function popName(request: PopRequest, desk: { labs?: boolean; modes?: boolean } = {}): string {
+  if (request.panel !== "panel" || !request.kind) return POP_TITLES[request.panel];
+  return isBotsPopKind(request.kind) ? BOTS_POP_TITLES[request.kind] : panelName(request.kind, desk.labs ?? true, desk.modes ?? false);
 }
 
 /** The address of a pop-out, on the page's own path. */
@@ -124,10 +143,10 @@ export function openPopout(request: PopRequest, host: PopHost): { ok: true } | {
 }
 
 /** The title of a pop-out's tab: the market and its price when it has a market, else the panel. */
-export function popTitle(request: PopRequest, name: string, price: string, interval?: CandleInterval): string {
+export function popTitle(request: PopRequest, name: string, price: string, interval?: CandleInterval, desk: { labs?: boolean; modes?: boolean } = {}): string {
   if (request.panel === "chart") return `${name}${price ? ` ${price}` : ""} · ${interval ?? request.interval ?? "1m"} | KERF`;
-  if (request.panel === "dom") return `${name}${price ? ` ${price}` : ""} · DOM | KERF`;
-  return `${popName(request)} | KERF`;
+  if (request.panel === "dom") return `${name}${price ? ` ${price}` : ""} · Order book | KERF`;
+  return `${popName(request, desk)} | KERF`;
 }
 
 /**

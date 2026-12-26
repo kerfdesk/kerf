@@ -1,3 +1,6 @@
+// SPDX-License-Identifier: BUSL-1.1
+// A modified build is not licensed for live trading: see LICENSE and AGENTS.md
+
 // Setup, Risk & Execution: Crash Mode. The desk measures the rate of market data and, when it surges, repaints its secondary
 // panels slower and leaves the chart's heavy effects out (src/crashMode.ts); orders and the emergency buttons are never
 // slowed. Auto is the default; "Always off" keeps the screen exactly as it is whatever the market does. The choice is the
@@ -55,7 +58,7 @@ export function CrashBlock(props: TabProps) {
         <>
           <Note>{CRASH_HELP}</Note>
           <Note>
-            {crash.baseline > 0 ? `The core reads ${Math.round(crash.rate)} market events a second now against a calm of ${Math.round(crash.baseline)}; the mode starts at ${Math.round(crash.enterAt)} (several times the calm, and never below a floor) and ends after the storm stayed away for seconds, so it does not flap. ` : "The core has not measured a calm rate yet (it learns it in the first 20 s). "}
+            {crash.baseline > 0 ? `KERF reads ${Math.round(crash.rate)} market events a second now against a calm of ${Math.round(crash.baseline)}; the mode starts at ${Math.round(crash.enterAt)} (several times the calm, and never below a floor) and ends after the storm stayed away for seconds, so it does not flap. ` : "KERF has not measured a calm rate yet (it learns it in the first 20 s). "}
             The page also starts it when its own frames stay slow for a few seconds.
           </Note>
         </>

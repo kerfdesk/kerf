@@ -1,3 +1,6 @@
+// SPDX-License-Identifier: BUSL-1.1
+// A modified build is not licensed for live trading: see LICENSE and AGENTS.md
+
 // The order form's preview on the sandbox's simulated core (`/api/order/plan`): the desk's own
 // formula, on the simulated market. The loss of one coin at the stop is the price move plus the
 // entry fee on the entry plus the exit fee and the slippage buffer on the stop; a risk is divided
@@ -57,9 +60,9 @@ export function orderPlan(market: PlanMarket, account: PlanAccount, body: Json, 
   // a resting buy waits on the bid, a taking buy pays the ask
   const entry = positive(body.entry_px) ?? (isBuy === maker ? market.bid : market.ask) ?? market.mid;
   if (!(entry > 0)) refuse("no entry price");
-  const builder = market.builderFee;
-  const entryFee = Math.max(0, maker ? market.makerFee : market.takerFee) + builder;
-  const exitFee = market.takerFee + builder;
+  // the builder rule: a person's Smart Maker, a taker entry and the stop carry no builder code
+  const entryFee = Math.max(0, maker ? market.makerFee : market.takerFee);
+  const exitFee = market.takerFee;
   const leverage = positive(body.leverage) ?? market.leverage;
   if (!(leverage >= 1)) refuse("leverage must be at least 1x");
   if (market.maxLeverage > 0 && leverage > market.maxLeverage) refuse(`${leverage}x is above this market's maximum of ${market.maxLeverage}x`);

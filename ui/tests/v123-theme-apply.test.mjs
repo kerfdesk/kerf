@@ -10,7 +10,7 @@ import test from "node:test";
 import { fileURLToPath } from "node:url";
 import tailwind from "../tailwind.config.js";
 import { FOLDS, tokenMap, transformSource } from "../scripts/tokenize-colors.mjs";
-import { DEFAULT_MONO, DEFAULT_SANS, applyPlan, familyValue, forgetApplied, planTheme } from "../src/theme/apply.ts";
+import { DEFAULT_SANS, applyPlan, familyValue, forgetApplied, planTheme } from "../src/theme/apply.ts";
 import { ALIASES, DEFAULTS } from "../src/theme/defaults.ts";
 import { chartToken, coloursOf, isToken } from "../src/theme/tokenKeys.ts";
 import { readAnswer, receiveTheme, normalize, themeState } from "../src/theme/themeStore.ts";
@@ -26,12 +26,12 @@ const plan = (file, rev = 7) => planTheme(file, rev);
 const varOf = (p, token) => p.vars[`--k-${token}`];
 
 test("colours: a token by its name is three channels, a [chart] key by its short name, and a name the desk does not have is said and left out", () => {
-  const p = plan({ colors: { bid: "#A6E3A1", "ask-bg": "#abc", hotpink: "#ff69b4", "fg-faint": "#102030" }, chart: { up: "#010203", grid: "#0a0b0c", "wick-down": "#ffffff", nope: "#000000" } });
+  const p = plan({ colors: { bid: "#A6E3A1", "ask-bg": "#abc", hotpink: "#ff69b4", "fg-faint": "#102030" }, chart: { up: "#010203", grid: "#0a0b0c", "wick-down": "#f3f5f6", nope: "#000000" } });
   assert.equal(varOf(p, "bid"), "166, 227, 161", "case and form do not matter");
   assert.equal(varOf(p, "ask-bg"), "170, 187, 204", "#rgb is doubled");
   assert.equal(varOf(p, "candle-up"), "1, 2, 3", "[chart] up is candle-up");
   assert.equal(varOf(p, "chart-grid"), "10, 11, 12", "[chart] grid is chart-grid");
-  assert.equal(varOf(p, "wick-down"), "255, 255, 255");
+  assert.equal(varOf(p, "wick-down"), "243, 245, 246");
   assert.equal(p.vars["--k-hotpink"], undefined);
   assert.equal(p.vars["--k-nope"], undefined);
   const said = p.notes.filter((n) => /no colour of that name/.test(n.text)).map((n) => n.key);
@@ -51,14 +51,14 @@ test("a colour with an alpha is used as its colour and said: a token is three ch
 
 test("fonts: the page quotes every name that is not a generic word, appends the desk's own stack, drops what is not a plain name, and takes weights from the fixed set", () => {
   const p = plan({ fonts: { numbers: { family: ["JetBrains Mono", "monospace"], size_px: 12.5, weight: 500 }, labels: { family: ["Segoe UI", "system-ui"], size_px: 11 }, headings: { weight: 700, size_px: 14, family: ['x"; } body { display: none', "Fira Sans"] } } });
-  assert.equal(p.vars["--k-font-numbers"], '"JetBrains Mono", monospace, "IBM Plex Mono", "Cascadia Mono", Consolas, ui-monospace');
+  assert.equal(p.vars["--k-font-numbers"], '"JetBrains Mono", monospace, Inter, "Segoe UI", system-ui, -apple-system, sans-serif');
   assert.equal(p.vars["--k-font-labels"], '"Segoe UI", system-ui, Inter, -apple-system, sans-serif');
   assert.equal(p.vars["--k-font-headings"], '"Fira Sans", Inter, "Segoe UI", system-ui, -apple-system, sans-serif', "the hostile name is dropped, the plain one is kept");
   assert.equal(p.vars["--k-weight-numbers"], "500");
   assert.equal(p.vars["--k-weight-headings"], "700");
   assert.equal(p.vars["--k-size-headings"], "14px");
-  assert.equal(p.vars["--k-fs-numbers"], String(Math.round((12.5 / 12) * 1000) / 1000));
-  assert.equal(p.vars["--k-fs-labels"], "1");
+  assert.equal(p.vars["--k-fs-numbers"], String(Math.round((12.5 / 13) * 1000) / 1000));
+  assert.equal(p.vars["--k-fs-labels"], String(Math.round((11 / 12) * 1000) / 1000));
   assert.equal(p.attrs["data-f-numbers"], "1");
   assert.equal(p.attrs["data-w-headings"], "1");
   assert.equal(p.attrs["data-s-headings"], "1");
@@ -68,7 +68,7 @@ test("fonts: the page quotes every name that is not a generic word, appends the 
   assert.equal(q.vars["--k-weight-numbers"], undefined);
   assert.ok(q.notes.some((n) => n.key === "fonts.numbers.family"));
   assert.equal(familyValue(["Ünïcode Sans", "日本語 Font"], DEFAULT_SANS), '"Ünïcode Sans", "日本語 Font", Inter, "Segoe UI", system-ui, -apple-system, sans-serif', "letters of any script are plain names");
-  assert.equal(familyValue("JetBrains Mono", DEFAULT_MONO), null, "a family is a list");
+  assert.equal(familyValue("JetBrains Mono", DEFAULT_SANS), null, "a family is a list");
 });
 
 test("sizes and gaps are kept in the range the desk is made for, and the change is said", () => {
@@ -184,7 +184,7 @@ test("a hostile theme on the wire cannot become CSS text: every value is a valid
   // the one value that may hold a URL is the fixed one
   assert.equal(p.vars["--k-bg-image"], 'url("/api/theme/background?v=3")', "a hostile image name is never read: the picture is the route's, whatever the name says");
   // what survived: the safe name of the family list, in quotes
-  assert.equal(p.vars["--k-font-numbers"], '"Safe Name", "JetBrains Mono", "IBM Plex Mono", "Cascadia Mono", Consolas, ui-monospace, monospace');
+  assert.equal(p.vars["--k-font-numbers"], '"Safe Name", Inter, "Segoe UI", system-ui, -apple-system, sans-serif');
   assert.equal(p.vars["--k-font-headings"], undefined);
   assert.equal(Object.prototype.polluted, undefined);
   // and no colour came out of a string that is not one
@@ -211,7 +211,7 @@ test("the contrast guard: the theme is applied, a pair under 3:1 is named, bid a
   assert.equal(cancel.attrs["data-kill-safe"], "1");
   assert.equal(varOf(cancel, "ink-700"), "16, 16, 16", "the theme keeps its colour everywhere else");
   assert.ok(cancel.notes.some((n) => n.key === "kill" && /CANCEL ALL keeps the desk's own colours/.test(n.text)));
-  assert.equal(plan({ colors: { sell: "#d63a3a", "sell-ink": "#ffffff" } }).vars["--k-sell"], "214, 58, 58");
+  assert.equal(plan({ colors: { sell: "#c83642", "sell-ink": "#f3f5f6" } }).vars["--k-sell"], "200, 54, 66");
   assert.equal(plan({}).attrs["data-kill-safe"], undefined, "the default look needs no guard");
 });
 
@@ -219,7 +219,7 @@ test("index.css: the guard's colours for the kill switches are the desk's own, a
   const block = /:root\[data-kill-safe\] \[data-kill-switches\] \{([^}]*)\}/.exec(indexCss);
   assert.ok(block, "the block is there");
   const declared = [...block[1].matchAll(/--k-([a-z0-9-]+):\s*([^;]+);/g)].map((m) => [m[1], m[2].trim()]);
-  assert.deepEqual(declared.map(([name]) => name).sort(), ["fg-strong", "ink-550", "ink-600", "ink-650", "ink-700"]);
+  assert.deepEqual(declared.map(([name]) => name).sort(), ["ctl", "fg-strong", "ink-550", "ink-600", "ink-650", "ink-700"]);
   for (const [name, value] of declared) assert.equal(value, DEFAULTS[name], `${name} in the guard is ${value}, the desk's own is ${DEFAULTS[name]}`);
 });
 
@@ -295,20 +295,20 @@ test("the page's own tables equal the files they copy: aliases (tokens.css), the
   // font stacks: tailwind has them as the fallback of the variable a theme sets
   const mono = tailwind.theme.extend.fontFamily.mono[0];
   const sans = tailwind.theme.extend.fontFamily.sans[0];
-  assert.equal(mono, `var(--k-font-numbers, ${DEFAULT_MONO.join(", ")})`);
+  assert.equal(mono, `var(--k-font-numbers, ${DEFAULT_SANS.join(", ")})`);
   assert.equal(sans, `var(--k-font-labels, ${DEFAULT_SANS.join(", ")})`);
   // the text scale: each size is the role's size of index.css (--k-t-<role>, with the page's step) times the variable, and 1 is what the default look has
   for (const [name, [size, line]] of Object.entries(tailwind.theme.fontSize)) {
     assert.equal(size, `calc(var(--k-t-${name}) * var(--k-fs, 1))`, name);
     assert.equal(line, `calc(var(--k-lh-${name}) * var(--k-fs, 1))`, name);
   }
-  assert.equal(tailwind.theme.extend.borderRadius.card, "var(--k-radius-card, 6px)");
-  assert.equal(tailwind.theme.extend.borderRadius.ctl, "var(--k-radius-ctl, 4px)");
+  assert.equal(tailwind.theme.extend.borderRadius.card, "var(--k-radius-card, 10px)");
+  assert.equal(tailwind.theme.extend.borderRadius.ctl, "var(--k-radius-ctl, 7px)");
   // the codemod: a file that only says "kerf-theme.toml" in a comment gets no import of the theme door
   const map = tokenMap(tokensCss);
   const run = transformSource("src/types.ts", '/** where kerf-theme.toml is (it may not exist), for display */\nexport const file = "";\n', { map });
   assert.equal(run.changed, false, "no literal mapped, nothing to import");
-  const mapped = transformSource("src/x.ts", 'import { a } from "./a.ts";\nexport const f = "#ef4444";\n', { map });
+  const mapped = transformSource("src/x.ts", 'import { a } from "./a.ts";\nexport const f = "#ec616b";\n', { map });
   assert.match(mapped.text, /import \{ theme \} from/, "a file whose literal was mapped does get it");
   assert.ok(FOLDS);
 });

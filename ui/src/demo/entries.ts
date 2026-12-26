@@ -1,3 +1,6 @@
+// SPDX-License-Identifier: BUSL-1.1
+// A modified build is not licensed for live trading: see LICENSE and AGENTS.md
+
 // Conditional breakout entries on the sandbox's simulated core: armed with nothing on the exchange,
 // fired once when the mark (the book mid of a spot pair) has crossed the level on two readings at
 // least 300 ms apart, with one order capped from the level, and the exchange stop armed on what
@@ -66,7 +69,7 @@ export interface EntryHost {
   rest(coin: string, isBuy: boolean, px: number, sz: number, owner: string, onFill: (qty: number, px: number) => void): number;
   /** true when the order was still resting */
   cancel(oid: number, owner: string): boolean;
-  stop(raw: unknown): EntryStop | null;
+  stop(raw: unknown, isLong: boolean, price: number): EntryStop | null;
   armStop(id: number, coin: string, stop: EntryStop, qty: number): void;
   protect(coin: string, config: ProtectConfig): void;
   /** the free balance of the base token of a spot pair */
@@ -270,7 +273,7 @@ export class SimEntries {
       expiresAt = host.now() + Math.round(Number(body.expires_in_s) * 1000);
     }
     const limit = this.limitOf(q, isBuy, level, capBps);
-    const stop = host.stop(body.exchange_stop);
+    const stop = host.stop(body.exchange_stop, isBuy, level);
     const protect = body.protect && typeof body.protect === "object" ? (body.protect as ProtectConfig) : null;
     if (protect && !stop) host.refuse("Auto-BE / trailing moves the entry's exchange stop: attach a stop-loss to use it");
     // the core checks the config when the entry is armed, not when its stop is hit

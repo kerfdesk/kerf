@@ -4,7 +4,7 @@
 // words of the action button.
 import assert from "node:assert/strict";
 import { test } from "node:test";
-import { NO_STOP_RISK, actionLabel, feeEdge, feeLine, feeLineText, fmtFeeUsd, ticketMargin, ticketRates, ticketRisk, ticketSizeText } from "../src/ticket.ts";
+import { NO_STOP_RISK, actionLabel, feeEdge, feeLine, feeLineText, fmtFeeUsd, orderFees, ticketMargin, ticketRates, ticketRisk, ticketSizeText } from "../src/ticket.ts";
 
 const near = (actual, expected, eps = 1e-9) => assert.ok(Math.abs(actual - expected) < eps, `${actual} is not ${expected}`);
 
@@ -18,6 +18,24 @@ test("the rates are the market's own: the account's tier as the core scaled it f
   assert.deepEqual(ticketRates(market(), hello(), true), { makerBps: 1.5, takerBps: 4.5, builderBps: 0.5, spot: false, spotBuy: false, source: "account" });
   // a growth-mode market carries the core's lower figures as they are
   assert.deepEqual(ticketRates(market({ growth_mode: true, taker_bps: 0.45, maker_bps: 0.15, builder_bps: 0.05 }), hello(), false), { makerBps: 0.15, takerBps: 0.45, builderBps: 0.05, spot: false, spotBuy: false, source: "account" });
+});
+
+test("a manual order pays no KERF fee, and the line says so: a limit at the maker rate, a market order at the taker rate", () => {
+  const rates = { makerBps: 1.5, takerBps: 4.5, builderBps: 0.5 };
+  // the ticket's engines post algorithm orders: the default, and the only method the builder fee is in
+  assert.deepEqual([feeEdge(rates, 1000).method, feeEdge(rates, 1000).builderBps, feeEdge(rates, 1000).allInBps], ["algo", 0.5, 2]);
+  const limit = feeEdge(rates, 1000, "limit");
+  assert.deepEqual([limit.method, limit.builderBps, limit.allInBps, limit.edgeBps], ["limit", 0, 1.5, 3]);
+  near(limit.saveUsd, 0.3);
+  const line = feeLine(limit);
+  assert.deepEqual([line.cost, line.versus, line.result, line.short, line.tone], ["Maker 1.50 bps", "vs Taker 4.50 bps", "Manual order: no KERF fee", "Manual order: no KERF fee", "flat"]);
+  assert.equal(line.compact, "Manual order: no KERF fee · 1.50 vs 4.50 bps");
+  assert.equal(feeLineText(limit), "Maker 1.50 bps vs Taker 4.50 bps → Manual order: no KERF fee");
+  const market = feeEdge(rates, 1000, "taker");
+  assert.deepEqual([market.builderBps, market.allInBps, market.edgeBps, market.verdict], [0, 4.5, 0, "same"]);
+  assert.equal(feeLineText(market), "Taker 4.50 bps → Manual order: no KERF fee");
+  assert.equal(feeLine(market).compact, "Manual order: no KERF fee · taker 4.50 bps");
+  assert.doesNotMatch(feeLineText(limit) + feeLineText(market), /builder/, "no builder fee is named where none is charged");
 });
 
 test("a spot buy pays no builder fee, a spot sell does: the line is built on the spot rates", () => {
@@ -229,4 +247,42 @@ test("the action button says side, size and market, then how", () => {
   assert.equal(label.text, "Buy 0.01648 BTC · $1,000 · Smart Maker");
   assert.equal(actionLabel({ isBuy: false, size: 2, szDecimals: 1, token: "SOL", usd: 0, engine: "Smart Maker" }).order, "Sell 2.0 SOL");
   assert.equal(actionLabel({ isBuy: false, size: 0, szDecimals: 1, token: "SOL", usd: 0, engine: "Smart Maker" }).order, "Sell SOL", "no size yet: the side and the market");
+});
+
+test("beside the stop's field: where it would rest and what it would cost, before the press", async () => {
+  const { stopAhead } = await import("../src/ticket.ts");
+  const at = (stop, patch = {}) => stopAhead({ isBuy: true, entryPx: 45_500, usd: 1_000, stop, formatPx: (px) => px.toFixed(0), ...patch })?.text;
+  assert.equal(at({ kind: "pct", pct: 2 }), "SL ≈ 44590 · −$20.00");
+  assert.equal(at({ kind: "pct", pct: 2 }, { isBuy: false }), "SL ≈ 46410 · −$20.00");
+  assert.equal(at({ kind: "px", px: 43_225 }), "SL 43225 · −$50.00");
+  assert.equal(at({ kind: "pct", pct: 2 }, { usd: 0 }), "SL ≈ 44590", "no size yet: its price only");
+  // nothing is made up: no stop, no price, a stop on the wrong side
+  assert.equal(at({ kind: "none" }), undefined);
+  assert.equal(at({ kind: "pct", pct: 2 }, { entryPx: null }), undefined);
+  assert.equal(at({ kind: "px", px: 46_000 }), undefined);
+  assert.equal(at({ kind: "pct", pct: 0 }), undefined);
+});
+
+test("the two fees under the button: an order of a person pays KERF nothing, a Passive TWAP says how much at most", () => {
+  const rates = { makerBps: 1.5, takerBps: 4.5, builderBps: 0.5 };
+  const words = (method, usd, r = rates) => {
+    const fees = orderFees(r, usd, method);
+    return [fees.exchange, fees.kerf, fees.free];
+  };
+  assert.deepEqual(words("maker", 1000), ["$0.15", "$0", true]);
+  assert.deepEqual(words("taker", 1000), ["$0.45", "$0", true]);
+  assert.deepEqual(words("limit", 1000), ["$0.15", "$0", true]);
+  assert.deepEqual(words("algo", 1000), ["$0.15", "up to $0.05", false]);
+  assert.deepEqual(words("algo", 1000, { ...rates, builderBps: 0.2 }), ["$0.15", "up to $0.02", false], "HIP-3 in growth mode");
+  assert.deepEqual(words("algo", 1000, { ...rates, builderBps: 0 }), ["$0.15", "$0", true], "the referral code, or a builder that is not approved");
+  assert.deepEqual(words("algo", null), ["1.5 bps", "up to 0.5 bps", false], "no size yet: the rates");
+  assert.deepEqual(words("maker", null), ["1.5 bps", "$0", true]);
+  // a fee that is not nothing never reads as zero, and "up to" is never less than the fee
+  assert.deepEqual(words("algo", 5), ["under $0.001", "up to $0.001", false]);
+  assert.deepEqual(words("algo", 12.3), ["$0.002", "up to $0.001", false]);
+  assert.deepEqual(words("algo", 25), ["$0.004", "up to $0.002", false]);
+  assert.deepEqual(words("maker", 1000, { ...rates, makerBps: -0.3 }), ["pays you $0.03", "$0", true], "a maker rebate");
+  assert.deepEqual(words("maker", 1000, { ...rates, makerBps: 0 }), ["$0", "$0", true]);
+  assert.deepEqual(words("maker", 1000, null), ["reading the rates", "$0", true]);
+  assert.deepEqual(words("algo", 1000, null), ["reading the rates", "reading the rates", false], "KERF's rate is not guessed");
 });

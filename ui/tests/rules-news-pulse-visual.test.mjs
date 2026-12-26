@@ -37,7 +37,7 @@ test("the RULES tab at three sizes: an empty tab says what a rule is, the matrix
     await desk.bottomTab("^Rules");
     assert.ok(await desk.exists("[data-rules-tab]"), `${at}: the tab`);
     assert.match(await desk.text("[data-rules-empty]"), /^No rules yet A rule watches one market/, `${at}: an empty tab says what a rule is`);
-    assert.equal(await desk.text("[data-rules-pause]"), "PAUSE ALL RULES");
+    assert.equal(await desk.text("[data-rules-pause]"), "Pause all rules");
     await desk.probe(`${at} · empty`);
 
     await desk.post("/api/rules/save", { rule: rule() });
@@ -49,19 +49,19 @@ test("the RULES tab at three sizes: an empty tab says what a rule is, the matrix
     const chips = await desk.page.evaluate(() => [...document.querySelectorAll('[data-rule-row="r1"] [data-trigger-chip]')].map((el) => ({ truth: el.dataset.triggerChip, text: el.textContent.trim(), title: el.title })));
     assert.deepEqual(chips.map((c) => c.text), ["Whale buy >= $250k", "VPIN >= 0.6", "OBI > 0.3"], `${at}: the chips read the triggers`);
     assert.ok(chips.every((c) => ["true", "false", "nodata"].includes(c.truth)), `${at}: every chip has a truth`);
-    assert.match(chips[0].title, /Whale print: Whale buy >= \$250k/, `${at}: the tooltip says what it is`);
+    assert.match(chips[0].title, /Whale trade: Whale buy >= \$250k/, `${at}: the tooltip says what it is`);
     assert.match(chips[1].title, /VPIN/, `${at}: and the reading it looked at`);
     const flat = await desk.page.evaluate(() => document.querySelector('[data-rule-row="r2"] [data-trigger-chip]').dataset.triggerChip);
     assert.equal(flat, "true", `${at}: a flat position is flat`);
     assert.ok(await desk.exists('[data-rule-row="r1"] [data-rule-live]'), `${at}: the LIVE rule is marked`);
     assert.ok(!(await desk.exists('[data-rule-row="r2"] [data-rule-live]')), `${at}: and the other is not`);
     assert.deepEqual(await desk.page.evaluate(() => [...document.querySelectorAll('[data-rule-row="r1"] [data-action-chip]')].map((el) => el.textContent.trim())), ["Alert: go", "Maker buy $500"]);
-    assert.match(await desk.text('[data-rule-row="r1"]'), /ALL/);
+    assert.match(await desk.text('[data-rule-row="r1"]'), /All/);
     assert.match(await desk.text('[data-rule-row="r1"]'), /60 s/, `${at}: the cooldown`);
     assert.match(await desk.text('[data-rule-row="r1"]'), /\$0 \/ \$1k/, `${at}: sent this hour against its cap`);
     assert.match(await desk.text('[data-rule-row="r2"]'), /no orders/, `${at}: a rule with no order action has no cap`);
     // the fire log: the flat rule fired at once (the first look at a true condition is an edge)
-    assert.match(await desk.text("[data-fire-row]"), /Flat alert\s*paper BTC flat ALERT ok: alerted/, `${at}: the log`);
+    assert.match(await desk.text("[data-fire-row]"), /Flat alert\s*paper BTC flat Alert ok: alerted/, `${at}: the log`);
     await desk.probe(`${at} · matrix`);
 
     await desk.press("^Edit$", "[data-rules-tab]");
@@ -79,12 +79,13 @@ test("PAUSE ALL RULES pauses every row at once and RESUME lets them go; CANCEL A
   await desk.bottomTab("^Rules");
   await desk.post("/api/rules/save", { rule: rule({ name: "Flat alert", coin: "BTC", triggers: [{ kind: "position", state: "flat" }], actions: [{ kind: "alert" }], max_notional_usd: null, live: false }) });
   await desk.run(8);
-  await desk.press("^PAUSE ALL RULES$", "[data-rules-tab]");
+  await desk.press("^Pause all rules$", "[data-rules-tab]");
   await desk.page.waitFor(() => document.querySelector("[data-rules-pause]")?.dataset.rulesPause === "resume", { what: "the pause" });
   assert.equal(await desk.page.evaluate(() => document.querySelector('[data-rule-row="r1"]').dataset.ruleStatus), "paused");
   assert.equal(await desk.text("[data-rules-paused-note]"), "All rules are paused");
   assert.deepEqual((await desk.requests("/api/rules/pause")).map((r) => r.body), [{ paused: true }]);
-  await desk.press("^RESUME RULES$", "[data-rules-tab]");
+  await new Promise((done) => setTimeout(done, 500)); // Resume takes no press for 0.4 s after the pause (a double click pauses)
+  await desk.press("^Resume rules$", "[data-rules-tab]");
   await desk.page.waitFor(() => document.querySelector("[data-rules-pause]")?.dataset.rulesPause === "pause", { what: "the resume" });
   assert.ok(!(await desk.exists("[data-rules-paused-note]")));
   await desk.post("/api/cancel-all");
@@ -98,11 +99,11 @@ test("a rule made in the editor: the page's own check says what is wrong before 
   await desk.open({});
   await desk.bottomTab("^Rules");
   await desk.press("^New rule$", "[data-rules-tab]");
-  // nothing typed yet: the problems are listed and a click on the button says the first one
+  // nothing typed yet: nothing is called a mistake (v1.3.1); the first press sends nothing and lists what is missing
+  assert.ok(!(await desk.exists("[data-editor-problems]")), "no mistake before the first press");
+  await desk.press("^Add rule$", "[data-rule-editor]");
   assert.match(await desk.text("[data-editor-problems]"), /Name: give the rule a name/);
   assert.match(await desk.text("[data-editor-problems]"), /Trigger 1 \(Price above\): Price: enter a number/);
-  await desk.press("^Add rule$", "[data-rule-editor]");
-  assert.match(await desk.text("[data-rule-editor] [data-error-line]"), /Name: give the rule a name/);
   assert.equal((await desk.requests("/api/rules/save")).length, 0, "nothing was sent");
   await desk.typeInto('[data-rule-editor] input[aria-label="Rule name"]', "Above one");
   await desk.typeInto('[data-rule-editor] [data-editor-triggers] input[type="number"]', "1");
@@ -114,7 +115,7 @@ test("a rule made in the editor: the page's own check says what is wrong before 
   assert.match(await desk.text("[data-editor-problems]"), /Most it may send in an hour: \$10 to \$1,000,000 \(an order action needs a cap\)/);
   assert.ok(await desk.exists("[data-rule-live-switch]"), "the LIVE switch is there, with its warning");
   assert.match(await desk.text("[data-rule-live-switch]"), /Live lets the rule send real orders on a live desk/);
-  await desk.typeInto('[data-rule-editor] [data-editor-limits] label:nth-child(3) input', "500");
+  await desk.typeInto('[data-rule-editor] [data-rule-cap] input', "500");
   assert.ok(!(await desk.exists("[data-editor-problems]")), "the cap was the one thing missing");
   await desk.press("^Add rule$", "[data-rule-editor]");
   await desk.page.waitFor(() => !document.querySelector("[data-rule-editor]"), { what: "the editor to close" });
@@ -126,7 +127,7 @@ test("a rule made in the editor: the page's own check says what is wrong before 
   assert.equal("id" in sent.body.rule, false, "a new rule has no id: the core makes it");
   await desk.run(6);
   assert.equal(await desk.count("[data-rule-row]"), 1);
-  assert.match(await desk.text("[data-fire-row]"), /Above one\s*paper HYPE mid [\d.]+ ALERT ok: alerted SMART MAKER ok: Smart Maker #\d+ started/, "it fired once, as its price was already above one, and its order went to the paper desk");
+  assert.match(await desk.text("[data-fire-row]"), /Above one\s*paper HYPE mid [\d.]+ Alert ok: alerted Smart Maker ok: Smart Maker #\d+ started/, "it fired once, as its price was already above one, and its order went to the paper desk");
   // the core's refusal: eight markets are the most the enabled rules may watch
   for (const coin of ["BTC", "ETH", "SOL", "XRP", "DOGE", "SUI", "LINK"]) await desk.post("/api/rules/save", { rule: rule({ name: `On ${coin}`, coin, triggers: [{ kind: "price_above", px: 1e9 }], actions: [{ kind: "alert" }], max_notional_usd: null }) });
   await desk.press("^New rule$", "[data-rules-tab]");
@@ -260,7 +261,7 @@ test("the PERP PULSE card: a row a venue with its basis, funding, open interest 
     assert.deepEqual(await desk.page.evaluate(() => [...document.querySelectorAll("[data-pulse-venue]")].map((el) => [el.dataset.pulseVenue, el.dataset.state])), [["Hyperliquid", "live"], ["Binance", "live"], ["Bybit", "live"], ["OKX", "live"], ["Coinbase", "live"]], `${at}: the five venues`);
     // v1.2.3: the sandbox says it is one in the bar's chip only; the card's own label marks simulated venues on a desk that is not the sandbox (tests/v123-fix-visual.test.mjs)
     assert.equal(await desk.exists("[data-pulse-simulated]"), false, `${at}: no label of its own in the sandbox`);
-    assert.match(await desk.text("[data-perp-pulse] .panel-hd"), /^PERP PULSE · BTC Read-only, no key/, `${at}: the title and the note`);
+    assert.match(await desk.text("[data-perp-pulse] .panel-hd"), /^Perp pulse · BTC Read-only, no key/, `${at}: the title and the note`);
     const binance = await desk.text('[data-pulse-venue="Binance"]');
     assert.match(binance, /^Binance [\d,]+\.\d [+-]\d\.\d [+-]\d\.\d{3} \$[\d.]+[BM] \$[\d.]+[BM] live$/, `${at}: price, basis, funding, OI, volume, state (${binance})`);
     assert.match(await desk.text('[data-pulse-venue="Hyperliquid"]'), /^Hyperliquid [\d,]+\.\d ref /, `${at}: Hyperliquid is the reference`);
@@ -280,7 +281,7 @@ test("the PERP PULSE card without the start flag is one line; a venue that is bl
   await mangle('return message.t === "state" ? { ...message, pulse: { allowed: false } } : message;');
   await desk.run(4);
   // (v1.2.3, C-4: one short line and a control; the long sentence is the control's tooltip, tests/v123-design-rows.test.mjs)
-  assert.equal(await desk.text('[data-perp-pulse]'), "PERP PULSE Compare with other venues Turn on");
+  assert.equal(await desk.text('[data-perp-pulse]'), "Perp pulse Compare with other venues Turn on");
   assert.equal(await desk.count("[data-pulse-venue]"), 0);
   await desk.probe("pulse off");
   await mangle(`if (message.t !== "state" || !message.pulse || !message.pulse.venues) return message;

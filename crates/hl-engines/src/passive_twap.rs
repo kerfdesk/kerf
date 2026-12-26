@@ -1,6 +1,9 @@
+// SPDX-License-Identifier: BUSL-1.1
+// A modified build is not licensed for live trading: see LICENSE and AGENTS.md
+
 //! Passive TWAP: works a size over a set time in slices, as a maker. Hyperliquid's own TWAP sends
-//! a market order every 30 seconds; this one rests post-only orders and only takes liquidity if
-//! asked to, at the end of a slice.
+//! a market order every 30 seconds; this one rests post-only orders and takes liquidity only for
+//! what is left when the time is up (or, if asked to, at the end of each slice).
 //!
 //! * Schedule. The duration is cut into equal windows. At the start of each window a slice of the
 //!   size is released to a [`SmartRouter`], which quotes it on one market or splits it across
@@ -8,8 +11,12 @@
 //!   sizes by +-15 %; no slice is below the exchange's $10 minimum and the slices add up to the
 //!   total exactly.
 //! * What a slice does not fill stays with the router and is worked together with the next
-//!   slices. In [`SliceMode::CatchUp`], 80 % into each window the router takes what the schedule
-//!   is behind by with IOC orders, within the Price Guard.
+//!   slices. In [`SliceMode::Carry`], the default, the windows are two minutes long, the order is
+//!   priced the way the exchange's Chase order is (one tick inside the spread when there is room,
+//!   at the best price when there is not, moved when the best price moves), and what is left at
+//!   the end of the time is taken with IOC orders, within the Price Guard. In
+//!   [`SliceMode::CatchUp`], the strict schedule, the router takes what the schedule is behind by
+//!   80 % into each window. [`SliceMode::StrictPassive`] never takes.
 //! * The clock only runs while a venue can work. Stale market data, a guard pause, a market
 //!   beyond the Price Guard or a spread above the Max Spread Guard stop it, and with it the
 //!   releases; nothing is released twice or in a burst afterwards, the schedule simply ends later.
@@ -39,10 +46,13 @@ use std::collections::VecDeque;
 pub const MIN_DURATION_MS: u64 = 60_000;
 pub const MAX_DURATION_MS: u64 = 24 * 3_600_000;
 pub const MIN_SLICE_INTERVAL_MS: u64 = 5_000;
-pub const MAX_SLICES: u64 = 240;
+/// 24 hours of the two-minute windows of [`SliceMode::Carry`].
+pub const MAX_SLICES: u64 = 720;
 /// Automatic slicing aims at this many slices, each window between 15 s and 5 min long.
 const AUTO_SLICES: u64 = 20;
 const AUTO_INTERVAL_MS: (u64, u64) = (15_000, 300_000);
+/// The window of [`SliceMode::Carry`]: the one measured in the L2 Replay Lab.
+pub const CARRY_INTERVAL_MS: u64 = 120_000;
 /// Release times move by up to this share of a window, slice sizes by up to this share.
 pub const INTERVAL_JITTER: f64 = 0.20;
 pub const SIZE_JITTER: f64 = 0.15;
@@ -57,18 +67,30 @@ const MAX_EVENTS: usize = 200;
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, Default)]
 #[serde(rename_all = "snake_case")]
 pub enum SliceMode {
-    /// Post-only orders only; what a slice leaves is worked with the next ones.
+    /// Two-minute slices, each worked the way the exchange's Chase order works; what a slice
+    /// leaves goes into the next one, and only what is left at the end of the time is taken.
     #[default]
+    Carry,
+    /// Post-only orders only; what a slice leaves is worked with the next ones.
     StrictPassive,
-    /// Passive for 80 % of each window, then IOC orders for what the schedule is behind by.
+    /// The strict schedule: passive for 80 % of each window, then IOC orders for what the schedule is behind by.
     CatchUp,
+}
+
+impl SliceMode {
+    /// The slice window when none is asked for; `None`: picked from the duration. Adaptive slices
+    /// time themselves around the window, up to a minute by default: two minutes would hold every
+    /// gap at that limit, so they keep the window of the duration.
+    pub fn auto_interval_ms(self, adaptive: bool) -> Option<u64> {
+        (self == SliceMode::Carry && !adaptive).then_some(CARRY_INTERVAL_MS)
+    }
 }
 
 #[derive(Debug, Clone, PartialEq)]
 pub struct TwapConfig {
     pub total_sz: Decimal,
     pub duration_ms: u64,
-    /// Length of a slice window; `None` picks one from the duration.
+    /// Length of a slice window; `None` picks one (see [`SliceMode::auto_interval_ms`]).
     pub slice_interval_ms: Option<u64>,
     pub randomize: bool,
     pub mode: SliceMode,
@@ -79,6 +101,8 @@ pub struct TwapConfig {
     pub fee: FeeStamp,
     /// Adaptive Slice: slices sized and timed on the live book instead of the even schedule.
     pub adaptive: Option<AdaptiveSlice>,
+    /// What is left when the time is up stays untraded instead of being taken.
+    pub leave_rest: bool,
 }
 
 /// Adaptive Slice. Each slice is a share of what the book shows on the order's own side near
@@ -350,6 +374,8 @@ pub struct PassiveTwap {
     next_release_ms: u64,
     /// the catch-up of the current window has been asked for
     caught_up: bool,
+    /// the time was up and what was left has been handed to the taker (`SliceMode::Carry`)
+    final_take: bool,
     rng: u64,
     /// the venues' last books, for the benchmark of the next slice (one per venue)
     books: Vec<L2Book>,
@@ -391,7 +417,8 @@ impl PassiveTwap {
         let plan = plan_slices(
             to_f64(cfg.total_sz) * ref_px,
             cfg.duration_ms,
-            cfg.slice_interval_ms,
+            cfg.slice_interval_ms
+                .or(cfg.mode.auto_interval_ms(cfg.adaptive.is_some())),
         )?;
         let coin = venues
             .first()
@@ -399,6 +426,11 @@ impl PassiveTwap {
             .ok_or("a TWAP needs a market")?;
         router_cfg.total_sz = Decimal::ZERO;
         router_cfg.keep_open = true;
+        if cfg.mode == SliceMode::Carry {
+            // the Chase order's price: one tick inside the best price; the chase itself keeps it
+            // from crossing, so with a spread of one tick this is the best price
+            router_cfg.offset_ticks = router_cfg.offset_ticks.saturating_sub(1);
+        }
         let max_spread_bps = router_cfg.max_spread_bps;
         let router = SmartRouter::new(id, router_cfg, venues, now_ms)?;
         let mut twap = PassiveTwap {
@@ -416,6 +448,7 @@ impl PassiveTwap {
             slices_released: 0,
             next_release_ms: 0,
             caught_up: false,
+            final_take: false,
             books: Vec::new(),
             adaptive_last: None,
             tracker: None,
@@ -489,6 +522,11 @@ impl PassiveTwap {
 
     pub fn builder_lost_on_modify(&self) -> bool {
         self.router.builder_lost_on_modify()
+    }
+
+    /// See `MakerChase::use_cancel_replace`.
+    pub fn use_cancel_replace(&mut self) {
+        self.router.use_cancel_replace();
     }
 
     /// Savings of every slice so far against taking it at its start.
@@ -601,6 +639,17 @@ impl PassiveTwap {
 
     pub fn on_order_final(&mut self, cloid: &Cloid, filled: Decimal, now_ms: u64) -> Vec<ExecCmd> {
         let mut out = self.router.on_order_final(cloid, filled, now_ms);
+        out.extend(self.step(now_ms));
+        out
+    }
+
+    /// See `SmartRouter::unknown_orders`.
+    pub fn unknown_orders(&self) -> Vec<Cloid> {
+        self.router.unknown_orders()
+    }
+
+    pub fn on_order_open(&mut self, cloid: &Cloid, now_ms: u64) -> Vec<ExecCmd> {
+        let mut out = self.router.on_order_open(cloid, now_ms);
         out.extend(self.step(now_ms));
         out
     }
@@ -864,6 +913,26 @@ impl PassiveTwap {
             return self.router.close(ChaseOutcome::Done, reason, now_ms);
         }
         if self.elapsed_ms >= self.plan.duration_ms {
+            if self.cfg.mode == SliceMode::Carry
+                && !self.cfg.leave_rest
+                && !self.final_take
+                && !dust
+            {
+                self.final_take = true;
+                self.released = self.cfg.total_sz;
+                let mut out = self.router.take_rest(self.released, now_ms);
+                if self.router.is_catching_up() {
+                    self.log(
+                        now_ms,
+                        "take",
+                        format!("time is up: taking the {} left", px::wire(open)),
+                    );
+                    return out;
+                }
+                // nothing can be taken within the limits: what is left stays unfilled
+                out.extend(self.finish_if_done(now_ms));
+                return out;
+            }
             let reason = format!(
                 "time is up: {} of {} filled",
                 px::wire(filled),

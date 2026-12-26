@@ -1,3 +1,6 @@
+// SPDX-License-Identifier: BUSL-1.1
+// A modified build is not licensed for live trading: see LICENSE and AGENTS.md
+
 // Walls of the live order book: which resting levels are large enough to draw as heat on the chart, and the history a
 // chart builds while it is open. A wall is a level whose dollar size reaches the threshold (a dollar figure, or a multiple
 // of the median level of the book, which scales by itself from a thin market to a deep one). A wall that stays is a run

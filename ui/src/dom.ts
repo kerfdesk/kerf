@@ -1,3 +1,6 @@
+// SPDX-License-Identifier: BUSL-1.1
+// A modified build is not licensed for live trading: see LICENSE and AGENTS.md
+
 // The DOM ladder of the order book card: the rows of the market's tick grid around a centre
 // price, each with the book's bid and ask size, what is yours resting at that price and the volume
 // traded there. No DOM and no React in here, so it is tested on its own (tests/dom.test.mjs).
@@ -76,6 +79,21 @@ export interface Ladder {
 export function ladderGrid(refPx: number, szDecimals: number, pxMax?: number): { decimals: number; tick: number } {
   const decimals = pxDecimals(refPx, szDecimals, pxMax);
   return { decimals, tick: 10 ** -decimals };
+}
+
+/**
+ * The price a click on the row at `px` sends. A ladder has one tick, the one at its centre, so past a change of the number of digits it has rows
+ * that are not prices of the exchange (100.003 on a ladder of 0.001 around 99.99: five significant figures is 100.00). The order goes to the
+ * nearest price that is one, never toward the other side: down for a buy, up for a sell, which is how the core rounds a 1-click price. A row that is a
+ * price is sent as it is.
+ */
+export function rowOrderPx(px: number, isBuy: boolean, szDecimals: number, pxMax?: number): number {
+  const decimals = pxDecimals(px, szDecimals, pxMax);
+  const scale = 10 ** decimals;
+  const scaled = px * scale;
+  const near = Math.round(scaled);
+  const steps = Math.abs(scaled - near) < 1e-6 ? near : isBuy ? Math.floor(scaled) : Math.ceil(scaled);
+  return Number((steps / scale).toFixed(decimals));
 }
 
 /** The middle of the spread of a book, without the floating-point tail (100 and 100.02 give 100.01); null without both sides. */
@@ -191,6 +209,9 @@ export function oneClickChip(armed: boolean, usd: number): string {
   if (!armed) return "1-CLICK OFF";
   return `1-CLICK ARMED · ${usd > 0 && Number.isFinite(usd) ? usdWords(usd) : "no size"}`;
 }
+
+/** The same switch at the foot of the new desk's book: "1-click is off", "1-click is on" (its size has a field of its own beside it). */
+export const oneClickWords = (armed: boolean): string => (armed ? "1-click is on" : "1-click is off");
 
 /** What a click on a row would send while 1-click is armed: "BUY $100", "SELL $100"; null in the exact middle of the spread or without a size. */
 export function clickAffordance(side: "buy" | "sell" | null, usd: number): string | null {

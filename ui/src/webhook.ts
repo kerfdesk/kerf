@@ -1,3 +1,6 @@
+// SPDX-License-Identifier: BUSL-1.1
+// A modified build is not licensed for live trading: see LICENSE and AGENTS.md
+
 // Setup -> Extensions & API -> Signed webhook: the examples that sign a request the way the desk
 // checks it, and the small texts of that section. No DOM and no React in here, so it is tested on
 // its own (tests/webhook.test.mjs): each example is run against a reference HMAC.
@@ -144,6 +147,6 @@ export function limitsText(webhook: Pick<WebhookStatus, "per_s" | "burst" | "bod
 
 /** The state chip of the section: the webhook answers only while the automation API is on too. */
 export function hookState(webhook: Pick<WebhookStatus, "enabled">, apiOn: boolean): { label: string; on: boolean } {
-  if (!webhook.enabled) return { label: "off", on: false };
-  return apiOn ? { label: "accepting", on: true } : { label: "on, waiting for the API", on: false };
+  if (!webhook.enabled) return { label: "Off", on: false };
+  return apiOn ? { label: "Accepting", on: true } : { label: "On, waiting for the API", on: false };
 }

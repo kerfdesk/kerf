@@ -105,6 +105,9 @@ async function runUntil(find, what, ...args) {
 }
 const armByChip = async () => {
   await desk.page.click(() => document.querySelector("[data-one-click-chip]"));
+  // the first time it asks (v1.3.1, tests/v131-one-click-ask-visual.test.mjs)
+  await desk.frame();
+  if (await desk.page.evaluate(() => document.querySelector("[data-one-click-question]") !== null)) await desk.page.click(() => [...document.querySelectorAll('[role="dialog"] button')].find((b) => b.innerText.trim() === "Turn on"));
   await desk.page.waitFor(() => document.querySelector("[data-dom-card], aside section.panel:last-child")?.dataset.oneClick === "armed" || document.querySelector('[data-one-click="armed"]') !== null, { what: "the card to arm" });
 };
 
@@ -191,7 +194,7 @@ test("1-click armed: an amber 1-CLICK ARMED with its size, the side and size on 
     // the row under the pointer says what a click on it sends: a bid row buys, an ask row sells
     const sides = await desk.page.evaluate((s) => [...document.querySelectorAll(s)].map((r) => r.dataset.rowSide ?? (r.matches("[data-book-row]") ? "?" : "")), rows);
     const buyRow = view === "dom" ? sides.indexOf("buy") : (await desk.page.evaluate(() => [...document.querySelectorAll("[data-book-row]")].findIndex((r) => r.querySelector("span.text-bid"))));
-    const sellRow = view === "dom" ? sides.indexOf("sell") : (await desk.page.evaluate(() => [...document.querySelectorAll("[data-book-row]")].findIndex((r) => r.querySelector("span.text-ask"))));
+    const sellRow = view === "dom" ? sides.indexOf("sell") : (await desk.page.evaluate(() => [...document.querySelectorAll("[data-book-row]")].findIndex((r) => r.querySelector("span.text-side-sell"))));
     assert.ok(buyRow >= 0 && sellRow >= 0, `${view}: a bid row and an ask row`);
     const affordance = (n) => desk.page.evaluate((s, i) => { const el = document.querySelectorAll(s)[i].querySelector("[data-click-affordance]"); return el ? { text: el.innerText.replace(/\s+/g, " ").trim(), side: el.dataset.clickAffordance, display: getComputedStyle(el).display } : null; }, rows, n);
     assert.equal((await affordance(buyRow)).display, "none", "nothing is said until the pointer is on the row");
@@ -239,7 +242,7 @@ test("1-click armed: an amber 1-CLICK ARMED with its size, the side and size on 
     // the size is rounded down to the lot, so what rests is a dollar under what was sent
     assert.match(own.text, view === "dom" ? /^BUY \$(249|250)$/ : /^BUY \$(249|250) ×$/);
     assert.equal(own.color, own.bid);
-    assert.match(own.edge, /rgb\(16, 185, 129\) 3px 0px 0px 0px inset/, `${view}: the bid-coloured edge`);
+    assert.match(own.edge, /rgb\(33, 195, 146\) 3px 0px 0px 0px inset/, `${view}: the bid-coloured edge`);
 
     // the switch locks it again, and a click sends nothing
     await desk.clearRequests();
@@ -259,7 +262,7 @@ test("1-click armed: an amber 1-CLICK ARMED with its size, the side and size on 
 test("the row under the pointer is lit, its price is bold, and the book up to it is read out in coins and dollars", { skip }, async () => {
   await openCard("classic", { view: "dom" });
   const rows = ROWS("dom");
-  const askRow = await desk.page.evaluate((s) => [...document.querySelectorAll(s)].findIndex((r) => r.dataset.rowSide === "sell" && !r.className.includes("bg-ask")), rows);
+  const askRow = await desk.page.evaluate((s) => [...document.querySelectorAll(s)].findIndex((r) => r.dataset.rowSide === "sell" && !r.className.includes("bg-side-sell")), rows);
   assert.ok(askRow >= 0);
   const style = () => desk.page.evaluate((s, i) => { const r = document.querySelectorAll(s)[i]; return { bg: getComputedStyle(r).backgroundColor, weight: getComputedStyle(r.querySelector("span.text-center")).fontWeight }; }, rows, askRow);
   const quiet = await style();
@@ -442,8 +445,8 @@ test("an order of yours is marked on its row in the DOM and in the book: a side-
     const ask = await mark(prices.ask);
     assert.equal(bid.text.replace(/ ×$/, ""), "BUY $120");
     assert.equal(ask.text.replace(/ ×$/, ""), "SELL $340");
-    assert.match(bid.edge, /rgb\(16, 185, 129\) 3px 0px 0px 0px inset/, `${view}: the bid's edge is in the bid colour`);
-    assert.match(ask.edge, /rgb\(239, 68, 68\) 3px 0px 0px 0px inset/, `${view}: the ask's edge is in the ask colour`);
+    assert.match(bid.edge, /rgb\(33, 195, 146\) 3px 0px 0px 0px inset/, `${view}: the bid's edge is in the bid colour`);
+    assert.match(ask.edge, /rgb\(236, 97, 107\) 3px 0px 0px 0px inset/, `${view}: the ask's edge is in the ask colour`);
     assert.equal(bid.chasing, null, "a plain order is not a chasing one");
     assert.match(bid.title, /^1 order of yours at [\d.,]+: buy \$1(19|20)\./, "the tooltip has the size of the order to the cent");
     await desk.post("/api/cancel-all", {});
@@ -477,7 +480,7 @@ test("the order a Smart Maker is moving carries CHASING BID, and the tag follows
       if (tags.length === 1 && equalPx(tags[0].px, task.resting_px)) {
         assert.equal(tags[0].side, "bid");
         assert.match(tags[0].text, /^CHASING BID \$[\d.,]+[KMB]?( ×)?$/, "the words of the task card, and the order's size");
-        assert.match(tags[0].edge, /rgb\(16, 185, 129\) 3px 0px 0px 0px inset/);
+        assert.match(tags[0].edge, /rgb\(33, 195, 146\) 3px 0px 0px 0px inset/);
         seen.add(tags[0].px);
         before = task.resting_px;
       }
@@ -503,7 +506,7 @@ test("a Chase Exit's order carries CHASING ASK, edged in the ask colour", { skip
   const [tag] = await chased();
   assert.equal(tag.side, "ask");
   assert.match(tag.text, /^CHASING ASK \$[\d.,]+[KMB]?$/);
-  assert.match(tag.edge, /rgb\(239, 68, 68\) 3px 0px 0px 0px inset/);
+  assert.match(tag.edge, /rgb\(236, 97, 107\) 3px 0px 0px 0px inset/);
   assert.ok(started.id > 0);
   assert.deepEqual(desk.page.errors, []);
 });
@@ -520,7 +523,7 @@ test("the card keeps its geometry when a position opens and closes: its line and
     assert.equal(await desk.page.evaluate(() => document.querySelector("[data-position-slot]").dataset.positionSlot), "flat");
     const idle = await desk.page.evaluate(() => ({ text: document.querySelector("[data-position-slot]").innerText.replace(/\s+/g, " ").trim(), off: [...document.querySelectorAll("[data-position-slot] [data-close-shares-idle] button")].filter((b) => b.disabled).length, title: document.querySelector("[data-close-shares-idle] button").title }));
     // v1.2.3: one close button (the other shares, Chase Exit and Reverse are on the position's row in the Positions tab)
-    assert.match(idle.text, /^FLAT no position on HYPE CLOSE 100%$/);
+    assert.match(idle.text, /^FLAT no position on HYPE Close 100%$/);
     assert.equal(idle.off, 1, "the close button is off");
     assert.match(idle.title, /^No position on HYPE: there is nothing to close$/);
 
@@ -530,7 +533,7 @@ test("the card keeps its geometry when a position opens and closes: its line and
     const open = await geometry();
     assert.deepEqual(open, flat, `${view}: a position opened and nothing under it moved`);
     const text = await desk.text("[data-position-slot]");
-    assert.match(text, /^LONG [\d.,]+ @ [\d.,]+ [+\-−]\$[\d.,]+ · SL — CLOSE 100%$/);
+    assert.match(text, /^LONG [\d.,]+ @ [\d.,]+ [+\-−]\$[\d.,]+ · SL — Close 100%$/);
     assert.equal(await desk.page.evaluate(() => [...document.querySelectorAll("[data-position-slot] [data-close-share]")].filter((b) => !b.disabled).length), 1, "the close is on");
 
     await desk.post("/api/positions/close", { coin: "HYPE", fraction: 1 });
@@ -574,6 +577,52 @@ test("Center, Auto and the volume column keep working", { skip }, async () => {
   // the volume column has the trades the page recorded
   assert.match(await desk.text("[data-volume-note]"), /^volume since \d\d:\d\d:\d\d · \d+ trades$/);
   assert.ok((await desk.page.evaluate(() => [...document.querySelectorAll("[data-ladder-row]")].filter((r) => (r.children[4]?.innerText ?? "").trim() !== "").length)) >= 1, "some row carries volume");
+  assert.deepEqual(desk.page.errors, []);
+});
+
+test("the DOM ladder does not move under a pressed button: the mid may run away, the press and its click are on one price; it follows again after the click", { skip }, async () => {
+  await openCard("classic", { view: "dom" });
+  await armByChip();
+  const at = await centerOf("[data-ladder-row]", 14);
+  const under = () => desk.page.evaluate(({ x, y }) => document.elementFromPoint(x, y)?.closest("[data-ladder-row]")?.dataset.ladderRow ?? null, at);
+  const middle = () =>
+    desk.page.evaluate(() => {
+      const rows = [...document.querySelectorAll("[data-ladder-row]")];
+      return Number(rows[Math.floor(rows.length / 2)].dataset.ladderRow);
+    });
+  // how far the mid has gone from the middle row, in rows, and the third of the ladder it may wander in
+  const away = () =>
+    desk.page.evaluate(() => {
+      const rows = [...document.querySelectorAll("[data-ladder-row]")];
+      const mid = rows.findIndex((r) => r.dataset.rowSide === "buy");
+      return { rows: mid < 0 ? rows.length : Math.abs(mid - Math.floor(rows.length / 2)), third: Math.ceil(rows.length / 6) };
+    });
+  await desk.page.mouse("mouseMoved", at.x, at.y);
+  await desk.page.mouse("mousePressed", at.x, at.y);
+  const pressed = await under();
+  const from = await middle();
+  await desk.clearRequests();
+  // the market walks until its mid has left the middle third of the rows: a ladder that is not held has followed it by then
+  let gone = false;
+  for (let i = 0; i < 150 && !gone; i += 1) {
+    await desk.run(3);
+    const now = await away();
+    gone = now.rows > now.third + 2;
+  }
+  assert.ok(gone, "the mid has left the middle of the ladder while the button was down");
+  assert.equal(await under(), pressed, "the row under the button");
+  assert.equal(await middle(), from, "the ladder stands");
+  await desk.page.mouse("mouseReleased", at.x, at.y);
+  await desk.page.waitFor(() => window.__KERF_SANDBOX__.requests.some((r) => r.path === "/api/oneclick/order"), { what: "the order of the click" });
+  assert.ok(equalPx((await desk.requests("/api/oneclick/order"))[0].body.px, pressed), "the price that was pressed");
+  await runUntil(
+    (was) => {
+      const rows = [...document.querySelectorAll("[data-ladder-row]")];
+      return Number(rows[Math.floor(rows.length / 2)].dataset.ladderRow) !== was;
+    },
+    "the ladder following the mid again",
+    from,
+  );
   assert.deepEqual(desk.page.errors, []);
 });
 

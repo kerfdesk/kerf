@@ -1,3 +1,6 @@
+// SPDX-License-Identifier: BUSL-1.1
+// A modified build is not licensed for live trading: see LICENSE and AGENTS.md
+
 //! Exchange-side stop: a reduce-only stop-loss trigger order (and optionally a take-profit) that
 //! rests on Hyperliquid's servers, so it keeps protecting the position when this program is
 //! closed or the connection drops. When the mark crosses the trigger the exchange closes the
@@ -515,6 +518,13 @@ pub struct Bracket {
     /// Trigger fills counted into a followed position after its snapshot, as (exchange time,
     /// change of the position's size): a snapshot taken before them does not hold them yet.
     pending_fills: VecDeque<(u64, Decimal)>,
+    /// nobody looks after this stop (a strategy's): refused with the price past it, the host
+    /// closes the position
+    unattended: bool,
+    /// since when every placement of the stop-loss has been refused
+    refused_since: Option<u64>,
+    /// the host closes the position because this stop was refused, in its words
+    closing: Option<String>,
 }
 
 impl Bracket {
@@ -550,6 +560,9 @@ impl Bracket {
             snapshot_ms: None,
             counted_fills: BoundedSet::new(COUNTED_FILLS),
             pending_fills: VecDeque::new(),
+            unattended: false,
+            refused_since: None,
+            closing: None,
         }
     }
 
@@ -649,6 +662,18 @@ impl Bracket {
         bracket.account_cap = Some(position.abs());
         bracket.ever_filled = true;
         bracket.last_fill_ms = now_ms;
+        // One session in 255 draws the tag of the one before. The numbers of this stop's own orders then start after
+        // those of the orders it takes over: with the client id of an old leg on its replacement, the answer to the
+        // replacement went to the old leg, and the old order was never taken off the exchange.
+        let session = crate::current_cloid_session();
+        let taken = legs
+            .iter()
+            .filter(|l| crate::cloid_session(&l.cloid) == Some(session))
+            .filter_map(|l| crate::parse_cloid(&l.cloid))
+            .filter(|(engine, _, _)| *engine == engine_id)
+            .map(|(_, _, seq)| seq)
+            .max();
+        bracket.seq = taken.unwrap_or(0);
         bracket.legs.extend(legs.iter().map(|l| {
             Leg {
                 tpsl: l.tpsl,
@@ -752,6 +777,11 @@ impl Bracket {
         self.last_fill_ms
     }
 
+    /// A read of the account has told this stop of its position.
+    pub fn account_seen(&self) -> bool {
+        self.snapshot_ms.is_some()
+    }
+
     pub fn position(&self) -> Decimal {
         self.position
     }
@@ -851,6 +881,19 @@ impl Bracket {
         self.resize_at = Some(self.resize_at.map_or(recheck, |at| at.max(recheck)));
     }
 
+    /// The account was not read since the exchange took a leg off (`on_leg_removed`): the position
+    /// this stop follows is the one from before the close. The leg is not placed again before
+    /// `until_ms`; the host asks for the account meanwhile, and gives the wait an end.
+    pub fn await_account(&mut self, until_ms: u64) {
+        if !self.exchange_removed {
+            return;
+        }
+        self.resize_at = Some(self.resize_at.map_or(until_ms, |at| at.max(until_ms)));
+        for note in &mut self.rungs {
+            note.hold_until = note.hold_until.max(until_ms);
+        }
+    }
+
     /// The order stream ended a leg this stop did not cancel, with size left on it: a stop that
     /// fired and found nothing within its limit (the market gapped through it), or one ended from
     /// outside (another client, a margin cancel). The position it protected is still open. Returns
@@ -902,6 +945,47 @@ impl Bracket {
                 leg.message.clone()
             }
         })
+    }
+
+    /// The stop-loss the exchange refused outright, with nothing armed, on its way or due in its
+    /// place: its trigger price and the exchange's words.
+    pub fn refused_now(&self) -> Option<(f64, String)> {
+        if self.sl_armed() || self.stop_in_flight() {
+            return None;
+        }
+        let leg = self.legs.iter().rev().find(|l| l.tpsl == Tpsl::Sl)?;
+        (leg.state == LegState::Rejected).then(|| (to_f64(leg.trigger_px), leg.message.clone()))
+    }
+
+    /// The exchange's words when it has refused the stop-loss again and again for `for_ms`, retries
+    /// and all, and none is armed.
+    pub fn refused_for(&self, for_ms: u64, now_ms: u64) -> Option<String> {
+        let since = self.refused_since.filter(|_| !self.sl_armed())?;
+        let last = self.legs.iter().rev();
+        let words = last
+            .filter(|l| l.tpsl == Tpsl::Sl)
+            .map(|l| l.message.clone())
+            .find(|m| !m.is_empty())?;
+        (now_ms.saturating_sub(since) >= for_ms).then_some(words)
+    }
+
+    /// Nobody looks after this stop: when it is refused with the price past it, the position is
+    /// to be closed.
+    pub fn set_unattended(&mut self) {
+        self.unattended = true;
+    }
+
+    pub fn unattended(&self) -> bool {
+        self.unattended
+    }
+
+    /// The host closes the position because this stop was refused.
+    pub fn set_closing(&mut self, words: String) {
+        self.closing = Some(words);
+    }
+
+    pub fn closing(&self) -> Option<&str> {
+        self.closing.as_deref()
     }
 
     /// A stop-loss placement is on its way to the exchange, or one is due (a retry, a resize).
@@ -1286,6 +1370,12 @@ impl Bracket {
         self.reconcile(now_ms)
     }
 
+    /// The person removed this stop by hand. Its cancel may still be on its way to the exchange, and until the
+    /// exchange's word it counts as active; it is no stop of the position any more, and nothing moves it.
+    pub fn is_removed(&self) -> bool {
+        self.disarmed
+    }
+
     /// The user removed the stop by hand: cancel every leg and stop managing it.
     pub fn disarm(&mut self, now_ms: u64) -> Vec<ExecCmd> {
         if !self.disarmed {
@@ -1358,6 +1448,10 @@ impl Bracket {
                 let Some(index) = self.legs.iter().position(|l| l.cloid == cloid) else {
                     return out;
                 };
+                if self.legs[index].tpsl == Tpsl::Sl {
+                    self.refused_since = matches!(result, ExecResult::Rejected { .. })
+                        .then(|| self.refused_since.unwrap_or(now_ms));
+                }
                 match result {
                     // Canceled while its placement was in flight: cancel it again now that it exists.
                     ExecResult::Resting { .. } | ExecResult::Filled { .. }

@@ -1,3 +1,6 @@
+// SPDX-License-Identifier: BUSL-1.1
+// A modified build is not licensed for live trading: see LICENSE and AGENTS.md
+
 // The TOP view of X-Ray (opt-in): the best traders of Hyperliquid's leaderboard by profit, what each holds, and what they did with it between two reads.
 // One header strip (the state, the window the profit is ranked over, how many to follow, the alerts, a refresh), the budget it costs, then one of the states of the
 // desk with its own words - off, loading, no data, stale, not on testnet - or the table: two lines a trader (rank, name, result in the window, return; the largest
@@ -429,7 +432,7 @@ function PositionLines(props: { trader: TopTrader; szd: number; pxMax: number; o
               <button type="button" className="target-sm -my-1 shrink-0 font-semibold text-fg-strong hover:underline" onClick={() => props.onSelect(position.coin)} title={`Show ${position.coin} on the chart`}>
                 {symbol}
               </button>
-              <span className={cx("shrink-0 font-bold", position.side === "long" ? "text-bid" : "text-ask")}>{position.side === "long" ? "LONG" : "SHORT"}</span>
+              <span className={cx("shrink-0 font-bold", position.side === "long" ? "text-bid" : "text-ask")}>{position.side === "long" ? "Long" : "Short"}</span>
               <span className="shrink-0 text-fg">{tagSize(position.size)}</span>
               <span className="min-w-0 flex-1 truncate text-fg-dim" title="entry price">
                 @ {fmtAvgPx(position.entry_px, props.szd, props.pxMax)}
@@ -630,7 +633,7 @@ function ChangesList(props: { events: readonly TopEvent[]; now: number; nameOf: 
             <div className="num flex items-center gap-1.5 text-read text-fg-dim">
               <span className="w-[34px] shrink-0" />
               <span className="shrink-0 font-sans text-fg">{symbol}</span>
-              <span className={cx("shrink-0 font-bold", event.side === "long" ? "text-bid" : "text-ask")}>{event.side === "long" ? "LONG" : "SHORT"}</span>
+              <span className={cx("shrink-0 font-bold", event.side === "long" ? "text-bid" : "text-ask")}>{event.side === "long" ? "Long" : "Short"}</span>
               <span className="min-w-0 flex-1 truncate">
                 {event.delta >= 0 ? "+" : "-"}
                 {tagSize(event.delta)} @ {fmtFixed(event.px, event.px >= 100 ? 1 : event.px >= 1 ? 3 : 5)}
@@ -641,7 +644,7 @@ function ChangesList(props: { events: readonly TopEvent[]; now: number; nameOf: 
               <div className="num flex items-center gap-1.5 text-read text-fg-faint">
                 <span className="w-[34px] shrink-0" />
                 <span className="shrink-0 font-bold text-sky" title="seen on the live stream of this trader's fills, not between two reads">
-                  LIVE
+                  Live
                 </span>
                 <span className="min-w-0 flex-1 truncate" title={fill} data-top-event-fill>
                   {fill}
@@ -744,7 +747,7 @@ export function TopView(props: { coin: string; szd: number; pxMax: number; wide:
   const switchOn = (
     <>
       <button type="button" className="btn btn-strong px-3" disabled={testnet} onClick={() => setAsking(true)} data-top-switch-on title={testnet ? "Top traders follows the mainnet leaderboard" : "Asks first: the dialog names the host and what is read"}>
-        Switch on…
+        Switch on
       </button>
       <TopTradersConsent open={asking} onClose={() => setAsking(false)} />
     </>
@@ -779,7 +782,7 @@ export function TopView(props: { coin: string; szd: number; pxMax: number; wide:
       <>
         {state === "stale" && <StaleBanner view={view} />}
         <Filters filters={picked} coin={props.coin} onChange={change} shown={shown.length} total={traders.length} />
-        <div ref={list} className={cx("min-h-0 flex-1 overflow-y-auto overflow-x-hidden", state === "stale" && "opacity-70")} data-top-rows>
+        <div ref={list} className={cx("min-h-[76px] flex-1 overflow-y-auto overflow-x-hidden", state === "stale" && "opacity-70")} data-top-rows>
           {traders.length === 0 ? (
             <StateBody name="empty" title="No trader to follow" lines={["The leaderboard has no account with a profit in this window that holds $10,000 or more and traded in the last month. Try another window."]} />
           ) : shown.length === 0 ? (
@@ -813,7 +816,8 @@ export function TopView(props: { coin: string; szd: number; pxMax: number; wide:
   }
   const paused = pausedFor(view.status, now);
   return (
-    <div className="flex min-h-0 flex-1 flex-col" data-top-traders data-top-state={state}>
+    // a panel lower than its head and two rows scrolls whole: the head never runs over what stands under it
+    <div className="flex min-h-0 flex-1 flex-col overflow-y-auto overflow-x-hidden" data-top-traders data-top-state={state}>
       {strip}
       {view.note && (
         <div className="truncate px-2 pb-0.5 text-read text-amber" title={view.note} data-top-note>

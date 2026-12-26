@@ -1,3 +1,6 @@
+// SPDX-License-Identifier: BUSL-1.1
+// A modified build is not licensed for live trading: see LICENSE and AGENTS.md
+
 //! The switch of the reference feeds (`GET` / `POST /api/reference-feeds`): the read-only market
 //! data of other venues (Binance, Bybit, OKX, Coinbase) that gives reference prices, the Perp
 //! Pulse and headlines. Off until the person agrees to it; the choice is kept in kerf.toml

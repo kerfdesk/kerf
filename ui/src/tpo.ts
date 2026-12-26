@@ -1,3 +1,6 @@
+// SPDX-License-Identifier: BUSL-1.1
+// A modified build is not licensed for live trading: see LICENSE and AGENTS.md
+
 // TPO (market profile): for each session (a UTC day) the thirty-minute periods, each one a letter,
 // laid on the price rows they traded in. From the rows come the point of control (the row with the
 // most letters), the 70% value area, the initial balance (the first hour), single prints (rows
@@ -244,5 +247,5 @@ export function periodsFrom(answer: PeriodBars | null, own: readonly { t: number
 export function tpoNoteText(state: { error: string | null; reading: boolean; answered: boolean; periods: number }): string {
   if (state.answered) return state.periods === 0 ? "TPO has no candles to build from" : TPO_SOURCE_NOTE;
   if (state.error) return state.periods === 0 ? `TPO: ${state.error}` : `TPO from this chart's candles: Hyperliquid's 30m candles could not be read (${state.error})`;
-  return state.periods === 0 ? "TPO: reading Hyperliquid's 30m candles..." : "TPO from this chart's candles while Hyperliquid's 30m candles are read";
+  return state.periods === 0 ? "TPO: reading Hyperliquid's 30m candles…" : "TPO from this chart's candles while Hyperliquid's 30m candles are read";
 }

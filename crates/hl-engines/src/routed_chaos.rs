@@ -1,3 +1,6 @@
+// SPDX-License-Identifier: BUSL-1.1
+// A modified build is not licensed for live trading: see LICENSE and AGENTS.md
+
 //! Garbage-in harness for the router and the TWAP. Only looks for panics and for
 //! orders that break the hard rules (price limit, side, size > 0).
 
@@ -425,15 +428,16 @@ fn run(seed: u64, late: bool, twap: bool) {
     let venues = venues(&mut w);
     if twap {
         let tcfg = TwapConfig {
+            leave_rest: false,
             total_sz: cfg.total_sz,
             duration_ms: w.rng.pick(&[60_000u64, 600_000, 86_400_000]),
             slice_interval_ms: w.rng.pick(&[None, Some(5_000), Some(u64::MAX)]),
             randomize: w.rng.chance(0.5),
-            mode: if w.rng.chance(0.5) {
-                SliceMode::CatchUp
-            } else {
-                SliceMode::StrictPassive
-            },
+            mode: w.rng.pick(&[
+                SliceMode::Carry,
+                SliceMode::CatchUp,
+                SliceMode::StrictPassive,
+            ]),
             seed,
             taker_fee: w.rng.pick(&[0.00045, f64::NAN, -1.0]),
             maker_fee: 0.00015,

@@ -1,3 +1,6 @@
+// SPDX-License-Identifier: BUSL-1.1
+// A modified build is not licensed for live trading: see LICENSE and AGENTS.md
+
 //! Where the desk keeps its files: which `kerf.toml` is in use, and so the folder every other
 //! writable file lives in (logs, journals, layouts, prefs, recordings, tokens, the key vault...
 //! all of them sit next to the config).

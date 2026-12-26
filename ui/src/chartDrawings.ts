@@ -1,3 +1,6 @@
+// SPDX-License-Identifier: BUSL-1.1
+// A modified build is not licensed for live trading: see LICENSE and AGENTS.md
+
 // The user's drawings on a candle series: trend lines, rectangles, Fibonacci retracements and
 // extensions, parallel channels, text notes and R:R boxes, and the one in progress. A horizontal
 // line is a mark of the desk layer (it has a price on the axis); everything else is drawn here, at
@@ -185,6 +188,11 @@ export class DrawLayer implements ISeriesPrimitive<Time> {
   buttonAt(x: number, y: number): RiskButton | null {
     for (const button of this.buttons) if (x >= button.x && x <= button.x + button.w && y >= button.y && y <= button.y + button.h) return button;
     return null;
+  }
+
+  /** The button of a box by its name, wherever this frame has it (null: the box is gone). */
+  buttonOf(id: string, action: RiskButton["action"]): RiskButton | null {
+    return this.buttons.find((button) => button.id === id && button.action === action) ?? null;
   }
 
   /** The handle of the selected drawing within `reach` px of a pointer, the nearest one. */
@@ -547,7 +555,7 @@ export class DrawLayer implements ISeriesPrimitive<Time> {
     const kind = drawing.kind === "long" ? "long" : "short";
     const lines: PanelLine[] = entry
       ? panelLines({ kind, name: this.view.marketName, live: entry.live, equity: entry.equity, rates: entry.rates, fmtPx: (px) => this.px(px), fmtSize: (size) => fmtFixed(size, Math.max(0, this.view.szDecimals)), compact: (this.paneH || 1e6) < 300, sizing: entry.sizing })
-      : [[{ text: kind.toUpperCase(), tone: "head" }, { text: " working out...", tone: "dim" }]];
+      : [[{ text: kind.toUpperCase(), tone: "head" }, { text: " working out…", tone: "dim" }]];
     const lineH = 13;
     const widths = lines.map((line) => line.reduce((sum, part) => sum + textWidth(part.text), 0));
     const execW = Math.ceil(textWidth("EXECUTE")) + 12;

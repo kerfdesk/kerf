@@ -1,10 +1,13 @@
+// SPDX-License-Identifier: BUSL-1.1
+// A modified build is not licensed for live trading: see LICENSE and AGENTS.md
+
 // The sandbox's second desk and its Multi-Account Desk (Copy / Lead): the same routes and words as the real desk
 // (`GET /api/desks`, `POST /api/desks/start`, `/stop`, `GET /api/copy`, `POST /api/copy/config`,
 // `/start`, `/stop`, `/preview`, `/flatten-all`), over simulated desks. Simplifications, on purpose: the desk on screen is the
 // one that trades (its fills come from ./sim.ts), a desk in the background is a paper account that
 // takes only the orders the copy sends it, and an order is filled at the touch at once. What a
 // follower's desk does with a copied order is the real one's rule (crates/kerf/src/core_copy.rs):
-// the closing part is reduce-only and never more than it holds, the opening part is clipped by the
+// the closing part is reduce-only and the leader's part of what the copy opened, the opening part is clipped by the
 // largest order and the largest position, and under $10 nothing is sent and the log says so. The
 // settings are checked by the very function the page uses (../desks.ts). The group's daily loss limit
 // counts the day of the sandbox's clock (realized after fees plus unrealized, all armed accounts); at the
@@ -79,6 +82,11 @@ export function splitFill(fill: Pick<LeaderFill, "isBuy" | "sz" | "startPosition
   const against = (fill.startPosition > 0 && !fill.isBuy) || (fill.startPosition < 0 && fill.isBuy);
   const reduce = against ? Math.min(fill.sz, Math.abs(fill.startPosition)) : 0;
   return { reduce, open: Math.max(fill.sz - reduce, 0) };
+}
+
+/** The part of its position the leader closed, 0 to 1 (`CopyBatch::part`). */
+export function partOf(reduce: number, from: number): number {
+  return reduce <= 0 ? 0 : from <= 0 ? 1 : Math.min(reduce / from, 1);
 }
 
 /** What a copier asks a follower desk to trade. */
@@ -212,6 +220,8 @@ interface Batch {
   sz: number;
   reduce: number;
   open: number;
+  /** the size of the position its closing part started from */
+  from: number;
   tids: number[];
   lastMs: number;
 }
@@ -540,19 +550,23 @@ export class SimDesks {
       if (!follower.enabled) return base("off", "switched off in the settings");
       const own = this.equityOf(follower.address);
       const share = ratioOf(follower, leaderEquity, own);
-      if ("error" in share) return base("nothing", share.error);
+      // what closes needs no share: it is a part of what the copy holds
+      if ("error" in share && reduce <= 0) return base("nothing", share.error);
+      const ratio = "error" in share ? 0 : share.value;
+      const words = "error" in share ? share.error : share.words;
       const desk = this.background.get(follower.address.toLowerCase());
       if (!desk) return this.runs(follower.address) ? base("nothing", "this follower's desk does not take orders in the sandbox: only desks in the background do") : base("no_desk", "no desk of this account runs: start it in the background first");
-      if (!quote) return { ...base("error", `unknown market ${fill.coin}`), ratio: share.value, ratio_words: share.words };
+      if (!quote) return { ...base("error", `unknown market ${fill.coin}`), ratio, ratio_words: words };
       let plan;
       try {
-        plan = planCopyOrder({ coin: fill.coin, isBuy: fill.isBuy, reduceSz: reduce * share.value, openSz: open * share.value, slippageBps: config.slippage_bps, maxOrderUsd: follower.max_order_usd ?? null, maxPositionUsd: follower.max_position_usd ?? null, source: "preview" }, desk.book.szi(fill.coin), quote);
+        const held = desk.book.szi(fill.coin);
+        plan = planCopyOrder({ coin: fill.coin, isBuy: fill.isBuy, reduceSz: Math.abs(held) * partOf(reduce, Math.abs(fill.startPosition)), openSz: open * ratio, slippageBps: config.slippage_bps, maxOrderUsd: follower.max_order_usd ?? null, maxPositionUsd: follower.max_position_usd ?? null, source: "preview" }, held, quote);
       } catch (error) {
-        return { ...base("error", (error as Error).message), ratio: share.value, ratio_words: share.words };
+        return { ...base("error", (error as Error).message), ratio, ratio_words: words };
       }
       const orders = ([[plan.reduce, true], [plan.open, false]] as const).filter(([size]) => size > 0).map(([size, reduceOnly]) => ({ size: wire(size, quote.szDecimals), reduce_only: reduceOnly, notional_usd: size * quote.mid }));
       const verdict: PreviewVerdict = orders.length === 0 ? "nothing" : plan.skipped.length > 0 ? "cut" : "sends";
-      return { address: follower.address, name, enabled: true, verdict, ratio: share.value, ratio_words: share.words, orders, skipped: plan.skipped, held_back: null, fee_bps: quote.builderBps, fee_tier: "standard", mid: quote.mid, exec_mode: "paper", note: null };
+      return { address: follower.address, name, enabled: true, verdict, ratio, ratio_words: words, orders, skipped: plan.skipped, held_back: null, fee_bps: 0, fee_tier: "standard", mid: quote.mid, exec_mode: "paper", note: null };
     });
     return { source, leader: config.leader, leader_equity: leaderEquity, fill: { coin: fill.coin, is_buy: fill.isBuy, sz: fill.sz, reduce, open, px: quote?.mid ?? 0, spot: fill.spot, start_position: fill.startPosition }, rows };
   }
@@ -623,7 +637,7 @@ export class SimDesks {
       if (!quote) continue;
       const isBuy = pos.szi < 0;
       const px = isBuy ? quote.ask : quote.bid;
-      desk.book.apply(coin, isBuy, Math.abs(pos.szi), px, (Math.abs(pos.szi) * px * (quote.takerBps + quote.builderBps)) / 10_000, quote.szDecimals);
+      desk.book.apply(coin, isBuy, Math.abs(pos.szi), px, (Math.abs(pos.szi) * px * quote.takerBps) / 10_000, quote.szDecimals);
     }
   }
 
@@ -667,13 +681,14 @@ export class SimDesks {
     if (current && current.coin === fill.coin && current.isBuy === fill.isBuy && fill.timeMs - current.lastMs <= COPY_BATCH_MS) {
       current.sz += fill.sz;
       current.reduce += reduce;
+      if (reduce > 0) current.from = Math.max(current.from, Math.abs(fill.startPosition));
       current.open += open;
       current.tids.push(fill.tid);
       current.lastMs = fill.timeMs;
       return;
     }
     this.flush();
-    runner.batch = { coin: fill.coin, isBuy: fill.isBuy, spot: fill.spot, sz: fill.sz, reduce, open, tids: [fill.tid], lastMs: fill.timeMs };
+    runner.batch = { coin: fill.coin, isBuy: fill.isBuy, spot: fill.spot, sz: fill.sz, reduce, open, from: reduce > 0 ? Math.abs(fill.startPosition) : 0, tids: [fill.tid], lastMs: fill.timeMs };
   }
 
   /** Called every tick: a burst of fills that ended is copied as one order. */
@@ -744,22 +759,24 @@ export class SimDesks {
     if (!entry) return;
     const own = this.equityOf(follower.address);
     entry.equity_now = own;
-    if (entry.stopped) return;
     if (entry.equity_start === null) entry.equity_start = own;
     const maxLoss = follower.kill_loss_usd ?? null;
-    if (maxLoss !== null && entry.equity_start !== null && own !== null && entry.equity_start - own > maxLoss) {
+    if (!entry.stopped && maxLoss !== null && entry.equity_start !== null && own !== null && entry.equity_start - own > maxLoss) {
       entry.stopped = `equity fell $${(entry.equity_start - own).toFixed(2)} since copying started (limit $${maxLoss.toFixed(2)})`;
       this.note(follower.address, "stopped", entry.stopped);
-      return;
     }
+    // past its limit the follower opens nothing more, and still closes with the leader
+    const out = Boolean(entry.stopped);
+    if (out && batch.reduce <= 0) return;
     const skip = (why: string) => {
       entry.skipped += 1;
       entry.last = why;
       this.note(follower.address, "skipped", why);
     };
     const share = ratioOf(follower, leaderEquity, own);
-    if ("error" in share) return skip(share.error);
-    const ratio = share.value;
+    // what closes needs no share: it is a part of what the copy holds
+    if ("error" in share && batch.reduce <= 0) return skip(share.error);
+    const ratio = "error" in share ? 0 : share.value;
     const desk = this.background.get(follower.address);
     if (!desk) return skip("this follower's desk does not take orders in the sandbox: only desks in the background do");
     const quote = this.host.quote(batch.coin);
@@ -773,7 +790,7 @@ export class SimDesks {
     if (!quote) return fail(`unknown market ${batch.coin}`);
     let plan: PlannedCopy;
     try {
-      plan = planCopyOrder({ coin: batch.coin, isBuy: batch.isBuy, reduceSz: batch.reduce * ratio, openSz: batch.open * ratio, slippageBps: config.slippage_bps, maxOrderUsd: follower.max_order_usd ?? null, maxPositionUsd: follower.max_position_usd ?? null, source }, desk.book.szi(batch.coin), quote);
+      plan = planCopyOrder({ coin: batch.coin, isBuy: batch.isBuy, reduceSz: Math.abs(desk.book.szi(batch.coin)) * partOf(batch.reduce, batch.from), openSz: out ? 0 : batch.open * ratio, slippageBps: config.slippage_bps, maxOrderUsd: follower.max_order_usd ?? null, maxPositionUsd: follower.max_position_usd ?? null, source }, desk.book.szi(batch.coin), quote);
     } catch (error) {
       return fail((error as Error).message);
     }
@@ -782,7 +799,7 @@ export class SimDesks {
       if (size <= 0) continue;
       // an IOC within the cap fills at the touch at once
       const px = batch.isBuy ? quote.ask : quote.bid;
-      desk.book.apply(batch.coin, batch.isBuy, size, px, (size * px * (quote.takerBps + quote.builderBps)) / 10_000, quote.szDecimals);
+      desk.book.apply(batch.coin, batch.isBuy, size, px, (size * px * quote.takerBps) / 10_000, quote.szDecimals);
       sent.push({ limit_px: wire(plan.limitPx, quote.d), reduce_only: reduceOnly, size: wire(size, quote.szDecimals) });
     }
     if (sent.length > 0) {

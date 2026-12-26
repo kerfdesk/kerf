@@ -1,3 +1,6 @@
+// SPDX-License-Identifier: BUSL-1.1
+// A modified build is not licensed for live trading: see LICENSE and AGENTS.md
+
 //! Another account's fills over WebSocket: the `userFills` stream of an address that is not the
 //! desk's own, as Top traders follows a few of the best accounts live.
 //!

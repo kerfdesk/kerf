@@ -1,3 +1,6 @@
+// SPDX-License-Identifier: BUSL-1.1
+// A modified build is not licensed for live trading: see LICENSE and AGENTS.md
+
 //! Hyperliquid's public leaderboard file, read for the Top traders feature (opt-in, read-only).
 //!
 //! The file is `https://stats-data.hyperliquid.xyz/Mainnet/leaderboard`: one JSON object whose

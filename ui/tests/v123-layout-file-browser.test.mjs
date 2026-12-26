@@ -99,7 +99,7 @@ test("a screen is exported, the desk is wiped, the file is imported and applied:
 
   // the menu names the two ways plainly
   await openMenu("[data-workspace-bar]");
-  assert.match(await text("[data-layouts-menu]"), /Export layouts\.\.\..*Import layouts\.\.\..*Manage layouts\.\.\./i);
+  assert.match(await text("[data-layouts-menu]"), /Export layouts….*Import layouts….*Manage layouts…/i);
   await desk.press("^Export layouts", "[data-layouts-menu]");
   await desk.page.waitFor(() => document.querySelector('[data-ws-dialog="export"]') !== null, { what: "the export dialog" });
   const dialog = await text('[data-ws-dialog="export"]');

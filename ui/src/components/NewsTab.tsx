@@ -1,3 +1,6 @@
+// SPDX-License-Identifier: BUSL-1.1
+// A modified build is not licensed for live trading: see LICENSE and AGENTS.md
+
 // The NEWS tab of the bottom panel: headlines as a tape (time, source, headline, the markets it names,
 // the rules it matched) with Buy and Sell that open the Smart Maker form on the market and side, and
 // never send anything themselves. While the read-only market feeds are off the tab says how to turn News-to-Trade
@@ -41,7 +44,7 @@ function TestHeadline() {
         placeholder="Spot Bitcoin ETF sees record inflow"
         aria-label="A headline to put in as a test"
         spellCheck={false}
-        title="The desk reads the markets it names (BTC, ETH, a symbol) and tells the rules that listen for it. Only this page can put in a test headline."
+        title="Every rule that listens for a word of it hears it, whichever market the rule is on. Only this page can put in a test headline."
         onChange={(event) => {
           setText(event.target.value);
           setError("");

@@ -1,3 +1,6 @@
+// SPDX-License-Identifier: BUSL-1.1
+// A modified build is not licensed for live trading: see LICENSE and AGENTS.md
+
 //! Model-based and property tests: the book tracker against a simulated exchange, px rounding
 //! against an independent implementation of the exchange rules, and a few regressions.
 

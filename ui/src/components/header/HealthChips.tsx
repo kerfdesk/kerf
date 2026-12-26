@@ -1,3 +1,6 @@
+// SPDX-License-Identifier: BUSL-1.1
+// A modified build is not licensed for live trading: see LICENSE and AGENTS.md
+
 // The readouts that come back into the bar: a chip for each thing of Desk Health that is active or needs attention, the loudest first. Each
 // is marked `data-chip`: a bar that is short of room (headerFit.ts) takes the last of them out, never the first, and the count on the Desk Health
 // button still has them. A chip is a button: it opens the row of Desk Health it stands for, or the Setup control of its guard.

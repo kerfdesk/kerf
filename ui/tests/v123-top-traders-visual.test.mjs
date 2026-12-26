@@ -132,7 +132,7 @@ test("1366x768: the confirm turns it on with consent, the first ranking is read 
   await waitState("loading");
   assert.match(await text("[data-top-loading]"), /Reading the leaderboard….*up to about 20 seconds/);
   assert.ok((await desk.count("[data-top-skeleton] > div")) >= 3, "rows that are coming");
-  assert.equal(await text("[data-top-state-chip]"), "LOADING");
+  assert.equal(await text("[data-top-state-chip]"), "Loading");
   await shot("top-traders-1366x768-loading");
   await desk.run(60);
   await waitState("ok");
@@ -168,7 +168,7 @@ test("1366x768: the table: a row is two lines, opens to the positions with the l
   assert.match(first.roi, /^\+[\d.]+%$/);
   assert.ok(first.chips >= 1, "the positions as chips");
   // the best ranked are followed live: a mark with the age of the last message stands where the age of the read stands
-  assert.match(first.read, /\d+ s ago|\d+ min ago|^LIVE( \d+ s)?$/);
+  assert.match(first.read, /\d+ s ago|\d+ min ago|^Live( \d+ s)?$/);
   assert.equal(first.height, 38, "a fixed row");
   // a click opens the positions
   await desk.page.click(() => document.querySelector("[data-top-trader='1'] [data-top-row]"));
@@ -179,7 +179,7 @@ test("1366x768: the table: a row is two lines, opens to the positions with the l
   });
   assert.ok(detail.positions.length >= 1);
   for (const line of detail.positions) {
-    assert.match(line, /(LONG|SHORT)/);
+    assert.match(line, /(Long|Short)/);
     assert.match(line, /@ [\d,.]+/, "the entry");
     assert.match(line, /mark [\d,.]+/, "the mark");
     assert.match(line, /liq [\d,.]+ \([+-][\d.]+%\)/, "the liquidation price and its distance");
@@ -240,6 +240,8 @@ test("1366x768: the window, the count and the alerts are the desk's settings, th
   // a refresh asks the desk, which allows it once in five minutes: the second answer is the desk's own words, in a toast
   await desk.page.click(() => document.querySelector("[data-top-refresh]"));
   await desk.run(2);
+  // one press is one order: a button takes the next press 0.4 s after its answer
+  await new Promise((resolve) => setTimeout(resolve, 450));
   await desk.page.click(() => document.querySelector("[data-top-refresh]"));
   await desk.page.waitFor(() => /less than 5 minutes ago/.test(document.body.innerText), { what: "the cooldown in words", timeout: 8000 });
   // the filters
@@ -292,7 +294,7 @@ for (const size of [
     await send(view("loading"));
     await waitState("loading");
     assert.match(await text("[data-top-loading]"), /39 MB: the first ranking takes up to about 20 seconds/);
-    assert.equal(await text("[data-top-state-chip]"), "LOADING");
+    assert.equal(await text("[data-top-state-chip]"), "Loading");
     await shot(`top-traders-${tag}-state-loading`);
     // no data: the desk's reason, the time of the last good read, the next try, and the refresh
     const reason = "the leaderboard host answered HTTP 503";
@@ -303,7 +305,7 @@ for (const size of [
     assert.ok(none.includes(reason), "the reason, verbatim");
     assert.match(none, /Last good read: never/);
     assert.match(none, /Next try in [34] min/);
-    assert.equal(await text("[data-top-state-chip]"), "NO DATA");
+    assert.equal(await text("[data-top-state-chip]"), "No data");
     assert.equal(await desk.count("[data-top-trader]"), 0, "nothing else");
     assert.equal(await desk.page.evaluate(() => document.querySelector("[data-top-refresh]") !== null && !document.querySelector("[data-top-refresh]").disabled), true, "the refresh button is there");
     await shot(`top-traders-${tag}-state-no-data`);
@@ -319,7 +321,7 @@ for (const size of [
     assert.equal(banner, `The leaderboard could not be refreshed: ${reason}. This is the ranking of 40 min ago; positions are still read.`);
     assert.ok(await desk.page.evaluate(() => document.querySelector("[data-top-rows]").className.includes("opacity-70")), "dimmed");
     assert.ok((await desk.count("[data-top-trader]")) > 0, "the ranking last read stays");
-    assert.equal(await text("[data-top-state-chip]"), "STALE");
+    assert.equal(await text("[data-top-state-chip]"), "Stale");
     await shot(`top-traders-${tag}-state-stale`);
     // testnet: it is not there
     await send(view("unavailable", { reason: "Top traders follows Hyperliquid's mainnet leaderboard: this desk is on testnet", network: "testnet" }));
@@ -449,7 +451,7 @@ test("1366x768: Setup, Feeds & MCP has the row with the same consent, names the 
   await desk.press("^Feeds", "[data-overlay] .modal");
   await desk.page.waitFor(() => document.querySelector('[data-setup-control="top-traders"]') !== null, { what: "the Top traders row", timeout: 15_000 });
   const row = '[data-setup-control="top-traders"]';
-  assert.match(await text(row), /Top traders .*The best traders of Hyperliquid's leaderboard by profit.*stats-data\.hyperliquid\.xyz/);
+  assert.match(await text(row), /Top traders .*The best traders of Hyperliquid's leaderboard by profit/);
   assert.equal(await desk.page.evaluate(() => document.querySelector("[data-top-traders-state]").dataset.topTradersState), "off");
   assert.equal(await desk.count("[data-top-traders-hosts]"), 0, "the card names no host while it is off");
   await desk.clearRequests();

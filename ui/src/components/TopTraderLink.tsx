@@ -1,3 +1,6 @@
+// SPDX-License-Identifier: BUSL-1.1
+// A modified build is not licensed for live trading: see LICENSE and AGENTS.md
+
 // The link from an alert or a line of the Execution Log to the trader it is about: a change of position of a top trader is written `#3 BobbyBigSize opened LONG
 // BTC 12.4 at 47,100`, and the rank is what ties it to the TOP view of X-Ray. The button opens that view with the trader's row open (src/topTradersFocus.ts).
 // It stands in the line that was clicked open, so the one-line rows of the log keep their height.

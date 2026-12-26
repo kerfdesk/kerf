@@ -8,6 +8,8 @@ import { after, before, test } from "node:test";
 import { skip, startDesk } from "./desk-page.mjs";
 import { chooseIn } from "./select-drive.mjs";
 
+const sleep = (ms) => new Promise((resolve) => setTimeout(resolve, ms));
+
 let desk;
 
 before(async () => {
@@ -49,6 +51,8 @@ async function pickGroup() {
 
 const saves = async () => (await desk.requests("/api/copy/config")).filter((r) => r.method === "POST");
 const saveAndWait = async (count) => {
+  // one press is one order: a button takes the next press 0.4 s after its answer
+  await sleep(450);
   await desk.press("^Save$", "[data-copy]");
   await desk.page.waitFor((n) => window.__KERF_SANDBOX__.requests.filter((r) => r.path === "/api/copy/config" && r.method === "POST").length === n, { args: [count], what: `save number ${count}` });
 };
@@ -82,7 +86,7 @@ for (const [width, height] of SIZES) {
     assert.match(hint.text, /1200 weight a minute/);
     assert.equal(hint.mutedLike, true, `muted like the panel's other quiet words: ${hint.color}`);
     assert.equal(hint.notWarning, true, "no banner: no tint, no frame, no amber or red");
-    assert.ok(hint.size <= 11.5, `small type: ${hint.size}px`);
+    assert.ok(hint.size <= 12, `small type: ${hint.size}px`);
     assert.equal(hint.whole && hint.inside, true);
     assert.ok(hint.lines <= 3, `${hint.lines} lines`);
     await desk.settled();

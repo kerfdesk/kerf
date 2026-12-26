@@ -157,8 +157,8 @@ test("every control the new features added has a tooltip: the partial closes and
   await desk.mainTab("Smart Maker & Ladder", "ORDER ENTRY");
   await desk.bottomTab("^Positions");
   await look("classic", ["[data-close-shares]", "[data-one-click-chip]", "[data-leverage-button] button", "[data-chase-card]", "[data-tilt-chip]", "[data-dossier]", "[data-xray-row]", "[data-xray-status]"]);
-  // the Smart Maker form's submit buttons say LOCKED with the reason
-  const locked = await desk.page.evaluate(() => [...document.querySelectorAll("main button.btn-lime, #maker-start")].filter((b) => /^LOCKED/.test(b.textContent.trim())).map((b) => b.title));
+  // the Smart Maker form's submit buttons say Locked with the reason
+  const locked = await desk.page.evaluate(() => [...document.querySelectorAll("main button.btn-lime, #maker-start")].filter((b) => /^Locked/.test(b.textContent.trim())).map((b) => b.title));
   assert.ok(locked.length >= 1 && locked.every((title) => /^Tilt Guard: new entries are locked/.test(title)), `the locked submit has the reason as its tooltip: ${JSON.stringify(locked)}`);
   await openSetup();
   await goTab("risk");

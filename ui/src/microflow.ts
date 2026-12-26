@@ -1,3 +1,6 @@
+// SPDX-License-Identifier: BUSL-1.1
+// A modified build is not licensed for live trading: see LICENSE and AGENTS.md
+
 // Order flow signals as the screen shows them: the weighted book imbalance (OBI) as a bar centred on
 // zero, VPIN as a gauge with its bucket count, and the absorptions at the touch as badges on a book
 // or ladder row and as markers on the candle chart. The numbers come from the core (`state.micro`,

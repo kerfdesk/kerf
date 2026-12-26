@@ -191,8 +191,11 @@ test("X-RAY: the switch, the palette, the tape and the wallets, at three sizes, 
     await probe(`${at} · tape`);
     // a row is one line: the time, what the account did (a word in a slot of its own), the side with its size, the price, who; Mirror and Fade wait for a pointer
     const first = (await rows())[0];
-    assert.match(first.text, /^\d\d:\d\d:\d\d .*\$[\d.]+[KM]\b/, `${at}: time and size`);
-    assert.match(first.badge, /^(OPEN LONG|ADD LONG|OPEN SHORT|ADD SHORT|CLOSE|REDUCE|FLIP|LIQ|VAULT|···)$/, `${at}: the badge is one of the words`);
+    // (a panel under 356 px writes the time without its seconds: they are in the tooltip, xray-tape-visual measures every width)
+    const wide = await page.evaluate(() => document.querySelector("[data-xray]").clientWidth);
+    assert.match(first.text, wide < 326 || wide >= 356 ? /^\d\d:\d\d:\d\d .*\$[\d.]+[KM]\b/ : /^\d\d:\d\d (?!:).*\$[\d.]+[KM]\b/, `${at}: time and size in a panel of ${wide}px`);
+    assert.match(first.title, /\d\d:\d\d:\d\d/, `${at}: the tooltip has the time with its seconds`);
+    assert.match(first.badge, /^(Open long|Add long|Open short|Add short|Close|Reduce|Flip|Liq|Vault|···)$/, `${at}: the badge is one of the words`);
     assert.doesNotMatch(first.text, /MIRROR|FADE/i, `${at}: the actions are not on every row`);
     assert.match(first.title, /taker 0x[0-9a-f]{40}/, "the tooltip has the whole address");
     // the status line: the budget used, the queue, the reads and the rate-limit count (v1.2.3, design review DR-11: in a trader's words, the same facts)
@@ -311,7 +314,7 @@ test("a read confirms an estimate in place: the badge goes from dashed to solid,
   }
   const settled = (await rows()).find((row) => row.id === estimated);
   assert.ok(settled && !settled.estimated, `the same row, confirmed: "${settled?.badge}"`);
-  assert.match(settled.badge, /^(OPEN LONG|ADD LONG|OPEN SHORT|ADD SHORT|CLOSE|REDUCE|FLIP|LIQ|VAULT)$/);
+  assert.match(settled.badge, /^(Open long|Add long|Open short|Add short|Close|Reduce|Flip|Liq|Vault)$/);
 });
 
 // Mirror and Fade
@@ -347,7 +350,7 @@ test("Mirror fills the Smart Maker form in and focuses START; Fade with 1-click 
   assert.match(form.text, /Max risk/i, "the form sizes by the risk");
   assert.match(form.text, /Attach SL \/ TP on Hyperliquid/, "the exchange stop is switched on, with its price");
   assert.equal((await requests("/api/chase/start")).length, 0, "nothing was started");
-  assert.ok((await toasts()).some((t) => /^Mirror (BUY|SELL) \w+: Smart Maker form filled in \(risk \$25, stop [\d,.]+\): check it and press START/.test(t)), (await toasts()).join(" | "));
+  assert.ok((await toasts()).some((t) => /^Mirror (BUY|SELL) \w+: Smart Maker form filled in \(risk \$25, stop \$?[\d,.]+\): check it and press its button/.test(t)), (await toasts()).join(" | "));
   await page.waitFor(() => window.__KERF_SANDBOX__.requests.some((r) => r.path === "/api/order/plan"), { what: "the plan of the risk sizing, asked by the form like any Smart Maker form" });
   // START from the form is the ordinary Smart Maker: the stop goes with it
   await page.click(() => document.getElementById("maker-start"));
@@ -372,7 +375,7 @@ test("Mirror fills the Smart Maker form in and focuses START; Fade with 1-click 
   assert.equal(faded.ok, true, faded.error);
   assert.ok(faded.body.exchange_stop?.stop_px > 0 && faded.body.size > 0);
   assert.equal((await requests("/api/order/plan")).length, 1, "sized by the plan of the risk");
-  await page.waitFor(() => [...document.querySelectorAll('[role="status"] .toast-in')].some((t) => /^Fade: Smart Maker #\d+ started · (BUY|SELL) \w+ \$[\d,]+ · risk \$25 · Exchange SL [\d,.]+/.test(t.innerText.replace(/\s+/g, " "))), { what: "the toast of the start" });
+  await page.waitFor(() => [...document.querySelectorAll('[role="status"] .toast-in')].some((t) => /^Fade: Smart Maker #\d+ started · (Buy|Sell) \w+ \$[\d,]+ · risk \$25 · Exchange stop \$?[\d,.]+/.test(t.innerText.replace(/\s+/g, " "))), { what: "the toast of the start" });
   // refusals: a size under $10, a stop that cannot be, a market with no price, stale data
   await post("/api/oneclick/arm", { on: false });
   await press("^Wallets$");
@@ -418,7 +421,7 @@ test("WALLETS: the watch form checks an address, Enter adds it, HLP brings its m
   assert.deepEqual(sent.body, { address, label: "desk whale", kind: "whale" });
   await page.waitFor((a) => [...document.querySelectorAll("[data-xray-wallet]")].some((w) => w.dataset.xrayWallet === a), { args: [address], what: "the wallet in the list" });
   const line = await text(`[data-xray-wallet="${address}"]`);
-  assert.match(line, /WHALE desk whale/);
+  assert.match(line, /Whale desk whale/);
   // Esc in the form empties it
   await typeInto("input[aria-label='Address to watch']", "0xabc");
   await key("Escape");
@@ -429,15 +432,15 @@ test("WALLETS: the watch form checks an address, Enter adds it, HLP brings its m
   await page.waitFor((v) => [...document.querySelectorAll("[data-xray-wallet]")].some((w) => w.dataset.xrayWallet === v), { args: [HLP] });
   assert.equal(await has("^Add HLP$", "[data-xray-add]"), false, "it is on the list now");
   await run(1200);
-  const members = await page.evaluate(() => [...document.querySelectorAll("[data-xray-wallet]")].filter((w) => w.innerText.includes("MEMBER")).map((w) => w.innerText.replace(/\s+/g, " ")));
+  const members = await page.evaluate(() => [...document.querySelectorAll("[data-xray-wallet]")].filter((w) => /\bmember\b/i.test(w.innerText)).map((w) => w.innerText.replace(/\s+/g, " ")));
   assert.equal(members.length, 4, members.join(" | "));
   assert.ok(members.every((m) => /HLP · [1-4]/.test(m) && /\$\d+\.\dM/.test(m)), "label, account value, and the vault it belongs to");
   await probe("WALLETS with HLP");
   // taking one off
   await page.click(() => document.querySelector(`[data-xray-wallet="0x00000000000000000000000000000000000000c1"] button[aria-label^="Stop watching"]`));
-  await page.waitFor((a) => ![...document.querySelectorAll("[data-xray-wallet]")].some((w) => w.dataset.xrayWallet === a && w.innerText.includes("WHALE")), { args: [address] });
+  await page.waitFor((a) => ![...document.querySelectorAll("[data-xray-wallet]")].some((w) => w.dataset.xrayWallet === a && /\bwhale\b/i.test(w.innerText)), { args: [address] });
   // the accounts the scanner found can be watched with one click
-  const found = await page.evaluate(() => [...document.querySelectorAll("[data-xray-wallet]")].filter((w) => w.innerText.includes("FOUND")).length);
+  const found = await page.evaluate(() => [...document.querySelectorAll("[data-xray-wallet]")].filter((w) => /\bfound\b/i.test(w.innerText)).length);
   assert.ok(found > 0);
   assert.deepEqual(page.errors, []);
 });

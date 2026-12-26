@@ -1,3 +1,6 @@
+// SPDX-License-Identifier: BUSL-1.1
+// A modified build is not licensed for live trading: see LICENSE and AGENTS.md
+
 // The R:R box: a long or short position drawn on the chart with its entry, its stop and one to four
 // take-profit targets, each closing a share of the position. This is the arithmetic around it: the
 // shape that is allowed, the R multiples, what `/api/order/plan` is asked for the risk the user
@@ -408,6 +411,35 @@ export function entryRoute(kind: RiskKind, entry: number, touch: Touch): EntryRo
   return { kind: "maker" };
 }
 
+/** How much larger than shown the loss at the stop may get before the answer to a box's question is refused: a fifth. */
+export const ROUTE_RISK_SLACK = 0.2;
+
+/**
+ * Why the answer to a box's question places nothing, or null while the order it shows is still the order the box would send. The question keeps
+ * the order as it was at the press of EXECUTE (its size is worked out for that entry) and can stay open for any time.
+ * - a Smart Maker "at the touch": it buys at the best price of the moment, with the box's stop. A market a few ticks away is the same order (the
+ *   Smart Maker follows the book). Once the best price is further from the stop than the entry by more than a fifth of the stop's distance, the
+ *   loss at the stop is that much larger than the Risk shown; and beyond the stop the position would be stopped at once.
+ * - a level entry: it waits for the price to cross the level one way. Once the price is on the other side, the cross it waits for has happened.
+ */
+export function routeGone(shown: EntryRoute, kind: RiskKind, entry: number, stop: number, touch: Touch): string | null {
+  const said = (what: string) => `The market moved while this question was open: ${what}. Nothing was sent. Close this and press EXECUTE again for the order as it is now.`;
+  if (shown.kind === "level") {
+    const now = entryRoute(kind, entry, touch);
+    return now.kind === "level" && now.cross !== shown.cross ? said("the price has already passed the entry") : null;
+  }
+  const long = kind === "long";
+  // where a Smart Maker of this side rests now
+  const px = long ? (touch.bid ?? touch.last) : (touch.ask ?? touch.last);
+  const distance = Math.abs(entry - stop);
+  if (!(px > 0) || !(distance > 0)) return null;
+  if (long ? px <= stop : px >= stop) return said("the price is beyond the stop of this box");
+  // how far the fill would be from the entry, away from the stop
+  const away = long ? px - entry : entry - px;
+  if (away > ROUTE_RISK_SLACK * distance) return said(`the entry is no longer at the best price, and the loss at the stop would be ${Math.round((away / distance) * 100)}% larger than shown`);
+  return null;
+}
+
 /** The words of the route, for the confirmation. */
 export function routeText(route: EntryRoute, kind: RiskKind, entry: string): string {
   if (route.kind === "maker") return `Smart Maker: a post-only ${kind === "long" ? "buy" : "sell"} at the touch (never crosses the spread), re-quoted as the book moves`;
@@ -501,12 +533,12 @@ export function boxConfirm(execMode: string | undefined, oneClick: boolean): "se
 
 /** Why Execute is not possible for this market or mode, or null. */
 export function executeProblem(input: { spot: boolean; replay: boolean; link: boolean; stale?: string | null; plan: OrderPlan | null; planError: string; /** what the account has free to margin, for the words of a refusal for margin */ free?: number | null }): string | null {
-  if (input.replay) return "Bar Replay has its own R:R tool: this box is a drawing here";
+  if (input.replay) return "Replay has its own R:R tool: this box is a drawing here";
   if (input.spot) return "a spot pair has no stop on the exchange and no risk sizing: the box is a drawing here";
   if (!input.link) return "no connection to the local KERF engine";
   if (input.stale) return `stale data: ${input.stale}`;
   if (input.planError) return input.planError;
-  if (!input.plan) return "waiting for the plan...";
+  if (!input.plan) return "waiting for the plan…";
   return planProblem(input.plan, input.free);
 }
 

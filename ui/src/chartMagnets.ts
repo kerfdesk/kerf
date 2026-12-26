@@ -1,3 +1,6 @@
+// SPDX-License-Identifier: BUSL-1.1
+// A modified build is not licensed for live trading: see LICENSE and AGENTS.md
+
 // Liquidation magnets on the candle chart: horizontal bands from the lowest to the highest
 // liquidation price of a zone of the positions X-Ray has read, stronger the larger the notional,
 // with a label on the right edge ("$12.4M · 7 · -184 bps") and a tooltip under the pointer. The

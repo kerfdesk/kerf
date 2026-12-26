@@ -1,4 +1,7 @@
-// Quick start: three paths, each as numbered steps with commands to copy. Every label is the text of the v1.2.3 interface
+// SPDX-License-Identifier: BUSL-1.1
+// A modified build is not licensed for live trading: see LICENSE and AGENTS.md
+
+// Getting started: four paths, each as numbered steps with commands to copy; the first two are docs/getting-started.md. Every label is the text of the v1.2.3 interface
 // (ui/src/components/wizard/*, ui/src/connectWizard.ts, ui/src/components/setup/LiveStep.tsx and UnlockLiveDialog.tsx, ui/src/setupSteps.ts
 // mainLabel, ui/src/components/header/ModeSwitch.tsx and AccountSelector.tsx); every command and file name was read from
 // crates/kerf/src/app.rs, cli.rs, keystore.rs, .github/workflows/release.yml and Dockerfile.headless / docs/reproducible-build.md.
@@ -26,92 +29,109 @@ interface QPath {
 
 const V = VERSION;
 
+/** The five steps of docs/getting-started.md, word for word (tests/docs.test.mjs holds the two together). */
+export const FIRST_TRADE = [
+  "Look at the price of the order. In the Order panel, click the size and type yours, for example 100. Two prices stand side by side: Smart Maker waits for a better price, a market order fills right now.",
+  "Buy. Press the green button: it says what it will buy. A Smart Maker order may take a minute to fill; the Order panel's Market fills at once.",
+  "Set a stop. Your position gets a row under the chart. Press Set stop in that row: the stop closes the position by itself if the price goes against you.",
+  "Close it. Close in the row ends one position. Flatten all in the top bar cancels the resting orders and closes every perp position: hold it for half a second. The stops and take-profits of those positions go with them.",
+  "See what it cost. Review (F3) says what you made, and Costs says what you paid for it: the fee, the spread and the funding.",
+] as const;
+
 const PATHS: QPath[] = [
   {
     id: "qs-paper",
-    title: "Paper mode in one minute",
-    lead: "No wallet and no keys. The engines run on live Hyperliquid market data and a local simulator answers their orders. Nothing is sent to the exchange.",
+    title: "Start",
+    lead: "KERF is a folder with one program: nothing is installed. It opens in Paper: live prices, simulated money, no wallet. Nothing is sent to Hyperliquid.",
     steps: [
       {
         blocks: [
-          `Download the archive for your system from the latest release: \`kerf-${V}-windows-x64.zip\`, \`kerf-${V}-macos-arm64.tar.gz\` (Apple silicon) or \`kerf-${V}-linux-x64.tar.gz\`. The release also lists \`SHA256SUMS.txt\`.`,
+          `Take the file for your system from the latest release: \`kerf-${V}-windows-x64.zip\`, \`kerf-${V}-macos-arm64.tar.gz\` (Apple silicon) or \`kerf-${V}-linux-x64.tar.gz\`.`,
           { link: RELEASES_URL, label: "Latest release on GitHub", external: true },
         ],
       },
       {
         blocks: [
-          "Check the SHA-256 of the file against its line in `SHA256SUMS.txt`. On Windows, in PowerShell:",
+          "Check it: the SHA-256 of the file is on its line in `SHA256SUMS.txt`, in the same release. On Windows, in PowerShell:",
           { code: `Get-FileHash .\\kerf-${V}-windows-x64.zip -Algorithm SHA256`, lang: "powershell" },
           { link: "#verify", label: "macOS, Linux and the build attestation: Verify what you run" },
         ],
       },
       {
         blocks: [
-          "Unpack it. On Windows, double-click `kerf.exe`: the desk opens in a window of its own, in PAPER. On macOS and Linux start it from a terminal (the Linux build shows the desk in your browser):",
-          { code: `tar -xzf kerf-${V}-linux-x64.tar.gz\ncd kerf-${V}-linux-x64\n./kerf run --paper`, lang: "sh" },
-          "In a Windows terminal type `kerf`: that runs `kerf.com`, the console build of the same program.",
+          "Unpack it and start it. Windows: right-click the file, Extract All, then double-click `kerf.exe` in the folder. macOS: double-click the file, then `kerf` in the folder. Linux (the desk opens in your browser):",
+          { code: `tar -xzf kerf-${V}-linux-x64.tar.gz\ncd kerf-${V}-linux-x64\n./kerf`, lang: "sh" },
         ],
       },
       {
-        blocks: ["The first start shows the live PAPER desk at once, on BTC, with no dialog over it: real market data, no wallet. The lime `Connect Wallet` button in the top bar opens the wallet wizard when you want one."],
-      },
-      {
-        blocks: [
-          "Look around. `Ctrl+K` opens the command palette and `Ctrl+,` opens Setup. Edge Radar, Pairs / Spread, News-to-Trade and KERF Script are Labs modules: switch on `Experimental / Labs modules` in Setup -> Workspace, no restart.",
-        ],
+        blocks: ["A first start asks three short questions to pick your layout; Skip leaves the plain one."],
       },
     ],
     notes: [
-      { label: "Note", text: "The paper simulator joins the back of the queue and fills on real trade prints, but it models neither latency nor market impact. It shows the mechanics, not a forecast." },
-      { label: "Warning", text: "The binaries have no paid code-signing certificate, so Windows SmartScreen may warn that the publisher is unknown. The warning says the file is not signed with a certificate Windows recognises. It does not say the file was examined and found harmful. Check the hash first." },
+      {
+        label: "Note",
+        text: "Your system may warn you: the program is not code-signed, so the system does not know who made it. Windows says `The publisher could not be verified`: press Run. If the screen is blue (SmartScreen, `Windows protected your PC`): More info, then Run anyway. macOS blocks the first start: open System Settings, Privacy & Security, find the line about `kerf` and press Open Anyway. Check the file first.",
+      },
+    ],
+  },
+  {
+    id: "qs-first-trade",
+    title: "Your first trade, on paper",
+    lead: "Five steps on the Trading screen (F2). It opens on BTC.",
+    steps: FIRST_TRADE.map((text) => ({ blocks: [text] })),
+    notes: [
+      { label: "Note", text: "The tour in the `...` menu points at the same buttons on the screen itself." },
+      { label: "Note", text: "Paper is careful with limit orders: yours joins the back of the queue and fills when real trades reach it. It does not count your own market orders moving the price. It shows how the desk works; it is no forecast of what you will make." },
     ],
   },
   {
     id: "qs-live",
     title: "Live in two signatures",
-    lead: "LIVE sends real orders. Start on a small account: an isolated sub-account with $50 to $200 is a sensible first one. The desk needs a trade-only agent key made on your machine, and two signatures from your main wallet.",
+    lead: "Live sends real orders. Start on a small account: an isolated sub-account with $50 to $200 is a sensible first one. The desk needs a trade-only agent key made on your machine, and two signatures from your main wallet.",
     steps: [
       {
-        blocks: ["Open the Connect Wallet wizard. The `Connect Wallet` button in the top bar opens it, and so does the `LIVE` side of the mode switch while a wallet or the trading agent is missing. In Setup -> Account & Mode the same wizard is the button `Open the Connect Wallet wizard`."],
+        blocks: ["Open the Connect wallet wizard. The `Connect wallet` button in the top bar opens it, and so does the `Live` side of the mode switch while a wallet or the trading agent is missing. In Setup -> Account & Mode the same wizard is the button `Open the Connect wallet wizard`."],
       },
-      { blocks: ["Step 1 of the wizard, `Start`: choose `Connect Hyperliquid Wallet`. The other card is `Try Paper Mode Now`."] },
+      { blocks: ["Step 1 of the wizard, `Choose how to start`: choose `Connect a Hyperliquid wallet`. The other cards are `Try Paper now` and `Watch an address`."] },
       {
         blocks: [
-          "Step 2, `Address`: paste the public address of the Hyperliquid account you trade with (`0x` and 40 hex digits). KERF checks it while you type, asks Hyperliquid what kind of account it is (master or sub-account) and what is available, and `Continue` saves it. Nothing is signed here. A pasted private key is named as one and refused.",
+          "Step 2, `Wallet`: press `Connect in my browser`. A page opens there and takes the address from your wallet extension (MetaMask, Rabby), so there is nothing to type. `Copy link` is for another browser on this computer. The link works once, for 10 minutes. In a desk you opened in a browser that has the extension the button is `Connect wallet`, and the wallet is asked right there.",
+          "For a sub-account, or a wallet that is not in this computer's browser, use `Or paste the address`: `0x` and 40 hex digits. KERF checks it while you type, asks Hyperliquid what kind of account it is (master or sub-account) and what is available, and `Continue` saves it. Nothing is signed here. A pasted private key is named as one and refused.",
         ],
       },
       {
         blocks: [
-          "Step 3, `Approve`: the desk makes a trade-only agent key on this machine. A wallet extension (MetaMask, Rabby) lives in your browser, not in the desk's own window, so the wizard offers `Open in Chrome / Default Browser`, or `Copy Link` for a browser of your choice. The link works once, for 10 minutes, and opens a page with one button, `Connect wallet & approve`. In a desk you opened in a browser that has the extension, that button is in the wizard itself.",
+          "Step 3, `Approve`: the page shows the account the wallet is on and what is available on it. `Use another account` changes it. `Approve with this account` saves it, the desk makes a trade-only agent key on this machine, and the wallet asks for the signatures. The desk's window follows what happens on the page. With an account saved already the page has one button, `Connect wallet & approve`, and `Open in Chrome / Default Browser` opens it.",
+          "If the page says `No deposits yet`, Hyperliquid would refuse the approval: choose another account or deposit first. It counts USDC only, so with money in another coin or on a HIP-3 exchange press `Approve anyway`.",
         ],
       },
       {
         blocks: [
           "Sign two things, in this order. The wizard counts them `1 of 2` and `2 of 2`:",
           "`1 of 2`, `approveAgent` (Approve the trading agent): lets the agent key place and cancel orders for your account. It can never withdraw: Hyperliquid enforces that for agent wallets.",
-          `\`2 of 2\`, \`approveBuilderFee\` (Approve the builder fee): allows KERF's builder fee on your orders, up to ${FEES.builderCapPct} (${FEES.builderCapBps} bps). Without it Hyperliquid rejects them.`,
+          `\`2 of 2\`, \`approveBuilderFee\` (Approve the builder fee): allows KERF's builder fee, up to ${FEES.builderCapPct} (${FEES.builderCapBps} bps). That is a ceiling, not a charge on every trade: it is taken on what the limit orders of a Passive TWAP fill, and when a bot asks KERF to work its order. Orders you send yourself cost $0 on top of Hyperliquid's fee.`,
         ],
       },
       {
         blocks: [
-          "The wizard says `Waiting for your wallet...`, then `1 of 2  Agent approved`, `2 of 2  Builder fee approved` and `Connected ✓`. The desk is still in PAPER and the wizard stays on that step: `Go LIVE` opens the last check, and `Done` closes the wizard. `Already approved? Check status` reads both approvals from Hyperliquid whenever you want.",
+          "The wizard says `Waiting for your wallet…`, then `Agent approved` (1 of 2), `Builder fee approved` (2 of 2) and `Connected ✓`. The desk is still in Paper and the wizard stays on that step: `Go live` opens the last check, and `Done` closes the wizard. `Already approved? Check status` reads both approvals from Hyperliquid whenever you want.",
         ],
       },
       {
         blocks: [
-          "Switch to LIVE with `Go LIVE` in the wizard, with the `LIVE` side of the `PAPER` / `LIVE` switch in the top bar, or with step 3, `Go Live`, in Setup -> Account & Mode. On testnet one confirmation is enough. On mainnet the LIVE lock is closed until you open it: the `LIVE` side of the switch, `Go LIVE` in the wizard and the button `Unlock & Go Live on Mainnet` all lead to the last step of the Connect Wallet window, with your account and what is available, the limits in force (Tilt Guard, the hotkey order cap, leverage), two ticks, and the word `LIVE` to type. No file to edit, no restart.",
+          "Switch to Live with `Go live` in the wizard, with the `Live` side of the `Paper` / `Live` switch in the top bar, or with step 3, `Go live`, in Setup -> Account & Mode. On testnet one confirmation is enough. On mainnet the Live lock is closed until you open it: the `Live` side of the switch, `Go live` in the wizard and the button `Unlock & go live on mainnet` all lead to the last step of the Connect wallet window, with your account and what is available, the limits in force (Tilt Guard, the hotkey order cap, leverage), two ticks, and the word `LIVE` to type. No file to edit, no restart.",
         ],
       },
       {
         blocks: [
-          "`Lock to PAPER` in the same step closes the lock again in one click. From a terminal, with the desk not running:",
+          "`Lock to Paper` in the same step closes the lock again in one click. From a terminal, with the desk not running:",
           { code: "kerf mainnet-live status\nkerf mainnet-live unlock\nkerf mainnet-live lock", lang: "sh" },
           "`unlock` asks you to type `LIVE`; `--yes` skips the question, for scripts. `status` works next to a running desk.",
         ],
       },
     ],
     notes: [
-      { label: "Warning", text: "LIVE sends real orders signed by the agent key. The agent key cannot withdraw, but a leaked one can still lose funds through trades. Keep it in the system's credential store or on an isolated server." },
+      { label: "Warning", text: "Live sends real orders signed by the agent key. The agent key cannot withdraw, but a leaked one can still lose funds through trades. Keep it in the system's credential store or on an isolated server." },
       { label: "Note", text: "Your main key never enters KERF. The only code that reads one is the pair of testnet helpers `approve-agent` and `approve-builder-fee`, from the `HL_MAIN_KEY` variable, and mainnet is refused without `--yes-mainnet`." },
     ],
   },
@@ -158,11 +178,11 @@ const PATHS: QPath[] = [
       },
       {
         blocks: [
-          "Open the link from the print step in the browser that has your wallet extension and press `Connect Wallet`. Both signatures happen in that tab. Do not press `Open in Chrome / Default Browser` there: it would open a browser on the server, not on your machine. `Copy Link` works.",
+          "Open the link from the print step in the browser that has your wallet extension and press `Connect wallet`. Both signatures happen in that tab. Do not press `Open in Chrome / Default Browser` there: it would open a browser on the server, not on your machine. `Copy link` works.",
         ],
       },
       {
-        blocks: ["To stop the desk, press `Ctrl+C` or send SIGTERM. It runs the same shutdown as `QUIT ENGINE`: the engines stop and the dead man's switch is disarmed."],
+        blocks: ["To stop the desk, press `Ctrl+C` or send SIGTERM. It runs the same shutdown as `Quit engine`: the engines stop and the dead man's switch is disarmed."],
       },
     ],
     notes: [{ label: "Warning", text: "Never publish port 8787: no reverse proxy, no firewall rule, no public tunnel. The desk refuses any bind address that is not loopback. The SSH forward is the only way in." }],
@@ -186,8 +206,8 @@ export function QuickStart(props: { words: readonly string[] }) {
   return (
     <DocSection
       id="quick-start"
-      title="Quick start"
-      lead="Three ways in, from nothing to risk: Paper on live market data, Live through two wallet signatures, and the engine on a server of your own."
+      title="Getting started"
+      lead="From nothing to risk: start on simulated money, make a first trade there, go live through two wallet signatures, or run the engine on a server of your own."
     >
       {shown.map(({ path, steps, notes }) => (
         <Sub

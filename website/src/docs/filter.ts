@@ -1,3 +1,6 @@
+// SPDX-License-Identifier: BUSL-1.1
+// A modified build is not licensed for live trading: see LICENSE and AGENTS.md
+
 // The quick filter of the Docs page: no React and no DOM in here, so Node can load it as it is.
 //
 // A query is split on white space into words. An entry (a feature, a table row, a step, a note) is shown when its text

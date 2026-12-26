@@ -1,3 +1,6 @@
+// SPDX-License-Identifier: BUSL-1.1
+// A modified build is not licensed for live trading: see LICENSE and AGENTS.md
+
 //! Bulk actions on the positions table, and the basket order.
 //!
 //! Close Losers and Close Winners close every perp position whose unrealized P&L is below or
@@ -219,6 +222,60 @@ impl Core {
         ))
     }
 
+    /// (L-12) An order names markets the desk may not follow: a basket's form is not the chart's market. The desk
+    /// listens to each of them from this moment on, for a minute after the last order that named it (as it does for a
+    /// script and for a bot), within the same bound of markets. The answer: the markets it listens to now and has no
+    /// order book of yet - the book comes within a moment of the subscription.
+    pub(super) fn listen_for_order<'a>(
+        &mut self,
+        coins: impl Iterator<Item = &'a str>,
+        now: u64,
+    ) -> Vec<String> {
+        let (mut added, mut waiting) = (false, Vec::new());
+        for coin in coins {
+            if self.universe.get(coin).is_none() {
+                continue;
+            }
+            let warm = self.warm.contains_key(coin);
+            // a market followed for another reason (the chart's, a position's, an engine's) needs nothing
+            if !warm && self.fine_subs.contains(coin) {
+                continue;
+            }
+            if !warm && self.warm.len() >= tasks::MAX_WARM {
+                continue;
+            }
+            self.warm.insert(coin.to_string(), now + 60_000);
+            added |= !warm;
+            if !self.book_rx.contains_key(coin) {
+                waiting.push(coin.to_string());
+            }
+        }
+        if added {
+            self.resync_subscriptions();
+        }
+        waiting
+    }
+
+    /// Why a basket's leg is refused for its market data, in words that are true of this market: one the desk has
+    /// only begun to listen to will have its book in a moment, and "wait until it is live again" was said of a
+    /// market nothing listened to - it never came alive, press after press.
+    fn basket_data_refusal(&self, coin: &str, why: String) -> String {
+        if !why.contains("no order book yet") {
+            return why;
+        }
+        let name = self.display_name(coin);
+        if self.warm.contains_key(coin) || self.fine_subs.contains(coin) {
+            format!(
+                "{name}: KERF did not follow this market and listens to it from now on - its order book has not come yet, nothing was sent; send the basket again in a few seconds"
+            )
+        } else {
+            format!(
+                "{name}: KERF has no order book of this market and already follows {} markets for orders like this one - open {name} in the desk, then send the basket again",
+                tasks::MAX_WARM
+            )
+        }
+    }
+
     pub(super) fn basket(&mut self, params: &BasketParams, now: u64) -> Result<Value, String> {
         let legs = &params.legs;
         if !(MIN_BASKET_LEGS..=MAX_BASKET_LEGS).contains(&legs.len()) {
@@ -252,8 +309,12 @@ impl Core {
             ));
         }
         let weights: f64 = legs.iter().map(|l| l.weight).sum();
+        // the markets the basket names are listened to from here on, whatever becomes of this press
+        self.listen_for_order(legs.iter().map(|l| l.coin.as_str()), now);
         // every leg is checked before anything is sent
         let mut planned = Vec::new();
+        // what the legs that open are worth together and where they open, for the one question to Tilt Guard
+        let (mut opens, mut opens_on) = (Some(0.0), Vec::new());
         for leg in legs {
             let name = self.display_name(&leg.coin);
             let market = self
@@ -264,10 +325,20 @@ impl Core {
             if self.reduce_only.contains(&leg.coin) || self.paused.contains(&leg.coin) {
                 return Err(format!("{name}: the HIP-3 Guard holds this market"));
             }
-            self.require_fresh(&leg.coin, now)?;
+            self.require_fresh(&leg.coin, now)
+                .map_err(|why| self.basket_data_refusal(&leg.coin, why))?;
             let usd = params.total_usd * leg.weight / weights;
             let coins = self.mid_of(&leg.coin).map(|mid| usd / mid);
-            self.tilt_gate(&leg.coin, leg.is_buy, coins, Some(usd), now)?;
+            let worth = coins.and_then(|coins| {
+                self.market_usd(&leg.coin, coins, Written::market(leg.is_buy, None))
+            });
+            let closes = if self.tilt_reduces(&leg.coin, leg.is_buy, coins) {
+                self.tilt_gate(&leg.coin, leg.is_buy, coins, worth, now)?
+            } else {
+                opens = opens.zip(worth).map(|(sum, leg)| sum + leg);
+                opens_on.push(leg.coin.as_str());
+                false
+            };
             let mid = self
                 .mid_of(&leg.coin)
                 .ok_or_else(|| format!("{name}: no price yet"))?;
@@ -292,10 +363,15 @@ impl Core {
             } else {
                 Some(self.ioc_limit_at(&leg.coin, leg.is_buy, bps)?)
             };
-            planned.push((leg.clone(), usd, size, limit, name));
+            planned.push((leg.clone(), usd, size, limit, name, closes));
+        }
+        // one press is one entry of the whole sum, as a pair is of both its legs, and a trade of the day on each
+        // market where it opens
+        if !opens_on.is_empty() {
+            self.tilt_entries(&opens_on, opens, now)?;
         }
         let mut sent = Vec::new();
-        for (leg, usd, size, limit, name) in planned {
+        for (leg, usd, size, limit, name, closes) in planned {
             let mut row = json!({
                 "coin": leg.coin,
                 "name": name,
@@ -321,7 +397,7 @@ impl Core {
                             px: limit,
                             sz: size,
                             tif: Tif::Ioc,
-                            reduce_only: false,
+                            reduce_only: closes,
                             cloid: make_cloid(0, 9, req_id),
                         },
                     );
@@ -336,7 +412,7 @@ impl Core {
                         offset_ticks: 0,
                         max_chase_bps: default_max_chase(),
                         slice_usd: None,
-                        reduce_only: false,
+                        reduce_only: closes,
                         min_requote_ms: None,
                         shield_enabled: None,
                         exchange_stop: None,
@@ -344,6 +420,10 @@ impl Core {
                         split: false,
                         zero_overfill: false,
                         toxicity: None,
+                        urgency: None,
+                        join_best: false,
+                        from_bot: false,
+                        limit_px: None,
                     };
                     match self.on_api(ApiRequest::ChaseStart(chase)) {
                         Ok(answer) => row["id"] = answer["id"].clone(),

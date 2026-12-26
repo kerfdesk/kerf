@@ -1,3 +1,6 @@
+// SPDX-License-Identifier: BUSL-1.1
+// A modified build is not licensed for live trading: see LICENSE and AGENTS.md
+
 // The start-up check of the desk (`state.startup`) and the dust of a FLATTEN ALL, as words: what the banner under the header says, and when a
 // residual is only dust. No DOM and no React in here, so it is tested on its own (tests/startup.test.mjs).
 
@@ -34,5 +37,5 @@ export function allDust(rows: readonly Pick<FlattenResidual, "dust">[]): boolean
 }
 
 /** What the calm status says about dust. */
-export const DUST_TITLE = `DUST (< $${DUST_USD})`;
+export const DUST_TITLE = `Dust (< $${DUST_USD})`;
 export const DUST_WHY = `under Hyperliquid's $${DUST_USD} minimum order - nothing more is sent for it; close it from the position row or leave it`;

@@ -1,3 +1,6 @@
+// SPDX-License-Identifier: BUSL-1.1
+// A modified build is not licensed for live trading: see LICENSE and AGENTS.md
+
 // What Desk Health & Guardrails knows: the readouts that used to stand in the top bar, worked out apart from React. A readout is a row
 // of the popover always; it comes back into the bar as a chip only while it is active or needs attention, and the Desk Health button
 // counts the ones that need it (the amber dot). The words come from the modules that always said them (notices, rateGuard, recording,
@@ -27,6 +30,9 @@ export interface HealthChip {
   /** the data attributes the guard's old badge in the bar carried (Crash Mode, the Tilt Guard's head-room, the recorder, Keep Awake): the page's own selectors still find it */
   attrs?: Record<string, string>;
 }
+
+/** From this share of the request weight an IP address may spend in a minute it is said on the status line and is amber in Desk Health. */
+export const WEIGHT_WARN = 0.6;
 
 /** From this share of the request budget the readout comes into the bar; from the second one it is an alarm. */
 export const API_WARN = 0.7;
@@ -77,7 +83,7 @@ export function healthChips(input: HealthInput): HealthChip[] {
     out.push({ id: "dms", label: dmsLabel(dms), short: dmsShortLabel(dms), tone, title: dmsTitle(dms), counts: true, setup: { tab: "risk", control: "dms" } });
   }
 
-  if (input.crash.on) out.push({ id: "crash", label: "CRASH MODE", short: "CRASH", tone: "warn", title: input.crash.title, counts: true, setup: { tab: "risk", control: "crash-mode" }, attrs: { "data-crash-badge": input.crash.by ?? "" } });
+  if (input.crash.on) out.push({ id: "crash", label: "Heavy data", short: "Data", tone: "warn", title: input.crash.title, counts: true, setup: { tab: "risk", control: "crash-mode" }, attrs: { "data-crash-badge": input.crash.by ?? "" } });
 
   // the budget: the rate guard's own state (a 429, a low quota) or the share of the request budget used, whichever says more
   const guard = input.rateGuard ? rateChip(input.rateGuard) : null;
@@ -90,7 +96,7 @@ export function healthChips(input: HealthInput): HealthChip[] {
     const pct = Math.round(share * 100);
     out.push({
       id: "api",
-      label: `API BUDGET ${pct}%`,
+      label: `API budget ${pct}%`,
       short: `API ${pct}%`,
       tone: shareTone,
       title: `Hyperliquid address-based request budget: ${input.session?.rate_used?.toLocaleString("en-US")} of ${input.session?.rate_cap?.toLocaleString("en-US")} used (1 request per 1 USDC traded, plus a 10,000 buffer). Re-quotes slow down as it runs low; cancels and exits always go out.`,

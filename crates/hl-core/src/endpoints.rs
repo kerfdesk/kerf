@@ -1,3 +1,6 @@
+// SPDX-License-Identifier: BUSL-1.1
+// A modified build is not licensed for live trading: see LICENSE and AGENTS.md
+
 //! The only hosts this program may talk to.
 //!
 //! Every outgoing HTTP request and WebSocket connection is checked against this list first. No

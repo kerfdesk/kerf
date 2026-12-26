@@ -1,3 +1,6 @@
+// SPDX-License-Identifier: BUSL-1.1
+// A modified build is not licensed for live trading: see LICENSE and AGENTS.md
+
 use super::*;
 use crate::sim_desk::{d, route, Desk, IO, XYZ};
 use crate::venue::Route;
@@ -9,6 +12,7 @@ const MINUTE: u64 = 60_000;
 
 fn config(total: &str, duration_ms: u64, interval_ms: Option<u64>) -> TwapConfig {
     TwapConfig {
+        leave_rest: false,
         total_sz: d(total),
         duration_ms,
         slice_interval_ms: interval_ms,
@@ -1007,6 +1011,24 @@ fn adaptive_twap_works_the_size_within_its_duration() {
         .any(|e| e.text.contains("shown near the mid")));
 }
 
+/// The two-minute window of the default mode is not for adaptive slices: their gaps would all sit
+/// at the longest one allowed.
+#[test]
+fn adaptive_slices_of_the_default_mode_keep_the_window_of_the_duration() {
+    let mut cfg = config("40", 10 * MINUTE, None);
+    cfg.mode = SliceMode::Carry;
+    let (_, plain) = start(cfg.clone(), quoting());
+    assert_eq!(plain.snapshot().slice_interval_ms, CARRY_INTERVAL_MS);
+    cfg.adaptive = Some(AdaptiveSlice::default());
+    let (_, twap) = start(cfg.clone(), quoting());
+    let snapshot = twap.snapshot();
+    assert!(snapshot.slice_interval_ms < AdaptiveSlice::default().max_interval_ms);
+    // a window the person asked for stays theirs
+    cfg.slice_interval_ms = Some(120_000);
+    let (_, asked) = start(cfg, quoting());
+    assert_eq!(asked.snapshot().slice_interval_ms, 120_000);
+}
+
 /// A deep book does not turn the TWAP into one order: a slice trades at most `pace_cap` times
 /// the even schedule's pace over its gap, and says so.
 #[test]
@@ -1037,5 +1059,148 @@ fn adaptive_slices_keep_to_the_pace_cap_on_a_deep_book() {
     assert!(late.held_to_schedule && !late.pace_capped);
     for cap in [0.5, 21.0, f64::NAN] {
         assert!(AdaptiveSlice { pace_cap: cap, ..a }.checked().is_err());
+    }
+}
+
+fn carry(total: &str, minutes: u64) -> TwapConfig {
+    let mut cfg = config(total, minutes * MINUTE, None);
+    cfg.mode = SliceMode::Carry;
+    cfg
+}
+
+#[test]
+fn carry_is_the_default_in_two_minute_windows() {
+    assert_eq!(SliceMode::default(), SliceMode::Carry);
+    let (_, twap) = start(carry("2", 10), quoting());
+    assert_eq!((twap.plan().slices, twap.plan().interval_ms), (5, 120_000));
+    // a day keeps the window too
+    let day = plan_slices(
+        1e6,
+        MAX_DURATION_MS,
+        SliceMode::Carry.auto_interval_ms(false),
+    )
+    .unwrap();
+    assert_eq!((day.slices, day.interval_ms), (720, 120_000));
+    // a window asked for is kept
+    let mut cfg = carry("2", 10);
+    cfg.slice_interval_ms = Some(MINUTE);
+    assert_eq!(start(cfg, quoting()).1.plan().slices, 10);
+}
+
+#[test]
+fn carry_moves_what_is_left_into_the_next_slice_and_takes_only_at_the_end() {
+    let (mut desk, mut twap) = start(carry("2", 10), quoting());
+    assert_eq!(desk.resting("xyz:NVDA"), d("0.4"));
+    desk.hit(&mut twap, "xyz:NVDA", d("0.1"));
+    desk.run(&mut twap, 2 * MINUTE + 2_000);
+    assert_eq!(twap.released(), d("0.8"));
+    assert_eq!(
+        desk.resting("xyz:NVDA"),
+        d("0.7"),
+        "the 0.3 left of the first slice are worked with the second"
+    );
+    desk.run(&mut twap, 7 * MINUTE + 50_000);
+    assert!(iocs(&desk).is_empty(), "nothing is taken before the end");
+    assert_eq!(desk.resting("xyz:NVDA"), d("1.9"));
+    desk.run(&mut twap, 15_000);
+    assert_eq!(
+        iocs(&desk).iter().map(|i| i.1).sum::<Decimal>(),
+        d("1.9"),
+        "what is left at the end is taken, and no more"
+    );
+    assert_eq!(
+        (twap.outcome(), twap.filled(), desk.resting_total()),
+        (Some(ChaseOutcome::Done), d("2"), Decimal::ZERO)
+    );
+    let took = twap.finished_ms().unwrap() - twap.snapshot().started_ms;
+    assert!(
+        (10 * MINUTE..10 * MINUTE + 10_000).contains(&took),
+        "over on time, not after {took} ms"
+    );
+}
+
+#[test]
+fn carry_quotes_a_tick_inside_the_spread_when_there_is_room() {
+    let mut desk = Desk::new(11, &[XYZ]);
+    let mut twap = start_on(
+        &mut desk,
+        &Route::solo("xyz:NVDA"),
+        carry("2", 10),
+        quoting(),
+    );
+    let quoted = |commands: &[ExecCmd]| {
+        commands.iter().find_map(|c| match c {
+            ExecCmd::Place { px, tif, .. } => Some((*px, *tif)),
+            _ => None,
+        })
+    };
+    let first = desk.sent.first().cloned().unwrap();
+    let book = desk.book("xyz:NVDA");
+    let (bid, ask) = (book.bids[0].px, book.asks[0].px);
+    let (px, tif) = quoted(&[first]).unwrap();
+    assert_eq!(tif, Tif::Alo);
+    assert!(px < ask, "never across");
+    let cancel = twap.cancel(desk.now);
+    desk.handle(&mut twap, cancel);
+
+    // a wide and a one-tick book, straight into a fresh task
+    for (asks, want) in [("141.70", "141.61"), ("141.61", "141.60")] {
+        let mut desk = Desk::new(11, &[XYZ]);
+        let spec = desk.markets[0].spec.clone();
+        let venue = RouterVenue::new(
+            &Route::solo("xyz:NVDA").legs()[0],
+            40,
+            spec,
+            FeeStamp::published(FeeTier::Standard),
+        )
+        .unwrap();
+        let mut twap = PassiveTwap::new(
+            1,
+            carry("2", 10),
+            quoting(),
+            vec![venue],
+            3,
+            141.65,
+            desk.now,
+        )
+        .unwrap();
+        desk.now += 100;
+        let mut sent = twap.on_book(&nvda(&[("141.60", "50")], &[(asks, "50")]), desk.now);
+        sent.extend(twap.on_tick(desk.now + 100));
+        assert_eq!(quoted(&sent), Some((d(want), Tif::Alo)), "ask {asks}");
+    }
+    assert!(bid < ask);
+}
+
+#[test]
+fn carry_end_respects_the_price_guard() {
+    let mut cfg = quoting();
+    // the bid is within the guard, the other side is not: passive to the end, then nothing taken
+    let mut probe = Desk::new(11, &[XYZ]);
+    let book = probe.book("xyz:NVDA");
+    cfg.price_limit = Some(book.bids[0].px);
+    let (mut desk, mut twap) = start(carry("2", 4), cfg);
+    desk.hit(&mut twap, "xyz:NVDA", d("0.3"));
+    desk.run(&mut twap, 4 * MINUTE + 5_000);
+    assert!(iocs(&desk).is_empty());
+    assert_eq!(twap.snapshot().reason, "time is up: 0.3 of 2 filled");
+    assert_eq!(
+        (twap.outcome(), desk.resting_total()),
+        (Some(ChaseOutcome::Done), Decimal::ZERO)
+    );
+}
+
+#[test]
+fn carry_canceled_during_its_last_take_never_takes_more_than_the_total() {
+    for wait in [0u64, 50, 100, 200, 400] {
+        let (mut desk, mut twap) = start(carry("2", 2), quoting());
+        desk.run(&mut twap, 2 * MINUTE - 100);
+        desk.run(&mut twap, wait);
+        let commands = twap.cancel(desk.now);
+        desk.handle(&mut twap, commands);
+        desk.run(&mut twap, 30_000);
+        assert!(twap.is_terminal());
+        assert!(exposure(&desk) <= d("2"));
+        assert_eq!(desk.resting_total(), Decimal::ZERO);
     }
 }

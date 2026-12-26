@@ -1,3 +1,6 @@
+// SPDX-License-Identifier: BUSL-1.1
+// A modified build is not licensed for live trading: see LICENSE and AGENTS.md
+
 //! The live part of Top traders as a pure engine: the room for streams, which traders get one, and
 //! how fills and reads of the positions tell one story (every change once, whichever source is
 //! first).

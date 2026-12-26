@@ -1,3 +1,6 @@
+// SPDX-License-Identifier: BUSL-1.1
+// A modified build is not licensed for live trading: see LICENSE and AGENTS.md
+
 //! The desk in LIVE mode against the mock exchange ([`crate::mock_exchange`]) while things go
 //! wrong: fills racing a `batchModify`, refusals after a partial fill, HTTP 429 / 502 / 503, a spent
 //! request budget, duplicated and lost stream messages, an account snapshot that lags, a funding
@@ -5,7 +8,8 @@
 //! exchange holds: its orders, its positions and its fills are the truth the desk is checked against.
 
 use super::mock_exchange_tests::{
-    carry_params, number, pair, size, subscribed, texts_shown, wait_for, LiveDesk,
+    carry_params, fees_booked, number, pair, size, subscribed, texts_shown, wait_for, LiveDesk,
+    WAIT,
 };
 use super::*;
 use crate::journal::TaskKind;
@@ -108,6 +112,10 @@ pub(super) fn maker(coin: &str, is_buy: bool, size: f64) -> ChaseParams {
         split: false,
         zero_overfill: false,
         toxicity: None,
+        urgency: None,
+        join_best: false,
+        from_bot: false,
+        limit_px: None,
     }
 }
 
@@ -210,13 +218,22 @@ async fn desk_rests(desk: &LiveDesk, id: u64, px: &str, sz: &str) {
     .await;
 }
 
+/// The order as a bot's task: the Smart Maker that carries KERF's builder code.
+pub(super) fn bots(params: ChaseParams) -> ChaseParams {
+    ChaseParams {
+        from_bot: true,
+        limit_px: None,
+        ..params
+    }
+}
+
 /// A buy resting at the best bid of the HYPE perp (40.010, behind the 0.6 of another trader),
 /// then another trader bids 40.020 (`OTHER_BID`): the Smart Maker follows with one `batchModify`.
 /// Returns once the desk too has the order at 40.020, so what the test does next reaches an order
 /// the desk knows to rest there, and the 40.020 level it sees (the other bid and the order) is the
 /// one the exchange holds.
 async fn maker_followed_to(mock: &MockExchange, desk: &LiveDesk, size: f64) -> u64 {
-    let id = start_maker(desk, maker(PERP_COIN, true, size)).await;
+    let id = start_maker(desk, bots(maker(PERP_COIN, true, size))).await;
     let size = size.to_string();
     resting_where(mock, PERP_COIN, "the order at the best bid", |o| {
         o.px == d("40.01")
@@ -499,6 +516,7 @@ async fn refused_batch_order_leaves_rest_working() {
         skew: 3.0,
         tp_bps: None,
         exchange_stop: None,
+        max_total_usd: None,
         risk_usd: None,
         limit: false,
     };
@@ -579,7 +597,7 @@ pub(super) async fn long_position(
     id
 }
 
-fn stop_at(pct: f64) -> Option<BracketConfig> {
+pub(super) fn stop_at(pct: f64) -> Option<BracketConfig> {
     Some(BracketConfig {
         stop_pct: Some(pct),
         stop_px: None,
@@ -656,6 +674,70 @@ pub(super) async fn open_carry(mock: &MockExchange, desk: &LiveDesk) -> u64 {
     })
     .await;
     id
+}
+
+/// The sockets go silent while a carry is unwound (`moment`: the unwind has just been asked for, a first piece of the
+/// spot is sold, everything is sold and bought back). What happened in the silence is read after the desk has dropped
+/// the silent connection: the unwind ends, sells no token twice, and its fees are those of the exchange.
+/// (`live_carry_round_trip_reconciles_with_the_exchange` was red once in a run on a loaded machine: the close had
+/// waited 30 s for the stream of fills. These are the ways a stream can stop there, made on purpose.)
+async fn unwound_through_a_silence(moment: usize) {
+    let (mock, desk) = desk_on(&[SPOT_COIN, PERP_COIN]).await;
+    let id = open_carry(&mock, &desk).await;
+    let bought = mock.spot_total(BASE_TOKEN);
+    let sold = || {
+        let fills = mock.fills();
+        let sales = fills.iter().filter(|f| f.coin == SPOT_COIN && !f.is_buy);
+        sales.map(|f| f.sz).sum::<Decimal>()
+    };
+    desk.handle
+        .request(ApiRequest::PairClose {
+            id: id as u32,
+            mode: Some(CloseMode::Maker),
+        })
+        .await
+        .unwrap();
+    if moment > 0 {
+        wait_for("the moment of the silence", || async {
+            let there = match moment {
+                1 => !sold().is_zero(),
+                _ => mock.position(PERP_COIN).is_zero(),
+            };
+            there.then_some(())
+        })
+        .await;
+    }
+    let silent_at = std::time::Instant::now();
+    assert!(mock.silence_sockets() >= 1);
+    let closed = desk
+        .state_within("the carry closed after the silence", WAIT * 2, |s| {
+            let p = pair(s, id);
+            p["state"] == "closed" && fees_booked(&p, &mock.fills())
+        })
+        .await;
+    println!(
+        "moment {moment}: closed {:?} after the silence began",
+        silent_at.elapsed()
+    );
+    assert!(sold() <= bought, "{} sold of {bought}", sold());
+    assert!(bought - sold() < d("0.01"), "{} sold of {bought}", sold());
+    assert!(mock.position(PERP_COIN).is_zero(), "{}", pair(&closed, id));
+    assert_eq!(mock.open_orders(), 0);
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_carry_whose_unwind_begins_in_a_silence_ends() {
+    unwound_through_a_silence(0).await;
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_carry_whose_unwind_is_cut_by_a_silence_ends() {
+    unwound_through_a_silence(1).await;
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_carry_sold_and_bought_back_just_before_a_silence_ends() {
+    unwound_through_a_silence(2).await;
 }
 
 /// One hour of funding is paid on an open carry. The account value moves by it, and the desk
@@ -743,7 +825,10 @@ async fn funding_payment_is_booked_apart_from_pnl() {
         assert_eq!(funding.len(), 1, "{csv}");
         assert!(
             funding[0].contains(&format!(",engine#{id},FUNDING,,-2.5,"))
-                && funding[0].ends_with(&format!(",{received:.6},0.0000125")),
+                // (the six cost cells after the rate are empty on a funding row)
+                && funding[0]
+                    .trim_end_matches(',')
+                    .ends_with(&format!(",{received:.6},0.0000125")),
             "{csv}"
         );
     }
@@ -794,7 +879,7 @@ async fn funding_payment_is_booked_apart_from_pnl() {
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn hip3_orders_carry_their_asset_and_fee_tier() {
     let (mock, desk) = desk_on(&[HIP3_GROWTH_COIN, HIP3_STANDARD_COIN]).await;
-    let growth = start_maker(&desk, maker(HIP3_GROWTH_COIN, true, 0.1)).await;
+    let growth = start_maker(&desk, bots(maker(HIP3_GROWTH_COIN, true, 0.1))).await;
     let order = resting_where(&mock, HIP3_GROWTH_COIN, "the growth-mode order", |o| {
         o.px == d("249.95")
     })
@@ -821,7 +906,8 @@ async fn hip3_orders_carry_their_asset_and_fee_tier() {
         Some(110_000)
     );
 
-    long_position(&mock, &desk, maker(HIP3_STANDARD_COIN, true, 0.5), "99.98").await;
+    let bought = bots(maker(HIP3_STANDARD_COIN, true, 0.5));
+    long_position(&mock, &desk, bought, "99.98").await;
     let requests = mock.requests();
     let placed = &requests[2].action;
     assert_eq!(
@@ -3067,5 +3153,55 @@ async fn funding_charge_then_adl_resizes_the_position_and_its_stop() {
             < 1e-6,
         "{position}"
     );
+    stop(desk).await;
+}
+
+/// An order at market the exchange fills in part (a thin book here, too little margin on LIVE, 25.12: 0.0011 of 0.0088):
+/// the log has both sizes, and a person is told that the rest was cancelled. One filled whole says nothing of it.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn an_entry_filled_in_part_says_how_much_of_how_much() {
+    let (mock, desk) = desk_on(&["ETH"]).await;
+    mock.set_book(
+        "ETH",
+        &[("1999.9", "5")],
+        &[("2000.1", "0.02"), ("2200", "5")],
+    );
+    tokio::time::sleep(Duration::from_millis(300)).await;
+    let buy = |size: f64| {
+        let body = json!({ "coin": "ETH", "is_buy": true, "size": size });
+        desk.handle.request(ApiRequest::MarketOrder(
+            serde_json::from_value(body).unwrap(),
+        ))
+    };
+    let part = |s: &Value| {
+        s["alerts"].as_array().map_or(0, |all| {
+            all.iter()
+                .filter(|a| {
+                    a["message"].as_str().is_some_and(|m| {
+                        m.starts_with(
+                            "ETH: BUY filled in part, 0.02 ETH of 0.05 ETH. The rest was cancelled",
+                        )
+                    })
+                })
+                .count()
+        })
+    };
+    buy(0.01).await.unwrap();
+    desk.state_where("the whole of the first", |s| {
+        s["exec_log"].to_string().contains("filled 0.01 @ 2000.1")
+    })
+    .await;
+    assert_eq!(part(&desk.state()), 0);
+    mock.set_book(
+        "ETH",
+        &[("1999.9", "5")],
+        &[("2000.1", "0.02"), ("2200", "5")],
+    );
+    tokio::time::sleep(Duration::from_millis(300)).await;
+    buy(0.05).await.unwrap();
+    let told = desk.state_where("the words", |s| part(s) == 1).await;
+    assert!(told["exec_log"]
+        .to_string()
+        .contains("filled 0.02 of 0.05 @ 2000.1"));
     stop(desk).await;
 }

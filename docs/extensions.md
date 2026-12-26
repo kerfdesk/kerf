@@ -53,14 +53,14 @@ engine and its market data and little more; a page that attaches gets the whole 
 `--api` switches the automation API on for this run only (kerf.toml is not written, and a page
 cannot switch it off), `--mcp-server` does the same for the MCP server. The tokens are made next to
 the config if they are not there yet and stay mandatory. The start banner prints where the desk
-listens (`--bind`, or `bind` in the config), the mode (PAPER or LIVE), the network and where the
+listens (`--bind`, or `bind` in the config), the mode (Paper or Live), the network and where the
 **token files** are - never a token, and not the browser sign-in link either; `kerf attach` finds
-that. With the page attached, a **BOTS** chip in the top bar (there only while a program has a
+that. With the page attached, a bots chip in the top bar (there only while a program has a
 task running here, or the API is on in a headless desk) lists the tasks, with their progress and
-the program's own id for each, **PAUSE BOTS** and **FLATTEN ALL**; both are in the command palette.
+the program's own id for each, **Pause bots** and **Flatten all**; both are in the command palette.
 
 The ready client for it is [`kerf_client.py`](../examples/extensions/kerf_client.py) (also in
-*Setup -> Feeds & MCP -> Quick Start*, copied in one click).
+*Setup -> Feeds & MCP -> Python starter client*, copied in one click).
 
 ## Security model
 
@@ -69,13 +69,13 @@ The ready client for it is [`kerf_client.py`](../examples/extensions/kerf_client
 | Off by default | `[extensions] enabled = false` in `kerf.toml`; switched on in *Setup -> Feeds & MCP -> Local automation API*. While off, every request answers `404 disabled`, and switching it off closes the open streams. |
 | Loopback only | Served by the desk's own listener, which binds to `127.0.0.1`. A request whose `Host` is missing or not this machine (DNS rebinding), or whose `Origin` is not the desk's own page (another local port, `Origin: null` from a sandboxed page or a file), is refused one layer earlier by the desk's local-only check, with a plain-text `403 KERF only accepts local requests`, before the API (and its Activity Log) sees it. |
 | CORS deny-all | A request with any `Origin` header (even the desk's own `http://127.0.0.1:8787`) or any `Sec-Fetch-*` header (every browser sends them) answers `403 browser_refused` (JSON), whatever the token. No CORS headers are ever sent. No web page can use this API. |
-| Two scoped tokens | 256 random bits each, generated on this machine, kept in their own files next to the config (never in `kerf.toml`), compared in constant time, sent as `Authorization: Bearer <token>` (the scheme is case-insensitive, the token is not). Read-Only: every `GET` and the stream; any other method answers `403 insufficient_scope`. Trade: everything. *Rotate* replaces either one at once and closes the streams opened with the old one. Missing or unknown: `401 unauthorized`. The token files (like the agent key) are readable by your account only (a protected ACL on Windows, mode 0600 on Linux and macOS). |
+| Two scoped tokens | 256 random bits each, generated on this machine, kept in their own files next to the config (never in `kerf.toml`), compared in constant time, sent as `Authorization: Bearer <token>` (the scheme is case-insensitive, the token is not). Read-Only: every `GET` and `HEAD` and the stream; any other method answers `403 insufficient_scope`. Trade: everything. *Rotate* replaces either one at once and closes the streams opened with the old one. Missing or unknown: `401 unauthorized`. The token files (like the agent key) are readable by your account only (a protected ACL on Windows, mode 0600 on Linux and macOS). |
 | Tokens never in URLs | KERF reads a token only from the `Authorization` header, the WebSocket upgrade included, so it never lands in a URL, a log line or a browser history. |
 | Request buckets | Reads (every `GET`, the stream upgrade included) 20 a second with bursts of 40; trading `POST`s 5 a second with bursts of 10. Shared by every caller. Beyond them: `429 rate_limited` with `Retry-After`. |
-| Same path as a click | A task from a script becomes the very request a button in the desk sends: the certified fee path (`CertifiedOrderBatch`), the rate guard, the stale-data guard, the HIP-3 Guard's reduce-only mode, `FLATTEN ALL`. Nothing in the API bypasses them. |
-| Extension cap | Before that, a task's notional is checked against `max_order_usd` ($5,000 by default; *Setup -> Max Order USD*): above it, `403 extension_cap`, and nothing reaches the engines. Manual trading is not affected. A hand-edited value that is not an amount of dollars (`nan`, `inf`, negative) stops KERF at start with an error instead of switching the cap off. |
+| Same path as a click | A task from a script becomes the very request a button in the desk sends: the certified fee path (`CertifiedOrderBatch`), the rate guard, the stale-data guard, the HIP-3 Guard's reduce-only mode, `Flatten all`. Nothing in the API bypasses them. |
+| Extension cap | Before that, a task's notional is checked against `max_order_usd` (*Max order*, in *Setup -> Feeds & MCP -> Local automation API*): above it, `403 extension_cap`, and nothing reaches the engines. `max_order_usd = "none"` (what a new config says from 1.3.0; an empty field in Setup) is no cap, `0` refuses every sized task. A config file without the line keeps the $5,000 it had before 1.3.0. Manual trading is not affected. A hand-edited value that is not an amount of dollars (`nan`, `inf`, negative) stops KERF at start with an error instead of switching the cap off. |
 | Allowed Markets | Optionally, the markets extensions may trade (`allowed_coins`; empty = all): others answer `403 coin_not_allowed`. Reading is never limited by it. While the list is set, a Passive TWAP with `split: true` gets the same answer: a split may trade other deployers' listings of the contract, which the list cannot name ahead of time. |
-| Logged | Every task and command appears in the execution log with the owner `ext:<source>` (or `ext`); every request, allowed or refused and why, in the API Activity Log. |
+| Logged | Every task and command appears in the execution log with the owner `ext:<source>` (or `ext`); every request, allowed or refused and why, in the API activity log. |
 | No new connections | The API adds no outgoing connection: `kerf.exe` still contacts only the hosts of its allow-list (the two Hyperliquid API hosts, and the read-only reference feeds if you turned them on). A Telegram bot, a tunnel for TradingView, a Discord hook: those connections are your script's, on your computer. |
 
 The desk's own endpoints (`/api/...` outside `/api/ext/v1`, and its WebSocket) are not for scripts:
@@ -124,7 +124,7 @@ answer, so a script always receives its `401` / `403` / `404` / `429`, never a c
 
 Other limits: at most 16 stream connections; `signal_id`s are remembered for 10 minutes (at most
 4,096); every order must be worth at least $10 (Hyperliquid's minimum); a ladder has 2-20 orders;
-a Passive TWAP runs for 1 minute to 24 hours in at most 240 slices;
+a Passive TWAP runs for 1 minute to 24 hours in at most 720 slices;
 `/candles` returns at most 360 candles; a stream client message larger than 64 KiB closes that
 connection.
 
@@ -139,17 +139,17 @@ Base URL `http://127.0.0.1:8787/api/ext/v1`. Schemas, examples and every status 
 | GET | `/radar?class=all\|hip3\|crypto&min_volume_usd=` | Read-Only or Trade | the live Edge Radar |
 | GET | `/state` | Read-Only or Trade | positions, orders, running tasks, connection, account |
 | GET | `/markets?coin=&class=&type=perp\|spot\|all` | Read-Only or Trade | tick and lot sizes, leverage, margin mode, fees |
-| GET | `/scorecard` | Read-Only or Trade | the session's Execution Scorecard, and `agents`: the Agent Scorecard of every AI agent that proposed orders |
-| GET | `/candles?coin=&interval=1m\|5m\|15m\|1h&limit=` | Read-Only or Trade | OHLCV candles |
+| GET | `/scorecard` | Read-Only or Trade | the session's scorecard (the Scorecard of Desk Health), and `agents`: the Agent Scorecard of every AI agent that proposed orders |
+| GET | `/candles?coin=&interval=1m\|5m\|15m\|30m\|1h\|4h\|1d&limit=` | Read-Only or Trade | OHLCV candles |
 | WS | `/stream?topics=` | Read-Only or Trade | live events |
 | POST | `/intents` | Trade | what a bot wants: a Smart Maker, a chase exit, a scaled ladder or a TWAP, idempotent by `client_id` ([below](#intents-what-a-bot-wants)) |
 | GET | `/intents` · `/intents/{id}` | Read-Only or Trade | state, filled size, average price, fees and the engine's last words |
 | DELETE | `/intents/{id}` | Trade | cancel an intent |
-| POST | `/pause` · `/resume` | Trade | PAUSE BOTS / RESUME BOTS |
+| POST | `/pause` · `/resume` | Trade | Pause bots / Resume bots (what Cancel all or Flatten all holds is lifted on the desk's page only: `403 person_only`) |
 | POST | `/signals` | Trade | one idempotent entry point for strategies |
 | POST | `/tasks/twap` | Trade | start a Passive TWAP |
 | POST | `/tasks/maker` · `/tasks/ladder` · `/tasks/pair` · `/tasks/guard` | Trade | start an engine directly |
-| POST | `/emergency/cancel-all` · `/emergency/flatten-all` | Trade | the header's CANCEL ALL / FLATTEN ALL |
+| POST | `/emergency/cancel-all` · `/emergency/flatten-all` | Trade | the header's Cancel all / Flatten all |
 
 Every request may name its script with `X-KERF-Source: <1-32 letters, digits or ._:->` for the
 Activity Log.
@@ -159,7 +159,7 @@ Activity Log.
 `GET /capabilities`: check `exec_mode` (`paper` or `live`) before you send anything that trades.
 
 ```json
-{ "ok": true, "data": { "schema": "kerf.ext.v1", "version": "1.2.3", "network": "testnet", "exec_mode": "paper",
+{ "ok": true, "data": { "schema": "kerf.ext.v1", "version": "1.3.0", "network": "testnet", "exec_mode": "paper",
   "scope": "read", "modules": ["weekend-dislocation-alert"],
   "events": ["fill", "markout", "toxic_retreat", "guard_trip", "radar_signal", "funding_flip", "alert", "intent", "bots"],
   "limits": { "max_order_usd": 5000.0, "allowed_coins": [], "read_per_s": 20.0, "read_burst": 40.0, "trade_per_s": 5.0,
@@ -171,7 +171,8 @@ Activity Log.
 
 `GET /markets?coin=BTC`: what a bot needs to place orders correctly, from KERF's cache (no
 request of yours reaches Hyperliquid). `fees_bps.builder` is the rate KERF's fee has for this
-account now: 0.5 bps (0.2 on a HIP-3 growth-mode market) at the Standard tier, 0.2 or 0.1 at Pro and
+account now, on the maker fills of the intents `smart_maker` and `twap` (an order you place
+yourself over the API carries none): 0.5 bps (0.2 on a HIP-3 growth-mode market) at the Standard tier, 0.2 or 0.1 at Pro and
 Desk, and 0.0 where the account's referral to the code `KERF` waives it (the order then carries no
 `builder` field). The tier follows the account's 14-day volume, read every 10 minutes
 ([fees.md](fees.md#fees), "Fees"). `tick_size` is the price step at the current price
@@ -195,7 +196,7 @@ One entry of `data.markets`:
 `GET /state`: `positions` (`szi` is a signed decimal string), `orders` (with `owner`:
 `engine#<task id>`, `stop#<task id>` (an exchange stop of this session, also one adopted from an
 earlier session under a fresh id), `earlier#<task id>` (an order or exchange stop left by an
-earlier KERF session and not adopted), `manual` or `external`), `scorecard`, `tasks` (running Smart
+earlier KERF session and not adopted), `bot#<bot id>` (an order of a bot connected to the desk), `manual` or `external`), `scorecard`, `tasks` (running Smart
 Makers, pairs, ladders, guarded markets), `ws`, `stale` (followed markets whose data is stale, with
 the reason), `rate_guard` (with `wallet_quota`, the address budget of `userRateLimit`, and
 `ip_429`, the HTTP 429 answers to this IP address, counted apart), `orders_certified` and `account` (`mode`, `effective_mode`,
@@ -208,14 +209,14 @@ alert with the net of the round trip, or, when the spot could not be sold back, 
 with the dollars left unhedged). `guard` (optional) is the HIP-3 Guard: `profile` in force (`null`
 for custom thresholds), `weekend_mode` (`off`, `on` or `auto`), `weekend_start` and
 `weekend_end` of the weekly window (`"Fri 20:45"`: a weekday and a 24-hour time in UTC; the end
-is excluded), `weekend_strict` (WEEKEND STRICT is in force by the weekend mode now) and
+is excluded), `weekend_strict` (Weekend strict is in force by the weekend mode now) and
 `next_change_ms` (under `auto`, the next switch in ms since the epoch by the desk's clock).
 
 `GET /radar`: `radar.arbs`, `radar.dislocations`, `radar.funding`, `radar.thin` (up to 40 rows
 each, the desk's own rows including `iso` and `oi_flag`), `radar.stats`, and `rule_hits` (markets
 matching an extension rule right now).
 
-`GET /scorecard`: the Execution Scorecard, with fee and impact savings, shield retreats, the
+`GET /scorecard`: the session's scorecard, as the Scorecard of Desk Health shows it, with fee and impact savings, shield retreats, the
 notional-weighted +5 s / +30 s markouts, `kerf_fee_usd` and `net_usd`, plus `uptime_ms` and
 `fills_journal`. Three fields cover the Passive TWAPs of the session: `twap_usd` is what taking
 every slice at its start would have cost for the size they filled (the sweep price on the live
@@ -223,7 +224,7 @@ book plus the taker fee; this is what the exchange's own TWAP does), `twap_saved
 real fills saved against that, net of every fee, and `twap_saved_bps` the same in bps of
 `twap_usd` (`null` until a slice has filled). These savings are already inside the fee and impact
 totals; they are not an extra amount.
-`agents` (1.2.3) is the Agent Scorecard of the desk's own mode (PAPER and LIVE are never added): `{"mode", "network",
+`agents` (1.2.3) is the Agent Scorecard of the desk's own mode (Paper and Live are never added): `{"mode", "network",
 "ranges": {"session", "24h", "7d", "all"}, "notes"}`, each range a card per agent that proposed orders over MCP or
 from a strategy in Propose mode: how many were proposed and confirmed, how long decisions took, what executed
 (fill ratio, volume, fees, P&L after fees with what is still open marked apart, markouts, slippage) and what a
@@ -241,8 +242,9 @@ limited (a burst of 10, then one every 5 s): past that you get an older copy (`c
 ## Intents: what a bot wants
 
 `POST /intents` says what to do, not how: the desk's own engine does it, through the path of the
-button on the page - the certified fee path with the account's VIP tier (an order carries the
-tier's `builder` rate, or no `builder` field at all where the tier waives it), the rate guard,
+button on the page - the certified fee path with the account's VIP tier (a post-only order
+of `smart_maker` or `twap` carries the tier's `builder` rate, or no `builder` field where the tier waives it;
+every other order of an intent pays KERF nothing), the rate guard,
 the stale-data guard, the HIP-3 Guard, the Tilt Guard, the extension cap, Allowed Markets and the
 $10 minimum. Nonces, exchange limits, reconnects and the local book are KERF's.
 
@@ -279,13 +281,13 @@ $10 minimum. Nonces, exchange limits, reconnects and the local book are KERF's.
   desk refused is forgotten, so it can be sent again.
 - The refusals are the desk's own, in its words: `403 extension_cap`, `403 coin_not_allowed`,
   `404 unknown_market`, `409 refused` (stale data, the HIP-3 Guard, Tilt Guard, no position to
-  exit, under $10), `429 rate_limited`. While PAUSE BOTS holds the API: `409 bots_paused`, and
-  the `message` ends with why the hold is on. Right after a switch to LIVE, until the desk has
+  exit, under $10), `429 rate_limited`. While Pause bots holds the API: `409 bots_paused`, and
+  the `message` ends with why the hold is on. Right after a switch to Live, until the desk has
   read the account's positions and open orders and made its start-up check (usually well under a
   second): `503 starting_up` - send it again; `GET /intents` carries the check as `startup`. A
-  request that was admitted before CANCEL ALL, FLATTEN ALL or an Anti-Snipe action and reached the
-  desk after it: `409 panic_barrier` (nothing was sent; CANCEL ALL and FLATTEN ALL also turn PAUSE
-  BOTS on, so the next intent answers `409 bots_paused` until RESUME BOTS).
+  request that was admitted before Cancel all, Flatten all or an Anti-Snipe action and reached the
+  desk after it: `409 panic_barrier` (nothing was sent; Cancel all and Flatten all also pause
+  the bots, so the next intent answers `409 bots_paused` until Resume bots on the desk's page).
 - The answer is the intent as `GET /intents/{id}` shows it: `state` (`working`, `paused`, `done`,
   `canceled`, `failed`), `phase` and `reason` (the engine's words), `progress`, `filled_sz`,
   `filled_usd`, `avg_px`, `fees` (`total_usd`, `exchange_usd`, `builder_usd`, fills), `exits` (its
@@ -295,14 +297,14 @@ $10 minimum. Nonces, exchange limits, reconnects and the local book are KERF's.
   minutes.
 - `DELETE /intents/{id}` cancels what rests; a position it built and its exchange stop stay.
 
-In LIVE, the order an intent, a signal or a task opens or adds with (a Smart Maker quote, a ladder rung, a TWAP or
+In Live, the order an intent, a signal or a task opens or adds with (a Smart Maker quote, a ladder rung, a TWAP or
 iceberg slice, an entry) carries an `expiresAfter` of 30 s of exchange time (`expires_after_s` in `kerf.toml`, 0 turns
 it off): Hyperliquid refuses it when it arrives later, and the desk shows `KERF expiry: ...` and does not send it
 again (the engine places a new one). Closes, cancels, stops and `flatten_all` never carry one.
 
-### PAUSE BOTS
+### Pause bots
 
-`POST /pause` (the page's PAUSE BOTS button is the same): the tasks the API started - intents and
+`POST /pause` (the page's Pause bots button is the same): the tasks the API started - intents and
 the tasks of `/signals` and `/tasks/*` - stop quoting and pull their resting orders; positions and
 exchange stops stay. New intents, and signals and tasks that open something, answer
 `409 bots_paused`; cancels, closes, `cancel_all`, `flatten_all` and `POST /emergency/*` are never
@@ -314,15 +316,21 @@ HIP-3 Guard cannot release the hold. The pause shows as `bots.paused` in `GET /s
 Since v1.2.2 a hold always says why it is on, as `pause` - `{"reason": ..., "text": ...,
 "since_ms": ...}`, null while the bots run - in the answer of `POST /pause`, in `GET /intents`,
 in `bots.pause` of `GET /state`, in the `bots` event, at the end of the `message` of every
-`409 bots_paused`, in the `reason` of each intent it holds, and beside RESUME BOTS on the page.
-`reason` is `requested` (the button, or `POST /pause`), `startup_check` (the desk went LIVE
+`409 bots_paused`, in the `reason` of each intent it holds, and beside Resume bots on the page.
+`reason` is `requested` (the button, or `POST /pause`), `startup_check` (the desk went Live
 onto an account that already held a position, a resting order or an exchange stop - compare
-them with what you expect, then resume), `kill_switch` (CANCEL ALL or FLATTEN ALL was pressed; since 1.2.3 this hold is also put on when the API is off but an AI agent may propose, MCP on and Read-only off, so
+them with what you expect, then resume), `kill_switch` (Cancel all or Flatten all was pressed; since 1.2.3 this hold is also put on when the API is off but an AI agent may propose, MCP on and Read-only off, so
 that a pressed kill switch holds the proposals the same way)
 or `agent_gone` (Hyperliquid no longer accepts the agent wallet). KERF never resumes by itself.
+`POST /resume` lifts a hold that was asked for, the start-up check's and `agent_gone`. Since 1.3.0
+it does not lift what the kill switch holds: it answers `403 person_only`, the hold and its reason
+stay, and a person presses Resume bots on the desk's page. The kill switch is pressed to stop what
+trades by itself, so the program that was stopped does not start itself again. A hold that was on
+already when Cancel all or Flatten all was pressed keeps its reason and is lifted the same way from
+there on: by a person. The API's own `POST /emergency/cancel-all` is that press too.
 The start-up check counts only what was on the exchange before this session: an order the
 session placed itself is not a find (before v1.2.2 a bot that sent an intent within three seconds
-of the switch to LIVE could be paused over its own order, with no reason given). `/state`'s `bots.tasks` lists
+of the switch to Live could be paused over its own order, with no reason given). `/state`'s `bots.tasks` lists
 every task of the API, with the same fields as an intent.
 
 ## `POST /signals`: one idempotent entry point
@@ -343,10 +351,10 @@ never silently drops a stop.
 | `source` | text | every action | 1-32 letters, digits or `._:-`; shown as `ext:<source>` in the execution log and in the Activity Log |
 | `side` | `buy` / `sell` | `ladder`, `passive_twap` | required for a ladder and for a TWAP |
 | `duration_min` | number, 1-1440 | `passive_twap` | required: how long the schedule runs, in minutes (1 minute to 24 hours) |
-| `slice_interval_s` | number >= 5 | `passive_twap` | length of a slice window in seconds; default: the duration divided by 20, kept between 15 s and 5 min |
+| `slice_interval_s` | number >= 5 | `passive_twap` | length of a slice window in seconds; default: 120 in the mode `carry`, otherwise the duration divided by 20, kept between 15 s and 5 min |
 | `randomize` | boolean | `passive_twap` | default `true`: release times move by up to +-20% of a window, slice sizes by up to +-15% |
 | `price_guard` | number > 0 | `passive_twap` | Price Guard: the highest price to buy at, or the lowest to sell at |
-| `mode` | `strict_passive` / `catch_up` | `passive_twap` | default `strict_passive` (post-only orders only); `catch_up` takes what the schedule is behind by with IOC orders, 80% into each window |
+| `mode` | `carry` / `strict_passive` / `catch_up` | `passive_twap` | default `carry` (two-minute slices; what is left at the end is taken); `strict_passive` never takes; `catch_up` takes what the schedule is behind by with IOC orders, 80% into each window |
 | `max_spread_bps` | number, 0.1-1000 | `passive_twap` | Max Spread Guard: a venue whose spread is wider gets no size until it narrows |
 | `split` | boolean | `passive_twap` | default `false`; `true` splits the size across deployers and is refused while Allowed Markets is set |
 | `orders` | integer | `ladder` | default 6; 2-20, anything else answers `400` |
@@ -469,7 +477,7 @@ The same signature, replay window, bucket and body limit, for headlines from a p
 (`403 news_off` otherwise). The body is `{"headline", "source"?, "url"?, "coins"?, "id"?}`: up to
 300 characters of headline, an `http(s)` url, at most 8 markets the item names, and an `id` the desk
 uses to take each item once (`{"duplicate": true}` the second time). The desk keeps the last 100
-for the NEWS tab and the rules' `news` trigger; a headline never trades by itself, only a rule you
+for the News panel (`Alt + N`) and the rules' `news` trigger; a headline never trades by itself, only a rule you
 armed does, within its limits.
 
 `POST /api/extensions/config` takes `{"webhook": true, "webhook_window_s": 30}` (Setup); switching it
@@ -500,7 +508,8 @@ known: maker and TWAP `usd`, ladder `total_usd` (without `risk_usd`), pair
 - `POST /tasks/ladder`: the desk's ladder request, with `coin`, `is_buy`, `profile` (required),
   `orders` (2-20), `start_bps` / `end_bps` (or `start_px` / `end_px`), `skew`, `tp_bps`, and either
   `total_usd` or `risk_usd` with an `exchange_stop` (Max Risk: the grid whose loss at the stop,
-  every level filled and fees included, stays within `risk_usd`). The cap applies to the grid's total.
+  every level filled and fees included, stays within `risk_usd`; with `max_total_usd` also never larger
+  than that). The cap applies to the grid's total.
 - `POST /tasks/pair`: `leg_a`, `leg_b`, `long_spread`, `usd_per_leg` (required), `beta`,
   `tp_pct`, `sl_pct`, `hedge_slippage_bps`, `offset_ticks`, `max_chase_bps`, `slice_usd`,
   `close_mode` (`taker` / `maker`), `shield_enabled`,
@@ -510,7 +519,7 @@ known: maker and TWAP `usd`, ladder `total_usd` (without `risk_usd`), pair
   (or stops watching) a market with the HIP-3 Guard, optionally switching to a built-in profile
   (`standard`, `weekend_strict`, `scalp`; your switches are kept). `weekend_strict` sets the weekend
   mode to `on` and keeps your own thresholds underneath; `standard` and `scalp` replace them and end
-  the mode `on`, and under `auto` with the window open WEEKEND STRICT stays in force until the window
+  the mode `on`, and under `auto` with the window open Weekend strict stays in force until the window
   ends. An unknown market answers
   `404 unknown_market` before any profile is applied or saved. Answer: `{"watched": [...]}`.
 - `POST /emergency/cancel-all`: the header's Cancel all. Every engine stops quoting and every
@@ -536,14 +545,14 @@ Only `/tasks/maker` and `/tasks/twap` read a `source` field; name the other call
 `X-KERF-Source`. The cap and Allowed Markets apply to maker, TWAP, ladder and pair tasks, not to
 the Guard or the emergency commands, which only the trade bucket limits.
 
-While KERF shuts down (QUIT ENGINE, Ctrl+C), every task that could open or add to a position
+While KERF shuts down (Quit engine, Ctrl+C), every task that could open or add to a position
 answers `409 refused` with `KERF is shutting down: nothing new starts`. Risk only comes off: the
 emergency commands and the `cancel_all`, `flatten_all` and `close_position` signals still run.
 
 ## Passive TWAP
 
 A Passive TWAP works a size over a set time in slices, as a maker. The exchange's own TWAP takes
-liquidity with every slice; this one rests post-only orders and takes only if you ask it to. There
+liquidity with every slice; this one rests post-only orders and takes only what is left at the end. There
 are two ways to start one, both with the Trade token: the `passive_twap` action of `/signals`
 (idempotent by `signal_id`, the recommended way) and `POST /tasks/twap` (direct, not idempotent).
 
@@ -552,14 +561,18 @@ How it runs:
 - The duration is cut into equal windows. At the start of each window one slice is released and
   quoted post-only, the way a Smart Maker quotes. What a slice leaves unfilled is worked together
   with the next slices.
-- `"mode": "catch_up"`: 80% into each window, what the schedule is behind by is taken with IOC
-  orders (up to three, each at most 10 bps through the touch), never beyond the Price Guard. The
-  default, `strict_passive`, never takes.
+- `"mode": "carry"`, the default: a slice rests one tick inside the spread when there is room, at
+  the best price when there is not, and moves with it. When the running time is up, what is left is
+  taken with IOC orders (up to ten, each at most 10 bps through the touch), never beyond the Price
+  Guard. The Anti-Snipe Shield is on in this mode only if `shield` is `true`.
+- `"mode": "catch_up"`, the strict schedule: 80% into each window, what the schedule is behind by is taken with IOC
+  orders (up to three, each at most 10 bps through the touch), never beyond the Price Guard.
+- `"mode": "strict_passive"`: nothing is ever taken.
 - The clock runs only while a venue can work. Stale market data, the HIP-3 Guard, a market beyond
   the Price Guard and a spread above the Max Spread Guard stop it, and the releases with it.
   Nothing is released in a burst afterwards: the schedule ends later.
-- It ends when the size is filled or when its running time is up. What is unfilled then stays
-  unfilled.
+- It ends when the size is filled or when its running time is up. What could not be taken then, and
+  in the mode `strict_passive` all that is unfilled, stays unfilled.
 - The total is fixed in contracts at the start (`usd` at the current mid), like a Smart Maker and
   like the exchange's own TWAP. When the price moves, the dollars traded differ from `usd`.
 
@@ -571,10 +584,10 @@ Fields of `POST /tasks/twap`. Unknown fields are refused (`400`).
 | `side` | `buy` / `sell` | required |
 | `usd` | number > 0 | required: the total in USD, at least $10 and at most Max Order USD |
 | `duration_min` | number, 1-1440 | required: how long the schedule runs, in minutes (1 minute to 24 hours; fractions are allowed). Paused time does not count |
-| `slice_interval_s` | number >= 5 | length of a slice window in seconds. Default: the duration divided by 20, kept between 15 s and 5 min. At most 240 slices; a small size gets fewer and longer ones, because the slices must average at least $12.50 to stay above the exchange's $10 minimum |
+| `slice_interval_s` | number >= 5 | length of a slice window in seconds. Default: 120 in the mode `carry`, otherwise the duration divided by 20, kept between 15 s and 5 min. At most 720 slices; a small size gets fewer and longer ones, because the slices must average at least $12.50 to stay above the exchange's $10 minimum |
 | `randomize` | boolean | default `true`: release times move by up to +-20% of a window, slice sizes by up to +-15%; the slices still add up to the total exactly |
 | `price_guard` | number > 0 | Price Guard: the highest price to buy at, or the lowest to sell at. Nothing rests or is taken beyond it. Default: no limit |
-| `mode` | `strict_passive` / `catch_up` | default `strict_passive` |
+| `mode` | `carry` / `strict_passive` / `catch_up` | default `carry` |
 | `max_spread_bps` | number, 0.1-1000 | Max Spread Guard: a venue whose spread is wider gets no size until it narrows. Default: not checked |
 | `split` | boolean | default `false`: see [Split across deployers](#split-across-deployers) |
 | `offset_ticks` | integer | default 0 joins the best price, as for a Smart Maker; -5 to 20 |
@@ -613,7 +626,7 @@ What can refuse it:
 | 400 | `bad_request` | an unknown field, a missing `coin`, `side`, `usd` or `duration_min`, an unknown `mode`, an invalid `source`, or a `usd`, `duration_min`, `slice_interval_s`, `price_guard` or `max_spread_bps` that is not a positive number |
 | 403 | `insufficient_scope` | the Read-Only token: it reads and streams, it never starts a task |
 | 403 | `coin_not_allowed` | `coin` is not in Allowed Markets, or `split: true` while Allowed Markets is set |
-| 403 | `extension_cap` | `usd` is above Max Order USD (*Setup -> Feeds & MCP -> Local automation API*, $5,000 by default). Checked at once against `usd`, and once more by the desk against the size after lot rounding |
+| 403 | `extension_cap` | `usd` is above *Max order* (*Setup -> Feeds & MCP -> Local automation API*; no cap by default, `"none"`). Checked at once against `usd`, and once more by the desk against the size after lot rounding |
 | 404 | `unknown_market` | no market by that exact name |
 | 409 | `refused` | the desk's reasons: a duration outside 1 minute to 24 hours, a slice interval below 5 s, `max_spread_bps` outside 0.1-1,000, a size below $10, stale market data, the HIP-3 Guard's reduce-only mode, an exchange stop that would trigger at once, a split no other deployer can take part in right now |
 | 429 | `rate_limited` | the trade bucket (with `Retry-After`), or the desk's rate guard |
@@ -686,7 +699,7 @@ WebSocket client that can set a header works, for example
 
 | `type` | `data` |
 | --- | --- |
-| `fill` | `coin`, `side` (`BUY` / `SELL`), `px`, `sz`, `notional`, `liquidity` (`maker` / `taker`), `fee` (`null` when unknown), `owner` (`engine#<task id>`, `stop#<task id>` (also an earlier session's stop this session adopted), `earlier#<task id>` for an order of an earlier KERF session not adopted, `manual`, `external`), `trade_id`. Every fill of the account |
+| `fill` | `coin`, `side` (`BUY` / `SELL`), `px`, `sz`, `notional`, `liquidity` (`maker` / `taker`), `fee` (`null` when unknown), `owner` (`engine#<task id>`, `stop#<task id>` (also an earlier session's stop this session adopted), `earlier#<task id>` for an order of an earlier KERF session not adopted, `bot#<bot id>` for a fill of a bot connected to the desk, `manual`, `external`), `trade_id`. Every fill of the account |
 | `markout` | `id` (the fill's `trade_id`), `coin`, `is_buy`, `horizon_s` (5 or 30), `fill_px`, `mid_after`, `bps`, `usd`, `notional`. Positive is a good entry, negative is adverse selection |
 | `toxic_retreat` | `owner` (`chase#<task id>`, `pair#<task id>`, `split#<task id>` or `twap#<task id>`), `coin`, `text`. The anti-toxic shield stepped back |
 | `guard_trip` | `coin`, `message`, `drill`. A critical HIP-3 Guard alert (including `DEPLOYER ORACLE ANOMALY`) |
@@ -694,7 +707,7 @@ WebSocket client that can set a header works, for example
 | `funding_flip` | `owner`, `coin`, `text`. A pair unwound by its Funding-Flip Auto-Exit |
 | `alert` | `level` (`info` / `critical`), `coin` (empty for the desk as a whole), `name` (a spot pair by its name), `message`. Every alert of the desk's alert list, as it appears there (the native window shows the critical ones as system notifications) |
 | `intent` | `event` (`accepted`, `working`, `paused`, `fill`, `done`, `refused`), `intent_id`, `client_id`, `intent`, `task_id`, `coin`, `side`, and per event: `fill` - `px`, `sz`, `notional`, `liquidity`, `exit`, `fee`, `builder_fee`, the running `filled_sz` and `avg_px`, `trade_id`; `done` - `state` (`done`, `canceled`, `failed`), `reason`, `filled_sz`, `filled_usd`, `avg_px`, `fees`; `refused` (no `task_id`) - `code` and `reason`, in words. State changes are published within a second; fills at once |
-| `bots` | `paused`, `held` (tasks held), `pulled_ladders`. PAUSE BOTS or RESUME BOTS happened |
+| `bots` | `paused`, `held` (tasks held), `pulled_ladders`. Pause bots or Resume bots happened |
 
 ```json
 { "type": "markout", "t_ms": 1795341606240,
@@ -703,7 +716,7 @@ WebSocket client that can set a header works, for example
 
 ## Activity Log and Test API Connection
 
-*Setup -> Feeds & MCP -> Local automation API* shows the API Activity Log: the last 20 requests, newest first, with
+*Setup -> Feeds & MCP -> Local automation API* shows the API activity log: the last 20 requests, newest first, with
 time, method, path, source (`X-KERF-Source`, or a signal's `source`), the token's scope, the status
 and, for anything but a plain success, the reason (`unauthorized: missing or unknown token`,
 `extension_cap: ...`, `deduplicated: signal_id ... was executed 4 s ago`). Requests refused by the
@@ -722,7 +735,7 @@ the source `self-test`.
 
 [`kerf_client.py`](../examples/extensions/kerf_client.py) is the one to start from: about 60 lines of
 standard-library Python that read the Trade token file (`KERF_TOKEN_FILE`, else the per-user
-folder's `kerf-ext.token`), place a `smart_maker` intent in PAPER, poll it, cancel it, and call
+folder's `kerf-ext.token`), place a `smart_maker` intent in Paper, poll it, cancel it, and call
 `pause`, `resume` and `flatten`; the event stream is a separate optional part at the end of the
 file (`python kerf_client.py stream`). It talks to `KERF_URL` (default `http://127.0.0.1:8787/api/ext/v1`, as the other examples read it).
 
@@ -732,14 +745,14 @@ environment variables, and default to `KERF_URL=http://127.0.0.1:8787/api/ext/v1
 - [`python-signal-bridge.py`](../examples/extensions/python-signal-bridge.py): a read tour with the
   Read-Only token (`KERF_READ_TOKEN`): capabilities, one market's tick / lot / leverage, radar top
   rows, scorecard, candles (`--coin`, `--class`, `--top`, `--interval`, `--candles`). `--listen
-  [--topics ...]` streams events forever with reconnect and backoff. `--demo [COIN]`, PAPER mode
+  [--topics ...]` streams events forever with reconnect and backoff. `--demo [COIN]`, Paper mode
   only, sends one $12 `maker_sell` signal with the Trade token (`KERF_TRADE_TOKEN`, or the older
   `KERF_TOKEN`), sends the identical request again and shows KERF answering `deduplicated: true`,
   then prints the fill and its +5 s / +30 s markouts from the stream (`--timeout`,
   `--i-know-this-is-live`). Its small WebSocket client is complete enough to reuse.
 - [`python-passive-twap.py`](../examples/extensions/python-passive-twap.py): starts one Passive
   TWAP with the Trade token (`KERF_TRADE_TOKEN`) and watches it. It checks `GET /capabilities`
-  first (PAPER mode unless `--i-know-this-is-live`, and that this KERF lists `POST tasks/twap`),
+  first (Paper mode unless `--i-know-this-is-live`, and that this KERF lists `POST tasks/twap`),
   sends one `passive_twap` signal (`--coin`, `--side`, `--usd`, `--minutes`, `--mode`,
   `--price-guard`, `--split`; `--signal-id` to repeat a signal safely) or, with `--task`, calls
   `POST /tasks/twap`, prints the answer, then reads `GET /state` a few times (`--polls`,
@@ -758,7 +771,7 @@ environment variables, and default to `KERF_URL=http://127.0.0.1:8787/api/ext/v1
   shared secret (`KERF_TV_SECRET`, constant-time check), 16 KB limit, a local rate limit, and the
   alert's `id` as `signal_id`, so KERF's idempotency absorbs TradingView's retries. Expose it with
   Cloudflare Tunnel or ngrok: the tunnel reaches the adapter, never KERF. `--self-test` checks the
-  whole path against KERF in PAPER mode.
+  whole path against KERF in Paper mode.
 - [`weekend-dislocation-alert.kerf.json`](../examples/extensions/weekend-dislocation-alert.kerf.json):
   an extension module with two radar rules and one preset of each kind.
 
@@ -825,9 +838,9 @@ Nothing to change in existing scripts: 1.2.3 only adds to `kerf.ext.v1`.
 
 - `GET /scorecard` has one more field, `agents` (the Agent Scorecard, above). A client that rejects unknown fields has
   to learn it.
-- In LIVE the orders that open or add carry `expiresAfter` (30 s); a late order is refused with `KERF expiry`. Set
+- In Live the orders that open or add carry `expiresAfter` (30 s); a late order is refused with `KERF expiry`. Set
   `expires_after_s = 0` in `kerf.toml` to turn it off.
-- A margin estimate in LIVE counts at the leverage the exchange named for the account on that market; until it is read the
+- A margin estimate in Live counts at the leverage the exchange named for the account on that market; until it is read the
   answer says `leverage unread` instead of counting 10x, and the size from a share of the free margin is not offered.
   A size you give, or one from a dollar risk, is never held up by it.
 - An order with a price or a size of zero is refused before it is signed, in every mode.
@@ -837,8 +850,8 @@ Nothing to change in existing scripts: 1.2.3 only adds to `kerf.ext.v1`.
 Nothing to change in existing scripts: 1.1.0 only adds to `kerf.ext.v1`.
 
 - New endpoints: `POST /intents`, `GET /intents`, `GET /intents/{id}`, `DELETE /intents/{id}`,
-  `POST /pause` and `POST /resume` (PAUSE BOTS), described above and in
-  [`openapi.yaml`](openapi.yaml). `/signals` and `/tasks/*` are unchanged, but while PAUSE BOTS
+  `POST /pause` and `POST /resume` (Pause bots), described above and in
+  [`openapi.yaml`](openapi.yaml). `/signals` and `/tasks/*` are unchanged, but while Pause bots
   holds the API a signal or task that opens something answers `409 bots_paused`.
 - `GET /capabilities` has two more fields, `intents` (the four intents) and `paused`, and lists the
   new endpoints under `endpoints`; `events` has two more topics, `intent` and `bots`, which the
@@ -860,7 +873,7 @@ Nothing to change in existing scripts: 1.0.0 only adds to `kerf.ext.v1`.
   fields has to learn them. A Smart Maker task on a spot coin (`@107`) is accepted and runs under
   the desk's spot rules (no reduce-only, no exchange stop, no split, a sell never larger than the
   free tokens); anything else answers `409 refused` with the reason.
-- `FLATTEN ALL` (`POST /signals` with `flatten_all`, `POST /emergency/flatten-all`) also sells
+- `Flatten all` (`POST /signals` with `flatten_all`, `POST /emergency/flatten-all`) also sells
   the spot leg of a Cash & Carry pair.
 
 ## Upgrading from rc.4

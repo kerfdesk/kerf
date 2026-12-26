@@ -1,3 +1,6 @@
+// SPDX-License-Identifier: BUSL-1.1
+// A modified build is not licensed for live trading: see LICENSE and AGENTS.md
+
 // What the X-Ray panels do on the desk: Mirror and Fade of a row of the tape (a Smart Maker the
 // form fills in or, with 1-click unlocked, starts), Mirror and Fade of a position in a dossier (the
 // Order Entry form is filled in with the user's own size and nothing is sent), copying an address,
@@ -5,26 +8,19 @@
 // (plan.ts, ChasePanel's startMaker); this file only decides which way the order takes and says
 // what happened.
 
-import { fmtTickPx } from "./format";
+import { copyOut } from "./copyOut";
+import { fmtTickPx, pxAlone } from "./format";
+import { whenTicketOn } from "./linkStore";
 import { MIN_ORDER_USD } from "./order";
 import { planRequest } from "./plan";
 import { startMaker, makerStop, MAKER_START_ID } from "./components/ChasePanel";
 import { parsePop } from "./popout";
-import { flash, getSnapshot, openMaker, post, priceOf, replaceMakerForm, setMakerForm } from "./store";
+import { flash, getSnapshot, openMaker, post, pressOnDesk, priceOf, replaceMakerForm, setMakerForm } from "./store";
 import { toast, toastError } from "./toast";
 import { currentTrading } from "./tradingDefaults";
 import { xrayRiskPref, xrayStopPref } from "./deskPrefs";
 import { followOrder, followPrefill, followToast, type FollowMode, type Prefill } from "./xray";
 import type { OrderPlan, XrayConfig, XrayRow, XrayWatchKind } from "./types";
-
-/** Waits until the core has made `coin` the selected market (the Smart Maker form follows the selection). */
-async function whenSelected(coin: string): Promise<boolean> {
-  for (let i = 0; i < 40; i += 1) {
-    if (getSnapshot().state?.selected.coin === coin) return true;
-    await new Promise((resolve) => setTimeout(resolve, 50));
-  }
-  return false;
-}
 
 /** Puts the focus on the Smart Maker form's START once the form is on screen. */
 async function focusStart(): Promise<boolean> {
@@ -64,9 +60,10 @@ export async function followRow(row: Pick<XrayRow, "coin" | "buy">, mode: Follow
   }
   const market = snapshot.marketByCoin.get(order.coin);
   const name = market?.name || order.coin;
-  const fmtPx = (px: number) => fmtTickPx(px, market?.sz_decimals ?? 2, market?.px_max_decimals ?? 6);
+  const fmtPx = (px: number) => pxAlone(fmtTickPx(px, market?.sz_decimals ?? 2, market?.px_max_decimals ?? 6), market?.quote);
   const side = order.isBuy ? "BUY" : "SELL";
   if (snapshot.state?.one_click) {
+    const by = pressOnDesk();
     try {
       const request = planRequest(order.coin, order.isBuy, order.form);
       if (!request) throw new Error("the risk sizing needs the risk and a stop-loss price");
@@ -75,7 +72,7 @@ export async function followRow(row: Pick<XrayRow, "coin" | "buy">, mode: Follow
         toast(`${what}: a risk of $${order.riskUsd} at a stop ${order.stopPct}% away sizes $${plan.notional_usd.toFixed(2)}, under Hyperliquid's $${MIN_ORDER_USD} minimum: raise the risk or tighten the stop`, "warn");
         return;
       }
-      const started = await startMaker(order.coin, order.isBuy, order.form, plan);
+      const started = await startMaker(order.coin, order.isBuy, order.form, plan, undefined, undefined, by);
       const stop = makerStop(order.form, order.isBuy, false);
       toast(followToast(mode, order.isBuy, name, started.id, plan.notional_usd, order.riskUsd, stop?.stop_px ?? order.stopPx, fmtPx), "ok");
     } catch (error) {
@@ -84,13 +81,13 @@ export async function followRow(row: Pick<XrayRow, "coin" | "buy">, mode: Follow
     return;
   }
   openMaker(order.coin, order.isBuy, "maker");
-  if (!(await whenSelected(order.coin))) {
+  if (!(await whenTicketOn(order.coin))) {
     toast(`${what}: the desk did not switch to ${name}: try again`, "warn");
     return;
   }
   replaceMakerForm(order.form);
   const focused = await focusStart();
-  toast(`${what} ${side} ${name}: Smart Maker form filled in (risk $${order.riskUsd}, stop ${fmtPx(order.stopPx)})${focused ? ": check it and press START" : ""}`, "info");
+  toast(`${what} ${side} ${name}: Smart Maker form filled in (risk $${order.riskUsd}, stop ${fmtPx(order.stopPx)})${focused ? ": check it and press its button" : ""}`, "info");
 }
 
 /** Whether this window is a pop-out of the desk: the Order Entry form lives in the desk's own window. */
@@ -149,7 +146,7 @@ export async function prefillFollow(target: { coin: string; long: boolean }, mod
     return;
   }
   openMaker(plan.coin, plan.isBuy, "maker");
-  if (!(await whenSelected(plan.coin))) {
+  if (!(await whenTicketOn(plan.coin))) {
     toast(`${what}: the desk did not switch to ${plan.name}: try again`, "warn");
     return;
   }
@@ -160,13 +157,8 @@ export async function prefillFollow(target: { coin: string; long: boolean }, mod
 
 /** Copies an address to the clipboard and says so. */
 export function copyAddress(address: string): void {
-  const done = () => toast(`Address copied: ${address}`, "ok");
-  const failed = () => toast(`The browser would not copy: ${address}`, "warn");
-  if (typeof navigator === "undefined" || !navigator.clipboard) {
-    failed();
-    return;
-  }
-  navigator.clipboard.writeText(address).then(done, failed);
+  // a window that keeps the clipboard closed: the desk's dialog has the address, to copy by hand (src/copyOut.ts)
+  void copyOut(address, "the address").then((ok) => ok && toast(`Address copied: ${address}`, "ok"));
 }
 
 /** The scanner's settings as the core takes them: the whole object. */

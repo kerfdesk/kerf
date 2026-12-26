@@ -3,12 +3,13 @@
 // own WebSocket (22+), http and child_process. Not a test file itself.
 
 import { spawn } from "node:child_process";
-import { existsSync, mkdtempSync, rmSync } from "node:fs";
+import { appendFileSync, existsSync, mkdtempSync, rmSync } from "node:fs";
 import { readFile } from "node:fs/promises";
 import http from "node:http";
 import os from "node:os";
 import path from "node:path";
 import { pinClockSource } from "./clock-pin.mjs";
+import { requestsSource } from "./request-corpus.mjs";
 import { fuse } from "./timed.mjs";
 
 const CANDIDATES = {
@@ -119,6 +120,49 @@ export function withLabs(url) {
   const desk = rootDesk || parsed.pathname === "/sandbox.html" || parsed.pathname === "/demo" || parsed.pathname === "/demo/" || parsed.pathname === "/demo.html";
   if (!desk || parsed.searchParams.has("labs")) return url;
   return `${base}${base.includes("?") ? "&" : "?"}labs=1${tail}`;
+}
+
+/**
+ * v1.3: which desk the sandbox's desk pages open on. The screens of v1.2.3 (its header, its main tabs, its bar of layouts) are the CLASSIC desk now, and
+ * the tests written for them say so in the address (`desk=classic`), as they say `labs=1`; a test of the new desk sets `page.desk = "modes"` or carries
+ * its own `desk=` in the address, which is left as it is. Only the sandbox's desk pages are touched (see `withLabs`).
+ */
+export function withDesk(url, desk = "classic") {
+  const hash = url.indexOf("#");
+  const base = hash < 0 ? url : url.slice(0, hash);
+  const tail = hash < 0 ? "" : url.slice(hash);
+  let parsed;
+  try {
+    parsed = new URL(base);
+  } catch {
+    return url;
+  }
+  const rootDesk = (parsed.pathname === "/" || parsed.pathname === "/index.html") && parsed.searchParams.has("seed");
+  const isDesk = rootDesk || parsed.pathname === "/sandbox.html" || parsed.pathname === "/demo" || parsed.pathname === "/demo/" || parsed.pathname === "/demo.html";
+  if (!isDesk || parsed.searchParams.has("desk")) return url;
+  return `${base}${base.includes("?") ? "&" : "?"}desk=${desk}${tail}`;
+}
+
+/**
+ * v1.3: how often the sandbox's desk pages draw the book where the settings have no choice (src/bookPace.ts): Live (every update) for the tests, so
+ * what a test reads right after the clock moved is the book of that moment and no screenshot lands in a slide of the rows. A new folder draws it
+ * Calm (four frames a second); a test of that sets `page.book = "calm"`, carries its own `book=` in the address, or saves the choice in the settings.
+ * Only the sandbox's desk pages are touched (see `withLabs`).
+ */
+export function withBook(url, book = "live") {
+  const hash = url.indexOf("#");
+  const base = hash < 0 ? url : url.slice(0, hash);
+  const tail = hash < 0 ? "" : url.slice(hash);
+  let parsed;
+  try {
+    parsed = new URL(base);
+  } catch {
+    return url;
+  }
+  const rootDesk = (parsed.pathname === "/" || parsed.pathname === "/index.html") && parsed.searchParams.has("seed");
+  const isDesk = rootDesk || parsed.pathname === "/sandbox.html" || parsed.pathname === "/demo" || parsed.pathname === "/demo/" || parsed.pathname === "/demo.html";
+  if (!isDesk || parsed.searchParams.has("book") || !book) return url;
+  return `${base}${base.includes("?") ? "&" : "?"}book=${book}${tail}`;
 }
 
 /**
@@ -235,12 +279,16 @@ export async function launch(executable, { width = 1280, height = 720, labs = tr
       },
       /** whether `goto` opens the sandbox's desk pages with the Labs modules on (see `withLabs`); a test may set it */
       labs,
+      /** which desk `goto` opens the sandbox's desk pages on (see `withDesk`): the classic one unless a test of the new desk says "modes" */
+      desk: "classic",
+      /** how the sandbox's desk pages draw the book while the settings have no choice (see `withBook`): Live unless a test of the Calm book says "calm" */
+      book: "live",
       /** changes the limit of a call (and of a page load) from now on: what a test of the limit itself sets once the browser is up */
       setCallLimit(ms) {
         callLimit = ms;
       },
       async goto(url, { labs: withLabsOn = page.labs } = {}) {
-        const target = withLabsOn ? withLabs(url) : url;
+        const target = withBook(withDesk(withLabsOn ? withLabs(url) : url, page.desk), page.book);
         // (the load event of a page that never finishes loading is a fuse too: the test fails, it does not wait for ever)
         const loaded = new Promise((resolve, reject) => {
           const timer = setTimeout(() => {
@@ -346,7 +394,8 @@ export async function launch(executable, { width = 1280, height = 720, labs = tr
     page.on((message) => {
       if (message.sessionId !== sessionId) return;
       const p = message.params;
-      if (message.method === "Runtime.consoleAPICalled") {
+      if (message.method === "Runtime.bindingCalled" && p.name === "__kerfRequest") appendFileSync(process.env.KERF_TEST_REQUESTS, `${p.payload}\n`);
+      else if (message.method === "Runtime.consoleAPICalled") {
         const text = p.args.map((arg) => arg.value ?? arg.description ?? "").join(" ");
         page.console.push({ type: p.type, text });
         if (p.type === "error") page.errors.push(`console.error: ${text}`);
@@ -374,6 +423,12 @@ export async function launch(executable, { width = 1280, height = 720, labs = tr
     // KERF_TEST_CLOCK=<instant> (2026-12-09T07:40:00Z): every page the driver opens has its clock held there (clock-pin.mjs), to run any test at
     // an hour and a day of its own and find the ones that depend on the wall clock. Not set: the real clock, as before.
     if (process.env.KERF_TEST_CLOCK) await cdp("Page.addScriptToEvaluateOnNewDocument", { source: pinClockSource(process.env.KERF_TEST_CLOCK) });
+    // KERF_TEST_REQUESTS=<file>: every request the simulated core gets from any page of any test is written there, one line each, and
+    // `node tests/request-corpus.mjs <file>` compares their names with the structs of the real core, which refuses a name it does not know.
+    if (process.env.KERF_TEST_REQUESTS) {
+      await cdp("Runtime.addBinding", { name: "__kerfRequest" });
+      await cdp("Page.addScriptToEvaluateOnNewDocument", { source: requestsSource });
+    }
     await page.viewport(width, height);
     return page;
     };

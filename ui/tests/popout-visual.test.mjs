@@ -124,7 +124,7 @@ async function openPalette() {
 async function ask(query) {
   if (!(await paletteOpen())) await openPalette();
   await typeInto(() => document.querySelector('[data-overlay] input[placeholder^="Search"]'), query);
-  return page.evaluate(() => [...document.querySelectorAll("[data-overlay] button[data-index]")].map((b) => b.innerText.replace(/\s+/g, " ").trim()));
+  return page.evaluate(() => [...document.querySelectorAll("[data-overlay] button[data-index]")].map((b) => (b.getAttribute("aria-selected") === "true" ? "›" : "") + b.innerText.replace(/\s+/g, " ").trim()));
 }
 const choose = (id) => page.click((c) => document.querySelector(`[data-overlay] [data-command="${c}"]`), id).then(frame);
 async function closePalette() {
@@ -147,15 +147,15 @@ const ADDRESS = (n) => `0x${String(n).repeat(40)}`;
 test("palette: the list is grouped by category, shows each command's hotkey and offers every feature of the desk", { skip }, async () => {
   await openDesk();
   await openPalette();
-  const groups = await page.evaluate(() => [...document.querySelectorAll("[data-overlay] .label")].map((l) => l.textContent.trim()));
+  const groups = await page.evaluate(() => [...document.querySelectorAll("[data-overlay] .grp-hd")].map((l) => l.textContent.trim()));
   assert.deepEqual(groups, ["Navigate", "Charts", "Orders", "Positions", "Risk", "Layouts", "Pop-out", "Desk", "Setup", "Accounts", "Markets"]);
   const lines = await page.evaluate(() => [...document.querySelectorAll("[data-overlay] button[data-index]")].map((b) => b.innerText.replace(/\s+/g, " ").trim()));
   const has = (re) => assert.ok(lines.some((line) => re.test(line)), `a row like ${re}: ${lines.slice(0, 8).join(" | ")}...`);
   // the four pages have no key of their own now: Alt+1..4 are the workspaces' (and the pages' while none is saved)
-  has(/^›\s*Switch to Edge Radar$/);
-  has(/^Switch to Pairs \/ Spread$/);
-  has(/^Switch to Smart Maker & Ladder$/);
-  has(/^Switch to HIP-3 Guard$/);
+  has(/^Open Edge Radar$/);
+  has(/^Open Pairs \/ Spread$/);
+  has(/^Open Smart Maker & Ladder$/);
+  has(/^Open HIP-3 Guard$/);
   has(/^Switch to workspace 1 Alt\+1 · none saved: the Edge Radar page$/);
   has(/^Open Analytics Alt\+A · equity, calendar, metrics$/);
   has(/^Open price alerts a level that raises an alert$/);
@@ -166,12 +166,12 @@ test("palette: the list is grouped by category, shows each command's hotkey and 
   has(/^Passive TWAP on HYPE/);
   has(/^Iceberg on HYPE/);
   has(/^Breakout entry on HYPE/);
-  has(/^Open the basket order 2 to 6 legs · one total$/);
-  has(/^Cancel All Ctrl\+Shift\+X · every engine stops quoting · positions stay$/);
+  has(/^Open the basket order 2 to 6 markets · one total$/);
+  has(/^Cancel All Ctrl\+Shift\+X · every engine stops quoting, your bots pause · positions stay$/);
   has(/^Flatten All Ctrl\+Shift\+F · asks first/);
   has(/^Open the layouts menu Alt\+L/);
   has(/^Workspace: Clean built-in workspace$/);
-  has(/^Save layout as\.\.\. /);
+  has(/^Save layout as… /);
   has(/^\+ Add panel: Chart /);
   has(/^Setup: Risk & Execution /);
   has(/^Command palette|^Open Setup Ctrl\+,/);
@@ -312,8 +312,8 @@ test("palette: FLATTEN ALL asks for its confirmation; nothing is sent until it i
   await ask("flatten");
   await clearRequests();
   await key("Enter", "Enter", 0, 13);
-  await page.waitFor(() => /^FLATTEN ALL\s/.test(document.querySelector('[role="dialog"]')?.innerText ?? ""), { what: "the confirmation" });
-  assert.match((await dialogs())[0], /Cancel every order, then close 1 position with reduce-only orders\./);
+  await page.waitFor(() => /^Flatten all\s/.test(document.querySelector('[role="dialog"]')?.innerText ?? ""), { what: "the confirmation" });
+  assert.match((await dialogs())[0], /Cancel the resting orders, then close 1 position with reduce-only orders\./);
   assert.equal((await requests("/api/flatten-all")).length, 0, "choosing the command sends nothing");
   // Esc is a refusal
   await key("Escape", "Escape", 0, 27);
@@ -349,7 +349,7 @@ test("palette: CANCEL ALL goes at once, like Ctrl+Shift+X; Cancel orders on the 
 test("palette: the five commands used last are remembered, newest first; the storage failing breaks nothing", { skip }, async () => {
   await openDesk();
   const used = ["tab:pairs", "tab:guard", "bottom:alerts", "bottom:orders", "bottom:positions", "bottom:log"];
-  const names = ["Switch to Pairs", "Switch to HIP-3", "Open price alerts", "Show open orders", "Show positions", "Show the execution log"];
+  const names = ["Open Pairs", "Open HIP-3", "Open price alerts", "Show open orders", "Show positions", "Show the execution log"];
   for (const [i, id] of used.entries()) {
     await ask(names[i]);
     await choose(id);
@@ -360,7 +360,7 @@ test("palette: the five commands used last are remembered, newest first; the sto
   const rows = await page.evaluate(() => [...document.querySelectorAll("[data-overlay] [data-command]")].map((b) => b.getAttribute("data-command")));
   assert.deepEqual(rows.slice(0, 5), ["bottom:log", "bottom:positions", "bottom:orders", "bottom:alerts", "tab:guard"]);
   assert.equal(rows.filter((id) => id === "bottom:log").length, 1, "listed once");
-  const groups = await page.evaluate(() => [...document.querySelectorAll("[data-overlay] .label")].map((l) => l.textContent.trim()));
+  const groups = await page.evaluate(() => [...document.querySelectorAll("[data-overlay] .grp-hd")].map((l) => l.textContent.trim()));
   assert.equal(groups[0], "Recent");
   // a market is not remembered
   await closePalette();
@@ -373,7 +373,7 @@ test("palette: the five commands used last are remembered, newest first; the sto
       throw new DOMException("the quota has been exceeded", "QuotaExceededError");
     };
   });
-  await ask("switch to pairs");
+  await ask("open pairs");
   await choose("tab:pairs");
   await page.waitFor(() => !document.querySelector('[data-overlay] input[placeholder^="Search"]'));
   assert.equal(await mainTab(), "pairs / spread");
@@ -414,7 +414,7 @@ test("navigation hotkeys: Alt+1..4 are the four tabs, Alt+A Analytics, Alt+L the
 
 test("navigation hotkeys: the physical key counts on another layout (Cyrillic, a Mac's Option, AZERTY)", { skip }, async () => {
   await openDesk();
-  await letter("a", MOD.alt, "ф");
+  await letter("a", MOD.alt, "\u0444");
   assert.match(await bottomTab(), /^analytics/);
   await press("^Execution log", '[role="tablist"]:not([aria-label])');
   await letter("a", MOD.alt, "å");
@@ -427,7 +427,7 @@ test("navigation hotkeys: the physical key counts on another layout (Cyrillic, a
 
 test("navigation hotkeys: silent while typing in a field, and while a dialog is open", { skip }, async () => {
   await openDesk();
-  await page.evaluate(() => document.querySelector('input[placeholder="Search market..."]').focus());
+  await page.evaluate(() => document.querySelector('input[placeholder="Search market"]').focus());
   await digit(3, MOD.alt);
   await letter("a", MOD.alt);
   await digit(1, MOD.alt | MOD.ctrl);
@@ -439,7 +439,7 @@ test("navigation hotkeys: silent while typing in a field, and while a dialog is 
   await key("?", "Slash", MOD.shift, 191);
   await page.waitFor(() => /Hotkeys/i.test(document.querySelector("[data-overlay]")?.innerText ?? ""), { what: "the hotkey list" });
   const list = await page.evaluate(() => document.querySelector("[data-overlay]").innerText.replace(/\s+/g, " "));
-  for (const row of [/Alt \+ 1 \.\. 9 Switch to the saved workspace of that number/, /Alt \+ A Analytics/, /Alt \+ L Layouts menu/, /Alt \+ P Pop out the main chart/, /Ctrl \+ Alt \+ 1 \.\. 9 Switch to the saved account of that number/, /Ctrl \+ Alt \+ E Moves the exchange stop/]) assert.match(list, row);
+  for (const row of [/Alt \+ 1 \.\. 9 Switch to the saved workspace of that number/, /Alt \+ A Results/, /Alt \+ L Layouts menu/, /Alt \+ P Pop out the main chart/, /Ctrl \+ Alt \+ 1 \.\. 9 Switch to the saved account of that number/, /Ctrl \+ Alt \+ E Moves the exchange stop/]) assert.match(list, row);
   // Reverse Position has no default key (v1.1.4): the list does not name one for it
   assert.doesNotMatch(list, /Reverse the position on the current market/);
   await digit(3, MOD.alt);
@@ -574,7 +574,7 @@ test("layouts: Save as..., apply, replace and remove, each asking the core, the 
   await page.waitFor(() => Boolean(document.querySelector("[data-layouts-menu]")));
   await clearRequests();
   await press("^Replace$", '[data-layout-row="Wide SOL"]');
-  await page.waitFor(() => /^REPLACE LAYOUT\s/.test(document.querySelector('[role="dialog"]')?.innerText ?? ""), { what: "the confirmation" });
+  await page.waitFor(() => /^Replace layout\s/.test(document.querySelector('[role="dialog"]')?.innerText ?? ""), { what: "the confirmation" });
   assert.equal((await requests("/api/layouts/save")).length, 0, "it asks first");
   await press("^Replace$", '[role="dialog"]');
   await page.waitFor(() => window.__KERF_SANDBOX__.requests.some((r) => r.path === "/api/layouts/save" && r.ok), { what: "the replace" });
@@ -586,19 +586,19 @@ test("layouts: Save as..., apply, replace and remove, each asking the core, the 
   await typeInto(() => document.querySelector('[aria-label="Layout name"]'), "WIDE sol");
   assert.equal(await page.evaluate(() => document.querySelector("[data-layouts-menu] button[type=submit]").textContent), "Replace");
   await submitField();
-  await page.waitFor(() => /^REPLACE LAYOUT\s/.test(document.querySelector('[role="dialog"]')?.innerText ?? ""));
+  await page.waitFor(() => /^Replace layout\s/.test(document.querySelector('[role="dialog"]')?.innerText ?? ""));
   await press("^Cancel$", '[role="dialog"]');
   await page.waitFor(() => document.querySelectorAll('[role="dialog"]').length === 0);
 
   // remove: it asks, Cancel keeps it, Remove sends it
   await clearRequests();
   await press("^Remove$", '[data-layout-row="Wide SOL"]');
-  await page.waitFor(() => /^REMOVE LAYOUT\s/.test(document.querySelector('[role="dialog"]')?.innerText ?? ""));
+  await page.waitFor(() => /^Remove layout\s/.test(document.querySelector('[role="dialog"]')?.innerText ?? ""));
   await press("^Cancel$", '[role="dialog"]');
   await page.waitFor(() => document.querySelectorAll('[role="dialog"]').length === 0);
   assert.equal((await requests("/api/layouts/remove")).length, 0);
   await press("^Remove$", '[data-layout-row="Wide SOL"]');
-  await page.waitFor(() => /^REMOVE LAYOUT\s/.test(document.querySelector('[role="dialog"]')?.innerText ?? ""));
+  await page.waitFor(() => /^Remove layout\s/.test(document.querySelector('[role="dialog"]')?.innerText ?? ""));
   await press("^Remove$", '[role="dialog"]');
   await page.waitFor(() => window.__KERF_SANDBOX__.requests.some((r) => r.path === "/api/layouts/remove" && r.ok), { what: "the remove" });
   assert.deepEqual((await requests("/api/layouts/remove"))[0].body, { name: "Wide SOL" });
@@ -787,11 +787,11 @@ test("pop-out: a chart shows the chart alone, with the PAPER / LIVE strip (the s
   assert.equal(facts.bottomPanel, false);
   // v1.2.3: the sandbox's strip is gone, its chip in the pop-out's header says it once
   assert.equal(facts.banner, null, "no strip in the sandbox");
-  assert.equal(facts.sandboxChip, "SANDBOX", "the sandbox's chip is in the header");
+  assert.equal(facts.sandboxChip, "Sandbox", "the sandbox's chip is in the header");
   assert.equal(facts.sandboxWords, 1, "and it is the one place the window says sandbox or simulated");
-  assert.match(facts.header, /^Chart ETH 1m 5m 15m 30m 1h 4h Follow desk Pinned hotkeys wait for the desk's form SANDBOX (?:CANCEL ALL FLATTEN ALL )?Ctrl K$/i);
+  assert.match(facts.header, /^Chart ETH 1m 5m 15m 30m 1h 4h 1d Follow desk Pinned hotkeys wait for the desk's form SANDBOX (?:CANCEL ALL FLATTEN ALL )?Ctrl K$/i);
   assert.equal(facts.pops, 0, "no pop-out button in a pop-out");
-  assert.match(facts.title, /^ETH [\d,.]+ · 5m \| KERF$/);
+  assert.match(facts.title, /^ETH \$[\d,.]+ · 5m \| KERF$/);
   assert.equal(await page.evaluate(() => document.querySelector("[data-chart-cell-header]")), null);
   assert.equal(await page.evaluate(() => document.querySelector("[aria-pressed='true']")?.textContent), "5m");
   assert.equal(await page.evaluate(() => document.querySelectorAll("canvas").length > 0), true, "the chart is drawn");
@@ -821,7 +821,7 @@ test("pop-out: a chart window follows the desk's selection until it is pinned, a
   await post("/api/select", { coin: "SOL" });
   await page.waitFor(() => document.querySelector("[data-chart-market]")?.getAttribute("data-chart-market") === "SOL", { what: "the chart of SOL" });
   await run(2);
-  assert.match(await page.evaluate(() => document.title), /^SOL [\d,.]+ · 1m \| KERF$/);
+  assert.match(await page.evaluate(() => document.title), /^SOL \$[\d,.]+ · 1m \| KERF$/);
   assert.equal(await page.evaluate(() => document.querySelector("[data-pop-market]")?.getAttribute("title")), "SOL");
   // pinned: the desk goes to BTC and the window stays on SOL
   await press("^Pinned$", "[data-pop-header]");
@@ -867,10 +867,10 @@ test("pop-out: the DOM ladder alone, on the market asked for; the desk's selecti
   assert.equal(facts.popout, "dom");
   assert.equal(facts.tabs, 0);
   assert.equal(facts.markets, false);
-  assert.match(facts.header, /^DOM ladder ETH hotkeys wait for the desk's form SANDBOX (?:CANCEL ALL FLATTEN ALL )?Ctrl K$/i);
-  assert.match(facts.title, /^ETH [\d,.]+ · DOM \| KERF$/);
+  assert.match(facts.header, /^Order book ETH hotkeys wait for the desk's form SANDBOX (?:CANCEL ALL FLATTEN ALL )?Ctrl K$/i);
+  assert.match(facts.title, /^ETH \$[\d,.]+ · Order book \| KERF$/);
   assert.equal(facts.banner, null, "no strip in the sandbox");
-  assert.equal(facts.sandboxChip, "SANDBOX");
+  assert.equal(facts.sandboxChip, "Sandbox");
   // no Book / Tape switch, no pop-out of itself
   assert.equal(await page.evaluate(() => [...document.querySelectorAll("button")].some((b) => /^(Book|Tape)$/.test(b.textContent.trim()))), false);
   assert.equal(facts.pops, 0);
@@ -879,7 +879,7 @@ test("pop-out: the DOM ladder alone, on the market asked for; the desk's selecti
 });
 
 for (const [panel, marker, header] of [
-  ["positions", () => document.body.innerText.includes("No open positions"), /^Positions Close losers Close winners Trim 25% Trim 50% SANDBOX (?:CANCEL ALL FLATTEN ALL )?Ctrl K$/i],
+  ["positions", () => document.body.innerText.includes("No open positions"), /^Positions Close losers Close winners Close 25% of all Close 50% of all SANDBOX (?:CANCEL ALL FLATTEN ALL )?Ctrl K$/i],
   ["orders", () => document.body.innerText.includes("No open orders"), /^Open orders SANDBOX (?:CANCEL ALL FLATTEN ALL )?Ctrl K$/i],
   ["log", () => Boolean(document.querySelector("section.panel table")) || /No orders sent yet/i.test(document.body.innerText) || document.body.innerText.length > 100, /^Execution log SANDBOX Ctrl K$/i],
   ["analytics", () => Boolean(document.querySelector("[data-analytics-view]")), /^Analytics SANDBOX Ctrl K$/i],
@@ -894,7 +894,7 @@ for (const [panel, marker, header] of [
     assert.equal(facts.markets, false);
     assert.equal(facts.bottomPanel, false);
     assert.equal(facts.banner, null, "no strip in the sandbox");
-    assert.equal(facts.sandboxChip, "SANDBOX");
+    assert.equal(facts.sandboxChip, "Sandbox");
     assert.match(facts.header, header);
     assert.equal(facts.pops, 0, "no pop-out button in a pop-out window");
     assert.match(facts.title, new RegExp(`^${{ positions: "Positions", orders: "Open orders", log: "Execution log", analytics: "Analytics", alerts: "Price alerts" }[panel]} \\| KERF$`));
@@ -921,7 +921,7 @@ test("pop-out: positions follow the core live; a position opened on the desk sho
   await page.click(() => document.querySelector("section.panel table [data-more]"));
   await page.waitFor(() => document.querySelector("[data-more-menu] [data-reverse]") !== null, { what: "Reverse in the popover" });
   await page.click(() => document.querySelector("[data-more-menu] [data-reverse]"));
-  await page.waitFor(() => /^REVERSE HYPE\s/.test(document.querySelector('[role="dialog"]')?.innerText ?? ""), { what: "the reverse confirmation" });
+  await page.waitFor(() => /^Reverse HYPE\s/.test(document.querySelector('[role="dialog"]')?.innerText ?? ""), { what: "the reverse confirmation" });
   await press("^Cancel$", '[role="dialog"]');
   assert.deepEqual(page.errors, []);
 });
@@ -933,7 +933,7 @@ test("pop-out: Ctrl+K opens the palette with the commands that work here; Hotkey
   const ids = await page.evaluate(() => [...document.querySelectorAll("[data-overlay] [data-command]")].map((b) => b.getAttribute("data-command")));
   for (const gone of ["tab:radar", "setup", "quit", "layout:menu", "pop:chart", "order:maker:buy"]) assert.ok(!ids.includes(gone), `${gone} is not offered in a pop-out`);
   for (const kept of ["cancel-all", "flatten-all", "hotkeys", "sound", "chart:tf:5m", "bulk:Close losers"]) assert.ok(ids.includes(kept), `${kept} is offered`);
-  assert.ok(lines.some((line) => /^›\s*Chart timeframe 1m 1 · now$/.test(line)), lines.join(" | "));
+  assert.ok(lines.some((line) => /^Chart timeframe 1m 1 · now$/.test(line)), lines.join(" | "));
   // a timeframe command changes this window's chart
   await typeInto(() => document.querySelector('[data-overlay] input[placeholder^="Search"]'), "timeframe 1h");
   await key("Enter", "Enter", 0, 13);
@@ -976,7 +976,7 @@ test("pop-out: the execution hotkeys work; a buy or sell waits for the desk page
   await letter("x", MOD.ctrl | MOD.shift, "X");
   await page.waitFor(() => window.__KERF_SANDBOX__.requests.some((r) => r.path === "/api/cancel-all"), { what: "Ctrl+Shift+X" });
   await letter("r", MOD.ctrl | MOD.alt, "R");
-  await page.waitFor(() => /^REVERSE HYPE\s/.test(document.querySelector('[role="dialog"]')?.innerText ?? ""), { what: "the reverse confirmation" });
+  await page.waitFor(() => /^Reverse HYPE\s/.test(document.querySelector('[role="dialog"]')?.innerText ?? ""), { what: "the reverse confirmation" });
   await press("^Cancel$", '[role="dialog"]');
   // the key given to Cancel orders on this market (Ctrl+Alt+C here) cancels the working orders of this window's market, not the desk's selection: a window that follows the desk would move to BTC, a pinned one stays
   await press("^Pinned$", "[data-pop-header]");

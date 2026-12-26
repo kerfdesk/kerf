@@ -1,3 +1,6 @@
+// SPDX-License-Identifier: BUSL-1.1
+// A modified build is not licensed for live trading: see LICENSE and AGENTS.md
+
 //! The fills of one market over the last days, for the chart's "My Fills" markers: what the exchange
 //! lists for the bound account (`userFillsByTime`, the last 30 days) merged with the fills of this
 //! session, so a chart that opens on a market already shows the trades made there yesterday.

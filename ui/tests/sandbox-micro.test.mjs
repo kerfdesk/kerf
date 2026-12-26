@@ -472,8 +472,10 @@ test("Adaptive Slice: the settings are checked in the core's words, defaults fil
   assert.equal(twapOf(d, d.ok("/api/twap/start", { coin: "HYPE", is_buy: true, usd: 3000, duration_min: 5, adaptive: null }).id).adaptive, null);
   // the preview takes the settings and answers with the even schedule's numbers
   const preview = d.ok("/api/twap/preview", { coin: "HYPE", is_buy: true, usd: 3000, duration_min: 5, adaptive: { depth_share: 0.1 } });
-  const even = d.ok("/api/twap/preview", { coin: "HYPE", is_buy: true, usd: 3000, duration_min: 5 });
-  assert.deepEqual(preview, even);
+  const even = d.ok("/api/twap/preview", { coin: "HYPE", is_buy: true, usd: 3000, duration_min: 5, mode: "strict_passive" });
+  assert.deepEqual(preview, even, "the window of the duration, not the two minutes of the default mode");
+  assert.ok(preview.slice_interval_ms < 60_000 && d.ok("/api/twap/preview", { coin: "HYPE", is_buy: true, usd: 3000, duration_min: 5 }).slice_interval_ms > 60_000);
+  assert.equal(full.slices, preview.slices, "the start has the preview's window");
   assert.equal(ask({ depth_share: 2 }, "/api/twap/preview"), "the depth share of a slice is above 0 and at most 1");
 });
 
@@ -883,5 +885,5 @@ test("bars of thirty minutes: on the half-hour grid, the forming one last, in th
   assert.deepEqual(again.ok("/api/script/bars", { coin: "HYPE", interval: "30m", bars: 120 }).close, bars.close);
   // a script runs over them like over any width
   assert.equal(d.ok("/api/script/run", { source: 'plot_line("c", sma(close, 5))', coin: "HYPE", interval: "30m", bars: 80 }).ok, true);
-  assert.equal(d.refused("/api/script/bars", { coin: "HYPE", interval: "45m" }), 'unknown variant "45m", expected one of "1m", "5m", "15m", "30m", "1h", "4h"');
+  assert.equal(d.refused("/api/script/bars", { coin: "HYPE", interval: "45m" }), 'unknown variant "45m", expected one of "1m", "5m", "15m", "30m", "1h", "4h", "1d"');
 });

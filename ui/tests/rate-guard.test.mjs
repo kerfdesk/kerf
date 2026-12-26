@@ -75,12 +75,13 @@ test("STALE_FEED is shown only while the watchdog holds, and says what the engin
   assert.equal(staleFeedChip(null), null);
   assert.equal(staleFeedChip({ state: "ok", held_ms: null, waiting_for: null, trips: 2, last_trip_ms: 1, last_recovery_ms: 900 }), null);
   const both = staleFeedChip({ state: "STALE_FEED", held_ms: 6_200, waiting_for: ["open orders", "account"], trips: 1, last_trip_ms: 1, last_recovery_ms: null });
-  assert.equal(both.label, "STALE FEED");
+  assert.equal(both.label, "Stale feed");
   assert.equal(both.tone, "alarm");
-  assert.match(both.title, /held \(6 s\)/);
-  assert.match(both.title, /once open orders and account have been read again over REST/);
+  assert.match(both.title, /^Prices paused for 6 s and KERF reconnected\. Your bots and tools wait/);
+  assert.match(both.title, /Code: STALE_FEED\.$/, "the code stays in the details");
+  assert.match(both.title, /until open orders and account have been read again\./);
   const one = staleFeedChip({ state: "STALE_FEED", held_ms: 900, waiting_for: ["account"], trips: 1, last_trip_ms: 1, last_recovery_ms: null });
-  assert.match(one.title, /once account has been read again over REST/);
+  assert.match(one.title, /until account has been read again\./);
 });
 
 test("the check of the kill switch: verifying, sweeping, silent when clean, loud when something is left", () => {
@@ -88,19 +89,19 @@ test("the check of the kill switch: verifying, sweeping, silent when clean, loud
   assert.equal(killCheckChip(null, 0), null);
   assert.equal(killCheckChip(panic(null), 0), null);
   const checking = killCheckChip(panic({ state: "checking", reason: "CANCEL ALL", started_ms: 1_000, rounds: 0, canceled: 0 }), 1_200);
-  assert.equal(checking.label, "CANCEL ALL: verifying");
+  assert.equal(checking.label, "Cancel all: verifying");
   assert.equal(checking.tone, "warn");
   const sweeping = killCheckChip(panic({ state: "retrying", reason: "FLATTEN ALL", started_ms: 1_000, rounds: 1, canceled: 2 }), 2_000);
-  assert.equal(sweeping.label, "FLATTEN ALL: sweeping");
+  assert.equal(sweeping.label, "Flatten all: sweeping");
   assert.match(sweeping.title, /canceled 2 orders that survived it/);
   const clean = { state: "clean", reason: "CANCEL ALL", started_ms: 1_000, rounds: 2, canceled: 1, left: 0, took_ms: 1_650 };
   assert.equal(killCheckChip(panic(clean), 5_000), null, "a clean check is no warning: the log says it, the header does not change");
   const left = killCheckChip(panic({ state: "leftovers", reason: "CANCEL ALL", started_ms: 1_000, rounds: 6, canceled: 5, left: 2, took_ms: 6_000 }), 60_000);
-  assert.equal(left.label, "CANCEL ALL: 2 left");
+  assert.equal(left.label, "Cancel all: 2 left");
   assert.equal(left.tone, "alarm");
   assert.match(left.title, /Cancel them by hand/);
   const blind = killCheckChip(panic({ state: "unverified", reason: "CANCEL ALL", started_ms: 1_000, rounds: 0, canceled: 0, left: 0, took_ms: 9_000 }), 600_000);
-  assert.equal(blind.label, "CANCEL ALL: unverified");
+  assert.equal(blind.label, "Cancel all: unverified");
   assert.equal(blind.tone, "alarm");
 });
 

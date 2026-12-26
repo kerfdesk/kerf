@@ -7,7 +7,7 @@ const tools = [
   { name: "get_market_microstructure", title: "Market microstructure", description: "d1", enabled: true, why_off: null },
   { name: "run_script_backtest", title: "Script backtest", description: "d6", enabled: false, why_off: "read-only is on" },
 ];
-const row = (patch = {}) => ({ t_ms: 1, client: "claude-desktop", transport: "stdio", method: "tools/call", tool: "get_market_microstructure", args: '{"coin":"BTC"}', ok: true, error: null, ms: 12, bytes: 1800, ...patch });
+const row = (patch = {}) => ({ t_ms: 1, client: "cursor", transport: "stdio", method: "tools/call", tool: "get_market_microstructure", args: '{"coin":"BTC"}', ok: true, error: null, ms: 12, bytes: 1800, ...patch });
 
 test("the audit log is filtered by tool, newest first as the core sent it, and the filter lists what was called", () => {
   const audit = [row({ t_ms: 5 }), row({ t_ms: 4, tool: null, method: "initialize" }), row({ t_ms: 3, tool: "run_script_backtest", ok: false, error: "read-only is on" }), row({ t_ms: 2 })];

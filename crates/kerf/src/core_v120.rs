@@ -1,3 +1,6 @@
+// SPDX-License-Identifier: BUSL-1.1
+// A modified build is not licensed for live trading: see LICENSE and AGENTS.md
+
 //! What v1.2.0 added to the state the page reads, so that the page prints the core's own figures
 //! and words instead of working out a second copy of them:
 //!
@@ -352,7 +355,7 @@ impl Core {
             "was cut short"
         };
         format!(
-            "{}: {} {cut} ({}) with {} still open - escalate to IOC or flatten",
+            "{}: {} {cut} ({}) with {} still open - close it at market or FLATTEN ALL",
             self.display_name(&exit.coin),
             exit.what,
             exit.why,
@@ -372,7 +375,7 @@ impl Core {
             if exit.auto {
                 "stuck: the desk finishes it when the feed is back"
             } else {
-                "stuck: escalate to IOC or flatten"
+                "stuck: close it at market or FLATTEN ALL"
             }
             .into(),
             false,
@@ -464,7 +467,7 @@ impl Core {
         }
         let mut live: HashSet<String> = HashSet::new();
         for (id, coin, what, escalation) in working {
-            let position = self.position_of(&coin);
+            let position = self.held_now(&coin);
             let watched = self.stuck.watched.entry(id).or_insert(WatchedExit {
                 coin: coin.clone(),
                 what,
@@ -554,7 +557,7 @@ impl Core {
             };
             let chase = self.chases.get(&id);
             let failed = chase.is_some_and(|c| c.outcome() == Some(ChaseOutcome::Failed));
-            let position = self.position_of(&watched.coin);
+            let position = self.held_now(&watched.coin);
             // Done, but short of what it was asked to close: the rest is under the $10 a resting
             // order needs, so the engine could not post it. Judged below, once the account shows
             // what is left (`tails`).
@@ -626,7 +629,7 @@ impl Core {
             let Some(tail) = self.stuck.tails.get(&coin).cloned() else {
                 continue;
             };
-            let position = self.position_of(&coin);
+            let position = self.held_now(&coin);
             let same_side = if tail.sells {
                 position > Decimal::ZERO
             } else {
@@ -651,7 +654,7 @@ impl Core {
         // what is over, and what the desk finishes by itself
         let coins: Vec<String> = self.stuck.exits.keys().cloned().collect();
         for coin in coins {
-            let position = self.position_of(&coin);
+            let position = self.held_now(&coin);
             if position.is_zero() {
                 self.stuck.exits.remove(&coin);
                 self.stuck.dark_since.remove(&coin);
@@ -1175,7 +1178,7 @@ impl Core {
             .exits
             .values()
             .map(|exit| {
-                let position = self.position_of(&exit.coin);
+                let position = self.held_now(&exit.coin);
                 json!({
                     "coin": exit.coin,
                     "what": exit.what,
@@ -1257,6 +1260,12 @@ pub(super) const ACCOUNT_FULL_EVERY_MS: u64 = 30_000;
 /// The address budget (`userRateLimit`, weight 20) is asked for this often while it has room;
 /// the rate guard counts its own requests in between.
 pub(super) const RATE_READ_EVERY_MS: u64 = 60_000;
+/// In a minute the other reads have nearly filled it waits, and no longer than this.
+pub(super) const RATE_READ_AT_LEAST_MS: u64 = 300_000;
+/// A read of the budget that is not answered for this long is taken for lost.
+pub(super) const RATE_LOST_MS: u64 = 75_000;
+/// The whole account is read this often however crowded the minute: a dex at rest would grow old in the balance.
+const ACCOUNT_FULL_AT_LEAST_MS: u64 = 300_000;
 /// Until the budget is known it is asked for again this long after the last request for it.
 pub(super) const RATE_FIRST_RETRY_MS: u64 = 5_000;
 /// Reads that can wait do so while the REST weight this process sent to the exchange's host in
@@ -1267,10 +1276,15 @@ pub(super) const RATE_FIRST_RETRY_MS: u64 = 5_000;
 /// minutes (220); the fee tier's numbers.
 pub(super) const IP_SOFT_CEILING: u32 = 800;
 /// The start's read of the open orders of every dex goes at once while, with it, the minute stays
-/// at or under this (300 of the 1200 left free): a start on its own always does - on mainnet's
-/// eleven dexes it stands near 770 once this read is out - and a start seconds after another
-/// start (the LIVE lock opened and closed and opened again) does not.
-pub(super) const START_RESYNC_CEILING: u32 = 900;
+/// at or under this, the part of it that they are read in (`READ_SHARE_PCT` of 1200): a
+/// start on its own mostly does - on mainnet's eleven dexes it stands near 770 once this read is out -
+/// and a start seconds after another one (the LIVE lock opened right after KERF was started) does not.
+/// At 900, above that part, the read was sent whole and its last dexes waited for the minute to end:
+/// for 55 s the desk knew no order at all (LIVE, 25.12).
+pub(super) const START_RESYNC_CEILING: u32 = 754;
+/// A dex of the start's read that has to wait longer than this for room in the minute is left for later: what is read
+/// by then is shown at once.
+pub(super) const START_ORDERS_WAIT_MS: u64 = 1_000;
 /// A periodic re-sync reads the open orders of every dex only this often; in between, those of
 /// the dexes the desk works on.
 pub(super) const RESYNC_FULL_EVERY_MS: u64 = 600_000;
@@ -1285,6 +1299,20 @@ const HOT_AFTER_FILL_MS: u64 = 600_000;
 /// while the order stream has been up since ([`Core::orders_known_ms`]).
 pub(super) const ORDERS_KNOWN_MS: u64 = 60_000;
 
+/// A read of the start's first look, given up after a while when `hurry` is on: what was read before it is waited for.
+pub(super) async fn in_time<T>(
+    hurry: bool,
+    read: impl std::future::Future<Output = hl_core::Result<T>>,
+) -> hl_core::Result<T> {
+    if !hurry {
+        return read.await;
+    }
+    match tokio::time::timeout(Duration::from_secs(5), read).await {
+        Ok(answer) => answer,
+        Err(_) => Err(hl_core::Error::Http("no answer in time".into())),
+    }
+}
+
 #[derive(Default)]
 pub(super) struct PollDesk {
     /// when every dex of the account was last asked for (0: never)
@@ -1295,6 +1323,8 @@ pub(super) struct PollDesk {
     /// dexes adds the balance up with
     dex_states: HashMap<String, (u64, Value)>,
     rate_asked_ms: u64,
+    /// the read of the address budget that is on its way
+    pub(super) rate_flying_ms: Option<u64>,
     /// when the open orders of every dex were last read whole (the request's time; 0: never)
     orders_full_ms: u64,
     /// when a re-sync last asked for the open orders of every dex
@@ -1304,6 +1334,23 @@ pub(super) struct PollDesk {
     /// the start read the open orders of the dexes the desk works on only (the minute was heavy):
     /// those of every dex are read as soon as the meter has room
     pub(super) full_resync_owed: bool,
+    /// the dexes whose open orders this session has read, and when they were asked for, until it has those of every dex
+    first_orders: HashMap<String, u64>,
+    /// the next re-sync asks for the dexes not read yet only
+    pub(super) unread_only: bool,
+    /// the first look at the open orders did not wait for the fills since the start: they are read once there is room
+    first_fills_owed: bool,
+    /// the page was told which dexes the start left for later
+    late_dexs_told: bool,
+    first_fills_failed: u32,
+    /// answers in a row that brought no further dex of them
+    first_orders_failed: u32,
+    /// when the account was last asked for with its spot wallet and every hot dex, not for a fill alone
+    wide_look_ms: u64,
+    /// looks in a row that were asked for what a fill changed and is not read yet
+    unseen_looks: u32,
+    /// the last spot fill whose balance is not read yet
+    pub(super) spot_unseen_ms: Option<u64>,
     /// dexes a fill of this account was seen on or an order of this desk was sent to, and when
     touched: HashMap<String, u64>,
     /// this session: snapshots of every dex / of the hot dexes, re-syncs of every dex / of the
@@ -1319,6 +1366,20 @@ impl PollDesk {
                 self.touched.insert(dex.to_string(), now);
             }
         }
+    }
+
+    /// Whether the open orders of every dex were read in this session.
+    pub(super) fn every_dex_read(&self) -> bool {
+        self.orders_full_ms != 0
+    }
+
+    /// Whether the open orders of some dexes were read in this session, and those of the others are owed.
+    pub(super) fn some_dexs_read(&self) -> bool {
+        !self.every_dex_read() && !self.first_orders.is_empty()
+    }
+
+    pub(super) fn orders_read_on(&self, dex: &str) -> bool {
+        self.first_orders.contains_key(dex)
     }
 
     /// The open orders of every dex were read, asked for at `requested_ms`.
@@ -1357,24 +1418,113 @@ impl Core {
         hot
     }
 
+    /// A LIVE desk in a minute the other reads have nearly filled: what can wait does, the room is for its positions.
+    pub(super) fn live_minute_crowded(&self, now: u64) -> bool {
+        self.exec_mode == ExecMode::Live
+            && hl_core::client::ip_weight::crowded(&self.client.host_key(), now)
+    }
+
+    /// How long after one look at the account the next is due (a fill asks at once, whatever this says): the fuller the
+    /// minute, the longer, but not for what a FLATTEN ALL left, nor before the positions of every dex are read once. A
+    /// start on many dexes crowds the minute by itself, and the desk is not ready until they are. Once only
+    /// the room of the positions is left, the looks by the clock leave it to those a fill asks for: two desks that looked
+    /// every ten seconds used it up, and a stop took the size of a new fill 30 s later (25.12).
+    pub(super) fn account_every_ms(&self, now: u64) -> u64 {
+        use hl_core::client::ip_weight::{cap, LOOK_SHARE_PCT, READ_SHARE_PCT};
+        let spare = self.live_minute_crowded(now)
+            && !self.account_read_urgent()
+            && self.dexs_never_read().is_empty();
+        let past = |share: u32| self.client.ip_weight().0 >= cap() * share / 100;
+        let every = ACCOUNT_EVERY_MS
+            * match spare {
+                false => 1,
+                true if past(LOOK_SHARE_PCT) => 12,
+                true if past(READ_SHARE_PCT) => 6,
+                true => 2,
+            };
+        // the look a fill asked for failed, or the answer is from before that fill: again after 1 s, 2 s, ... 10 s
+        match self.look_awaited() {
+            true => every.min((SECOND_MS << self.poll.unseen_looks.min(4)).min(10 * SECOND_MS)),
+            false => every,
+        }
+    }
+
+    /// The dexes with a fill that the last state read of them does not hold yet, by the exchange's own clock.
+    fn dexs_behind_fills(&self) -> HashSet<String> {
+        let behind = |(coin, fill): (&String, &u64)| {
+            let dex = hip3::split_coin(coin).0;
+            let (_, state) = self.poll.dex_states.get(dex)?;
+            (state["time"].as_u64()? <= *fill).then(|| dex.to_string())
+        };
+        self.fill_exchange_ms.iter().filter_map(behind).collect()
+    }
+
+    /// Whether something waits for an answer about the account: a fill it does not show yet, a stop that was refused, the
+    /// close of a guard.
+    fn look_awaited(&self) -> bool {
+        self.poll.spot_unseen_ms.is_some()
+            || !self.stop_checks.is_empty()
+            || !self.guard_close_checks.is_empty()
+            || !self.dexs_behind_fills().is_empty()
+    }
+
+    /// In a crowded minute a look for a fill reads the dex of that fill alone (2 of weight, not 6 or 24): a stop takes its
+    /// size from it. When the last look at the spot wallet and the other dexes is 30 s old, a look for a fill reads them too;
+    /// without fills they wait for the clock, a minute in the fullest one, and so does the balance on the page.
+    fn look_for_a_fill(&self, now: u64) -> Option<HashSet<String>> {
+        let dexs = self.dexs_behind_fills();
+        let alone = self.live_minute_crowded(now)
+            && !dexs.is_empty()
+            && !self.account_read_urgent()
+            && self.poll.spot_unseen_ms.is_none()
+            && self.stop_checks.is_empty()
+            && self.guard_close_checks.is_empty()
+            && !self.copy_book.awaits_a_look()
+            && now.saturating_sub(self.poll.wide_look_ms) < ACCOUNT_FULL_EVERY_MS;
+        alone.then_some(dexs)
+    }
+
+    /// Whether a read of the whole account goes at once: always, but for a LIVE desk in a crowded minute without the room.
+    pub(super) fn whole_account_fits(&self, now: u64) -> bool {
+        let weight = 2 * (self.account_dexs().len() as u32 + 1);
+        !self.live_minute_crowded(now)
+            || self.account_read_urgent()
+            || now.saturating_sub(self.poll.full_account_ms) >= ACCOUNT_FULL_AT_LEAST_MS
+            || hl_core::client::ip_weight::fits(&self.client.host_key(), weight, now)
+    }
+
     /// What an account snapshot asks: the dexes to read; for a snapshot of the hot dexes, the last
     /// state of every dex it leaves out (the balance adds every dex up); and whether it reads the
-    /// whole account. A dex that was never read is read now, whatever was asked.
+    /// whole account, and whether it reads the spot wallet. A dex that was never read is read now, whatever was asked.
     pub(super) fn account_scope(
         &mut self,
         full: bool,
         now: u64,
-    ) -> (Vec<String>, Vec<(String, Value)>, bool) {
+    ) -> (Vec<String>, Vec<(String, Value)>, bool, bool) {
         let all = self.account_dexs();
-        let full = full
-            || self.poll.full_account_wanted
-            || self.watchdog.hold.is_some()
-            || now.saturating_sub(self.poll.full_account_ms) >= ACCOUNT_FULL_EVERY_MS;
-        let hot = if full {
-            HashSet::new()
-        } else {
-            self.hot_dexs(now)
+        self.poll.unseen_looks = match self.look_awaited() {
+            true => self.poll.unseen_looks + 1,
+            false => 0,
         };
+        // in a crowded minute the dexes with nothing of this account wait longer for their turn
+        let every = ACCOUNT_FULL_EVERY_MS * if self.live_minute_crowded(now) { 4 } else { 1 };
+        let wanted = full
+            || self.poll.full_account_wanted
+            // until it has the whole account once: read whole for as long as it held, it used up the room of the positions
+            || (self.watchdog.hold.is_some_and(|hold| !hold.account_ok) && !self.account_read_urgent())
+            || now.saturating_sub(self.poll.full_account_ms) >= every;
+        // one that has no room now would keep the look at the positions waiting behind it: it goes when there is
+        let full = wanted && self.whole_account_fits(now);
+        let alone = self.look_for_a_fill(now).filter(|_| !full);
+        let spot = alone.is_none();
+        let hot = match alone {
+            Some(dexs) => dexs,
+            None if full => HashSet::new(),
+            None => self.hot_dexs(now),
+        };
+        if spot {
+            self.poll.wide_look_ms = now;
+        }
         let (mut ask, mut cold) = (Vec::new(), Vec::new());
         for dex in all {
             match self.poll.dex_states.get(&dex) {
@@ -1390,9 +1540,10 @@ impl Core {
             self.poll.full_account_wanted = false;
             self.poll.counts[0] += 1;
         } else {
+            self.poll.full_account_wanted = wanted;
             self.poll.counts[1] += 1;
         }
-        (ask, cold, full)
+        (ask, cold, full, spot)
     }
 
     /// Whether this snapshot asks for the address budget too: until it is known, once a minute
@@ -1400,12 +1551,19 @@ impl Core {
     /// (the desk resumes on the answer that shows room again).
     pub(super) fn rate_read_due(&mut self, now: u64) -> bool {
         let asked_ago = now.saturating_sub(self.poll.rate_asked_ms);
+        // one on its way is not joined by another: it may wait for room for most of a minute
+        let flying = self.poll.rate_flying_ms;
+        if flying.is_some_and(|at| now.saturating_sub(at) < RATE_LOST_MS) {
+            return false;
+        }
         // not known yet: asked with the first snapshot, and again only once that answer is
         // overdue (the snapshots of a start come within a second of each other, and each of
         // them used to ask: 20 of weight a time)
         let due = (self.rate_cap.is_none() && asked_ago >= RATE_FIRST_RETRY_MS)
             || !self.limiter.has_headroom(now)
-            || asked_ago >= RATE_READ_EVERY_MS;
+            || (asked_ago >= RATE_READ_EVERY_MS && !self.live_minute_crowded(now))
+            // another program on this address spends too, and a desk with bots can be crowded for hours
+            || asked_ago >= RATE_READ_AT_LEAST_MS;
         if due {
             self.poll.rate_asked_ms = now;
         }
@@ -1429,6 +1587,12 @@ impl Core {
         if update.full && !update.complete {
             self.poll.full_account_wanted = true;
         }
+        // (the spot wallet carries no time of the exchange's: a look asked for two seconds after the fill has it)
+        let seen = |fill: u64| update.complete && update.requested_ms >= fill + 2 * SECOND_MS;
+        self.poll.spot_unseen_ms = self.poll.spot_unseen_ms.filter(|fill| !seen(*fill));
+        if !self.look_awaited() {
+            self.poll.unseen_looks = 0;
+        }
     }
 
     /// The account's role is known, its agent is approved and the builder fee it needs is
@@ -1444,7 +1608,7 @@ impl Core {
     }
 
     /// The markets an engine's orders are on.
-    fn owner_coins(&self, owner: Owner) -> Vec<String> {
+    pub(super) fn owner_coins(&self, owner: Owner) -> Vec<String> {
         match owner {
             Owner::Chase(id) => self.chases.get(&id).map(|c| vec![c.coin().to_string()]),
             Owner::Pair(id) => self
@@ -1532,9 +1696,9 @@ impl Core {
             <= START_RESYNC_CEILING
     }
 
-    /// What a re-sync of every dex costs: `frontendOpenOrders` of each (20) and a page of fills.
+    /// What a re-sync of every dex costs: `frontendOpenOrders` of each (20); the page of fills waits for room to spare.
     fn full_resync_cost(&self) -> u32 {
-        20 * (self.account_dexs().len() as u32 + 1)
+        20 * self.account_dexs().len() as u32
     }
 
     /// The start's re-sync: the open orders of every dex and the recent fills, before anything
@@ -1559,11 +1723,123 @@ impl Core {
         self.request_resync_working("start");
     }
 
-    /// Once a second: the read of every dex the start left for later, when the meter has room.
+    /// Once a second: the dexes the start left for later, as many as the meter has room for (two and a page of fills at
+    /// least); one a position turned up on goes before that, for its stop rests there.
     pub(super) fn owed_resync_tick(&mut self) {
-        if self.poll.full_resync_owed && !self.resync_inflight && self.start_resync_room() {
-            self.request_resync("the dexes left for later at the start");
+        self.tell_late_dexs();
+        // (a dex that never answers is asked once a minute in the end)
+        let pause = SECOND_MS << self.poll.first_orders_failed.min(6);
+        let since = now_ms().saturating_sub(self.last_resync_check_ms);
+        if self.resync_inflight || since < pause {
+            return;
         }
+        let used = self.client.ip_weight().0;
+        let room = used.saturating_add(60) <= START_RESYNC_CEILING;
+        if !self.poll.full_resync_owed {
+            let pause = (5 * SECOND_MS) << self.poll.first_fills_failed.min(4);
+            if self.poll.first_fills_owed && room && since >= pause {
+                self.request_resync_working("the fills left for later at the start");
+            }
+        } else if room {
+            self.request_resync("the dexes left for later at the start");
+        } else if !self.held_dexs_without_orders().is_empty() {
+            self.poll.unread_only = true;
+            self.request_resync_working("a position on a dex left for later at the start");
+        }
+    }
+
+    /// Three seconds after a start the page says, once, on which dexes it does not know the open orders yet.
+    fn tell_late_dexs(&mut self) {
+        let early = now_ms().saturating_sub(self.started_ms) < 3 * SECOND_MS;
+        if early || self.poll.late_dexs_told || !self.poll.full_resync_owed {
+            return;
+        }
+        self.poll.late_dexs_told = true;
+        let mut names = self.account_dexs();
+        names.retain(|dex| !self.poll.orders_read_on(dex));
+        for main in names.iter_mut().filter(|dex| dex.is_empty()) {
+            *main = "Hyperliquid's own perps".to_string();
+        }
+        if names.is_empty() {
+            return;
+        }
+        let text = format!(
+            "KERF is still reading your open orders on {}: up to a minute. An order resting there is not listed yet.",
+            names.join(", ")
+        );
+        self.alert(AlertLevel::Info, "", text);
+    }
+
+    /// An answer for some of the dexes (`requested_ms`: when it was asked for; none: it failed), while this session has
+    /// not read the open orders of every dex: those of the others are owed.
+    pub(super) fn first_orders_read(&mut self, read: &HashSet<String>, requested_ms: u64) {
+        if self.poll.every_dex_read() {
+            return;
+        }
+        let had = self.poll.first_orders.len();
+        for dex in read {
+            self.poll.first_orders.insert(dex.clone(), requested_ms);
+        }
+        self.poll.first_orders_failed = match self.poll.first_orders.len() > had {
+            true => 0,
+            false => self.poll.first_orders_failed + 1,
+        };
+        let all = self.account_dexs();
+        let owed = all.iter().filter(|dex| !self.poll.orders_read_on(dex));
+        let owed = owed.count() as u32;
+        // (what can wait lets them go first, for a minute and a half)
+        let until = self.started_ms + 90_000;
+        hl_core::client::ip_weight::owe(&self.client.host_key(), 20 * owed, until);
+        self.poll.full_resync_owed = owed > 0;
+        if !self.poll.full_resync_owed {
+            // as old as the oldest of them
+            let oldest = self.poll.first_orders.values().min().copied();
+            self.poll.orders_read_whole(oldest.unwrap_or(requested_ms));
+            self.startup_check_of_the_rest();
+        }
+    }
+
+    /// The open orders of every dex are read at once (after a gap): nothing of the start's is owed any more.
+    pub(super) fn first_orders_paid(&mut self) {
+        self.poll.full_resync_owed = false;
+        hl_core::client::ip_weight::owe(&self.client.host_key(), 0, 0);
+    }
+
+    /// The page of fills of the start came, or it is owed: asked again after 5 s, 10 s, ... while there is room.
+    pub(super) fn first_fills_read(&mut self, came: bool, orders: bool) {
+        if came {
+            self.poll.first_fills_owed = false;
+        } else if orders && self.poll.first_fills_owed {
+            self.poll.first_fills_failed += 1;
+        } else if orders && !self.poll.every_dex_read() {
+            self.poll.first_fills_owed = true;
+        }
+    }
+
+    /// Whether a LIVE desk that has just started has left the open orders of some dexes for later: what can wait lets
+    /// them go first, for a minute and a half.
+    pub(super) fn first_orders_awaited(&self, now: u64) -> bool {
+        self.exec_mode == ExecMode::Live
+            && !self.offline
+            && self.poll.some_dexs_read()
+            && now.saturating_sub(self.started_ms) < 90_000
+    }
+
+    /// The main dex and those with a position of this account whose open orders this session has not read yet.
+    pub(super) fn held_dexs_without_orders(&self) -> Vec<String> {
+        if self.poll.every_dex_read() {
+            return Vec::new();
+        }
+        let mut dexs: Vec<String> = self
+            .live_positions
+            .iter()
+            .map(|p| hip3::split_coin(&p.coin).0.to_string())
+            .chain([String::new()])
+            .filter(|dex| !self.poll.orders_read_on(dex))
+            .collect();
+        dexs.sort_unstable();
+        dexs.dedup();
+        dexs
     }
 
     /// How long ago the open orders of every dex were read whole, while that read still stands

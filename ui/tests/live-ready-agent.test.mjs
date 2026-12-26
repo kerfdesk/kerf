@@ -36,9 +36,9 @@ test("the core's words for an agent that is not approved are read from its sourc
   assert.equal(AGENT_NOT_APPROVED, "the agent wallet is not approved on Hyperliquid yet (approve it in Setup, step 2, then Check status)");
 });
 
-test("Setup files the line under step 2 (Trade-Only Agent), with what to do, and never under the wallet or the lock", () => {
+test("Setup files the line under step 2 (Trade-only agent), with what to do, and never under the wallet or the lock", () => {
   assert.equal(blockerStep(AGENT_NOT_APPROVED), "agent");
-  assert.equal(blockerTodo(AGENT_NOT_APPROVED).todo, "Approve the trade-only agent in your wallet: Setup, step 2 (Trade-Only Agent).");
+  assert.equal(blockerTodo(AGENT_NOT_APPROVED).todo, "Approve the trade-only agent in your wallet: Setup, step 2 (Trade-only agent).");
   const wizard = wizardOf(factsOf(hello()));
   const [wallet, agent, live] = wizard.steps;
   assert.equal(wallet.status, "ready");
@@ -55,7 +55,7 @@ test("the desk is not one switch away from LIVE: the palette's Go LIVE and the m
   assert.equal(facts.ready, false);
   assert.deepEqual(facts.blockers, [AGENT_NOT_APPROVED]);
   assert.deepEqual(goLiveOf(hello()), { ready: false, why: AGENT_NOT_APPROVED, network: "mainnet" });
-  assert.equal(modeLine(facts, "mainnet"), `PAPER - LIVE is not possible yet: ${AGENT_NOT_APPROVED}`);
+  assert.equal(modeLine(facts, "mainnet"), `Paper - LIVE is not possible yet: ${AGENT_NOT_APPROVED}`);
 });
 
 test("with the mainnet lock closed as well both are said, each in its own step", () => {

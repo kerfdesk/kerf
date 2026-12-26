@@ -1,3 +1,6 @@
+// SPDX-License-Identifier: BUSL-1.1
+// A modified build is not licensed for live trading: see LICENSE and AGENTS.md
+
 // Several windows of the desk at once. The core counts the pages connected to it and names the one that may trade (the
 // controller); the others are view-only until the user takes control from them. What the page needs to know is here, with
 // no DOM and no React, so it is tested on its own (tests/sessions.test.mjs):
@@ -24,7 +27,7 @@ export const CONNECTION_HEADER = "X-Kerf-Connection";
 export const VIEW_ONLY_BANNER = "View-only: another KERF window has control. You can watch, cancel and close here; new orders are blocked.";
 export const TAKE_CONTROL = "Take Control Here";
 /** The button while the takeover is on its way. */
-export const TAKING_CONTROL = "Taking control...";
+export const TAKING_CONTROL = "Taking control…";
 export const TAKEOVER_ROUTE = "/api/ui/takeover";
 
 /**
@@ -46,15 +49,17 @@ export function parseUiSessions(message: Record<string, unknown>): UiSessions | 
 
 /**
  * What this page is among the windows of the desk.
- * - `alone`: one window (or an older core that says nothing, or a pop-out window, which is a part of the desk page): nothing to say
+ * - `alone`: one window (or an older core that says nothing, or a pop-out window of a page that may trade or that was not found): nothing to say
  * - `controller`: more than one window, and this one may trade
- * - `view-only`: more than one window, and another one holds the control
+ * - `view-only`: more than one window, and another one holds the control; a pop-out window opened from such a page (v1.3.1)
  * A page that does not know its own number yet is never view-only: nothing is blocked on a guess.
  */
 export type SessionRole = "alone" | "controller" | "view-only";
 
-export function sessionRole(sessions: UiSessions | null, connection: number | null, popout = false): SessionRole {
-  if (popout || sessions === null || sessions.count <= 1 || connection === null) return "alone";
+export function sessionRole(sessions: UiSessions | null, connection: number | null, popout = false, page: { viewOnly: boolean } | null = null): SessionRole {
+  // a pop-out window is a part of its page (src/pagePass.ts): view-only when its page said it is, and nothing to say otherwise
+  if (popout) return page?.viewOnly ? "view-only" : "alone";
+  if (sessions === null || sessions.count <= 1 || connection === null) return "alone";
   return sessions.controller === connection ? "controller" : "view-only";
 }
 
@@ -66,17 +71,72 @@ function writes(init: { method?: string } | undefined): boolean {
 
 /**
  * The init of a request with the connection header on it when it should have one: a non-GET request to one of the desk's own
- * routes (`/api/...`), from a page that knows its number and is not a pop-out window. Anything else is returned as it is.
+ * routes (`/api/...`), from a page that knows its number. A pop-out window carries the number of the desk page it was opened from
+ * (`page`, src/pagePass.ts), so the core answers it as it answers that page; a window whose page is not known carries nothing, as
+ * before v1.3.1. Anything else is returned as it is.
  */
-export function withConnection<I extends { method?: string; headers?: HeadersInit }>(path: string, init: I | undefined, connection: number | null, popout = false): I | undefined {
-  if (connection === null || popout || !path.startsWith("/api/") || !writes(init)) return init;
+export function withConnection<I extends { method?: string; headers?: HeadersInit }>(path: string, init: I | undefined, connection: number | null, popout = false, page: number | null = null): I | undefined {
+  const carried = popout ? page : connection;
+  if (carried === null || !path.startsWith("/api/") || !writes(init)) return init;
   const headers: Record<string, string> = {};
   const held = init?.headers;
   if (held instanceof Headers) held.forEach((value, key) => (headers[key] = value));
   else if (Array.isArray(held)) for (const [key, value] of held) headers[key] = value;
   else if (held) Object.assign(headers, held);
-  headers[CONNECTION_HEADER] = String(connection);
+  headers[CONNECTION_HEADER] = String(carried);
   return { ...init, headers } as I;
+}
+
+/**
+ * The routes that start or change trading: the core's own list (`CONTROLLER_ONLY`, crates/kerf/src/api.rs), which it refuses to a page that
+ * is view-only. tests/sessions.test.mjs reads the core's list and compares the two.
+ */
+export const STARTS_TRADING: ReadonlySet<string> = new Set([
+  "/api/oneclick/arm",
+  "/api/oneclick/order",
+  "/api/order/market",
+  "/api/order/limit",
+  "/api/chase/start",
+  "/api/chase/take",
+  "/api/ladder/start",
+  "/api/ladder/move",
+  "/api/iceberg/start",
+  "/api/twap/start",
+  "/api/entry/start",
+  "/api/entry/move",
+  "/api/pairs/start",
+  "/api/basket",
+  "/api/positions/reverse",
+  "/api/positions/stop",
+  "/api/positions/protect",
+  "/api/orders/move",
+  "/api/copy/start",
+  "/api/copy/config",
+  "/api/script/run",
+  "/api/script/strategy/start",
+  "/api/rules/save",
+  "/api/rules/enable",
+  "/api/alerts",
+  "/api/leverage",
+  "/api/dms",
+  "/api/session",
+  "/api/live/unlock",
+  "/api/accounts/select",
+]);
+
+/** What a window says of a request it did not send because it does not know its number on the desk yet. */
+export const NUMBER_OWED = "Not sent: this window is not connected to KERF yet. Try again in a moment.";
+
+/**
+ * Whether a request is held back until the window knows the number it carries. The core refuses a view-only page by the number on its
+ * request, and a request with no number is refused to nobody: so a page that only watches could trade in the moment it did not know its
+ * number, while it loads again and while its socket comes back (LEDGER 142). In that moment what starts trading is not sent; cancels,
+ * closes and everything that only reads go as always. A pop-out window is held while the page it was opened from is awaited
+ * (`pageAwaited`, src/pagePass.ts).
+ */
+export function numberOwed(path: string, init: { method?: string } | undefined, connection: number | null, popout = false, pageAwaited = false): boolean {
+  if (!writes(init) || !STARTS_TRADING.has(path.split("?")[0])) return false;
+  return popout ? pageAwaited : connection === null;
 }
 
 /** An answer that says this window is view-only: HTTP 409 and an error that starts `view_only`. */

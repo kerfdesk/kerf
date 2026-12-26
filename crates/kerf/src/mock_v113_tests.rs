@@ -1,10 +1,13 @@
+// SPDX-License-Identifier: BUSL-1.1
+// A modified build is not licensed for live trading: see LICENSE and AGENTS.md
+
 //! v1.1.3 failure-mode tests: the desk in LIVE mode against the mock exchange while the things
 //! the full-stack audit named go wrong - a revoked builder approval under FLATTEN ALL, an agent
 //! wallet the exchange no longer knows, a closing round sized on an account read that lags, a
 //! stream that outruns the REST answer, a socket whose pong lives while its data is dead.
 
 use super::mock_chaos_tests::{
-    chase, critical_alerts, d, desk_on, flat_and_empty, flatten_state, long_position, maker,
+    bots, chase, critical_alerts, d, desk_on, flat_and_empty, flatten_state, long_position, maker,
     resting_where, shown_position, start_maker, stop, thin_eth_book, until,
 };
 use super::*;
@@ -80,7 +83,7 @@ async fn flatten_all_closes_although_the_builder_fee_was_revoked() {
 
     // an order that opens: refused for its builder code, and that is the end of it
     let before = mock.requests().len();
-    let id = start_maker(&desk, maker(PERP_COIN, true, 1.0)).await;
+    let id = start_maker(&desk, bots(maker(PERP_COIN, true, 1.0))).await;
     let ended = desk
         .state_where("the maker failed", |s| !chase(s, id)["outcome"].is_null())
         .await;

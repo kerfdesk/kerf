@@ -1,3 +1,6 @@
+// SPDX-License-Identifier: BUSL-1.1
+// A modified build is not licensed for live trading: see LICENSE and AGENTS.md
+
 //! Smart Maker: works an order passively. A post-only (`Alo`) limit order rests at the best bid
 //! (buy) or best ask (sell) and is re-priced as the book moves, until the whole size is filled or
 //! the user cancels.
@@ -77,8 +80,11 @@
 //!   back from sleep) does not end the waits for fills: they advance by at most a second per
 //!   step, or the next order would go out while a fill of the last one is still on its way.
 
+use crate::edge::{EdgeConfig, EdgeState, EdgeStats, MAX_LEAD_TICKS};
 use crate::microstructure::{BookSide, FlowSignals};
+use crate::queue_model::{FlowMeter, Forecast, Model, QueuePos};
 use crate::savings::{SavingsSnapshot, SavingsTracker};
+use crate::urgency::{Urgency, UrgencyPlan};
 use crate::{
     make_cloid, BoundedSet, Cloid, EngineEvent, ExecCmd, ExecResult, Fill, MarketSpec, RejectKind,
     Tif, Timing, MIN_ORDER_NOTIONAL,
@@ -369,6 +375,13 @@ pub struct ChaseConfig {
     /// live. Off where it never does - paper, whose orders rest in the desk and not in the
     /// market data it reads: then nothing at any level is ours, whatever its size.
     pub own_in_book: bool,
+    /// How hard the order pushes for its fill (`urgency.rs`): whether it steps in front of the
+    /// queue, and when it takes what is left through the spread. Passive: never, as in 1.2. An
+    /// order owned by another engine (`standing`) is always passive.
+    pub urgency: UrgencyPlan,
+    /// What the order does with the pressure it can read (`edge.rs`): every rule is off unless
+    /// the host asks for it.
+    pub edge: EdgeConfig,
 }
 
 impl ChaseConfig {
@@ -394,6 +407,8 @@ impl ChaseConfig {
             price_limit: None,
             standing: false,
             own_in_book: true,
+            urgency: UrgencyPlan::default(),
+            edge: EdgeConfig::default(),
         }
     }
 }
@@ -418,6 +433,10 @@ pub struct ChaseStats {
     /// order may be in flight (a trade print, see `on_trade`; the order at the touch or the book
     /// moving onto it; the order an earlier re-price replaced still without its final status).
     pub cancel_reprices: u32,
+    /// orders that took liquidity (urgency, or the user's "take now") and matched
+    pub takes: u32,
+    /// steps one tick in front of the queue (urgency)
+    pub steps_in: u32,
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize)]
@@ -428,7 +447,7 @@ pub struct ChaseSnapshot {
     pub total_sz: String,
     pub filled_sz: String,
     pub progress: f64,
-    /// placing | resting | requoting | canceling | settling | parked | waiting | paused | done | canceled | failed
+    /// placing | resting | requoting | canceling | settling | parked | waiting | paused | taking | done | canceled | failed
     pub phase: &'static str,
     pub outcome: Option<ChaseOutcome>,
     pub reason: String,
@@ -453,6 +472,23 @@ pub struct ChaseSnapshot {
     pub started_ms: u64,
     pub finished_ms: Option<u64>,
     pub events: Vec<EngineEvent>,
+    /// passive | normal | urgent | now
+    pub urgency: &'static str,
+    /// when the urgency takes what is left, at the latest (`None`: it never does)
+    pub take_at_ms: Option<u64>,
+    /// why what is left is being (or was) taken through the spread; `None`: a maker all the way
+    pub taking: Option<String>,
+    /// what the post-only orders filled, and what the taking orders did
+    pub maker_sz: String,
+    pub taker_sz: String,
+    /// the queue model's view of the resting order (`None`: nothing rests, or too little tape)
+    pub forecast: Option<Forecast>,
+    /// the lead rule of `edge.rs` is on: the lab's reading, no part of the desk's state
+    #[serde(skip)]
+    pub lead: bool,
+    /// how often each rule of `edge.rs` acted on the order: the lab's too
+    #[serde(skip)]
+    pub edge: EdgeStats,
 }
 
 /// The price our order last left, and what it showed there.
@@ -495,6 +531,8 @@ enum PendingKind {
     Cancel,
     /// cancel-by-client-id of an order whose placement was never confirmed
     CancelUncertain,
+    /// an IOC through the spread for what is left (urgency, or the user's "take now")
+    Take,
 }
 
 #[derive(Debug, Clone)]
@@ -505,6 +543,8 @@ struct Pending {
     px: Decimal,
     sz: Decimal,
     sent_ms: u64,
+    /// the size shown at the price when the request left: the queue the order joins
+    ahead: f64,
 }
 
 /// A public trade print of our market (`on_trade`).
@@ -578,6 +618,13 @@ pub const ALO_BACKOFF_BASE_MS: u64 = 250;
 pub const ALO_BACKOFF_MAX_MS: u64 = 8_000;
 /// And never more than this many rejects within one second, whatever the streak says.
 pub const MAX_ALO_REJECTS_PER_SEC: usize = 5;
+/// A taking order that found nothing to match within its limit looks again after this long...
+const TAKE_RETRY_MS: u64 = 250;
+/// ...and the task gives up after this many in a row (the price is running away faster than
+/// the limit follows it).
+pub const MAX_TAKE_MISSES: u32 = 8;
+/// The drift is weighed against the cost of taking only once the order has worked this long.
+const DRIFT_MIN_WORK_MS: u64 = 3_000;
 const MAX_EVENTS: usize = 200;
 
 pub struct MakerChase {
@@ -606,6 +653,9 @@ pub struct MakerChase {
     /// report, their fills cover them, or `STRICT_HOLD_MS` of unpaused time have passed (counted
     /// from `since_ms`, which pauses push forward).
     unconfirmed: Vec<AwaitFinal>,
+    /// Orders a request of which got no answer. What becomes of one is the exchange's word only: nothing takes its
+    /// place until its final status is in, however long that takes (`unknown_orders`, the host asks for it by client id).
+    lost: BoundedSet<Cloid>,
     /// Recent public trade prints of the market (live, `on_trade`).
     prints: VecDeque<Print>,
     /// Exchange time of the latest fill accounted for, per order.
@@ -686,9 +736,39 @@ pub struct MakerChase {
     notes: Vec<EngineEvent>,
     started_ms: u64,
     finished_ms: Option<u64>,
+    /// when the task stopped working as a maker and nothing else: it began to take, its cancel
+    /// was asked for, or it ended
+    maker_until_ms: Option<u64>,
     /// Stealth Randomization: generator state, and when the next slice may be shown
     rng: u64,
     next_slice_at: u64,
+
+    /// The tape as the queue model reads it: how fast takers trade against our side, how fast
+    /// its best level is canceled, where the mid drifts.
+    flow: FlowMeter,
+    model: Model,
+    /// The resting order's place in the queue at its price.
+    queue: Option<QueuePos>,
+    /// The first forecast the queue model made of the task's resting order, and when.
+    first_forecast: Option<(u64, Forecast)>,
+    /// Urgency: why what is left is taken through the spread (set once, then it stays).
+    taking: Option<String>,
+    /// the user asked for it: the chase limit does not hold it back (a Price Guard still does)
+    take_manual: bool,
+    /// the market is beyond the price the taking order may pay: said once
+    take_blocked: bool,
+    /// taking orders in a row that found nothing to match
+    take_misses: u32,
+    taker_cloids: BoundedSet<Cloid>,
+    /// filled by the taking orders (part of `filled`)
+    taken: Decimal,
+    /// Urgency: the order steps one tick in front of the best price of its side.
+    step_in: bool,
+    /// the price the last step in front went to, and when it was made
+    step_px: Option<Decimal>,
+    last_step_ms: u64,
+    /// what the rules of `edge.rs` remember
+    edge: EdgeState,
 }
 
 impl MakerChase {
@@ -712,6 +792,7 @@ impl MakerChase {
             modified_cloids: BoundedSet::new(RECENT_CLOIDS),
             seen_tids: BoundedSet::new(RECENT_TIDS),
             own_cloids: BoundedSet::new(RECENT_CLOIDS),
+            lost: BoundedSet::new(RECENT_CLOIDS),
             slice: None,
             pending: None,
             uncertain: None,
@@ -758,14 +839,34 @@ impl MakerChase {
             notes: Vec::new(),
             started_ms: now_ms,
             finished_ms: None,
+            maker_until_ms: None,
             rng: 0,
             next_slice_at: 0,
+            flow: FlowMeter::new(),
+            model: Model::FITTED,
+            queue: None,
+            first_forecast: None,
+            taking: None,
+            take_manual: false,
+            take_blocked: false,
+            take_misses: 0,
+            taker_cloids: BoundedSet::new(RECENT_CLOIDS),
+            taken: Decimal::ZERO,
+            step_in: false,
+            edge: EdgeState::default(),
+            step_px: None,
+            last_step_ms: 0,
         };
         chase.rng = chase.cfg.seed ^ (u64::from(id) << 32) ^ 0xD1B5_4A32_D192_ED03;
         // Spot has no reduce-only orders; what bounds a spot sell is the tokens held.
         chase.cfg.reduce_only &= !chase.spec.spot;
         // Strict mode re-posts on final statuses: without them it could not tell what filled.
         chase.cfg.await_order_final |= chase.cfg.zero_overfill;
+        // an order another engine owns and resizes is that engine's to hurry
+        if chase.cfg.standing {
+            chase.cfg.urgency = UrgencyPlan::default();
+        }
+        chase.step_in = chase.cfg.urgency.step_in_below.is_some_and(|p| p >= 1.0);
         let side = if chase.cfg.is_buy { "BUY" } else { "SELL" };
         let text = format!(
             "start {side} {} {}",
@@ -788,6 +889,444 @@ impl MakerChase {
         self
     }
 
+    /// Hands the chase the tape its host has read so far, so its first order has a forecast (a
+    /// chase reads the tape itself from then on).
+    pub fn with_flow(mut self, flow: FlowMeter) -> Self {
+        self.flow = flow;
+        self
+    }
+
+    /// The user's "take it now": the resting order is pulled and what is left is taken with an
+    /// IOC through the spread. The task stays the same task - same id, same engine tag in its
+    /// client ids - so its exchange stop and take-profit go on. An order another engine owns,
+    /// or one that is being canceled, is left as it is.
+    pub fn take_now(&mut self, now_ms: u64) -> Vec<ExecCmd> {
+        if self.outcome.is_none() && !self.cancel_requested && !self.cfg.standing {
+            if self.taking.is_none() {
+                self.start_taking("asked to take now".into(), now_ms);
+            }
+            self.take_manual = true;
+        }
+        self.drive(now_ms)
+    }
+
+    /// A price nothing rests or takes beyond, from now on.
+    pub fn set_price_limit(&mut self, limit: Option<Decimal>) {
+        self.cfg.price_limit = limit;
+    }
+
+    /// Whether what is left is being taken through the spread (and why).
+    pub fn taking(&self) -> Option<&str> {
+        self.taking.as_deref()
+    }
+
+    /// What the taking orders filled (part of [`MakerChase::filled`]).
+    /// When the task started, and when it ended (`None` while it works).
+    pub fn span_ms(&self) -> (u64, Option<u64>) {
+        (self.started_ms, self.finished_ms)
+    }
+
+    pub fn taken(&self) -> Decimal {
+        self.taken
+    }
+
+    pub fn urgency(&self) -> Urgency {
+        self.cfg.urgency.urgency
+    }
+
+    /// The queue model's view of the resting order: the size ahead of it, the speeds of the
+    /// tape, the chance of a complete fill within 10, 30 and 60 s. `None` with nothing resting
+    /// or too little tape read.
+    pub fn forecast(&self, now_ms: u64) -> Option<Forecast> {
+        let slice = self.slice.as_ref().filter(|s| s.oid.is_some())?;
+        let queue = self.queue.filter(|q| q.px == to_f64(slice.px))?;
+        let left = (self.cfg.total_sz - self.filled_total()).max(Decimal::ZERO);
+        // how far behind the market's own best price the order rests (0 at it or in front)
+        let behind_bps = self.market_top(self.cfg.is_buy).map_or(0.0, |(best, _)| {
+            let way = if self.cfg.is_buy { 1.0 } else { -1.0 };
+            let (best, own) = (to_f64(best), to_f64(slice.px));
+            if own > 0.0 {
+                ((best - own) * way / own * 10_000.0).max(0.0)
+            } else {
+                0.0
+            }
+        });
+        self.flow.forecast(
+            self.cfg.is_buy,
+            self.front_sz(slice.px) + queue.ahead,
+            to_f64(left),
+            behind_bps,
+            now_ms,
+            &self.model,
+        )
+    }
+
+    /// The market's own best price and size on one side: our resting order is left out.
+    fn market_top(&self, bids: bool) -> Option<(Decimal, Decimal)> {
+        let own = self
+            .slice
+            .as_ref()
+            .filter(|s| s.oid.is_some() && self.cfg.own_in_book && bids == self.cfg.is_buy)
+            .map(|s| (s.px, self.slice_remaining()));
+        let levels = if bids { &self.bids } else { &self.asks };
+        levels.iter().find_map(|l| {
+            let sz = match own {
+                Some((px, sz)) if px == l.px => l.sz - sz,
+                _ => l.sz,
+            };
+            (sz > Decimal::ZERO).then_some((l.px, sz))
+        })
+    }
+
+    /// The first forecast made of the task's resting order (when it came to rest, or as soon
+    /// after as enough tape was read), and when that was.
+    pub fn first_forecast(&self) -> Option<(u64, Forecast)> {
+        self.first_forecast
+    }
+
+    /// The queue model the task's forecasts are made with: the desk's own fit of it
+    /// (`crate::queue_fit`), given before the task's first order.
+    pub fn set_queue_model(&mut self, model: Model) {
+        self.model = model;
+    }
+
+    /// A finished task as a sample for the desk's fit of the queue model: what its first
+    /// forecast read, when that was, and how the task went from there. `None` while it works,
+    /// and for a task that never had a forecast (it never rested, or the tape was too short).
+    pub fn queue_sample(&self) -> Option<(u64, crate::queue_fit::Sample)> {
+        let (at, forecast) = self.first_forecast?;
+        let finished = self.finished_ms?;
+        let seconds = |until: u64| until.saturating_sub(at) as f64 / 1_000.0;
+        let as_maker = self.outcome == Some(ChaseOutcome::Done)
+            && self.taken.is_zero()
+            && self.taking.is_none();
+        Some((
+            at,
+            crate::queue_fit::Sample {
+                expected_s: forecast.expected_s?,
+                behind_bps: forecast.behind_bps,
+                vol_bps: forecast.vol_bps,
+                event_rate: forecast.event_rate,
+                said: [forecast.p10, forecast.p30, forecast.p60],
+                filled_s: as_maker.then(|| seconds(finished)),
+                worked_s: seconds(self.maker_until_ms.unwrap_or(finished).min(finished)),
+            },
+        ))
+    }
+
+    /// The size at prices better than `px` on our side: it trades before anything at `px` does.
+    fn front_sz(&self, px: Decimal) -> f64 {
+        let levels = if self.cfg.is_buy {
+            &self.bids
+        } else {
+            &self.asks
+        };
+        levels
+            .iter()
+            .filter(|l| {
+                if self.cfg.is_buy {
+                    l.px > px
+                } else {
+                    l.px < px
+                }
+            })
+            .map(|l| to_f64(l.sz))
+            .sum()
+    }
+
+    /// The size shown at `px` on our side without the order of ours that rests there; `None`
+    /// when the book kept cannot say (a snapshot from before the order, a price deeper than the
+    /// levels kept).
+    fn level_without_own(&self, px: Decimal) -> Option<f64> {
+        let levels = if self.cfg.is_buy {
+            &self.bids
+        } else {
+            &self.asks
+        };
+        let own = self
+            .slice
+            .as_ref()
+            .filter(|s| s.oid.is_some() && s.px == px && self.cfg.own_in_book)
+            .map_or(Decimal::ZERO, |_| self.slice_remaining());
+        match levels.iter().find(|l| l.px == px) {
+            Some(level) if level.sz >= own => Some(to_f64(level.sz - own)),
+            Some(_) => None,
+            None => {
+                let deeper = levels.len() >= 3
+                    && levels.last().is_some_and(|worst| {
+                        if self.cfg.is_buy {
+                            px < worst.px
+                        } else {
+                            px > worst.px
+                        }
+                    });
+                (!deeper && own.is_zero() && !levels.is_empty()).then_some(0.0)
+            }
+        }
+    }
+
+    /// The book just received, read by the queue model.
+    fn read_tape_book(&mut self, now_ms: u64) {
+        let resting = self
+            .slice
+            .as_ref()
+            .filter(|s| s.oid.is_some())
+            .map(|s| s.px);
+        // the market's own best prices: our order is not part of the tape it is measured by
+        let top = |side: Option<(Decimal, Decimal)>| side.map(|(px, sz)| (to_f64(px), to_f64(sz)));
+        let (bid, ask) = (top(self.market_top(true)), top(self.market_top(false)));
+        self.flow.on_book(now_ms, bid, ask);
+        let shown = resting.and_then(|px| self.level_without_own(px));
+        if let (Some(px), Some(shown), Some(queue)) = (resting, shown, self.queue.as_mut()) {
+            if queue.px == to_f64(px) {
+                queue.on_level(shown);
+            }
+        }
+        if self.first_forecast.is_none() {
+            self.first_forecast = self.forecast(now_ms).map(|f| (now_ms, f));
+        }
+    }
+
+    /// An order of ours came to rest at `px` behind `ahead`.
+    fn queue_joined(&mut self, px: Decimal, ahead: f64, now_ms: u64) {
+        self.queue = Some(QueuePos::new(self.cfg.is_buy, to_f64(px), ahead, now_ms));
+        if self.first_forecast.is_none() {
+            self.first_forecast = self.forecast(now_ms).map(|f| (now_ms, f));
+        }
+    }
+
+    /// What is left is taken from now on, and why.
+    fn start_taking(&mut self, why: String, now_ms: u64) {
+        let text = format!("taking what is left: {why}");
+        self.taking = Some(why);
+        self.maker_until_ms.get_or_insert(now_ms);
+        self.log(now_ms, "take", text.clone(), Timing::default());
+        self.notes.push(EngineEvent {
+            t_ms: now_ms,
+            kind: "take",
+            text,
+            timing: Timing::default(),
+        });
+    }
+
+    /// Urgency: whether what is left should be taken now, and why. The time is up, the price has
+    /// moved away, or waiting is expected to cost more than taking.
+    fn take_due(&mut self, now_ms: u64) -> Option<String> {
+        let plan = self.cfg.urgency;
+        if self.cfg.standing || !plan.takes() {
+            return None;
+        }
+        if self.cfg.total_sz - self.filled_total() < self.lot() {
+            return None;
+        }
+        let worked = now_ms.saturating_sub(self.started_ms);
+        match plan.take_after_ms {
+            Some(0) => return Some("urgency Now".into()),
+            Some(after) if worked >= after => {
+                return Some(format!("not filled in {} s", after / 1_000));
+            }
+            _ => {}
+        }
+        let (mid, arrival) = (self.book_mid()?, self.arrival_mid?);
+        let side = if self.cfg.is_buy { 1.0 } else { -1.0 };
+        let away = (mid - arrival) / arrival * 10_000.0 * side;
+        if plan.take_adverse_bps.is_some_and(|limit| away >= limit) {
+            return Some(format!("the price moved {away:.1} bps away"));
+        }
+        let weight = plan.drift_weight?;
+        if worked < DRIFT_MIN_WORK_MS {
+            return None;
+        }
+        // only an order that rests has a wait to weigh
+        let forecast = self.forecast(now_ms)?;
+        let drift = self.flow.drift_bps_per_s(now_ms)? * side;
+        if !(drift > 0.0) {
+            return None;
+        }
+        let left_s = plan.take_after_ms.map_or(f64::INFINITY, |after| {
+            after.saturating_sub(worked) as f64 / 1_000.0
+        });
+        let wait_s = forecast.median_s.unwrap_or(f64::INFINITY).min(left_s);
+        let spread_bps =
+            (to_f64(self.asks.first()?.px) - to_f64(self.bids.first()?.px)) / mid * 10_000.0;
+        let fees_bps = (self.spec.taker_fee
+            - self.spec.maker_fee
+            - self.spec.builder_rate(self.cfg.fee, self.cfg.is_buy))
+            * 10_000.0;
+        let taking = fees_bps + spread_bps;
+        let waiting = weight * drift * wait_s;
+        (wait_s.is_finite() && waiting > taking).then(|| {
+            format!("waiting is expected to cost {waiting:.1} bps, taking {taking:.1} bps")
+        })
+    }
+
+    /// The limit of the taking order: past the best opposite price by the plan's reach, never
+    /// beyond the price this order may follow the market to. `None`: nothing to take there.
+    fn take_limit(&self) -> Option<Decimal> {
+        let grid = self.spec.grid();
+        let opposite = if self.cfg.is_buy {
+            self.asks.first()?.px
+        } else {
+            self.bids.first()?.px
+        };
+        let slip = self.cfg.urgency.take_slip_bps.clamp(0.0, 500.0) / 10_000.0;
+        let reach = opposite
+            .checked_mul(px::from_f64(slip))
+            .unwrap_or(Decimal::ZERO);
+        let mut limit = if self.cfg.is_buy {
+            px::round_px(opposite + reach, grid, Round::Down).max(opposite)
+        } else {
+            px::round_px(opposite - reach, grid, Round::Up).min(opposite)
+        };
+        // a take the user asked for is held by the Price Guard alone; one the urgency decided,
+        // by the chase limit too
+        let bound = if self.take_manual {
+            self.cfg
+                .price_limit
+                .filter(|p| *p > Decimal::ZERO)
+                .map(|guard| {
+                    let way = if self.cfg.is_buy {
+                        Round::Down
+                    } else {
+                        Round::Up
+                    };
+                    px::round_px(guard, grid, way)
+                })
+        } else {
+            self.limit_px
+        };
+        if let Some(bound) = bound {
+            limit = if self.cfg.is_buy {
+                limit.min(bound)
+            } else {
+                limit.max(bound)
+            };
+        }
+        let reaches = if self.cfg.is_buy {
+            limit >= opposite
+        } else {
+            limit <= opposite
+        };
+        (reaches && limit > Decimal::ZERO).then_some(limit)
+    }
+
+    /// One step of a task that takes what is left: the resting order goes first, and once
+    /// everything of it is accounted for (the caller waited for that) an IOC takes the rest.
+    fn drive_take(
+        &mut self,
+        limit: Decimal,
+        remaining: Decimal,
+        resting: bool,
+        held: Decimal,
+        now_ms: u64,
+    ) -> Vec<ExecCmd> {
+        let mut out = Vec::new();
+        if resting {
+            out.extend(self.cancel_cmd());
+            return out;
+        }
+        let sz = px::round_sz(remaining, self.spec.sz_decimals);
+        if self.notional(sz, limit) < MIN_ORDER_NOTIONAL {
+            if held <= Decimal::ZERO {
+                self.finish_dust(remaining, limit, now_ms);
+            }
+            return out;
+        }
+        let req_id = self.next_req_id();
+        let cloid = self.next_cloid();
+        self.taker_cloids.insert(cloid);
+        self.queue = None;
+        self.pending = Some(Pending {
+            req_id,
+            kind: PendingKind::Take,
+            cloid,
+            px: limit,
+            sz,
+            sent_ms: now_ms,
+            ahead: 0.0,
+        });
+        out.push(ExecCmd::Place {
+            req_id,
+            coin: self.cfg.coin.clone(),
+            asset: self.spec.asset_id,
+            is_buy: self.cfg.is_buy,
+            px: limit,
+            sz,
+            tif: Tif::Ioc,
+            reduce_only: self.cfg.reduce_only,
+            cloid,
+        });
+        out
+    }
+
+    /// What is left is too small for the exchange to take as an order: the task ends.
+    fn finish_dust(&mut self, remaining: Decimal, at: Decimal, now_ms: u64) {
+        let usd = self.notional(remaining, at);
+        let reason = if self.filled_total().is_zero() {
+            format!(
+                "order is below the exchange's $10 minimum ({} ~ ${usd:.2})",
+                px::wire(remaining)
+            )
+        } else {
+            format!(
+                "finished: the remaining {} (~ ${usd:.2}) is below the exchange's $10 minimum",
+                px::wire(remaining)
+            )
+        };
+        let outcome = if self.filled_total().is_zero() {
+            ChaseOutcome::Failed
+        } else {
+            ChaseOutcome::Done
+        };
+        self.finish(outcome, reason, now_ms);
+    }
+
+    /// Urgency: `base` (the price the order would join), or one tick in front of it while the
+    /// plan has the order step in. Never across the spread, never while the shield or a reject
+    /// holds the order back, and a new step at most once per the plan's interval: between
+    /// steps the order stays where its last step put it, or joins `base`.
+    fn stepped_in(
+        &mut self,
+        base: Decimal,
+        held_back: bool,
+        no_cross: Decimal,
+        now_ms: u64,
+    ) -> Decimal {
+        if !self.step_in || held_back {
+            return base;
+        }
+        let toward: i32 = if self.cfg.is_buy { 1 } else { -1 };
+        let ahead = px::step_px(base, toward, self.spec.grid());
+        let ahead = if self.cfg.is_buy {
+            ahead.min(no_cross)
+        } else {
+            ahead.max(no_cross)
+        };
+        let better = if self.cfg.is_buy {
+            ahead > base
+        } else {
+            ahead < base
+        };
+        if !better {
+            return base; // a spread of one tick has no room in front
+        }
+        if self.step_px == Some(ahead) {
+            return ahead;
+        }
+        let due = self.last_step_ms == 0
+            || now_ms
+                >= self
+                    .last_step_ms
+                    .saturating_add(self.cfg.urgency.step_in_every_ms);
+        if due {
+            self.step_px = Some(ahead);
+            self.last_step_ms = now_ms;
+            self.stats.steps_in += 1;
+            return ahead;
+        }
+        base
+    }
+
     /// Sets [`ChaseConfig::await_order_final`]; the pairs engine turns it on for its passive legs.
     /// Strict Zero-Overfill keeps it on.
     pub fn set_await_order_final(&mut self, on: bool) {
@@ -806,6 +1345,11 @@ impl MakerChase {
 
     pub fn shield_stats(&self) -> &ShieldStats {
         &self.shield.stats
+    }
+
+    /// How often each rule of `edge.rs` acted on this order.
+    pub fn edge_stats(&self) -> EdgeStats {
+        self.edge.stats
     }
 
     pub fn id(&self) -> u32 {
@@ -933,6 +1477,12 @@ impl MakerChase {
         self.builder_lost_on_modify
     }
 
+    /// The desk found that `batchModify` drops the builder code (a fill of another engine's
+    /// modified order paid none): from now on this one moves its order by cancel + a new order.
+    pub fn use_cancel_replace(&mut self) {
+        self.cfg.reprice_mode = RepriceMode::CancelReplace;
+    }
+
     pub fn savings(&self) -> SavingsSnapshot {
         self.savings
             .as_ref()
@@ -950,11 +1500,13 @@ impl MakerChase {
         if self.departed.is_some() {
             self.drop_departed(now_ms);
         }
+        self.read_tape_book(now_ms);
         // a post-only reject means our view was stale; the extra back-off only lasts until a
         // fresh snapshot arrives
         self.wait_for_book = false;
         self.reject_shift = 0;
         self.shield_on_book(now_ms);
+        self.edge_on_book(now_ms);
 
         if self.arrival_mid.is_none() {
             if let Some(mid) = book.mid() {
@@ -1334,6 +1886,107 @@ impl MakerChase {
         }
     }
 
+    /// The lean of the book (`edge.rs`), read on every snapshot while no request is in flight
+    /// (until its answer is in, the book may or may not show our own order).
+    fn edge_on_book(&mut self, now_ms: u64) {
+        let cfg = self.cfg.edge;
+        if cfg.lean_against.is_none() || self.outcome.is_some() || self.pending.is_some() {
+            return;
+        }
+        let (with, against) = if cfg.lean_levels <= 1 {
+            let top = |bids: bool| self.market_top(bids).map_or(0.0, |(_, sz)| to_f64(sz));
+            (top(self.cfg.is_buy), top(!self.cfg.is_buy))
+        } else {
+            self.shield_depths()
+        };
+        if self.edge.on_depths(&cfg, with, against) {
+            let text = format!(
+                "the book leans against the order ({against:.4} against {with:.4}) - a tick back"
+            );
+            self.log(now_ms, "edge", text, Timing::default());
+        }
+    }
+
+    /// The leading venue moved `against_bps` against the order within `edge.lead_window_ms`
+    /// (the host reads the move off the venue's quotes: `ref_move`). At the limit or beyond it
+    /// the order steps back by that move, before the market here follows it.
+    pub fn on_lead_move(&mut self, against_bps: f64, now_ms: u64) -> Vec<ExecCmd> {
+        let cfg = self.cfg.edge;
+        let Some(limit) = cfg.lead_limit_bps(self.flow.vol_bps(now_ms), self.tick_bps()) else {
+            return Vec::new();
+        };
+        if self.outcome.is_some() || self.cancel_requested || self.paused || !(against_bps >= limit)
+        {
+            return Vec::new();
+        }
+        let ticks = self
+            .ticks_of_bps(against_bps)
+            .saturating_add(1)
+            .clamp(1, MAX_LEAD_TICKS);
+        let until = now_ms.saturating_add(cfg.lead_hold_ms);
+        if self.edge.step_back(ticks, until, now_ms) {
+            self.edge.stats.leads += 1;
+            let text = format!(
+                "the leading venue moved {against_bps:.1} bps against the order - {ticks} tick(s) back for {} ms",
+                cfg.lead_hold_ms
+            );
+            self.log(now_ms, "edge", text, Timing::default());
+        }
+        self.shield.urgent = true;
+        self.drive(now_ms)
+    }
+
+    /// One tick of this market at the best price of the order's side, in bps.
+    fn tick_bps(&self) -> Option<f64> {
+        let (best, _) = self.market_top(self.cfg.is_buy)?;
+        let tick = (px::step_px(best, 1, self.spec.grid()) - best).abs();
+        let (best, tick) = (to_f64(best), to_f64(tick));
+        (best > 0.0 && tick > 0.0).then(|| tick / best * 10_000.0)
+    }
+
+    /// How many ticks of this market `bps` is at the best price of the order's side, rounded up.
+    fn ticks_of_bps(&self, bps: f64) -> i32 {
+        let Some((best, _)) = self.market_top(self.cfg.is_buy) else {
+            return 1;
+        };
+        let tick = (px::step_px(best, 1, self.spec.grid()) - best).abs();
+        let (best, tick) = (to_f64(best), to_f64(tick));
+        if !(best > 0.0 && tick > 0.0 && bps.is_finite()) {
+            return 1;
+        }
+        (bps / 10_000.0 * best / tick)
+            .ceil()
+            .clamp(1.0, f64::from(MAX_LEAD_TICKS)) as i32
+    }
+
+    /// A burst of trades against the order's side (`edge.rs`): a tick back until it has passed.
+    fn edge_on_print(&mut self, buyer: bool, now_ms: u64) {
+        let cfg = self.cfg.edge;
+        let Some(ratio) = cfg.burst_ratio else {
+            return;
+        };
+        if buyer == self.cfg.is_buy || self.cancel_requested || self.paused {
+            return; // a print with the order, not against it
+        }
+        let Some(burst) = self
+            .flow
+            .burst(self.cfg.is_buy, now_ms)
+            .filter(|b| *b >= ratio)
+        else {
+            return;
+        };
+        let until = now_ms.saturating_add(cfg.burst_hold_ms);
+        if self.edge.step_back(1, until, now_ms) {
+            self.edge.stats.bursts += 1;
+            let text = format!(
+                "a burst of trades against the order ({burst:.0} usual seconds within one) - a tick back for {} ms",
+                cfg.burst_hold_ms
+            );
+            self.log(now_ms, "edge", text, Timing::default());
+        }
+        self.shield.urgent = true;
+    }
+
     /// Extra passive ticks while a retreat is active.
     fn shield_offset(&mut self, now_ms: u64) -> i32 {
         match self.shield.retreat_until {
@@ -1383,6 +2036,7 @@ impl MakerChase {
                     sz: pending.sz,
                     sent_ms: pending.sent_ms,
                 });
+                self.queue_joined(pending.px, pending.ahead, now_ms);
                 self.reject_streak = 0;
                 self.stats.placed += 1;
                 let text = format!(
@@ -1423,6 +2077,7 @@ impl MakerChase {
                     sz: pending.sz,
                     sent_ms: pending.sent_ms,
                 });
+                self.queue_joined(pending.px, pending.ahead, now_ms);
                 self.reject_streak = 0;
                 self.stats.requotes += 1;
                 let text = format!(
@@ -1431,6 +2086,59 @@ impl MakerChase {
                     px::wire(pending.sz)
                 );
                 self.log(now_ms, "requote", text, timing);
+            }
+            (
+                PendingKind::Take,
+                ExecResult::Filled {
+                    oid,
+                    total_sz,
+                    avg_px,
+                },
+            ) => {
+                self.oid_to_cloid.insert(oid, pending.cloid);
+                self.slice = Some(Slice {
+                    cloid: pending.cloid,
+                    oid: Some(oid),
+                    px: pending.px,
+                    sz: pending.sz,
+                    sent_ms: pending.sent_ms,
+                });
+                self.take_misses = 0;
+                self.stats.takes += 1;
+                // an IOC is over when it is answered: what it filled is the exchange's word
+                // already, and its fills are awaited like those of any order that went away
+                self.final_reported(&pending.cloid, total_sz, now_ms);
+                self.order_went_away(
+                    Some(pending.cloid),
+                    Some(pending.sz),
+                    now_ms,
+                    SETTLE_AFTER_CANCEL_MS,
+                );
+                let text = format!(
+                    "took {} @ {} (limit {})",
+                    px::wire(total_sz),
+                    self.fmt_px(avg_px),
+                    self.fmt_px(pending.px)
+                );
+                self.log(now_ms, "take", text, timing);
+            }
+            (PendingKind::Take, ExecResult::Resting { oid }) => {
+                // an IOC never rests; one that somehow does is pulled before anything else
+                self.oid_to_cloid.insert(oid, pending.cloid);
+                self.slice = Some(Slice {
+                    cloid: pending.cloid,
+                    oid: Some(oid),
+                    px: pending.px,
+                    sz: pending.sz,
+                    sent_ms: pending.sent_ms,
+                });
+                self.force_cancel_pending = true;
+                self.log(
+                    now_ms,
+                    "sync",
+                    "the taking order came to rest - canceling it".into(),
+                    timing,
+                );
             }
             (PendingKind::Cancel, ExecResult::Canceled) => {
                 self.stats.cancels += 1;
@@ -1484,7 +2192,10 @@ impl MakerChase {
         let cloid = sent.cloid;
         match (kind, reject) {
             // answer lost: the order may be resting, clear the doubt first
-            (PendingKind::Place | PendingKind::Modify, RejectKind::Transport) => {
+            (
+                PendingKind::Place | PendingKind::Modify | PendingKind::Take,
+                RejectKind::Transport,
+            ) => {
                 // its size is kept: until the doubt is cleared it may rest and fill
                 let pending = Pending {
                     req_id: 0,
@@ -1493,11 +2204,14 @@ impl MakerChase {
                     px: Decimal::ZERO,
                     sz: sent.sz,
                     sent_ms: 0,
+                    ahead: 0.0,
                 };
                 self.uncertain = Some(pending);
+                self.lost.insert(cloid);
                 if kind == PendingKind::Modify {
                     // the original or its replacement rests: cancel both, then re-post
                     self.force_cancel_pending = true;
+                    self.lost_slice();
                 }
                 self.error_streak += 1;
                 self.retry_after(now_ms, 300);
@@ -1521,6 +2235,7 @@ impl MakerChase {
                 // Refused or unanswered (rate limit, lost answer, a nonce clash): the unconfirmed
                 // order may still rest. Cancel it by client id again after a back-off, post
                 // nothing meanwhile.
+                self.lost.insert(cloid);
                 if self.cancel_refused(reject, &message, timing, now_ms) {
                     self.uncertain = None;
                     return;
@@ -1552,6 +2267,9 @@ impl MakerChase {
                 // Cancel again after a back-off. No settle window expires while the cancel is
                 // owed, so a live order is never forgotten and doubled (see `cancel_refused` for
                 // the one exception).
+                if reject == RejectKind::Transport {
+                    self.lost_slice();
+                }
                 if self.cancel_refused(reject, &message, timing, now_ms) {
                     return;
                 }
@@ -1578,7 +2296,27 @@ impl MakerChase {
             (PendingKind::Place, RejectKind::WouldCross) => {
                 self.note_alo_reject(now_ms, timing);
             }
-            (PendingKind::Place, RejectKind::MinNotional) => {
+            (PendingKind::Take, RejectKind::NoLiquidity) => {
+                // nothing to match within the limit: the price ran. Look again shortly, a
+                // bounded number of times.
+                self.take_misses += 1;
+                if self.take_misses >= MAX_TAKE_MISSES {
+                    let text = format!(
+                        "could not take what is left: nothing to match within {} bps of the best price, {} times in a row",
+                        self.cfg.urgency.take_slip_bps, self.take_misses
+                    );
+                    self.finish(ChaseOutcome::Failed, text, now_ms);
+                } else {
+                    self.retry_after(now_ms, TAKE_RETRY_MS);
+                    self.log(
+                        now_ms,
+                        "take",
+                        "nothing to match within the limit - looking again".into(),
+                        timing,
+                    );
+                }
+            }
+            (PendingKind::Place | PendingKind::Take, RejectKind::MinNotional) => {
                 let remaining = self.cfg.total_sz - self.filled_total();
                 let text = format!(
                     "finished: the remaining {} is below the exchange's $10 minimum order value",
@@ -1591,7 +2329,7 @@ impl MakerChase {
                 };
                 self.finish(outcome, text, now_ms);
             }
-            (PendingKind::Place, _) => {
+            (PendingKind::Place | PendingKind::Take, _) => {
                 self.finish(ChaseOutcome::Failed, message, now_ms);
             }
             (PendingKind::Modify, RejectKind::MissingOrder) => {
@@ -1654,11 +2392,7 @@ impl MakerChase {
         now_ms: u64,
         settle_ms: u64,
     ) {
-        for replaced in std::mem::take(&mut self.replaced) {
-            if !self.awaiting.iter().any(|a| a.cloid == replaced.cloid) {
-                self.awaiting.push(replaced);
-            }
-        }
+        self.await_replaced();
         match cloid.filter(|_| self.cfg.await_order_final) {
             Some(cloid) if self.awaiting.iter().any(|a| a.cloid == cloid) => {}
             Some(cloid) => {
@@ -1671,6 +2405,15 @@ impl MakerChase {
                 });
             }
             None => self.settle(now_ms, settle_ms),
+        }
+    }
+
+    /// The orders earlier re-prices replaced whose final status is still out are awaited like one that went away.
+    fn await_replaced(&mut self) {
+        for replaced in std::mem::take(&mut self.replaced) {
+            if !self.awaiting.iter().any(|a| a.cloid == replaced.cloid) {
+                self.awaiting.push(replaced);
+            }
         }
     }
 
@@ -1700,6 +2443,8 @@ impl MakerChase {
                     ));
                     true
                 }
+                // a request of it got no answer: only the exchange's word on it ends the wait
+                (None, _) if self.waits_for_word(&awaited.cloid) => false,
                 (None, _)
                     if now_ms.saturating_sub(awaited.since_ms) >= FINAL_WAIT_MS
                         && self.cfg.zero_overfill =>
@@ -1744,6 +2489,61 @@ impl MakerChase {
         self.awaiting.is_empty()
     }
 
+    /// The order on the book is one a request of which got no answer.
+    fn lost_slice(&mut self) {
+        if let Some(cloid) = self.slice.as_ref().map(|s| s.cloid) {
+            self.lost.insert(cloid);
+        }
+    }
+
+    /// Whether what this order did is asked of the exchange. A task its user has canceled posts nothing more and does
+    /// not wait for it; a venue of a router does, as the router gives what it had left to another one.
+    fn waits_for_word(&self, cloid: &Cloid) -> bool {
+        self.lost.contains(cloid)
+            && !self.finals.contains_key(cloid)
+            && (self.cfg.standing || !self.cancel_requested)
+    }
+
+    /// Orders whose fate only the exchange can tell: the host asks for their status by client id and answers with
+    /// [`Self::on_order_final`] (what it filled; zero when it was never placed) or [`Self::on_order_open`].
+    pub fn unknown_orders(&self) -> Vec<Cloid> {
+        if self.outcome.is_some() {
+            return Vec::new();
+        }
+        self.awaiting
+            .iter()
+            .filter(|a| self.waits_for_word(&a.cloid))
+            .map(|a| a.cloid)
+            .collect()
+    }
+
+    /// An order of [`Self::unknown_orders`] rests on the book after all (it arrived after the cancel): it is canceled
+    /// by client id again before anything takes its place.
+    pub fn on_order_open(&mut self, cloid: &Cloid, now_ms: u64) -> Vec<ExecCmd> {
+        let free = self.pending.is_none() && self.uncertain.is_none() && self.outcome.is_none();
+        let at = self.awaiting.iter().position(|a| a.cloid == *cloid);
+        if let Some(at) = at.filter(|_| free && self.waits_for_word(cloid)) {
+            let awaited = self.awaiting.remove(at);
+            self.uncertain = Some(Pending {
+                req_id: 0,
+                kind: PendingKind::Place,
+                cloid: *cloid,
+                px: Decimal::ZERO,
+                sz: awaited.sz.unwrap_or(Decimal::ZERO),
+                sent_ms: 0,
+                ahead: 0.0,
+            });
+            self.log(
+                now_ms,
+                "sync",
+                "the unconfirmed order rests on the exchange after all - canceling it by client id"
+                    .into(),
+                Timing::default(),
+            );
+        }
+        self.drive(now_ms)
+    }
+
     fn slice_ident(&self) -> (Option<Cloid>, Option<Decimal>) {
         (
             self.slice.as_ref().map(|s| s.cloid),
@@ -1751,13 +2551,12 @@ impl MakerChase {
         )
     }
 
-    /// Strict Zero-Overfill: the size of the unconfirmed order, so a late final status of it can
-    /// be held back (`None` otherwise, as before).
+    /// The size of the unconfirmed order: seen filled in full, it needs no other word.
     fn uncertain_sz(&self) -> Option<Decimal> {
         self.uncertain
             .as_ref()
-            .filter(|_| self.cfg.zero_overfill)
             .map(|u| u.sz)
+            .filter(|sz| *sz > Decimal::ZERO)
     }
 
     /// Strict Zero-Overfill: what orders with a late final status may still have filled unseen.
@@ -2082,6 +2881,10 @@ impl MakerChase {
         }
         self.shield_reset_baseline();
         self.filled += fill.sz;
+        let taker = cloid.is_some_and(|c| self.taker_cloids.contains(&c));
+        if taker {
+            self.taken += fill.sz;
+        }
         if let Some(cloid) = cloid {
             // a fill its final status had already reported is no longer "unseen"
             let before = self.outstanding(&cloid);
@@ -2097,7 +2900,13 @@ impl MakerChase {
         }
         self.stats.fills += 1;
         if let Some(savings) = self.savings.as_mut() {
-            savings.on_fill(to_f64(fill.px), to_f64(fill.sz), fill.fee, fill.builder_fee);
+            savings.on_fill_as(
+                to_f64(fill.px),
+                to_f64(fill.sz),
+                fill.fee,
+                fill.builder_fee,
+                taker,
+            );
         }
         let text = format!("fill {} @ {}", px::wire(fill.sz), self.fmt_px(fill.px));
         self.log(now_ms, "fill", text, Timing::default());
@@ -2129,6 +2938,7 @@ impl MakerChase {
     pub fn cancel(&mut self, now_ms: u64) -> Vec<ExecCmd> {
         if self.outcome.is_none() && !self.cancel_requested {
             self.cancel_requested = true;
+            self.maker_until_ms.get_or_insert(now_ms);
             self.log(
                 now_ms,
                 "cancel",
@@ -2219,17 +3029,7 @@ impl MakerChase {
         if !self.own_cloids.contains(cloid) {
             return Vec::new();
         }
-        let before = self.outstanding(cloid);
-        let first = self
-            .finals
-            .insert(*cloid, filled.max(Decimal::ZERO))
-            .is_none();
-        self.unseen_filled += self.outstanding(cloid) - before;
-        for awaited in self.awaiting.iter_mut().filter(|a| a.cloid == *cloid) {
-            awaited.final_at.get_or_insert(now_ms);
-        }
-        // a replaced order that reported: what it filled now counts, seen or not
-        self.replaced.retain(|r| r.cloid != *cloid);
+        let first = self.final_reported(cloid, filled, now_ms);
         // still believed to rest, i.e. not already going away (cancel answered, settle window
         // open, final awaited)
         let known_gone =
@@ -2252,12 +3052,43 @@ impl MakerChase {
         self.drive(now_ms)
     }
 
+    /// The exchange said what order `cloid` filled in all: counted from now on, seen or not.
+    /// Returns whether this is the first word on that order.
+    fn final_reported(&mut self, cloid: &Cloid, filled: Decimal, now_ms: u64) -> bool {
+        let before = self.outstanding(cloid);
+        let first = self
+            .finals
+            .insert(*cloid, filled.max(Decimal::ZERO))
+            .is_none();
+        self.unseen_filled += self.outstanding(cloid) - before;
+        for awaited in self.awaiting.iter_mut().filter(|a| a.cloid == *cloid) {
+            awaited.final_at.get_or_insert(now_ms);
+        }
+        // a replaced order that reported: what it filled now counts, seen or not
+        self.replaced.retain(|r| r.cloid != *cloid);
+        first
+    }
+
     /// A public trade print of our market (`trades` stream). Live (`await_order_final`), a print
     /// at or through the resting order's price that none of its accounted fills explains means a
     /// fill of it may be in transit, so the next re-price goes as cancel + replace (exact once
     /// the final status is in) instead of a `batchModify` with a stale size. Ignored otherwise.
+    ///
+    /// Every print is also read by the queue model: it is the speed takers trade at, and at the
+    /// resting order's price it shortens the queue ahead.
     pub fn on_trade(&mut self, trade: &Trade, now_ms: u64) {
-        if !self.cfg.await_order_final || trade.coin != self.cfg.coin || self.outcome.is_some() {
+        if trade.coin != self.cfg.coin || self.outcome.is_some() {
+            return;
+        }
+        let buyer = trade.side == "B";
+        let (print_px, print_sz) = (to_f64(trade.px), to_f64(trade.sz));
+        self.flow.on_trade(now_ms, print_px, print_sz, buyer);
+        self.edge_on_print(buyer, now_ms);
+        let own_left = to_f64(self.slice_remaining());
+        if let Some(queue) = self.queue.as_mut() {
+            queue.on_trade(print_px, print_sz, buyer, own_left);
+        }
+        if !self.cfg.await_order_final {
             return;
         }
         if self.prints.len() >= MAX_PRINTS {
@@ -2452,7 +3283,10 @@ impl MakerChase {
     /// Where the order should rest right now. Also updates the `parked` flag.
     fn target_px(&mut self, now_ms: u64) -> Option<Decimal> {
         let grid = self.spec.grid();
-        let retreat = self.shield_offset(now_ms).max(self.toxicity_offset(now_ms));
+        let retreat = self
+            .shield_offset(now_ms)
+            .max(self.toxicity_offset(now_ms))
+            .max(self.edge.offset(now_ms));
         let opposite = if self.cfg.is_buy {
             self.asks.first()?.px
         } else {
@@ -2463,11 +3297,27 @@ impl MakerChase {
         let no_cross = px::step_px(opposite, passive, grid);
 
         let mut target = match self.best_same_side_ex_own(now_ms) {
-            Some(best) => px::step_px(
-                best,
-                passive * (self.cfg.offset_ticks + self.reject_shift + retreat),
-                grid,
-            ),
+            Some(best) => {
+                let joined = self.join_px(best);
+                let thin = joined != best;
+                if thin && !self.edge.thin {
+                    self.edge.stats.thins += 1;
+                }
+                self.edge.thin = thin;
+                // the Chase price: a tick inside, unless a guard holds the order back, or it was given
+                // a place of its own or
+                // joins a deeper level; `no_cross` below keeps it out of a spread of one tick
+                let inside = i32::from(
+                    self.cfg.urgency.inside && self.cfg.offset_ticks == 0 && retreat == 0 && !thin,
+                );
+                let base = px::step_px(
+                    joined,
+                    passive * (self.cfg.offset_ticks - inside + self.reject_shift + retreat),
+                    grid,
+                );
+                let held_back = retreat > 0 || self.reject_shift > 0 || thin;
+                self.stepped_in(base, held_back, no_cross, now_ms)
+            }
             // Our side is empty apart from us: stay as passive as the spread allows.
             None => self.slice.as_ref().map(|s| s.px).unwrap_or(no_cross),
         };
@@ -2485,6 +3335,50 @@ impl MakerChase {
             }
         }
         (target > Decimal::ZERO).then_some(target)
+    }
+
+    /// Edge, thin: the price to join when the best price of the order's side holds less than
+    /// `edge.thin_touch` times what the order has left - the first price behind it that holds
+    /// as much, of the three the chase sees (the last of them when none does). An order that
+    /// already rests at the best price stays there: the rule is about joining, not leaving.
+    fn join_px(&self, best: Decimal) -> Decimal {
+        let Some(times) = self.cfg.edge.thin_touch else {
+            return best;
+        };
+        if self.slice.as_ref().is_some_and(|s| s.px == best) {
+            return best;
+        }
+        let need = to_f64((self.cfg.total_sz - self.filled_total()).max(Decimal::ZERO)) * times;
+        let own = self
+            .slice
+            .as_ref()
+            .filter(|s| s.oid.is_some() && self.cfg.own_in_book)
+            .map(|s| (s.px, self.slice_remaining()));
+        let levels = if self.cfg.is_buy {
+            &self.bids
+        } else {
+            &self.asks
+        };
+        let mut last = best;
+        for level in levels {
+            let behind = if self.cfg.is_buy {
+                level.px <= best
+            } else {
+                level.px >= best
+            };
+            let sz = match own {
+                Some((px, sz)) if px == level.px => level.sz - sz,
+                _ => level.sz,
+            };
+            if !behind || sz <= Decimal::ZERO {
+                continue;
+            }
+            last = level.px;
+            if to_f64(sz) >= need {
+                return level.px;
+            }
+        }
+        last
     }
 
     fn notional(&self, sz: Decimal, at: Decimal) -> f64 {
@@ -2617,6 +3511,7 @@ impl MakerChase {
             px: Decimal::ZERO,
             sz: Decimal::ZERO,
             sent_ms: 0,
+            ahead: 0.0,
         });
         Some(ExecCmd::Cancel {
             req_id,
@@ -2669,6 +3564,7 @@ impl MakerChase {
                 px: Decimal::ZERO,
                 sz: Decimal::ZERO,
                 sent_ms: now_ms,
+                ahead: 0.0,
             });
             out.push(ExecCmd::CancelByCloid {
                 req_id,
@@ -2692,6 +3588,12 @@ impl MakerChase {
                 out.push(cmd);
                 return out;
             }
+        }
+
+        // Nothing rests, the last order filled whole, and one it had replaced has not said yet what it filled: the
+        // next order is sized on that word too.
+        if self.slice.is_none() {
+            self.await_replaced();
         }
 
         // The order is gone or going: give its late fills time to arrive. Live, until its final
@@ -2744,6 +3646,11 @@ impl MakerChase {
                 }
                 let reason = match self.abandoned.take() {
                     Some(why) => format!("filled, but {why}"),
+                    None if self.taken > Decimal::ZERO => format!(
+                        "filled ({} of it taken: {})",
+                        px::wire(self.taken),
+                        self.taking.as_deref().unwrap_or("asked to take")
+                    ),
                     None => "filled".into(),
                 };
                 self.finish(ChaseOutcome::Done, reason, now_ms);
@@ -2751,8 +3658,15 @@ impl MakerChase {
             return out;
         }
 
-        // the Toxicity Guard's pause takes the order off the book the way a pause of the host does
-        let toxic_pause = self.toxic_level(now_ms) == ToxicLevel::Pause;
+        // urgency: the time is up, the price has moved away, or waiting costs more than taking
+        if self.taking.is_none() && !self.cancel_requested && !self.paused {
+            if let Some(why) = self.take_due(now_ms) {
+                self.start_taking(why, now_ms);
+            }
+        }
+        // the Toxicity Guard's pause takes the order off the book the way a pause of the host
+        // does (a task that takes what is left has nothing resting to protect)
+        let toxic_pause = self.taking.is_none() && self.toxic_level(now_ms) == ToxicLevel::Pause;
         if self.cancel_requested || self.paused || toxic_pause {
             if resting {
                 out.extend(self.cancel_cmd());
@@ -2792,6 +3706,32 @@ impl MakerChase {
             }
             return out;
         }
+        if self.taking.is_some() {
+            match self.take_limit() {
+                Some(limit) => {
+                    self.take_blocked = false;
+                    return self.drive_take(limit, remaining, resting, held, now_ms);
+                }
+                // the market is beyond the price this order may pay: it goes on as a maker at
+                // that price (parked) and takes once the market is back within it
+                None if !self.take_blocked && !self.asks.is_empty() && !self.bids.is_empty() => {
+                    self.take_blocked = true;
+                    self.log(
+                        now_ms,
+                        "take",
+                        "the market is beyond this order's price limit - resting at the limit instead of taking".into(),
+                        Timing::default(),
+                    );
+                }
+                None => {}
+            }
+        }
+        // urgency: an order whose chance of a fill within 30 s is low steps in front
+        if !self.step_in && resting {
+            if let Some(below) = self.cfg.urgency.step_in_below {
+                self.step_in = self.forecast(now_ms).is_some_and(|f| f.p30 < below);
+            }
+        }
         let Some(target) = self.target_px(now_ms) else {
             return out;
         };
@@ -2810,26 +3750,13 @@ impl MakerChase {
             }
             if sz.is_zero() {
                 // untradeable dust: finish instead of retrying an order the exchange would refuse
-                let usd = self.notional(remaining, target);
-                let reason = if self.filled_total().is_zero() {
-                    format!(
-                        "order is below the exchange's $10 minimum ({} ~ ${usd:.2})",
-                        px::wire(remaining)
-                    )
-                } else {
-                    format!("finished: the remaining {} (~ ${usd:.2}) is below the exchange's $10 minimum", px::wire(remaining))
-                };
-                let outcome = if self.filled_total().is_zero() {
-                    ChaseOutcome::Failed
-                } else {
-                    ChaseOutcome::Done
-                };
-                self.finish(outcome, reason, now_ms);
+                self.finish_dust(remaining, target, now_ms);
                 return out;
             }
             let req_id = self.next_req_id();
             let cloid = self.next_cloid();
             self.trace_next = Some(self.trace_to(target));
+            let ahead = self.level_without_own(target).unwrap_or(0.0);
             self.pending = Some(Pending {
                 req_id,
                 kind: PendingKind::Place,
@@ -2837,6 +3764,7 @@ impl MakerChase {
                 px: target,
                 sz,
                 sent_ms: now_ms,
+                ahead,
             });
             out.push(ExecCmd::Place {
                 req_id,
@@ -2869,7 +3797,52 @@ impl MakerChase {
         if slice_px == target && !oversized && !undersized {
             self.shield.urgent = false;
             self.grown = false;
+            self.edge.holding = false;
+            self.edge.ahead_since = None;
             return out;
+        }
+        // edge: a new price is the end of a new queue - an order that still has a good chance of
+        // a fill where it rests keeps its place when the best price steps ahead of it
+        if let Some(hold) = self.cfg.edge.hold_above {
+            let ahead = if self.cfg.is_buy {
+                target > slice_px
+            } else {
+                target < slice_px
+            };
+            if ahead
+                && !oversized
+                && !undersized
+                && self.forecast(now_ms).is_some_and(|f| f.p30 >= hold)
+            {
+                if !self.edge.holding {
+                    self.edge.holding = true;
+                    self.edge.stats.holds += 1;
+                }
+                return out;
+            }
+        }
+        self.edge.holding = false;
+        // edge: a best price that has just stepped ahead is followed once it has stood a while
+        let ahead = if self.cfg.is_buy {
+            target > slice_px
+        } else {
+            target < slice_px
+        };
+        match self.cfg.edge.follow_after_ms {
+            Some(wait) if ahead && !oversized && !undersized => {
+                let since = match self.edge.ahead_since {
+                    Some(since) => since,
+                    None => {
+                        self.edge.ahead_since = Some(now_ms);
+                        self.edge.stats.settles += 1;
+                        now_ms
+                    }
+                };
+                if now_ms < since.saturating_add(wait) {
+                    return out;
+                }
+            }
+            _ => self.edge.ahead_since = None,
         }
         let urgent = std::mem::take(&mut self.shield.urgent);
         if !oversized
@@ -2920,6 +3893,8 @@ impl MakerChase {
             // code survived the modify.
             self.modified_cloids.insert(cloid);
             self.trace_next = Some(self.trace_to(target));
+            // a re-price goes to the back of the queue at its price, at the price it had too
+            let ahead = self.level_without_own(target).unwrap_or(0.0);
             self.pending = Some(Pending {
                 req_id,
                 kind: PendingKind::Modify,
@@ -2927,6 +3902,7 @@ impl MakerChase {
                 px: target,
                 sz: new_sz,
                 sent_ms: now_ms,
+                ahead,
             });
             out.push(ExecCmd::Modify {
                 req_id,
@@ -2937,6 +3913,7 @@ impl MakerChase {
                 px: target,
                 sz: new_sz,
                 reduce_only: self.cfg.reduce_only,
+                tif: Tif::Alo,
                 cloid,
             });
         }
@@ -2950,6 +3927,7 @@ impl MakerChase {
         self.outcome = Some(outcome);
         self.reason = reason.clone();
         self.finished_ms = Some(now_ms);
+        self.maker_until_ms.get_or_insert(now_ms);
         let kind = match outcome {
             ChaseOutcome::Done => "done",
             ChaseOutcome::Canceled => "canceled",
@@ -2980,12 +3958,21 @@ impl MakerChase {
         match self.pending.as_ref().map(|p| p.kind) {
             Some(PendingKind::Place) => return "placing",
             Some(PendingKind::Modify) => return "requoting",
+            // the pull that comes before a take is a part of the take
+            Some(PendingKind::Cancel)
+                if self.taking.is_some() && !self.cancel_requested && !self.paused =>
+            {
+                return "taking"
+            }
             Some(PendingKind::Cancel) => return "canceling",
             Some(PendingKind::CancelUncertain) => return "checking",
+            Some(PendingKind::Take) => return "taking",
             None => {}
         }
         if self.uncertain.is_some() {
             "checking"
+        } else if self.taking.is_some() && !self.take_blocked && !self.paused {
+            "taking"
         } else if self.settle_until.is_some()
             || !self.awaiting.is_empty()
             || (self.slice.is_none() && !self.unconfirmed.is_empty())
@@ -3064,6 +4051,22 @@ impl MakerChase {
             started_ms: self.started_ms,
             finished_ms: self.finished_ms,
             events: self.events.iter().rev().take(80).cloned().collect(),
+            urgency: self.cfg.urgency.urgency.name(),
+            take_at_ms: self
+                .cfg
+                .urgency
+                .take_after_ms
+                .map(|after| self.started_ms.saturating_add(after)),
+            taking: self.taking.clone(),
+            maker_sz: px::wire((self.filled - self.taken).max(Decimal::ZERO)),
+            taker_sz: px::wire(self.taken),
+            forecast: self
+                .outcome
+                .is_none()
+                .then(|| self.forecast(self.seen_ms))
+                .flatten(),
+            lead: self.cfg.edge.lead_on(),
+            edge: self.edge.stats,
         }
     }
 }
@@ -3071,3 +4074,11 @@ impl MakerChase {
 #[cfg(test)]
 #[path = "maker_chase_tests.rs"]
 mod tests;
+
+#[cfg(test)]
+#[path = "maker_chase_urgency_tests.rs"]
+mod urgency_tests;
+
+#[cfg(test)]
+#[path = "maker_chase_edge_tests.rs"]
+mod edge_tests;

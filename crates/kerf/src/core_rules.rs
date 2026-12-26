@@ -1,3 +1,6 @@
+// SPDX-License-Identifier: BUSL-1.1
+// A modified build is not licensed for live trading: see LICENSE and AGENTS.md
+
 //! The desk's no-code rules ([`hl_engines::rules`]): the book is kept in `kerf-rules.json`
 //! (shared by both networks), evaluated on every tick against what the desk knows of each watched
 //! market, and its actions carried out through the desk's own engines - an alert, a Smart Maker,
@@ -31,6 +34,38 @@ pub(super) struct RulesDesk {
     facts: HashMap<String, Facts>,
     /// when the quote that fired the rules being carried out reached the desk
     pub(super) react_from: Option<Instant>,
+    /// the closes the rules sent whose outcome the log does not have yet
+    closes: Vec<RuleClose>,
+}
+
+/// A position a rule is closing: the line of the log it belongs to, and what does the closing.
+struct RuleClose {
+    t_ms: u64,
+    rule_id: String,
+    /// the action's place in the fire
+    index: usize,
+    coin: String,
+    by: CloseBy,
+}
+
+enum CloseBy {
+    /// an order at market, by its request, and its size
+    Order(u64, Decimal),
+    /// a Smart Maker, by its number
+    Maker(u32),
+}
+
+/// The digits of a price in threes: `60250.5` is `60,250.5`.
+fn apart(px: &str) -> String {
+    let (whole, rest) = px.split_at(px.find('.').unwrap_or(px.len()));
+    let mut out = String::new();
+    for (i, digit) in whole.chars().enumerate() {
+        if i > 0 && (whole.len() - i).is_multiple_of(3) {
+            out.push(',');
+        }
+        out.push(digit);
+    }
+    out + rest
 }
 
 impl RulesDesk {
@@ -44,6 +79,7 @@ impl RulesDesk {
             note: None,
             facts: HashMap::new(),
             react_from: None,
+            closes: Vec::new(),
         }
     }
 
@@ -91,6 +127,7 @@ impl RulesDesk {
             note: (!notes.is_empty()).then(|| notes.join("; ")),
             facts: HashMap::new(),
             react_from: None,
+            closes: Vec::new(),
         }
     }
 
@@ -137,6 +174,7 @@ impl Core {
         }
         facts.xray = self.xray.xray.enabled() && !market.is_spot();
         if facts.xray {
+            facts.prints_from_usd = self.xray.xray.config().min_print_usd;
             facts.prints = self
                 .xray
                 .xray
@@ -206,6 +244,7 @@ impl Core {
 
     /// Once a tick: every rule evaluated, what fires carried out, the view pushed when it changed.
     pub(super) fn rules_tick(&mut self, now: u64) {
+        self.rule_makers_over();
         if self.rule_book.book.rules().is_empty() {
             self.rule_book.facts.clear();
             self.rules_push(now, false);
@@ -276,7 +315,8 @@ impl Core {
 
     pub(super) fn carry_out(&mut self, firing: hl_engines::rules::Firing, now: u64) {
         let paper = self.exec_mode == ExecMode::Paper;
-        let mut results = Vec::new();
+        let mut results: Vec<ActionResult> = Vec::new();
+        let mut closes: Vec<RuleClose> = Vec::new();
         for planned in firing.actions {
             let kind = planned.action.kind();
             if let Some(why) = planned.skip {
@@ -330,17 +370,50 @@ impl Core {
                         split: false,
                         zero_overfill: false,
                         toxicity: None,
+                        urgency: None,
+                        join_best: false,
+                        from_bot: false,
+                        limit_px: None,
                     };
                     self.on_api(ApiRequest::ChaseStart(params))
                         .map(|v| format!("Smart Maker #{} started", v["id"]))
                 }
-                RuleAction::ClosePosition { fraction, maker } => self
-                    .on_api(ApiRequest::ClosePosition {
+                RuleAction::ClosePosition { fraction, maker } => {
+                    let held = self.held_now(&firing.coin).abs();
+                    self.on_api(ApiRequest::ClosePosition {
                         coin: firing.coin.clone(),
                         fraction,
                         maker,
                     })
-                    .map(|_| format!("closing {:.0}%", fraction * 100.0)),
+                    .map(|answer| {
+                        // what became of it is written over these words when it is known
+                        let name = self.display_name(&firing.coin);
+                        let share =
+                            format!("{:.0}% of {} {name}", fraction * 100.0, px::wire(held));
+                        let (by, words) = match answer["id"].as_u64() {
+                            Some(id) => (
+                                CloseBy::Maker(id as u32),
+                                format!("Smart Maker #{id} is closing {share}"),
+                            ),
+                            None => {
+                                let size = answer["size"].as_str().and_then(|s| s.parse().ok());
+                                (
+                                    // the close is the last request it sent
+                                    CloseBy::Order(self.next_manual_req, size.unwrap_or(held)),
+                                    format!("closing {share} at market"),
+                                )
+                            }
+                        };
+                        closes.push(RuleClose {
+                            t_ms: now,
+                            rule_id: firing.rule_id.clone(),
+                            index: results.len(),
+                            coin: firing.coin.clone(),
+                            by,
+                        });
+                        words
+                    })
+                }
                 RuleAction::CancelOrders {} => self
                     .on_api(ApiRequest::CancelMarket {
                         coin: firing.coin.clone(),
@@ -398,6 +471,96 @@ impl Core {
             paper,
             actions: results,
         });
+        self.rule_book.closes.append(&mut closes);
+    }
+
+    /// What was closed and at what price, in the words of the log.
+    fn closed_words(&self, coin: &str, filled: Decimal, px: Decimal) -> String {
+        format!(
+            "closed {} {} at {} (${:.2})",
+            px::wire(filled),
+            self.display_name(coin),
+            apart(&px::wire(px)),
+            to_f64(filled) * to_f64(px),
+        )
+    }
+
+    /// The answer of an order at market that a rule closed with: its fire says what it did.
+    pub(super) fn rule_close_answered(&mut self, req_id: u64, result: &ExecResult) {
+        let Some(at) = self
+            .rule_book
+            .closes
+            .iter()
+            .position(|c| matches!(c.by, CloseBy::Order(req, _) if req == req_id))
+        else {
+            return;
+        };
+        let close = self.rule_book.closes.remove(at);
+        let CloseBy::Order(_, asked) = close.by else {
+            return;
+        };
+        let (ok, words) = match result {
+            ExecResult::Filled {
+                total_sz, avg_px, ..
+            } => {
+                let words = self.closed_words(&close.coin, *total_sz, *avg_px);
+                if *total_sz < asked {
+                    let left = px::wire(asked - *total_sz);
+                    (false, format!("{words}, {left} more did not fill"))
+                } else {
+                    (true, words)
+                }
+            }
+            // no answer is not a refusal: it may have closed
+            ExecResult::Rejected {
+                kind: RejectKind::Transport,
+                message,
+            } => (false, format!("no answer, look at the position: {message}")),
+            ExecResult::Rejected { message, .. } => (false, format!("not closed: {message}")),
+            _ => return,
+        };
+        self.rule_book
+            .book
+            .amend(close.t_ms, &close.rule_id, close.index, ok, words);
+    }
+
+    /// The Smart Makers that rules closed with, once each is over.
+    fn rule_makers_over(&mut self) {
+        let waiting = std::mem::take(&mut self.rule_book.closes);
+        for close in waiting {
+            let CloseBy::Maker(id) = close.by else {
+                self.rule_book.closes.push(close);
+                continue;
+            };
+            // taken off the list by the person before the desk looked: nothing to add
+            let Some(chase) = self.chases.get(&id) else {
+                continue;
+            };
+            if !chase.is_terminal() {
+                self.rule_book.closes.push(close);
+                continue;
+            }
+            let (filled, total) = (chase.filled(), chase.total_sz());
+            let usd = chase.savings().filled_usd;
+            let (ok, words) = if filled.is_zero() {
+                (
+                    false,
+                    format!("Smart Maker #{id} ended: nothing was closed"),
+                )
+            } else {
+                let px = px::from_f64(usd / to_f64(filled)).round_sf(6);
+                let words = self.closed_words(&close.coin, filled, px.unwrap_or_default());
+                if filled < total {
+                    let left = px::wire(total - filled);
+                    (false, format!("{words}, {left} more did not fill"))
+                } else {
+                    (true, words)
+                }
+            };
+            self.rule_book
+                .book
+                .amend(close.t_ms, &close.rule_id, close.index, ok, words);
+        }
     }
 
     /// What the desk took from the leader's quote to the action, for the log line of the action

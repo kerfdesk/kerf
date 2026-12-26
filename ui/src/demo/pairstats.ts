@@ -1,3 +1,6 @@
+// SPDX-License-Identifier: BUSL-1.1
+// A modified build is not licensed for live trading: see LICENSE and AGENTS.md
+
 // Statistics of two markets traded as a pair, on the sandbox's own candle closes: the least-squares
 // beta of their log returns, the correlation, the spread ln(a) - h ln(b), its z-score and the
 // half-life of a fitted AR(1). The desk core computes the same numbers from Hyperliquid's candles.

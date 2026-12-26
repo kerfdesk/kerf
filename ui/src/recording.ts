@@ -1,8 +1,12 @@
+// SPDX-License-Identifier: BUSL-1.1
+// A modified build is not licensed for live trading: see LICENSE and AGENTS.md
+
 // The recorder chip of the top bar and the reference-feeds badge and quotes: what they say, from
 // what the core sends. No DOM and no React in here, so it is tested on its own
 // (tests/desk-chips.test.mjs).
 
 // with its extension, so node --test loads this module as it is
+import { deskDate, deskMinute } from "./deskTime.ts";
 import { fmtMs, fmtPx, fmtSignedBps, fmtSpan } from "./format.ts";
 import type { RecordingStatus, ReferenceQuote, ReferenceView } from "./types";
 
@@ -49,9 +53,7 @@ export function keptWords(ms: number): string {
 }
 
 function localStamp(ms: number): string {
-  const d = new Date(ms);
-  const p = (n: number) => String(n).padStart(2, "0");
-  return `${d.getFullYear()}-${p(d.getMonth() + 1)}-${p(d.getDate())} ${p(d.getHours())}:${p(d.getMinutes())}`;
+  return `${deskDate(ms)} ${deskMinute(ms)}`;
 }
 
 /**
@@ -66,8 +68,8 @@ function localStamp(ms: number): string {
 export function fullRingChip(rec: RecordingStatus, chip: RecordingChip, now: number): RecordingChip {
   const kept = rec.first_ms != null ? keptWords(now - rec.first_ms) : null;
   return {
-    label: kept ? `REC ${kept}` : "REC full",
-    short: "REC",
+    label: kept ? `Rec ${kept}` : "Rec full",
+    short: "Rec",
     tone: "ok",
     title: `The recording is full, as designed: the oldest segment goes as new ones are written.${kept && rec.first_ms != null ? ` It keeps the last ${kept} of the followed markets, since ${localStamp(rec.first_ms)}.` : ""}\n${chip.title}`,
   };
@@ -84,12 +86,12 @@ export function recordingChip(rec: RecordingStatus | null | undefined): Recordin
   } else {
     lines.push("The market data recording is off");
   }
-  if (rec.dropped > 0) lines.push("Dropped records did not reach the writer (its queue was full): the recording has gaps.");
+  if (rec.dropped > 0) lines.push("Dropped records are not in the recording (its queue or the disk was full): it has gaps.");
   lines.push(`Folder: ${rec.dir || "—"}`);
   if (rec.error) lines.push(`Error: ${rec.error}`);
   return {
-    label: rec.on ? `REC ${chipUsed(rec.bytes, rec.ring_bytes)}/${chipRing(rec.ring_bytes)}` : "REC off",
-    short: rec.on ? (rec.error || rec.dropped > 0 ? "REC !" : "REC") : "REC off",
+    label: rec.on ? `Rec ${chipUsed(rec.bytes, rec.ring_bytes)}/${chipRing(rec.ring_bytes)}` : "Rec off",
+    short: rec.on ? (rec.error || rec.dropped > 0 ? "Rec !" : "Rec") : "Rec off",
     tone: rec.error ? "error" : rec.dropped > 0 ? "warn" : "ok",
     title: lines.join("\n"),
   };
@@ -163,11 +165,11 @@ export function shrinkSentence(shrink: { drops_bytes: number; drops_segments: nu
 
 // reference feeds
 
-export const REF_BADGE = "REF-FEEDS: ON (READ-ONLY)";
+export const REF_BADGE = "Ref prices on (read-only)";
 
 /** The badge in two parts: what a narrow header keeps, and the rest of the words. */
-export const REF_BADGE_SHORT = "REF-FEEDS: ON";
-export const REF_BADGE_REST = " (READ-ONLY)";
+export const REF_BADGE_SHORT = "Ref prices on";
+export const REF_BADGE_REST = " (read-only)";
 
 export const REF_BADGE_TITLE = "Reference feeds: Binance and Coinbase public market data, no key, no order. The Hyperliquid allow-list is unchanged; the extra hosts are listed in Setup.";
 

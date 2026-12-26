@@ -1,8 +1,12 @@
+// SPDX-License-Identifier: BUSL-1.1
+// A modified build is not licensed for live trading: see LICENSE and AGENTS.md
+
 // Setup, Account & Mode, Advanced: what daily trading does not need, below the three steps, each in a folded section with
 // one line of what it is - every saved wallet and sub-account, rotating the agent key, the fee tier, where the key is
 // kept, the leverage of the selected market, the mainnet lock as a plain switch with its kerf.toml name, the start flags as
 // lines to copy, where the API and MCP tokens are, and the config file with its folder and the diagnostics.
 
+import { openLeverageOn, setupCloseRequest } from "../../leverageRequest";
 import { useState } from "react";
 import { blockInSandbox } from "../../demoLock";
 import { copyDiagnostics } from "../../deskActions";
@@ -14,7 +18,6 @@ import { toast } from "../../toast";
 import { openConnectWizard } from "../../wizardStore";
 import type { OpenFolderAnswer } from "../../types";
 import { AccountsPanel } from "../AccountsPanel";
-import { LeverageButton } from "../MarketPanel";
 import { ReportBugButton } from "../ReportBugButton";
 import { SubAccountsBlock } from "../SubAccountsBlock";
 import { ActionButton, ConfirmDialog, EmptyState, ErrorLine } from "../ui";
@@ -24,7 +27,7 @@ import { Block, CopyLine, Fold, GROUPS_GAP, Group, Note, StateWord, Switch, type
 /** The flags `kerf run` takes, as docs/commands.md documents them. */
 export const START_FLAGS: readonly { command: string; what: string }[] = [
   { command: "kerf run --network mainnet", what: "The network to start on (mainnet or testnet). Without it, the one you last chose in the desk." },
-  { command: "kerf run --paper", what: "Start in PAPER, whatever the desk was in when it closed." },
+  { command: "kerf run --paper", what: "Start in Paper, whatever the desk was in when it closed." },
   { command: "kerf run --allow-reference-feeds", what: "Also read the public market data of Binance, Bybit, OKX and Coinbase, read-only. The same as the switch in Feeds & MCP, and it wins over it." },
   { command: "kerf run --allow-top-traders", what: "Also read Hyperliquid's public leaderboard file (stats-data.hyperliquid.xyz, about 39 MB an hour) for Top traders in X-Ray, read-only. The same as the switch in Feeds & MCP, and it wins over it." },
   { command: "kerf run --browser", what: "Show the desk in the system browser instead of its own window." },
@@ -127,26 +130,28 @@ function KeyStorage() {
   );
 }
 
+/** Leverage is per market (owner 20.12): Setup only says where it is set and opens that control on Trading. */
 function Leverage() {
   const selected = useStore((s) => s.state?.selected);
   const market = useStore((s) => (selected ? s.marketByCoin.get(selected.coin) : undefined));
-  const live = useStore((s) => s.hello?.exec_mode === "live");
-  const sandbox = useStore((s) => s.hello?.sandbox === true);
   const spot = market?.kind === "spot";
-  const name = selected ? market?.name || selected.coin : null;
   return (
-    <Fold id="leverage" title="Leverage and margin mode" hint={name ? `For ${name}, the selected market: the same control as the order book's header.` : "For the selected market: the same control as the order book's header."}>
-      {!selected ? (
-        <EmptyState name="no-market" title="No market is selected" hint="Select a market to see its leverage." />
-      ) : spot ? (
-        <EmptyState name="spot-market" title={`${name} is a spot market`} hint="There is no leverage to set." />
-      ) : (
-        <div className="flex items-center gap-3">
-          <LeverageButton coin={selected.coin} view={selected.leverage} live={live} />
-          <span className="min-w-0 flex-1 text-read text-fg-dim">Leverage and cross or isolated margin. {live && !sandbox ? "Updates leverage on Hyperliquid for this market." : "Simulated in this paper session."}</span>
-        </div>
+    <p className="flex min-h-[48px] flex-wrap items-center gap-x-2 gap-y-2 px-3.5 py-2 text-read text-fg-dim" data-setup-control="leverage" data-setup-leverage-line>
+      <span>Leverage is per market: the Margin line of the Order panel opens it.</span>
+      {selected && !spot && (
+        <button
+          type="button"
+          className="link-btn"
+          data-setup-leverage-open
+          onClick={() => {
+            setupCloseRequest.set(setupCloseRequest.get() + 1);
+            openLeverageOn(selected.coin);
+          }}
+        >
+          Open for {market?.name || selected.coin}
+        </button>
       )}
-    </Fold>
+    </p>
   );
 }
 
@@ -155,14 +160,13 @@ function MainnetLock() {
   const [error, setError] = useState("");
   if (!hello) return null;
   const open = hello.allow_mainnet_live === true;
-  const blocked = open ? null : hello.network !== "mainnet" ? "The mainnet lock is only unlocked on mainnet: switch the network to MAINNET first." : !hello.account ? "Bind an account before unlocking LIVE (step 1)." : null;
+  const blocked = open ? null : hello.network !== "mainnet" ? "The mainnet lock is only unlocked on mainnet: switch the network to MAINNET first." : !hello.account ? "Bind an account before unlocking Live (step 1)." : null;
   return (
     <Block
       id="mainnet-lock"
-      title="Mainnet LIVE lock"
+      title="Mainnet Live lock"
       data={{ "mainnet-lock": open ? "open" : "locked" }}
-      stripe={open ? "amber" : undefined}
-      hint="Closed, a mainnet desk stays in PAPER. Open or close it here, with no restart."
+      hint="Closed, a mainnet desk stays in Paper. Open or close it here, with no restart."
       aside={
         <>
           <StateWord on={open} warn={open}>
@@ -170,7 +174,7 @@ function MainnetLock() {
           </StateWord>
           <Switch
             checked={open}
-            label="Mainnet LIVE lock open (allow_mainnet_live)"
+            label="Mainnet Live lock open (allow_mainnet_live)"
             disabled={blocked !== null}
             title={blocked ?? (open ? "Close the mainnet lock" : "Open the mainnet lock: asks first")}
             onChange={(next) => {
@@ -181,7 +185,7 @@ function MainnetLock() {
               }
               else
                 lockMainnet().then(
-                  (answer) => toast(answer.exec_mode === "paper" ? "The mainnet lock is closed: the desk is in PAPER" : "The mainnet lock is closed", "ok"),
+                  (answer) => toast(answer.exec_mode === "paper" ? "The mainnet lock is closed: the desk is in Paper" : "The mainnet lock is closed", "ok"),
                   (failed) => setError(explainError(failed)),
                 );
             }}
@@ -190,7 +194,7 @@ function MainnetLock() {
       }
       details={
         <>
-          <Note>{open ? "This desk may go LIVE on mainnet with the usual confirmation. Closing the lock brings a LIVE mainnet desk back to PAPER." : "Opening it asks for the same confirmation as step 3 and leaves the desk in PAPER. Step 3 opens it and goes LIVE in one go."}</Note>
+          <Note>{open ? "This desk may go live on mainnet with the usual confirmation. Closing the lock brings a Live mainnet desk back to Paper." : "Opening it asks for the same confirmation as step 3 and leaves the desk in Paper. Step 3 opens it and goes live in one go."}</Note>
           <Note>
             The setting is <code className="num text-fg">allow_mainnet_live = {open ? "true" : "false"}</code> in kerf.toml.
           </Note>
@@ -267,9 +271,6 @@ function ConfigFolder() {
 export function AccountAdvanced(props: TabProps) {
   return (
     <div className={GROUPS_GAP} data-account-advanced>
-      <div className="flex items-center gap-3 border-t border-line pt-6 text-caption font-semibold uppercase tracking-[0.2em] text-fg-dim" data-advanced-divider>
-        Advanced settings
-      </div>
       <Group id="accounts-keys" title="Accounts & Keys" hint="Wallets, the agent key and where it lives.">
         <SavedAccounts />
         <RotateAgent {...props} />

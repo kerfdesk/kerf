@@ -1,3 +1,6 @@
+// SPDX-License-Identifier: BUSL-1.1
+// A modified build is not licensed for live trading: see LICENSE and AGENTS.md
+
 // The look of Setup's first screen, in a few small parts: a status pill (one word, one tone), the single plain block that
 // says what went wrong and the one thing to do about it, a link that leaves the desk, and two small drawings. Quiet by
 // design: soft contrast, sentence case, no box inside a box. Lime is not here: the one primary button of a screen has it
@@ -9,6 +12,7 @@ import { cx } from "../../format";
 import { STEP_ORDER, type StepState } from "../../onboarding";
 import type { Problem, StepStatus } from "../../setupSteps";
 import { RUNNING } from "../OnboardingFlow";
+import { Icon } from "../Rows";
 
 const PILL_TONE: Record<StepStatus, string> = {
   ready: "bg-bid/[0.14] text-bid",
@@ -80,12 +84,12 @@ export function RunWords(props: { steps: StepState[]; upTo?: StepState["id"] }) 
   );
 }
 
-/** A link out of the desk, drawn as a quiet underlined text: it has no href, so nothing in the page points the webview at the outside host (src/external.ts). */
+/** A link out of the desk, a small button with the sign of leaving: it has no href, so nothing in the page points the webview at the outside host (src/external.ts). */
 export function ExternalLink(props: { url: string; children: ReactNode; title?: string; className?: string }) {
   return (
-    <button type="button" className={cx("inline text-left text-fg underline decoration-ink-600 underline-offset-2 hover:decoration-fg-dim", props.className)} title={`${props.title ?? "Opens in your browser"}\n${props.url}`} data-external-link={props.url} onClick={() => openExternal(props.url)}>
+    <button type="button" className={cx("link-btn", props.className)} title={`${props.title ?? "Opens in your browser"}\n${props.url}`} data-external-link={props.url} onClick={() => openExternal(props.url)}>
       {props.children}
-      <span aria-hidden> ↗</span>
+      <Icon name="out" size={11} />
     </button>
   );
 }

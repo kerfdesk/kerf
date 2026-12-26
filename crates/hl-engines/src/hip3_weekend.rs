@@ -1,3 +1,6 @@
+// SPDX-License-Identifier: BUSL-1.1
+// A modified build is not licensed for live trading: see LICENSE and AGENTS.md
+
 //! WEEKEND STRICT by the calendar.
 //!
 //! HIP-3 underlyings close for the weekend while their perps keep trading, so the thresholds that

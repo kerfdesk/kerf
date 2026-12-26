@@ -249,12 +249,12 @@ test("a fee approved at a lower rate than the desk charges is signed again", asy
 });
 
 test("Hyperliquid does not show the approvals in time: the flow fails at the last step, a retry only checks again", async () => {
-  const t = setup({ lagMs: 25_000 });
+  const t = setup({ lagMs: 35_000 });
   const memory = newMemory();
   const first = await runOnboarding(t.deps(), memory);
   assert.equal(first.ok, false);
   assert.equal(first.step, "confirm");
-  assert.match(first.message, /has not shown the approvals within 20 s \(agent: not approved; builder fee: not checked yet\)/);
+  assert.match(first.message, /has not shown the approvals within 30 s \(agent: not approved; builder fee: not checked yet\)/);
   assert.match(first.message, /signed and sent: press Retry/);
   assert.equal(t.signatures().length, 2);
   assert.deepEqual(t.states(), { connect: "done", account: "done", agent: "done", approveAgent: "done", approveFee: "done", confirm: "failed" });

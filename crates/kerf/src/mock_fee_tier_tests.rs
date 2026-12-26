@@ -1,10 +1,15 @@
+// SPDX-License-Identifier: BUSL-1.1
+// A modified build is not licensed for live trading: see LICENSE and AGENTS.md
+
 //! Volume-Tiered VIP against the mock exchange over real sockets: the desk reads the account's
 //! `referral` and `userFees`, the tier shows on `GET /api/fee-tier`, the orders that go out carry
 //! the rate of the tier or no `builder` field at all, `setReferrer` goes through the approved
 //! agent only on the person's request, and a restart starts from the numbers kept on disk. Nothing
 //! here reaches a real exchange: the mock answers, and records what was sent.
 
-use super::mock_chaos_tests::{desk_on, desk_on_prepared, ready, stop};
+use super::mock_chaos_tests::{
+    bots, chase, desk_on, desk_on_prepared, maker, ready, start_maker, stop,
+};
 use super::mock_exchange_tests::{wait_for, LiveDesk};
 use super::*;
 use crate::mock_exchange::{MockExchange, PERP_COIN};
@@ -25,9 +30,46 @@ async fn read_view(desk: &LiveDesk) -> Value {
     .await
 }
 
-/// A taker order of $20 on the market through the desk's copier path (an order action built like
-/// any other: the certified path). Returns the `order` action the mock received.
+/// A post-only order of an algorithm: a bot's Smart Maker of 0.5 on the market, cancelled once its
+/// first order is at the exchange. Returns that `order` action as the mock received it: the one
+/// kind of order the builder code rides on, at the account's tier.
 async fn send_order(desk: &LiveDesk, mock: &MockExchange) -> Value {
+    let before = mock
+        .requests()
+        .iter()
+        .filter(|r| r.kind() == "order")
+        .count();
+    let id = start_maker(desk, bots(maker(PERP_COIN, true, 0.5))).await;
+    let order = wait_for("the Smart Maker's order at the exchange", || {
+        let orders: Vec<_> = mock
+            .requests()
+            .into_iter()
+            .filter(|r| r.kind() == "order")
+            .collect();
+        async move { (orders.len() > before).then(|| orders[before].action.clone()) }
+    })
+    .await;
+    assert_eq!(order["orders"][0]["t"]["limit"]["tif"], "Alo", "{order}");
+    desk.handle
+        .request(ApiRequest::ChaseCancel { id: id as u32 })
+        .await
+        .expect("the Smart Maker is cancelled");
+    wait_for("the Smart Maker's order off the book", || async {
+        (mock.open_orders() == 0).then_some(())
+    })
+    .await;
+    // the desk hears of it a moment after the exchange: until then a non-trading action waits
+    desk.state_where("the Smart Maker has ended", |s| {
+        chase(s, id)["outcome"] == "canceled"
+    })
+    .await;
+    order
+}
+
+/// A taker order of $20 on the market through the desk's copier path (an order action built like
+/// any other: the certified path). Returns the `order` action the mock received: since 1.3 an
+/// order that takes carries no `builder` field at any tier.
+async fn send_taker(desk: &LiveDesk, mock: &MockExchange) -> Value {
     let before = mock
         .requests()
         .iter()
@@ -98,9 +140,16 @@ async fn a_new_account_pays_the_standard_fee() {
         (view["cap_reached"].clone(), view["stale"].clone()),
         (json!(false), json!(false))
     );
-    // the order carries the published rate, and the estimates say the same
+    // a bot's Smart Maker carries the published rate; an order that takes and a person's own
+    // order, as the ticket estimates it, carry none
     let order = send_order(&desk, &mock).await;
     assert_eq!(builder_of(&order), Some(5), "{order}");
+    let taker = send_taker(&desk, &mock).await;
+    assert_eq!(
+        builder_of(&taker),
+        Some(0),
+        "the code at a fee of 0: {taker}"
+    );
     let impact = desk
         .handle
         .request(ApiRequest::Impact {
@@ -110,7 +159,10 @@ async fn a_new_account_pays_the_standard_fee() {
         })
         .await
         .unwrap();
-    assert_eq!(impact["builder_fee_bps"], 0.5);
+    assert_eq!(
+        impact["builder_fee_bps"], 0.0,
+        "the ticket prices a person's order"
+    );
     stop(desk).await;
 }
 
@@ -193,6 +245,12 @@ async fn a_desk_account_past_the_referral_cap_pays_a_tenth_of_a_bp() {
     );
     let order = send_order(&desk, &mock).await;
     assert_eq!(builder_of(&order), Some(1), "{order}");
+    let taker = send_taker(&desk, &mock).await;
+    assert_eq!(
+        builder_of(&taker),
+        Some(0),
+        "the code at a fee of 0: {taker}"
+    );
     stop(desk).await;
 }
 

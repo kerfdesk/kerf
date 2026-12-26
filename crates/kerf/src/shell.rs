@@ -1,3 +1,6 @@
+// SPDX-License-Identifier: BUSL-1.1
+// A modified build is not licensed for live trading: see LICENSE and AGENTS.md
+
 //! The desk in a window of its own: the system webview (WebView2 on Windows, WKWebView on macOS)
 //! showing the desk's local page, a tray icon with its menu, and system notifications for the
 //! desk's critical alerts.
@@ -16,11 +19,14 @@ use crate::window::{
     DeskControl, NotifyMode, PageMessage, ShellCommand, ShellLink, Shown, Toast, WindowSection,
     ICON_ICO,
 };
+use crate::window_places as places;
 use anyhow::{anyhow, Result};
 use std::collections::HashMap;
 use std::path::PathBuf;
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex, PoisonError};
-use tao::dpi::LogicalSize;
+use std::time::{Duration, Instant};
+use tao::dpi::{LogicalSize, PhysicalPosition};
 use tao::event::{Event, StartCause, WindowEvent};
 use tao::event_loop::{ControlFlow, EventLoopBuilder, EventLoopProxy, EventLoopWindowTarget};
 use tao::platform::run_return::EventLoopExtRunReturn;
@@ -45,9 +51,21 @@ const BROWSER_ARGS: &str = "--disable-features=msWebOOUI,msPdfOOUI,msSmartScreen
 /// The size of a pop-out the page did not size.
 const POP_OUT_SIZE: (f64, f64) = (960.0, 640.0);
 
-/// The page's canvas (`bg-canvas` of the UI, #05070A): the window and the webview are this colour
+/// The size of the desk's own window before it has a remembered one.
+const MAIN_SIZE: (f64, f64) = (1536.0, 900.0);
+
+/// The key the desk's own window is remembered under (see [`places`]).
+const MAIN_KEY: &str = "main";
+
+/// How often, at most, the places are written while a window is being dragged or sized.
+const PLACES_EVERY: Duration = Duration::from_millis(800);
+
+/// How long the window may take to go once the desk has stopped.
+const WINDOW_GOES_WITHIN: Duration = Duration::from_secs(10);
+
+/// The page's canvas (`bg-canvas` of the UI, #090A0C): the window and the webview are this colour
 /// before the page has painted, so a start never flashes white.
-const CANVAS_RGBA: (u8, u8, u8, u8) = (0x05, 0x07, 0x0A, 0xFF);
+const CANVAS_RGBA: (u8, u8, u8, u8) = (0x09, 0x0A, 0x0C, 0xFF);
 
 /// The desk's window wears a dark title bar whatever the system's theme: a white (light apps) or
 /// accent-coloured strip over a dark terminal reads as a broken window.
@@ -72,9 +90,9 @@ mod title_bar {
     pub const TEXT_COLOR: u32 = 36;
 
     /// The caption is the page's canvas, its text the page's main text, the border the cards' line.
-    pub const CAPTION_RGB: u32 = 0x05070A;
-    pub const TEXT_RGB: u32 = 0xF1F5F9;
-    pub const BORDER_RGB: u32 = 0x1E2836;
+    pub const CAPTION_RGB: u32 = 0x090A0C;
+    pub const TEXT_RGB: u32 = 0xF3F5F6;
+    pub const BORDER_RGB: u32 = 0x2C3036;
 
     /// `0xRRGGBB` as a Win32 `COLORREF` (`0x00BBGGRR`).
     pub const fn colorref(rgb: u32) -> u32 {
@@ -131,8 +149,8 @@ mod title_bar {
 
         #[test]
         fn a_colour_is_passed_as_a_colorref() {
-            assert_eq!(colorref(0x05070A), 0x000A0705);
-            assert_eq!(colorref(0xF1F5F9), 0x00F9F5F1);
+            assert_eq!(colorref(0x090A0C), 0x000C0A09);
+            assert_eq!(colorref(0xF3F5F6), 0x00F6F5F3);
             assert_eq!(colorref(0xFF0000), 0x000000FF, "red is the low byte");
             assert_eq!(colorref(0x0000FF), 0x00FF0000, "blue is the third byte");
         }
@@ -150,7 +168,7 @@ mod title_bar {
                 let colours: Vec<_> = steps.iter().filter(|(a, _)| *a >= 34).copied().collect();
                 assert_eq!(
                     colours,
-                    vec![(34, 0x0036281E), (35, 0x000A0705), (36, 0x00F9F5F1)],
+                    vec![(34, 0x0036302C), (35, 0x000C0A09), (36, 0x00F6F5F3)],
                     "border, caption and text in the desk's colours"
                 );
             }
@@ -184,6 +202,8 @@ enum UserEvent {
         size: Option<(f64, f64)>,
     },
     External(String),
+    /// the page of this window asks for the window to be closed (a pop-out whose panel was put back)
+    Close(WindowId),
     Title(WindowId, String),
     Menu(MenuEvent),
     Tray(TrayIconEvent),
@@ -216,23 +236,52 @@ where
     }
     std::thread::scope(|scope| {
         let desk_link = link.clone();
+        let window_gone = Arc::new(AtomicBool::new(false));
+        let gone = window_gone.clone();
         let desk = scope.spawn(move || {
             let result = serve(desk_link.clone());
             desk_link(ShellCommand::Stopped);
+            end_if_the_window_stays(gone, i32::from(result.is_err()));
             result
         });
         let mut shell = Shell::new(settings, data_dir, proxy);
         event_loop.run_return(|event, target, flow| shell.on_event(event, target, flow));
         drop(shell);
+        window_gone.store(true, Ordering::SeqCst);
         desk.join()
             .unwrap_or_else(|_| Err(anyhow!("the desk stopped with a panic: see kerf.log")))
     })
+}
+
+/// The desk has stopped and everything is written: its window goes within a second. One that does
+/// not (a WebView2 that hangs, no desktop to draw on) would keep the process and its lock of the
+/// data folder, and the next start would find the desk taken: the process ends without it. With the
+/// window gone it goes on: a desk that did not start says why in a box, for as long as it is read.
+fn end_if_the_window_stays(gone: Arc<AtomicBool>, code: i32) {
+    std::thread::spawn(move || {
+        if !still_there_after(&gone, WINDOW_GOES_WITHIN) {
+            return;
+        }
+        tracing::warn!(
+            "the window is still there {} s after KERF stopped: the process ends without it",
+            WINDOW_GOES_WITHIN.as_secs()
+        );
+        std::process::exit(code);
+    });
+}
+
+fn still_there_after(gone: &AtomicBool, wait: Duration) -> bool {
+    std::thread::sleep(wait);
+    !gone.load(Ordering::SeqCst)
 }
 
 struct Page {
     window: Window,
     // dropped before its window
     _webview: WebView,
+    /// what the window is remembered under ([`places`]): its own name and its panel's; `None`: it
+    /// has no place of its own
+    key: Option<(String, String)>,
 }
 
 struct TrayMenu {
@@ -255,11 +304,15 @@ struct Shell {
     tray: Option<(TrayIcon, TrayMenu)>,
     told_about_tray: bool,
     notifier: Notifier,
+    /// where each window was left
+    places: places::Places,
+    places_written: Instant,
 }
 
 impl Shell {
     fn new(settings: WindowSection, data_dir: PathBuf, proxy: EventLoopProxy<UserEvent>) -> Self {
         let notifier = Notifier::new(&data_dir);
+        let places = places::Places::load(&data_dir);
         Shell {
             settings,
             proxy,
@@ -272,6 +325,8 @@ impl Shell {
             tray: None,
             told_about_tray: false,
             notifier,
+            places,
+            places_written: Instant::now(),
         }
     }
 
@@ -302,12 +357,21 @@ impl Shell {
                 ShellCommand::Show => self.show_main(),
                 ShellCommand::Notify(toast) => self.notifier.show(&toast),
                 ShellCommand::NotifyProbe => self.notifier.probe(),
-                ShellCommand::Stopped => *flow = ControlFlow::Exit,
+                ShellCommand::Stopped => {
+                    self.places.save();
+                    *flow = ControlFlow::Exit;
+                }
             },
             Event::UserEvent(UserEvent::PopOut { url, size }) => {
                 self.open_pop_out(target, &url, size)
             }
             Event::UserEvent(UserEvent::External(url)) => crate::app::open_in_browser(&url),
+            // a pop-out only: the desk's own window is closed by its cross, the tray or QUIT ENGINE
+            Event::UserEvent(UserEvent::Close(id)) => {
+                if self.pop_outs.contains_key(&id) {
+                    self.on_close(id);
+                }
+            }
             Event::UserEvent(UserEvent::Title(id, title)) => {
                 let title = if title.trim().is_empty() {
                     "KERF".to_string()
@@ -330,6 +394,11 @@ impl Shell {
                 event: WindowEvent::CloseRequested,
                 ..
             } => self.on_close(window_id),
+            Event::WindowEvent {
+                window_id,
+                event: WindowEvent::Moved(_) | WindowEvent::Resized(_),
+                ..
+            } => self.remember(window_id, false),
             _ => {}
         }
     }
@@ -342,18 +411,31 @@ impl Shell {
     }
 
     fn open_main(&mut self, target: &EventLoopWindowTarget<UserEvent>, url: &str) {
-        let window = WindowBuilder::new()
+        // where it was left: the monitor, the corner, the size; a first start is maximised on the
+        // main monitor, as it always was
+        let screens = screens_of(target);
+        let kept = self.places.get(MAIN_KEY);
+        let place = self.places.usable(MAIN_KEY, &screens);
+        let (w, h) = kept.map_or(MAIN_SIZE, |p| (p.w.max(1024.0), p.h.max(640.0)));
+        let mut builder = WindowBuilder::new()
             .with_title("KERF")
             .with_window_icon(window_icon())
             .with_min_inner_size(LogicalSize::new(1024.0, 640.0))
-            .with_inner_size(LogicalSize::new(1536.0, 900.0))
-            .with_maximized(true)
+            .with_inner_size(LogicalSize::new(w, h))
+            .with_maximized(kept.map_or(true, |p| p.maximized))
             .with_theme(Some(Theme::Dark))
-            .with_background_color(CANVAS_RGBA)
-            .build(target);
-        let page = window
-            .map_err(|e| e.to_string())
-            .and_then(|window| self.page_in(window, url));
+            .with_background_color(CANVAS_RGBA);
+        if let Some(place) = place {
+            builder = builder.with_position(PhysicalPosition::new(place.x, place.y));
+        }
+        let window = builder.build(target);
+        let page = window.map_err(|e| e.to_string()).and_then(|window| {
+            self.page_in(
+                window,
+                url,
+                Some((MAIN_KEY.to_string(), MAIN_KEY.to_string())),
+            )
+        });
         match page {
             Ok(page) => {
                 set_shown(Shown::Native, None, self.notifier.ready());
@@ -370,7 +452,12 @@ impl Shell {
         }
     }
 
-    fn page_in(&mut self, window: Window, url: &str) -> std::result::Result<Page, String> {
+    fn page_in(
+        &mut self,
+        window: Window,
+        url: &str,
+        key: Option<(String, String)>,
+    ) -> std::result::Result<Page, String> {
         darken_title_bar(&window);
         let id = window.id();
         let (navigate, open, titles) = (self.proxy.clone(), self.proxy.clone(), self.proxy.clone());
@@ -387,6 +474,9 @@ impl Shell {
                 match page_message(&from, &ipc_addr, request.body()) {
                     Ok(PageMessage::OpenExternal(link)) => {
                         let _ = ipc.send_event(UserEvent::External(link));
+                    }
+                    Ok(PageMessage::CloseWindow) => {
+                        let _ = ipc.send_event(UserEvent::Close(id));
                     }
                     Err(refused) => {
                         tracing::warn!("the desk's window ignored a message: {refused}")
@@ -433,6 +523,7 @@ impl Shell {
         Ok(Page {
             window,
             _webview: webview,
+            key,
         })
     }
 
@@ -442,25 +533,111 @@ impl Shell {
         url: &str,
         size: Option<(f64, f64)>,
     ) {
-        let (w, h) = size
-            .filter(|(w, h)| *w >= 200.0 && *h >= 150.0)
-            .unwrap_or(POP_OUT_SIZE);
-        let window = WindowBuilder::new()
+        let key = places::keys_of(url);
+        // the panel is in a window already: that window comes forward, a second one is not made
+        // (a browser does the same for a window of the same name)
+        if let Some(open) = key.as_ref().and_then(|(own, _)| {
+            self.pop_outs
+                .values()
+                .find(|page| page.key.as_ref().map(|(name, _)| name) == Some(own))
+        }) {
+            open.window.set_visible(true);
+            open.window.set_minimized(false);
+            open.window.set_focus();
+            return;
+        }
+        // where it was left (its own place, else its panel's on another market); else the size the
+        // page asked for, wherever the system puts it. A place none of the monitors holds any more
+        // gives its size alone: the system puts the window on the main monitor
+        let screens = screens_of(target);
+        let kept = key
+            .as_ref()
+            .and_then(|(own, panel)| self.places.get(own).or_else(|| self.places.get(panel)));
+        let taken: Vec<(i32, i32)> = self
+            .pop_outs
+            .values()
+            .filter_map(|page| page.window.outer_position().ok())
+            .map(|corner| (corner.x, corner.y))
+            .collect();
+        let place = key
+            .as_ref()
+            .and_then(|(own, panel)| {
+                self.places
+                    .usable(own, &screens)
+                    .or_else(|| self.places.usable(panel, &screens))
+            })
+            .map(|place| places::clear_of(place, &taken))
+            .filter(|place| place.on_a_screen(&screens));
+        let (w, h) = kept.map(|p| (p.w, p.h)).unwrap_or_else(|| {
+            size.filter(|(w, h)| *w >= 200.0 && *h >= 150.0)
+                .unwrap_or(POP_OUT_SIZE)
+        });
+        let mut builder = WindowBuilder::new()
             .with_title("KERF")
             .with_window_icon(window_icon())
             .with_min_inner_size(LogicalSize::new(320.0, 240.0))
             .with_inner_size(LogicalSize::new(w, h))
             .with_theme(Some(Theme::Dark))
-            .with_background_color(CANVAS_RGBA)
-            .build(target);
-        match window
+            .with_background_color(CANVAS_RGBA);
+        if let Some(place) = place {
+            builder = builder
+                .with_position(PhysicalPosition::new(place.x, place.y))
+                .with_maximized(place.maximized);
+        }
+        match builder
+            .build(target)
             .map_err(|e| e.to_string())
-            .and_then(|window| self.page_in(window, url))
+            .and_then(|window| self.page_in(window, url, key))
         {
             Ok(page) => {
                 self.pop_outs.insert(page.window.id(), page);
             }
             Err(error) => tracing::warn!("a pop-out window could not be opened: {error}"),
+        }
+    }
+
+    /// A window was moved or sized (or is closing: `now`): its place is remembered, and written
+    /// at once when it closes, else at most every [`PLACES_EVERY`]. A minimised window has no
+    /// place of its own; a maximised one keeps the corner and the size it had before, with the
+    /// flag.
+    fn remember(&mut self, id: WindowId, now: bool) {
+        let Some(page) = self.page(id) else { return };
+        let Some((key, panel)) = page.key.clone() else {
+            return;
+        };
+        let window = &page.window;
+        if !window.is_minimized() && window.is_visible() {
+            let maximized = window.is_maximized();
+            let here = window.outer_position().ok().map(|corner| {
+                let size = window.inner_size().to_logical::<f64>(window.scale_factor());
+                places::Place {
+                    x: corner.x,
+                    y: corner.y,
+                    w: size.width,
+                    h: size.height,
+                    maximized,
+                }
+            });
+            let monitor = window
+                .current_monitor()
+                .map(|monitor| (monitor.position().x, monitor.position().y));
+            let size = if key == MAIN_KEY {
+                MAIN_SIZE
+            } else {
+                POP_OUT_SIZE
+            };
+            let before = self.places.get(&key);
+            let place = places::to_remember(maximized, before, here, monitor, size);
+            if let Some(place) = place {
+                self.places.set(&key, place);
+                if panel != key {
+                    self.places.set(&panel, place);
+                }
+            }
+        }
+        if self.places.dirty() && (now || self.places_written.elapsed() >= PLACES_EVERY) {
+            self.places.save();
+            self.places_written = Instant::now();
         }
     }
 
@@ -480,6 +657,7 @@ impl Shell {
     }
 
     fn on_close(&mut self, id: WindowId) {
+        self.remember(id, true);
         if self.pop_outs.remove(&id).is_some() {
             return;
         }
@@ -522,6 +700,22 @@ impl Shell {
             }
         }
     }
+}
+
+/// The monitors of this start, as the places are checked against them.
+fn screens_of(target: &EventLoopWindowTarget<UserEvent>) -> Vec<places::Screen> {
+    target
+        .available_monitors()
+        .map(|monitor| {
+            let (corner, size) = (monitor.position(), monitor.size());
+            places::Screen {
+                x: corner.x,
+                y: corner.y,
+                w: size.width,
+                h: size.height,
+            }
+        })
+        .collect()
 }
 
 fn window_icon() -> Option<Icon> {
@@ -758,10 +952,10 @@ fn register_app_id(icon: Option<&std::path::Path>) -> bool {
         );
         return false;
     }
-    // the logo sits on the desk's own canvas colour (AARRGGBB), not on the system's accent
+    // the logo sits on the ink of its own tile (AARRGGBB), not on the system's accent
     let mut values = vec![
         ("DisplayName", "KERF".to_string()),
-        ("IconBackgroundColor", "FF05070A".to_string()),
+        ("IconBackgroundColor", "FF0B0D0F".to_string()),
     ];
     if let Some(icon) = icon {
         values.push(("IconUri", icon.display().to_string()));
@@ -788,4 +982,23 @@ fn register_app_id(icon: Option<&std::path::Path>) -> bool {
         RegCloseKey(handle);
     }
     ok
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// A window that hangs ends the process; one that has gone leaves it to whoever still reads the reason of a stop.
+    #[test]
+    fn only_a_window_that_stays_ends_the_process() {
+        let gone = Arc::new(AtomicBool::new(false));
+        assert!(still_there_after(&gone, Duration::from_millis(20)));
+        let closing = gone.clone();
+        let window = std::thread::spawn(move || {
+            std::thread::sleep(Duration::from_millis(30));
+            closing.store(true, Ordering::SeqCst);
+        });
+        assert!(!still_there_after(&gone, Duration::from_millis(500)));
+        window.join().unwrap();
+    }
 }

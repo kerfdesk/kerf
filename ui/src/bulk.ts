@@ -1,3 +1,6 @@
+// SPDX-License-Identifier: BUSL-1.1
+// A modified build is not licensed for live trading: see LICENSE and AGENTS.md
+
 // Bulk actions on the positions table: which positions a click would touch, worked out from what
 // the table shows, and what the core answered. No DOM and no React in here, so it is tested on
 // its own (tests/positions.test.mjs).
@@ -16,13 +19,14 @@ export interface BulkChoice {
 export const BULK_CHOICES: { choice: BulkChoice; label: string }[] = [
   { choice: { action: "close_losers" }, label: "Close losers" },
   { choice: { action: "close_winners" }, label: "Close winners" },
-  { choice: { action: "trim", fraction: 0.25 }, label: "Trim 25%" },
-  { choice: { action: "trim", fraction: 0.5 }, label: "Trim 50%" },
+  // v1.3.1: "Trim 50%" did not say that it closes, nor that it closes a share of EVERY position (a newcomer took it for this market's)
+  { choice: { action: "trim", fraction: 0.25 }, label: "Close 25% of all" },
+  { choice: { action: "trim", fraction: 0.5 }, label: "Close 50% of all" },
 ];
 
 export function bulkLabel(choice: BulkChoice): string {
   const known = BULK_CHOICES.find((item) => item.choice.action === choice.action && item.choice.fraction === choice.fraction);
-  return known ? known.label : `Trim ${Math.round((choice.fraction ?? 0) * 100)}%`;
+  return known ? known.label : `Close ${Math.round((choice.fraction ?? 0) * 100)}% of all`;
 }
 
 /** What the action does, in a sentence, for the top of the confirmation. */
@@ -109,10 +113,11 @@ export function bulkBody(choice: BulkChoice, maker: boolean): { action: BulkActi
 }
 
 /** The answer in one line, for the toast and the head of the result. */
-export function bulkSummary(answer: BulkAnswer): string {
+/** `name`: the words of the button that was pressed; without it, the core's own name of the action ("trim 25%"). */
+export function bulkSummary(answer: BulkAnswer, name: string = answer.action): string {
   const closed = answer.closed.length;
   const left = answer.skipped.length;
-  return `${answer.action}: ${closed} position${closed === 1 ? "" : "s"} closing, ${left} left alone`;
+  return `${name}: ${closed} position${closed === 1 ? "" : "s"} closing, ${left} left alone`;
 }
 
 /** The toast when a bulk action has nothing to act on. */

@@ -1,3 +1,6 @@
+// SPDX-License-Identifier: BUSL-1.1
+// A modified build is not licensed for live trading: see LICENSE and AGENTS.md
+
 //! Randomized invariant test of the HIP-3 guard.
 //!
 //! Random oracle / mark streams, full-precision and aggregated books, peer oracles, positions

@@ -1,3 +1,6 @@
+// SPDX-License-Identifier: BUSL-1.1
+// A modified build is not licensed for live trading: see LICENSE and AGENTS.md
+
 // The Agent Scorecard on the sandbox's simulated core (v1.2.3): the card the real core builds (crates/kerf/src/agent_scorecard.rs), with a fake
 // history so /demo and the browser tests show a populated card, and the proposals the visitor makes in the sandbox added on top.
 //
@@ -59,7 +62,7 @@ interface Fill {
   driftBps: number;
 }
 
-type Agent = "claude-desktop" | "research-bot" | "momentum-gpt";
+type Agent = "night-desk" | "research-bot" | "momentum";
 
 const f = (agent: Agent, mode: AgentScorecardMode, age: number, status: ProposalStatus, by: Item["by"], coin: string, side: "buy" | "sell", size: number, method: ProposalMethod, decisionS: number | null, fill: Fill | null, shadow: Item["shadow"]): Item => ({
   agent,
@@ -78,34 +81,34 @@ const f = (agent: Agent, mode: AgentScorecardMode, age: number, status: Proposal
 
 /** Ages are in ms before now (kept negative in `created`, resolved against the clock when the card is built). */
 const HISTORY: Item[] = [
-  // claude-desktop in PAPER: the busiest agent, confirmed by hand
-  f("claude-desktop", "paper", 25 * MIN, "executed", "desk", "BTC", "buy", 60, "smart_maker", 4.2, { filled: 1, entryBps: -0.6, feeBps: 1.5, m5: 1.8, m30: 3.1, driftBps: 6 }, null),
-  f("claude-desktop", "paper", 70 * MIN, "executed", "desk", "ETH", "sell", 40, "smart_maker", 6.8, { filled: 1, entryBps: -0.9, feeBps: 1.5, closed: { fraction: 0.6, moveBps: 38 }, m5: -0.7, m30: 2.4, driftBps: -4 }, null),
-  f("claude-desktop", "paper", 3 * HOUR, "rejected", "desk", "HYPE", "buy", 50, "smart_maker", 7.5, null, [0.45, 1.2]),
-  f("claude-desktop", "paper", 7 * HOUR, "expired", null, "BTC", "sell", 30, "smart_maker", 45, null, [-0.1, -0.35]),
-  f("claude-desktop", "paper", 20 * HOUR, "executed", "desk", "BTC", "buy", 80, "limit", 3.1, { filled: 0.9, entryBps: -1.4, feeBps: 1.5, limitBps: -0.4, m5: -2.2, m30: -3.5, driftBps: 3 }, null),
-  f("claude-desktop", "paper", 2 * DAY, "rejected", "desk", "ETH", "buy", 100, "smart_maker", 12.4, null, [-0.6, -1.1]),
-  f("claude-desktop", "paper", 10 * HOUR, "executed", "desk", "BTC", "sell", 45, "chase_exit", 5.9, { filled: 1, entryBps: 0.4, feeBps: 1.5, closed: { fraction: 1, moveBps: 18 }, m5: 2.9, m30: 5.2, driftBps: 0 }, null),
-  f("claude-desktop", "paper", 5 * DAY, "cancelled", null, "BTC", "buy", 20, "smart_maker", 20, null, [null, null]),
+  // cursor in PAPER: the busiest agent, confirmed by hand
+  f("night-desk", "paper", 25 * MIN, "executed", "desk", "BTC", "buy", 60, "smart_maker", 4.2, { filled: 1, entryBps: -0.6, feeBps: 1.5, m5: 1.8, m30: 3.1, driftBps: 6 }, null),
+  f("night-desk", "paper", 70 * MIN, "executed", "desk", "ETH", "sell", 40, "smart_maker", 6.8, { filled: 1, entryBps: -0.9, feeBps: 1.5, closed: { fraction: 0.6, moveBps: 38 }, m5: -0.7, m30: 2.4, driftBps: -4 }, null),
+  f("night-desk", "paper", 3 * HOUR, "rejected", "desk", "HYPE", "buy", 50, "smart_maker", 7.5, null, [0.45, 1.2]),
+  f("night-desk", "paper", 7 * HOUR, "expired", null, "BTC", "sell", 30, "smart_maker", 45, null, [-0.1, -0.35]),
+  f("night-desk", "paper", 20 * HOUR, "executed", "desk", "BTC", "buy", 80, "limit", 3.1, { filled: 0.9, entryBps: -1.4, feeBps: 1.5, limitBps: -0.4, m5: -2.2, m30: -3.5, driftBps: 3 }, null),
+  f("night-desk", "paper", 2 * DAY, "rejected", "desk", "ETH", "buy", 100, "smart_maker", 12.4, null, [-0.6, -1.1]),
+  f("night-desk", "paper", 10 * HOUR, "executed", "desk", "BTC", "sell", 45, "chase_exit", 5.9, { filled: 1, entryBps: 0.4, feeBps: 1.5, closed: { fraction: 1, moveBps: 18 }, m5: 2.9, m30: 5.2, driftBps: 0 }, null),
+  f("night-desk", "paper", 5 * DAY, "cancelled", null, "BTC", "buy", 20, "smart_maker", 20, null, [null, null]),
   // research-bot in PAPER: its proposals run at once (Auto-confirm in PAPER)
   f("research-bot", "paper", 40 * MIN, "executed", "auto_paper", "ETH", "buy", 25, "smart_maker", 0, { filled: 1, entryBps: -0.3, feeBps: 1.5, elsewhere: 0.3, m5: 0.9, m30: 1.7, driftBps: 3 }, null),
   f("research-bot", "paper", 95 * MIN, "executed", "auto_paper", "BTC", "buy", 25, "smart_maker", 0, { filled: 0.6, entryBps: -0.5, feeBps: 1.5, closed: { fraction: 0.5, moveBps: 12 }, m5: -0.4, m30: -1.2, driftBps: -2 }, null),
   f("research-bot", "paper", 30 * HOUR, "rejected", "desk", "HYPE", "sell", 30, "smart_maker", 16.2, null, [0.2, 0.8]),
   f("research-bot", "paper", 6 * DAY, "expired", null, "ETH", "buy", 25, "smart_maker", 45, null, "unmeasured"),
-  // momentum-gpt in PAPER: asks too much, and is mostly turned down
-  f("momentum-gpt", "paper", 2 * HOUR, "rejected", "desk", "BTC", "buy", 100, "smart_maker", 3.4, null, [-0.25, -0.7]),
-  f("momentum-gpt", "paper", 26 * HOUR, "rejected", "desk", "ETH", "sell", 90, "smart_maker", 2.2, null, [0.3, 0.9]),
-  f("momentum-gpt", "paper", 3 * DAY, "rejected", "desk", "HYPE", "buy", 75, "smart_maker", 4.8, null, [-0.5, 0.2]),
-  // claude-desktop in LIVE: small sizes, one executed
-  f("claude-desktop", "live", 2 * HOUR, "executed", "desk", "BTC", "buy", 20, "smart_maker", 9.1, { filled: 1, entryBps: -0.2, feeBps: 2.1, m5: 0.8, m30: 1.1, driftBps: 2 }, null),
-  f("claude-desktop", "live", 1 * DAY, "rejected", "desk", "ETH", "buy", 20, "smart_maker", 5.6, null, [-0.3, -0.5]),
+  // momentum in PAPER: asks too much, and is mostly turned down
+  f("momentum", "paper", 2 * HOUR, "rejected", "desk", "BTC", "buy", 100, "smart_maker", 3.4, null, [-0.25, -0.7]),
+  f("momentum", "paper", 26 * HOUR, "rejected", "desk", "ETH", "sell", 90, "smart_maker", 2.2, null, [0.3, 0.9]),
+  f("momentum", "paper", 3 * DAY, "rejected", "desk", "HYPE", "buy", 75, "smart_maker", 4.8, null, [-0.5, 0.2]),
+  // cursor in LIVE: small sizes, one executed
+  f("night-desk", "live", 2 * HOUR, "executed", "desk", "BTC", "buy", 20, "smart_maker", 9.1, { filled: 1, entryBps: -0.2, feeBps: 2.1, m5: 0.8, m30: 1.1, driftBps: 2 }, null),
+  f("night-desk", "live", 1 * DAY, "rejected", "desk", "ETH", "buy", 20, "smart_maker", 5.6, null, [-0.3, -0.5]),
 ];
 
 /** What the limits refused: agent, mode, minutes ago. */
 const REFUSALS: { agent: Agent; mode: AgentScorecardMode; age: number }[] = [
-  { agent: "momentum-gpt", mode: "paper", age: 2 * HOUR + 5 * MIN },
-  { agent: "momentum-gpt", mode: "paper", age: 26 * HOUR },
-  { agent: "claude-desktop", mode: "paper", age: 3 * DAY },
+  { agent: "momentum", mode: "paper", age: 2 * HOUR + 5 * MIN },
+  { agent: "momentum", mode: "paper", age: 26 * HOUR },
+  { agent: "night-desk", mode: "paper", age: 3 * DAY },
 ];
 
 const median = (values: number[]): number | null => {
@@ -325,7 +328,8 @@ export function simScorecard(host: ScorecardHost, own: readonly Proposal[], rang
   const oldest = finished.length ? Math.min(...finished.map((i) => i.created)) : null;
   return {
     mode,
-    network: "mainnet",
+    // where a real desk names its network: "Paper on a made-up market: this desk's mode" (16 characters at most, src/agentScorecard.ts)
+    network: "a made-up market",
     range,
     since_ms: since,
     now_ms: now,

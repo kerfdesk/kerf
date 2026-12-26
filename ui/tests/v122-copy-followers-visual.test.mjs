@@ -19,6 +19,8 @@ import { fileURLToPath } from "node:url";
 import { findBrowser, launch, serve } from "./browser.mjs";
 import { probeLayout } from "./layout-probe.mjs";
 
+const sleep = (ms) => new Promise((resolve) => setTimeout(resolve, ms));
+
 const UI = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "..");
 const browser = findBrowser();
 const skip = browser ? false : "no Chrome, Chromium or Edge on this machine (set CHROME_PATH to run the browser tests)";
@@ -101,6 +103,8 @@ const flip = async (address) => {
   await frames();
 };
 const save = async () => {
+  // one press is one order: a button takes the next press 0.4 s after its answer
+  await sleep(450);
   await press("^Save$", "[data-copy]");
   await page.waitFor(() => document.querySelector("[data-unsaved]") === null, { what: "the settings saved" });
 };

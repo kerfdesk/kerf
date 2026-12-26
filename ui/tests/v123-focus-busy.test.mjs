@@ -1,6 +1,6 @@
 // v1.2.3, focus. (1) A button that sends something (ActionButton) held the keyboard until it was pressed and lost it while the action was on its way: it was
 // `disabled`, and a disabled button that has the focus gives it to the page. It is held now by `aria-disabled` and keeps the focus through busy -> done; a second press
-// while it is on its way sends nothing. (2) The Connect Wallet wizard drew a focus ring of its own (a 2 px accent ring on the first step's two cards): it wears the
+// while it is on its way sends nothing. (2) The Connect wallet wizard drew a focus ring of its own (a 2 px accent ring on the first step's two cards): it wears the
 // desk's one ring now (`--k-focus`, src/index.css), like every other control.
 // Driven with the keyboard, as a person does it. Every test fails on any pageerror or console.error. Needs Chrome, Chromium or Edge (CHROME_PATH names another one); skipped without one.
 import assert from "node:assert/strict";
@@ -83,10 +83,10 @@ test("an action button keeps the keyboard from the press to the answer, is held 
   assert.deepEqual(errors(), []);
 });
 
-test("the Connect Wallet wizard's cards wear the desk's one focus ring, not a ring of their own", { skip, timeout: 120_000 }, async () => {
+test("the Connect wallet wizard's cards wear the desk's one focus ring, not a ring of their own", { skip, timeout: 120_000 }, async () => {
   await desk.open({ width: 1600, height: 900, firstRun: true, labs: false });
   await desk.page.waitFor(() => document.querySelector("[data-cockpit-switch]") !== null, { what: "the first start" });
-  await desk.press("^Connect Wallet$", "header");
+  await desk.press("^Connect wallet$", "header");
   await desk.page.waitFor(() => document.querySelector("[data-connect-wizard]")?.dataset.wizardStep === "mode", { what: "the wizard on its first step" });
   // the keyboard moves from card to card
   await desk.page.waitFor(() => document.activeElement?.hasAttribute("data-wizard-choice"), { what: "the first card focused" });
@@ -97,7 +97,7 @@ test("the Connect Wallet wizard's cards wear the desk's one focus ring, not a ri
     const token = getComputedStyle(document.documentElement).getPropertyValue("--k-focus").trim().split(/[\s,]+/).join(", ");
     return { choice: el.getAttribute("data-wizard-choice"), style: cs.outlineStyle, width: cs.outlineWidth, color: cs.outlineColor, token, shadow: cs.boxShadow, matches: el.matches(":focus-visible") };
   });
-  assert.equal(ring.choice, "wallet", "the second card has the keyboard");
+  assert.equal(ring.choice, "watch", "the second card has the keyboard (owner 20.12: wallet, watch, paper)");
   assert.equal(ring.matches, true);
   assert.equal(ring.style, "solid");
   assert.equal(ring.width, "2px");

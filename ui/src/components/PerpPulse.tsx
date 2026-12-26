@@ -1,3 +1,6 @@
+// SPDX-License-Identifier: BUSL-1.1
+// A modified build is not licensed for live trading: see LICENSE and AGENTS.md
+
 // The PERP PULSE card under the market pulse chart: one row a venue (price, basis, funding, open
 // interest, 24 h volume, state), then the aggregate: Hyperliquid's premium against the median, its
 // funding against the others', the open interest of all of them and Hyperliquid's share. It reads
@@ -16,6 +19,7 @@ import { PULSE_OFF_TEXT, READ_ONLY_NOTE, STATE_LABEL, aggregateLines, basisText,
 import { useStore } from "../store";
 import { openSetupAt } from "../proposalsStore";
 import type { PulseVenue } from "../types";
+import { DexTag } from "./DexTag";
 
 const TONE = { ok: "text-fg-dim", warn: "text-amber", off: "text-fg-faint" } as const;
 
@@ -25,12 +29,13 @@ function VenueRow(props: { venue: PulseVenue; now: number }) {
   const quiet = venue.state !== "live" && venue.venue !== "Hyperliquid";
   const basis = venue.basis_bps;
   return (
-    <tr className={cx(quiet && "opacity-70")} data-pulse-venue={venue.venue} data-state={venue.state}>
-      <td className="td font-sans font-semibold text-fg" title={`${venue.venue} ${venue.symbol} (${venue.kind})`}>
+    // a venue that is not live reads quieter through its ink, not through opacity: the faint words of the row keep their contrast
+    <tr data-pulse-venue={venue.venue} data-state={venue.state} data-quiet={quiet || undefined}>
+      <td className={cx("td font-sans font-semibold", quiet ? "text-fg-dim" : "text-fg")} title={`${venue.venue} ${venue.symbol} (${venue.kind})`}>
         {venue.venue}
         {venue.kind === "spot" && <span className="ml-1 font-mono text-read font-normal text-fg-faint">spot</span>}
       </td>
-      <td className="td text-right text-fg">{priceText(venue.mid)}</td>
+      <td className={cx("td text-right", quiet ? "text-fg-dim" : "text-fg")}>{priceText(venue.mid)}</td>
       <td className={cx("td text-right", basis === null ? "text-fg-faint" : basis > 0 ? "text-bid" : basis < 0 ? "text-ask" : "text-fg-dim")} title="Hyperliquid's price against this venue's, in bps: positive means Hyperliquid is richer">
         {venue.venue === "Hyperliquid" ? "ref" : basisText(basis)}
       </td>
@@ -73,7 +78,7 @@ export function PerpPulse(props: { /** a panel of its own: always open, no switc
           </span>
           <span>Compare with other venues</span>
           {/* the long sentence is the control's tooltip; the click goes where it named: Setup, Feeds & MCP, the switch of the read-only feeds */}
-          <button type="button" className="rounded-ctl underline decoration-line-strong underline-offset-2 hover:text-fg-dim" data-pulse-turn-on title={PULSE_OFF_TEXT} onClick={() => openSetupAt("feeds", "reference-feeds")}>
+          <button type="button" className="link-btn" data-pulse-turn-on title={PULSE_OFF_TEXT} onClick={() => openSetupAt("feeds", "reference-feeds")}>
             Turn on
           </button>
         </div>
@@ -86,7 +91,7 @@ export function PerpPulse(props: { /** a panel of its own: always open, no switc
     <section className="panel shrink-0" data-perp-pulse data-pulse-mode="on" data-pulse-open={open ? "yes" : "no"}>
       <div className={cx("panel-hd gap-x-3", open ? "flex-wrap gap-y-0.5 py-1" : "min-h-[26px] flex-nowrap overflow-hidden py-0.5")} data-pulse-head>
         <span className="panel-title shrink-0" title={PERP_PULSE_TIP}>
-          Perp pulse · <span className="num">{view.coin ? symbolOf(view.coin) : "-"}</span>
+          Perp pulse · <span className="num">{view.coin ? symbolOf(view.coin) : "-"}</span> {view.coin && <DexTag coin={view.coin} />}
         </span>
         {view.simulated && !sandbox && (
           <span className="chip shrink-0 border-amber/60 bg-amber/10 text-amber" data-pulse-simulated title="This sandbox contacts no exchange: every number of Binance, Bybit, OKX and Coinbase here is simulated.">

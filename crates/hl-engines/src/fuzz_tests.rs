@@ -1,3 +1,6 @@
+// SPDX-License-Identifier: BUSL-1.1
+// A modified build is not licensed for live trading: see LICENSE and AGENTS.md
+
 //! Randomized invariant harness: Smart Maker, Ladder and Exchange Bracket against a simulated
 //! exchange with random books, partial fills, delayed acks and fills, lost answers, rate limits,
 //! local refusals, refused cancels, external cancels, re-sync "order gone" notices, user
@@ -82,7 +85,7 @@ pub(crate) fn scale() -> u64 {
         .max(1)
 }
 
-/// The episode a run of the bracket fuzzers starts at (`FUZZ_FIRST_EPISODE`): the seeds are a
+/// The episode a run of the bracket and chase fuzzers starts at (`FUZZ_FIRST_EPISODE`): the seeds are a
 /// bijection of the episode number, so `FUZZ_SCALE=200 FUZZ_FIRST_EPISODE=6000` is the second
 /// fifth of a `FUZZ_SCALE=1000` run and the five can run side by side.
 pub(crate) fn first_episode() -> u64 {
@@ -236,6 +239,8 @@ pub(crate) struct Exchange {
     /// orders that left the book (canceled, replaced, filled in full), with what they filled: the
     /// order stream's final statuses, drained by the simulation
     pub(crate) ended: Vec<(Cloid, Decimal)>,
+    /// what each order filled in all, for `orderStatus`
+    pub(crate) filled_by: std::collections::HashMap<Cloid, Decimal>,
 }
 
 impl Exchange {
@@ -261,6 +266,7 @@ impl Exchange {
             next_tid: 1,
             position: Decimal::ZERO,
             ended: Vec::new(),
+            filled_by: Default::default(),
         };
         ex.regen_depth(rng);
         ex
@@ -379,6 +385,12 @@ impl Exchange {
         }
     }
 
+    /// `orderStatus` by client id: `None` while it rests, else what it filled (zero: never placed).
+    pub(crate) fn status_of(&self, cloid: &Cloid) -> Option<Decimal> {
+        let rests = self.orders.values().any(|o| o.cloid == *cloid);
+        (!rests).then(|| self.filled_by.get(cloid).copied().unwrap_or_default())
+    }
+
     pub(crate) fn fill_of(
         &mut self,
         oid: u64,
@@ -389,6 +401,7 @@ impl Exchange {
     ) -> Fill {
         let o = self.orders.get_mut(&oid).unwrap();
         o.filled += sz;
+        *self.filled_by.entry(o.cloid).or_default() += sz;
         let fill = Fill {
             coin: self.def.coin.into(),
             oid,
@@ -542,6 +555,16 @@ impl Exchange {
                 }
                 (ExecResult::Batch(results), fills)
             }
+            // no engine sends an entry with its stop and target as one group (a bot's action)
+            ExecCmd::PlaceTpsl { .. } => (
+                ExecResult::rejected("no engine sends a normalTpsl group"),
+                Vec::new(),
+            ),
+            // no engine changes a trigger order (the desk's own change of a bot's stop that is too large)
+            ExecCmd::ModifyTrigger { .. } => (
+                ExecResult::rejected("no engine modifies a trigger order"),
+                Vec::new(),
+            ),
             ExecCmd::Modify {
                 oid,
                 is_buy,
@@ -979,6 +1002,23 @@ impl ChaseSim {
                     let dl = self.delay(6);
                     let dl = self.stalled(dl);
                     self.push(dl, Ev::Final(cloid, filled));
+                }
+            }
+        }
+    }
+
+    /// The host asks what became of the orders whose answer was lost, and gets a word now and then.
+    fn answer_unknown(&mut self) {
+        for cloid in self.chase.unknown_orders() {
+            if !self.rng.chance(0.2) {
+                continue;
+            }
+            match self.ex.status_of(&cloid) {
+                Some(filled) => self.deliver_final(cloid, filled),
+                None => {
+                    let was = self.chase.is_terminal();
+                    let cmds = self.chase.on_order_open(&cloid, self.now);
+                    self.handle(cmds, was, "open");
                 }
             }
         }
@@ -1626,6 +1666,7 @@ impl ChaseSim {
             let c = self.chase.cancel(n);
             self.handle(c, was, "cancel");
         }
+        self.answer_unknown();
         let was = self.chase.is_terminal();
         let c = self.chase.on_tick(n);
         self.handle(c, was, "tick");
@@ -1655,6 +1696,7 @@ impl ChaseSim {
         for _ in 0..400 {
             self.now += 50;
             self.deliver_due();
+            self.answer_unknown();
             let was = self.chase.is_terminal();
             let c = self.chase.on_tick(self.now);
             self.handle(c, was, "final tick");
@@ -1802,7 +1844,8 @@ fn run_chase(
     // a fill of the order may be in flight
     let (mut by_modify, mut by_cancel) = (0u64, 0u64);
     let mut reasons: BTreeMap<String, u64> = BTreeMap::new();
-    for e in 0..episodes {
+    let first = first_episode();
+    for e in first..first + episodes {
         let seed = seed0 ^ (e.wrapping_mul(0x9E37_79B9_7F4A_7C15));
         let mut sim = chase_sim(seed, timing, faults, finals, prints, mode);
         for _ in 0..steps {
@@ -2079,6 +2122,30 @@ fn chase_profile_run(title: &str, name: &str, episodes: u64, min_steps: u64, see
 #[test]
 fn fuzz_chase_atomic() {
     chase_profile_run("Smart Maker / atomic exchange / transport+429+blocked faults / final statuses in half / trade prints", "chase-atomic", 200, 25_000, 0xC4A5E);
+}
+
+/// More was sold than asked in Strict Zero-Overfill mode (found at `FUZZ_SCALE=100`): the order a `batchModify` had
+/// put in place filled whole before the exchange said what the one it replaced had filled, and the next slice was sized
+/// without that word.
+#[test]
+fn chase_seed_a3ff3de184fa4ca6_waits_for_the_word_on_a_replaced_order() {
+    let (timing, faults, finals, prints, mode) = chase_profile("chase-strict-racy");
+    let mut sim = chase_sim(0xa3ff_3de1_84fa_4ca6, timing, faults, finals, prints, mode);
+    for _ in 0..1_200 {
+        sim.step(&CHASE_PARAMS);
+        if sim.chase.is_terminal() && sim.queue.is_empty() {
+            break;
+        }
+    }
+    sim.finish();
+    assert_eq!(
+        sim.chase.outcome(),
+        Some(maker_chase::ChaseOutcome::Done),
+        "{}",
+        sim.chase.reason()
+    );
+    let rep = sim.v.report(&sim.tag, 0, 1, "");
+    assert_clean(&sim.v, &rep);
 }
 
 /// Live: late acks, late fills, the order stream's final statuses and the public trade prints

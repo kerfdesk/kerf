@@ -1,3 +1,6 @@
+// SPDX-License-Identifier: BUSL-1.1
+// A modified build is not licensed for live trading: see LICENSE and AGENTS.md
+
 // What every menu and popover of the top bar does the same way: it is closed by a press outside it and by Esc (the focus goes back to
 // the button that opened it), and one open at a time is the user's doing, not a rule: each one keeps its own state.
 

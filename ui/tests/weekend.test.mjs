@@ -28,10 +28,10 @@ test("countdown: two largest units, never a negative or broken number", () => {
 
 test("countdown: AUTO only, by the core's clock, in both directions", () => {
   const weekend = { mode: "auto", start: "Fri 20:45", end: "Sun 22:15", strict: false, next_change_ms: FRIDAY_START, weekday: {}, weekday_profile: "standard" };
-  assert.equal(weekendCountdown(weekend, FRIDAY_START - 3 * HOUR - 12 * MINUTE), "WEEKEND STRICT in 3h 12m");
-  assert.equal(weekendCountdown({ ...weekend, strict: true, next_change_ms: SUNDAY_END }, SUNDAY_END - DAY - 4 * HOUR), "WEEKEND STRICT - ends in 1d 4h");
-  assert.equal(weekendCountdown({ ...weekend, next_change_ms: null }, FRIDAY_START), "WEEKEND STRICT - waiting for the clock");
-  assert.equal(weekendCountdown(weekend, undefined), "WEEKEND STRICT - waiting for the clock");
+  assert.equal(weekendCountdown(weekend, FRIDAY_START - 3 * HOUR - 12 * MINUTE), "Weekend strict in 3h 12m");
+  assert.equal(weekendCountdown({ ...weekend, strict: true, next_change_ms: SUNDAY_END }, SUNDAY_END - DAY - 4 * HOUR), "Weekend strict - ends in 1d 4h");
+  assert.equal(weekendCountdown({ ...weekend, next_change_ms: null }, FRIDAY_START), "Weekend strict - waiting for the clock");
+  assert.equal(weekendCountdown(weekend, undefined), "Weekend strict - waiting for the clock");
   for (const mode of ["off", "on"]) assert.equal(weekendCountdown({ ...weekend, mode, next_change_ms: null }, FRIDAY_START), null, mode);
   assert.equal(weekendCountdown(undefined, FRIDAY_START), null, "an older core");
 });
@@ -124,11 +124,11 @@ test("window editor: what the core takes, and why it would refuse", () => {
 test("in force and why: one sentence per mode", () => {
   const weekend = { mode: "auto", start: "Fri 20:45", end: "Sun 22:15", strict: true, next_change_ms: SUNDAY_END, weekday: {}, weekday_profile: "scalp" };
   const guard = (patch, profile = "weekend_strict") => ({ config: {}, profile, weekend: { ...weekend, ...patch }, coins: [], trips: 0, events: [] });
-  assert.equal(inForceText(guard({})), "WEEKEND STRICT in force: the weekend window runs until Sun 22:15 UTC. Then SCALP comes back; STANDARD or SCALP picked now is what comes back.");
-  assert.equal(inForceText(guard({ strict: false, next_change_ms: FRIDAY_START + 7 * DAY, weekday_profile: null }, null)), "Your custom thresholds in force. WEEKEND STRICT from Fri 20:45 to Sun 22:15 UTC, every week.");
-  assert.equal(inForceText(guard({ strict: false, next_change_ms: null }, "scalp")), "SCALP in force until the desk has read the clock.");
-  assert.equal(inForceText(guard({ mode: "on", next_change_ms: null, weekday_profile: null })), "WEEKEND STRICT in force until you switch it off. Then your custom thresholds come back.");
-  assert.equal(inForceText(guard({ mode: "off", strict: false, next_change_ms: null }, "standard")), "STANDARD in force. The calendar is ignored: what you pick stays until you pick another.");
+  assert.equal(inForceText(guard({})), "Weekend strict in force: the weekend window runs until Sun 22:15 UTC. Then Scalp comes back; Standard or Scalp picked now is what comes back.");
+  assert.equal(inForceText(guard({ strict: false, next_change_ms: FRIDAY_START + 7 * DAY, weekday_profile: null }, null)), "Your custom thresholds in force. Weekend strict from Fri 20:45 to Sun 22:15 UTC, every week.");
+  assert.equal(inForceText(guard({ strict: false, next_change_ms: null }, "scalp")), "Scalp in force until the desk has read the clock.");
+  assert.equal(inForceText(guard({ mode: "on", next_change_ms: null, weekday_profile: null })), "Weekend strict in force until you switch it off. Then your custom thresholds come back.");
+  assert.equal(inForceText(guard({ mode: "off", strict: false, next_change_ms: null }, "standard")), "Standard in force. The calendar is ignored: what you pick stays until you pick another.");
   assert.equal(inForceText({ config: {}, profile: null, coins: [], trips: 0, events: [] }), "Custom thresholds in force.", "an older core");
 });
 
@@ -157,13 +157,13 @@ test("sandbox: AUTO switches at the window, says so, and gives the weekday setti
   assert.equal(answer.weekend.strict, false);
   assert.equal(answer.weekend.next_change_ms, FRIDAY_START);
   assert.equal(guard().profile, "scalp");
-  assert.equal(weekendCountdown(guard().weekend, sim.state().now), "WEEKEND STRICT in 3m 00s");
+  assert.equal(weekendCountdown(guard().weekend, sim.state().now), "Weekend strict in 3m 00s");
   run(3 * MINUTE);
   assert.equal(guard().profile, "weekend_strict");
   assert.equal(guard().config.protective_mode, true, "the switches are the user's");
   assert.equal(guard().weekend.weekday_profile, "scalp");
   assert.equal(guard().weekend.next_change_ms, FRIDAY_START + 2 * MINUTE);
-  assert.match(weekendCountdown(guard().weekend, sim.state().now), /^WEEKEND STRICT - ends in 2m 0\ds$/);
+  assert.match(weekendCountdown(guard().weekend, sim.state().now), /^Weekend strict - ends in 2m 0\ds$/);
   // a click on STANDARD inside the window: what comes back, not what is in force
   ok("/api/guard/profile", { profile: "standard" });
   assert.equal(guard().profile, "weekend_strict");

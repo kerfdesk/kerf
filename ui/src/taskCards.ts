@@ -1,3 +1,6 @@
+// SPDX-License-Identifier: BUSL-1.1
+// A modified build is not licensed for live trading: see LICENSE and AGENTS.md
+
 // How a task's card stands beside the chart: compact (its header and one line of what it does or what it did) or whole (its figures
 // and its order feed). Both a working task and a finished one start compact since v1.2.0: a whole card is some 300 px, and with one
 // task working the candles were left 30 % of a 1920x1080 window (23 % at 1440x900, where the card did not even fit its box). The

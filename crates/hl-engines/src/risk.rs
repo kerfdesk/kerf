@@ -1,3 +1,6 @@
+// SPDX-License-Identifier: BUSL-1.1
+// A modified build is not licensed for live trading: see LICENSE and AGENTS.md
+
 //! Position size from a dollar risk: "I accept losing $200 if the price moves 2% against me".
 //! Fees in and out are part of the loss, so the loss at the stop (price move plus fees) stays
 //! within the stated risk:

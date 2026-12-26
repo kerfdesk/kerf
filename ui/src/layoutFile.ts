@@ -1,3 +1,6 @@
+// SPDX-License-Identifier: BUSL-1.1
+// A modified build is not licensed for live trading: see LICENSE and AGENTS.md
+
 // The file a layout travels in: one layout or all of them as a JSON file the user keeps, and the
 // reading of such a file when it comes back (a picked file or a dropped one). The file is
 // `{"kerf_layouts": 1, "exported_ms": ..., "layouts": [{"name": ..., "layout": ...}], "drawings"?: ..., "theme"?: ...}`.

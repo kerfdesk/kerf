@@ -170,7 +170,7 @@ test("the theme of a file is cut to what the core's validator takes: no backgrou
   const raw = {
     name: "Night\u202e Desk",
     author: "A. Person",
-    colors: { bid: "#A6E3A1", "ask": "salmon", "Not A Token": "#ffffff", surface: "#1e1e2e80", __proto__: "#000000" },
+    colors: { bid: "#A6E3A1", "ask": "salmon", "Not A Token": "#f3f5f6", surface: "#1e1e2e80", __proto__: "#000000" },
     chart: { up: "#a6e3a1" },
     fonts: { numbers: { family: ["JetBrains Mono", "monospace", "a;b{color:red}"], size_px: 12.345, weight: 500 }, labels: { size_px: 99 }, evil: { family: ["x"] } },
     shape: { radius_card_px: 6, radius_control_px: 40, gap_px: 3 },

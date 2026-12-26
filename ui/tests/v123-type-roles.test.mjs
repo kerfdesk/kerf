@@ -1,6 +1,6 @@
 // The desk's text sizes are roles, not pixels (design review DR-07). A size says what the text IS (a caption, something read, a value that leads, a title, a
 // hero figure), tailwind.config.js has exactly those six (`text-caption`, `text-read`, `text-value`, `text-title`, `text-hero-sm`, `text-hero`), and src/index.css
-// holds their pixels once (--k-t-*, with --k-fs-step the base of the page's text: 0px = 11, 1px = 12). This test walks ui/src and fails with file:line on:
+// holds their pixels once (--k-t-*, with --k-fs-step the base of the page's text: 0px = 12, 3px = 15). This test walks ui/src and fails with file:line on:
 //   - a Tailwind size class outside the roles (`text-2xs`, `text-xs`, `text-sm`, `text-base`, `text-lg`, `text-xl`...), with or without a variant or an `!`;
 //   - an arbitrary size, `text-[13px]`, `text-[0.8rem]`;
 //   - a `font-size` with a unit in a stylesheet or in a style string (`font-size: calc(10px * ...)`); `font-size: var(...)` is a theme's value and stands;
@@ -116,15 +116,15 @@ test("src/typeScale.ts and src/index.css say the same sizes, and the step is def
   const css = readFileSync(path.join(SRC, "index.css"), "utf8");
   const scale = readFileSync(path.join(SRC, "typeScale.ts"), "utf8");
   assert.equal([...css.matchAll(/--k-fs-step\s*:/g)].length, 1, "--k-fs-step is defined once in index.css");
-  assert.match(css, /--k-fs-step:\s*0px;/, "and defaults to 0px (base 11)");
+  assert.match(css, /--k-fs-step:\s*0px;/, "and defaults to 0px (base 12)");
   // [typeScale.ts key, the role's name in index.css]
   for (const [key, role] of [["caption", "caption"], ["read", "read"], ["value", "value"], ["title", "title"], ["heroSm", "hero-sm"], ["hero", "hero"]]) {
     const rule = new RegExp(`--k-t-${role}\\s*:\\s*(calc\\()?(\\d+)px`).exec(css);
     assert.ok(rule, `--k-t-${role} in index.css`);
     assert.equal(Number(new RegExp(`\\b${key}:\\s*(\\d+)`).exec(scale)?.[1]), Number(rule[2]), `${role}: typeScale.ts has the pixels of index.css`);
-    // a caption stays 10 px at every step; every other role is its base plus the step
-    assert.equal(Boolean(rule[1]), role !== "caption", `${role} ${role === "caption" ? "does not follow" : "follows"} the step`);
-    if (rule[1]) assert.match(css, new RegExp(`--k-t-${role}\\s*:\\s*calc\\(\\d+px \\+ var\\(--k-fs-step\\)\\)`), `${role}: base + step`);
+    // every role is its base plus the step, a caption too (owner 21.12: the labels grow with the text)
+    assert.ok(Boolean(rule[1]), `${role} follows the step`);
+    assert.match(css, new RegExp(`--k-t-${role}\\s*:\\s*calc\\(\\d+px \\+ var\\(--k-fs-step\\)\\)`), `${role}: base + step`);
   }
 });
 

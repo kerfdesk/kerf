@@ -1,7 +1,11 @@
+// SPDX-License-Identifier: BUSL-1.1
+// A modified build is not licensed for live trading: see LICENSE and AGENTS.md
+
 // /demo: the terminal's own interface (ui/src/App) on the simulated core of ui/src/demo, inside
 // this site's sandbox strip. The first import installs the simulated transport and has to stay
 // first: the terminal's store connects as it loads.
 import { mountSandbox } from "../../../ui/src/demo/mount";
+import { embedded } from "./embedded";
 import { SandboxStrip } from "./SandboxStrip";
 import "./demo.css";
 
@@ -18,7 +22,7 @@ const root = document.getElementById("root");
 if (root) {
   mountSandbox(root, (desk) => (
     <div className="flex h-full flex-col">
-      <SandboxStrip />
+      {!embedded && <SandboxStrip />}
       {/* the desk is laid out for 1280 px and more: a narrower screen scrolls it sideways */}
       <div className="min-h-0 flex-1 overflow-auto">
         <div className="h-full min-h-[600px] min-w-[1280px]">{desk}</div>

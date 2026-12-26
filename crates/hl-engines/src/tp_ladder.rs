@@ -1,3 +1,6 @@
+// SPDX-License-Identifier: BUSL-1.1
+// A modified build is not licensed for live trading: see LICENSE and AGENTS.md
+
 //! Take-profit ladder of an exchange stop: up to four rungs, each closing a share of the position
 //! at its own level. This module is the arithmetic - which rungs are valid, where each one
 //! triggers and how large it is on the lot grid. The orders themselves are legs of

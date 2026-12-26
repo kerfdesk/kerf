@@ -1,3 +1,6 @@
+// SPDX-License-Identifier: BUSL-1.1
+// A modified build is not licensed for live trading: see LICENSE and AGENTS.md
+
 // The one tick-box of the desk (v1.2.3): the box, its words and the whole row are one click target, 24 px high at the least (the small control of the scale,
 // --ctl-h-sm: the least a click may land on, WCAG 2.2 target size). The browser's own checkbox stays inside it, so the keyboard, the state and the name a reader
 // hears are the browser's, and the desk's one focus ring (src/index.css) is drawn on it. A test (tests/v123-no-raw-checkbox.test.mjs) fails on a raw

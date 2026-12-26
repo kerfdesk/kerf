@@ -1,3 +1,6 @@
+// SPDX-License-Identifier: BUSL-1.1
+// A modified build is not licensed for live trading: see LICENSE and AGENTS.md
+
 //! KERF Script as the browser reaches it: a script run over a market's history (candles and
 //! funding from Hyperliquid, the trade flow and the market context from the desk's own recording),
 //! backtests, the built-in library, the saved `.kerf` files and the strategies the desk runs.
@@ -82,6 +85,7 @@ pub(crate) async fn load_bars(
     count: usize,
     now: u64,
 ) -> Result<ScriptBars, String> {
+    let asked = std::time::Instant::now();
     let data = link
         .request(ApiRequest::ScriptData {
             coin: coin.to_string(),
@@ -129,7 +133,15 @@ pub(crate) async fn load_bars(
             rate,
         })
         .collect();
-    let closed = bars.time.iter().filter(|&&t| t as u64 + iv <= now).count();
+    // the bars may be the desk's own copy of an earlier read: a bar is closed only when it was read after its close,
+    // else it is what it was in its first seconds
+    let read_at = (now + asked.elapsed().as_millis() as u64)
+        .saturating_sub(data["age_ms"].as_u64().unwrap_or(0));
+    let closed = bars
+        .time
+        .iter()
+        .filter(|&&t| t as u64 + iv <= read_at)
+        .count();
 
     // the flow and the context, from the desk's own recording only
     let mut recorded = json!(null);
@@ -755,13 +767,29 @@ pub(crate) async fn strategies_list(State(state): State<Shared>) -> Response {
 
 pub(crate) async fn strategy_start(
     State(state): State<Shared>,
-    Json(request): Json<crate::script_runner::StartRequest>,
+    Strict(request): Strict<crate::script_runner::StartRequest>,
 ) -> Response {
     if state.stopping.load(Ordering::SeqCst) {
         return reply(Err("the desk is shutting down".into()));
     }
     let link = state.core.read().await.link("");
     reply(crate::script_runner::start_as(&state.strategies, link, request.body, request.mode).await)
+}
+
+asked! {
+    StrategyStopBody,
+    crate::script_runner::Limits,
+}
+
+impl Asked for crate::script_runner::StartRequest {
+    fn keys() -> Vec<&'static str> {
+        let mut keys = strict::fields_of::<crate::script_runner::StartBody>();
+        keys.push("mode");
+        keys
+    }
+    fn parts() -> Vec<strict::Part> {
+        vec![("limits", strict::check::<crate::script_runner::Limits>)]
+    }
 }
 
 #[derive(Deserialize)]
@@ -773,7 +801,7 @@ pub(crate) struct StrategyStopBody {
 
 pub(crate) async fn strategy_stop(
     State(state): State<Shared>,
-    Json(body): Json<StrategyStopBody>,
+    Strict(body): Strict<StrategyStopBody>,
 ) -> Response {
     reply(crate::script_runner::stop(&state.strategies, body.id, body.flatten).await)
 }

@@ -1,3 +1,6 @@
+// SPDX-License-Identifier: BUSL-1.1
+// A modified build is not licensed for live trading: see LICENSE and AGENTS.md
+
 //! Top traders against the mock exchange and a mock of the leaderboard host, both over real
 //! sockets: nothing is sent while it is off, the ranking is read once it is on (conditionally from
 //! then on), the positions of the best traders are read within the reader's budget and only while

@@ -1,3 +1,6 @@
+// SPDX-License-Identifier: BUSL-1.1
+// A modified build is not licensed for live trading: see LICENSE and AGENTS.md
+
 //! What the leading venues did a moment ago, for the rules' `reference_move` trigger ("BTC moved
 //! 15 bps on Binance within 2 s"). A pure state machine: the desk hands it every mid of a leader
 //! on a venue with its time, and asks for the move over a window. Nothing here reads a clock or

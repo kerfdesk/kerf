@@ -1,3 +1,6 @@
+// SPDX-License-Identifier: BUSL-1.1
+// A modified build is not licensed for live trading: see LICENSE and AGENTS.md
+
 // The cell that holds the last view of Top traders the desk pushed or answered (src/topTraders.ts is its shape). It imports nothing of the page's store, so
 // the store can hand a push to it without a cycle; the requests and the switch are src/topTradersStore.ts.
 

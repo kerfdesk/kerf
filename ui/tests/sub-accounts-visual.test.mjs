@@ -281,7 +281,7 @@ test("Setup: Saved accounts and sub-accounts has the list, asked when the sectio
   await connect();
   await press("^Setup$");
   await page.waitFor(() => Boolean(document.querySelector("[data-setup]")), { what: "Setup" });
-  await press("^Advanced$", "[data-setup]");
+  await press("^All settings$", "[data-setup]");
   assert.equal((await sandboxRequests("/api/accounts/discover")).length, 0, "not asked while the section is folded");
   await page.click(() => document.querySelector('[data-setup-control="saved-accounts"] [data-fold-toggle]'));
   await page.waitFor(() => document.querySelector('[data-setup-control="saved-accounts"] [data-sub-accounts]') !== null, { what: "the list in Setup" });

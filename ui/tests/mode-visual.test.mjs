@@ -46,22 +46,22 @@ for (const [width, height] of VIEWPORTS) {
     await desk.open({ width, height });
     await session("paper", "mainnet");
     const paper = await chip();
-    assert.equal(paper.text, "PAPER");
+    assert.equal(paper.text, "Paper");
     assert.deepEqual([paper.whole, paper.shown, paper.overflow], [true, true, false]);
     await desk.probe(`PAPER at ${width}x${height}`);
     await session("live", "mainnet");
     const live = await chip();
-    assert.equal(live.text, "LIVE · MAINNET");
+    assert.equal(live.text, "Live · mainnet");
     assert.deepEqual([live.whole, live.shown, live.overflow], [true, true, false], `the whole chip, and the bar does not overflow (level ${live.fit})`);
     assert.ok(live.weight >= 700 && live.weight >= paper.weight, "bold");
-    await desk.page.waitFor(() => getComputedStyle(document.querySelector("header [data-mode-chip]")).color === "rgb(245, 181, 68)", { what: "the chip's color to settle on amber" });
+    await desk.page.waitFor(() => getComputedStyle(document.querySelector("header [data-mode-chip]")).color === "rgb(239, 195, 88)", { what: "the chip's color to settle on amber" });
     await desk.probe(`LIVE (MAINNET) at ${width}x${height}`);
     await session("live", "testnet");
-    assert.equal((await chip()).text, "LIVE · TESTNET");
+    assert.equal((await chip()).text, "Live · testnet");
     await desk.probe(`LIVE (TESTNET) at ${width}x${height}`);
     // an older core says only `exec_mode`: the chip reads that
     await session("paper", "mainnet", { mode: undefined, mode_reason: undefined, live_ready: undefined });
-    assert.equal((await chip()).text, "PAPER");
+    assert.equal((await chip()).text, "Paper");
     await desk.page.evaluate(() => {
       window.__KERF_SANDBOX__.mangle = null;
     });
@@ -71,10 +71,10 @@ for (const [width, height] of VIEWPORTS) {
 test("the PAPER|LIVE switch is still the control: the lit segment is the chip, the other one is the way to the other mode", { skip }, async () => {
   await desk.open();
   const facts = await desk.page.evaluate(() => [...document.querySelectorAll('header [aria-label="Execution mode"] button')].map((b) => [b.textContent.trim(), b.getAttribute("aria-pressed"), b.hasAttribute("data-mode-chip")]));
-  assert.deepEqual(facts, [["PAPER", "true", true], ["LIVE", "false", false]]);
+  assert.deepEqual(facts, [["Paper", "true", true], ["Live", "false", false]]);
   // the sandbox has no way out to the network: LIVE says so, and a click opens the one modal (tests/demo-lock-visual.test.mjs walks it)
   const title = await desk.page.evaluate(() => document.querySelectorAll('header [aria-label="Execution mode"] button')[1].title);
-  assert.match(title, /^LIVE is not available in this simulation: it has no way out to the network\. Download KERF to trade on Hyperliquid$/);
+  assert.match(title, /^Live is not available in this simulation: it has no way out to the network\. Download KERF to trade on Hyperliquid$/);
   assert.deepEqual(desk.page.errors, []);
 });
 
@@ -91,16 +91,17 @@ test("binding an account in the sandbox says PAPER and why in step 3 (once on th
   assert.equal(await desk.page.evaluate(() => document.querySelectorAll("[data-mode-notice]").length), 0);
   assert.match(await desk.page.evaluate(() => document.querySelector('[data-rail-step="live"]').title), /Available once the wallet and the agent are ready/);
   // the wizard's form binds the account and the simulated agent key (the sandbox signs nothing)
+  await desk.unfoldAccount();
   await desk.typeInto("[data-address-field]", address);
   await desk.page.waitFor(() => document.querySelector("[data-address-line]")?.dataset.addressLine === "preview", { what: "the preview of the address" });
-  await desk.press("^Use This Account$", "[data-setup-tab=account]");
+  await desk.press("^Use this account$", "[data-setup-tab=account]");
   await desk.page.waitFor(() => document.querySelectorAll("[data-mode-notice]").length === 1, { what: "the mode line after the account was bound", timeout: 15_000 });
   const line = await desk.page.evaluate(() => {
     const notice = document.querySelector("[data-mode-notice]");
     return { text: notice.querySelector("[data-mode-line]").textContent, kind: notice.dataset.liveKind, mode: notice.dataset.modeNotice, badge: notice.querySelector("[data-mode-badge]").textContent.trim(), buttons: [...document.querySelectorAll("[data-setup-tab=account] .btn-lime")].map((b) => b.textContent.trim()) };
   });
-  assert.equal(line.text, "Real market data, simulated fills. Mainnet LIVE is locked on this desk: unlocking takes one confirmation here, with no file to edit and no restart.");
-  assert.deepEqual([line.mode, line.kind, line.badge, line.buttons], ["paper", "locked", "PAPER", ["Unlock & Go Live on Mainnet"]]);
+  assert.equal(line.text, "Real market data, simulated fills. Mainnet Live is locked on this desk: unlocking takes one confirmation here, with no file to edit and no restart.");
+  assert.deepEqual([line.mode, line.kind, line.badge, line.buttons], ["paper", "locked", "Paper", ["Unlock & go live on mainnet"]]);
   await desk.probe("the mode line in Setup at 1536x864", "[data-overlay]");
   // the plain switch of the sandbox says in words why it does not go: the mainnet lock is closed, and Setup, step 3 is the way
   const refused = await desk.page.evaluate(() => {
@@ -111,26 +112,26 @@ test("binding an account in the sandbox says PAPER and why in step 3 (once on th
     }
   });
   assert.match(refused, /^LIVE: mainnet live trading is locked \(allow_mainnet_live = false\)\. Unlock it in Setup, step 3 - the sandbox walks the same steps on its simulated desk and sends nothing to an exchange/);
-  assert.equal((await chip()).text, "PAPER", "still PAPER");
+  assert.equal((await chip()).text, "Paper", "still Paper");
   // in the sandbox the button opens the lockdown modal and nothing else: no unlock dialog, no request, still PAPER
-  await desk.press("^Unlock & Go Live on Mainnet$", "[data-setup-tab=account]");
+  await desk.press("^Unlock & go live on mainnet$", "[data-setup-tab=account]");
   await desk.page.waitFor(() => Boolean(document.querySelector("[data-demo-lock]")), { what: "the lockdown modal" });
   assert.equal(await desk.exists("[data-unlock-dialog]"), false, "the sandbox never opens the unlock dialog");
   assert.equal((await desk.requests("/api/live/unlock")).length, 0, "and sends nothing");
   await desk.key("Escape");
-  assert.equal((await chip()).text, "PAPER");
+  assert.equal((await chip()).text, "Paper");
   // a desk that is not the sandbox: the button asks first, in a dialog of its own: two boxes and the word; Cancel changes nothing
   await desk.asRealDesk();
-  await desk.press("^Unlock & Go Live on Mainnet$", "[data-setup-tab=account]");
+  await desk.press("^Unlock & go live on mainnet$", "[data-setup-tab=account]");
   await desk.page.waitFor(() => Boolean(document.querySelector("[data-unlock-dialog]")), { what: "the confirmation" });
   assert.equal(await desk.page.evaluate(() => document.querySelector("[data-unlock-confirm]").disabled), true);
   await desk.press("^Cancel$", "[data-unlock-dialog]");
-  assert.equal((await chip()).text, "PAPER");
+  assert.equal((await chip()).text, "Paper");
   // the palette offers it too, in the words of that state: Unlock Live Mode opens Setup (with the lock open it reads Go LIVE (MAINNET): tests/palette-keys-visual.test.mjs)
   await desk.key("Escape");
   await desk.palette("go live");
   const rows = await desk.paletteRows();
-  assert.ok(rows.some((row) => row.id === "go-live" && /Unlock Live Mode|Go LIVE \(MAINNET\)/.test(row.text) && !row.off), JSON.stringify(rows.slice(0, 5)));
+  assert.ok(rows.some((row) => row.id === "go-live" && /Unlock Live Mode|Go live \(mainnet\)/.test(row.text) && !row.off), JSON.stringify(rows.slice(0, 5)));
   assert.deepEqual(desk.page.errors.filter((e) => !/api\/session|not available in the sandbox|the sandbox sends nothing|mainnet live trading is locked/.test(e)), []);
 });
 
@@ -156,9 +157,9 @@ test("an older core's blockers are said once, in the step each belongs to, with 
     const notice = document.querySelector("[data-mode-notice]");
     return { badge: notice.querySelector("[data-mode-badge]").textContent.trim(), text: notice.querySelector("[data-mode-line]").textContent, buttons: [...document.querySelectorAll("[data-setup-tab=account] .btn-lime")].map((b) => b.textContent.trim()), kind: notice.dataset.liveKind };
   });
-  assert.equal(live.badge, "LIVE · MAINNET");
+  assert.equal(live.badge, "Live · mainnet");
   assert.equal(live.text, "Every order is real: signed by your agent wallet and sent to Hyperliquid.");
-  assert.deepEqual([live.kind, live.buttons], ["live", ["Lock to PAPER"]]);
+  assert.deepEqual([live.kind, live.buttons], ["live", ["Lock to Paper"]]);
   await desk.page.evaluate(() => {
     window.__KERF_SANDBOX__.mangle = null;
   });
@@ -190,7 +191,7 @@ const liveLook = () =>
       color: style.color,
       background: style.backgroundColor,
       red: isRed(style.color) || isRed(style.backgroundColor) || redFrames > 0,
-      framed: /245, 181, 68/.test(style.borderTopColor) && parseFloat(style.borderTopWidth) >= 1,
+      framed: /239, 195, 88/.test(style.borderTopColor) && parseFloat(style.borderTopWidth) >= 1,
       strips,
       redWords,
       note: document.querySelectorAll("main [data-exec-note]").length,
@@ -202,9 +203,9 @@ for (const [width, height] of VIEWPORTS) {
     await desk.open({ width, height });
     await session("live", "mainnet");
     await desk.mainTab("Smart Maker & Ladder", "ORDER ENTRY");
-    await desk.page.waitFor(() => getComputedStyle(document.querySelector("header [data-mode-chip]")).color === "rgb(245, 181, 68)", { what: "the chip's color to settle on amber" });
+    await desk.page.waitFor(() => getComputedStyle(document.querySelector("header [data-mode-chip]")).color === "rgb(239, 195, 88)", { what: "the chip's color to settle on amber" });
     const live = await liveLook();
-    assert.equal(live.text, "LIVE · MAINNET");
+    assert.equal(live.text, "Live · mainnet");
     assert.equal(live.dot, true, "the status dot");
     assert.equal(live.red, false, "no red in the chip");
     assert.equal(live.framed, true, "a thin frame: LIVE differs from PAPER in more than color");
@@ -260,7 +261,7 @@ test("LIVE on every form of the order entry says nothing under the button; PAPER
     await desk.run(4);
     const note = await seen();
     assert.ok(note, `${form}: the line under the button`);
-    assert.equal(note.text, "PAPER: fills on real market data", form);
+    assert.equal(note.text, "Paper: fills on real market data", form);
     assert.deepEqual([note.inButtonBlock, note.visible, note.covered], [true, true, false], `${form}: in the sticky block of its button, on screen, not covered`);
   }
   // LIVE: none of them says anything
@@ -290,12 +291,21 @@ test("PAPER to LIVE from the header still asks first, in its own dialog: Cancel 
     const d = document.querySelector('[role="dialog"][aria-label="Go live"]');
     return { text: d.innerText.replace(/\s+/g, " "), modal: d.getAttribute("aria-modal"), buttons: [...d.querySelectorAll("button:not([data-modal-close])")].map((b) => b.textContent.trim()) };
   });
-  assert.match(dialog.text, /Switch to LIVE execution on MAINNET\?/);
-  assert.match(dialog.text, /every order is real: signed by your agent wallet and sent to the exchange/);
+  assert.match(dialog.text, /Switch to Live execution on mainnet\?/);
+  assert.match(dialog.text, /every order is real: signed by your agent wallet and sent to the exchange, with this account's money/);
+  // the question names the account that will trade real money: its short address, the whole of it in the tooltip, and the network
+  const named = await desk.page.evaluate(() => {
+    const line = document.querySelector('[role="dialog"] [data-go-live-account]');
+    return { account: line.dataset.goLiveAccount, title: line.querySelector("[title]").title, text: line.innerText.replace(/\s+/g, " "), hello: window.__helloAccount ?? null };
+  });
+  assert.match(named.account, /^0x[0-9a-f]{40}$/i);
+  assert.equal(named.title, named.account);
+  assert.ok(named.text.toLowerCase().includes(named.account.slice(0, 6).toLowerCase()) && named.text.toLowerCase().includes(named.account.slice(-4).toLowerCase()), named.text);
+  assert.match(named.text, /mainnet/i);
   assert.equal(dialog.modal, "true");
   assert.equal(dialog.buttons.length, 2, JSON.stringify(dialog.buttons));
   assert.equal(dialog.buttons[0], "Cancel");
-  assert.match(dialog.buttons[1], /Go LIVE$/);
+  assert.match(dialog.buttons[1], /Go live$/);
   assert.equal((await desk.requests("/api/session")).length, 0, "nothing is sent while the dialog is open");
   // Cancel: PAPER stays, nothing was sent
   await desk.press("^Cancel$", '[role="dialog"]');
@@ -311,10 +321,10 @@ test("PAPER to LIVE from the header still asks first, in its own dialog: Cancel 
   // the one confirmation sends the switch, with the network it was asked on
   await desk.page.click(() => document.querySelectorAll('header [aria-label="Execution mode"] button')[1]);
   await desk.page.waitFor(() => Boolean(document.querySelector('[role="dialog"][aria-label="Go live"]')), { what: "the confirmation a third time" });
-  await desk.page.click(() => [...document.querySelectorAll('[role="dialog"][aria-label="Go live"] button')].find((b) => /Go LIVE$/.test(b.textContent.trim())));
+  await desk.page.click(() => [...document.querySelectorAll('[role="dialog"][aria-label="Go live"] button')].find((b) => /Go live$/.test(b.textContent.trim())));
   await desk.page.waitFor(() => window.__KERF_SANDBOX__.requests.some((r) => r.path === "/api/session"), { what: "the switch sent" });
   const sent = (await desk.requests("/api/session")).at(-1).body;
-  assert.deepEqual([sent.exec_mode, sent.expect_network], ["live", "mainnet"]);
+  assert.deepEqual([sent.exec_mode, sent.expect_network, sent.expect_account], ["live", "mainnet", named.account]);
   await desk.page.evaluate(() => {
     window.__KERF_SANDBOX__.mangle = null;
   });

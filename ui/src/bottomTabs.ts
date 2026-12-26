@@ -1,3 +1,6 @@
+// SPDX-License-Identifier: BUSL-1.1
+// A modified build is not licensed for live trading: see LICENSE and AGENTS.md
+
 // The tab strip of the bottom panel: eleven tabs, each with a count that grows with the session, share a
 // row with the Positions bulk buttons and the Taller button, and on a 1280 px window they do not all fit.
 // A strip that scrolls sideways hides the last ones (Scripts, Rules, News) without saying so. So the

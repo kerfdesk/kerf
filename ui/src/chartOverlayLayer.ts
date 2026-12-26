@@ -1,3 +1,6 @@
+// SPDX-License-Identifier: BUSL-1.1
+// A modified build is not licensed for live trading: see LICENSE and AGENTS.md
+
 // The overlay layer of the candle chart: the walls of the order book as heat bands, the whales' liquidation tags, the ghost
 // line of another venue's price, the whale bubbles, the user's fills with their markouts, and the key levels. Everything is
 // drawn on the canvas from what the overlay engine (chartOverlayData.ts) holds: the layer works out where each thing is in
@@ -8,7 +11,7 @@
 import type { IChartApi, IPrimitivePaneRenderer, IPrimitivePaneView, ISeriesApi, ISeriesPrimitive, Logical, SeriesAttachedParameter, Time } from "lightweight-charts";
 import { timeToLogical } from "./chart";
 import { isCrashMode } from "./crashMode";
-import { BOTTOM_MARGIN, COLORS, FONT, READOUT_PX, TAG_FONT } from "./chartDesk";
+import { BOTTOM_MARGIN, COLORS, FONT, READOUT_PX, TAG_FONT, textWidth as widthOf } from "./chartDesk";
 import { logicalX } from "./chartFlow";
 import type { OverlayEngine } from "./chartOverlayData";
 import { bubbleLines, bubbleRadius, fillLines, markerAt, markoutLabel, markoutTone, placeMarkouts, type Bubble, type MarkoutBox, type OwnFill, type Rect } from "./chartMarkers";
@@ -140,16 +143,6 @@ interface Geometry {
 }
 
 const EMPTY: Geometry = { width: 0, priceH: 0, bands: [], boxes: [], lines: [], valueArea: null, ghost: null, ghostEnd: null, rail: [], gutter: [], bubbles: [], fills: [], markouts: [], names: [], tip: null, hot: null, topTips: [], dropped: 0, off: 0 };
-
-let measuring: CanvasRenderingContext2D | null = null;
-
-function widthOf(text: string): number {
-  if (!measuring && typeof document !== "undefined") {
-    measuring = document.createElement("canvas").getContext("2d");
-    if (measuring) measuring.font = FONT;
-  }
-  return measuring ? measuring.measureText(text).width : text.length * 6;
-}
 
 export class OverlayLayer implements ISeriesPrimitive<Time> {
   view: OverlayPaint = emptyOverlayPaint();

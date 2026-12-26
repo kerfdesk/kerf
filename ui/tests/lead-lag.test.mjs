@@ -51,7 +51,7 @@ test("feeds that are off, another market's feeds, or a venue without a price giv
 });
 
 test("the line says in one line why it is not there", () => {
-  assert.match(ghostReason({ feedsOn: false, reference: { allowed: false }, coin: "ETH", quote: null }), /feeds are off \(click Ghost/);
+  assert.match(ghostReason({ feedsOn: false, reference: { allowed: false }, coin: "ETH", quote: null }), /feeds are off \(click Other venues/);
   assert.match(ghostReason({ feedsOn: null, reference: { allowed: false }, coin: "ETH", quote: null }), /feeds are off/);
   assert.match(ghostReason({ feedsOn: true, reference: { allowed: false }, coin: "ETH", quote: null }), /first quote/);
   assert.match(ghostReason({ feedsOn: true, reference: view([], { coin: "BTC" }), coin: "ETH", quote: null }), /selected market only \(BTC\)/);

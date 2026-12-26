@@ -1,16 +1,23 @@
+// SPDX-License-Identifier: BUSL-1.1
+// A modified build is not licensed for live trading: see LICENSE and AGENTS.md
+
 // The leverage and margin mode of a market as one button with a popover to change both. The order
 // book card's header and the order ticket's amount group show the same control on the same state
 // (`state.selected.leverage`), so a change made in one is the other's value at once. It is the ONE place
 // the leverage is set: the order form has no leverage field of its own.
 
+import { leverageRequest } from "../leverageRequest";
 import { useEffect, useLayoutEffect, useRef, useState } from "react";
 import { createPortal } from "react-dom";
 import { cx, symbolOf } from "../format";
-import { post, useStore } from "../store";
+import { errorText } from "../errors";
+import { nonTradingHold, SEND_ANYWAY_TITLE } from "../priority";
+import { post, useDeskShown, useStore } from "../store";
 import { toast, toastError } from "../toast";
 import type { LeverageView } from "../types";
 import { collateralOf } from "../unifiedAccount";
 import { theme, type TokenName } from "../theme/theme";
+import { DexTag } from "./DexTag";
 import { useOpenFocus } from "./popFocus";
 import { LEVERAGE_PRESETS, leverageMargin, leverageNote, type LeverageTone } from "./ticket/rules";
 
@@ -51,13 +58,22 @@ function trackOf(value: number, max: number): string {
  * `orderUsd`: the size of the order the ticket holds now; the popover says its margin at the chosen leverage.
  * `prominent`: the ticket's own button, a control of its own and not a chip.
  */
-export function LeverageButton(props: { coin: string; view: LeverageView | undefined; live: boolean; floating?: boolean; orderUsd?: number | null; prominent?: boolean }) {
+/** `answers`: a control a link elsewhere opens (leverageRequest.ts): the Margin line of the ticket, or the order book's header where there is no ticket */
+export function LeverageButton(props: { coin: string; view: LeverageView | undefined; live: boolean; floating?: boolean; orderUsd?: number | null; prominent?: boolean; answers?: boolean; /** a small button in a line of figures */ plain?: boolean }) {
   const view = props.view;
   const max = Math.max(1, view?.max ?? 1);
-  const [open, setOpen] = useState(false);
+  // Another market, or another desk (Paper to Live, another account): the popover held this one's setting, and a leverage picked for it. It says which one it
+  // was opened for: closed by the effect below alone, it stood for one frame on the next market with the leverage picked for the one before.
+  const onDesk = useDeskShown();
+  const here = `${props.coin}|${onDesk}`;
+  const [openFor, setOpenFor] = useState<string | null>(null);
+  const open = openFor === here;
+  const setOpen = (on: boolean) => setOpenFor(on ? here : null);
   const [value, setValue] = useState(view?.value ?? 1);
   const [cross, setCross] = useState(view?.cross ?? true);
   const [busy, setBusy] = useState(false);
+  // the desk held the change back while algorithms work: why, until the person sends it anyway or closes
+  const [held, setHeld] = useState<string | null>(null);
   const [at, setAt] = useState<{ left: number; top: number } | null>(null);
   const ref = useRef<HTMLDivElement>(null);
   const popover = useRef<HTMLDivElement>(null);
@@ -69,12 +85,23 @@ export function LeverageButton(props: { coin: string; view: LeverageView | undef
     const { free, equity } = collateralOf(s.state?.session);
     return free ?? equity;
   });
-  // another market: the popover held this one's setting
-  useEffect(() => setOpen(false), [props.coin]);
+  useEffect(() => setOpenFor(null), [here]);
+  useEffect(() => {
+    if (!props.answers) return;
+    return leverageRequest.subscribe(() => {
+      const asked = leverageRequest.get();
+      if (asked && asked.coin === props.coin) {
+        leverageRequest.set(null);
+        ref.current?.scrollIntoView({ block: "nearest" });
+        setOpen(true);
+      }
+    });
+  }, [props.answers, here]);
   useEffect(() => {
     if (!open || !view) return;
     setValue(Math.min(view.value, max));
     setCross(view.cross && view.cross_allowed);
+    setHeld(null);
     // a fresh copy of the market's setting each time the popover opens
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [open]);
@@ -113,14 +140,18 @@ export function LeverageButton(props: { coin: string; view: LeverageView | undef
   if (!view || !props.coin) return null;
   const note = leverageNote(value);
   const margin = leverageMargin({ value, orderUsd: props.orderUsd ?? null, availableUsd: available });
-  const apply = async () => {
+  const apply = async (anyway = false) => {
     setBusy(true);
     try {
+      if (anyway) await post("/api/priority/allow", {});
       const done = await post<{ leverage: number; cross: boolean; simulated: boolean }>("/api/leverage", { coin: props.coin, leverage: value, cross });
+      setHeld(null);
       toast(`${props.coin}: leverage ${done.leverage}x ${done.cross ? "cross" : "isolated"}${done.simulated ? " (paper: simulated, margin estimates updated)" : " - accepted by Hyperliquid"}`, "ok");
       setOpen(false);
     } catch (e) {
-      toastError(`${props.coin}: leverage not changed`, e);
+      const hold = nonTradingHold(errorText(e));
+      setHeld(hold);
+      if (!hold) toastError(`${props.coin}: leverage not changed`, e);
     } finally {
       setBusy(false);
     }
@@ -135,13 +166,13 @@ export function LeverageButton(props: { coin: string; view: LeverageView | undef
       data-overlay
       data-leverage-popover
       role="dialog"
-      aria-label={`Leverage for ${symbolOf(props.coin)}`}
+      aria-label={`Leverage for ${props.coin}`}
       className={cx("pop-in rounded-card border border-line-strong bg-elevated p-3 shadow-[0_16px_40px_rgba(var(--k-shadow),0.6)]", props.floating ? "fixed z-[60]" : "absolute right-0 top-full z-30 mt-1.5")}
       style={{ width: POPOVER_W, ...(props.floating ? { left: at?.left ?? 0, top: at?.top ?? 0, visibility: at ? undefined : "hidden" } : {}) }}
     >
       <div className="flex items-baseline justify-between">
         <span className="panel-title">
-          Leverage · <span className="num">{symbolOf(props.coin)}</span>
+          Leverage · <span className="num">{symbolOf(props.coin)}</span> <DexTag coin={props.coin} />
         </span>
         <span className="text-read text-fg-dim">
           Max <span className="num text-fg">{max}x</span>
@@ -204,6 +235,14 @@ export function LeverageButton(props: { coin: string; view: LeverageView | undef
         {margin ? <span className="num text-fg-strong">{margin}</span> : <span className="text-fg-faint">Enter a size to see its margin.</span>}
       </div>
       <div className="mt-2 text-read leading-snug text-fg-faint">{props.live ? "Updates leverage on Hyperliquid for this market." : "Paper: simulated locally."}</div>
+      {held && (
+        <div className="mt-2 rounded-ctl border border-amber/40 px-2 py-1.5 text-read leading-snug text-amber" role="alert" data-leverage-held>
+          {held}
+          <button type="button" className="btn mt-1.5 px-2" disabled={busy} title={SEND_ANYWAY_TITLE} data-leverage-anyway onClick={() => void apply(true)}>
+            Send anyway
+          </button>
+        </div>
+      )}
       <div className="mt-3 flex justify-end gap-2">
         <button type="button" className="btn btn-ghost px-2" onClick={() => setOpen(false)}>
           Cancel
@@ -219,15 +258,15 @@ export function LeverageButton(props: { coin: string; view: LeverageView | undef
       <button
         type="button"
         className={cx(
-          "num flex shrink-0 items-center gap-1 whitespace-nowrap rounded-ctl border font-semibold",
-          props.prominent ? "target-md px-2.5 text-read" : "target-sm px-1.5 text-read",
-          open ? "border-accent bg-ink-700 text-fg-strong" : "border-line-strong bg-elevated text-fg-strong hover:border-ink-600 hover:bg-ink-750",
+          "num flex shrink-0 items-center gap-1 whitespace-nowrap rounded-ctl",
+          props.plain ? "target-sm rounded-[6px] border px-1.5 text-read" : cx("border font-semibold", props.prominent ? "target-md px-2.5 text-read" : "target-sm px-1.5 text-read"),
+          props.plain ? (open ? "border-ink-550 bg-ink-700 text-fg-strong" : "border-ink-600 bg-ctl text-fg hover:bg-ink-650") : open ? "border-accent bg-ink-700 text-fg-strong" : "border-line-strong bg-elevated text-fg-strong hover:border-ink-600 hover:bg-ink-750",
         )}
         onClick={() => setOpen(!open)}
         aria-expanded={open}
         title={`Leverage and margin mode on ${props.coin} (${view.source === "account" ? "as set on your account" : view.source === "paper" ? "set in this paper session" : "default"}). Click to change.`}
       >
-        {view.value}x · {view.cross ? "Cross" : "Isolated"} <span className="text-fg-dim">▾</span>
+        {props.plain ? `${view.value}x ${view.cross ? "cross" : "isolated"}` : `${view.value}x · ${view.cross ? "Cross" : "Isolated"}`} <span className="text-fg-dim">▾</span>
       </button>
       {body && (props.floating ? createPortal(body, document.body) : body)}
     </div>

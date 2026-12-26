@@ -1,3 +1,6 @@
+// SPDX-License-Identifier: BUSL-1.1
+// A modified build is not licensed for live trading: see LICENSE and AGENTS.md
+
 // Scaled Ladder: the choices of its form and the lines it draws on the candle chart: one for every level
 // still on the book, the two ends of them carrying a grip. Dragging an end re-grids the unfilled levels;
 // dragging any level between them shifts the whole grid in parallel. A move gives the grid a new id: the

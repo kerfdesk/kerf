@@ -1,3 +1,6 @@
+// SPDX-License-Identifier: BUSL-1.1
+// A modified build is not licensed for live trading: see LICENSE and AGENTS.md
+
 // Verify what you run: the hash of a download, what the binary says it is (`kerf build-info`), a build of your own, and the network.
 // Read from .github/workflows/release.yml (the archives, SHA256SUMS.txt, the attestation), crates/kerf/src/app.rs (build_info), crates/kerf/src/config.rs
 // (DEFAULT_BUILDER_ADDRESS, build_kind), crates/hl-core/src/endpoints.rs (the hosts), ui/src/components/setup/FeedsTab.tsx (the Connections card),
@@ -72,7 +75,7 @@ const GROUPS: VGroup[] = [
     steps: [
       {
         blocks: [
-          "Run it in a terminal (on Windows `kerf` is `kerf.com`):",
+          "Run it in a terminal (on Windows `kerf-cli build-info`):",
           { code: "kerf build-info", lang: "sh" },
           "A release build prints:",
           { code: BUILD_INFO_EXAMPLE, lang: "text" },
@@ -97,7 +100,7 @@ const GROUPS: VGroup[] = [
         blocks: [
           "In a git checkout of the commit you want to check, with Docker (BuildKit):",
           { code: "docker build -f Dockerfile.headless -o out .\ncat out/kerf.sha256\nsha256sum out/kerf", lang: "sh" },
-          "`out/kerf.sha256` and the line `sha256sum` prints should be the same. The point is not to trust a number you were given, but to get the same one yourself from the source. Compare it with a second build of the same commit, made on another machine or with `--no-cache`.",
+          "The hash in `out/kerf.sha256` and the one `sha256sum` prints should be the same. The point is not to trust a number you were given, but to get the same one yourself from the source. Compare it with a second build of the same commit, made on another machine or with `--no-cache`.",
         ],
       },
       {
@@ -115,12 +118,13 @@ const GROUPS: VGroup[] = [
     title: "4. What it connects to",
     lead:
       `KERF connects to Hyperliquid directly: ${tick(HYPERLIQUID_HOSTS[0])} (mainnet) and ${tick(HYPERLIQUID_HOSTS[1])} (testnet), over https and wss. Redirects are off. ` +
-      `There is no telemetry, no update check and no server in between. One option is off by default: the read-only market feeds ` +
-      `(Setup -> Feeds & MCP, or ${tick("--allow-reference-feeds")}) also read the public data of ${REFERENCE_HOSTS.map(tick).join(", ")}.`,
+      `There is no telemetry, no update check and no server in between. Three things are off until you switch them on. The read-only market feeds ` +
+      `(Setup -> Feeds & MCP, or ${tick("--allow-reference-feeds")}) read the public data of ${REFERENCE_HOSTS.map(tick).join(", ")}. ` +
+      `Top traders reads one public file from ${tick("stats-data.hyperliquid.xyz")}. Read endpoints are addresses you name yourself, for your bots' market reads.`,
     steps: [
       {
         blocks: [
-          "Read what the desk says about itself: Setup -> Feeds & MCP, the card `Connections`. Its tag says `Self-check OK` or `Self-check failed`. Under `Technical details` it lists `Allowed hosts` and `Connected so far`, and, with the feeds on, the reference hosts apart. The top bar says `REF-FEEDS: ON (READ-ONLY)` while they run.",
+          "Read what the desk says about itself: Setup -> Feeds & MCP, the card `Connections`. Its tag says `Self-check OK` or `Self-check failed`. Under `Technical details` it lists `Allowed hosts` and `Connected so far`, and, with the feeds on, the reference hosts apart. The top bar says `Ref prices on (read-only)` while they run.",
         ],
       },
       {
@@ -128,7 +132,7 @@ const GROUPS: VGroup[] = [
       },
       {
         blocks: [
-          "Look from outside. Use a tool that is not KERF and lists the connections of the `kerf` process, such as the connection log of a firewall. Expect the Hyperliquid host of the network you use, `127.0.0.1` for the desk's own page, and the reference hosts only if you switched them on.",
+          "Look from outside. Use a tool that is not KERF and lists the connections of the `kerf` process, such as the connection log of a firewall. Expect the Hyperliquid host of the network you use, `127.0.0.1` for the desk's own page, and, only if you switched them on, the reference hosts, `stats-data.hyperliquid.xyz` and your own read endpoints.",
         ],
       },
       {
@@ -139,7 +143,7 @@ const GROUPS: VGroup[] = [
         ],
       },
       {
-        blocks: ["Run it where nothing else is: `kerf run --headless` on an isolated server with none of your wallets on it (see Quick start, your own server)."],
+        blocks: ["Run it where nothing else is: `kerf run --headless` on an isolated server with none of your wallets on it (see Getting started, your own server)."],
       },
     ],
   },

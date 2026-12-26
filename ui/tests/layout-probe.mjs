@@ -25,8 +25,8 @@ export function probeLayout(scope) {
   const vh = window.innerHeight;
   const EPS = 1.5;
   const CONTROLS = 'button, a[href], input, select, textarea, [role="tab"], [role="button"], [role="switch"]';
-  /** the things that open over the page as a layer: the More popover of a row, the chart's right-click menu, a strip menu, a chart popover, the chart's tools panel */
-  const LAYERS = "[data-more-menu], [data-chart-menu], [data-strip-menu-list], [data-chart-popover], [data-chart-tools-over]";
+  /** the things that open over the page as a layer: the More popover of a row, the chart's right-click menu, a strip menu, a chart popover, the chart's tools panel, a menu or a popover of the bar */
+  const LAYERS = "[data-overlay], [data-more-menu], [data-chart-menu], [data-strip-menu-list], [data-chart-popover], [data-chart-tools-over]";
 
   const name = (el) => {
     const text = (el.getAttribute("aria-label") || el.innerText || el.value || el.getAttribute("placeholder") || "").trim().replace(/\s+/g, " ").slice(0, 36);

@@ -170,7 +170,7 @@ for (const [width, height] of SIZES) {
     await desk.page.waitFor(() => document.querySelector("[data-move-ask]") !== null, { what: "the question of the move" });
     const asked = await desk.page.evaluate(() => ({ sentence: document.querySelector("[data-move-ask]").innerText, readings: document.querySelector("[data-move-readings]")?.innerText ?? "", title: document.querySelector('[role="dialog"]').getAttribute("aria-label"), note: document.querySelector('[role="dialog"]').innerText }));
     assert.equal(asked.title, "Move stop");
-    assert.match(asked.sentence, /^Move the stop on HYPE from [\d.,]+ to [\d.,]+ \([-+][\d.]+ bps\)\.$/);
+    assert.match(asked.sentence, /^Move the stop on HYPE from \$[\d.,]+ to \$[\d.,]+ \([-+][\d.]+ bps\)\.$/);
     assert.match(asked.readings, /PnL -\$[\d.,]+ after fees/);
     assert.match(asked.note, /1-click is locked, so a move asks first/);
     assert.equal((await requests("/api/orders/move")).length, 0, "asked, not sent");

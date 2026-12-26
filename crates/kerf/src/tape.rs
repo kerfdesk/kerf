@@ -1,3 +1,6 @@
+// SPDX-License-Identifier: BUSL-1.1
+// A modified build is not licensed for live trading: see LICENSE and AGENTS.md
+
 //! The trade tape of the selected market: the last prints and a rolling buy / sell delta.
 //!
 //! Fed from the public `trades` stream the core already follows for its engines. Everything is

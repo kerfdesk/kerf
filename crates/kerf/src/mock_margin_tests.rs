@@ -1,3 +1,6 @@
+// SPDX-License-Identifier: BUSL-1.1
+// A modified build is not licensed for live trading: see LICENSE and AGENTS.md
+
 //! (v1.2.3) The leverage a margin estimate counts at, on a LIVE desk over the mock exchange: the
 //! account is at 3x on a market the desk has never read. Before the exchange has named it every
 //! estimate says "leverage unread" (it used to count at a flat 10x); the desk asks, backs off while

@@ -1,3 +1,6 @@
+// SPDX-License-Identifier: BUSL-1.1
+// A modified build is not licensed for live trading: see LICENSE and AGENTS.md
+
 // What the Edge Radar, the Pairs tab and the carry form say, plainly, about what they are for: slow funding and basis collection over
 // hours and days, not a race against bots that sit next to the validators. And the one risk a two-legged entry has that a single order
 // does not: Legging Risk, shown as a small amber badge beside the button that starts the pair or the carry.

@@ -1,3 +1,6 @@
+// SPDX-License-Identifier: BUSL-1.1
+// A modified build is not licensed for live trading: see LICENSE and AGENTS.md
+
 // The lockdown of the browser sandbox (the website's /demo and `npm run build:sandbox`): it is an isolated simulation with no way out to
 // the network, so everything that would take it to a real wallet or to real LIVE trading shows one modal instead - "download the
 // local KERF" - and does nothing else. The sandbox knows itself by what its core says: `hello.sandbox` (the real desk never sets it,
@@ -11,7 +14,7 @@ import type { Hello } from "./types";
 export const DEMO_LOCK_TEXT = "This is an isolated browser simulation with no way out to the network. To connect a wallet and trade on Hyperliquid Mainnet, download the local KERF.";
 
 /** The hover text of the header's LIVE switch in the sandbox. */
-export const SANDBOX_LIVE_TITLE = "LIVE is not available in this simulation: it has no way out to the network. Download KERF to trade on Hyperliquid";
+export const SANDBOX_LIVE_TITLE = "Live is not available in this simulation: it has no way out to the network. Download KERF to trade on Hyperliquid";
 
 /** Why the modal was opened: the wallet, LIVE (the switch, the unlock, the palette) or something else that needs the real desk. */
 export type DemoLockWhy = "wallet" | "live" | "unlock";

@@ -1,3 +1,6 @@
+// SPDX-License-Identifier: BUSL-1.1
+// A modified build is not licensed for live trading: see LICENSE and AGENTS.md
+
 // A chart that shows the spread of two markets instead of one: what is picked (the other market,
 // the way the two are put together, the window of the Z-Score), the request that asks the desk for
 // the synthetic bars, the candles made of its answer, the live bar between two fetches, the Z-Score
@@ -138,7 +141,7 @@ export function spreadCandles(answer: SpreadAnswer | null | undefined): Candle[]
   return out;
 }
 
-const SPAN_MS: Record<CandleInterval, number> = { "1m": 60_000, "5m": 300_000, "15m": 900_000, "30m": 1_800_000, "1h": 3_600_000, "4h": 14_400_000 };
+const SPAN_MS: Record<CandleInterval, number> = { "1m": 60_000, "5m": 300_000, "15m": 900_000, "30m": 1_800_000, "1h": 3_600_000, "4h": 14_400_000, "1d": 86_400_000 };
 
 /** The candle list with its forming bar moved to the spread of the live prices: the fetched bars change once per closed bar, the last one follows the market. */
 export function withLiveBar(candles: Candle[], interval: CandleInterval, now: number, live: number): Candle[] {

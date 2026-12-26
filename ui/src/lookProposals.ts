@@ -1,3 +1,6 @@
+// SPDX-License-Identifier: BUSL-1.1
+// A modified build is not licensed for live trading: see LICENSE and AGENTS.md
+
 // A theme or a layout an AI agent proposes (v1.2.3), the page's side as plain code, so it is tested on its own (tests/v123-look-proposals.test.mjs): reading
 // what the core pushes, the words of a card and of an outcome, what a preview is allowed to show, how a proposed layout is read by the page's own import
 // and what it is saved as. No DOM and no React in here; the store that holds the page's part of it is lookProposalsStore.ts.

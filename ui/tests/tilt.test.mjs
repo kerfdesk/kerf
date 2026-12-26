@@ -21,6 +21,7 @@ import {
   draftProblems,
   entryLock,
   hasLimits,
+  withPreset,
   hourInLocal,
   leftMs,
   loosened,
@@ -102,17 +103,17 @@ test("a lock runs while its time has not come; a soft or an off guard has no chi
 
 test("the chip of the top bar: red with the countdown while a hard lock runs, amber in soft mode, and nothing while no lock runs", () => {
   const hard = tiltChip(view({ lock: lock() }), NOW);
-  assert.deepEqual([hard.kind, hard.text, hard.tone, hard.short], ["lock", "TILT LOCK 12:34", "ask", "LOCK 12:34"]);
+  assert.deepEqual([hard.kind, hard.text, hard.tone, hard.short], ["lock", "Tilt lock 12:34", "ask", "Lock 12:34"]);
   assert.match(hard.title, /3 losing trades in a row/);
   assert.match(hard.title, /Closing stays available/);
   assert.match(hard.title, /cannot be lifted from the desk/);
   // the same lock a second later: the chip counts down by itself, without a push
-  assert.equal(tiltChip(view({ lock: lock() }), NOW + 1000).text, "TILT LOCK 12:33");
-  assert.equal(tiltChip(view({ lock: lock() }), NOW + 754_000 - 1).text, "TILT LOCK 0:01");
+  assert.equal(tiltChip(view({ lock: lock() }), NOW + 1000).text, "Tilt lock 12:33");
+  assert.equal(tiltChip(view({ lock: lock() }), NOW + 754_000 - 1).text, "Tilt lock 0:01");
   assert.equal(tiltChip(view({ lock: lock() }), NOW + 754_000), null, "at zero the chip goes: never 0:00 and never negative");
   assert.equal(tiltChip(view({ lock: lock() }), NOW + 900_000), null);
   const soft = tiltChip(view({ mode: "soft", lock: lock({ enforced: false }) }), NOW);
-  assert.deepEqual([soft.kind, soft.text, soft.tone, soft.short], ["soft", "TILT (soft) 12:34", "amber", "SOFT 12:34"]);
+  assert.deepEqual([soft.kind, soft.text, soft.tone, soft.short], ["soft", "TILT (soft) 12:34", "amber", "Soft 12:34"]);
   assert.match(soft.title, /Nothing is refused in soft mode/);
   // the size limit after a loss is not a lock: it is part of the head-room (tiltRoom), and a lock outranks it
   const cap = view({ revenge: { active: true, until_ms: NOW + (18 * 60 + 20) * 1000, base_usd: 200, max_entry_usd: 400, coin: "ETH" } });
@@ -133,7 +134,7 @@ const only = (tilt) => view({ ...tilt, config: config({ mode: tilt.mode ?? "hard
 test("the head-room: the day against its dollar limit and the streak against its limit, in full and short, with the soft guard marked", () => {
   const both = room(view());
   assert.equal(both.mode, "hard");
-  assert.equal(both.text, "DAY -$12 / -$50 · L 2/3");
+  assert.equal(both.text, "Day -$12 / -$50 · L 2/3");
   assert.equal(both.short, "-12/-50 · 2/3");
   assert.deepEqual(both.parts.map((part) => part.kind), ["day", "streak"]);
   assert.deepEqual(both.parts.map((part) => part.used), [12.4 / 50, 2 / 3]);
@@ -146,7 +147,7 @@ test("the head-room: the day against its dollar limit and the streak against its
   // soft says so, and says what a hard guard would do
   const soft = room(view({ mode: "soft", config: config({ mode: "soft", daily_max_loss_usd: 50, max_consecutive_losses: 3 }) }));
   assert.equal(soft.mode, "soft");
-  assert.equal(soft.text, "DAY -$12 / -$50 · L 2/3");
+  assert.equal(soft.text, "Day -$12 / -$50 · L 2/3");
   assert.match(soft.title, /^Tilt Guard \(soft\): the head-room before a lock\. Soft only warns: nothing is refused\./);
   assert.match(soft.title, /a hard guard would lock new entries when the day is down \$50\.00/);
   assert.match(soft.title, /a hard guard would lock new entries for 30 min/);
@@ -154,7 +155,7 @@ test("the head-room: the day against its dollar limit and the streak against its
 
 test("the head-room shows only the limits that are switched on", () => {
   const dayOnly = room(only({ config: { daily_max_loss_usd: 50 }, streak: { losses: 2, max: null } }));
-  assert.equal(dayOnly.text, "DAY -$12 / -$50");
+  assert.equal(dayOnly.text, "Day -$12 / -$50");
   assert.deepEqual(dayOnly.parts.map((part) => part.kind), ["day"]);
   const streakOnly = room(only({ config: { max_consecutive_losses: 3 }, day: { ...view().day, limit_usd: null }, streak: { losses: 1, max: 3 } }));
   assert.equal(streakOnly.text, "L 1/3");
@@ -174,22 +175,22 @@ test("the head-room says it plainly when the guard is on and has nothing to coun
 
 test("the head-room: a day that is up, a limit in percent of the account, cents under ten dollars, thousands", () => {
   const up = room(view({ day: { ...view().day, net_usd: 8.2 } }));
-  assert.equal(up.text, "DAY +$8.20 / -$50 · L 2/3");
+  assert.equal(up.text, "Day +$8.20 / -$50 · L 2/3");
   assert.equal(up.parts[0].used, 0, "a day that is up has used none of its limit");
   assert.equal(up.parts[0].tone, "calm");
-  assert.equal(room(view({ day: { ...view().day, net_usd: 0 } })).text, "DAY $0 / -$50 · L 2/3");
-  assert.equal(room(view({ day: { ...view().day, net_usd: -0.004 } })).text, "DAY $0 / -$50 · L 2/3", "a loss under half a cent is nothing");
-  assert.equal(room(view({ day: { ...view().day, net_usd: -4.2, limit_usd: 20 } })).parts[0].text, "DAY -$4.20 / -$20");
-  assert.equal(room(view({ day: { ...view().day, net_usd: -1250.4, limit_usd: 2500 } })).parts[0].text, "DAY -$1,250 / -$2,500");
+  assert.equal(room(view({ day: { ...view().day, net_usd: 0 } })).text, "Day $0 / -$50 · L 2/3");
+  assert.equal(room(view({ day: { ...view().day, net_usd: -0.004 } })).text, "Day $0 / -$50 · L 2/3", "a loss under half a cent is nothing");
+  assert.equal(room(view({ day: { ...view().day, net_usd: -4.2, limit_usd: 20 } })).parts[0].text, "Day -$4.20 / -$20");
+  assert.equal(room(view({ day: { ...view().day, net_usd: -1250.4, limit_usd: 2500 } })).parts[0].text, "Day -$1,250 / -$2,500");
   assert.equal(room(view({ day: { ...view().day, net_usd: -1250.4, limit_usd: 2500 } })).parts[0].short, "-1,250/-2,500");
   // a percent limit: the core works out the dollars from the account's value at the day's start, and the bar shows those
   const pct = room(view({ config: config({ mode: "hard", daily_max_loss_pct: 2 }), day: { ...view().day, net_usd: -30, limit_usd: 40, start_equity: 2000 }, streak: { losses: 0, max: null } }));
-  assert.equal(pct.text, "DAY -$30 / -$40");
+  assert.equal(pct.text, "Day -$30 / -$40");
   assert.equal(pct.parts[0].used, 0.75);
   assert.match(pct.title, /against a -\$40\.00 limit \(2% of the \$2,000\.00 the account held at the day's start\), 75% used/);
   // before the account's value is known the percent is all there is to say, and no share is claimed
   const unknown = room(view({ config: config({ mode: "hard", daily_max_loss_pct: 2 }), day: { ...view().day, net_usd: -30, limit_usd: null, start_equity: null }, streak: { losses: 0, max: null } }));
-  assert.equal(unknown.text, "DAY -$30 / -2%");
+  assert.equal(unknown.text, "Day -$30 / -2%");
   assert.equal(unknown.short, "-30/-2%");
   assert.equal(unknown.parts[0].used, null);
   assert.equal(unknown.parts[0].tone, "calm");
@@ -214,16 +215,16 @@ test("the head-room's tones: quiet under 60 % of a limit, amber from 60 %, the a
 test("the head-room carries the size cap while it holds, and a lock or an off guard shows no head-room", () => {
   const cap = view({ revenge: { active: true, until_ms: NOW + (18 * 60 + 20) * 1000, base_usd: 200, max_entry_usd: 400, coin: "ETH" } });
   const held = room(cap);
-  assert.equal(held.text, "DAY -$12 / -$50 · L 2/3 · CAP $400");
+  assert.equal(held.text, "Day -$12 / -$50 · L 2/3 · Cap $400");
   assert.equal(held.short, "-12/-50 · 2/3 · cap");
-  assert.deepEqual(held.parts.at(-1), { kind: "cap", text: "CAP $400", short: "cap", used: null, tone: "amber" });
+  assert.deepEqual(held.parts.at(-1), { kind: "cap", text: "Cap $400", short: "cap", used: null, tone: "amber" });
   assert.match(held.title, /Size limit: after the losing \$200 trade on ETH an entry may be at most \$400 for 18:20 more\. Smaller entries pass\./);
   assert.match(room(view({ ...cap, mode: "soft", config: config({ mode: "soft", daily_max_loss_usd: 50 }) })).title, /\(soft: it only warns\)/);
-  assert.equal(room(cap, NOW + 18 * 60 * 1000 + 20_000).text, "DAY -$12 / -$50 · L 2/3", "the cap ends with its window");
-  assert.equal(room(view({ revenge: { ...cap.revenge, max_entry_usd: 12_345.6 } })).parts.at(-1).text, "CAP $12,346");
+  assert.equal(room(cap, NOW + 18 * 60 * 1000 + 20_000).text, "Day -$12 / -$50 · L 2/3", "the cap ends with its window");
+  assert.equal(room(view({ revenge: { ...cap.revenge, max_entry_usd: 12_345.6 } })).parts.at(-1).text, "Cap $12,346");
   // the size cap alone makes the bar amber
   const capOnly = room(only({ config: { revenge_multiplier: 2 }, day: { ...view().day, limit_usd: null }, streak: { losses: 0, max: null }, revenge: cap.revenge }));
-  assert.deepEqual([capOnly.text, capOnly.tone], ["CAP $400", "amber"]);
+  assert.deepEqual([capOnly.text, capOnly.tone], ["Cap $400", "amber"]);
   // a lock is the chip's: no head-room beside it, soft or hard
   assert.equal(room(view({ lock: lock() })), null);
   assert.equal(room(view({ mode: "soft", lock: lock({ enforced: false }) })), null);
@@ -238,9 +239,9 @@ test("the head-room carries the size cap while it holds, and a lock or an off gu
 
 test("an order button says LOCKED with the countdown only while a HARD lock enforces it, and its tooltip is the core's words", () => {
   const locked = entryLock(view({ lock: lock() }), NOW);
-  assert.equal(locked.label, "LOCKED 12:34");
+  assert.equal(locked.label, "Locked 12:34");
   assert.equal(locked.reason, "Tilt Guard: new entries are locked for 12:34 more (3 losing trades in a row). Closing positions, reduce-only orders and FLATTEN ALL stay available");
-  assert.equal(entryLock(view({ lock: lock() }), NOW + 34_000).label, "LOCKED 12:00");
+  assert.equal(entryLock(view({ lock: lock() }), NOW + 34_000).label, "Locked 12:00");
   assert.equal(entryLock(view({ mode: "soft", lock: lock({ enforced: false }) }), NOW), null, "soft mode blocks nothing");
   assert.equal(entryLock(view({ lock: lock({ until_ms: NOW - 1 }) }), NOW), null, "an ended lock locks nothing");
   assert.equal(entryLock(view(), NOW), null);
@@ -252,7 +253,7 @@ test("the live summary reads the day, the streak and the end of the day", () => 
   assert.equal(tiltSummary(view(), NOW), "Today -$12.40 of -$50.00 limit · 2 losses in a row of 3 · day ends in 5 h 12 m");
   const bare = view({ day: { ...view().day, limit_usd: null, net_usd: 3.1 }, streak: { losses: 1, max: null } });
   assert.equal(tiltSummary(bare, NOW), "Today +$3.10 (no daily limit) · 1 loss in a row · day ends in 5 h 12 m");
-  assert.equal(tiltSummary(null, NOW), "Waiting for the desk...");
+  assert.equal(tiltSummary(null, NOW), "Waiting for the desk…");
   assert.equal(revengeLine(view(), NOW), null);
   const cap = view({ config: config({ mode: "hard", revenge_multiplier: 2 }), revenge: { active: true, until_ms: NOW + 90_000, base_usd: 200, max_entry_usd: 400, coin: "ETH" } });
   assert.equal(revengeLine(cap, NOW), "Size limit: an entry over $400 is held back for 1:30 (2x the $200 trade on ETH that lost).");
@@ -413,4 +414,24 @@ test("Toggle Tilt Guard: Off turns Soft on, Soft turns it off, and a Hard guard 
     const wait = tiltToggle(nothing, NOW);
     assert.deepEqual([wait.next, wait.disabled], [null, "waiting for the desk: an older engine has no Tilt Guard"]);
   }
+});
+
+test("the trade limit and the closing time of the form: a time as a clock, the core's words, both ways", () => {
+  const draft = { ...draftOf(DEFAULT_TILT_CONFIG), mode: "hard", tradesOn: true, trades: "8", closeOn: true, close: "21:30", closePositions: false };
+  const config = configOf(draft);
+  assert.deepEqual([config.max_trades_day, config.close_at_utc_min, config.close_positions], [8, 1290, false]);
+  assert.deepEqual(draftOf(config), draft);
+  assert.ok(hasLimits(config));
+  for (const close of ["", "24:00", "9", "12:60"]) assert.match(draftProblems({ ...draft, close }).close, /between 00:00 and 23:59/);
+  assert.match(draftProblems({ ...draft, close: "0:00" }).close, /the moment the day starts/);
+  assert.match(draftProblems({ ...draft, trades: "0" }).trades, /between 1 and 1000/);
+  assert.equal(loosened(config, { ...config, max_trades_day: 9 }), "the limit of trades a day");
+  assert.equal(loosened(config, { ...config, close_at_utc_min: null }), "the closing time");
+  assert.equal(loosened(config, { ...config, close_positions: true }), null);
+});
+
+test("the usual limits: one press turns them on in soft mode and leaves a hard guard hard", () => {
+  const preset = configOf(withPreset(draftOf(DEFAULT_TILT_CONFIG)));
+  assert.deepEqual([preset.mode, preset.daily_max_loss_pct, preset.max_consecutive_losses, preset.cooldown_min, preset.revenge_multiplier], ["soft", 2, 3, 30, 1]);
+  assert.equal(withPreset({ ...draftOf(DEFAULT_TILT_CONFIG), mode: "hard" }).mode, "hard");
 });

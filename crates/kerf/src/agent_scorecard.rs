@@ -1,3 +1,6 @@
+// SPDX-License-Identifier: BUSL-1.1
+// A modified build is not licensed for live trading: see LICENSE and AGENTS.md
+
 //! The Agent Scorecard: what each agent that proposes orders (an MCP client today; KERF Script
 //! strategies and plugins later, the same bus) did for the desk, per mode and range.
 //!

@@ -69,7 +69,7 @@ const closeSettings = async () => {
 test("1366x768: one status line under the strip says what the desk says of the streams, as it says it, with the state as a badge; the settings are a dialog it opens", { skip, timeout: 240_000 }, async () => {
   await openLive(1366, 768);
   assert.equal(await desk.count("[data-top-live]"), 1, "one status line");
-  assert.equal(await text("[data-top-live-badge]"), "LIVE");
+  assert.equal(await text("[data-top-live-badge]"), "Live");
   const said = await desk.page.evaluate(() => window.__KERF_SANDBOX__.desk().top.message().live.summary);
   assert.match(said, /^4 of 4 live \(the setting\); the rest are read every 60 s: the exchange allows 10 streamed accounts per IP and this desk uses 5\.$/);
   assert.equal(await text("[data-top-live-summary]"), said, "the desk's sentence, as it is");
@@ -107,7 +107,7 @@ test("1366x768: a trader followed live has a LIVE mark with the age of its last 
   const marks = await desk.page.evaluate(() => [...document.querySelectorAll("[data-top-live-mark]")].map((el) => ({ rank: Number(el.closest("[data-top-trader]").dataset.topTrader), text: el.textContent.trim(), title: el.title, read: el.closest("[data-top-trader]").querySelector("[data-top-read]") !== null, first: el.parentElement === el.closest("[data-top-trader]").querySelector("[data-top-rank]").parentElement })));
   assert.equal(marks.length, 4, "four traders are followed live");
   for (const mark of marks) {
-    assert.match(mark.text, /^LIVE \d+ s$/);
+    assert.match(mark.text, /^Live \d+ s$/);
     assert.match(mark.title, /Followed live over Hyperliquid's WebSocket: last message \d+ s ago\. The desk still reads the positions to confirm them \(last read /);
     assert.equal(mark.read, true, "the age of the read stays: the polls confirm the stream");
     assert.equal(mark.first, true, "the mark is on the first line of the row, by the rank");
@@ -125,7 +125,7 @@ test("1366x768: a trader followed live has a LIVE mark with the age of its last 
   await desk.page.click(() => document.querySelector("[data-top-live-settings] [role=switch]"));
   await waitLive("off");
   assert.deepEqual((await posts(CONFIG)).map((row) => row.body), [{ live_fills: false }]);
-  assert.equal(await text("[data-top-live-badge]"), "OFF");
+  assert.equal(await text("[data-top-live-badge]"), "Off");
   assert.equal(await text("[data-top-live-summary]"), "Live fills are off: every trader is read every 60 s.");
   assert.equal(await desk.count("[data-top-live-mark]"), 0);
   assert.equal(await desk.page.evaluate(() => document.querySelector("[data-top-live-settings] [role=switch]").getAttribute("aria-checked")), "false");
@@ -235,7 +235,7 @@ test("1366x768: the fills of a streamed trader are in the changes, with the exch
   await desk.page.click(() => document.querySelector("[data-top-part=changes]"));
   await desk.page.waitFor(() => document.querySelector("[data-top-event-source=fill]") !== null, { what: "a change from a fill", timeout: 15_000 });
   const rows = await desk.page.evaluate(() =>
-    [...document.querySelectorAll("[data-top-event]")].map((el) => ({ source: el.dataset.topEventSource, fill: el.querySelector("[data-top-event-fill]")?.textContent.trim() ?? null, live: el.textContent.includes("LIVE"), title: el.title })),
+    [...document.querySelectorAll("[data-top-event]")].map((el) => ({ source: el.dataset.topEventSource, fill: el.querySelector("[data-top-event-fill]")?.textContent.trim() ?? null, live: el.textContent.includes("Live"), title: el.title })),
   );
   const fills = rows.filter((row) => row.source === "fill");
   assert.ok(fills.length >= 1);
@@ -253,11 +253,11 @@ test("1366x768: the status line has a badge for every state of the streams and s
   await openLive(1366, 768);
   const base = await view();
   const states = [
-    ["connecting", "CONNECTING", "4 of 4 live (the setting); the rest are read every 60 s: the exchange allows 10 streamed accounts per IP and this desk uses 5."],
-    ["idle", "IDLE", "None live yet, every trader is read every 60 s: no followed trader holds a position yet."],
-    ["unavailable", "UNAVAILABLE", "None live, every trader is read every 60 s: no connection to spare: the desks hold 9 of the exchange's 10 WebSocket connections."],
-    ["fallback", "FALLBACK", "Live fills are paused, every trader is read every 60 s: the stream dropped 6 times in 10 minutes (last: the connection was reset). Next try in 10 min."],
-    ["off", "OFF", "Live fills are off: every trader is read every 60 s."],
+    ["connecting", "Connecting", "4 of 4 live (the setting); the rest are read every 60 s: the exchange allows 10 streamed accounts per IP and this desk uses 5."],
+    ["idle", "Idle", "None live yet, every trader is read every 60 s: no followed trader holds a position yet."],
+    ["unavailable", "Unavailable", "None live, every trader is read every 60 s: no connection to spare: the desks hold 9 of the exchange's 10 WebSocket connections."],
+    ["fallback", "Fallback", "Live fills are paused, every trader is read every 60 s: the stream dropped 6 times in 10 minutes (last: the connection was reset). Next try in 10 min."],
+    ["off", "Off", "Live fills are off: every trader is read every 60 s."],
   ];
   for (const [state, badge, summary] of states) {
     await send({ ...base, live: { ...base.live, state, summary, enabled: state !== "off" } });

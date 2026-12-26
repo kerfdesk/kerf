@@ -1,3 +1,6 @@
+// SPDX-License-Identifier: BUSL-1.1
+// A modified build is not licensed for live trading: see LICENSE and AGENTS.md
+
 // The sandbox's side of ../store.ts' transport: a socket and a fetch that talk to a DemoDesk in
 // this page instead of a KERF engine on this machine. No request leaves the page.
 
@@ -21,6 +24,8 @@ export interface SandboxOptions {
   theme?: boolean;
   /** the market the desk opens on (`?coin=BTC`); see ./install.ts for what the address decides */
   coin?: string;
+  /** the price a market starts at in place of its own (`?px=BTC:1234567`) */
+  prices?: Record<string, number>;
 }
 
 export interface SandboxRequest {
@@ -45,6 +50,8 @@ export interface Sandbox {
   post(path: string, body?: unknown): unknown;
   /** runs the simulated clock by hand */
   run(ticks: number): void;
+  /** ends the page's connection with no quit said, as a core that crashed or was killed does (the tests of what the page does next) */
+  dropSocket(): void;
   /** the session's fills as CSV, for the export links; the link of the ANALYTICS tab (`/api/analytics.csv?range=...`) gets the days */
   csv(href?: string): string;
   /** rewrites a message on its way to the page: the tests break a panel with it */
@@ -121,12 +128,14 @@ export function createSandbox(options: SandboxOptions = {}): Sandbox {
     theme: (message) => (desk ?? starting()).pushTheme(message),
     propose: (spec) => (desk ?? starting()).propose(spec),
     proposeLook: (kind, args, client) => (desk ?? starting()).proposeLook(kind, args, client),
+    dropSocket: () => stopped?.(),
     run: (ticks) => {
       for (let i = 0; i < ticks && desk && !desk.stopped; i += 1) desk.tick();
     },
-    csv: (href) => (href?.startsWith("/api/analytics.csv") ? desk?.analyticsCsv(new URLSearchParams(href.split("?")[1] ?? "").get("range")) : desk?.csv()) ?? "",
+    csv: (href) => (href?.startsWith("/api/analytics/leaks.csv") ? desk?.leaksCsv(new URLSearchParams(href.split("?")[1] ?? "").get("range"), new URLSearchParams(href.split("?")[1] ?? "").get("start_h")) : href?.startsWith("/api/analytics.csv") ? desk?.analyticsCsv(new URLSearchParams(href.split("?")[1] ?? "").get("range")) : desk?.csv()) ?? "",
     post: (path, body = {}) => call("POST", path, body),
     transport: {
+      quiet: true,
       socket() {
         const live = desk;
         if (live && !live.stopped) return side(live);
@@ -137,7 +146,7 @@ export function createSandbox(options: SandboxOptions = {}): Sandbox {
           visit += 1;
           // a fixed seed gives the same market on every connection; without one each visit differs
           const seed = options.seed ?? (Math.floor(Date.now() / 1000) ^ (visit * 2_654_435_761)) >>> 0;
-          const core = new DemoDesk({ seed, now: Date.now(), bots: options.bots, account: options.account, theme: options.theme, coin: options.coin });
+          const core = new DemoDesk({ seed, now: Date.now(), bots: options.bots, account: options.account, theme: options.theme, prices: options.prices, coin: options.coin });
           desk = core;
           // the wow start's box goes on the chart before the page opens one (the chart reads its drawings when it is made)
           if (options.wow) {

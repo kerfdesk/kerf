@@ -1,3 +1,6 @@
+// SPDX-License-Identifier: BUSL-1.1
+// A modified build is not licensed for live trading: see LICENSE and AGENTS.md
+
 //! HIP-3 guard: a watchdog for oracle divergence, vanishing depth and blown-out spreads.
 //!
 //! HIP-3 markets (stocks, indices, commodities) trade around the clock while their underlying

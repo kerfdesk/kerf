@@ -1,3 +1,6 @@
+// SPDX-License-Identifier: BUSL-1.1
+// A modified build is not licensed for live trading: see LICENSE and AGENTS.md
+
 use super::*;
 use crate::maker_chase::RepriceMode;
 use crate::pairs_engine::{CloseMode, PairConfig, PairKind, PairsEngine};
@@ -47,6 +50,25 @@ fn pair_owns_whole_payment() {
     let other = book(&mut ledger, payment(HOUR + 24, "BTC", "-0.75", "0.1"));
     assert!(other.shares.is_empty());
     assert_eq!(other.account_usdc(), dec("-0.75"));
+}
+
+/// The host reads the exchange's clock before it knows where the ledger begins, and a pair can be opened in those
+/// seconds: its fills are kept, or its funding would be the account's.
+#[test]
+fn a_ledger_that_begins_after_a_pair_was_opened_still_knows_the_pair() {
+    let mut ledger = FundingLedger::new(5_000);
+    ledger.on_pair_fill(7, "HYPE", dec("-2.5"), 6_000);
+    ledger.begin_at(4_000);
+    assert_eq!(ledger.floor_ms(), 4_000);
+    assert_eq!(ledger.followed_pairs(), vec![7]);
+    let booked = book(&mut ledger, payment(HOUR, "HYPE", "0.001251", "-2.5"));
+    assert_eq!(shares(&booked), vec![(7, dec("0.001251"))]);
+    assert_eq!(booked.account_usdc(), Decimal::ZERO);
+    // and where it begins is the new place: a payment from before it is of an earlier session
+    assert_eq!(
+        ledger.offer(payment(3_999, "HYPE", "0.001", "-2.5")),
+        Offer::TooOld
+    );
 }
 
 #[test]

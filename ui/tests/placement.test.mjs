@@ -1,13 +1,13 @@
 // ON-EXCHANGE / LOCAL: which badge an order row, an entry and each kind of task gets. No DOM.
 import assert from "node:assert/strict";
 import { test } from "node:test";
-import { chartLabel, placementOfEntry, placementOfOrder, placementOfTask, placementTitle } from "../src/placement.ts";
+import { chartLabel, placementOfEntry, placementOfOrder, placementOfTask, placementTitle, taskOwners, withTaskOwners } from "../src/placement.ts";
 
 const order = (owner, extra = {}) => ({ owner, ...extra });
 
 test("an order row: the exchange stops and the resting limit orders are ON-EXCHANGE, what KERF keeps re-quoting is LOCAL", () => {
   const sl = placementOfOrder(order("stop#4", { tpsl: "sl", trigger_px: "63000" }));
-  assert.deepEqual([sl.placement, sl.label, sl.short, sl.chart], ["exchange", "ON-EXCHANGE", "EXCH", "EX"]);
+  assert.deepEqual([sl.placement, sl.label, sl.short, sl.chart], ["exchange", "On-exchange", "Exch", "EX"]);
   assert.match(sl.reason, /stop-loss/);
   assert.match(placementOfOrder(order("stop#4", { tpsl: "tp", trigger_px: "70000" })).reason, /take-profit/);
   // a rung of a ladder's take-profit and an entry's exchange trigger carry a trigger price too
@@ -15,6 +15,41 @@ test("an order row: the exchange stops and the resting limit orders are ON-EXCHA
   for (const owner of ["manual", "ladder#3", "iceberg#1", "earlier#9"]) assert.equal(placementOfOrder(order(owner)).placement, "exchange", owner);
   for (const owner of ["chase#7", "split#2", "twap#5", "pair#1", "engine#3", "reverse#2", "entry#2"]) assert.equal(placementOfOrder(order(owner)).placement, "local", owner);
   assert.equal(placementOfOrder(order("something-new#1")), null, "an owner it does not know gets no badge rather than a guess");
+});
+
+// L-11: a real desk writes the owner of every task's order as "engine#<number>"; the task is in the state's list of its kind
+test("an order KERF writes as engine#5 is its task's: a ladder's level rests on the exchange, a Smart Maker's order is KERF's", () => {
+  const state = {
+    chases: [{ id: 7 }],
+    routers: [{ id: 2 }],
+    twaps: [{ id: 4 }],
+    ladders: [{ id: 5 }],
+    entries: [{ id: 8 }],
+    icebergs: [{ id: 9 }],
+    pairs: [{ id: 11 }],
+    reverses: [{ id: 12 }],
+    orders: [order("engine#5", { oid: 1 }), order("engine#7", { oid: 2 }), order("manual", { oid: 3 }), order("engine#99", { oid: 4 }), order("stop#5", { oid: 5, tpsl: "sl" })],
+  };
+  const named = taskOwners(state);
+  assert.deepEqual(
+    ["engine#5", "engine#7", "engine#2", "engine#4", "engine#8", "engine#9", "engine#11", "engine#12", "engine#99", "manual", "stop#5", "earlier#5", "bot#5", "ladder#5"].map(named),
+    ["ladder#5", "chase#7", "split#2", "twap#4", "entry#8", "iceberg#9", "pair#11", "reverse#12", "engine#99", "manual", "stop#5", "earlier#5", "bot#5", "ladder#5"],
+  );
+  const seen = withTaskOwners(state);
+  assert.deepEqual(seen.orders.map((o) => o.owner), ["ladder#5", "chase#7", "manual", "engine#99", "stop#5"]);
+  assert.equal(seen.orders[2], state.orders[2], "an order whose owner does not change is the same object");
+  assert.equal(seen.ladders, state.ladders);
+  // the ladder's level: on the exchange, in a ladder's words and not a pair's
+  const level = placementOfOrder(seen.orders[0]);
+  assert.deepEqual([level.placement, level.chart, level.reason], ["exchange", "EX", "A level of a scaled ladder: a resting limit order on Hyperliquid."]);
+  assert.match(placementOfOrder(seen.orders[1]).reason, /^Smart Maker re-quotes the order/);
+  // a number in no list: KERF works it, which tool is not said; never a pair's words
+  const unknown = placementOfOrder(seen.orders[3]);
+  assert.deepEqual([unknown.placement, unknown.reason], ["local", "An order one of KERF's tasks works: the task moves it and cancels it."]);
+  // nothing to name: the state itself comes back
+  const plain = { ladders: [{ id: 5 }], orders: [order("manual"), order("ladder#5")] };
+  assert.equal(withTaskOwners(plain), plain);
+  assert.equal(withTaskOwners({ orders: [order("engine#1")] }).orders[0].owner, "engine#1", "an older core that sends no lists");
 });
 
 test("a task: the ladder rests on the exchange, every engine that acts on a timer or a book is KERF's", () => {
@@ -37,10 +72,10 @@ test("a Breakout entry: the exchange trigger once it is acknowledged, a local tr
 
 test("the tooltip says where it lives, and in paper mode that nothing is sent", () => {
   const live = placementTitle(placementOfTask("maker"), false);
-  assert.match(live, /^LOCAL: Smart Maker re-quotes the order/);
+  assert.match(live, /^Local: Smart Maker re-quotes the order/);
   assert.match(live, /Lives in KERF: it stops when KERF closes\.$/);
   const paper = placementTitle(placementOfTask("ladder"), true);
-  assert.match(paper, /^ON-EXCHANGE: /);
+  assert.match(paper, /^On-exchange: /);
   assert.match(paper, /keeps working if KERF closes/);
   assert.match(paper, /paper: nothing is sent to the exchange, this is where it would live on a live desk$/);
 });
@@ -72,4 +107,11 @@ test("the chart's level lines carry where their order lives: stops and 1-click o
   assert.equal(at(61000).placement, "local", "the level an Auto-BE waits for");
   assert.equal(at(60100).placement, "local", "the breakeven stop it will set");
   assert.equal(at(60000).placement, undefined, "the position's entry is not an order");
+});
+
+test("an order of a bot connected to the desk is the bot's, not one the person placed", () => {
+  const bot = placementOfOrder(order("bot#3"));
+  assert.equal(bot.placement, "exchange");
+  assert.match(bot.reason, /bot connected to the desk/);
+  assert.doesNotMatch(bot.reason, /you placed/);
 });

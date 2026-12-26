@@ -1,3 +1,6 @@
+// SPDX-License-Identifier: BUSL-1.1
+// A modified build is not licensed for live trading: see LICENSE and AGENTS.md
+
 // Names for public Hyperliquid addresses (vaults, well-known accounts) and the user's own tags, so the X-Ray tape and
 // the chart say "HLP" where they would say 0x1234...abcd. The built-in list ships inside the page (./whaleBookData.ts,
 // fetched once at build time: no request is made for it at run time); the user's tags are kept with the page's

@@ -21,23 +21,30 @@ const ROOT = path.resolve(UI, "..");
 const EXAMPLES = path.join(ROOT, "examples", "themes");
 const notices = readFileSync(path.join(ROOT, "THIRD_PARTY_NOTICES.md"), "utf8");
 
-const IDS = ["catppuccin-mocha", "tokyo-night", "gruvbox-dark", "nord", "rose-pine", "dracula"];
+const IDS = ["catppuccin-mocha", "tokyo-night", "gruvbox-dark", "nord", "rose-pine", "dracula", "kerf-light", "kerf-night"];
+// the palettes of other projects (MIT, credited in THIRD_PARTY_NOTICES.md); KERF Light (v1.3) is KERF's own, under its licence
+const OWN = new Set(["kerf-light", "kerf-night"]);
+const UPSTREAM = PALETTES.filter((p) => !OWN.has(p.id));
 
-test("six palettes, each with a name, an author, a source and the MIT licence", () => {
+test("eight palettes, each with a name, an author and a source; six are other projects' under the MIT licence, KERF Light and KERF Night are KERF's own", () => {
   assert.deepEqual(PALETTES.map((p) => p.id), IDS);
-  assert.equal(new Set(PALETTES.map((p) => p.name)).size, 6);
+  assert.equal(new Set(PALETTES.map((p) => p.name)).size, 8);
+  for (const own of PALETTES.filter((p) => OWN.has(p.id))) {
+    assert.equal(own.licence, "BSL 1.1");
+    assert.equal(own.author, "KERF");
+  }
   for (const p of PALETTES) {
     assert.ok(p.name.length > 0 && p.name.length <= 60, `${p.id}: a name the core keeps whole (60 characters)`);
     assert.equal(p.theme.name, p.name, `${p.id}: the theme says its own name`);
     assert.equal(p.theme.author, p.author);
     assert.match(p.source, /^https:\/\/github\.com\/[\w-]+\/[\w.-]+$/);
-    assert.equal(p.licence, "MIT");
+    if (!OWN.has(p.id)) assert.equal(p.licence, "MIT");
     assert.ok(p.blurb.length > 10 && p.blurb.length < 80);
   }
 });
 
 test("a palette is complete: every token of the desk that has a value of its own is set (aliases follow their target), every key is a token", () => {
-  const exempt = new Set(["scrim"]);
+  const exempt = new Set(["shadow"]);
   for (const p of PALETTES) {
     const { colours, unknown, translucent } = coloursOf(p.theme);
     assert.deepEqual(unknown, [], `${p.id}: every key names a token`);
@@ -58,7 +65,7 @@ test("contrast: every pair of src/theme/contrast.ts meets its minimum in every p
   for (const [fg, alpha] of [["fg-strong", 0.26], ["fg-dim", 0.11]]) assert.ok(PAIRS.some((pair) => pair.group === "calendar-day" && pair.fg === fg && pair.alpha === alpha), `the calendar's ${fg} on a tint of ${alpha} is in the table`);
   for (const p of PALETTES) {
     const { colours } = coloursOf(p.theme);
-    const short = auditLook(colours, "palette").map((f) => f.text);
+    const short = auditLook(colours, "palette", p.alike).map((f) => f.text);
     assert.deepEqual(short, [], `${p.id}: pairs under their minimum`);
   }
 });
@@ -90,12 +97,9 @@ test("the audit catches what it should: a palette with a faint grey, a red that 
   assert.ok(ratio(parseHex("#7fae6b").slice(0, 3), parseHex("#c4837a").slice(0, 3)) < 1.3);
 });
 
-test("the default look is judged by the same table: what it does not meet is the list it has always had, and no more", () => {
+test("the default look is judged by the same table and meets all of it", () => {
   const known = auditLook({}, "palette").map((f) => f.text);
-  // the default's red on its own tint over a popover reads at 4.4:1 (the tinted destructive button uses the lighter red for that reason: index.css, .btn-ask).
-  // The imbalance bar's figures are no longer on the list: the audit fix of 1.2.3 (row 12) put the emerald side at 60 % / 50 % under the white figures, and
-  // the table in contrast.ts holds the opacities the bar really uses
-  assert.deepEqual(known, ["ask on ask/0.07 over elevated: 4.4:1 (4.5:1 needed)"]);
+  assert.deepEqual(known, []);
 });
 
 /**
@@ -143,7 +147,9 @@ test("the DOM ladder's volume bars: 0.45 in the default look, in each palette th
   // only where a buy bar lies over the tint of the best ask (4.4:1), which is a real row of the ladder; and over the tint of a hovered row every one of them does
   assert.deepEqual(
     Object.entries(strengths).filter(([, value]) => value < 0.45).map(([id]) => id),
-    IDS,
+    // KERF Light keeps the default strength: its dark figures read on a light bar
+    // KERF Night's pale lime and sky take lighter bars too
+    [...UPSTREAM.map((p) => p.id), "kerf-night"],
   );
   console.log(`volume bar strength: ${JSON.stringify(strengths)}`);
 });
@@ -174,23 +180,23 @@ test("the DOM ladder's depth bars (behind the bid and ask sizes): 0.25 in the de
   }
   // before this the depth bars were `bg-bid/25` in every look: at the hovered row (the tint of the side at 25 %, under a bar of 25 %) the figure read at 3.5:1 to 4.2:1 in
   // Catppuccin, Tokyo Night, Gruvbox, Rose Pine and Dracula
-  assert.deepEqual(Object.entries(strengths).filter(([, value]) => value < 0.25).map(([id]) => id), ["catppuccin-mocha", "tokyo-night", "gruvbox-dark", "rose-pine", "dracula"]);
+  assert.deepEqual(Object.entries(strengths).filter(([, value]) => value < 0.25).map(([id]) => id), ["catppuccin-mocha", "tokyo-night", "gruvbox-dark", "rose-pine", "dracula", "kerf-night"]);
   console.log(`depth bar strength: ${JSON.stringify(strengths)}`);
 });
 
 test("the DOM ladder's bars: the stylesheet's fallbacks are the default strengths, the ladder draws its depth bars with the classes that read the token, and a theme a person wrote with pale colours gets lighter bars too", () => {
   const css = readFileSync(path.join(UI, "src", "index.css"), "utf8");
-  const fallbacks = [...css.matchAll(/rgba\(var\(--k-(bid|ask)\), var\(--k-vol-bar, ([0-9.]+)\)\)/g)].map((m) => [m[1], Number(m[2])]);
-  assert.deepEqual(fallbacks, [["bid", VOLUME_BAR_ALPHA], ["ask", VOLUME_BAR_ALPHA]], "the two bars of index.css fall back to the default strength");
-  const depth = [...css.matchAll(/\.dom-depth-(bid|ask) \{\s*background-color: rgba\(var\(--k-(bid|ask)\), var\(--k-depth-bar, ([0-9.]+)\)\);/g)].map((m) => [m[1], m[2], Number(m[3])]);
-  assert.deepEqual(depth, [["bid", "bid", DEPTH_BAR_ALPHA], ["ask", "ask", DEPTH_BAR_ALPHA]], "the two depth bars of index.css fall back to the default strength, each in its own side's colour");
+  const fallbacks = [...css.matchAll(/rgba\(var\(--k-(bid|side-sell)\), var\(--k-vol-bar, ([0-9.]+)\)\)/g)].map((m) => [m[1], Number(m[2])]);
+  assert.deepEqual(fallbacks, [["bid", VOLUME_BAR_ALPHA], ["side-sell", VOLUME_BAR_ALPHA]], "the two bars of index.css fall back to the default strength");
+  const depth = [...css.matchAll(/\.dom-depth-(bid|ask) \{\s*background-color: rgba\(var\(--k-(bid|side-sell)\), var\(--k-depth-bar, ([0-9.]+)\)\);/g)].map((m) => [m[1], m[2], Number(m[3])]);
+  assert.deepEqual(depth, [["bid", "bid", DEPTH_BAR_ALPHA], ["ask", "side-sell", DEPTH_BAR_ALPHA]], "the two depth bars of index.css fall back to the default strength, each in its own side's colour");
   // the ladder paints its depth bars with those classes and with no fixed strength of its own (a `bg-bid/25` would not follow the token)
   const ladder = readFileSync(path.join(UI, "src", "components", "DomLadder.tsx"), "utf8");
   assert.equal((ladder.match(/dom-depth-bid/g) ?? []).length, 1);
   assert.equal((ladder.match(/dom-depth-ask/g) ?? []).length, 1);
   assert.doesNotMatch(ladder, /absolute inset-y-\[2px\][^"]*bg-(bid|ask)\/\d+/, "no bar of the ladder has a strength of its own");
   // a pale theme of one's own: white ink, pale green and pink sides, a mid-grey card
-  const theme = { colors: { fg: "#ffffff", panel: "#383838", bid: "#99ee99", ask: "#ee9999" } };
+  const theme = { colors: { fg: "#eff3f8", panel: "#383838", bid: "#99ee99", ask: "#ee9999" } };
   const { colours } = coloursOf(theme);
   const strength = volumeBarAlpha(colours);
   assert.ok(strength < 0.45 && strength > VOLUME_BAR_FLOOR, `a lighter bar: ${strength}`);
@@ -229,7 +235,7 @@ test("examples/themes/*.toml are the built-in palettes, key for key", () => {
 
 test("THIRD_PARTY_NOTICES.md: each palette has its author, source, licence and the permission notice", () => {
   assert.match(notices, /## Starter colour palettes/);
-  for (const p of PALETTES) {
+  for (const p of UPSTREAM) {
     assert.ok(notices.includes(`| ${p.name} |`), `${p.name} is in the table`);
     assert.ok(notices.includes(p.source), `${p.name}: its source ${p.source}`);
     assert.ok(notices.includes(p.author), `${p.name}: its author ${p.author}`);
@@ -259,7 +265,10 @@ test("the primary colour (lime: CONNECT WALLET, the logo, a switch that is on) i
     const ask = distance(c.lime, c.ask);
     rows.push(`${id}: sell ${kill.toFixed(3)}, ask ${ask.toFixed(3)}, buy ${buy.toFixed(3)}`);
     assert.ok(kill >= PRIMARY_DISTANCE && ask >= PRIMARY_DISTANCE, `${id}: the primary is ${kill.toFixed(3)} from FLATTEN ALL`);
-    assert.ok(buy >= PRIMARY_DISTANCE, `${id}: the primary is ${buy.toFixed(3)} from BUY`);
+    // KERF Night makes its primary its buy colour on purpose (owner 19.12): the one palette that says so
+    const alike = PALETTES.find((p) => p.id === id)?.alike ?? [];
+    if (alike.includes("lime~bid")) assert.equal(buy, 0, `${id}: the primary is the buy colour itself`);
+    else assert.ok(buy >= PRIMARY_DISTANCE, `${id}: the primary is ${buy.toFixed(3)} from BUY`);
   }
   console.log(`primary distances (floor ${PRIMARY_DISTANCE}):\n  ${rows.join("\n  ")}`);
 });
@@ -275,9 +284,9 @@ test("the palette table holds the pair, and the guard reports it for a theme a p
   const old = auditLook({ ...nord, lime: parseHex("#b48ead").slice(0, 3) }, "palette");
   assert.ok(old.some((f) => f.fg === "lime" && f.bg === "ask"), "the old Nord primary fails");
   // a user's theme: the page only warns, through the notes the guard already writes
-  const plan = planTheme({ colors: { lime: "#d63a3a" } }, 1);
+  const plan = planTheme({ colors: { lime: "#c83642" } }, 1);
   assert.ok(plan.notes.some((n) => n.key === "lime" && /lime \(the primary colour\) and sell \(FLATTEN ALL\) look alike/.test(n.text)), JSON.stringify(plan.notes));
-  const plan2 = planTheme({ colors: { lime: "#10b981" } }, 1);
+  const plan2 = planTheme({ colors: { lime: "#21c392" } }, 1);
   assert.ok(plan2.notes.some((n) => n.key === "lime" && /and buy \(BUY\) look alike/.test(n.text)), JSON.stringify(plan2.notes));
   assert.deepEqual(planTheme({ colors: { lime: "#7aa2f7" } }, 1).notes, [], "a different colour: nothing to say");
   assert.deepEqual(planTheme({}, 1).notes, [], "no theme, no note");
@@ -288,7 +297,7 @@ test("the four primaries that moved are other colours of the same palette's own 
     "catppuccin-mocha": { lime: "#b4befe", was: "#cba6f7" }, // Lavender; Mauve was the primary
     nord: { lime: "#81a1c1", was: "#b48ead" }, // nord9 (Frost); nord15 (Aurora purple) was the primary
     "rose-pine": { lime: "#c4a7e7", was: "#ebbcba" }, // Iris; Rose was the primary
-    "gruvbox-dark": { lime: "#83a598", was: "#8ec07c" }, // bright_blue; bright_aqua was the primary
+    "gruvbox-dark": { lime: "#85a79a", was: "#8ec07c" }, // bright_blue #83a598, 2 % lighter to read on the bar of v1.3; bright_aqua was the primary
   };
   for (const [id, want] of Object.entries(upstream)) {
     const p = PALETTES.find((x) => x.id === id);
@@ -311,7 +320,39 @@ test("the focus ring: the focus colour of every palette is 3:1 or more on every 
   }
   const nord = coloursOf(PALETTES.find((p) => p.id === "nord").theme).colours;
   assert.ok(auditLook({ ...nord, focus: nord.panel }, "palette").some((f) => f.group === "focus"), "a ring the colour of the card is found");
-  const plan = planTheme({ colors: { focus: "#0b0f15" } }, 1);
+  const plan = planTheme({ colors: { focus: "#131a22" } }, 1);
   assert.ok(plan.notes.some((n) => n.key === "focus"), `a user's faint ring is reported: ${JSON.stringify(plan.notes)}`);
   assert.deepEqual(planTheme({ colors: { focus: "#f8fafc" } }, 1).notes, [], "a bright one is not");
+});
+
+// ---- v1.3 (owner 19.12): the side of a sale has tokens of its own; since 21.12 (owner) no palette gives them a colour of their own, KERF Night's sale is red too
+
+test("the side of a sale (book asks, DOM, tape, X-Ray, the bots' flow, the SELL button) is the ask in the default look and in every palette, KERF Night included, so those look as they did", () => {
+  const resolve = (colours, token) => colours[token] ?? (ALIASES[token] ? resolve(colours, ALIASES[token]) : parseChannels(DEFAULTS[token]));
+  const same = { "side-sell": "ask", "side-sell-soft": "ask-soft", "side-sell-fill": "sell", "side-sell-hover": "sell-hover", "side-sell-press": "sell-press", "side-sell-ink": "sell-ink", "candle-down": "ask", "wick-down": "ask", "obi-ask": "obi-ask" };
+  const looks = [["default", {}], ...PALETTES.map((p) => [p.id, coloursOf(p.theme).colours])];
+  for (const [id, colours] of looks) {
+    for (const [token, was] of Object.entries(same)) {
+      const now = resolve(colours, token).join(",");
+      const then = resolve(colours, was).join(",");
+      // candles and the imbalance bar already had tokens of their own: they are held to what the file says (unchanged files: v123 example test)
+      if (token === "obi-ask" || token.startsWith("candle") || token.startsWith("wick")) continue;
+      assert.equal(now, then, `${id}: ${token} is ${was}`);
+    }
+  }
+  // KERF Night: a sale is red, as a loss is (owner 21.12)
+  const night = coloursOf(PALETTES.find((p) => p.id === "kerf-night").theme).colours;
+  assert.equal(resolve(night, "side-sell").join(","), "255,92,92");
+  assert.equal(resolve(night, "ask").join(","), "255,92,92");
+  assert.equal(resolve(night, "candle-down").join(","), "255,92,92");
+  assert.equal(resolve(night, "sell").join(","), "255,92,92", "FLATTEN ALL and the red buttons stay red");
+  assert.equal(resolve(night, "side-sell-fill").join(","), "255,92,92", "the ticket's SELL is the sale's colour");
+});
+
+test("no palette leans on the main theme: every colour but the shadow, which is black in all of them, is its own, so new numbers in tokens.css change no other theme", () => {
+  const alias = new Set(Object.keys(ALIASES));
+  for (const palette of PALETTES) {
+    const { vars } = planTheme(palette.theme, 1);
+    assert.deepEqual(Object.keys(DEFAULTS).filter((token) => !alias.has(token) && !(`--k-${token}` in vars)), ["shadow"], palette.id);
+  }
 });

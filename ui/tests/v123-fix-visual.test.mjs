@@ -87,12 +87,12 @@ for (const [width, height] of [
     const classic = await sandboxPlaces();
     assert.equal(classic.length, 1, `${at} classic page: one place says sandbox or simulated, got ${JSON.stringify(classic.map((p) => p.text))}`);
     assert.equal(classic[0].status, true, "and it is the bar's chip");
-    assert.match(classic[0].text, /^SANDBOX/);
+    assert.match(classic[0].text, /^Sandbox/);
     assert.equal(await desk.exists("[data-mode-banner]"), false, "no strip under the bar");
     assert.equal(await desk.exists("[data-exec-note]"), false, "no line under the order button");
     assert.equal(await desk.exists("[data-pulse-simulated]"), false, "no label on Perp Pulse");
     // the order button still has its place and its words
-    assert.match(await desk.text("[data-ticket-foot], .ticket-action, main"), /BUY/);
+    assert.match(await desk.text("[data-ticket-foot], .ticket-action, main"), /Buy/);
 
     await desk.bottomTab("^Basket");
     await desk.run(2);
@@ -100,7 +100,10 @@ for (const [width, height] of [
     assert.equal(await desk.exists("[data-bottom-panel] [data-exec-note]"), false, "no sentence in the Basket");
     await desk.bottomTab("^Analytics");
     await desk.page.waitFor(() => document.querySelector("[data-analytics-toolbar]") !== null, { what: "the Analytics toolbar" });
-    assert.equal((await sandboxPlaces()).length, 1, `${at} Analytics tab: still the bar's chip only`);
+    // where a real desk names its network, the line of Analytics names the made-up market: once, and the bar's chip is the other place
+    const analytics = await sandboxPlaces();
+    assert.equal(analytics.length, 2, `${at} Analytics tab: the bar's chip and its own line, got ${JSON.stringify(analytics.map((p) => p.text))}`);
+    assert.equal(analytics.filter((p) => p.status).length, 1, "one of them is the chip");
     assert.equal(await desk.exists("[data-analytics-toolbar] [data-simulated]"), false, "no Paper · simulated label on Analytics in the sandbox");
     await shot(`${at}-sandbox-classic`);
     assert.deepEqual(errors(), [], "no console error");
@@ -192,8 +195,8 @@ test("a desk that is not the sandbox keeps its marks: the PAPER strip, the PAPER
   await desk.mainTab("Smart Maker & Ladder", "ORDER ENTRY");
   await desk.run(6);
   assert.equal(await desk.exists("[data-sandbox-status]"), false, "the sandbox's chip is gone");
-  assert.match(await desk.text("[data-mode-banner=paper]"), /^PAPER on MAINNET market data - simulated fills, nothing is sent to the exchange$/);
-  assert.equal(await desk.text("main [data-exec-note]"), "PAPER: fills on real market data");
+  assert.match(await desk.text("[data-mode-banner=paper]"), /^Paper on mainnet market data - simulated fills, nothing is sent to the exchange$/);
+  assert.equal(await desk.text("main [data-exec-note]"), "Paper: fills on real market data");
   // the pulse the sandbox core streams says its venues are simulated: on a desk that is not the sandbox the card keeps saying it
   await desk.page.waitFor(() => document.querySelector("[data-pulse-simulated]") !== null, { what: "the Perp Pulse label" });
   assert.match(await desk.page.evaluate(() => document.querySelector("[data-pulse-simulated]").title), /every number of Binance, Bybit, OKX and Coinbase here is simulated/);
@@ -206,7 +209,7 @@ test("a desk that is not the sandbox keeps its marks: the PAPER strip, the PAPER
   await desk.open({ width: 1280, height: 720, labs: true, query: "&pop=positions", ready });
   await desk.asRealDesk();
   assert.equal(await desk.exists("[data-sandbox-chip]"), false, "no sandbox chip in the pop-out of a real desk");
-  assert.match(await desk.text("[data-mode-banner=paper]"), /^PAPER on MAINNET market data/);
+  assert.match(await desk.text("[data-mode-banner=paper]"), /^Paper on mainnet market data/);
   assert.deepEqual(errors(), [], "no console error");
 });
 
@@ -380,21 +383,18 @@ for (const [width, height] of [
   });
 }
 
-test("1366x768: the rule editor's hourly cap, its USD unit and the rest of its fields read at 4.5:1 while the rule sends no order", { skip }, async () => {
+test("1366x768: the rule editor's fields read at 4.5:1, and a rule that sends no order shows no hourly cap", { skip }, async () => {
   await desk.open({ width: 1366, height: 768 });
   await desk.bottomTab("^Rules");
   await desk.press("^New rule$", "[data-rules-tab]");
   await desk.page.waitFor(() => document.querySelector("[data-rule-editor]") !== null, { what: "the rule editor" });
+  await desk.page.click(() => document.querySelector('[data-fold-toggle="rule-more"]')); // the caps are under More settings (v1.3.1)
+  await desk.page.waitFor(() => document.querySelector("[data-editor-limits]") !== null, { what: "the caps" });
   await desk.page.evaluate(() => document.querySelector("[data-editor-limits]").scrollIntoView({ block: "center" }));
   await desk.frame();
   assert.deepEqual(await weak("[data-rule-editor]"), [], "the rule editor: nothing under 4.5:1");
-  // the cap does not apply without an order action: its field is dimmed, its label and its unit are not
-  const cap = await desk.page.evaluate(() => {
-    const label = [...document.querySelectorAll("[data-editor-limits] label")].find((l) => /Most it may send/.test(l.textContent));
-    return { label: Number(getComputedStyle(label).opacity), input: Number(getComputedStyle(label.querySelector("input")).opacity), unit: Number(getComputedStyle(label.querySelector("span.pointer-events-none")).opacity) };
-  });
-  assert.ok(cap.input < 1, `the field is dimmed (${cap.input})`);
-  assert.deepEqual([cap.label, cap.unit], [1, 1], "the label and the unit are not");
+  // the cap limits nothing in a rule without a Smart Maker: it is not there (v1.3.1)
+  assert.doesNotMatch(await desk.text("[data-rule-editor]"), /Most it may send/);
   assert.deepEqual(errors(), [], "no console error");
 });
 

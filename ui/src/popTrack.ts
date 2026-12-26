@@ -1,3 +1,6 @@
+// SPDX-License-Identifier: BUSL-1.1
+// A modified build is not licensed for live trading: see LICENSE and AGENTS.md
+
 // Which panels of the workspace are in a window of their own, and when a window is gone. A panel
 // that is popped out leaves a placeholder where it was; closing its window brings it back. The window
 // of a browser can be asked (`closed`); the desk's own native window gives nothing back, so a pop-out
@@ -9,13 +12,16 @@
 export const ALIVE_EVERY_MS = 2_000;
 export const GONE_AFTER_MS = 7_000;
 
-/** What the windows say to the desk on the channel. */
-export type PopMessage = { kind: "alive"; name: string } | { kind: "closed"; name: string } | { kind: "close"; name: string };
+/** What the windows say to the desk on the channel (alive, closed), and the desk to the windows (close, ping). */
+export type PopMessage = { kind: "alive"; name: string } | { kind: "closed"; name: string } | { kind: "close"; name: string } | { kind: "ping"; name: string };
+
+/** The name a ping is sent under: it is for every window (v1.3.1: a desk that has just started asks which windows are still there). */
+export const PING_ALL = "*";
 
 export function readPopMessage(raw: unknown): PopMessage | null {
   if (typeof raw !== "object" || raw === null) return null;
   const message = raw as { kind?: unknown; name?: unknown };
-  if ((message.kind !== "alive" && message.kind !== "closed" && message.kind !== "close") || typeof message.name !== "string" || message.name.length === 0 || message.name.length > 120) return null;
+  if ((message.kind !== "alive" && message.kind !== "closed" && message.kind !== "close" && message.kind !== "ping") || typeof message.name !== "string" || message.name.length === 0 || message.name.length > 120) return null;
   return { kind: message.kind, name: message.name };
 }
 
