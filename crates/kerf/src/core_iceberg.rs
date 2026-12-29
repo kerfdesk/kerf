@@ -39,6 +39,7 @@ pub struct IcebergParams {
 #[derive(Debug, Clone, Serialize, Deserialize)]
 struct SavedIceberg {
     config: IcebergConfig,
+    #[serde(deserialize_with = "px::bounded")]
     filled: Decimal,
     started_ms: u64,
 }
@@ -289,10 +290,18 @@ impl Core {
             return;
         }
         self.icebergs_restored = true;
-        let Some(saved) = self.standing.get::<Vec<SavedIceberg>>(SECTION) else {
+        let Some(saved) = self.standing.get::<Vec<Value>>(SECTION) else {
             return;
         };
         for record in saved {
+            // (each by itself: one that cannot be read must not hide the others)
+            let record: SavedIceberg = match serde_json::from_value(record) {
+                Ok(record) => record,
+                Err(error) => {
+                    tracing::warn!("a saved iceberg is not read: {error}");
+                    continue;
+                }
+            };
             let Some(spec) = self.market_spec(&record.config.coin) else {
                 continue;
             };

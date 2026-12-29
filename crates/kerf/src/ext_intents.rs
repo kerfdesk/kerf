@@ -160,10 +160,20 @@ struct Parsed {
     request: ApiRequest,
 }
 
-#[derive(Clone, Copy)]
-enum ExitSize {
+#[derive(Debug, Clone, Copy)]
+pub(crate) enum ExitSize {
     Size(f64),
     Usd(f64),
+}
+
+/// What an exit was asked to close. What share of the position that is, the core works out when the exit starts: until
+/// then it may wait 5 s for a price, and the position it was asked about grows, shrinks or turns.
+#[derive(Debug, Clone, Copy)]
+pub struct ExitAsk {
+    /// an amount; without one the share the request itself names
+    pub(crate) size: Option<ExitSize>,
+    /// the way out, named by the bot or that of the position held when it asked
+    pub(crate) is_buy: bool,
 }
 
 /// A stable hash of an intent's content (everything but its `client_id`).
@@ -703,91 +713,102 @@ async fn start(state: &Shared, raw: &Value, parsed: &mut Parsed) -> Response {
     if state.stopping.load(Ordering::SeqCst) {
         return refused("KERF is shutting down: nothing new starts".into());
     }
+    let mut tag = IntentTag {
+        intent: parsed.intent,
+        client_id: parsed.client_id.clone(),
+        fingerprint: intent_fingerprint(raw),
+        exit: None,
+    };
+    // a repeat is answered as before, whatever the markets, the limit or the position have become since
+    match earlier(state, &tag).await {
+        Ok(Some(view)) => return taken(view, &parsed.client_id),
+        Ok(None) => {}
+        Err(message) => return refused(message),
+    }
     if let Err(response) =
         check_coins(state, &[&parsed.coin]).and_then(|()| precheck_cap(state, parsed.notional))
     {
         return response;
     }
-    // An exit is sized by the position: an amount becomes a share of it, and a side that is
-    // named must be the way out.
+    // An exit is of the position held now: with none, or with a side that is not the way out of it, it is refused
+    // before the wait, and its way out is remembered for the end of it.
     if parsed.intent == "chase_exit" {
-        let position = state
-            .core
-            .read()
-            .await
-            .request(ApiRequest::ExtPosition {
-                coin: parsed.coin.clone(),
-            })
-            .await;
-        let share = position.and_then(|p| match parsed.exit_size {
-            Some(size) => exit_share(&p, size, &parsed.coin, parsed.side).map(Some),
-            None => match parsed.side {
-                Some(side) => exit_side(&p, &parsed.coin, side).map(|()| None),
-                None => Ok(None),
-            },
-        });
-        match share {
-            Ok(Some(fraction)) => {
-                if let ApiRequest::ChaseExit(params) = &mut parsed.request {
-                    params.fraction = fraction;
-                }
-            }
-            Ok(None) => {}
+        let coin = parsed.coin.clone();
+        let position = match ask_admitted(state, ApiRequest::ExtPosition { coin }).await {
+            Ok(position) => position,
+            Err(response) => return response,
+        };
+        let exit = || {
+            let exit = ExitAsk {
+                size: parsed.exit_size,
+                is_buy: parsed.side.unwrap_or(held_of(&position)? < 0.0),
+            };
+            exit.share(&position, &parsed.coin, 1.0).map(|_| exit)
+        };
+        match exit() {
+            Ok(exit) => tag.exit = Some(exit),
             Err(message) => return refused(message),
         }
     }
     warm(state, vec![parsed.coin.clone()]).await;
-    let tag = IntentTag {
-        intent: parsed.intent,
-        client_id: parsed.client_id.clone(),
-        fingerprint: intent_fingerprint(raw),
-    };
-    let request = ApiRequest::ExtIntent {
-        tag,
-        label: parsed.label.clone(),
-        cap_usd: ext_cap(state),
-        inner: Box::new(std::mem::replace(
-            &mut parsed.request,
-            ApiRequest::CancelAll,
-        )),
-        source: parsed.source.clone(),
-    };
-    match state.core.read().await.request_admitted(request).await {
-        Ok(mut view) => {
-            view["status"] = if view["deduplicated"] == true {
-                json!("deduplicated")
-            } else {
-                json!("accepted")
-            };
-            view["deduplicated"] = json!(view["deduplicated"] == true);
-            let mut response = ok(view.clone());
-            if view["deduplicated"] == true {
-                response.extensions_mut().insert(Reason(format!(
-                    "deduplicated: client_id {} started its task already",
-                    parsed.client_id
-                )));
-            }
-            response
-        }
-        Err(message) => refused(message),
+    let request = std::mem::replace(&mut parsed.request, ApiRequest::CancelAll);
+    let (label, source) = (parsed.label.clone(), parsed.source.clone());
+    match send_admitted(state, label, request, source, Some(tag)).await {
+        Ok(view) => taken(view, &parsed.client_id),
+        Err(response) => response,
     }
 }
 
-/// The share of a position an exit of `size` closes, and a refusal in the desk's words when the
-/// exit cannot be what was asked.
-fn exit_share(
-    position: &Value,
-    size: ExitSize,
-    coin: &str,
-    side: Option<bool>,
-) -> Result<f64, String> {
-    let held = position["size"].as_f64().unwrap_or(0.0);
-    if held == 0.0 {
-        return Err("no position on this market".into());
+/// The answer to an intent that has its task: started now, or by an earlier request with this `client_id`.
+fn taken(mut view: Value, client_id: &str) -> Response {
+    let again = view["deduplicated"] == true;
+    view["status"] = json!(if again { "deduplicated" } else { "accepted" });
+    view["deduplicated"] = json!(again);
+    let mut response = ok(view);
+    if again {
+        response.extensions_mut().insert(Reason(format!(
+            "deduplicated: client_id {client_id} started its task already"
+        )));
     }
-    if let Some(side) = side {
-        exit_side(position, coin, side)?;
+    response
+}
+
+/// The task this `client_id` has started already, as it is now (or as it ended).
+async fn earlier(state: &Shared, tag: &IntentTag) -> Result<Option<Value>, String> {
+    let Some(started) = state.ext.flags.started_by(tag, now_ms())? else {
+        return Ok(None);
+    };
+    let target = ExtRef::Number(started.intent_id.clone());
+    let now = ask(state, ApiRequest::ExtTask { target }).await;
+    started.answer(now).map(Some)
+}
+
+/// Asks the desk that is open now and lets go of it before it answers: a switch does not wait for that.
+async fn ask(state: &Shared, request: ApiRequest) -> Result<Value, String> {
+    let answer = state.core.read().await.send(request)?;
+    answer.await
+}
+
+/// The signed size of a position, as `ApiRequest::ExtPosition` answers it.
+fn held_of(position: &Value) -> Result<f64, String> {
+    match position["size"].as_f64() {
+        Some(held) if held != 0.0 => Ok(held),
+        _ => Err("no position on this market".into()),
     }
+}
+
+impl ExitAsk {
+    /// The share of the position this exit closes (`share` when it names no amount), or the refusal in the desk's words
+    /// when the exit cannot be what was asked.
+    pub(crate) fn share(&self, position: &Value, coin: &str, share: f64) -> Result<f64, String> {
+        let held = held_of(position)?;
+        exit_side(held, coin, self.is_buy)?;
+        self.size
+            .map_or(Ok(share), |size| exit_share(position, held, size))
+    }
+}
+
+fn exit_share(position: &Value, held: f64, size: ExitSize) -> Result<f64, String> {
     let wanted = match size {
         ExitSize::Size(size) => size,
         ExitSize::Usd(usd) => {
@@ -798,15 +819,12 @@ fn exit_share(
             usd / mid
         }
     };
-    Ok((wanted / held.abs()).min(1.0))
+    // (a hair more: the engine rounds share * position down to the lot, and 1 of 3 must be 1, not 0.99)
+    Ok((wanted / held.abs() * (1.0 + 1e-12)).min(1.0))
 }
 
-/// An exit that names its side must be the way out of the position.
-fn exit_side(position: &Value, coin: &str, is_buy: bool) -> Result<(), String> {
-    let held = position["size"].as_f64().unwrap_or(0.0);
-    if held == 0.0 {
-        return Err("no position on this market".into());
-    }
+/// The side of an exit must be the way out of the position.
+fn exit_side(held: f64, coin: &str, is_buy: bool) -> Result<(), String> {
     if (held > 0.0) == is_buy {
         return Err(format!(
             "the position on {coin} is {}: its exit is a {}, not a {}",
@@ -820,42 +838,19 @@ fn exit_side(position: &Value, coin: &str, is_buy: bool) -> Result<(), String> {
 
 /// `GET /intents`: every intent of this session still kept, newest first.
 pub(super) async fn list(State(state): State<Shared>) -> Response {
-    answer(
-        state
-            .core
-            .read()
-            .await
-            .request(ApiRequest::ExtTasks { intents_only: true })
-            .await,
-    )
+    ran(ask_admitted(&state, ApiRequest::ExtTasks { intents_only: true }).await)
 }
 
 /// `GET /intents/{id}`: by the id the desk returned or by the bot's `client_id`.
 pub(super) async fn one(State(state): State<Shared>, Path(id): Path<String>) -> Response {
-    answer(
-        state
-            .core
-            .read()
-            .await
-            .request(ApiRequest::ExtTask {
-                target: ExtRef::Intent(id),
-            })
-            .await,
-    )
+    let target = ExtRef::Intent(id);
+    ran(ask_admitted(&state, ApiRequest::ExtTask { target }).await)
 }
 
 /// `DELETE /intents/{id}`: cancels what rests; positions and exchange stops stay.
 pub(super) async fn cancel(State(state): State<Shared>, Path(id): Path<String>) -> Response {
-    answer(
-        state
-            .core
-            .read()
-            .await
-            .request(ApiRequest::ExtCancel {
-                target: ExtRef::Intent(id),
-            })
-            .await,
-    )
+    let target = ExtRef::Intent(id);
+    ran(ask_admitted(&state, ApiRequest::ExtCancel { target }).await)
 }
 
 /// `POST /pause`

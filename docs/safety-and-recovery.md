@@ -80,8 +80,20 @@
   instant), until an answer shows nothing left. The check never holds anything up: it runs beside
   the desk, its first look comes 200 ms after the exchange answered the last cancel of the press
   (every dex read at once), later looks follow only when something was left (250 ms, then longer),
-  and after eight seconds it ends with what it knows. Exchange stops and take-profits stay. The
-  header shows `Cancel all: verifying`, `sweeping`, `clean` or `N left`.
+  and after eight seconds it ends with what it knows. `Clean` is said only when every dex asked has
+  answered and no order sent before the press is still without an answer: one still on its way is
+  canceled when it comes to rest. One whose answer was lost is looked for during 30 s and canceled if
+  it turns up; as long as nothing is known of it, the check ends as `unverified`, not as `clean`.
+  `Clean` speaks of the orders from before the press; one that another program places after it
+  stays.
+  What the dexes show is canceled as they answer; one that has not answered after four seconds is
+  asked again, and one that stays silent ends the check as `unverified`, and the alert names it.
+  Exchange stops and take-profits stay. The header shows `Cancel all: verifying`, `sweeping`,
+  `unverified` or `N left`; a clean end is a line of the execution log. In Live a switch of
+  network or mode is refused while a press is still at work, and has to be asked for again when it
+  has ended: seconds as a rule, up to 20 s for Flatten all when a dex does not answer, up to 60 s
+  when Hyperliquid refuses its closes (HTTP 429). A switch of account leaves the desk running in
+  the background; it finishes there, and its place is free again once it holds no position.
 - Flatten all in two steps. Step 1: Cancel all as above, then every position is closed with a
   reduce-only IOC bounded by the Flatten Slippage Cap - 3 % by default, 0.1 to 10 %, set in Setup
   -> Risk & Execution. `Capped IOC` uses that cap for every closing round; `Escalating IOC` goes
@@ -90,9 +102,12 @@
   book did not take the whole position inside the cap, the desk says so and keeps saying so - a
   red `Residual position remains` with the size, read from the exchange after the last round -
   and one click on `Force flatten (10% CAP)` closes the rest. A position is never left open
-  silently, and never sold beyond a cap nobody chose. Every closing order of the run goes out
-  without the builder code from its first request (a close must not spend a round trip on a
-  fee), and `state.flatten.last.caps_pct` lists one cap per round sent.
+  silently, and never sold beyond a cap nobody chose. A position you open while the run is still at
+  work stays when its dex had been read without it since the press (a read asked at least five
+  seconds after it); the run ends with `Opened after the press` and names it. One that appears
+  earlier cannot be told from those of before the press and is closed. Every closing order of the
+  run goes out without the builder code from its first request (a close must not spend a round
+  trip on a fee), and `state.flatten.last.caps_pct` lists one cap per round sent.
 - What the desk knows after the close. While Flatten all or Force flatten runs, the reads of the
   account go at once and do not wait behind the other reads of the minute. If a close was sent and
   the account could not be read after it, what is left is unknown: the alert says
@@ -184,20 +199,47 @@
 - Session-tagged order ids. Every client order id carries this session's tag, so an earlier
   session's exchange stops are never mistaken for this session's leftovers or for its stops with
   the same number: the ones still protecting a position are adopted under a fresh id.
-- A stop from before a restart. It keeps the size it had. If you add to that position after the
-  restart, the added part has no stop until you press `Cover all` in Positions. `BE`, and
-  `POST /api/positions/stop` without `cover`, move the stop but keep its old size. The button
-  appears in the row, with how much the stop covers (such as `1.69 of 3.38`), once KERF has read the
-  new size: in a minute crowded with requests that can take up to a minute. After `Cover all` the stop
-  follows the position's size. A program that sends `cover` before the new size is read changes
-  nothing: the answer holds `"covered": false`, and it has to send `cover` again.
+- A stop from before a restart (1.3.1). One that closed the whole position goes on closing all of it: what
+  you add is covered within about a second of the fill, before KERF has read the account. What you add before
+  KERF has read the open orders for the first time (seconds after the start, longer when Hyperliquid refuses or limits
+  the reads) is not covered by itself: the stop then closes the size it had, the row shows how much that is, and
+  `Cover all` covers the rest. One that closed a part keeps its size: `BE`, and `POST /api/positions/stop`
+  without `cover`, move it and leave that size.
+  The size is all KERF goes by: the stop of a task on its own part, when that part was all of the position as
+  KERF was started, covers all of the position from then on, also what other tasks add.
+  The same goes for a position you added to while KERF was closed: its stop covers a part now. The row shows how
+  much the stop covers (such as `1.69 of 3.38`) and has `Cover all`; after it the stop follows the position's
+  size. `"covered": false` in the answer to `cover` means that the stop closes all KERF knows of already; it
+  follows the position from then on too. A stop placed on Hyperliquid's own site is never moved or resized.
+- A stop whose answer was lost (1.3.1). When the connection drops while a stop is being placed or resized,
+  KERF asks Hyperliquid about it by its client id and keeps it if it rests. With no word in 1.5 s it places
+  another one first and takes the doubtful one off after that. One Hyperliquid said it did not have can still arrive
+  later. If another stop rests by then, one of the two stays: the one that covers more of the position, or of two that
+  cover the same the one at the price you asked for last. If none does, the late one is the stop from then on.
+- Two stops for a moment (1.3.1). A stop is moved or resized by placing the new one first and canceling the old one
+  once the new one rests, so the position is never without one. Two rest in between: about a second, and as long
+  as the cancels do not get through when Hyperliquid does not answer. When the new one fires or is lost before the
+  old one is off, the old one stays until another stop rests. All stops are reduce-only: two stops on the
+  whole position never close more than the position. Two stops on a part of it can each close that part when the
+  price reaches both in that time: a stop on 0.05 of a position of 0.1 can then close all 0.1.
+- KERF closed in the middle of moving a stop (1.3.1). The next start keeps the stop asked for last and takes the older
+  one off, when the client ids of the two show that one took the other's place, also when it learns of one of the two
+  only at a later read of the open orders. Where the client ids do not show it nothing is taken off and both are
+  shown: two stops on two parts, a stop set on Hyperliquid's own site, stops of an older
+  version moved after a restart.
+- A stop of another size or price that Hyperliquid refuses. The one that rests stays as it is, and the desk says why
+  the new one was refused. In a crowded minute, or with too many open orders, KERF sends the new one again by itself.
+  One refused for its price goes out again when the position or the stop changes next: until then what you added
+  has no stop.
 - A crowded minute. Hyperliquid limits the requests of an IP address in a minute. When your bots, or
   a second KERF on the same address, have used most of them, a Live desk reads the account later:
-  - A size you have just added: the stop can take up to a minute to cover it. The stop for the size
-    you had before stays on Hyperliquid all that time, and a stop sent with the order itself is placed at once.
-  - Right after a start: `Close` and `Set stop` can answer `no position on this market` for up to a
-    minute, until KERF has read the position. The position is still there. `Flatten all` works at
-    once, but it closes everything; one position can also be closed on Hyperliquid's own site.
+  - A size you have just added is covered within about a second of the fill, it does not wait for the account (1.3.1).
+    After a start this begins with the first read of the open orders (above).
+  - Right after a start: `Close`, `Set stop` and `BE` read the position ahead of everything else and wait up to 5 s for it
+    (1.3.1). `Set stop` and `BE` wait for the open orders too: a stop from before the start may rest there, and a
+    second one would stand beside it at another price. What could not be read is named in the answer, and nothing is
+    sent. For a position that has no stop at all, set one on Hyperliquid's own site then, or close it: `Close` needs
+    only the position, and `Flatten all` neither.
   - After a lost connection: new orders can be refused for up to a minute.
 - Rounding. Prices are rounded on Hyperliquid's 5-significant-figure grid across every power of
   ten (`9.9999 -> 10.000`, `99.999 -> 100.00`, `999.99 -> 1000.0`). Orders below the $10 minimum

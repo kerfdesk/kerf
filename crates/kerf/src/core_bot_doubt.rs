@@ -11,6 +11,7 @@
 use super::bots_desk::{status_error, Sent};
 use super::order_fate_desk::Word;
 use super::*;
+use crate::bots::BotGrant;
 
 /// How long the bot's own `orderStatus` waits for the word.
 const STATUS_WAIT_MS: u64 = 10_000;
@@ -23,7 +24,10 @@ pub(super) struct BotDoubt {
     info: Value,
     /// the stop and the target sent with it: with no entry they are not there either (an entry that is there has them,
     /// and the exchange does not know them by their ids before it fills)
-    children: Vec<Value>,
+    children: Vec<(Value, Cloid)>,
+    /// `orderStatus` of the bot for one of `children` (which): the question itself, asked again after the word on the
+    /// entry
+    child_askers: Vec<(usize, BotGrant, Value, Reply, u64)>,
     /// `orderStatus` of the bot itself, and when it asked
     askers: Vec<(Reply, u64)>,
     /// the bot leaves, or a person took everything off: it is canceled if it rests
@@ -71,7 +75,8 @@ impl Core {
                 req_id,
                 reduce_only: sent.reduce_only,
                 info,
-                children: legs.into_iter().map(|(info, _)| info).collect(),
+                children: legs.into_iter().map(|(info, s)| (info, s.cloid)).collect(),
+                child_askers: Vec::new(),
                 askers: Vec::new(),
                 take_off: false,
             },
@@ -170,7 +175,7 @@ impl Core {
             held.normalize(),
         );
         let said = if nothing {
-            *self.bots.net.entry((bot, coin.to_string())).or_default() -= ledger;
+            self.bot_net_change(bot, coin, -ledger);
             format!(
                 "{name}: the exchange has nothing there to close (the account holds {there}): the bot's {size} was closed elsewhere or stands against a position of the other side - it is not counted as the bot's any more, and nothing was sold or bought for it"
             )
@@ -275,19 +280,26 @@ impl Core {
 
     /// The order in doubt a bot names, by the cloid it gave or KERF's own.
     fn bot_doubt_named(&self, bot: u32, wanted: Cloid) -> Option<Cloid> {
-        self.bots
-            .doubts
-            .iter()
-            .filter(|(_, d)| d.bot == bot)
-            .find(|(cloid, _)| {
-                **cloid == wanted
-                    || self
-                        .bots
-                        .cloids
-                        .get(cloid)
-                        .is_some_and(|(_, own)| *own == Some(wanted))
-            })
+        let mut doubts = self.bots.doubts.iter().filter(|(_, d)| d.bot == bot);
+        doubts
+            .find(|(cloid, _)| self.bot_cloid_is(**cloid, wanted))
             .map(|(cloid, _)| *cloid)
+    }
+
+    /// The entry in doubt that a stop or a target the bot names went out with, and which of its children it is.
+    fn bot_doubt_parent(&self, bot: u32, wanted: Cloid) -> Option<(Cloid, usize)> {
+        let mut doubts = self.bots.doubts.iter().filter(|(_, d)| d.bot == bot);
+        doubts.find_map(|(cloid, d)| {
+            let mut children = d.children.iter();
+            let child = children.position(|(_, child)| self.bot_cloid_is(*child, wanted))?;
+            Some((*cloid, child))
+        })
+    }
+
+    /// `wanted` names the order KERF sent as `sent`: by that id or by the one the bot gave it.
+    fn bot_cloid_is(&self, sent: Cloid, wanted: Cloid) -> bool {
+        let own = |(_, own): &(u32, Option<Cloid>)| *own == Some(wanted);
+        sent == wanted || self.bots.cloids.get(&sent).is_some_and(own)
     }
 
     /// The request of an order in doubt: a cancel for it waits for the word.
@@ -328,20 +340,30 @@ impl Core {
     /// arrived yet, so the question waits for the word. Gives the reply back when the order is not in doubt.
     pub(super) fn bot_doubt_ask(
         &mut self,
-        bot: u32,
-        oid: Option<&Value>,
+        grant: &BotGrant,
+        body: &Value,
         reply: Reply,
         now: u64,
     ) -> Option<Reply> {
-        let wanted = oid.and_then(Value::as_str).and_then(Cloid::from_hex);
-        let named = wanted.and_then(|w| self.bot_doubt_named(bot, w));
-        match named.and_then(|cloid| self.bots.doubts.get_mut(&cloid)) {
-            Some(doubt) => {
+        let wanted = body.get("oid").and_then(Value::as_str);
+        let Some(wanted) = wanted.and_then(Cloid::from_hex) else {
+            return Some(reply);
+        };
+        if let Some(cloid) = self.bot_doubt_named(grant.id, wanted) {
+            if let Some(doubt) = self.bots.doubts.get_mut(&cloid) {
                 doubt.askers.push((reply, now));
-                None
+                return None;
             }
-            None => Some(reply),
         }
+        // the stop or the target of an entry in doubt: nobody knows of it before the word on the entry
+        if let Some((entry, child)) = self.bot_doubt_parent(grant.id, wanted) {
+            if let Some(doubt) = self.bots.doubts.get_mut(&entry) {
+                let ask = (child, grant.clone(), body.clone(), reply, now);
+                doubt.child_askers.push(ask);
+                return None;
+            }
+        }
+        Some(reply)
     }
 
     /// Questions of bots that have waited long enough: the exchange has not answered the desk either.
@@ -351,7 +373,12 @@ impl Core {
                 .into_iter()
                 .partition(|(_, since)| now.saturating_sub(*since) >= STATUS_WAIT_MS);
             d.askers = wait;
-            for (reply, _) in late {
+            let (late_children, wait): (Vec<_>, Vec<_>) = std::mem::take(&mut d.child_askers)
+                .into_iter()
+                .partition(|(.., since)| now.saturating_sub(*since) >= STATUS_WAIT_MS);
+            d.child_askers = wait;
+            let children = late_children.into_iter().map(|(.., reply, _)| reply);
+            for reply in late.into_iter().map(|(reply, _)| reply).chain(children) {
                 let _ = reply.send(Err(
                     "the exchange has not said yet what became of this order: ask again".into(),
                 ));
@@ -412,8 +439,24 @@ impl Core {
         }
         self.bot_say(doubt.bot, row.clone(), status);
         if *word == Word::Unknown {
-            for child in doubt.children {
-                self.bot_say(doubt.bot, child, status);
+            for (child, _) in &doubt.children {
+                self.bot_say(doubt.bot, child.clone(), status);
+            }
+        }
+        for (child, grant, body, reply, _) in doubt.child_askers {
+            match (word, doubt.children.get(child)) {
+                (Word::Unknown, _) => {
+                    let _ = reply.send(Ok(json!({ "status": "unknownOid" })));
+                }
+                // it stands with its entry, and the exchange has no word on it before the entry fills
+                (Word::Open, Some((row, sent))) => {
+                    let mut row = row.clone();
+                    let sent = super::bot_asks_desk::take_sent_as(&mut row).or(Some(*sent));
+                    let shown = self.bot_order_whole(row, sent, "waitingForFill");
+                    let _ = reply.send(Ok(json!({ "status": "order", "order": {
+                        "order": shown, "status": "waitingForFill", "statusTimestamp": now_ms() } })));
+                }
+                _ => self.bot_info(grant, body, reply),
             }
         }
         let rests = matches!(result, ExecResult::Resting { .. });

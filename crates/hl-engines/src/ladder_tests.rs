@@ -693,7 +693,7 @@ fn a_rate_limited_pull_is_retried() {
 fn unanswered_single_cancel_is_retried() {
     let (mut ladder, req, _) = start(config(true, 1_000.0, 3, 10.0, 30.0, Profile::Flat));
     resting_all(&mut ladder, req, 3);
-    let (cancel_req, list) = cancels(&ladder.cancel_order(12, 5));
+    let (cancel_req, list) = cancels(&ladder.cancel_order(12, None, 5));
     assert_eq!(list, [(110_005, 12)]);
     ladder.on_exec_result(
         cancel_req,
@@ -1012,3 +1012,205 @@ fn linear_profile_and_limit_orders_from_two_to_twenty_levels() {
         other => panic!("{other:?}"),
     }
 }
+
+fn missing() -> ExecResult {
+    ExecResult::rejected("Order was never placed, already canceled, or filled.")
+}
+
+/// The client id and the request of the one cancel by client id of `cmds`.
+fn cleared(cmds: &[ExecCmd]) -> (u64, Cloid) {
+    match cmds {
+        [ExecCmd::CancelByCloid { req_id, cloid, .. }] => (*req_id, *cloid),
+        other => panic!("expected one CancelByCloid, got {other:?}"),
+    }
+}
+
+/// A ladder whose first level (3.33) filled: its take-profit got no answer, was cleared, and is
+/// sent again. Returns the client id of the earlier one and the request, client id of the new.
+fn replaced_tp() -> (Ladder, Cloid, u64, Cloid) {
+    let (mut ladder, req, orders) = start(with_tp(30.0));
+    resting_all(&mut ladder, req, 3);
+    let list = cancels(&ladder.pull(2));
+    ladder.on_exec_result(
+        list.0,
+        ExecResult::Batch(vec![ExecResult::Canceled; 3]),
+        Timing::default(),
+        3,
+    );
+    let (tp_req, _, _, sz, _, _, old) =
+        single_place(&ladder.on_fill(&fill(orders[0].cloid, 1, "99.9", "3.33", true), 4));
+    assert_eq!(sz, d("3.33"));
+    let (clear, _) = cleared(&ladder.on_exec_result(
+        tp_req,
+        ExecResult::transport("reset"),
+        Timing::default(),
+        5,
+    ));
+    ladder.on_exec_result(clear, missing(), Timing::default(), 6);
+    let (req, _, _, sz, _, _, new) = single_place(&ladder.on_tick(2_000));
+    assert_eq!(sz, d("3.33"));
+    (ladder, old, req, new)
+}
+
+/// The earlier take-profit filled after all, and its fill comes when the new one rests: the new
+/// one closes nothing any more. It is taken off the book before the ladder ends.
+#[test]
+fn late_fill_of_a_replaced_take_profit_takes_the_new_one_off() {
+    let (mut ladder, old, req, new) = replaced_tp();
+    ladder.on_exec_result(
+        req,
+        ExecResult::Resting { oid: 70 },
+        Timing::default(),
+        2_010,
+    );
+    let cmds = ladder.on_fill(&fill(old, 2, "100.2", "3.33", false), 2_100);
+    assert!(
+        !ladder.is_terminal(),
+        "its order rests: {:?}",
+        ladder.snapshot().tps
+    );
+    let (clear, cloid) = cleared(&cmds);
+    assert_eq!(cloid, new);
+    assert!(ladder.claimed_cloids().contains(&new));
+    ladder.on_exec_result(clear, ExecResult::Canceled, Timing::default(), 2_200);
+    assert!(ladder.on_tick(4_000).is_empty(), "nothing left to sell");
+    assert!(ladder.is_terminal());
+    assert_eq!(ladder.snapshot().tps[0].state, OrderState::Filled);
+}
+
+/// The same with a part of it: the new one is replaced by one of what is left.
+#[test]
+fn late_partial_fill_of_a_replaced_take_profit_resizes_the_new_one() {
+    let (mut ladder, old, req, new) = replaced_tp();
+    ladder.on_exec_result(
+        req,
+        ExecResult::Resting { oid: 70 },
+        Timing::default(),
+        2_010,
+    );
+    let (clear, cloid) = cleared(&ladder.on_fill(&fill(old, 2, "100.2", "1", false), 2_100));
+    assert_eq!(cloid, new);
+    ladder.on_exec_result(clear, ExecResult::Canceled, Timing::default(), 2_200);
+    let (_, _, _, sz, _, reduce_only, _) = single_place(&ladder.on_tick(4_000));
+    assert_eq!((sz, reduce_only), (d("2.33"), true));
+}
+
+/// The late fill comes while the new one is still on its way to the exchange.
+#[test]
+fn late_fill_while_the_new_take_profit_is_in_flight() {
+    // it rests: taken off
+    let (mut ladder, old, req, new) = replaced_tp();
+    assert!(ladder
+        .on_fill(&fill(old, 2, "100.2", "3.33", false), 2_005)
+        .is_empty());
+    assert!(!ladder.is_terminal());
+    assert!(ladder.claimed_cloids().contains(&new));
+    let cmds = ladder.on_exec_result(
+        req,
+        ExecResult::Resting { oid: 70 },
+        Timing::default(),
+        2_010,
+    );
+    assert_eq!(cleared(&cmds).1, new);
+
+    // the market is through its price: nothing is sent again
+    let (mut ladder, old, req, _) = replaced_tp();
+    ladder.on_fill(&fill(old, 2, "100.2", "3.33", false), 2_005);
+    let cross = ExecResult::rejected(
+        "Post only order would have immediately matched, bbo was 100.2@100.21.",
+    );
+    assert!(ladder
+        .on_exec_result(req, cross, Timing::default(), 2_010)
+        .is_empty());
+    assert!(ladder.is_terminal());
+
+    // refused by a rate limit after a part of it: only the rest is sent
+    let (mut ladder, old, req, _) = replaced_tp();
+    ladder.on_fill(&fill(old, 2, "100.2", "1", false), 2_005);
+    ladder.on_exec_result(req, rate_limited(), Timing::default(), 2_010);
+    let (_, _, _, sz, ..) = single_place(&ladder.on_tick(9_000));
+    assert_eq!(sz, d("2.33"));
+}
+
+/// How long after each refusal of `refuse` the same request goes out again. The last one is
+/// refused too.
+fn pauses(ladder: &mut Ladder, mut req: u64, refuse: &ExecResult, times: usize) -> Vec<u64> {
+    let (mut now, mut gaps) = (10_000, Vec::new());
+    for _ in 0..times {
+        ladder.on_exec_result(req, refuse.clone(), Timing::default(), now);
+        let at = now;
+        req = loop {
+            now += 50;
+            assert!(now - at < 600_000, "given up");
+            if let Some(cmd) = ladder.on_tick(now).first() {
+                break cmd.req_id();
+            }
+        };
+        gaps.push(now - at);
+    }
+    ladder.on_exec_result(req, refuse.clone(), Timing::default(), now);
+    gaps
+}
+
+/// A request the exchange keeps refusing is asked for with growing pauses, not every second for
+/// ever (each costs a request of the account), and never given up: the orders are the ladder's.
+#[test]
+fn refused_requests_wait_longer_each_time() {
+    let refused = ExecResult::rejected("Unknown asset for this account.");
+    let grows = |gaps: &[u64], top: u64| {
+        assert!(gaps[0] <= 1_500, "{gaps:?}");
+        assert!(gaps.windows(2).all(|w| w[1] >= w[0]), "{gaps:?}");
+        assert!(gaps[4] >= 4 * gaps[0], "{gaps:?}");
+        assert_eq!(*gaps.last().unwrap(), top, "{gaps:?}");
+    };
+    // the pull of the grid
+    for (answer, top) in [(refused.clone(), 30_000), (rate_limited(), 8_000)] {
+        let (mut ladder, req, _) = start(config(true, 1_000.0, 3, 10.0, 30.0, Profile::Flat));
+        resting_all(&mut ladder, req, 3);
+        let (req, _) = cancels(&ladder.pull(5));
+        grows(&pauses(&mut ladder, req, &answer, 9), top);
+        // the person's own pull does not wait
+        assert_eq!(cancels(&ladder.pull(900_000)).1.len(), 3);
+    }
+    // the clearing of a grid nobody confirmed
+    let (mut ladder, req, _) = start(config(true, 1_000.0, 3, 10.0, 30.0, Profile::Flat));
+    let cmds = ladder.on_exec_result(req, ExecResult::transport("x"), Timing::default(), 5);
+    grows(&pauses(&mut ladder, cmds[0].req_id(), &refused, 9), 30_000);
+    // a take-profit, and the clearing of one
+    let tp = || {
+        let (mut ladder, req, orders) = start(with_tp(30.0));
+        resting_all(&mut ladder, req, 3);
+        let (req, ..) =
+            single_place(&ladder.on_fill(&fill(orders[0].cloid, 1, "99.9", "3.33", true), 2));
+        (ladder, req)
+    };
+    let (mut ladder, req) = tp();
+    grows(&pauses(&mut ladder, req, &rate_limited(), 9), 8_000);
+    let (mut ladder, req) = tp();
+    let (clear, _) =
+        cleared(&ladder.on_exec_result(req, ExecResult::transport("x"), Timing::default(), 3));
+    grows(&pauses(&mut ladder, clear, &refused, 9), 30_000);
+}
+
+/// The clock is set back by an hour: what waits to be sent again waits its second, not an hour.
+#[test]
+fn a_clock_set_back_does_not_hold_the_retries() {
+    let hour = 3_600_000;
+    let (mut ladder, req, _) = start(config(true, 1_000.0, 3, 10.0, 30.0, Profile::Flat));
+    resting_all(&mut ladder, req, 3);
+    let (cancel_req, _) = cancels(&ladder.pull(hour));
+    ladder.on_exec_result(cancel_req, rate_limited(), Timing::default(), hour + 10);
+    assert!(ladder.on_tick(20).is_empty());
+    assert_eq!(cancels(&ladder.on_tick(1_100)).1.len(), 3);
+
+    let (mut ladder, req, orders) = start(with_tp(30.0));
+    resting_all(&mut ladder, req, 3);
+    let (tp_req, ..) =
+        single_place(&ladder.on_fill(&fill(orders[0].cloid, 1, "99.9", "3.33", true), hour));
+    ladder.on_exec_result(tp_req, rate_limited(), Timing::default(), hour + 10);
+    assert!(ladder.on_tick(20).is_empty());
+    single_place(&ladder.on_tick(1_100));
+}
+
+#[path = "ladder_review_tests.rs"]
+mod review;

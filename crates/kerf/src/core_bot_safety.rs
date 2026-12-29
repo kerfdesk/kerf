@@ -96,12 +96,7 @@ impl Core {
         if self.bots.cloids.is_empty() {
             return None;
         }
-        self.orders_view()
-            .into_iter()
-            .find(|o| {
-                o.trigger_px.is_some() && o.cloid.is_some_and(|c| self.bot_owner(&c).is_some())
-            })
-            .map(|o| o.coin)
+        self.trigger_rests(|cloid| cloid.is_some_and(|c| self.bot_owner(c).is_some()))
     }
 
     /// Whether bots give the dead man's switch something to guard: a time asked for, or orders that open.
@@ -110,12 +105,12 @@ impl Core {
         if self.bots.safety.schedules.is_empty() && self.bots.cloids.is_empty() {
             return false;
         }
-        let orders = self.orders_view();
-        if orders.iter().any(|o| o.trigger_px.is_some()) {
+        if self.trigger_rests(|_| true).is_some() {
             return false;
         }
         !self.bots.safety.schedules.is_empty()
-            || orders
+            || self
+                .orders_view()
                 .iter()
                 .any(|o| !o.reduce_only && o.cloid.is_some_and(|c| self.bot_owner(&c).is_some()))
     }
@@ -128,15 +123,10 @@ impl Core {
         if let Some(said) = &self.dms.unavailable {
             return Some(format!("scheduleCancel {DMS_REQUIREMENT}: {said}"));
         }
-        self.orders_view()
-            .into_iter()
-            .find(|o| o.trigger_px.is_some())
-            .map(|o| {
-                format!(
-                    "a stop rests on {}, and the exchange would cancel it with the other orders",
-                    o.coin
-                )
-            })
+        let coin = self.trigger_rests(|_| true)?;
+        Some(format!(
+            "a stop rests on {coin}, and the exchange would cancel it with the other orders"
+        ))
     }
 
     /// The insurance as receipts, `kerfLimits` and `kerfBudget` show it.
@@ -246,10 +236,15 @@ impl Core {
     /// The time a bot asked for has come: its own orders go, its stops stay.
     fn bot_schedule_due(&mut self, grant: &BotGrant, now: u64) {
         let orders = self.bot_exit_orders(grant.id, &[]);
-        if grant.mode != self.bot_world() || orders.is_empty() {
+        // what is on its way, waits for a book, or is in doubt; it may be a stop too
+        let coming = self.bots.orders_in_flight(grant.id)
+            || self.bots.parked_of(grant.id) > 0
+            || self.bots.doubts.values().any(|d| d.bot == grant.id);
+        let nothing = orders.is_empty() && !coming && !self.bot_works_open(grant.id, &[], false);
+        if grant.mode != self.bot_world() || nothing {
             return;
         }
-        let stops = orders.iter().any(|o| o.trigger_px.is_some());
+        let stops = coming || orders.iter().any(|o| o.trigger_px.is_some());
         self.bot_event(
             grant.id,
             &json!({ "event": "taken_off", "why": "schedule_cancel", "closes": false }),
@@ -343,7 +338,8 @@ impl Core {
         if self.exec_mode != ExecMode::Paper {
             return None;
         }
-        let traded: f64 = self.fill_journal.iter().map(|f| f.notional).sum();
+        // (all of the session: the fills the desk keeps are the last 5,000, and the requests are all of them)
+        let traded = self.stats.volume_usd;
         let safety = &mut self.bots.safety;
         safety.paper_requests += 1;
         let used = safety.paper_requests;
@@ -366,7 +362,7 @@ impl Core {
 
     /// PAPER: that budget as `userRateLimit` tells it: (traded, used, the cap).
     pub(super) fn bot_paper_requests(&self) -> (f64, u64, u64) {
-        let traded: f64 = self.fill_journal.iter().map(|f| f.notional).sum();
+        let traded = self.stats.volume_usd;
         let used = self.bots.safety.paper_requests;
         (traded, used, PAPER_START_BUDGET + traded as u64)
     }
@@ -506,7 +502,7 @@ impl Core {
             "weight_min": { "used": used, "cap": cap, "new_orders_to": cap * WEIGHT_SHARE_PCT / 100 },
             "address": { "left": budget.budget_left, "cap": budget.budget_cap, "kept_for_exits": budget.reserve },
             "actions_day": { "used": safety.actions, "cap": self.bot_actions_cap() },
-            "open_orders": { "used": self.orders_view().len(), "new_orders_to": OPEN_ORDERS },
+            "open_orders": { "used": self.orders_resting(), "new_orders_to": OPEN_ORDERS },
             "bot": { "requests_day": safety.requests.get(&grant.id).copied().unwrap_or(0),
                 "traded_day_usd": self.bots.memory.since(grant.id, now / DAY_MS * DAY_MS).volume_usd },
             "insurance": self.bot_insurance_view(),

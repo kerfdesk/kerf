@@ -50,7 +50,8 @@ pub type FundingKey = (u64, String);
 
 fn number(value: &Value) -> Option<Decimal> {
     // the documented example carries a stray space inside the string (`" -3.625312"`)
-    Decimal::from_str(value.as_str()?.trim()).ok()
+    let number = Decimal::from_str(value.as_str()?.trim()).ok()?;
+    crate::px::possible(number).then_some(number)
 }
 
 impl FundingPayment {

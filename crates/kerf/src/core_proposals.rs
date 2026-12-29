@@ -219,6 +219,41 @@ impl ProposalSettings {
         }
     }
 
+    fn per_proposal(&self, usd: f64) -> Result<(), String> {
+        if self.max_usd_per_proposal <= 0.0 || usd <= self.max_usd_per_proposal + 1e-9 {
+            return Ok(());
+        }
+        Err(refuse(
+            LIMIT_PER_PROPOSAL,
+            format!(
+                "this proposal is {}, above the {} limit per proposal (Automation -> AI assistant)",
+                usd_words(usd),
+                usd_words(self.max_usd_per_proposal)
+            ),
+        ))
+    }
+
+    /// `used`: what the last hour holds without this one.
+    fn per_hour(&self, used: f64, usd: f64) -> Result<(), String> {
+        if self.max_usd_per_hour <= 0.0 || used + usd <= self.max_usd_per_hour + 1e-9 {
+            return Ok(());
+        }
+        Err(refuse(
+            LIMIT_PER_HOUR,
+            format!(
+                "{} was proposed in the last hour; this {} would make {}, above the {} hourly limit",
+                usd_words(used),
+                usd_words(usd),
+                usd_words(used + usd),
+                usd_words(self.max_usd_per_hour)
+            ),
+        ))
+    }
+
+    fn needs_double_confirm(&self, usd: f64) -> bool {
+        usd > self.double_confirm_at() + 1e-9
+    }
+
     /// A change from the page: a JSON object with any of the six names; anything else is refused
     /// by name. `"double_confirm_usd": null` goes back to half the limit per proposal. A limit that is
     /// `null` or 0 is no limit. Nothing changes unless the whole change is valid.
@@ -829,6 +864,13 @@ impl ProposalDesk {
             .sum()
     }
 
+    /// The cards that wait ask for a second press by the size set now, not by the one of when they came.
+    fn recount_double_confirm(&mut self) {
+        for p in &mut self.pending {
+            p.needs_double_confirm = self.settings.needs_double_confirm(p.size_usd);
+        }
+    }
+
     fn save_settings(&self) -> Result<(), String> {
         let Some(dir) = &self.dir else {
             return Ok(());
@@ -956,6 +998,16 @@ fn refuse(code: &str, words: impl std::fmt::Display) -> String {
     format!("{code}: {words}")
 }
 
+/// The name an agent is filed under and finds its own proposals by.
+fn client_name(origin: &Origin) -> String {
+    let name = clean_text(&origin.name, CLIENT_MAX_CHARS);
+    if name.is_empty() {
+        "unknown".into()
+    } else {
+        name
+    }
+}
+
 fn usd_words(usd: f64) -> String {
     format!("${usd:.2}")
 }
@@ -1000,7 +1052,7 @@ impl Core {
                 mode,
             } => self.agent_scorecard_of(&origin, &range, mode.as_deref(), now),
             McpProposalOp::Mine { origin, id, limit } => {
-                let client = clean_text(&origin.name, CLIENT_MAX_CHARS);
+                let client = client_name(&origin);
                 // what waits, oldest first, then what was decided, newest first: orders and the
                 // themes and layouts together, each row with its `kind`
                 let mine = |p_source: ProposalSource, p_client: &str, p_id: &str| {
@@ -1073,6 +1125,7 @@ impl Core {
                 next.apply(&patch)?;
                 let changed = next != self.proposals.settings;
                 self.proposals.settings = next;
+                self.proposals.recount_double_confirm();
                 self.proposals.save_settings()?;
                 if changed {
                     self.proposal_log_line(
@@ -1145,19 +1198,44 @@ impl Core {
         if px <= 0.0 {
             return Err(refuse(AGENT_LIMITS, format!("limit max_position: the desk has no price of {coin} yet, so it cannot tell what the proposal is worth")));
         }
-        let to_dec = |x: f64| rust_decimal::Decimal::from_f64_retain(x).unwrap_or_default();
-        let sz = to_dec(usd / px);
+        let to_dec = |x: f64| {
+            rust_decimal::Decimal::from_f64_retain(x).filter(|x| hl_core::px::possible(*x))
+        };
+        let (Some(sz), Some(px)) = (to_dec(usd / px), to_dec(px)) else {
+            return Err(refuse(
+                AGENT_LIMITS,
+                format!("the size or the price is more than a market can have, so the limits of {}'s token cannot be checked", grant.name),
+            ));
+        };
         let kind = json!({ "limit": { "tif": "Alo" } });
         let wanted = super::bot_wall_desk::Wanted {
             coin,
             spot: coin.contains('/') || coin.starts_with('@'),
             is_buy,
             sz,
-            px: to_dec(px),
+            px,
             kind: &kind,
         };
         self.bot_wall_check(&grant, &wanted, now)
             .map_err(|words| refuse(AGENT_LIMITS, words))
+    }
+
+    /// The dollar limits and the agents' firewall once more, for a card about to be confirmed: it may have waited for
+    /// minutes. A close is exempt from them here as it is when it is proposed.
+    fn proposal_fits_now(&mut self, at: usize, now: u64) -> Result<(), String> {
+        let p = &self.proposals.pending[at];
+        if p.method == ProposalMethod::ChaseExit {
+            return Ok(());
+        }
+        let (coin, is_buy, usd, limit_px) = (p.coin.clone(), p.is_buy(), p.size_usd, p.limit_px);
+        self.proposals.settings.per_proposal(usd)?;
+        if let Some(bot) = self.proposals.settings.agent_bot {
+            let mid = self.mid_of(&coin);
+            self.proposal_agent_wall(bot, &coin, is_buy, usd, limit_px, mid, now)?;
+        }
+        // a card lives for five minutes at most, so it is always in the hour's sum itself
+        let others = self.proposals.hour_usd(now) - usd;
+        self.proposals.settings.per_hour(others, usd)
     }
 
     /// A proposal asked for: checked against the desk's state and the limits, put in the queue,
@@ -1366,28 +1444,14 @@ impl Core {
         // the double confirm, and a person still confirms it in LIVE)
         let reduces = p.method == ProposalMethod::ChaseExit;
         let settings = self.proposals.settings.clone();
-        if !reduces
-            && settings.max_usd_per_proposal > 0.0
-            && usd > settings.max_usd_per_proposal + 1e-9
-        {
-            return Err(refuse(
-                LIMIT_PER_PROPOSAL,
-                format!(
-                    "this proposal is {}, above the {} limit per proposal (Automation -> AI assistant)",
-                    usd_words(usd),
-                    usd_words(settings.max_usd_per_proposal)
-                ),
-            ));
+        if !reduces {
+            settings.per_proposal(usd)?;
         }
         let origin = Origin {
             source: p.origin.source,
             name: clean_text(&p.origin.name, CLIENT_MAX_CHARS),
         };
-        let client = if origin.name.is_empty() {
-            "unknown".to_string()
-        } else {
-            origin.name.clone()
-        };
+        let client = client_name(&origin);
         // An agent names itself (`clientInfo.name` of its `initialize`), so its name is no key: under
         // another name it would have a second card on the market. The agents share the one place
         // of a market; a strategy has the name the person gave it, and that name is its own.
@@ -1422,21 +1486,8 @@ impl Core {
         if let (Some(bot), false) = (settings.agent_bot, reduces) {
             self.proposal_agent_wall(bot, &coin, p.is_buy, usd, p.limit_px, mid, now)?;
         }
-        let used = self.proposals.hour_usd(now);
-        if !reduces
-            && settings.max_usd_per_hour > 0.0
-            && used + usd > settings.max_usd_per_hour + 1e-9
-        {
-            return Err(refuse(
-                LIMIT_PER_HOUR,
-                format!(
-                    "{} was proposed in the last hour; this {} would make {}, above the {} hourly limit",
-                    usd_words(used),
-                    usd_words(usd),
-                    usd_words(used + usd),
-                    usd_words(settings.max_usd_per_hour)
-                ),
-            ));
+        if !reduces {
+            settings.per_hour(self.proposals.hour_usd(now), usd)?;
         }
 
         // the market is followed for the estimate, and for the person's confirm that follows
@@ -1475,7 +1526,7 @@ impl Core {
             ttl_s,
             created_ms: now,
             expires_ms: now + ttl_s * 1_000,
-            needs_double_confirm: usd > settings.double_confirm_at() + 1e-9,
+            needs_double_confirm: settings.needs_double_confirm(usd),
             status: ProposalStatus::Pending,
             status_reason: None,
             decided_ms: None,
@@ -1751,6 +1802,9 @@ impl Core {
                 "PAUSE BOTS is on: the queue was cleared and nothing was sent",
             ));
         }
+        // the limits of now, not those of when it was proposed: over one of them the card stays, for the person to
+        // reject it or to raise the limit
+        self.proposal_fits_now(at, now)?;
         // from here it is decided: at most once, whatever the desk makes of it. It leaves the
         // pending file before the order is sent, so a desk killed meanwhile never reads it back as
         // "cancelled" when it may have been sent
@@ -2213,16 +2267,11 @@ impl Core {
         .find(|code| why.starts_with(&format!("{code}: "))) else {
             return;
         };
-        let name = clean_text(&origin.name, CLIENT_MAX_CHARS);
         let refusal = Refusal {
             id: format!("rf-{}", hl_core::random_hex(4)),
             t_ms: now,
             source: origin.source,
-            client: if name.is_empty() {
-                "unknown".into()
-            } else {
-                name
-            },
+            client: client_name(origin),
             code: code.to_string(),
             mode: self.mode_word().into(),
             network: self.network.to_string(),

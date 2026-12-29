@@ -988,9 +988,9 @@ impl Core {
             return Ok(json!({ "removed": true }));
         };
         cfg.validate()?;
-        let position = self.position_of(coin);
+        let position = self.held_now(coin);
         if position.is_zero() {
-            return Err("no position on this market".into());
+            return Err(self.no_position(coin));
         }
         let market = self
             .universe
@@ -1045,7 +1045,7 @@ impl Core {
         }
         let coins: Vec<String> = self.protectors.keys().cloned().collect();
         for coin in coins {
-            let signed = self.position_of(&coin);
+            let signed = self.held_now(&coin);
             let entry = self.entry_of(&coin).unwrap_or(0.0);
             let stale = self.staleness(&coin, now).is_some();
             let Some(protector) = self.protectors.get_mut(&coin) else {
@@ -1114,7 +1114,7 @@ impl Core {
                 }
             }
             let is_long = self.protectors.get(coin).is_some_and(|p| p.is_long());
-            let position = self.position_of(coin);
+            let position = self.held_now(coin);
             let open = !position.is_zero() && (position > Decimal::ZERO) == is_long;
             let text = match self.loosest_stop(coin, is_long) {
                 // the position went away under the move: nothing is wrong with the stop
@@ -1192,7 +1192,7 @@ impl Core {
                 // Nothing of this stop is on its way (the tighter placement the move counted on
                 // was refused): waiting would only run into the timeout.
                 if !bracket.stop_in_flight() {
-                    let position = self.position_of(coin);
+                    let position = self.held_now(coin);
                     let open = !position.is_zero() && (position > Decimal::ZERO) == is_long;
                     let reason = if open {
                         "the stop this move waited for was not placed"
@@ -1297,11 +1297,12 @@ impl Core {
         now: u64,
     ) -> Result<Vec<(u32, BracketConfig)>, String> {
         let by = format!("protector: {}", self.protector_label(coin));
-        let position = self.position_of(coin);
+        let position = self.held_now(coin);
         if position.is_zero() || (position > Decimal::ZERO) != is_long {
             return Err("no position on this side any more".into());
         }
         let mid = self.mid_of(coin).ok_or("no price for this market yet")?;
+        self.first_stop_can_be_set(coin, now)?;
         let entry = self.entry_of(coin).unwrap_or(mid);
         let stops = self.stops_of(coin, is_long);
         let mut moved = 0;
@@ -1435,8 +1436,8 @@ impl Core {
         if level <= Decimal::ZERO {
             return Err("the new price rounds to zero on this market's tick".into());
         }
-        if kind != MoveKind::Limit && self.position_of(coin).is_zero() {
-            return Err("no position on this market".into());
+        if kind != MoveKind::Limit && self.held_now(coin).is_zero() {
+            return Err(self.no_position(coin));
         }
         // a level judged against a frozen price could be on the wrong side of the real one
         self.require_fresh(coin, now)?;
@@ -1485,9 +1486,9 @@ impl Core {
         rung: Option<usize>,
         now: u64,
     ) -> Result<Value, String> {
-        let position = self.position_of(coin);
+        let position = self.held_now(coin);
         if position.is_zero() {
-            return Err("no position on this market".into());
+            return Err(self.no_position(coin));
         }
         let is_long = position > Decimal::ZERO;
         let mid = self.mid_of(coin).ok_or("no price for this market yet")?;
@@ -2099,7 +2100,10 @@ impl Core {
         let session = hl_engines::current_cloid_session();
         // (market, session tag, the earlier stop's id) -> its trigger orders
         let mut groups: BTreeMap<(String, u8, u32), Vec<bracket::AdoptedLeg>> = BTreeMap::new();
-        let mut sides: HashMap<Cloid, bool> = HashMap::new();
+        // whether each of them buys, and the exchange's time of it
+        let mut listed: HashMap<Cloid, (bool, u64)> = HashMap::new();
+        // (market, buys) -> its stop-losses and the exchange's times of them
+        let mut stop_losses: BTreeMap<(String, bool), Vec<(Cloid, u64)>> = BTreeMap::new();
         for order in self.live_orders.values() {
             let (Some(cloid), Some(trigger)) = (order.cloid, order.trigger_px.as_deref()) else {
                 continue;
@@ -2132,7 +2136,12 @@ impl Core {
             if trigger_px <= Decimal::ZERO || sz <= Decimal::ZERO {
                 continue;
             }
-            sides.insert(cloid, order.is_buy);
+            listed.insert(cloid, (order.is_buy, order.t_ms));
+            if tpsl == Tpsl::Sl {
+                let of = (order.coin.clone(), order.is_buy);
+                let stops = stop_losses.entry(of).or_default();
+                stops.push((cloid, order.t_ms));
+            }
             groups
                 .entry((order.coin.clone(), tag, engine_id))
                 .or_default()
@@ -2143,19 +2152,44 @@ impl Core {
                     sz,
                 });
         }
+        // one more order of a stop that an earlier read named by another one is that stop's
+        for ((coin, is_buy), stops) in &mut stop_losses {
+            stops.retain(|(cloid, t_ms)| {
+                let leg = groups.values().flatten().find(|l| l.cloid == *cloid);
+                !leg.is_some_and(|leg| self.stop_takes_in(coin, leg, *is_buy, *t_ms, now))
+            });
+        }
+        for legs in groups.values_mut() {
+            legs.retain(|l| !self.earlier_taken.contains(&l.cloid));
+        }
+        // a stop-loss placed in the place of another, that one not taken off yet: the newest is kept
+        let mut replaced_by: HashMap<Cloid, Vec<bracket::AdoptedLeg>> = HashMap::new();
+        for (newest, replaced) in stop_losses
+            .values()
+            .flat_map(|stops| bracket::unfinished_moves(stops))
+        {
+            let mut old = Vec::new();
+            for legs in groups.values_mut() {
+                old.extend(legs.iter().filter(|l| replaced.contains(&l.cloid)));
+                legs.retain(|l| !replaced.contains(&l.cloid));
+            }
+            replaced_by.insert(newest, old);
+        }
         let (mut adopted, mut kept): (Vec<String>, usize) = (Vec::new(), 0);
         for ((coin, _, earlier_id), legs) in groups {
             // spot has no exchange stops: a stop there could not even be canceled by this session
             let Some(spec) = self.market_spec(&coin).filter(|spec| !spec.spot) else {
                 continue;
             };
-            if !self.positions_read(&coin) {
+            if !self.position_told(&coin) {
                 continue;
             }
-            let position = self.position_of(&coin);
+            let position = self.held_now(&coin);
+            let by_fill = self.position_by_fill(&coin).map(|(_, fill_ms)| fill_ms);
             let (protecting, idle): (Vec<bracket::AdoptedLeg>, Vec<bracket::AdoptedLeg>) =
                 legs.into_iter().partition(|l| {
-                    !position.is_zero() && sides.get(&l.cloid) == Some(&(position < Decimal::ZERO))
+                    let buys = listed.get(&l.cloid).map(|(is_buy, _)| *is_buy);
+                    !position.is_zero() && buys == Some(position < Decimal::ZERO)
                 });
             kept += idle.len();
             let stops: Vec<Vec<bracket::AdoptedLeg>> = match protecting.as_slice() {
@@ -2170,8 +2204,33 @@ impl Core {
                 for leg in &set {
                     self.earlier_taken.insert(leg.cloid);
                 }
-                let (stop, commands) =
-                    Bracket::adopt(id, spec.clone(), is_long, &set, position.abs(), entry, now);
+                let held = position.abs();
+                let sized_for = set
+                    .iter()
+                    .find(|l| l.tpsl == Tpsl::Sl)
+                    .map_or(held, |l| self.sized_for(&coin, l.sz, position));
+                let (mut stop, mut commands) =
+                    Bracket::adopt(id, spec.clone(), is_long, &set, sized_for, entry, now);
+                if let Some(leg) = set.iter().find(|l| l.tpsl == Tpsl::Sl) {
+                    if let Some((_, placed_ms)) = listed.get(&leg.cloid) {
+                        stop.set_adopted_from(*leg, *placed_ms);
+                        stop.set_sizes_before(self.sizes_before_fills(&coin, is_long));
+                    }
+                }
+                for replaced in set.iter().filter_map(|l| replaced_by.get(&l.cloid)) {
+                    for leg in replaced {
+                        self.earlier_taken.insert(leg.cloid);
+                    }
+                    commands.extend(stop.take_off_replaced(replaced));
+                }
+                if let (Some(fill_ms), true) = (by_fill, sized_for < held) {
+                    commands.extend(stop.on_account_position_at(
+                        position,
+                        entry,
+                        Some(fill_ms),
+                        now,
+                    ));
+                }
                 self.brackets.insert(id, stop);
                 let levels: Vec<String> = set
                     .iter()
@@ -2225,6 +2284,69 @@ impl Core {
             );
             self.alert(AlertLevel::Info, "", text);
         }
+    }
+
+    /// The position a stop of `size` that an earlier session left was sized for: the one before the fills of this session,
+    /// if there were any.
+    fn sized_for(&self, coin: &str, size: Decimal, position: Decimal) -> Decimal {
+        let held = position.abs();
+        let before = || self.sizes_before_fills(coin, position > Decimal::ZERO);
+        if size < held && before().contains(&size) {
+            size
+        } else {
+            held
+        }
+    }
+
+    /// The last session ended in the middle of a move of a stop, and an earlier read of the open orders named only one of
+    /// its two orders: the stop adopted from that one takes in `leg`, the other one, and one of the two stays. False: `leg`
+    /// is an order of no such stop.
+    fn stop_takes_in(
+        &mut self,
+        coin: &str,
+        leg: &bracket::AdoptedLeg,
+        is_buy: bool,
+        placed_ms: u64,
+        now: u64,
+    ) -> bool {
+        let position = self.held_now(coin);
+        if !self.position_told(coin) || position.is_zero() || is_buy != (position < Decimal::ZERO) {
+            return false;
+        }
+        let was_all = self.sized_for(coin, leg.sz, position) < position.abs();
+        let entry = self.entry_of(coin).unwrap_or(0.0);
+        let by_fill = self.position_by_fill(coin).map(|(_, fill_ms)| fill_ms);
+        for (id, stop) in &mut self.brackets {
+            if stop.coin() != coin || stop.is_long() == is_buy {
+                continue;
+            }
+            let taken = stop.adopt_another(leg, placed_ms, position, entry, was_all, now);
+            let Some(mut commands) = taken else {
+                continue;
+            };
+            if let (Some(fill_ms), true) = (by_fill, was_all) {
+                commands.extend(stop.on_account_position_at(position, entry, Some(fill_ms), now));
+            }
+            let owner = Owner::Bracket(*id);
+            self.earlier_taken.insert(leg.cloid);
+            let detail = format!(
+                "exchange stop-loss @ {} left by an earlier KERF session: one more order of this stop, and one of them stays",
+                px::wire(leg.trigger_px)
+            );
+            self.log_exec(
+                owner.label(),
+                "stop",
+                coin,
+                detail,
+                "adopted".into(),
+                true,
+                Timing::default(),
+            );
+            self.run_cmds(owner, commands);
+            self.state_dirty = true;
+            return true;
+        }
+        false
     }
 
     /// Free margin for new positions: the account's (live), or what the open positions' margin

@@ -457,3 +457,33 @@ fn a_position_is_bare_until_the_bots_own_stops_cover_it() {
         "{told:?}"
     );
 }
+
+/// The time a bot asked for comes between two pieces of a slice, with nothing resting: the slice ends all the same.
+#[test]
+fn a_scheduled_cancel_ends_an_intent_with_nothing_resting() {
+    let mut desk = Paper::new();
+    let bot = grant(731, BotMode::Paper);
+    let action = json!({ "type": "kerfIntent", "intent": "slice", "client_id": "sl", "coin": desk.coin,
+        "side": "buy", "usd": 70, "duration_s": 600, "min_px": 9.5, "max_px": 10.5, "end": "cancel" });
+    let answer = desk.act(&bot, action);
+    assert_eq!(answer["status"], "ok", "{answer}");
+    let t = now_ms();
+    let at = t + 60_000;
+    desk.act(&bot, schedule(at));
+    // out of its corridor the piece is pulled
+    desk.quote(9.0);
+    for s in 1..6 {
+        desk.core.bot_tick(t + s * 300);
+        pump(&mut desk.core, &mut desk.rx);
+    }
+    assert_eq!(desk.core.paper.orders().count(), 0);
+    assert!(desk.core.bot_works_open(bot.id, &[], false), "it waits");
+    for s in 1..6 {
+        desk.core.bot_tick(at + s * 1_000);
+        pump(&mut desk.core, &mut desk.rx);
+    }
+    assert!(
+        !desk.core.bot_works_open(bot.id, &[], false),
+        "it has ended"
+    );
+}

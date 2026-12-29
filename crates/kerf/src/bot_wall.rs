@@ -254,7 +254,7 @@ pub fn rules_in(answer: &serde_json::Value) -> Vec<&str> {
 }
 
 /// An order of a bot whose fills are not all counted yet.
-#[derive(Debug, Clone)]
+#[derive(Debug, Clone, PartialEq)]
 struct Open {
     bot: u32,
     coin: String,
@@ -286,9 +286,60 @@ pub struct Ask<'a> {
     pub reached: Option<f64>,
 }
 
+/// What the orders of a bot on one side of a market come to.
+#[derive(Debug, Default)]
+struct Side {
+    /// may fill and makes a position larger, or did and is not counted yet
+    working: Decimal,
+    /// ended, not counted yet
+    coming: Decimal,
+    /// may still open
+    opening: Decimal,
+    /// only closes, sent, may have filled as it arrived
+    closing: Decimal,
+    /// [`Ledger::leaving`]
+    leaving: Decimal,
+}
+
+impl Side {
+    fn weigh(&mut self, o: &Open, comes: bool) {
+        let left = if comes { o.left } else { -o.left };
+        let on_its_way = o.takes && o.req_id.is_some();
+        for (sum, counts) in [
+            (&mut self.working, !o.reduces),
+            (&mut self.coming, o.ended),
+            (&mut self.opening, !o.ended && !o.reduces),
+            (&mut self.closing, on_its_way),
+            (&mut self.leaving, o.reduces && (o.ended || on_its_way)),
+        ] {
+            if counts {
+                *sum += left;
+            }
+        }
+    }
+}
+
+/// The orders of a bot on a market, added up.
+#[derive(Debug, Default)]
+struct Sums {
+    orders: usize,
+    buys: Side,
+    sells: Side,
+}
+
 #[derive(Debug, Default)]
 pub struct Ledger {
+    /// changed in [`Ledger::put_in`], [`Ledger::take_out`] and [`Ledger::change`] only: the sums go with it
     open: HashMap<Cloid, Open>,
+    /// `open` added up by bot and market: a limit is asked with every order, and a walk over all that rests took longer
+    /// with every order at rest
+    sums: HashMap<u32, HashMap<String, Sums>>,
+    /// the orders that went out and have no answer, by request
+    asked: HashMap<u64, Cloid>,
+    /// the orders the next look has something to do about: they changed, or the book does not show them
+    loose: HashSet<Cloid>,
+    /// orders that are not kept out of the ledger any more: if they rest, they are counted again
+    again: Vec<Cloid>,
     /// the last orders that ended, so that a late picture of the book does not bring them back
     ended: VecDeque<Cloid>,
     placed: HashMap<u32, VecDeque<u64>>,
@@ -302,35 +353,85 @@ impl Ledger {
     /// one that takes its place both count until the first has ended: the exchange does not take a fill of the old order
     /// in the same moment off the new one, so both can fill.
     pub fn working(&self, bot: u32, coin: &str) -> (Decimal, Decimal) {
-        self.open
-            .values()
-            .filter(|o| o.bot == bot && o.coin == coin && !o.reduces)
-            .fold((Decimal::ZERO, Decimal::ZERO), |(buys, sells), o| {
-                if o.is_buy {
-                    (buys + o.left, sells)
-                } else {
-                    (buys, sells + o.left)
-                }
-            })
+        let of = |is_buy| {
+            self.side(bot, coin, is_buy)
+                .map_or(Decimal::ZERO, |s| s.working)
+        };
+        (of(true), of(false))
     }
 
-    fn left_of(
-        &self,
-        bot: u32,
-        coin: &str,
-        is_buy: bool,
-        which: impl Fn(&Open) -> bool,
-    ) -> Decimal {
-        self.open
-            .values()
-            .filter(|o| o.bot == bot && o.coin == coin && o.is_buy == is_buy && which(o))
-            .map(|o| o.left)
-            .sum()
+    fn side(&self, bot: u32, coin: &str, is_buy: bool) -> Option<&Side> {
+        let sums = self.sums.get(&bot)?.get(coin)?;
+        Some(if is_buy { &sums.buys } else { &sums.sells })
+    }
+
+    fn weigh(&mut self, cloid: &Cloid, o: &Open, comes: bool) {
+        let markets = self.sums.entry(o.bot).or_default();
+        if !markets.contains_key(&o.coin) {
+            markets.insert(o.coin.clone(), Sums::default());
+        }
+        if let Some(sums) = markets.get_mut(&o.coin) {
+            let side = if o.is_buy {
+                &mut sums.buys
+            } else {
+                &mut sums.sells
+            };
+            side.weigh(o, comes);
+            if comes {
+                sums.orders += 1;
+            } else {
+                sums.orders -= 1;
+            }
+            if sums.orders == 0 {
+                markets.remove(&o.coin);
+            }
+        }
+        if let Some(req_id) = o.req_id {
+            if comes {
+                self.asked.insert(req_id, *cloid);
+            } else if self.asked.get(&req_id) == Some(cloid) {
+                self.asked.remove(&req_id);
+            }
+        }
+    }
+
+    fn put_in(&mut self, cloid: Cloid, o: Open) {
+        self.take_out(&cloid);
+        self.weigh(&cloid, &o, true);
+        self.open.insert(cloid, o);
+        self.loose.insert(cloid);
+        #[cfg(test)]
+        self.sums_hold();
+    }
+
+    fn take_out(&mut self, cloid: &Cloid) -> bool {
+        let Some(o) = self.open.remove(cloid) else {
+            return false;
+        };
+        self.weigh(cloid, &o, false);
+        #[cfg(test)]
+        self.sums_hold();
+        true
+    }
+
+    /// Changes an order the ledger holds; whether anything is left of it.
+    fn change(&mut self, cloid: &Cloid, change: impl FnOnce(&mut Open)) -> Option<bool> {
+        let mut o = self.open.remove(cloid)?;
+        self.weigh(cloid, &o, false);
+        change(&mut o);
+        self.weigh(cloid, &o, true);
+        let more = o.left > Decimal::ZERO;
+        self.open.insert(*cloid, o);
+        self.loose.insert(*cloid);
+        #[cfg(test)]
+        self.sums_hold();
+        Some(more)
     }
 
     /// What has filled on this side and is not counted in the position yet.
     pub fn coming(&self, bot: u32, coin: &str, is_buy: bool) -> Decimal {
-        self.left_of(bot, coin, is_buy, |o| o.ended)
+        self.side(bot, coin, is_buy)
+            .map_or(Decimal::ZERO, |s| s.coming)
     }
 
     /// The market of an order the ledger holds.
@@ -340,13 +441,22 @@ impl Ledger {
 
     /// What the bot's orders that have not ended may still open on this side.
     pub fn opening(&self, bot: u32, coin: &str, is_buy: bool) -> Decimal {
-        self.left_of(bot, coin, is_buy, |o| !o.ended && !o.reduces)
+        self.side(bot, coin, is_buy)
+            .map_or(Decimal::ZERO, |s| s.opening)
     }
 
     /// What the bot's own reduce-only orders on this side may have closed already: sent, able to fill as they arrive, not
     /// answered. One that rests is not in it: a stop and a target may both be as large as the position.
     pub fn closing(&self, bot: u32, coin: &str, is_buy: bool) -> Decimal {
-        self.left_of(bot, coin, is_buy, |o| o.takes && o.req_id.is_some())
+        self.side(bot, coin, is_buy)
+            .map_or(Decimal::ZERO, |s| s.closing)
+    }
+
+    /// What of the bot's position its reduce-only orders on this side are taking away: [`Self::closing`], and what an
+    /// ended one filled that `v` has not counted yet. An order that turns the position round has no room of it.
+    pub fn leaving(&self, bot: u32, coin: &str, is_buy: bool) -> Decimal {
+        self.side(bot, coin, is_buy)
+            .map_or(Decimal::ZERO, |s| s.leaving)
     }
 
     /// The bot's orders the book does not show and nobody has ended: on their way, or of an unknown fate. `waiting`:
@@ -371,11 +481,8 @@ impl Ledger {
     }
 
     pub fn coins(&self, bot: u32) -> HashSet<&str> {
-        self.open
-            .values()
-            .filter(|o| o.bot == bot)
-            .map(|o| o.coin.as_str())
-            .collect()
+        let markets = self.sums.get(&bot).into_iter().flat_map(HashMap::keys);
+        markets.map(String::as_str).collect()
     }
 
     /// May this order go out? `v`: the bot's position there; `others_usd`: the worst of its other markets together.
@@ -499,7 +606,7 @@ impl Ledger {
     }
 
     fn put(&mut self, cloid: Cloid, req_id: u64, ask: &Ask, reduces: bool, takes: bool) {
-        self.open.insert(
+        self.put_in(
             cloid,
             Open {
                 bot: ask.bot,
@@ -518,26 +625,24 @@ impl Ledger {
 
     /// A fill that `v` has counted.
     pub fn filled(&mut self, cloid: &Cloid, sz: Decimal) {
-        let Some(o) = self.open.get_mut(cloid) else {
-            return;
-        };
-        o.filled += sz;
-        o.left -= sz;
-        if o.left <= Decimal::ZERO {
+        let more = self.change(cloid, |o| {
+            o.filled += sz;
+            o.left -= sz;
+        });
+        if more == Some(false) {
             self.forget(cloid);
         }
     }
 
     /// The order ended with `filled` of it filled: what `v` has not counted of that is still to come.
     pub fn over(&mut self, cloid: &Cloid, filled: Decimal) {
-        let Some(o) = self.open.get_mut(cloid) else {
-            return;
-        };
-        o.left = filled - o.filled;
-        o.ended = true;
-        o.gone_ms = None;
-        o.req_id = None;
-        if o.left <= Decimal::ZERO {
+        let more = self.change(cloid, |o| {
+            o.left = filled - o.filled;
+            o.ended = true;
+            o.gone_ms = None;
+            o.req_id = None;
+        });
+        if more == Some(false) {
             self.forget(cloid);
         }
     }
@@ -550,27 +655,40 @@ impl Ledger {
 
     /// Forgets an order: it was never placed, or all its fills are counted.
     pub fn forget(&mut self, cloid: &Cloid) {
-        if self.open.remove(cloid).is_some() {
+        if self.take_out(cloid) {
             self.ended.push_back(*cloid);
             if self.ended.len() > 4_096 {
-                self.ended.pop_front();
+                self.again.extend(self.ended.pop_front());
             }
         }
     }
 
     /// The order that went out with this request and has no answer yet.
     pub fn by_request(&self, req_id: u64) -> Option<Cloid> {
-        self.open
-            .iter()
-            .find(|(_, o)| o.req_id == Some(req_id))
-            .map(|(c, _)| *c)
+        self.asked.get(&req_id).copied()
+    }
+
+    /// What the orders of the bot that went out on this side and have no answer may open. `not`: orders that never get
+    /// one, the reserves of the intents.
+    pub fn on_its_way(
+        &self,
+        bot: u32,
+        coin: &str,
+        is_buy: bool,
+        not: impl Fn(&Cloid) -> bool,
+    ) -> Decimal {
+        self.asked
+            .values()
+            .filter_map(|cloid| Some((cloid, self.open.get(cloid)?)))
+            .filter(|(_, o)| o.bot == bot && o.is_buy == is_buy && !o.reduces && o.coin == coin)
+            .filter(|(cloid, _)| !not(cloid))
+            .map(|(_, o)| o.left)
+            .sum()
     }
 
     /// The request was answered: from now the order is looked for on the book.
     pub fn answered(&mut self, cloid: &Cloid) {
-        if let Some(o) = self.open.get_mut(cloid) {
-            o.req_id = None;
-        }
+        self.change(cloid, |o| o.req_id = None);
     }
 
     /// An order of the bot the ledger does not know (placed before KERF was started, or not seen for a while after a
@@ -588,7 +706,7 @@ impl Ledger {
         if self.open.contains_key(&cloid) || self.ended.contains(&cloid) {
             return;
         }
-        self.open.insert(
+        self.put_in(
             cloid,
             Open {
                 bot,
@@ -605,23 +723,42 @@ impl Ledger {
         );
     }
 
+    /// The orders that may be adopted again although nothing changed on the book.
+    pub fn again(&mut self) -> Vec<Cloid> {
+        std::mem::take(&mut self.again)
+    }
+
     /// What the exchange shows now. An order that is not there, not on its way and not ended in words is kept for
-    /// [`GONE_MS`] more.
-    pub fn look(&mut self, resting: &HashSet<Cloid>, now: u64) {
+    /// [`GONE_MS`] more. `came_or_went`: the orders whose place on the book changed since the last look.
+    pub fn look(
+        &mut self,
+        rests: impl Fn(&Cloid) -> bool,
+        came_or_went: impl IntoIterator<Item = Cloid>,
+        now: u64,
+    ) {
+        self.loose.extend(came_or_went);
         let mut gone = Vec::new();
-        for (cloid, o) in &mut self.open {
+        let open = &mut self.open;
+        self.loose.retain(|cloid| {
+            let Some(o) = open.get_mut(cloid) else {
+                return false;
+            };
             // what an ended order filled is in no position yet: it counts until its fills are here
             let patience = if o.ended { COUNTED_BY_MS } else { GONE_MS };
-            if o.req_id.is_some() || (resting.contains(cloid) && !o.ended) {
+            if o.req_id.is_some() || (!o.ended && rests(cloid)) {
                 o.gone_ms = None;
-            } else if now.saturating_sub(*o.gone_ms.get_or_insert(now)) >= patience {
+                return false;
+            }
+            if now.saturating_sub(*o.gone_ms.get_or_insert(now)) >= patience {
                 gone.push(*cloid);
             }
-        }
+            true
+        });
         // not seen is no word of the exchange: an answer lost in a break may still bring the order back, and then it
         // counts again
         for cloid in gone {
-            self.open.remove(&cloid);
+            self.take_out(&cloid);
+            self.again.push(cloid);
         }
     }
 
@@ -675,4 +812,4 @@ pub fn reached(
 
 #[cfg(test)]
 #[path = "bot_wall_tests.rs"]
-mod tests;
+pub(crate) mod tests;

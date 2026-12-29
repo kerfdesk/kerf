@@ -311,6 +311,8 @@ struct Chaos {
     duplicate_fills: bool,
     /// `orderUpdates` pushes are lost.
     drop_order_updates: bool,
+    /// `userFills` pushes are lost.
+    drop_fills: bool,
     /// `orderUpdates` pushes come this many ms late: none is lost, and their order is kept.
     late_order_updates_ms: u64,
     /// Answers of `/exchange` wait this long more: the streams outrun them.
@@ -356,6 +358,8 @@ struct Chaos {
     info_http: VecDeque<(String, Option<String>, u16)>,
     /// Dexes whose `/info` requests (those that name a `dex`) are answered with 502 until healed.
     dead_dexes: HashSet<String>,
+    /// Dexes whose `frontendOpenOrders` is taken and stays open, with no answer, until released.
+    mute_dexes: HashSet<String>,
     /// Dexes whose `metaAndAssetCtxs` is held until released: the read stays open, nothing is sent.
     meta_held: HashSet<String>,
     /// `metaAndAssetCtxs` reads of a dex that are answered with 502, as many as are left.
@@ -2739,7 +2743,7 @@ impl Exchange {
     /// Pushes what a request changed, in order: fills, order updates, prints, books.
     fn flush(&mut self, out: Outbox) {
         self.watch_flush(&out.watched);
-        if !out.fills.is_empty() {
+        if !out.fills.is_empty() && !self.chaos.drop_fills {
             let frame = json!({ "channel": "userFills", "data": { "user": self.user, "fills": out.fills } });
             self.broadcast(&Sub::UserFills, &frame);
             if self.chaos.duplicate_fills {
@@ -3185,6 +3189,15 @@ fn living_candles(req: &Value) -> Value {
 
 async fn info(State(shared): State<Shared>, body: Bytes) -> Response {
     delay(&shared).await;
+    if let Ok(request) = serde_json::from_slice::<Value>(&body) {
+        let mute = |exchange: &Exchange| {
+            let dex = request["dex"].as_str().unwrap_or_default();
+            request["type"] == "frontendOpenOrders" && exchange.chaos.mute_dexes.contains(dex)
+        };
+        while mute(&lock(&shared)) {
+            tokio::time::sleep(Duration::from_millis(20)).await;
+        }
+    }
     // the metadata read of a dex: counted while it is open, held while a test holds its dex
     let mut meta: Option<String> = None;
     let mut candles = false;
@@ -3752,6 +3765,17 @@ impl MockExchange {
         }
     }
 
+    /// The `frontendOpenOrders` of `dex` is held while `on`: the request is taken and stays open,
+    /// as with a node that hangs. Its client gives up at its own timeout.
+    pub(crate) fn mute_dex(&self, dex: &str, on: bool) {
+        let mut exchange = lock(&self.shared);
+        if on {
+            exchange.chaos.mute_dexes.insert(dex.to_string());
+        } else {
+            exchange.chaos.mute_dexes.remove(dex);
+        }
+    }
+
     /// The `metaAndAssetCtxs` of the HIP-3 dex `dex` is held while `on`: the request is taken
     /// and stays open, the answer goes out when the dex is released.
     pub(crate) fn hold_meta(&self, dex: &str, on: bool) {
@@ -3993,6 +4017,11 @@ impl MockExchange {
         lock(&self.shared).chaos.duplicate_fills = on;
     }
 
+    /// `userFills` pushes are lost while on.
+    pub(crate) fn drop_fills(&self, on: bool) {
+        lock(&self.shared).chaos.drop_fills = on;
+    }
+
     /// `orderUpdates` pushes are lost while on.
     pub(crate) fn drop_order_updates(&self, on: bool) {
         lock(&self.shared).chaos.drop_order_updates = on;
@@ -4228,6 +4257,24 @@ impl MockExchange {
                 trigger: None,
             };
             exchange.place(new, dec(sz), None, out);
+        });
+    }
+
+    /// A stop-loss of the account set on the exchange's own site (no client id): reduce-only.
+    pub(crate) fn stop_from_elsewhere(&self, coin: &str, is_buy: bool, trigger_px: &str, sz: &str) {
+        self.with_market(coin, |exchange, m, out| {
+            let new = NewOrder {
+                m,
+                is_buy,
+                px: dec(trigger_px),
+                sz: dec(sz),
+                reduce_only: true,
+                tif: "Gtc".into(),
+                cloid: None,
+                builder_tenths: 0,
+                trigger: Some((dec(trigger_px), false)),
+            };
+            exchange.rest_trigger(new, out);
         });
     }
 

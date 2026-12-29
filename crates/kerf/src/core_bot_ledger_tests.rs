@@ -238,7 +238,10 @@ fn the_money_of_the_bots_and_of_the_person_is_the_money_of_the_account() {
     // another bot's market is refused, whatever its token says
     let mut wide = bot(3, &[]);
     wide.name = "late".into();
+    let roster = desk.core.bots.watch.roster.clone();
+    roster.lock().unwrap().push(wide.clone());
     assert!(error(&trade(&mut desk, &wide, true, "2", false)).contains("belongs to bot1"));
+    roster.lock().unwrap().pop();
     let quote = |desk: &mut Paper, px: f64| {
         desk.quote(px);
         let book = synthetic_book(&second, px * 2.0, 3);
@@ -749,6 +752,7 @@ fn a_bot_a_person_stopped_is_stopped_in_a_core_that_never_heard_of_the_stop() {
         "the file's word: {held}"
     );
     me.kept.by_person = false;
+    *desk.core.bots.watch.roster.lock().unwrap() = vec![me.clone()];
     // the look of every second does not take the stop from the list again
     desk.core.bots.watch.looked_ms = 0;
     desk.core.bot_watch(now_ms() + 1_000);

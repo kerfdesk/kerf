@@ -13,7 +13,7 @@ export const DOCS_FILES = {
 } as const;
 /** owner/name, as `gh attestation verify --repo` wants it. */
 export const GITHUB_REPO_SLUG = GITHUB_REPO_URL.replace("https://github.com/", "");
-export const VERSION = "v1.3.0";
+export const VERSION = "v1.3.1";
 /** The interactive sandbox: the terminal's interface on a simulated market, a page of this site. */
 export const DEMO_PATH = "/demo";
 /** The film about KERF, for the first button on a phone, where there is nothing to download. No button while it is empty. */
@@ -22,8 +22,6 @@ export const FILM_URL: string = "";
 const asset = (name: string): string => `${GITHUB_REPO_URL}/releases/download/${VERSION}/kerf-${VERSION}-${name}`;
 export const ASSETS = { windows: asset("windows-x64.zip"), macos: asset("macos-arm64.tar.gz"), linux: asset("linux-x64.tar.gz") } as const;
 
-/** The report of VirusTotal on the files of this version, under the three download buttons. No line while it is empty. */
-export const VIRUSTOTAL_URL: string = "https://www.virustotal.com/gui/file/e715de54c58aab087c9a7060b9df899ee8d7be4fbafa94a3843f5f9bb2b7ce7d";
 
 /** A link to a file of the repository on the main branch. */
 export const repoFile = (path: string): string => `${GITHUB_REPO_URL}/blob/main/${path}`;
@@ -32,7 +30,7 @@ export const repoDir = (path: string): string => `${GITHUB_REPO_URL}/tree/main/$
 
 // Shown in the quick start: what this release is. It is written for one version and names it itself (no ${VERSION}),
 // so a new version has to rewrite it (tests/demo.test.mjs). What was and was not run with real orders: docs/verification.md, "What is and is not verified".
-export const RELEASE_STATUS = "v1.3.0 had its gateway for bots checked with real orders on Hyperliquid mainnet on 2026-12-18, on a build made before the release candidate. A CCXT quoter and Freqtrade, with their code unchanged (the address and the settings of kerf.json), first passed their checklists in the sandbox (an hour of Paper and an hour of Replay with Chaos: 429s, lost and slow answers), then traded through KERF at about $12 an order under their tokens' limits: 71 orders (two of them the desk's own closing orders at the stop), 11 fills, and the account was left flat. Orders that pay KERF nothing go out with its code at a fee of 0, and the exchange refused none of them. An AI agent, or a strategy started in Propose mode, can still only propose an order, and nothing is sent until you confirm it on the desk. The changelog has the record.";
+export const RELEASE_STATUS = "v1.3.1 is a release of fixes. Its release candidate was checked with real orders on Hyperliquid mainnet on 2026-12-29, on a small account at $11 to $12 an order: a limit order and its cancel, an entry with its stop and the close, Cancel all, Flatten all with two open positions, and a bot through its gateway. 63 checks passed and none failed, there were 11 fills, and the account was left flat. The other fixes, copying and scripts among them, were run against a simulated exchange and not with real orders. An AI agent, or a strategy started in Propose mode, can still only propose an order, and nothing is sent until you confirm it on the desk. The changelog has the record and the known limits.";
 
 // Measured with `kerf bench` (three runs on a quiet machine, the median, v1.1.0); the fuzz total is that of v1.1.0 too.
 // The microsecond figures are the engine's own overhead, on top of the network and never instead of
@@ -53,7 +51,7 @@ export const METRICS = {
   crashCancelAllMs: 50,
   // The binary's size is not stated here. It is entered from the artifacts release.yml publishes, never from a local
   // build: binarySizeBytes (the file's bytes) and binarySizeMib (bytes / 2^20, one decimal; tests/calc.test.mjs).
-  rustTests: 3412, // FINAL: the gate of v1.3.0 on 2026-12-25 (a debug build on Linux)
+  rustTests: 3979, // FINAL: the gate of v1.3.1 on 2026-12-29 (a debug build on Linux)
   fuzzSteps: "37M+", // v1.1.0
   fuzzBudgetOverruns: 0,
   fuzzPanics: 0,

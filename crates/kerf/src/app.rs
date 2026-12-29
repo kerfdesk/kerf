@@ -538,9 +538,12 @@ fn init_logging(file: Option<RotatingLog>, console: bool) {
         "error" => tracing::Level::ERROR,
         _ => tracing::Level::INFO,
     };
+    // A line that cannot be written is lost. The library would say so with `eprintln!`, and that panics when the standard
+    // error cannot be written either (a file on the same full disk): a release build ends there.
     let builder = tracing_subscriber::fmt()
         .with_max_level(level)
-        .with_target(false);
+        .with_target(false)
+        .log_internal_errors(false);
     match file {
         Some(log) => builder
             .with_ansi(false)
@@ -1510,7 +1513,9 @@ async fn run(
     let final_state = state.clone();
     serve_until_quit(listener, state).await?;
     // Stop the core last: in live mode this disarms the dead man's switch.
-    final_state.core.write().await.shutdown().await;
+    // (A request that a silent desk never answered may still hold it: the process ends all the same.)
+    let end = async { final_state.core.write().await.shutdown().await };
+    let _ = tokio::time::timeout(api::desks_api::STOP_WAIT, end).await;
     paths.remove_ui_secret(address.port(), &secret);
     tracing::info!("KERF stopped");
     Ok(())
@@ -2006,15 +2011,18 @@ pub(crate) async fn serve_until_quit(
         served = server => served?,
         () = grace => tracing::warn!("requests still open {} s after the shutdown signal: stopping the engines anyway", SHUTDOWN_GRACE.as_secs()),
     }
-    // the strategies first (nothing new may be sent), then the desks of other accounts: they
-    // stop their engines and end
+    // the strategies first (nothing new may be sent), then every desk at once: one that does not answer keeps
+    // none of the others at work
     crate::script_runner::stop_all(&state.strategies).await;
     state.sandbox.stop().await;
     // the forward to a server's desk ends with this one
     state.remote.disconnect();
-    api::desks_api::stop_background_desks(&state).await;
-    let core = state.core.read().await;
-    core.stop_everything().await;
+    let on_screen = async { state.core.read().await.stop_everything().await };
+    let on_screen = tokio::time::timeout(api::desks_api::STOP_WAIT, on_screen);
+    let (stopped, ()) = tokio::join!(on_screen, api::desks_api::stop_background_desks(&state));
+    if stopped.is_err() {
+        tracing::warn!("the desk on screen did not answer: look at its orders on Hyperliquid");
+    }
     Ok(())
 }
 
@@ -2102,6 +2110,10 @@ fn message_box(text: &str) {
 fn info_box(text: &str) {
     println!("{text}");
 }
+
+#[cfg(test)]
+#[path = "panics_review_log_tests.rs"]
+mod panics_review_log_tests;
 
 #[cfg(test)]
 mod tests {

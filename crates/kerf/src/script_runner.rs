@@ -459,13 +459,17 @@ async fn position_of(link: &DeskLink, coin: &str) -> Result<(f64, f64), String> 
 }
 
 /// What the fills of the strategy's market have settled on the desk (`ApiRequest::MarketResult`): what they closed,
-/// the fees they paid, and the funding booked since the strategy started.
+/// the fees they paid, and the funding booked since the strategy started. And the position they left, which the desk's
+/// summary shows only after its next read of the account, seconds later (`position_of`).
 #[derive(Debug, Default, Clone, Copy, PartialEq)]
 struct Settled {
     closed: f64,
     fees: f64,
     funding: f64,
     fills: u64,
+    held: f64,
+    /// nothing of the desk's is on its way to change `held`: an entry never goes out on a position that is not known
+    known: bool,
 }
 
 async fn settled_of(link: &DeskLink, coin: &str, since_ms: u64) -> Result<Settled, String> {
@@ -486,6 +490,8 @@ async fn settled_of(link: &DeskLink, coin: &str, since_ms: u64) -> Result<Settle
         fees: usd("fees_usd"),
         funding: usd("funding_usd"),
         fills: answer["fills"].as_u64().unwrap_or(0),
+        held: usd("held"),
+        known: answer["held_settled"] == true && answer["held"].is_number(),
     })
 }
 
@@ -724,6 +730,8 @@ async fn run(
     let started_ms = now_ms();
     let mut failures = 0u32;
     let mut pending: Option<(Want, u64, u64)> = None;
+    // a bar that waits a poll for its position to be known, and the desk's panic epoch it was first decided in
+    let mut waiting: Option<(u64, u64)> = None;
     let mut trades: VecDeque<u64> = VecDeque::new();
     let mut last_px = f64::NAN;
     // a Smart Maker or Scaled Entry of the strategy still working: never two at once
@@ -874,9 +882,19 @@ async fn run(
             reconcile(&link, &view, &mut working, &mut closing).await;
         }
         look_at_stop(&link, &view, &spec.coin, size, &mut stop_watch).await;
-        // a reverse: the entry waits until the exit has closed the position
+        // a reverse: the entry waits until the exit has closed the position, and for no longer than a bar: then it is
+        // the next bar that decides
         if let Some((want, bar_ms, decided_in)) = pending {
-            if size == 0.0 {
+            if now > bar_ms + 2 * iv {
+                pending = None;
+                note(
+                    &view,
+                    bar_ms,
+                    "skipped",
+                    "the reverse's exit did not finish within a bar".into(),
+                    false,
+                );
+            } else if size == 0.0 && settled.held == 0.0 && settled.known {
                 pending = None;
                 cancel_working(&link, &mut working).await;
                 working = act_entry(
@@ -897,15 +915,8 @@ async fn run(
                     &mut stop_watch,
                 )
                 .await;
-            } else if now > bar_ms + 2 * iv {
-                pending = None;
-                note(
-                    &view,
-                    bar_ms,
-                    "skipped",
-                    "the reverse's exit did not finish within a bar".into(),
-                    false,
-                );
+                // the position read above is no longer the position
+                continue;
             }
         }
         let closed_open = (now / iv) * iv;
@@ -916,7 +927,16 @@ async fn run(
         }
         // whatever is decided on this bar is decided from here on: the read of the bars may be slow, and a CANCEL ALL, a
         // FLATTEN ALL or a Stop pressed during it comes before the decision
-        let decided_in = link.epoch();
+        let decided_in = match waiting {
+            Some((bar, epoch)) if bar == last_closed => epoch,
+            Some((bar, _)) => {
+                waiting = None;
+                let why = "the position was not known before the next bar closed";
+                note(&view, bar, "skipped", why.into(), false);
+                link.epoch()
+            }
+            None => link.epoch(),
+        };
         let loaded = match load_bars(&link, &spec.coin, spec.interval, EVAL_BARS, now).await {
             Ok(l) => l.closed_only(),
             Err(e) => {
@@ -948,16 +968,23 @@ async fn run(
                     return;
                 }
             };
-        {
-            let mut v = lock(&view);
-            v.last_bar_ms = last_closed;
-            v.evaluations += 1;
-        }
+        // an entry may have filled while the bars were read: the bar is decided on the position there is now. A desk that
+        // does not say it gets no order, and the bar stays for the next look
+        let Ok(settled) = settled_of(&link, &spec.coin, started_ms).await else {
+            continue;
+        };
+        let size = settled.held;
         // stopped meanwhile: the head of the loop hears it, and nothing is placed on this bar
         if stopped.has_changed().unwrap_or(true) {
             continue;
         }
+        let decided = || {
+            let mut v = lock(&view);
+            v.last_bar_ms = last_closed;
+            v.evaluations += 1;
+        };
         if let Some(e) = out.error {
+            decided();
             leave_nothing(&link, proposing, &mut working, &mut closing).await;
             finish("failed", format!("the script failed on a new bar: {e}"));
             return;
@@ -982,6 +1009,23 @@ async fn run(
         };
         let long = size > 0.0;
         let short = size < 0.0;
+        // an entry still working: an exit of its side, or the other side's entry, ends it. Flat, as far as the desk
+        // knows: what it fills before the cancel arrives, or an order on its way, is seen on the next look, and the bar
+        // is decided there
+        let ends = working.as_ref().is_some_and(|w| match w.side {
+            Want::Long => exit_long || want == Some(Want::Short),
+            Want::Short => exit_short || want == Some(Want::Long),
+        });
+        let asks = want.is_some() || exit_long || exit_short;
+        if size == 0.0 && (ends || (asks && !settled.known)) {
+            if ends {
+                cancel_working(&link, &mut working).await;
+            }
+            waiting = Some((last_closed, decided_in));
+            continue;
+        }
+        waiting = None;
+        decided();
         let leave = (long && (exit_long || want == Some(Want::Short)))
             || (short && (exit_short || want == Some(Want::Long)));
         if leave {
@@ -1025,7 +1069,10 @@ async fn run(
             }
             if done.is_ok() {
                 trades.push_back(now);
-                // a reverse enters once the exit has closed the position
+            }
+            // a reverse enters once the exit has closed the position. An exit refused while the size is not certain may
+            // mean that the position is gone already (closed elsewhere, its fill lost): it enters once that is known
+            if done.is_ok() || (!proposing && !settled.known) {
                 if let Some(w) = want {
                     let reverses = (long && w == Want::Short) || (short && w == Want::Long);
                     let blocked =
@@ -1037,13 +1084,8 @@ async fn run(
             }
             continue;
         }
-        // flat with an entry still working: an exit of its side, or the other side's entry, ends it
-        if let Some(w) = working.as_ref().map(|w| w.side) {
-            let ends = (w == Want::Long && (exit_long || want == Some(Want::Short)))
-                || (w == Want::Short && (exit_short || want == Some(Want::Long)));
-            if ends {
-                cancel_working(&link, &mut working).await;
-            }
+        if ends {
+            cancel_working(&link, &mut working).await;
         }
         if let Some(w) = want {
             let same = (w == Want::Long && long) || (w == Want::Short && short);
@@ -1668,8 +1710,8 @@ mod tests {
         let at = |closed: f64, fees: f64, fills: u64| Settled {
             closed,
             fees,
-            funding: 0.0,
             fills,
+            ..Settled::default()
         };
         let mut p = PnlTrack::default();
         // the market had a history before the strategy: it is not the strategy's

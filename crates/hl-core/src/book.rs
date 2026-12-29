@@ -9,7 +9,9 @@ use serde::{Deserialize, Serialize};
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct Level {
+    #[serde(deserialize_with = "crate::px::bounded")]
     pub px: Decimal,
+    #[serde(deserialize_with = "crate::px::bounded")]
     pub sz: Decimal,
     /// number of orders at this level
     #[serde(default)]

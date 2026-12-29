@@ -6,11 +6,12 @@ cargo clippy --workspace --all-targets -- -D warnings
 cargo fmt --all --check
 ```
 
-3412 Rust tests in a debug build on Linux (hl-core 225, hl-engines 933, kerf 2229, the whole-core
-soak test 3, KERF Script 19 + 1 doc test, its WebAssembly build 2; kerf has 20 more, ignored in the
-normal run: 2 are started by other tests in a process of their own, 5 are probes of the real
-exchange, 8 are long random walks, 1 needs a real server, 1 reads a Parquet file by hand, 2 are measurements and 1 builds
-a recording ring of gigabytes on disk), all green in the v1.3.0 gate of 2026-12-25.
+3979 Rust tests in a debug build on Linux (hl-core 234, hl-engines 1016, kerf 2704, the whole-core
+soak test 3, KERF Script 19 + 1 doc test, its WebAssembly build 2), all green in the v1.3.1 gate of 2026-12-29.
+82 more (kerf 63, hl-engines 19) are ignored in the normal run. 54 of them show defects that are known and not fixed yet:
+the reason of each starts with `red:` and says what goes wrong, and the test is switched on by its fix. Of the others 3 are
+started by other tests in a process of their own, 5 are probes of the real exchange, 12 are long random walks, 5 are
+measurements, 1 needs a real server, 1 reads a Parquet file by hand and 1 builds a recording ring of gigabytes on disk.
 A release build, as the release workflow
 runs it, compiles out the developer-only fee constructors and their 6 tests. Counts differ a little
 by platform: a few tests (file permissions, saving while another program holds a file) exist for
@@ -112,7 +113,7 @@ is `fuzz_carry_keeps_its_invariants`).
 `kerf doctor --network testnet` checks 22 request formats against the real testnet API, and
 `kerf doctor --network mainnet` the same 22 in the mainnet signing domain (see below).
 
-The UI has its own 5341 tests in 566 files (`cd ui && npm test`, Node 22.18 or newer; the chart's frame-rate threshold is measured apart, alone, by `npm run test:perf`). Most are plain unit
+The UI has its own 5372 tests in 576 files (`cd ui && npm test`, Node 22.18 or newer; the chart's frame-rate threshold is measured apart, alone, by `npm run test:perf`). Most are plain unit
 tests of its logic: the order forms and their requests, the chart's levels, drag and indicators,
 the order-flow views, drawings and alerts, the DOM ladder, the plan and the basket, the
 positions table, analytics, the command palette, hotkeys and layouts, pop-outs, and Setup's

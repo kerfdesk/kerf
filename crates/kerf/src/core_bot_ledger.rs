@@ -82,27 +82,13 @@ impl Core {
     /// restart of a LIVE desk. A desk knows the removed by its list of tokens; a sandbox, which has no list, by the
     /// word of the desk (`kerfRemoved`).
     pub(super) fn bot_on_market(&self, but: Option<u32>, coin: &str) -> Option<u32> {
-        let listed: Option<HashSet<u32>> = self
-            .bots
-            .watch
-            .roster
-            .lock()
-            .ok()
-            .filter(|roster| !roster.is_empty())
-            .map(|roster| roster.iter().map(|g| g.id).collect());
-        let removed = |bot: &u32| {
-            self.bots.gone.contains(bot) || listed.as_ref().is_some_and(|ids| !ids.contains(bot))
-        };
-        let other = |bot: &u32| Some(*bot) != but && !removed(bot);
+        let other = |bot: &u32| Some(*bot) != but && !self.bot_removed(*bot);
         let holds = self.bots.net.iter();
         let mut holds = holds.filter(|((_, c), size)| c == coin && !size.is_zero());
         if let Some(((bot, _), _)) = holds.find(|((bot, _), _)| other(bot)) {
             return Some(*bot);
         }
-        let orders = self.orders_view();
-        let rests = orders.iter().filter(|o| o.coin == coin);
-        let mut rests = rests.filter_map(|o| self.bot_owner(&o.cloid?));
-        if let Some(bot) = rests.find(other) {
+        if let Some(bot) = self.bot_resting_on(coin, other) {
             return Some(bot);
         }
         let sent = self.bots.opening_in_flight();
@@ -131,9 +117,8 @@ impl Core {
         // A sandbox has no list of tokens: there the bots are the ones it has heard of, by a request of theirs or by
         // the desk's read of their day. With the list alone a PAPER bot with no list of markets took the market
         // another bot's token names, on a LIVE desk, under Chaos and in REPLAY.
-        let roster = self.bot_watched();
         if let Some(on) = on {
-            let known = roster.iter().find(|g| g.id == on).map(|g| g.name.clone());
+            let known = self.bot_watched_find(|g| g.id == on, |g| g.name.clone());
             let heard = self.bots.names.get(&on).cloned();
             let name = known.or(heard).unwrap_or_else(|| "another bot".into());
             return Some(format!(
@@ -146,12 +131,10 @@ impl Core {
         if !grant.coins.is_empty() {
             return None;
         }
-        let named = roster
-            .iter()
-            .find(|g| g.id != grant.id && !g.coins.is_empty() && g.coin_allowed(coin))?;
+        let names = |g: &BotGrant| g.id != grant.id && !g.coins.is_empty() && g.coin_allowed(coin);
+        let named = self.bot_watched_find(names, |g| g.name.clone())?;
         Some(format!(
-            "limit markets: {coin} belongs to {}: a market is one bot's",
-            named.name
+            "limit markets: {coin} belongs to {named}: a market is one bot's"
         ))
     }
 
@@ -337,11 +320,7 @@ impl Core {
                 pnl: 0.0,
                 t,
             });
-            *self
-                .bots
-                .net
-                .entry((grant.id, coin.to_string()))
-                .or_default() += eaten;
+            self.bot_net_change(grant.id, coin, eaten);
             self.bot_account_take(grant.id, coin, t, eaten, px, 0.0);
         }
         self.bot_note_outside(grant.id, coin);
@@ -805,13 +784,22 @@ impl Core {
 
     /// The bot's own trade changes what it holds.
     pub(super) fn bot_net_add(&mut self, bot: u32, coin: &str, signed: Decimal) {
-        let key = (bot, coin.to_string());
-        let net = self.bots.net.entry(key.clone()).or_default();
-        let smaller = !net.is_zero() && net.is_sign_positive() != signed.is_sign_positive();
-        *net += signed;
-        if smaller {
+        if self.bot_net_change(bot, coin, signed) {
+            let key = (bot, coin.to_string());
             self.bots.accounts.reduced.insert(key, now_ms());
         }
+    }
+
+    /// What the bot is counted to hold changes. Whether that closes a part of it.
+    pub(super) fn bot_net_change(&mut self, bot: u32, coin: &str, signed: Decimal) -> bool {
+        let key = (bot, coin.to_string());
+        let held = self.bots.net.get(&key).copied().unwrap_or_default();
+        let closes = !held.is_zero() && held.is_sign_positive() != signed.is_sign_positive();
+        if closes {
+            self.bot_excess_closing(bot, coin);
+        }
+        *self.bots.net.entry(key).or_default() += signed;
+        closes
     }
 
     /// Whether an order of the bot closed something here moments ago: answered so, or by its fill.
@@ -926,6 +914,8 @@ impl Core {
                 },
             );
         }
+        // what the file said of it before this is not taken any more, from a request that was on its way
+        self.bots.watch.kept_seen.insert(bot);
         self.bot_event(bot, &json!({ "event": "resumed", "still_outside": still }));
         Ok(json!({ "ok": true, "still_outside": still }))
     }

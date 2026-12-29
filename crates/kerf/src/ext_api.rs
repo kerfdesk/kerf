@@ -30,10 +30,10 @@
 #![allow(clippy::result_large_err)]
 
 use crate::api::Shared;
-use crate::config::Config;
+use crate::config::{Config, ExecMode};
 use crate::core::{
-    ApiRequest, ChaseParams, ExtFlags, ExtLink, ExtTx, LadderParams, PairParams, RiskParams,
-    TwapParams, EXT_CAP,
+    ApiRequest, ChaseParams, CoreHandle, ExtFlags, ExtLink, ExtTx, IntentTag, LadderParams,
+    PairParams, RiskParams, TwapParams, EXT_CAP,
 };
 use crate::extensions::{default_dirs, ExtensionSet};
 use axum::body::{Body, Bytes};
@@ -46,7 +46,7 @@ use axum::response::{IntoResponse, Response};
 use axum::routing::{get, post};
 use axum::{Json, Router};
 use hl_core::candles::Interval;
-use hl_core::now_ms;
+use hl_core::{now_ms, Network};
 use hl_engines::bracket::BracketConfig;
 use hl_engines::hip3_guard::GuardProfile;
 use hl_engines::ladder::Profile;
@@ -58,7 +58,7 @@ use serde_json::{json, Value};
 use std::collections::{HashMap, VecDeque};
 use std::hash::{Hash, Hasher};
 use std::sync::atomic::{AtomicU64, AtomicUsize, Ordering};
-use std::sync::{Arc, Mutex, RwLock};
+use std::sync::{Arc, Mutex, RwLock, Weak};
 use std::time::{Duration, Instant};
 use tokio::sync::broadcast::error::RecvError;
 
@@ -87,8 +87,9 @@ pub const EVENTS: [&str; 9] = [
 const ACTIVITY_KEEP: usize = 20;
 /// `signal_id`s are remembered this long (a repeat inside the window never trades twice)...
 pub const SIGNAL_TTL_MS: u64 = 600_000;
-/// ...and at most this many at once (the oldest are forgotten first).
-const SIGNAL_MAX: usize = 4_096;
+/// ...and at most this many at once (the oldest are forgotten first): more than the rate limits of the token and the
+/// webhook let through in that time (4_215).
+const SIGNAL_MAX: usize = 8_192;
 /// Concurrent stream connections.
 const MAX_STREAMS: usize = 16;
 /// The stream's heartbeat: a WebSocket ping and a `heartbeat` message this often.
@@ -256,6 +257,8 @@ impl SignalBook {
             }
             None => {
                 self.entries.remove(id);
+                // its place too: refused signals would push executed ones out before their time
+                self.order.retain(|(_, known)| known != id);
             }
         }
     }
@@ -545,6 +548,11 @@ fn answer(result: Result<Value, String>) -> Response {
     }
 }
 
+/// The same for a request that went through [`ext`], whose refusal is an answer already.
+fn ran(result: Result<Value, Response>) -> Response {
+    result.map(ok).unwrap_or_else(|refusal| refusal)
+}
+
 fn refused(message: String) -> Response {
     if message.starts_with(EXT_CAP) {
         error(
@@ -580,6 +588,13 @@ fn refused(message: String) -> Response {
             "panic_barrier",
             message.trim_start_matches("panic_barrier: "),
             "the kill switch was pressed while this request was on its way: nothing was sent; send it again if it is still wanted (after RESUME BOTS when the API is paused)",
+        )
+    } else if message.starts_with(DESK_CHANGED) {
+        error(
+            StatusCode::CONFLICT,
+            DESK_CHANGED,
+            message.trim_start_matches("desk_changed: "),
+            DESK_CHANGED_HINT,
         )
     } else if message.starts_with(crate::core::CLIENT_ID_CONFLICT) {
         error(
@@ -803,6 +818,245 @@ enum Verdict {
     Pass(Scope),
 }
 
+/// The key a request of a program came with.
+#[derive(Clone)]
+enum Key {
+    Token(String),
+    /// the secret that the webhook's signature was made with
+    Webhook(String),
+}
+
+/// The lock of the desk (`AppState::core`), a [`tokio::sync::RwLock`] that also says which desk is open: a request that
+/// finds the desk locked learns from it whether another desk was opened under the lock ([`admit`]).
+pub struct DeskLock {
+    lock: tokio::sync::RwLock<CoreHandle>,
+    /// The panic epoch of the open desk, its identity. Written down by whoever gets the lock, a switch before it puts
+    /// another desk in place, so while the desk is locked this is the one that was open. It keeps no closed desk alive.
+    open: Mutex<Weak<AtomicU64>>,
+}
+
+impl DeskLock {
+    pub fn new(core: CoreHandle) -> Self {
+        DeskLock {
+            open: Mutex::new(Arc::downgrade(&core.epoch)),
+            lock: tokio::sync::RwLock::new(core),
+        }
+    }
+
+    pub async fn read(&self) -> tokio::sync::RwLockReadGuard<'_, CoreHandle> {
+        let core = self.lock.read().await;
+        self.note(&core);
+        core
+    }
+
+    pub async fn write(&self) -> tokio::sync::RwLockWriteGuard<'_, CoreHandle> {
+        let core = self.lock.write().await;
+        self.note(&core);
+        core
+    }
+
+    pub fn try_read(
+        &self,
+    ) -> Result<tokio::sync::RwLockReadGuard<'_, CoreHandle>, tokio::sync::TryLockError> {
+        let core = self.lock.try_read()?;
+        self.note(&core);
+        Ok(core)
+    }
+
+    #[cfg(test)]
+    pub fn try_write(
+        &self,
+    ) -> Result<tokio::sync::RwLockWriteGuard<'_, CoreHandle>, tokio::sync::TryLockError> {
+        self.lock.try_write()
+    }
+
+    fn note(&self, core: &CoreHandle) {
+        let mut open = self.open.lock().unwrap_or_else(|e| e.into_inner());
+        if open.as_ptr() != Arc::as_ptr(&core.epoch) {
+            *open = Arc::downgrade(&core.epoch);
+        }
+    }
+
+    /// The desk that is open, or was when the lock was taken.
+    fn open(&self) -> Weak<AtomicU64> {
+        self.open.lock().unwrap_or_else(|e| e.into_inner()).clone()
+    }
+}
+
+/// What let a request in: the desk of that moment, its panic epoch and the key. The request may then wait, for the rest
+/// of its body or up to 5 s for a price, and a person may do anything meanwhile: [`ext`] looks at all of it again.
+#[derive(Clone)]
+struct Admitted {
+    /// the desk itself: no two cores share their panic epoch, so a switch of the mode, the network or the account is seen
+    desk: Arc<AtomicU64>,
+    epoch: u64,
+    exec_mode: ExecMode,
+    network: Network,
+    /// it came while the desk was being switched: which desk it was meant for is not known
+    in_switch: bool,
+    key: Key,
+}
+
+tokio::task_local! {
+    /// Set at the two doors (the gate of the tokens, the webhook) for all that a request does.
+    static ADMITTED: Admitted;
+}
+
+/// Lets a request in at the desk that is open now.
+async fn admit(state: &Shared, key: Key) -> Admitted {
+    // The desk is locked while it is switched, and for a moment when an account is saved. After the first there is
+    // another desk than the one this request was sent to.
+    let was = state.core.open();
+    let (core, in_switch) = match state.core.try_read() {
+        Ok(core) => (core, false),
+        Err(_) => {
+            let core = state.core.read().await;
+            let same = was.as_ptr() == Arc::as_ptr(&core.epoch);
+            (core, !same)
+        }
+    };
+    Admitted {
+        desk: core.epoch.clone(),
+        epoch: core.epoch(),
+        exec_mode: core.exec_mode,
+        network: core.network,
+        in_switch,
+        key,
+    }
+}
+
+impl Key {
+    /// Whether the person still lets this key trade.
+    fn still_trades(&self, state: &Shared) -> Result<(), Response> {
+        let on = |webhook: bool| {
+            state
+                .cfg
+                .read()
+                .is_ok_and(|c| state.ext.enabled(&c) && (!webhook || c.extensions.webhook))
+        };
+        match self {
+            Key::Token(_) if !on(false) => Err(api_off()),
+            Key::Token(token) if state.ext.scope_of(token) != Some(Scope::Trade) => {
+                Err(token_unknown(
+                    "the token was changed while this request was on its way: nothing was sent",
+                ))
+            }
+            Key::Webhook(_) if !on(true) => Err(hook::off()),
+            Key::Webhook(secret) if !state.ext.hook.is_secret(secret) => {
+                Err(hook::secret_changed())
+            }
+            _ => Ok(()),
+        }
+    }
+}
+
+impl Admitted {
+    /// The door this request came in by.
+    fn here() -> Result<Admitted, Response> {
+        ADMITTED.try_with(Admitted::clone).map_err(|_| {
+            error(
+                StatusCode::INTERNAL_SERVER_ERROR,
+                "internal",
+                "this request was let in by no door: nothing was sent",
+                "",
+            )
+        })
+    }
+
+    /// Whether the desk that is open now is the one the request was sent to.
+    fn meant(&self, core: &CoreHandle) -> bool {
+        Arc::ptr_eq(&core.epoch, &self.desk) && !self.in_switch
+    }
+}
+
+fn desk_name(mode: ExecMode, network: Network) -> String {
+    let mode = if mode == ExecMode::Live {
+        "LIVE"
+    } else {
+        "PAPER"
+    };
+    format!("{mode} on the {network}")
+}
+
+/// Asks the desk this request was sent to, and lets go of it before it answers. A desk opened meanwhile is not asked:
+/// "no position" or "no such intent" from it says nothing of the desk before.
+async fn ask_admitted(state: &Shared, request: ApiRequest) -> Result<Value, Response> {
+    let admitted = Admitted::here()?;
+    let answer = {
+        let core = state.core.read().await;
+        if !admitted.meant(&core) {
+            return Err(desk_changed(&admitted, &core, &request));
+        }
+        core.send(request).map_err(refused)?
+    };
+    answer.await.map_err(refused)
+}
+
+/// Why a request that was let in at one desk is not carried out at the one that is open now.
+fn desk_changed(admitted: &Admitted, now: &CoreHandle, request: &ApiRequest) -> Response {
+    let was = desk_name(admitted.exec_mode, admitted.network);
+    let is = desk_name(now.exec_mode, now.network);
+    let what = if admitted.in_switch {
+        format!("the desk was being switched when this request came (it is {is} now)")
+    } else if was == is {
+        format!("the desk was switched to another account while this request was on its way ({is})")
+    } else {
+        format!("the desk was switched while this request was on its way: it came to {was}, the desk is {is} now")
+    };
+    // a person or a bot that wanted out must not take the refusal for done
+    let (nothing, hint) = match request {
+        ApiRequest::FlattenAll { .. } => (
+            "nothing was cancelled or closed, what was open is still open",
+            DESK_CHANGED_CLOSE_HINT,
+        ),
+        // the position is asked for by an exit only
+        ApiRequest::ClosePosition { .. }
+        | ApiRequest::ChaseExit(_)
+        | ApiRequest::ExtPosition { .. } => (
+            "nothing was closed, the position stays as it is",
+            DESK_CHANGED_CLOSE_HINT,
+        ),
+        ApiRequest::ExtCancel { .. } => ("nothing was cancelled", DESK_CHANGED_HINT),
+        ApiRequest::ExtTask { .. } | ApiRequest::ExtTasks { .. } => (
+            "the intents of the desk before were not read",
+            DESK_CHANGED_HINT,
+        ),
+        _ => ("nothing was sent", DESK_CHANGED_HINT),
+    };
+    error(
+        StatusCode::CONFLICT,
+        DESK_CHANGED,
+        format!("{what}: {nothing}"),
+        hint,
+    )
+}
+
+pub(crate) const DESK_CHANGED: &str = "desk_changed";
+const DESK_CHANGED_HINT: &str = "GET /api/ext/v1/capabilities names the mode and the network of the desk now; send the request again only if it is meant for this desk";
+const DESK_CHANGED_CLOSE_HINT: &str = "look at the positions of the desk that is open now (GET /api/ext/v1/state) and send this again if they are the ones to close, or press FLATTEN ALL in KERF; to close what the desk before holds, switch back to it";
+
+fn api_off() -> Response {
+    error(
+        StatusCode::NOT_FOUND,
+        "disabled",
+        "the local automation API is off",
+        "switch it on in Setup -> Extensions & API",
+    )
+}
+
+fn token_unknown(message: &str) -> Response {
+    let mut response = error(
+        StatusCode::UNAUTHORIZED,
+        "unauthorized",
+        message,
+        "send Authorization: Bearer <token> - copy the Read-Only or the Trade token in Setup -> Extensions & API",
+    );
+    response
+        .headers_mut()
+        .insert(WWW_AUTHENTICATE, HeaderValue::from_static("Bearer"));
+    response
+}
+
 async fn gate(State(state): State<Shared>, request: Request, next: Next) -> Response {
     let method = request.method().clone();
     let path = request.uri().path().to_string();
@@ -876,17 +1130,8 @@ async fn gate(State(state): State<Shared>, request: Request, next: Next) -> Resp
             "requests from web pages are refused: the automation API is for local programs only (CORS deny-all)",
             "call it from a script or a local program, never from a browser page",
         ),
-        Verdict::Disabled => error(StatusCode::NOT_FOUND, "disabled", "the local automation API is off", "switch it on in Setup -> Extensions & API"),
-        Verdict::Unauthorized => {
-            let mut response = error(
-                StatusCode::UNAUTHORIZED,
-                "unauthorized",
-                "missing or unknown token",
-                "send Authorization: Bearer <token> - copy the Read-Only or the Trade token in Setup -> Extensions & API",
-            );
-            response.headers_mut().insert(WWW_AUTHENTICATE, HeaderValue::from_static("Bearer"));
-            response
-        }
+        Verdict::Disabled => api_off(),
+        Verdict::Unauthorized => token_unknown("missing or unknown token"),
         Verdict::ReadOnly => error(
             StatusCode::FORBIDDEN,
             "insufficient_scope",
@@ -914,15 +1159,10 @@ async fn gate(State(state): State<Shared>, request: Request, next: Next) -> Resp
                 too_large()
             } else {
                 request.extensions_mut().insert(scope);
-                if let Some(token) = presented {
-                    request.extensions_mut().insert(Presented(token));
-                }
-                // The desk's panic epoch at admission: a CANCEL ALL pressed while this request's
-                // handler is still working (waiting for a book, say) drops what it then asks for.
-                let epoch = state.core.read().await.epoch();
-                crate::core::ADMITTED_EPOCH
-                    .scope(epoch, next.run(request))
-                    .await
+                let token = presented.unwrap_or_default();
+                request.extensions_mut().insert(Presented(token.clone()));
+                let admitted = admit(&state, Key::Token(token)).await;
+                ADMITTED.scope(admitted, next.run(request)).await
             }
         }
     };
@@ -959,18 +1199,21 @@ async fn not_found() -> Response {
 
 /// A script cannot "select" a market first, as the desk does. Subscribe the markets' books and
 /// wait (up to 5 s) for fresh data, so the stale-data guard judges live data. The task is still
-/// refused if the data does not come.
+/// refused if the data does not come. Once the desk is another one there is nothing to wait for.
 async fn warm(state: &Shared, coins: Vec<String>) {
+    let desk = ADMITTED.try_with(|admitted| admitted.desk.clone()).ok();
     for _ in 0..25 {
-        let answer = state
-            .core
-            .read()
-            .await
-            .request(ApiRequest::Warm {
+        let answer = {
+            let core = state.core.read().await;
+            if !desk.as_ref().is_some_and(|d| Arc::ptr_eq(d, &core.epoch)) {
+                return;
+            }
+            core.send(ApiRequest::Warm {
                 coins: coins.clone(),
             })
-            .await;
-        match answer {
+        };
+        let Ok(answer) = answer else { return };
+        match answer.await {
             Ok(value) if value["fresh"].as_bool() == Some(false) => {
                 tokio::time::sleep(Duration::from_millis(200)).await
             }
@@ -1001,23 +1244,88 @@ async fn ext(
     label: String,
     inner: ApiRequest,
     source: Option<String>,
-) -> Result<Value, String> {
-    // Same rule as the desk's `ask`: during shutdown only cancels and closes go through.
-    if state.stopping.load(Ordering::SeqCst) && !crate::api::reduces_risk(&inner) {
-        return Err("KERF is shutting down: nothing new starts".into());
+) -> Result<Value, Response> {
+    send_admitted(state, label, inner, source, None).await
+}
+
+/// The markets a request trades and whether it may split over other deployers: what Allowed Markets is asked about.
+fn trades(request: &ApiRequest) -> (Vec<&str>, bool) {
+    match request {
+        ApiRequest::ChaseStart(p) => (vec![&p.coin], p.split),
+        ApiRequest::TwapStart(p) => (vec![&p.coin], p.split),
+        ApiRequest::LadderStart(p) => (vec![&p.coin], false),
+        ApiRequest::PairStart(p) => (vec![&p.leg_a, &p.leg_b], false),
+        ApiRequest::ChaseExit(p) => (vec![&p.coin], false),
+        ApiRequest::ClosePosition { coin, .. } => (vec![coin], false),
+        _ => (Vec::new(), false),
     }
-    let cap_usd = ext_cap(state);
-    state
-        .core
-        .read()
-        .await
-        .request_admitted(ApiRequest::Ext {
-            label,
-            cap_usd,
-            inner: Box::new(inner),
-            source,
-        })
-        .await
+}
+
+/// The one way from a door to the core. All that was checked when the request was let in is checked here again, at the
+/// moment it goes: the desk, the key, the markets, the limit. What a panic, PAUSE BOTS or the engine's own rules say
+/// the core sees for itself, by the epoch the request carries and in the order things reach it.
+async fn send_admitted(
+    state: &Shared,
+    label: String,
+    inner: ApiRequest,
+    source: Option<String>,
+    tag: Option<IntentTag>,
+) -> Result<Value, Response> {
+    let admitted = Admitted::here()?;
+    let (answer, elsewhere) = {
+        let core = state.core.read().await;
+        let closes = crate::api::reduces_risk(&inner);
+        // Same rule as the desk's `ask`: during shutdown only cancels and closes go through.
+        if state.stopping.load(Ordering::SeqCst) && !closes {
+            return Err(refused("KERF is shutting down: nothing new starts".into()));
+        }
+        // What came during a switch was not sent to the desk that was opened: no order, no close, no FLATTEN ALL. Only
+        // CANCEL ALL goes on (it trades nothing), and its answer says which desk it was.
+        let strays = admitted.in_switch && matches!(inner, ApiRequest::CancelAll);
+        if !admitted.meant(&core) && !strays {
+            return Err(desk_changed(&admitted, &core, &inner));
+        }
+        let elsewhere = strays.then(|| {
+            let desk = desk_name(core.exec_mode, core.network);
+            (desk, core.send(ApiRequest::DeskSummary))
+        });
+        admitted.key.still_trades(state)?;
+        let (coins, split) = trades(&inner);
+        check_coins(state, &coins)?;
+        check_split(state, split)?;
+        let (cap_usd, inner) = (ext_cap(state), Box::new(inner));
+        let request = match tag {
+            None => ApiRequest::Ext {
+                label,
+                cap_usd,
+                inner,
+                source,
+            },
+            Some(tag) => ApiRequest::ExtIntent {
+                tag,
+                label,
+                cap_usd,
+                inner,
+                source,
+            },
+        };
+        let answer = core.send(ApiRequest::Stamped {
+            epoch: admitted.epoch,
+            inner: Box::new(request),
+        });
+        (answer.map_err(refused)?, elsewhere)
+    };
+    // the desk is let go: a switch does not wait for what the exchange answers
+    let mut done = answer.await.map_err(refused)?;
+    if let Some((mut desk, summary)) = elsewhere {
+        if let Ok(summary) = summary {
+            if let Some(account) = summary.await.unwrap_or_default()["account"].as_str() {
+                desk = format!("{desk}, account {account}");
+            }
+        }
+        done["message"] = json!(format!("the desk was being switched when this request came: cancelled at the desk that is open now ({desk}). The engines and orders of the desk before were not touched; to stop them, switch back to it and cancel there"));
+    }
+    Ok(done)
 }
 
 /// The extension cap, checked before waiting for market data when the size is already known. The
@@ -1025,7 +1333,8 @@ async fn ext(
 fn precheck_cap(state: &Shared, notional: Option<f64>) -> Result<(), Response> {
     let cap = ext_cap(state);
     match notional {
-        Some(usd) if usd.is_finite() && usd > cap + 1e-9 => Err(refused(format!(
+        // a sum that is no number of dollars is above every limit, "none" too
+        Some(usd) if !usd.is_finite() || usd > cap + 1e-9 => Err(refused(format!(
             "{EXT_CAP}: this task is worth ${usd:.2}, above the ${cap:.2} limit for extensions (Setup -> Extensions & API)"
         ))),
         _ => Ok(()),
@@ -1223,18 +1532,7 @@ async fn candles(
         );
     };
     let limit = query.limit.unwrap_or(200);
-    answer(
-        state
-            .core
-            .read()
-            .await
-            .request(ApiRequest::Candles {
-                coin,
-                interval,
-                limit,
-            })
-            .await,
-    )
+    answer(crate::api::candles_of(&state, coin, interval, limit).await)
 }
 
 // Signals: one idempotent entry point for external strategies
@@ -1447,6 +1745,18 @@ impl Signal {
                 ));
             }
         }
+        // the take-profit is part of the exchange stop there: without a stop it was dropped without a word
+        if matches!(
+            self.action,
+            SignalAction::MakerBuy | SignalAction::MakerSell | SignalAction::PassiveTwap
+        ) && self.tp_pct.is_some()
+            && self.sl_pct.is_none()
+        {
+            return Err(bad_request(
+                "tp_pct needs sl_pct here: the take-profit is part of the exchange stop",
+                "e.g. \"sl_pct\": 1.5, \"tp_pct\": 3 - or leave tp_pct out",
+            ));
+        }
         let sized = matches!(
             self.action,
             SignalAction::MakerBuy
@@ -1550,13 +1860,7 @@ async fn risk_size(
         leg_b,
         beta: None,
     };
-    state
-        .core
-        .read()
-        .await
-        .request(ApiRequest::Risk(params))
-        .await
-        .map_err(refused)
+    ask_admitted(state, ApiRequest::Risk(params)).await
 }
 
 async fn execute_signal(state: &Shared, signal: &Signal) -> Result<Value, Response> {
@@ -1628,7 +1932,6 @@ async fn execute_signal(state: &Shared, signal: &Signal) -> Result<Value, Respon
                 source,
             )
             .await
-            .map_err(refused)
         }
         SignalAction::PassiveTwap => {
             check_coins(state, &[&coin])?;
@@ -1697,7 +2000,6 @@ async fn execute_signal(state: &Shared, signal: &Signal) -> Result<Value, Respon
                 source,
             )
             .await
-            .map_err(refused)
         }
         SignalAction::Ladder => {
             check_coins(state, &[&coin])?;
@@ -1735,7 +2037,6 @@ async fn execute_signal(state: &Shared, signal: &Signal) -> Result<Value, Respon
                 source,
             )
             .await
-            .map_err(refused)
         }
         SignalAction::PairOpen => {
             let leg_b = signal.leg_b.clone().unwrap_or_default().trim().to_string();
@@ -1783,9 +2084,7 @@ async fn execute_signal(state: &Shared, signal: &Signal) -> Result<Value, Respon
                 "Pair {} {coin} / {leg_b} ${usd_per_leg:.2} per leg",
                 if long_spread { "LONG" } else { "SHORT" }
             );
-            ext(state, tag(label), ApiRequest::PairStart(params), source)
-                .await
-                .map_err(refused)
+            ext(state, tag(label), ApiRequest::PairStart(params), source).await
         }
         SignalAction::ClosePosition => {
             check_coins(state, &[&coin])?;
@@ -1807,16 +2106,11 @@ async fn execute_signal(state: &Shared, signal: &Signal) -> Result<Value, Respon
                 source,
             )
             .await
-            .map_err(refused)
         }
-        SignalAction::CancelAll => ext(
-            state,
-            tag("CANCEL ALL".into()),
-            ApiRequest::CancelAll,
-            source,
-        )
-        .await
-        .map_err(refused),
+        SignalAction::CancelAll => {
+            let label = tag("CANCEL ALL".into());
+            ext(state, label, ApiRequest::CancelAll, source).await
+        }
         SignalAction::FlattenAll => flatten_pressed(state, tag("FLATTEN ALL".into()), source).await,
     }
 }
@@ -1913,8 +2207,15 @@ async fn run_signal(state: &Shared, raw: Value) -> Response {
     let id = signal.signal_id.clone();
     let reply_source = source.clone();
     let task_state = state.clone();
+    // a task of its own does not know what its request was let in with, unless it is told
+    let admitted = ADMITTED.try_with(Admitted::clone);
     let run = tokio::spawn(async move {
-        match execute_signal(&task_state, &signal).await {
+        let run = execute_signal(&task_state, &signal);
+        let executed = match admitted {
+            Ok(admitted) => ADMITTED.scope(admitted, run).await,
+            Err(_) => run.await,
+        };
+        match executed {
             Ok(result) => {
                 let data = json!({
                     "signal_id": signal.signal_id,
@@ -2080,7 +2381,7 @@ async fn task_twap(
         adaptive: None,
     };
     warm(&state, vec![params.coin.clone()]).await;
-    let response = answer(ext(&state, label, ApiRequest::TwapStart(params), source.clone()).await);
+    let response = ran(ext(&state, label, ApiRequest::TwapStart(params), source.clone()).await);
     with_source(response, source.as_deref())
 }
 
@@ -2173,15 +2474,13 @@ async fn task_maker(
         limit_px: None,
     };
     warm(&state, vec![params.coin.clone()]).await;
-    let response = answer(
-        ext(
-            &state,
-            label,
-            ApiRequest::ChaseStart(params),
-            source.clone(),
-        )
-        .await,
-    );
+    let response = ran(ext(
+        &state,
+        label,
+        ApiRequest::ChaseStart(params),
+        source.clone(),
+    )
+    .await);
     with_source(response, source.as_deref())
 }
 
@@ -2213,7 +2512,7 @@ async fn task_ladder(
         params.coin, params.orders
     );
     warm(&state, vec![params.coin.clone()]).await;
-    answer(ext(&state, label, ApiRequest::LadderStart(params), None).await)
+    ran(ext(&state, label, ApiRequest::LadderStart(params), None).await)
 }
 
 async fn task_pair(
@@ -2242,7 +2541,7 @@ async fn task_pair(
         params.usd_per_leg
     );
     warm(&state, vec![params.leg_a.clone(), params.leg_b.clone()]).await;
-    answer(ext(&state, label, ApiRequest::PairStart(params), None).await)
+    ran(ext(&state, label, ApiRequest::PairStart(params), None).await)
 }
 
 /// `POST tasks/guard`: watch (or stop watching) a market with the HIP-3 Guard, optionally with
@@ -2313,22 +2612,20 @@ async fn task_guard(
         if task.on { "watch" } else { "unwatch" },
         task.coin
     );
-    answer(
-        ext(
-            &state,
-            label,
-            ApiRequest::GuardWatch {
-                coin: task.coin,
-                on: task.on,
-            },
-            None,
-        )
-        .await,
+    ran(ext(
+        &state,
+        label,
+        ApiRequest::GuardWatch {
+            coin: task.coin,
+            on: task.on,
+        },
+        None,
     )
+    .await)
 }
 
 async fn cancel_all(State(state): State<Shared>) -> Response {
-    answer(ext(&state, "CANCEL ALL".into(), ApiRequest::CancelAll, None).await)
+    ran(ext(&state, "CANCEL ALL".into(), ApiRequest::CancelAll, None).await)
 }
 
 /// (v1.2.2) Answers with what the run found (`crate::api::flatten_answer`): `state` `closing`,
@@ -2356,11 +2653,8 @@ async fn flatten_pressed(
         ApiRequest::FlattenAll { sell_spot: None },
         source,
     )
-    .await;
-    let summary = match pressed {
-        Ok(summary) => crate::api::flatten_answer(state, summary).await,
-        Err(message) => return Err(refused(message)),
-    };
+    .await?;
+    let summary = crate::api::flatten_answer(state, pressed).await;
     if summary["state"] == "unverified" {
         let message = summary["message"].as_str().unwrap_or_default().to_string();
         return Err(error_with(
@@ -5459,3 +5753,7 @@ mod tests {
 #[cfg(test)]
 #[path = "audit130c_ext_tests.rs"]
 mod audit130c_ext_tests;
+
+#[cfg(test)]
+#[path = "ext_doors_tests.rs"]
+mod ext_doors_tests;

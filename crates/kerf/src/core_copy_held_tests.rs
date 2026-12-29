@@ -116,7 +116,7 @@ fn book(desk: &mut Desk) {
 fn settle(desk: &mut Desk) {
     pump(&mut desk.0, &mut desk.1);
     for _ in 0..40 {
-        let Some(owed) = desk.0.copy_book.owed.get_mut(COIN) else {
+        let Some(owed) = desk.0.copy_book.debt_mut(COIN) else {
             return;
         };
         owed.not_before_ms = 0;
@@ -248,8 +248,8 @@ async fn a_close_taken_in_part_is_sent_again() {
     assert_eq!(sent.len(), 1);
     let order = desk.0.copy_book.unsettled[&sent[0]].clone();
     assert!(desk.0.copy_fell_short(&order, d("0.5"), now_ms()));
-    let owed = &desk.0.copy_book.owed[COIN];
-    assert_eq!((owed.sz, owed.shorts), (d("1.5"), 1));
+    let owed = desk.0.copy_book.debt(COIN).unwrap();
+    assert_eq!((owed.sz, owed.why.shorts), (d("1.5"), 1));
     assert!(matches!(part, ExecResult::Filled { .. }));
     settle(&mut desk);
     assert_eq!(desk.0.position_of(COIN), Decimal::ZERO);
@@ -279,9 +279,11 @@ async fn a_copy_filled_while_kerf_was_closed_is_the_copys() {
             slippage_bps: 30.0,
             source: "test".into(),
             since_ms: 1_000,
+            wanted_ms: 1_000,
             refusals: 0,
             leader: Some(LEADER.into()),
             shorts: 0,
+            said_ms: 0,
         };
         before.copy_place(COIN, 2, true, d("25"), d("5"), false, 0, 1_000, &why);
         let cloid = before.copy_book.unsettled.values().next().unwrap().cloid;
@@ -485,9 +487,11 @@ async fn killed_at_any_moment_a_copy_counts_each_fill_once() {
         slippage_bps: 30.0,
         source: "test".into(),
         since_ms: 1_000,
+        wanted_ms: 1_000,
         refusals: 0,
         leader: Some(LEADER.into()),
         shorts: 0,
+        said_ms: 0,
     };
     let (mut core, _rx, _ui) = offline_core(8);
     core.exec_mode = ExecMode::Live;
@@ -570,9 +574,11 @@ async fn a_switch_or_the_end_right_after_a_copy_leaves_it_in_the_file() {
         slippage_bps: 30.0,
         source: "test".into(),
         since_ms: 1_000,
+        wanted_ms: 1_000,
         refusals: 0,
         leader: Some(LEADER.into()),
         shorts: 0,
+        said_ms: 0,
     };
     for ends in [false, true] {
         let dir = std::env::temp_dir().join(format!("kerf-copies-{}", hl_core::random_hex(4)));
@@ -929,4 +935,31 @@ async fn a_copy_filled_in_a_long_absence_is_the_copys() {
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn the_first_copy_of_an_account_filled_in_a_long_absence_is_the_copys() {
     an_absence_of_many_trades(false, true).await;
+}
+
+/// Sizes no market has, in what an earlier session left: the next fill would overflow on them, and
+/// that ends the program.
+#[tokio::test]
+async fn a_saved_copy_of_no_possible_size_is_not_read_back() {
+    let huge = "79228162514264337593543950335";
+    let part = |leader: &str, szi: &str, small: &str| json!({ "leader": leader, "szi": szi, "small": small, "at_ms": 1 });
+    let mut two = part("0xb", "1", "0");
+    two["earlier"] = json!([part(LEADER, huge, "0")]);
+    for held in [part(LEADER, huge, "0"), part(LEADER, "1", huge), two] {
+        let (mut core, _rx, _ui) = offline_core(8);
+        core.exec_mode = ExecMode::Live;
+        let kept = json!({ COIN: held, "OTHER": part(LEADER, "3", "0") });
+        core.standing.set(SECTION, &kept).unwrap();
+        core.copied_fill(COIN, LEADER, d("1"), None, 2);
+        core.copied_small_too(COIN, LEADER, d("1"));
+        assert_eq!(core.copied_szi(COIN), d("1"), "{held}");
+        assert_eq!(core.copied_szi("OTHER"), d("3"), "{held}");
+    }
+    let (mut core, _rx, _ui) = offline_core(8);
+    core.exec_mode = ExecMode::Live;
+    let owed = json!([{ "coin": COIN, "is_buy": false, "sz": huge, "leader": LEADER, "slippage_bps": 30.0,
+        "source": "test", "mark": [1, huge] }]);
+    core.standing.set(OWED, &owed).unwrap();
+    core.copied_restore();
+    assert!(!core.copy_book.owed.values().any(|owed| owed.sz == d(huge)));
 }

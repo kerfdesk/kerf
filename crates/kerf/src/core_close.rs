@@ -148,7 +148,7 @@ impl Core {
         }
         let position = self.held_now(&coin);
         if position.is_zero() {
-            return Err("no position on this market".into());
+            return Err(self.no_position(&coin));
         }
         let sz_decimals = self
             .universe
@@ -237,7 +237,7 @@ impl Core {
         }
         let position = self.held_now(&coin);
         if position.is_zero() {
-            return Err("no position on this market".into());
+            return Err(self.no_position(&coin));
         }
         let sells = position > Decimal::ZERO;
         let started = self.on_api(ApiRequest::ClosePosition {

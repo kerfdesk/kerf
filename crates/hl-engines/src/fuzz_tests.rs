@@ -85,9 +85,10 @@ pub(crate) fn scale() -> u64 {
         .max(1)
 }
 
-/// The episode a run of the bracket and chase fuzzers starts at (`FUZZ_FIRST_EPISODE`): the seeds are a
-/// bijection of the episode number, so `FUZZ_SCALE=200 FUZZ_FIRST_EPISODE=6000` is the second
-/// fifth of a `FUZZ_SCALE=1000` run and the five can run side by side.
+/// The episode a run of the bracket, chase, router, TWAP and breakout fuzzers starts at
+/// (`FUZZ_FIRST_EPISODE`): the seeds are a bijection of the episode number, so `FUZZ_SCALE=200
+/// FUZZ_FIRST_EPISODE=6000` is the second fifth of a `FUZZ_SCALE=1000` run and the five can run
+/// side by side.
 pub(crate) fn first_episode() -> u64 {
     std::env::var("FUZZ_FIRST_EPISODE")
         .ok()
@@ -711,6 +712,14 @@ impl Exchange {
             return (
                 ExecResult::rejected(
                     "Post only order would have immediately matched, bbo was 1@2.",
+                ),
+                Vec::new(),
+            );
+        }
+        if tif == Tif::Ioc && !self.crosses(is_buy, p) {
+            return (
+                ExecResult::rejected(
+                    "Order could not immediately match against any resting orders.",
                 ),
                 Vec::new(),
             );
@@ -2744,7 +2753,7 @@ impl LadderSim {
                 .collect();
             if !oids.is_empty() {
                 let oid = self.rng.pick(&oids);
-                let c = self.ladder.cancel_order(oid, n);
+                let c = self.ladder.cancel_order(oid, None, n);
                 self.handle(c, "cancel_order");
             }
         }

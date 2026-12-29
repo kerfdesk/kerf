@@ -34,6 +34,16 @@ fn quoting() -> RouterConfig {
 }
 
 fn start_on(desk: &mut Desk, route: &Route, cfg: TwapConfig, quoting: RouterConfig) -> PassiveTwap {
+    start_at(desk, route, cfg, quoting, (3, 141.65))
+}
+
+fn start_at(
+    desk: &mut Desk,
+    route: &Route,
+    cfg: TwapConfig,
+    quoting: RouterConfig,
+    (szd, ref_px): (u32, f64),
+) -> PassiveTwap {
     let venues = route
         .legs()
         .iter()
@@ -55,7 +65,7 @@ fn start_on(desk: &mut Desk, route: &Route, cfg: TwapConfig, quoting: RouterConf
             .unwrap()
         })
         .collect();
-    let mut twap = PassiveTwap::new(1, cfg, quoting, venues, 3, 141.65, desk.now).unwrap();
+    let mut twap = PassiveTwap::new(1, cfg, quoting, venues, szd, ref_px, desk.now).unwrap();
     desk.books(&mut twap);
     twap
 }
@@ -1204,3 +1214,68 @@ fn carry_canceled_during_its_last_take_never_takes_more_than_the_total() {
         assert_eq!(desk.resting_total(), Decimal::ZERO);
     }
 }
+
+/// Catch-up with adaptive slices: every slice, not only the first, waits as a maker for 80 % of
+/// its own time before what is left of it is taken.
+#[test]
+fn catch_up_of_adaptive_slices_waits_for_each_slice() {
+    let mut cfg = config("40", 60 * MINUTE, None);
+    cfg.mode = SliceMode::CatchUp;
+    cfg.adaptive = Some(AdaptiveSlice::default());
+    let (mut desk, mut twap) = start(cfg, quoting());
+    let (mut slices, mut taken, mut released_at) = (1, 0, 0);
+    let mut checked = 0;
+    for _ in 0..(20 * MINUTE / 100) {
+        let wait = twap.snapshot().adaptive_last.map_or(0, |v| v.interval_ms);
+        desk.run(&mut twap, 100);
+        if iocs(&desk).len() > taken {
+            taken = iocs(&desk).len();
+            let waited = twap.elapsed_ms() - released_at;
+            assert!(
+                waited * 10 >= wait * 8 - 2_000,
+                "slice {slices} was taken {waited} ms after its release, its time is {wait} ms"
+            );
+            checked += 1;
+        }
+        if twap.slices_released > slices {
+            slices = twap.slices_released;
+            released_at = twap.elapsed_ms();
+        }
+    }
+    assert!(
+        slices >= 4 && checked >= 3,
+        "{slices} slices, {checked} taken"
+    );
+    // and the last one is still taken within the duration
+    desk.run(&mut twap, 40 * MINUTE + 5_000);
+    assert_eq!(twap.outcome(), Some(ChaseOutcome::Done));
+    assert_eq!(twap.filled(), d("40"));
+}
+
+/// An adaptive slice is never smaller than the exchange takes as an order, whatever one lot of
+/// the market is worth: rounded down to lots it came out as nothing, or under $10.
+#[test]
+fn adaptive_slices_are_never_below_the_minimum() {
+    for (start, szd) in [("15", 0), ("7", 0), ("99000", 3), ("141.64", 3)] {
+        let def = crate::fuzz_tests::MarketDef { szd, start, ..XYZ };
+        let mid: f64 = start.parse().unwrap();
+        let mut cfg = config("1", 60 * MINUTE, None);
+        cfg.total_sz = px::round_sz(px::from_f64(1_000.0 / mid), szd);
+        cfg.adaptive = Some(AdaptiveSlice {
+            depth_share: 0.000_001,
+            ..AdaptiveSlice::default()
+        });
+        let mut desk = Desk::new(11, &[def]);
+        let route = Route::solo("xyz:NVDA");
+        let twap = start_at(&mut desk, &route, cfg, quoting(), (szd, mid));
+        assert_eq!(twap.snapshot().slices_released, 1);
+        let usd = to_f64(twap.released()) * mid;
+        assert!(
+            usd >= 10.0,
+            "a slice of ${usd:.2} at {start}, {szd} decimals"
+        );
+    }
+}
+
+#[path = "passive_twap_review_tests.rs"]
+mod review;

@@ -149,6 +149,13 @@ reduce-only exits): Smart Maker, Scaled Entry or a capped IOC to enter (the scri
 target go on the exchange), Chase Close or FLATTEN to leave. Cancel all, Flatten all and Quit engine stop
 every strategy. A script that fails on a new bar stops its strategy; it does not trade on a guess.
 
+A bar is decided on the position there is once its candles are read. While an order of the strategy is still on its way, or,
+with no position open, an entry it no longer wants is being cancelled, the bar waits for the next look, about two seconds
+later, and is skipped when the next bar closes first. An exit does not wait for that: it closes what is known to be open, also
+while the rest of an entry is being cancelled. An entry against the
+position closes it first and enters when the position is gone; when that takes longer than one bar, the entry is skipped
+and the next bar decides.
+
 The stop and the target of an IOC entry go to the exchange with its first fill. If the exchange refuses the stop because the
 price is already past it, the desk closes the position at once and says so in the strategy's actions; refused for another
 reason, it is placed again, and the actions say so when that does not help.

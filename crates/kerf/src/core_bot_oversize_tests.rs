@@ -10,10 +10,11 @@
 //! With nobody else there the orders are left alone. PAPER on the desk core, LIVE on the mock exchange (a lost answer,
 //! a refusal and a restart of the desk included); the audit's scenarios B0 to B13 are at the end of the PAPER part.
 
+use super::bots_desk::BOT_LEG;
 use super::core_bot_asks_tests::{place, status, Paper};
 use super::core_bot_leftovers_tests::{
-    act, bot, by_hand, cloid, desk, held, live_bot, live_order, pass, pause, stop, take, target,
-    Stage,
+    act, bot, by_hand, cloid, desk, held, live_bot, live_order, pass, pause, settle, stop, take,
+    target, Stage,
 };
 use super::mock_chaos_tests::d;
 use super::mock_exchange_tests::LiveDesk;
@@ -1007,5 +1008,169 @@ async fn live_a_change_the_exchange_refuses_leaves_the_stop_and_is_told() {
     };
     desk.state_where("the alert of an order that stays too large", said)
         .await;
+    super::mock_chaos_tests::stop(desk).await;
+}
+
+// ---- the bot turned its position round ----
+
+/// A person buys on the bot's market, and the order that turns the bot's position round fills before the desk has taken it
+/// off. The account stays long, so the exchange keeps the stop of the bot's long, and that has nothing of the bot's to
+/// close: it would sell what the person holds.
+#[test]
+fn the_stop_of_a_position_the_bot_turned_round_does_not_sell_what_a_person_holds() {
+    let me = bot(371);
+    let mut desk = desk(&me);
+    take(&mut desk, &me, true, "4", false, 1);
+    let turns = desk.limit(false, "10.5", "6", "Alo", &cloid(4));
+    let all = vec![stop(&desk, "4", 2), target(&desk, "4", 3), turns];
+    rest(&mut desk, &me, all);
+    desk.core.bots.refuse_cancels = 1;
+    by_hand(&mut desk, true, 10);
+    desk.quote(11.0);
+    pump(&mut desk.core, &mut desk.rx);
+    assert_eq!(desk.core.bot_v(me.id, &desk.coin), Decimal::from(-2));
+    settle(&mut desk);
+    assert_eq!(
+        held(&desk),
+        Decimal::from(8),
+        "the person's 10 and the bot's short 2"
+    );
+    let left = shown(&desk, &me);
+    after_the_price(&mut desk, false);
+    assert_eq!(
+        held(&desk),
+        Decimal::from(8),
+        "there was of the bot: {left:?}"
+    );
+    assert_eq!(left, Vec::<String>::new());
+    assert_eq!(told(&mut desk, &me, "resized").len(), 2, "the bot is told");
+}
+
+/// LIVE: the exchange has answered that the smaller stop rests, and its stream is late. The stop it replaced is not
+/// counted beside it, and no second change goes out.
+#[test]
+fn live_an_answered_change_is_not_made_twice_while_the_stream_is_late() {
+    let (mut core, mut rx, _ui) = offline_core(4);
+    core.exec_mode = ExecMode::Live;
+    let me = BotGrant {
+        mode: crate::bots::BotMode::Live,
+        ..bot(372)
+    };
+    core.bots.watch.roster.lock().unwrap().push(me.clone());
+    let coin = core.universe.markets[0].coin.clone();
+    let t = now_ms();
+    core.bots.accounts.book.open(me.id, &coin, t / 86_400_000);
+    core.bots
+        .net
+        .insert((me.id, coin.clone()), Decimal::from(4));
+    let view = |oid: u64, trigger: &str, sz: &str| {
+        let mine = hl_engines::make_cloid(0, BOT_LEG, (u64::from(me.id) << 48) | oid);
+        OrderView {
+            oid,
+            is_buy: false,
+            px: trigger.into(),
+            sz: sz.into(),
+            orig_sz: sz.into(),
+            owner: "bot".into(),
+            reduce_only: true,
+            t_ms: t,
+            trigger_px: Some(trigger.into()),
+            tpsl: Some("sl".into()),
+            cloid: Some(mine),
+            coin: coin.clone(),
+        }
+    };
+    for order in [view(1, "8", "6"), view(2, "7", "1")] {
+        core.live_orders.insert(order.oid, order);
+    }
+    let first = core.live_orders.values().find(|o| o.oid == 1).cloned();
+    core.bot_oversize_to(&me, &first.unwrap(), Decimal::from(3), t);
+    let req_id = core.bots.waiting().pop().expect("the change is on its way");
+    while rx.try_recv().is_ok() {}
+    core.on_exec_done(ExecDone {
+        owner: Owner::Manual,
+        req_id,
+        result: ExecResult::Resting { oid: 9 },
+        timing: Timing::default(),
+        kind: "modify",
+        coin: coin.clone(),
+        detail: String::new(),
+    });
+    let mut rests: Vec<(u64, String)> = core
+        .bot_exit_orders(me.id, &[])
+        .into_iter()
+        .map(|o| (o.oid, o.sz))
+        .collect();
+    rests.sort();
+    assert_eq!(rests, [(2, "1".to_string()), (9, "3".to_string())]);
+    core.bot_oversize_look(t + 200);
+    assert!(core.bots.waiting().is_empty(), "nothing more goes out");
+}
+
+// ---- LIVE: what a closed position leaves over the limits (`core_bot_excess.rs`) ----
+
+/// Short 0.02 ETH with a stop over it, and a bid of 0.04 that turns the position round: at a limit of $50 the bot may.
+async fn turning(desk: &LiveDesk, me: &BotGrant) {
+    let short = place(sized(false, "1900", "0.02", "Ioc", false, 1));
+    let short = act(desk, me, short).await;
+    assert!(status(&short).get("filled").is_some(), "{short}");
+    pause(1_500).await;
+    let mut stop = sized(true, "2200", "0.02", "Gtc", true, 2);
+    stop["t"] = json!({ "trigger": { "isMarket": true, "triggerPx": "2100", "tpsl": "sl" } });
+    let bid = sized(true, "1950", "0.04", "Gtc", false, 3);
+    let both = json!({ "type": "order", "orders": [stop, bid], "grouping": "na" });
+    let both = act(desk, me, both).await;
+    for at in 0..2 {
+        let one = &both["response"]["data"]["statuses"][at];
+        assert!(one.get("resting").is_some(), "{both}");
+    }
+}
+
+fn turner(id: u32) -> BotGrant {
+    let mut me = live_bot(id);
+    // (at 2110 the bid of 0.04 alone is $84)
+    me.limits.max_position_usd = 50.0;
+    me
+}
+
+/// The stop closes the short: the bid that would have turned it round is taken off, once, and the bot hears why.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn live_a_stop_that_closes_the_position_takes_off_the_order_that_turned_it_round() {
+    let stage = Stage::new().await;
+    let me = turner(318);
+    let desk = stage.desk(&me).await;
+    turning(&desk, &me).await;
+    pause(2_000).await;
+    assert_eq!(stage.mock.orders().len(), 2, "nothing is over yet");
+    stage
+        .mock
+        .set_book("ETH", &[("2108", "5")], &[("2110", "5")]);
+    until_sizes(&stage.mock, &[], 10).await;
+    assert_eq!(stage.mock.position("ETH"), Decimal::ZERO);
+    pause(1_000).await;
+    let told = live_told(&desk, &me, "taken_off").await;
+    assert_eq!(told.len(), 1, "{told:?}");
+    assert_eq!(told[0]["orders"].as_array().unwrap().len(), 1, "{told:?}");
+    super::mock_chaos_tests::stop(desk).await;
+}
+
+/// The same when the stop fires while KERF is closed.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn live_a_position_closed_while_kerf_was_closed_leaves_nothing_over_the_limit() {
+    let stage = Stage::new().await;
+    let me = turner(319);
+    let mut first = stage.desk(&me).await;
+    turning(&first, &me).await;
+    pause(1_000).await;
+    first.handle.shutdown().await;
+    stage
+        .mock
+        .set_book("ETH", &[("2108", "5")], &[("2110", "5")]);
+    pause(500).await;
+    assert_eq!(stage.mock.position("ETH"), Decimal::ZERO);
+    assert_eq!(sizes(&stage.mock), ["target 0.04"]);
+    let desk = stage.desk(&me).await;
+    until_sizes(&stage.mock, &[], 20).await;
+    assert_eq!(live_told(&desk, &me, "taken_off").await.len(), 1);
     super::mock_chaos_tests::stop(desk).await;
 }

@@ -94,7 +94,9 @@ pub struct BotFill {
     pub cloid: String,
     pub coin: String,
     pub buy: bool,
+    #[serde(deserialize_with = "hl_core::px::bounded")]
     pub px: Decimal,
+    #[serde(deserialize_with = "hl_core::px::bounded")]
     pub sz: Decimal,
     #[serde(default)]
     pub crossed: bool,
@@ -151,6 +153,7 @@ enum Line {
     Net {
         bot: u32,
         coin: String,
+        #[serde(deserialize_with = "hl_core::px::bounded")]
         sz: Decimal,
     },
     /// every fill up to this moment is in the file
@@ -168,6 +171,7 @@ enum Line {
     Outside {
         bot: u32,
         coin: String,
+        #[serde(deserialize_with = "hl_core::px::bounded")]
         sz: Decimal,
         held: bool,
     },
@@ -1273,5 +1277,49 @@ mod tests {
         let mut paper = BotMemory::default();
         assert!(paper.note_order(cloid(1), order(1, 1, 1)).is_ok());
         assert!(paper.note_request(1, "1:a", 1) && paper.note_request(1, "1:a", 1));
+    }
+
+    /// Sizes and prices no market has: the first sum with one overflows, and that ends the program at
+    /// every start until the file is gone.
+    #[test]
+    fn a_line_of_no_possible_size_is_not_read_back() {
+        let d = file();
+        let now = 100 * DAY_MS;
+        let huge = "79228162514264337593543950335";
+        let mut m = BotMemory::open(&d, now);
+        assert!(m.note_fill(fill(1, 1, true, "0.3", now)));
+        drop(m);
+        let mut lines = vec![
+            Line::Fill(fill(2, 2, true, huge, now)),
+            Line::Fill(fill(3, 3, true, "1", now)),
+            Line::Net {
+                bot: 1,
+                coin: "ETH".into(),
+                sz: size_of(huge),
+            },
+            Line::Net {
+                bot: 1,
+                coin: "ETH".into(),
+                sz: size_of(huge),
+            },
+            Line::Outside {
+                bot: 1,
+                coin: "ETH".into(),
+                sz: size_of(huge),
+                held: true,
+            },
+        ];
+        if let Line::Fill(fill) = &mut lines[1] {
+            fill.px = size_of(huge);
+        }
+        let mut f = std::fs::OpenOptions::new().append(true).open(&d).unwrap();
+        for line in &lines {
+            writeln!(f, "{}", serde_json::to_string(line).unwrap()).unwrap();
+        }
+        drop(f);
+        let m = BotMemory::open(&d, now);
+        assert_eq!(m.net()[&(1, "ETH".to_string())], size_of("0.3"));
+        assert_eq!(m.since(1, 0).fills, 1);
+        assert!(m.outside.is_empty());
     }
 }

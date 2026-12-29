@@ -33,7 +33,7 @@
 //! with a trace.
 
 use super::*;
-use crate::fuzz_tests::{scale, trace_seed, Rng};
+use crate::fuzz_tests::{first_episode, scale, trace_seed, Rng};
 use std::collections::HashMap;
 
 const EPISODES: u64 = 600;
@@ -913,7 +913,7 @@ fn fuzz_breakout_entry() {
     }
     let mut tally = Tally::default();
     let episodes = EPISODES * scale();
-    for e in 0..episodes {
+    for e in first_episode()..first_episode() + episodes {
         episode(
             0xB4EA_C0DE ^ e.wrapping_mul(0x9E37_79B9_7F4A_7C15),
             false,

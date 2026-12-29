@@ -374,6 +374,8 @@ pub struct PassiveTwap {
     next_release_ms: u64,
     /// the catch-up of the current window has been asked for
     caught_up: bool,
+    /// when what the current slice has not filled is taken (catch-up)
+    catch_up_at_ms: u64,
     /// the time was up and what was left has been handed to the taker (`SliceMode::Carry`)
     final_take: bool,
     rng: u64,
@@ -448,6 +450,7 @@ impl PassiveTwap {
             slices_released: 0,
             next_release_ms: 0,
             caught_up: false,
+            catch_up_at_ms: 0,
             final_take: false,
             books: Vec::new(),
             adaptive_last: None,
@@ -677,9 +680,18 @@ impl PassiveTwap {
         Some((to_f64(bid) + to_f64(ask)) / 2.0)
     }
 
+    /// The smallest slice the exchange takes, whatever one lot is worth.
+    fn min_slice_sz(&self, px: f64) -> Decimal {
+        px::round_sz(
+            px::from_f64(MIN_ORDER_NOTIONAL * 1.05 / px),
+            self.sz_decimals,
+        ) + px::lot(self.sz_decimals)
+    }
+
     /// Size of the slice to release now: an equal share of what is left, varied by the size
     /// jitter, never below the minimum and never leaving a tail too small for a slice.
     fn next_slice_sz(&mut self, px: f64) -> Decimal {
+        let min = self.min_slice_sz(px);
         let left = self.cfg.total_sz - self.released;
         let slices_left = self.plan.slices.saturating_sub(self.slices_released).max(1);
         if slices_left == 1 {
@@ -692,11 +704,7 @@ impl PassiveTwap {
         };
         let even = to_f64(left) / slices_left as f64;
         let mut sz = px::round_sz(px::from_f64(even * jitter), self.sz_decimals);
-        let floor = px::round_sz(
-            px::from_f64(MIN_ORDER_NOTIONAL * 1.05 / px),
-            self.sz_decimals,
-        ) + px::lot(self.sz_decimals);
-        sz = sz.max(floor).min(left);
+        sz = sz.max(min).min(left);
         if to_f64(left - sz) * px < MIN_ORDER_NOTIONAL * 1.05 {
             sz = left;
         }
@@ -731,7 +739,11 @@ impl PassiveTwap {
                 .clamp(adaptive.min_interval_ms as f64, longest)
                 as u64;
         }
-        let mut sz = px::round_sz(px::from_f64(view.slice_usd / px), self.sz_decimals).min(left);
+        let mut sz = px::round_sz(px::from_f64(view.slice_usd / px), self.sz_decimals);
+        if to_f64(sz) * px < MIN_ORDER_NOTIONAL * 1.05 {
+            sz = self.min_slice_sz(px);
+        }
+        sz = sz.min(left);
         if to_f64(left - sz) * px < MIN_ORDER_NOTIONAL * 1.05 {
             sz = left;
         }
@@ -768,6 +780,20 @@ impl PassiveTwap {
                 (nominal as f64 + jitter * self.plan.interval_ms as f64).max(0.0) as u64
             }
         };
+        // Catch-up: what this slice has not filled is taken at 80 % of its own time, which is its
+        // window of the even schedule, or the wait the live book gave it (what is left of the
+        // duration, when that is shorter).
+        let (from, time) = match adaptive_wait {
+            Some(wait) => (
+                self.elapsed_ms,
+                wait.min(self.plan.duration_ms.saturating_sub(self.elapsed_ms)),
+            ),
+            None => (
+                (self.slices_released - 1) * self.plan.interval_ms,
+                self.plan.interval_ms,
+            ),
+        };
+        self.catch_up_at_ms = from + (time as f64 * CATCH_UP_AT) as u64;
         // The benchmark of this slice. Without a book to take it from, the last one stays.
         let live = self
             .router
@@ -851,15 +877,15 @@ impl PassiveTwap {
         if self.released < self.cfg.total_sz && self.elapsed_ms >= self.next_release_ms {
             out.extend(self.release(now_ms));
         }
-        if self.cfg.mode == SliceMode::CatchUp && !self.caught_up && self.slices_released > 0 {
-            let window_start = (self.slices_released - 1) * self.plan.interval_ms;
-            if self.elapsed_ms >= window_start + (self.plan.interval_ms as f64 * CATCH_UP_AT) as u64
-            {
-                self.caught_up = true;
-                let behind = self.released - self.router.filled_bound();
-                if behind > Decimal::ZERO {
-                    out.extend(self.router.catch_up(behind, now_ms));
-                }
+        if self.cfg.mode == SliceMode::CatchUp
+            && !self.caught_up
+            && self.slices_released > 0
+            && self.elapsed_ms >= self.catch_up_at_ms
+        {
+            self.caught_up = true;
+            let behind = self.released - self.router.filled_bound();
+            if behind > Decimal::ZERO {
+                out.extend(self.router.catch_up(behind, now_ms));
             }
         }
         out.extend(self.finish_if_done(now_ms));

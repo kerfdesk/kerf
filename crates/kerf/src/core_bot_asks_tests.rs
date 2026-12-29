@@ -400,6 +400,55 @@ fn paper_answers_for_its_own_account_and_names_what_it_does_not_answer() {
     );
 }
 
+/// What the desk keeps of each order of a bot has an end (it grew by 140 bytes an order for as long as KERF ran); an order
+/// that still rests is never forgotten, however many ended after it.
+#[test]
+fn an_order_of_a_bot_is_forgotten_long_after_it_ended_and_never_while_it_rests() {
+    let mut desk = Paper::new();
+    let bot = grant(912, BotMode::Paper);
+    let rests = desk.limit(true, "9.8", "5", "Alo", MINE);
+    assert!(status(&desk.act(&bot, place(rests)))["resting"].is_object());
+    let ends = desk.limit(true, "10.5", "5", "Ioc", STOP);
+    assert!(status(&desk.act(&bot, place(ends)))["filled"].is_object());
+    let of = |desk: &Paper, own: &str| {
+        let own = Cloid::from_hex(own);
+        let mut all = desk.core.bots.cloids.iter();
+        all.find(|(_, (_, user))| *user == own).map(|(c, _)| *c)
+    };
+    let (rests, ended) = (of(&desk, MINE).unwrap(), of(&desk, STOP).unwrap());
+    let coin = desk.coin.clone();
+    for n in 0..super::bot_costs_desk::KEEP as u64 {
+        assert!(desk.core.bots.cloids.contains_key(&ended), "{n}");
+        let cloid = make_cloid(0, super::bots_desk::BOT_LEG, (912 << 48) | (1_000 + n));
+        desk.core.bots.cloids.insert(cloid, (912, None));
+        desk.core.bots.decided.insert(cloid, 10.0);
+        let new = super::bot_costs_desk::New {
+            bot: 912,
+            coin: &coin,
+            way: super::bot_costs_desk::Way::RawTaker,
+            is_buy: true,
+            sz: 5.0,
+            m0: Some(10.0),
+            now: now_ms(),
+            est_bps: None,
+        };
+        desk.core.bots.costs.sent(cloid, new);
+        desk.core.bot_cost_end(&cloid, false);
+    }
+    assert!(!desk.core.bots.cloids.contains_key(&ended));
+    assert!(!desk.core.bots.decided.contains_key(&ended));
+    assert_eq!(
+        desk.core.bot_owner(&ended),
+        Some(912),
+        "a late fill of it is still the bot's"
+    );
+    assert!(desk.core.bots.cloids.contains_key(&rests));
+    assert_eq!(desk.core.bots.cloids.len(), super::bot_costs_desk::KEEP + 1);
+    let cancel =
+        json!({ "type": "cancelByCloid", "cancels": [{ "asset": desk.asset, "cloid": MINE }] });
+    assert_eq!(status(&desk.act(&bot, cancel)), "success");
+}
+
 // ---- LIVE, on the mock exchange ----
 
 pub(super) struct Live {
@@ -494,6 +543,36 @@ async fn live_an_order_carries_what_the_bot_asked_for() {
     let answer = live.act(&bot, dear).await;
     assert!(answer.to_string().contains("not been approved"), "{answer}");
     assert_eq!(live.sent("order").len(), before + 1);
+}
+
+/// An order the desk has forgotten is still the bot's: told `unknownOid`, the bot takes it for never placed and sends it
+/// once more. Another bot is not told of it.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn live_a_forgotten_order_is_still_told_to_the_bot_that_placed_it() {
+    let user = Wallet::random().address();
+    let agent = Wallet::random();
+    let again = Wallet::from_hex(&agent.expose_private_key_hex()).unwrap();
+    let mock = MockExchange::start(&user.to_hex(), &agent.address().to_hex()).await;
+    let desk = LiveDesk::start(&mock, user, agent);
+    ready(&mock, &desk, &[COIN]).await;
+    let mut live = Live { mock, desk };
+    let (bot, other) = (grant(922, BotMode::Live), grant(923, BotMode::Live));
+    let rests = json!({ "a": ASSET, "b": true, "p": "1900", "s": "0.05", "r": false, "t": { "limit": { "tif": "Alo" } } });
+    let oid = status(&live.act(&bot, place(rests)).await)["resting"]["oid"].clone();
+    assert!(oid.is_u64(), "{oid}");
+    let cancel = json!({ "type": "cancel", "cancels": [{ "a": ASSET, "o": oid }] });
+    assert_eq!(status(&live.act(&bot, cancel).await), "success");
+    live.desk.handle.shutdown().await;
+    // (a desk of the same account in a folder of its own knows nothing of the order)
+    let desk = LiveDesk::start(&live.mock, user, again);
+    ready(&live.mock, &desk, &[COIN]).await;
+    let live = Live { desk, ..live };
+    let ask = json!({ "type": "orderStatus", "user": WRITTEN, "oid": oid });
+    let told = live.ask(&bot, ask.clone()).await.unwrap();
+    assert_eq!(told["status"], "order", "{told}");
+    assert_eq!(told["order"]["order"]["oid"], oid, "{told}");
+    let told = live.ask(&other, ask).await.unwrap();
+    assert_eq!(told["status"], "unknownOid", "{told}");
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
@@ -871,6 +950,29 @@ fn paper_spends_the_request_budget_of_the_address_as_the_exchange_does() {
         json!({ "type": "cancelByCloid", "cancels": [{ "asset": a, "cloid": format!("0x{:032x}", 1) }] }),
     );
     assert_eq!(cancel["status"], "ok", "a cancel has room: {cancel}");
+}
+
+/// The budget grows with everything the address has traded. It grew with the last 5,000 fills only, the ones the desk
+/// keeps, while the requests were counted all: a bot that traded for long was refused in PAPER for good.
+#[test]
+fn paper_counts_in_the_budget_what_was_traded_before_the_fills_the_desk_keeps() {
+    let mut desk = Paper::new();
+    let bot = grant(933, BotMode::Paper);
+    let id = |n: u32| format!("0x{n:032x}");
+    let bought = desk.act(&bot, place(desk.limit(true, "10.5", "20", "Ioc", &id(1))));
+    assert!(status(&bought)["filled"].is_object(), "{bought}");
+    // 5,000 fills later that one is not kept any more
+    desk.core.fill_journal.clear();
+    desk.core.bots.safety.paper_requests = 10_100;
+    for n in 2..5 {
+        let order = desk.limit(true, "9.9", "2", "Alo", &id(n));
+        let answer = desk.act(&bot, place(order));
+        assert!(status(&answer)["resting"].is_object(), "{n}: {answer}");
+    }
+    let told = desk
+        .ask(&bot, json!({ "type": "userRateLimit", "user": WRITTEN }))
+        .unwrap();
+    assert!(told["nRequestsCap"].as_u64().unwrap() >= 10_200, "{told}");
 }
 
 /// REPLAY acceptance (4): the same tape played twice into a PAPER desk, the same orders of the bot:

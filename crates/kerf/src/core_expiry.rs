@@ -53,6 +53,8 @@ pub(super) const MAX_SKEW_MS: i64 = 5_000;
 const CLOCK_WINDOW_MS: u64 = 20_000;
 const CLOCK_FRESH_MS: u64 = 15_000;
 const CLOCK_SAMPLES: usize = 512;
+/// A frame seen later than now by more than this was seen before this machine's clock stepped back.
+const CLOCK_STEP_MS: u64 = 1_000;
 /// This many refusals for expiry in a row turn the expiry off for the session.
 pub(super) const EXPIRED_IN_A_ROW: u32 = 2;
 
@@ -151,7 +153,7 @@ impl ExpiryState {
         if self
             .samples
             .back()
-            .is_some_and(|(at, _)| ours_ms + 1_000 < *at)
+            .is_some_and(|(at, _)| ours_ms + CLOCK_STEP_MS < *at)
         {
             self.samples.clear();
         }
@@ -169,12 +171,11 @@ impl ExpiryState {
 
     /// The exchange's clock less this machine's, in ms, when it was measured lately: the largest
     /// difference of the last seconds (a frame that spent time on the way shows less). `None`
-    /// when no frame has been seen for a while.
+    /// when no frame has been seen for a while, or since this machine's clock stepped back.
     pub(super) fn offset(&self, now: u64) -> Option<i64> {
-        let fresh = self
-            .samples
-            .back()
-            .is_some_and(|(at, _)| now.saturating_sub(*at) <= CLOCK_FRESH_MS);
+        let fresh = self.samples.back().is_some_and(|(at, _)| {
+            *at <= now + CLOCK_STEP_MS && now.saturating_sub(*at) <= CLOCK_FRESH_MS
+        });
         if !fresh {
             return None;
         }
@@ -621,6 +622,9 @@ mod tests {
         state.sample(now - 40, now);
         state.sample(now - 300, now);
         assert_eq!(state.offset(now), Some(-40));
+        // ... from the step itself, not from the first frame after it
+        assert_eq!(state.offset(now - 1_000), Some(-40));
+        assert_eq!(state.offset(now - 1_001), None);
         // this machine's clock stepped back: what was measured before is dropped
         state.sample(now + 10_000, now - 60_000);
         assert_eq!(state.offset(now - 60_000), Some(10_000 + 60_000));

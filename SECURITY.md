@@ -348,13 +348,13 @@ build-provenance attestation per archive and per main binary (`kerf.exe` / `kerf
    ```
 
    ```powershell
-   (Get-FileHash .\kerf-v1.3.0-windows-x64.zip -Algorithm SHA256).Hash   # compare with SHA256SUMS.txt
+   (Get-FileHash .\kerf-v1.3.1-windows-x64.zip -Algorithm SHA256).Hash   # compare with SHA256SUMS.txt
    ```
 
 2. Provenance. With the GitHub CLI:
 
    ```sh
-   gh attestation verify kerf-v1.3.0-windows-x64.zip --repo kerfdesk/kerf
+   gh attestation verify kerf-v1.3.1-windows-x64.zip --repo kerfdesk/kerf
    ```
 
    It confirms that the file was built by a workflow run of this repository. The extracted

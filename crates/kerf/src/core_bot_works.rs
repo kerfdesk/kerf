@@ -12,7 +12,7 @@ use super::bot_wall_desk::{Fills, Wanted};
 use super::bots_desk::number;
 use super::*;
 use crate::bot_memory::Order;
-use crate::bot_wall::Ask;
+use crate::bot_wall::{Ask, Limits};
 use crate::bots::BotGrant;
 use hl_engines::passive_twap::SliceMode;
 use serde_json::{json, Value};
@@ -82,7 +82,11 @@ struct Work {
     total: Decimal,
     mid: Option<f64>,
     limit_px: Option<Decimal>,
-    max_price_bps: f64,
+    /// the limits it was last judged by: smaller ones are judged when they come, a price that only moved is not
+    limits: Limits,
+    max_order_usd: f64,
+    /// why the desk ended it, when a limit of now did
+    ended_by: Option<String>,
     deadline_ms: Option<u64>,
     take: bool,
     taking: bool,
@@ -103,7 +107,7 @@ struct Work {
 pub(crate) struct Works {
     all: Vec<Work>,
     /// the engines' orders of works: the limits count the work, not them
-    cloids: HashSet<Cloid>,
+    pub(super) cloids: crate::noted::NotedSet<Cloid>,
     looked_ms: u64,
 }
 
@@ -117,7 +121,12 @@ impl Works {
         self.all.iter().any(|w| reserve(w.id) == *cloid)
     }
 
-    /// Whether PAUSE BOTS holds this engine.
+    /// The next tick looks at the works, however soon after the last look it comes.
+    pub(super) fn look_now(&mut self) {
+        self.looked_ms = 0;
+    }
+
+    /// Whether PAUSE BOTS, or a limit of its bot, holds this engine.
     pub(super) fn held(&self, id: u32) -> bool {
         self.all.iter().any(|w| w.id == id && w.held)
     }
@@ -257,6 +266,12 @@ impl Core {
         if spot && reduce_only {
             return Err("a spot order cannot be reduce-only".into());
         }
+        if !reduce_only && self.bot_removed(grant.id) {
+            return Err(super::bots_desk::REMOVED.into());
+        }
+        if !reduce_only && self.bots.quitting {
+            return Err("KERF is closing: nothing new is sent".into());
+        }
         if let Some(why) = self.bot_market_refusal(grant, &coin, reduce_only) {
             return Err(why);
         }
@@ -273,6 +288,11 @@ impl Core {
             (None, Some(usd)) => hl_engines::size_for_usd(to_f64(usd), mid, sz_decimals),
             _ => return Err("give the size once: `size` (coins) or `usd`".into()),
         };
+        if total <= Decimal::ZERO {
+            return Err(format!(
+                "Order has zero size: {coin} is traded with {sz_decimals} digits after the point, and nothing is left of this size"
+            ));
+        }
         if !reduce_only {
             let usd = self.market_usd(&coin, to_f64(total), Written::market(is_buy, Some(mid)));
             self.bot_order_cap(grant, cap_usd, usd, "intent")?;
@@ -395,7 +415,9 @@ impl Core {
             total,
             mid: Some(mid),
             limit_px,
-            max_price_bps: grant.limits.max_price_bps,
+            limits: grant.limits.clone(),
+            max_order_usd: grant.max_order_usd,
+            ended_by: None,
             deadline_ms,
             take,
             taking: false,
@@ -779,27 +801,43 @@ impl Core {
         for id in open {
             self.bot_work_look(id, paused, now);
         }
+        // an exit of the bot finds the stop of an ended work by these notes: they stay while it is at work
+        let brackets = &self.brackets;
+        let over =
+            |w: &Work| w.ended_ms.is_some() && !brackets.get(&w.id).is_some_and(|b| b.is_active());
         let works = &mut self.bots.works;
-        if works.all.len() > MAX_KEPT {
-            let mut over = works.all.len() - MAX_KEPT;
-            works.all.retain(|w| {
-                let drop = over > 0 && w.ended_ms.is_some();
-                over -= usize::from(drop);
-                !drop
-            });
-        }
-        works
-            .all
-            .retain(|w| w.ended_ms.is_none_or(|t| now.saturating_sub(t) < KEEP_MS));
+        let mut many = works.all.len().saturating_sub(MAX_KEPT);
+        works.all.retain(|w| {
+            let old = w.ended_ms.is_some_and(|t| now.saturating_sub(t) >= KEEP_MS);
+            let drop = (many > 0 || old) && over(w);
+            many = many.saturating_sub(usize::from(drop));
+            !drop
+        });
     }
 
     fn bot_work_look(&mut self, id: u32, paused: bool, now: u64) {
         let Some(at) = self.bots.works.all.iter().position(|w| w.id == id) else {
             return;
         };
+        let ruled = match self.bot_work_rule(&self.bots.works.all[at], paused, now) {
+            Ok(ruled) => {
+                if let (None, Some(grant)) =
+                    (ruled, self.bot_grant_here(self.bots.works.all[at].bot))
+                {
+                    let w = &mut self.bots.works.all[at];
+                    (w.limits, w.max_order_usd) = (grant.limits, grant.max_order_usd);
+                }
+                ruled
+            }
+            Err(why) => {
+                self.bot_work_stop(id);
+                self.bots.works.all[at].ended_by = Some(why);
+                None
+            }
+        };
         // PAUSE BOTS pulls the quote of an order that opens; RESUME BOTS lets it go on
         let w = &mut self.bots.works.all[at];
-        let hold = paused && !w.reduce_only;
+        let hold = ruled.is_some();
         if w.held != hold {
             w.held = hold;
             let (coin, kind) = (w.coin.clone(), w.kind);
@@ -809,7 +847,7 @@ impl Core {
                     Owner::Chase(id),
                     self.chases
                         .get_mut(&id)
-                        .map(|c| c.set_paused_because(stop, now, "PAUSE BOTS")),
+                        .map(|c| c.set_paused_because(stop, now, ruled.unwrap_or("PAUSE BOTS"))),
                 ),
                 Kind::Slice => (
                     Owner::Twap(id),
@@ -823,8 +861,9 @@ impl Core {
 
         let w = &self.bots.works.all[at];
         if let Some(deadline) = w.deadline_ms.filter(|d| now >= *d) {
-            let (take, taking, is_buy, limit) = (w.take, w.taking, w.is_buy, w.limit_px);
-            let bps = w.max_price_bps;
+            // (what is held takes nothing either: it ends unfilled)
+            let (take, taking, is_buy, limit) = (w.take, w.taking || hold, w.is_buy, w.limit_px);
+            let bps = w.limits.max_price_bps;
             let mark = self.bot_mark(&w.coin);
             if !take || now >= deadline + TAKE_MS {
                 self.bot_work_stop(id);
@@ -858,7 +897,7 @@ impl Core {
         };
         let w = &mut self.bots.works.all[at];
         let news = w.state != state;
-        (w.state, w.reason) = (state.clone(), reason);
+        (w.state, w.reason) = (state.clone(), w.ended_by.clone().unwrap_or(reason));
         if over {
             w.ended_ms = Some(now);
             self.bots.wall.over(&reserve(id), filled);
@@ -867,6 +906,86 @@ impl Core {
         } else if news {
             self.bot_work_event(id, &state);
         }
+    }
+
+    /// What the limits of now say of a work: it goes on (`Ok(None)`), it waits for as long as its bot may open nothing
+    /// (`Ok(Some)`, why), or it ends (`Err`). An engine sends order after order for as long as a day, and a bot's own
+    /// orders are judged as each is sent: a work of a removed bot, or one past a limit a person made smaller, went on
+    /// to its end by the rights it was started with. A work that only closes always goes on.
+    fn bot_work_rule(
+        &self,
+        w: &Work,
+        paused: bool,
+        now: u64,
+    ) -> Result<Option<&'static str>, String> {
+        if w.reduce_only || w.ended_by.is_some() {
+            return Ok(None);
+        }
+        if self.bot_removed(w.bot) {
+            return Err(super::bots_desk::REMOVED.into());
+        }
+        if self.bots.excess.ends_a_work(w.bot, &w.coin, w.is_buy) {
+            return Err(format!(
+                "limit max_position: the position on {} that this would have turned round was closed by something else, and with it done the bot would hold more than its limit",
+                w.coin
+            ));
+        }
+        let Some(grant) = self.bot_grant_here(w.bot) else {
+            return Ok(paused.then_some("PAUSE BOTS"));
+        };
+        let limits = &grant.limits;
+        if !grant.coin_allowed(&w.coin) {
+            return Err(format!(
+                "limit markets: {} was taken off the markets of this bot",
+                w.coin
+            ));
+        }
+        let smaller = |now: f64, then: f64| now > 0.0 && (then <= 0.0 || now < then);
+        let position = smaller(limits.max_position_usd, w.limits.max_position_usd);
+        let total = smaller(limits.max_total_usd, w.limits.max_total_usd);
+        let order = smaller(grant.max_order_usd, w.max_order_usd);
+        if position || total || order {
+            let mark = self.bot_mark(&w.coin);
+            let others = if total {
+                self.bot_others_usd(w.bot, &w.coin).ok()
+            } else {
+                Some(0.0)
+            };
+            let (Some(others), true) = (others, mark > 0.0) else {
+                return Ok(Some("no price to count its smaller limits by"));
+            };
+            let v = self.bot_v(w.bot, &w.coin);
+            let (buys, sells) = self.bots.wall.working(w.bot, &w.coin);
+            let side = if w.is_buy { v + buys } else { sells - v };
+            let usd = |size: Decimal| to_f64(size) * mark;
+            for (rule, asked, is, limit) in [
+                ("max_position", position, usd(side), limits.max_position_usd),
+                ("max_total", total, others + usd(side), limits.max_total_usd),
+                (
+                    "max_order",
+                    order,
+                    usd(w.total - w.filled),
+                    grant.max_order_usd,
+                ),
+            ] {
+                if asked && is > limit + 1e-6 {
+                    return Err(format!(
+                        "limit {rule}: a person made it ${limit:.2} while this intent was at work, and it comes to ${is:.2}"
+                    ));
+                }
+            }
+        }
+        Ok(if paused || grant.kept.pause_all {
+            Some("PAUSE BOTS")
+        } else if !limits.open_at(now) {
+            Some("outside the hours of its bot")
+        } else if self.bot_account_refusal(&grant, &w.coin, now).is_some() {
+            Some("its bot may open nothing now")
+        } else if self.bot_market_refusal(&grant, &w.coin, false).is_some() {
+            Some("its bot may open nothing on this market now")
+        } else {
+            None
+        })
     }
 
     /// What the engine says it filled: a fill the desk has not heard of yet is in it.

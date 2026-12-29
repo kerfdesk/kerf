@@ -37,6 +37,7 @@
 //! No latency, no own market impact, no hidden liquidity: paper results illustrate the mechanics,
 //! they are not a performance forecast.
 
+use crate::noted::{Changed, NotedList};
 use hl_core::book::L2Book;
 use hl_core::funding::FundingPayment;
 use hl_core::px::{from_f64, to_f64};
@@ -200,8 +201,8 @@ pub struct PaperExchange {
     margin_canceled: Vec<MarginCanceled>,
     next_oid: u64,
     next_tid: u64,
-    orders: BTreeMap<u64, PaperOrder>,
-    triggers: BTreeMap<u64, PaperTrigger>,
+    orders: NotedList<PaperOrder>,
+    triggers: NotedList<PaperTrigger>,
     /// the triggers that become a limit order when they fire (`isMarket: false`), by cloid
     limit_triggers: std::collections::HashSet<Cloid>,
     positions: HashMap<String, PaperPosition>,
@@ -410,6 +411,22 @@ impl PaperExchange {
         self.triggers.values()
     }
 
+    pub fn order(&self, oid: u64) -> Option<&PaperOrder> {
+        self.orders.get(&oid)
+    }
+
+    pub fn trigger(&self, oid: u64) -> Option<&PaperTrigger> {
+        self.triggers.get(&oid)
+    }
+
+    /// The orders and triggers that came or went since this was last asked.
+    pub(crate) fn changed(&self) -> Changed<u64> {
+        let (mut orders, triggers) = (self.orders.changed(), self.triggers.changed());
+        orders.whole |= triggers.whole;
+        orders.keys.extend(triggers.keys);
+        orders
+    }
+
     pub fn positions(&self) -> &HashMap<String, PaperPosition> {
         &self.positions
     }
@@ -609,10 +626,14 @@ impl PaperExchange {
                 reduce_only,
                 ..
             } => (coin, *is_buy, *sz, *reduce_only),
-            // the replacement reduces when the order it replaces does
-            ExecCmd::Modify { oid, sz, .. } => {
+            ExecCmd::Modify {
+                oid,
+                sz,
+                reduce_only,
+                ..
+            } => {
                 let existing = self.orders.get(oid)?;
-                (&existing.coin, existing.is_buy, *sz, existing.reduce_only)
+                (&existing.coin, existing.is_buy, *sz, *reduce_only)
             }
             _ => return None,
         };
@@ -988,7 +1009,7 @@ impl PaperExchange {
                     return (refusal, Vec::new());
                 }
                 let mut sz = *sz;
-                if existing.reduce_only {
+                if *reduce_only {
                     let room = self.reduce_room(&existing.coin, existing.is_buy);
                     if room.is_zero() {
                         return (
@@ -1049,6 +1070,7 @@ impl PaperExchange {
                         sz,
                         orig_sz: sz,
                         cloid: *cloid,
+                        reduce_only: *reduce_only,
                         placed_ms: now_ms,
                         queue_ahead: book.size_at(existing.is_buy, *px),
                         fills_on_cross: true,

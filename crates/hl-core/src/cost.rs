@@ -70,9 +70,10 @@ pub fn fee_at_rate(px: Decimal, sz: Decimal, rate: Decimal) -> Decimal {
 }
 
 /// A rate worked out in floating point (`0.00045 * 0.1 * 2.0`) as the exact decimal it stands
-/// for: twelve decimals keep every rate of the schedule and drop the binary noise.
+/// for: twelve decimals keep every rate of the schedule and drop the binary noise. No rate takes
+/// more than the whole trade.
 pub fn rate_decimal(rate: f64) -> Decimal {
-    Decimal::from_f64_retain(rate)
+    Decimal::from_f64_retain(rate.clamp(-1.0, 1.0))
         .unwrap_or_default()
         .round_dp(12)
 }

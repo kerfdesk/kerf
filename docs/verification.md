@@ -57,6 +57,18 @@ the desk at about $12 an order under their tokens' limits: 71 orders (two of the
 orders at the stop), 11 fills, and the account was left flat. Orders that pay KERF
 nothing went out with its code at a fee of 0, and the exchange refused none of them.
 
+v1.3.1, its release candidate, was verified with real orders on mainnet on 2026-12-29, on a small account at
+$11 to $12 an order. A post-only limit order rested and was canceled. A market entry got its exchange
+stop, one for the whole size, and Close took the position and the stop off. CANCEL ALL took off the orders that
+open and left the position's stop. FLATTEN ALL was pressed with two open positions, a stop and a resting order:
+3 seconds later the exchange and the desk both showed nothing, and 15 seconds later still nothing. A bot asked its
+gateway for funding and candles of a range that ends before it starts, which closed v1.3.0, got empty lists, then
+placed and canceled an order, entered, set its stop, closed, and was held after CANCEL ALL. 63 checks passed and none
+failed; there were 11 fills, each in the journal with the same price, size and fee, the cost was about $0.06, and the account was left
+flat. The release differs from that build only in its texts. The same steps, an upgrade from v1.3.0 with its settings
+and 16 bots for four minutes had passed in PAPER on the live market before. The other fixes of v1.3.1 (copying, copy groups, scripts,
+ladders, Smart Maker, what happens after a lost connection) were not run with real orders: tests against the simulated exchange hold them.
+
 Not verified with real orders, because a small account with one agent key, and a calm market, do
 not reach it: the VIP fee tiers and referral waiver (from $25M of 14-day volume), whether
 `scheduleCancel` spares resting trigger orders (offered from $1M of volume; take it that it does

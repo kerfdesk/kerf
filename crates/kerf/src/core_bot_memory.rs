@@ -287,6 +287,11 @@ impl Core {
         if let Some((bot, _)) = self.bots.cloids.get(cloid) {
             return Some(*bot);
         }
+        Self::bot_in_cloid(cloid)
+    }
+
+    /// The bot an order of a bot names in its cloid; the desk may have forgotten the order.
+    pub(super) fn bot_in_cloid(cloid: &Cloid) -> Option<u32> {
         match parse_cloid(cloid) {
             Some((0, bots_desk::BOT_LEG, seq)) => Some((seq >> 48) as u32),
             _ => None,
@@ -490,7 +495,7 @@ impl Core {
             let signed = row.signed();
             if self.bots.memory.note_fill(row) {
                 found += 1;
-                *self.bots.net.entry((bot, fill.coin.clone())).or_default() += signed;
+                self.bot_net_change(bot, &fill.coin, signed);
             }
         }
         // an order of the file that rests no more has ended
@@ -501,7 +506,7 @@ impl Core {
             .orders
             .iter()
             .filter(|(cloid, order)| {
-                order.t + OVERLAP_MS < past.asked_ms
+                order.t.saturating_add(OVERLAP_MS) < past.asked_ms
                     && !resting.contains(cloid)
                     && past.dexs.contains(hip3::split_coin(&order.coin).0)
             })
@@ -515,7 +520,9 @@ impl Core {
             let mine = order.cloid.and_then(|c| self.bot_owner(&c)).is_some();
             if mine && !self.closed_since(order.oid, past.asked_ms) {
                 rest += 1;
-                self.live_orders.entry(order.oid).or_insert(order);
+                if !self.live_orders.contains_key(&order.oid) {
+                    self.live_orders.insert(order.oid, order);
+                }
             }
         }
         self.bots.recall.past = fills;
@@ -754,7 +761,9 @@ impl Core {
             let mine = order.cloid.and_then(|c| self.bot_owner(&c)) == Some(bot);
             if inside && mine && !self.closed_since(order.oid, read.asked_ms) {
                 left |= !(keep_closing && order.reduce_only);
-                self.live_orders.entry(order.oid).or_insert(order);
+                if !self.live_orders.contains_key(&order.oid) {
+                    self.live_orders.insert(order.oid, order);
+                }
             }
         }
         // a market of the bot the exchange names no position on is flat
@@ -829,6 +838,24 @@ impl Core {
         cloid.and_then(|c| self.bot_owner(&c)) == Some(bot)
     }
 
+    /// How much of an order of the bot filled, by every fill the desk knows: an order fills in parts, and one part was
+    /// told as the whole of it.
+    pub(super) fn bot_filled_whole(&self, bot: u32, oid: u64) -> f64 {
+        let own = |c: Option<Cloid>| c.and_then(|c| self.bot_owner(&c)) == Some(bot);
+        let heard: HashMap<u64, f64> = self
+            .fill_journal
+            .iter()
+            .filter(|f| f.oid == oid && own(f.hl.cloid))
+            .map(|f| (f.tid, f.sz))
+            .collect();
+        let past = self.bots.recall.past.iter();
+        let earlier: f64 = past
+            .filter(|f| f.oid == oid && !heard.contains_key(&f.tid) && self.bot_past_is(bot, f))
+            .map(|f| to_f64(f.sz))
+            .sum();
+        heard.values().sum::<f64>() + earlier
+    }
+
     /// `orderStatus` of an order that filled before this start.
     pub(super) fn bot_past_status(&self, bot: u32, wanted: Option<&Value>) -> Option<Value> {
         let cloid = wanted.and_then(Value::as_str).and_then(Cloid::from_hex);
@@ -844,7 +871,8 @@ impl Core {
         })?;
         let sent = found.cloid.as_deref().and_then(Cloid::from_hex);
         let order = json!({ "coin": found.coin, "side": found.side, "limitPx": px::wire(found.px), "sz": "0.0",
-            "oid": found.oid, "timestamp": found.time, "origSz": px::wire(found.sz) });
+            "oid": found.oid, "timestamp": found.time, "origSz": bots_desk::num(self.bot_filled_whole(bot, found.oid)),
+            "cloid": self.bot_cloid_shown(sent) });
         Some(
             json!({ "status": "order", "order": { "order": self.bot_order_whole(order, sent, "filled"),
             "status": "filled", "statusTimestamp": found.time } }),

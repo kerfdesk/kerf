@@ -247,17 +247,19 @@ pub(super) async fn read_onboarding(
         Ok(_) => Some(AccountRole::Master),
         Err(_) => None,
     };
-    // A sub-account has no key of its own: its master approves the agent and the fee.
+    // A sub-account has no key of its own: its master approves the agent and the fee. An account whose role
+    // was not read may be one: what is not found under its own address is then not known, not refused.
     let owner = match role {
         Some(AccountRole::SubAccount { master }) => master,
         _ => user,
     };
-    let agent_approved = agent_role.and_then(|read| read.ok()).map(|value| {
+    let agent_approved = agent_role.and_then(|read| read.ok()).and_then(|value| {
         let master = value["data"]["user"]
             .as_str()
             .unwrap_or_default()
             .to_ascii_lowercase();
-        value["role"] == "agent" && master == owner.to_hex()
+        let anothers = value["role"] == "agent" && master != owner.to_hex();
+        (role.is_some() || !anothers).then(|| value["role"] == "agent" && !anothers)
     });
     let fee = match (builder, fee) {
         (Some(builder), _) if owner != user => Some(read(fee_request(owner, builder)).await),
@@ -267,7 +269,8 @@ pub(super) async fn read_onboarding(
         agent_approved,
         approved_tenths: fee
             .and_then(|read| read.ok())
-            .and_then(|value| value.as_u64()),
+            .and_then(|value| value.as_u64())
+            .filter(|tenths| role.is_some() || *tenths > 0),
         role,
         mode: mode.ok().map(|value| AccountMode::from_wire(&value)),
     }
@@ -944,6 +947,34 @@ mod tests {
             took < deadline * 5 / 2,
             "the four reads ran one after the other: {took:?}"
         );
+    }
+
+    /// Whose sub-account it is did not come in time. The agent is approved by the master: nobody knows
+    /// yet that it is the master's, and "not approved" (LIVE closed) must not be made of it. Nor is the
+    /// fee of the account itself its master's.
+    #[tokio::test]
+    async fn a_role_that_was_not_read_does_not_make_the_agent_unapproved() {
+        let client = silent_exchange(&[
+            (
+                "userRole\",\"user\":\"0x00000000000000000000000000000000000000b2",
+                "{\"role\":\"agent\",\"data\":{\"user\":\"0x00000000000000000000000000000000000000d4\"}}",
+            ),
+            ("maxBuilderFee", "0"),
+            ("userAbstraction", "\"unifiedAccount\""),
+        ]);
+        let of = |address: &str| Address::from_hex(address).unwrap();
+        let read = read_onboarding(
+            &client,
+            of(WALLET),
+            Some(of("0x00000000000000000000000000000000000000b2")),
+            Some(of("0x00000000000000000000000000000000000000c3")),
+            Duration::from_secs(1),
+            Asks::Person,
+        )
+        .await;
+        assert_eq!(read.role, None);
+        assert_eq!(read.agent_approved, None);
+        assert_eq!(read.approved_tenths, None);
     }
 
     #[tokio::test]

@@ -18,6 +18,8 @@
 //! `tick_at(px, 3)` is the perp grid; a spot market passes `Grid::spot(sz_decimals)`.
 
 use rust_decimal::prelude::*;
+use serde::de::Error as _;
+use serde::{Deserialize, Deserializer};
 
 pub const MAX_SIG_FIGS: i32 = 5;
 pub const MAX_DECIMALS_PERP: u32 = 6;
@@ -160,10 +162,47 @@ pub fn wire(value: Decimal) -> String {
     value.to_string()
 }
 
-/// Not a number, infinity and a value beyond the decimal range all read as ZERO here, so a zero
+/// The largest price or size there is. `Decimal` panics when a product or a sum leaves its range
+/// (about 7.9e28), and a panic ends the program: a number from outside stops here, so that a price
+/// times a size, and a sum of a few hundred of them, always fits.
+pub const LARGEST: Decimal = Decimal::from_parts(1_316_134_912, 2_328, 0, false, 0);
+
+/// Whether a number from outside can be a price, a size or a sum of money, of either sign.
+pub fn possible(value: Decimal) -> bool {
+    value.abs() <= LARGEST
+}
+
+/// Reads a field that is a price or a size; one that is neither ([`possible`]) is an error.
+pub fn bounded<'de, D: Deserializer<'de>>(from: D) -> Result<Decimal, D::Error> {
+    let value = <Decimal as Deserialize>::deserialize(from)?;
+    if possible(value) {
+        Ok(value)
+    } else {
+        Err(D::Error::custom("a number beyond any price or size"))
+    }
+}
+
+/// [`bounded`] for a field that may be missing.
+pub fn bounded_opt<'de, D: Deserializer<'de>>(from: D) -> Result<Option<Decimal>, D::Error> {
+    match Option::<Decimal>::deserialize(from)? {
+        Some(value) if !possible(value) => {
+            Err(D::Error::custom("a number beyond any price or size"))
+        }
+        value => Ok(value),
+    }
+}
+
+/// For a field told beside the others: an impossible number is a missing one, the rest is read.
+pub fn possible_opt<'de, D: Deserializer<'de>>(from: D) -> Result<Option<Decimal>, D::Error> {
+    Ok(Option::<Decimal>::deserialize(from)?.filter(|value| possible(*value)))
+}
+
+/// Not a number, infinity and a value beyond [`LARGEST`] all read as ZERO here, so a zero
 /// is how a missing or broken price reaches an order.
 pub fn from_f64(value: f64) -> Decimal {
-    Decimal::from_f64(value).unwrap_or(Decimal::ZERO)
+    Decimal::from_f64(value)
+        .filter(|value| possible(*value))
+        .unwrap_or(Decimal::ZERO)
 }
 
 /// Whether a number can be an order's price or size: above zero. The one definition the desk's
@@ -677,11 +716,8 @@ mod tests {
             ("7.065", from_f64(7.065), "7.065"),
             ("a long float", from_f64(123_456.789), "123456.789"),
             ("one million", from_f64(1.0e6), "1000000"),
-            (
-                "1e21, a float that prints with an exponent",
-                from_f64(1.0e21),
-                "1000000000000000000000",
-            ),
+            ("the largest there is", from_f64(1.0e13), "10000000000000"),
+            ("beyond the largest reads as zero", from_f64(1.0e21), "0"),
             ("not a number reads as zero", from_f64(f64::NAN), "0"),
             ("infinity reads as zero", from_f64(f64::INFINITY), "0"),
             (

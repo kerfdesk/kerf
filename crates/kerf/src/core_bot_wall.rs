@@ -119,30 +119,9 @@ impl Core {
         crate::worth::order_usd(size, Some(self.bot_mark(coin)), order)
     }
 
-    /// Brings the ledger of working orders up to what the exchange shows.
-    pub(super) fn bot_wall_look(&mut self, now: u64) {
-        let resting = self.orders_view();
-        let mut seen = HashSet::new();
-        for o in &resting {
-            let Some((cloid, bot)) = o.cloid.and_then(|c| Some((c, self.bot_owner(&c)?))) else {
-                continue;
-            };
-            seen.insert(cloid);
-            // an order of an intent: the whole of the intent is in the ledger already
-            if !o.reduce_only && !self.bots.works.holds(&cloid) {
-                let left: Decimal = o.sz.parse().unwrap_or_default();
-                let filled = (o.orig_sz.parse().unwrap_or(left) - left).max(Decimal::ZERO);
-                self.bots
-                    .wall
-                    .adopt(cloid, bot, &o.coin, o.is_buy, left, filled);
-            }
-        }
-        self.bots.wall.look(&seen, now);
-    }
-
     /// The most the bot's positions may come to on all its markets but one, USD; the market whose price nobody knows when
     /// there is one.
-    fn bot_others_usd(&self, bot: u32, but: &str) -> Result<f64, String> {
+    pub(super) fn bot_others_usd(&self, bot: u32, but: &str) -> Result<f64, String> {
         let mut coins: HashSet<&str> = self.bots.wall.coins(bot);
         coins.extend(
             self.bots
@@ -307,7 +286,18 @@ impl Core {
                 reached(book, wanted.is_buy, wanted.sz, wanted.px, rests)
             }),
         };
-        let v = self.bot_v(grant.id, wanted.coin);
+        // A position on the other side gives an order room to turn it round, but not the part that is being closed at
+        // this moment: `[close 5, buy 10]` in one batch was counted as 5 and left 10.
+        let mut v = self.bot_v(grant.id, wanted.coin);
+        if !v.is_zero() && v.is_sign_negative() == wanted.is_buy {
+            let left = if self.bot_closing(grant.id, &[wanted.coin.to_string()]) {
+                Decimal::ZERO
+            } else {
+                let leaving = self.bots.wall.leaving(grant.id, wanted.coin, wanted.is_buy);
+                (v.abs() - leaving).max(Decimal::ZERO)
+            };
+            v = if wanted.is_buy { -left } else { left };
+        }
         self.bots
             .wall
             .check(&grant.limits, &ask, v, others, now)
@@ -413,7 +403,11 @@ impl Core {
             .costs
             .coin_of(cloid)
             .and_then(|coin| self.books.get(&coin).and_then(|b| b.mid()));
-        self.bots.costs.ended(cloid, alo_refused, mid);
+        // an order that ended this long ago is forgotten: whose it was stays in its cloid (`bot_owner`)
+        if let Some(old) = self.bots.costs.ended(cloid, alo_refused, mid) {
+            self.bots.cloids.remove(&old);
+            self.bots.decided.remove(&old);
+        }
     }
 
     /// Orders that were let through and then not sent after all: the numbers after `before`.
@@ -479,15 +473,15 @@ impl Core {
 
     /// Is anything there that would be taken off?
     fn bot_has_left(&self, bot: u32, leave: Leave) -> bool {
-        let orders = self.bot_exit_orders(bot, &[]);
+        let orders = || self.bot_exit_orders(bot, &[]);
         // a work between two quotes, or held by PAUSE BOTS, has no order on the book and brings one back
         match leave {
             Leave::Stay => false,
             Leave::Cancel => {
-                orders.iter().any(|o| !o.reduce_only) || self.bot_works_open(bot, &[], true)
+                orders().iter().any(|o| !o.reduce_only) || self.bot_works_open(bot, &[], true)
             }
             Leave::Close => {
-                !orders.is_empty()
+                !orders().is_empty()
                     || self.bot_works_open(bot, &[], false)
                     || !self.bot_exit_open(bot, &[], None).is_empty()
             }
@@ -513,6 +507,24 @@ impl Core {
         grants
     }
 
+    /// The first of [`Self::bot_watched`] that `which` takes: for a question that comes with every order, which a list of
+    /// a hundred tokens copied each time made a slow one.
+    pub(super) fn bot_watched_find<T>(
+        &self,
+        which: impl Fn(&BotGrant) -> bool,
+        read: impl Fn(&BotGrant) -> T,
+    ) -> Option<T> {
+        let mode = self.bot_world();
+        let roster = self.bots.watch.roster.lock().ok();
+        let all = roster.as_deref().map_or(&[][..], |all| all);
+        let listed = all.iter().filter(|g| g.mode == mode);
+        let guests = self.bots.watch.guests.values().filter(|g| g.mode == mode);
+        // (a bot of the list and of the guests is the list's)
+        let guests = guests.filter(|g| !all.iter().any(|of| of.mode == mode && of.id == g.id));
+        let found = listed.chain(guests).filter(|g| which(g));
+        found.min_by_key(|g| g.id).map(read)
+    }
+
     /// A request came with these rights. A sandbox keeps them as what it knows of the bot; a desk has its list.
     pub(super) fn bot_guest_seen(&mut self, grant: &BotGrant) {
         if !self.bots.watch.sandbox || self.bots.gone.contains(&grant.id) {
@@ -523,6 +535,20 @@ impl Core {
         if known.is_none_or(|known| known.world_epoch <= grant.world_epoch) {
             self.bots.watch.guests.insert(grant.id, grant.clone());
         }
+    }
+
+    /// Whether a person removed this bot. A desk knows it by its list of tokens, a sandbox by the desk's word
+    /// (`kerfRemoved`); a request the door let in before that may be read after it.
+    pub(super) fn bot_removed(&self, bot: u32) -> bool {
+        let roster = self.bots.watch.roster.lock();
+        self.bots.gone.contains(&bot)
+            || roster.is_ok_and(|all| !all.is_empty() && !all.iter().any(|g| g.id == bot))
+    }
+
+    /// The rights of a request as they are now: what a person changed while it was on its way, or waited for a book
+    /// or a leverage, holds for it too. A bot the desk does not know is taken at its request's word.
+    pub(super) fn bot_grant_now(&self, asked: BotGrant) -> BotGrant {
+        self.bot_grant_here(asked.id).unwrap_or(asked)
     }
 
     /// Once a second: the bots that went silent and the ones whose hours ended.

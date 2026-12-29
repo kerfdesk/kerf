@@ -446,9 +446,13 @@ fn a_sweep_that_cannot_read_the_exchange_says_so() {
     pump(&mut core, &mut rx);
     for _ in 0..6 {
         core.on_panic_sweep(PanicSnapshot {
+            epoch: core.panic.epoch.load(AtomicOrdering::SeqCst),
             whole: true,
             requested_ms: now_ms(),
             orders: None,
+            unread: vec![String::new()],
+            unanswered: Vec::new(),
+            last: true,
         });
     }
     let view = core.panic.view();

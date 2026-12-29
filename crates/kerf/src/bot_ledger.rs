@@ -36,6 +36,34 @@ struct Entry {
     funding: f64,
 }
 
+/// What happened since the day of a row began, with its sums: they are asked for before every order that opens, and a
+/// bot may have made a hundred thousand fills today.
+#[derive(Debug, Clone, Default)]
+struct Today {
+    all: Vec<Entry>,
+    sz: Decimal,
+    /// the money of the fills, less their fees, with the funding
+    cash: f64,
+    fee: f64,
+    funding: f64,
+}
+
+impl Today {
+    fn of(all: Vec<Entry>) -> Today {
+        let mut today = Today::default();
+        all.into_iter().for_each(|e| today.push(e));
+        today
+    }
+
+    fn push(&mut self, e: Entry) {
+        self.sz += e.sz;
+        self.cash += e.cash - e.fee + e.funding;
+        self.fee += e.fee;
+        self.funding += e.funding;
+        self.all.push(e);
+    }
+}
+
 #[derive(Debug, Clone, Default)]
 pub struct Row {
     /// what the bot holds
@@ -52,13 +80,13 @@ pub struct Row {
     pub mark0: Option<f64>,
     /// made before this day
     pub earned: f64,
-    today: Vec<Entry>,
+    today: Today,
     log: VecDeque<(u64, Decimal)>,
 }
 
 impl Row {
     fn v0(&self) -> Decimal {
-        self.v - self.today.iter().map(|e| e.sz).sum::<Decimal>()
+        self.v - self.today.sz
     }
 
     /// When the position the bot holds was opened (it last stood flat, or changed sides); 0: before what the row remembers.
@@ -91,13 +119,6 @@ impl Row {
         self.v - after
     }
 
-    fn cash(&self) -> f64 {
-        self.today
-            .iter()
-            .map(|e| e.cash - e.fee + e.funding)
-            .sum::<f64>()
-    }
-
     /// The result of the day at this mark; none: a price it needs is missing.
     pub fn day_pnl(&self, mark: f64) -> Option<f64> {
         let worth = |size: Decimal, px: Option<f64>| {
@@ -107,15 +128,15 @@ impl Row {
                 px.filter(|p| *p > 0.0).map(|p| float(size) * p)
             }
         };
-        Some(self.cash() + worth(self.v, Some(mark))? - worth(self.v0(), self.mark0)?)
+        Some(self.today.cash + worth(self.v, Some(mark))? - worth(self.v0(), self.mark0)?)
     }
 
     pub fn fees(&self) -> f64 {
-        self.today.iter().map(|e| e.fee).sum()
+        self.today.fee
     }
 
     pub fn funding(&self) -> f64 {
-        self.today.iter().map(|e| e.funding).sum()
+        self.today.funding
     }
 
     /// Does the row need the price of that midnight to begin the day?
@@ -128,6 +149,7 @@ impl Row {
         self.v
             - self
                 .today
+                .all
                 .iter()
                 .filter(|e| e.t >= start)
                 .map(|e| e.sz)
@@ -140,17 +162,18 @@ impl Row {
             return false;
         }
         let start = day * DAY_MS;
-        let (old, new): (Vec<Entry>, Vec<Entry>) = self.today.drain(..).partition(|e| e.t < start);
+        let all = std::mem::take(&mut self.today).all;
+        let (old, new): (Vec<Entry>, Vec<Entry>) = all.into_iter().partition(|e| e.t < start);
         let later: Decimal = new.iter().map(|e| e.sz).sum();
         let v = self.v;
-        (self.today, self.v) = (old, v - later);
+        (self.today, self.v) = (Today::of(old), v - later);
         let Some(made) = self.day_pnl(mark.unwrap_or(0.0)) else {
             self.v = v;
-            self.today.extend(new);
+            new.into_iter().for_each(|e| self.today.push(e));
             return false;
         };
         self.earned += made;
-        (self.v, self.today, self.day) = (v, new, day);
+        (self.v, self.today, self.day) = (v, Today::of(new), day);
         self.mark0 = mark;
         true
     }

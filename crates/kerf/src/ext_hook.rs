@@ -106,6 +106,13 @@ impl HookRuntime {
         }
     }
 
+    /// Whether this is the secret in force.
+    pub(super) fn is_secret(&self, secret: &str) -> bool {
+        self.secret
+            .read()
+            .is_ok_and(|s| s.as_deref() == Some(secret))
+    }
+
     /// Tests: a full bucket again.
     #[cfg(test)]
     pub(crate) fn refill(&self) {
@@ -274,12 +281,7 @@ async fn admit_and_run(state: &Shared, request: Request, news: bool) -> Response
     let secret = state.ext.hook.secret.read().ok().and_then(|s| s.clone());
     let Some(secret) = secret.filter(|_| on) else {
         drop(drain_small_body(request).await);
-        return error(
-            StatusCode::NOT_FOUND,
-            "disabled",
-            "the webhook is off",
-            "switch it on in Setup -> Extensions & API (the automation API must be on too)",
-        );
+        return off();
     };
     let taken = state
         .ext
@@ -301,6 +303,7 @@ async fn admit_and_run(state: &Shared, request: Request, news: bool) -> Response
         }
         return response;
     }
+    let admitted = admit(state, Key::Webhook(secret.clone())).await;
     if content_length(&request).is_some_and(|length| length > HOOK_BODY_LIMIT as u64) {
         discard_oversized(request).await;
         return hook_too_large();
@@ -344,7 +347,26 @@ async fn admit_and_run(state: &Shared, request: Request, news: bool) -> Response
             },
         }
     }
-    run_signal(state, raw).await
+    ADMITTED.scope(admitted, run_signal(state, raw)).await
+}
+
+pub(super) fn off() -> Response {
+    error(
+        StatusCode::NOT_FOUND,
+        "disabled",
+        "the webhook is off",
+        "switch it on in Setup -> Extensions & API (the automation API must be on too)",
+    )
+}
+
+/// The secret was changed between the signature's check and the send.
+pub(super) fn secret_changed() -> Response {
+    error(
+        StatusCode::UNAUTHORIZED,
+        "bad_signature",
+        "the webhook secret was changed while this request was on its way: nothing was sent",
+        HOOK_HINT,
+    )
 }
 
 const NEWS_HINT: &str = "e.g. {\"headline\": \"ETF inflows hit a record\", \"source\": \"my-feed\", \"coins\": [\"BTC\"], \"id\": \"feed-1042\"}";

@@ -4,6 +4,7 @@
 //! REST client for the `/info` (public, unsigned) and `/exchange` (signed) endpoints.
 
 use crate::actions::Action;
+use crate::px;
 use crate::signing::{sign_l1_action, Address, Signature, Wallet};
 use crate::{now_ms, Error, Network, Result};
 use rust_decimal::Decimal;
@@ -1217,6 +1218,13 @@ impl HlClient {
         let answer: Value = serde_json::from_str(&text)
             .map_err(|e| Error::Decode(format!("{e}: {}", truncate(&text, 300))))?;
         if path == "/info" {
+            // (left out or read as zero, a position nobody can have would be a flat account)
+            if let Some(number) = impossible(&answer) {
+                let number = truncate(number, 40);
+                return Err(Error::Decode(format!(
+                    "{kind}: {number} is no price and no size"
+                )));
+            }
             kept::note(&host, body, &text, now_ms());
         }
         // a long answer (fills, candles, funding rows) costs more than the request did; a short
@@ -1447,7 +1455,25 @@ fn dec(value: &Value) -> Decimal {
     value
         .as_str()
         .and_then(|s| Decimal::from_str(s).ok())
+        .filter(|value| px::possible(*value))
         .unwrap_or(Decimal::ZERO)
+}
+
+/// The fields that are read out of an answer as a price or a size, wherever they stand in it.
+const SIZES: [&str; 6] = ["szi", "sz", "origSz", "limitPx", "triggerPx", "px"];
+
+/// The first price or size of `answer` that cannot be one ([`px::possible`]).
+fn impossible(answer: &Value) -> Option<&str> {
+    match answer {
+        Value::Array(items) => items.iter().find_map(impossible),
+        Value::Object(map) => map.iter().find_map(|(key, value)| match value {
+            Value::String(text) if SIZES.contains(&key.as_str()) => Decimal::from_str(text)
+                .is_ok_and(|value| !px::possible(value))
+                .then_some(text.as_str()),
+            value => impossible(value),
+        }),
+        _ => None,
+    }
 }
 
 /// Parses an `/exchange` response into per-element statuses. A top-level `{"status": "err"}`
@@ -2127,8 +2153,9 @@ mod tests {
             let (base, served) = clock_server(delays);
             let client = HlClient::with_test_endpoint(Network::Testnet, &base).unwrap();
             let (skew_ms, rtt_ms) = client.clock_skew().await.unwrap();
-            served.join().unwrap();
+            // (before the server is waited for: it would wait for ever for a question that is not asked again)
             assert!(skew_ms.abs() < most, "{skew_ms}, {rtt_ms}");
+            served.join().unwrap();
         }
     }
 }

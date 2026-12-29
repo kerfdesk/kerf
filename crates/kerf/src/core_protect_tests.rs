@@ -1370,3 +1370,6 @@ fn a_request_without_a_stop_never_takes_the_standing_one_off() {
     settle(&mut core, &mut rx);
     assert_eq!(triggers(&core, &coin, Tpsl::Tp), [(d("11"), d("5"))]);
 }
+
+#[path = "core_protect_review_tests.rs"]
+mod review;

@@ -181,7 +181,7 @@ async fn keep_days(state: &Shared, sandboxes: bool) {
             continue;
         };
         let today = hl_core::now_ms() / 86_400_000;
-        if let Err(e) = state.bots.keep_day(grant.id, today, day.0, day.1) {
+        if let Err(e) = state.bots.keep_day(&grant, today, day.0, day.1) {
             tracing::warn!("what {} lost today could not be written: {e}", grant.name);
         }
     }
@@ -920,7 +920,8 @@ async fn exchange(
     body: Bytes,
 ) -> Response {
     let delay = paper_delay(&state, &token, &headers).await;
-    let bot = admit(&state, &token, &headers).ok().map(|g| g.id);
+    let asked = admit(&state, &token, &headers).ok();
+    let bot = asked.as_ref().map(|g| g.id);
     let (weight, orders) = weight_and_orders("exchange", &body);
     let client = client_of(&headers);
     let routine = routine_action(&body);
@@ -934,8 +935,8 @@ async fn exchange(
         tokio::time::sleep(delay).await;
         crate::gate_meter::upstream(delay);
         let answer = exchange_now(State(state), Path(token), headers, body).await;
-        let answer = match bot {
-            Some(bot) => journal_answer(&desk, bot, routine, answer, passed_on).await,
+        let answer = match &asked {
+            Some(asked) => journal_answer(&desk, asked, routine, answer, passed_on).await,
             None => answer,
         };
         // the desk that passed the request on says it to the bot
@@ -952,7 +953,8 @@ async fn exchange(
 
 /// `modify` or `batchModify`, when the request is one.
 fn moves_of(body: &[u8]) -> Option<&'static str> {
-    let kind = serde_json::from_slice::<Value>(body).ok()?["action"]["type"].take();
+    let body = serde_json::from_slice::<Value>(body).ok()?;
+    let kind = &body["action"]["type"];
     ["modify", "batchModify"].into_iter().find(|k| kind == *k)
 }
 
@@ -1150,26 +1152,21 @@ pub(crate) fn refusals_in(status: StatusCode, answer: &Value) -> Vec<(String, St
 }
 
 /// The stop of a bot's daily loss, written into the bots' file (what was lost comes with the next look).
-fn day_stop_kept(state: &Shared, bot: u32) {
-    let known = state
-        .bots
-        .list()
-        .iter()
-        .any(|g| g.id == bot && g.kept.day_loss);
-    if known || state.sandbox_secret.is_some() {
+/// `asked`: the bot as it was when its request came in.
+fn day_stop_kept(state: &Shared, asked: &BotGrant) {
+    let now = state.bots.list().into_iter().find(|g| g.id == asked.id);
+    let Some(kept) = now.map(|g| g.kept).filter(|kept| !kept.day_loss) else {
+        return;
+    };
+    if state.sandbox_secret.is_some() {
         return;
     }
-    let lost = state
-        .bots
-        .list()
-        .iter()
-        .find(|g| g.id == bot)
-        .map_or(0.0, |g| g.kept.lost_usd);
-    if let Err(e) = state
-        .bots
-        .keep_day(bot, hl_core::now_ms() / 86_400_000, lost, true)
-    {
-        tracing::warn!("the stop of bot {bot} by its daily loss could not be written: {e}");
+    let today = hl_core::now_ms() / 86_400_000;
+    if let Err(e) = state.bots.keep_day(asked, today, kept.lost_usd, true) {
+        tracing::warn!(
+            "the stop of bot {} by its daily loss could not be written: {e}",
+            asked.id
+        );
     }
 }
 
@@ -1218,11 +1215,12 @@ fn take_not_sent(answer: &mut Value) -> Vec<String> {
 /// the marks; the bot never sees them.
 async fn journal_answer(
     state: &Shared,
-    bot: u32,
+    asked: &BotGrant,
     routine: Option<&'static str>,
     answer: Response,
     keep_marks: bool,
 ) -> Response {
+    let bot = asked.id;
     let (mut parts, body) = answer.into_parts();
     let Ok(mut bytes) = axum::body::to_bytes(body, 1 << 22).await else {
         return Response::from_parts(parts, axum::body::Body::empty());
@@ -1239,7 +1237,7 @@ async fn journal_answer(
         // the bot is told its daily loss stopped it: that is in the file before it is said (the look once a second
         // would write it a moment later)
         if found.iter().any(|(rule, _)| rule == "day_loss") {
-            day_stop_kept(state, bot);
+            day_stop_kept(state, asked);
         }
         if let (Some(action), false) = (routine, found.is_empty()) {
             journal(
@@ -1424,7 +1422,7 @@ async fn exchange_now(
     }
     // the same signed request again (the client lost the answer): the first one's answer
     let (tell, mut told) = match &request {
-        Some(key) => match repeats(&grant.token_sha256, key) {
+        Some(key) => match repeats(&state, &grant, key) {
             Ok(first) => first,
             Err(told) => (None, told),
         },
@@ -1478,23 +1476,48 @@ type Tell = tokio::sync::watch::Sender<Answer>;
 /// highest nonces of a signer).
 const REPEATS: usize = 100;
 
+/// The requests of one token, with their answers, and the desk (its folder) the token is of.
+struct Asked {
+    desk: std::path::PathBuf,
+    last: VecDeque<(String, Told)>,
+}
+
+/// By the token's hash: a bot's number is given again after a restart of the desk, and several desks live in one
+/// process only in tests.
+fn asked_before() -> &'static Mutex<HashMap<String, Asked>> {
+    static SEEN: OnceLock<Mutex<HashMap<String, Asked>>> = OnceLock::new();
+    SEEN.get_or_init(Default::default)
+}
+
 /// The first time a signed request comes: where its answer goes and where it is read. Again: where the
 /// first one's answer is read.
-fn repeats(bot: &str, key: &str) -> Result<(Option<Tell>, Told), Told> {
-    type Seen = HashMap<String, VecDeque<(String, Told)>>;
-    static SEEN: OnceLock<Mutex<Seen>> = OnceLock::new();
+fn repeats(state: &Shared, grant: &BotGrant, key: &str) -> Result<(Option<Tell>, Told), Told> {
     let (tell, told) = tokio::sync::watch::channel(None);
-    let Ok(mut seen) = SEEN.get_or_init(|| Mutex::new(HashMap::new())).lock() else {
+    let bot = &grant.token_sha256;
+    let desk = state.cfg.read().map(|c| c.dir()).unwrap_or_default();
+    let Ok(mut seen) = asked_before().lock() else {
         return Ok((Some(tell), told));
     };
-    let mine = seen.entry(bot.to_string()).or_default();
-    if let Some((_, first)) = mine.iter().find(|(k, _)| k == key) {
+    // A token that is new here: those this desk has no more go. They open nothing, so nobody asks with them again;
+    // kept, each start of the sample bot (a new token every time) left its hundred answers behind for good.
+    // The bots are listed under this lock: a token given after the list was read, and asked with before it was used,
+    // would lose its answer, and its repeat would trade a second time.
+    if !seen.contains_key(bot) {
+        let bots = state.bots.list().into_iter();
+        let live: Vec<String> = bots.map(|g| g.token_sha256).collect();
+        seen.retain(|token, of| of.desk != desk || live.contains(token));
+    }
+    let mine = seen.entry(bot.clone()).or_insert_with(|| Asked {
+        desk,
+        last: VecDeque::new(),
+    });
+    if let Some((_, first)) = mine.last.iter().find(|(k, _)| k == key) {
         return Err(first.clone());
     }
-    if mine.len() >= REPEATS {
-        mine.pop_front();
+    if mine.last.len() >= REPEATS {
+        mine.last.pop_front();
     }
-    mine.push_back((key.to_string(), told.clone()));
+    mine.last.push_back((key.to_string(), told.clone()));
     Ok((Some(tell), told))
 }
 
@@ -1536,6 +1559,19 @@ pub(crate) fn hub_for(url: &str) -> Option<std::sync::Arc<hl_core::ws_hub::RawHu
     let hub = hl_core::ws_hub::RawHub::spawn(url).ok()?;
     map.insert(url.to_string(), hub.clone());
     Some(hub)
+}
+
+/// Tests only: puts `hub` in the place of the shared connection to `url` and gives the one that was there.
+#[cfg(test)]
+pub(crate) fn hub_of_tests(
+    url: &str,
+    hub: Option<std::sync::Arc<hl_core::ws_hub::RawHub>>,
+) -> Option<std::sync::Arc<hl_core::ws_hub::RawHub>> {
+    let mut map = hubs().lock().ok()?;
+    match hub {
+        Some(hub) => map.insert(url.to_string(), hub),
+        None => map.remove(url),
+    }
 }
 
 /// What the shared connection is doing (for `/api/bots`), if a bot has used it.
@@ -4236,23 +4272,36 @@ mod tests {
             (free.max_order_usd, free.limits.max_position_usd),
             (0.0, 0.0)
         );
-        let body = |response: Response| async {
-            let bytes = axum::body::to_bytes(response.into_body(), 1 << 20).await;
-            serde_json::from_slice::<Value>(&bytes.unwrap()).unwrap()
+        // the rate of a bot goes by its number for the whole process, and the first bot of every desk of these tests has
+        // the same one: told to wait for the others' requests, it asks again
+        let ask = |token: String, request: Value| {
+            let state = state.clone();
+            async move {
+                loop {
+                    let answer = exchange(
+                        State(state.clone()),
+                        Path(token.clone()),
+                        HeaderMap::new(),
+                        Bytes::from(request.to_string()),
+                    )
+                    .await;
+                    let bytes = axum::body::to_bytes(answer.into_body(), 1 << 20).await;
+                    let told: Value = serde_json::from_slice(&bytes.unwrap()).unwrap();
+                    if told["code"] != "rate_limited" {
+                        return told;
+                    }
+                    tokio::time::sleep(Duration::from_millis(50)).await;
+                }
+            }
         };
         let send = |token: String, nonce: u64, size: &str| {
             let request = json!({ "nonce": nonce, "signature": {}, "action": { "type": "order", "grouping": "na",
                 "orders": [{ "a": 0, "b": true, "p": "9", "s": size, "r": false, "t": { "limit": { "tif": "Alo" } } }] } });
-            exchange(
-                State(state.clone()),
-                Path(token),
-                HeaderMap::new(),
-                Bytes::from(request.to_string()),
-            )
+            ask(token, request)
         };
         // the paper exchange takes orders from its first book on: $900 each, nine times the extension cap
         let mut probe = 1_000;
-        while !body(send(free_token.clone(), probe, "100").await)
+        while !send(free_token.clone(), probe, "100")
             .await
             .to_string()
             .contains("resting")
@@ -4262,30 +4311,19 @@ mod tests {
             tokio::time::sleep(Duration::from_millis(50)).await;
         }
         // no limits: $4,500 rests
-        let big = body(send(free_token.clone(), 2_000, "500").await).await;
+        let big = send(free_token.clone(), 2_000, "500").await;
         assert!(big.to_string().contains("resting"), "{big}");
         // a market is one bot's at a time, the one that has an order or a position there: the first bot takes its
         // orders off and is removed before the next one comes
         let leave = json!({ "nonce": 2_001, "signature": {}, "action": { "type": "kerfExit" } });
-        let left = body(
-            exchange(
-                State(state.clone()),
-                Path(free_token.clone()),
-                HeaderMap::new(),
-                Bytes::from(leave.to_string()),
-            )
-            .await,
-        )
-        .await;
+        let left = ask(free_token.clone(), leave).await;
         assert_eq!(left["status"], "ok", "{left}");
         state.bots.remove(free.id).unwrap();
         let (one, one_token) = make("one", 1_000.0);
         // one limit, the largest order $1,000: $900 rests, $4,500 is refused by that rule and no other
-        let small = body(send(one_token.clone(), 3_000, "100").await).await;
+        let small = send(one_token.clone(), 3_000, "100").await;
         assert!(small.to_string().contains("resting"), "{small}");
-        let cut = body(send(one_token.clone(), 3_001, "500").await)
-            .await
-            .to_string();
+        let cut = send(one_token.clone(), 3_001, "500").await.to_string();
         assert!(
             cut.contains("max_order") && cut.contains("$1000.00"),
             "{cut}"
@@ -4382,6 +4420,15 @@ mod tests {
             cfg.extensions.enabled = true;
             crate::api::offline_state_in(cfg, "127.0.0.1:1".parse().unwrap())
         };
+        // A desk that has ended writes nothing more: its look at the day may be at work still, and would write what it
+        // saw over the file the next desk has read (two desks never have one folder outside a test).
+        async fn ended(desk: Shared) {
+            let gone = std::sync::Arc::downgrade(&desk);
+            drop(desk);
+            while gone.strong_count() > 0 {
+                tokio::task::yield_now().await;
+            }
+        }
         let body = |response: Response| async {
             let bytes = axum::body::to_bytes(response.into_body(), 1 << 20).await;
             serde_json::from_slice::<Value>(&bytes.unwrap()).unwrap()
@@ -4434,7 +4481,7 @@ mod tests {
         assert!(written.contains("\"by_person\": true"), "{written}");
         let held = order_of_the_bot(&first, &token, 2_000).await;
         assert!(held.contains("limit stopped: "), "{held}");
-        drop(first);
+        ended(first).await;
         // KERF starts again on the same folder; the bot's program sends the same order
         let second = desk_on(&dir);
         assert!(kept_of(&second).by_person);
@@ -4452,14 +4499,17 @@ mod tests {
         // What the bot had lost today, as the look of every second wrote it before KERF stopped: over its limit of
         // 25. The new PAPER account knows nothing of it.
         let today = hl_core::now_ms() / 86_400_000;
-        assert!(second.bots.keep_day(bot.id, today, 30.0, false).unwrap());
-        drop(second);
+        ended(second).await;
+        let file = crate::bots::BotBook::open(&dir);
+        let bot = file.list().remove(0);
+        assert!(file.keep_day(&bot, today, 30.0, false).unwrap());
+        drop(file);
         let third = desk_on(&dir);
         let held = order_of_the_bot(&third, &token, 5_000).await;
         assert!(held.contains("limit day_loss: "), "{held}");
         // the bot was told its limit stopped it: that is in the file by then
         assert!(kept_of(&third).day_loss, "{:?}", kept_of(&third));
-        drop(third);
+        ended(third).await;
         let fourth = desk_on(&dir);
         let held = order_of_the_bot(&fourth, &token, 6_000).await;
         assert!(held.contains("limit day_loss: "), "{held}");
@@ -4609,6 +4659,90 @@ mod tests {
             "{newest}"
         );
         assert!(!crossed.to_string().contains("kerfNotSent"), "{crossed}");
+    }
+
+    /// The sample bot gets a new token at every start: the answers kept for the old one went nowhere, a hundred of them
+    /// a start, for as long as KERF ran. What is kept is what a token of a bot that is there may ask for again.
+    #[tokio::test]
+    async fn the_answers_of_a_token_that_is_no_more_are_not_kept() {
+        let dir = std::env::temp_dir().join(format!("kerf-door-{}", hl_core::random_hex(6)));
+        std::fs::create_dir_all(&dir).unwrap();
+        let desk = |dir: &std::path::Path| {
+            let cfg = crate::config::Config {
+                path: dir.join(crate::config::DEFAULT_CONFIG_FILE),
+                ..Default::default()
+            };
+            crate::api::offline_state_in(cfg, "127.0.0.1:1".parse().unwrap())
+        };
+        let state = desk(&dir);
+        let make = |name: &str| {
+            let made = state
+                .bots
+                .create(name, BotMode::Paper, Vec::new(), 1_000.0, 1);
+            made.unwrap().0
+        };
+        let (beside, mut grant) = (make("beside"), make("mm"));
+        let gone = make("gone");
+        let kept = || {
+            let seen = asked_before().lock().unwrap();
+            seen.values().filter(|of| of.desk == dir).count()
+        };
+        assert!(repeats(&state, &beside, "1:a").is_ok());
+        assert!(repeats(&state, &gone, "1:a").is_ok());
+        state.bots.remove(gone.id).unwrap();
+        for _ in 0..30 {
+            assert!(repeats(&state, &grant, "1:a").is_ok(), "new to this token");
+            assert!(repeats(&state, &grant, "1:a").is_err(), "asked already");
+            grant = state.bots.new_token(grant.id).unwrap().unwrap().0;
+        }
+        assert!(repeats(&state, &grant, "1:a").is_ok());
+        assert_eq!(kept(), 2, "the tokens that are there, and no other");
+        assert!(
+            repeats(&state, &beside, "1:a").is_err(),
+            "a repeat of the bot beside it is still known"
+        );
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// A bot asks with a new token, and before its request has the lock another one gets a token and asks with it: the
+    /// first of the two does not take the other's answer for one of a token that is no more.
+    #[tokio::test]
+    async fn a_token_given_a_moment_ago_keeps_its_answers() {
+        let dir = std::env::temp_dir().join(format!("kerf-door-{}", hl_core::random_hex(6)));
+        std::fs::create_dir_all(&dir).unwrap();
+        let cfg = crate::config::Config {
+            path: dir.join(crate::config::DEFAULT_CONFIG_FILE),
+            ..Default::default()
+        };
+        let state = crate::api::offline_state_in(cfg, "127.0.0.1:1".parse().unwrap());
+        let make = |name: &str| {
+            let made = state
+                .bots
+                .create(name, BotMode::Paper, Vec::new(), 1_000.0, 1);
+            made.unwrap().0
+        };
+        let first = make("first");
+        let second = std::thread::scope(|threads| {
+            let mut seen = asked_before().lock().unwrap();
+            let asking = threads.spawn(|| repeats(&state, &first, "1:a").is_ok());
+            // (a machine so slow that the request is not at the lock by now only makes the test an easier one)
+            std::thread::sleep(std::time::Duration::from_millis(300));
+            let second = make("second");
+            let (_, told) = tokio::sync::watch::channel(None);
+            let asked = Asked {
+                desk: dir.clone(),
+                last: VecDeque::from([("1:a".to_string(), told)]),
+            };
+            seen.insert(second.token_sha256.clone(), asked);
+            drop(seen);
+            assert!(asking.join().unwrap(), "new to this token");
+            second
+        });
+        assert!(
+            repeats(&state, &second, "1:a").is_err(),
+            "the repeat would have traded again"
+        );
+        let _ = std::fs::remove_dir_all(&dir);
     }
 
     /// The client lost the answer and sent the same signed request again: one order, the same answer. A new
@@ -4985,3 +5119,7 @@ mod audit130c_gateway_tests;
 #[cfg(test)]
 #[path = "bots_route_tests.rs"]
 mod bots_route_tests;
+
+#[cfg(test)]
+#[path = "hl_compat_review_tests.rs"]
+mod review_tests;

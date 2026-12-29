@@ -678,6 +678,9 @@ pub struct MakerChase {
     settle_len_ms: u64,
     /// the time of the last step (to tell a clock that jumped forward)
     seen_ms: u64,
+    /// how far the clock was set back since the start (and not forward again): the time worked
+    /// is not lost with it
+    clock_back_ms: u64,
 
     bids: Vec<Level>,
     asks: Vec<Level>,
@@ -799,6 +802,7 @@ impl MakerChase {
             settle_until: None,
             settle_len_ms: 0,
             seen_ms: now_ms,
+            clock_back_ms: 0,
             bids: Vec::new(),
             asks: Vec::new(),
             departed: None,
@@ -913,6 +917,31 @@ impl MakerChase {
     /// A price nothing rests or takes beyond, from now on.
     pub fn set_price_limit(&mut self, limit: Option<Decimal>) {
         self.cfg.price_limit = limit;
+        // the chase limit was the tighter of the band around the arrival and the old one
+        if let Some(mid) = self.arrival_mid {
+            self.anchor(mid);
+        }
+    }
+
+    /// The price the order was given as its limit, on the price grid, never beyond it.
+    fn given_limit(&self) -> Option<Decimal> {
+        let given = self.cfg.price_limit.filter(|p| *p > Decimal::ZERO)?;
+        let way = if self.cfg.is_buy {
+            Round::Down
+        } else {
+            Round::Up
+        };
+        Some(px::round_px(given, self.spec.grid(), way))
+    }
+
+    /// The price nothing rests or takes beyond: the chase limit, and from the first order on the
+    /// given one (the chase limit waits for a book with two sides, the given one does not).
+    fn bound(&self) -> Option<Decimal> {
+        match (self.limit_px, self.given_limit()) {
+            (Some(chase), Some(given)) if self.cfg.is_buy => Some(chase.min(given)),
+            (Some(chase), Some(given)) => Some(chase.max(given)),
+            (chase, given) => chase.or(given),
+        }
     }
 
     /// Whether what is left is being taken through the spread (and why).
@@ -1119,7 +1148,9 @@ impl MakerChase {
         if self.cfg.total_sz - self.filled_total() < self.lot() {
             return None;
         }
-        let worked = now_ms.saturating_sub(self.started_ms);
+        let worked = now_ms
+            .saturating_add(self.clock_back_ms)
+            .saturating_sub(self.started_ms);
         match plan.take_after_ms {
             Some(0) => return Some("urgency Now".into()),
             Some(after) if worked >= after => {
@@ -1181,19 +1212,9 @@ impl MakerChase {
         // a take the user asked for is held by the Price Guard alone; one the urgency decided,
         // by the chase limit too
         let bound = if self.take_manual {
-            self.cfg
-                .price_limit
-                .filter(|p| *p > Decimal::ZERO)
-                .map(|guard| {
-                    let way = if self.cfg.is_buy {
-                        Round::Down
-                    } else {
-                        Round::Up
-                    };
-                    px::round_px(guard, grid, way)
-                })
+            self.given_limit()
         } else {
-            self.limit_px
+            self.bound()
         };
         if let Some(bound) = bound {
             limit = if self.cfg.is_buy {
@@ -1556,13 +1577,8 @@ impl MakerChase {
         } else {
             px::round_px(mid - band, self.spec.grid(), Round::Up)
         };
-        self.limit_px = Some(match self.cfg.price_limit.filter(|p| *p > Decimal::ZERO) {
-            Some(guard) if self.cfg.is_buy => {
-                limit.min(px::round_px(guard, self.spec.grid(), Round::Down))
-            }
-            Some(guard) => limit.max(px::round_px(guard, self.spec.grid(), Round::Up)),
-            None => limit,
-        });
+        self.limit_px = Some(limit);
+        self.limit_px = self.bound();
     }
 
     /// Measures `max_chase_bps` from the current mid again (each slice of a TWAP gets its own
@@ -2778,6 +2794,10 @@ impl MakerChase {
     fn clamp_waits(&mut self, now_ms: u64) {
         let step = now_ms.saturating_sub(self.seen_ms);
         let jump = step.saturating_sub(MAX_CLOCK_STEP_MS);
+        self.clock_back_ms = self
+            .clock_back_ms
+            .saturating_add(self.seen_ms.saturating_sub(now_ms))
+            .saturating_sub(jump);
         self.seen_ms = now_ms;
         if jump > 0 {
             self.settle_until = self.settle_until.map(|until| until.saturating_add(jump));
@@ -2800,6 +2820,22 @@ impl MakerChase {
             .next_slice_at
             .min(now_ms.saturating_add(STEALTH_PAUSE_MS.1));
         self.last_requote_ms = self.last_requote_ms.min(now_ms);
+        self.last_step_ms = self.last_step_ms.min(now_ms);
+        self.edge.ahead_since = self.edge.ahead_since.map(|since| since.min(now_ms));
+        for at in self
+            .requote_times
+            .iter_mut()
+            .chain(self.alo_reject_times.iter_mut())
+        {
+            *at = (*at).min(now_ms);
+        }
+        self.alo_hold_until = self
+            .alo_hold_until
+            .min(now_ms.saturating_add(ALO_BACKOFF_MAX_MS));
+        self.toxicity.until = self
+            .toxicity
+            .until
+            .min(now_ms.saturating_add(self.cfg.toxicity.hold_ms.max(STEP_BACK_TICK_MS)));
         if let Some(gone) = &mut self.departed {
             gone.until_ms = gone.until_ms.min(now_ms.saturating_add(OWN_ECHO_MS));
         }
@@ -3328,7 +3364,7 @@ impl MakerChase {
         };
 
         self.parked = false;
-        if let Some(limit) = self.limit_px {
+        if let Some(limit) = self.bound() {
             if (self.cfg.is_buy && target > limit) || (!self.cfg.is_buy && target < limit) {
                 target = limit;
                 self.parked = true;
@@ -3510,7 +3546,7 @@ impl MakerChase {
             cloid: Cloid([0; 16]),
             px: Decimal::ZERO,
             sz: Decimal::ZERO,
-            sent_ms: 0,
+            sent_ms: self.seen_ms,
             ahead: 0.0,
         });
         Some(ExecCmd::Cancel {
@@ -3676,6 +3712,9 @@ impl MakerChase {
                     None => "canceled by user".into(),
                 };
                 self.finish(ChaseOutcome::Canceled, reason, now_ms);
+            } else if let Some(why) = self.abandoned.take() {
+                // paused, and the cancel was given up on: no answer will move it on any more
+                self.finish(ChaseOutcome::Failed, format!("stopped: {why}"), now_ms);
             }
             return out;
         }
@@ -4052,11 +4091,11 @@ impl MakerChase {
             finished_ms: self.finished_ms,
             events: self.events.iter().rev().take(80).cloned().collect(),
             urgency: self.cfg.urgency.urgency.name(),
-            take_at_ms: self
-                .cfg
-                .urgency
-                .take_after_ms
-                .map(|after| self.started_ms.saturating_add(after)),
+            take_at_ms: self.cfg.urgency.take_after_ms.map(|after| {
+                self.started_ms
+                    .saturating_add(after)
+                    .saturating_sub(self.clock_back_ms)
+            }),
             taking: self.taking.clone(),
             maker_sz: px::wire((self.filled - self.taken).max(Decimal::ZERO)),
             taker_sz: px::wire(self.taken),

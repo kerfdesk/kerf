@@ -36,6 +36,27 @@ fn a_day_is_the_money_of_its_fills_and_the_change_of_what_was_held_at_midnight()
     assert_eq!(book.day_pnl(2, DAY, |_| 1.0), Some(0.0));
 }
 
+/// The result of the day is asked for before every order that opens. It added up every fill of the day each time: the
+/// more a bot had traded since midnight, the longer its next order took.
+#[test]
+fn the_result_of_the_day_costs_the_same_after_a_day_of_many_fills() {
+    let mut book = Book::default();
+    let many = 200_000;
+    for n in 0..many {
+        let sz = if n % 2 == 0 { d("1") } else { d("-1") };
+        book.fill(1, "ETH", NOON + n, sz, d("100"), 0.01);
+    }
+    let made = book.day_pnl(1, DAY, |_| 100.0).unwrap();
+    assert!((made + 0.01 * many as f64).abs() < 1e-3, "{made}");
+    let began = std::time::Instant::now();
+    for _ in 0..1_000 {
+        std::hint::black_box(book.day_pnl(1, DAY, |_| 100.0));
+    }
+    let took = began.elapsed();
+    println!("a thousand asks took {took:?}");
+    assert!(took.as_millis() < 200, "a thousand asks took {took:?}");
+}
+
 #[test]
 fn a_midnight_the_desk_slept_through_is_counted_at_its_price() {
     let mut book = Book::default();

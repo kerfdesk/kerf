@@ -3,10 +3,10 @@
 
 // The account at the foot of the order ticket (v1.3.1): equity, unrealized, margin used and the maker share of today, a line each. Each is a figure
 // the desk holds: the account's value (`session.account_value`), the margin the open positions hold (`margin_used` of each) as a share of it, the
-// unrealized P&L of the open positions, and the share of the day's volume that filled as a maker (the journal's analytics for Today, asked after
-// every fill and every minute). A figure the core has not sent is a dash.
+// unrealized P&L of the open positions, and the share of the day's volume that filled as a maker (the journal's analytics for Today, asked once
+// a minute at most, because the core reads the whole journal for it). A figure the core has not sent is a dash.
 
-import { useEffect, useState } from "react";
+import { useEffect, useRef, useState } from "react";
 import { useDesk } from "../../deskShell";
 import { fmtPnlUsd, fmtUsd, pnlTone } from "../../format";
 import { analyticsUrl } from "../../analytics";
@@ -22,18 +22,27 @@ const EVERY_MS = 60_000;
 function useMakerShareToday(startH: number): number | null {
   const fills = useStore((s) => s.state?.session.fills ?? 0);
   const [share, setShare] = useState<number | null>(null);
+  /** the day last asked about, when, and whether it had a figure: an answer that comes after the next fill still counts, one of another day does not */
+  const last = useRef({ startH: Number.NaN, at: 0, figure: false });
   useEffect(() => {
-    let alive = true;
-    const ask = () =>
+    let timer = 0;
+    const ask = () => {
+      last.current = { startH, at: Date.now(), figure: last.current.startH === startH && last.current.figure };
       get<Analytics>(analyticsUrl("today", startH))
-        .then((data) => alive && setShare(data.metrics.maker_pct ?? null))
+        .then((data) => {
+          if (last.current.startH !== startH) return;
+          last.current.figure = data.metrics.maker_pct != null;
+          setShare(data.metrics.maker_pct ?? null);
+        })
         .catch(() => undefined);
-    ask();
-    const timer = setInterval(ask, EVERY_MS);
-    return () => {
-      alive = false;
-      clearInterval(timer);
+      timer = window.setTimeout(ask, EVERY_MS);
     };
+    // the first fill of the day and one after a quiet minute ask at once; the ones that follow wait for the minute to end (a bot's fills would have
+    // the file read for each)
+    const wait = last.current.startH === startH && last.current.figure ? last.current.at + EVERY_MS - Date.now() : 0;
+    if (wait <= 0) ask();
+    else timer = window.setTimeout(ask, Math.min(wait, EVERY_MS));
+    return () => window.clearTimeout(timer);
   }, [startH, fills]);
   return share;
 }

@@ -16,6 +16,9 @@ use std::io::Read;
 pub const MAGIC: &[u8; 4] = b"PAR1";
 /// A page larger than this (decompressed) is refused.
 const MAX_PAGE_BYTES: usize = 256 * 1024 * 1024;
+/// The most values one column may hold: far more than the bars an import takes. A file says of itself
+/// how many there are, and one that lies would be believed until the memory is full.
+const MAX_VALUES: usize = 5_000_000;
 
 /// How an integer column's values are times.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -154,6 +157,23 @@ impl<'a> Thrift<'a> {
         Ok((v >> 1) as i64 ^ -((v & 1) as i64))
     }
 
+    /// One level deeper: each level is a call of its own, and the calls of a file made for it would end the stack.
+    fn deeper(&mut self) -> Result<(), String> {
+        self.depth += 1;
+        if self.depth > 32 {
+            return Err("the metadata nests too deep".into());
+        }
+        Ok(())
+    }
+
+    /// A value in a list or a map, where a yes or no is a byte of its own.
+    fn element(&mut self, kind: u8) -> Result<TValue, String> {
+        if kind == 1 || kind == 2 {
+            return Ok(TValue::Bool(self.byte()? == 1));
+        }
+        self.value(kind)
+    }
+
     fn value(&mut self, kind: u8) -> Result<TValue, String> {
         Ok(match kind {
             1 => TValue::Bool(true),
@@ -187,24 +207,24 @@ impl<'a> Thrift<'a> {
                     return Err("a list in the metadata is longer than the file".into());
                 }
                 let elem = header & 0x0f;
+                self.deeper()?;
                 let mut items = Vec::with_capacity(size.min(4096));
                 for _ in 0..size {
-                    items.push(if elem == 1 || elem == 2 {
-                        TValue::Bool(self.byte()? == 1)
-                    } else {
-                        self.value(elem)?
-                    });
+                    items.push(self.element(elem)?);
                 }
+                self.depth -= 1;
                 TValue::List(items)
             }
             11 => {
                 let size = self.varint()? as usize;
                 if size > 0 {
                     let kinds = self.byte()?;
+                    self.deeper()?;
                     for _ in 0..size {
-                        self.value(kinds >> 4)?;
-                        self.value(kinds & 0x0f)?;
+                        self.element(kinds >> 4)?;
+                        self.element(kinds & 0x0f)?;
                     }
+                    self.depth -= 1;
                 }
                 TValue::Map
             }
@@ -214,10 +234,7 @@ impl<'a> Thrift<'a> {
     }
 
     fn structure(&mut self) -> Result<TValue, String> {
-        self.depth += 1;
-        if self.depth > 32 {
-            return Err("the metadata nests too deep".into());
-        }
+        self.deeper()?;
         let mut fields = Vec::new();
         let mut last: i16 = 0;
         loop {
@@ -339,8 +356,12 @@ fn decompress(codec: i64, data: &[u8], size: usize) -> Result<Vec<u8>, String> {
         2 => {
             let mut out = Vec::with_capacity(size);
             flate2::read::MultiGzDecoder::new(data)
+                .take(size as u64 + 1)
                 .read_to_end(&mut out)
                 .map_err(|e| format!("a GZIP page could not be read: {e}"))?;
+            if out.len() > size {
+                return Err("a GZIP page is longer than it said".into());
+            }
             Ok(out)
         }
         6 => crate::zstd::decompress(data, MAX_PAGE_BYTES)
@@ -398,12 +419,12 @@ fn rle_hybrid(data: &[u8], width: u32, count: usize) -> Result<Vec<u32>, String>
             }
         } else {
             let groups = (header >> 1) as usize;
-            let nbytes = groups * width as usize;
+            let nbytes = groups.saturating_mul(width as usize);
             let raw = data
-                .get(pos..pos + nbytes)
+                .get(pos..pos.saturating_add(nbytes))
                 .ok_or("a bit-packed run ends early")?;
             pos += nbytes;
-            let total = groups * 8;
+            let total = groups.saturating_mul(8);
             let mask: u64 = if width == 32 {
                 u32::MAX as u64
             } else {
@@ -462,7 +483,7 @@ fn delta_binary(data: &[u8], count: usize) -> Result<Vec<i64>, String> {
         let zz = uleb(data, &mut pos)?;
         let min_delta = (zz >> 1) as i64 ^ -((zz & 1) as i64);
         let widths = data
-            .get(pos..pos + minis)
+            .get(pos..pos.saturating_add(minis))
             .ok_or("a DELTA block ends early")?
             .to_vec();
         pos += minis;
@@ -474,9 +495,9 @@ fn delta_binary(data: &[u8], count: usize) -> Result<Vec<i64>, String> {
             if width > 64 {
                 return Err("a delta bit width above 64".into());
             }
-            let nbytes = per_mini * width as usize / 8;
+            let nbytes = per_mini.saturating_mul(width as usize) / 8;
             let raw = data
-                .get(pos..pos + nbytes)
+                .get(pos..pos.saturating_add(nbytes))
                 .ok_or("a DELTA miniblock ends early")?;
             pos += nbytes;
             for i in 0..per_mini {
@@ -629,7 +650,8 @@ fn plain(leaf: &Leaf, data: &[u8], count: usize) -> Result<Column, String> {
                         let nanos = i64::from_le_bytes(c[..8].try_into().unwrap_or([0; 8]));
                         let day = i64::from(i32::from_le_bytes([c[8], c[9], c[10], c[11]]));
                         // Julian day 2440588 is 1970-01-01
-                        Some((day - 2_440_588) * 86_400_000_000_000 + nanos)
+                        let day = (day - 2_440_588).saturating_mul(86_400_000_000_000);
+                        Some(day.saturating_add(nanos))
                     })
                     .collect(),
                 unit: Some(TimeUnit::Nanos),
@@ -707,12 +729,20 @@ fn pick(dict: &Column, indices: &[u32]) -> Result<Column, String> {
                 .map(|i| get(values.len(), *i).map(|i| values[i]))
                 .collect::<Result<_, _>>()?,
         ),
-        Column::Text(values) => Column::Text(
-            indices
-                .iter()
-                .map(|i| get(values.len(), *i).map(|i| values[i].clone()))
-                .collect::<Result<_, _>>()?,
-        ),
+        Column::Text(values) => {
+            // (a long text of the dictionary, named by every value, is a copy for each)
+            let mut bytes = 0usize;
+            let mut out = Vec::with_capacity(indices.len());
+            for i in indices {
+                let value = &values[get(values.len(), *i)?];
+                bytes += value.as_ref().map_or(0, String::len);
+                if bytes > MAX_PAGE_BYTES {
+                    return Err("a page is larger than 256 MiB".into());
+                }
+                out.push(value.clone());
+            }
+            Column::Text(out)
+        }
         Column::Bool(values) => Column::Bool(
             indices
                 .iter()
@@ -763,8 +793,44 @@ fn append(into: &mut Option<Column>, more: Column) {
     }
 }
 
+/// What a column has taken of what it may: its values, and the bytes of its texts.
+#[derive(Default, Clone, Copy)]
+struct Taken {
+    values: usize,
+    bytes: usize,
+}
+
+impl Taken {
+    /// How many values a page says it holds, when the column may hold them.
+    fn values(&mut self, said: Option<i64>, name: &str) -> Result<usize, String> {
+        let n = said.unwrap_or(0).max(0) as usize;
+        self.values = self.values.saturating_add(n);
+        if self.values > MAX_VALUES {
+            return Err(format!(
+                "column '{name}' holds more than {MAX_VALUES} values"
+            ));
+        }
+        Ok(n)
+    }
+
+    fn texts(&mut self, column: &Column, name: &str) -> Result<(), String> {
+        if let Column::Text(values) = column {
+            self.bytes += values.iter().flatten().map(String::len).sum::<usize>();
+        }
+        if self.bytes > MAX_PAGE_BYTES {
+            return Err(format!("column '{name}' is larger than 256 MiB"));
+        }
+        Ok(())
+    }
+}
+
 /// Reads one column chunk.
-fn read_chunk(file: &[u8], leaf: &Leaf, meta: &TValue) -> Result<Column, String> {
+fn read_chunk(
+    file: &[u8],
+    leaf: &Leaf,
+    meta: &TValue,
+    taken: &mut Taken,
+) -> Result<Column, String> {
     let codec = meta.int(4).unwrap_or(0);
     let total = meta.int(5).unwrap_or(0).max(0) as usize;
     let start = match (meta.int(11), meta.int(9)) {
@@ -794,7 +860,7 @@ fn read_chunk(file: &[u8], leaf: &Leaf, meta: &TValue) -> Result<Column, String>
                 let dh = header
                     .field(7)
                     .ok_or("a dictionary page without its header")?;
-                let n = dh.int(1).unwrap_or(0).max(0) as usize;
+                let n = Taken::default().values(dh.int(1), &leaf.name)?;
                 let data = decompress(codec, body, size)?;
                 dict = Some(plain(leaf, &data, n)?);
             }
@@ -803,7 +869,7 @@ fn read_chunk(file: &[u8], leaf: &Leaf, meta: &TValue) -> Result<Column, String>
                 let dh = header
                     .field(if v2 { 8 } else { 5 })
                     .ok_or("a data page without its header")?;
-                let n = dh.int(1).unwrap_or(0).max(0) as usize;
+                let n = taken.values(dh.int(1), &leaf.name)?;
                 let encoding = dh.int(if v2 { 4 } else { 2 }).unwrap_or(0);
                 let (defs, values): (Vec<bool>, Vec<u8>) = if v2 {
                     let def_len = dh.int(5).unwrap_or(0).max(0) as usize;
@@ -883,6 +949,7 @@ fn read_chunk(file: &[u8], leaf: &Leaf, meta: &TValue) -> Result<Column, String>
                         leaf.name
                     ));
                 }
+                taken.texts(&column, &leaf.name)?;
                 append(
                     &mut out,
                     if leaf.optional {
@@ -919,6 +986,7 @@ pub fn read(file: &[u8], wanted: &[&str]) -> Result<Table, String> {
     let leaves = leaves(meta.list(2))?;
     let names: Vec<String> = leaves.iter().map(|l| l.name.clone()).collect();
     let mut columns: HashMap<String, Column> = HashMap::new();
+    let mut taken = vec![Taken::default(); leaves.len()];
     for group in meta.list(4) {
         for (i, chunk) in group.list(1).iter().enumerate() {
             let Some(leaf) = leaves.get(i) else { continue };
@@ -929,7 +997,7 @@ pub fn read(file: &[u8], wanted: &[&str]) -> Result<Table, String> {
                 return Err("the file points to column data in other files: not read".into());
             }
             let meta = chunk.field(3).ok_or("a column chunk without metadata")?;
-            let column = read_chunk(file, leaf, meta)?;
+            let column = read_chunk(file, leaf, meta, &mut taken[i])?;
             let mut slot = columns.remove(&leaf.name);
             append(&mut slot, column);
             if let Some(c) = slot {

@@ -80,9 +80,9 @@ impl Core {
     /// The numbers of the breakeven stop of `coin`, or why there are none (the same words the
     /// button refuses with).
     pub(super) fn breakeven_inputs(&self, coin: &str) -> Result<Inputs, String> {
-        let position = self.position_of(coin);
+        let position = self.held_now(coin);
         if position.is_zero() {
-            return Err("no position on this market".into());
+            return Err(self.no_position(coin));
         }
         let market = self
             .universe

@@ -1599,3 +1599,163 @@ fn a_chase_exit_proposed_while_the_desk_has_no_price_does_not_keep_the_size_the_
         "only the proposal of the first market waits"
     );
 }
+
+fn set(core: &mut Core, patch: Value) {
+    core.on_api(ApiRequest::Proposal(ProposalOp::Settings(Some(patch))))
+        .unwrap();
+}
+
+/// A card may wait for minutes, and what the person lowered or narrowed meanwhile counts when it is confirmed: the
+/// limit per proposal, the hourly one and the firewall of the bot named for agents. A card that no longer fits stays,
+/// so that the person can decide it.
+#[test]
+fn a_confirm_meets_the_limits_of_now_and_not_those_of_the_proposal() {
+    let (mut core, mut rx, _ui, coins) = desk();
+    let mark = core.bot_mark(&coins[0]);
+    core.on_ws(WsEvent::Book(synthetic_book(&coins[0], mark, 20)));
+    set(&mut core, json!({ "double_confirm_usd": 100 }));
+    let id = id_of(&buy(&mut core, &coins[0], 40.0).unwrap());
+    let other = id_of(&buy(&mut core, &coins[1], 40.0).unwrap());
+    let refused = |core: &mut Core, code: &str, word: &str| {
+        let err = confirm(core, &id, true).map(|done| done["status"].clone());
+        let err = err.expect_err(code);
+        assert!(err.starts_with(code) && err.contains(word), "{err}");
+        assert_eq!(status_of(core, &id), ProposalStatus::Pending, "{code}");
+        assert!(core.chases.is_empty(), "{code}: nothing was sent");
+    };
+    // the limit per proposal
+    set(&mut core, json!({ "max_usd_per_proposal": 30 }));
+    refused(&mut core, "limit_per_proposal: ", "$30");
+    // the hourly one, which counts each card once
+    set(
+        &mut core,
+        json!({ "max_usd_per_proposal": 60, "max_usd_per_hour": 60 }),
+    );
+    refused(&mut core, "limit_per_hour: ", "$60");
+    set(&mut core, json!({ "max_usd_per_hour": 80 }));
+    // the firewall of a bot named since: its largest order, its markets, its position
+    let agent = |max_order_usd: f64, coin: &str, max_position_usd: f64| crate::bots::BotGrant {
+        id: 7,
+        name: "agents".into(),
+        mode: crate::bots::BotMode::Paper,
+        coins: vec![coin.to_string()],
+        max_order_usd,
+        max_leverage: 0,
+        limits: crate::bot_wall::Limits {
+            max_position_usd,
+            max_day_loss_usd: 100.0,
+            ..Default::default()
+        },
+        strip_builder: false,
+        created_ms: 1,
+        world_epoch: 0,
+        tape: None,
+        chaos: false,
+        ack_host_risk: false,
+        run_in: false,
+        latency: Default::default(),
+        token_sha256: String::new(),
+        checklist_from_ms: 0,
+        kept: Default::default(),
+    };
+    set(&mut core, json!({ "agent_bot": 7 }));
+    refused(&mut core, "agent_limits: ", "gone");
+    for (grant, word) in [
+        (agent(20.0, &coins[0], 50.0), "max_order"),
+        (agent(80.0, &coins[1], 50.0), "markets"),
+        (agent(80.0, &coins[0], 30.0), "max_position"),
+    ] {
+        *core.bots.watch.roster.lock().unwrap() = vec![grant];
+        refused(&mut core, "agent_limits: ", word);
+    }
+    // inside them it goes, once
+    *core.bots.watch.roster.lock().unwrap() = vec![agent(80.0, &coins[0], 50.0)];
+    let done = confirm(&mut core, &id, true).unwrap();
+    assert_eq!(done["status"], "executed");
+    pump(&mut core, &mut rx);
+    assert_eq!(core.chases.len(), 1);
+    // the other one has the place of a rejected card in the hour, not that of a sent one
+    set(
+        &mut core,
+        json!({ "max_usd_per_hour": 60, "agent_bot": null }),
+    );
+    let err = confirm(&mut core, &other, true).expect_err("$80 in the hour");
+    assert!(err.starts_with("limit_per_hour: "), "{err}");
+}
+
+/// A close is held to none of the dollar limits when it is proposed, and to none when it is confirmed.
+#[test]
+fn the_confirm_of_a_close_is_not_held_to_the_dollar_limits() {
+    let (mut core, mut rx, _ui, coins) = desk();
+    let long = super::market_orders::MarketOrderParams {
+        coin: coins[0].clone(),
+        is_buy: true,
+        usd: None,
+        size: Some(2.0),
+        slippage_bps: None,
+        reduce_only: false,
+    };
+    core.on_api(ApiRequest::MarketOrder(long)).unwrap();
+    pump(&mut core, &mut rx);
+    let exit = propose(
+        &mut core,
+        params(&coins[0], 40.0, false, ProposalMethod::ChaseExit),
+    )
+    .unwrap();
+    set(
+        &mut core,
+        json!({ "max_usd_per_proposal": 20, "max_usd_per_hour": 20, "agent_bot": 99, "double_confirm_usd": 1000 }),
+    );
+    let done = confirm(&mut core, &id_of(&exit), false).unwrap();
+    assert_eq!(done["status"], "executed");
+}
+
+/// The size that needs two presses is the one the person has set now: lowered, it holds for the cards that wait, and
+/// the page is told; raised, they need one press again.
+#[test]
+fn the_second_confirmation_is_asked_by_the_setting_of_now() {
+    let (mut core, _rx, _ui, coins) = desk();
+    set(&mut core, json!({ "double_confirm_usd": 100 }));
+    let id = id_of(&buy(&mut core, &coins[0], 40.0).unwrap());
+    let other = id_of(&buy(&mut core, &coins[1], 40.0).unwrap());
+    let asks = |core: &Core| {
+        let view = core.proposals_view(now_ms());
+        view["pending"][0]["needs_double_confirm"].clone()
+    };
+    assert_eq!(asks(&core), false);
+    set(&mut core, json!({ "double_confirm_usd": 20 }));
+    let err = confirm(&mut core, &id, false).expect_err("one press for $40 above $20");
+    assert!(err.starts_with("double_confirm_required: "), "{err}");
+    assert_eq!(asks(&core), true, "the card says so");
+    assert_eq!(confirm(&mut core, &id, true).unwrap()["status"], "executed");
+    set(&mut core, json!({ "double_confirm_usd": 100 }));
+    assert_eq!(asks(&core), false);
+    assert_eq!(
+        confirm(&mut core, &other, false).unwrap()["status"],
+        "executed"
+    );
+}
+
+/// An agent that gives no name is "unknown" on the card, and finds its proposals under that name.
+#[test]
+fn an_agent_without_a_name_reads_its_own_proposals() {
+    let (mut core, _rx, _ui, coins) = desk();
+    for name in ["", " \u{200B}\n"] {
+        let mut p = params(&coins[0], 40.0, true, ProposalMethod::SmartMaker);
+        p.origin = origin(name);
+        let id = id_of(&propose(&mut core, p).unwrap());
+        let seen = core
+            .on_api(ApiRequest::McpProposal(McpProposalOp::Mine {
+                origin: origin(name),
+                id: Some(id.clone()),
+                limit: 10,
+            }))
+            .unwrap();
+        assert_eq!(seen["proposals"][0]["id"], id.as_str(), "{name:?}: {seen}");
+        core.on_api(ApiRequest::Proposal(ProposalOp::Reject { id }))
+            .unwrap();
+    }
+}
+
+#[path = "core_proposals_review_tests.rs"]
+mod review;

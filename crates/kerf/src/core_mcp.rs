@@ -171,7 +171,7 @@ impl Core {
                 let stop = self
                     .brackets
                     .values()
-                    .find(|b| b.is_active() && b.coin() == p.coin)
+                    .find(|b| b.is_active() && !b.is_removed() && b.coin() == p.coin)
                     .map(|b| b.snapshot());
                 json!({
                     "coin": p.coin,

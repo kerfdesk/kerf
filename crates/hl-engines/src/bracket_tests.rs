@@ -179,8 +179,9 @@ fn fill_burst_resizes_new_before_old() {
     assert!(bracket
         .on_task_fill(true, d("1"), d("126.00"), 300)
         .is_empty());
-    assert!(bracket.on_tick(1_299).is_empty());
-    let resized = triggers(&bracket.on_tick(1_300)).remove(0);
+    // a second after the first of them, not after the last
+    assert!(bracket.on_tick(1_099).is_empty());
+    let resized = triggers(&bracket.on_tick(1_100)).remove(0);
     // 3 shares at an average of 127.1667: the stop moves with the average entry.
     assert_eq!((resized.sz, resized.trigger_px), (d("3"), d("124.62")));
     assert_ne!(resized.cloid, first.cloid);
@@ -497,28 +498,104 @@ fn immediate_position_stop_is_refused() {
     );
 }
 
+fn no_answer() -> ExecResult {
+    ExecResult::transport("timeout")
+}
+
+/// The answer to a stop's placement is lost. It may rest, and it may be the only one: it is not
+/// taken off, the exchange is asked about it, and with no word another one goes out beside it. The
+/// first one goes when the second rests, so there is one stop in the end and never none.
 #[test]
-fn unconfirmed_stop_is_cleared_then_replaced() {
+fn a_stop_with_a_lost_answer_stays_until_another_rests() {
     let mut bracket = Bracket::new(7, spec(), true, cfg(Some(2.0), None, None));
     let first = triggers(&bracket.on_task_fill(true, d("1"), d("100"), 0)).remove(0);
-    let clear = bracket.on_exec_result(
-        first.req_id,
-        ExecResult::transport("timeout"),
-        Timing::default(),
-        10,
-    );
-    let (clear_req, cloid) = cancels(&clear).remove(0);
-    assert_eq!(
-        cloid, first.cloid,
-        "the stop that got no answer is canceled by its client id"
-    );
+    let sent = bracket.on_exec_result(first.req_id, no_answer(), Timing::default(), 10);
+    assert!(sent.is_empty(), "nothing is taken off: {sent:?}");
+    assert_eq!(bracket.unknown_orders(), vec![first.cloid]);
     assert!(bracket.claimed_cloids().contains(&first.cloid));
-    assert!(bracket
-        .on_exec_result(clear_req, ExecResult::Canceled, Timing::default(), 20)
-        .is_empty());
+    assert!(
+        !bracket.sl_armed(),
+        "not confirmed, so not called protected"
+    );
+    assert!(bracket.on_tick(1_000).is_empty(), "the word may still come");
     let again = triggers(&bracket.on_tick(2_000)).remove(0);
     assert_ne!(again.cloid, first.cloid);
     assert_eq!((again.sz, again.trigger_px), (d("1"), d("98")));
+    let gone = cancels(&ack(&mut bracket, again.req_id));
+    assert_eq!(
+        gone.iter().map(|c| c.1).collect::<Vec<_>>(),
+        vec![first.cloid],
+        "taken off once the other one rests"
+    );
+    bracket.on_exec_result(
+        gone[0].0,
+        ExecResult::rejected("Order was never placed, already canceled, or filled."),
+        Timing::default(),
+        2_100,
+    );
+    assert_eq!(bracket.claimed_cloids(), vec![again.cloid]);
+}
+
+/// The exchange knows the stop by its client id: it is kept as it is, and the stop it replaces goes.
+#[test]
+fn a_stop_with_a_lost_answer_is_recognized_by_its_client_id() {
+    let (mut bracket, sent) = Bracket::for_position(
+        7,
+        spec(),
+        true,
+        cfg(Some(2.0), None, None),
+        d("1"),
+        100.0,
+        0,
+    );
+    let old = triggers(&sent).remove(0);
+    ack(&mut bracket, old.req_id);
+    bracket.on_position_by_fill(d("2"), d("100"), 100, 100);
+    let grown = triggers(&bracket.on_tick(1_200)).remove(0);
+    assert_eq!(grown.sz, d("2"));
+    assert!(bracket
+        .on_exec_result(grown.req_id, no_answer(), Timing::default(), 1_300)
+        .is_empty());
+    let gone = cancels(&bracket.on_order_open(grown.cloid, 1_400));
+    assert_eq!(
+        gone.iter().map(|c| c.1).collect::<Vec<_>>(),
+        vec![old.cloid]
+    );
+    bracket.on_exec_result(gone[0].0, ExecResult::Canceled, Timing::default(), 1_500);
+    assert_eq!(bracket.resting_cloids(), vec![grown.cloid]);
+    assert!(bracket.unknown_orders().is_empty());
+    // the same word again, and a tick later: nothing is left to do
+    assert!(bracket.on_order_open(grown.cloid, 1_600).is_empty());
+    assert!(bracket.on_tick(10_000).is_empty());
+}
+
+/// The exchange never had it: it is placed again at once, and the stop before it stays until then.
+#[test]
+fn a_stop_that_never_arrived_is_placed_again() {
+    let mut bracket = Bracket::new(7, spec(), true, cfg(Some(2.0), None, None));
+    let first = triggers(&bracket.on_task_fill(true, d("1"), d("100"), 0)).remove(0);
+    bracket.on_exec_result(first.req_id, no_answer(), Timing::default(), 10);
+    let again = triggers(&bracket.on_order_final(first.cloid, false, 700));
+    assert_eq!(again.len(), 1);
+    assert!(
+        cancels(&ack(&mut bracket, again[0].req_id)).is_empty(),
+        "nothing of the first one is left to take off"
+    );
+    assert_eq!(bracket.claimed_cloids(), vec![again[0].cloid]);
+}
+
+/// The position closes while a stop's answer is lost: that stop is taken off by its client id, it
+/// must not wait for the next position.
+#[test]
+fn a_stop_with_a_lost_answer_goes_with_the_position() {
+    let mut bracket = Bracket::new(7, spec(), true, cfg(Some(2.0), None, None));
+    let first = triggers(&bracket.on_task_fill(true, d("1"), d("100"), 0)).remove(0);
+    bracket.on_exec_result(first.req_id, no_answer(), Timing::default(), 10);
+    let gone = cancels(&bracket.on_account_flat(100));
+    assert_eq!(
+        gone.iter().map(|c| c.1).collect::<Vec<_>>(),
+        vec![first.cloid]
+    );
 }
 
 fn rate_limited() -> ExecResult {
@@ -557,58 +634,26 @@ fn refused_old_stop_cancel_is_retried() {
     assert_eq!(bracket.snapshot().status, "armed");
 }
 
-/// A stop whose placement got no answer is cleared by client id, and that cancel is
-/// rate-limited. Nobody knows whether the stop exists, so it is not reported "armed": the clear
-/// goes out again and a stop is placed again.
+/// Two stops rest after a lost answer, and the cancel of the first is rate-limited: it is sent again,
+/// two do not stay.
 #[test]
-fn failed_clear_is_retried() {
+fn a_refused_cancel_after_a_lost_answer_is_retried() {
     let mut bracket = Bracket::new(7, spec(), true, cfg(Some(2.0), None, None));
     let first = triggers(&bracket.on_task_fill(true, d("1"), d("100"), 0)).remove(0);
-    let clear = cancels(&bracket.on_exec_result(
-        first.req_id,
-        ExecResult::transport("timeout"),
-        Timing::default(),
-        10,
-    ))
-    .remove(0);
-    bracket.on_exec_result(clear.0, rate_limited(), Timing::default(), 20);
-    assert!(!bracket.sl_armed(), "not confirmed, so not armed");
-    let cmds = bracket.on_tick(1_600);
-    let cleared = cmds
-        .iter()
-        .any(|c| matches!(c, ExecCmd::CancelByCloid { cloid, .. } if *cloid == first.cloid));
-    let placed: Vec<&ExecCmd> = cmds
-        .iter()
-        .filter(|c| matches!(c, ExecCmd::PlaceTrigger { tpsl: Tpsl::Sl, .. }))
-        .collect();
-    assert!(cleared && placed.len() == 1, "{cmds:?}");
-    assert_eq!(bracket.snapshot().status, "arming");
+    bracket.on_exec_result(first.req_id, no_answer(), Timing::default(), 10);
+    let second = triggers(&bracket.on_tick(1_600)).remove(0);
+    let gone = cancels(&ack(&mut bracket, second.req_id)).remove(0);
+    bracket.on_exec_result(gone.0, rate_limited(), Timing::default(), 1_700);
+    assert!(bracket.sl_armed(), "the second one rests");
+    let again = cancels(&bracket.on_tick(3_300)).remove(0);
+    assert_eq!(again.1, first.cloid);
+    bracket.on_exec_result(again.0, ExecResult::Canceled, Timing::default(), 3_400);
+    assert_eq!(bracket.claimed_cloids(), vec![second.cloid]);
 }
 
-/// Protection first: the stop the position needs goes out before the clears that are sent again
-/// (under a rate-limit push-back only the first request of a burst gets through).
-#[test]
-fn new_stop_goes_before_retried_clears() {
-    let mut bracket = Bracket::new(7, spec(), true, cfg(Some(2.0), None, None));
-    let first = triggers(&bracket.on_task_fill(true, d("1"), d("100"), 0)).remove(0);
-    let clear = cancels(&bracket.on_exec_result(
-        first.req_id,
-        ExecResult::transport("timeout"),
-        Timing::default(),
-        10,
-    ))
-    .remove(0);
-    bracket.on_exec_result(clear.0, rate_limited(), Timing::default(), 20);
-    let cmds = bracket.on_tick(1_600);
-    assert!(
-        matches!(cmds.as_slice(), [ExecCmd::PlaceTrigger { tpsl: Tpsl::Sl, .. }, ExecCmd::CancelByCloid { cloid, .. }] if *cloid == first.cloid),
-        "{cmds:?}"
-    );
-}
-
-/// An outage: every placement and every clear times out. At most two unknown stops of a kind are
-/// being cleared at a time, so legs and clears per retry stay bounded, and once the network is
-/// back one stop protects the position.
+/// An outage: every placement times out. At most two unknown stops of a kind are out at a time, so
+/// legs and requests per retry stay bounded, and once the network is back one stop protects the
+/// position.
 #[test]
 fn outage_does_not_stack_stops() {
     let mut bracket = Bracket::new(7, spec(), true, cfg(Some(2.0), None, None));
@@ -637,7 +682,10 @@ fn outage_does_not_stack_stops() {
         bracket.legs.len()
     );
     assert!(clears <= MAX_CLEARING, "{clears} clears in one retry");
-    // The network is back: the clears find nothing, and one stop is placed and rests.
+    // The network is back: the exchange never had them, and one stop is placed and rests.
+    for cloid in bracket.unknown_orders() {
+        pending.extend(bracket.on_order_final(cloid, false, t));
+    }
     for _ in 0..3 {
         while let Some(cmd) = pending.pop() {
             t += 1;
@@ -833,21 +881,29 @@ fn refused_move_is_seen_and_taken_back() {
         (d("125.44"), d("3"))
     );
 
-    // a lost answer counts as refused while the doubtful order is being cleared
+    // a lost answer is no refusal: the stop may rest, and the exchange is asked about it
     let mut bracket = Bracket::new(8, spec(), true, cfg(Some(2.0), None, None));
     let first = triggers(&bracket.on_task_fill(true, d("2"), d("128.00"), 0));
     ack(&mut bracket, first[0].req_id);
     let moved = triggers(&bracket.set_config(cfg(None, Some(127.0), None), 1_000));
-    let cleared = bracket.on_exec_result(
+    let sent = bracket.on_exec_result(
         moved[0].req_id,
         ExecResult::transport("operation timed out"),
         Timing::default(),
         1_050,
     );
-    assert_eq!(cancels(&cleared).len(), 1);
-    assert!(bracket
-        .refused_stop(127.0)
-        .is_some_and(|why| why.contains("not confirmed")));
+    assert!(sent.is_empty(), "{sent:?}");
+    assert!(bracket.refused_stop(127.0).is_none() && bracket.stop_in_flight());
+    assert_eq!(
+        bracket.armed_trigger(Tpsl::Sl),
+        Some(d("125.44")),
+        "the old stop rests until the exchange has said that the new one does"
+    );
+    let gone = cancels(&bracket.on_order_open(moved[0].cloid, 1_200));
+    assert_eq!(
+        gone.iter().map(|c| c.1).collect::<Vec<_>>(),
+        vec![first[0].cloid]
+    );
 }
 
 /// The stop the move was to replace is gone when the move is refused: taking the move back
@@ -897,7 +953,7 @@ fn earlier_legs(size: &str) -> [AdoptedLeg; 2] {
 }
 
 /// Adopted legs are armed at their own levels under their old client ids: nothing is sent while
-/// they fit the position, and a larger position does not make them grow.
+/// they fit the position, and one that closes a part of the position does not grow.
 #[test]
 fn adopted_legs_rest_untouched() {
     let legs = earlier_legs("5");
@@ -911,7 +967,7 @@ fn adopted_legs_rest_untouched() {
             snapshot.position_stop,
             snapshot.position.as_str()
         ),
-        ("armed", true, false, "5")
+        ("armed", true, true, "5")
     );
     assert_eq!(bracket.resting_cloids(), vec![legs[0].cloid, legs[1].cloid]);
     assert_eq!(
@@ -935,6 +991,103 @@ fn adopted_legs_rest_untouched() {
     let (mut bigger, sent) = Bracket::adopt(13, spec(), true, &legs, d("8"), 128.0, 0);
     assert!(sent.is_empty() && bigger.on_tick(5_000).is_empty());
     assert_eq!(bigger.snapshot().position, "5", "it keeps the size it had");
+    bigger.on_position_by_fill(d("10"), d("128"), 6_000, 6_000);
+    assert!(
+        bigger.on_tick(9_000).is_empty(),
+        "a stop on a part of the position stays on that part"
+    );
+}
+
+/// A stop of an earlier session that closed all of the position goes on closing all of it: what is
+/// added is covered from the fill on, whatever a read of the account from before it says.
+#[test]
+fn an_adopted_stop_of_the_whole_position_grows_with_it() {
+    let legs = earlier_legs("5");
+    let (mut bracket, sent) = Bracket::adopt(12, spec(), true, &legs[..1], d("5"), 128.0, 0);
+    assert!(sent.is_empty(), "{sent:?}");
+    assert!(bracket
+        .on_position_by_fill(d("8"), d("130"), 2_000, 2_100)
+        .is_empty());
+    // the read that was under way when the fill came, and the fill once more
+    bracket.on_account_position_at(d("5"), 128.0, Some(1_900), 2_200);
+    bracket.on_position_by_fill(d("8"), d("130"), 2_000, 2_300);
+    let grown = triggers(&bracket.on_tick(3_200));
+    assert_eq!(
+        grown
+            .iter()
+            .map(|t| (t.sz, t.trigger_px))
+            .collect::<Vec<_>>(),
+        vec![(d("8"), d("125.44"))]
+    );
+    assert_eq!(
+        cancels(&ack(&mut bracket, grown[0].req_id))
+            .iter()
+            .map(|c| c.1)
+            .collect::<Vec<_>>(),
+        vec![legs[0].cloid]
+    );
+}
+
+/// (the random walk, seed 0x787277404c164ed5) Size is added by hand and the stop fires in the same
+/// moment; its fill comes first. It closes all the stop knew of, and says that a part is left: that part
+/// gets a stop at the same level. What is opened later is not this stop's.
+#[test]
+fn what_the_stop_left_of_an_add_it_had_not_heard_of_is_covered() {
+    let (mut bracket, sent) = Bracket::for_position(
+        7,
+        spec(),
+        true,
+        cfg(Some(2.0), None, None),
+        d("5"),
+        128.0,
+        0,
+    );
+    let first = triggers(&sent).remove(0);
+    ack(&mut bracket, first.req_id);
+    let mut fired = trigger_fill(first.cloid, "5", "125.40", false);
+    fired.time_ms = 2_000;
+    let rest = triggers(&bracket.on_trigger_fill_leaving(&fired, Some(d("3")), 2_100));
+    assert_eq!(
+        rest.iter()
+            .map(|t| (t.sz, t.trigger_px))
+            .collect::<Vec<_>>(),
+        vec![(d("3"), first.trigger_px)]
+    );
+    assert!(bracket
+        .on_position_by_fill(d("3"), d("125.40"), 2_000, 2_100)
+        .is_empty());
+    ack(&mut bracket, rest[0].req_id);
+    let mut fired = trigger_fill(rest[0].cloid, "3", "125.40", false);
+    fired.time_ms = 3_000;
+    fired.tid += 1;
+    bracket.on_trigger_fill_leaving(&fired, Some(d("0")), 3_100);
+    assert!(bracket
+        .on_position_by_fill(d("4"), d("126"), 9_000, 9_100)
+        .is_empty());
+}
+
+/// Fills that keep coming do not put the resize off: it goes out a second after the first of them.
+#[test]
+fn a_stream_of_fills_does_not_put_the_resize_off() {
+    let (mut bracket, sent) = Bracket::for_position(
+        7,
+        spec(),
+        true,
+        cfg(Some(2.0), None, None),
+        d("1"),
+        100.0,
+        0,
+    );
+    let first = triggers(&sent).remove(0);
+    ack(&mut bracket, first.req_id);
+    let mut sent = Vec::new();
+    for i in 0..8u64 {
+        let at = 1_000 + i * 200;
+        let size = d("2") + Decimal::from(i);
+        sent.extend(bracket.on_position_by_fill(size, d("100"), at, at));
+        sent.extend(bracket.on_tick(at));
+    }
+    assert_eq!(triggers(&sent).len(), 1, "{sent:?}");
 }
 
 /// Moving an adopted stop places the new trigger first, under a client id of this stop, and
@@ -949,11 +1102,9 @@ fn adopted_stop_moves_new_leg_first() {
         (moved[0].trigger_px, moved[0].sz, moved[0].is_buy),
         (d("126.5"), d("5"), false)
     );
-    assert_eq!(
-        parse_cloid(&moved[0].cloid),
-        Some((12, LEG_SL, 1)),
-        "a client id of this stop"
-    );
+    // (the high half of the number says whose place the order takes)
+    let id = parse_cloid(&moved[0].cloid).map(|(engine, leg, number)| (engine, leg, number as u32));
+    assert_eq!(id, Some((12, LEG_SL, 1)), "a client id of this stop");
     assert_eq!(
         bracket.armed_trigger(Tpsl::Sl),
         Some(d("125.44")),
@@ -999,8 +1150,8 @@ fn an_adopted_stop_never_gives_its_order_the_client_id_of_the_leg_it_takes_over(
     }
 }
 
-/// An adopted stop shrinks with the position (the smaller legs placed first), grows back at most
-/// to the size it had, and cancels itself when the position is gone.
+/// An adopted stop of the whole position shrinks with it (the smaller legs placed first), grows back
+/// with it, and cancels itself when the position is gone.
 #[test]
 fn adopted_stop_follows_a_shrinking_position() {
     let legs = earlier_legs("5");
@@ -1032,11 +1183,11 @@ fn adopted_stop_follows_a_shrinking_position() {
         .map(|c| c.1)
         .collect();
     assert_eq!(old, vec![legs[0].cloid, legs[1].cloid]);
-    // bought back to 9: the stop returns to its own 5, not the whole position
+    // bought back to 9: the stop closes all of it again
     assert!(bracket.on_account_position(d("9"), 128.0, 2_000).is_empty());
     let regrown = triggers(&bracket.on_tick(3_100));
     assert!(
-        regrown.len() == 2 && regrown.iter().all(|t| t.sz == d("5")),
+        regrown.len() == 2 && regrown.iter().all(|t| t.sz == d("9")),
         "{:?}",
         regrown.iter().map(|t| t.sz).collect::<Vec<_>>()
     );

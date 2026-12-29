@@ -1,6 +1,6 @@
 {
   "name": "kerf-website",
-  "version": "1.3.0",
+  "version": "1.3.1",
   "description": "The KERF product page and its /demo sandbox: static pages; only /check asks another host for anything (Hyperliquid, from the browser).",
   "private": true,
   "license": "BUSL-1.1",

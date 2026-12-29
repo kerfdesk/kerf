@@ -257,3 +257,224 @@ fn parquet_file_by_hand() {
         );
     }
 }
+
+// ---- files that are wrong on purpose -----------------------------------------------------
+//
+// The release build stops at a panic, and an allocation that cannot be made stops it as well: a
+// file someone was sent must end in words.
+
+fn varint(mut v: u64) -> Vec<u8> {
+    let mut out = Vec::new();
+    while v >= 0x80 {
+        out.push(v as u8 | 0x80);
+        v >>= 7;
+    }
+    out.push(v as u8);
+    out
+}
+
+/// A whole number, `delta` fields after the one before it.
+fn int(delta: u8, v: i64) -> Vec<u8> {
+    let mut out = vec![(delta << 4) | 6];
+    out.extend(varint(((v << 1) ^ (v >> 63)) as u64));
+    out
+}
+
+fn text(delta: u8, v: &str) -> Vec<u8> {
+    let mut out = vec![(delta << 4) | 8];
+    out.extend(varint(v.len() as u64));
+    out.extend(v.as_bytes());
+    out
+}
+
+fn body(fields: &[Vec<u8>]) -> Vec<u8> {
+    let mut out = fields.concat();
+    out.push(0);
+    out
+}
+
+fn structure(delta: u8, fields: &[Vec<u8>]) -> Vec<u8> {
+    let mut out = vec![(delta << 4) | 12];
+    out.extend(body(fields));
+    out
+}
+
+fn list(delta: u8, items: &[Vec<u8>]) -> Vec<u8> {
+    let mut out = vec![(delta << 4) | 9, ((items.len() as u8) << 4) | 12];
+    out.extend(items.concat());
+    out
+}
+
+fn with_footer(pages: &[u8], footer: &[u8]) -> Vec<u8> {
+    let mut out = MAGIC.to_vec();
+    out.extend(pages);
+    out.extend(footer);
+    out.extend((footer.len() as u32).to_le_bytes());
+    out.extend(MAGIC);
+    out
+}
+
+/// What one page says of itself.
+struct Page {
+    dictionary: bool,
+    optional: bool,
+    physical: i64,
+    codec: i64,
+    encoding: i64,
+    values: i64,
+    /// its size unpacked
+    size: i64,
+    bytes: Vec<u8>,
+}
+
+/// A file of one column of one page.
+fn one_page(page: Page) -> Vec<u8> {
+    let about = [int(1, page.values), int(1, page.encoding)];
+    let kind = if page.dictionary { 2 } else { 0 };
+    let mut pages = body(&[
+        int(1, kind),
+        int(1, page.size),
+        int(1, page.bytes.len() as i64),
+        structure(if page.dictionary { 4 } else { 2 }, &about),
+    ]);
+    pages.extend(&page.bytes);
+    let column = body(&[
+        int(1, page.physical),
+        int(2, i64::from(page.optional)),
+        text(1, "a"),
+    ]);
+    let chunk = body(&[structure(3, &[int(4, page.codec), int(1, 1), int(4, 4)])]);
+    let footer = body(&[
+        list(2, &[body(&[text(4, "root")]), column]),
+        int(1, 1),
+        list(1, &[body(&[list(1, &[chunk])])]),
+    ]);
+    with_footer(&pages, &footer)
+}
+
+fn plain_page(physical: i64, values: i64, bytes: Vec<u8>) -> Page {
+    Page {
+        dictionary: false,
+        optional: false,
+        physical,
+        codec: 0,
+        encoding: 0,
+        values,
+        size: bytes.len() as i64,
+        bytes,
+    }
+}
+
+#[test]
+fn a_page_by_hand_is_read() {
+    let table = read(
+        &one_page(plain_page(5, 1, 7.5f64.to_le_bytes().to_vec())),
+        &[],
+    )
+    .unwrap();
+    assert_eq!(table.columns["a"], Column::Float(vec![Some(7.5)]));
+}
+
+#[test]
+fn a_page_that_says_it_holds_more_than_any_page_is_refused() {
+    for values in [i64::MAX, 1 << 60, 1 << 40] {
+        for physical in [0, 1, 2, 3, 4, 5, 6] {
+            let page = plain_page(physical, values, vec![1; 64]);
+            assert!(read(&one_page(page), &[]).is_err(), "{physical} {values}");
+            let page = Page {
+                dictionary: true,
+                ..plain_page(physical, values, vec![1; 64])
+            };
+            assert!(read(&one_page(page), &[]).is_err(), "{physical} {values}");
+        }
+        // one run that says every value is there, and one bit-packed run without an end
+        for run in [varint((values as u64) << 1), varint(u64::MAX)] {
+            let mut levels = run;
+            levels.push(1);
+            let mut bytes = (levels.len() as u32).to_le_bytes().to_vec();
+            bytes.extend(levels);
+            let page = Page {
+                optional: true,
+                ..plain_page(5, values, bytes)
+            };
+            assert!(read(&one_page(page), &[]).is_err(), "{values}");
+        }
+    }
+}
+
+#[test]
+fn runs_and_blocks_longer_than_the_page_are_refused() {
+    let mut run = varint(u64::MAX);
+    run.push(1);
+    for width in [1, 7, 32] {
+        assert!(rle_hybrid(&run, width, 100).is_err(), "{width}");
+    }
+    // DELTA_BINARY_PACKED: the block, its parts, how many values, the first, the least delta, the widths
+    for (block, minis, width) in [(1u64 << 63, 1, 64), (1 << 60, 2, 63), (1 << 63, 1 << 62, 1)] {
+        let mut data = [
+            varint(block),
+            varint(minis),
+            varint(10),
+            varint(2),
+            varint(2),
+        ]
+        .concat();
+        data.extend([width; 16]);
+        assert!(delta_binary(&data, 10).is_err(), "{block} {minis} {width}");
+    }
+}
+
+#[test]
+fn a_time_of_no_calendar_is_no_end() {
+    let mut bytes = i64::MAX.to_le_bytes().to_vec();
+    bytes.extend(i32::MAX.to_le_bytes());
+    let table = read(&one_page(plain_page(3, 1, bytes)), &[]).unwrap();
+    assert_eq!(table.columns["a"].len(), 1);
+}
+
+#[test]
+fn a_gzip_page_that_unpacks_to_more_than_it_said_is_refused() {
+    let mut packed = flate2::write::GzEncoder::new(Vec::new(), flate2::Compression::fast());
+    std::io::Write::write_all(&mut packed, &vec![0; 1 << 20]).unwrap();
+    let page = Page {
+        codec: 2,
+        size: 8,
+        ..plain_page(5, 1, packed.finish().unwrap())
+    };
+    let said = read(&one_page(page), &[]).unwrap_err();
+    assert!(said.contains("longer than it said"), "{said}");
+}
+
+#[test]
+fn a_long_text_named_again_and_again_is_refused() {
+    let dict = Column::Text(vec![Some("x".repeat(1 << 20))]);
+    assert!(pick(&dict, &[0; 10]).is_ok());
+    assert!(pick(&dict, &[0; 300]).is_err());
+}
+
+/// Lists in lists: each level is one byte of the file and a call of its own.
+#[test]
+fn a_footer_that_nests_without_end_is_refused() {
+    for kind in [0x19u8, 0x1a] {
+        let mut footer = vec![kind];
+        footer.extend(vec![kind; 2_000_000]);
+        let said = read(&with_footer(&[], &footer), &[]).unwrap_err();
+        assert!(said.contains("nests too deep"), "{said}");
+    }
+    // maps in maps: one pair, a map to a map
+    let mut footer = vec![0x1b];
+    for _ in 0..1_000_000 {
+        footer.extend([1, 0xbb]);
+    }
+    let said = read(&with_footer(&[], &footer), &[]).unwrap_err();
+    assert!(said.contains("nests too deep"), "{said}");
+}
+
+/// A map of yes and no: each of them is a byte of the file, or it would count to its end from one line.
+#[test]
+fn a_map_longer_than_the_file_is_refused() {
+    let mut footer = vec![0x1b];
+    footer.extend(varint(1 << 60));
+    footer.push(0x12);
+    assert!(read(&with_footer(&[], &footer), &[]).is_err());
+}

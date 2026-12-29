@@ -870,3 +870,40 @@ async fn the_copy_is_not_started_on_a_desk_its_window_does_not_show() {
     let said = showing(window("live"), state.clone(), start()).await;
     assert!(!said.contains("This window shows"), "{said}");
 }
+
+/// A desk that still owes a close of its leader is not stopped: nobody would make that close. Its
+/// engines do not hold it, and a desk that does not answer can be stopped.
+#[tokio::test]
+async fn a_desk_that_owes_a_copied_close_is_not_stopped() {
+    use crate::core::{CoreMsg, COPIED_CLOSE_OWED};
+    let owed = format!("{COPIED_CLOSE_OWED} on BTC");
+    let cases = [
+        (vec!["grid on ETH".to_string(), owed.clone()], Some(owed)),
+        (vec!["grid on ETH".to_string()], None),
+        (Vec::new(), None),
+    ];
+    for (blockers, said) in cases {
+        let (tx, mut rx) = tokio::sync::mpsc::unbounded_channel();
+        let desk = crate::desks::DeskLink {
+            address: ONE.into(),
+            tx,
+            copy: tokio::sync::broadcast::channel(4).0,
+            epoch: Default::default(),
+        };
+        tokio::spawn(async move {
+            if let Some(CoreMsg::Api(_, reply)) = rx.recv().await {
+                let _ = reply.send(Ok(json!({ "blockers": blockers })));
+            }
+        });
+        let found = desks_api::copied_close_owed(Some(desk)).await;
+        assert_eq!(found, said);
+    }
+    let (tx, _) = tokio::sync::mpsc::unbounded_channel();
+    let gone = crate::desks::DeskLink {
+        address: ONE.into(),
+        tx,
+        copy: tokio::sync::broadcast::channel(4).0,
+        epoch: Default::default(),
+    };
+    assert_eq!(desks_api::copied_close_owed(Some(gone)).await, None);
+}

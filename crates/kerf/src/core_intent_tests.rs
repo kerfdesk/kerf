@@ -98,6 +98,7 @@ fn tag(client_id: &str, fingerprint: u64) -> IntentTag {
         intent: "smart_maker",
         client_id: client_id.to_string(),
         fingerprint,
+        exit: None,
     }
 }
 
@@ -651,6 +652,7 @@ fn a_chase_exit_intent_closes_what_the_position_says() {
         intent: "chase_exit",
         client_id: "x-1".into(),
         fingerprint: 1,
+        exit: None,
     };
     let answer = core
         .on_api(ApiRequest::ExtIntent {
@@ -685,6 +687,7 @@ fn a_chase_exit_intent_closes_what_the_position_says() {
                 intent: "chase_exit",
                 client_id: "x-2".into(),
                 fingerprint: 2,
+                exit: None,
             },
             label: "exit".into(),
             cap_usd: CAP,
@@ -720,6 +723,7 @@ fn a_chase_exit_intent_counts_its_fills_as_exits() {
                 intent: "chase_exit",
                 client_id: "x-9".into(),
                 fingerprint: 9,
+                exit: None,
             },
             label: "exit".into(),
             cap_usd: CAP,

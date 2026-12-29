@@ -30,7 +30,7 @@
 //! replays one with a trace.
 
 use super::*;
-use crate::fuzz_tests::{scale, trace_seed, Rng};
+use crate::fuzz_tests::{first_episode, scale, trace_seed, Rng};
 use std::collections::HashMap;
 
 const EPISODES: u64 = 500;
@@ -759,7 +759,7 @@ fn fuzz_breakout_exchange_trigger() {
         return;
     }
     let mut tally = Tally::default();
-    for e in 0..EPISODES * scale() {
+    for e in first_episode()..first_episode() + EPISODES * scale() {
         episode(
             0x7A16_6E55 ^ e.wrapping_mul(0x9E37_79B9_7F4A_7C15),
             false,

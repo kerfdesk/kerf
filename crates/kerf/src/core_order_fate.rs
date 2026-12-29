@@ -190,6 +190,10 @@ impl Core {
             let of = |cloid: Cloid| (cloid, reverse.coin().to_string());
             out.extend(reverse.unknown_orders().into_iter().map(of));
         }
+        for stop in self.brackets.values() {
+            let of = |cloid: Cloid| (cloid, stop.coin().to_string());
+            out.extend(stop.unknown_orders().into_iter().map(of));
+        }
         out.extend(self.copy_doubts());
         out.extend(self.bot_doubts());
         out
@@ -431,6 +435,10 @@ impl Core {
                     format!("an order of {}", self.bot_name(bot)),
                     "the bot was told so, and the order's size stays in its limits until it does",
                 ),
+                None if self.stop_with_leg(&cloid).is_some() => (
+                    "an exchange stop".to_string(),
+                    "another one is placed, and this one is taken off once that one rests",
+                ),
                 None => (
                     "an order".to_string(),
                     "nothing is sent in its place until it does",
@@ -497,7 +505,9 @@ impl Core {
         };
         if let (ExecMode::Paper, Asked::Cloid(cloid)) = (self.exec_mode, order) {
             // PAPER's exchange is here: what is not on its book is over with the fills it gave
-            if self.paper.orders().any(|o| o.cloid == cloid) {
+            let rests = self.paper.orders().any(|o| o.cloid == cloid)
+                || self.paper.triggers().any(|t| t.cloid == cloid);
+            if rests {
                 return told(Some(json!({ "order": { "status": "open" } })));
             }
             let filled: Decimal = self
@@ -567,6 +577,15 @@ impl Core {
         if !self.bot_doubt_word(cloid, &word, &told) {
             self.fills_expected(cloid, &coin, filled, true, now, now);
             self.copy_word(&cloid, filled);
+            if let Some(id) = self.stop_with_leg(&cloid) {
+                let arrived = !matches!(word, Word::Unknown);
+                let commands = self
+                    .brackets
+                    .get_mut(&id)
+                    .map(|b| b.on_order_final(cloid, arrived, now))
+                    .unwrap_or_default();
+                self.run_cmds(Owner::Bracket(id), commands);
+            }
             self.route_order_final(cloid, filled, now);
             self.unseen_fills_tick(now);
         }
@@ -638,8 +657,39 @@ impl Core {
         self.fates.open.remove(cloid);
     }
 
-    /// An order in doubt rests on the book: whoever waits for the word takes it off.
+    /// The exchange stop that placed this order.
+    fn stop_with_leg(&self, cloid: &Cloid) -> Option<u32> {
+        let (id, _, _) = parse_cloid(cloid)?;
+        self.brackets
+            .get(&id)
+            .is_some_and(|b| b.owns(*cloid))
+            .then_some(id)
+    }
+
+    /// The stops whose placement got no answer and that rest, as the order stream or a read of the open orders shows,
+    /// those among them that Hyperliquid first said it did not have.
+    pub(super) fn unsure_stops_tick(&mut self, now: u64) {
+        let resting: Vec<Cloid> = self
+            .brackets
+            .values()
+            .flat_map(|b| b.unknown_orders().into_iter().chain(b.late_orders()))
+            .filter(|cloid| self.live_orders.values().any(|o| o.cloid == Some(*cloid)))
+            .collect();
+        for cloid in resting {
+            self.route_order_open(cloid, now);
+        }
+    }
+
+    /// An order in doubt rests on the book: whoever waits for the word takes it off, a stop keeps it.
     fn route_order_open(&mut self, cloid: Cloid, now: u64) {
+        if let Some(id) = self.stop_with_leg(&cloid) {
+            let commands = self
+                .brackets
+                .get_mut(&id)
+                .map(|b| b.on_order_open(cloid, now))
+                .unwrap_or_default();
+            return self.run_cmds(Owner::Bracket(id), commands);
+        }
         if let Some(id) = self.entry_holding(&cloid) {
             return self.entry_order_open(id, &cloid, now);
         }

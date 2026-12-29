@@ -38,7 +38,9 @@ impl Core {
     fn stop_distances(&self, coin: &str, is_long: bool, entry: f64) -> Option<CarriedStop> {
         // the stop set on the position itself first; else the stop a finished task left guarding
         // it (a Smart Maker's exchange stop is the position's only stop just the same)
-        let on_side = |b: &&Bracket| b.coin() == coin && b.is_long() == is_long && b.is_active();
+        let on_side = |b: &&Bracket| {
+            b.coin() == coin && b.is_long() == is_long && b.is_active() && !b.is_removed()
+        };
         let bracket = self
             .brackets
             .values()
@@ -80,7 +82,7 @@ impl Core {
         self.require_fresh(&coin, now)?;
         let signed = self.held_now(&coin);
         if signed.is_zero() {
-            return Err("no position on this market".into());
+            return Err(self.no_position(&coin));
         }
         // a reverse closes and then opens the same size the other way: the second half is an entry
         let usd = self.market_usd(

@@ -23,7 +23,9 @@
 //!
 //! `FUZZ_SCALE=25` (with `--release`) runs about two million steps.
 
-use crate::fuzz_tests::{on_lot, scale, trace_seed, Faults, MarketDef, Rng, Violations, NO_FAULTS};
+use crate::fuzz_tests::{
+    first_episode, on_lot, scale, trace_seed, Faults, MarketDef, Rng, Violations, NO_FAULTS,
+};
 use crate::maker_chase::{ChaseOutcome, RepriceMode};
 use crate::passive_twap::{PassiveTwap, SliceMode, TwapConfig};
 use crate::sim_desk::{route, Desk, IO, KM, XYZ};
@@ -412,7 +414,7 @@ fn run_router(net: Net, episodes: u64, steps: u64, seed0: u64) -> (Violations, u
     let title = "Smart Router";
     let mut all = Violations::default();
     let (mut total_steps, mut done, mut failed, mut canceled) = (0u64, 0u64, 0u64, 0u64);
-    for e in 0..episodes {
+    for e in first_episode()..first_episode() + episodes {
         let seed = seed0.wrapping_add(e.wrapping_mul(0x9E37_79B9));
         let (mut ep, defs, cfg) = Episode::new(seed, net, title);
         let mut rng = Rng(seed ^ 0x51ED);
@@ -514,7 +516,7 @@ fn run_twap(net: Net, episodes: u64, seed0: u64) -> (Violations, u64, String) {
     let title = "Passive TWAP";
     let mut all = Violations::default();
     let (mut total_steps, mut done, mut other) = (0u64, 0u64, 0u64);
-    for e in 0..episodes {
+    for e in first_episode()..first_episode() + episodes {
         let seed = seed0.wrapping_add(e.wrapping_mul(0x9E37_79B9));
         let (mut ep, defs, quoting) = Episode::new(seed, net, title);
         ep.p_cancel = 0.0001;

@@ -15,6 +15,10 @@ use std::sync::atomic::{AtomicU64, Ordering};
 
 const MINUTE: u64 = 60_000;
 
+/// The position a strategy decides on.
+#[path = "mock_strategy_size_tests.rs"]
+mod size;
+
 /// One-minute bars at 40 up to (not including) `until`, plus the forming one.
 fn bars_until(mock: &MockExchange, from: u64, until: u64) {
     let bars: Vec<(u64, f64, f64, f64, f64, f64)> = (from..=until)

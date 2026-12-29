@@ -28,6 +28,39 @@ const PEAK_SAVE_MS: u64 = 5_000;
 /// earlier session left are adopted once the open orders have been read).
 const RESTORE_WAIT_MS: u64 = 30_000;
 
+/// Live: how long a close or a stop waits for the first read of the position it is about.
+const POSITION_WAIT_MS: u64 = 5_000;
+/// ... and how often that read is asked for again when it brought nothing.
+const POSITION_ASK_MS: u64 = 1_000;
+
+/// What was asked about a position before the account was read, and when the account and its open orders were asked for
+/// because of it.
+#[derive(Default)]
+pub(super) struct PositionWaits {
+    list: Vec<PositionWait>,
+    asked_ms: u64,
+    orders_asked_ms: u64,
+}
+
+struct PositionWait {
+    until_ms: u64,
+    coin: String,
+    request: ApiRequest,
+    reply: Reply,
+}
+
+/// The market of a request that needs the position there and can wait for it.
+fn position_wanted(request: &ApiRequest) -> Option<&str> {
+    match request {
+        ApiRequest::Flatten { coin }
+        | ApiRequest::ClosePosition { coin, .. }
+        | ApiRequest::PositionStop { coin, .. }
+        | ApiRequest::PositionStopCover { coin, .. }
+        | ApiRequest::BreakevenStop { coin } => Some(coin),
+        _ => None,
+    }
+}
+
 /// One protector as the standing store keeps it.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub(super) struct StandingProtect {
@@ -175,7 +208,7 @@ impl Core {
             }
             let name = protection_name(&item.config);
             let side = if item.is_long { "long" } else { "short" };
-            let position = self.position_of(&coin);
+            let position = self.held_now(&coin);
             let dropped = if position.is_zero() {
                 Some(format!("the {side} it protected is closed"))
             } else if (position > Decimal::ZERO) != item.is_long {
@@ -367,18 +400,13 @@ impl Core {
         cfg: Option<BracketConfig>,
         now: u64,
     ) -> Result<Value, String> {
-        let position = self.position_of(coin);
+        self.first_stop_can_be_set(coin, now)?;
+        let position = self.held_now(coin);
         if position.is_zero() {
-            return Err("no position on this market".into());
+            return Err(self.no_position(coin));
         }
         let is_long = position > Decimal::ZERO;
-        let mut stops: Vec<u32> = self
-            .brackets
-            .iter()
-            .filter(|(_, b)| b.coin() == coin && b.is_active() && b.is_long() == is_long)
-            .map(|(id, _)| *id)
-            .collect();
-        stops.sort_unstable();
+        let stops = self.stops_of(coin, is_long);
         let Some(&first) = stops.first() else {
             return match cfg {
                 Some(cfg) => self.on_api(ApiRequest::PositionStop {
@@ -398,6 +426,11 @@ impl Core {
             .sum();
         let grows = !whole && covered < position.abs();
         if !grows {
+            // The one stop there closes all that is known to be held. An add the desk has not heard of
+            // yet is covered as well when it does: from here on the stop follows the position.
+            if let (false, [only]) = (whole, stops.as_slice()) {
+                self.stop_covers_all(coin, *only, position, now);
+            }
             return match cfg {
                 Some(cfg) => {
                     let mut moved = self.on_api(ApiRequest::PositionStop {
@@ -423,27 +456,8 @@ impl Core {
             self.stop_is_named(&stops, cfg, is_long, entry)?;
             self.check_stop_levels(coin, Some(first), cfg, is_long, entry, mid, position.abs())?;
         }
-        // the price the stop stands at, before its entry becomes the whole position's
-        let pinned = match &cfg {
-            Some(_) => None,
-            None => self.brackets.get(&first).and_then(|b| {
-                let kept = b.config();
-                let level = b.armed_trigger(Tpsl::Sl).map(to_f64)?;
-                kept.stop_px.is_none().then_some(BracketConfig {
-                    stop_pct: None,
-                    stop_px: Some(level),
-                    tp_pct: kept.tp_pct,
-                    tp_px: kept.tp_px,
-                    tp_ladder: kept.tp_ladder.clone(),
-                })
-            }),
-        };
-        let commands = self
-            .brackets
-            .get_mut(&first)
-            .map(|b| b.cover_whole_position(position, entry, now))
-            .unwrap_or_default();
-        self.run_cmds(Owner::Bracket(first), commands);
+        let pinned = self.pinned_level(first).filter(|_| cfg.is_none());
+        self.stop_grows(first, position, entry, now);
         self.log_exec(
             "manual",
             "stop",
@@ -518,6 +532,240 @@ impl Core {
                 Ok(json!({ "id": first, "moved": true, "covered": true }))
             }
             None => Ok(json!({ "id": first, "covered": true })),
+        }
+    }
+
+    /// The settings of a stop with its price as it stands, when they say it in percent: they are for the time its entry
+    /// becomes the whole position's.
+    fn pinned_level(&self, id: u32) -> Option<BracketConfig> {
+        let stop = self.brackets.get(&id)?;
+        let kept = stop.config();
+        let level = stop.armed_trigger(Tpsl::Sl).map(to_f64)?;
+        kept.stop_px.is_none().then_some(BracketConfig {
+            stop_pct: None,
+            stop_px: Some(level),
+            ..kept
+        })
+    }
+
+    fn stop_grows(&mut self, id: u32, position: Decimal, entry: f64, now: u64) {
+        let commands = self
+            .brackets
+            .get_mut(&id)
+            .map(|b| b.cover_whole_position(position, entry, now))
+            .unwrap_or_default();
+        self.run_cmds(Owner::Bracket(id), commands);
+    }
+
+    /// A stop that closes all of the position goes on closing all of it; its price stays.
+    fn stop_covers_all(&mut self, coin: &str, id: u32, position: Decimal, now: u64) {
+        let pinned = self.pinned_level(id);
+        let entry = self.entry_of(coin).unwrap_or(0.0);
+        self.stop_grows(id, position, entry, now);
+        if let Some(pinned) = pinned {
+            let commands = self
+                .brackets
+                .get_mut(&id)
+                .map(|b| b.move_levels(pinned, "user: cover all, the price kept", now))
+                .unwrap_or_default();
+            self.run_cmds(Owner::Bracket(id), commands);
+        }
+    }
+
+    /// Live: the size a fill left goes to the stops of its market at once. The account is read seconds later, in a
+    /// crowded minute up to a minute later, and an added part stood without a stop until then. A stop set for a part
+    /// keeps that size, one that follows the position grows with it, both shrink and go with it.
+    pub(super) fn stops_follow_fill(&mut self, fill: &Fill, start: Option<Decimal>, now: u64) {
+        self.sync_guard_positions();
+        let Some((after, fill_ms)) = self.position_by_fill(&fill.coin) else {
+            return;
+        };
+        let ids: Vec<u32> = self
+            .brackets
+            .iter()
+            .filter(|(_, b)| b.is_active() && b.coin() == fill.coin)
+            .map(|(id, _)| *id)
+            .collect();
+        for id in ids {
+            let Some(stop) = self.brackets.get_mut(&id) else {
+                continue;
+            };
+            // fills of one millisecond whose order cannot be told: the largest position any of them left, on the
+            // stop's side. Too large is harmless (a stop only reduces), too small is not.
+            let signed = after.or_else(|| {
+                let signed = position_left(start?, fill);
+                let its_side = (signed > Decimal::ZERO) == stop.is_long();
+                (its_side && signed.abs() > stop.position()).then_some(signed)
+            });
+            let Some(signed) = signed else {
+                continue;
+            };
+            let commands = stop.on_position_by_fill(signed, fill.px, fill_ms, now);
+            self.run_cmds(Owner::Bracket(id), commands);
+        }
+    }
+
+    /// Live: whether the account's position on `coin` is simply not known yet: nothing was read of it in this session,
+    /// and no fill told it.
+    pub(super) fn position_unread(&self, coin: &str) -> bool {
+        self.exec_mode == ExecMode::Live
+            && !self.offline
+            && self.user.is_some()
+            && self.universe.get(coin).is_some_and(|m| !m.is_spot())
+            && !self.position_told(coin)
+    }
+
+    /// Live: whether the account's position on `coin` was told in this session, by a read or by a fill.
+    pub(super) fn position_told(&self, coin: &str) -> bool {
+        self.positions_read(coin) || matches!(self.position_by_fill(coin), Some((Some(_), _)))
+    }
+
+    /// Live: whether the open orders on the dex of `coin` are not known yet. A stop of an earlier run may rest there.
+    fn orders_unread(&self, coin: &str) -> bool {
+        let dex = hip3::split_coin(coin).0;
+        self.exec_mode == ExecMode::Live
+            && !self.offline
+            && self.user.is_some()
+            && self.universe.get(coin).is_some_and(|m| !m.is_spot())
+            && !self.poll.every_dex_read()
+            && !self.poll.orders_read_on(dex)
+    }
+
+    /// What the exchange has to tell before the first stop can be set on `coin`: a stop of an earlier run is moved, and
+    /// no second one is set beside it at another price. A stop KERF has there already is moved at once.
+    fn first_stop_awaits(&self, coin: &str) -> Option<&'static str> {
+        match (self.position_unread(coin), self.orders_unread(coin)) {
+            (true, true) => return Some("the position and the open orders"),
+            (true, false) => return Some("the position"),
+            (false, false) => return None,
+            (false, true) => {}
+        }
+        let held = self.held_now(coin);
+        let has_one = !self.stops_of(coin, held > Decimal::ZERO).is_empty();
+        (!held.is_zero() && !has_one).then_some("the open orders")
+    }
+
+    /// Whether a stop can be set on `coin` now, and why not. A stop of an earlier run that is known is taken over first.
+    pub(super) fn first_stop_can_be_set(&mut self, coin: &str, now: u64) -> Result<(), String> {
+        self.adopt_earlier_stops(now);
+        match self.first_stop_awaits(coin) {
+            None => Ok(()),
+            Some("the position") => Err(self.no_position(coin)),
+            Some(what) => Err(format!(
+                "Hyperliquid has not told {what} of this account on this market, they are still being read. A stop of an earlier run may rest there, and a second one would stand beside it at another price: nothing was sent. Try again in a moment, or set the stop on the Hyperliquid site. FLATTEN ALL works without that read"
+            )),
+        }
+    }
+
+    /// Why nothing can be done about a position the desk does not know.
+    pub(super) fn no_position(&self, coin: &str) -> String {
+        if self.position_unread(coin) {
+            return "the positions of this account are still being read: nothing was sent, try again in a moment".into();
+        }
+        "no position on this market".into()
+    }
+
+    pub(super) fn waits_for_position(&self, request: &ApiRequest) -> bool {
+        position_wanted(request).is_some_and(|coin| self.still_awaits(request, coin))
+    }
+
+    /// A close waits for the position alone, a stop for the open orders too.
+    fn still_awaits(&self, request: &ApiRequest, coin: &str) -> bool {
+        match request {
+            ApiRequest::Flatten { .. } | ApiRequest::ClosePosition { .. } => {
+                self.position_unread(coin)
+            }
+            _ => self.first_stop_awaits(coin).is_some(),
+        }
+    }
+
+    pub(super) fn position_awaited(&self) -> bool {
+        !self.position_waits.list.is_empty()
+    }
+
+    /// A close or a stop asked for before the first read of its position (a stop: of the open orders too): they are read
+    /// at once, past the line of a crowded minute, and the request is done with what they say
+    /// ([`Core::position_waits_tick`]).
+    pub(super) fn wait_for_position(&mut self, request: ApiRequest, reply: Reply, now: u64) {
+        let coin = position_wanted(&request).unwrap_or_default().to_string();
+        // pressed again while it waits: a second close would go out behind the first
+        let asked = format!("{request:?}");
+        let waits = &mut self.position_waits.list;
+        waits.retain(|wait| !wait.reply.is_closed());
+        if waits.iter().any(|w| format!("{:?}", w.request) == asked) {
+            let _ = reply.send(Err("the positions of this account are still being read, and this request waits for them already".into()));
+            return;
+        }
+        waits.push(PositionWait {
+            until_ms: now + POSITION_WAIT_MS,
+            coin,
+            request,
+            reply,
+        });
+        self.position_waits_tick(now);
+    }
+
+    /// Does what waited for a position that is known by now, answers what waited too long, and asks for the read again
+    /// while something waits.
+    pub(super) fn position_waits_tick(&mut self, now: u64) {
+        if self.position_waits.list.is_empty() {
+            return;
+        }
+        // whoever asked and is gone gets nothing done behind his back
+        let waits = std::mem::take(&mut self.position_waits.list);
+        for wait in waits.into_iter().filter(|w| !w.reply.is_closed()) {
+            if now < wait.until_ms && self.still_awaits(&wait.request, &wait.coin) {
+                self.position_waits.list.push(wait);
+            } else {
+                let answer = self.on_api(wait.request).map_err(|e| self.shown(e));
+                let _ = wait.reply.send(answer);
+            }
+        }
+        let unread = self.position_waits.list.iter();
+        let unread = unread.filter(|w| self.position_unread(&w.coin)).count() > 0;
+        if unread && now >= self.position_waits.asked_ms + POSITION_ASK_MS {
+            self.position_waits.asked_ms = now;
+            self.refresh_account_hot();
+        }
+        let waits = self.position_waits.list.iter();
+        let stops = waits.filter(|w| {
+            !matches!(
+                w.request,
+                ApiRequest::Flatten { .. } | ApiRequest::ClosePosition { .. }
+            )
+        });
+        let dexs: HashSet<String> = stops
+            .filter(|w| self.orders_unread(&w.coin))
+            .map(|w| hip3::split_coin(&w.coin).0.to_string())
+            .collect();
+        if !dexs.is_empty() && now >= self.position_waits.orders_asked_ms + POSITION_ASK_MS {
+            self.position_waits.orders_asked_ms = now;
+            self.read_orders_now(dexs);
+        }
+    }
+
+    /// Reads the open orders of these dexes past the line of a crowded minute, for a stop that waits for them. The
+    /// answer is taken like a part of a re-sync; one that failed says nothing.
+    fn read_orders_now(&self, dexs: HashSet<String>) {
+        let Some(user) = self.user else { return };
+        let (expected, requested_ms) = (self.engines_resting(), now_ms());
+        for dex in dexs {
+            let request =
+                json!({ "type": "frontendOpenOrders", "user": user.to_hex(), "dex": &dex });
+            let (client, tx, expected) = (self.client.clone(), self.tx.clone(), expected.clone());
+            tokio::spawn(async move {
+                let Ok(orders) = client.info_urgent::<Vec<Value>>(request).await else {
+                    return;
+                };
+                let _ = tx.send(CoreMsg::ResyncPart(ResyncSnapshot {
+                    reason: "a stop waits for the open orders",
+                    requested_ms,
+                    expected,
+                    orders: Some(orders.iter().map(order_view_from_wire).collect()),
+                    fills: None,
+                    dexs: Some(HashSet::from([dex])),
+                }));
+            });
         }
     }
 
@@ -693,6 +941,11 @@ impl Core {
             ),
         }
     }
+}
+
+/// The position on the fill's market right after it, from the one before it.
+pub(super) fn position_left(start: Decimal, fill: &Fill) -> Decimal {
+    start + if fill.is_buy { fill.sz } else { -fill.sz }
 }
 
 #[cfg(test)]

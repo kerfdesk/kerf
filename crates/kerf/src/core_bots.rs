@@ -311,7 +311,7 @@ pub(crate) struct BotDesk {
     /// req id of an order or cancel in flight -> (group, slot, what it is)
     waits: HashMap<u64, (u64, usize, Slot)>,
     /// the KERF cloid of an order of a bot -> (bot id, the cloid the bot gave)
-    pub(crate) cloids: HashMap<Cloid, (u32, Option<Cloid>)>,
+    pub(crate) cloids: crate::noted::NotedMap<Cloid, (u32, Option<Cloid>)>,
     /// what the account says to a bot's socket: (bot, channel, the message as Hyperliquid
     /// writes it). The sockets take their own bot's, and only the channels they subscribed to.
     pub(crate) feed: tokio::sync::broadcast::Sender<(u32, &'static str, Arc<str>)>,
@@ -355,6 +355,8 @@ pub(crate) struct BotDesk {
     pub(super) asks: super::bot_asks_desk::Asks,
     /// the orders that can still fill, for the limits of the tokens
     pub(super) wall: crate::bot_wall::Ledger,
+    /// the orders at rest, as those limits ask about them
+    pub(super) rests: std::cell::RefCell<super::bot_rests_desk::Rests>,
     pub(super) watch: super::bot_wall_desk::Watch,
     pub(super) accounts: super::bot_ledger_desk::Accounts,
     /// the scheduled cancels of the bots and what they spend of the account's allowances
@@ -366,6 +368,8 @@ pub(crate) struct BotDesk {
     /// what a bot left resting with nothing left for it to close, and the cancels of it
     pub(super) leftovers: super::bot_leftovers_desk::Leftovers,
     pub(super) oversize: super::bot_oversize_desk::Oversize,
+    /// what a closed position left over the limits of its bot
+    pub(super) excess: super::bot_excess_desk::Excess,
     /// KERF's own events of each bot, newest last (at most [`EVENTS_KEPT`]): the page's journal
     pub(super) events: HashMap<u32, VecDeque<Value>>,
     /// tests: how many of the next cancels the exchange refuses, and the ones it has
@@ -454,6 +458,22 @@ impl BotDesk {
             })
     }
 
+    /// What was sent for the bots and has no answer.
+    #[cfg(test)]
+    pub(super) fn waiting(&self) -> Vec<u64> {
+        self.waits.keys().copied().collect()
+    }
+
+    /// Whether an order of the bot was sent and has no answer.
+    pub(super) fn orders_in_flight(&self, bot: u32) -> bool {
+        self.waits.values().any(|(group, _, what)| {
+            matches!(
+                what,
+                Slot::Order { .. } | Slot::Entry { .. } | Slot::Tpsl { .. }
+            ) && self.groups.get(group).is_some_and(|g| g.bot == bot)
+        })
+    }
+
     /// The actions of a bot that wait for a book, not sent yet.
     pub(super) fn parked_of(&self, bot: u32) -> usize {
         self.parked.iter().filter(|p| p.grant.id == bot).count()
@@ -489,7 +509,7 @@ impl Default for BotDesk {
             next_group: 0,
             groups: HashMap::new(),
             waits: HashMap::new(),
-            cloids: HashMap::new(),
+            cloids: Default::default(),
             feed: crate::bots::feed().clone(),
             parked: Vec::new(),
             held: HashMap::new(),
@@ -512,6 +532,7 @@ impl Default for BotDesk {
             decided: HashMap::new(),
             asks: Default::default(),
             wall: Default::default(),
+            rests: Default::default(),
             watch: super::bot_wall_desk::Watch::new(),
             accounts: Default::default(),
             safety: Default::default(),
@@ -519,6 +540,7 @@ impl Default for BotDesk {
             costs: Default::default(),
             leftovers: Default::default(),
             oversize: Default::default(),
+            excess: Default::default(),
             events: HashMap::new(),
             #[cfg(test)]
             refuse_cancels: 0,
@@ -733,6 +755,24 @@ pub(super) fn number(value: Option<&Value>, name: &str) -> Result<Decimal, Strin
     Ok(read)
 }
 
+/// A price or a size of an order. Zero and less are refused by the desk itself, in the words the exchange begins its own
+/// refusal with (`wrong`): the order is counted into the bot's limits before it is sent, and one of a size below zero
+/// was counted as room for the next order of the same request.
+fn above_zero(value: Option<&Value>, name: &str, wrong: &str) -> Result<Decimal, String> {
+    let n = number(value, name)?;
+    if n > Decimal::ZERO {
+        return Ok(n);
+    }
+    let wrong = if n.is_zero() && wrong == BAD_SIZE {
+        "Order has zero size"
+    } else {
+        wrong
+    };
+    Err(format!("{wrong}: {name} is {n}, it is above zero"))
+}
+
+const BAD_SIZE: &str = "Order has invalid size";
+
 pub(super) fn decimal(value: &Value) -> Option<Decimal> {
     number(Some(value), "").ok()
 }
@@ -743,6 +783,13 @@ pub(super) fn asset_of(value: Option<&Value>) -> Option<u32> {
         .and_then(Value::as_u64)
         .and_then(|a| u32::try_from(a).ok())
 }
+
+/// The mark on an order of a request that waits for a book: its bot canceled it before it was sent.
+const TAKEN_OUT: &str = "kerfTakenOut";
+
+/// Why a removed bot opens nothing. What only closes passes: it takes risk off.
+pub(super) const REMOVED: &str =
+    "not sent: this bot was removed in the desk, it opens nothing any more";
 
 impl Core {
     fn bot_market(&self, asset: u32) -> Option<&hl_core::hip3::Market> {
@@ -760,6 +807,12 @@ impl Core {
                 grant.name, now.mode
             )
         })
+    }
+
+    /// Why nothing of a request is done here: the desk or the bot is in another world than the one it was let in for.
+    pub(super) fn bot_elsewhere(&self, grant: &BotGrant) -> Option<String> {
+        let gate = self.bot_gate(grant).err();
+        gate.or_else(|| self.bot_world_moved(grant))
     }
 
     /// LIVE run-in (`chaos.rs`): the fills of a bot in LIVE so far, while it is in its run-in.
@@ -861,15 +914,12 @@ impl Core {
         reply: Reply,
     ) {
         let now = now_ms();
-        if let Err(e) = self.bot_gate(&grant) {
-            let _ = reply.send(Ok(err(e)));
-            return;
-        }
-        if let Some(e) = self.bot_world_moved(&grant) {
+        if let Some(e) = self.bot_elsewhere(&grant) {
             let _ = reply.send(Ok(err(e)));
             return;
         }
         self.bot_kept_seen(&grant);
+        let grant = self.bot_grant_now(grant);
         self.bot_heard(grant.id, now);
         if self.bots.names.get(&grant.id) != Some(&grant.name) {
             self.bots.names.insert(grant.id, grant.name.clone());
@@ -915,7 +965,7 @@ impl Core {
         };
         let mut coins: Vec<String> = Vec::new();
         for wire in wires {
-            if wire.get("r").and_then(Value::as_bool).unwrap_or(false) {
+            if wire.get("r").and_then(Value::as_bool).unwrap_or(false) || wire[TAKEN_OUT] == true {
                 continue;
             }
             let Some(market) = asset_of(wire.get("a")).and_then(|a| self.bot_market(a)) else {
@@ -940,20 +990,19 @@ impl Core {
 
     /// What waits for a book goes on when the book is there, or after `BOOK_WAIT_MS` as it is.
     fn bot_unpark(&mut self, now: u64) {
-        for parked in std::mem::take(&mut self.bots.parked) {
+        for mut parked in std::mem::take(&mut self.bots.parked) {
+            if let Some(e) = self.bot_elsewhere(&parked.grant) {
+                // the bot or the desk went to another world while the order waited for its book
+                let _ = parked.reply.send(Ok(err(e)));
+                continue;
+            }
+            parked.grant = self.bot_grant_now(parked.grant);
             let waits = now < parked.until_ms
                 && !self
                     .bot_books_wanted(&parked.grant, &parked.action, now)
                     .is_empty();
             if waits {
                 self.bots.parked.push(parked);
-            } else if let Some(e) = self
-                .bot_gate(&parked.grant)
-                .err()
-                .or_else(|| self.bot_world_moved(&parked.grant))
-            {
-                // the bot or the desk went to another world while the order waited for its book
-                let _ = parked.reply.send(Ok(err(e)));
             } else {
                 self.bot_run(
                     parked.grant,
@@ -981,6 +1030,7 @@ impl Core {
         self.bot_works_tick(now);
         self.bot_leftovers_tick(now);
         self.bot_oversize_tick(now);
+        self.bot_excess_tick(now);
         if !self.bots.parked.is_empty() {
             self.bot_unpark(now);
         }
@@ -1413,9 +1463,8 @@ impl Core {
                 .map(|(c, _)| *c)
                 .collect();
             if !ended.is_empty() {
-                let live: HashSet<Cloid> =
-                    self.orders_view().iter().filter_map(|o| o.cloid).collect();
-                due.extend(ended.into_iter().filter(|c| !live.contains(c)));
+                let gone = |c: &Cloid| self.cloid_rests(c).is_none();
+                due.extend(ended.into_iter().filter(gone));
             }
         }
         for entry in due {
@@ -1495,6 +1544,9 @@ impl Core {
         cap_usd: f64,
         now: u64,
     ) -> Result<(ExecCmd, Option<Cloid>), String> {
+        if wire[TAKEN_OUT] == true {
+            return Err("canceled by its cloid before it was sent".into());
+        }
         let asset = asset_of(wire.get("a")).ok_or("the order has no asset (`a`)")?;
         let (coin, spot) = {
             let market = self
@@ -1513,8 +1565,8 @@ impl Core {
             .get("b")
             .and_then(Value::as_bool)
             .ok_or("the order has no side (`b`)")?;
-        let px = number(wire.get("p"), "the price (`p`)")?;
-        let sz = number(wire.get("s"), "the size (`s`)")?;
+        let px = above_zero(wire.get("p"), "the price (`p`)", "Order has invalid price")?;
+        let sz = above_zero(wire.get("s"), "the size (`s`)", BAD_SIZE)?;
         // left out, it was taken as "no": an order meant to close a position could open one
         let reduce_only = wire
             .get("r")
@@ -1522,9 +1574,10 @@ impl Core {
             .ok_or("the order does not say whether it only reduces (`r`: true or false)")?;
         let t = wire.get("t").ok_or("the order has no type (`t`)")?;
         let trigger_px = match t.get("trigger") {
-            Some(trigger) => Some(number(
+            Some(trigger) => Some(above_zero(
                 trigger.get("triggerPx"),
                 "the trigger's price (`triggerPx`)",
+                "Invalid TP/SL price",
             )?),
             None => None,
         };
@@ -1537,6 +1590,9 @@ impl Core {
             if let Some(why) = self.far_from_market(&coin, what, to_f64(px)) {
                 return Err(why);
             }
+        }
+        if !reduce_only && self.bot_removed(grant.id) {
+            return Err(REMOVED.into());
         }
         if let Some(why) = self.bot_market_refusal(grant, &coin, reduce_only) {
             self.bots.wall.refuse(grant.id, "markets");
@@ -1709,7 +1765,7 @@ impl Core {
             ..Default::default()
         };
         let group = self.bot_group(grant.id, reply, group_kind, items.len(), now);
-        let live = self.orders_view();
+        let live = self.bot_orders_named(grant.id, items.iter().filter_map(|i| i.get("oid")));
         for (slot, item) in items.iter().enumerate() {
             let prepared = self.bot_modify_one(grant, item, &live, cap_usd, now);
             match prepared {
@@ -1842,7 +1898,8 @@ impl Core {
             .flow
             .pulse(grant.id, "cancel", "", None, None, now);
         let group = self.bot_group(grant.id, reply, "cancel", cancels.len(), now);
-        let live = self.orders_view();
+        let name = if kind == "cancel" { "o" } else { "cloid" };
+        let live = self.bot_orders_named(grant.id, cancels.iter().filter_map(|c| c.get(name)));
         for (slot, item) in cancels.iter().enumerate() {
             let asset = asset_of(item.get(if kind == "cancel" { "a" } else { "asset" }));
             let found = asset.and_then(|asset| {
@@ -1934,6 +1991,8 @@ impl Core {
                                 let theirs = match what {
                                     Slot::Order { user_cloid, .. }
                                     | Slot::Entry { user_cloid, .. } => *user_cloid,
+                                    // (LIVE: the entry of the group; its stop and target wait on the exchange)
+                                    Slot::Tpsl { legs } => legs.first().and_then(|(own, ..)| *own),
                                     _ => None,
                                 };
                                 let mine =
@@ -1950,15 +2009,86 @@ impl Core {
                             .entry(req)
                             .or_default()
                             .push((group, slot, asset, coin)),
-                        None => self.bot_fill_slot(
-                            group,
-                            slot,
-                            status_error("Order was never placed, already canceled, or filled."),
-                        ),
+                        None => {
+                            let said = self.bot_cancel_unsent(grant.id, kind, item);
+                            self.bot_fill_slot(group, slot, said);
+                        }
                     }
                 }
             }
         }
+    }
+
+    /// A cancel of an order that has not reached the book: one that waits here for a book, a stop or a target that
+    /// waits for its entry. All of them were "never placed" to the bot, and went out after it had heard that.
+    fn bot_cancel_unsent(&mut self, bot: u32, kind: &str, item: &Value) -> Value {
+        let never = || status_error("Order was never placed, already canceled, or filled.");
+        let named = item.get("cloid").and_then(Value::as_str);
+        let (Some(wanted), Some(asset)) = (
+            named.and_then(Cloid::from_hex),
+            asset_of(item.get("asset")).filter(|_| kind == "cancelByCloid"),
+        ) else {
+            return never();
+        };
+        let is_it = |wire: &Value| {
+            let cloid = wire.get("c").and_then(Value::as_str);
+            asset_of(wire.get("a")) == Some(asset)
+                && cloid.and_then(Cloid::from_hex) == Some(wanted)
+                && wire[TAKEN_OUT] != true
+        };
+        for parked in &mut self.bots.parked {
+            if parked.grant.id != bot {
+                continue;
+            }
+            let list = |action: &Value, key: &str| action[key].as_array().map_or(0, Vec::len);
+            for n in 0..list(&parked.action, "orders") {
+                let wire = &mut parked.action["orders"][n];
+                if is_it(wire) {
+                    wire[TAKEN_OUT] = json!(true);
+                    return json!("success");
+                }
+            }
+            // a change that waits: the order it is to change rests as it is, under the id it has
+            let changes = list(&parked.action, "modifies");
+            for n in 0..=changes {
+                let wire = match n == changes {
+                    true => parked.action.get_mut("order"),
+                    false => parked.action["modifies"][n].get_mut("order"),
+                };
+                if let Some(wire) = wire.filter(|wire| is_it(wire)) {
+                    wire[TAKEN_OUT] = json!(true);
+                    return status_error("the change to this order waited for the prices of its market and is taken out: the order it was to change is as it was, cancel it by its own id");
+                }
+            }
+        }
+        let coin = self.bot_market(asset).map(|m| m.coin.clone());
+        let mut taken = None;
+        for held in self.bots.held.values_mut().filter(|h| h.bot == bot) {
+            let named = |(cmd, own): &(ExecCmd, Option<Cloid>)| {
+                *own == Some(wanted) && coin.as_deref() == Some(cmd.coin())
+            };
+            if let Some(n) = held.children.iter().position(named) {
+                taken = Some(held.children.remove(n));
+                break;
+            }
+        }
+        // (with nothing left to place the entry is an order as any other)
+        self.bots.held.retain(|_, h| !h.children.is_empty());
+        if let Some((child, own)) = taken {
+            self.bot_say(bot, order_info(&child, own), "canceled");
+            return json!("success");
+        }
+        let trigger = |(cloid, (owner, own)): (&Cloid, &(u32, Option<Cloid>))| {
+            *owner == bot && *own == Some(wanted) && self.bots.safety.triggers.contains_key(cloid)
+        };
+        let ended = self.bot_ended_status(bot, Some(&json!(wanted.to_hex())));
+        if self.exec_mode == ExecMode::Live
+            && ended.is_none()
+            && self.bots.cloids.iter().any(trigger)
+        {
+            return status_error("not canceled: the desk does not see this stop or target resting, and has not heard that it ended. One sent with its entry (normalTpsl) waits on the exchange until the entry fills: cancel the entry, or cancel this one again when openOrders shows it");
+        }
+        never()
     }
 
     /// A cancel of a bot's order goes out.
@@ -2358,14 +2488,10 @@ impl Core {
 
     /// The resting orders of a bot on the markets of an exit.
     pub(super) fn bot_exit_orders(&self, bot: u32, coins: &[String]) -> Vec<OrderView> {
-        self.orders_view()
-            .into_iter()
-            .filter(|o| {
-                o.cloid.and_then(|c| self.bot_owner(&c)) == Some(bot)
-                    && (coins.is_empty()
-                        || coins.iter().any(|c| crate::bots::same_market(c, &o.coin)))
-            })
-            .collect()
+        let mut orders = self.bot_orders_of(bot);
+        let here = |coin: &str| coins.iter().any(|c| crate::bots::same_market(c, coin));
+        orders.retain(|o| coins.is_empty() || here(&o.coin));
+        orders
     }
 
     /// What the bot's own fills left open on the markets of an exit: (market, signed size), never
@@ -2503,12 +2629,8 @@ impl Core {
             return;
         }
         // an order of the bot is still on its way: it is canceled when it lands
-        let flying = self.bots.waits.values().any(|(group, _, what)| {
-            matches!(
-                what,
-                Slot::Order { .. } | Slot::Entry { .. } | Slot::Tpsl { .. }
-            ) && self.bots.groups.get(group).is_some_and(|g| g.bot == bot)
-        }) || self.bots.doubts.values().any(|d| d.bot == bot)
+        let flying = self.bots.orders_in_flight(bot)
+            || self.bots.doubts.values().any(|d| d.bot == bot)
             // so is a closing order: nothing is sold beside it before the exchange says what became of it
             || (flatten && self.bot_closing(bot, &coins));
         if (flying || self.bot_works_open(bot, &coins, keep_closing)) && !late {
@@ -2742,6 +2864,7 @@ impl Core {
         self.bot_fill_heard(fill);
         // what the bots' closing orders may close there has changed: counted again now, not at the next look
         self.bot_oversize_fill(fill);
+        self.bot_excess_look(now_ms());
     }
 
     fn bot_fill_heard(&mut self, fill: &Fill) {
@@ -2963,7 +3086,8 @@ impl Core {
                 // error): the cancel goes again. An order that is gone is not asked for twice.
                 // One the desk replaced with a smaller one in that moment rests under its new id.
                 let refused = matches!(result, ExecResult::Rejected { .. });
-                let rests = self.orders_view();
+                let rests =
+                    self.bot_orders_named(bot.unwrap_or_default(), [json!(target.oid)].iter());
                 target.oid = self.bot_oid_now(target.oid, &rests);
                 if refused && tries < CANCEL_TRIES && rests.iter().any(|o| o.oid == target.oid) {
                     let wait = CANCEL_RETRY_MS[(tries as usize - 1).min(CANCEL_RETRY_MS.len() - 1)];
@@ -3023,6 +3147,7 @@ impl Core {
                 }
             }
             Slot::Tpsl { legs } => {
+                let entry = legs.first().map(|(_, info, _)| info.clone());
                 let results: Vec<ExecResult> = match result {
                     ExecResult::Batch(each) => each.clone(),
                     one => vec![one.clone(); legs.len()],
@@ -3042,9 +3167,15 @@ impl Core {
                             "waitingForFill"
                         })
                     } else {
+                        if matches!(one, ExecResult::Rejected { .. }) {
+                            self.bots.safety.triggers.remove(&sent.cloid);
+                        }
                         order_status(user_cloid, &one)
                     };
                     self.bot_fill_slot(group, slot + at, value);
+                }
+                if let (Some(info), Some(one)) = (entry, results.first()) {
+                    self.bot_after_place(req_id, &info, one);
                 }
             }
         }
@@ -3069,6 +3200,18 @@ impl Core {
                 .collect();
             for (req, slot) in slots {
                 let what = self.bots.waits.remove(&req).map(|(_, _, what)| what);
+                // a group of a stop and a target is one request with an answer for each of its orders
+                let told = match &what {
+                    Some(Slot::Tpsl { legs }) => legs.len(),
+                    Some(Slot::Entry { children, .. }) => 1 + children,
+                    _ => 1,
+                };
+                if let Some(Slot::Entry { cloid, .. }) = &what {
+                    // whether it rests or filled the desk's own book says from now: its children wait for no answer
+                    if let Some(held) = self.bots.held.get_mut(cloid) {
+                        held.answered_ms = Some(now);
+                    }
+                }
                 let legs = match what {
                     Some(Slot::Order { info, sent, .. }) => vec![(info, sent)],
                     Some(Slot::Tpsl { legs }) => legs
@@ -3086,9 +3229,8 @@ impl Core {
                         chasers = all.clone();
                     }
                 } else {
-                    if let Some(cloid) = self.bots.wall.by_request(req) {
-                        self.bots.wall.answered(&cloid);
-                    }
+                    // (PAPER: the simulator does answer, and the order counts in the limits until it has. After a jump
+                    // of the clock it was set free with its answer unread, and the next one had its room)
                     chasers = self.bots.after_place.remove(&req).unwrap_or(chasers);
                 }
                 for (g, s, _, _) in chasers {
@@ -3098,11 +3240,13 @@ impl Core {
                         status_error("unknown: the order this cancel is for was not answered in 30 s - check orderStatus by cloid"),
                     );
                 }
-                self.bot_fill_slot(
-                    group,
-                    slot,
-                    status_error("unknown: no answer in 30 s - check orderStatus by cloid; KERF does not send it again"),
-                );
+                for at in slot..slot + told {
+                    self.bot_fill_slot(
+                        group,
+                        at,
+                        status_error("unknown: no answer in 30 s - check orderStatus by cloid; KERF does not send it again"),
+                    );
+                }
             }
         }
     }
@@ -3248,8 +3392,15 @@ impl Core {
                 let mut positions = self.bot_positions(bot);
                 let capital = grant.limits.capital_usd;
                 let whole = if capital > 0.0 {
-                    let book = &self.bots.accounts.book;
-                    capital + book.all_pnl(bot, |coin| self.bot_mark(coin)).unwrap_or(0.0)
+                    // a market without a price counts by what its position was opened at, or by what is counted of it:
+                    // one of them made the result of every other one nothing
+                    let of = |(coin, row): (&str, &crate::bot_ledger::Row)| {
+                        let day = row.day_pnl(self.bot_mark(coin));
+                        let day = day.or_else(|| row.day_pnl(row.entry?));
+                        row.earned + day.unwrap_or(0.0)
+                    };
+                    let rows = self.bots.accounts.book.rows(bot);
+                    capital + rows.map(of).sum::<f64>()
                 } else {
                     self.bot_account_value()
                 };
@@ -3357,17 +3508,15 @@ impl Core {
             }
             "spotClearinghouseState" => self.bot_spot_state(),
             "openOrders" | "frontendOpenOrders" => Value::Array(
-                self.orders_view()
+                self.bot_orders_of(bot)
                     .iter()
-                    .filter(|o| own(o.cloid))
                     .map(|o| self.bot_order_json(o))
                     .filter(|o| on_dex(o["coin"].as_str().unwrap_or(""), dex_of(body)))
                     .collect(),
             ),
             "orderStatus" => {
                 let wanted = body.get("oid");
-                let mut rest = self.orders_view();
-                rest.retain(|o| own(o.cloid));
+                let rest = self.bot_orders_of(bot);
                 // an order the desk made smaller answers to the id it had before as well
                 let by_id = wanted
                     .and_then(Value::as_u64)
@@ -3411,9 +3560,13 @@ impl Core {
                         };
                         match filled {
                             Some(f) => {
+                                let whole = match f.oid {
+                                    0 => f.sz,
+                                    oid => self.bot_filled_whole(bot, oid),
+                                };
                                 let order = json!({ "coin": f.coin, "side": if f.is_buy { "B" } else { "A" },
                                     "limitPx": num(f.px), "sz": "0.0", "oid": f.oid, "timestamp": f.t_ms,
-                                    "origSz": num(f.sz) });
+                                    "origSz": num(whole), "cloid": self.bot_cloid_shown(f.hl.cloid) });
                                 json!({ "status": "order", "order": {
                                     "order": self.bot_order_whole(order, f.hl.cloid, "filled"),
                                     "status": "filled", "statusTimestamp": f.t_ms } })
@@ -3520,7 +3673,7 @@ impl Core {
             .iter()
             .filter_map(|m| Some((m["name"].as_str()?.to_string(), m["isDelisted"] == true)))
             .collect();
-        let rows = answer[1].as_array_mut()?;
+        let rows = answer.get_mut(1)?.as_array_mut()?;
         if rows.len() != names.len() {
             return None;
         }
@@ -3693,7 +3846,7 @@ impl Core {
         }
         if OWN_QUERIES.contains(&kind.as_str()) {
             let reply = if kind == "orderStatus" {
-                match self.bot_doubt_ask(grant.id, body.get("oid"), reply, now_ms()) {
+                match self.bot_doubt_ask(&grant, &body, reply, now_ms()) {
                     Some(reply) => reply,
                     None => return,
                 }
@@ -4077,3 +4230,7 @@ fn on_dex(coin: &str, dex: Option<&str>) -> bool {
 
 /// What PAPER pretends to hold for a bot's `clearinghouseState` (the desk's tasks use the same).
 const PAPER_ACCOUNT_USD: f64 = 100_000.0;
+
+#[cfg(test)]
+#[path = "core_bot_limits_tests.rs"]
+mod limits_tests;

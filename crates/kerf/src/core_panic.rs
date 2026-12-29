@@ -60,6 +60,14 @@ const SWEEP_NEXT_MS: [u64; 5] = [250, 400, 650, 1_000, 1_500];
 const SWEEP_RETRY_MS: u64 = 500;
 /// The whole check takes at most this long: then it ends with what it knows, never silently.
 const SWEEP_CEILING_MS: u64 = 8_000;
+/// A dex has this long to answer a look (less when the check ends sooner), then it counts as not
+/// read in it: two looks fit into the check.
+const SWEEP_READ_MS: u64 = 4_000;
+/// A look asked at the very end of the check still waits this long for its answers.
+const SWEEP_READ_LEAST_MS: u64 = 250;
+/// What a dex answered is acted on this long after it came at the latest, whoever is still silent:
+/// answers that come together are canceled together.
+const SWEEP_GATHER_MS: u64 = 100;
 /// Looks at most. A book that is still not clean after these is the person's to see.
 const SWEEP_ROUNDS: u32 = 6;
 /// The exchange's clock against ours: an order this much newer than the press still counts as one
@@ -74,18 +82,34 @@ const WATCHDOG_ACCOUNT_RETRY_MS: u64 = 3_000;
 
 /// What the exchange holds, read for the sweep.
 pub struct PanicSnapshot {
+    /// the press whose sweep asked: the answer to an older press's look says nothing of this one
+    pub(super) epoch: u64,
     pub(super) requested_ms: u64,
-    /// `None`: a request failed, nothing is known
+    /// the orders of the dexes that answered; `None`: none did, nothing is known
     pub(super) orders: Option<Vec<OrderView>>,
+    /// the dexes asked that did not answer: what is left there is unknown
+    pub(super) unread: Vec<String>,
+    /// the dexes of the orders that had no answer yet when the look was asked
+    /// ([`Core::panic_unanswered`]): one may reach the book after it
+    pub(super) unanswered: Vec<String>,
     /// every dex of the account was asked (a later look of a sweep asks where its leftovers were)
     pub(super) whole: bool,
+    /// the look is over: every dex asked has answered or run out of its time. `false`: what has
+    /// come so far, to be canceled without waiting for the rest
+    pub(super) last: bool,
 }
 
 struct Sweep {
+    epoch: u64,
     reason: &'static str,
     started_ms: u64,
+    /// the exchange's clock less this machine's at the press, by the frames of the last seconds
+    clock_ms: Option<i64>,
     /// looks answered so far
     rounds: u32,
+    /// those of them that found nothing and waited for the answer to an order on its way: they are
+    /// no sign of a book that does not come clean
+    waited: u32,
     due_ms: u64,
     inflight: bool,
     /// orders canceled again by the sweep
@@ -95,13 +119,20 @@ struct Sweep {
     awaiting: HashSet<(Owner, u64)>,
     /// when the exchange answered the last of them
     acked_ms: Option<u64>,
-    /// the dexes the next look reads: where the last look found something left. `None`: the
-    /// first look, whose reach [`Core::sweep_scope`] decides
+    /// the dexes the next look reads: where the last look found something left, was not answered,
+    /// or an order may still come to rest. `None`: the first look, whose reach
+    /// [`Core::sweep_scope`] decides
     todo: Option<Vec<String>>,
     /// how the first look reached the dexes it did not ask (for the verdict's line)
     reach: Option<String>,
     /// the dexes the account had anything on when the button was pressed
     pressed_on: HashSet<String>,
+    /// canceled in this look already, on the answers that came before the last one
+    taken: HashSet<u64>,
+    /// canceled by any look of this check
+    tried: HashSet<u64>,
+    /// the dexes this look asked
+    asked: Vec<String>,
 }
 
 pub(super) struct PanicDesk {
@@ -116,9 +147,28 @@ pub(super) struct PanicDesk {
     /// engines whose first dropped command is in the log
     logged: HashSet<u32>,
     sweep: Option<Sweep>,
+    /// how long a check may take: `SWEEP_CEILING_MS`, more in a test of what a check finds
+    ceiling_ms: u64,
     /// how the last sweep ended
     last_sweep: Option<Value>,
+    /// the dexes on which the check of the last press found no order of before it, and when: a
+    /// position that opens there later is not of such an order. `None`: nothing was pressed
+    checked: Option<HashMap<String, u64>>,
+    /// Live: orders that CANCEL ALL caught on their way, by client id, once their requests are over
+    pub(super) caught: HashMap<Cloid, Caught>,
 }
+
+/// An order that CANCEL ALL caught on its way to the exchange.
+pub(super) struct Caught {
+    coin: String,
+    /// when its request was over: answered, or its answer lost
+    at_ms: u64,
+    /// the answer was lost, and nothing has said since what became of the order
+    lost: bool,
+}
+
+/// What was caught on its way is remembered this long after its request was over.
+const CAUGHT_MS: u64 = 30_000;
 
 impl PanicDesk {
     pub(super) fn new(epoch: Arc<AtomicU64>) -> PanicDesk {
@@ -130,7 +180,19 @@ impl PanicDesk {
             dropped: 0,
             logged: HashSet::new(),
             sweep: None,
+            ceiling_ms: SWEEP_CEILING_MS,
             last_sweep: None,
+            checked: None,
+            caught: HashMap::new(),
+        }
+    }
+
+    /// Since when no order from before the last press can open a position on `dex`. `None`: it is
+    /// not known that none can.
+    pub(super) fn no_older_orders_since(&self, dex: &str) -> Option<u64> {
+        match &self.checked {
+            Some(checked) => checked.get(dex).copied(),
+            None => Some(0),
         }
     }
 
@@ -300,7 +362,7 @@ pub(super) fn sweep_leftovers(
 ) -> Vec<(String, u64)> {
     orders
         .iter()
-        .filter(|o| !is_protective_trigger(o) && !o.owner.starts_with("stop#"))
+        .filter(|o| canceled_by_the_press(o))
         .filter(|o| {
             let old_engine = o
                 .cloid
@@ -311,6 +373,15 @@ pub(super) fn sweep_leftovers(
         })
         .map(|o| (o.coin.clone(), o.oid))
         .collect()
+}
+
+/// An order caught on its way is one of before the press, however late it came to rest.
+fn date_caught(caught: &HashMap<Cloid, Caught>, open: &mut [OrderView], pressed_ms: u64) {
+    for order in open {
+        if order.cloid.is_some_and(|cloid| caught.contains_key(&cloid)) {
+            order.t_ms = order.t_ms.min(pressed_ms);
+        }
+    }
 }
 
 impl Core {
@@ -327,6 +398,7 @@ impl Core {
             let pressed_on = self.hot_dexs(now);
             self.panic.floor_id = self.next_engine_id;
             self.panic.logged.clear();
+            self.panic.checked = Some(HashMap::new());
             // what the kill switch holds: the automation API, and the proposal bus of a desk where
             // an agent may propose (MCP on, Read-only off); the person lets both in again with the
             // one RESUME BOTS
@@ -358,9 +430,12 @@ impl Core {
                 self.ext_flags.keep_asked(now);
             }
             self.panic.sweep = Some(Sweep {
+                epoch,
                 reason,
                 started_ms: now,
+                clock_ms: self.expiry.offset(now),
                 rounds: 0,
+                waited: 0,
                 due_ms: now + SWEEP_FIRST_MS,
                 inflight: false,
                 canceled: 0,
@@ -370,6 +445,9 @@ impl Core {
                 todo: None,
                 reach: None,
                 pressed_on,
+                taken: HashSet::new(),
+                tried: HashSet::new(),
+                asked: Vec::new(),
             });
         }
         self.state_dirty = true;
@@ -459,6 +537,19 @@ impl Core {
         Err(why)
     }
 
+    /// LIVE: a press that is still at work holds a switch of account, network or mode up: this desk
+    /// would end with its closes and its check undone, and nobody would say so.
+    pub(super) fn panic_blockers(&self) -> Option<String> {
+        if self.exec_mode != ExecMode::Live {
+            return None;
+        }
+        let run = self.flatten.as_ref().map(|run| run.reason);
+        let check = self.panic.sweep.as_ref().map(|sweep| sweep.reason);
+        run.or(check).map(|reason| {
+            format!("{reason} still at work (a few seconds, up to a minute when Hyperliquid does not answer: try again when it has ended)")
+        })
+    }
+
     /// Whether cancels of the last CANCEL ALL / FLATTEN ALL are still waiting for the exchange's
     /// answer (never longer than `SWEEP_ACK_WAIT_MS` after the press).
     pub(super) fn panic_cancels_pending(&self) -> bool {
@@ -487,6 +578,60 @@ impl Core {
         }
     }
 
+    /// The request of these orders is over, and CANCEL ALL had caught it on its way. Whenever they come
+    /// to rest, the check takes them for orders of before the press.
+    pub(super) fn panic_caught(&mut self, orders: &[OrderView], result: &ExecResult) {
+        let (at_ms, lost) = (now_ms(), self.bot_answer_lost(result));
+        for order in orders.iter().filter(|o| canceled_by_the_press(o)) {
+            let coin = order.coin.clone();
+            if let Some(cloid) = order.cloid {
+                let caught = Caught { coin, at_ms, lost };
+                self.panic.caught.insert(cloid, caught);
+            }
+        }
+    }
+
+    /// Once a tick: an order caught on its way whose answer was lost is canceled when it turns out to
+    /// rest. The order stream says so, or the account read after a lost answer.
+    pub(super) fn caught_tick(&mut self, now: u64) {
+        let caught = &mut self.panic.caught;
+        if caught.is_empty() {
+            return;
+        }
+        caught.retain(|_, c| now.saturating_sub(c.at_ms) < CAUGHT_MS);
+        let mut rest = Vec::new();
+        for order in self.live_orders.values() {
+            let of_it = order.cloid.and_then(|cloid| caught.get_mut(&cloid));
+            if let Some(one) = of_it.filter(|c| c.lost) {
+                one.lost = false;
+                rest.push(order.clone());
+            }
+        }
+        for order in rest {
+            self.cancel_on_arrival(order.oid, &order);
+        }
+    }
+
+    /// LIVE: the dexes of the orders sent before the press at `started_ms` that the exchange has not
+    /// answered yet, or whose answer was lost. The book a look reads may be from before they arrive,
+    /// so an empty one is no proof that nothing of them is left.
+    pub(super) fn panic_unanswered(&self, started_ms: u64) -> Vec<String> {
+        let more = self.placing_more.values().flat_map(|(_, orders)| orders);
+        let lost = self.panic.caught.values().filter(|c| c.lost);
+        let mut dexs: Vec<String> = self
+            .placing
+            .values()
+            .chain(more)
+            .filter(|o| o.t_ms <= started_ms && canceled_by_the_press(o))
+            .map(|o| &o.coin)
+            .chain(lost.map(|c| &c.coin))
+            .map(|coin| hip3::split_coin(coin).0.to_string())
+            .collect();
+        dexs.sort();
+        dexs.dedup();
+        dexs
+    }
+
     /// Once a tick: the sweep's next look at the exchange, when it is due. It never blocks the
     /// desk: a look is a task of its own, its answer comes back as a message, and clicks, engines
     /// and the page go on meanwhile.
@@ -501,14 +646,19 @@ impl Core {
         if !sweep.awaiting.is_empty() && now < sweep.started_ms + SWEEP_ACK_WAIT_MS {
             return;
         }
+        let (epoch, started_ms) = (sweep.epoch, sweep.started_ms);
         match self.exec_mode {
             ExecMode::Paper => {
                 // the simulator is the exchange: its book is read where it stands
                 let orders: Vec<OrderView> = self.orders_view();
                 self.on_panic_sweep(PanicSnapshot {
+                    epoch,
                     requested_ms: now,
                     orders: Some(orders),
+                    unread: Vec::new(),
+                    unanswered: Vec::new(),
                     whole: true,
+                    last: true,
                 });
             }
             ExecMode::Live => {
@@ -517,13 +667,19 @@ impl Core {
                     return;
                 };
                 sweep.inflight = true;
+                // a little past the end of the check, so that this look is its last
+                let left_ms = (started_ms + self.panic.ceiling_ms + 50).saturating_sub(now);
+                let limit = left_ms.clamp(SWEEP_READ_LEAST_MS, SWEEP_READ_MS);
+                let limit = Duration::from_millis(limit);
                 let (todo, pressed_on) = (sweep.todo.clone(), sweep.pressed_on.clone());
                 let (dexs, whole, reach) = self.sweep_scope(todo, &pressed_on, now);
                 if let Some(sweep) = self.panic.sweep.as_mut() {
                     if sweep.reach.is_none() {
                         sweep.reach = reach;
                     }
+                    sweep.asked = dexs.clone();
                 }
+                let unanswered = self.panic_unanswered(started_ms);
                 let (client, tx) = (self.client.clone(), self.tx.clone());
                 // the account beside the orders: positions and margin as the exchange has them now
                 if whole {
@@ -534,89 +690,139 @@ impl Core {
                 tokio::spawn(async move {
                     // every dex at once: the look takes one round trip, not one per dex
                     let mut reads = tokio::task::JoinSet::new();
+                    let mut unread = Vec::new();
                     for dex in dexs {
                         let client = client.clone();
                         let request = json!({ "type": "frontendOpenOrders", "user": user.to_hex(), "dex": dex });
-                        reads.spawn(async move { client.info_urgent::<Value>(request).await });
+                        unread.push(dex.clone());
+                        reads.spawn(async move {
+                            let read = client.info_urgent::<Value>(request);
+                            (dex, tokio::time::timeout(limit, read).await)
+                        });
                     }
-                    let mut orders = Some(Vec::new());
-                    while let Some(read) = reads.join_next().await {
-                        match read {
-                            Ok(Ok(raw)) => {
-                                if let Some(list) = orders.as_mut() {
-                                    list.extend(
-                                        raw.as_array()
-                                            .cloned()
-                                            .unwrap_or_default()
-                                            .iter()
-                                            .map(order_view_from_wire),
-                                    );
+                    let mut orders: Option<Vec<OrderView>> = None;
+                    let tell = |orders, unread, last| {
+                        let _ = tx.send(CoreMsg::PanicSweep(PanicSnapshot {
+                            epoch,
+                            requested_ms: now,
+                            orders,
+                            unread,
+                            unanswered: unanswered.clone(),
+                            whole,
+                            last,
+                        }));
+                    };
+                    // when the orders that came and were not told of yet are, at the latest
+                    let mut due: Option<tokio::time::Instant> = None;
+                    loop {
+                        let read = match due {
+                            None => reads.join_next().await,
+                            Some(at) => {
+                                match tokio::time::timeout_at(at, reads.join_next()).await {
+                                    Ok(read) => read,
+                                    Err(_) => {
+                                        due = None;
+                                        tell(orders.clone(), unread.clone(), false);
+                                        continue;
+                                    }
                                 }
                             }
-                            _ => orders = None,
+                        };
+                        let Some(read) = read else {
+                            break;
+                        };
+                        // a dex that fails or is silent is asked again by the next look
+                        if let Ok((dex, Ok(Ok(Value::Array(list))))) = read {
+                            unread.retain(|asked| *asked != dex);
+                            if !list.is_empty() {
+                                let wait = Duration::from_millis(SWEEP_GATHER_MS);
+                                due.get_or_insert_with(|| tokio::time::Instant::now() + wait);
+                            }
+                            let read = list.iter().map(order_view_from_wire);
+                            orders.get_or_insert_with(Vec::new).extend(read);
                         }
                     }
-                    let _ = tx.send(CoreMsg::PanicSweep(PanicSnapshot {
-                        requested_ms: now,
-                        orders,
-                        whole,
-                    }));
+                    tell(orders, unread, true);
                 });
             }
         }
     }
 
     /// The exchange's answer to a look of the sweep: clean, or canceled again and looked at again.
+    /// Clean is a look that every dex asked has answered, that found nothing, and that was asked
+    /// when no order from before the press was still on its way.
     pub(super) fn on_panic_sweep(&mut self, snapshot: PanicSnapshot) {
         let now = now_ms();
         let floor_id = self.panic.floor_id;
+        let Some(sweep) = self.panic.sweep.as_ref() else {
+            return;
+        };
+        let (pressed_here, clock_ms) = (sweep.started_ms, sweep.clock_ms);
+        // the orders of a look carry the exchange's time, those of the simulator this machine's:
+        // the press is taken by the same clock. The reading of the start is old when this machine
+        // has been synchronized since; of the two the later press is taken, so that no order from
+        // before it is left. With no fresh frame to go by, this machine's clock is taken as right
+        let pressed_ms = match self.exec_mode {
+            ExecMode::Paper => pressed_here,
+            ExecMode::Live => self
+                .exchange_clock(pressed_here)
+                .max(clock_ms.map_or(pressed_here, |ms| pressed_here.saturating_add_signed(ms))),
+        };
         let Some(sweep) = self.panic.sweep.as_mut() else {
             return;
         };
-        sweep.inflight = false;
-        let Some(orders) = snapshot.orders else {
-            sweep.failed_reads += 1;
-            if sweep.failed_reads >= SWEEP_ROUNDS
-                || now.saturating_sub(sweep.started_ms) >= SWEEP_CEILING_MS
-            {
-                let reason = sweep.reason;
-                self.finish_sweep(
-                    "unverified",
-                    0,
-                    format!("{reason}: the exchange could not be asked what is left (its reads failed) - check the open orders"),
-                    now,
-                );
-            } else {
-                sweep.due_ms = now + SWEEP_RETRY_MS;
-            }
+        // asked by a press before this one: the look of this one is still to come
+        if snapshot.epoch != sweep.epoch {
             return;
-        };
-        sweep.rounds += 1;
-        if snapshot.whole {
+        }
+        if !snapshot.last {
+            self.panic_look_so_far(snapshot, pressed_ms);
+            return;
+        }
+        sweep.inflight = false;
+        let taken = std::mem::take(&mut sweep.taken);
+        let (unread, unanswered) = (snapshot.unread, snapshot.unanswered);
+        sweep.failed_reads += u32::from(!unread.is_empty());
+        sweep.rounds += u32::from(snapshot.orders.is_some());
+        if snapshot.whole && unread.is_empty() {
             self.poll.orders_read_whole(snapshot.requested_ms);
         }
         // an order the stream saw closed is gone, whatever the answer says (`listed_but_closed`)
         let (closed, went_on) = (&self.closed_oids, &self.went_on);
-        let open: Vec<OrderView> = orders
+        let mut open: Vec<OrderView> = snapshot
+            .orders
             .into_iter()
+            .flatten()
             .filter(|o| !listed_but_closed(closed, went_on, o.oid, snapshot.requested_ms))
             .collect();
-        let leftovers = sweep_leftovers(&open, sweep.started_ms, floor_id);
+        date_caught(&self.panic.caught, &mut open, pressed_ms);
+        let leftovers = sweep_leftovers(&open, pressed_ms, floor_id);
         let (reason, rounds, canceled) = (sweep.reason, sweep.rounds, sweep.canceled);
-        // where something is left, the next look reads again
-        let mut left_on: Vec<String> = leftovers
+        // where something is left, or may be, the next look reads again
+        let mut again: Vec<String> = leftovers
             .iter()
             .map(|(coin, _)| hip3::split_coin(coin).0.to_string())
+            .chain(unread.iter().cloned())
+            .chain(unanswered.iter().cloned())
             .collect();
-        left_on.sort();
-        left_on.dedup();
-        sweep.todo = (!left_on.is_empty()).then_some(left_on);
+        again.sort();
+        again.dedup();
+        if let Some(checked) = self.panic.checked.as_mut() {
+            for dex in &sweep.asked {
+                if again.contains(dex) {
+                    checked.remove(dex);
+                } else {
+                    checked.insert(dex.clone(), now);
+                }
+            }
+        }
+        sweep.todo = (!again.is_empty()).then_some(again);
         let reach = sweep
             .reach
             .as_ref()
             .map(|reach| format!("; {reach}"))
             .unwrap_or_default();
-        if leftovers.is_empty() {
+        if leftovers.is_empty() && unread.is_empty() && unanswered.is_empty() {
             // PAPER reads its own simulated book: no exchange was asked, and the line does not say one was
             let text = if self.exec_mode == ExecMode::Paper {
                 if canceled == 0 {
@@ -632,23 +838,89 @@ impl Core {
             self.finish_sweep("clean", 0, text, now);
             return;
         }
-        if rounds >= SWEEP_ROUNDS || now.saturating_sub(sweep.started_ms) >= SWEEP_CEILING_MS {
-            self.finish_sweep(
-                "leftovers",
-                leftovers.len(),
-                format!(
-                    "{reason}: {} order(s) are still {} after {rounds} looks - cancel them by hand",
-                    leftovers.len(),
-                    if self.exec_mode == ExecMode::Paper {
-                        "in the simulated book"
-                    } else {
-                        "on the exchange"
-                    }
-                ),
-                now,
-            );
+        sweep.waited += u32::from(leftovers.is_empty() && unread.is_empty());
+        let over = now.saturating_sub(sweep.started_ms) >= self.panic.ceiling_ms
+            || (!leftovers.is_empty() && rounds.saturating_sub(sweep.waited) >= SWEEP_ROUNDS)
+            || (!unread.is_empty() && sweep.failed_reads >= SWEEP_ROUNDS);
+        let step = (rounds as usize)
+            .saturating_sub(1)
+            .min(SWEEP_NEXT_MS.len() - 1);
+        sweep.due_ms = now
+            + if leftovers.is_empty() && !unread.is_empty() {
+                SWEEP_RETRY_MS
+            } else {
+                SWEEP_NEXT_MS[step]
+            };
+        // what was seen is taken off at once, whatever the look could not read
+        let mut standing = leftovers.clone();
+        standing.retain(|(_, oid)| !taken.contains(oid));
+        // the last look takes off only what no look has tried: the rest stood through its cancels
+        if over && unread.is_empty() {
+            standing.retain(|(_, oid)| !sweep.tried.contains(oid));
+        }
+        if !standing.is_empty() {
+            self.panic_cancel_again(&standing, reason, rounds);
+        }
+        if !over {
             return;
         }
+        let mut told = Vec::new();
+        if !leftovers.is_empty() {
+            told.push(format!(
+                "{} order(s) are still {} after {rounds} looks - cancel them by hand",
+                leftovers.len(),
+                if self.exec_mode == ExecMode::Paper {
+                    "in the simulated book"
+                } else {
+                    "on the exchange"
+                }
+            ));
+        }
+        if !unread.is_empty() {
+            told.push(format!(
+                "the exchange could not be asked what is left on {} (its reads failed) - check the open orders",
+                v121::dexs_words(&unread)
+            ));
+        }
+        if !unanswered.is_empty() {
+            told.push(format!(
+                "an order sent to {} before the press has not been answered, so it may still come to rest - check the open orders",
+                v121::dexs_words(&unanswered)
+            ));
+        }
+        let state = if leftovers.is_empty() {
+            "unverified"
+        } else {
+            "leftovers"
+        };
+        let text = format!("{reason}: {}", told.join("; "));
+        self.finish_sweep(state, leftovers.len(), text, now);
+    }
+
+    /// The answers of a look that has not heard from every dex yet: what they show is canceled now.
+    /// Nothing is concluded from them, that is for the end of the look.
+    fn panic_look_so_far(&mut self, snapshot: PanicSnapshot, pressed_ms: u64) {
+        let (closed, went_on) = (&self.closed_oids, &self.went_on);
+        let mut open = snapshot.orders.unwrap_or_default();
+        open.retain(|o| !listed_but_closed(closed, went_on, o.oid, snapshot.requested_ms));
+        date_caught(&self.panic.caught, &mut open, pressed_ms);
+        let mut found = sweep_leftovers(&open, pressed_ms, self.panic.floor_id);
+        let Some(sweep) = self.panic.sweep.as_ref() else {
+            return;
+        };
+        found.retain(|(_, oid)| !sweep.taken.contains(oid));
+        let (reason, look) = (sweep.reason, sweep.rounds + 1);
+        if found.is_empty() {
+            return;
+        }
+        self.panic_cancel_again(&found, reason, look);
+        if let Some(sweep) = self.panic.sweep.as_mut() {
+            sweep.taken.extend(found.iter().map(|(_, oid)| *oid));
+        }
+    }
+
+    /// Cancels what a look of the sweep found.
+    fn panic_cancel_again(&mut self, leftovers: &[(String, u64)], reason: &str, rounds: u32) {
         let cancels: Vec<(u32, u64)> = leftovers
             .iter()
             .filter_map(|(coin, oid)| self.universe.get(coin).map(|m| (m.asset_id, *oid)))
@@ -656,10 +928,7 @@ impl Core {
         let count = cancels.len() as u32;
         if let Some(sweep) = self.panic.sweep.as_mut() {
             sweep.canceled += count;
-            let step = (rounds as usize)
-                .saturating_sub(1)
-                .min(SWEEP_NEXT_MS.len() - 1);
-            sweep.due_ms = now + SWEEP_NEXT_MS[step];
+            sweep.tried.extend(leftovers.iter().map(|(_, oid)| *oid));
         }
         self.log_exec(
             "panic",
@@ -680,6 +949,10 @@ impl Core {
                     cancels,
                 },
             );
+            // the first look waits for the cancels of the press, this is not one of them
+            if let Some(sweep) = self.panic.sweep.as_mut() {
+                sweep.awaiting.remove(&(Owner::Resync, req_id));
+            }
         }
         self.state_dirty = true;
     }
@@ -916,3 +1189,11 @@ fn harmless_when_stale(request: &ApiRequest) -> bool {
 #[cfg(test)]
 #[path = "core_panic_tests.rs"]
 mod tests;
+
+#[cfg(test)]
+#[path = "core_exits_tests.rs"]
+mod exits_tests;
+
+#[cfg(test)]
+#[path = "core_exits_review_tests.rs"]
+mod exits_review_tests;

@@ -186,13 +186,14 @@ async fn stops_taken_off_together_are_one_read_of_the_account() {
     desk.handle.shutdown().await;
 }
 
-/// The account cannot be read at all: the stop waits half a minute, then goes back up for the position the desk knows, and
-/// comes off when the account answers. The run says that it does not know what is left, not that a position remains.
+/// The account cannot be read at all, and the fill of the close was lost: the stop waits half a minute, then goes back up
+/// for the position the desk knows, and comes off when the account answers. The run says that it does not know what is left, not that a position remains.
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn a_removed_stop_goes_back_up_when_the_account_stays_unread() {
     let (mock, mut desk) = protected_in_a_full_minute().await;
     let from = mock.requests().len();
     mock.fail_info("clearinghouseState", None, 502, 100_000);
+    mock.drop_fills(true);
     let began = Instant::now();
     desk.handle
         .request(ApiRequest::FlattenAll {
@@ -239,6 +240,31 @@ async fn a_removed_stop_goes_back_up_when_the_account_stays_unread() {
     )
     .await;
     flat_and_empty(&mock).await;
+    desk.handle.shutdown().await;
+}
+
+/// The account cannot be read, but the fill of the close says that nothing is left: the stop is not sent again.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_removed_stop_stays_off_when_the_fill_says_the_position_is_closed() {
+    let (mock, mut desk) = protected_in_a_full_minute().await;
+    let from = mock.requests().len();
+    mock.fail_info("clearinghouseState", None, 502, 100_000);
+    let began = Instant::now();
+    desk.handle
+        .request(ApiRequest::FlattenAll {
+            sell_spot: Some(false),
+        })
+        .await
+        .unwrap();
+    flat_and_empty(&mock).await;
+    while began.elapsed() < Duration::from_secs(36) {
+        assert!(
+            stops_sent(&mock, from).is_empty(),
+            "at {:?}",
+            began.elapsed()
+        );
+        tokio::time::sleep(Duration::from_millis(250)).await;
+    }
     desk.handle.shutdown().await;
 }
 

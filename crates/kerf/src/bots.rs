@@ -167,11 +167,19 @@ pub struct Kept {
     /// PAUSE BOTS is on in the desk. Not in the file (the hold has its own): the door says it to the bot's world
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub pause_all: bool,
+    /// How often a person let it go on since the desk started. What was asked of its day before a Resume is not
+    /// written after it ([`BotBook::keep_day`])
+    #[serde(skip)]
+    pub resumes: u64,
 }
 
 impl Kept {
     pub fn is_nothing(&self) -> bool {
-        *self == Kept::default()
+        let written = Kept {
+            resumes: 0,
+            ..self.clone()
+        };
+        written == Kept::default()
     }
 }
 
@@ -699,6 +707,7 @@ impl BotBook {
     pub fn keep_stop(&self, id: u32, stopped: bool) -> Result<Option<BotGrant>, String> {
         self.update(id, |g| {
             g.kept.by_person = stopped;
+            g.kept.resumes += u64::from(!stopped);
             if !stopped && g.kept.day_loss {
                 g.kept.day_loss = false;
                 g.kept.lost_usd = 0.0;
@@ -709,10 +718,12 @@ impl BotBook {
     /// What a bot's world says of its day: what it has lost so far, and whether that stopped it. Written when the
     /// loss moved by a hundredth of the bot's daily limit (a cent at least), or when the stop came; a bot with no
     /// daily limit has nothing to carry. The stop is only ever set here: a person lifts it ([`Self::keep_stop`]).
+    /// `asked`: the bot as it was before its world was asked. A person's Resume, or a move to another world, that came
+    /// between the question and this write is not undone by it: the next look says how it is now.
     /// `Ok(true)`: the file was written.
     pub fn keep_day(
         &self,
-        id: u32,
+        asked: &BotGrant,
         day: u64,
         lost_usd: f64,
         stopped: bool,
@@ -721,27 +732,29 @@ impl BotBook {
         if !lost.is_finite() {
             return Ok(false);
         }
-        {
-            let grants = self.grants.lock().map_err(|_| "bots lock poisoned")?;
-            let Some(grant) = grants.iter().find(|g| g.id == id) else {
-                return Ok(false);
-            };
-            let (kept, limit) = (&grant.kept, grant.limits.max_day_loss_usd);
-            let stop_known = kept.day_loss || !stopped;
-            let step = (limit / 100.0).max(0.01);
-            // a day with nothing lost after a day with nothing lost is nothing new
-            let same_day = kept.day == day || (lost == 0.0 && kept.lost_usd == 0.0);
-            let moved = !same_day || (kept.lost_usd - lost).abs() >= step;
-            if stop_known && (limit <= 0.0 || !moved) {
-                return Ok(false);
-            }
+        let mut grants = self.grants.lock().map_err(|_| "bots lock poisoned")?;
+        let mut next = grants.clone();
+        let Some(grant) = next.iter_mut().find(|g| g.id == asked.id) else {
+            return Ok(false);
+        };
+        if (grant.world_epoch, grant.kept.resumes) != (asked.world_epoch, asked.kept.resumes) {
+            return Ok(false);
         }
-        self.update(id, |g| {
-            g.kept.day = day;
-            g.kept.lost_usd = lost;
-            g.kept.day_loss |= stopped;
-        })
-        .map(|changed| changed.is_some())
+        let (kept, limit) = (&mut grant.kept, grant.limits.max_day_loss_usd);
+        let stop_known = kept.day_loss || !stopped;
+        let step = (limit / 100.0).max(0.01);
+        // a day with nothing lost after a day with nothing lost is nothing new
+        let same_day = kept.day == day || (lost == 0.0 && kept.lost_usd == 0.0);
+        let moved = !same_day || (kept.lost_usd - lost).abs() >= step;
+        if stop_known && (limit <= 0.0 || !moved) {
+            return Ok(false);
+        }
+        kept.day = day;
+        kept.lost_usd = lost;
+        kept.day_loss |= stopped;
+        self.save(&next)?;
+        *grants = next;
+        Ok(true)
     }
 
     /// The first call says true: the caller starts what keeps the bots' days in the file, once a desk.
@@ -977,14 +990,14 @@ mod tests {
             let stopped = book.keep_stop(bot.id, true).unwrap().unwrap();
             assert!(stopped.kept.by_person);
             // the loss is written when it moved by a hundredth of the limit ($0.50 here), not on every look
-            assert!(book.keep_day(bot.id, 20_000, 12.0, false).unwrap());
-            assert!(!book.keep_day(bot.id, 20_000, 12.3, false).unwrap());
-            assert!(book.keep_day(bot.id, 20_000, 12.6, false).unwrap());
+            assert!(book.keep_day(&bot, 20_000, 12.0, false).unwrap());
+            assert!(!book.keep_day(&bot, 20_000, 12.3, false).unwrap());
+            assert!(book.keep_day(&bot, 20_000, 12.6, false).unwrap());
             // the stop of the limit is written at once, whatever the loss moved by
-            assert!(book.keep_day(bot.id, 20_000, 12.7, true).unwrap());
-            assert!(!book.keep_day(bot.id, 20_000, 12.7, true).unwrap());
+            assert!(book.keep_day(&bot, 20_000, 12.7, true).unwrap());
+            assert!(!book.keep_day(&bot, 20_000, 12.7, true).unwrap());
             // and a look that finds the bot's world not stopped (a new process) does not lift it
-            assert!(!book.keep_day(bot.id, 20_000, 12.7, false).unwrap());
+            assert!(!book.keep_day(&bot, 20_000, 12.7, false).unwrap());
             bot.id
         };
         let text = std::fs::read_to_string(d.join(FILE)).unwrap();
@@ -996,7 +1009,7 @@ mod tests {
             day_loss: true,
             day: 20_000,
             lost_usd: 12.7,
-            pause_all: false,
+            ..Kept::default()
         };
         assert_eq!(kept, want);
         // a move to another world keeps the person's stop and leaves the day behind
@@ -1011,13 +1024,14 @@ mod tests {
                 ..Kept::default()
             }
         );
-        book.keep_day(id, 20_000, 3.0, true).unwrap();
+        book.keep_day(&moved, 20_000, 3.0, true).unwrap();
         let resumed = book.keep_stop(id, false).unwrap().unwrap();
         // Resume lifts both stops, and the day's loss is counted anew from there
         assert_eq!(
             resumed.kept,
             Kept {
                 day: 20_000,
+                resumes: 1,
                 ..Kept::default()
             }
         );
@@ -1032,7 +1046,7 @@ mod tests {
                 1,
             )
             .unwrap();
-        assert!(!book.keep_day(free.id, 20_000, 99.0, false).unwrap());
+        assert!(!book.keep_day(&free, 20_000, 99.0, false).unwrap());
         let _ = std::fs::remove_dir_all(&d);
     }
 

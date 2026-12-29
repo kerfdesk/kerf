@@ -198,7 +198,8 @@ fn flatten_all_reports_dust_instead_of_looping() {
             refunded: 0,
             refused_429: 0,
             caps_bps: vec![300.0; 2],
-            anchors: HashMap::new(),
+            // the market was tried in both rounds
+            anchors: HashMap::from([(coin.clone(), Decimal::ONE)]),
             step: 2,
             reason: "FLATTEN ALL",
             first_done: true,

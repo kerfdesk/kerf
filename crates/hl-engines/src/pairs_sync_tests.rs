@@ -330,6 +330,35 @@ fn close_during_the_entry_waits_for_both_answers() {
     assert_eq!(sizes, vec![("xyz:NVDA", d("7.059")), ("ETH", d("0.5"))]);
 }
 
+/// A pair that is over keeps the chart of its own life: it was drawn on for as long as it stayed in the list.
+#[test]
+fn a_pair_that_is_over_is_not_drawn_on() {
+    let mut p = pair();
+    let (a, b) = sent(&mut p);
+    answer(&mut p, b.req_id, filled("0.5", "1999.5"), 1_100);
+    answer(&mut p, a.req_id, filled("7.059", "141.66"), 1_120);
+    for second in 2..=60 {
+        p.on_tick(second * 1_000);
+    }
+    for order in iocs(&p.close("closed by user", None, 60_500)) {
+        let (size, px) = if order.coin == "ETH" {
+            ("0.5", "2000.5")
+        } else {
+            ("7.059", "141.60")
+        };
+        answer(&mut p, order.req_id, filled(size, px), 60_600);
+    }
+    assert!(p.is_terminal() && !p.holds_position(), "{}", p.reason);
+    for second in 61..=2_000 {
+        p.on_tick(second * 1_000);
+    }
+    let first = p.series.front().map(|s| s.t_ms).unwrap();
+    let last = p.series.back().map(|s| s.t_ms).unwrap();
+    assert!(first <= 2_000, "its beginning is gone: from {first}");
+    assert!(last > 60_000 && last <= 62_000, "drawn on until {last}");
+    assert!(p.series.back().unwrap().pnl_pct.is_some());
+}
+
 #[test]
 fn nothing_goes_out_without_both_prices() {
     let mut p = pair();

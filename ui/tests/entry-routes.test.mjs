@@ -53,6 +53,8 @@ function sources(folder = "") {
 /** Without its comments: they name routes too. */
 const code = (text) => text.replace(/\/\*[\s\S]*?\*\//g, "").replace(/^\s*\/\/.*$/gm, "");
 const page = sources().map(([file, text]) => [file, code(text)]);
+/** Without its test modules: a server they start in the place of the exchange has routes too. */
+const shipped = (rust) => rust.replace(/^#\[cfg\(test\)\]\r?\nmod \w+ \{[\s\S]*?^\}/gm, "");
 const plain = (route) => route.split("?")[0].replace(/\$\{(?:[^{}]|\{[^}]*\})*\}/g, ":id");
 
 test("every request of the page that changes something is an entry or one of the others", () => {
@@ -72,7 +74,7 @@ test("every route of the core that changes something is an entry or one of the o
   const unknown = [];
   const routes = new Set();
   for (const file of readdirSync(CORE).filter((name) => name.endsWith(".rs") && !/test|mock/.test(name))) {
-    for (const [, route, handlers] of readFileSync(new URL(file, CORE), "utf8").matchAll(/\.route\(\s*"([^"]+)",\s*([\s\S]*?)\)\s*(?=\.|;|\n)/g)) {
+    for (const [, route, handlers] of shipped(readFileSync(new URL(file, CORE), "utf8")).matchAll(/\.route\(\s*"([^"]+)",\s*([\s\S]*?)\)\s*(?=\.|;|\n)/g)) {
       // what programs call (their own tokens, no screen) has no press to repeat
       if (!/\b(?:post|put|delete)\(/.test(handlers) || /^\/(?:hl|api\/ext\/v1|api\/hook)\//.test(route)) continue;
       routes.add(route);

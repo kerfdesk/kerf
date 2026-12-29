@@ -1415,7 +1415,12 @@ impl PairsEngine {
         if let Some(close) = self.close_chase.as_mut() {
             out.extend(close.on_tick(now_ms));
         }
-        if now_ms.saturating_sub(self.last_sample_ms) >= 1_000 {
+        // (one point after the end, with what the pair came to: the series keeps its last 15 minutes, and a pair that is
+        // over went on being drawn until nothing of its own life was left in it)
+        let drawn_whole = self.is_terminal()
+            && !self.holds_position()
+            && self.finished_ms.is_some_and(|t| self.last_sample_ms > t);
+        if !drawn_whole && now_ms.saturating_sub(self.last_sample_ms) >= 1_000 {
             self.last_sample_ms = now_ms;
             self.sample(now_ms);
         }

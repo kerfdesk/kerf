@@ -55,7 +55,7 @@ const HISTORY_BYTES: usize = 8 * 1024 * 1024;
 /// The most text kept for all subscriptions together: past it the oldest frames go first, whichever
 /// stream they belong to. A bot sees it as it sees the 15 minutes: the first frame it is given has
 /// its own number and time.
-const HISTORY_TOTAL_BYTES: usize = 64 * 1024 * 1024;
+const HISTORY_TOTAL_BYTES: usize = 32 * 1024 * 1024;
 
 /// A frame of the exchange as the hub heard it.
 #[derive(Debug)]
@@ -1036,9 +1036,9 @@ mod tests {
         let mut kept = history.lock().unwrap();
         assert_eq!(kept.total, HISTORY_TOTAL_BYTES);
         let left: usize = kept.of.values().map(|(frames, _)| frames.len()).sum();
-        assert_eq!(left, 64, "100 MB came in, 64 MB is kept");
+        assert_eq!(left, 32, "100 MB came in, 32 MB is kept");
         let oldest = kept.of.values().flat_map(|(f, _)| f).map(|f| f.heard_ms);
-        assert_eq!(oldest.min(), Some(1_000 + 36), "the 36 oldest frames went");
+        assert_eq!(oldest.min(), Some(1_000 + 68), "the 68 oldest frames went");
         let share = kept.of["l2Book:C0"].1;
         kept.forget("l2Book:C0");
         assert_eq!(kept.total, HISTORY_TOTAL_BYTES - share);

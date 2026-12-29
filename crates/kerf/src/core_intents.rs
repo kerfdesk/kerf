@@ -74,6 +74,48 @@ pub struct ExtFlags {
     /// where a hold a person set is kept over a restart (None: it is not kept)
     file: std::sync::Mutex<Option<std::path::PathBuf>>,
     intents: AtomicU64,
+    /// what each `client_id` has started. Here and not in a desk's own book: a switch (LIVE, the network, the account)
+    /// opens a desk with an empty one, and a busy minute pushes ended tasks out of it ([`KEEP_TASKS`])
+    clients: std::sync::Mutex<HashMap<String, Client>>,
+}
+
+#[derive(Debug)]
+struct Client {
+    fingerprint: u64,
+    /// the desk it runs at, by its panic epoch: no two cores share one, and it is gone with its core
+    desk: std::sync::Weak<AtomicU64>,
+    started: Started,
+    /// when it ended, or when its desk was found gone
+    ended_ms: Option<u64>,
+}
+
+/// What an intent has started under its `client_id`.
+#[derive(Debug, Clone)]
+pub(crate) struct Started {
+    pub(crate) intent_id: String,
+    first_ms: u64,
+    /// what it came to, once it has ended
+    last: Option<Value>,
+}
+
+impl Started {
+    /// The answer to the same intent asked again: its task as the desk has it `now`, or what it came to.
+    pub(crate) fn answer(self, now: Result<Value, String>) -> Result<Value, String> {
+        let mut view = match (now, self.last) {
+            (Ok(view), _) | (Err(_), Some(view)) => view,
+            (Err(why), None) if why != NO_SUCH_INTENT => return Err(why),
+            _ => {
+                return Err(format!(
+                    "{}: this client_id started {} at the desk that was open before, and nothing is started twice",
+                    crate::ext_api::DESK_CHANGED,
+                    self.intent_id
+                ))
+            }
+        };
+        view["deduplicated"] = json!(true);
+        view["first_seen_ms"] = json!(self.first_ms);
+        Ok(view)
+    }
 }
 
 /// The file of a PAUSE BOTS a person set, or CANCEL ALL / FLATTEN ALL: there while the hold is on.
@@ -225,6 +267,62 @@ impl ExtFlags {
             .fetch_add(1, std::sync::atomic::Ordering::SeqCst)
             + 1
     }
+
+    fn clients(&self) -> std::sync::MutexGuard<'_, HashMap<String, Client>> {
+        self.clients.lock().unwrap_or_else(|e| e.into_inner())
+    }
+
+    /// What this `client_id` started, at whatever desk; refused when it was for another intent. Ten minutes after the
+    /// end of its task an id is free again. A task goes on at a desk in the background; one whose desk is gone has no
+    /// end to be seen: its minutes begin when that is noticed.
+    pub(crate) fn started_by(&self, tag: &IntentTag, now: u64) -> Result<Option<Started>, String> {
+        let mut clients = self.clients();
+        clients.retain(|_, client| {
+            if client.ended_ms.is_none() && client.desk.strong_count() == 0 {
+                client.ended_ms = Some(now);
+            }
+            client
+                .ended_ms
+                .is_none_or(|at| now.saturating_sub(at) <= KEEP_FINISHED_MS)
+        });
+        let Some(client) = clients.get(&tag.client_id) else {
+            return Ok(None);
+        };
+        if client.fingerprint != tag.fingerprint {
+            return Err(format!(
+                "{CLIENT_ID_CONFLICT}: client_id {} was used in the last 10 minutes for a different intent",
+                tag.client_id
+            ));
+        }
+        Ok(Some(client.started.clone()))
+    }
+
+    fn client_started(
+        &self,
+        tag: &IntentTag,
+        intent_id: &str,
+        first_ms: u64,
+        desk: &Arc<AtomicU64>,
+    ) {
+        let client = Client {
+            fingerprint: tag.fingerprint,
+            desk: Arc::downgrade(desk),
+            started: Started {
+                intent_id: intent_id.to_string(),
+                first_ms,
+                last: None,
+            },
+            ended_ms: None,
+        };
+        self.clients().insert(tag.client_id.clone(), client);
+    }
+
+    fn client_ended(&self, tag: &IntentTag, view: &Value, now: u64) {
+        if let Some(client) = self.clients().get_mut(&tag.client_id) {
+            client.started.last = Some(view.clone());
+            client.ended_ms = Some(now);
+        }
+    }
 }
 
 /// The names an intent carries: what it is, the bot's own id for it, and a hash of its body.
@@ -233,6 +331,8 @@ pub struct IntentTag {
     pub intent: &'static str,
     pub client_id: String,
     pub fingerprint: u64,
+    /// what a chase exit closes: its share is of the position held when it starts
+    pub exit: Option<crate::ext_api::intents::ExitAsk>,
 }
 
 /// Which task an API call means.
@@ -240,6 +340,8 @@ pub struct IntentTag {
 pub enum ExtRef {
     /// an intent id (`int-3`) or the bot's `client_id`
     Intent(String),
+    /// an intent id and nothing else: a program may have another's `int-3` for its own `client_id`
+    Number(String),
     /// the desk's number of a task (what the BOTS chip lists)
     Task(u32),
 }
@@ -326,6 +428,10 @@ impl ExtBook {
     fn find(&self, target: &ExtRef) -> Option<usize> {
         match target {
             ExtRef::Task(id) => self.tasks.iter().rposition(|t| t.id == *id),
+            ExtRef::Number(number) => self
+                .tasks
+                .iter()
+                .rposition(|t| t.intent_id.as_deref() == Some(number.as_str())),
             ExtRef::Intent(name) => self.tasks.iter().rposition(|t| {
                 t.intent_id.as_deref() == Some(name.as_str())
                     || t.tag.as_ref().is_some_and(|g| g.client_id == *name)
@@ -523,29 +629,12 @@ impl Core {
         tag: IntentTag,
         label: String,
         cap_usd: f64,
-        inner: Box<ApiRequest>,
+        mut inner: Box<ApiRequest>,
         source: Option<String>,
     ) -> Result<Value, String> {
-        if let Some(at) = self
-            .ext_book
-            .tasks
-            .iter()
-            .position(|t| t.tag.as_ref().is_some_and(|g| g.client_id == tag.client_id))
-        {
-            let same = self.ext_book.tasks[at]
-                .tag
-                .as_ref()
-                .is_some_and(|g| g.fingerprint == tag.fingerprint);
-            if !same {
-                return Err(format!(
-                    "{CLIENT_ID_CONFLICT}: client_id {} was used in the last 10 minutes for a different intent",
-                    tag.client_id
-                ));
-            }
-            let mut view = self.ext_view(at, true);
-            view["deduplicated"] = json!(true);
-            view["first_seen_ms"] = json!(self.ext_book.tasks[at].started_ms);
-            return Ok(view);
+        if let Some(started) = self.ext_flags.started_by(&tag, now_ms())? {
+            let now = self.ext_one(&ExtRef::Number(started.intent_id.clone()));
+            return started.answer(now);
         }
         // an intent is a new order of the bot, an exit included
         if self.ext_flags.is_paused() {
@@ -553,6 +642,10 @@ impl Core {
                 "{BOTS_PAUSED}: PAUSE BOTS holds the automation API, no new intent starts until RESUME BOTS.{}",
                 self.ext_pause_why()
             ));
+        }
+        if let (Some(exit), ApiRequest::ChaseExit(params)) = (&tag.exit, inner.as_mut()) {
+            let position = self.ext_position(&params.coin)?;
+            params.fraction = exit.share(&position, &params.coin, params.fraction)?;
         }
         if let Some(refusal) = self.request_refusal(&inner) {
             return Err(refusal);
@@ -576,6 +669,8 @@ impl Core {
         if exit {
             task.kind = ExtKind::ChaseExit;
         }
+        self.ext_flags
+            .client_started(&tag, &intent_id, task.started_ms, &self.panic.epoch);
         task.intent_id = Some(intent_id);
         task.tag = Some(tag);
         let view = self.ext_view(at, true);
@@ -878,6 +973,9 @@ impl Core {
                 view["state"] = json!(state);
                 view["finished_ms"] = json!(now);
                 self.ext_book.tasks[at].last = Some(view.clone());
+                if let Some(tag) = &self.ext_book.tasks[at].tag {
+                    self.ext_flags.client_ended(tag, &view, now);
+                }
                 self.ext_intent_event(
                     at,
                     "done",
@@ -1095,13 +1193,17 @@ impl Core {
         Ok(view)
     }
 
-    /// The signed position on a market and its mid (an exit sized in USD or in size).
-    pub(super) fn ext_position(&self, coin: &str) -> Value {
-        json!({
+    /// The signed position on a market and its mid (an exit sized in USD or in size). The size is the one a close works
+    /// with: LIVE, a fill is in it seconds before the account's read is. One not read yet is not told as none.
+    pub(super) fn ext_position(&self, coin: &str) -> Result<Value, String> {
+        if self.position_unread(coin) {
+            return Err(self.no_position(coin));
+        }
+        Ok(json!({
             "coin": coin,
-            "size": to_f64(self.position_of(coin)),
+            "size": to_f64(self.held_now(coin)),
             "mid": self.mid_of(coin),
-        })
+        }))
     }
 
     /// One task by name or number (`GET /intents/{id}`).

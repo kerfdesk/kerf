@@ -48,6 +48,7 @@ pub mod mcp_stdio;
 pub mod mcp_tools;
 #[cfg(test)]
 mod mock_exchange;
+mod noted;
 mod paper;
 pub mod parquet;
 pub mod places;

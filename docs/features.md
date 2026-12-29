@@ -632,8 +632,10 @@ None of them sends an order.
   next Live start. In Paper every start of KERF is a new
   account: the day's loss and the trades of the day count from zero again, a lock that is running stays.
 - Positions. Next to its close controls every row has `Set stop` (`Move stop` while one rests; `Set SL` / `Move SL` on the Classic layout) and `Protect`; `Reverse` is in the row's `More` popover. A
-  stop placed before KERF was restarted keeps the size it had: if you add to the position, press
-  `Cover all`, which appears in its row once KERF has read the new size. `BE` moves such a stop but keeps its old size. A
+  stop that closes the whole position covers what you add to it. After a restart of KERF too, except for what you add
+  before KERF has read the open orders: the row then shows how much is covered, and `Cover all` covers the rest.
+  A stop on a part of the position keeps its size, and so does `BE` on it: `Cover all` in the row makes it close the whole position. (The
+  stop of a task that closed all of the position when KERF was started covers all of it from then on.) A
   partial close worth less than
   $10 is refused before anything is sent (Hyperliquid accepts a reduce-only order below $10 only
   when it closes the whole position); 100% goes through at any size. A sell of your own against a
@@ -988,7 +990,10 @@ None of them sends an order.
   switch away from an account whose desk has work (a task, a guard watch, an exchange stop or a
   protector; or a part in the copy) leaves that desk running in the background with its engines,
   stops, dead man's switch, journal and standing file, and switching back brings the same desk to
-  the front, in the mode it ran in. A desk with nothing to do stops on the switch, and the account
+  the front, in the mode it ran in. Once such a desk has no engine, bot, order or position left, it
+  closes by itself and its place is free again; one that you started in the background, or that takes
+  part in the copy, stays. While the desk on screen takes part in a copy that runs, its network, mode
+  and agent key do not change: stop copying first. A desk with nothing to do stops on the switch, and the account
   switched to starts on a fresh desk of its own. The Desks tab lists every desk (mode, engines at
   work, equity, P&L, positions), starts a desk of another saved account in the background (in
   Paper: Live is confirmed on screen for each account) and stops one; the top bar shows how many run.
@@ -1013,17 +1018,24 @@ None of them sends an order.
   of what the copy opened (the leader closes half of its position, the follower half of its copied
   one; a full close takes all of it, whatever either balance is by then). A position the follower's
   person opened on that market stays: a close by hand takes that part first, and the copy opens
-  nothing against it (an account has one position on a market, so that would close it). What the market does
-  not take of a close is sent again for a minute, then said loudly. KERF keeps the count over a
-  restart; a position copied by a version before 1.3.0 counts as the person's own, and the status
-  says so at the start. After a start KERF first reads the trades made while it was closed; until
-  they are read, Start copying asks you to try again in a moment. If Hyperliquid does not list them
-  all, KERF names the markets to check before you start. Fills of one IOC burst go out as one order; an open under $10 waits for the
-  next copy, a close under $10 for the next close. Each follower gets its orders on its own, so one that
-  refuses, lags or stops changes nothing for the others. One that lost more than its loss limit since
-  copying started (by its equity or by its trades, so in Paper too) copies no new entries and still
-  closes when the leader closes. The status lists what was copied, skipped and failed per follower, with
-  the reasons.
+  nothing against it (an account has one position on a market, so that would close it). Fills of
+  one IOC burst go out as one order; an open under $10 waits for the next copy, a close under $10
+  for the next close. Each follower gets its orders on its own, so one that refuses, lags or stops
+  changes nothing for the others. One that lost more than its loss limit since copying started (by
+  its equity or by its trades, so in Paper too) copies no new entries and still closes when the
+  leader closes. The status lists what was copied, skipped and failed per follower, with the
+  reasons.
+  - A close that did not go through is owed (since 1.3.1). KERF sends it again until what it copied
+    from that leader is closed, also after copying was stopped, by you or by a loss limit. After a
+    minute it raises an alert, then tries every 30 s and repeats the alert every 10 minutes. While a
+    desk owes a close, it is not stopped and does not change its account or mode. You can end it
+    yourself: close the position by hand, or use FLATTEN ALL. What is left under $10 beside a
+    position of your own is too small for Hyperliquid to close: KERF says so once and leaves it.
+  - After a restart KERF still knows what it copied. It first reads the trades made while it was
+    closed (Start copying asks you to wait for that), and goes on with a close it owes once the desk
+    is in Live again. If Hyperliquid does not list all of those trades, or another version of KERF
+    ran in between, KERF closes nothing it is not sure of and names the markets to check. A
+    position copied by a version before 1.3.0 counts as your own, and the status says so.
   - Sizing per follower: Equity % (its share of the leader's equity) or a fixed multiplier, with
     the presets `0.5x`, `1x` and `2x` and Custom (0.01x to 10x); a cap per trade in dollars, a
     largest position and a loss limit can be combined with either.
@@ -1034,11 +1046,19 @@ None of them sends an order.
     (realized P&L after fees of the fills the desks saw since 00:00 UTC, plus unrealized). When it
     is crossed, copying stops, every account's resting orders are canceled and, unless that is
     switched off (it is on by default), every account is flattened; the reason is written to every
-    desk's log and shown on the page.
+    desk's log and shown on the page. Until that is done, a switch of network, mode or agent key and the
+    end of a desk are refused. A desk that does not answer does not stop the watch: the others
+    are judged every second with the last figure of the silent one, and KERF names it to you. An answer
+    that comes late counts from the next second on. After ten unanswered seconds a gain in that figure
+    no longer covers a loss of the others; a loss in it still counts. What an account realized before
+    00:00 UTC is not counted, whether its desk answers or not.
   - Flatten all accounts (two-step confirmation, also in the command palette) cancels and
     flattens every desk of the group in parallel, each through its own desk and guards, reports per
     account what happened and stops copying. An account that is slow or refuses holds up no other,
-    and no copied order is sent after it. It includes followers that are switched off.
+    and no copied order is sent after it. It includes followers that are switched off, and names an
+    account of the group that has no desk running: nothing was closed there. An account is called flat
+    only when Hyperliquid was asked for it after the press and answered; otherwise the report says that
+    it is not known.
   - A follower is armed only when its agent key is on this machine and approved on the exchange (a
     Paper desk sends nothing and needs none): the page says which account lacks what and links to
     that account's Setup step. A copied order crosses the book, so it carries KERF's code at a fee of 0:
@@ -1051,14 +1071,9 @@ None of them sends an order.
   - A close is not cut to a late snapshot (since 1.2.2). A follower's desk takes its own fills from
     the stream at once and counts its copied orders still on their way, so a close that follows an
     entry within a moment, or comes while the follower's account reads are refused with HTTP 429,
-    is copied in full. A close the desk cannot send yet is kept and sent when it sees the position,
-    for up to 60 s; after that the desk raises an alert. What is kept does not survive a restart of
-    the desk. A follower that still holds a position 15 s after its leader went flat is listed on
-    the Desks tab with an Align button that closes it; nothing closes it by itself. v1.2.1 cut a
-    close to the last account snapshot and could skip it. Not fixed yet: a copied close that
-    reaches Hyperliquid and is refused with HTTP 429 is not sent again yet. 15 s after the leader
-    is flat, the `Group direction desync` line shows the follower that still holds the position,
-    and Align closes it. Sending such a close again comes in the next release.
+    is copied in full. A close the desk cannot send yet is kept and sent when it sees the position.
+    A follower that still holds a position 15 s after its leader went flat is listed on the Desks
+    tab with an Align button that closes it.
 - Sub-accounts block. When the account on screen is a master with sub-accounts, the Desks tab and
   Setup's Advanced section (Saved accounts and sub-accounts) list each one with its name, short
   address and equity (its perps wallet plus its spot USDC) and an `Add to Multi-Account Desk`

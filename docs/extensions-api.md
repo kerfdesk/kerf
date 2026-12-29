@@ -36,7 +36,7 @@ POST /api/hook/v1/signals            the signed webhook: the body of /signals, H
   own engine does it through the path of the button on the page, with the account's VIP tier, the
   rate guard, the stale-data guard, the HIP-3 Guard, the Tilt Guard and the extension cap. A
   parameter that does not apply to the intent is refused, never ignored; a `client_id` makes it
-  idempotent (`409 client_id_conflict` for another body). `POST /pause` is the `Pause bots` button of
+  idempotent (`409 client_id_conflict` for another body), also after a switch of the desk. `POST /pause` is the `Pause bots` button of
   the page: the API's tasks stop quoting and pull their resting orders, new ones answer
   `409 bots_paused`, and cancels, closes and Flatten all are never held. `kerf run --headless --api`
   runs all of it with no window, and `kerf attach` opens a page on that desk when you want one.

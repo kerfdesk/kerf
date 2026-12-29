@@ -280,9 +280,15 @@ test("inside the field of the price there is its name, its number and Best; what
 test("a price from the order book goes into the field, and a click and a number replace it", { skip, timeout: 120_000 }, async () => {
   await open();
   await view("limit");
-  const picked = await desk.page.evaluate(() => document.querySelectorAll("[data-book-row]")[2].dataset.bookRow);
+  // the book moves on its own: the row is read as it is pressed, not before
+  await desk.page.evaluate(() => {
+    const read = (event) => (window.pressedRow = event.target.closest("[data-book-row]")?.dataset.bookRow);
+    window.addEventListener("pointerdown", read, { capture: true, once: true });
+  });
   await click("[data-book-row]", 2, 0.2);
   await desk.run(2);
+  const picked = await desk.page.evaluate(() => window.pressedRow);
+  assert.ok(Number(picked) > 0, "a row of the book was pressed");
   assert.equal(Number(await valueOf(`${PRICE} input`)), Number(picked), "the price of the row pressed");
   await click(`${PRICE} input`);
   await desk.run(3);

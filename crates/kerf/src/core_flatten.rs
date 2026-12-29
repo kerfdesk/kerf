@@ -110,6 +110,11 @@ pub(super) fn positions_words(count: usize) -> String {
     }
 }
 
+/// Worth less than the exchange's minimum order. Without a price that is not known.
+fn under_minimum(usd: Option<f64>) -> bool {
+    usd.is_some_and(|usd| usd < hl_engines::MIN_ORDER_NOTIONAL)
+}
+
 /// A position FLATTEN ALL could not close inside its cap.
 #[derive(Debug, Clone, Serialize)]
 pub(super) struct Residual {
@@ -124,6 +129,17 @@ pub(super) struct Residual {
     /// always false since v1.2.0: the run sells no spot of its own (a Cash & Carry pair sells
     /// its own spot leg, and spot outside a pair is never sold); kept for the page's type
     pub spot: bool,
+}
+
+/// What tells a position opened after the press of a run from those it was pressed on.
+#[derive(Default)]
+struct AfterPress {
+    /// the run this is about, by its press
+    run_ms: u64,
+    /// the dexes read since, and the markets with a position there at the last of those reads
+    seen: HashMap<String, HashSet<String>>,
+    /// the markets whose position came later than such a read
+    opened: HashSet<String>,
 }
 
 pub(super) struct FlattenDesk {
@@ -142,7 +158,8 @@ pub(super) struct FlattenDesk {
     /// (v1.2.1) the dexes the last run could not read in time: a position there is unknown, not
     /// closed. Emptied as they are read (`core_v121.rs`) and by the next press.
     pub(super) unread_dexs: Vec<String>,
-    /// when that run gave up on them
+    /// when that run was pressed: a read asked for since then is news of them, also one that was on its
+    /// way when the run gave up
     pub(super) unread_ms: Option<u64>,
     /// the markets whose stop the exchange took off with the position it protected, and not read
     /// since
@@ -152,6 +169,7 @@ pub(super) struct FlattenDesk {
     /// the last read of the account that did not wait for room, until it is answered: its number
     /// and when it was asked for
     pub(super) urgent_read: Option<(u64, u64)>,
+    after: AfterPress,
 }
 
 impl FlattenDesk {
@@ -170,6 +188,15 @@ impl FlattenDesk {
             removed_stops: HashMap::new(),
             removed_asked_ms: 0,
             urgent_read: None,
+            after: AfterPress::default(),
+        }
+    }
+
+    /// The markets whose position was opened after the press of the run of `started_ms`.
+    fn opened_after(&self, started_ms: u64) -> HashSet<String> {
+        match self.after.run_ms == started_ms {
+            true => self.after.opened.clone(),
+            false => HashSet::new(),
         }
     }
 
@@ -462,13 +489,15 @@ impl Core {
 
     /// Whether the account is read without waiting for room in the minute's weight: for the whole
     /// of a FLATTEN ALL (its cancels are looked after within a second, its closes are not known to
-    /// be done before the positions are read) and until what it left is known, and while a stop the
-    /// exchange took off waits to hear whether its position is gone.
+    /// be done before the positions are read) and until what it left is known, while a stop the
+    /// exchange took off waits to hear whether its position is gone, and while a close or a stop
+    /// waits for the first read of its position.
     pub(super) fn account_read_urgent(&self) -> bool {
         self.panic.sweeping()
             || self.flatten.is_some()
             || self.flat.residual.iter().any(|row| !row.confirmed)
             || !self.flat.removed_stops.is_empty()
+            || self.position_awaited()
     }
 
     /// The exchange took a stop or a target off because nothing was left for it to reduce
@@ -514,6 +543,7 @@ impl Core {
     /// whose position is gone is dropped by `flatten_watch`. Known either way, the reads wait for
     /// their turn again.
     pub(super) fn residual_read(&mut self, fresh: &HashSet<String>, requested: u64) {
+        self.flatten_new_positions(fresh, requested);
         if self
             .flat
             .residual_ms
@@ -523,6 +553,7 @@ impl Core {
         }
         let open: HashMap<String, Decimal> = self.open_positions().into_iter().collect();
         let mut rows = std::mem::take(&mut self.flat.residual);
+        let mut changed = false;
         let mut remain = Vec::new();
         for row in rows.iter_mut().filter(|row| !row.confirmed && !row.spot) {
             if !fresh.contains(hip3::split_coin(&row.coin).0) {
@@ -531,9 +562,13 @@ impl Core {
             let Some(szi) = open.get(&row.coin).filter(|szi| !szi.is_zero()) else {
                 continue;
             };
+            // dust stays dust unless more of it is there than was thought
+            let grew = Decimal::from_str(&row.szi).is_ok_and(|was| szi.abs() > was.abs());
+            changed = true;
             row.confirmed = true;
             row.szi = px::wire(*szi);
-            row.usd = self.mid_of(&row.coin).map(|mid| (to_f64(*szi) * mid).abs());
+            row.usd = self.worth_usd(&row.coin, *szi);
+            row.dust = under_minimum(row.usd) || (row.dust && !grew);
             if !row.dust {
                 remain.push(format!(
                     "{} {}{}",
@@ -544,8 +579,13 @@ impl Core {
             }
         }
         self.flat.residual = rows;
+        self.state_dirty |= changed;
         if remain.is_empty() {
             return;
+        }
+        // the run ended on what was known then: its state is what is known now
+        if let Some(last) = self.flat.last.as_mut().filter(|_| self.flatten.is_none()) {
+            last["state"] = json!("residual");
         }
         let text = format!(
             "RESIDUAL POSITION REMAINS after FLATTEN ALL: {} - the account is read again, and it is still open. FORCE FLATTEN ({FORCE_CAP_PCT:.0}% CAP) closes it now, or close it by hand",
@@ -561,7 +601,66 @@ impl Core {
             Timing::default(),
         );
         self.alert(AlertLevel::Critical, "", text);
-        self.state_dirty = true;
+    }
+
+    /// A run in progress, and dexes read for it. A position on a dex that was read since the press
+    /// without it was opened after the press: it is not the run's to close, nothing is sent for it,
+    /// and the verdict calls it what it is.
+    ///
+    /// Only a read that cannot be from before the press counts as "without it", the node that
+    /// answers may be [`READ_LAGS_MS`] behind, and only on a dex where no order from before the
+    /// press can fill any more. A position that shows up earlier cannot be told apart: it is closed.
+    fn flatten_new_positions(&mut self, fresh: &HashSet<String>, requested: u64) {
+        if self.exec_mode != ExecMode::Live {
+            return;
+        }
+        let open: HashSet<String> = (self.open_positions().into_iter())
+            .map(|(coin, _)| coin)
+            .collect();
+        let Some(flatten) = self.flatten.as_mut() else {
+            return;
+        };
+        let after = &mut self.flat.after;
+        if after.run_ms != flatten.started_ms {
+            *after = AfterPress {
+                run_ms: flatten.started_ms,
+                ..AfterPress::default()
+            };
+        }
+        // a pair's hedge is the desk's own, and so is a position whose close may not be read yet
+        let own = |coin: &str| {
+            let closed = flatten.closing.get(coin);
+            closed.is_some_and(|sent| requested < sent + READ_LAGS_MS)
+                || (self.pairs.values())
+                    .filter(|p| !p.is_terminal() || p.holds_position())
+                    .any(|p| p.coins().contains(&coin))
+        };
+        let mut opened: Vec<String> = Vec::new();
+        for dex in fresh {
+            let Some(clear) = self.panic.no_older_orders_since(dex) else {
+                continue;
+            };
+            if requested < flatten.started_ms.max(clear) + READ_LAGS_MS {
+                continue;
+            }
+            let on_it: HashSet<String> = (open.iter())
+                .filter(|coin| hip3::split_coin(coin).0 == dex)
+                .cloned()
+                .collect();
+            if let Some(seen) = after.seen.get(dex) {
+                opened.extend(on_it.difference(seen).filter(|coin| !own(coin)).cloned());
+            }
+            after.seen.insert(dex.clone(), on_it);
+        }
+        // "nothing more is sent for it", as for dust
+        flatten.dust.extend(opened.iter().cloned());
+        after.opened.extend(opened);
+    }
+
+    /// What a position is worth. `None` without a price: 0 is no price, and says nothing of it.
+    fn worth_usd(&self, coin: &str, szi: Decimal) -> Option<f64> {
+        let mid = self.mid_of(coin).filter(|m| m.is_finite() && *m > 0.0)?;
+        Some((to_f64(szi) * mid).abs())
     }
 
     /// Whether a read that does not wait is on its way: the next one goes when it is answered, or
@@ -615,16 +714,68 @@ impl Core {
         Some(touch)
     }
 
+    /// A position the run has never tried to close, found once its rounds are spent (its dex
+    /// answered late), gets rounds of its own, at the caps the run began with. Once per market: the
+    /// try leaves its anchor behind.
+    fn flatten_late_round(&mut self, left: &[(String, Decimal, bool)], now: u64) -> bool {
+        let untried = |flatten: &Flatten, coin: &str| {
+            !flatten.anchors.contains_key(coin)
+                && !flatten.closing.contains_key(coin)
+                && !flatten.dust.contains(coin)
+        };
+        let late = self.flatten.as_ref().is_some_and(|flatten| {
+            left.iter().any(|(coin, szi, confirmed)| {
+                *confirmed
+                    && untried(flatten, coin)
+                    && !under_minimum(self.worth_usd(coin, *szi))
+                    && self.ioc_touch(coin, *szi < Decimal::ZERO).is_ok()
+            })
+        });
+        let Some(flatten) = self.flatten.as_mut().filter(|_| late) else {
+            return false;
+        };
+        let caps = &mut flatten.caps_bps;
+        // the run's own rounds: up to where the caps stop growing (one cap: the same one twice)
+        let grows = caps.windows(2).take_while(|two| two[1] > two[0]).count();
+        let mut again: Vec<f64> = caps.iter().take(grows + 1).copied().collect();
+        let widest = again.last().copied().unwrap_or(FLATTEN_SLIPPAGE_BPS);
+        again.resize(again.len().max(CAPPED_ROUNDS), widest);
+        caps.extend(again);
+        flatten.sweeps.push(now);
+        true
+    }
+
     /// The verdict of a run whose closing rounds are spent: what the account still holds.
     pub(super) fn flatten_verdict(&mut self, left: Vec<(String, Decimal, bool)>, now: u64) {
+        if self.flatten_late_round(&left, now) {
+            return;
+        }
+        self.flatten_left(left, now, false);
+    }
+
+    /// What the run in progress leaves, for the page, the log and an alert. `last`: the run is over.
+    fn flatten_left(&mut self, mut left: Vec<(String, Decimal, bool)>, now: u64, last: bool) {
         let Some(flatten) = self.flatten.as_ref() else {
             return;
         };
+        let opened = self.flat.opened_after(flatten.started_ms);
+        let dusty = |coin: &str, szi: Decimal| {
+            flatten.dust.contains(coin) || under_minimum(self.worth_usd(coin, szi))
+        };
+        // Beside dust only a position opened after the press: the run goes on for the dexes that
+        // have not answered, and tells of it when it ends.
+        if !last && left.iter().all(|(coin, szi, _)| dusty(coin, *szi)) {
+            left.retain(|(coin, _, _)| !opened.contains(coin));
+        }
         let (reason, cap_pct) = (
             flatten.reason,
             flatten.caps_bps.last().copied().unwrap_or(0.0) / 100.0,
         );
-        let refused_429 = flatten.refused_429;
+        let (refused_429, started_ms) = (flatten.refused_429, flatten.started_ms);
+        let sent_to: HashSet<String> = (flatten.closing.keys())
+            .chain(flatten.found.iter().map(|(coin, _)| coin))
+            .cloned()
+            .collect();
         if left.is_empty() {
             return;
         }
@@ -632,41 +783,72 @@ impl Core {
         let rows: Vec<Residual> = left
             .iter()
             .map(|(coin, szi, confirmed)| {
-                let usd = self.mid_of(coin).map(|mid| (to_f64(*szi) * mid).abs());
+                let usd = self.worth_usd(coin, *szi);
                 Residual {
                     coin: coin.clone(),
                     szi: px::wire(*szi),
                     usd,
                     confirmed: *confirmed,
-                    dust: refused.contains(coin)
-                        || usd.is_some_and(|usd| usd < hl_engines::MIN_ORDER_NOTIONAL),
+                    dust: (refused.contains(coin) && !opened.contains(coin)) || under_minimum(usd),
                     spot: false,
                 }
             })
             .collect();
-        let list: Vec<String> = rows
-            .iter()
-            .map(|r| {
-                format!(
-                    "{} {}{}{}",
-                    self.display_name(&r.coin),
-                    r.szi,
-                    r.usd.map_or(String::new(), |usd| format!(" (${usd:.2})")),
-                    if r.confirmed {
-                        ""
-                    } else {
-                        ", as last seen: the account could not be read"
-                    }
-                )
-            })
-            .collect();
+        let words = |r: &Residual| {
+            format!(
+                "{} {}{}{}",
+                self.display_name(&r.coin),
+                r.szi,
+                r.usd.map_or(String::new(), |usd| format!(" (${usd:.2})")),
+                if r.confirmed {
+                    String::new()
+                } else {
+                    let dex = v121::dex_words(hip3::split_coin(&r.coin).0);
+                    format!(", as last seen: the account could not be read on {dex}")
+                }
+            )
+        };
+        let is_new = |r: &Residual| !r.dust && opened.contains(&r.coin);
+        let list: Vec<String> = (rows.iter()).filter(|r| !is_new(r)).map(words).collect();
+        let new: Vec<String> = (rows.iter()).filter(|r| is_new(r)).map(words).collect();
         // Only dust is left: a status, not an alarm. Nothing more is sent for it - an order under
         // the exchange's $10 minimum is refused however often it is asked for.
         let only_dust = rows.iter().all(|r| r.dust);
+        // the same dust, seen again while the run waits for a dex: it was told of (the reads of
+        // the dexes come in any order, and so do the rows)
+        let told = &self.flat.residual;
+        let same = |r: &Residual| {
+            (told.iter()).any(|was| was.dust && was.coin == r.coin && was.szi == r.szi)
+        };
+        if only_dust && rows.len() == told.len() && rows.iter().all(same) {
+            return;
+        }
+        // A run that leaves more than dust does not wait for the dexes that have not answered
+        // since the press (FORCE FLATTEN has to be free): this alert names them. The dex of an
+        // unconfirmed row is named by its row.
+        let mut silent = self.flatten_unread_dexs();
+        silent.retain(|dex| {
+            let on_it = |r: &Residual| !r.confirmed && hip3::split_coin(&r.coin).0 == dex;
+            !only_dust && !rows.iter().any(on_it)
+        });
         // The closes went out and the account was not read since: what is left is not known. That
         // is no position the book did not take, and it is not called one.
-        let unread = !only_dust && rows.iter().all(|r| r.dust || !r.confirmed);
-        let text = if only_dust {
+        let only_new = !new.is_empty() && rows.iter().all(|r| r.dust || is_new(r));
+        let unread = !only_dust && !only_new && {
+            let mut older = rows.iter().filter(|r| !is_new(r));
+            older.all(|r| r.dust || !r.confirmed)
+        };
+        // no close of it left the desk: the book was not even asked
+        let unsent = (rows.iter()).all(|r| r.dust || is_new(r) || !sent_to.contains(&r.coin));
+        let new = (!new.is_empty()).then(|| {
+            format!(
+                "OPENED AFTER THE PRESS of {reason}, and left open: {} - the account had been read without it since the press. Press FLATTEN ALL again to close it too, or close it by hand",
+                new.join(", ")
+            )
+        });
+        let mut text = if let Some(new) = new.as_ref().filter(|_| only_new) {
+            new.clone()
+        } else if only_dust {
             format!(
                 "DUST (< $10) left after {reason}: {} - under Hyperliquid's $10 minimum order, so nothing more is sent for it. It carries no position risk worth an order; close it from the position's row (a 100 % close is taken below $10) or leave it",
                 list.join(", ")
@@ -675,6 +857,11 @@ impl Core {
             // (v1.2.2) not the book's doing: closes of this run never reached it
             format!(
                 "RESIDUAL POSITION REMAINS after {reason}: {} - the exchange answered HTTP 429 to {refused_429} of its closes: the request limit of this IP address (1200 of weight a minute, shared by every program behind the address) was spent, and those orders never reached the book. Stop what else polls Hyperliquid from this address, then press {reason} again, or close it by hand",
+                list.join(", ")
+            )
+        } else if unsent {
+            format!(
+                "RESIDUAL POSITION REMAINS after {reason}: {} - no close of it could be sent: its book has nobody on the side that would take it, no price has come yet, or a pair still works on it. Press {reason} again once it trades, or close it by hand",
                 list.join(", ")
             )
         } else if unread {
@@ -688,6 +875,19 @@ impl Core {
                 list.join(", ")
             )
         };
+        if let Some(new) = new.as_ref().filter(|_| !only_new) {
+            text.push_str(&format!(". {new}"));
+        }
+        // (the last word of a run comes after the one that named the dexes nobody could read)
+        let named = |dex: &String| self.flat.unread_dexs.contains(dex);
+        if !silent.is_empty() && !(last && silent.iter().all(named)) {
+            text.push_str(&format!(
+                ". Not read since the press: {} - a position there is UNKNOWN, not closed",
+                v121::dexs_words(&silent)
+            ));
+            self.flat.unread_dexs = silent;
+            self.flat.unread_ms = Some(started_ms);
+        }
         self.log_exec(
             "panic",
             "flatten",
@@ -696,6 +896,7 @@ impl Core {
             match (only_dust, unread) {
                 (true, _) => "dust",
                 (_, true) => "unverified",
+                _ if only_new => "opened after the press",
                 _ => "residual",
             }
             .into(),
@@ -772,10 +973,69 @@ impl Core {
         out
     }
 
+    /// A verdict in the middle of a run named the dexes that had not answered by then. Those read
+    /// since are unknown no longer; a position found there was closed or told of by the run itself.
+    fn flatten_unread_answered(&mut self, flatten: &Flatten) {
+        let named = std::mem::take(&mut self.flat.unread_dexs);
+        let (still, read): (Vec<String>, Vec<String>) = {
+            let since = flatten.started_ms;
+            let unread = v121::dexs_unread_since(&named, &self.dex_requested_ms, since);
+            named.into_iter().partition(|dex| unread.contains(dex))
+        };
+        if still.is_empty() {
+            self.flat.unread_ms = None;
+        }
+        self.flat.unread_dexs = still;
+        let open = self.open_positions();
+        let empty: Vec<String> = read
+            .into_iter()
+            .filter(|dex| !(open.iter()).any(|(coin, _)| hip3::split_coin(coin).0 == dex))
+            .collect();
+        if empty.is_empty() {
+            return;
+        }
+        let text = format!(
+            "{}: {} did not answer at first and is read now: no position there",
+            flatten.reason,
+            v121::dexs_words(&empty)
+        );
+        self.log_exec(
+            "panic",
+            "flatten",
+            "",
+            text.clone(),
+            "flat".into(),
+            true,
+            Timing::default(),
+        );
+        self.alert(AlertLevel::Info, "", text);
+    }
+
     /// A run ended (no sweep is due any more): what it did, for the log and `state.flatten.last`.
-    pub(super) fn flatten_finished(&mut self, flatten: Flatten, now: u64) {
+    pub(super) fn flatten_finished(&mut self, mut flatten: Flatten, now: u64) {
         let took_ms = now.saturating_sub(flatten.started_ms);
+        // a position is open that nothing was said of: its close could not be sent
+        let mut open = self.open_positions();
+        open.retain(|(_, szi)| !szi.is_zero());
+        let told = |coin: &str| self.flat.residual.iter().any(|r| r.coin == coin);
+        if open.iter().any(|(coin, _)| !told(coin)) {
+            let live = self.exec_mode == ExecMode::Live;
+            self.flatten = Some(flatten);
+            let left = open
+                .into_iter()
+                .map(|(coin, szi)| {
+                    let read = !live || !self.flatten_position_stale(&coin, now);
+                    (coin, szi, read)
+                })
+                .collect();
+            self.flatten_left(left, now, true);
+            let Some(back) = self.flatten.take() else {
+                return;
+            };
+            flatten = back;
+        }
         // (v1.2.1) a dex the run could not read is not "flat": its positions are unknown
+        self.flatten_unread_answered(&flatten);
         let unread = !self.flat.unread_dexs.is_empty();
         let clean = self.flat.residual.is_empty() && !unread;
         self.flat.last = Some(json!({
@@ -791,12 +1051,12 @@ impl Core {
             "unread_dexs": self.flat.unread_dexs,
             "state": if clean {
                 "flat"
-            } else if self.flat.residual.is_empty() {
-                "unverified"
-            } else if self.flat.residual.iter().all(|r| r.dust) {
-                "dust"
-            } else {
+            } else if self.flat.residual.iter().any(|r| !r.dust) {
                 "residual"
+            } else if unread {
+                "unverified"
+            } else {
+                "dust"
             },
             "residual": self.flat.residual.len(),
         }));

@@ -15,6 +15,7 @@ use crate::book::{L2Book, Level};
 use crate::candles::{Candle, Interval};
 use crate::funding::FundingPayment;
 use crate::hip3::AssetCtx;
+use crate::px;
 use base64::Engine as _;
 use futures_util::{SinkExt, StreamExt};
 use rust_decimal::Decimal;
@@ -160,7 +161,9 @@ impl Subscription {
 #[serde(rename_all = "camelCase")]
 pub struct UserFill {
     pub coin: String,
+    #[serde(deserialize_with = "px::bounded")]
     pub px: Decimal,
+    #[serde(deserialize_with = "px::bounded")]
     pub sz: Decimal,
     /// "B" = buy, "A" = sell
     pub side: String,
@@ -171,20 +174,20 @@ pub struct UserFill {
     #[serde(default)]
     pub crossed: bool,
     /// total fee in the fee token; negative is a rebate; includes `builder_fee`
-    #[serde(default)]
+    #[serde(default, deserialize_with = "px::bounded")]
     pub fee: Decimal,
     /// The token `fee` is in: `USDC` for perps and spot sells; a spot buy pays in the base token
     /// (`HYPE`), so the account receives `sz - fee` of it.
     #[serde(default)]
     pub fee_token: Option<String>,
-    #[serde(default)]
+    #[serde(default, deserialize_with = "px::bounded_opt")]
     pub builder_fee: Option<Decimal>,
     #[serde(default)]
     pub cloid: Option<String>,
-    #[serde(default)]
+    #[serde(default, deserialize_with = "px::possible_opt")]
     pub closed_pnl: Option<Decimal>,
     /// the signed position on this market just before the fill (`startPosition`)
-    #[serde(default)]
+    #[serde(default, deserialize_with = "px::possible_opt")]
     pub start_position: Option<Decimal>,
     /// `Open Long`, `Close Short`, `Long > Short`, ... (`Buy` / `Sell` on spot)
     #[serde(default)]
@@ -216,11 +219,14 @@ impl UserFill {
 pub struct BasicOrder {
     pub coin: String,
     pub side: String,
+    #[serde(deserialize_with = "px::bounded")]
     pub limit_px: Decimal,
     /// remaining size
+    #[serde(deserialize_with = "px::bounded")]
     pub sz: Decimal,
     pub oid: u64,
     pub timestamp: u64,
+    #[serde(deserialize_with = "px::bounded")]
     pub orig_sz: Decimal,
     #[serde(default)]
     pub cloid: Option<String>,
@@ -244,7 +250,9 @@ pub struct Trade {
     pub coin: String,
     /// aggressor side: "B" = buyer lifted the ask, "A" = seller hit the bid
     pub side: String,
+    #[serde(deserialize_with = "px::bounded")]
     pub px: Decimal,
+    #[serde(deserialize_with = "px::bounded")]
     pub sz: Decimal,
     pub time: u64,
     pub tid: u64,
@@ -391,9 +399,9 @@ pub struct L2Diff {
 
 #[derive(Debug, Clone, PartialEq, Deserialize)]
 pub struct DiffLevel {
-    #[serde(rename = "p")]
+    #[serde(rename = "p", deserialize_with = "px::bounded")]
     pub px: Decimal,
-    #[serde(rename = "s")]
+    #[serde(rename = "s", deserialize_with = "px::bounded")]
     pub sz: Decimal,
 }
 
@@ -414,6 +422,10 @@ pub enum Frame {
     },
 }
 
+/// The most a compressed frame may unpack to. (The largest there is, every market of every dex, is a
+/// few megabytes.) Deflate packs a thousand to one: a frame of a few megabytes would fill the memory.
+const MAX_UNPACKED: u64 = 64 << 20;
+
 /// Compressed payloads are base64 of a raw DEFLATE stream (RFC 1951, no zlib / gzip wrapper).
 fn inflate_base64(payload: &str) -> Option<String> {
     use std::io::Read;
@@ -422,9 +434,10 @@ fn inflate_base64(payload: &str) -> Option<String> {
         .ok()?;
     let mut text = String::new();
     flate2::read::DeflateDecoder::new(bytes.as_slice())
+        .take(MAX_UNPACKED + 1)
         .read_to_string(&mut text)
         .ok()?;
-    Some(text)
+    (text.len() as u64 <= MAX_UNPACKED).then_some(text)
 }
 
 /// The most dexes and the most markets of one dex a `pac` mirror keeps (mainnet lists 11 dexes of up

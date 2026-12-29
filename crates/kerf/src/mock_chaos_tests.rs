@@ -3205,3 +3205,63 @@ async fn an_entry_filled_in_part_says_how_much_of_how_much() {
         .contains("filled 0.02 of 0.05 @ 2000.1"));
     stop(desk).await;
 }
+
+/// Every fill of a ladder is pushed twice: it counts once, and the take-profit is the size that
+/// filled, not twice of it (the ladder itself does not tell fills apart: the desk does, by their
+/// trade ids).
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_ladder_counts_a_fill_pushed_twice_once() {
+    let (mock, desk) = desk_on(&[PERP_COIN]).await;
+    mock.duplicate_fills(true);
+    let params = LadderParams {
+        coin: PERP_COIN.into(),
+        is_buy: true,
+        total_usd: 200.0,
+        orders: 2,
+        start_bps: 10.0,
+        end_bps: 40.0,
+        start_px: None,
+        end_px: None,
+        profile: Profile::Flat,
+        skew: 3.0,
+        tp_bps: Some(100.0),
+        exchange_stop: None,
+        max_total_usd: None,
+        risk_usd: None,
+        limit: false,
+    };
+    desk.handle
+        .request(ApiRequest::LadderStart(params))
+        .await
+        .expect("the ladder starts");
+    until("both levels resting", || {
+        resting(&mock, PERP_COIN).len() == 2
+    })
+    .await;
+    let top = resting(&mock, PERP_COIN)
+        .into_iter()
+        .max_by_key(|o| o.px)
+        .unwrap();
+    // sells through the book down to the top level and all of it
+    mock.taker(PERP_COIN, false, &top.px.to_string(), "1000");
+    let filled = top.sz.normalize().to_string();
+    let take_profits = || -> Vec<Decimal> {
+        resting(&mock, PERP_COIN)
+            .into_iter()
+            .filter(|o| !o.is_buy)
+            .map(|o| o.sz)
+            .collect()
+    };
+    until("its take-profit", || !take_profits().is_empty()).await;
+    // the second copy has had its time
+    tokio::time::sleep(Duration::from_millis(500)).await;
+    assert_eq!(take_profits(), [top.sz]);
+    let state = desk.state();
+    assert_eq!(
+        state["ladders"][0]["filled_sz"], filled,
+        "{}",
+        state["ladders"]
+    );
+    assert_eq!(number(&state["session"]["fills"]), 1.0);
+    stop(desk).await;
+}

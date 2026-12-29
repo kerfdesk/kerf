@@ -81,6 +81,8 @@ pub mod xray;
 #[cfg(test)]
 mod fuzz_tests;
 #[cfg(test)]
+mod laws_fuzz;
+#[cfg(test)]
 mod protect_fuzz;
 #[cfg(test)]
 mod routed_chaos;

@@ -1695,10 +1695,10 @@ fn rate_limited_stop_move_backs_off_without_resending() {
     assert_eq!(core.protectors[&coin].snapshot().moves, 0);
 }
 
-/// The answer is lost on the network: the new stop may rest. The protector is told at once,
-/// the doubtful order is cleared by its client id, and one stop is left: the old one.
+/// The answer is lost on the network: the new stop may rest. The old one stays until the exchange
+/// says that the new one does; then that one is the only stop, at the level the protector asked for.
 #[test]
-fn unanswered_stop_move_is_cleared() {
+fn unanswered_stop_move_is_recognized() {
     let (mut core, mut rx, coin, _entry, first) = stop_move_in_flight();
     assert!(pump_refusing_stop(
         &mut core,
@@ -1709,18 +1709,27 @@ fn unanswered_stop_move_is_cleared() {
     let snapshot = core.protectors[&coin].snapshot();
     assert_eq!(
         (snapshot.state, snapshot.refused),
-        ("trailing", 1),
+        ("moving", 0),
         "{}",
         snapshot.message
     );
     pump(&mut core, &mut rx);
+    assert!(stop_px(&core, &coin).contains(&first[0]), "the old one");
     std::thread::sleep(Duration::from_millis(1_600));
     core.on_tick();
     pump(&mut core, &mut rx);
+    let moved = stop_px(&core, &coin);
+    assert!(
+        moved.len() == 1 && moved[0] > first[0],
+        "{moved:?} vs {first:?}"
+    );
+    core.on_tick();
+    let snapshot = core.protectors[&coin].snapshot();
     assert_eq!(
-        stop_px(&core, &coin),
-        first,
-        "the unconfirmed stop is gone, the old one rests"
+        (snapshot.state, snapshot.moves),
+        ("trailing", 1),
+        "{}",
+        snapshot.message
     );
 }
 

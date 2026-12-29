@@ -3105,3 +3105,119 @@ fn an_alo_reject_storm_backs_off_exponentially() {
         "the chase follows the market again: {cmds:?}"
     );
 }
+
+/// The price a person set is the limit from the first order on, whatever the book shows. With one
+/// side of it empty there is no mid, and the chase limit is not known yet; the person's is.
+#[test]
+fn the_price_limit_holds_on_a_book_with_one_side() {
+    for (is_buy, only, limit) in [(true, "141.66", "141.50"), (false, "141.64", "141.80")] {
+        for take in [None, Some(0)] {
+            let mut cfg = ChaseConfig::new("xyz:NVDA", is_buy, d("10"));
+            cfg.price_limit = Some(d(limit));
+            cfg.urgency.take_after_ms = take;
+            let mut c = MakerChase::new(7, cfg, spec(), 0);
+            let side: &[(&str, &str)] = &[(only, "50")];
+            let one = if is_buy {
+                book(&[], side)
+            } else {
+                book(side, &[])
+            };
+            // it still works, resting at the limit
+            let (_, px, _, _) = place(&c.on_book(&one, 1_000));
+            assert_eq!(px, d(limit), "buy {is_buy}, take {take:?}");
+        }
+    }
+}
+
+/// The limit is set while the order rests: the order leaves a price beyond it at the next look,
+/// and comes back when the limit is taken off.
+#[test]
+fn a_new_price_limit_moves_the_resting_order() {
+    let mut c = chase("10");
+    started(&mut c);
+    c.set_price_limit(Some(d("141.50")));
+    let (req, oid, px, sz, _) = modify(&c.on_book(&default_book(), 3_000));
+    assert_eq!((px, sz), (d("141.50"), d("10")));
+    resting(&mut c, req, oid + 1, 3_010);
+    assert!(c.on_book(&default_book(), 5_000).is_empty());
+    c.set_price_limit(None);
+    let (_, _, px, _, _) = modify(&c.on_book(&default_book(), 7_000));
+    assert_eq!(px, d("141.64"));
+}
+
+/// The cancel is refused five times while the chase is paused (stale data). It ends then, as it
+/// would unpaused: "paused" would never become anything else, with an order that may still rest.
+#[test]
+fn given_up_cancel_ends_a_paused_chase() {
+    let mut c = chase("10");
+    started(&mut c);
+    let (mut req, _) = cancel(&c.set_paused(true, 2_000));
+    let mut t = 2_000;
+    for _ in 1..MAX_CANCEL_REFUSALS {
+        c.on_exec_result(req, refused(), Timing::default(), t);
+        let (next, cmds) = next_command(&mut c, t + 50, t + 60_000);
+        req = cancel(&cmds).0;
+        t = next;
+    }
+    c.on_exec_result(req, refused(), Timing::default(), t);
+    for step in 1..=100 {
+        assert!(c.on_tick(t + step * 50).is_empty());
+    }
+    assert_eq!(
+        c.outcome(),
+        Some(ChaseOutcome::Failed),
+        "{}",
+        c.snapshot().phase
+    );
+    assert!(c.snapshot().reason.contains("may still rest"));
+}
+
+/// The clock is set back by an hour during the waits it backs off with: a post-only reject storm
+/// and the Toxicity Guard's hold last their own length, not an hour.
+#[test]
+fn clock_step_back_keeps_the_other_waits() {
+    let hour = 3_600_000;
+    let rejected =
+        ExecResult::rejected("Post only order would have immediately matched, bbo was 1@2.");
+    let mut c = chase("10");
+    let mut now = hour;
+    let mut rejects = 0;
+    let mut sent = Vec::new();
+    while rejects < 6 {
+        now += 50;
+        assert!(now < hour + 60_000, "{rejects} rejects");
+        if sent.is_empty() {
+            sent = c.on_book(&default_book(), now);
+        }
+        if let Some(cmd) = sent.pop() {
+            sent = c.on_exec_result(cmd.req_id(), rejected.clone(), Timing::default(), now);
+            rejects += 1;
+        }
+    }
+    let again = (0..200).find(|i| !c.on_book(&default_book(), 1_000 + i * 50).is_empty());
+    assert!(again.is_some(), "still holding ten seconds later");
+
+    let mut c = guarded("10");
+    let (req, _, _, _) = place(&c.on_book(&default_book(), hour));
+    resting(&mut c, req, 501, hour + 10);
+    c.on_flow(&flow(0.9, -0.6, None, hour + 100), hour + 100);
+    let (req, _) = cancel(&c.on_book(&default_book(), hour + 100));
+    c.on_exec_result(req, ExecResult::Canceled, Timing::default(), hour + 120);
+    c.on_tick(1_000);
+    c.on_flow(&flow(0.1, 0.0, None, 2_000), 2_000);
+    let again = (0..200).find(|i| !c.on_book(&default_book(), 2_000 + i * 50).is_empty());
+    assert!(again.is_some(), "{}", c.snapshot().toxicity.state);
+}
+
+/// A cancel nobody answers counts as a request without an answer, as a placement does.
+#[test]
+fn an_unanswered_cancel_is_seen() {
+    let mut c = chase("10");
+    started(&mut c);
+    assert_eq!(c.unanswered_ms(1_500), None);
+    cancel(&c.cancel(2_000));
+    assert_eq!(c.unanswered_ms(7_000), Some(5_000));
+}
+
+#[path = "maker_chase_review_tests.rs"]
+mod review;

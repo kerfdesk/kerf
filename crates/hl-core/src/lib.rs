@@ -56,6 +56,8 @@ mod fuzz;
 #[cfg(test)]
 mod mainnet_grid_tests;
 #[cfg(test)]
+mod outside_tests;
+#[cfg(test)]
 mod property_tests;
 #[cfg(test)]
 mod ws_pac_tests;

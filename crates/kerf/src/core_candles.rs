@@ -182,6 +182,11 @@ impl CandleWatches {
         known.from = known.from.min(from);
     }
 
+    /// Whether something may be missing from the chart until its end is read.
+    pub fn is_behind(&self, key: &CandleKey) -> bool {
+        self.behind.contains_key(key)
+    }
+
     /// The charts whose end is to be read now. While the candle that may lack something is still the one being built the
     /// stream brings the whole of it, and nothing is asked for.
     fn ends_due(&self, now: u64) -> Vec<(CandleKey, u64)> {
@@ -708,6 +713,84 @@ mod tests {
             core.candle_history(&(empty_market, Interval::M1)).0,
             "failed"
         );
+    }
+
+    /// A script asked for the candles of a chart the desk shows, and got them with the hole a lost connection had left:
+    /// until the end of the chart is read the exchange is asked, and its answer finishes the candle left half built.
+    #[test]
+    fn a_script_does_not_get_a_chart_with_a_hole_in_it() {
+        let (mut core, _rx, _ui) = offline_core(4);
+        core.offline = false;
+        let coin = core.universe.markets[0].coin.clone();
+        let btc = (coin.clone(), Interval::M1);
+        core.candles.watch(1, Some(btc.clone()));
+        let minute = 60_000;
+        for t in [1, 2, 5] {
+            core.candles.apply(&coin, None, candle(t * minute, 10.0));
+        }
+        let times = |answer: Value| -> Vec<u64> {
+            let candles = answer["candles"].as_array().unwrap().iter();
+            candles.map(|c| c["t"].as_u64().unwrap() / minute).collect()
+        };
+        let ask = |core: &mut Core| {
+            let (reply, answer) = tokio::sync::oneshot::channel();
+            core.candles_request(coin.clone(), Interval::M1, 100, reply);
+            answer
+        };
+        // nothing is known to be missing: the chart answers
+        let mut answer = ask(&mut core);
+        assert_eq!(times(answer.try_recv().unwrap().unwrap()), vec![1, 2, 5]);
+        core.candles.set_behind(&btc, 2 * minute);
+        // (the request is held in flight here)
+        core.candle_waiters.insert(btc.clone(), Vec::new());
+        let mut answer = ask(&mut core);
+        assert!(answer.try_recv().is_err(), "the exchange is asked");
+        let whole = |t: u64| Candle {
+            n: 9,
+            ..candle(t * minute, 11.0)
+        };
+        let read = (1..=5).map(whole).collect();
+        core.on_script_candles(coin.clone(), Interval::M1, Ok(read));
+        assert_eq!(
+            times(answer.try_recv().unwrap().unwrap()),
+            vec![1, 2, 3, 4, 5]
+        );
+        let held = core.candles.series(&btc).unwrap();
+        assert!(held.iter().all(|c| c.n == 9), "the half-built one too");
+        assert_eq!(held.len(), 5);
+    }
+
+    /// A chart just opened holds the candle the stream brings long before its history (which may wait for most of a
+    /// minute), and nothing else once the history could not be read: a script got that one candle as the whole chart.
+    #[test]
+    fn a_script_does_not_get_the_first_candle_of_a_chart_for_its_history() {
+        let (mut core, _rx, _ui) = offline_core(4);
+        let coin = core.universe.markets[0].coin.clone();
+        let shown = (coin.clone(), Interval::M1);
+        core.candles.watch(1, Some(shown.clone()));
+        core.candles.apply(&coin, None, candle(5 * 60_000, 10.0));
+        let ask = |core: &mut Core| {
+            let (reply, answer) = tokio::sync::oneshot::channel();
+            core.candles_request(coin.clone(), Interval::M1, 100, reply);
+            answer
+        };
+        // the history is on its way: the script waits for it too
+        core.offline = false;
+        core.candle_waiters.insert(shown.clone(), Vec::new());
+        let mut answer = ask(&mut core);
+        assert!(answer.try_recv().is_err(), "not the one candle there is");
+        let read = (1..=5).map(|t| candle(t * 60_000, 10.0)).collect();
+        core.on_candles_fetched(coin.clone(), Interval::M1, Ok(read));
+        let count = |answer: Value| answer["candles"].as_array().unwrap().len();
+        assert_eq!(count(answer.try_recv().unwrap().unwrap()), 5);
+        // it could not be read (this desk has no exchange to ask again, and says so)
+        core.offline = true;
+        core.candle_cache.clear();
+        core.candles.set_failed(&shown, Some("no answer".into()));
+        let refused = ask(&mut core).try_recv().unwrap().unwrap_err();
+        assert!(refused.contains("no market data connection"), "{refused}");
+        core.candles.set_failed(&shown, None);
+        assert_eq!(count(ask(&mut core).try_recv().unwrap().unwrap()), 5);
     }
 
     /// Seen with two tabs open: a chart change in one sent the other back to "loading", whatever

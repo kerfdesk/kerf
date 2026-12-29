@@ -195,7 +195,10 @@ struct Reported {
 }
 
 fn reported(fill: &Value) -> Option<Reported> {
-    let dec = |value: &Value| value.as_str().and_then(|s| Decimal::from_str(s).ok());
+    let dec = |value: &Value| {
+        let number = value.as_str().and_then(|s| Decimal::from_str(s).ok());
+        number.filter(|number| crate::px::possible(*number))
+    };
     let builder = match &fill["builderFee"] {
         Value::Null => Decimal::ZERO,
         value => dec(value)?,

@@ -94,11 +94,13 @@ pub(crate) struct Oversize {
     /// order id -> when a change of it did not happen, and why
     failed: HashMap<u64, (u64, String)>,
     /// order id -> the orders that have stood in its place since
-    moved: HashMap<u64, Vec<Cloid>>,
+    pub(super) moved: HashMap<u64, Vec<Cloid>>,
     /// the bots' own modifies on their way: request -> the order it is after
     pub(super) theirs: HashMap<u64, u64>,
     /// the order ids the order being prepared stands in place of: written down with it
     pub(super) replaces: Vec<u64>,
+    /// the bot whose request was answered last
+    answered: Option<u32>,
 }
 
 impl Oversize {
@@ -141,9 +143,12 @@ impl Core {
     }
 
     /// The exchange answered a request of a bot, and the list of orders is written: an order of the bot may rest that
-    /// did not before, and its closing orders are counted again now.
+    /// did not before, and its closing orders are counted again now. (Those of the other bots wait for the next look:
+    /// with a hundred bots everybody's were counted with every answer to anybody.)
     pub(super) fn bot_oversize_answered(&mut self) {
-        self.bot_oversize_look(now_ms());
+        if let Some(bot) = self.bots.oversize.answered.take() {
+            self.bot_oversize_count(Some(bot), now_ms());
+        }
     }
 
     /// A trade of the account: what the closing orders of bots may close on its market has changed, and they are
@@ -158,6 +163,13 @@ impl Core {
     }
 
     pub(super) fn bot_oversize_look(&mut self, now: u64) {
+        self.bot_oversize_count(None, now);
+    }
+
+    /// The look at the orders of one bot, or of all of them.
+    fn bot_oversize_count(&mut self, only: Option<u32>, now: u64) {
+        // (the first look of all is at everybody's: it writes down what rested before)
+        let only = only.filter(|_| self.bots.oversize.known.is_some());
         if !self.bot_ready() {
             return;
         }
@@ -185,20 +197,21 @@ impl Core {
         for req_id in answered {
             self.bots.oversize.theirs.remove(&req_id);
         }
-        let resting = self.orders_view();
-        self.bot_resizes_settle(&resting, now);
-        let shown: HashSet<u64> = resting.iter().map(|o| o.oid).collect();
-        let live: HashSet<Cloid> = resting.iter().filter_map(|o| o.cloid).collect();
-        let kept = &mut self.bots.oversize;
-        kept.failed.retain(|oid, _| shown.contains(oid));
-        kept.gone.retain(|oid| shown.contains(oid));
-        kept.filled.retain(|oid, _| shown.contains(oid));
+        self.bot_resizes_settle(now);
+        let resting = self.bot_closing_orders(only);
+        let mut kept = std::mem::take(&mut self.bots.oversize);
+        kept.failed.retain(|oid, _| self.oid_rests(*oid));
+        kept.gone.retain(|oid| self.oid_rests(*oid));
+        kept.filled.retain(|oid, _| self.oid_rests(*oid));
         // an id is remembered while an order stands in its place, or may come to
         let coming: HashSet<Cloid> = kept.flying.values().map(|c| c.cloid).collect();
-        kept.moved
-            .retain(|_, heirs| heirs.iter().any(|c| live.contains(c) || coming.contains(c)));
+        kept.moved.retain(|_, heirs| {
+            let mut heirs = heirs.iter();
+            heirs.any(|c| coming.contains(c) || self.cloid_rests(c).is_some())
+        });
+        self.bots.oversize = kept;
         let mut groups: BTreeMap<Group, Vec<&OrderView>> = BTreeMap::new();
-        for order in resting.iter().filter(|o| o.reduce_only) {
+        for order in &resting {
             let Some(bot) = self.bot_counts(order) else {
                 continue;
             };
@@ -228,12 +241,24 @@ impl Core {
             };
             exits.values().any(|e| named(&e.coins))
         };
+        let looked = |bot: u32| only.is_none_or(|only| only == bot);
         let kept = &mut self.bots.oversize;
-        kept.fresh.retain(|oid| still.contains(oid));
-        kept.known = Some(closing);
-        kept.since.retain(|group, _| over.contains(group));
+        kept.since
+            .retain(|group, _| !looked(group.0) || over.contains(group));
+        if only.is_none() {
+            kept.fresh.retain(|oid| still.contains(oid));
+            kept.known = Some(closing);
+        } else {
+            kept.fresh
+                .retain(|oid| still.contains(oid) || !closing.contains(oid));
+            kept.known
+                .iter_mut()
+                .for_each(|known| known.extend(&closing));
+        }
+        // (every group that is over has its time)
+        let since = &kept.since;
         kept.hurried
-            .retain(|coin| over.iter().any(|group| &group.1 == coin) || leaving(coin));
+            .retain(|coin| since.keys().any(|group| &group.1 == coin) || leaving(coin));
     }
 
     /// The bot whose order this is, when the order is counted here. None: the desk keeps no account of the bot there,
@@ -262,10 +287,20 @@ impl Core {
             false => Fills::Resting,
         };
         let room = self.bot_reduce_room(bot, coin, is_buy, fills);
-        // nobody else there: the exchange fills no more than the position. Nothing of the bot's own there: the orders
-        // are leftovers (`core_bot_leftovers.rs`)
-        if room.others.is_zero() || room.own <= Decimal::ZERO {
+        // nobody else there: the exchange fills no more than the position
+        if room.others.is_zero() {
             return false;
+        }
+        if room.own <= Decimal::ZERO {
+            // The bot holds nothing there and can open nothing: the orders are leftovers (`core_bot_leftovers.rs`). A bot
+            // that turned its position round, or has an order to do so, still has something on the market, and its old
+            // stop would close what somebody else holds. What comes before its entry stays.
+            let wall = &self.bots.wall;
+            let gone =
+                self.bot_ledger(bot, coin).is_zero() && wall.opening(bot, coin, is_buy).is_zero();
+            if gone || !wall.opening(bot, coin, !is_buy).is_zero() {
+                return false;
+            }
         }
         let kept = &self.bots.oversize;
         let recent = |(at, _): &(u64, String)| now.saturating_sub(*at) < AGAIN_MS;
@@ -299,7 +334,7 @@ impl Core {
             });
         }
         let sum: Decimal = all.iter().map(|c| c.sz).sum();
-        if sum <= room.own {
+        if sum <= room.own.max(Decimal::ZERO) {
             return false;
         }
         // An order is as old as the first order it stands in place of: the smaller order the desk put in place of a
@@ -350,7 +385,7 @@ impl Core {
             let just_placed = new.contains(&a).cmp(&new.contains(&b));
             just_placed.then(far).then(ages[&a].cmp(&ages[&b]))
         });
-        let mut over = sum - room.own;
+        let mut over = sum - room.own.max(Decimal::ZERO);
         for one in all.iter().filter(|c| !c.fixed) {
             if over <= Decimal::ZERO {
                 break;
@@ -367,7 +402,13 @@ impl Core {
     }
 
     /// One `modify` of an order of a bot to the size that is left for it.
-    fn bot_oversize_to(&mut self, grant: &BotGrant, order: &OrderView, to: Decimal, now: u64) {
+    pub(super) fn bot_oversize_to(
+        &mut self,
+        grant: &BotGrant,
+        order: &OrderView,
+        to: Decimal,
+        now: u64,
+    ) {
         let (bot, oid, coin) = (grant.id, order.oid, order.coin.as_str());
         let was = self.bot_order_json(order);
         match self.bot_resize_cmd(grant, order, to, now) {
@@ -437,7 +478,7 @@ impl Core {
     }
 
     /// The bot as the desk knows it in the world it trades in now.
-    fn bot_grant_here(&self, bot: u32) -> Option<BotGrant> {
+    pub(super) fn bot_grant_here(&self, bot: u32) -> Option<BotGrant> {
         let mode = self.bot_world();
         let roster = self.bots.watch.roster.lock().ok()?;
         let listed = roster.iter().find(|g| g.id == bot && g.mode == mode);
@@ -561,6 +602,7 @@ impl Core {
 
     /// The answer to a request of a bot's order: of a change of the desk's own, or of the bot's own modify.
     pub(super) fn bot_resize_answer(&mut self, req_id: u64, result: &ExecResult, lost: bool) {
+        self.bots.oversize.answered = self.bots.bot_of_req(req_id);
         self.bots.oversize.theirs.remove(&req_id);
         let Some(change) = self.bots.oversize.flying.get_mut(&req_id) else {
             return;
@@ -589,6 +631,11 @@ impl Core {
             ExecResult::Resting { oid } | ExecResult::Filled { oid, .. } if *oid != 0 => {
                 let oid = *oid;
                 if let Some(change) = self.bots.oversize.flying.remove(&req_id) {
+                    // (one that rests takes the place of the old one in the list with this answer)
+                    if matches!(result, ExecResult::Filled { .. }) {
+                        self.live_orders.remove(&change.oid);
+                        self.remember_closed(change.oid, now);
+                    }
                     self.bot_resized(change, Some(oid));
                 }
             }
@@ -598,7 +645,7 @@ impl Core {
     }
 
     /// The changes whose end the list of orders shows: one whose answer was lost, one taken with no id in the answer.
-    fn bot_resizes_settle(&mut self, resting: &[OrderView], now: u64) {
+    fn bot_resizes_settle(&mut self, now: u64) {
         let open: Vec<u64> = self
             .bots
             .oversize
@@ -612,8 +659,7 @@ impl Core {
                 continue;
             };
             let (cloid, lost) = (change.cloid, change.lost);
-            let smaller = resting.iter().find(|o| o.cloid == Some(cloid));
-            if let Some(oid) = smaller.map(|o| o.oid) {
+            if let Some(oid) = self.cloid_rests(&cloid) {
                 if let Some(change) = self.bots.oversize.flying.remove(&req_id) {
                     self.bot_resized(change, Some(oid));
                 }
@@ -633,7 +679,7 @@ impl Core {
             let Some(change) = self.bots.oversize.flying.remove(&req_id) else {
                 continue;
             };
-            let rests = resting.iter().any(|o| o.oid == change.oid);
+            let rests = self.oid_rests(change.oid);
             match (change.lost, rests) {
                 // taken, and gone since (it filled, the bot took it off)
                 (false, _) => self.bot_resized(change, None),

@@ -49,7 +49,7 @@ pub(super) fn dex_words(dex: &str) -> String {
     }
 }
 
-fn dexs_words(dexs: &[String]) -> String {
+pub(super) fn dexs_words(dexs: &[String]) -> String {
     dexs.iter()
         .map(|dex| dex_words(dex))
         .collect::<Vec<_>>()
@@ -80,8 +80,9 @@ impl Core {
     /// shows is closed by that look like any other. Past [`FLATTEN_READ_WAIT_MS`] the run ends
     /// and says which dexes it could not read: unknown is not flat.
     pub(super) fn flatten_awaits_dexs(&mut self, now: u64) -> bool {
-        // a run that leaves a residual has said so: this wait is for the one that would say "flat"
-        if !self.flat.residual.is_empty() {
+        // a run that leaves a residual has said so, and FORCE FLATTEN has to be free for it: this
+        // wait is for the one that would say "flat", or "only dust"
+        if self.flat.residual.iter().any(|r| !r.dust) {
             return false;
         }
         let unread = self.flatten_unread_dexs();
@@ -91,8 +92,8 @@ impl Core {
         let Some(flatten) = self.flatten.as_mut() else {
             return false;
         };
-        let reason = flatten.reason;
-        if now >= flatten.started_ms + FLATTEN_READ_WAIT_MS {
+        let (reason, started_ms) = (flatten.reason, flatten.started_ms);
+        if now >= started_ms + FLATTEN_READ_WAIT_MS {
             let text = format!(
                 "{reason} UNVERIFIED: {} could not be read for {} s after the press (Hyperliquid did not answer), so a position there is UNKNOWN, not closed. Check the account on Hyperliquid, and press FLATTEN ALL again once it answers",
                 dexs_words(&unread),
@@ -109,7 +110,7 @@ impl Core {
             );
             self.alert(AlertLevel::Critical, "", text);
             self.flat.unread_dexs = unread;
-            self.flat.unread_ms = Some(now);
+            self.flat.unread_ms = Some(started_ms);
             self.state_dirty = true;
             return false;
         }

@@ -45,6 +45,10 @@ const MAX_EVENTS: usize = 100;
 /// Legs kept for the record; older finished ones are dropped (a stop resized for weeks must not
 /// grow without bound).
 const MAX_LEGS: usize = 16;
+/// The same for the orders the exchange denied, which may still land (`Leg::may_land`): a trigger carries no time
+/// after which the exchange refuses it, so nothing but their number ends the record of them. One of more than these
+/// that lands is nobody's, and the host's next read of the open orders takes it off.
+const MAX_LATE: usize = 256;
 /// Trade ids of the trigger fills already counted, for duplicates after a reconnect.
 const COUNTED_FILLS: usize = 256;
 /// Fills counted into a followed position that no snapshot holds yet (see `pending_fills`).
@@ -381,11 +385,39 @@ struct Leg {
     trigger_px: Decimal,
     sz: Decimal,
     state: LegState,
-    /// the armed leg this one replaces: canceled as soon as this one is acknowledged
-    replaces: Option<Cloid>,
+    /// The answer to its placement was lost: it may rest. It is not taken off for that, the
+    /// exchange is asked by its client id; with no word by this time another one is placed, and
+    /// this one goes when that one rests.
+    unsure: Option<u64>,
+    /// The exchange has said that it knows this order (it rests, or it is over). One counted as
+    /// gone without that may still land: see `late_orders`.
+    known: bool,
     message: String,
     /// a take-profit of the ladder: which rung of `cfg.tp_ladder` it is
     rung: Option<u8>,
+}
+
+impl Leg {
+    /// An order an earlier session left, as the exchange lists it.
+    fn left(order: &AdoptedLeg) -> Self {
+        Leg {
+            tpsl: order.tpsl,
+            cloid: order.cloid,
+            trigger_px: order.trigger_px,
+            sz: order.sz,
+            state: LegState::Armed,
+            unsure: None,
+            known: true,
+            message: String::new(),
+            rung: None,
+        }
+    }
+
+    /// Counted as gone, and the exchange has never said that it knew the order, only that it had none such. It can
+    /// still land, and it is this stop's for as long as it can: nobody else may take it off, and its record is kept.
+    fn may_land(&self) -> bool {
+        self.state == LegState::Gone && !self.known
+    }
 }
 
 /// What a stop knows about one rung of its take-profit ladder beyond the rung's config.
@@ -416,6 +448,91 @@ pub struct AdoptedLeg {
     pub cloid: Cloid,
     pub trigger_px: Decimal,
     pub sz: Decimal,
+}
+
+/// What a stop was adopted by: the position the account held, the size of the take-profits next to the stop-loss, and the
+/// size the stop took from them all (see [`Bracket::adopt_another`]).
+#[derive(Debug, Clone, Default)]
+struct AdoptedSizes {
+    held: Decimal,
+    /// The sizes the position had before the fills of this session that `held` counts.
+    before: Vec<Decimal>,
+    rungs: Decimal,
+    stop: Decimal,
+}
+
+/// The stop a stop-loss order belongs to, over every move and every restart: the high half of its
+/// client id's number is the same for all the orders that took each other's place (`stop_mark`),
+/// and the first of them, which has none, is what that mark is made of.
+fn stop_lineage(cloid: &Cloid) -> u32 {
+    match stop_mark(cloid) {
+        0 => {
+            // FNV-1a: the same in every build, unlike the hash of the standard library
+            let hash = cloid.0.iter().fold(0x811C_9DC5_u32, |hash, byte| {
+                (hash ^ u32::from(*byte)).wrapping_mul(0x0100_0193)
+            });
+            hash.max(1)
+        }
+        mark => mark,
+    }
+}
+
+/// See [`stop_lineage`]; 0 for the first order of a stop, and for those of versions before 1.3.1.
+fn stop_mark(cloid: &Cloid) -> u32 {
+    crate::parse_cloid(cloid).map_or(0, |(_, _, number)| (number >> 32) as u32)
+}
+
+/// The stop-losses among these (client id, the exchange's time of the order; all of one market and
+/// one side) that are one and the same stop: an earlier session moved or resized it, and ended
+/// before the old order was off the exchange. Each as (the newest, those it took the place of).
+/// Two stops nothing proves to be one, or one of which it cannot be told which is newer, are not
+/// named: neither may be taken off.
+pub fn unfinished_moves(stops: &[(Cloid, u64)]) -> Vec<(Cloid, Vec<Cloid>)> {
+    let by = |cloid: &Cloid| {
+        let (engine, _, number) = crate::parse_cloid(cloid)?;
+        Some((crate::cloid_session(cloid)?, engine, number as u32))
+    };
+    let one_stop = |a: &Cloid, b: &Cloid| {
+        // before 1.3.1 only the orders of one stop of one session could be told to be one stop
+        let unmarked = stop_mark(a) == 0 && stop_mark(b) == 0;
+        let same_place = by(a)
+            .zip(by(b))
+            .is_some_and(|(a, b)| (a.0, a.1) == (b.0, b.1));
+        stop_lineage(a) == stop_lineage(b) || (unmarked && same_place)
+    };
+    let newer = |a: &(Cloid, u64), b: &(Cloid, u64)| {
+        let (Some(first), Some(second)) = (by(&a.0), by(&b.0)) else {
+            return false;
+        };
+        if (first.0, first.1) == (second.0, second.1) {
+            return first.2 > second.2;
+        }
+        // the first order of a stop is the oldest of them all
+        match (stop_mark(&a.0), stop_mark(&b.0)) {
+            (0, _) => false,
+            (_, 0) => true,
+            _ => a.1 > b.1,
+        }
+    };
+    let mut left = stops.to_vec();
+    let mut moves = Vec::new();
+    while let Some(first) = left.pop() {
+        let mut family = vec![first];
+        while let Some(at) = left
+            .iter()
+            .position(|l| family.iter().any(|f| one_stop(&l.0, &f.0)))
+        {
+            family.push(left.remove(at));
+        }
+        let newest = family
+            .iter()
+            .find(|a| family.iter().all(|b| a.0 == b.0 || newer(a, b)));
+        if let (Some(newest), true) = (newest.map(|n| n.0), family.len() > 1) {
+            let replaced = family.iter().map(|f| f.0).filter(|f| *f != newest);
+            moves.push((newest, replaced.collect()));
+        }
+    }
+    moves
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize)]
@@ -494,6 +611,16 @@ pub struct Bracket {
     requests: HashMap<u64, Request>,
     next_req: u64,
     seq: u64,
+    /// What every stop-loss order of this stop after the first carries in its client id, so that a
+    /// later session can tell an unfinished move from two stops (`stop_lineage`). 0: none placed yet.
+    lineage: u32,
+    /// The stop-loss order of an earlier session that says what this stop is, and the exchange's time of it, once the
+    /// host has told it (see `Bracket::adopt_another`).
+    adopted_from: Option<(AdoptedLeg, u64)>,
+    /// The sizes it was adopted by.
+    adopted_by: AdoptedSizes,
+    /// The levels were set in this session: no order of an earlier one says where this stop is any more.
+    levels_set: bool,
     events: VecDeque<EngineEvent>,
     /// legs whose cancel was refused or unanswered: canceled again on the next retry tick
     retry_cancels: Vec<Cloid>,
@@ -550,6 +677,10 @@ impl Bracket {
             requests: HashMap::new(),
             next_req: 1,
             seq: 0,
+            lineage: 0,
+            adopted_from: None,
+            adopted_by: AdoptedSizes::default(),
+            levels_set: false,
             events: VecDeque::new(),
             retry_cancels: Vec::new(),
             refusal,
@@ -598,9 +729,10 @@ impl Bracket {
     /// Takes over the trigger orders (a stop-loss, a take-profit, or one of each) an earlier
     /// session left on the exchange for a position the account holds (`position`, `entry_px`).
     /// They become this stop's armed legs at their own levels, so nothing is sent while they fit
-    /// the position. From then on it works like a task's stop: it keeps the size it had and never
-    /// grows beyond it, shrinks with the account's position, moves with the new leg placed first,
-    /// and cancels itself once the position is gone.
+    /// the position. One that closes all of the position follows it from then on, as a stop set on
+    /// the position does. One that closes a part works like a task's stop: it keeps the size it had
+    /// and never grows beyond it. Both shrink with the account's position, move with the new leg
+    /// placed first, and cancel themselves once the position is gone.
     pub fn adopt(
         engine_id: u32,
         spec: MarketSpec,
@@ -657,36 +789,33 @@ impl Bracket {
         let mut bracket = Bracket::new(engine_id, spec, is_long, cfg);
         bracket.rungs = vec![RungNote::default(); bracket.cfg.tp_ladder.len()];
         bracket.adopted = true;
-        bracket.position = size;
-        bracket.cost = to_f64(size) * entry_px.max(0.0);
-        bracket.account_cap = Some(position.abs());
+        // The size is all an earlier session left to tell what the stop was for: a stop-loss that
+        // closes all of the position goes on covering all of it, one that closes a part keeps to
+        // it.
+        let held = position.abs();
+        bracket.follows_account =
+            size >= held && !held.is_zero() && legs.iter().any(|l| l.tpsl == Tpsl::Sl);
+        bracket.account_cap = (!bracket.follows_account).then_some(held);
+        bracket.position = if bracket.follows_account { held } else { size };
+        bracket.cost = to_f64(bracket.position) * entry_px.max(0.0);
+        bracket.adopted_by = AdoptedSizes {
+            held,
+            before: Vec::new(),
+            rungs: rungs_sz,
+            stop: size,
+        };
         bracket.ever_filled = true;
         bracket.last_fill_ms = now_ms;
-        // One session in 255 draws the tag of the one before. The numbers of this stop's own orders then start after
-        // those of the orders it takes over: with the client id of an old leg on its replacement, the answer to the
-        // replacement went to the old leg, and the old order was never taken off the exchange.
-        let session = crate::current_cloid_session();
-        let taken = legs
-            .iter()
-            .filter(|l| crate::cloid_session(&l.cloid) == Some(session))
-            .filter_map(|l| crate::parse_cloid(&l.cloid))
-            .filter(|(engine, _, _)| *engine == engine_id)
-            .map(|(_, _, seq)| seq)
-            .max();
-        bracket.seq = taken.unwrap_or(0);
+        bracket.number_after(legs);
+        let stop = legs.iter().find(|l| l.tpsl == Tpsl::Sl);
+        bracket.lineage = stop.map_or(0, |l| stop_lineage(&l.cloid));
         bracket.legs.extend(legs.iter().map(|l| {
             Leg {
-                tpsl: l.tpsl,
-                cloid: l.cloid,
-                trigger_px: l.trigger_px,
-                sz: l.sz,
-                state: LegState::Armed,
-                replaces: None,
-                message: String::new(),
                 rung: rungs
                     .iter()
                     .position(|r| laddered && r.cloid == l.cloid)
                     .map(|i| i as u8),
+                ..Leg::left(l)
             }
         }));
         let levels: Vec<String> = legs
@@ -713,6 +842,112 @@ impl Bracket {
         bracket.log(now_ms, "start", text, Timing::default());
         let commands = bracket.reconcile(now_ms);
         (bracket, commands)
+    }
+
+    /// One session in 255 draws the tag of the one before. The numbers of this stop's own orders then start after
+    /// those of the orders it takes over: with the client id of an old leg on its replacement, the answer to the
+    /// replacement went to the old leg, and the old order was never taken off the exchange.
+    fn number_after(&mut self, legs: &[AdoptedLeg]) {
+        let session = crate::current_cloid_session();
+        let taken = legs
+            .iter()
+            .filter(|l| crate::cloid_session(&l.cloid) == Some(session))
+            .filter_map(|l| crate::parse_cloid(&l.cloid))
+            .filter(|(engine, _, _)| *engine == self.engine_id)
+            .map(|(_, _, seq)| u64::from(seq as u32))
+            .max();
+        self.seq = self.seq.max(taken.unwrap_or(0));
+    }
+
+    /// The stop-loss order this stop was adopted from, and the exchange's time of it.
+    pub fn set_adopted_from(&mut self, stop: AdoptedLeg, placed_ms: u64) {
+        self.adopted_from = Some((stop, placed_ms));
+    }
+
+    /// The sizes the position had before the fills of this session that were in when the stop was adopted: an order of an
+    /// earlier session for one of them was for all of the position. The host forgets them once the account shows the fills.
+    pub fn set_sizes_before(&mut self, sizes: Vec<Decimal>) {
+        self.adopted_by.before = sizes;
+    }
+
+    /// Another stop-loss order of the stop this one was adopted from, placed at `placed_ms` (the exchange's time): a
+    /// read of the open orders later than that one names it, for the exchange's nodes do not all know of an order at the
+    /// same time. The newer of the two says what the stop is, as if one read had named both; only the price is the
+    /// person's, if the levels were set since. One of all its orders that rest stays. `was_all`: the host knows that the
+    /// order was for all of the position before a fill of this session. None: it is another stop's, or nothing tells which
+    /// of the two is newer.
+    pub fn adopt_another(
+        &mut self,
+        leg: &AdoptedLeg,
+        placed_ms: u64,
+        position: Decimal,
+        entry_px: f64,
+        was_all: bool,
+        now_ms: u64,
+    ) -> Option<Vec<ExecCmd>> {
+        let (from, from_ms) = self.adopted_from?;
+        let (newest, _) =
+            unfinished_moves(&[(from.cloid, from_ms), (leg.cloid, placed_ms)]).pop()?;
+        let held = position.abs();
+        // (one on all of the position is over with it; one on a part still takes off what is left of it)
+        let over = self.follows_account && self.position.is_zero();
+        if self.disarmed || over || held.is_zero() {
+            return None;
+        }
+        self.number_after(std::slice::from_ref(leg));
+        let newer = newest == leg.cloid;
+        if newer {
+            self.adopted_from = Some((*leg, placed_ms));
+            self.lineage = stop_lineage(&leg.cloid);
+            if !self.levels_set {
+                self.cfg.stop_px = Some(to_f64(leg.trigger_px));
+            }
+            // One on all of the position goes on covering all of it. The size is judged by the position of the adoption,
+            // and what was closed of a part since then stays closed.
+            if !self.follows_account {
+                let size = leg.sz.max(self.adopted_by.rungs);
+                let left = size + self.position - self.adopted_by.stop;
+                self.adopted_by.stop = size;
+                self.follows_account = was_all
+                    || size >= self.adopted_by.held
+                    || self.adopted_by.before.contains(&leg.sz);
+                self.account_cap = (!self.follows_account).then_some(held);
+                self.position = if self.follows_account {
+                    held
+                } else {
+                    left.max(Decimal::ZERO)
+                };
+                self.cost = to_f64(self.position) * entry_px.max(0.0);
+            }
+        }
+        // (with the levels set since, an order of this session is newer than either)
+        let place = if newer && !self.levels_set {
+            self.legs.len()
+        } else {
+            0
+        };
+        self.legs.insert(place, Leg::left(leg));
+        let text = format!(
+            "one more order of this stop, left by an earlier session: {} @ {}, the {} one",
+            px::wire(leg.sz),
+            self.fmt(leg.trigger_px),
+            if newer { "newer" } else { "older" }
+        );
+        self.log(now_ms, "sync", text, Timing::default());
+        let mut out = self.one_stays(Tpsl::Sl);
+        out.extend(self.reconcile(now_ms));
+        Some(out)
+    }
+
+    /// Stop-losses the same earlier stop had already replaced when that session ended: taken off,
+    /// or the position would keep two.
+    pub fn take_off_replaced(&mut self, legs: &[AdoptedLeg]) -> Vec<ExecCmd> {
+        let mut out = Vec::new();
+        for leg in legs {
+            self.legs.insert(0, Leg::left(leg));
+            out.extend(self.cancel_leg(leg.cloid));
+        }
+        out
     }
 
     pub fn follows_account(&self) -> bool {
@@ -786,6 +1021,19 @@ impl Bracket {
         self.position
     }
 
+    /// The position needs a stop, and none is known to rest beside those being canceled.
+    fn awaits_a_stop(&self) -> bool {
+        let target = px::round_sz(self.protected(), self.spec.sz_decimals);
+        let wanted = !target.is_zero() && !self.disarmed && self.sl_trigger().is_some();
+        wanted && !self.sl_armed()
+    }
+
+    /// A stop-loss whose cancel did not get through, while the position waits for another one.
+    fn held_back(&self, cloid: Cloid) -> bool {
+        let stop = |l: &Leg| l.cloid == cloid && l.tpsl == Tpsl::Sl;
+        self.awaits_a_stop() && self.legs.iter().any(stop)
+    }
+
     pub fn sl_armed(&self) -> bool {
         self.legs
             .iter()
@@ -804,6 +1052,12 @@ impl Bracket {
             })
             .map(|l| l.cloid)
             .collect()
+    }
+
+    /// Whether an order that rests is this stop's to keep or take off: one it counts on, or one the exchange denied
+    /// and that has landed after all. Nobody else may cancel it.
+    pub fn claims(&self, cloid: &Cloid) -> bool {
+        self.claimed_cloids().contains(cloid) || self.late_orders().contains(cloid)
     }
 
     /// Client ids of the trigger orders believed to rest on the exchange.
@@ -827,6 +1081,7 @@ impl Bracket {
             return Vec::new();
         };
         leg.state = LegState::Gone;
+        leg.known = true;
         let label = if leg.tpsl == Tpsl::Sl {
             "stop-loss"
         } else {
@@ -860,6 +1115,7 @@ impl Bracket {
             return;
         };
         leg.state = LegState::Gone;
+        leg.known = true;
         let label = if leg.tpsl == Tpsl::Sl {
             "stop-loss"
         } else {
@@ -907,6 +1163,7 @@ impl Bracket {
             .iter_mut()
             .find(|l| l.cloid == cloid && matches!(l.state, LegState::Placing | LegState::Armed))?;
         leg.state = LegState::Gone;
+        leg.known = true;
         let tpsl = leg.tpsl;
         let rung = leg.rung;
         self.hold_rung(rung, now_ms + ENDED_RETRY_MS);
@@ -931,13 +1188,13 @@ impl Bracket {
     }
 
     /// Why the newest stop-loss placement, at `trigger_px`, did not go through, if it did not:
-    /// refused by the exchange, or left unanswered (it is then being cleared by its client id).
-    /// `None` while it is in flight, once it is armed, and for a placement at another price.
+    /// refused by the exchange, or left unanswered and found not to rest. `None` while it is in
+    /// flight or being asked about, once it is armed, and for a placement at another price.
     pub fn refused_stop(&self, trigger_px: f64) -> Option<String> {
         let leg = self.legs.iter().rev().find(|l| l.tpsl == Tpsl::Sl)?;
         let same = (to_f64(leg.trigger_px) - trigger_px).abs() <= 1e-9 * trigger_px.abs().max(1.0);
         let refused = leg.state == LegState::Rejected
-            || (!leg.message.is_empty() && leg.state != LegState::Armed);
+            || (!leg.message.is_empty() && leg.state != LegState::Armed && leg.unsure.is_none());
         (same && refused).then(|| {
             if leg.message.is_empty() {
                 "no reason given".to_string()
@@ -1153,13 +1410,25 @@ impl Bracket {
         if !has_live_sl || self.protected().is_zero() {
             self.reconcile(now_ms)
         } else {
-            self.resize_at = Some(now_ms + RESIZE_AFTER_MS);
+            self.resize_after_burst(now_ms);
             Vec::new()
         }
     }
 
     /// A fill of one of the bracket's own trigger orders: the stop (or take-profit) fired.
     pub fn on_trigger_fill(&mut self, fill: &Fill, now_ms: u64) -> Vec<ExecCmd> {
+        self.on_trigger_fill_leaving(fill, None, now_ms)
+    }
+
+    /// The same, with the account's position this very fill `left`, where the exchange tells it. A
+    /// fill that closes all the stop knew of may leave a part added a moment before and not heard of
+    /// yet: that part keeps the stop.
+    pub fn on_trigger_fill_leaving(
+        &mut self,
+        fill: &Fill,
+        left: Option<Decimal>,
+        now_ms: u64,
+    ) -> Vec<ExecCmd> {
         let Some(cloid) = fill.cloid else {
             return Vec::new();
         };
@@ -1174,6 +1443,7 @@ impl Bracket {
             return Vec::new();
         };
         leg.state = LegState::Gone;
+        leg.known = true;
         let label = if leg.tpsl == Tpsl::Sl {
             "stop-loss"
         } else {
@@ -1187,8 +1457,14 @@ impl Bracket {
             rung.done = true;
             self.rung_fill_ms = now_ms;
         }
+        let entry = self.avg_entry().unwrap_or(0.0);
         if self.counts_into_position(fill.time_ms, -fill.sz) {
             self.reduce(fill.sz);
+            let left = left.filter(|left| (*left > Decimal::ZERO) == self.is_long);
+            if let Some(left) = left.filter(|_| self.follows_account && self.position.is_zero()) {
+                self.position = left.abs();
+                self.cost = to_f64(self.position) * entry;
+            }
         }
         let text = match rung {
             Some(i) => format!(
@@ -1222,6 +1498,7 @@ impl Bracket {
         self.position = Decimal::ZERO;
         self.cost = 0.0;
         self.account_cap = None;
+        self.adopted_from = None;
         self.exchange_removed = false;
         let resting = self.legs.iter().any(|l| l.state.live());
         let text = if resting {
@@ -1314,6 +1591,29 @@ impl Bracket {
         self.resize_soon(now_ms)
     }
 
+    /// The account's position as a fill stamped `fill_ms` at `fill_px` left it: the size is known
+    /// seconds before a read of the account shows it. What was added is averaged into the entry at
+    /// the price of the fill, until a read says better.
+    pub fn on_position_by_fill(
+        &mut self,
+        signed: Decimal,
+        fill_px: Decimal,
+        fill_ms: u64,
+        now_ms: u64,
+    ) -> Vec<ExecCmd> {
+        // closed already: what is opened after it is not this stop's
+        if self.position.is_zero() {
+            return Vec::new();
+        }
+        let added = signed.abs() - self.position;
+        let entry = if self.follows_account && added > Decimal::ZERO {
+            (self.cost + to_f64(added) * to_f64(fill_px)) / to_f64(signed.abs())
+        } else {
+            0.0
+        };
+        self.on_account_position_at(signed, entry, Some(fill_ms), now_ms)
+    }
+
     /// Size the stop protects: the task's position, capped by the account's.
     fn protected(&self) -> Decimal {
         match self.account_cap {
@@ -1329,11 +1629,18 @@ impl Bracket {
             .iter()
             .any(|l| l.tpsl == Tpsl::Sl && l.state.live())
         {
-            self.resize_at = Some(now_ms + RESIZE_AFTER_MS);
+            self.resize_after_burst(now_ms);
             Vec::new()
         } else {
             self.reconcile(now_ms)
         }
+    }
+
+    /// One resize for a burst of fills, `RESIZE_AFTER_MS` after the first of them: counted from the
+    /// last one, fills that keep coming would put it off for as long as they come.
+    fn resize_after_burst(&mut self, now_ms: u64) {
+        let at = now_ms + RESIZE_AFTER_MS;
+        self.resize_at = Some(self.resize_at.map_or(at, |due| due.min(at)));
     }
 
     /// New levels for the same position, set by the user (Set SL again, BE, a line dragged on the
@@ -1360,6 +1667,7 @@ impl Bracket {
             self.rung_fill_ms = 0;
         }
         self.cfg = cfg;
+        self.levels_set = true;
         self.disarmed = false;
         self.log(
             now_ms,
@@ -1391,6 +1699,10 @@ impl Bracket {
     }
 
     pub fn on_tick(&mut self, now_ms: u64) -> Vec<ExecCmd> {
+        // cancels held back (`stop_tick`) go as soon as another stop rests, or none is wanted
+        if self.resize_at.is_none() && !self.retry_cancels.is_empty() && !self.awaits_a_stop() {
+            self.resize_at = Some(now_ms);
+        }
         let mut out = self.stop_tick(now_ms);
         if self.rung_at.is_some_and(|at| at <= now_ms) {
             self.rung_at = None;
@@ -1412,7 +1724,11 @@ impl Bracket {
                 // follow at once, a replaced stop must not stay armed next to its replacement.
                 let mut out = self.reconcile(now_ms);
                 for cloid in std::mem::take(&mut self.retry_cancels) {
-                    if self
+                    // The replacement fired, or is gone: the replaced stop may be the only one the
+                    // rest of the position has. It goes once another one rests, not before.
+                    if self.held_back(cloid) {
+                        self.retry_cancels.push(cloid);
+                    } else if self
                         .legs
                         .iter()
                         .any(|l| l.cloid == cloid && l.state == LegState::Canceling)
@@ -1461,48 +1777,35 @@ impl Bracket {
                         ) =>
                     {
                         self.legs[index].state = LegState::Armed;
+                        self.legs[index].known = true;
                         out.extend(self.cancel_leg(cloid));
                     }
                     ExecResult::Resting { .. } | ExecResult::Filled { .. } => {
-                        self.legs[index].state = LegState::Armed;
-                        let (tpsl, trigger, sz, replaces) = (
-                            self.legs[index].tpsl,
-                            self.legs[index].trigger_px,
-                            self.legs[index].sz,
-                            self.legs[index].replaces.take(),
-                        );
-                        let label = match self.legs[index].rung {
-                            Some(rung) => format!(
-                                "take-profit rung {} of {} armed",
-                                rung + 1,
-                                self.cfg.tp_ladder.len()
-                            ),
-                            None if tpsl == Tpsl::Sl => "EXCHANGE SL ARMED".into(),
-                            None => "exchange take-profit armed".into(),
-                        };
-                        let text = format!(
-                            "{label}: {} {} @ {} on Hyperliquid",
-                            px::wire(sz),
-                            self.spec.coin,
-                            self.fmt(trigger)
-                        );
-                        self.log(now_ms, "place", text, timing);
-                        if let Some(old) = replaces {
-                            out.extend(self.cancel_leg(old));
-                        }
-                        // The position may have changed while this one was in flight.
-                        if self.position.is_zero() || self.resize_at.is_none() {
-                            out.extend(self.reconcile(now_ms));
-                        }
+                        out.extend(self.leg_rests(index, timing, now_ms));
+                    }
+                    ExecResult::Rejected {
+                        kind: RejectKind::Transport,
+                        message,
+                    } if self.legs[index].rung.is_none()
+                        && self.legs[index].state == LegState::Placing =>
+                    {
+                        // It may be resting: taken off to be placed again, it left the position
+                        // without a stop in between. The exchange is asked about it by its client
+                        // id (`unknown_orders`), and no word means one more in its place, which
+                        // takes this one off once it rests.
+                        self.legs[index].message = format!("not confirmed: {message}");
+                        self.legs[index].unsure = Some(now_ms + RETRY_MS);
+                        self.resize_at = Some(now_ms + RETRY_MS);
+                        self.log(now_ms, "sync", format!("exchange stop not confirmed ({message}) - asking Hyperliquid about it by its client id"), timing);
                     }
                     ExecResult::Rejected {
                         kind: RejectKind::Transport,
                         message,
                     } => {
-                        // It may be resting: cancel it by client id, then place it again. Never
-                        // two stops for one position.
+                        // A rung may be resting: cancel it by client id, then place it again,
+                        // never two for one share. Or a leg canceled while it was in flight.
                         self.legs[index].message = format!("not confirmed: {message}");
-                        self.log(now_ms, "sync", format!("exchange stop not confirmed ({message}) - clearing it by client id, then placing it again"), timing);
+                        self.log(now_ms, "sync", format!("exchange stop not confirmed ({message}) - clearing it by client id"), timing);
                         let clear = self.cancel_leg(cloid);
                         // Canceled while it was in flight: that cancel may have reached the
                         // exchange before the order did - answered "no such order" before this
@@ -1594,6 +1897,7 @@ impl Bracket {
                     } if placing || canceling || recancel_due => {}
                     ExecResult::Canceled => {
                         self.legs[index].state = LegState::Gone;
+                        self.legs[index].known = true;
                         self.retry_cancels.retain(|c| *c != cloid);
                     }
                     ExecResult::Rejected {
@@ -1637,6 +1941,159 @@ impl Bracket {
         out
     }
 
+    /// The exchange has this leg: of the legs of its kind that rest, one stays.
+    fn leg_rests(&mut self, index: usize, timing: Timing, now_ms: u64) -> Vec<ExecCmd> {
+        self.legs[index].state = LegState::Armed;
+        self.legs[index].unsure = None;
+        self.legs[index].known = true;
+        let (tpsl, trigger, sz, rung) = (
+            self.legs[index].tpsl,
+            self.legs[index].trigger_px,
+            self.legs[index].sz,
+            self.legs[index].rung,
+        );
+        // A rung is replaced cancel first: nothing is left here of the order before it.
+        let mut out = match rung {
+            Some(_) => Vec::new(),
+            None => self.one_stays(tpsl),
+        };
+        let label = match rung {
+            _ if self.legs[index].state != LegState::Armed => {
+                "exchange order that another one makes needless, taken off".into()
+            }
+            Some(rung) => format!(
+                "take-profit rung {} of {} armed",
+                rung + 1,
+                self.cfg.tp_ladder.len()
+            ),
+            None if tpsl == Tpsl::Sl => "EXCHANGE SL ARMED".into(),
+            None => "exchange take-profit armed".into(),
+        };
+        let text = format!(
+            "{label}: {} {} @ {} on Hyperliquid",
+            px::wire(sz),
+            self.spec.coin,
+            self.fmt(trigger)
+        );
+        self.log(now_ms, "place", text, timing);
+        // The position may have changed while this one was in flight.
+        if self.position.is_zero() || self.resize_at.is_none() {
+            out.extend(self.reconcile(now_ms));
+        }
+        out
+    }
+
+    /// Which one of the orders of this kind that rest stays; the others go, and with them the older ones that were
+    /// never confirmed. It is the one that covers most of the position, then the one at the price asked for, else at the
+    /// price the exchange took last, then the one of the right size, then the newest. Which was sent first, or heard of
+    /// first, does not decide: an order may land long after the exchange denied it, for a size or a price of before.
+    fn one_stays(&mut self, tpsl: Tpsl) -> Vec<ExecCmd> {
+        let target = px::round_sz(self.protected(), self.spec.sz_decimals);
+        let asked = match tpsl {
+            Tpsl::Sl => self.sl_trigger(),
+            Tpsl::Tp => self.tp_trigger(),
+        };
+        let of_kind = |l: &Leg| l.tpsl == tpsl && l.rung.is_none();
+        let rests = |l: &Leg| of_kind(l) && l.state == LegState::Armed;
+        let worth = |(at, leg): (usize, &Leg)| {
+            let same_price = |l: &Leg| rests(l) && l.trigger_px == leg.trigger_px;
+            (
+                leg.sz.min(target),
+                asked == Some(leg.trigger_px),
+                self.legs.iter().rposition(same_price),
+                leg.sz == target,
+                at,
+            )
+        };
+        let legs = || self.legs.iter().enumerate();
+        let Some(best) = legs().filter(|(_, l)| rests(l)).map(worth).max() else {
+            return Vec::new();
+        };
+        let unsure = |at: usize, l: &Leg| of_kind(l) && l.state.live() && at < best.4;
+        let go: Vec<Cloid> = legs()
+            .filter(|(at, l)| (rests(l) || unsure(*at, l)) && worth((*at, l)) < best)
+            .map(|(_, l)| l.cloid)
+            .collect();
+        go.into_iter().flat_map(|c| self.cancel_leg(c)).collect()
+    }
+
+    /// Client ids of the legs whose placement got no answer: the host asks the exchange about them.
+    pub fn unknown_orders(&self) -> Vec<Cloid> {
+        self.legs
+            .iter()
+            .filter(|l| l.unsure.is_some() && l.state == LegState::Placing)
+            .map(|l| l.cloid)
+            .collect()
+    }
+
+    /// Client ids of the legs counted as gone though the exchange never said that it had them
+    /// ("no such order"): one can still land. The host looks for them among the open orders.
+    pub fn late_orders(&self) -> Vec<Cloid> {
+        self.legs
+            .iter()
+            .filter(|l| l.may_land())
+            .map(|l| l.cloid)
+            .collect()
+    }
+
+    /// A leg whose answer was lost rests, as the exchange says.
+    pub fn on_order_open(&mut self, cloid: Cloid, now_ms: u64) -> Vec<ExecCmd> {
+        if let Some(index) = self.unsure_leg(cloid) {
+            self.legs[index].message.clear();
+            return self.leg_rests(index, Timing::default(), now_ms);
+        }
+        let late = |l: &Leg| l.cloid == cloid && l.may_land();
+        match self.legs.iter().position(late) {
+            Some(index) => self.leg_lands_late(index, now_ms),
+            None => Vec::new(),
+        }
+    }
+
+    /// The exchange had no such order, and now it rests: one like the others, and one of them stays (`one_stays`). Until
+    /// one more that is on its way rests this one may be the stop, and then what it was to replace goes now: the one on
+    /// its way may never rest, and nothing else would take the older one off.
+    fn leg_lands_late(&mut self, index: usize, now_ms: u64) -> Vec<ExecCmd> {
+        let leg = &mut self.legs[index];
+        leg.state = LegState::Armed;
+        leg.known = true;
+        leg.unsure = None;
+        leg.message.clear();
+        let (cloid, rung) = (leg.cloid, leg.rung);
+        self.log(
+            now_ms,
+            "sync",
+            "an exchange stop Hyperliquid did not know of has arrived after all".into(),
+            Timing::default(),
+        );
+        // a rung is placed again only once its order is off the book
+        if rung.is_some() || self.disarmed || self.protected().is_zero() {
+            return self.cancel_leg(cloid);
+        }
+        self.leg_rests(index, Timing::default(), now_ms)
+    }
+
+    /// A leg whose answer was lost does not rest, as the exchange says: it never arrived, or it is
+    /// over (`arrived`), and then its fills may still be on their way.
+    pub fn on_order_final(&mut self, cloid: Cloid, arrived: bool, now_ms: u64) -> Vec<ExecCmd> {
+        let Some(index) = self.unsure_leg(cloid) else {
+            return Vec::new();
+        };
+        self.legs[index].state = LegState::Gone;
+        self.legs[index].unsure = None;
+        self.legs[index].known = arrived;
+        if arrived {
+            self.resize_at = Some(now_ms + RETRY_MS);
+            return Vec::new();
+        }
+        self.reconcile(now_ms)
+    }
+
+    fn unsure_leg(&self, cloid: Cloid) -> Option<usize> {
+        self.legs
+            .iter()
+            .position(|l| l.cloid == cloid && l.unsure.is_some() && l.state == LegState::Placing)
+    }
+
     /// Whether a fill (`change`: what it does to the position's size, negative when it closes
     /// part) still changes the size this stop protects. A stop that follows the account took its
     /// size from a snapshot: a fill stamped at or before that snapshot is in it already, so the
@@ -1674,12 +2131,18 @@ impl Bracket {
         id
     }
 
-    /// Legs of this kind being canceled (a replaced stop, or one whose placement was never
-    /// confirmed) that may still rest on the exchange.
+    /// Legs of this kind that may rest on the exchange without being counted on: being canceled
+    /// (a replaced stop), or never confirmed. One held back until another rests does not count:
+    /// that other one could never go out.
     fn clearing(&self, tpsl: Tpsl) -> usize {
+        let held = |l: &Leg| self.retry_cancels.contains(&l.cloid) && self.held_back(l.cloid);
         self.legs
             .iter()
-            .filter(|l| l.tpsl == tpsl && l.state == LegState::Canceling)
+            .filter(|l| l.tpsl == tpsl)
+            .filter(|l| {
+                let unsure = l.state == LegState::Placing && l.unsure.is_some();
+                (l.state == LegState::Canceling && !held(l)) || unsure
+            })
             .count()
     }
 
@@ -1700,39 +2163,27 @@ impl Bracket {
         }]
     }
 
-    fn place_leg(
-        &mut self,
-        tpsl: Tpsl,
-        trigger_px: Decimal,
-        sz: Decimal,
-        replaces: Option<Cloid>,
-    ) -> Vec<ExecCmd> {
+    fn place_leg(&mut self, tpsl: Tpsl, trigger_px: Decimal, sz: Decimal) -> Vec<ExecCmd> {
         self.seq += 1;
         let leg_tag = if tpsl == Tpsl::Sl { LEG_SL } else { LEG_TP };
-        let cloid = make_cloid(self.engine_id, leg_tag, self.seq);
+        let mark = if tpsl == Tpsl::Sl { self.lineage } else { 0 };
+        let number = (u64::from(mark) << 32) | self.seq;
+        let cloid = make_cloid(self.engine_id, leg_tag, number);
+        if tpsl == Tpsl::Sl && self.lineage == 0 {
+            self.lineage = stop_lineage(&cloid);
+        }
         self.legs.push(Leg {
             tpsl,
             cloid,
             trigger_px,
             sz,
             state: LegState::Placing,
-            replaces,
+            unsure: None,
+            known: false,
             message: String::new(),
             rung: None,
         });
-        // Keep the record short: drop the oldest finished legs.
-        while self.legs.len() > MAX_LEGS {
-            match self
-                .legs
-                .iter()
-                .position(|l| matches!(l.state, LegState::Gone | LegState::Rejected))
-            {
-                Some(oldest) => {
-                    self.legs.remove(oldest);
-                }
-                None => break,
-            }
-        }
+        self.forget_oldest();
         let req_id = self.new_request(Request::Place(cloid));
         vec![ExecCmd::PlaceTrigger {
             req_id,
@@ -1746,6 +2197,25 @@ impl Bracket {
             reduce_only: true,
             cloid,
         }]
+    }
+
+    /// Keeps the record short: drops the oldest legs that are over, and of those that may still land the oldest past
+    /// `MAX_LATE`.
+    fn forget_oldest(&mut self) {
+        let over =
+            |l: &Leg| matches!(l.state, LegState::Gone | LegState::Rejected) && !l.may_land();
+        let late = self.legs.iter().filter(|l| l.may_land()).count();
+        while self.legs.len() > MAX_LEGS + late {
+            let Some(oldest) = self.legs.iter().position(over) else {
+                break;
+            };
+            self.legs.remove(oldest);
+        }
+        for _ in MAX_LATE..late {
+            if let Some(oldest) = self.legs.iter().position(Leg::may_land) {
+                self.legs.remove(oldest);
+            }
+        }
     }
 
     fn reconcile(&mut self, now_ms: u64) -> Vec<ExecCmd> {
@@ -1797,15 +2267,26 @@ impl Bracket {
                 (None, Some(_)) if self.clearing(tpsl) >= MAX_CLEARING => {
                     self.resize_at = Some(now_ms + RETRY_MS)
                 }
-                (None, Some(px)) => out.extend(self.place_leg(tpsl, px, target, None)),
+                (None, Some(px)) => out.extend(self.place_leg(tpsl, px, target)),
+                // No answer to its placement: the exchange is asked, and one more goes out beside
+                // it when its word does not come in time.
+                (Some(leg), Some(px)) if leg.unsure.is_some() => {
+                    let due = leg.unsure.unwrap_or(now_ms);
+                    if now_ms < due {
+                        self.resize_at = Some(due);
+                    } else if self.clearing(tpsl) >= MAX_CLEARING {
+                        self.resize_at = Some(now_ms + RETRY_MS);
+                    } else {
+                        out.extend(self.place_leg(tpsl, px, target));
+                    }
+                }
                 (Some(leg), Some(px)) if leg.sz == target && leg.trigger_px == px => {}
                 // Never stack placements: try again once the one in flight is answered.
                 (Some(leg), Some(_)) if leg.state == LegState::Placing => {
                     self.resize_at = Some(now_ms + RESIZE_AFTER_MS)
                 }
-                (Some(leg), Some(px)) => {
-                    out.extend(self.place_leg(tpsl, px, target, Some(leg.cloid)))
-                }
+                // the new one first: it takes this one off once it rests (`leg_rests`)
+                (Some(_), Some(px)) => out.extend(self.place_leg(tpsl, px, target)),
                 (None, None) => {}
             }
         }
@@ -1912,7 +2393,7 @@ impl Bracket {
                     self.rungs_due(now_ms + RETRY_MS)
                 }
                 (None, Some(px)) => {
-                    out.extend(self.place_leg(Tpsl::Tp, px, sz, None));
+                    out.extend(self.place_leg(Tpsl::Tp, px, sz));
                     if let Some(leg) = self.legs.last_mut() {
                         leg.rung = Some(i as u8);
                     }
@@ -2138,3 +2619,15 @@ mod tests;
 #[cfg(test)]
 #[path = "bracket_ladder_tests.rs"]
 mod ladder_tests;
+
+#[cfg(test)]
+#[path = "bracket_review_tests.rs"]
+mod review_tests;
+
+#[cfg(test)]
+#[path = "bracket_review2_tests.rs"]
+mod review2_tests;
+
+#[cfg(test)]
+#[path = "bracket_review3_tests.rs"]
+mod review3_tests;

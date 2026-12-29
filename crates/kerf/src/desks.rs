@@ -31,14 +31,16 @@ use crate::core::{
 };
 use crate::desks_group::{
     cancel_all, flatten_all, group_total, judge, note_all, read_days, warm, AccountDay, Breach,
-    GroupReport, Target, FLATTEN_SETTLE,
+    DayAsked, GroupReport, Target, FLATTEN_SETTLE, NOTE_WAIT,
 };
+use futures_util::future::join_all;
 use hl_core::{now_ms, Network};
 use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};
 use std::collections::{HashMap, HashSet, VecDeque};
+use std::future::Future;
 use std::path::{Path, PathBuf};
-use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex, PoisonError};
 use std::time::Duration;
 use tokio::sync::{broadcast, mpsc, oneshot};
@@ -70,13 +72,32 @@ impl DeskLink {
     }
 
     pub async fn request(&self, request: ApiRequest) -> Result<Value, String> {
+        self.send(request)?.await
+    }
+
+    /// Puts a request into the desk's queue now, behind what is there already; its answer is what is returned to
+    /// wait for.
+    pub fn send(
+        &self,
+        request: ApiRequest,
+    ) -> Result<impl Future<Output = Result<Value, String>> + Send + 'static, String> {
         let (reply, response) = oneshot::channel();
         self.tx
             .send(CoreMsg::Api(request, reply))
             .map_err(|_| "that desk is not running".to_string())?;
-        response
+        Ok(async move {
+            response
+                .await
+                .map_err(|_| "that desk dropped the request".to_string())?
+        })
+    }
+
+    /// A request with a deadline. Whoever asks more desks than one asks with this: a desk that has stopped
+    /// answering keeps neither the asker nor the other desks.
+    pub async fn within(&self, wait: Duration, request: ApiRequest) -> Result<Value, String> {
+        tokio::time::timeout(wait, self.request(request))
             .await
-            .map_err(|_| "that desk dropped the request".to_string())?
+            .unwrap_or_else(|_| Err(format!("no answer within {} s", wait.as_secs_f64())))
     }
 }
 
@@ -86,6 +107,11 @@ pub struct Desk {
     pub network: Network,
     pub handle: crate::core::CoreHandle,
     pub since_ms: u64,
+    /// it went on here because it had work when the screen moved on, not because it was started here: it ends once the
+    /// work is done
+    pub leaves: bool,
+    /// looks in a row at which it had nothing left to do
+    pub idle_looks: u32,
 }
 
 impl Desk {
@@ -365,6 +391,16 @@ pub fn short(address: &str) -> String {
     }
 }
 
+/// An account as the person is told of it: its name, and its address beside it unless that is the name.
+pub fn who(name: &str, address: &str) -> String {
+    let address = short(address);
+    if name == address {
+        address
+    } else {
+        format!("{name} ({address})")
+    }
+}
+
 pub fn copy_file(dir: &Path) -> PathBuf {
     dir.join(COPY_FILE)
 }
@@ -627,11 +663,14 @@ fn trim_number(value: f64) -> String {
 /// the follower ends up with less than its share for good. So the opening size that was not sent
 /// is owed: it is added to the follower's next copy on the same market and side, until the sum
 /// clears the minimum. When the leader trades the other way on that market before it does, what
-/// was owed is dropped - the leader took that exposure off again.
+/// was owed is dropped - the leader took that exposure off again. So is what a copy decided before
+/// that turn is still to be answered: its answer may come after the turn.
 #[derive(Debug, Default)]
 pub struct OwedOpens {
     /// (follower, market) -> (side, coins owed)
     owed: HashMap<(String, String), (bool, f64)>,
+    /// (follower, market) -> the side last copied there, and how often what was owed was dropped
+    turns: HashMap<(String, String), (bool, u64)>,
 }
 
 impl OwedOpens {
@@ -639,6 +678,10 @@ impl OwedOpens {
     /// order's opening size (and answered); what it was owed on the other side is forgotten.
     pub fn apply(&mut self, follower: &str, order: &mut CopyOrderParams) -> f64 {
         let key = (follower.to_string(), order.coin.clone());
+        let (side, turn) = self.turns.entry(key.clone()).or_insert((order.is_buy, 0));
+        if *side != order.is_buy {
+            (*side, *turn) = (order.is_buy, *turn + 1);
+        }
         match self.owed.remove(&key) {
             Some((is_buy, owed)) if is_buy == order.is_buy && owed.is_finite() && owed > 0.0 => {
                 order.open_sz += owed;
@@ -648,25 +691,33 @@ impl OwedOpens {
         }
     }
 
+    /// The turn a copy just made ready ([`Self::apply`]) belongs to: its answer is settled with it.
+    pub fn turn(&self, follower: &str, coin: &str) -> u64 {
+        let key = (follower.to_string(), coin.to_string());
+        self.turns.get(&key).map_or(0, |(_, turn)| *turn)
+    }
+
     /// After the follower's answer: an opening size it could not send for being under the
-    /// minimum is owed from now on.
-    pub fn settle(&mut self, follower: &str, order: &CopyOrderParams, answer: &Value) {
+    /// minimum is owed from now on, beside what is owed already (two copies may be on their way at
+    /// once). Nothing of it is when the market turned since (`turn`).
+    pub fn settle(&mut self, follower: &str, order: &CopyOrderParams, turn: u64, answer: &Value) {
         let under_min = answer["skipped"].as_array().is_some_and(|all| {
             all.iter()
                 .filter_map(Value::as_str)
                 .any(|text| text.contains(crate::core::OPEN_UNDER_MIN))
         });
-        if under_min && order.open_sz > 0.0 {
-            self.owed.insert(
-                (follower.to_string(), order.coin.clone()),
-                (order.is_buy, order.open_sz),
-            );
+        if under_min && order.open_sz > 0.0 && turn == self.turn(follower, &order.coin) {
+            let key = (follower.to_string(), order.coin.clone());
+            self.owed.entry(key).or_insert((order.is_buy, 0.0)).1 += order.open_sz;
         }
     }
 
-    /// Nothing opens for `follower` any more: nothing is owed to it either.
+    /// Nothing opens for `follower` any more: nothing is owed to it either, nor will be for what is on its way.
     pub fn forget(&mut self, follower: &str) {
         self.owed.retain(|(address, _), _| address != follower);
+        for ((address, _), (_, turn)) in &mut self.turns {
+            *turn += u64::from(address == follower);
+        }
     }
 
     /// What `follower` is owed on `coin`: (side, coins).
@@ -775,25 +826,61 @@ pub fn desync_text(d: &DirectionDesync) -> String {
     )
 }
 
+/// Something is at work on every desk (an emergency button, the close at the group's limit): while there is any, no
+/// desk is ended. Counted from `new` until it is dropped.
+pub struct AtWork(Arc<AtomicUsize>);
+
+impl AtWork {
+    pub fn new(count: &Arc<AtomicUsize>) -> AtWork {
+        count.fetch_add(1, Ordering::SeqCst);
+        AtWork(count.clone())
+    }
+}
+
+impl Drop for AtWork {
+    fn drop(&mut self) {
+        self.0.fetch_sub(1, Ordering::SeqCst);
+    }
+}
+
 /// What the runner's tasks share.
 struct Shared {
+    /// what is at work on the desks (see [`AtWork`])
+    at_work: Arc<AtomicUsize>,
     status: Arc<Mutex<CopyStatus>>,
     /// copied orders stop being sent: the group's limit, FLATTEN ALL ACCOUNTS or the runner's end
     halted: AtomicBool,
     group: GroupLimits,
     /// the leader and every follower that is on, to read, cancel and flatten
     targets: Vec<Target>,
+    /// the question for its day that is with each of them now
+    days: Vec<DayAsked>,
     watch: Mutex<Watch>,
 }
+
+/// How long one desk has to answer the watch over the directions.
+const WATCH_WAIT: Duration = Duration::from_millis(600);
+/// How long the leader's desk has to say that it leads.
+const LEAD_WAIT: Duration = Duration::from_secs(3);
+/// How many reads in a row (one a second) a desk leaves unanswered before the person is told.
+const SILENT_READS: u32 = 3;
+/// How many it leaves unanswered before a gain it reported last stops covering the losses of the others. A desk at the
+/// top of its load answers late for some seconds, and to stop for that would close every account of the group at the
+/// market; the person has been told by then, and a loss that waits behind such a gain waits ten seconds at most.
+const TRUSTED_READS: u32 = 10;
 
 /// What the group's reads of the accounts' day have seen.
 #[derive(Default)]
 struct Watch {
     /// the last figure of each account that answered
     last: HashMap<String, AccountDay>,
-    /// accounts that did not answer the last read: the reads in the middle of a burst of fills
-    /// leave them out, so one stalled desk does not slow the copy to the others
+    /// accounts that did not answer the last read in time: the reads in the middle of a burst of
+    /// fills leave them out, so one stalled desk does not slow the copy to the others
     stalled: HashSet<String>,
+    /// how many of the watch's reads in a row each account left unanswered
+    unanswered: HashMap<String, u32>,
+    /// the accounts the person was told of, until they answer in time again
+    named: HashSet<String>,
     /// the markets the leader traded last (the direction watch reads these)
     coins: VecDeque<String>,
     /// (follower, market) seen on the other side from the leader, and since when
@@ -822,18 +909,24 @@ impl Shared {
         let Some((leader, followers)) = self.targets.split_first() else {
             return;
         };
-        let size = |answer: Result<Value, String>| answer.ok().and_then(|v| v["size"].as_f64());
         let mut found: Vec<DirectionDesync> = Vec::new();
         let mut looked: HashSet<(String, String)> = HashSet::new();
         let now = now_ms();
-        for coin in coins {
-            let position = ApiRequest::ExtPosition { coin: coin.clone() };
-            let Some(leader_szi) = size(leader.link.request(position).await) else {
+        // every desk is asked at once and for a moment: a silent one costs the others nothing
+        let sizes = join_all(coins.iter().map(|coin| {
+            join_all(self.targets.iter().map(move |target| async move {
+                let position = ApiRequest::ExtPosition { coin: coin.clone() };
+                let answer = target.link.within(WATCH_WAIT, position).await;
+                answer.ok().and_then(|v| v["size"].as_f64())
+            }))
+        }))
+        .await;
+        for (coin, sizes) in coins.iter().zip(sizes) {
+            let Some(leader_szi) = sizes[0] else {
                 continue;
             };
-            for follower in followers {
-                let position = ApiRequest::ExtPosition { coin: coin.clone() };
-                let Some(follower_szi) = size(follower.link.request(position).await) else {
+            for (follower, follower_szi) in followers.iter().zip(&sizes[1..]) {
+                let Some(follower_szi) = *follower_szi else {
                     continue;
                 };
                 let key = (follower.link.address.clone(), coin.clone());
@@ -887,16 +980,39 @@ impl Shared {
             fresh
         };
         for d in fresh {
-            let text = desync_text(&d);
-            for target in std::iter::once(leader)
-                .chain(followers.iter().filter(|f| f.link.address == d.follower))
-            {
-                let note = ApiRequest::GroupNote {
-                    text: text.clone(),
-                    critical: true,
-                };
-                let _ = target.link.request(note).await;
-            }
+            let follower = followers.iter().filter(|f| f.link.address == d.follower);
+            let told: Vec<Target> = std::iter::once(leader).chain(follower).cloned().collect();
+            note_all(&told, &desync_text(&d), true).await;
+        }
+    }
+
+    /// After the watch's read of every account's day: a desk that has left `SILENT_READS` of them unanswered is named
+    /// to the person, once, in the status and on the desks that do answer, and so is its return: an answer in time (one
+    /// that comes late counts in the limit, but a desk that takes seconds for each is not back). The limit goes on being
+    /// judged every second, by the others and by the last figure of this one (a gain in it: `TRUSTED_READS`).
+    fn name_the_silent(&self, days: &[AccountDay]) {
+        for (target, day) in self.targets.iter().zip(days) {
+            let address = &target.link.address;
+            let (silent, back) = {
+                let mut watch = lock(&self.watch);
+                let missed = watch.unanswered.entry(address.clone()).or_default();
+                *missed = day.error.as_ref().map_or(0, |_| missed.saturating_add(1));
+                let silent = *missed >= SILENT_READS && watch.named.insert(address.clone());
+                let in_time = day.error.is_none() && !watch.stalled.contains(address);
+                (silent, in_time && watch.named.remove(address))
+            };
+            let who = who(&target.name, address);
+            let text = match &day.error {
+                Some(error) if silent => format!(
+                    "{who} does not answer ({error}): the group's loss limit goes by the other accounts and by what this one said last (a gain counts for ten seconds only), look at its positions"
+                ),
+                None if back => format!("{who} answers again"),
+                _ => continue,
+            };
+            lock(&self.status).note(address, "missed", text.clone());
+            let others = self.targets.iter().filter(|t| t.link.address != *address);
+            let others: Vec<Target> = others.cloned().collect();
+            tokio::spawn(async move { note_all(&others, &text, silent).await });
         }
     }
 
@@ -904,8 +1020,12 @@ impl Shared {
     /// stop) is watched from now on, and what the copy did not open is said, because a close of the
     /// leader leaves it.
     async fn note_held(&self) {
-        for follower in self.targets.iter().skip(1) {
-            let Ok(summary) = follower.link.request(ApiRequest::DeskSummary).await else {
+        let summaries = join_all(self.targets.iter().skip(1).map(|follower| async move {
+            let summary = follower.link.within(NOTE_WAIT, ApiRequest::DeskSummary);
+            (follower, summary.await)
+        }));
+        for (follower, summary) in summaries.await {
+            let Ok(summary) = summary else {
                 continue;
             };
             for row in summary["positions"].as_array().into_iter().flatten() {
@@ -941,28 +1061,32 @@ impl Shared {
     /// The accounts' day now. `all`: also the desks that did not answer the last time (the
     /// background read), otherwise only the ones that did, the others by their last figure.
     async fn read_group(&self, all: bool) -> Vec<AccountDay> {
-        let asked: Vec<DeskLink> = {
+        let asked: Vec<(&DeskLink, &DayAsked)> = {
             let watch = lock(&self.watch);
-            self.targets
-                .iter()
-                .filter(|t| all || !watch.stalled.contains(&t.link.address))
-                .map(|t| t.link.clone())
+            let desks = self.targets.iter().map(|t| &t.link).zip(&self.days);
+            desks
+                .filter(|(link, _)| all || !watch.stalled.contains(&link.address))
                 .collect()
         };
         let fresh = read_days(&asked).await;
         let mut watch = lock(&self.watch);
-        for day in fresh {
+        for (day, late) in fresh {
             if day.figure.is_some() {
-                watch.stalled.remove(&day.address);
+                match late {
+                    true => watch.stalled.insert(day.address.clone()),
+                    false => watch.stalled.remove(&day.address),
+                };
                 watch.last.insert(day.address.clone(), day);
             } else {
                 watch.stalled.insert(day.address.clone());
                 // the figure last read stays, with the error of this read beside it
                 let kept = watch.last.get(&day.address).and_then(|d| d.figure.clone());
+                let missed = watch.unanswered.get(&day.address).copied();
                 watch.last.insert(
                     day.address.clone(),
                     AccountDay {
                         figure: kept,
+                        lapsed: missed.unwrap_or(0) >= TRUSTED_READS,
                         ..day
                     },
                 );
@@ -979,6 +1103,7 @@ impl Shared {
                         address: t.link.address.clone(),
                         figure: None,
                         error: Some("not read yet".into()),
+                        lapsed: false,
                     })
             })
             .collect()
@@ -1003,11 +1128,13 @@ impl Shared {
 
 /// The group's limit was reached: copying stops at once (what the loops see), then every desk
 /// cancels and, by the setting, flattens, and each desk's log gets the reason. This runs as a task
-/// of its own: stopping the copy from the page does not cut it short.
+/// of its own: stopping the copy from the page does not cut it short, and no desk is ended before it is over.
 fn trip(shared: &Arc<Shared>, breach: Breach) {
     if shared.halted.swap(true, Ordering::SeqCst) {
         return;
     }
+    // before the copy is seen to be over: from there on it is this that keeps the desks
+    let at_work = AtWork::new(&shared.at_work);
     {
         let mut status = lock(&shared.status);
         status.running = false;
@@ -1022,6 +1149,7 @@ fn trip(shared: &Arc<Shared>, breach: Breach) {
     }
     let shared = shared.clone();
     tokio::spawn(async move {
+        let _at_work = at_work;
         let flatten = shared.group.flatten_on_breach;
         let accounts = if flatten {
             flatten_all(&shared.targets, FLATTEN_SETTLE).await
@@ -1049,6 +1177,8 @@ fn trip(shared: &Arc<Shared>, breach: Breach) {
 pub struct CopyRunner {
     pub status: Arc<Mutex<CopyStatus>>,
     pub config: CopyConfig,
+    /// the network its accounts are on (the desk on screen may have moved to the other one since)
+    pub network: Option<Network>,
     shared: Arc<Shared>,
     tasks: Vec<tokio::task::JoinHandle<()>>,
     leader: DeskLink,
@@ -1060,19 +1190,30 @@ impl Drop for CopyRunner {
         for task in &self.tasks {
             task.abort();
         }
-        let leader = self.leader.clone();
-        // the leader stops offering its fills
-        tokio::spawn(async move {
-            let _ = leader.request(ApiRequest::CopyLead { on: false }).await;
-        });
+        // the leader stops offering its fills: said now, or it would be heard after the start of the next copy
+        let _ = self.leader.send(ApiRequest::CopyLead { on: false });
     }
 }
 
 impl CopyRunner {
+    /// A copy whose desks nobody ends.
+    #[cfg(test)]
+    pub async fn start(
+        config: CopyConfig,
+        leader: DeskLink,
+        followers: Vec<(Follower, DeskLink)>,
+        equities: Equities,
+        names: HashMap<String, String>,
+    ) -> Result<CopyRunner, String> {
+        Self::start_with(Arc::default(), config, leader, followers, equities, names).await
+    }
+
     /// Starts copying `leader`'s fills to `followers` (each with its desk). `equities`: the
     /// accounts' equity as last read (kept up to date by the desks monitor). `names`: what the
-    /// accounts are called, for the reports (an address without a name is shown short).
-    pub async fn start(
+    /// accounts are called, for the reports (an address without a name is shown short). `at_work`: counts what no desk
+    /// is ended under, the close at the group's limit among it.
+    pub async fn start_with(
+        at_work: Arc<AtomicUsize>,
         config: CopyConfig,
         leader: DeskLink,
         followers: Vec<(Follower, DeskLink)>,
@@ -1081,7 +1222,11 @@ impl CopyRunner {
     ) -> Result<CopyRunner, String> {
         let started = now_ms();
         let mut fills = leader.copy.subscribe();
-        leader.request(ApiRequest::CopyLead { on: true }).await?;
+        let lead = ApiRequest::CopyLead { on: true };
+        if let Err(error) = leader.within(LEAD_WAIT, lead).await {
+            let _ = leader.send(ApiRequest::CopyLead { on: false });
+            return Err(error);
+        }
         let read = |address: &str| {
             equities
                 .lock()
@@ -1138,6 +1283,8 @@ impl CopyRunner {
                 }),
         );
         let shared = Arc::new(Shared {
+            at_work,
+            days: targets.iter().map(|_| DayAsked::default()).collect(),
             status: status.clone(),
             halted: AtomicBool::new(false),
             group: config.group,
@@ -1146,6 +1293,7 @@ impl CopyRunner {
         });
         let task_config = config.clone();
         let task_shared = shared.clone();
+        let task_leader = leader.clone();
         let loss_limits: Vec<(String, Option<f64>)> = config
             .followers
             .iter()
@@ -1160,6 +1308,8 @@ impl CopyRunner {
             let mut seen: VecDeque<u64> = VecDeque::new();
             // opening sizes too small to send, owed to the followers' next copies
             let owed: Arc<Mutex<OwedOpens>> = Arc::default();
+            // (follower, market) -> when its last copy there is with its desk: the next one goes behind it
+            let mut leaving: HashMap<(String, String), oneshot::Receiver<()>> = HashMap::new();
             // a fill of another market or side that ended the last batch
             let mut held: Option<CopyFill> = None;
             // the fills worth copying: not of the account's history, not copied already
@@ -1174,9 +1324,11 @@ impl CopyRunner {
                 true
             };
             loop {
+                // the fill that ended the last batch was found fresh there: it is among the seen by now
+                let waited = held.is_some();
                 let first = match held.take() {
                     Some(fill) => fill,
-                    None => match next_fill(&mut fills, &task_status).await {
+                    None => match next_fill(&mut fills, &task_leader, &task_status).await {
                         Some(fill) => fill,
                         None => return,
                     },
@@ -1184,7 +1336,7 @@ impl CopyRunner {
                 if shared.halted.load(Ordering::SeqCst) {
                     return;
                 }
-                if !fresh(&first) {
+                if !waited && !fresh(&first) {
                     continue;
                 }
                 let mut fill = CopyBatch::of(&first);
@@ -1324,6 +1476,12 @@ impl CopyRunner {
                             hl_core::client::ip_weight::CAP_PER_MIN,
                         ));
                     slot += 1;
+                    // a close never overtakes the open it closes: what is copied to one follower on one market leaves
+                    // in the order the leader traded, however long the market takes to be ready for the first
+                    let (left, after) = oneshot::channel::<()>();
+                    let place = (follower.address.clone(), order.coin.clone());
+                    let before = leaving.insert(place, after);
+                    let turn = lock(&owed).turn(&follower.address, &order.coin);
                     // each follower on its own: a slow or refusing desk holds up nobody
                     let (link, status, address, shared, owed) = (
                         link.clone(),
@@ -1338,6 +1496,9 @@ impl CopyRunner {
                         let _ = warm(&link, &order.coin, Duration::from_millis(2_500)).await;
                         // its turn in the stagger (already past when the desk had to warm up)
                         tokio::time::sleep_until(leaves_at).await;
+                        if let Some(before) = before {
+                            let _ = before.await;
+                        }
                         if shared.halted.load(Ordering::SeqCst) {
                             return;
                         }
@@ -1345,24 +1506,29 @@ impl CopyRunner {
                         if !lock(&status).still_goes(&address, &mut order, part) {
                             return;
                         }
-                        let answer = tokio::time::timeout(
-                            std::time::Duration::from_secs(10),
-                            link.request_at(
-                                decided_in,
-                                ApiRequest::CopyFollow(FollowOrder {
-                                    order: order.clone(),
-                                    leader,
-                                    part,
+                        let follow = ApiRequest::CopyFollow(FollowOrder {
+                            order: order.clone(),
+                            leader,
+                            part,
+                        });
+                        let asked = link.send(ApiRequest::Stamped {
+                            epoch: decided_in,
+                            inner: Box::new(follow),
+                        });
+                        drop(left);
+                        let answer = match asked {
+                            Ok(answer) => tokio::time::timeout(Duration::from_secs(10), answer)
+                                .await
+                                .unwrap_or_else(|_| {
+                                    Err("the follower desk did not answer in 10 s".into())
                                 }),
-                            ),
-                        )
-                        .await
-                        .unwrap_or_else(|_| Err("the follower desk did not answer in 10 s".into()));
+                            Err(error) => Err(error),
+                        };
                         // an opening size under the minimum is owed to the next copy on this side
                         let held = match &answer {
                             Ok(sent) => {
                                 let mut owed = lock(&owed);
-                                owed.settle(&address, &order, sent);
+                                owed.settle(&address, &order, turn, sent);
                                 owed.owed(&address, &order.coin)
                             }
                             Err(_) => None,
@@ -1411,7 +1577,6 @@ impl CopyRunner {
         let watch_shared = shared.clone();
         let watch_task = tokio::spawn(async move {
             let shared = watch_shared;
-            shared.note_held().await;
             let mut tick = tokio::time::interval(std::time::Duration::from_secs(1));
             tick.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Skip);
             loop {
@@ -1428,6 +1593,7 @@ impl CopyRunner {
                     trip(&shared, breach);
                     return;
                 }
+                shared.name_the_silent(&days);
                 // a follower's own limit too: a position can lose past it with no fill to copy
                 for (address, limit) in &loss_limits {
                     let own = read_equity(&watch_equities, address);
@@ -1440,14 +1606,26 @@ impl CopyRunner {
                         status.note(address, "stopped", why);
                     }
                 }
+            }
+        });
+        // what the followers hold and which way they stand is a watch of its own: the limit does not wait for it
+        let direction_shared = shared.clone();
+        let direction_task = tokio::spawn(async move {
+            let shared = direction_shared;
+            shared.note_held().await;
+            let mut tick = tokio::time::interval(Duration::from_secs(1));
+            tick.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Skip);
+            while !shared.halted.load(Ordering::SeqCst) {
+                tick.tick().await;
                 shared.watch_direction().await;
             }
         });
         Ok(CopyRunner {
             status,
             config,
+            network: None,
             shared,
-            tasks: vec![fills_task, watch_task],
+            tasks: vec![fills_task, watch_task, direction_task],
             leader,
         })
     }
@@ -1487,10 +1665,20 @@ impl CopyRunner {
 /// The leader's next fill; `None` once its desk is gone (said in the status).
 async fn next_fill(
     fills: &mut broadcast::Receiver<CopyFill>,
+    leader: &DeskLink,
     status: &Arc<Mutex<CopyStatus>>,
 ) -> Option<CopyFill> {
     loop {
-        match fills.recv().await {
+        // the copy holds the channel of the fills open itself: a desk that is gone is told by its queue
+        let next = tokio::select! {
+            biased;
+            next = fills.recv() => next,
+            () = leader.tx.closed() => fills.try_recv().map_err(|error| match error {
+                broadcast::error::TryRecvError::Lagged(missed) => broadcast::error::RecvError::Lagged(missed),
+                _ => broadcast::error::RecvError::Closed,
+            }),
+        };
+        match next {
             Ok(fill) => return Some(fill),
             Err(broadcast::error::RecvError::Lagged(missed)) => note_missed(status, missed),
             Err(broadcast::error::RecvError::Closed) => {
@@ -1539,6 +1727,10 @@ pub fn desk_row(address: &str, name: &str, shown: bool, summary: Result<Value, S
 }
 
 #[cfg(test)]
+#[path = "desks_runner_tests.rs"]
+mod runner_tests;
+
+#[cfg(test)]
 mod v113_tests {
     use super::*;
 
@@ -1570,7 +1762,7 @@ mod v113_tests {
         // first partial: $4, refused by the follower desk as under the minimum
         let mut first = order("ETH", true, 0.002);
         assert_eq!(owed.apply(small, &mut first), 0.0);
-        owed.settle(small, &first, &under_min(0.002));
+        owed.settle(small, &first, owed.turn(small, "ETH"), &under_min(0.002));
         assert_eq!(owed.owed(small, "ETH"), Some((true, 0.002)));
         assert_eq!(owed.owed(other, "ETH"), None);
         assert_eq!(owed.owed(small, "BTC"), None);
@@ -1578,7 +1770,7 @@ mod v113_tests {
         let mut second = order("ETH", true, 0.002);
         assert_eq!(owed.apply(small, &mut second), 0.002);
         assert!((second.open_sz - 0.004).abs() < 1e-12);
-        owed.settle(small, &second, &under_min(0.004));
+        owed.settle(small, &second, owed.turn(small, "ETH"), &under_min(0.004));
         assert_eq!(owed.owed(small, "ETH"), Some((true, 0.004)));
         // third: $12 together, sent - nothing is owed any more
         let mut third = order("ETH", true, 0.002);
@@ -1587,6 +1779,7 @@ mod v113_tests {
         owed.settle(
             small,
             &third,
+            owed.turn(small, "ETH"),
             &json!({ "sent": [{"sz": "0.006"}], "skipped": [] }),
         );
         assert_eq!(owed.owed(small, "ETH"), None);
@@ -1594,7 +1787,7 @@ mod v113_tests {
         // owed on the buy side, then the leader sells: the debt is dropped, not sold short
         let mut buy = order("SOL", true, 0.01);
         owed.apply(small, &mut buy);
-        owed.settle(small, &buy, &under_min(0.01));
+        owed.settle(small, &buy, owed.turn(small, "SOL"), &under_min(0.01));
         let mut sell = order("SOL", false, 0.01);
         assert_eq!(owed.apply(small, &mut sell), 0.0);
         assert!(
@@ -1608,6 +1801,7 @@ mod v113_tests {
         owed.settle(
             small,
             &capped,
+            owed.turn(small, "SOL"),
             &json!({ "sent": [], "skipped": ["the position cap leaves no room"] }),
         );
         assert_eq!(owed.owed(small, "SOL"), None);

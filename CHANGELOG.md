@@ -1,5 +1,51 @@
 # Changelog
 
+## 1.3.1 - 2026-12-29
+
+A release of fixes. What orders cost and how the desk looks did not change.
+
+### Fixed
+
+- A request of a bot for funding or candles of a range that ends before it starts closed KERF. It gets an empty list now. A
+  damaged Parquet file or a broken price in KERF's own files no longer closes KERF either.
+- `Flatten all` and `Cancel all` say that nothing is left only when that is known. An order still on its way at the press is
+  waited for and taken off, a bot's entry with its stop too, and an account or a dex that does not answer is named.
+- Copying: a close that could not be made is no longer forgotten after a minute. KERF tries until what it copied is closed,
+  also after you stop copying, and tells you while it cannot. Two trades of a leader within a moment are both copied.
+- The daily loss limit of a copy group counts a loss once, and goes on when one account does not answer.
+- A stop on the whole position covers what you add within about a second. A stop on its way off no longer counts as a stop,
+  and the old one stays until the new one rests, also after a lost connection or a restart.
+- A bot cannot come past its position limit by a close and an open in one request or by an order of zero size, and what is
+  left of its orders after a stop is taken off.
+- With many bots KERF no longer falls behind: checking an order took longer with every order that rested. The number of
+  bots stays at 16.
+- What a program sent to one desk never starts on another, and what you did while its request waited counts.
+- A take-profit of a ladder that you cancel stays off. The price limit of Smart Maker holds also while one side of the
+  book is empty. Passive TWAP sends no slice under $10.
+- A switch to Live, `Flatten all` and cancels no longer wait for candles that a script asked for.
+- A strategy on a script decides on the position it has at that moment: it no longer misses its exit after a late fill, and
+  a reverse that is late is not sent.
+
+### Known limits
+
+Old ones, in 1.3.0 too. They are next.
+
+- A strategy that you stop with the close, or that its loss limit stops, can say "flattened" while an entry of it is still on
+  its way. The entry can fill after that, and nobody watches it. The rest of a Smart Maker or Scaled entry can stay open
+  after an exit too. Look at the position after the strategy ends.
+- When a bot's entry sent together with its stop is filled in part and then canceled, Hyperliquid takes the stop off too.
+  What filled has no stop until the bot or you set one.
+- `Reverse` that closes only a part of the position says "reversed" and can leave a stop on the wrong side. Look at the
+  position and its stop after a `Reverse` in a thin market.
+- After a restart or a lost connection: an entry with a stop that was still waiting can fill and stay without its stop, and a
+  bot's loss limit counts only when the first reads are done. Look at your positions and their stops after a start.
+- Two closes of a share pressed at once (50% and 50%) can close more than asked in a minute with many requests.
+- `Cover all` takes a take-profit alone for cover. Check that the position shows a stop.
+- The stop of a bot that you removed stays on the exchange and can close a position you open on that market later. Cancel it
+  when the bot's position is gone.
+- Chaos can pass a bot that has died or stopped reading its orders after a refused request. Look at the bot's own log before
+  you move it to Live.
+
 ## 1.3.0 - 2026-12-26
 
 **Gateway check with real orders: passed.** On 2026-12-18 two bots, with their code unchanged (the address and the settings
@@ -141,14 +187,17 @@ exchange refused none of them.
 
 - A stop placed before KERF was restarted keeps the size it had. If you add to that position after the restart, the
   added part has no stop until you press `Cover all` in Positions. The button appears once KERF has read the new size,
-  which can take up to a minute when requests are many. `BE` moves the stop but keeps its old size.
+  which can take up to a minute when requests are many. `BE` moves the stop but keeps its old size. (Fixed in 1.3.1.)
 - Hyperliquid limits the requests of an IP address in a minute. When your bots, or a second KERF on the same address, have
   used most of them, on Live:
   - the stop can take up to a minute to cover a size you have just added. The stop for the size you had before stays on
-    Hyperliquid all that time, and a stop sent with the order itself is placed at once;
+    Hyperliquid all that time, and a stop sent with the order itself is placed at once (fixed in 1.3.1);
   - right after a start, `Close` and `Set stop` can answer `no position on this market` for up to a minute, until KERF
-    has read the position. `Flatten all` works at once;
+    has read the position. `Flatten all` works at once (fixed in 1.3.1);
   - after a lost connection, new orders can be refused for up to a minute.
+- While a script or the statistics of a pair wait for candles in a minute crowded with requests, a switch to Live, of the
+  account or of the network can take up to 90 s, and `Flatten all` and cancels from the desk wait with it. Stops on
+  Hyperliquid stay. To act at once, use Hyperliquid's own site.
 - KERF remembers every order your bots send for as long as it runs: about 20 MB of memory for every 100,000 orders, and
   up to 0.3 MB for each start of a bot with a new token. Trades take memory too: in one night with a bot and a pair
   trading it went from 39 to 97 MB. Restarting KERF frees it; on Live, the orders of the last 24 hours and those still

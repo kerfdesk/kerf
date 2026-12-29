@@ -114,7 +114,7 @@ fn gunzip(bytes: &[u8]) -> std::io::Result<Vec<u8>> {
 
 pub struct AppState {
     pub cfg: RwLock<Config>,
-    pub core: tokio::sync::RwLock<CoreHandle>,
+    pub core: crate::ext_api::DeskLock,
     pub ui: UiTx,
     /// QUIT ENGINE: wakes the graceful shutdown (same path as Ctrl+C).
     pub quit: tokio::sync::Notify,
@@ -135,8 +135,8 @@ pub struct AppState {
     pub desks: tokio::sync::Mutex<Vec<crate::desks::Desk>>,
     /// The copy between desks, while it runs.
     pub copy: tokio::sync::Mutex<Option<crate::desks::CopyRunner>>,
-    /// The accounts' equity as the desks list last read it.
-    pub equities: crate::desks::Equities,
+    /// What the desks share beside these locks, and the order they are taken in.
+    pub board: desks_api::Board,
     /// Strategies running from scripts (`crate::script_runner`).
     pub strategies: crate::script_runner::Strategies,
     /// The local MCP server (`crate::mcp`): its switches, token and audit log.
@@ -330,10 +330,11 @@ impl AppState {
         let remote = crate::remote_desk::RemoteDesk::new(&bots_dir, addr.port(), server);
         // the kill switches hold the proposal bus of a desk where an agent may propose
         mcp.attach(ext.flags.clone());
+        let board = desks_api::Board::new(&core, &cfg);
         AppState {
             mcp,
             cfg: RwLock::new(cfg),
-            core: tokio::sync::RwLock::new(core),
+            core: crate::ext_api::DeskLock::new(core),
             ui,
             quit: tokio::sync::Notify::new(),
             ext,
@@ -345,7 +346,7 @@ impl AppState {
             connect_links: ConnectLinks::default(),
             desks: tokio::sync::Mutex::new(Vec::new()),
             copy: tokio::sync::Mutex::new(None),
-            equities: Arc::default(),
+            board,
             strategies: Arc::default(),
             opener: crate::app::open_in_browser,
             folder_opener: crate::app::open_folder,
@@ -1021,24 +1022,49 @@ async fn ask(state: &Shared, request: ApiRequest) -> Response {
 /// What still runs on `core` and would end up on the wrong account / network if we switched now.
 /// A script strategy counts: it would go on by itself in the other mode or on the other account.
 async fn blockers_of(state: &Shared, core: &CoreHandle) -> Result<(), String> {
-    let active = core.request(ApiRequest::ActiveCount).await?;
-    let mut blockers: Vec<String> = active["blockers"]
-        .as_array()
-        .map(|list| {
-            list.iter()
-                .filter_map(|b| b.as_str().map(String::from))
-                .collect()
-        })
-        .unwrap_or_default();
+    let active = ask_held(core, ApiRequest::ActiveCount).await?;
+    let mut blockers = blocker_list(&active);
     blockers.extend(crate::script_runner::running(&state.strategies).await);
     if blockers.is_empty() {
         Ok(())
     } else {
-        Err(format!(
-            "{STOP_ENGINES_FIRST}, network or mode: {}.",
-            blockers.join(", ")
-        ))
+        Err(engines_first(&blockers))
     }
+}
+
+/// What an `ActiveCount` answer says the desk still has to do.
+fn blocker_list(active: &Value) -> Vec<String> {
+    let list = active["blockers"].as_array().into_iter().flatten();
+    list.filter_map(|b| b.as_str().map(String::from)).collect()
+}
+
+fn engines_first(blockers: &[String]) -> String {
+    format!(
+        "{STOP_ENGINES_FIRST}, network or mode: {}.",
+        blockers.join(", ")
+    )
+}
+
+/// How long a switch waits for a word of the desk it holds, and for one that is asked of Hyperliquid.
+const HELD_WAIT: std::time::Duration = std::time::Duration::from_secs(3);
+const READINESS_WAIT: std::time::Duration = std::time::Duration::from_secs(10);
+
+/// A question to the desk on screen while a switch holds it: nobody else reaches that desk meanwhile, so the answer has
+/// a deadline.
+async fn ask_held(core: &CoreHandle, request: ApiRequest) -> Result<Value, String> {
+    let answer = tokio::time::timeout(HELD_WAIT, core.request(request)).await;
+    answer.unwrap_or_else(|_| {
+        Err(format!(
+            "the desk on screen did not answer within {} s: try again in a moment",
+            HELD_WAIT.as_secs()
+        ))
+    })
+}
+
+/// The desk's word on LIVE, which it may have to ask Hyperliquid for (`None`: it did not come).
+async fn readiness(core: &CoreHandle) -> Option<Value> {
+    let asked = core.request(ApiRequest::LiveReadiness);
+    tokio::time::timeout(READINESS_WAIT, asked).await.ok()?.ok()
 }
 
 /// How every refusal to switch under running engines begins: nothing may be left without its
@@ -1091,13 +1117,10 @@ fn same_account(shown: Option<&str>, active: &str, what: &str) -> Result<(), Str
 /// begun. A switch takes it before it writes anything and holds it until the new core runs: a task
 /// started in between would be dropped with the old core, its orders left behind, and the files
 /// would already name an account the desk never reached.
-async fn lock_idle_core(
-    state: &Shared,
-) -> Result<tokio::sync::RwLockWriteGuard<'_, CoreHandle>, String> {
-    if state.stopping.load(Ordering::SeqCst) {
-        return Err(STOPPING.into());
-    }
-    let slot = state.core.write().await;
+async fn lock_idle_core(state: &Shared) -> Result<desks_api::HeldCore<'_>, String> {
+    let slot = desks_api::hold_core(state).await?;
+    state.board.calm()?;
+    desks_api::screen_out_of_copy(state).await?;
     blockers_of(state, &slot).await?;
     // QUIT ENGINE while the switch waited for the core
     if state.stopping.load(Ordering::SeqCst) {
@@ -1140,12 +1163,13 @@ async fn swap_core_as(
         .clone();
     // The old core says nothing more to the browser: a state it pushed after the new core's first
     // one would show the account before the switch again, and replay its alerts with their sounds.
-    let _ = slot.request(ApiRequest::MuteUi(true)).await;
+    let _ = ask_held(slot, ApiRequest::MuteUi(true)).await;
+    let account = cfg.account_address(network).map(|a| a.to_hex());
     let fresh = match (state.spawn_core)(cfg, network, mode, state.ui.clone(), state.ext.link()) {
         Ok(fresh) => fresh,
         Err(error) => {
             undo();
-            let _ = slot.request(ApiRequest::MuteUi(false)).await;
+            let _ = ask_held(slot, ApiRequest::MuteUi(false)).await;
             return Err(error);
         }
     };
@@ -1154,7 +1178,17 @@ async fn swap_core_as(
     if ask {
         note_live_readiness(&fresh, &mut summary).await;
     }
-    let mut old = std::mem::replace(slot, fresh);
+    let account = account.unwrap_or_default();
+    let mut old = match state.board.bring(slot, fresh, &account, true) {
+        Ok(old) => old,
+        // an emergency button was pressed meanwhile: it is at work on the desk that would end here
+        Err(mut fresh) => {
+            undo();
+            let _ = ask_held(slot, ApiRequest::MuteUi(false)).await;
+            fresh.shutdown().await;
+            return Err(desks_api::PRESS_AT_WORK.into());
+        }
+    };
     if remember {
         let (remembered, saved) = remember_network(state, slot, network).await;
         summary["network_saved"] = json!(remembered);
@@ -1174,7 +1208,7 @@ async fn swap_core_as(
 /// leaves the start's words. Only the agent's line is taken from the core: the mode itself and
 /// every other blocker are the start's, which the answer already holds.
 pub(crate) async fn note_live_readiness(core: &CoreHandle, summary: &mut Value) {
-    let Ok(known) = core.request(ApiRequest::LiveReadiness).await else {
+    let Some(known) = readiness(core).await else {
         return;
     };
     let not_approved = known["live_blockers"].as_array().is_some_and(|list| {
@@ -1194,7 +1228,7 @@ pub(crate) async fn note_live_readiness(core: &CoreHandle, summary: &mut Value) 
 /// words are those of `live_blockers`, which the page files under Setup's step 2. A read that
 /// did not answer refuses nothing: the exchange judges the first order, as before 1.2.2.
 pub(crate) async fn agent_allows_live(core: &CoreHandle) -> Result<(), String> {
-    let Ok(known) = core.request(ApiRequest::LiveReadiness).await else {
+    let Some(known) = readiness(core).await else {
         return Ok(());
     };
     let refused = known["live_blockers"].as_array().is_some_and(|list| {
@@ -1268,10 +1302,24 @@ async fn swap_account_as(
 ) -> Result<Value, String> {
     let network = slot.network;
     let section = before.account(network).clone();
-    let mut summary = swap_core(state, slot, network, mode, false, || {
-        put_back(state, |cfg| *cfg.account_mut(network) = section)
-    })
-    .await?;
+    let undo = || put_back(state, |cfg| *cfg.account_mut(network) = section);
+    // the account may have a desk at work in the background: one desk an account
+    let account = active_account(state, network, "a switch").unwrap_or_default();
+    match desks_api::bring_back(state, slot, &account).await {
+        None => {}
+        Some(Err(error)) => {
+            undo();
+            return Err(error);
+        }
+        Some(Ok(mut summary)) => {
+            note_live_readiness(slot, &mut summary).await;
+            if mode == ExecMode::Live && slot.exec_mode != ExecMode::Live {
+                summary["mode_reason"] = json!("the desk of this account was at work in the background and came back as it was, in PAPER: switch it to LIVE here");
+            }
+            return Ok(summary);
+        }
+    }
+    let mut summary = swap_core(state, slot, network, mode, false, undo).await?;
     // PAPER with nothing in the way: say that it is the account switch, not a fault
     if summary["mode"] == "paper" && summary["live_ready"] == true {
         summary["mode_reason"] = json!(format!(
@@ -2217,6 +2265,30 @@ struct PairStatsBody {
     beta: Option<f64>,
 }
 
+/// A script (or the statistics of a pair) waits this long for candles: a read of its own ends within eight seconds, that
+/// of a chart it shares may wait for room in the minute for longer.
+const CANDLES_WAIT: std::time::Duration = std::time::Duration::from_secs(9);
+
+/// The candles of a market for a script or the statistics of a pair. The core's place is not held while they come
+/// ([`CoreHandle::send`]).
+pub(crate) async fn candles_of(
+    state: &Shared,
+    coin: String,
+    interval: Interval,
+    limit: usize,
+) -> Result<Value, String> {
+    let asked = ApiRequest::Candles {
+        coin,
+        interval,
+        limit,
+    };
+    let answer = state.core.read().await.send(asked)?;
+    match tokio::time::timeout(CANDLES_WAIT, answer).await {
+        Ok(answer) => answer,
+        Err(_) => Err("KERF rate guard: these candles wait for room in this minute's requests to Hyperliquid; retry in 10 s".into()),
+    }
+}
+
 async fn pair_stats(State(state): State<Shared>, Json(body): Json<PairStatsBody>) -> Response {
     reply(pair_stats_of(&state, body).await)
 }
@@ -2240,13 +2312,14 @@ async fn pair_stats_of(state: &Shared, body: PairStatsBody) -> Result<Value, Str
         (PairHedge::Beta, Some(_)) => return Err("beta must be a positive number".into()),
         (PairHedge::Beta, None) => None,
     };
-    let core = state.core.read().await;
-    let quote = core
-        .request(ApiRequest::PairQuote {
-            leg_a: body.leg_a.clone(),
-            leg_b: body.leg_b.clone(),
-        })
-        .await?;
+    let legs = ApiRequest::PairQuote {
+        leg_a: body.leg_a.clone(),
+        leg_b: body.leg_b.clone(),
+    };
+    let (on, quote) = {
+        let core = state.core.read().await;
+        ((core.network, core.exec_mode), core.request(legs).await?)
+    };
     for leg in ["leg_a", "leg_b"] {
         if quote[leg]["spot"] == true {
             return Err(format!(
@@ -2257,17 +2330,10 @@ async fn pair_stats_of(state: &Shared, body: PairStatsBody) -> Result<Value, Str
     }
     let mut candles = Vec::new();
     for coin in [&body.leg_a, &body.leg_b] {
-        candles.push(
-            core.request(ApiRequest::Candles {
-                coin: coin.clone(),
-                interval: body.interval,
-                limit: bars,
-            })
-            .await?,
-        );
+        candles.push(candles_of(state, coin.clone(), body.interval, bars).await?);
     }
     let (answer, stats) = stats_answer(&body, bars, hedge, &quote, &candles[0], &candles[1])?;
-    core.request(ApiRequest::PairStatsKeep {
+    let keep = ApiRequest::PairStatsKeep {
         leg_a: body.leg_a,
         leg_b: body.leg_b,
         kept: Box::new(crate::core::KeptStats {
@@ -2276,9 +2342,23 @@ async fn pair_stats_of(state: &Shared, body: PairStatsBody) -> Result<Value, Str
             bars,
             at_ms: now_ms(),
         }),
-    })
-    .await?;
+    };
+    keep_stats(state, on, keep).await?;
     Ok(answer)
+}
+
+/// Hands the statistics to the core they were asked of. While their candles came the desk may have been switched, and the
+/// other network's core has markets of the same names.
+async fn keep_stats(
+    state: &Shared,
+    on: (Network, ExecMode),
+    keep: ApiRequest,
+) -> Result<Value, String> {
+    let core = state.core.read().await;
+    if (core.network, core.exec_mode) != on {
+        return Err("the desk was switched while the candles came: ask again".into());
+    }
+    core.request(keep).await
 }
 
 /// The answer of `/api/pairs/stats` from the legs' quote and their two candle answers (each
@@ -3281,12 +3361,12 @@ struct AccountSaveBody {
 /// Saves a named account (or renames a saved one). It becomes the active one only if none was
 /// and nothing is running; otherwise it is just added to the list (switch to it later).
 async fn accounts_save(State(state): State<Shared>, Json(body): Json<AccountSaveBody>) -> Response {
-    if state.stopping.load(Ordering::SeqCst) {
-        return reply(Err(STOPPING.into()));
-    }
     // On the locked core: whether anything runs decides whether the account becomes the active
     // one, and nothing can start before that switch is done.
-    let mut slot = state.core.write().await;
+    let mut slot = match desks_api::hold_core(&state).await {
+        Ok(slot) => slot,
+        Err(error) => return reply(Err(error)),
+    };
     let network = slot.network;
     let idle = blockers_of(&state, &slot).await.is_ok() && !state.stopping.load(Ordering::SeqCst);
     let mut activated = false;
@@ -3309,7 +3389,7 @@ async fn accounts_save(State(state): State<Shared>, Json(body): Json<AccountSave
                 .read()
                 .map(|cfg| cfg.accounts(network))
                 .unwrap_or_default();
-            reply(slot.request(ApiRequest::SetAccounts(accounts)).await)
+            reply(ask_held(&slot, ApiRequest::SetAccounts(accounts)).await)
         }
         Err(error) => reply(Err(error)),
     }
@@ -3746,9 +3826,7 @@ fn latch_answer(mut summary: Value, open: bool) -> Value {
 /// Tells the running core that the lock on file changed (it started from the config as it was)
 /// and keeps the handle's own list of blockers in step with it.
 async fn tell_latch(slot: &mut CoreHandle, open: bool, changed: bool) -> Result<Value, String> {
-    let answer = slot
-        .request(ApiRequest::MainnetLatch { open, changed })
-        .await?;
+    let answer = ask_held(slot, ApiRequest::MainnetLatch { open, changed }).await?;
     if let Some(list) = answer["live_blockers"].as_array() {
         // the handle keeps what a start decides on; the agent's approval is the core's to say
         slot.live_blockers = list
@@ -3781,10 +3859,7 @@ async fn unlock_mainnet(state: &Shared, body: UnlockBody) -> Result<Value, Strin
     let mut slot = if body.go_live {
         lock_idle_core(state).await?
     } else {
-        if state.stopping.load(Ordering::SeqCst) {
-            return Err(STOPPING.into());
-        }
-        state.core.write().await
+        desks_api::hold_core(state).await?
     };
     let network = slot.network;
     same_network(body.expect_network, network, "unlocking LIVE")?;
@@ -3825,13 +3900,11 @@ async fn live_lock(State(state): State<Shared>) -> Response {
 }
 
 async fn lock_mainnet(state: &Shared) -> Result<Value, String> {
-    if state.stopping.load(Ordering::SeqCst) {
-        return Err(STOPPING.into());
-    }
-    let mut slot = state.core.write().await;
+    let mut slot = desks_api::hold_core(state).await?;
     let network = slot.network;
     let leaves_live = network.is_mainnet() && slot.exec_mode == ExecMode::Live;
     if leaves_live {
+        desks_api::screen_out_of_copy(state).await?;
         blockers_of(state, &slot).await?;
         if state.stopping.load(Ordering::SeqCst) {
             return Err(STOPPING.into());
@@ -3910,7 +3983,7 @@ async fn remember_network(
         Err(_) => Err("config lock poisoned".to_string()),
     };
     let remembered = state.cfg.read().ok().and_then(|cfg| cfg.last_network);
-    let _ = core.request(ApiRequest::NetworkSaved(remembered)).await;
+    let _ = ask_held(core, ApiRequest::NetworkSaved(remembered)).await;
     (remembered, saved)
 }
 
@@ -4520,8 +4593,20 @@ mod live_lock_tests;
 mod live_probe;
 
 #[cfg(test)]
+#[path = "api_candles_tests.rs"]
+mod candles_tests;
+
+#[cfg(test)]
 #[path = "api_group_tests.rs"]
 mod group_tests;
+
+#[cfg(test)]
+#[path = "api_exits_review_tests.rs"]
+mod exits_review_tests;
+
+#[cfg(test)]
+#[path = "api_desks_tests.rs"]
+mod desks_tests;
 
 #[cfg(test)]
 mod tests {

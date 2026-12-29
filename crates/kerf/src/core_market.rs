@@ -105,6 +105,9 @@ impl Core {
             return Err("a spot order cannot be reduce-only: sell the tokens you hold".into());
         }
         let position = self.held_now(coin);
+        if position.is_zero() && self.position_unread(coin) {
+            return Err(self.no_position(coin));
+        }
         if position.is_zero() || (position > Decimal::ZERO) == is_buy {
             return Err("no position on this market to reduce on that side".into());
         }

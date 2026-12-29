@@ -32,6 +32,11 @@ pub const LEG_ENTRY: u8 = 0;
 pub const LEG_TP: u8 = 1;
 const MAX_EVENTS: usize = 200;
 const TP_RETRY_MS: u64 = 1_000;
+/// The first pause before a refused clearing by client id is sent again.
+const CLEAR_RETRY_MS: u64 = 1_500;
+/// The longest pause between two tries, see `retry_pause`.
+const RETRY_MAX_MS: u64 = 8_000;
+const REFUSED_RETRY_MAX_MS: u64 = 30_000;
 /// A cancel that was refused or got no answer is sent again after this long.
 const CANCEL_RETRY_MS: u64 = 1_000;
 
@@ -425,24 +430,49 @@ struct TpState {
     cloid: Cloid,
     oid: Option<u64>,
     state: OrderState,
+    /// of `sz`, by the order of `cloid` and by earlier ones that filled late
     filled: Decimal,
+    /// what the order of `cloid` itself filled
+    own: Decimal,
     tif: Tif,
     /// waiting to be (re)sent after a transport error
     retry_at: Option<u64>,
+    /// refusals in a row: each one makes the next pause longer
+    refusals: u32,
     /// the placement got no definite answer: cancel by client id, then re-send what is unfilled
     uncertain: bool,
     /// cleared after an unconfirmed placement: the next send uses a fresh client id
     fresh: bool,
     /// client ids of earlier attempts: their late fills still count
     retired: Vec<Cloid>,
+    /// the person took it off: no order is sent for it any more
+    off: bool,
     message: String,
+}
+
+impl TpState {
+    /// Its order is on the book, on its way there, or in doubt.
+    fn may_rest(&self) -> bool {
+        match self.state {
+            OrderState::Pending => self.uncertain || self.retry_at.is_none(),
+            OrderState::Resting => true,
+            _ => false,
+        }
+    }
+
+    /// Done: its own order filled whole, or the late fills of earlier ones covered it and there
+    /// is no order of it left that could rest.
+    fn is_covered(&self) -> bool {
+        self.own >= self.sz || (self.filled >= self.sz && !self.may_rest())
+    }
 }
 
 #[derive(Debug, Clone)]
 enum Request {
     Batch,
     Tp(usize),
-    Cancels(Vec<Target>),
+    /// each with the client id it had: a take-profit may have a new order when the answer comes
+    Cancels(Vec<(Target, Cloid)>),
     /// cancel by client id of grid levels whose placement was never confirmed
     ClearLevels(Vec<usize>),
     /// cancel by client id of a take-profit whose placement was never confirmed
@@ -521,9 +551,13 @@ pub struct Ladder {
     /// grid levels whose placement was never confirmed, still to be cleared by client id
     unconfirmed: Vec<usize>,
     clear_retry_at: u64,
+    clear_refusals: u32,
     /// orders whose cancel was refused or unanswered, canceled again at `cancel_retry_at`
     retry_cancels: Vec<Target>,
     cancel_retry_at: u64,
+    cancel_refusals: u32,
+    /// the last time an event came with
+    seen_ms: u64,
     best_bid: Option<Decimal>,
     best_ask: Option<Decimal>,
     realized_usd: f64,
@@ -561,8 +595,11 @@ impl Ladder {
             tps_canceled: false,
             unconfirmed: Vec::new(),
             clear_retry_at: 0,
+            clear_refusals: 0,
             retry_cancels: Vec::new(),
             cancel_retry_at: 0,
+            cancel_refusals: 0,
+            seen_ms: now_ms,
             best_bid,
             best_ask,
             realized_usd: 0.0,
@@ -711,6 +748,7 @@ impl Ladder {
     /// re-placed: a late fill still updates it, and what a stopped level did fill gets its
     /// take-profit now.
     pub fn on_order_gone(&mut self, cloid: Cloid, now_ms: u64) -> Vec<ExecCmd> {
+        self.see(now_ms);
         let mut found = false;
         for level in self
             .levels
@@ -759,6 +797,46 @@ impl Ladder {
         }]
     }
 
+    /// The clock was set back: what waits for its time waits what was left of it, not longer.
+    fn see(&mut self, now_ms: u64) {
+        let back = self.seen_ms.saturating_sub(now_ms);
+        self.seen_ms = now_ms;
+        if back == 0 {
+            return;
+        }
+        self.clear_retry_at = self.clear_retry_at.saturating_sub(back);
+        self.cancel_retry_at = self.cancel_retry_at.saturating_sub(back);
+        for at in self.tps.iter_mut().filter_map(|t| t.retry_at.as_mut()) {
+            *at = at.saturating_sub(back);
+        }
+    }
+
+    /// An earlier order of this take-profit filled after a new one went out, so the new one is
+    /// larger than what is left to close. It is taken off by client id; what is still open (if
+    /// anything) goes out again under a fresh one.
+    /// One the person took off is on its way off already, and nothing follows it.
+    fn clear_oversized_tp(&mut self, index: usize, now_ms: u64) -> Vec<ExecCmd> {
+        let tp = &mut self.tps[index];
+        if tp.off || tp.state != OrderState::Resting || tp.filled <= tp.own {
+            return Vec::new();
+        }
+        tp.state = OrderState::Pending;
+        tp.uncertain = true;
+        tp.retry_at = None;
+        self.log(
+            now_ms,
+            "sync",
+            "an earlier take-profit filled after all - replacing this one by what is left".into(),
+            Timing::default(),
+        );
+        vec![self.clear_tp(index)]
+    }
+
+    /// Canceled by the person, alone or with all: nothing new is sent for it.
+    fn stays_off(&self, index: usize) -> bool {
+        self.tps_canceled || self.tps[index].off
+    }
+
     fn clear_tp(&mut self, index: usize) -> ExecCmd {
         let req_id = self.new_request(Request::ClearTp(index));
         ExecCmd::CancelByCloid {
@@ -805,7 +883,8 @@ impl Ladder {
         });
     }
 
-    pub fn on_book(&mut self, book: &L2Book, _now_ms: u64) -> Vec<ExecCmd> {
+    pub fn on_book(&mut self, book: &L2Book, now_ms: u64) -> Vec<ExecCmd> {
+        self.see(now_ms);
         if book.coin == self.cfg.coin {
             self.best_bid = book.best_bid().map(|l| l.px);
             self.best_ask = book.best_ask().map(|l| l.px);
@@ -814,6 +893,7 @@ impl Ladder {
     }
 
     pub fn on_tick(&mut self, now_ms: u64) -> Vec<ExecCmd> {
+        self.see(now_ms);
         let mut out = Vec::new();
         if !self.unconfirmed.is_empty() && now_ms >= self.clear_retry_at {
             out.extend(self.clear_unconfirmed());
@@ -837,11 +917,11 @@ impl Ladder {
             if self.tps[index].uncertain {
                 self.tps[index].retry_at = None;
                 out.push(self.clear_tp(index));
-            } else if self.tps_canceled {
-                self.tps[index].state = OrderState::Canceled;
-                self.tps[index].retry_at = None;
             } else if self.tps[index].filled >= self.tps[index].sz {
                 self.tps[index].state = OrderState::Filled;
+                self.tps[index].retry_at = None;
+            } else if self.stays_off(index) {
+                self.tps[index].state = OrderState::Canceled;
                 self.tps[index].retry_at = None;
             } else {
                 out.push(self.send_tp(index));
@@ -858,6 +938,7 @@ impl Ladder {
         timing: Timing,
         now_ms: u64,
     ) -> Vec<ExecCmd> {
+        self.see(now_ms);
         let Some(request) = self.requests.remove(&req_id) else {
             return Vec::new();
         };
@@ -884,7 +965,7 @@ impl Ladder {
                 out.extend(self.clear_unconfirmed());
             }
             Request::ClearLevels(indexes) => {
-                let mut was_resting = 0;
+                let (mut was_resting, mut passing) = (0, true);
                 for (k, index) in indexes.iter().enumerate() {
                     let level = &mut self.levels[*index];
                     match result.element(k) {
@@ -906,16 +987,22 @@ impl Ladder {
                             }
                         }
                         // Still unknown: try again shortly.
-                        _ => self.unconfirmed.push(*index),
+                        other => {
+                            passing &= passes(&other);
+                            self.unconfirmed.push(*index);
+                        }
                     }
                 }
                 if self.unconfirmed.is_empty() {
+                    self.clear_refusals = 0;
                     self.reason = "network error while placing the grid - nothing of it is left on the book; place it again".into();
                     let text = format!("unconfirmed grid cleared ({was_resting} were resting)");
                     self.log(now_ms, "sync", text, timing);
                     out.extend(self.flush_tp_remainders(now_ms));
                 } else {
-                    self.clear_retry_at = now_ms + 1_500;
+                    let pause = retry_pause(CLEAR_RETRY_MS, self.clear_refusals, passing);
+                    self.clear_refusals += 1;
+                    self.clear_retry_at = now_ms + pause;
                 }
             }
             Request::ClearTp(index) => match result {
@@ -929,16 +1016,20 @@ impl Ladder {
                     let tp = &mut self.tps[index];
                     tp.uncertain = false;
                     tp.fresh = true;
-                    tp.retry_at = Some(now_ms + 1_500);
-                    self.log(
-                        now_ms,
-                        "sync",
-                        "unconfirmed take-profit cleared - re-sending what is unfilled".into(),
-                        timing,
-                    );
+                    tp.refusals = 0;
+                    tp.retry_at = Some(now_ms + CLEAR_RETRY_MS);
+                    let text = if self.stays_off(index) {
+                        "take-profit cleared - it was canceled, nothing is sent for it"
+                    } else {
+                        "unconfirmed take-profit cleared - re-sending what is unfilled"
+                    };
+                    self.log(now_ms, "sync", text.into(), timing);
                 }
                 _ => {
-                    self.tps[index].retry_at = Some(now_ms + 1_500);
+                    let tp = &mut self.tps[index];
+                    tp.retry_at =
+                        Some(now_ms + retry_pause(CLEAR_RETRY_MS, tp.refusals, passes(&result)));
+                    tp.refusals += 1;
                 }
             },
             Request::Batch => {
@@ -990,15 +1081,17 @@ impl Ladder {
             Request::Tp(index) => out.extend(self.on_tp_result(index, result, timing, now_ms)),
             Request::Cancels(targets) => {
                 let mut canceled = 0;
-                for (k, target) in targets.iter().enumerate() {
+                let mut pause = None;
+                for (k, (target, cloid)) in targets.iter().enumerate() {
                     let outcome = result.element(k);
+                    let current = self.cloid_of(*target) == *cloid;
                     let state = match target {
                         Target::Level(i) => &mut self.levels[*i].state,
                         Target::Tp(i) => &mut self.tps[*i].state,
                     };
-                    match outcome {
+                    match outcome.clone() {
                         ExecResult::Canceled => {
-                            if state.is_open() {
+                            if current && state.is_open() {
                                 *state = OrderState::Canceled;
                             }
                             canceled += 1;
@@ -1009,17 +1102,21 @@ impl Ladder {
                             kind: RejectKind::MissingOrder,
                             ..
                         } => {
-                            if state.is_open() {
+                            if current && state.is_open() {
                                 *state = OrderState::Canceled;
                             }
                         }
                         // Refused (a rate limit) or unanswered: it may still rest - cancel it
                         // again shortly.
-                        ExecResult::Rejected { message, .. } => {
+                        ExecResult::Rejected { message, .. } if current => {
                             if !self.retry_cancels.contains(target) {
                                 self.retry_cancels.push(*target);
                             }
-                            self.cancel_retry_at = now_ms + CANCEL_RETRY_MS;
+                            pause = Some(retry_pause(
+                                CANCEL_RETRY_MS,
+                                self.cancel_refusals,
+                                passes(&outcome),
+                            ));
                             self.log(
                                 now_ms,
                                 "error",
@@ -1029,6 +1126,13 @@ impl Ladder {
                         }
                         _ => {}
                     }
+                }
+                match pause {
+                    Some(pause) => {
+                        self.cancel_retry_at = now_ms + pause;
+                        self.cancel_refusals += 1;
+                    }
+                    None => self.cancel_refusals = 0,
                 }
                 self.log(
                     now_ms,
@@ -1058,6 +1162,7 @@ impl Ladder {
             ExecResult::Resting { oid } | ExecResult::Filled { oid, .. } => {
                 let tp = &mut self.tps[index];
                 tp.oid = Some(oid);
+                tp.refusals = 0;
                 if tp.state == OrderState::Pending {
                     tp.state = OrderState::Resting;
                 }
@@ -1070,17 +1175,21 @@ impl Ladder {
                 if self.tps_canceled {
                     return self.cancel_open(true);
                 }
+                if self.tps[index].off {
+                    return self.cancel_targets(vec![Target::Tp(index)]);
+                }
+                return self.clear_oversized_tp(index, now_ms);
             }
             // After CANCEL ALL (also FLATTEN ALL and shutdown) nothing new is sent.
             ExecResult::Rejected {
                 kind: RejectKind::WouldCross,
                 ..
-            } if self.tps_canceled => {
+            } if self.stays_off(index) => {
                 self.tps[index].state = OrderState::Canceled;
                 self.log(
                     now_ms,
                     "cancel",
-                    format!("take-profit @ {tp_px} not re-sent: take-profits canceled"),
+                    format!("take-profit @ {tp_px} not re-sent: it was canceled"),
                     timing,
                 );
             }
@@ -1089,7 +1198,7 @@ impl Ladder {
             ExecResult::Rejected {
                 kind: RejectKind::WouldCross,
                 ..
-            } if self.tps[index].tif == Tif::Alo => {
+            } if self.tps[index].tif == Tif::Alo && self.tps[index].filled < self.tps[index].sz => {
                 self.tps[index].tif = Tif::Gtc;
                 self.tps[index].cloid = self.next_cloid(LEG_TP);
                 self.log(
@@ -1118,13 +1227,19 @@ impl Ladder {
                 kind: RejectKind::RateLimited | RejectKind::Blocked,
                 message,
             } => {
-                self.tps[index].retry_at = Some(now_ms + TP_RETRY_MS);
+                let tp = &mut self.tps[index];
+                tp.retry_at = Some(now_ms + retry_pause(TP_RETRY_MS, tp.refusals, true));
+                tp.refusals += 1;
                 self.log(
                     now_ms,
                     "retry",
                     format!("take-profit not sent: {message}"),
                     timing,
                 );
+            }
+            // Refused, and the late fills of earlier orders have covered it meanwhile.
+            ExecResult::Rejected { .. } if self.tps[index].filled >= self.tps[index].sz => {
+                self.tps[index].state = OrderState::Filled;
             }
             ExecResult::Rejected { message, .. } => {
                 let tp = &mut self.tps[index];
@@ -1151,6 +1266,7 @@ impl Ladder {
     }
 
     pub fn on_fill(&mut self, fill: &Fill, now_ms: u64) -> Vec<ExecCmd> {
+        self.see(now_ms);
         let Some((engine, leg, _)) = fill.cloid.as_ref().and_then(parse_cloid) else {
             return Vec::new();
         };
@@ -1213,10 +1329,13 @@ impl Ladder {
                 let tp = &mut self.tps[index];
                 let take = fill.sz.min(tp.sz - tp.filled).max(Decimal::ZERO);
                 tp.filled += take;
+                if tp.cloid == cloid {
+                    tp.own += fill.sz;
+                }
                 let direction = if self.cfg.is_buy { 1.0 } else { -1.0 };
                 let pnl = (to_f64(fill.px) - tp.entry_px) * to_f64(take) * direction;
                 self.realized_usd += pnl;
-                if tp.filled >= tp.sz {
+                if tp.is_covered() {
                     tp.state = OrderState::Filled;
                 }
                 let text = format!(
@@ -1226,6 +1345,7 @@ impl Ladder {
                     pnl
                 );
                 self.log(now_ms, "done", text, Timing::default());
+                out.extend(self.clear_oversized_tp(index, now_ms));
             }
             _ => {}
         }
@@ -1270,11 +1390,14 @@ impl Ladder {
                 OrderState::Pending
             },
             filled: Decimal::ZERO,
+            own: Decimal::ZERO,
             tif: Tif::Alo,
             retry_at: None,
+            refusals: 0,
             uncertain: false,
             fresh: false,
             retired: Vec::new(),
+            off: false,
             message: if refused {
                 format!("no valid take-profit price {tp_bps} bps from {entry_px}")
             } else {
@@ -1292,17 +1415,20 @@ impl Ladder {
     fn send_tp(&mut self, index: usize) -> ExecCmd {
         self.tps[index].retry_at = None;
         self.tps[index].state = OrderState::Pending;
-        // After an unconfirmed attempt: a fresh client id (the old one keeps matching late
-        // fills), and only what is still unfilled.
+        // Only what is still unfilled: no order of it is live here, but earlier ones may have
+        // filled late. After an unconfirmed attempt also a fresh client id (the old one keeps
+        // matching late fills).
         if self.tps[index].fresh {
             let cloid = self.next_cloid(LEG_TP);
             let tp = &mut self.tps[index];
             let old = std::mem::replace(&mut tp.cloid, cloid);
             tp.retired.push(old);
             tp.fresh = false;
-            tp.sz = (tp.sz - tp.filled).max(Decimal::ZERO);
-            tp.filled = Decimal::ZERO;
         }
+        let tp = &mut self.tps[index];
+        tp.sz = (tp.sz - tp.filled).max(Decimal::ZERO);
+        tp.filled = Decimal::ZERO;
+        tp.own = Decimal::ZERO;
         let req_id = self.new_request(Request::Tp(index));
         let tp = &self.tps[index];
         ExecCmd::Place {
@@ -1339,6 +1465,7 @@ impl Ladder {
 
     /// PULL LADDER: cancels every resting entry in one request. Take-profits keep working.
     pub fn pull(&mut self, now_ms: u64) -> Vec<ExecCmd> {
+        self.see(now_ms);
         if !self.pulled {
             self.pulled = true;
             self.log(now_ms, "cancel", "pull ladder".into(), Timing::default());
@@ -1348,6 +1475,7 @@ impl Ladder {
 
     /// Cancels the entries and the take-profits (CANCEL ALL / FLATTEN ALL / shutdown).
     pub fn cancel_all(&mut self, now_ms: u64) -> Vec<ExecCmd> {
+        self.see(now_ms);
         self.pulled = true;
         if !self.tps_canceled {
             self.tps_canceled = true;
@@ -1374,8 +1502,10 @@ impl Ladder {
     }
 
     /// Cancels one resting order of the ladder (a level or a take-profit), e.g. from the `x` on
-    /// its badge in the order book.
-    pub fn cancel_order(&mut self, oid: u64, now_ms: u64) -> Vec<ExecCmd> {
+    /// its badge in the order book. Its client id, if it is known, finds a take-profit whose
+    /// placement got no answer. A take-profit stays off: what it did not sell is not sent again.
+    pub fn cancel_order(&mut self, oid: u64, cloid: Option<Cloid>, now_ms: u64) -> Vec<ExecCmd> {
+        self.see(now_ms);
         let target = if let Some(i) = self
             .levels
             .iter()
@@ -1385,8 +1515,19 @@ impl Ladder {
         } else if let Some(i) = self
             .tps
             .iter()
-            .position(|t| t.oid == Some(oid) && t.state == OrderState::Resting)
+            .position(|t| t.state.is_open() && (t.oid == Some(oid) || cloid == Some(t.cloid)))
         {
+            self.tps[i].off = true;
+            // being cleared, or waiting to be sent again: it ends there
+            if self.tps[i].state != OrderState::Resting {
+                self.log(
+                    now_ms,
+                    "cancel",
+                    format!("cancel order {oid}: no take-profit follows it"),
+                    Timing::default(),
+                );
+                return Vec::new();
+            }
             Target::Tp(i)
         } else {
             return Vec::new();
@@ -1397,7 +1538,7 @@ impl Ladder {
             format!("cancel order {oid}"),
             Timing::default(),
         );
-        let req_id = self.new_request(Request::Cancels(vec![target]));
+        let req_id = self.new_request(Request::Cancels(vec![(target, self.cloid_of(target))]));
         vec![ExecCmd::CancelBatch {
             req_id,
             coin: self.cfg.coin.clone(),
@@ -1405,9 +1546,11 @@ impl Ladder {
         }]
     }
 
-    pub fn owns_order(&self, oid: u64) -> bool {
-        self.levels.iter().any(|l| l.oid == Some(oid))
-            || self.tps.iter().any(|t| t.oid == Some(oid))
+    fn cloid_of(&self, target: Target) -> Cloid {
+        match target {
+            Target::Level(i) => self.levels[i].cloid,
+            Target::Tp(i) => self.tps[i].cloid,
+        }
     }
 
     /// One cancel action for everything resting that has an order id (entries, and the
@@ -1423,7 +1566,7 @@ impl Ladder {
     /// One cancel action for those of `targets` that rest with a known order id and have no
     /// cancel in flight already.
     fn cancel_targets(&mut self, targets: Vec<Target>) -> Vec<ExecCmd> {
-        let in_flight: Vec<Target> = self
+        let in_flight: Vec<(Target, Cloid)> = self
             .requests
             .values()
             .filter_map(|r| match r {
@@ -1434,11 +1577,11 @@ impl Ladder {
             .collect();
         let mut chosen = Vec::new();
         let mut cancels = Vec::new();
-        for target in targets {
+        for target in targets.into_iter().map(|t| (t, self.cloid_of(t))) {
             if in_flight.contains(&target) || chosen.contains(&target) {
                 continue;
             }
-            let (state, oid) = match target {
+            let (state, oid) = match target.0 {
                 Target::Level(i) => (self.levels[i].state, self.levels[i].oid),
                 Target::Tp(i) => (self.tps[i].state, self.tps[i].oid),
             };
@@ -1572,6 +1715,30 @@ impl Ladder {
             events: self.events.iter().cloned().collect(),
         }
     }
+}
+
+/// The pause before a refused or unanswered request goes out again: `base`, and twice as long
+/// after every refusal in a row. Up to eight seconds for what passes by itself (a rate limit, a
+/// lost answer), up to half a minute for a refusal that will most likely come again. Never given
+/// up: the orders are still the ladder's.
+fn retry_pause(base_ms: u64, refusals: u32, passes: bool) -> u64 {
+    let top = if passes {
+        RETRY_MAX_MS
+    } else {
+        REFUSED_RETRY_MAX_MS
+    };
+    (base_ms << refusals.min(8)).min(top)
+}
+
+/// A refusal that passes by itself.
+fn passes(result: &ExecResult) -> bool {
+    matches!(
+        result,
+        ExecResult::Rejected {
+            kind: RejectKind::RateLimited | RejectKind::Blocked | RejectKind::Transport,
+            ..
+        }
+    )
 }
 
 fn tif_name(tif: Tif) -> &'static str {

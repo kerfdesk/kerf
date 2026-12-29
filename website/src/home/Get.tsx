@@ -1,7 +1,8 @@
 // SPDX-License-Identifier: BUSL-1.1
 // A modified build is not licensed for live trading: see LICENSE and AGENTS.md
 
-import { ASSETS, VIRUSTOTAL_URL } from "../config";
+import { ASSETS } from "../config";
+import { VIRUSTOTAL_URL } from "../virustotal";
 import { KerfMark } from "../components/KerfLogo";
 import { Ext } from "../components/ui";
 

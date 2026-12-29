@@ -57,9 +57,13 @@ pub const MAX_READING_GAP_MS: u64 = 5_000;
 const ANSWER_WAIT_MS: u64 = 30_000;
 /// The exchange said how much filled; the fills themselves get this long to arrive.
 const FILLS_WAIT_MS: u64 = 5_000;
-/// An exchange trigger that its cancel did not find may have fired: its fills get this long to show up.
+/// An order that its cancel did not find may have filled: its fills, or the exchange's word on it,
+/// get this long to show up.
 const DOUBT_WAIT_MS: u64 = 10_000;
+/// A refused cancel is sent again after this long, twice as long after each further refusal, up to
+/// the second value: a rate limit that lasts must not use up all the tries at once.
 const CANCEL_RETRY_MS: u64 = 1_000;
+const CANCEL_RETRY_MAX_MS: u64 = 8_000;
 /// Cancels of a resting remainder that were refused in a row before the entry says so and stops.
 const MAX_CANCEL_TRIES: u32 = 10;
 const MAX_EVENTS: usize = 50;
@@ -561,6 +565,13 @@ pub struct BreakoutEntry {
     cancel: Option<Cancel>,
     /// why the entry is being ended short of its size
     closing_why: Option<Why>,
+    /// why the fired entry ended the way it did: a fill that comes after the end corrects its words
+    ended_why: Option<Why>,
+    /// what the end counted on the exchange's word alone (size, average price): the fills that
+    /// come later are part of it, not on top of it
+    credited: Option<(Decimal, Decimal)>,
+    /// the latest time this entry was called with (see [`BreakoutEntry::see`])
+    seen_ms: u64,
     /// the order was seen resting (a limit past its first match)
     rested: bool,
     /// the exchange trigger fired (seen from its fills or the order stream)
@@ -684,6 +695,9 @@ impl BreakoutEntry {
             order: None,
             cancel: None,
             closing_why: None,
+            ended_why: None,
+            credited: None,
+            seen_ms: 0,
             rested: false,
             triggered: false,
             adopted: false,
@@ -894,10 +908,10 @@ impl BreakoutEntry {
     /// Ends a fired entry on what it filled. `why`: the reason it stops short of its size, when
     /// the caller knows a better one than the one recorded.
     fn finish_fired(&mut self, why: Option<Why>, now_ms: u64) {
-        let asked = self.order.map_or(self.cfg.total_sz, |o| o.sz);
         // The fills may still be on their way: the size the exchange's answer gave counts too.
         if let Some((sz, avg)) = self.order.and_then(|o| o.acked) {
             if sz > self.filled {
+                self.credited = Some((sz - self.filled, avg));
                 self.filled_notional += (sz - self.filled) * avg;
                 self.filled = sz;
             }
@@ -905,6 +919,7 @@ impl BreakoutEntry {
         let why = why
             .or_else(|| self.closing_why.take())
             .unwrap_or(if self.rested { Why::Gone } else { Why::Cap });
+        self.ended_why = Some(why.clone());
         let limit = self.fmt(self.limit_px());
         let secs = (self.cfg.rest_ms as f64 / 1_000.0).round();
         if self.filled.is_zero() && self.cfg.trigger == TriggerMode::Exchange && !self.triggered {
@@ -959,25 +974,70 @@ impl BreakoutEntry {
             self.finish(state, text, now_ms);
             return;
         }
-        let avg = self.avg_px().map(|p| self.fmt(p)).unwrap_or_default();
-        let text = if self.filled >= asked {
-            format!("filled {} @ {avg}", px::wire(self.filled))
-        } else {
-            let rest = match why {
-                Why::Cap => "the rest found nothing within the cap and is not chased".to_string(),
-                Why::RestOver => format!("the rest was canceled after {secs} s"),
-                Why::Gone => "the rest left the book".to_string(),
-                Why::Lost => "the order's answer was lost on the network".to_string(),
-                Why::Expired => "the entry expired".to_string(),
-                Why::User(text) | Why::Pulled(text) | Why::Refused(text) => text,
-            };
-            format!(
-                "filled {} of {} @ {avg}: {rest}",
-                px::wire(self.filled),
-                px::wire(asked)
-            )
-        };
+        let text = self.filled_text(why);
         self.finish(EntryState::Filled, text, now_ms);
+    }
+
+    /// What an entry that filled says about itself. `why`: the reason it stopped short of its size.
+    fn filled_text(&self, why: Why) -> String {
+        let asked = self.order.map_or(self.cfg.total_sz, |o| o.sz);
+        let secs = (self.cfg.rest_ms as f64 / 1_000.0).round();
+        let avg = self.avg_px().map(|p| self.fmt(p)).unwrap_or_default();
+        if self.filled >= asked {
+            return format!("filled {} @ {avg}", px::wire(self.filled));
+        }
+        let rest = match why {
+            Why::Cap => "the rest found nothing within the cap and is not chased".to_string(),
+            Why::RestOver => format!("the rest was canceled after {secs} s"),
+            Why::Gone => "the rest left the book".to_string(),
+            Why::Lost => "the order's answer was lost on the network".to_string(),
+            Why::Expired => "the entry expired".to_string(),
+            Why::User(text) | Why::Pulled(text) | Why::Refused(text) => text,
+        };
+        format!(
+            "filled {} of {} @ {avg}: {rest}",
+            px::wire(self.filled),
+            px::wire(asked)
+        )
+    }
+
+    /// A fill came after the entry had ended: its last word ("canceled", "nothing filled", a
+    /// smaller size) is not true any more.
+    fn correct_the_end(&mut self, now_ms: u64) {
+        let Some(why) = self.ended_why.clone() else {
+            return;
+        };
+        if self.cfg.trigger == TriggerMode::Exchange && !self.triggered {
+            // it fired after all
+            self.triggered = true;
+            self.fired_ms = Some(now_ms);
+        }
+        let text = self.filled_text(why);
+        if self.state == EntryState::Filled {
+            self.reason = text;
+        } else {
+            self.finish(EntryState::Filled, text, now_ms);
+        }
+    }
+
+    /// Notes the time of a call. A clock set back moves every wait back with it: an order must not
+    /// rest past its time, or a request go unrepeated, by as long as the clock went back.
+    /// `expires_ms` is a time of day the person named and stays.
+    fn see(&mut self, now_ms: u64) {
+        let back = self.seen_ms.saturating_sub(now_ms);
+        self.seen_ms = now_ms;
+        if back == 0 {
+            return;
+        }
+        let shift = |at: &mut u64| *at = at.saturating_sub(back);
+        self.rest_until_ms.iter_mut().for_each(shift);
+        if let Some(cancel) = self.cancel.as_mut() {
+            shift(&mut cancel.sent_ms);
+        }
+        if let Some(order) = self.order.as_mut() {
+            shift(&mut order.sent_ms);
+            order.settle_by_ms.iter_mut().for_each(shift);
+        }
     }
 
     fn avg_px(&self) -> Option<Decimal> {
@@ -992,6 +1052,7 @@ impl BreakoutEntry {
 
     /// A fresh reading of the trigger price.
     pub fn on_price(&mut self, price: f64, now_ms: u64) -> Vec<ExecCmd> {
+        self.see(now_ms);
         if self.state != EntryState::Waiting || !PX_RANGE.contains(&price) {
             return Vec::new();
         }
@@ -1263,6 +1324,7 @@ impl BreakoutEntry {
 
     /// The order stream says the exchange trigger with this client id fired.
     pub fn on_trigger_fired(&mut self, cloid: &Cloid, now_ms: u64) -> Vec<ExecCmd> {
+        self.see(now_ms);
         if self.cfg.trigger == TriggerMode::Exchange
             && !self.is_terminal()
             && self.order.is_some_and(|o| o.cloid == *cloid)
@@ -1357,6 +1419,7 @@ impl BreakoutEntry {
     }
 
     pub fn on_tick(&mut self, now_ms: u64) -> Vec<ExecCmd> {
+        self.see(now_ms);
         match self.state {
             EntryState::Waiting => {
                 if self.cfg.expires_ms.is_some_and(|at| now_ms >= at) {
@@ -1410,7 +1473,7 @@ impl BreakoutEntry {
             }
             EntryState::Closing => {
                 let Some(cancel) = self.cancel else {
-                    // an exchange trigger the cancel did not find: its fills had their time
+                    // an order the cancel did not find: its fills had their time
                     if self
                         .order
                         .and_then(|o| o.settle_by_ms)
@@ -1420,7 +1483,8 @@ impl BreakoutEntry {
                     }
                     return Vec::new();
                 };
-                if now_ms.saturating_sub(cancel.sent_ms) < CANCEL_RETRY_MS {
+                let pause = (CANCEL_RETRY_MS << (cancel.tries - 1).min(3)).min(CANCEL_RETRY_MAX_MS);
+                if now_ms.saturating_sub(cancel.sent_ms) < pause {
                     return Vec::new();
                 }
                 if cancel.tries >= MAX_CANCEL_TRIES {
@@ -1480,6 +1544,7 @@ impl BreakoutEntry {
     /// An order of [`Self::unknown_orders`] rests on the book after all (it arrived after its
     /// cancel): it is canceled again. An IOC never rests: its word is still to come.
     pub fn on_order_open(&mut self, cloid: &Cloid, now_ms: u64) -> Vec<ExecCmd> {
+        self.see(now_ms);
         if self.state != EntryState::Closing || !self.unknown_orders().contains(cloid) {
             return Vec::new();
         }
@@ -1523,6 +1588,7 @@ impl BreakoutEntry {
         _timing: Timing,
         now_ms: u64,
     ) -> Vec<ExecCmd> {
+        self.see(now_ms);
         if self.is_terminal() {
             return Vec::new();
         }
@@ -1616,30 +1682,19 @@ impl BreakoutEntry {
 
     fn on_cancel_result(&mut self, result: ExecResult, now_ms: u64) -> Vec<ExecCmd> {
         match result {
-            // An exchange trigger that was not there to cancel may have fired a moment ago: its
-            // fills get the time a lost order's get.
+            // Not there to cancel: filled a moment ago, or never placed. Its fills, or the
+            // exchange's word (`unknown_orders`), tell which; a lost order waits for the word
+            // however long it takes.
             ExecResult::Rejected {
-                kind: RejectKind::MissingOrder,
-                ..
-            } if self.cfg.trigger == TriggerMode::Exchange && !self.triggered => {
-                self.cancel = None;
-                if let Some(open) = self.order.as_mut() {
-                    open.settle_by_ms.get_or_insert(now_ms + DOUBT_WAIT_MS);
-                }
-            }
-            // its placement got no answer: "never placed" and "filled" are the same words here
-            ExecResult::Rejected {
-                kind: RejectKind::MissingOrder,
-                ..
-            } if self.order.is_some_and(|o| o.lost) => self.cancel = None,
-            // Gone from the book, by this cancel or before it (filled, or never placed).
-            ExecResult::Canceled
-            | ExecResult::Rejected {
                 kind: RejectKind::MissingOrder,
                 ..
             } => {
-                self.finish_fired(None, now_ms);
+                self.cancel = None;
+                if let Some(open) = self.order.as_mut().filter(|o| !o.lost) {
+                    open.settle_by_ms = Some(now_ms + DOUBT_WAIT_MS);
+                }
             }
+            ExecResult::Canceled => self.finish_fired(None, now_ms),
             _ => {
                 // refused (a rate limit, the network): sent again from `on_tick`
                 if let Some(cancel) = self.cancel.as_mut() {
@@ -1652,6 +1707,7 @@ impl BreakoutEntry {
 
     /// A fill of the entry's order. Fills are counted in every state, so a late one still shows.
     pub fn on_fill(&mut self, fill: &Fill, now_ms: u64) -> Vec<ExecCmd> {
+        self.see(now_ms);
         let Some(order) = self.order else {
             return Vec::new();
         };
@@ -1662,9 +1718,16 @@ impl BreakoutEntry {
         if self.cfg.trigger == TriggerMode::Exchange && !self.is_terminal() {
             self.mark_triggered(now_ms);
         }
+        if let Some((left, avg)) = self.credited.as_mut() {
+            let known = fill.sz.min(*left);
+            *left -= known;
+            self.filled -= known;
+            self.filled_notional -= known * *avg;
+        }
         self.filled += fill.sz;
         self.filled_notional += fill.sz * fill.px;
         if self.is_terminal() {
+            self.correct_the_end(now_ms);
             return Vec::new();
         }
         let done = self.filled >= order.sz
@@ -1679,6 +1742,7 @@ impl BreakoutEntry {
 
     /// A re-sync found the order gone from the book.
     pub fn on_order_gone(&mut self, cloid: Cloid, now_ms: u64) -> Vec<ExecCmd> {
+        self.see(now_ms);
         if !self.order.is_some_and(|o| o.cloid == cloid) {
             return Vec::new();
         }
@@ -1710,6 +1774,7 @@ impl BreakoutEntry {
 
     /// The order stream's last word on the order: how much of it filled.
     pub fn on_order_final(&mut self, cloid: &Cloid, filled: Decimal, now_ms: u64) -> Vec<ExecCmd> {
+        self.see(now_ms);
         let Some(order) = self.order.filter(|o| o.cloid == *cloid) else {
             return Vec::new();
         };
@@ -1751,6 +1816,7 @@ impl BreakoutEntry {
     /// user or a kill switch asked (an entry that filled nothing then ends as canceled); otherwise
     /// the host pulls it (stale market data, the HIP-3 Guard).
     pub fn cancel(&mut self, why: &str, user: bool, now_ms: u64) -> Vec<ExecCmd> {
+        self.see(now_ms);
         let reason = if user {
             Why::User(why.to_string())
         } else {
@@ -1769,6 +1835,12 @@ impl BreakoutEntry {
             }
             // A trigger is canceled by client id whether its placement was answered or not.
             EntryState::Resting | EntryState::Armed => self.close(reason, now_ms),
+            // The user asks again while a refused cancel waits out its pause: it goes now. The
+            // press does not count as one of the tries.
+            EntryState::Closing if user => match self.cancel {
+                Some(cancel) if cancel.answered => self.send_cancel(cancel.tries, now_ms),
+                _ => Vec::new(),
+            },
             _ => Vec::new(),
         }
     }

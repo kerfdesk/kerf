@@ -10,7 +10,7 @@
 use super::*;
 
 /// Orders kept after they ended.
-const KEEP: usize = 20_000;
+pub(super) const KEEP: usize = 20_000;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub(super) enum Way {
@@ -280,16 +280,21 @@ impl Costs {
         o.fills += 1;
     }
 
-    pub(super) fn ended(&mut self, cloid: &Cloid, alo_refused: bool, mid: Option<f64>) {
-        let Some(mut o) = self.open.remove(cloid) else {
-            return;
-        };
+    /// Returns the order that is no longer kept for it.
+    pub(super) fn ended(
+        &mut self,
+        cloid: &Cloid,
+        alo_refused: bool,
+        mid: Option<f64>,
+    ) -> Option<Cloid> {
+        let mut o = self.open.remove(cloid)?;
         o.alo_refused = alo_refused;
         o.m_end = mid.or(o.m0);
         self.done.push_back(o);
-        while self.done.len() > KEEP {
-            self.done.pop_front();
+        if self.done.len() <= KEEP {
+            return None;
         }
+        self.done.pop_front().map(|o| o.cloid)
     }
 
     /// How a way's estimates came out against this bot's orders: how many, and the mean of what

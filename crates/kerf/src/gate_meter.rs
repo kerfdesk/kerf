@@ -325,8 +325,8 @@ mod tests {
         let bot = 9_001;
         let answer = measured(Some(bot), Some("CCXT 4.5.98".into()), 1, 2, async {
             action();
-            upstream(Duration::from_millis(30));
-            waited(Duration::from_millis(5));
+            upstream(Duration::from_millis(7_919));
+            waited(Duration::from_millis(7_907));
             7
         })
         .await;
@@ -336,9 +336,14 @@ mod tests {
         assert_eq!(v["orders_min"], 2);
         assert_eq!(v["weight_min"], 1);
         assert!(v["last_ms"].is_u64());
-        let g = gate_view();
-        assert!(g["upstream_p95_ms"].as_u64().unwrap() >= 30);
-        assert!(g["waits_p95_ms"].as_u64().unwrap() >= 5);
+        {
+            // (the lists are the whole process's: other tests' requests are in them too)
+            let m = meters().lock().unwrap();
+            assert!(m.upstream_ms.contains(&7_919));
+            assert!(m.waits_ms.contains(&7_907));
+        }
+        let waits: VecDeque<u32> = (1..=100).collect();
+        assert_eq!(pct(&waits, 0.95), Some(95));
         forget(bot);
         assert_eq!(bot_view(bot, hl_core::now_ms())["orders_min"], 0);
     }

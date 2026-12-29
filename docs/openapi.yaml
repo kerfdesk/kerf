@@ -1,7 +1,7 @@
 openapi: 3.1.0
 info:
   title: KERF Local Extensions & Automation API
-  version: 1.3.0
+  version: 1.3.1
   summary: Local REST and WebSocket API for programs on the same computer as KERF (schema kerf.ext.v1).
   description: |
     Lets a program on this computer (a signal bot, a TradingView bridge, a screener, a
@@ -116,7 +116,7 @@ paths:
                 ok: true
                 data:
                   schema: kerf.ext.v1
-                  version: 1.3.0
+                  version: 1.3.1
                   network: testnet
                   exec_mode: paper
                   scope: read
@@ -709,7 +709,7 @@ paths:
         Turns a signal into one of KERF's tasks, exactly once.
 
         Idempotency: KERF remembers every accepted `signal_id` for 10 minutes (at most
-        4,096 ids, the oldest forgotten first). The same signal again starts nothing and
+        8,192 ids, the oldest forgotten first). The same signal again starts nothing and
         returns the first answer with `deduplicated: true` and `first_seen_ms`, so a retried
         webhook never trades twice. The same `signal_id` with a different body answers
         `409 signal_id_conflict`; a repeat while the first request is still running answers
@@ -1293,6 +1293,8 @@ paths:
         works, always), is the task it started: `200` with `deduplicated: true` and the first
         answer, never a second order. The same `client_id` with another body is
         `409 client_id_conflict`. An intent the desk refused is forgotten: send it again.
+        A switch of the desk does not free the id: the repeat gets the answer the task ended
+        with, or `409 desk_changed` when KERF did not see it end.
 
         While PAUSE BOTS holds the API every intent answers `409 bots_paused`, a chase exit
         included (use `POST /emergency/flatten-all` to get out); the `message` ends with why
@@ -1422,7 +1424,8 @@ paths:
           description: |
             `409 refused` (the desk refused it as it would refuse the click: stale data, the
             HIP-3 Guard, Tilt Guard, no position, the $10 minimum), `409 client_id_conflict`
-            (the id was used for another body), or `409 bots_paused` (PAUSE BOTS holds the API).
+            (the id was used for another body), `409 desk_changed` (the desk was switched while
+            the intent was on its way), or `409 bots_paused` (PAUSE BOTS holds the API).
           content:
             application/json:
               schema:
@@ -1457,6 +1460,12 @@ paths:
           $ref: '#/components/responses/Unauthorized'
         '404':
           $ref: '#/components/responses/Disabled'
+        '409':
+          description: '`409 desk_changed`: the desk was switched while the request was on its way. The intents of the desk before were not read.'
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorResponse'
         '429':
           $ref: '#/components/responses/RateLimited'
   /intents/{id}:
@@ -1500,6 +1509,12 @@ paths:
                   code: intent_not_found
                   message: no intent with that id or client_id (finished ones are kept for ten minutes)
                   hint: GET /api/ext/v1/intents lists the intents of this session
+        '409':
+          description: '`409 desk_changed`: the desk was switched while the request was on its way. The intents of the desk before were not read.'
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorResponse'
         '429':
           $ref: '#/components/responses/RateLimited'
     delete:
@@ -1529,6 +1544,12 @@ paths:
           $ref: '#/components/responses/ForbiddenCommand'
         '404':
           description: '`404 intent_not_found`, or `404 disabled`.'
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorResponse'
+        '409':
+          description: '`409 desk_changed`: the desk was switched while the request was on its way. Nothing was cancelled.'
           content:
             application/json:
               schema:
@@ -2285,7 +2306,7 @@ components:
       enum: [info, warn]
     ErrorCode:
       type: string
-      enum: [bad_request, unknown_intent, unsupported_parameter, unauthorized, browser_refused, insufficient_scope, extension_cap, coin_not_allowed, disabled, not_found, intent_not_found, method_not_allowed, payload_too_large, unknown_market, refused, signal_id_conflict, signal_in_progress, client_id_conflict, bots_paused, starting_up, account_unread, rate_limited, too_many_streams, internal]
+      enum: [bad_request, unknown_intent, unsupported_parameter, unauthorized, browser_refused, insufficient_scope, extension_cap, coin_not_allowed, disabled, not_found, intent_not_found, method_not_allowed, payload_too_large, unknown_market, refused, signal_id_conflict, signal_in_progress, client_id_conflict, desk_changed, bots_paused, starting_up, account_unread, rate_limited, too_many_streams, internal]
       description: |
         | Status | Code | When |
         | --- | --- | --- |
@@ -2307,6 +2328,7 @@ components:
         | 409 | `signal_id_conflict` | a `signal_id` reused within 10 minutes for a different body |
         | 409 | `signal_in_progress` | the first request with this `signal_id` is still running |
         | 409 | `client_id_conflict` | a `client_id` reused for a different intent |
+        | 409 | `desk_changed` | the desk was switched (Paper or Live, the network, the account) while the request was on its way: nothing was sent |
         | 409 | `bots_paused` | PAUSE BOTS holds the API: new intents, signals that open something and tasks are refused (closes, cancels and flatten are not). `message` ends with why the hold is on |
         | 503 | `starting_up` | the desk has just gone LIVE and its start-up check is not made yet (it is still reading the account's positions and open orders): nothing new starts. Send it again in a moment; closes, cancels and flatten are not held |
         | 503 | `account_unread` | FLATTEN ALL: the orders are cancelled and the run is open, but Hyperliquid has not answered the account read within 4 s, so the positions are unknown, not closed. `data` carries the fields of a success |
@@ -2345,7 +2367,7 @@ components:
           type: string
           description: KERF's version.
           examples:
-            - 1.3.0
+            - 1.3.1
         network:
           $ref: '#/components/schemas/Network'
         exec_mode:
@@ -3291,7 +3313,7 @@ components:
         | `coin` | every action but `cancel_all` and `flatten_all` (leg A for `pair_open`) |
         | `size_usd` / `max_risk_usd` | `maker_buy`, `maker_sell`, `passive_twap`, `ladder`, `pair_open` |
         | `sl_pct` | maker and `passive_twap` (exchange stop and risk sizing), `ladder` (exchange stop), `pair_open` (spread stop) |
-        | `tp_pct` | maker and `passive_twap` (exchange take-profit), `ladder` (a take-profit per filled level), `pair_open` |
+        | `tp_pct` | maker and `passive_twap` (exchange take-profit, with `sl_pct`), `ladder` (a take-profit per filled level), `pair_open` |
         | `tp_ladder` | maker and `passive_twap` (take-profit rungs of the exchange stop, with `sl_pct`, instead of `tp_pct`) |
         | `side` | `ladder`, `passive_twap` |
         | `orders`, `start_bps`, `end_bps`, `profile` | `ladder` |
@@ -3340,7 +3362,7 @@ components:
         tp_pct:
           type: number
           exclusiveMinimum: 0
-          description: Take-profit distance, in percent.
+          description: Take-profit distance, in percent. A maker or a passive_twap needs `sl_pct` with it.
         tp_ladder:
           type: array
           maxItems: 4
@@ -4400,6 +4422,9 @@ components:
         orders:
           type: integer
           description: Other resting orders canceled.
+        message:
+          type: string
+          description: Only when the desk was being switched as the request came. Says at which desk it cancelled, and that the engines and orders of the desk before were not touched.
     CancelAllResponse:
       type: object
       required: [ok, data]

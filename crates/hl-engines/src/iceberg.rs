@@ -44,9 +44,12 @@ pub struct IcebergConfig {
     pub coin: String,
     pub is_buy: bool,
     /// the one price every slice rests at
+    #[serde(deserialize_with = "px::bounded")]
     pub px: Decimal,
+    #[serde(deserialize_with = "px::bounded")]
     pub total_sz: Decimal,
     /// what the book shows at a time
+    #[serde(deserialize_with = "px::bounded")]
     pub display_sz: Decimal,
     /// each slice is `display_sz` give or take this share, in percent (0 = always the same)
     #[serde(default)]
@@ -279,7 +282,8 @@ impl Iceberg {
         started_ms: u64,
         now_ms: u64,
     ) -> Self {
-        let filled = filled.clamp(Decimal::ZERO, cfg.total_sz);
+        // (not `clamp`: it panics on a total below zero, and the file may say one)
+        let filled = filled.min(cfg.total_sz).max(Decimal::ZERO);
         let reason = format!(
             "stopped by a restart with {} of {} filled (what its last slice filled while KERF was closed is in the position, not here) - start a new iceberg for the rest",
             px::wire(filled),

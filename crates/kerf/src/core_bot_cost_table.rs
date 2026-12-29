@@ -91,7 +91,9 @@ impl Core {
             (None, Some(usd)) if usd > 0.0 => usd / mid,
             _ => return Err("give the amount once: `size` (coins) or `usd`".into()),
         };
-        let sz = Decimal::from_f64_retain(sz).ok_or("the size is not a number")?;
+        let sz = Decimal::from_f64_retain(sz)
+            .filter(|sz| px::possible(*sz))
+            .ok_or("the size is not a number a market can have")?;
         let slice_s = match body["deadline_s"].as_f64() {
             None => SLICE_S,
             Some(s) if (60.0..=86_400.0).contains(&s) => s,

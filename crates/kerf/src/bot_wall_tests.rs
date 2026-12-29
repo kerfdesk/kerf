@@ -96,14 +96,14 @@ fn an_order_counts_until_its_fills_are_counted() {
     assert_eq!(wall.working(1, "ETH").0, d("0"));
     // an order nobody speaks of: not while it is on its way, then for five seconds more
     wall.sent(cloid(2), 2, &ask(true, "5"), 0);
-    let none = HashSet::new();
-    wall.look(&none, 60_000);
+    let none = |_: &Cloid| false;
+    wall.look(none, [], 60_000);
     assert_eq!(wall.by_request(2), Some(cloid(2)));
     wall.answered(&cloid(2));
-    wall.look(&none, 61_000);
-    wall.look(&none, 65_999);
+    wall.look(none, [], 61_000);
+    wall.look(none, [], 65_999);
     assert_eq!(wall.working(1, "ETH").0, d("5"));
-    wall.look(&none, 66_000);
+    wall.look(none, [], 66_000);
     assert_eq!(wall.working(1, "ETH").0, d("0"));
     // not seen is not ended: when the book shows it again (its answer was lost in a break) it counts again
     wall.adopt(cloid(2), 1, "ETH", true, d("5"), d("0"));
@@ -378,4 +378,128 @@ fn an_order_that_only_reduces_is_in_no_limit_and_what_it_filled_is_known_from_th
     wall.sent_reducing(cloid(3), 3, &ask(false, "5"), true);
     wall.answered(&cloid(3));
     assert_eq!(wall.closing(1, "ETH", false), d("0"));
+}
+
+// The ledger adds up as it goes; it used to walk over every order it holds. The walk stays here and is asked the same
+// in every test of the desk that reaches the ledger, after every change of it (`Ledger::sums_hold`), and what the book
+// shows is worked in both ways at every look (`Walk`, `Core::bot_wall_look`).
+
+thread_local! {
+    /// off for a measurement of the speed only
+    pub(crate) static WALK_TOO: std::cell::Cell<bool> = const { std::cell::Cell::new(true) };
+}
+
+/// The ledger as it was worked before: every order at every look.
+pub(crate) struct Walk {
+    open: HashMap<Cloid, Open>,
+    ended: VecDeque<Cloid>,
+}
+
+impl Walk {
+    pub(crate) fn of(ledger: &Ledger) -> Option<Walk> {
+        WALK_TOO.get().then(|| Walk {
+            open: ledger.open.clone(),
+            ended: ledger.ended.clone(),
+        })
+    }
+
+    pub(crate) fn adopt(
+        &mut self,
+        cloid: Cloid,
+        bot: u32,
+        coin: &str,
+        is_buy: bool,
+        left: Decimal,
+        filled: Decimal,
+    ) {
+        if self.open.contains_key(&cloid) || self.ended.contains(&cloid) {
+            return;
+        }
+        let order = Open {
+            bot,
+            coin: coin.to_string(),
+            is_buy,
+            left,
+            filled,
+            req_id: None,
+            gone_ms: None,
+            ended: false,
+            reduces: false,
+            takes: false,
+        };
+        self.open.insert(cloid, order);
+    }
+
+    pub(crate) fn look(&mut self, resting: &HashSet<Cloid>, now: u64) {
+        let mut gone = Vec::new();
+        for (cloid, o) in &mut self.open {
+            let patience = if o.ended { COUNTED_BY_MS } else { GONE_MS };
+            if o.req_id.is_some() || (resting.contains(cloid) && !o.ended) {
+                o.gone_ms = None;
+            } else if now.saturating_sub(*o.gone_ms.get_or_insert(now)) >= patience {
+                gone.push(*cloid);
+            }
+        }
+        for cloid in gone {
+            self.open.remove(&cloid);
+        }
+    }
+
+    pub(crate) fn same(&self, ledger: &Ledger) {
+        assert_eq!(self.open, ledger.open, "a walk over every order says other");
+    }
+}
+
+impl Ledger {
+    pub(super) fn sums_hold(&self) {
+        if !WALK_TOO.get() {
+            return;
+        }
+        let mut walked: HashMap<(u32, &str, bool), [Decimal; 5]> = HashMap::new();
+        let mut asked = HashMap::new();
+        for (cloid, o) in &self.open {
+            let sums = walked.entry((o.bot, &o.coin, o.is_buy)).or_default();
+            let on_its_way = o.takes && o.req_id.is_some();
+            let of = [
+                !o.reduces,
+                o.ended,
+                !o.ended && !o.reduces,
+                on_its_way,
+                o.reduces && (o.ended || on_its_way),
+            ];
+            for (sum, counts) in sums.iter_mut().zip(of) {
+                *sum += if counts { o.left } else { Decimal::ZERO };
+            }
+            asked.extend(o.req_id.map(|req_id| (req_id, *cloid)));
+        }
+        assert_eq!(asked, self.asked, "the orders on their way");
+        for ((bot, coin, is_buy), sums) in &walked {
+            let kept = [
+                if *is_buy {
+                    self.working(*bot, coin).0
+                } else {
+                    self.working(*bot, coin).1
+                },
+                self.coming(*bot, coin, *is_buy),
+                self.opening(*bot, coin, *is_buy),
+                self.closing(*bot, coin, *is_buy),
+                self.leaving(*bot, coin, *is_buy),
+            ];
+            assert_eq!(*sums, kept, "bot {bot} on {coin}, buys: {is_buy}");
+        }
+        for (bot, markets) in &self.sums {
+            for (coin, sums) in markets {
+                let held = walked.keys().any(|(b, c, _)| b == bot && c == coin);
+                assert!(held, "bot {bot} on {coin}: no order is there");
+                let orders = self.open.values();
+                let orders = orders.filter(|o| o.bot == *bot && o.coin == *coin).count();
+                assert_eq!(orders, sums.orders);
+                for (is_buy, side) in [(true, &sums.buys), (false, &sums.sells)] {
+                    if !walked.contains_key(&(*bot, coin.as_str(), is_buy)) {
+                        assert!(side.working.is_zero() && side.leaving.is_zero());
+                    }
+                }
+            }
+        }
+    }
 }

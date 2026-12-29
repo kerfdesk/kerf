@@ -341,3 +341,61 @@ fn a_work_an_order_on_its_way_and_spot_tokens_keep_a_bot_in_its_world() {
         "{out}"
     );
 }
+
+/// The notes on what a bot ran go after a day, and the oldest of many: not while a stop it placed still works. The bot's
+/// exit finds its orders by them, and left that stop behind.
+#[test]
+fn the_stop_of_an_ended_intent_is_the_bots_for_as_long_as_it_works() {
+    for many in [false, true] {
+        let mut desk = Paper::new();
+        let bot = grant(711, BotMode::Paper);
+        let mut action = on(&desk, smart("guarded", 50.0));
+        action["sl_pct"] = json!(5.0);
+        let answer = desk.act(&bot, action);
+        let id = engine(&answer);
+        let t = now_ms();
+        tick(&mut desk, t + 1_000);
+        sell_through(&mut desk, 9.5, 71);
+        desk.quote(10.0);
+        for s in 2..6 {
+            tick(&mut desk, t + s * 1_000);
+        }
+        let stops = |desk: &Paper| desk.core.paper.triggers().count();
+        assert_eq!(stops(&desk), 1, "it filled, and its stop rests");
+        assert!(!desk.core.bot_works_open(bot.id, &[], false), "it is over");
+        if many {
+            for n in 0..510 {
+                let one = on(&desk, smart(&format!("later-{n}"), 50.0));
+                let answer = desk.act(&bot, one);
+                assert_eq!(answer["status"], "ok", "{n}: {answer}");
+                let end = json!({ "type": "kerfIntentCancel", "client_id": format!("later-{n}") });
+                desk.act(&bot, end);
+                tick(&mut desk, t + 10_000 + n * 1_000);
+            }
+        } else {
+            tick(&mut desk, t + 25 * 3_600_000);
+        }
+        assert!(desk.core.brackets.contains_key(&id));
+        // (the exit answers when it is over)
+        let leg = desk.core.paper.triggers().next().map(|o| o.cloid);
+        let exit = json!({ "type": "kerfExit", "flatten": false });
+        let (reply, _answer) = tokio::sync::oneshot::channel();
+        desk.core.bot_action(bot.clone(), exit, 0.0, reply);
+        pump(&mut desk.core, &mut desk.rx);
+        let after = t + 30 * 3_600_000;
+        // on Live the order stream says it too: the engine of the stop places again a leg that somebody else canceled
+        let coin = desk.coin.clone();
+        desk.core
+            .on_stop_ended(leg.expect("its cloid"), &coin, "canceled", after);
+        for s in 0..20 {
+            let now = after + s * 1_000;
+            tick(&mut desk, now);
+            if let Some(stop) = desk.core.brackets.get_mut(&id) {
+                let commands = stop.on_tick(now);
+                desk.core.run_cmds(Owner::Bracket(id), commands);
+            }
+            pump(&mut desk.core, &mut desk.rx);
+        }
+        assert_eq!(stops(&desk), 0, "it does not come back, many: {many}");
+    }
+}

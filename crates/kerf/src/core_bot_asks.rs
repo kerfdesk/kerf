@@ -746,6 +746,9 @@ impl Core {
         grant: &BotGrant,
         action: &Value,
     ) -> Result<(String, LeverageSetting), String> {
+        if self.bot_removed(grant.id) {
+            return Err(super::bots_desk::REMOVED.into());
+        }
         if grant.mode == crate::bots::BotMode::Live && grant.limits.unchecked {
             return Err(format!("limit limits: {}", crate::bot_wall::UNCHECKED));
         }
@@ -830,8 +833,12 @@ impl Core {
             return;
         }
         for wait in std::mem::take(&mut self.bots.asks.leverage) {
+            if let Some(e) = self.bot_elsewhere(&wait.grant) {
+                let _ = wait.reply.send(Ok(err(e)));
+                continue;
+            }
             self.bot_leverage(
-                wait.grant,
+                self.bot_grant_now(wait.grant),
                 wait.action,
                 wait.reply,
                 Some(wait.until_ms),
@@ -971,11 +978,18 @@ impl Core {
             .iter()
             .filter_map(|(sent, (_, own))| Some((sent.to_hex(), (*own)?.to_hex())))
             .collect();
-        let mine: HashSet<String> = if own {
-            let sent = self.bots.cloids.iter().filter(|(_, (b, _))| *b == bot);
-            sent.map(|(cloid, _)| cloid.to_hex()).collect()
+        let owners: HashMap<Cloid, u32> = if own {
+            let sent = self.bots.cloids.iter();
+            sent.map(|(cloid, (bot, _))| (*cloid, *bot)).collect()
         } else {
-            HashSet::new()
+            HashMap::new()
+        };
+        // (as `bot_owner`: an order that ended long ago is forgotten, and is the bot's all the same)
+        let mine = move |cloid: &str| {
+            let cloid = Cloid::from_hex(cloid);
+            let owner =
+                cloid.and_then(|c| owners.get(&c).copied().or_else(|| Self::bot_in_cloid(&c)));
+            owner == Some(bot)
         };
         let client = self.client.clone();
         tokio::spawn(async move {
@@ -986,7 +1000,7 @@ impl Core {
             super::bot_asks_desk::settle_bot_weight(&spent, &body, &answer);
             let _ = reply.send(answer.map(|mut v| {
                 let whose = v.pointer("/order/order/cloid").and_then(Value::as_str);
-                if own && v["status"] == "order" && !whose.is_some_and(|c| mine.contains(c)) {
+                if own && v["status"] == "order" && !whose.is_some_and(&mine) {
                     return json!({ "status": "unknownOid" });
                 }
                 show_own(&mut v, &names, &named);

@@ -532,6 +532,10 @@ fn refused_cancel_is_sent_again() {
         ExecResult::rejected("Order was never placed, already canceled, or filled."),
         4_200,
     );
+    // which of the two, the exchange is asked
+    assert_eq!(entry.state(), EntryState::Closing);
+    assert_eq!(entry.unknown_orders(), vec![cloid]);
+    entry.on_order_final(&cloid, Decimal::ZERO, 4_300);
     assert_eq!(entry.state(), EntryState::Canceled);
     assert_eq!(entry.reason(), "canceled by the user");
 
@@ -1206,3 +1210,134 @@ fn notes_reach_the_host_once() {
         );
     }
 }
+
+fn missing() -> ExecResult {
+    ExecResult::rejected("Order was never placed, already canceled, or filled.")
+}
+
+/// A limit entry resting at 100.2 whose cancel (the person's) is on its way: the entry, the
+/// request of the cancel and the client id of the order.
+fn being_canceled() -> (BreakoutEntry, u64, Cloid) {
+    let mut cfg = config(true, Cross::Up, "100", "1");
+    cfg.style = EntryStyle::Limit;
+    let mut entry = BreakoutEntry::new(1, cfg, spec(), 99.0, 1_000).unwrap();
+    let (_, _, _, _, req_id, cloid) = placed(&confirm(&mut entry, 100.1, 2_000));
+    answer(&mut entry, req_id, ExecResult::Resting { oid: 9 }, 2_400);
+    let req = entry.cancel("canceled by the user", true, 3_000)[0].req_id();
+    entry.take_notes();
+    (entry, req, cloid)
+}
+
+/// The cancel finds no order: it filled a moment before, and its fill is still on its way. The
+/// entry must not say that nothing was opened.
+#[test]
+fn a_cancel_that_finds_a_filled_order_waits_for_its_fills() {
+    let (mut entry, req, cloid) = being_canceled();
+    assert!(answer(&mut entry, req, missing(), 3_100).is_empty());
+    assert_eq!(entry.state(), EntryState::Closing, "{}", entry.reason());
+    assert_eq!(entry.unknown_orders(), vec![cloid], "the exchange is asked");
+    assert_eq!(entry.claimed_cloids(), vec![cloid]);
+    entry.on_fill(&fill(cloid, "100.2", "1", 1), 3_200);
+    assert_eq!(entry.state(), EntryState::Filled);
+    assert_eq!(entry.reason(), "filled 1 @ 100.20");
+
+    // the exchange's word comes before the fill
+    let (mut entry, req, cloid) = being_canceled();
+    answer(&mut entry, req, missing(), 3_100);
+    entry.on_order_final(&cloid, d("1"), 3_150);
+    assert!(!entry.is_terminal());
+    entry.on_fill(&fill(cloid, "100.2", "1", 1), 3_200);
+    assert_eq!(entry.reason(), "filled 1 @ 100.20");
+
+    // it had filled nothing: the word ends it, and so does the end of the wait
+    let (mut entry, req, cloid) = being_canceled();
+    answer(&mut entry, req, missing(), 3_100);
+    entry.on_order_final(&cloid, Decimal::ZERO, 3_150);
+    assert_eq!(entry.state(), EntryState::Canceled);
+    let (mut entry, req, _) = being_canceled();
+    answer(&mut entry, req, missing(), 3_100);
+    assert!(entry.on_tick(3_100 + DOUBT_WAIT_MS - 1).is_empty());
+    assert_eq!(entry.state(), EntryState::Closing);
+    assert!(entry.on_tick(3_100 + DOUBT_WAIT_MS).is_empty());
+    assert_eq!(entry.state(), EntryState::Canceled);
+}
+
+/// The order was canceled, and a fill made before that arrives after the answer: the entry's
+/// last word becomes what it bought.
+#[test]
+fn a_fill_after_the_end_corrects_the_last_word() {
+    let (mut entry, req, cloid) = being_canceled();
+    answer(&mut entry, req, ExecResult::Canceled, 3_100);
+    assert_eq!(entry.state(), EntryState::Canceled);
+    entry.take_notes();
+    entry.on_fill(&fill(cloid, "100.2", "0.3", 1), 3_200);
+    assert_eq!(entry.state(), EntryState::Filled);
+    assert_eq!(
+        entry.reason(),
+        "filled 0.3 of 1 @ 100.20: canceled by the user"
+    );
+    let said: Vec<&str> = entry.take_notes().iter().map(|n| n.kind).collect();
+    assert_eq!(said, ["filled"]);
+    // one more: the text follows, nobody is told twice
+    entry.on_fill(&fill(cloid, "100.2", "0.2", 2), 3_300);
+    assert_eq!(
+        entry.reason(),
+        "filled 0.5 of 1 @ 100.20: canceled by the user"
+    );
+    assert!(entry.take_notes().is_empty());
+}
+
+/// The size the exchange's answer gave is counted when the wait for its fills ends; the fills
+/// that come after that are the same size, not more.
+#[test]
+fn fills_after_the_wait_are_not_counted_twice() {
+    let mut entry = buy_up();
+    let (_, _, _, _, req_id, cloid) = placed(&confirm(&mut entry, 100.1, 2_000));
+    answer(&mut entry, req_id, filled("1", "100.1"), 2_400);
+    entry.on_tick(2_400 + FILLS_WAIT_MS);
+    assert_eq!(
+        (entry.state(), entry.filled()),
+        (EntryState::Filled, d("1"))
+    );
+    entry.on_fill(&fill(cloid, "100.1", "1", 1), 9_000);
+    assert_eq!(entry.filled(), d("1"));
+    assert_eq!(entry.reason(), "filled 1 @ 100.10");
+}
+
+/// The clock is set back by an hour while the order rests: it does not rest an hour longer.
+#[test]
+fn a_clock_set_back_does_not_keep_the_order_resting() {
+    let hour = 3_600_000;
+    let mut cfg = config(true, Cross::Up, "100", "1");
+    cfg.style = EntryStyle::Limit;
+    cfg.rest_ms = 30_000;
+    let mut entry = BreakoutEntry::new(1, cfg, spec(), 99.0, hour).unwrap();
+    let (_, _, _, _, req_id, _) = placed(&confirm(&mut entry, 100.1, hour + 1_000));
+    answer(
+        &mut entry,
+        req_id,
+        ExecResult::Resting { oid: 9 },
+        hour + 1_400,
+    );
+    assert!(entry.on_tick(hour + 11_400).is_empty());
+    // ten seconds of the thirty are gone when the clock steps back
+    assert!(entry.on_tick(11_400).is_empty());
+    assert!(entry.on_tick(31_300).is_empty());
+    let commands = entry.on_tick(31_400);
+    assert!(
+        matches!(commands.as_slice(), [ExecCmd::CancelByCloid { .. }]),
+        "{commands:?}"
+    );
+    // and a refused cancel is sent again on time after one more step back
+    answer(
+        &mut entry,
+        commands[0].req_id(),
+        ExecResult::rejected("HTTP 429: rate limited"),
+        31_500,
+    );
+    assert!(entry.on_tick(1_000).is_empty());
+    assert_eq!(entry.on_tick(1_000 + CANCEL_RETRY_MS).len(), 1);
+}
+
+#[path = "breakout_review_tests.rs"]
+mod review;

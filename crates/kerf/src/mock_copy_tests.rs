@@ -1775,13 +1775,11 @@ async fn a_copied_close_refused_with_429_is_sent_again_through_the_guard_until_i
     }
 }
 
-/// The exchange answers every close with HTTP 429 for good. The debt is sent again through the
-/// guard until its deadline, then dropped with the line that says the follower holds more than
-/// its leader does: nothing oversold (the follower still holds exactly its position, it sold
-/// nothing) and nothing sent after the drop.
+/// The exchange answers every close with HTTP 429 long past its deadline. The person is told that
+/// the follower holds more than its leader does; the close stays owed, is tried at a slower pace
+/// and goes when the exchange takes it: once, and nothing is oversold.
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
-async fn a_copied_close_refused_with_429_for_good_is_dropped_at_the_deadline_and_nothing_is_oversold(
-) {
+async fn a_copied_close_refused_with_429_past_its_deadline_is_said_and_made_later() {
     let (leader, late) = (member().await, member_with_deadline(5_000).await);
     let runner = copy_of(
         &leader,
@@ -1822,15 +1820,12 @@ async fn a_copied_close_refused_with_429_for_good_is_dropped_at_the_deadline_and
     // nothing oversold: it still holds what it held and sold nothing
     assert_eq!(late.held(), Decimal::ONE);
     assert_eq!(traded(&late), (Decimal::ONE, Decimal::ZERO));
-    // and nothing more is sent once the debt is dropped (a quiet stretch longer than the guard's
-    // smallest spacing and many ticks of the desk)
-    tokio::time::sleep(Duration::from_millis(2_500)).await;
-    assert_eq!(
-        close_requests(&late.mock).len(),
-        closes.len(),
-        "nothing sent after the drop"
-    );
+    // the exchange answers again: the close is made, whole and once
     late.mock.heal();
+    position_is(&late.mock, "the follower flat at last", Decimal::ZERO).await;
+    assert_eq!(traded(&late), (Decimal::ONE, Decimal::ONE));
+    let taken = close_requests(&late.mock);
+    assert_eq!(taken.iter().filter(|(status, _)| *status == 200).count(), 1);
     drop(runner);
     for who in [leader, late] {
         who.stopped().await;
@@ -1892,4 +1887,187 @@ async fn ten_accounts_copying_hold_a_bounded_number_of_sockets() {
         most <= TEN_ACCOUNTS_SOCKET_BOUND,
         "ten accounts held {most} sockets of their mocks at one moment, more than the {TEN_ACCOUNTS_SOCKET_BOUND} they may"
     );
+}
+
+// ----- a close whose answer was lost ----------------------------------------------------------
+
+/// Waits until the desk owes no close and has none on its way.
+async fn nothing_owed(desk: &LiveDesk) {
+    wait_for("the desk to owe nothing", || async {
+        let active = desk.handle.request(ApiRequest::ActiveCount).await.ok()?;
+        let blockers = active["blockers"].as_array()?;
+        let owed = |b: &Value| b.as_str().unwrap().starts_with(COPIED_CLOSE_OWED);
+        (!blockers.iter().any(owed)).then_some(())
+    })
+    .await;
+}
+
+/// The client order ids of the closes that the exchange of `who` was sent.
+fn closes_sent(who: &Member) -> Vec<String> {
+    let requests = who.mock.requests().into_iter();
+    requests
+        .filter(|r| r.kind() == "order")
+        .map(|r| r.action["orders"][0].clone())
+        .filter(|order| order["r"] == true)
+        .map(|order| order["c"].as_str().unwrap().to_string())
+        .collect()
+}
+
+/// The exchange makes the follower's close and its answer is lost. The desk asks what became of the
+/// order before it does anything else: nothing is sent a second time.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_copied_close_made_without_an_answer_is_not_sent_again() {
+    let (leader, late, runner) = pair_long_one(1.0, "1").await;
+    desk_holds(&late.desk, "1").await;
+    late.mock.fail_exchange(502, 1, true);
+    leader_trades(&leader.desk, false, 0.0, 1.0).await;
+    position_is(&late.mock, "the follower flat", Decimal::ZERO).await;
+    nothing_owed(&late.desk).await;
+    assert_eq!(closes_sent(&late).len(), 1);
+    assert_eq!(traded(&late), (Decimal::ONE, Decimal::ONE));
+    drop(runner);
+    for who in [leader, late] {
+        who.stopped().await;
+    }
+}
+
+/// The follower's close never reached the exchange. It is sent again once the exchange has said that
+/// it knows no such order, and as an order of its own: "duplicate" cannot be the answer to it.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_copied_close_that_never_arrived_is_sent_again_as_a_new_order() {
+    let (leader, late, runner) = pair_long_one(1.0, "1").await;
+    desk_holds(&late.desk, "1").await;
+    late.mock.fail_exchange(502, 1, false);
+    leader_trades(&leader.desk, false, 0.0, 1.0).await;
+    position_is(&late.mock, "the follower flat", Decimal::ZERO).await;
+    nothing_owed(&late.desk).await;
+    let sent = closes_sent(&late);
+    assert_eq!(sent.len(), 2);
+    assert_ne!(sent[0], sent[1]);
+    assert_eq!(traded(&late), (Decimal::ONE, Decimal::ONE));
+    drop(runner);
+    for who in [leader, late] {
+        who.stopped().await;
+    }
+}
+
+// ---------------------------------------------------------------------------------------------
+// fills of the leader that follow each other within `COPY_BATCH_MS`, on another market or side
+
+/// The copy of a leader whose fills the test itself hands to the copier, one right after the
+/// other: how far apart they come does not hang on the speed of the machine.
+async fn told_copy(
+    leader: &Member,
+    late: &Member,
+) -> (broadcast::Sender<copy_desk::CopyFill>, CopyRunner) {
+    let (told, _) = broadcast::channel(64);
+    let link = crate::desks::DeskLink {
+        copy: told.clone(),
+        ..leader.link()
+    };
+    let config = CopyConfig {
+        stagger_ms: None,
+        leader: leader.address.clone(),
+        followers: vec![follower(&late.address, 1.0)],
+        slippage_bps: 100.0,
+        group: GroupLimits::default(),
+    };
+    let followers = vec![(follower(&late.address, 1.0), late.link())];
+    let runner = CopyRunner::start(config, link, followers, Arc::default(), HashMap::new())
+        .await
+        .unwrap();
+    (told, runner)
+}
+
+fn told_fill(tid: u64, coin: &str, is_buy: bool, sz: f64, start: f64) -> copy_desk::CopyFill {
+    copy_desk::CopyFill {
+        tid,
+        coin: coin.into(),
+        is_buy,
+        sz,
+        px: 40.0,
+        start_position: start,
+        time_ms: now_ms(),
+        spot: false,
+    }
+}
+
+/// What `who` holds of each market once it holds nothing, or after ten seconds.
+async fn left_of(who: &Member, coins: &[&str]) -> Vec<Decimal> {
+    let end = std::time::Instant::now() + Duration::from_secs(10);
+    loop {
+        let left: Vec<Decimal> = coins.iter().map(|c| who.mock.position(c)).collect();
+        if left.iter().all(|szi| szi.is_zero()) || std::time::Instant::now() >= end {
+            return left;
+        }
+        tokio::time::sleep(Duration::from_millis(20)).await;
+    }
+}
+
+/// The leader closes two markets one right after the other (a FLATTEN ALL does): both copies close.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_leader_that_closes_two_markets_at_once_closes_both_copies() {
+    let coins = [PERP_COIN, "ETH"];
+    let leader = member().await;
+    let (mock, desk) = desk_on(&coins).await;
+    let address = account_of(&desk).await;
+    let late = Member {
+        mock,
+        desk,
+        address,
+    };
+    let (told, runner) = told_copy(&leader, &late).await;
+    let sizes = [(1, PERP_COIN, 1.0), (2, "ETH", 0.05)];
+    for (tid, coin, size) in sizes {
+        told.send(told_fill(tid, coin, true, size, 0.0)).unwrap();
+        wait_for("the open to be copied", || async {
+            (late.mock.position(coin) == dec(&size.to_string())).then_some(())
+        })
+        .await;
+    }
+    for (tid, coin, size) in sizes {
+        let close = told_fill(tid + 2, coin, false, size, size);
+        told.send(close).unwrap();
+    }
+    let left = left_of(&late, &coins).await;
+    let status = runner.status();
+    assert_eq!(
+        left,
+        [Decimal::ZERO; 2],
+        "the leader is flat, the copy is not: {} of 4 fills copied, {} said to be missed",
+        status.fills,
+        status.missed
+    );
+    drop(runner);
+    for who in [leader, late] {
+        who.stopped().await;
+    }
+}
+
+/// The leader closes right after it opened: the copy closes too.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_leader_that_closes_right_after_its_open_closes_the_copy() {
+    let (leader, late) = (member().await, member().await);
+    let (told, runner) = told_copy(&leader, &late).await;
+    told.send(told_fill(1, PERP_COIN, true, 1.0, 0.0)).unwrap();
+    told.send(told_fill(2, PERP_COIN, false, 1.0, 1.0)).unwrap();
+    wait_for("the open to be copied", || async {
+        (!orders_of(&late.mock).is_empty()).then_some(())
+    })
+    .await;
+    // (an order is heard before it fills)
+    tokio::time::sleep(Duration::from_millis(1_000)).await;
+    let left = left_of(&late, &[PERP_COIN]).await;
+    let status = runner.status();
+    assert_eq!(
+        left,
+        [Decimal::ZERO],
+        "the leader is flat, the copy is not: {} of 2 fills copied, {} said to be missed",
+        status.fills,
+        status.missed
+    );
+    drop(runner);
+    for who in [leader, late] {
+        who.stopped().await;
+    }
 }

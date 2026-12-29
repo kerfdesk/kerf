@@ -52,28 +52,12 @@ impl Core {
     /// Whether any order of a bot that only reduces rests, or an engine of a bot that only closes is at work: the cheap
     /// question before the look.
     pub(super) fn bot_closing_rests(&self) -> bool {
-        let of_a_bot = |cloid: Option<Cloid>| cloid.is_some_and(|c| self.bot_owner(&c).is_some());
-        let resting = match self.exec_mode {
-            ExecMode::Live => self
-                .live_orders
-                .values()
-                .any(|o| o.reduce_only && of_a_bot(o.cloid)),
-            ExecMode::Paper => {
-                let orders = &self.paper;
-                orders
-                    .orders()
-                    .any(|o| o.reduce_only && of_a_bot(Some(o.cloid)))
-                    || orders
-                        .triggers()
-                        .any(|t| t.reduce_only && of_a_bot(Some(t.cloid)))
-            }
-        };
-        resting || !self.bot_works_closing().is_empty()
+        self.bot_closing_order_rests() || !self.bot_works_closing().is_empty()
     }
 
     /// Whether nothing of the bot's own is left on this market for an order that only closes, and nothing of the bot
     /// can open there.
-    fn bot_left_nothing(&self, bot: u32, coin: &str, resting: &[OrderView]) -> bool {
+    fn bot_left_nothing(&self, bot: u32, coin: &str) -> bool {
         // the desk keeps an account of the bot there, and it is at zero: its fills, and the answers whose fills are
         // still to come
         if !self.is_perp(coin) || self.bots.accounts.book.row(bot, coin).is_none() {
@@ -88,10 +72,7 @@ impl Core {
         if !wall.opening(bot, coin, true).is_zero() || !wall.opening(bot, coin, false).is_zero() {
             return false;
         }
-        let mine = |o: &&OrderView| {
-            o.coin == coin && o.cloid.and_then(|c| self.bot_owner(&c)) == Some(bot)
-        };
-        if resting.iter().filter(mine).any(|o| !o.reduce_only) {
+        if self.bot_opening_rests(bot, coin) {
             return false;
         }
         // an action that waits for a book is in no ledger yet
@@ -138,27 +119,26 @@ impl Core {
             self.bot_wait_drop(req_id);
         }
         if !self.bot_ready() || !self.bot_closing_rests() {
-            let kept = &mut self.bots.leftovers;
+            let mut kept = std::mem::take(&mut self.bots.leftovers);
             kept.since.clear();
-            kept.sent.clear();
+            // (the cancels of orders over a limit are paced here too)
+            kept.sent.retain(|oid, _| self.oid_rests(*oid));
             kept.told.clear();
+            self.bots.leftovers = kept;
             return;
         }
-        let resting = self.orders_view();
-        let mut markets: Vec<(u32, String)> = resting
-            .iter()
-            .filter(|o| o.reduce_only)
-            .filter_map(|o| Some((self.bot_owner(&o.cloid?)?, o.coin.clone())))
-            .chain(self.bot_works_closing())
-            .collect();
-        markets.sort();
-        markets.dedup();
-        markets.retain(|(bot, coin)| self.bot_left_nothing(*bot, coin, &resting));
-        let shown: HashSet<u64> = resting.iter().map(|o| o.oid).collect();
-        let kept = &mut self.bots.leftovers;
+        let mut markets = self.bot_closing_markets();
+        markets.extend(self.bot_works_closing());
+        markets.retain(|(bot, coin)| self.bot_left_nothing(*bot, coin));
+        let resting = match markets.is_empty() {
+            true => Vec::new(),
+            false => self.bot_closing_orders(None),
+        };
+        let mut kept = std::mem::take(&mut self.bots.leftovers);
         kept.since.retain(|key, _| markets.contains(key));
-        kept.sent.retain(|oid, _| shown.contains(oid));
-        kept.told.retain(|oid| shown.contains(oid));
+        kept.sent.retain(|oid, _| self.oid_rests(*oid));
+        kept.told.retain(|oid| self.oid_rests(*oid));
+        self.bots.leftovers = kept;
         for (bot, coin) in markets {
             self.bot_leftovers_take_off(bot, &coin, &resting, now);
         }

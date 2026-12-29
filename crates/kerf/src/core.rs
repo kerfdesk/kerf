@@ -1410,7 +1410,8 @@ pub enum ApiRequest {
     /// What the fills of one market have settled since this desk began: what they closed (`closed_usd`), the fees
     /// they paid (`fees_usd`), how many they were (`fills`); and the funding booked on it since `since_ms` of this
     /// machine's clock (`funding_usd`, negative paid). A running strategy counts its loss limit from the change of
-    /// these (`script_runner.rs`).
+    /// these (`script_runner.rs`), and decides on the position the market's newest fill left (`held`), when nothing
+    /// of the desk's is on its way to change it (`held_settled`).
     MarketResult {
         coin: String,
         since_ms: u64,
@@ -2513,13 +2514,24 @@ impl CoreHandle {
 
     /// Tests: a core that never answers what Hyperliquid says of its agent, as in a minute with no room for a read.
     #[cfg(test)]
-    pub(crate) fn silent_on_the_agent(mut self) -> CoreHandle {
+    pub(crate) fn silent_on_the_agent(self) -> CoreHandle {
+        self.silent_on(|request| matches!(request, ApiRequest::LiveReadiness))
+    }
+
+    /// Tests: a core whose candles do not come, as those of a chart that waits for room in the minute.
+    #[cfg(test)]
+    pub(crate) fn silent_on_candles(self) -> CoreHandle {
+        self.silent_on(|request| matches!(request, ApiRequest::Candles { .. }))
+    }
+
+    #[cfg(test)]
+    fn silent_on(mut self, held: fn(&ApiRequest) -> bool) -> CoreHandle {
         let (tx, mut rx) = mpsc::unbounded_channel();
         let core = std::mem::replace(&mut self.tx, tx);
         tokio::spawn(async move {
             let mut unanswered = Vec::new();
             while let Some(message) = rx.recv().await {
-                if matches!(message, CoreMsg::Api(ApiRequest::LiveReadiness, _)) {
+                if matches!(&message, CoreMsg::Api(request, _) if held(request)) {
                     unanswered.push(message);
                 } else if core.send(message).is_err() {
                     return;
@@ -2530,15 +2542,28 @@ impl CoreHandle {
     }
 
     pub async fn request(&self, request: ApiRequest) -> Result<Value, String> {
+        self.send(request)?.await
+    }
+
+    /// Sends a request; its answer is what is returned to wait for. Nobody holds the core's place meanwhile: a request
+    /// that may wait for the exchange, awaited with the place in hand, kept a switch of the core (LIVE, the account)
+    /// waiting, and behind the switch everything asked after it, FLATTEN ALL and the cancels too.
+    pub fn send(
+        &self,
+        request: ApiRequest,
+    ) -> Result<impl std::future::Future<Output = Result<Value, String>> + Send + 'static, String>
+    {
         // the entry of a window that shows another mode, network or account than this core's is not sent
         crate::request_key::as_shown(self.exec_mode, self.network)?;
         let (reply, response) = oneshot::channel();
         self.tx
             .send(CoreMsg::Api(request, reply))
             .map_err(|_| "core is not running".to_string())?;
-        response
-            .await
-            .map_err(|_| "core dropped the request".to_string())?
+        Ok(async move {
+            response
+                .await
+                .map_err(|_| "core dropped the request".to_string())?
+        })
     }
 
     /// Stops the core. In live mode this also disarms the dead man's switch, so the exchange
@@ -3017,6 +3042,7 @@ fn new_core(
         protectors: BTreeMap::new(),
         protect_pending: HashMap::new(),
         protect_saved: protect::SavedProtection::default(),
+        position_waits: protect::PositionWaits::default(),
         last_stop_move_ms: 0,
         pairs: BTreeMap::new(),
         next_engine_id: 1,
@@ -3033,7 +3059,7 @@ fn new_core(
         reduce_only: HashSet::new(),
         paused: HashSet::new(),
         paper: PaperExchange::new(),
-        live_orders: BTreeMap::new(),
+        live_orders: Default::default(),
         live_positions: Vec::new(),
         account_value: None,
         withdrawable: None,
@@ -3402,7 +3428,7 @@ struct Core {
     paused: HashSet<String>,
 
     paper: PaperExchange,
-    live_orders: BTreeMap<u64, OrderView>,
+    live_orders: crate::noted::NotedList<OrderView>,
     live_positions: Vec<PositionView>,
     account_value: Option<f64>,
     withdrawable: Option<f64>,
@@ -3618,7 +3644,7 @@ struct Core {
     went_on: HashSet<u64>,
     /// Cancels on their way to the exchange: the request and the orders it names.
     cancel_oids: HashMap<(Owner, u64), Vec<u64>>,
-    /// Orders whose cancel the exchange answered while the desk still lists them: (orders, when
+    /// Orders the exchange said are canceled or gone while the desk still lists them: (orders, when
     /// to look). If the order stream has not closed them by then, a frame was lost: the account
     /// is read over REST (`cancel_watch_tick`).
     cancel_watch: Vec<(Vec<u64>, u64)>,
@@ -3626,10 +3652,11 @@ struct Core {
     /// order the exchange says rests is in `live_orders` from that answer on, before the order
     /// stream tells of it: CANCEL ALL pressed in between must not miss it.
     placing: HashMap<(Owner, u64), OrderView>,
-    /// Requests of `placing` that CANCEL ALL caught on their way: an order of one that rests is
-    /// canceled as soon as the exchange says so.
+    /// Requests of `placing` and `placing_more` that CANCEL ALL caught on their way: an order of one
+    /// that rests is canceled as soon as the exchange says so.
     cancel_on_rest: HashSet<(Owner, u64)>,
-    /// Live: the same for a move (with the order it takes the place of), a batch and a trigger.
+    /// Live: the same for a move (with the order it takes the place of), a batch, a trigger and an
+    /// entry sent with its stop and target.
     placing_more: HashMap<(Owner, u64), (Option<u64>, Vec<OrderView>)>,
     /// When this desk learned that an order rests, by its own clock.
     rested_ms: HashMap<u64, u64>,
@@ -3652,6 +3679,8 @@ struct Core {
     /// what the protectors keep in the standing store, and those of an earlier session still to
     /// be put back onto their positions
     protect_saved: protect::SavedProtection,
+    /// what was asked about a position before the account was read
+    position_waits: protect::PositionWaits,
     /// Protective closes in flight, by request id: to tell a close that left part of the position
     /// open.
     guard_closes: HashMap<u64, GuardClose>,
@@ -4109,9 +4138,9 @@ impl Core {
             CoreMsg::Resync(snapshot) => self.on_resync(snapshot),
             CoreMsg::ResyncPart(snapshot) => {
                 // (what is on its way still is, and what is asked for behind it waits for it)
-                let wanted = self.resync_wanted.take();
+                let (wanted, flying) = (self.resync_wanted.take(), self.resync_inflight);
                 self.on_resync(snapshot);
-                self.resync_inflight = true;
+                self.resync_inflight = flying;
                 self.resync_wanted = wanted;
             }
             CoreMsg::MissedFills(read) => self.missed_fills_read(read, now_ms()),
@@ -4213,6 +4242,9 @@ impl Core {
             CoreMsg::Api(ApiRequest::OnboardingCheck, reply) => self.onboarding_check(reply),
             CoreMsg::Api(ApiRequest::LiveReadiness, reply) => self.live_readiness(reply),
             CoreMsg::Api(ApiRequest::RefreshMarkets, reply) => self.markets_refresh(reply),
+            CoreMsg::Api(request, reply) if self.waits_for_position(&request) => {
+                self.wait_for_position(request, reply, now_ms());
+            }
             CoreMsg::Api(request, reply) => {
                 // a refusal is read by a person: a spot pair by its name
                 let answer = self.on_api(request).map_err(|error| self.shown(error));
@@ -5479,6 +5511,7 @@ impl Core {
                         // passive engines wait for it before posting again.
                         if self.exec_mode == ExecMode::Live && update.status != "triggered" {
                             if let Some(cloid) = order.cloid.as_deref().and_then(Cloid::from_hex) {
+                                self.panic.caught.remove(&cloid);
                                 self.route_order_final(
                                     cloid,
                                     (order.orig_sz - order.sz).max(Decimal::ZERO),
@@ -6228,6 +6261,7 @@ impl Core {
         self.weekend_tick(now);
         self.crash_tick(now);
         self.snipe_tick(now);
+        self.caught_tick(now);
         self.panic_tick(now);
         self.order_fates_tick(now);
         let ids: Vec<u32> = self.chases.keys().copied().collect();
@@ -6271,6 +6305,8 @@ impl Core {
         self.proposals_tick(now);
         self.theme_tick(now);
         self.removed_stops_tick(now);
+        self.position_waits_tick(now);
+        self.unsure_stops_tick(now);
         let ids: Vec<u32> = self.brackets.keys().copied().collect();
         for id in ids {
             let commands = self
@@ -8088,11 +8124,11 @@ impl Core {
     }
 
     /// A stop refused as "would increase position". Paper positions are exact: decided now. Live:
-    /// decided now when the last snapshot already shows no position on the stop's side, else by
+    /// decided now when the last snapshot or fill already shows no position on the stop's side, else by
     /// the next complete snapshot (asked for at once) - the last one may predate the close.
     fn on_stop_refused_without_position(&mut self, id: u32, message: String) {
         let open_as_seen = self.brackets.get(&id).is_some_and(|b| {
-            let position = self.position_of(b.coin());
+            let position = self.held_now(b.coin());
             if b.is_long() {
                 position > Decimal::ZERO
             } else {
@@ -8179,19 +8215,21 @@ impl Core {
         // Paper: a position this fill closed reaches the market's stops before anything reacts to
         // the fill...
         self.paper_stops_see_flat(&fill.coin);
-        self.deliver_fill(&fill, now);
+        self.deliver_fill(&fill, start, now);
         self.pair_leg_outside(&fill, start, now);
         // ...and so does the size it left (a task's stop shrinks, a stop set on a position follows).
         if self.exec_mode == ExecMode::Paper {
             let coin = fill.coin.clone();
             self.follow_account_positions(None, None, |c| c == coin);
+        } else {
+            self.stops_follow_fill(&fill, start, now);
         }
         self.drain_notes();
     }
 
     /// The engines' side of a fill: the stop it triggered, or the task that owns the order (and
     /// that task's stop).
-    fn deliver_fill(&mut self, fill: &Fill, now: u64) {
+    fn deliver_fill(&mut self, fill: &Fill, start: Option<Decimal>, now: u64) {
         let Some((engine_id, leg, _)) = fill.cloid.as_ref().and_then(parse_cloid) else {
             return; // not one of ours (placed from another client)
         };
@@ -8234,8 +8272,9 @@ impl Core {
         // An exchange stop (or its take-profit) fired.
         if stop_leg {
             let stop_id = adopter.unwrap_or(engine_id);
+            let left = start.map(|start| protect::position_left(start, fill));
             if let Some(stop) = self.brackets.get_mut(&stop_id) {
-                let commands = stop.on_trigger_fill(fill, now);
+                let commands = stop.on_trigger_fill_leaving(fill, left, now);
                 self.alert(
                     AlertLevel::Critical,
                     &fill.coin,
@@ -8674,7 +8713,7 @@ impl Core {
             || self
                 .brackets
                 .get(&engine_id)
-                .is_some_and(|b| b.claimed_cloids().contains(cloid))
+                .is_some_and(|b| b.claims(cloid))
             || self.icebergs.get(&engine_id).is_some_and(|i| i.owns(cloid))
             || self.reverse_owns(engine_id, cloid)
             || self
@@ -8684,51 +8723,55 @@ impl Core {
             || self.entry_claims(engine_id, cloid)
     }
 
-    /// The exchange answered a cancel. The order stream normally closes the order within
-    /// milliseconds of either answer; when the desk still lists it, the stream is watched for a
-    /// moment and then the account is read over REST. A cancel refused because the order is gone
-    /// ("never placed, already canceled, or filled") while the desk still lists it means the desk
-    /// missed a fill or a cancel: that read comes at once.
+    /// A cancel was answered; of a batch every order is judged by its own answer. The exchange took
+    /// the order off, or had nothing to take off ("never placed, already canceled, or filled"): the
+    /// order stream normally closes it within milliseconds. When the desk still lists it, the
+    /// stream is watched for a moment, the order leaves the list and the account is read over REST;
+    /// for an order that was gone already the desk missed a fill or a cancel, and that comes at
+    /// once.
+    ///
+    /// Any other answer does not say that the order is gone. One the exchange turned away (HTTP
+    /// 429) or the desk never sent leaves the order where it is. After a lost answer, or an error
+    /// in other words, the account is read and that read tells; the order stays listed until then.
     fn cancel_answered(&mut self, asked: (Owner, u64), result: &ExecResult, now: u64) {
         let Some(oids) = self.cancel_oids.remove(&asked) else {
             return;
         };
+        let (mut canceled, mut gone, mut unknown) = (Vec::new(), Vec::new(), false);
+        for (at, oid) in oids.into_iter().enumerate() {
+            if !self.live_orders.contains_key(&oid) {
+                continue;
+            }
+            let one = match result {
+                ExecResult::Batch(each) => each.get(at),
+                whole => Some(whole),
+            };
+            match one {
+                Some(ExecResult::Canceled) => canceled.push(oid),
+                Some(ExecResult::Rejected { kind, .. }) => match kind {
+                    RejectKind::MissingOrder => gone.push(oid),
+                    RejectKind::RateLimited | RejectKind::Blocked => {}
+                    _ => unknown = true,
+                },
+                _ => unknown = true,
+            }
+        }
         // The exchange took these orders off the book: it holds nothing for them any more,
         // whatever the order stream has said so far.
-        match result {
-            ExecResult::Canceled => self.cancel_acked.extend(oids.iter().copied()),
-            ExecResult::Batch(each) => {
-                for (oid, one) in oids.iter().zip(each) {
-                    if matches!(one, ExecResult::Canceled) {
-                        self.cancel_acked.insert(*oid);
-                    }
-                }
-            }
-            _ => {}
-        }
+        self.cancel_acked.extend(canceled.iter().copied());
         self.cancel_acked
             .retain(|oid| self.live_orders.contains_key(oid));
-        let listed: Vec<u64> = oids
-            .into_iter()
-            .filter(|oid| self.live_orders.contains_key(oid))
-            .collect();
-        if listed.is_empty() {
-            return;
-        }
-        let gone = matches!(
-            result,
-            ExecResult::Rejected {
-                kind: RejectKind::MissingOrder,
-                ..
+        for (oids, wait) in [
+            (canceled, CANCEL_STREAM_WAIT_MS),
+            (gone, CANCEL_GONE_CHECK_MS),
+        ] {
+            if !oids.is_empty() && self.cancel_watch.len() < MAX_CANCEL_WATCH {
+                self.cancel_watch.push((oids, now + wait));
             }
-        );
-        let wait = if gone {
-            CANCEL_GONE_CHECK_MS
-        } else {
-            CANCEL_STREAM_WAIT_MS
-        };
-        if self.cancel_watch.len() < MAX_CANCEL_WATCH {
-            self.cancel_watch.push((listed, now + wait));
+        }
+        if unknown {
+            self.resync_due_ms
+                .get_or_insert(now + RESYNC_AFTER_ERROR_MS);
         }
     }
 
@@ -9085,10 +9128,8 @@ impl Core {
             // The same for an order no engine has resting (a person's, a bot's): it is asked about
             // by its id, and stays in the list until the exchange says that it is over.
             for (oid, order) in before {
-                if let std::collections::btree_map::Entry::Vacant(place) =
-                    self.live_orders.entry(oid)
-                {
-                    place.insert(order);
+                if !self.live_orders.contains_key(&oid) {
+                    self.live_orders.insert(oid, order);
                     self.order_strayed(oid, now);
                 }
             }
@@ -9262,6 +9303,7 @@ impl Core {
     fn market_result(&self, coin: &str, since_ms: u64) -> Value {
         let settled = self.market_results.get(coin).copied().unwrap_or_default();
         let since = self.exchange_clock(since_ms);
+        let (held, held_settled) = self.copy_view(coin);
         let funding: f64 = self
             .funding
             .session
@@ -9275,6 +9317,8 @@ impl Core {
             "fees_usd": settled.fees_usd,
             "fills": settled.fills,
             "funding_usd": funding,
+            "held": to_f64(held),
+            "held_settled": held_settled,
         })
     }
 
@@ -9398,45 +9442,61 @@ impl Core {
     }
 
     /// The exchange's answer to an order of `note_placing`: one that rests is an open order of the
-    /// account from now on, unless the order stream already said it is gone.
+    /// account from now on, unless the order stream already said it is gone. One that CANCEL ALL
+    /// caught on its way is canceled.
     fn placed_answer(&mut self, asked: (Owner, u64), result: &ExecResult) {
-        let caught = self.cancel_on_rest.remove(&asked);
         let Some(view) = self.placing.remove(&asked) else {
             return;
         };
+        let caught = self.cancel_on_rest.remove(&asked);
+        if caught {
+            self.panic_caught(std::slice::from_ref(&view), result);
+        }
         let ExecResult::Resting { oid } = result else {
             return;
         };
         if self.closed_oids.contains_key(oid) {
             return;
         }
+        self.order_rests(*oid, view.clone(), now_ms());
         if caught {
-            // CANCEL ALL was pressed while this order was on its way
-            if let Some(asset) = self.universe.get(&view.coin).map(|m| m.asset_id) {
-                let cancel_req = self.next_manual_req();
-                self.exec(
-                    Owner::Manual,
-                    ExecCmd::CancelBatch {
-                        req_id: cancel_req,
-                        coin: view.coin.clone(),
-                        cancels: vec![(asset, *oid)],
-                    },
-                );
-                let text = format!(
-                    "order {oid} rested after CANCEL ALL was pressed (it was on its way): canceled on arrival"
-                );
-                self.log_exec(
-                    "manual",
-                    "kill",
-                    &view.coin.clone(),
-                    text,
-                    "sent".into(),
-                    true,
-                    Timing::default(),
-                );
-            }
+            self.cancel_on_arrival(*oid, &view);
         }
-        self.order_rests(*oid, view, now_ms());
+    }
+
+    /// CANCEL ALL was pressed while this order was on its way, and now it rests: it is canceled.
+    fn cancel_on_arrival(&mut self, oid: u64, order: &OrderView) {
+        let Some(asset) = self.universe.get(&order.coin).map(|m| m.asset_id) else {
+            return;
+        };
+        let (req_id, coin) = (self.next_manual_req(), order.coin.clone());
+        let cmd = match order.cloid.filter(|_| oid == 0) {
+            // a trigger the exchange took without giving its id
+            Some(cloid) => ExecCmd::CancelByCloid {
+                req_id,
+                coin,
+                asset,
+                cloid,
+            },
+            None => ExecCmd::CancelBatch {
+                req_id,
+                coin,
+                cancels: vec![(asset, oid)],
+            },
+        };
+        self.exec(Owner::Manual, cmd);
+        let text = format!(
+            "order {oid} rested after CANCEL ALL was pressed (it was on its way): canceled on arrival"
+        );
+        self.log_exec(
+            "manual",
+            "kill",
+            &order.coin,
+            text,
+            "sent".into(),
+            true,
+            Timing::default(),
+        );
     }
 
     /// The orders of a request that is no single limit order (a move, a batch, a trigger, an entry
@@ -9518,6 +9578,19 @@ impl Core {
                 order.tpsl = Some(if *tpsl == Tpsl::Sl { "sl" } else { "tp" }.to_string());
                 (Some(*oid), vec![order])
             }
+            // the exchange holds the stop and the target until the entry fills: the order stream tells
+            // when they rest
+            ExecCmd::PlaceTpsl { coin, entry, .. } => (
+                None,
+                vec![view(
+                    coin,
+                    entry.is_buy,
+                    entry.px,
+                    entry.sz,
+                    entry.reduce_only,
+                    entry.cloid,
+                )],
+            ),
             _ => return,
         };
         if self.placing_more.len() >= MAX_PLACING {
@@ -9528,11 +9601,16 @@ impl Core {
     }
 
     /// The answer to a request of `note_placing_more`: its orders that rest are open orders of the
-    /// account from now on, and the one that was moved is not.
+    /// account from now on, and the one that was moved is not. Those that CANCEL ALL caught on their
+    /// way are canceled, but for the stops of what is held.
     fn placed_more_answer(&mut self, asked: (Owner, u64), result: &ExecResult) {
+        let caught = self.cancel_on_rest.remove(&asked);
         let Some((moved, orders)) = self.placing_more.remove(&asked) else {
             return;
         };
+        if caught {
+            self.panic_caught(&orders, result);
+        }
         let now = now_ms();
         let each = match result {
             ExecResult::Batch(each) => each.as_slice(),
@@ -9546,7 +9624,11 @@ impl Core {
                 self.live_orders.remove(&old);
                 self.remember_closed(old, now);
             }
-            self.order_rests(*oid, order, now);
+            let gone = self.closed_oids.contains_key(oid);
+            self.order_rests(*oid, order.clone(), now);
+            if caught && !gone && canceled_by_the_press(&order) {
+                self.cancel_on_arrival(*oid, &order);
+            }
         }
     }
 
@@ -9925,6 +10007,10 @@ impl Core {
                 });
         self.deferred = kept;
         for held in entries {
+            // it never left this machine: no answer will come for it
+            let asked = (held.owner, held.cmd.req_id());
+            self.placing.remove(&asked);
+            self.placing_more.remove(&asked);
             let (kind, market, detail) = (
                 held.cmd.kind(),
                 held.cmd.coin().to_string(),
@@ -10009,8 +10095,15 @@ impl Core {
         }
         let mut sz = sz;
         if reduce_only {
-            let position = self.held_now(&coin);
-            if !((position > Decimal::ZERO && !is_buy) || (position < Decimal::ZERO && is_buy)) {
+            // The read of a node that is behind may show nothing yet, and the newest fill may miss a
+            // lost one: the close goes for the larger of the two. It is reduce-only, so the exchange
+            // closes no more than there is.
+            let open = |position: Decimal| {
+                let side = if is_buy { -position } else { position };
+                side.max(Decimal::ZERO)
+            };
+            let left = open(self.held_now(&coin)).max(open(self.copy_view(&coin).0));
+            if left.is_zero() {
                 let detail = format!(
                     "{} {} reduce-only, held by the rate guard",
                     if is_buy { "BUY" } else { "SELL" },
@@ -10027,7 +10120,7 @@ impl Core {
                 );
                 return None;
             }
-            sz = sz.min(position.abs());
+            sz = sz.min(left);
         }
         let limit = self.ioc_limit(&coin, is_buy).unwrap_or(limit);
         Some(ExecCmd::Place {
@@ -10057,14 +10150,21 @@ impl Core {
 
     /// The signed position a close works with. LIVE, the read of the account comes seconds after a fill, and the fill
     /// itself says where it left the position: a close of 100 % pressed five seconds after an entry sold the size of
-    /// the position before it (25.12: 0.0075 of 0.0088). It is the read's as soon as a read taken after the fill is in.
+    /// the position before it (25.12: 0.0075 of 0.0088). It is the read's as soon as a read taken after the fill is in:
+    /// from then on a read that shows an earlier size tells of a fill that was lost on the way, and a close or a stop
+    /// covers what the account shows. A copied order waits longer ([`Core::copy_view`]).
     pub(super) fn held_now(&self, coin: &str) -> Decimal {
-        self.copy_view(coin).0
+        let by_fill = match self.exec_mode {
+            ExecMode::Paper => None,
+            ExecMode::Live => self.position_by_fill(coin),
+        };
+        let known = by_fill.and_then(|(position, _)| position);
+        known.unwrap_or_else(|| self.position_of(coin))
     }
 
     fn sync_guard_positions(&mut self) {
         for coin in self.guard.watched() {
-            let position = self.position_of(&coin);
+            let position = self.held_now(&coin);
             self.guard.on_position(&coin, position);
         }
     }
@@ -10930,7 +11030,9 @@ impl Core {
         // than the state of its dex is left out below - that state may not hold the fill, and a
         // stop sized on it (or taken down as flat) would leave part of the position unprotected
         // until the next snapshot.
-        let behind: HashSet<String> = self
+        // Nor is a stop sized on a state that is stamped after the fill and still shows the
+        // position from before it: the fill is what it goes by until the two agree.
+        let mut behind: HashSet<String> = self
             .fill_exchange_ms
             .iter()
             .filter(|(coin, fill)| {
@@ -10941,6 +11043,7 @@ impl Core {
             })
             .map(|(coin, _)| coin.clone())
             .collect();
+        behind.extend(self.coins_by_fill());
         let current = |coin: &str| dex_read(coin) && !behind.contains(coin);
         // A snapshot requested after a stop's last fill that shows no position proves the
         // position closed (by the stop, a take-profit, or by hand) - on a dex that was read.
@@ -10954,6 +11057,7 @@ impl Core {
         self.settle_guard_close_checks(seq, &dex_read);
         // the positions an earlier session's stops protect may be known only now
         self.adopt_earlier_stops(now_ms());
+        self.position_waits_tick(now_ms());
     }
 
     /// Stops refused as "would increase position" while the snapshot still showed the position
@@ -10982,7 +11086,7 @@ impl Core {
             return;
         };
         let coin = bracket.coin().to_string();
-        let position = self.position_of(&coin);
+        let position = self.held_now(&coin);
         let open = if bracket.is_long() {
             position > Decimal::ZERO
         } else {
@@ -11120,6 +11224,11 @@ impl Core {
     }
 
     fn entry_of(&self, coin: &str) -> Option<f64> {
+        self.entry_by_fill(coin).or_else(|| self.entry_read(coin))
+    }
+
+    /// The same, as the last read of the account shows it.
+    fn entry_read(&self, coin: &str) -> Option<f64> {
         self.positions_view()
             .into_iter()
             .find(|p| p.coin == coin)
@@ -11569,6 +11678,7 @@ impl Core {
         // entry the rate guard held back go out after it
         self.drop_limit_moves("CANCEL ALL");
         self.drop_held_entries("CANCEL ALL", None);
+        self.bot_parked_drop("canceled: a person took every order off before this action was sent");
         let mut engines = 0;
         let ids: Vec<u32> = self
             .chases
@@ -11620,6 +11730,12 @@ impl Core {
         // Orders no working engine owns: placed from another client, or left over. (The routed
         // tasks are still "working" here: they end once their cancels are answered.)
         let active = self.active_engine_ids();
+        let ownerless = |o: &OrderView| {
+            o.owner
+                .strip_prefix("engine#")
+                .and_then(|id| id.parse::<u32>().ok())
+                .is_none_or(|id| !active.contains(&id))
+        };
         engines += self.cancel_icebergs(now);
         engines += self.abort_reverses("stopped by CANCEL ALL / FLATTEN ALL", now);
         self.drop_escalations();
@@ -11633,13 +11749,7 @@ impl Core {
                 // Exchange stops stay (ours, an earlier session's, another app's reduce-only
                 // triggers): they protect the positions, and the positions stay. A trigger that is
                 // not reduce-only is an entry: it would open a position, so it goes.
-                .filter(|o| !is_protective_trigger(o) && !o.owner.starts_with("stop#"))
-                .filter(|o| {
-                    o.owner
-                        .strip_prefix("engine#")
-                        .and_then(|id| id.parse::<u32>().ok())
-                        .is_none_or(|id| !active.contains(&id))
-                })
+                .filter(|o| canceled_by_the_press(o) && ownerless(o))
                 .map(|o| (o.coin.clone(), o.oid))
                 .collect(),
             // In paper mode the engines' cancels above have already been applied (and the
@@ -11647,20 +11757,17 @@ impl Core {
             ExecMode::Paper => self.paper.order_ids(),
         };
         // Orders on their way to the book (no answer yet) that no working engine owns: each is
-        // canceled the moment the exchange says it rests (`placed_answer`).
+        // canceled the moment the exchange says it rests (`cancel_on_arrival`).
         if self.exec_mode == ExecMode::Live {
-            let caught: Vec<(Owner, u64)> = self
-                .placing
-                .iter()
-                .filter(|(_, o)| {
-                    o.owner
-                        .strip_prefix("engine#")
-                        .and_then(|id| id.parse::<u32>().ok())
-                        .is_none_or(|id| !active.contains(&id))
-                })
-                .map(|(asked, _)| *asked)
-                .collect();
-            self.cancel_on_rest.extend(caught);
+            let single = self.placing.iter().filter(|(_, o)| ownerless(o));
+            let more = self.placing_more.iter().filter(|(_, (_, orders))| {
+                orders
+                    .iter()
+                    .any(|o| canceled_by_the_press(o) && ownerless(o))
+            });
+            let caught = single.map(|(asked, _)| *asked);
+            self.cancel_on_rest
+                .extend(caught.chain(more.map(|(asked, _)| *asked)));
         }
         let cancels: Vec<(u32, u64)> = orphans
             .iter()
@@ -11741,14 +11848,11 @@ impl Core {
                 self.run_cmds(Owner::Chase(id), commands);
                 return Ok(json!({ "routed": format!("Smart Maker #{id} stopped") }));
             }
-            if self.ladders.get(&id).is_some_and(|l| l.owns_order(oid)) {
-                let commands = self
-                    .ladders
-                    .get_mut(&id)
-                    .map(|l| l.cancel_order(oid, now))
-                    .unwrap_or_default();
+            if let Some(ladder) = self.ladders.get_mut(&id) {
+                let commands = ladder.cancel_order(oid, cloid, now);
                 // The ladder cancels what it knows as resting; an order it no longer counts (a
-                // re-sync took it for gone) is still on the book and is canceled directly below.
+                // re-sync took it for gone) or has no answer about yet is on the book all the
+                // same and is canceled directly below.
                 if !commands.is_empty() {
                     self.run_cmds(Owner::Ladder(id), commands);
                     return Ok(json!({ "routed": format!("ladder #{id}: level canceled") }));
@@ -13020,9 +13124,9 @@ impl Core {
                 }
                 match stop_px {
                     Some(stop_px) => {
-                        let position = self.position_of(&coin);
+                        let position = self.held_now(&coin);
                         if position.is_zero() {
-                            return Err("no position on this market".into());
+                            return Err(self.no_position(&coin));
                         }
                         // The stop is judged against the oracle: one on the wrong side would fire on
                         // the next context and close the position. A live context goes to the guard
@@ -13103,7 +13207,7 @@ impl Core {
             ApiRequest::Flatten { coin } => {
                 let position = self.held_now(&coin);
                 if position.is_zero() {
-                    return Err("no position on this market".into());
+                    return Err(self.no_position(&coin));
                 }
                 self.send_ioc(
                     Owner::Manual,
@@ -13121,7 +13225,7 @@ impl Core {
             } => {
                 let position = self.held_now(&coin);
                 if position.is_zero() {
-                    return Err("no position on this market".into());
+                    return Err(self.no_position(&coin));
                 }
                 let sz_decimals = self
                     .universe
@@ -13182,9 +13286,10 @@ impl Core {
             }
             ApiRequest::ExecLog { limit } => Ok(self.exec_log_view(limit)),
             ApiRequest::PositionStop { coin, cfg } => {
-                let position = self.position_of(&coin);
+                self.first_stop_can_be_set(&coin, now)?;
+                let position = self.held_now(&coin);
                 if position.is_zero() {
-                    return Err("no position on this market".into());
+                    return Err(self.no_position(&coin));
                 }
                 let is_long = position > Decimal::ZERO;
                 let mid = self.mid_of(&coin).ok_or("no price for this market yet")?;
@@ -13423,6 +13528,8 @@ impl Core {
                         }
                     }
                 }
+                blockers.extend(self.copy_switch_blocker());
+                blockers.extend(self.panic_blockers());
                 // A restart drops the actions the rate guard still holds (a click, a protective
                 // close): they go out within seconds.
                 match self.deferred.len() {
@@ -13801,7 +13908,7 @@ impl Core {
             ApiRequest::ExtCancel { target } => self.ext_cancel(&target),
             ApiRequest::ExtPause { paused } => Ok(self.ext_pause(paused, now)),
             ApiRequest::ExtResumeByToken => self.ext_resume_by_token(now),
-            ApiRequest::ExtPosition { coin } => Ok(self.ext_position(&coin)),
+            ApiRequest::ExtPosition { coin } => self.ext_position(&coin),
             ApiRequest::Warm { coins } => {
                 let known: Vec<String> = coins
                     .into_iter()
@@ -14143,6 +14250,7 @@ impl Core {
             .brackets
             .values()
             .filter(|b| b.coin() == coin && b.is_active() && b.is_long() == is_long)
+            .filter(|b| !b.is_removed())
             .map(|b| b.config())
             .find(|c| c.tp_pct.is_some() || c.tp_px.is_some() || !c.tp_ladder.is_empty())
             .map_or((None, None, Vec::new()), |c| {
@@ -14320,7 +14428,7 @@ impl Core {
                     .insert(key.clone(), (now_ms(), history.clone()));
                 self.candles.set_failed(&key, None);
                 if let Some(series) = self.candles.series_mut(&key) {
-                    series.load(history.as_ref().clone());
+                    series.merge(history.as_ref().clone());
                     self.push_candles_init(&key);
                 }
                 for (limit, reply) in waiters {
@@ -14348,7 +14456,7 @@ impl Core {
         }
     }
 
-    /// Automation API `/candles`: the chart's own candles when it shows this market, a fetch from
+    /// Automation API `/candles`: the chart's own candles when it shows this market and holds all of them, a fetch from
     /// the last 15 s, or one `candleSnapshot` request (shared by everyone asking meanwhile).
     fn candles_request(&mut self, coin: String, interval: Interval, limit: usize, reply: Reply) {
         if self.universe.get(&coin).is_none() {
@@ -14357,7 +14465,13 @@ impl Core {
         }
         let limit = limit.clamp(1, candles::DEFAULT_CANDLE_CAP);
         let key = (coin.clone(), interval);
-        if let Some(series) = self.candles.series(&key).filter(|s| !s.is_empty()) {
+        // (a chart whose end is still to be read has a hole in it, and one whose history is on its way or was not read
+        // holds no more than the stream has brought since: the exchange is asked)
+        let whole = !self.candles.is_behind(&key)
+            && !self.candle_waiters.contains_key(&key)
+            && self.candles.failed(&key).is_none();
+        let shown = self.candles.series(&key).filter(|s| !s.is_empty());
+        if let Some(series) = shown.filter(|_| whole) {
             let _ = reply.send(Ok(candles_answer(
                 &coin,
                 interval,
@@ -15457,6 +15571,8 @@ mod bot_cost_table_desk;
 mod bot_costs_desk;
 #[path = "core_bot_doubt.rs"]
 mod bot_doubt_desk;
+#[path = "core_bot_excess.rs"]
+mod bot_excess_desk;
 #[path = "core_bot_ledger.rs"]
 mod bot_ledger_desk;
 #[path = "core_bot_leftovers.rs"]
@@ -15467,6 +15583,8 @@ mod bot_memory_desk;
 mod bot_oversize_desk;
 #[path = "core_bot_quit.rs"]
 mod bot_quit_desk;
+#[path = "core_bot_rests.rs"]
+mod bot_rests_desk;
 #[path = "core_bot_safety.rs"]
 mod bot_safety_desk;
 #[path = "core_bot_wall.rs"]
@@ -15550,12 +15668,13 @@ mod paper_rules_tests;
 #[path = "core_script.rs"]
 pub(crate) mod script_data;
 pub use copy_desk::{
-    CopyFill, CopyOrderParams, FollowOrder, MAX_COPY_SLIPPAGE_BPS, OPEN_UNDER_MIN,
+    CopyFill, CopyOrderParams, FollowOrder, COPIED_CLOSE_OWED, MAX_COPY_SLIPPAGE_BPS,
+    OPEN_UNDER_MIN,
 };
 pub use tasks::{chart_level_check, usd_from_margin, MoveKind, TwapParams};
 
 /// Synthetic markets for offline runs: half validator perps, half HIP-3 growth-mode markets.
-fn synthetic_markets(count: usize) -> Vec<hip3::Market> {
+pub(crate) fn synthetic_markets(count: usize) -> Vec<hip3::Market> {
     (0..count)
         .map(|i| {
             let hip3 = i % 2 == 1;
@@ -15984,6 +16103,18 @@ mod core_look_again_tests;
 #[cfg(test)]
 #[path = "core_queued_tests.rs"]
 mod core_queued_tests;
+#[cfg(test)]
+#[path = "core_stops_by_fill_tests.rs"]
+mod core_stops_by_fill_tests;
+#[cfg(test)]
+#[path = "core_stops_review2_tests.rs"]
+mod core_stops_review2_tests;
+#[cfg(test)]
+#[path = "core_stops_review3_tests.rs"]
+mod core_stops_review3_tests;
+#[cfg(test)]
+#[path = "core_stops_review_tests.rs"]
+mod core_stops_review_tests;
 
 #[cfg(test)]
 #[path = "core_theme_tests.rs"]
@@ -16020,6 +16151,10 @@ mod mock_fee_tier_tests;
 #[cfg(test)]
 #[path = "mock_subaccount_tests.rs"]
 mod mock_subaccount_tests;
+
+#[cfg(test)]
+#[path = "panics_review_tests.rs"]
+mod panics_review_tests;
 
 #[cfg(test)]
 #[path = "mock_intent_tests.rs"]
@@ -16085,6 +16220,9 @@ mod core_bot_oversize_tests;
 #[cfg(test)]
 #[path = "core_bot_two_tests.rs"]
 mod core_bot_two_tests;
+#[cfg(test)]
+#[path = "core_cancel_word_tests.rs"]
+mod core_cancel_word_tests;
 #[cfg(test)]
 #[path = "core_missing_tests.rs"]
 mod core_missing_tests;
@@ -16697,6 +16835,11 @@ fn partial_close_allowed(
 /// is not reduce-only (a stop-entry) opens a position when it fires.
 fn is_protective_trigger(order: &OrderView) -> bool {
     order.trigger_px.is_some() && order.reduce_only
+}
+
+/// CANCEL ALL takes every order but the stops: they protect the positions, and the positions stay.
+fn canceled_by_the_press(order: &OrderView) -> bool {
+    !is_protective_trigger(order) && !order.owner.starts_with("stop#")
 }
 
 /// A ladder's exchange stop must lie beyond its deepest level, or every fill past the stop would be

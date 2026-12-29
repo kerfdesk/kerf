@@ -44,6 +44,10 @@ fn asked(host: &str, body: &Value, now: u64) -> Option<(String, u64, u64)> {
 /// The answer from the copy, when it covers the range and no hour was paid since it was read.
 pub(super) fn cached(host: &str, body: &Value, now: u64) -> Option<Value> {
     let (key, start, end) = asked(host, body, now)?;
+    // from a moment ahead of now, or a range that ends before it starts: nothing was paid in it (`BTreeMap::range` panics on one)
+    if start > end {
+        return Some(Value::Array(Vec::new()));
+    }
     let all = books().lock().unwrap_or_else(PoisonError::into_inner);
     let book = all.get(&key)?;
     // the last hour paid by the end asked: the copy holds its row when it was read a minute after it
@@ -124,5 +128,17 @@ mod tests {
             &json!([]),
         );
         assert!(cached(host, &body(t0 - 5 * HOUR), t0 + HOUR + 6 * 60_000).is_some());
+    }
+
+    /// A bot that asks for "the next hour" asks from a moment ahead of now: an empty list, as the exchange answers, not a panic (the
+    /// release build ends the whole program on a panic).
+    #[test]
+    fn a_funding_history_from_a_moment_ahead_is_an_empty_list() {
+        let host = "funding.ahead.test";
+        let t0 = 100 * HOUR;
+        let rows = json!([{ "coin": "BTC", "time": t0 + 50, "fundingRate": "0.00001" }]);
+        keep(host, &body(t0 - HOUR), t0 + 2 * 60_000, &rows);
+        let answer = cached(host, &body(t0 + 50 + HOUR), t0 + 30 * 60_000);
+        assert_eq!(answer, Some(json!([])));
     }
 }

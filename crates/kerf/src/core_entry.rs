@@ -1018,7 +1018,11 @@ impl Core {
         let records = section.as_array().cloned().unwrap_or_default();
         let mut unreadable = usize::from(!section.is_array());
         for record in records {
-            let Ok(saved) = serde_json::from_value::<SavedEntry>(record) else {
+            let saved = serde_json::from_value::<SavedEntry>(record).ok();
+            // (a level times a size that no market has would overflow, and that ends the program)
+            let Some(saved) = saved
+                .filter(|saved| px::possible(saved.cfg.level) && px::possible(saved.cfg.total_sz))
+            else {
                 unreadable += 1;
                 continue;
             };

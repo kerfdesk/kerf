@@ -122,6 +122,7 @@ fn requests(coin: &str, buy: bool, stop: &Value) -> Vec<(&'static str, ApiReques
                     intent: "smart_maker",
                     client_id: "one".into(),
                     fingerprint: 1,
+                    exit: None,
                 },
                 label: "an intent".into(),
                 cap_usd: 10_000.0,

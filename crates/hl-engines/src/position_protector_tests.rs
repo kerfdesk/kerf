@@ -1460,3 +1460,6 @@ fn trail_without_stop_says_why() {
     // clear of it again: the stop goes out, never lower than first asked
     assert_eq!(stop(p.on_mark(129.30, None, 6_000)), "128.65");
 }
+
+#[path = "position_protector_review_tests.rs"]
+mod review;

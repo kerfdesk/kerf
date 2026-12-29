@@ -1977,6 +1977,74 @@ fn lost_ladder_order_is_still_canceled() {
     assert_eq!(orders_on(&core, &coin), 2);
 }
 
+/// The answer to a take-profit of a ladder was lost, so the ladder has no order id for it, and the
+/// order rests in the orders table. Canceled from there it is gone, and the ladder sends no other.
+#[test]
+fn a_canceled_take_profit_without_an_answer_does_not_come_back() {
+    let (mut core, mut rx, _ui) = offline_core(8);
+    let coin = core.universe.markets[0].coin.clone();
+    let book = synthetic_book(&coin, 10.0, 3);
+    core.on_ws(WsEvent::Book(book.clone()));
+    let params = LadderParams {
+        tp_bps: Some(50.0),
+        ..ladder_params(&coin, true)
+    };
+    let id = core.on_api(ApiRequest::LadderStart(params)).unwrap()["id"]
+        .as_u64()
+        .unwrap() as u32;
+    pump(&mut core, &mut rx);
+    let cloid = core.ladders[&id].resting_cloids()[0];
+    let (px, sz) = core
+        .paper
+        .orders()
+        .find(|o| o.cloid == cloid)
+        .map(|o| (o.px, o.sz))
+        .unwrap();
+    let now = now_ms();
+    let fill = Fill {
+        coin: coin.clone(),
+        oid: 0,
+        cloid: Some(cloid),
+        tid: 1,
+        px,
+        sz,
+        is_buy: true,
+        fee: None,
+        builder_fee: None,
+        fee_base: None,
+        crossed: false,
+        time_ms: now,
+    };
+    let ladder = core.ladders.get_mut(&id).unwrap();
+    let mut sent = ladder.on_fill(&fill, now);
+    let Some(ExecCmd::Place {
+        req_id,
+        cloid: tp,
+        reduce_only,
+        ..
+    }) = sent.first_mut()
+    else {
+        panic!("{sent:?}");
+    };
+    // the paper exchange knows nothing of the fill, so of no position to reduce
+    *reduce_only = false;
+    let (req, tp) = (*req_id, *tp);
+    let lost = ExecResult::transport("reset");
+    let clear = ladder.on_exec_result(req, lost, Timing::default(), now)[0].req_id();
+    let fees = core.paper_fees(&coin);
+    core.paper.execute(&sent[0], Some(&book), fees, now);
+    let oid = core.paper.orders().find(|o| o.cloid == tp).unwrap().oid;
+
+    core.on_api(ApiRequest::CancelOrder { coin, oid }).unwrap();
+    pump(&mut core, &mut rx);
+    assert!(!core.paper.orders().any(|o| o.cloid == tp), "off the book");
+    let ladder = core.ladders.get_mut(&id).unwrap();
+    let missing = ExecResult::rejected("Order was never placed, already canceled, or filled.");
+    ladder.on_exec_result(clear, missing, Timing::default(), now);
+    let sent = ladder.on_tick(now + 60_000);
+    assert!(sent.is_empty(), "the person took it off: {sent:?}");
+}
+
 /// A ladder whose exchange stop sits inside its grid is refused, in preview and at start (fills past
 /// the stop would be stopped out at once); a stop beyond the deepest level is fine.
 #[test]
@@ -6840,3 +6908,6 @@ fn the_pushed_scorecard_is_the_scorecard() {
     assert_eq!(pushed["maker_filled"], 1);
     assert_eq!(*pushed, serde_json::to_value(core.scorecard()).unwrap());
 }
+
+#[path = "core_ladder_review_tests.rs"]
+mod ladder_review;

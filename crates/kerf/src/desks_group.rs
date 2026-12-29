@@ -16,21 +16,23 @@
 
 use crate::core::ApiRequest;
 use crate::desks::{short, DeskLink};
-use futures_util::future::join_all;
+use futures_util::future::{join_all, BoxFuture};
 use serde::Serialize;
 use serde_json::{json, Value};
 use std::collections::BTreeMap;
 use std::time::Duration;
 
-/// How long one desk has to answer a read of its day's figure.
+/// How long a round waits for one desk's day; an answer that comes later is taken by the next one.
 const DAY_WAIT: Duration = Duration::from_millis(600);
+/// How long one desk has to say what it holds.
+const LOOK_WAIT: Duration = Duration::from_secs(2);
 /// How long one desk has to take the order to cancel and flatten (it answers at once).
 const FLATTEN_ACK_WAIT: Duration = Duration::from_secs(3);
 /// How long a desk is followed after the press until its positions are gone (its own sweeps run
 /// for about five seconds).
 pub const FLATTEN_SETTLE: Duration = Duration::from_secs(9);
 /// How long a desk has to write a note into its log.
-const NOTE_WAIT: Duration = Duration::from_secs(2);
+pub const NOTE_WAIT: Duration = Duration::from_secs(2);
 
 /// What one account made or lost since the UTC day began.
 #[derive(Debug, Clone, PartialEq, Serialize)]
@@ -93,6 +95,9 @@ pub struct AccountDay {
     pub address: String,
     pub figure: Option<DayFigure>,
     pub error: Option<String>,
+    /// the desk has not answered for a while, and `figure` is what it said last: a gain in it is not counted
+    #[serde(skip)]
+    pub lapsed: bool,
 }
 
 /// A desk's answer to `ApiRequest::DayPnl`.
@@ -111,41 +116,81 @@ pub fn parse_day(value: &Value) -> Option<DayFigure> {
     })
 }
 
-/// Every desk's day, read at once; a desk that does not answer in time is listed with the reason.
-pub async fn read_days(links: &[DeskLink]) -> Vec<AccountDay> {
-    let reads = links.iter().map(|link| async move {
-        let answer = tokio::time::timeout(DAY_WAIT, link.request(ApiRequest::DayPnl))
-            .await
-            .unwrap_or_else(|_| Err("no answer within 0.6 s".to_string()));
-        match answer {
-            Ok(value) => match parse_day(&value) {
-                Some(figure) => AccountDay {
-                    address: link.address.clone(),
-                    figure: Some(figure),
-                    error: None,
-                },
-                None => AccountDay {
-                    address: link.address.clone(),
-                    figure: None,
-                    error: Some("the desk's day figure is not readable".into()),
-                },
-            },
-            Err(error) => AccountDay {
-                address: link.address.clone(),
-                figure: None,
-                error: Some(error),
-            },
+/// The question for its day that a desk has not answered yet. There is one at a time, and one that took longer than a
+/// round is not given up: its answer is what the desk said last, whenever it comes.
+#[derive(Default)]
+pub struct DayAsked(tokio::sync::Mutex<Option<BoxFuture<'static, Result<Value, String>>>>);
+
+impl DayAsked {
+    /// What the desk says of its day within `DAY_WAIT`, and whether that is the answer to a question of an earlier
+    /// round (the one to this round's question then still has to come).
+    async fn read(&self, link: &DeskLink) -> (Result<Value, String>, bool) {
+        let mut late = None;
+        let ask = async {
+            let mut asked = self.0.lock().await;
+            if let Some(question) = asked.as_mut() {
+                late = question.await.ok();
+                *asked = None;
+            }
+            let answer = asked.insert(Box::pin(link.send(ApiRequest::DayPnl)?)).await;
+            *asked = None;
+            answer
+        };
+        let now = tokio::time::timeout(DAY_WAIT, ask).await;
+        let now =
+            now.unwrap_or_else(|_| Err(format!("no answer within {} s", DAY_WAIT.as_secs_f64())));
+        match (now, late) {
+            (Err(_), Some(late)) => (Ok(late), true),
+            (now, _) => (now, false),
         }
+    }
+}
+
+/// Every desk's day, read at once, and whether its answer came late (see [`DayAsked`]); a desk that has said nothing
+/// is listed with the reason, and holds nobody up.
+pub async fn read_days(desks: &[(&DeskLink, &DayAsked)]) -> Vec<(AccountDay, bool)> {
+    let reads = desks.iter().map(|(link, asked)| async move {
+        let (answer, late) = asked.read(link).await;
+        let figure = answer.and_then(|value| {
+            parse_day(&value).ok_or_else(|| "the desk's day figure is not readable".to_string())
+        });
+        let day = AccountDay {
+            address: link.address.clone(),
+            error: figure.as_ref().err().cloned(),
+            figure: figure.ok(),
+            lapsed: false,
+        };
+        (day, late)
     });
     join_all(reads).await
 }
 
+/// What each account counts for in the group's day (`None`: it was never read). A figure of a day that is over counts
+/// by its open positions alone, since what it realized is not of this day. A desk that has not answered for a while
+/// counts by its loss alone: a gain nobody can read any more covers no loss of another account. (While no desk at all
+/// answers there is nothing new to judge, and the last figures stay as they are.)
+fn counted(days: &[AccountDay]) -> impl Iterator<Item = (&AccountDay, Option<f64>)> {
+    let figures = days.iter().filter_map(|d| d.figure.as_ref());
+    let today = figures.map(|f| f.day_start_ms).max().unwrap_or(0);
+    let news = days.iter().any(|d| d.error.is_none());
+    days.iter().map(move |day| {
+        let usd = day.figure.as_ref().map(|figure| {
+            let usd = match figure.day_start_ms < today {
+                true => figure.unrealized_usd,
+                false => figure.total_usd,
+            };
+            match day.lapsed && news {
+                true => usd.min(0.0),
+                false => usd,
+            }
+        });
+        (day, usd)
+    })
+}
+
 /// What all the accounts made or lost since the UTC day began, those that could be read.
 pub fn group_total(days: &[AccountDay]) -> f64 {
-    days.iter()
-        .filter_map(|d| d.figure.as_ref())
-        .map(|f| f.total_usd)
-        .sum()
+    counted(days).filter_map(|(_, usd)| usd).sum()
 }
 
 /// The limit was reached.
@@ -166,13 +211,10 @@ pub fn judge(limit_usd: Option<f64>, days: &[AccountDay]) -> Option<Breach> {
     }
     let loss = -total;
     let unread = days.iter().filter(|d| d.figure.is_none()).count();
-    let parts: Vec<String> = days
-        .iter()
-        .filter_map(|d| {
-            d.figure
-                .as_ref()
-                .map(|f| format!("{} {}", short(&d.address), signed(f.total_usd)))
-        })
+    let lapsed = days.iter().filter(|d| d.lapsed && d.figure.is_some());
+    let lapsed = lapsed.count();
+    let parts: Vec<String> = counted(days)
+        .filter_map(|(day, usd)| Some(format!("{} {}", short(&day.address), signed(usd?))))
         .collect();
     let mut reason = format!(
         "the group lost ${loss:.2} since the UTC day began (limit ${limit:.2}): {}",
@@ -181,6 +223,11 @@ pub fn judge(limit_usd: Option<f64>, days: &[AccountDay]) -> Option<Breach> {
     if unread > 0 {
         reason.push_str(&format!(
             "; {unread} account(s) could not be read and are not counted"
+        ));
+    }
+    if lapsed > 0 {
+        reason.push_str(&format!(
+            "; {lapsed} account(s) do not answer: of what they said last only a loss is counted"
         ));
     }
     Some(Breach {
@@ -222,32 +269,76 @@ fn open_positions(summary: &Value) -> u64 {
         .unwrap_or(0)
 }
 
-/// What the desk's list line says now: its open positions, and whether its own FLATTEN ALL is
-/// still sweeping (it is, for a few seconds after the press; a zero seen earlier than that can be
-/// a snapshot that has not caught up with a fill).
-async fn look(link: &DeskLink) -> Option<(u64, bool)> {
-    let answer = tokio::time::timeout(
-        Duration::from_secs(2),
-        link.request(ApiRequest::DeskSummary),
-    )
-    .await
-    .ok()?
-    .ok()?;
-    Some((open_positions(&answer), answer["flattening"] == true))
+/// What a desk says after the press.
+#[derive(PartialEq)]
+struct Look {
+    open: u64,
+    /// its own FLATTEN ALL is still sweeping (it is, for a few seconds after the press; a zero seen earlier than that
+    /// can be a snapshot that has not caught up with a fill)
+    sweeping: bool,
+    /// the markets whose positions were not read since the press, in words: `open` does not know of any there
+    unread: Option<String>,
+}
+
+async fn look(link: &DeskLink) -> Option<Look> {
+    let (summary, progress) = futures_util::join!(
+        link.within(LOOK_WAIT, ApiRequest::DeskSummary),
+        link.within(LOOK_WAIT, ApiRequest::FlattenProgress)
+    );
+    let (summary, progress) = (summary.ok()?, progress.ok()?);
+    let dexs = progress["unread_dexs"].as_array().into_iter().flatten();
+    let dexs: Vec<String> = dexs
+        .map(|dex| match dex.as_str() {
+            Some("") | None => "Hyperliquid's own perps".to_string(),
+            Some(name) => format!("the {name} dex"),
+        })
+        .collect();
+    Some(Look {
+        open: open_positions(&summary),
+        sweeping: summary["flattening"] == true,
+        unread: match (progress["account_read"] == true, dexs.is_empty()) {
+            (true, _) => None,
+            (false, true) => Some("the account".to_string()),
+            (false, false) => Some(dexs.join(", ")),
+        },
+    })
+}
+
+/// Presses a button on one desk. The press is in the desk's queue before anything is waited for, right behind the
+/// question of what the desk holds: how many positions were open (0: it did not say), and what it answered.
+async fn press(link: &DeskLink, button: ApiRequest) -> (u64, Result<Value, String>) {
+    let held = link.send(ApiRequest::DeskSummary);
+    let pressed = link.send(button);
+    let held = async {
+        let summary = tokio::time::timeout(LOOK_WAIT, held.ok()?)
+            .await
+            .ok()?
+            .ok()?;
+        Some(open_positions(&summary))
+    };
+    let pressed = async {
+        tokio::time::timeout(FLATTEN_ACK_WAIT, pressed?)
+            .await
+            .unwrap_or_else(|_| Err("the desk did not answer in 3 s".to_string()))
+    };
+    let (held, pressed) = futures_util::join!(held, pressed);
+    (held.unwrap_or(0), pressed)
 }
 
 /// Makes the desk follow `coin` and waits (at most `wait`) until its book is current. A desk
 /// follows the markets it works on and the one on its screen; the leader may trade any other, and
 /// a copied order on a market the desk does not follow has no book to be priced against. A desk
-/// that is still not current when the time is up is left to say so itself when the order comes.
+/// that is still not current when the time is up, or says nothing, is left to say so itself when the
+/// order comes.
 pub async fn warm(link: &DeskLink, coin: &str, wait: Duration) -> Result<(), String> {
     let deadline = tokio::time::Instant::now() + wait;
     loop {
-        let answer = link
-            .request(ApiRequest::Warm {
-                coins: vec![coin.to_string()],
-            })
-            .await?;
+        let coins = vec![coin.to_string()];
+        let asked = link.request(ApiRequest::Warm { coins });
+        let Ok(answer) = tokio::time::timeout_at(deadline, asked).await else {
+            return Ok(());
+        };
+        let answer = answer?;
         let ready = answer["fresh"] == true && answer["book"] != false;
         if ready || tokio::time::Instant::now() >= deadline {
             return Ok(());
@@ -267,11 +358,7 @@ pub struct Target {
 /// stops stay, as with CANCEL ALL), all at once.
 pub async fn cancel_all(targets: &[Target]) -> Vec<Outcome> {
     join_all(targets.iter().map(|target| async move {
-        let before = look(&target.link).await.map_or(0, |(open, _)| open);
-        let answer =
-            tokio::time::timeout(FLATTEN_ACK_WAIT, target.link.request(ApiRequest::CancelAll))
-                .await
-                .unwrap_or_else(|_| Err("the desk did not answer in 3 s".to_string()));
+        let (before, answer) = press(&target.link, ApiRequest::CancelAll).await;
         match answer {
             Ok(done) => Outcome {
                 address: target.link.address.clone(),
@@ -292,6 +379,21 @@ pub async fn cancel_all(targets: &[Target]) -> Vec<Outcome> {
         }
     }))
     .await
+}
+
+/// An account of the group whose desk does not run: the button did not reach it.
+pub fn no_desk(address: &str, name: &str) -> Outcome {
+    Outcome {
+        address: address.to_string(),
+        name: name.to_string(),
+        ok: false,
+        settled: false,
+        text: "no desk of this account runs: nothing was cancelled or closed there. Start its desk in the background and press again, or close it on Hyperliquid".to_string(),
+        engines_stopped: 0,
+        orders_cancelled: 0,
+        positions_before: 0,
+        positions_left: None,
+    }
 }
 
 fn failed(target: &Target, before: u64, error: String) -> Outcome {
@@ -315,16 +417,9 @@ fn failed(target: &Target, before: u64, error: String) -> Outcome {
 /// others.
 pub async fn flatten_all(targets: &[Target], settle: Duration) -> Vec<Outcome> {
     join_all(targets.iter().map(|target| async move {
-        let mut before = look(&target.link).await.map_or(0, |(open, _)| open);
-        let answer = tokio::time::timeout(
-            FLATTEN_ACK_WAIT,
-            target
-                .link
-                // each desk's own saved choice about the spot legs of a carry
-                .request(ApiRequest::FlattenAll { sell_spot: None }),
-        )
-        .await
-        .unwrap_or_else(|_| Err("the desk did not answer in 3 s".to_string()));
+        // each desk's own saved choice about the spot legs of a carry
+        let button = ApiRequest::FlattenAll { sell_spot: None };
+        let (mut before, answer) = press(&target.link, button).await;
         let done = match answer {
             Ok(done) => done,
             Err(error) => return failed(target, before, error),
@@ -342,17 +437,25 @@ pub async fn flatten_all(targets: &[Target], settle: Duration) -> Vec<Outcome> {
         };
         // follow the desk's own sweeps until they are over and nothing is left
         let deadline = tokio::time::Instant::now() + settle;
-        loop {
+        let flat = Look {
+            open: 0,
+            sweeping: false,
+            unread: None,
+        };
+        let seen = loop {
             let seen = look(&target.link).await;
-            outcome.positions_left = seen.map(|(open, _)| open);
-            if let Some((open, _)) = seen {
-                before = before.max(open);
-            }
-            if seen == Some((0, false)) || tokio::time::Instant::now() >= deadline {
-                break;
+            before = before.max(seen.as_ref().map_or(0, |look| look.open));
+            if seen.as_ref() == Some(&flat) || tokio::time::Instant::now() >= deadline {
+                break seen;
             }
             tokio::time::sleep(Duration::from_millis(250)).await;
-        }
+        };
+        // no position on an account that was not read since the press: that is not known, and not called flat
+        let unread = seen
+            .as_ref()
+            .filter(|look| look.open == 0)
+            .and_then(|look| look.unread.clone());
+        outcome.positions_left = seen.filter(|_| unread.is_none()).map(|look| look.open);
         // flat is flat: the desk's own sweeps may still be running at the end, they close nothing
         outcome.settled = outcome.positions_left == Some(0);
         outcome.positions_before = before;
@@ -362,12 +465,16 @@ pub async fn flatten_all(targets: &[Target], settle: Duration) -> Vec<Outcome> {
                 outcome.engines_stopped, outcome.orders_cancelled, before
             )
         } else {
-            match outcome.positions_left {
-                Some(left) => format!(
+            match (outcome.positions_left, unread) {
+                (Some(left), _) => format!(
                     "{left} position(s) still open after {} s: the desk went on sweeping, check it",
                     settle.as_secs()
                 ),
-                None => "the desk stopped answering before it could be seen flat".to_string(),
+                (None, Some(unread)) => format!(
+                    "orders are cancelled, but whether it is flat is UNKNOWN: {unread} could not be read in the {} s since the press. The desk goes on asking and closes what it finds, check the account on Hyperliquid",
+                    settle.as_secs()
+                ),
+                (None, None) => "the desk stopped answering before it could be seen flat".to_string(),
             }
         };
         outcome
@@ -523,6 +630,7 @@ mod tests {
                 closed_days: Vec::new(),
             }),
             error: None,
+            lapsed: false,
         }
     }
 
@@ -610,6 +718,7 @@ mod tests {
             address: B.into(),
             figure: None,
             error: Some("no answer within 0.6 s".into()),
+            lapsed: false,
         });
         let breach = judge(Some(25.0), &days).unwrap();
         assert!(

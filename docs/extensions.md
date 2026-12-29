@@ -111,6 +111,7 @@ A success is `{"ok": true, "data": ...}`. An error is always
 | 409 | `refused` | the desk refused it, exactly as it would refuse the same click (stale data, HIP-3 Guard, no position, the $10 minimum, an exchange stop that would trigger at once...); `message` is the desk's reason |
 | 409 | `signal_id_conflict` | a `signal_id` reused within 10 minutes for a different body |
 | 409 | `signal_in_progress` | the first request with this `signal_id` is still running |
+| 409 | `desk_changed` | the desk was switched (Paper or Live, the network, the account) while the request was on its way, or it came during the switch; nothing was sent, and a refused close or FLATTEN ALL closed nothing |
 | 429 | `rate_limited` | a request bucket ran out (`Retry-After` in seconds), or the desk's own rate guard holds new entries back (no header: retry later) |
 | 429 | `too_many_streams` | 16 stream connections are open already |
 | 500 | `internal` | a poisoned lock inside KERF (should never happen; restart KERF) |
@@ -122,8 +123,18 @@ Only one answer comes from outside the API, in plain text: the desk's local-only
 body of a refused request (up to 64 KiB, sent with a `Content-Length` or chunked) is read before the
 answer, so a script always receives its `401` / `403` / `404` / `429`, never a connection reset.
 
+A new market can hold a request for up to 5 s, until its first prices come. What let the request in is
+looked at again right before the order goes out: the token, the switch of the API, Allowed Markets, the
+extension cap, Pause bots, Cancel all, and that the desk is still the one the request came to. If any of them
+changed meanwhile, the request gets the refusal above and nothing is sent. Closes and cancels are not held by
+Pause bots or Cancel all, but they are never carried over to another desk either: a close or a FLATTEN ALL that
+comes while the desk is being switched is refused with `desk_changed`. Look at the positions of the desk that is
+open now, and send it again if they are the ones to close. Only Cancel all goes through during a switch: it cancels
+at the desk that is opened, and its answer then has a `message` with the name of that desk: the engines and orders of
+the desk before were not touched, and after a change of the account they go on in the background.
+
 Other limits: at most 16 stream connections; `signal_id`s are remembered for 10 minutes (at most
-4,096); every order must be worth at least $10 (Hyperliquid's minimum); a ladder has 2-20 orders;
+8,192); every order must be worth at least $10 (Hyperliquid's minimum); a ladder has 2-20 orders;
 a Passive TWAP runs for 1 minute to 24 hours in at most 720 slices;
 `/candles` returns at most 360 candles; a stream client message larger than 64 KiB closes that
 connection.
@@ -159,7 +170,7 @@ Activity Log.
 `GET /capabilities`: check `exec_mode` (`paper` or `live`) before you send anything that trades.
 
 ```json
-{ "ok": true, "data": { "schema": "kerf.ext.v1", "version": "1.3.0", "network": "testnet", "exec_mode": "paper",
+{ "ok": true, "data": { "schema": "kerf.ext.v1", "version": "1.3.1", "network": "testnet", "exec_mode": "paper",
   "scope": "read", "modules": ["weekend-dislocation-alert"],
   "events": ["fill", "markout", "toxic_retreat", "guard_trip", "radar_signal", "funding_flip", "alert", "intent", "bots"],
   "limits": { "max_order_usd": 5000.0, "allowed_coins": [], "read_per_s": 20.0, "read_burst": 40.0, "trade_per_s": 5.0,
@@ -233,11 +244,11 @@ proposal that was not executed would have been worth. The agents are named as th
 
 `GET /candles?coin=BTC&interval=5m&limit=200`: the newest `limit` candles (default 200,
 clamped to 1-360), oldest first, as `{t, o, h, l, c, v, n}`; `source` says where they came from:
-`live chart` (the desk's chart shows this market and interval), `cache` (fetched in the last
-15 s) or `candleSnapshot` (one request to Hyperliquid for the last 360 candles, shared by everyone
-asking meanwhile). Scripts share the desk's Hyperliquid budget, so their uncached downloads are
-limited (a burst of 10, then one every 5 s): past that you get an older copy (`cache (stale)`) or
-429 with Retry-After.
+`live chart` (the desk's chart shows this market and interval, and no candle is missing from it),
+`cache` (fetched in the last 15 s) or `candleSnapshot` (one request to Hyperliquid for the last 360
+candles, shared by everyone asking meanwhile). Scripts share the desk's Hyperliquid budget, so their
+uncached downloads are limited (a burst of 10, then one every 5 s): past that you get an older copy
+(`cache (stale)`) or 429 with Retry-After.
 
 ## Intents: what a bot wants
 
@@ -278,7 +289,10 @@ $10 minimum. Nonces, exchange limits, reconnects and the local book are KERF's.
 - `client_id` makes the intent idempotent like `signal_id`: the same `client_id` with the same
   body is the task it started (`200`, `deduplicated: true`, `first_seen_ms`) - while it works, and
   for ten minutes after it ended; with another body it is `409 client_id_conflict`. An intent the
-  desk refused is forgotten, so it can be sent again.
+  desk refused is forgotten, so it can be sent again. The repeat is answered before anything else is
+  looked at, also when a chase exit has closed the whole position, the market has left Allowed Markets or
+  Pause bots is on. A switch of the desk does not free a `client_id`: the repeat gets the answer the task
+  ended with, or `409 desk_changed` when KERF did not see it end. A restart of KERF forgets the ids.
 - The refusals are the desk's own, in its words: `403 extension_cap`, `403 coin_not_allowed`,
   `404 unknown_market`, `409 refused` (stale data, the HIP-3 Guard, Tilt Guard, no position to
   exit, under $10), `429 rate_limited`. While Pause bots holds the API: `409 bots_paused`, and
@@ -346,7 +360,7 @@ never silently drops a stop.
 | `size_usd` | number > 0 | maker, `passive_twap`, `ladder`, `pair_open` | notional in USD; for `pair_open`, per leg |
 | `max_risk_usd` | number > 0 | maker, `passive_twap`, `ladder`, `pair_open` | instead of `size_usd`: the size whose loss at `sl_pct`, fees included, is this many dollars; needs `sl_pct` |
 | `sl_pct` | 0 < number < 50 | maker, `passive_twap`, `ladder`, `pair_open` | stop distance from the entry in %: an exchange stop (maker, TWAP, ladder), the spread stop (pair) |
-| `tp_pct` | number > 0 | maker, `passive_twap`, `ladder`, `pair_open` | take-profit in %: the exchange stop's TP (maker, TWAP), one per filled level (ladder), on the spread (pair) |
+| `tp_pct` | number > 0 | maker, `passive_twap`, `ladder`, `pair_open` | take-profit in %: the exchange stop's TP (maker, TWAP: needs `sl_pct`, without it the signal is refused), one per filled level (ladder), on the spread (pair) |
 | `tp_ladder` | list of up to 4 `{"pct" or "px", "share_pct"}` | maker, `passive_twap` | instead of `tp_pct`, with `sl_pct`: take-profit rungs of the exchange stop, each closing `share_pct` % of the position at its level (shares sum to at most 100, the rest stays under the stop); every rung must be at least $10 on the size, or the signal is refused with the rung's value |
 | `source` | text | every action | 1-32 letters, digits or `._:-`; shown as `ext:<source>` in the execution log and in the Activity Log |
 | `side` | `buy` / `sell` | `ladder`, `passive_twap` | required for a ladder and for a TWAP |
@@ -387,7 +401,8 @@ for a `passive_twap` with `split: true` while the list is set, see
 known (`size_usd`; for `pair_open` both legs, 2 x `size_usd`), after the risk sizing for
 `max_risk_usd`; then the desk itself, as for the same click (`404 unknown_market`, `409 refused`,
 `429 rate_limited`). A market the desk does not follow yet is subscribed first and given up to 5 s
-to deliver fresh data before the stale-data guard judges it.
+to deliver fresh data before the stale-data guard judges it; after that wait everything a person can change is
+looked at once more ([limits](#answers-errors-and-limits)).
 
 ```sh
 curl -s -H "Authorization: Bearer $KERF_TRADE_TOKEN" -H "Content-Type: application/json" \
@@ -445,10 +460,11 @@ on this machine, never through an open port.
 | --- | --- | --- |
 | 401 | `signature_missing` | no timestamp or no signature header |
 | 401 | `signature_malformed` | the timestamp is not digits, the signature not `v1=` and 64 hex digits |
-| 401 | `bad_signature` | the signature is not that of this body, timestamp and secret |
+| 401 | `bad_signature` | the signature is not that of this body, timestamp and secret, or the secret was changed while the request was on its way |
 | 401 | `outside_window` | the timestamp is further from this machine's clock than the window |
 | 401 | `before_start` | signed before this desk started |
 | 409 | `replayed` | this exact signed request was accepted already |
+| 409 | `desk_changed` | the desk was switched while the request was on its way; nothing was sent |
 | 403 | `browser_refused` | an `Origin` or `Sec-Fetch-*` header: no web page may call it |
 | 404 | `disabled` | the webhook or the automation API is off |
 | 413 | `payload_too_large` | the body is over 64 KiB |
@@ -524,7 +540,7 @@ known: maker and TWAP `usd`, ladder `total_usd` (without `risk_usd`), pair
   `404 unknown_market` before any profile is applied or saved. Answer: `{"watched": [...]}`.
 - `POST /emergency/cancel-all`: the header's Cancel all. Every engine stops quoting and every
   resting order is canceled; positions stay, and so do the exchange stops that protect them.
-  Answer: `{"engines": 2, "orders": 1}`.
+  Answer: `{"engines": 2, "orders": 1}`, with a `message` when the desk was being switched meanwhile (see above).
 - `POST /emergency/flatten-all`: Flatten all. Cancel all, then close every position with
   reduce-only orders - every position **Hyperliquid shows on the account**, whoever opened it
   and whenever. Answer: the same counts plus `pairs_closing` (`engines` and `orders` count
