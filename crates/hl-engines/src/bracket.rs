@@ -640,6 +640,9 @@ pub struct Bracket {
     /// that follows the account, `account_cap` of a task's stop). A fill the exchange stamped at
     /// or before it is already in that size; an older snapshot changes nothing.
     snapshot_ms: Option<u64>,
+    /// The exchange's time of the read of the account whose position this stop was set on
+    /// ([`Bracket::set_by_read`]).
+    read_ms: Option<u64>,
     /// trade ids of the trigger fills already counted (a fill delivered twice counts once)
     counted_fills: BoundedSet<u64>,
     /// Trigger fills counted into a followed position after its snapshot, as (exchange time,
@@ -689,6 +692,7 @@ impl Bracket {
             rung_at: None,
             rung_fill_ms: 0,
             snapshot_ms: None,
+            read_ms: None,
             counted_fills: BoundedSet::new(COUNTED_FILLS),
             pending_fills: VecDeque::new(),
             unattended: false,
@@ -724,6 +728,12 @@ impl Bracket {
         bracket.log(now_ms, "start", text, Timing::default());
         let commands = bracket.reconcile(now_ms);
         (bracket, commands)
+    }
+
+    /// The stop was set on the position a read of the account showed, which the exchange stamped
+    /// `read_ms`. The fills that made that position may be told only after it.
+    pub fn set_by_read(&mut self, read_ms: Option<u64>) {
+        self.read_ms = read_ms;
     }
 
     /// Takes over the trigger orders (a stop-loss, a take-profit, or one of each) an earlier
@@ -1603,6 +1613,13 @@ impl Bracket {
     ) -> Vec<ExecCmd> {
         // closed already: what is opened after it is not this stop's
         if self.position.is_zero() {
+            return Vec::new();
+        }
+        // Made before the read the stop was set by, and told after it: a step on the way to the position that
+        // read showed. It takes nothing off the stop; the fills after it and the next read do.
+        let its_side = !signed.is_zero() && (signed > Decimal::ZERO) == self.is_long;
+        let smaller = !its_side || signed.abs() < self.position;
+        if smaller && self.read_ms.is_some_and(|read| fill_ms <= read) {
             return Vec::new();
         }
         let added = signed.abs() - self.position;

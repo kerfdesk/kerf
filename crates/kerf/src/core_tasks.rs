@@ -1288,7 +1288,7 @@ impl Core {
     /// Moves the exchange stop(s) of a position to `stop_px` - only those that are looser, and a
     /// new stop if the position has none. Never moves a stop toward a loss. Returns the stops it
     /// moved with the levels they had before.
-    fn tighten_stops(
+    pub(super) fn tighten_stops(
         &mut self,
         coin: &str,
         is_long: bool,
@@ -1393,8 +1393,9 @@ impl Core {
                 .ok_or_else(|| format!("unknown market {coin}"))?;
             let id = self.next_engine_id;
             self.next_engine_id += 1;
-            let (bracket, commands) =
+            let (mut bracket, commands) =
                 Bracket::for_position(id, spec, is_long, cfg, position.abs(), entry, now);
+            bracket.set_by_read(self.state_stamp(coin));
             self.brackets.insert(id, bracket);
             self.run_cmds(Owner::Bracket(id), commands);
             moved += 1;

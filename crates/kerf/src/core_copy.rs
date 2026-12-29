@@ -1635,6 +1635,12 @@ impl Core {
         unheld.then(|| (fill.newest(), fill.newest_ms()))
     }
 
+    /// Live: when the exchange stamped the state of the account that the positions on the dex of `coin` come from.
+    pub(super) fn state_stamp(&self, coin: &str) -> Option<u64> {
+        let state = self.copy_book.states.get(hip3::split_coin(coin).0);
+        state.and_then(|(stamped, _)| *stamped)
+    }
+
     /// Live: the markets whose position is known from a fill that no state holds yet.
     pub(super) fn coins_by_fill(&self) -> Vec<String> {
         let coins = self.copy_book.stream.keys();

@@ -1212,7 +1212,10 @@ fn a_full_disk_stops_the_recording_until_there_is_room() {
     // several tries fail
     std::thread::sleep(Duration::from_millis(3 * RESUME_MS));
     assert!(recorder.disk_full());
-    assert_eq!(segments_in(&dir).len(), 1, "a try leaves nothing behind");
+    // (a try makes a segment and takes it off again: a look in that very moment sees two)
+    wait_for("the tries to leave nothing behind", || {
+        segments_in(&dir).len() == 1
+    });
     let status = recorder.status();
     assert_eq!(
         (status.written, status.dropped >= 2),

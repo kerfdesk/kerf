@@ -14,6 +14,7 @@ use super::*;
 use crate::mock_exchange::MockExchange;
 use hl_core::ws::{BasicOrder, OrderUpdate};
 use hl_engines::position_protector::{ProtectConfig, ProtectMode};
+use hl_engines::reverse::{LEG_CLOSE, LEG_OPEN};
 
 type Inbox = mpsc::UnboundedReceiver<CoreMsg>;
 
@@ -102,7 +103,7 @@ fn taken_off_by_exchange(core: &mut Core, coin: &str, cloid: Cloid, oid: u64) {
 }
 
 /// An answer to a read of the account asked for `asked_ms` from now, of a state the exchange made `state_ms` from now.
-fn shown(core: &mut Core, coin: &str, size: &str, asked_ms: u64, state_ms: u64) {
+fn shown(core: &mut Core, coin: &str, size: &str, asked_ms: u64, state_ms: u64) -> u64 {
     let dex = hip3::split_coin(coin).0.to_string();
     let positions = match size {
         "0" => Vec::new(),
@@ -112,6 +113,7 @@ fn shown(core: &mut Core, coin: &str, size: &str, asked_ms: u64, state_ms: u64) 
     let mut update = account_update(now + asked_ms, positions, &[&dex], true);
     update.state_ms = HashMap::from([(dex, now + state_ms)]);
     core.handle(CoreMsg::Account(update));
+    now + state_ms
 }
 
 fn orders_in(done: &[ExecDone]) -> Vec<String> {
@@ -124,11 +126,39 @@ fn orders_in(done: &[ExecDone]) -> Vec<String> {
 
 /// A fill on the market of these desks, the position before it included as the exchange tells it.
 fn filled(core: &mut Core, coin: &str, start: &str, sz: &str, is_buy: bool, tid: u64) {
+    filled_by(core, coin, start, sz, is_buy, tid, None);
+}
+
+/// [`filled`] by the order `cloid`.
+fn filled_by(
+    core: &mut Core,
+    coin: &str,
+    start: &str,
+    sz: &str,
+    is_buy: bool,
+    tid: u64,
+    cloid: Option<Cloid>,
+) {
+    filled_at(core, coin, start, sz, is_buy, tid, cloid, now_ms());
+}
+
+/// [`filled_by`], stamped `time_ms` by the exchange.
+#[allow(clippy::too_many_arguments)]
+fn filled_at(
+    core: &mut Core,
+    coin: &str,
+    start: &str,
+    sz: &str,
+    is_buy: bool,
+    tid: u64,
+    cloid: Option<Cloid>,
+    time_ms: u64,
+) {
     core.incoming_start_position = Some(d(start));
     core.route_fill(Fill {
         coin: coin.to_string(),
         oid: tid,
-        cloid: None,
+        cloid,
         tid,
         px: d("10"),
         sz: d(sz),
@@ -137,7 +167,7 @@ fn filled(core: &mut Core, coin: &str, start: &str, sz: &str, is_buy: bool, tid:
         builder_fee: None,
         fee_base: None,
         crossed: true,
-        time_ms: now_ms(),
+        time_ms,
     });
     core.incoming_start_position = None;
 }
@@ -954,7 +984,7 @@ async fn the_only_stop_whose_removal_is_refused_gives_way_to_the_new_one_on_live
 }
 
 /// Reverse with the stop kept while the exchange does not take the removed one off: the short has the distance of the
-/// stop the person kept, on all of it, and nothing of the long is left. Behind a rate limit the reverse does not begin.
+/// stop the person kept, on all of it, and nothing of the long is left. Behind a rate limit it may stop short, never bare.
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn a_reverse_behind_a_refused_removal_leaves_only_the_new_stop_on_live() {
     async fn one(fault: (u16, usize, bool)) {
@@ -969,15 +999,23 @@ async fn a_reverse_behind_a_refused_removal_leaves_only_the_new_stop_on_live() {
         tokio::time::sleep(Duration::from_secs(10)).await;
         let orders = mock.orders();
         assert_eq!(started["stop_carried"], json!(true));
+        let said = critical_alerts(&desk.state());
+        let position = mock.position("ETH");
+        // behind a rate limit the desk sends less for a moment, and how far the reverse gets hangs on the machine: it does
+        // not begin, or it closes and does not open. Both are said. With no limit in the way it always goes through.
+        if fault.0 == 429 && position.is_zero() {
+            let word = said.iter().any(|a| a.contains("flat now"));
+            assert!(word && orders.is_empty(), "{said:?} {orders:?}");
+            return;
+        }
         let [stop] = orders.as_slice() else {
-            panic!("{fault:?}: {orders:?}");
+            panic!("{fault:?}: {position} {orders:?} {said:?}");
         };
         let level = stop.trigger_px.unwrap();
-        let there = (mock.position("ETH"), stop.is_buy, stop.sz);
-        if fault.0 == 429 {
-            // the desk sends less for a moment and says that nothing was closed: the long has the stop that was kept
+        let there = (position, stop.is_buy, stop.sz);
+        if fault.0 == 429 && position == d("0.1") {
+            // nothing was closed: the long has the stop that was kept
             assert_eq!(there, (d("0.1"), false, d("0.05")), "{fault:?}");
-            let said = critical_alerts(&desk.state());
             let word = said.iter().any(|a| a.contains("the position is as it was"));
             assert!(word && level == d("1899.9"), "{said:?} {stop:?}");
         } else {
@@ -992,6 +1030,213 @@ async fn a_reverse_behind_a_refused_removal_leaves_only_the_new_stop_on_live() {
         one((502, 1, false)),
         one((502, 1, true))
     );
+}
+
+/// The answers to both orders of a Reverse are in before the fills, as on a busy feed: the stop of the new side is set by
+/// then, and the fills of the close, told after that, do not take it off. A trade that closes the new side does.
+#[test]
+fn the_new_stop_of_a_reverse_outlives_the_late_fills_of_its_close() {
+    for was_long in [true, false] {
+        let (mut core, mut rx, coin) = live(was_long, "10");
+        let old_px = if was_long { 9.8 } else { 10.2 };
+        resting(&mut core, &mut rx, 41, old_px, "10", true);
+        let started = core
+            .on_api(ApiRequest::Reverse(ReverseParams {
+                coin: coin.clone(),
+                slippage_bps: Some(100.0),
+                keep_stop: true,
+            }))
+            .unwrap();
+        let id = started["id"].as_u64().unwrap() as u32;
+        for _ in 0..2 {
+            let mut orders = sent(&mut core, &mut rx);
+            assert_eq!(orders.len(), 1);
+            let all = ExecResult::Filled {
+                oid: 0,
+                avg_px: d("10"),
+                total_sz: d("10"),
+            };
+            answer(&mut core, orders.pop().unwrap(), all);
+        }
+        for (oid, order) in (600..).zip(sent(&mut core, &mut rx)) {
+            answer(&mut core, order, ExecResult::Resting { oid });
+        }
+        let stops = |core: &Core| -> Vec<(bool, Decimal)> {
+            // (a stop that let its position go waits for its cancel with nothing left to protect)
+            let all = core.brackets.values().filter(|b| b.is_active());
+            let guarding = all.filter(|b| !b.position().is_zero());
+            guarding.map(|b| (b.is_long(), b.position())).collect()
+        };
+        assert!(stops(&core).contains(&(!was_long, d("10"))));
+        // the close filled in two pieces, and nothing of it was told until now
+        let told = [
+            (LEG_CLOSE, signed(was_long, "10"), "6", 1),
+            (LEG_CLOSE, signed(was_long, "4"), "4", 2),
+            (LEG_OPEN, "0".into(), "10", 3),
+        ];
+        for (leg, start, size, tid) in told {
+            let cloid = Some(hl_engines::make_cloid(id, leg, 1));
+            filled_by(&mut core, &coin, &start, size, !was_long, tid, cloid);
+            assert!(
+                stops(&core).contains(&(!was_long, d("10"))),
+                "reverse {id}: the fill {tid} took the stop off"
+            );
+        }
+        assert_eq!(stops(&core), [(!was_long, d("10"))], "the old stop is gone");
+        filled(
+            &mut core,
+            &coin,
+            &signed(!was_long, "10"),
+            "10",
+            was_long,
+            4,
+        );
+        assert_eq!(stops(&core), [], "nothing is left to protect");
+    }
+}
+
+/// Reverse with the stop kept, both orders answered in full for `size` and none of their fills told: its number.
+fn reversed(core: &mut Core, rx: &mut Inbox, coin: &str, size: &str) -> u32 {
+    let request = ReverseParams {
+        coin: coin.to_string(),
+        slippage_bps: Some(100.0),
+        keep_stop: true,
+    };
+    let started = core.on_api(ApiRequest::Reverse(request)).unwrap();
+    assert_eq!(started["stop_carried"], true, "{started}");
+    let mut oid = 600;
+    for _ in 0..4 {
+        for order in sent(core, rx) {
+            oid += 1;
+            let result = match order.kind {
+                "ioc" => ExecResult::Filled {
+                    oid: 0,
+                    avg_px: d("10"),
+                    total_sz: d(size),
+                },
+                "trigger" => ExecResult::Resting { oid },
+                _ => ExecResult::Canceled,
+            };
+            answer(core, order, result);
+        }
+    }
+    started["id"].as_u64().unwrap() as u32
+}
+
+/// Other fills are late with those of a Reverse: a trade by hand between them, the old stop that fired for a part as it
+/// was pressed, the fills of the Reverse before. None of them takes the stop of the new side off.
+#[test]
+fn other_fills_told_late_do_not_take_the_new_stop_of_a_reverse_off() {
+    let guarding = |core: &Core| -> Vec<(bool, Decimal)> {
+        let all = core.brackets.values().filter(|b| b.is_active());
+        let guarding = all.filter(|b| !b.position().is_zero());
+        guarding.map(|b| (b.is_long(), b.position())).collect()
+    };
+    let leg = |id, leg| Some(hl_engines::make_cloid(id, leg, 1));
+    for was_long in [true, false] {
+        let old_px = if was_long { 9.8 } else { 10.2 };
+        // (who traded, the position before, the size, a buy)
+        type Late = (Option<Cloid>, String, &'static str, bool);
+        let tell = |core: &mut Core, coin: &str, late: Vec<Late>, at: u64| {
+            for (tid, (cloid, start, size, is_buy)) in (at..).zip(late) {
+                filled_at(core, coin, &start, size, is_buy, tid, cloid, at);
+            }
+        };
+
+        let (mut core, mut rx, coin) = live(was_long, "10");
+        resting(&mut core, &mut rx, 41, old_px, "10", true);
+        let id = reversed(&mut core, &mut rx, &coin, "10");
+        let late = vec![
+            (leg(id, LEG_CLOSE), signed(was_long, "10"), "10", !was_long),
+            (None, "0".into(), "1", was_long),
+            (leg(id, LEG_OPEN), signed(was_long, "1"), "10", !was_long),
+        ];
+        tell(&mut core, &coin, late, now_ms());
+        assert_eq!(guarding(&core), [(!was_long, d("9"))], "a trade by hand");
+
+        let (mut core, mut rx, coin) = live(was_long, "10");
+        let fired = resting(&mut core, &mut rx, 41, old_px, "10", true);
+        let id = reversed(&mut core, &mut rx, &coin, "6");
+        let late = vec![
+            (Some(fired), signed(was_long, "10"), "4", !was_long),
+            (leg(id, LEG_CLOSE), signed(was_long, "6"), "6", !was_long),
+            (leg(id, LEG_OPEN), "0".into(), "6", !was_long),
+        ];
+        tell(&mut core, &coin, late, now_ms());
+        assert_eq!(guarding(&core), [(!was_long, d("6"))], "the old stop fired");
+
+        let (mut core, mut rx, coin) = live(was_long, "10");
+        resting(&mut core, &mut rx, 41, old_px, "10", true);
+        let first = reversed(&mut core, &mut rx, &coin, "10");
+        let read = shown(&mut core, &coin, &signed(!was_long, "10"), 1, 500);
+        let second = reversed(&mut core, &mut rx, &coin, "10");
+        let late = vec![
+            (
+                leg(first, LEG_CLOSE),
+                signed(was_long, "10"),
+                "10",
+                !was_long,
+            ),
+            (leg(first, LEG_OPEN), "0".into(), "10", !was_long),
+        ];
+        tell(&mut core, &coin, late, read - 250);
+        let late = vec![
+            (
+                leg(second, LEG_CLOSE),
+                signed(!was_long, "10"),
+                "10",
+                was_long,
+            ),
+            (leg(second, LEG_OPEN), "0".into(), "10", was_long),
+        ];
+        tell(&mut core, &coin, late, read + 50);
+        assert_eq!(guarding(&core), [(was_long, d("10"))], "two reverses");
+    }
+}
+
+/// The position is turned over by hand, in two pieces, and the account is read before their fills are told. A stop set on
+/// the new side then outlives them, and still follows what is traded after it.
+#[test]
+fn a_stop_set_on_a_read_outlives_the_fills_from_before_that_read() {
+    for was_long in [true, false] {
+        for by_protector in [false, true] {
+            let (mut core, mut rx, coin) = live(was_long, "10");
+            let read = shown(&mut core, &coin, &signed(!was_long, "10"), 1, 0);
+            let px = if was_long { 10.3 } else { 9.7 };
+            if by_protector {
+                core.tighten_stops(&coin, !was_long, px, "test", now_ms())
+                    .unwrap();
+            } else {
+                let cfg = at_px(px);
+                let coin = coin.clone();
+                core.on_api(ApiRequest::PositionStop { coin, cfg }).unwrap();
+            }
+            for order in sent(&mut core, &mut rx) {
+                answer(&mut core, order, ExecResult::Resting { oid: 700 });
+            }
+            let held = |core: &Core| -> Vec<Decimal> {
+                let all = core.brackets.values().filter(|b| b.is_active());
+                let guarding = all.filter(|b| !b.position().is_zero());
+                guarding.map(|b| b.position()).collect()
+            };
+            let tell = |core: &mut Core, start: &str, size: &str, is_buy: bool, tid, at| {
+                filled_at(core, &coin, start, size, is_buy, tid, None, at);
+            };
+            assert_eq!(held(&core), [d("10")]);
+            let from = signed(was_long, "10");
+            tell(&mut core, &from, "6", !was_long, 1, read - 60);
+            assert_eq!(held(&core), [d("10")], "the first piece took it off");
+            let from = signed(was_long, "4");
+            tell(&mut core, &from, "14", !was_long, 2, read - 50);
+            assert_eq!(held(&core), [d("10")]);
+            let from = signed(!was_long, "10");
+            tell(&mut core, &from, "4", was_long, 3, read + 50);
+            assert_eq!(held(&core), [d("6")], "a part closed after the read");
+            let from = signed(!was_long, "6");
+            tell(&mut core, &from, "6", was_long, 4, read + 60);
+            assert_eq!(held(&core), [], "nothing is left to protect");
+        }
+    }
 }
 
 /// The stop of a strategy is moved, and before the exchange has answered the person takes it off: they want the position

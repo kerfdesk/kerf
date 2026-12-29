@@ -249,6 +249,24 @@ impl Core {
         self.run_cmds(Owner::Bracket(stop_id), commands);
     }
 
+    /// The answers to both orders of a reverse can be in before their fills are told, and the stop of the new side is set
+    /// on the answers. A fill of those orders told after that, which left another position (`left`) on the way there,
+    /// says nothing against the stop: the fill that opened the new side comes too, and the next read of the account.
+    /// Until they were all told, that goes for every fill of the market: a trade by hand among them, the old stop that
+    /// fired for a part, the late fills of the reverse before.
+    pub(super) fn late_fill_of_reverse(&self, fill: &Fill, is_long: bool, left: Decimal) -> bool {
+        let its_side = !left.is_zero() && (left > Decimal::ZERO) == is_long;
+        !its_side
+            && self.reverses.values().any(|r| {
+                let opened = r.opened();
+                let its_own = fill.cloid.is_some_and(|cloid| r.owns(&cloid));
+                r.coin() == fill.coin
+                    && (its_own || r.awaits_fills())
+                    && !opened.is_zero()
+                    && (opened > Decimal::ZERO) == is_long
+            })
+    }
+
     /// CANCEL ALL, FLATTEN ALL, Stop All: no reverse opens anything any more.
     pub(super) fn abort_reverses(&mut self, why: &str, now: u64) -> usize {
         let ids = self.reverse_ids_working();

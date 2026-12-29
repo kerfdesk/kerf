@@ -8,8 +8,8 @@ A release of fixes. What orders cost and how the desk looks did not change.
 
 - A request of a bot for funding or candles of a range that ends before it starts closed KERF. It gets an empty list now. A
   damaged Parquet file or a broken price in KERF's own files no longer closes KERF either.
-- `Flatten all` and `Cancel all` say that nothing is left only when that is known. An order still on its way at the press is
-  waited for and taken off, a bot's entry with its stop too, and an account or a dex that does not answer is named.
+- `Flatten all` and `Cancel all` wait a few seconds for an order that was still on its way at the press and take it off, a
+  bot's entry with its stop too. An account or a dex that does not answer is named.
 - Copying: a close that could not be made is no longer forgotten after a minute. KERF tries until what it copied is closed,
   also after you stop copying, and tells you while it cannot. Two trades of a leader within a moment are both copied.
 - The daily loss limit of a copy group counts a loss once, and goes on when one account does not answer.
@@ -28,8 +28,17 @@ A release of fixes. What orders cost and how the desk looks did not change.
 
 ### Known limits
 
-Old ones, in 1.3.0 too. They are next.
+Old ones, in 1.3.0 too, unless the line says otherwise. They are next.
 
+- `Quit` does not drop an entry that waits for its price or a grid that is being moved: the order can still go out, and
+  nobody watches it. A position filled in the last moment can stay without its stop. Press `Cancel all` first (it also
+  drops the entries that wait), then look at the open orders and at each position and its stop.
+- `Force flatten` right after an entry can say that no position is open. `Flatten all` can end without a warning and leave a
+  position open when the last read of the account is old, or when an order sent just before it fills later. Look at the
+  position and press again.
+- When the exchange's news of a fill is lost, an entry can stay without its stop, and KERF does not say so. When it is lost
+  or late, closing a carry can sell spot coins you held before it. Look at the stop after an entry, and at your spot balance
+  after closing a carry.
 - A strategy that you stop with the close, or that its loss limit stops, can say "flattened" while an entry of it is still on
   its way. The entry can fill after that, and nobody watches it. The rest of a Smart Maker or Scaled entry can stay open
   after an exit too. Look at the position after the strategy ends.
@@ -37,6 +46,9 @@ Old ones, in 1.3.0 too. They are next.
   What filled has no stop until the bot or you set one.
 - `Reverse` that closes only a part of the position says "reversed" and can leave a stop on the wrong side. Look at the
   position and its stop after a `Reverse` in a thin market.
+- `Reverse` pressed twice in a row can leave two stops for one position: cancel the one you do not want. `Close` pressed
+  while a `Reverse` is still on its way can fail with "no position on this market" for up to a minute when the news of a
+  fill is lost. The stop stays on: press `Close` again, or close on Hyperliquid. Found in 1.3.1, not checked in 1.3.0.
 - After a restart or a lost connection: an entry with a stop that was still waiting can fill and stay without its stop, and a
   bot's loss limit counts only when the first reads are done. Look at your positions and their stops after a start.
 - Two closes of a share pressed at once (50% and 50%) can close more than asked in a minute with many requests.

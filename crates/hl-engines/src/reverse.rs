@@ -205,6 +205,12 @@ impl Reverse {
         self.close.cloid == *cloid || self.open.as_ref().is_some_and(|l| l.cloid == *cloid)
     }
 
+    /// The exchange said that its orders filled, and not every one of those fills was told yet.
+    pub fn awaits_fills(&self) -> bool {
+        let mut legs = std::iter::once(&self.close).chain(&self.open);
+        legs.any(|leg| leg.answer.is_some_and(|filled| filled > leg.fills))
+    }
+
     fn log(&mut self, now_ms: u64, kind: &'static str, text: String) {
         self.events.push_front(EngineEvent {
             t_ms: now_ms,

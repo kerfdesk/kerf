@@ -600,6 +600,13 @@ impl Core {
             let Some(signed) = signed else {
                 continue;
             };
+            let is_long = stop.is_long();
+            if self.late_fill_of_reverse(fill, is_long, signed) {
+                continue;
+            }
+            let Some(stop) = self.brackets.get_mut(&id) else {
+                continue;
+            };
             let commands = stop.on_position_by_fill(signed, fill.px, fill_ms, now);
             self.run_cmds(Owner::Bracket(id), commands);
         }

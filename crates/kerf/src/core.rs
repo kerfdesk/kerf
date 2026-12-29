@@ -13358,8 +13358,9 @@ impl Core {
                     .ok_or_else(|| format!("unknown market {coin}"))?;
                 let id = self.next_engine_id;
                 self.next_engine_id += 1;
-                let (bracket, commands) =
+                let (mut bracket, commands) =
                     Bracket::for_position(id, spec, is_long, cfg, position.abs(), entry, now);
+                bracket.set_by_read(self.state_stamp(&coin));
                 self.brackets.insert(id, bracket);
                 self.run_cmds(Owner::Bracket(id), commands);
                 Ok(json!({ "id": id }))
