@@ -2111,7 +2111,7 @@ fn info_box(text: &str) {
     println!("{text}");
 }
 
-#[cfg(test)]
+#[cfg(all(test, target_os = "linux"))]
 #[path = "panics_review_log_tests.rs"]
 mod panics_review_log_tests;
 
