@@ -50,6 +50,8 @@ You pay KERF in these two places and nowhere else. What an app adds to a $10,000
 
 Your system may warn you, because the program is not code-signed. [Check the download in 30 seconds](docs/getting-started.md#check-a-download).
 
+VirusTotal reports: [Windows zip](https://www.virustotal.com/gui/file/7264247bce3bf7e51d60ddb5b7fc38202337ac84a66f89ccd2d1c59d36814393), [kerf.exe](https://www.virustotal.com/gui/file/227cbd2654e6d4c618f70b86064791a1509a05f858400403a4a6fd61d5367b82), [kerf-cli.exe](https://www.virustotal.com/gui/file/d2877fc43bced7c5649229376051e80b4300443e9f69c339b720aa0698f48c84).
+
 ## Your keys
 
 - KERF trades with a key made on your computer. It can't withdraw. It can still lose money if stolen, so keep only trading money on that account.
